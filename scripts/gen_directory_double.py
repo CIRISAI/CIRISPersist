@@ -112,6 +112,11 @@ DELEGATED_DEFAULTS = (
     # through the double tests the scan and never the index.
     "edition2_rows_of_family",
     "edition2_rows_at_address",
+    # v62.7.0 (V309) — the seat's lookups: sqlite and postgres override each
+    # with SQL; the defaults read a whole scan, so through the double they
+    # must reach the backend's index, or a witness tests the scan.
+    "edition2_row_heads",
+    "edition2_rows_where",
     # v62.5.0 (V307) — the generation token: the default is `None` ("keeps
     # none"), so through the double it must reach the backend's, or a witness
     # through the double never shares a scan.
@@ -451,6 +456,9 @@ def render(methods) -> str:
     A("    unsupported: BTreeSet<&'static str>,")
     A("    erroring: BTreeSet<&'static str>,")
     A("    calls: Arc<std::sync::atomic::AtomicUsize>,")
+    A("    by_method: Arc<std::sync::Mutex<std::collections::BTreeMap<&'static str, usize>>>,")
+    A("    no_generation: bool,")
+    A("    moving_generation: bool,")
     A("}")
     A("")
     A("impl std::fmt::Debug for FaultInjectingDirectory {")
@@ -467,7 +475,7 @@ def render(methods) -> str:
     A("    /// identical to `inner` — a fixture opts INTO each divergence.")
     A("    #[must_use]")
     A("    pub fn new(inner: Arc<dyn FederationDirectory>) -> Self {")
-    A("        Self { inner, unsupported: BTreeSet::new(), erroring: BTreeSet::new(), calls: Arc::default() }")
+    A("        Self { inner, unsupported: BTreeSet::new(), erroring: BTreeSet::new(), calls: Arc::default(), by_method: Arc::default(), no_generation: false, moving_generation: false }")
     A("    }")
     A("")
     A("    /// Declare that `method` answers `Error::Unsupported { method }`.")
@@ -518,8 +526,46 @@ def render(methods) -> str:
     A("        self.calls.load(std::sync::atomic::Ordering::Relaxed)")
     A("    }")
     A("")
+    A("    /// v62.7.0 (CIRISPersist#1330) — how many times `method` was called")
+    A("    /// through this double (clones share the count).")
+    A("    #[must_use]")
+    A("    pub fn calls_of(&self, method: &str) -> usize {")
+    A("        self.by_method")
+    A("            .lock()")
+    A("            .unwrap_or_else(std::sync::PoisonError::into_inner)")
+    A("            .get(method)")
+    A("            .copied()")
+    A("            .unwrap_or(0)")
+    A("    }")
+    A("")
+    A("    /// v62.7.0 (CIRISPersist#1330) — make this double a directory that keeps")
+    A("    /// NO generation, as the capsule proxy is: `edition2_generation` and")
+    A("    /// `edition2_changed_since` answer `None`, and the two index reads")
+    A("    /// (`edition2_row_heads`, `edition2_rows_where`) take the trait's")
+    A("    /// defaults, a whole-store scan, instead of the inner directory's SQL.")
+    A("    #[must_use]")
+    A("    pub fn without_generation(mut self) -> Self {")
+    A("        self.no_generation = true;")
+    A("        self")
+    A("    }")
+    A("")
+    A("    /// v62.7.0 (CIRISPersist#1330) — make the generation move at EVERY read")
+    A("    /// (a write storm): each `edition2_generation` answers a token and a")
+    A("    /// sequence number no earlier read saw.")
+    A("    #[must_use]")
+    A("    pub fn with_moving_generation(mut self) -> Self {")
+    A("        self.moving_generation = true;")
+    A("        self")
+    A("    }")
+    A("")
     A("    fn faulted(&self, method: &'static str) -> Option<Error> {")
     A("        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);")
+    A("        *self")
+    A("            .by_method")
+    A("            .lock()")
+    A("            .unwrap_or_else(std::sync::PoisonError::into_inner)")
+    A("            .entry(method)")
+    A("            .or_insert(0) += 1;")
     A("        if self.unsupported.contains(method) {")
     A("            return Some(Error::Unsupported { method });")
     A("        }")
@@ -584,6 +630,27 @@ def render(methods) -> str:
         if is_result:
             A(f'        if let Some(e) = self.faulted("{name}") {{')
             A("            return Err(e);")
+            A("        }")
+        if name == "edition2_generation":
+            A("        if self.moving_generation {")
+            A("            let n = self.calls_of(\"edition2_generation\") as u64;")
+            A("            return Ok(self.inner.edition2_generation().await?.map(|mut g| {")
+            A("                g.token[..8].copy_from_slice(&n.to_be_bytes());")
+            A("                g.seq += n;")
+            A("                g")
+            A("            }));")
+            A("        }")
+        if name in ("edition2_generation", "edition2_changed_since"):
+            A("        if self.no_generation {")
+            A("            return Ok(None);")
+            A("        }")
+        if name == "edition2_row_heads":
+            A("        if self.no_generation {")
+            A("            return crate::ask::rows::scan_row_heads(self, ids).await.map_err(|e| Error::Backend(e.to_string()));")
+            A("        }")
+        if name == "edition2_rows_where":
+            A("        if self.no_generation {")
+            A("            return crate::ask::rows::scan_rows_where(self, selector).await.map_err(|e| Error::Backend(e.to_string()));")
             A("        }")
         A(f"        self.inner.{name}({call}).await")
         A("    }")

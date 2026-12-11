@@ -49,12 +49,17 @@ where
     D: FederationDirectory + ?Sized,
 {
     let family = family_of_dimension(ACCEPTS_DIMENSION).unwrap_or_else(|| GRANT_FAMILY.to_owned());
-    let scan = rows::Scan::shared(dir).await?;
-    let ids: Vec<RowId> = scan
-        .rows
-        .iter()
-        .filter(|(_, r)| r.family == family && r.author.as_deref() == Some(author))
-        .map(|(i, _)| *i)
+    // v62.7.0 (CIRISPersist#1330) — the family's rows by its index, kept to
+    // the author's by their heads; no scan.
+    let in_family = rows::rows_by_family(dir, &family).await?;
+    let heads = rows::heads(dir, &in_family).await?;
+    let ids: Vec<RowId> = in_family
+        .into_iter()
+        .filter(|i| {
+            heads
+                .get(i)
+                .is_some_and(|h| h.author.as_deref() == Some(author))
+        })
         .collect();
     let mut any = false;
     let mut acks: BTreeSet<RowId> = BTreeSet::new();

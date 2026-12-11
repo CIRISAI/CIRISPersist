@@ -503,6 +503,13 @@ mod postgres {
                 .await
                 .unwrap();
         }
+        // v62.7.0 (#1330) — edition 2's functions go with its tables: edition 1
+        // created none, and the guard counts any as foreign.
+        for f in crate::store::edition_baseline::EDITION_TWO_FUNCTIONS {
+            c.batch_execute(&format!("DROP FUNCTION cirislens.{f}();"))
+                .await
+                .unwrap();
+        }
         c.batch_execute("DELETE FROM ciris_persist_schema_history;")
             .await
             .unwrap();
@@ -869,5 +876,34 @@ mod postgres {
             "I1957d: {err:?}"
         );
         assert_eq!(one(&c, "SELECT count(*) FROM cirislens.theirs").await, 1);
+
+        // (e) v62.7.0 (#1330) — the guard stays strict about functions: an
+        // edition-1 store holding one, even one named as edition 2's, is
+        // refused and left as it was.
+        let Some(dsn) = crate::test_pg::empty_dsn() else {
+            return;
+        };
+        edition_one(&dsn).await;
+        let c = client(&dsn).await;
+        c.batch_execute(
+            "CREATE FUNCTION cirislens.ceg_generation_bump() RETURNS int \
+             LANGUAGE sql AS 'SELECT 1'",
+        )
+        .await
+        .unwrap();
+        let h = history(&c).await;
+        let b = crate::store::postgres::PostgresBackend::connect(&dsn)
+            .await
+            .unwrap();
+        let err = b.run_migrations().await.expect_err("I1957e: refused");
+        assert!(
+            matches!(&err, crate::store::Error::EarlierStore(EarlierStoreRefusal::Foreign { detail }) if detail.contains("function")),
+            "I1957e: {err:?}"
+        );
+        assert_eq!(history(&c).await, h, "I1957e: nothing deleted");
+        assert_eq!(
+            one(&c, "SELECT count(*) FROM cirislens.hard_case_events").await,
+            3
+        );
     }
 }

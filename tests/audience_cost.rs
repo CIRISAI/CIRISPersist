@@ -194,6 +194,11 @@ async fn shared_until_the_store_changes(
 ) {
     let ne = person(dsn, "node").await;
     let who = ne.pen.iss.clone();
+    // v62.7.0 (CIRISPersist#1330) — the audience and the seat lane build no
+    // whole-store scan: they read the store's indexes. One is asked for here,
+    // so that the change below has a kept scan to advance (what this witness
+    // is about: a scan some other caller holds is advanced, not re-read).
+    Scan::shared(dir).await.expect("a base scan");
     let before = counters();
     put(store, &ne.record).await;
     let written = counters();

@@ -494,13 +494,14 @@ where
         .flat_map(|b| b.holders().iter().cloned())
         .collect();
     let rev = family_id("key:revocation");
-    let scan = rows::Scan::shared(dir).await?;
-    let ids: Vec<RowId> = scan
-        .rows
-        .iter()
-        .filter(|(_, r)| r.family == rev && holders.contains(&r.sub))
-        .map(|(i, _)| *i)
-        .collect();
+    // v62.7.0 (CIRISPersist#1330) — each holder's revocations by the
+    // `(sub, family)` index, no scan.
+    let mut ids: Vec<RowId> = Vec::new();
+    for h in &holders {
+        ids.extend(rows::rows_about_in_family(dir, &rev, h).await?);
+    }
+    ids.sort_unstable();
+    ids.dedup();
     let ctx = RevocationCtx {
         is_holder_key: true,
         named_bundles: asserted_ms
@@ -760,13 +761,8 @@ where
     // halts
     let mut grants: Vec<PGrant> = Vec::new();
     if with_halts {
-        let scan = rows::Scan::shared(dir).await?;
-        for id in scan
-            .rows
-            .iter()
-            .filter(|(_, r)| r.family == HALT_FAMILY)
-            .map(|(i, _)| i)
-        {
+        // v62.7.0 (CIRISPersist#1330) — the family's index, no scan.
+        for id in &rows::rows_by_family(dir, HALT_FAMILY).await? {
             match rows::load_row(dir, id).await? {
                 Loaded::Row(row) => grants.push(
                     PGrant::halt(&row).map_err(|e| not_presentable(Some(*id), format!("{e:?}")))?,

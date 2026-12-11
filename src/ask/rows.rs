@@ -1,6 +1,7 @@
 //! Gathering the rows an answer needs. Lane ROWS.
 
 use crate::federation::edition2::door::AdmittedRow;
+use crate::federation::edition2::index_reads::{RowHead, RowSelector};
 use crate::federation::edition2::liveness::statement_parts;
 use crate::federation::edition2::names::{names_of, Name, RowId};
 use crate::federation::edition2::receipts::statement_id_of;
@@ -62,6 +63,14 @@ pub enum Error {
 
 impl From<crate::federation::Error> for Error {
     fn from(e: crate::federation::Error) -> Self {
+        // v62.7.0 — an indexed read refuses on a held statement that did not
+        // decode, as the whole-store scan it replaces did.
+        if let Some(row) = crate::federation::edition2::index_reads::undecodable_row_of(&e) {
+            return Error::Undecodable {
+                row,
+                why: "undecodable_row",
+            };
+        }
         Error::Directory(Box::new(e))
     }
 }
@@ -138,7 +147,7 @@ pub fn decode_statement(bytes: &[u8]) -> Result<AdmittedRow, &'static str> {
 /// `attached_head_digest` as `PRow::names` reads it (a `hash-digest`
 /// `[-16, bytes32]`, or the bare 32 bytes).
 // DRY(lead): `present::row::digest_of` is private; this is its twin.
-fn attached_digest(p: &Value) -> Option<RowId> {
+pub(crate) fn attached_digest(p: &Value) -> Option<RowId> {
     let v = p.get_text("attached_head_digest")?;
     let d = match v {
         Value::Bytes(b) => <[u8; 32]>::try_from(b.as_slice()).ok()?,
@@ -509,24 +518,39 @@ impl ScanRow {
     }
 }
 
-/// v62.5.1 — **what is kept of one store between two changes**: the scan,
-/// the generation it was read at (for the change log), and the rows loaded
-/// so far ([`RowCache`], carried from one generation to the next while the
-/// log names what changed).
+/// v62.5.1 — **what is kept of one store between two changes**: the
+/// generation it was read at (for the change log), the rows loaded so far
+/// ([`RowCache`]) and the heads read so far ([`HeadCache`]), both carried
+/// from one generation to the next while the log names what changed.
+///
+/// v62.7.0 (CIRISPersist#1330) — it holds NO per-row structure of its own:
+/// the seat and audience lookups read the store's indexes
+/// ([`FederationDirectory::edition2_rows_where`]), and the two caches are
+/// bounded by a byte budget each. The whole-store [`Scan`] is built, on the
+/// first asker that needs one, in `scan`; the seat lane and the audience
+/// never ask.
 #[derive(Debug)]
 pub struct Kept {
     generation: crate::federation::edition2::store::Generation,
-    scan: Arc<Scan>,
     rows: Arc<RowCache>,
+    heads: Arc<HeadCache>,
+    scan: tokio::sync::OnceCell<Arc<Scan>>,
 }
-
-type KeptScan = Kept;
 
 /// v62.6.1 (CIRISPersist#1330) — the bytes a [`RowCache`] holds at most
 /// (an estimate: see [`estimate`]). Past it the least recently used entries
 /// go. It was a count (32,768) at which every entry was dropped at once,
 /// which on a store larger than the cap reloaded everything on a cycle.
 const ROW_CACHE_BUDGET: usize = 64 << 20;
+
+/// v62.7.0 — the bytes a [`HeadCache`] holds at most (an estimate, by
+/// [`RowHead::weight`]).
+const HEAD_CACHE_BUDGET: usize = 16 << 20;
+
+/// v62.7.0 — the changed rows a cache remembers by name. Past it the oldest
+/// are forgotten, and every entry read before the newest forgotten change
+/// answers no more (a re-read, never a stale answer).
+const CHANGES_MAX: usize = 4_096;
 
 /// An estimate of what a loaded row holds in memory: its payload's encoding
 /// and a fixed allowance per voice and per entry. A gauge and an eviction
@@ -546,28 +570,55 @@ fn estimate(row: &Loaded) -> usize {
     }
 }
 
-/// One loaded row: the generation count that read it, the row, its
-/// [`estimate`], and when it was last used.
+/// What a cache weighs an entry at.
+trait Weigh {
+    fn weigh(&self) -> usize;
+}
+
+impl Weigh for Loaded {
+    fn weigh(&self) -> usize {
+        estimate(self)
+    }
+}
+
+impl Weigh for Arc<RowHead> {
+    fn weigh(&self) -> usize {
+        self.weight()
+    }
+}
+
+/// One cached value: the generation count that read it, the value, its
+/// weight, and when it was last used.
 #[derive(Debug)]
-struct Cached {
+struct Cached<V> {
     at: u64,
-    row: Loaded,
+    value: V,
     bytes: usize,
     used: u64,
 }
 
-/// The rows [`load_row`] has read, least recently used first out once the
-/// [`ROW_CACHE_BUDGET`] is passed.
-#[derive(Debug, Default)]
-struct Lru {
-    entries: BTreeMap<RowId, Cached>,
+/// The values read, least recently used first out once the budget is passed.
+#[derive(Debug)]
+struct Lru<V> {
+    entries: BTreeMap<RowId, Cached<V>>,
     /// Use tick → row: the eviction order.
     order: BTreeMap<u64, RowId>,
     tick: u64,
     bytes: usize,
 }
 
-impl Lru {
+impl<V> Default for Lru<V> {
+    fn default() -> Self {
+        Lru {
+            entries: BTreeMap::new(),
+            order: BTreeMap::new(),
+            tick: 0,
+            bytes: 0,
+        }
+    }
+}
+
+impl<V> Lru<V> {
     fn touch(&mut self, id: &RowId) {
         self.tick += 1;
         let tick = self.tick;
@@ -584,49 +635,83 @@ impl Lru {
             self.bytes -= c.bytes;
         }
     }
-
-    fn gauges(&self) {
-        crate::ask::counters::set(&crate::ask::counters::ROW_CACHE_BYTES, self.bytes);
-        crate::ask::counters::set(&crate::ask::counters::ROW_CACHE_ROWS, self.entries.len());
-    }
 }
 
-/// The rows [`load_row`] has read, each with the generation count of the
-/// [`Kept`] that read it, and for each changed row the count at which a
-/// later generation learned of the change. An entry answers only if it was
-/// read at or after the last change known of its row. A read tagged `s` was
-/// made after generation `s` was read, so it holds every change up to `s`; a
+/// The gauges and the eviction count one cache reports.
+#[derive(Clone, Copy, Debug)]
+struct Gauges {
+    bytes: &'static std::sync::atomic::AtomicU64,
+    rows: &'static std::sync::atomic::AtomicU64,
+    evicted: &'static std::sync::atomic::AtomicU64,
+}
+
+/// The rows a cache knows changed, each with the count at which a later
+/// generation learned of the change; and the floor under which the
+/// forgotten ones left it.
+#[derive(Debug, Default)]
+struct Changes {
+    at: BTreeMap<RowId, u64>,
+    floor: u64,
+}
+
+/// Values kept per row id, each with the generation count of the [`Kept`]
+/// that read it, and for each changed row the count at which a later
+/// generation learned of the change. An entry answers only if it was read at
+/// or after the last change known of its row. A read tagged `s` was made
+/// after generation `s` was read, so it holds every change up to `s`; a
 /// change after `s` is recorded with a greater count when the kept state
 /// advances past it, and the entry then no longer answers.
-#[derive(Debug, Default)]
-struct RowCache {
-    loaded: std::sync::Mutex<Lru>,
-    changed: std::sync::Mutex<BTreeMap<RowId, u64>>,
+///
+/// v62.7.0 (CIRISPersist#1330) — both parts are bounded: the values by a byte
+/// budget (least recently used out), the changes by [`CHANGES_MAX`] (the
+/// oldest forgotten, with a floor under which nothing answers). Before, the
+/// record of changes held one entry for every row ever changed.
+#[derive(Debug)]
+struct Cache<V> {
+    loaded: std::sync::Mutex<Lru<V>>,
+    changed: std::sync::Mutex<Changes>,
+    budget: usize,
+    gauges: Gauges,
 }
 
-impl RowCache {
-    fn get(&self, id: &RowId) -> Option<Loaded> {
-        let since = self
-            .changed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .copied()
-            .unwrap_or(0);
+/// The rows [`load_row`] has read.
+type RowCache = Cache<Loaded>;
+
+/// v62.7.0 — the heads [`heads`] has read.
+type HeadCache = Cache<Arc<RowHead>>;
+
+impl<V: Clone + Weigh> Cache<V> {
+    fn new(budget: usize, gauges: Gauges) -> Self {
+        Cache {
+            loaded: std::sync::Mutex::default(),
+            changed: std::sync::Mutex::default(),
+            budget,
+            gauges,
+        }
+    }
+
+    fn get(&self, id: &RowId) -> Option<V> {
+        let need = {
+            let c = self
+                .changed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            c.at.get(id).copied().unwrap_or(0).max(c.floor)
+        };
         let mut lru = self
             .loaded
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let row = lru
+        let value = lru
             .entries
             .get(id)
-            .filter(|c| c.at >= since)
-            .map(|c| c.row.clone())?;
+            .filter(|c| c.at >= need)
+            .map(|c| c.value.clone())?;
         lru.touch(id);
-        Some(row)
+        Some(value)
     }
 
-    fn put(&self, id: RowId, at: u64, row: Loaded) {
+    fn put(&self, id: RowId, at: u64, value: V) {
         let mut lru = self
             .loaded
             .lock()
@@ -636,28 +721,29 @@ impl RowCache {
             return;
         }
         lru.take(&id);
-        let bytes = estimate(&row);
+        let bytes = value.weigh();
         lru.tick += 1;
         let used = lru.tick;
         lru.entries.insert(
             id,
             Cached {
                 at,
-                row,
+                value,
                 bytes,
                 used,
             },
         );
         lru.order.insert(used, id);
         lru.bytes += bytes;
-        while lru.bytes > ROW_CACHE_BUDGET {
+        while lru.bytes > self.budget {
             let Some((_, oldest)) = lru.order.first_key_value().map(|(t, i)| (*t, *i)) else {
                 break;
             };
             lru.take(&oldest);
-            crate::ask::counters::bump(&crate::ask::counters::ROW_CACHE_EVICTED);
+            crate::ask::counters::bump(self.gauges.evicted);
         }
-        lru.gauges();
+        crate::ask::counters::set(self.gauges.bytes, lru.bytes);
+        crate::ask::counters::set(self.gauges.rows, lru.entries.len());
     }
 
     fn mark(&self, changed: &[RowId], at: u64) {
@@ -666,15 +752,64 @@ impl RowCache {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for id in changed {
-            c.insert(*id, at);
+            c.at.insert(*id, at);
+        }
+        if c.at.len() > CHANGES_MAX {
+            // Forget the older half. An entry read before the newest change
+            // forgotten may have missed it, so none of those answers.
+            let mut by_count: Vec<(u64, RowId)> = c.at.iter().map(|(i, s)| (*s, *i)).collect();
+            by_count.sort_unstable();
+            let forget = by_count.len() - CHANGES_MAX / 2;
+            for (s, i) in &by_count[..forget] {
+                c.at.remove(i);
+                c.floor = c.floor.max(*s);
+            }
         }
     }
+}
+
+/// A fresh cache of loaded rows.
+fn new_row_cache() -> Arc<RowCache> {
+    use crate::ask::counters as c;
+    Arc::new(Cache::new(
+        ROW_CACHE_BUDGET,
+        Gauges {
+            bytes: &c::ROW_CACHE_BYTES,
+            rows: &c::ROW_CACHE_ROWS,
+            evicted: &c::ROW_CACHE_EVICTED,
+        },
+    ))
+}
+
+/// A fresh cache of heads.
+fn new_head_cache() -> Arc<HeadCache> {
+    use crate::ask::counters as c;
+    Arc::new(Cache::new(
+        HEAD_CACHE_BUDGET,
+        Gauges {
+            bytes: &c::HEAD_CACHE_BYTES,
+            rows: &c::HEAD_CACHE_ROWS,
+            evicted: &c::HEAD_CACHE_EVICTED,
+        },
+    ))
 }
 
 tokio::task_local! {
     /// The kept state a read door runs under ([`held`]): [`load_row`] reads
     /// through its row cache.
     static HELD: Arc<Kept>;
+}
+
+/// The whole scan one read door over a directory that keeps NO generation
+/// (the capsule proxy) answers every head and selector from.
+type DoorScan = Arc<tokio::sync::OnceCell<Arc<Scan>>>;
+
+tokio::task_local! {
+    /// v62.7.0 (review) — a read door over a directory with no generation and
+    /// so no index: the first head or selector it asks reads ONE scan, and
+    /// every later one is answered from that scan (as before 62.7.0), never
+    /// one whole-store read per lookup.
+    static DOOR: DoorScan;
 }
 
 /// v62.5.1 — **run one read door over the store's kept state**: inside `f`,
@@ -694,12 +829,14 @@ where
     D: FederationDirectory + ?Sized,
     F: std::future::Future<Output = T>,
 {
-    if HELD.try_with(|_| ()).is_ok() {
+    if HELD.try_with(|_| ()).is_ok() || DOOR.try_with(|_| ()).is_ok() {
         return f.await;
     }
     match Scan::kept(dir).await {
         Ok(Some(k)) => HELD.scope(k, f).await,
-        _ => f.await,
+        // v62.7.0 — no generation: one scan for the door, read on first use.
+        Ok(None) => DOOR.scope(DoorScan::default(), f).await,
+        Err(_) => f.await,
     }
 }
 
@@ -711,11 +848,12 @@ where
 {
     match kept {
         Some(k) => HELD.scope(k.clone(), f).await,
-        None => f.await,
+        None if HELD.try_with(|_| ()).is_ok() || DOOR.try_with(|_| ()).is_ok() => f.await,
+        None => DOOR.scope(DoorScan::default(), f).await,
     }
 }
 
-type SharedScan = Arc<tokio::sync::OnceCell<Arc<KeptScan>>>;
+type SharedScan = Arc<tokio::sync::OnceCell<Arc<Kept>>>;
 
 /// A generation token and the state kept for it.
 type KeptOf = ([u8; 16], SharedScan);
@@ -737,9 +875,15 @@ const SHARED_SCANS_MAX: usize = 2;
 /// store again and not advance (it advances up to a quarter of the scan).
 const ADVANCE_MAX: usize = 64;
 
-/// Every held row statement, read once, for selectors the indexed reads do
-/// not serve. One pass over `edition2_statements_since` pages.
-// SLOW(lead): needs an indexed read (see the report, MISSING READS).
+/// Every held row statement, read once, for the callers that need every row
+/// (scoring, moderation, claims, MLS, the route reads, the accord set) and as
+/// the oracle of the indexed reads. One pass over `edition2_statements_since`
+/// pages.
+///
+/// v62.7.0 (CIRISPersist#1330): the seat lane and the audience no longer read
+/// one. Their lookups ([`key_lane`], [`over`], [`past`], [`heads`]) are served
+/// by the store's own indexes, and nothing with one entry per held row stays
+/// in memory between two of their asks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scan {
     /// One entry per held row id. Read it; do not change it: the lookups
@@ -988,9 +1132,12 @@ impl Scan {
     /// older. Askers that miss together share one build. A directory that
     /// keeps no generation (the capsule proxy) is scanned each time.
     ///
-    /// Every seat reading, owner reading and root lane asked for a whole
-    /// scan of its own; on the canonical that was five or more scans (each
-    /// hashing every held statement) per feed page per peer.
+    /// v62.7.0 (CIRISPersist#1330) — **for callers that need every row**
+    /// (scoring, moderation, claims, MLS, the route reads, the accord set).
+    /// The seat lane and the audience never ask for one: they read the
+    /// store's indexes ([`key_lane`], [`over`], [`past`], [`heads`]), and the
+    /// kept state they hold is bounded. A scan is built here only when one of
+    /// those callers asks, and is freed with the generation that holds it.
     ///
     /// # Errors
     /// As [`Scan::of`].
@@ -999,7 +1146,7 @@ impl Scan {
         D: FederationDirectory + ?Sized,
     {
         match Self::kept(dir).await? {
-            Some(k) => Ok(k.scan.clone()),
+            Some(k) => k.scan(dir).await,
             None => {
                 crate::ask::counters::bump(&crate::ask::counters::SCANS_UNSHARED);
                 Ok(Arc::new(Self::of(dir).await?))
@@ -1008,11 +1155,13 @@ impl Scan {
     }
 
     /// The store's kept state of its present generation ([`Kept`]: the
-    /// shared scan and the rows loaded), or `None` for a directory that
-    /// keeps no generation.
+    /// caches of loaded rows and heads, and the scan once one is asked for),
+    /// or `None` for a directory that keeps no generation. Made by carrying
+    /// the newest kept state's caches over the rows the store's change log
+    /// says changed, or fresh where the log cannot vouch; no row is read.
     ///
     /// # Errors
-    /// As [`Scan::of`].
+    /// [`Error::Directory`].
     pub async fn kept<D>(dir: &D) -> Result<Option<Arc<Kept>>, Error>
     where
         D: FederationDirectory + ?Sized,
@@ -1027,18 +1176,19 @@ impl Scan {
             if let Some((_, c)) = kept.iter().find(|(t, _)| *t == generation.token) {
                 c.clone()
             } else {
-                // The newest first; the oldest generation's scan is dropped
+                // The newest first; the oldest generation's state is dropped
                 // here and freed when its last asker finishes.
                 let c: SharedScan = Arc::default();
                 crate::ask::counters::bump(&crate::ask::counters::GENERATIONS_SEEN);
                 kept.insert(0, (generation.token, c.clone()));
-                // v62.6.1 — keep the newest FINISHED scan as well, as the base
-                // the next advance starts from: under a burst of changes the
-                // two newest generations may both still be building, and
-                // dropping the last finished one made the next build read
-                // the whole store (Server's seat run: 11 whole reads where
-                // eight kept generations had needed 1).
-                let finished = kept.iter().position(|(_, c)| c.initialized());
+                // v62.6.1 — keep the newest state whose SCAN is built as
+                // well, as the base the next scan advance starts from: under
+                // a burst of changes the two newest generations may both
+                // still be building, and dropping the last finished one made
+                // the next build read the whole store.
+                let finished = kept
+                    .iter()
+                    .position(|(_, c)| c.get().is_some_and(|k| k.scan.initialized()));
                 match finished {
                     Some(i) if i >= SHARED_SCANS_MAX => {
                         let base = kept.remove(i);
@@ -1052,68 +1202,96 @@ impl Scan {
             }
         };
         if let Some(kept) = cell.get() {
-            crate::ask::counters::bump(&crate::ask::counters::SCANS_SHARED);
             return Ok(Some(kept.clone()));
         }
         // One build for every asker of this generation; a failed build
         // leaves the cell empty for the next asker.
         let kept = cell
-            .get_or_try_init(|| Self::read_or_advance(dir, generation))
+            .get_or_try_init(|| Self::advance_kept(dir, generation))
             .await?;
-        crate::ask::counters::set(&crate::ask::counters::SCAN_ROWS, kept.scan.rows.len());
         Ok(Some(kept.clone()))
     }
 
-    /// The scan of `generation`: the newest finished scan advanced over the
-    /// rows changed since it, where the store's log can say which
-    /// (v62.5.1), else the whole store read.
-    async fn read_or_advance<D>(
+    /// The kept state of `generation`: the newest kept state's caches,
+    /// carried over the rows changed since it where the store's log can say
+    /// which (v62.5.1), else empty caches.
+    async fn advance_kept<D>(
         dir: &D,
         generation: crate::federation::edition2::store::Generation,
-    ) -> Result<Arc<KeptScan>, Error>
+    ) -> Result<Arc<Kept>, Error>
     where
         D: FederationDirectory + ?Sized,
     {
-        let mut bases: Vec<Arc<KeptScan>> = SHARED_SCANS
+        let mut bases: Vec<Arc<Kept>> = SHARED_SCANS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter_map(|(_, c)| c.get().cloned())
             .collect();
         bases.sort_by_key(|k| std::cmp::Reverse(k.generation.seq));
-        // Why a whole read follows, where a kept scan was there to advance.
-        let mut whole =
-            (!bases.is_empty()).then_some(&crate::ask::counters::SCANS_REREAD_UNVOUCHED);
         for base in bases {
-            // `None`: another store's scan, a diverged copy's, or one the
+            // `None`: another store's state, a diverged copy's, or one the
             // log no longer reaches back to.
             let Some((head, changed)) = dir.edition2_changed_since(&base.generation).await? else {
                 continue;
             };
+            // The loaded rows and heads carry over; those that changed
+            // answer no more. The head was read BEFORE the rows are.
+            base.rows.mark(&changed, head.seq);
+            base.heads.mark(&changed, head.seq);
+            return Ok(Arc::new(Kept {
+                generation: head,
+                rows: base.rows.clone(),
+                heads: base.heads.clone(),
+                scan: tokio::sync::OnceCell::new(),
+            }));
+        }
+        Ok(Arc::new(Kept {
+            generation,
+            rows: new_row_cache(),
+            heads: new_head_cache(),
+            scan: tokio::sync::OnceCell::new(),
+        }))
+    }
+
+    /// The scan for the kept state `of`: the newest finished scan advanced
+    /// over the rows changed since, where the store's log can say which
+    /// (v62.5.1), else the whole store read.
+    async fn read_or_advance<D>(dir: &D, of: &Kept) -> Result<Arc<Scan>, Error>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let mut bases: Vec<Arc<Kept>> = SHARED_SCANS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter_map(|(_, c)| c.get().cloned())
+            .filter(|k| !std::ptr::eq(Arc::as_ptr(k), of) && k.scan.initialized())
+            .collect();
+        bases.sort_by_key(|k| std::cmp::Reverse(k.generation.seq));
+        // Why a whole read follows, where a kept scan was there to advance.
+        let mut whole =
+            (!bases.is_empty()).then_some(&crate::ask::counters::SCANS_REREAD_UNVOUCHED);
+        for base in bases {
+            let Some(base_scan) = base.scan.get().cloned() else {
+                continue;
+            };
+            // `None`: another store's scan, a diverged copy's, or one the
+            // log no longer reaches back to.
+            let Some((_, changed)) = dir.edition2_changed_since(&base.generation).await? else {
+                continue;
+            };
             // Past this many rows a whole read is the cheaper one.
-            if changed.len() > ADVANCE_MAX.max(base.scan.rows.len() / 4) {
+            if changed.len() > ADVANCE_MAX.max(base_scan.rows.len() / 4) {
                 whole = Some(&crate::ask::counters::SCANS_REREAD_MANY);
                 break;
             }
-            // The head was read BEFORE the rows are: the scan may be newer
-            // than `head`, never older.
-            let scan = Arc::new(base.scan.advanced(dir, &changed).await?);
-            // The loaded rows carry over; those that changed answer no more.
-            base.rows.mark(&changed, head.seq);
-            return Ok(Arc::new(KeptScan {
-                generation: head,
-                scan,
-                rows: base.rows.clone(),
-            }));
+            return Ok(Arc::new(base_scan.advanced(dir, &changed).await?));
         }
         if let Some(why) = whole {
             crate::ask::counters::bump(why);
         }
-        Ok(Arc::new(KeptScan {
-            generation,
-            scan: Arc::new(Self::of(dir).await?),
-            rows: Arc::default(),
-        }))
+        Ok(Arc::new(Self::of(dir).await?))
     }
 
     /// v62.6.0 — count `n` rows a lookup looked at, for the witness that a
@@ -1213,41 +1391,329 @@ impl Scan {
         }
     }
 
-    /// See [`key_lane_of`]: a FIXPOINT over keys and rows, by names and keys
-    /// only. Nothing decides which record is live.
-    ///
-    /// v62.6.0 — each pass looks only at the rows a new key or a new lane row
-    /// can have made a hit (by the indexes), in id order, where it looked at
-    /// every row. The passes, what each sees of the one before, and so the
-    /// answer and the pass count are the same: a row that becomes a candidate
-    /// ahead of the one being looked at is looked at in the same pass, one
-    /// behind it in the next, and a record named by a lane record counts from
-    /// the pass after the lane record joined.
-    ///
-    /// # Errors
-    /// [`Error::LaneLimit`].
-    pub fn key_lane(&self, keys: &[Key]) -> Result<BTreeSet<RowId>, Error> {
-        let mut run = LaneRun::new(self);
-        for k in keys {
-            run.learn_key(k.clone());
-        }
-        for _ in 0..KEY_LANE_PASSES {
-            if !run.pass() {
-                Self::visited(run.looked_at);
-                return Ok(run.lane);
-            }
-        }
-        Self::visited(run.looked_at);
-        Err(Error::LaneLimit {
-            limit: KEY_LANE_PASSES,
+    /// v62.7.0 — what a lookup reads of one row of this scan: the
+    /// [`RowHead`] the store's columns give. The default of
+    /// [`FederationDirectory::edition2_row_heads`], and the oracle of the
+    /// indexed read.
+    #[must_use]
+    pub fn head_of(&self, id: &RowId) -> Option<RowHead> {
+        let r = self.rows.get(id)?;
+        Some(RowHead {
+            family: r.family.clone(),
+            sub: r.sub.clone(),
+            author: r.author.clone(),
+            names: r.names.clone(),
+            keys: r.keys.clone(),
+            identity_key_id: r.identity_key_id.clone(),
+            occurrence_key_id: r.occurrence_key_id.clone(),
+            targets: r.targets.clone(),
         })
+    }
+
+    /// v62.7.0 — the rows a [`RowSelector`] finds, in this scan. The default
+    /// of [`FederationDirectory::edition2_rows_where`], and the oracle of the
+    /// indexed read.
+    #[must_use]
+    pub fn select(&self, selector: &RowSelector) -> BTreeSet<RowId> {
+        let set = |m: &BTreeMap<String, IdSet>, k: &str| {
+            m.get(k).map(|s| (**s).clone()).unwrap_or_default()
+        };
+        match selector {
+            RowSelector::Sub(k) => self.about(k),
+            RowSelector::Signer(k) => self.signed_by(k),
+            RowSelector::OccurrenceKey(k) => set(&self.index.by_occurrence_key, k),
+            RowSelector::LaneRows(k) => {
+                let lane = [
+                    family_id("key:record"),
+                    family_id("key:revocation"),
+                    family_id("identity:occurrence"),
+                    family_id("identity:occurrence_revocation"),
+                ];
+                let mut out: BTreeSet<RowId> = self
+                    .about(k)
+                    .into_iter()
+                    .filter(|i| self.rows.get(i).is_some_and(|r| lane.contains(&r.family)))
+                    .collect();
+                out.extend(set(&self.index.by_occurrence_key, k));
+                out
+            }
+            RowSelector::Naming(id) => self.naming(id),
+            RowSelector::TargetedByRecord(id) => self
+                .index
+                .targeted_by_record
+                .get(id)
+                .map(|s| (**s).clone())
+                .unwrap_or_default(),
+            RowSelector::Past(seeds) => {
+                let mut out: BTreeSet<RowId> = seeds.iter().copied().collect();
+                let mut queue: VecDeque<RowId> = out.iter().copied().collect();
+                while let Some(id) = queue.pop_front() {
+                    if let Some(r) = self.rows.get(&id) {
+                        for n in &r.names {
+                            if out.insert(*n) {
+                                queue.push_back(*n);
+                            }
+                        }
+                    }
+                }
+                out
+            }
+            RowSelector::Over(seeds) => self.descendants(&seeds.iter().copied().collect()),
+            RowSelector::OverIn(seeds, families) => self
+                .descendants(&seeds.iter().copied().collect())
+                .into_iter()
+                .filter(|i| {
+                    self.rows
+                        .get(i)
+                        .is_some_and(|r| families.contains(&r.family))
+                })
+                .collect(),
+        }
     }
 }
 
-/// v62.6.0 — one [`Scan::key_lane`] run: the keys and lane so far, and the
-/// rows that may now be hits.
-struct LaneRun<'a> {
-    scan: &'a Scan,
+/// v62.7.0 — count `n` rows an indexed lookup was handed, for the witness
+/// that a lookup's work does not grow with the store.
+fn visited(n: usize) {
+    crate::ask::counters::add(&crate::ask::counters::SCAN_ROWS_VISITED, n);
+}
+
+/// v62.7.0 — the default of [`FederationDirectory::edition2_row_heads`]:
+/// read from a whole scan.
+pub(crate) async fn scan_row_heads<D>(
+    dir: &D,
+    ids: &[RowId],
+) -> Result<BTreeMap<RowId, RowHead>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let scan = Scan::shared(dir).await?;
+    Ok(ids
+        .iter()
+        .filter_map(|i| scan.head_of(i).map(|h| (*i, h)))
+        .collect())
+}
+
+/// v62.7.0 — the default of [`FederationDirectory::edition2_rows_where`]:
+/// read from a whole scan.
+pub(crate) async fn scan_rows_where<D>(dir: &D, selector: &RowSelector) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(Scan::shared(dir)
+        .await?
+        .select(selector)
+        .into_iter()
+        .collect())
+}
+
+/// v62.7.0 (CIRISPersist#1330) — **the heads of `ids`** (a row not held has
+/// none), each from the store's columns. Under a read door's kept state
+/// ([`held`]) a head read since its row last changed is answered from the
+/// head cache (a byte budget), and what is read is kept there.
+///
+/// # Errors
+/// [`Error::Directory`].
+pub async fn heads<D>(dir: &D, ids: &[RowId]) -> Result<BTreeMap<RowId, Arc<RowHead>>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let kept = HELD.try_with(Arc::clone).ok();
+    // v62.7.0 — a door over a directory with no index: its one scan.
+    {
+        if let Ok(cell) = DOOR.try_with(Arc::clone) {
+            let scan = cell.get_or_try_init(|| Scan::shared(dir)).await?;
+            let out: BTreeMap<RowId, Arc<RowHead>> = ids
+                .iter()
+                .filter_map(|i| scan.head_of(i).map(|h| (*i, Arc::new(h))))
+                .collect();
+            visited(out.len());
+            return Ok(out);
+        }
+    }
+    let mut out: BTreeMap<RowId, Arc<RowHead>> = BTreeMap::new();
+    let mut miss: BTreeSet<RowId> = BTreeSet::new();
+    for id in ids {
+        match kept.as_ref().and_then(|k| k.heads.get(id)) {
+            Some(h) => {
+                out.insert(*id, h);
+            }
+            None => {
+                miss.insert(*id);
+            }
+        }
+    }
+    if !miss.is_empty() {
+        let miss: Vec<RowId> = miss.into_iter().collect();
+        crate::ask::counters::bump(&crate::ask::counters::INDEX_READS);
+        for (id, h) in dir.edition2_row_heads(&miss).await? {
+            let h = Arc::new(h);
+            if let Some(k) = &kept {
+                k.heads.put(id, k.generation.seq, h.clone());
+            }
+            out.insert(id, h);
+        }
+    }
+    visited(out.len());
+    Ok(out)
+}
+
+/// v62.7.0 (CIRISPersist#1330) — the rows a [`RowSelector`] finds, from the
+/// store's indexes.
+///
+/// # Errors
+/// [`Error::Directory`].
+pub async fn select<D>(dir: &D, selector: &RowSelector) -> Result<BTreeSet<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    {
+        if let Ok(cell) = DOOR.try_with(Arc::clone) {
+            let scan = cell.get_or_try_init(|| Scan::shared(dir)).await?;
+            let found = scan.select(selector);
+            visited(found.len());
+            return Ok(found);
+        }
+    }
+    crate::ask::counters::bump(&crate::ask::counters::INDEX_READS);
+    let found = dir.edition2_rows_where(selector).await?;
+    visited(found.len());
+    Ok(found.into_iter().collect())
+}
+
+/// v62.7.0 — every row whose past contains one of `seeds`, and the held
+/// seeds: the closure of "names", reversed ([`RowSelector::Over`]).
+///
+/// # Errors
+/// [`Error::Directory`].
+pub async fn over<D>(dir: &D, seeds: &BTreeSet<RowId>) -> Result<BTreeSet<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    select(dir, &RowSelector::Over(seeds.iter().copied().collect())).await
+}
+
+/// v62.7.0 — [`over`], kept to the rows of `families` ([`RowSelector::OverIn`]).
+///
+/// # Errors
+/// [`Error::Directory`].
+pub async fn over_in<D>(
+    dir: &D,
+    seeds: &BTreeSet<RowId>,
+    families: &BTreeSet<String>,
+) -> Result<BTreeSet<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    select(
+        dir,
+        &RowSelector::OverIn(
+            seeds.iter().copied().collect(),
+            families.iter().cloned().collect(),
+        ),
+    )
+    .await
+}
+
+/// v62.7.0 — `ids` and every row they name, transitively: the closure of
+/// "names", forward ([`RowSelector::Past`]).
+///
+/// # Errors
+/// [`Error::Directory`].
+pub async fn past<D>(dir: &D, ids: &BTreeSet<RowId>) -> Result<BTreeSet<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    select(dir, &RowSelector::Past(ids.iter().copied().collect())).await
+}
+
+/// v62.7.0 — **the key lane** of `keys`: see [`key_lane_of`].
+///
+/// A FIXPOINT over keys and rows, by names and keys only. Nothing decides
+/// which record is live.
+///
+/// Each pass looks only at the rows a new key or a new lane row can have
+/// made a hit (by the store's indexes), in id order. The passes, what each
+/// sees of the one before, and so the answer and the pass count, are those of
+/// the walk over every row: a row that becomes a candidate ahead of the one
+/// being looked at is looked at in the same pass, one behind it in the next,
+/// and a record named by a lane record counts from the pass after the lane
+/// record joined. What the run holds is its own: the heads it has read and
+/// the records targeting each lane row, one entry per row it looked at.
+///
+/// # Errors
+/// [`Error::LaneLimit`]; [`Error::Directory`].
+pub async fn key_lane<D>(dir: &D, keys: &[Key]) -> Result<BTreeSet<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // The run reads heads and selectors through one kept state (or, for a
+    // directory with no generation, one scan). v62.7.0 (review) — and from
+    // ONE generation: the token the state was made at is checked when the run
+    // ends. If the store moved meanwhile the run is made again once over the
+    // newest state; if it moves again (a write storm) the lane is read from
+    // ONE whole-store scan. Never a lane made of two states, never a refusal.
+    held(dir, async {
+        let Some(at) = HELD.try_with(|k| k.generation.token).ok() else {
+            return key_lane_once(dir, keys).await;
+        };
+        let first = key_lane_once(dir, keys).await?;
+        if dir
+            .edition2_generation()
+            .await?
+            .is_some_and(|g| g.token == at)
+        {
+            return Ok(first);
+        }
+        let Some(fresh) = Scan::kept(dir).await? else {
+            return Ok(first);
+        };
+        let at = fresh.generation.token;
+        let second = HELD.scope(fresh, key_lane_once(dir, keys)).await?;
+        if dir
+            .edition2_generation()
+            .await?
+            .is_some_and(|g| g.token == at)
+        {
+            return Ok(second);
+        }
+        // Moved again: a write storm. Answer from ONE whole-store scan, one
+        // state whatever the store does meanwhile; the door is filled before
+        // heads and selectors are asked of the store, and is asked first.
+        crate::ask::counters::bump(&crate::ask::counters::SCANS_UNSHARED);
+        let cell = DoorScan::default();
+        cell.get_or_try_init(|| async { Scan::of(dir).await.map(Arc::new) })
+            .await?;
+        DOOR.scope(cell, key_lane_once(dir, keys)).await
+    })
+    .await
+}
+
+/// One run of the key lane over the state the caller holds.
+async fn key_lane_once<D>(dir: &D, keys: &[Key]) -> Result<BTreeSet<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut run = LaneRun::new(dir);
+    for k in keys {
+        run.learn_key(k.clone()).await?;
+    }
+    for _ in 0..KEY_LANE_PASSES {
+        if !run.pass().await? {
+            visited(run.looked_at);
+            return Ok(run.lane);
+        }
+    }
+    visited(run.looked_at);
+    Err(Error::LaneLimit {
+        limit: KEY_LANE_PASSES,
+    })
+}
+
+/// v62.6.0 — one [`key_lane`] run: the keys and lane so far, and the rows
+/// that may now be hits.
+struct LaneRun<'a, D: ?Sized> {
+    dir: &'a D,
     rec: String,
     rev: String,
     ks: BTreeSet<Key>,
@@ -1264,12 +1730,19 @@ struct LaneRun<'a> {
     /// targets of the lane as the pass began).
     joined: BTreeSet<RowId>,
     looked_at: usize,
+    /// v62.7.0 — the heads read in this run (`None`: not held).
+    heads: BTreeMap<RowId, Option<Arc<RowHead>>>,
+    /// v62.7.0 — the `key:record` rows targeting each row asked about.
+    targeting: BTreeMap<RowId, Vec<RowId>>,
 }
 
-impl<'a> LaneRun<'a> {
-    fn new(scan: &'a Scan) -> Self {
+impl<'a, D> LaneRun<'a, D>
+where
+    D: FederationDirectory + ?Sized,
+{
+    fn new(dir: &'a D) -> Self {
         LaneRun {
-            scan,
+            dir,
             rec: family_id("key:record"),
             rev: family_id("key:revocation"),
             ks: BTreeSet::new(),
@@ -1279,6 +1752,8 @@ impl<'a> LaneRun<'a> {
             cursor: None,
             joined: BTreeSet::new(),
             looked_at: 0,
+            heads: BTreeMap::new(),
+            targeting: BTreeMap::new(),
         }
     }
 
@@ -1290,47 +1765,68 @@ impl<'a> LaneRun<'a> {
         }
     }
 
+    /// Read the heads of the rows this run has not yet read.
+    async fn fetch(&mut self, ids: Vec<RowId>) -> Result<(), Error> {
+        let miss: Vec<RowId> = ids
+            .into_iter()
+            .filter(|i| !self.heads.contains_key(i))
+            .collect::<BTreeSet<RowId>>()
+            .into_iter()
+            .collect();
+        if miss.is_empty() {
+            return Ok(());
+        }
+        let got = heads(self.dir, &miss).await?;
+        for id in miss {
+            self.heads.insert(id, got.get(&id).cloned());
+        }
+        Ok(())
+    }
+
+    /// The `key:record` rows that name `id` under `refs.target`.
+    async fn targeting_of(&mut self, id: &RowId) -> Result<Vec<RowId>, Error> {
+        if let Some(t) = self.targeting.get(id) {
+            return Ok(t.clone());
+        }
+        let t: Vec<RowId> = select(self.dir, &RowSelector::TargetedByRecord(*id))
+            .await?
+            .into_iter()
+            .collect();
+        self.targeting.insert(*id, t.clone());
+        Ok(t)
+    }
+
     /// A key the lane now holds: the rows signed about it and the occurrence
     /// rows that carry it are candidates. A key already held changes nothing.
-    fn learn_key(&mut self, k: Key) {
+    async fn learn_key(&mut self, k: Key) -> Result<(), Error> {
         if self.ks.contains(&k) {
-            return;
+            return Ok(());
         }
-        let idx = &self.scan.index;
-        let mut made: Vec<RowId> = Vec::new();
-        for id in idx.by_sub.get(&k).into_iter().flat_map(|s| s.iter()) {
-            made.push(*id);
-        }
-        for id in idx
-            .by_occurrence_key
-            .get(&k)
-            .into_iter()
-            .flat_map(|s| s.iter())
-        {
-            made.push(*id);
-        }
+        let made = select(self.dir, &RowSelector::LaneRows(k.clone())).await?;
         self.ks.insert(k);
         for id in made {
             self.candidate(id);
         }
+        Ok(())
     }
 
     /// One pass. Whether anything was added to the keys or the lane.
-    fn pass(&mut self) -> bool {
+    async fn pass(&mut self) -> Result<bool, Error> {
         let before = (self.ks.len(), self.lane.len());
         // Records the lane's records named at the pass's start.
         for j in std::mem::take(&mut self.joined) {
             let targets: Vec<RowId> = self
-                .scan
-                .rows
+                .heads
                 .get(&j)
-                .map(|r| r.targets.iter().copied().collect())
+                .and_then(Option::as_ref)
+                .map(|h| h.targets.iter().copied().collect())
                 .unwrap_or_default();
             for t in targets {
                 self.here.insert(t);
             }
         }
         self.cursor = None;
+        self.fetch(self.here.iter().copied().collect()).await?;
         loop {
             let next = match self.cursor {
                 None => self.here.first().copied(),
@@ -1342,24 +1838,26 @@ impl<'a> LaneRun<'a> {
             };
             let Some(id) = next else { break };
             self.cursor = Some(id);
-            self.look(id);
+            self.look(id).await?;
         }
         self.cursor = None;
         self.here = std::mem::take(&mut self.later);
-        before != (self.ks.len(), self.lane.len())
+        Ok(before != (self.ks.len(), self.lane.len()))
     }
 
-    fn look(&mut self, id: RowId) {
+    async fn look(&mut self, id: RowId) -> Result<(), Error> {
         self.looked_at += 1;
         if self.lane.contains(&id) {
-            return;
+            return Ok(());
         }
-        let scan = self.scan;
-        let Some(r) = scan.rows.get(&id) else { return };
+        self.fetch(vec![id]).await?;
+        let Some(r) = self.heads.get(&id).cloned().flatten() else {
+            return Ok(());
+        };
         let occ = is_occurrence_family(&r.family);
         let hit = if r.family == self.rec {
             self.ks.contains(&r.sub)
-                || self.named_by_lane(&id)
+                || self.named_by_lane(&id).await?
                 || r.targets.iter().any(|t| self.lane.contains(t))
         } else if r.family == self.rev {
             self.ks.contains(&r.sub)
@@ -1375,51 +1873,72 @@ impl<'a> LaneRun<'a> {
             false
         };
         if !hit {
-            return;
+            return Ok(());
         }
         self.lane.insert(id);
         // A record that targets ANY lane row is a hit (the walk this replaces
         // read `r.targets.iter().any(|t| lane.contains(t))` for a record,
         // whatever the target's family): records targeting this row are
         // candidates, ahead of it in this pass, behind it in the next.
-        let targeting: Vec<RowId> = scan
-            .index
-            .targeted_by_record
-            .get(&id)
-            .into_iter()
-            .flat_map(|s| s.iter())
-            .copied()
-            .collect();
-        for t in targeting {
+        for t in self.targeting_of(&id).await? {
             self.candidate(t);
         }
         if r.family == self.rec {
             self.joined.insert(id);
-            self.learn_key(r.sub.clone());
+            self.learn_key(r.sub.clone()).await?;
         } else if occ {
             for k in r.identity_key_id.iter().chain(&r.occurrence_key_id) {
-                self.learn_key(k.clone());
+                self.learn_key(k.clone()).await?;
             }
             for k in &r.keys {
-                self.learn_key(k.clone());
+                self.learn_key(k.clone()).await?;
             }
         }
+        Ok(())
     }
 
     /// Whether a lane record, as the pass began, names `id` as a target.
-    fn named_by_lane(&self, id: &RowId) -> bool {
-        self.scan
-            .index
-            .targeted_by_record
-            .get(id)
-            .into_iter()
-            .flat_map(|s| s.iter())
-            .any(|j| self.lane.contains(j) && !self.joined.contains(j))
+    async fn named_by_lane(&mut self, id: &RowId) -> Result<bool, Error> {
+        Ok(self
+            .targeting_of(id)
+            .await?
+            .iter()
+            .any(|j| self.lane.contains(j) && !self.joined.contains(j)))
+    }
+}
+
+impl Kept {
+    /// The whole-store scan of this state's generation: built on the first
+    /// ask (advancing the newest finished scan, or reading the store), then
+    /// shared. Only the callers that need every row ask ([`Scan::shared`]).
+    ///
+    /// # Errors
+    /// As [`Scan::of`].
+    async fn scan<D>(&self, dir: &D) -> Result<Arc<Scan>, Error>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        if let Some(s) = self.scan.get() {
+            crate::ask::counters::bump(&crate::ask::counters::SCANS_SHARED);
+            return Ok(s.clone());
+        }
+        let s = self
+            .scan
+            .get_or_try_init(|| Scan::read_or_advance(dir, self))
+            .await?;
+        crate::ask::counters::set(&crate::ask::counters::SCAN_ROWS, s.rows.len());
+        Ok(s.clone())
     }
 }
 
 fn text(p: &Value, member: &str) -> Option<String> {
     p.get_text(member)?.as_text().map(str::to_owned)
+}
+
+/// A text member of a payload, as the scan reads `identity_key_id` and
+/// `occurrence_key_id` (v62.7.0: the store's columns of the same names).
+pub(crate) fn payload_text(p: &Value, member: &str) -> Option<String> {
+    text(p, member)
 }
 
 /// The object an answer is about.
@@ -1436,17 +1955,19 @@ fn sorted(s: BTreeSet<RowId>) -> Vec<RowId> {
 }
 
 /// WIRE_MAP section 8 item 1 (key side) and item 2: every held row whose CWT
-/// `sub` is `sub`, in any family. Scans (see [`Scan`]); the indexed read is
-/// [`rows_about_in_family`].
+/// `sub` is `sub`, in any family. v62.7.0 (CIRISPersist#1330): by the
+/// store's `(sub, row_id)` index ([`RowSelector::Sub`]), no scan; the read
+/// of one family is [`rows_about_in_family`].
 ///
 /// # Errors
-/// As [`Scan::of`].
+/// [`Error::Directory`].
 pub async fn rows_about<D>(dir: &D, sub: &str) -> Result<Vec<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::shared(dir).await?;
-    Ok(sorted(scan.about(sub)))
+    Ok(sorted(
+        select(dir, &RowSelector::Sub(sub.to_owned())).await?,
+    ))
 }
 
 /// [`rows_about`] for one family, by the indexed read
@@ -1467,17 +1988,19 @@ where
 }
 
 /// WIRE_MAP section 8 item 1: every held row that names `row_id` in ANY
-/// member of its signed refs. The indexed read (`edition2_rows_naming`) asks
-/// for one role at a time and roles are open (`also:*`), so this scans.
-// SLOW(lead): needs an indexed read.
+/// member of its signed refs (and as its `attached_head_digest`). The
+/// indexed read `edition2_rows_naming` asks for one role at a time and roles
+/// are open (`also:*`); v62.7.0 (CIRISPersist#1330): this reads every role
+/// by the `(named_row_id, role, row_id)` index ([`RowSelector::Naming`]), no
+/// scan.
 ///
 /// # Errors
-/// As [`Scan::of`].
+/// [`Error::Directory`].
 pub async fn rows_naming<D>(dir: &D, row_id: &RowId) -> Result<Vec<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(sorted(Scan::shared(dir).await?.naming(row_id)))
+    Ok(sorted(select(dir, &RowSelector::Naming(*row_id)).await?))
 }
 
 /// [`rows_naming`] under one role, by the indexed read.
@@ -1496,15 +2019,18 @@ where
 
 /// WIRE_MAP section 8 item 3 (and 1): every held row with a statement signed
 /// by `key` (the key's identity reference, from the statement's `kid`).
-// SLOW(lead): needs an indexed read.
+/// v62.7.0 (CIRISPersist#1330): by the `(kid, row_id)` index
+/// ([`RowSelector::Signer`]), no scan.
 ///
 /// # Errors
-/// As [`Scan::of`].
+/// [`Error::Directory`].
 pub async fn rows_by_signer<D>(dir: &D, key: &str) -> Result<Vec<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(sorted(Scan::shared(dir).await?.signed_by(key)))
+    Ok(sorted(
+        select(dir, &RowSelector::Signer(key.to_owned())).await?,
+    ))
 }
 
 /// WIRE_MAP section 8 item 1: every held row of the family `family`, as
@@ -1597,15 +2123,32 @@ where
 /// tips and held growth all name the founding row through their heads. For a
 /// key `k`: the rows whose CWT `sub` is `k`, and every row whose past
 /// contains one of those. No row is judged.
-// SLOW(lead): needs an indexed read (a recursive walk of `ceg_row_names`).
+///
+/// v62.7.0 (CIRISPersist#1330): one recursive query over `ceg_row_names`
+/// ([`RowSelector::Over`]), no scan. It ends where the rows do: a row is
+/// visited once, so a cycle terminates it, and there is no depth bound.
 ///
 /// # Errors
-/// As [`Scan::of`].
+/// [`Error::Directory`].
 pub async fn over_object<D>(dir: &D, obj: &Object) -> Result<Vec<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(sorted(Scan::shared(dir).await?.over(obj)))
+    Ok(sorted(over_of(dir, obj).await?))
+}
+
+/// The rows over an [`Object`], as a set.
+async fn over_of<D>(dir: &D, obj: &Object) -> Result<BTreeSet<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match obj {
+        Object::Row(founding) => over(dir, &BTreeSet::from([*founding])).await,
+        Object::Key(k) => {
+            let about = select(dir, &RowSelector::Sub(k.clone())).await?;
+            over(dir, &about).await
+        }
+    }
 }
 
 /// WIRE_MAP section 8 item 2: for each key, its `key:record` rows (every
@@ -1614,23 +2157,27 @@ where
 /// (`identity:occurrence`, `identity:occurrence_revocation`) whose `sub`,
 /// `identity_key_id` or `occurrence_key_id` is the key. Families are matched
 /// by `namespace_match::family_id`, exactly as `present::seat` does.
-// SLOW(lead): needs an indexed read.
+///
+/// v62.7.0 (CIRISPersist#1330): [`key_lane`], by the store's indexes, no
+/// scan.
 ///
 /// # Errors
-/// As [`Scan::of`].
+/// [`Error::LaneLimit`]; [`Error::Directory`].
 pub async fn key_lane_of<D>(dir: &D, keys: &[Key]) -> Result<Vec<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(sorted(Scan::shared(dir).await?.key_lane(keys)?))
+    Ok(sorted(key_lane(dir, keys).await?))
 }
 
 /// WIRE_MAP section 8 item 3: the reader's own rows over `obj`: the rows of
 /// [`over_object`] with a statement signed by one of `reader_keys`.
-// SLOW(lead): needs an indexed read.
+///
+/// v62.7.0 (CIRISPersist#1330): the rows over the object, kept to those one
+/// of the keys signed (each key's rows by the `(kid, row_id)` index), no scan.
 ///
 /// # Errors
-/// As [`Scan::of`].
+/// [`Error::Directory`].
 pub async fn signed_by_over<D>(
     dir: &D,
     reader_keys: &[Key],
@@ -1639,17 +2186,12 @@ pub async fn signed_by_over<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::shared(dir).await?;
-    let over = scan.over(obj);
-    Ok(sorted(
-        over.into_iter()
-            .filter(|id| {
-                scan.rows
-                    .get(id)
-                    .is_some_and(|r| reader_keys.iter().any(|k| r.keys.contains(k)))
-            })
-            .collect(),
-    ))
+    let over = over_of(dir, obj).await?;
+    let mut mine: BTreeSet<RowId> = BTreeSet::new();
+    for k in reader_keys {
+        mine.extend(select(dir, &RowSelector::Signer(k.clone())).await?);
+    }
+    Ok(sorted(over.intersection(&mine).copied().collect()))
 }
 
 // ---- A SET ------------------------------------------------------------------

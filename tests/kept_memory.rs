@@ -1,19 +1,31 @@
-//! v62.6.1 (CIRISPersist#1330) — what the kept state costs per store change.
+//! v62.6.1 / v62.7.0 (CIRISPersist#1330) — what the kept state costs.
 //!
 //! On the canonical (v62.5.3) every admitted row deep-copied the whole
 //! store's scan, about 1.9 KB per row per copy, and ten copies were alive.
-//! Here a store of N rows takes one more row, and the bytes the advance
-//! allocates are counted by a counting global allocator: they must stay well
-//! under the deep copy's cost per row (the spine of the shared maps is still
-//! copied, so the bound is per row, not flat), and at most two generations
-//! may be kept.
+//! v62.6.1 shared the rows between generations; the kept state still held one
+//! summary per row of the store. v62.7.0 serves the seat and audience lookups
+//! from the store's own indexes, and what is kept is two caches with a byte
+//! budget each.
+//!
+//! The witnesses, by a counting global allocator (live bytes and bytes
+//! allocated) over stores of 200 and 800 rows, each taking 150 more rows with
+//! a seat reading after each:
+//! - the bytes one admitted row leaves in the kept state do not grow with the
+//!   store, and are small (`marginal_retained`);
+//! - the bytes one seat reading allocates after a change do not grow with the
+//!   store (`marginal_allocated`);
+//! - the seat lane built no whole-store scan, and read the same rows and made
+//!   the same directory reads in both stores (`scans_built`,
+//!   `scan_rows_visited`, `index_reads`);
+//! - at most two generations are kept.
 //!
 //! One test in its own binary: the allocator and the counters are the
 //! process's.
 #![cfg(feature = "sqlite")]
 
 use ciris_persist::ask::counters;
-use ciris_persist::ask::rows::{decode_statement, Scan};
+use ciris_persist::ask::rows::decode_statement;
+use ciris_persist::ask::seats::person_keys;
 use ciris_persist::federation::FederationDirectory;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
@@ -21,27 +33,32 @@ use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::sign_row_statement;
 use ed25519_dalek::SigningKey;
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 
 struct Counting;
 
 static ALLOCATED: AtomicU64 = AtomicU64::new(0);
+/// Bytes allocated and not yet freed.
+static LIVE: AtomicI64 = AtomicI64::new(0);
 
 // SAFETY: forwards every call to the system allocator unchanged; it only
 // adds the size of each allocation to a counter.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATED.fetch_add(layout.size() as u64, Ordering::Relaxed);
+        LIVE.fetch_add(layout.size() as i64, Ordering::Relaxed);
         // SAFETY: the caller's contract is passed through to System.
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size() as i64, Ordering::Relaxed);
         // SAFETY: as above.
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         ALLOCATED.fetch_add(new_size as u64, Ordering::Relaxed);
+        LIVE.fetch_add(new_size as i64 - layout.size() as i64, Ordering::Relaxed);
         // SAFETY: as above.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -97,8 +114,24 @@ async fn put(d: &dyn FederationDirectory, bytes: &[u8]) {
     d.put_edition2_statement(&a).await.expect("put");
 }
 
-/// The bytes one advance allocates on a store of `n` rows (one row added).
-async fn advance_bytes(n: u64) -> (u64, usize) {
+/// What one store of `n` rows costs the kept state when it takes `ADMITTED`
+/// more rows, each followed by a seat reading.
+struct Measured {
+    /// Rows in the store when the readings began.
+    rows: u64,
+    /// Live bytes the readings left, in all.
+    retained: i64,
+    /// Bytes the last reading allocated.
+    last_reading: u64,
+    /// Rows looked at, and directory reads made, by one reading.
+    reading: (u64, u64),
+    /// Whole-store scans the readings built.
+    scans_built: u64,
+}
+
+const ADMITTED: u64 = 150;
+
+async fn measure(n: u64) -> Measured {
     let home = tempfile::tempdir().expect("tempdir");
     let dsn = format!("sqlite:///{}", home.path().join("kept.db").display());
     let signer = Arc::new(LocalSigner::from_parts(
@@ -114,53 +147,109 @@ async fn advance_bytes(n: u64) -> (u64, usize) {
     for i in 0..n {
         put(d, &row(&a, i)).await;
     }
-    let base = Scan::shared(d).await.expect("first scan");
-    let rows = base.rows.len();
-    let one = row(&a, 1_000_000 + n);
-    let before_advance = counters();
-    put(d, &one).await;
-    let start = ALLOCATED.load(Ordering::Relaxed);
-    let next = Scan::shared(d).await.expect("advanced scan");
-    let spent = ALLOCATED.load(Ordering::Relaxed) - start;
+    // The seat reading: the person's keys, over the kept state.
+    person_keys(d, &a).await.expect("a first seat reading");
+    let before = counters();
+    let live_a = LIVE.load(Ordering::Relaxed);
+    let mut last_reading = 0;
+    for i in 0..ADMITTED {
+        put(d, &row(&a, 1_000_000 + n + i)).await;
+        let start = ALLOCATED.load(Ordering::Relaxed);
+        person_keys(d, &a).await.expect("a seat reading");
+        last_reading = ALLOCATED.load(Ordering::Relaxed) - start;
+    }
+    let live_b = LIVE.load(Ordering::Relaxed);
+    let mid = counters();
+    // One more reading with no change: what a reading looks at.
+    person_keys(d, &a).await.expect("a seat reading");
     let after = counters();
-    assert_eq!(next.rows.len(), rows + 1);
-    assert_eq!(
-        after.scans_advanced - before_advance.scans_advanced,
-        1,
-        "the change is an advance, not a whole read"
-    );
-    (spent, rows)
+    Measured {
+        rows: n,
+        retained: live_b - live_a,
+        last_reading,
+        reading: (
+            after.scan_rows_visited - mid.scan_rows_visited,
+            after.index_reads - mid.index_reads,
+        ),
+        scans_built: after.scans_built - before.scans_built,
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn an_advance_does_not_copy_every_row() {
+async fn the_kept_state_does_not_grow_with_the_store() {
+    // One small store first, so that what the process allocates once (the
+    // runtime's, sqlite's statement caches, the first generation) is not
+    // charged to the 200-row store.
+    measure(50).await;
     let mut seen = Vec::new();
     for n in [200u64, 800] {
-        let (spent, rows) = advance_bytes(n).await;
-        let per_row = spent / u64::try_from(rows).expect("rows");
-        println!("KEPT MEMORY {rows} rows: one advance allocated {spent} bytes, {per_row} per row");
-        seen.push((rows, spent, per_row));
+        let m = measure(n).await;
+        println!(
+            "KEPT MEMORY {} rows: {} admitted rows left {} live bytes, last reading allocated {} \
+             bytes, a reading looked at {} rows with {} index reads, {} whole scans built",
+            m.rows, ADMITTED, m.retained, m.last_reading, m.reading.0, m.reading.1, m.scans_built
+        );
+        seen.push(m);
     }
     let c = counters();
     println!(
-        "KEPT MEMORY gauges: scan rows {}, generations kept {}, row cache {} rows / {} bytes",
-        c.scan_rows, c.scan_generations_kept, c.row_cache_rows, c.row_cache_bytes
+        "KEPT MEMORY gauges: scan rows {}, generations kept {}, row cache {} rows / {} bytes, \
+         head cache {} rows / {} bytes",
+        c.scan_rows,
+        c.scan_generations_kept,
+        c.row_cache_rows,
+        c.row_cache_bytes,
+        c.head_cache_rows,
+        c.head_cache_bytes
     );
     assert!(
         c.scan_generations_kept <= 3,
         "at most two generations are kept: {}",
         c.scan_generations_kept
     );
-    // The deep copy cost about 1.9 KB per row on the canonical. What one
-    // more row of the store adds to an advance (the fixed cost of an advance
-    // taken out by the two sizes) must stay well under a quarter of that:
-    // sharing the rows leaves the maps' spines.
-    let (r0, s0, _) = seen[0];
-    let (r1, s1, _) = seen[1];
-    let marginal = (s1.saturating_sub(s0)) / u64::try_from(r1 - r0).expect("rows");
-    println!("KEPT MEMORY marginal: {marginal} bytes per row of the store");
+    // The seat lane builds no whole-store scan, and holds none.
+    for m in &seen {
+        assert_eq!(
+            m.scans_built, 0,
+            "{} rows: the seat lane built a scan",
+            m.rows
+        );
+    }
+    assert_eq!(c.scan_rows, 0, "no scan is held: {} rows", c.scan_rows);
+    // What the admitted rows leave in the kept state. The deep copy held
+    // about 1.9 KB a row per generation, and the shared scan about 250 bytes
+    // of map spine, each growing with the store. Here it is one name per
+    // changed row in a record bounded at 4,096, and the same whatever the
+    // store holds: the two stores differ by the noise of the process (a
+    // statement cache, a buffer), not by 600 rows.
+    let per_row = |m: &Measured| m.retained / i64::try_from(ADMITTED).expect("count");
+    for m in &seen {
+        assert!(
+            per_row(m) < 512,
+            "{} rows: one admitted row leaves {} bytes in the kept state",
+            m.rows,
+            per_row(m)
+        );
+    }
+    let (small, large) = (&seen[0], &seen[1]);
+    let grown = large.retained - small.retained;
+    println!("KEPT MEMORY marginal retained: {grown} bytes in all, 600 more rows held");
+    // 600 rows at the shared scan's spine alone would be 150 KB; at the deep
+    // copy, over a megabyte.
     assert!(
-        marginal < 400,
-        "each row of the store adds {marginal} bytes to one advance: every row is copied"
+        grown.abs() <= 16 << 10,
+        "the bytes the admitted rows leave grew by {grown} with the store"
+    );
+    // A reading after a change allocates the same in both stores.
+    let more = large.last_reading.abs_diff(small.last_reading);
+    println!("KEPT MEMORY marginal allocated: {more} bytes more per reading, 600 more rows held");
+    assert!(
+        more <= 4096,
+        "a reading allocates {more} bytes more in a store of 800 rows than of 200"
+    );
+    // The cost of a reading: the same rows looked at, the same reads.
+    assert_eq!(
+        small.reading, large.reading,
+        "a reading's cost grows with the store"
     );
 }

@@ -62,6 +62,9 @@ pub struct FaultInjectingDirectory {
     unsupported: BTreeSet<&'static str>,
     erroring: BTreeSet<&'static str>,
     calls: Arc<std::sync::atomic::AtomicUsize>,
+    by_method: Arc<std::sync::Mutex<std::collections::BTreeMap<&'static str, usize>>>,
+    no_generation: bool,
+    moving_generation: bool,
 }
 
 impl std::fmt::Debug for FaultInjectingDirectory {
@@ -83,6 +86,9 @@ impl FaultInjectingDirectory {
             unsupported: BTreeSet::new(),
             erroring: BTreeSet::new(),
             calls: Arc::default(),
+            by_method: Arc::default(),
+            no_generation: false,
+            moving_generation: false,
         }
     }
 
@@ -134,9 +140,47 @@ impl FaultInjectingDirectory {
         self.calls.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// v62.7.0 (CIRISPersist#1330) — how many times `method` was called
+    /// through this double (clones share the count).
+    #[must_use]
+    pub fn calls_of(&self, method: &str) -> usize {
+        self.by_method
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(method)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// v62.7.0 (CIRISPersist#1330) — make this double a directory that keeps
+    /// NO generation, as the capsule proxy is: `edition2_generation` and
+    /// `edition2_changed_since` answer `None`, and the two index reads
+    /// (`edition2_row_heads`, `edition2_rows_where`) take the trait's
+    /// defaults, a whole-store scan, instead of the inner directory's SQL.
+    #[must_use]
+    pub fn without_generation(mut self) -> Self {
+        self.no_generation = true;
+        self
+    }
+
+    /// v62.7.0 (CIRISPersist#1330) — make the generation move at EVERY read
+    /// (a write storm): each `edition2_generation` answers a token and a
+    /// sequence number no earlier read saw.
+    #[must_use]
+    pub fn with_moving_generation(mut self) -> Self {
+        self.moving_generation = true;
+        self
+    }
+
     fn faulted(&self, method: &'static str) -> Option<Error> {
         self.calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *self
+            .by_method
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(method)
+            .or_insert(0) += 1;
         if self.unsupported.contains(method) {
             return Some(Error::Unsupported { method });
         }
@@ -146,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 213 delegations, generated. Every one: fault first, then delegate.
+// 215 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -344,6 +388,9 @@ impl FederationDirectory for FaultInjectingDirectory {
         if let Some(e) = self.faulted("edition2_changed_since") {
             return Err(e);
         }
+        if self.no_generation {
+            return Ok(None);
+        }
         self.inner.edition2_changed_since(from).await
     }
     async fn edition2_first_held_us(
@@ -361,6 +408,17 @@ impl FederationDirectory for FaultInjectingDirectory {
         if let Some(e) = self.faulted("edition2_generation") {
             return Err(e);
         }
+        if self.moving_generation {
+            let n = self.calls_of("edition2_generation") as u64;
+            return Ok(self.inner.edition2_generation().await?.map(|mut g| {
+                g.token[..8].copy_from_slice(&n.to_be_bytes());
+                g.seq += n;
+                g
+            }));
+        }
+        if self.no_generation {
+            return Ok(None);
+        }
         self.inner.edition2_generation().await
     }
     async fn edition2_objects(&self, typ: &str) -> Result<Vec<Vec<u8>>, Error> {
@@ -377,6 +435,26 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.edition2_roster_proposal(row_id_hex).await
+    }
+    async fn edition2_row_heads(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+    ) -> Result<
+        std::collections::BTreeMap<
+            crate::federation::edition2::names::RowId,
+            crate::federation::edition2::index_reads::RowHead,
+        >,
+        Error,
+    > {
+        if let Some(e) = self.faulted("edition2_row_heads") {
+            return Err(e);
+        }
+        if self.no_generation {
+            return crate::ask::rows::scan_row_heads(self, ids)
+                .await
+                .map_err(|e| Error::Backend(e.to_string()));
+        }
+        self.inner.edition2_row_heads(ids).await
     }
     async fn edition2_rows_addressed_to(
         &self,
@@ -455,6 +533,20 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .edition2_rows_open_of_key(key, after, limit)
             .await
+    }
+    async fn edition2_rows_where(
+        &self,
+        selector: &crate::federation::edition2::index_reads::RowSelector,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("edition2_rows_where") {
+            return Err(e);
+        }
+        if self.no_generation {
+            return crate::ask::rows::scan_rows_where(self, selector)
+                .await
+                .map_err(|e| Error::Backend(e.to_string()));
+        }
+        self.inner.edition2_rows_where(selector).await
     }
     async fn edition2_statement(&self, statement_id: &[u8; 32]) -> Result<Option<Vec<u8>>, Error> {
         if let Some(e) = self.faulted("edition2_statement") {

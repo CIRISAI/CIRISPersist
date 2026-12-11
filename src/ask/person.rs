@@ -83,7 +83,7 @@ where
 
 /// The families of a node's own key and route: its key records and their
 /// revocations, its occurrence rows and theirs (the families of the key lane,
-/// [`rows::Scan::key_lane`]).
+/// [`rows::key_lane`]).
 const NODE_FAMILIES: [&str; 4] = [
     "key:record",
     "key:revocation",

@@ -361,12 +361,14 @@ pub fn put_row_sqlite(
     let held = super::receipts::held_bytes(&row.bytes);
     let (placement, recipient) = placement_of(row);
     let address = address_of(row);
+    // v62.7.0 (V309) — the columns the seat's lookups select on.
+    let cols = super::index_reads::scan_columns_of(row);
     let n = tx
         .execute(
             "INSERT OR IGNORE INTO ceg_statements (statement_id, row_id, typ, row_type, family, \
              kid, iss, sub, author, asserted_at_ms, bytes, admitted_us, first_held_us, placement, \
-             recipient, address) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, \
-             ?13, ?14, ?15)",
+             recipient, address, identity_key_id, occurrence_key_id, index_v) VALUES (?1, ?2, \
+             ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17, 1)",
             rusqlite::params![
                 &row.statement_id[..],
                 &row.row_id.0[..],
@@ -383,12 +385,26 @@ pub fn put_row_sqlite(
                 placement,
                 recipient,
                 address,
+                cols.identity_key_id,
+                cols.occurrence_key_id,
             ],
         )
         .map_err(be)?;
     // v62.0.0 (P10) — a held statement takes a later copy's receipts.
     if n == 0 {
         merge_receipts_sqlite(tx, &row.statement_id, &row.bytes).map_err(be)?;
+    }
+    // v62.7.0 (V309) — the attached head, as one more name of the row.
+    if let Some(att) = cols.attached {
+        tx.execute(
+            "INSERT OR IGNORE INTO ceg_row_names (row_id, named_row_id, role) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                &row.row_id.0[..],
+                &att.0[..],
+                super::index_reads::ATTACHED_ROLE
+            ],
+        )
+        .map_err(be)?;
     }
     for name in &row.names {
         tx.execute(
@@ -925,7 +941,7 @@ where
 }
 
 #[cfg(feature = "sqlite")]
-fn ids_sqlite(
+pub(super) fn ids_sqlite(
     conn: &rusqlite::Connection,
     sql: &str,
     params: &[&dyn rusqlite::ToSql],
@@ -945,7 +961,7 @@ fn ids_sqlite(
 }
 
 #[cfg(feature = "postgres")]
-async fn ids_postgres<C>(
+pub(super) async fn ids_postgres<C>(
     client: &C,
     sql: &str,
     params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
@@ -1082,12 +1098,15 @@ where
     let held = super::receipts::held_bytes(&row.bytes);
     let (placement, recipient) = placement_of(row);
     let address = address_of(row);
+    // v62.7.0 (V309) — the columns the seat's lookups select on.
+    let cols = super::index_reads::scan_columns_of(row);
     let n = client
         .execute(
             "INSERT INTO cirislens.ceg_statements (statement_id, row_id, typ, row_type, family, \
              kid, iss, sub, author, asserted_at_ms, bytes, admitted_us, first_held_us, placement, \
-             recipient, address) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, \
-             $13, $14, $15) ON CONFLICT (statement_id) DO NOTHING",
+             recipient, address, identity_key_id, occurrence_key_id, index_v) VALUES ($1, $2, \
+             $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14, $15, $16, $17, 1) ON \
+             CONFLICT (statement_id) DO NOTHING",
             &[
                 &&row.statement_id[..],
                 &&row.row_id.0[..],
@@ -1104,6 +1123,8 @@ where
                 &placement,
                 &recipient,
                 &address,
+                &cols.identity_key_id,
+                &cols.occurrence_key_id,
             ],
         )
         .await
@@ -1111,6 +1132,21 @@ where
     // v62.0.0 (P10) — a held statement takes a later copy's receipts.
     if n == 0 {
         merge_receipts_postgres(client, &row.statement_id, &row.bytes)
+            .await
+            .map_err(be)?;
+    }
+    // v62.7.0 (V309) — the attached head, as one more name of the row.
+    if let Some(att) = cols.attached {
+        client
+            .execute(
+                "INSERT INTO cirislens.ceg_row_names (row_id, named_row_id, role) VALUES ($1, \
+                 $2, $3) ON CONFLICT DO NOTHING",
+                &[
+                    &&row.row_id.0[..],
+                    &&att.0[..],
+                    &super::index_reads::ATTACHED_ROLE,
+                ],
+            )
             .await
             .map_err(be)?;
     }
@@ -1305,7 +1341,7 @@ pub fn put_object_sqlite(
     let n = conn
         .execute(
             "INSERT OR IGNORE INTO ceg_statements (statement_id, row_id, typ, kid, iss, bytes, \
-             admitted_us, first_held_us) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+             admitted_us, first_held_us, index_v) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1)",
             rusqlite::params![
                 &o.statement_id[..],
                 &o.object_id.0[..],
@@ -1367,8 +1403,8 @@ where
     let n = client
         .execute(
             "INSERT INTO cirislens.ceg_statements (statement_id, row_id, typ, kid, iss, bytes, \
-             admitted_us, first_held_us) VALUES ($1, $2, $3, $4, $5, $6, $7, $7) ON CONFLICT \
-             (statement_id) DO NOTHING",
+             admitted_us, first_held_us, index_v) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 1) ON \
+             CONFLICT (statement_id) DO NOTHING",
             &[
                 &&o.statement_id[..],
                 &&o.object_id.0[..],

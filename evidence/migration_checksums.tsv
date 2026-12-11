@@ -44,3 +44,11 @@ sqlite	305	ceg_statements_placement	15328078775548814859
 postgres	305	ceg_statements_placement	16761527410882699337
 sqlite	306	ceg_statements_address	3498451451859245331
 postgres	306	ceg_statements_address	8033657463301036670
+# v62.7.0 (CIRISPersist#1330): V307 and V308 shipped in 62.5.0 and 62.5.1 without rows (the gate had
+# been red since); pinned here with V309, computed by the SipHash-1-3 port that reproduces every row above.
+sqlite	307	ceg_generation	14963836289461712322
+postgres	307	ceg_generation	6446137841454365710
+sqlite	308	ceg_changes	13931478710688166157
+postgres	308	ceg_changes	10754955282869255319
+sqlite	309	ceg_statements_scan_columns	10389451748565595294
+postgres	309	ceg_statements_scan_columns	2223225854623459878

@@ -45,6 +45,123 @@ contact C with no device: nothing is owed. D1 joins: its occurrence
 addressed to C is owed, signed by P with D1's voice. Once it is held,
 nothing is owed. The invitation seal has no witness yet.
 
+**The seat and audience lookups read the store's own indexes and hold no
+whole-store index in memory (CIRISPersist#1330, step 2).** Until
+v62.6.1 the seat lane read a whole-store scan: one summary per held row and
+six reverse indexes, kept in memory (two generations since 62.6.1), with the
+maps' spines copied at each change (about 250 bytes per store row per
+change, measured). Memory grew with the store. Now:
+
+- **Two directory reads serve every seat lookup**, on both backends, with
+  the same answers: `edition2_row_heads(ids)` (a row's family, `sub`, author,
+  names, signing keys, targets and payload key members) and
+  `edition2_rows_where(selector)` with `RowSelector`: by `sub`, by signer, by
+  occurrence key, the rows naming one, the key records targeting one, the
+  lane's candidates for a key, and the two reachability closures (the past of
+  some rows, and the rows over some rows, optionally kept to some families),
+  each closure one recursive query over `ceg_row_names`. The defaults read a
+  whole scan (a directory with no index: the capsule proxy), so every
+  directory answers the same.
+- **V309** stores what no column held: `ceg_statements.identity_key_id` and
+  `occurrence_key_id` (written at insert), `index_v` (0 until a statement is
+  read for them), indexes on them, on `(kid, row_id)` and on
+  `(sub, family, row_id)`, and a row's `attached_head_digest` as one more
+  `ceg_row_names` row under the role `~attached_head_digest` (a role no signed
+  `refs` member can spell, so "the rows that name X" is one table). Rows held
+  before V309 are read for these at the open, before any read, batched and
+  idempotent (one empty partial-index probe thereafter), as V094 and V163 do.
+- **`ask::rows::Kept` holds no per-row structure.** It is the generation,
+  the row cache (64 MiB budget) and a head cache (16 MiB); both are carried
+  from one generation to the next over the rows the change log names. The
+  record of changed rows is bounded (4,096, the oldest forgotten with a
+  floor under which nothing answers: a re-read, never a stale row); it held
+  one entry for every row ever changed. A whole scan is built, on the first
+  asker that needs one, and freed with its generation.
+- **Converted (no scan):** `seats::gather` and everything under it
+  (`owner_reading`, `person_keys`, `person_of_key`, `owned_nodes`,
+  `node_member`, the key lane), `find_room`, `rooms_of`, the audience path,
+  `rows_about`, `rows_naming`, `rows_by_signer`, `over_object`,
+  `key_lane_of`, `signed_by_over`, `trusted_through_of`, the root lane's
+  holder revocations and halts, the accord edges, `route_read`'s key lane.
+  New: `rows::heads`, `rows::select`, `rows::over`, `rows::over_in`,
+  `rows::past`, `rows::key_lane`. `Scan::key_lane` is gone (the async
+  `rows::key_lane` is the one implementation; its pass semantics and its
+  `LaneLimit` count are unchanged).
+- **Still read a whole scan, by `Scan::shared`:** scoring (four reads),
+  moderation (five), claims (two), MLS, `reads.rs`, `accord_set`, and
+  `route_read`'s two route walks. Each iterates every row of a family or of
+  the store by its nature, or filters on payload members no column holds.
+  Their scan is built when one of them asks and held with its generation.
+- **Gauges and a counter:** `head_cache_bytes`, `head_cache_rows`,
+  `head_cache_evicted`, and `index_reads` (directory reads made for the seat
+  lookups: one call each, whatever the store holds).
+- **Witnesses:** `tests/scan_index.rs` (every selector and every head, on
+  sqlite and, where `CIRIS_PERSIST_TEST_PG_URL` is set, postgres, equal to
+  the scan's own answer; every lookup equal to the 62.5.3 walk; the same rows
+  looked at and reads made in stores of 20 and 400 noise rows),
+  `tests/kept_memory.rs` (a counting allocator: what an admitted row leaves
+  in the kept state does not grow between stores of 200 and 800 rows, and a
+  seat reading builds and holds no scan), `tests/scan_columns_backfill.rs`
+  (a store of V308 rows gets the same answers after the open).
+
+- **Review fixes (the independent review of the first cut):**
+  (1) the postgres backfill writes `index_v` and the attached-head name in
+  ONE transaction per batch (a crash between them could leave a row marked
+  read without its name for good); (2) a directory that keeps no generation
+  (the capsule proxy) answers one read door from ONE whole scan, built on
+  the door's first lookup (`held` and `held_in` open the door; `key_lane`
+  is a door of its own), never one whole-store read per lookup; (3) a name
+  walk (`Over`, `OverIn`, `Naming`, `Past`) follows only rows still held, on
+  both backends, as the scan which indexed held rows only did; (4) a
+  statement an older persist wrote after the open (`index_v = 0`) is read
+  for its columns, in a transaction, before an indexed read is served (one
+  partial-index probe per read; the backfill moves the generation, so kept
+  heads are read again); (5) a held statement that did not decode
+  (`index_v = 2`, found by a second partial index) refuses every indexed read
+  with `ask::rows::Error::Undecodable`, as the whole-store scan did, and so
+  one such statement refuses the seat lane until it is dealt with; (6) the
+  key lane is made from ONE generation: the token its state was made at is
+  checked when the run ends, the run is made again once over the newest
+  state if it moved, and is read from ONE whole-store scan if it moves
+  again (a write storm: no new outcome, a full read only then); (7) the attached-head role is `~attached_head_digest`, not
+  spelled by any `refs` member (V309 is not shipped); (8) witnesses in
+  `tests/scan_index_review.rs`: more than 400 seeds, a row voiced by two
+  signers, a cycle (written raw: no signed row can name its own
+  descendant), a purged row, a late old-writer row, an undecodable row, and
+  a no-generation directory (`FaultInjectingDirectory::without_generation`,
+  `calls_of`) counted in whole-store reads; and a postgres leg of
+  `tests/scan_columns_backfill.rs`.
+
+- **Gate bookkeeping the 62.6.1 tag was already red on** (a probe run of the
+  lib gates on the tag showed it), fixed because V309 needs the same rows:
+  `evidence/migration_checksums.tsv` pins V307, V308 and V309 (the hasher
+  is a SipHash-1-3 port that reproduces every earlier row); `ceg_generation`
+  and `ceg_changes` are in `EDITION_TWO_ADDITIONS`; `edition2_generation`,
+  `edition2_changed_since` and `backfill_scan_columns` are in
+  `SQLITE_CONN_CLASSES`. Two more reds the tag carried on postgres are
+  fixed, each rooted before it was changed: (1) I1954..I1957: V307 added a
+  function, `cirislens.ceg_generation_bump`, and the witness fixture that
+  builds an edition-1 store (run every migration, drop the edition-2 tables)
+  left it behind, so the guard counted one function in an edition-1 store.
+  The guard was right and is unchanged: a real store upgrading 62.5 to 62.6.x
+  has a V300+ history, is found as edition 2 before the guard runs, and is
+  never judged by it; a real edition-1 store has no V307. The fixture now
+  drops `EDITION_TWO_FUNCTIONS` with the tables, and I1957e witnesses that an
+  edition-1 store holding a function (even one of that name) is still refused
+  untouched. (2) I1950: its `func` catalog query listed V307's function on
+  the baseline side only; it now leaves `EDITION_TWO_FUNCTIONS` out, as the
+  table queries leave out the additions. The `cirislens_reader` grants diff
+  was the probe workflow's database, not a migration: the frozen catalog
+  records grants by the role `ciris`, the real lanes run postgres as
+  `ciris`, and the probe ran it as `postgres`.
+
+NOT done: the whole-scan callers listed above; moka-style expiry and
+frequency admission for the two caches (they are byte-budgeted and
+least-recently-used); `descendants` has no depth bound (a row is visited once,
+so cycles end it) and answers the whole closure, however large; a node
+writing rows with an older persist against a shared postgres leaves them at
+`index_v = 0` until the next open fills them.
+
 ## [62.6.1] - 2026-12-10
 
 **The kept state no longer copies the whole store per change, and keeps two

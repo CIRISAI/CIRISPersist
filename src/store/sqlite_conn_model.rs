@@ -444,6 +444,15 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("edition2_rows_addressed_to", ConnClass::Read),
     ("edition2_rows_of_family", ConnClass::Read),
     ("edition2_rows_at_address", ConnClass::Read),
+    // v62.5.0 (V307) and v62.5.1 (V308) — the generation token and its log;
+    // classified by v62.7.0 (the gate was red since).
+    ("edition2_generation", ConnClass::Read),
+    ("edition2_changed_since", ConnClass::Read),
+    // v62.7.0 (review) — a read that first reads a statement an older persist wrote
+    // after the open (`self.write(backfill_sqlite)`), so each is a `Write` body
+    // with a `self.read(..)` pre-check.
+    ("edition2_row_heads", ConnClass::Write),
+    ("edition2_rows_where", ConnClass::Write),
     ("edition2_objects", ConnClass::Read),
     ("edition2_voices", ConnClass::Read),
     // v62.0.0 (AU-fix1) — the first-held instant of a row.
@@ -568,6 +577,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ),
     ("backfill_trace_dedup_shard_keys", ConnClass::Write),
     ("backfill_revocation_subject_digests", ConnClass::Write),
+    // v62.7.0 (V309; CIRISPersist#1330) — the scan columns of rows held before.
+    ("backfill_scan_columns", ConnClass::Write),
     ("blackhole_list", ConnClass::Read),
     ("blackhole_prune_expired", ConnClass::Write),
     ("blackhole_record_hit", ConnClass::Write),
