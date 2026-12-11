@@ -177,6 +177,10 @@ async fn measure(n: u64) -> Measured {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_kept_state_does_not_grow_with_the_store() {
+    // One small store first, so that what the process allocates once (the
+    // runtime's, sqlite's statement caches, the first generation) is not
+    // charged to the 200-row store.
+    measure(50).await;
     let mut seen = Vec::new();
     for n in [200u64, 800] {
         let m = measure(n).await;
@@ -233,7 +237,7 @@ async fn the_kept_state_does_not_grow_with_the_store() {
     // 600 rows at the shared scan's spine alone would be 150 KB; at the deep
     // copy, over a megabyte.
     assert!(
-        grown.abs() <= 24 << 10,
+        grown.abs() <= 16 << 10,
         "the bytes the admitted rows leave grew by {grown} with the store"
     );
     // A reading after a change allocates the same in both stores.
