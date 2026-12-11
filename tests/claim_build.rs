@@ -389,8 +389,8 @@ async fn claim(w: &World, cites: &[RowId]) -> RowId {
 
 /// The holders' counted withdrawal of the grant; its row.
 async fn revoke_grant(w: &World) -> RowId {
-    let d =
-        claim_withdraw(&holder_pen(1), &w.grant_statement, None, w.at()).expect("withdraw draft");
+    let d = claim_withdraw(&holder_pen(1), &w.grant_statement, Some(&w.bundle), w.at())
+        .expect("withdraw draft");
     let d = amend(&d, &holder_pen(1), None, &["author"], Vec::new(), &[], None);
     let g1 = holder_sign(1, &d);
     let g2 = holder_sign(2, &further_voice(&g1, &holder_pen(2)).expect("voice"));
