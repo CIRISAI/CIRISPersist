@@ -1,0 +1,155 @@
+name: audience parity probe
+
+# Probe branch of the audience parity witness (CIRISPersist#1330). Builds
+# tests/audience_parity.rs on the 62.6.1 tag (the answers of the old code) and
+# on this tree (the indexed reads, and the scan beside them), and compares.
+# Not for main.
+
+on:
+  push:
+    branches:
+      - 'probe-owed-parity'
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: parity-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: '10'
+  CARGO_HTTP_MULTIPLEXING: 'false'
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+
+jobs:
+  base:
+    name: answers of the 62.6.1 tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ciris
+          POSTGRES_PASSWORD: ciris
+          POSTGRES_DB: ciris_persist_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ciris" --health-interval 5s --health-timeout 5s
+          --health-retries 10
+    env:
+      CIRIS_PERSIST_TEST_PG_URL: postgres://ciris:ciris@localhost:5432/ciris_persist_test
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: v62.6.1
+      - uses: actions/checkout@v6
+        with:
+          path: parity
+      - name: The witness, on the tag
+        run: cp parity/tests/audience_parity.rs tests/audience_parity.rs
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                      /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost 2>/dev/null || true
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: ./.github/actions/ciriscache
+        with:
+          plat: linux-x86_64
+      - name: Run
+        run: |
+          ulimit -v 12000000
+          PARITY_OUT="$PWD/base.json" RUST_MIN_STACK=67108864 timeout 2400 \
+            cargo test --features sqlite,postgres,test-anchor --test audience_parity \
+            -- --nocapture --test-threads=1 2>&1 | grep -vE "^\s+(Compiling|Running)" | tail -80
+          test -s base.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: base
+          path: base.json
+
+  head:
+    name: answers of this tree, indexed and scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ciris
+          POSTGRES_PASSWORD: ciris
+          POSTGRES_DB: ciris_persist_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ciris" --health-interval 5s --health-timeout 5s
+          --health-retries 10
+    env:
+      CIRIS_PERSIST_TEST_PG_URL: postgres://ciris:ciris@localhost:5432/ciris_persist_test
+    steps:
+      - uses: actions/checkout@v6
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                      /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost 2>/dev/null || true
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: ./.github/actions/ciriscache
+        with:
+          plat: linux-x86_64
+      - name: Run
+        run: |
+          ulimit -v 12000000
+          RUSTFLAGS="--cfg parity_b" PARITY_OUT="$PWD/head.json" RUST_MIN_STACK=67108864 timeout 2400 \
+            cargo test --features sqlite,postgres,test-anchor --test audience_parity \
+            -- --nocapture --test-threads=1 > head.log 2>&1
+          rc=$?
+          grep -E "PARITY|panicked|test result" head.log | cut -c1-400 | head -150
+          test -s head.json || exit 1
+          if [ $rc -eq 0 ]; then
+            RUST_MIN_STACK=67108864 timeout 1800 cargo test --features sqlite,test-anchor --test scan_index_review -- --nocapture --test-threads=1 2>&1 | grep -E "panicked|test result|assert" | head -20
+            test ${PIPESTATUS[0]} -eq 0
+            rc=$?
+          fi
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: head
+          path: head.json
+
+  compare:
+    name: the old answers against the new
+    needs: [base, head]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Compare
+        run: |
+          python3 - <<'PY'
+          import json, collections
+          base = json.load(open("base/base.json"))
+          head = json.load(open("head/head.json"))
+          bad = 0
+          for backend in base:
+              for rnd in base[backend]:
+                  b, h = base[backend][rnd], head.get(backend, {}).get(rnd, {})
+                  fam = collections.Counter()
+                  shown = 0
+                  for k in sorted(set(b) | set(h)):
+                      if b.get(k) != h.get(k):
+                          fam[k.split("/")[0]] += 1
+                          bad += 1
+                          if shown < 40:
+                              print(f"DIFF {backend} {rnd} {k}\n   62.6.1: {b.get(k)}\n   62.7.0: {h.get(k)}")
+                              shown += 1
+                  print(f"== {backend} {rnd}: {len(b)} answers, differing by kind: {dict(fam)}")
+          print("TOTAL DIFFERENCES:", bad)
+          raise SystemExit(1 if bad else 0)
+          PY
