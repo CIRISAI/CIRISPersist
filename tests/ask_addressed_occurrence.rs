@@ -1433,7 +1433,7 @@ async fn a_later_invitee_device_is_owed_the_seal(dsn: &str) {
             head: &founding.0,
             role: None,
             asserted_at_ms: 1_200,
-            expires_at_ms: 9_000_000,
+            expires_at_ms: 4_000_000_000_000,
             voice: RoomVoice::Public,
         },
     )
@@ -1562,7 +1562,7 @@ async fn join_room(
             head: &head.0,
             role: None,
             asserted_at_ms: at,
-            expires_at_ms: 9_000_000,
+            expires_at_ms: 4_000_000_000_000,
             voice: RoomVoice::Public,
         },
     )
@@ -1644,6 +1644,7 @@ async fn grant_epoch(
 /// every room key it has not reached; a key of a member that HOLDS the mint
 /// owes it to that member's own later keys only, never to another member.
 async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
+    use ciris_persist::ask::key_grants::HOLDER_MAY_FORWARD as FWD;
     use ciris_persist::ask::owed::OwedAct;
     let a = person(dsn, "user").await;
     let b = person(dsn, "user").await;
@@ -1719,23 +1720,28 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
     )
     .await;
     let rb = owed("D joined (B)", &b).await;
-    assert_eq!(rb.owed.len(), 1, "only D, not C: {rb:?}");
-    match &rb.owed[0].act {
-        OwedAct::EpochGrant { to, .. } => {
-            assert_eq!((&to.voice, &to.key), (&b.pen.iss, &d.pen.iss));
+    if FWD {
+        assert_eq!(rb.owed.len(), 1, "only D, not C: {rb:?}");
+        match &rb.owed[0].act {
+            OwedAct::EpochGrant { to, .. } => {
+                assert_eq!((&to.voice, &to.key), (&b.pen.iss, &d.pen.iss));
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
+        assert_eq!(rb.owed[0].signer, b.pen.iss, "the voice signs it");
+        assert!(
+            !rb.owed[0].cites.is_empty(),
+            "the held grant rows are cited, so a host sees a key it holds"
+        );
+    } else {
+        assert!(rb.owed.is_empty(), "the holder arm is off: {rb:?}");
     }
-    assert_eq!(rb.owed[0].signer, b.pen.iss, "the voice signs it");
-    assert!(
-        !rb.owed[0].cites.is_empty(),
-        "the held grant rows are cited, so a host sees a key it holds"
-    );
     let ra = owed("D joined (A)", &a).await;
     assert_eq!(ra.owed.len(), 2, "C and D: {ra:?}");
 
     // B forwards to D, A reaches C: nothing is owed.
-    grant_epoch(&store, &b, &a, &group, &d.pen.iss, &wid_b, 1).await;
+    let forwarder = if FWD { &b } else { &a };
+    grant_epoch(&store, forwarder, &a, &group, &d.pen.iss, &wid_b, 1).await;
     grant_epoch(&store, &a, &a, &group, &c.pen.iss, &wid_c, 1).await;
     for who in [&a, &b] {
         let r = owed("all reached", who).await;
@@ -1857,7 +1863,7 @@ async fn private_world(dsn: &str) -> PrivateWorld {
             head: &founding.0,
             role: None,
             asserted_at_ms: 1_200,
-            expires_at_ms: 9_000_000,
+            expires_at_ms: 4_000_000_000_000,
             voice: RoomVoice::Private(&head_a.0),
         },
     )
@@ -2108,6 +2114,7 @@ async fn private_grant(w: &PrivateWorld, by: &Person, key: &str, voice_head: &Ro
 /// further room key; the voice that holds the mint forwards it to its own
 /// further key, signed by the voice, citing the held grant to its live key.
 async fn a_private_voices_further_key_is_owed_the_epoch_grant(dsn: &str) {
+    use ciris_persist::ask::key_grants::HOLDER_MAY_FORWARD as FWD;
     use ciris_persist::ask::owed::OwedAct;
     let w = private_world(dsn).await;
     private_grant(&w, &w.ra, &w.ra.pen.iss, &w.head_a).await;
@@ -2138,20 +2145,23 @@ async fn a_private_voices_further_key_is_owed_the_epoch_grant(dsn: &str) {
     let r = owed("further key (minter)", &w.ra, vec![w.ra.pen.iss.clone()]).await;
     assert_eq!(epoch(&r), 1, "{r:?}");
     assert_eq!(r.owed[0].signer, w.ra.pen.iss, "the minter signs");
-    let r = owed("further key (voice)", &w.pb, vec![w.rb.pen.iss.clone()]).await;
-    assert_eq!(epoch(&r), 1, "{r:?}");
-    match &r.owed[0].act {
-        OwedAct::EpochGrant { to, .. } => {
-            assert_eq!((&to.voice, &to.key), (&w.rb.pen.iss, &w.rb2.pen.iss));
+    if FWD {
+        let r = owed("further key (voice)", &w.pb, vec![w.rb.pen.iss.clone()]).await;
+        assert_eq!(epoch(&r), 1, "{r:?}");
+        match &r.owed[0].act {
+            OwedAct::EpochGrant { to, .. } => {
+                assert_eq!((&to.voice, &to.key), (&w.rb.pen.iss, &w.rb2.pen.iss));
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
+        assert_eq!(r.owed[0].signer, w.rb.pen.iss, "the voice signs");
+        assert_eq!(r.owed[0].cites.len(), 1, "the grant to the live key: {r:?}");
     }
-    assert_eq!(r.owed[0].signer, w.rb.pen.iss, "the voice signs");
-    assert_eq!(r.owed[0].cites.len(), 1, "the grant to the live key: {r:?}");
     let r = owed("no voices passed", &w.pb, Vec::new()).await;
     assert_eq!(epoch(&r), 0, "a voice not passed owes nothing: {r:?}");
 
-    private_grant(&w, &w.rb, &w.rb2.pen.iss, &w.head_b).await;
+    let forwarder = if FWD { &w.rb } else { &w.ra };
+    private_grant(&w, forwarder, &w.rb2.pen.iss, &w.head_b).await;
     let r = owed("forwarded", &w.pb, vec![w.rb.pen.iss.clone()]).await;
     assert_eq!(epoch(&r), 0, "{r:?}");
     let r = owed("forwarded (minter)", &w.ra, vec![w.ra.pen.iss.clone()]).await;
