@@ -69,7 +69,7 @@ fn info(what: &str) {
     let _ = writeln!(std::io::stderr(), "test info {what} ... ok");
 }
 
-async fn one(iter: u64) -> Result<(), String> {
+async fn one(iter: u64, spin: Option<usize>) -> Result<(), String> {
     let mut rng = Lcg(iter.wrapping_mul(0x9E3779B97F4A7C15) ^ 0xC15);
     let home = tempfile::tempdir().expect("home");
     let dsn = format!("sqlite:///{}", home.path().join("node.db").display());
@@ -121,6 +121,35 @@ async fn one(iter: u64) -> Result<(), String> {
     let dir = main.federation_directory();
     let binding_row: Arc<std::sync::Mutex<Option<RowId>>> = Arc::default();
     let mut readers = Vec::new();
+    // The starved variant: busy OS threads for the whole iteration, and one
+    // reader that holds an old generation's kept state across a sleep.
+    let spinning = Arc::new(AtomicBool::new(true));
+    let mut spinners = Vec::new();
+    for _ in 0..spin.unwrap_or(0) {
+        let flag = spinning.clone();
+        spinners.push(std::thread::spawn(move || {
+            let mut x = 1u64;
+            while flag.load(Ordering::Relaxed) {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+        }));
+    }
+    if spin.is_some() {
+        let (dir, stop, n_iss) = (dir.clone(), stop.clone(), n_iss.clone());
+        let mut jit = Lcg(iter ^ 0x51_0E);
+        readers.push(tokio::spawn(async move {
+            while !stop.load(Ordering::Relaxed) {
+                let ms = 1 + jit.next() % 20;
+                ciris_persist::ask::rows::held(dir.as_ref(), async {
+                    let _ = accord_owner_of(dir.as_ref(), &n_iss).await;
+                    std::thread::sleep(Duration::from_millis(ms));
+                    let _ = accord_owner_of(dir.as_ref(), &n_iss).await;
+                })
+                .await;
+                tokio::task::yield_now().await;
+            }
+        }));
+    }
     for lane in 0..4u8 {
         let (dir, stop, n_iss, row) = (
             dir.clone(),
@@ -224,6 +253,38 @@ async fn one(iter: u64) -> Result<(), String> {
         let d_record = d_engine.sign_draft(&rec).await.map_err(|e| format!("{e:?}"))?;
         let d_out = main.put_edition2_statement(&d_record, None).await;
         let d_rec_row = RowId::of_statement(&d_record).ok_or("row id")?;
+        if spin.is_some() {
+            // More generations while slow readers hold older ones.
+            let head0 = RowId::of_statement(&p_record).ok_or("row id")?;
+            let xw = vec![7u8; 1216];
+            for k in 0..20u64 {
+                let extra = occurrence(
+                    &p_pen,
+                    &Occurrence {
+                        kind: OccurrenceKind::DeviceUnderPerson { bound_key_types: &["user"] },
+                        identity_key_id: &p_iss,
+                        occurrence_key_id: &d_iss,
+                        device_class: "watch",
+                        asserted_at_ms: now_ms + 100 + k,
+                        valid_until_ms: None,
+                        hardware_attestation: None,
+                        encryption_pubkeys: None,
+                        transport: None,
+                        dial_hints: &[],
+                        head: &head0.0,
+                        further_heads: &[],
+                        cites: &[d_rec_row.0],
+                        room_binding_xwing_pubkey: Some(&xw),
+                        for_key_id: None,
+                        at: BindingScope::SelfScope,
+                    },
+                )
+                .map_err(|e| format!("spread draft: {e:?}"))?;
+                let st = main.sign_draft(&extra).await.map_err(|e| format!("{e:?}"))?;
+                let _ = main.put_edition2_statement(&st, None).await;
+                rng.pause(2).await;
+            }
+        }
         rng.pause(20).await;
         // 6. the person's device occurrence, citing the device record.
         let head = RowId::of_statement(&p_record).ok_or("row id")?;
@@ -346,27 +407,25 @@ async fn one(iter: u64) -> Result<(), String> {
     .await;
 
     stop.store(true, Ordering::Relaxed);
+    spinning.store(false, Ordering::Relaxed);
     for r in readers {
         let _ = r.await;
+    }
+    for t in spinners {
+        let _ = t.join();
     }
     result
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_owner_of_a_node_does_not_flip_with_the_split_home_writes() {
-    let n: u64 = std::env::var("FLIP_ITERATIONS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(ITERATIONS);
+async fn run(n: u64, spin: Option<usize>) {
     let mut failures = Vec::new();
     for iter in 0..n {
-        if let Err(e) = one(iter).await {
-            failures.push(format!("iteration {iter}: {e}"));
+        if let Err(e) = one(iter, spin).await {
+            failures.push(format!("iteration {iter} (spin {spin:?}): {e}"));
             break;
         }
     }
-    // One line: the probe's log filter keeps the panic's first line, and
-    // lines holding "assert" or "FAILED".
+    // One line: the probe's log filter keeps lines holding "panicked".
     let report = failures.join(" ## ").replace('\n', " ## ");
     if !failures.is_empty() {
         println!("panicked| {report}");
@@ -375,4 +434,33 @@ async fn the_owner_of_a_node_does_not_flip_with_the_split_home_writes() {
         failures.is_empty(),
         "assert| stopped at the first failure ({n} asked): {report}"
     );
+}
+
+fn count(var: &str, default: u64) -> u64 {
+    std::env::var(var)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default)
+}
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(2, usize::from)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owner_of_a_node_does_not_flip_with_the_split_home_writes() {
+    run(count("FLIP_ITERATIONS", ITERATIONS), None).await;
+}
+
+/// Two workers, busy threads at twice the cores, a reader that sleeps inside
+/// a held read door, and twenty more writes across the device window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn starved_2x_the_owner_of_a_node_does_not_flip() {
+    run(count("FLIP_STARVED_ITERATIONS", 500), Some(2 * cores())).await;
+}
+
+/// The same with eight times the cores.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn starved_8x_the_owner_of_a_node_does_not_flip() {
+    run(count("FLIP_STARVED_ITERATIONS", 500), Some(8 * cores())).await;
 }
