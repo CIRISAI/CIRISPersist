@@ -316,7 +316,7 @@ pub async fn placement_with_roster_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut p = match rows::load_row(dir, row).await? {
+    let mut p = match rows::load_row_as_stored(dir, row).await? {
         Loaded::Row(p) => *p,
         Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
             return Err(AudienceError::Waiting { lacks: vec![*row] })

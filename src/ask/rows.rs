@@ -2423,3 +2423,84 @@ impl RowSet {
         h.finalize().into()
     }
 }
+
+/// **Load a row as it is stored**, with no proof asked of any statement: the
+/// loader of 62.7.0. For CARRYING a statement to a peer (the serve doors
+/// answer "give peer P the bytes of row R"); never for a reading. A relay
+/// that lacks a signer's proof still carries the row to a peer that holds it;
+/// what the node itself concludes from the row is [`load_row`]'s.
+///
+/// # Errors
+/// As [`load_row`].
+pub async fn load_row_as_stored<D>(dir: &D, row_id: &RowId) -> Result<Loaded, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let held = dir.edition2_voices(row_id).await?;
+    if held.is_empty() {
+        return Ok(Loaded::Absent);
+    }
+    let mut voices = Vec::with_capacity(held.len());
+    let mut objects = 0usize;
+    for bytes in &held {
+        match kind_of(bytes) {
+            Kind::Unreadable => {
+                return Err(Error::Undecodable {
+                    row: *row_id,
+                    why: "not_cose_sign1",
+                })
+            }
+            Kind::Object => objects += 1,
+            Kind::Row => {
+                let v = decode_statement(bytes)
+                    .map_err(|why| Error::Undecodable { row: *row_id, why })?;
+                if v.row_id != *row_id {
+                    return Err(Error::Undecodable {
+                        row: *row_id,
+                        why: "held under another row's id, or its headers do not read",
+                    });
+                }
+                voices.push(v);
+            }
+        }
+    }
+    if objects > 0 && !voices.is_empty() {
+        return Err(Error::Undecodable {
+            row: *row_id,
+            why: "a row id also holds a non-row statement",
+        });
+    }
+    if voices.is_empty() {
+        let mut names = BTreeSet::new();
+        for b in &held {
+            names.extend(names_of_bytes(b).ok_or(Error::Undecodable {
+                row: *row_id,
+                why: "refs",
+            })?);
+        }
+        return Ok(Loaded::Object {
+            names,
+            statements: statement_ids(&held, row_id)?,
+        });
+    }
+    let first_held = if voices.len() == 1 {
+        vec![dir.edition2_first_held_us(row_id).await?]
+    } else {
+        vec![None; voices.len()]
+    };
+    Ok(match PRow::from_voices(&voices, &first_held) {
+        Ok(p) => Loaded::Row(Box::new(p)),
+        Err(error) => {
+            let mut names = BTreeSet::new();
+            for v in &voices {
+                names.extend(v.names.iter().map(|n| n.row));
+                names.extend(attached_digest(&v.payload));
+            }
+            Loaded::NotPresentable {
+                error,
+                names,
+                statements: voices.iter().map(|v| v.statement_id).collect(),
+            }
+        }
+    })
+}
