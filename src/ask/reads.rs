@@ -160,6 +160,22 @@ where
     }
 }
 
+/// [`presented`] for a row whose id came from an index or from "rows naming
+/// X" (not asked by id): a held row with no proven statement is skipped, as
+/// if it were not held (`None`); every other answer is [`presented`]'s.
+async fn presented_if_proven<D>(
+    dir: &D,
+    id: &RowId,
+) -> Result<Option<crate::present::PRow>, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if matches!(load_row(dir, id).await?, Loaded::Unproven { .. }) {
+        return Ok(None);
+    }
+    presented(dir, id).await.map(Some)
+}
+
 /// The held rows naming `route`'s row as `refs.target`, split by what
 /// [`route_change`] reads them as.
 async fn changes_naming<D>(dir: &D, row: &RowId) -> Result<(Vec<RowId>, Vec<RowId>), ReadError>
@@ -178,7 +194,10 @@ where
         if !is_occurrence_row(dir, &n).await? {
             continue;
         }
-        match route_change(&presented(dir, &n).await?) {
+        let Some(change) = presented_if_proven(dir, &n).await? else {
+            continue;
+        };
+        match route_change(&change) {
             Some(RouteChange::Superseded { previous, .. }) if previous == *row => {
                 replaced_by.push(n);
             }
@@ -219,7 +238,9 @@ where
 {
     let mut out = Vec::new();
     for id in rows::rows_about_in_family(dir, OCCURRENCE_FAMILY, node_key).await? {
-        let row = presented(dir, &id).await?;
+        let Some(row) = presented_if_proven(dir, &id).await? else {
+            continue;
+        };
         if let Some(route) = route_of(&row).map_err(|e| ReadError::Route(id, e))? {
             out.push(held_route(dir, id, route).await?);
         }
@@ -480,7 +501,9 @@ where
         {
             continue;
         }
-        let row = presented(dir, &id).await?;
+        let Some(row) = presented_if_proven(dir, &id).await? else {
+            continue;
+        };
         let pr = PRoute::new(row, ctx.now_ms, ctx.concluding.contains(&id))
             .map_err(|e| ReadError::Route(id, e))?;
         if pr.route().is_some() {
@@ -1025,13 +1048,18 @@ where
         .into_iter()
         .collect();
     for n in named {
-        let Some(bytes) = dir.edition2_voices(&n).await?.into_iter().next() else {
-            continue;
-        };
-        let w = decode_statement(&bytes).map_err(|why| undecodable(n, why))?;
-        if w.family == family && w.row_type == crate::federation::types::attestation_type::WITHDRAWS
-        {
-            withdrawn_by.push(n);
+        // v62.8.0 — a withdrawal counts when SOME statement of its row is a
+        // proven voice; an unproven statement of it is no withdrawal.
+        let state = rows::proof_state(dir).await;
+        for bytes in dir.edition2_voices(&n).await? {
+            let w = decode_statement(&bytes).map_err(|why| undecodable(n, why))?;
+            if w.family == family
+                && w.row_type == crate::federation::types::attestation_type::WITHDRAWS
+                && crate::ask::voice_gate::is_proven(dir, state.as_deref(), &w).await?
+            {
+                withdrawn_by.push(n);
+                break;
+            }
         }
     }
     Ok(HeldLocationProof {
@@ -1070,14 +1098,20 @@ where
 {
     let family = location_proof_family();
     let mut rows: BTreeMap<RowId, crate::federation::edition2::door::AdmittedRow> = BTreeMap::new();
+    let state = rows::proof_state(dir).await;
     for b in dir.edition2_statements_about(&family, subject).await? {
         let a = decode_statement(&b).map_err(|why| ReadError::Undecodable {
             row: None,
             statement: None,
             why,
         })?;
-        if a.row_type == crate::federation::types::attestation_type::SCORES {
-            rows.entry(a.row_id).or_insert(a);
+        // v62.8.0 — a statement counts only when its voice is proven; the
+        // `statement` returned is a proven one.
+        if a.row_type == crate::federation::types::attestation_type::SCORES
+            && !rows.contains_key(&a.row_id)
+            && crate::ask::voice_gate::is_proven(dir, state.as_deref(), &a).await?
+        {
+            rows.insert(a.row_id, a);
         }
     }
     let mut out = Vec::with_capacity(rows.len());
@@ -1093,7 +1127,9 @@ where
 /// which the store clamps) and keeps the rows of the location-proof family.
 /// A row appears at most once per page; a row held as several statements may
 /// appear on more than one page, so a caller treats a repeated row id as
-/// idempotent.
+/// idempotent. A statement whose voice is not proven is passed over (the
+/// cursor still advances past it): one proven later is found by
+/// [`location_proofs_of`], not by this feed.
 ///
 /// # Errors
 /// [`ReadError`].
@@ -1113,6 +1149,7 @@ where
         next: page.last().map(|s| s.cursor),
     };
     let mut seen: BTreeSet<RowId> = BTreeSet::new();
+    let state = rows::proof_state(dir).await;
     for s in page {
         if RowId::of_statement(&s.bytes).is_none() {
             continue;
@@ -1122,9 +1159,15 @@ where
             statement: Some(s.cursor.statement_id),
             why,
         })?;
-        if a.family != family || !seen.insert(a.row_id) {
+        if a.family != family || seen.contains(&a.row_id) {
             continue;
         }
+        // An unproven statement is passed over (the cursor still advances):
+        // one proven later is found by `location_proofs_of`, not by the feed.
+        if !crate::ask::voice_gate::is_proven(dir, state.as_deref(), &a).await? {
+            continue;
+        }
+        seen.insert(a.row_id);
         if a.row_type == crate::federation::types::attestation_type::WITHDRAWS {
             if let Some(n) = a.names.iter().find(|n| n.role == "target") {
                 out.withdrawals.push((a.row_id, n.row));
