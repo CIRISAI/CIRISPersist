@@ -41,7 +41,9 @@ which 62.7.0 concluded, now concludes nothing.
   (`content_grants::sealed_slot`): a concluding row of the same wrap is looked
   up by the voice's index and stamped, and the slot is filled; where none is
   held the slot is not filled, the walk replaces it and a read serves
-  nothing. The `'__persist_self__'` sentinel is always filled.
+  nothing. The `'__persist_self__'` sentinel is always filled, and so is a
+  slot the node's own walk wrote (`grant_row` `walk`: it made the wrap from
+  the DEK it holds, so it is the sealer, with or without a row to emit).
 - **The holder's forward** (`key_grants::HOLDER_MAY_FORWARD`, `false`): a
   member who holds an epoch wraps it to another key of its own voice. The
   forward concludes when its own causal past (`rows::past`) holds a grant of

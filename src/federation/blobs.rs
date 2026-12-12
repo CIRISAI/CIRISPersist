@@ -2469,8 +2469,9 @@ pub trait BlobStorage: Send + Sync {
 
     /// The slot for `(at_rest_sha256, recipient_key_id)` set to this wrap,
     /// whatever it held (an upsert), and `grant_row` (the hex id of the
-    /// concluding `key_grant` row the wrap came from; `None` where the writer
-    /// holds no such row yet, which the next read confirms lazily).
+    /// concluding `key_grant` row the wrap came from, or `"walk"` for a wrap
+    /// this node made from a DEK it holds; `None` where the writer cannot
+    /// say, which the next read confirms lazily).
     fn replace_at_rest_grant(
         &self,
         at_rest_sha256: &[u8; 32],

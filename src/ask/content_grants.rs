@@ -294,6 +294,10 @@ where
         .is_some())
 }
 
+/// The `grant_row` of a slot this node's own walk wrote from the DEK it
+/// holds (no row id: the node is the sealer by construction).
+pub const WALK_WRITTEN: &str = "walk";
+
 /// The `at_rest_sha256` of a content grant payload.
 fn content_sha(payload: &Value) -> Option<[u8; 32]> {
     let sha = match payload.get_text("at_rest_sha256") {
@@ -401,15 +405,17 @@ where
             .map_err(at_rest)?;
         // The slot is replaced, not kept: a wrap no concluding row stands
         // behind (one a node projected before the signer was read) must not
-        // stand between the recipient and the owner's grant. The row this
-        // walk emits is the slot's provenance, confirmed on the next read.
+        // stand between the recipient and the owner's grant. This node made
+        // the wrap from the DEK it holds, so it is the sealer: the slot says
+        // so ([`WALK_WRITTEN`]), whether or not a row can be emitted for it
+        // (a family whose roster head the Kernel does not answer has none).
         dir.replace_at_rest_grant(
             address,
             &r.to.key,
             arc::WRAP_ALGORITHM_V2,
             &wrap,
             cohort.scope(),
-            None,
+            Some(WALK_WRITTEN),
         )
         .await?;
         report.granted.push(NewGrant {
