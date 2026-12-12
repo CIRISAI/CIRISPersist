@@ -1,0 +1,285 @@
+//! One process, one SQLite store, two engines over it (the main engine and
+//! the split home's node engine). The node registers its key, the person's
+//! self record and an owner binding of the node (both voices) are put, then a
+//! device key record and a device occurrence follow ms apart, while reader
+//! tasks loop `owner_of(node)` and an audience read on the main engine's
+//! directory. After the writes, the node's owner must read as the person for
+//! a couple of seconds. Repeated on a fresh store each iteration with
+//! per-iteration deterministic jitter between the writes.
+
+#![cfg(feature = "sqlite")]
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::accord_root::owner_of as accord_owner_of;
+use ciris_persist::ask::audience::{placement_of, AudienceContext};
+use ciris_persist::ask::produce::{
+    further_voice, key_record, occurrence, owner_binding, BindingScope, KeyRecord, Occurrence,
+    OccurrenceKind, Pen,
+};
+use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ed25519_dalek::SigningKey;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const ITERATIONS: u64 = 200;
+
+fn seed_of(iter: u64, role: u8) -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..8].copy_from_slice(&iter.to_le_bytes());
+    b[8] = role;
+    b[9..25].copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[..16]);
+    b
+}
+
+fn signer_of(seed: [u8; 32]) -> Arc<LocalSigner> {
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "flip").unwrap();
+    Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&seed),
+        format!("flip-{}", hex::encode(&seed[..4])),
+        Some(Arc::new(mldsa)),
+        Some("flip".into()),
+    ))
+}
+
+/// A tiny deterministic generator for the jitter.
+struct Lcg(u64);
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+    async fn pause(&mut self, max_ms: u64) {
+        let us = self.next() % (max_ms * 1000 + 1);
+        tokio::time::sleep(Duration::from_micros(us)).await;
+    }
+}
+
+async fn one(iter: u64) -> Result<(), String> {
+    let mut rng = Lcg(iter.wrapping_mul(0x9E3779B97F4A7C15) ^ 0xC15);
+    let home = tempfile::tempdir().expect("home");
+    let dsn = format!("sqlite:///{}", home.path().join("node.db").display());
+
+    let p_signer = signer_of(seed_of(iter, 1));
+    let n_signer = signer_of(seed_of(iter, 2));
+    let d_signer = signer_of(seed_of(iter, 3));
+    let main = Engine::with_signer_pre_genesis(p_signer.clone(), &dsn)
+        .await
+        .map_err(|e| format!("main engine: {e:?}"))?;
+    let node = main
+        .try_split_node_engine(n_signer.clone())
+        .map_err(|e| format!("split node engine: {e:?}"))?;
+    // The device signs in a store of its own (as the other tests' devices do).
+    let d_engine = Engine::with_signer_pre_genesis(d_signer.clone(), "sqlite::memory:")
+        .await
+        .map_err(|e| format!("device engine: {e:?}"))?;
+
+    let (p_kid, p_iss) = signer_identity(&p_signer)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let (n_kid, n_iss) = signer_identity(&n_signer)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let (d_kid, d_iss) = signer_identity(&d_signer)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let p_pen = Pen {
+        kid: p_kid,
+        iss: p_iss.clone(),
+    };
+    let n_pen = Pen {
+        kid: n_kid,
+        iss: n_iss.clone(),
+    };
+    let _d_pen = Pen {
+        kid: d_kid,
+        iss: d_iss.clone(),
+    };
+    let p_key = composite_public_key(&p_signer)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let d_key = composite_public_key(&d_signer)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+
+    // Readers, from the first write on.
+    let stop = Arc::new(AtomicBool::new(false));
+    let dir = main.federation_directory();
+    let binding_row: Arc<std::sync::Mutex<Option<RowId>>> = Arc::default();
+    let mut readers = Vec::new();
+    for lane in 0..2u8 {
+        let (dir, stop, n_iss, row) = (
+            dir.clone(),
+            stop.clone(),
+            n_iss.clone(),
+            binding_row.clone(),
+        );
+        readers.push(tokio::spawn(async move {
+            while !stop.load(Ordering::Relaxed) {
+                if lane == 0 {
+                    let _ = accord_owner_of(dir.as_ref(), &n_iss).await;
+                } else {
+                    let _ = AudienceContext::load(dir.as_ref()).await;
+                    let r = *row.lock().unwrap();
+                    if let Some(r) = r {
+                        let _ = placement_of(dir.as_ref(), &r).await;
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        }));
+    }
+
+    let result = async {
+        // 1. the node registers its key.
+        let until = chrono::Utc::now() + chrono::Duration::days(365);
+        node.register_self_federation_key("node", Some(until), None)
+            .await
+            .map_err(|e| format!("register node: {e:?}"))?;
+        rng.pause(3).await;
+        // 2. the person's self record.
+        let rec: Draft = key_record_draft(&p_key, &["user"], 0, None, None)
+            .map_err(|e| format!("{e:?}"))?;
+        let p_record = main.sign_draft(&rec).await.map_err(|e| format!("{e:?}"))?;
+        main.put_edition2_statement(&p_record, None)
+            .await
+            .map_err(|e| format!("put person record: {e:?}"))?;
+        // 3. the owner binding, both voices.
+        let bd = owner_binding(
+            &p_pen,
+            &n_iss,
+            &["infra:serve".to_owned()],
+            &BindingScope::Federation,
+            500,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let by_p = main.sign_draft(&bd).await.map_err(|e| format!("{e:?}"))?;
+        let by_n = node
+            .sign_draft(&further_voice(&by_p, &n_pen).map_err(|e| format!("{e:?}"))?)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        main.put_edition2_statement(&by_p, None)
+            .await
+            .map_err(|e| format!("put binding: {e:?}"))?;
+        node.put_edition2_statement(&by_n, None)
+            .await
+            .map_err(|e| format!("put node voice: {e:?}"))?;
+        let brow = RowId::of_statement(&by_p).ok_or("row id")?;
+        *binding_row.lock().unwrap() = Some(brow);
+        // 4. read at once.
+        match main.owner_of(&n_iss).await {
+            Ok(Some(o)) if o == p_iss => {}
+            other => return Err(format!("owner_of right after the binding: {other:?}")),
+        }
+        rng.pause(15).await;
+        // 5. the device key record (issuer = the person, signed by the device).
+        let rec = key_record(&KeyRecord {
+            key: &d_key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&p_iss),
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        let d_record = d_engine.sign_draft(&rec).await.map_err(|e| format!("{e:?}"))?;
+        let d_out = main.put_edition2_statement(&d_record, None).await;
+        let d_rec_row = RowId::of_statement(&d_record).ok_or("row id")?;
+        rng.pause(20).await;
+        // 6. the person's device occurrence, citing the device record.
+        let head = RowId::of_statement(&p_record).ok_or("row id")?;
+        let xwing = vec![7u8; 1216];
+        let occ = occurrence(
+            &p_pen,
+            &Occurrence {
+                kind: OccurrenceKind::DeviceUnderPerson { bound_key_types: &["user"] },
+                identity_key_id: &p_iss,
+                occurrence_key_id: &d_iss,
+                device_class: "phone",
+                asserted_at_ms: 3_000,
+                valid_until_ms: None,
+                hardware_attestation: None,
+                encryption_pubkeys: None,
+                transport: None,
+                dial_hints: &[],
+                head: &head.0,
+                further_heads: &[],
+                cites: &[d_rec_row.0],
+                room_binding_xwing_pubkey: Some(&xwing),
+                for_key_id: None,
+                at: BindingScope::SelfScope,
+            },
+        )
+        .map_err(|e| format!("occurrence draft: {e:?}"))?;
+        let occ_st = main.sign_draft(&occ).await.map_err(|e| format!("{e:?}"))?;
+        let occ_out = main.put_edition2_statement(&occ_st, None).await;
+        let occ_row = RowId::of_statement(&occ_st).ok_or("row id")?;
+        println!("iter {iter}: device record door {d_out:?}; occurrence door {occ_out:?}");
+        // 7. owner_of must hold as the person for ~2 s.
+        let t = Instant::now();
+        let mut reads = 0u32;
+        while t.elapsed() < Duration::from_secs(2) {
+            let now = main.owner_of(&n_iss).await;
+            let via = accord_owner_of(dir.as_ref(), &n_iss).await.map(|r| r.owner);
+            reads += 1;
+            let ok = matches!(&now, Ok(Some(o)) if *o == p_iss)
+                && matches!(&via, Ok(Some(o)) if *o == p_iss);
+            if !ok {
+                let mut why = String::new();
+                for (label, row) in [
+                    ("binding", brow),
+                    ("device-record", d_rec_row),
+                    ("occurrence", occ_row),
+                ] {
+                    why += &format!(
+                        "\n  voice_readings[{label}]: {:?}\n  voice_gate::why[{label}]: {:?}",
+                        main.voice_readings(&row.0).await,
+                        ciris_persist::ask::voice_gate::why(dir.as_ref(), &row).await
+                    );
+                }
+                return Err(format!(
+                    "owner flipped after {reads} reads, {:?} into the window: engine.owner_of={now:?} accord_root={via:?}{why}",
+                    t.elapsed()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(())
+    }
+    .await;
+
+    stop.store(true, Ordering::Relaxed);
+    for r in readers {
+        let _ = r.await;
+    }
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owner_of_a_node_does_not_flip_with_the_split_home_writes() {
+    let n: u64 = std::env::var("FLIP_ITERATIONS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(ITERATIONS);
+    let mut failures = Vec::new();
+    for iter in 0..n {
+        if let Err(e) = one(iter).await {
+            println!("FLIP at iteration {iter}: {e}");
+            failures.push(format!("iteration {iter}: {e}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {n} iterations flipped:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
