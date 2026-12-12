@@ -3354,6 +3354,10 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         Some(self)
     }
 
+    fn manifest_blobs_surface(&self) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {
+        Some(self)
+    }
+
     fn edge_detection_surface(&self) -> Option<&dyn crate::derived::EdgeDetectionSink> {
         Some(self)
     }

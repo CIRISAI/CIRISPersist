@@ -480,17 +480,15 @@ async fn content_family(dsn: &str) {
     }
     let founders = [&a, &b, &c].map(|p| Founder {
         key: p.pen.iss.clone(),
-        role: None,
+        role: Some("founder".into()),
     });
-    let holder = [a.pen.iss.as_str()];
-    let duties: [(&str, &[&str]); 1] = [("founding", &holder)];
     let founded = found_room(
         &a.pen,
         &Founding {
             kind: GroupKind::Family,
             name: "kin",
             founders: &founders,
-            duty_holders: &duties,
+            duty_holders: &[],
             consensus_protocol: "majority",
             founded_at_ms: 1000,
             nonce: &fresh(),

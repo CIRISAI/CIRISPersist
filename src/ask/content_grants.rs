@@ -419,9 +419,11 @@ const UNCONFIRMED_FOR: std::time::Duration = std::time::Duration::from_secs(300)
 
 type Unconfirmed = ([u8; 32], String, String);
 
-fn unconfirmed_memo() -> &'static std::sync::Mutex<BTreeMap<Unconfirmed, std::time::Instant>> {
-    static M: std::sync::OnceLock<std::sync::Mutex<BTreeMap<Unconfirmed, std::time::Instant>>> =
-        std::sync::OnceLock::new();
+fn unconfirmed_memo(
+) -> &'static std::sync::Mutex<BTreeMap<Unconfirmed, crate::host::clock::Instant>> {
+    static M: std::sync::OnceLock<
+        std::sync::Mutex<BTreeMap<Unconfirmed, crate::host::clock::Instant>>,
+    > = std::sync::OnceLock::new();
     M.get_or_init(Default::default)
 }
 
@@ -438,7 +440,7 @@ fn remember_unconfirmed(k: Unconfirmed) {
         if m.len() >= 4096 {
             m.clear();
         }
-        m.insert(k, std::time::Instant::now());
+        m.insert(k, crate::host::clock::monotonic_now());
     }
 }
 
@@ -706,6 +708,13 @@ pub enum KeepSealed {
 /// own address, the recipient's grant recorded, and the DEK self-retained
 /// under this node's content master ([`crate::ask::disclosures`] reads it
 /// back like any sealed disclosure).
+///
+/// The slot is stamped [`OPENED_HERE`] only after every wrap opened its
+/// envelope (AEAD, digest as AAD) and the plain bytes hashed to the digest: a
+/// well-formed wrap of a WRONG DEK returns [`KeepSealed::NotOpened`] before
+/// anything is written, so no slot is filled. That is read from the code, not
+/// witnessed: a fixture needs a disclosure row, an audience and a content-KEM
+/// keypair, which is more than a small one (BELIEVED, not TESTED).
 ///
 /// # Errors
 /// [`GrantError`].

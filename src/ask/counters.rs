@@ -23,6 +23,8 @@ pub(crate) static CONTEXTS_SHARED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static STANDINGS_READ: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SEAT_GATHERS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCAN_ROWS_VISITED: AtomicU64 = AtomicU64::new(0);
+/// v62.8.0 — occurrence verdicts walked (not answered from the kept state).
+pub(crate) static OCCURRENCE_VERDICTS: AtomicU64 = AtomicU64::new(0);
 
 /// v62.6.1 (CIRISPersist#1330) — gauges: what is held now, not a count.
 pub(crate) static SCAN_ROWS: AtomicU64 = AtomicU64::new(0);
@@ -134,6 +136,10 @@ pub struct Counters {
     /// the rows it needs through the scan's indexes, so over one lookup this
     /// does not grow with the number of rows the store holds.
     pub scan_rows_visited: u64,
+    /// v62.8.0 — the standing walks made to judge an occurrence that cites
+    /// its build. One per occurrence while the kept state holds the verdict;
+    /// a second seat lookup of the same key adds none.
+    pub occurrence_verdicts: u64,
 }
 
 /// The counts so far in this process.
@@ -168,5 +174,6 @@ pub fn counters() -> Counters {
         standings_read: get(&STANDINGS_READ),
         seat_gathers: get(&SEAT_GATHERS),
         scan_rows_visited: get(&SCAN_ROWS_VISITED),
+        occurrence_verdicts: get(&OCCURRENCE_VERDICTS),
     }
 }

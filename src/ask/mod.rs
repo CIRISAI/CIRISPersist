@@ -34,6 +34,7 @@ pub mod audience;
 pub mod blobs;
 pub mod builds;
 pub mod chunks;
+pub mod claim_build;
 pub mod claims;
 pub mod concluded;
 pub mod consent;
