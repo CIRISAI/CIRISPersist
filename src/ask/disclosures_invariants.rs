@@ -1254,7 +1254,10 @@ where
 #[tokio::test(flavor = "multi_thread")]
 async fn i2610_sqlite_a_withdrawal_drops_what_its_familys_descent_names() {
     let p = person(0x96).await;
-    descent_body(p.engine.sqlite_backend().expect("sqlite").as_ref()).await;
+    Box::pin(descent_body(
+        p.engine.sqlite_backend().expect("sqlite").as_ref(),
+    ))
+    .await;
 }
 
 #[cfg(feature = "postgres")]
@@ -1267,7 +1270,10 @@ async fn i2610_postgres_a_withdrawal_drops_what_its_familys_descent_names() {
     let node = Engine::with_signer_pre_genesis(signer_of(0x97), &dsn)
         .await
         .expect("pg engine");
-    descent_body(node.postgres_backend().expect("postgres").as_ref()).await;
+    Box::pin(descent_body(
+        node.postgres_backend().expect("postgres").as_ref(),
+    ))
+    .await;
 }
 
 /// Found a public room (two founders: a two-signer row) on `node` and `b`'s

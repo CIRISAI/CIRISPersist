@@ -385,6 +385,7 @@ where
 }
 
 /// The differences of two measurements, by key.
+#[cfg(parity_b)]
 fn differences(
     a: &BTreeMap<String, String>,
     b: &BTreeMap<String, String>,
