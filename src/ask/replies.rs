@@ -141,14 +141,14 @@ async fn invitee_signed<D>(
     r: &PRow,
     anchor_ms: i64,
     waiting: &mut Vec<RowId>,
-) -> bool
+) -> Result<bool, PersonError>
 where
     D: FederationDirectory + ?Sized,
 {
     let mut history: Option<Vec<seats::Device>> = None;
     for v in &r.voices {
         if v.key == *invitee {
-            return true;
+            return Ok(true);
         }
         let mut theirs = matches!(
             seats::key_of_voice_at_row(dir, &v.key, invitee, id).await,
@@ -189,7 +189,7 @@ where
         // the person map, which a proposal's causal past does not hold). It
         // is read here from the eviction rows about the key: one that
         // concluded, for this invitee, effective at or before the proposal.
-        if evicted_by(dir, invitee, &v.key, anchor_ms).await {
+        if evicted_by(dir, invitee, &v.key, anchor_ms, waiting).await? {
             continue;
         }
         match seats::key_ends_of(dir, &v.key).await {
@@ -209,28 +209,42 @@ where
                     }
                 }
                 if !ended_before {
-                    return true;
+                    return Ok(true);
                 }
             }
             Err(AskError::Waiting { lacks, .. }) => waiting.extend(lacks),
             Err(_) => {}
         }
     }
-    false
+    Ok(false)
 }
 
 /// Did the invitee's self roster evict `key` (a concluded
 /// `identity:occurrence_revocation` about it, for this invitee) effective at or
-/// before `anchor_ms`? The owner's unbinding of a NODE is not read here (a
-/// node is not a person's device); it is believed, not witnessed.
-async fn evicted_by<D>(dir: &D, invitee: &Key, key: &Key, anchor_ms: i64) -> bool
+/// before `anchor_ms`? Whether it concluded is `seats::row_concluded`'s (the
+/// roster's strict majority, by the Kernel's law), never a count here. While
+/// the rows that decision needs are missing the answer is "yes, not counted"
+/// and the lacking rows are pushed to `waiting`: an evicted phone's reply does
+/// not count until they land. A candidate stating no `effective_at` is not an
+/// eviction. A directory error propagates. The owner's unbinding of a NODE is
+/// not read (a node is not a person's device): believed, not witnessed.
+async fn evicted_by<D>(
+    dir: &D,
+    invitee: &Key,
+    key: &Key,
+    anchor_ms: i64,
+    waiting: &mut Vec<RowId>,
+) -> Result<bool, PersonError>
 where
     D: FederationDirectory + ?Sized,
 {
     let family = ciris_verify_core::namespace_match::family_id("identity:occurrence_revocation");
-    let Ok(ids) = rows::rows_about_in_family(dir, &family, key).await else {
-        return false;
+    let ids = match rows::rows_about_in_family(dir, &family, key).await {
+        Ok(ids) => ids,
+        Err(e @ rows::Error::Directory(_)) => return Err(e.into()),
+        Err(_) => return Ok(false),
     };
+    let mut unknown = false;
     for id in ids {
         let Ok(Loaded::Row(e)) = rows::load_row(dir, &id).await else {
             continue;
@@ -247,14 +261,22 @@ where
             .and_then(|p| p.get_text("effective_at"))
             .and_then(ciris_verify_core::cde::Value::as_u64)
             .and_then(|t| i64::try_from(t).ok());
-        if text("identity_key_id") == Some(invitee.as_str())
-            && effective.is_some_and(|t| t <= anchor_ms)
-            && matches!(seats::row_concluded(dir, &id).await, Ok(true))
+        if text("identity_key_id") != Some(invitee.as_str())
+            || !effective.is_some_and(|t| t <= anchor_ms)
         {
-            return true;
+            continue;
+        }
+        match seats::row_concluded(dir, &id).await {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(AskError::Waiting { lacks, .. }) => {
+                waiting.extend(lacks);
+                unknown = true;
+            }
+            Err(_) => {}
         }
     }
-    false
+    Ok(unknown)
 }
 
 /// A widening that cites `acceptance` is held: the growth was admitted.
@@ -318,7 +340,7 @@ where
         replies.push((id, r, kind));
     }
     for (id, r, kind) in &replies {
-        if !invitee_signed(dir, &p.sub, id, r, p.asserted_at_ms, &mut out.waiting).await {
+        if !invitee_signed(dir, &p.sub, id, r, p.asserted_at_ms, &mut out.waiting).await? {
             continue;
         }
         match withdrawals::withdrawn_held(dir, r).await? {

@@ -1110,6 +1110,13 @@ async fn device_replies_anchor_at_the_proposal(dsn: &str, _b: &str) {
 /// (ms after `base`). The roster steps all precede the eviction. True when the
 /// eviction concluded.
 async fn evict_the_device(w: &World, effective: u64) -> bool {
+    evict_the_device_with(w, effective, false).await.0
+}
+
+/// As [`evict_the_device`]; `withhold_yes` keeps the device's assent to d2's
+/// addition OUT of the store (the eviction stands on it, so its conclusion
+/// waits). Returns (concluded, that assent's statement).
+async fn evict_the_device_with(w: &World, effective: u64, withhold_yes: bool) -> (bool, Vec<u8>) {
     let d2 = person("sqlite::memory:", "user").await;
     let rec = key_record(&KeyRecord {
         key: &d2.key,
@@ -1180,7 +1187,9 @@ async fn evict_the_device(w: &World, effective: u64) -> bool {
     // the device (D1) assents to d2's addition: it lands
     let yes = vote(&w.d, add_row, w.base + 1_080).await;
     let yes_row = RowId::of_statement(&yes).unwrap();
-    w.put(&yes).await;
+    if !withhold_yes {
+        w.put(&yes).await;
+    }
     // the person evicts the device; d2 assents
     let ev = evict_device(
         &w.rb.pen,
@@ -1205,10 +1214,11 @@ async fn evict_the_device(w: &World, effective: u64) -> bool {
     w.put(&ev_st).await;
     let ev_yes = vote(&d2, ev_row, w.base + effective + 1).await;
     w.put(&ev_yes).await;
-    matches!(
+    let concluded = matches!(
         ciris_persist::ask::seats::row_concluded(dir.as_ref(), &ev_row).await,
         Ok(true)
-    )
+    );
+    (concluded, yes)
 }
 
 /// THE LOST PHONE: a device the self roster evicted BEFORE the proposal signs
@@ -1258,6 +1268,50 @@ async fn an_evicted_device_does_not_answer(dsn: &str, _b: &str) {
         format!("a decline of a device evicted after the proposal: {s:?}, wanted Declined")
     });
     f.done("an evicted device does not answer");
+}
+
+/// The eviction row is held but its past is not (the assent it stands on is
+/// withheld): the reading WAITS on it, the evicted phone's reply is not
+/// counted meanwhile, the duty neither refuses nor passes; when the assent
+/// lands the eviction concludes and the reply stays out.
+async fn a_waiting_eviction_waits(dsn: &str, _b: &str) {
+    let mut f = Fails::default();
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    let (concluded, yes) = evict_the_device_with(&w, 1_100, true).await;
+    f.check(!concluded, || {
+        "fixture: the eviction concluded without its past".into()
+    });
+    let dec = w.decline(1_350, true).await;
+    let held = w.put(&dec.st).await && w.answers_hold(&dec.row).await;
+    f.check(held, || "the device's decline is not held (vacuous)".into());
+    let acc = w.acceptance(1_300).await;
+    w.put(&acc.st).await;
+    let r = w
+        .store
+        .proposal_reading(&w.prop_row)
+        .await
+        .expect("reading");
+    f.check(!r.waiting.is_empty(), || {
+        format!("a reading over an eviction with a missing past did not wait: {r:?}")
+    });
+    f.check(r.declines.is_empty(), || {
+        format!("the phone's decline counted while the eviction's past is missing: {r:?}")
+    });
+    let d = w
+        .store
+        .widening_draft(&w.ra.pen, &w.change(), &acc.row, None, w.base + 1_400)
+        .await;
+    f.check(matches!(d, Err(WideningError::Waiting { .. })), || {
+        format!("duty over a waiting eviction (neither refuse nor pass): {d:?}")
+    });
+    // the assent lands: the eviction concludes, the reply stays out, the duty passes.
+    w.put(&yes).await;
+    let s = w.state().await;
+    f.check(s == ProposalState::Accepted, || {
+        format!("after the assent landed: {s:?}, wanted Accepted")
+    });
+    f.done("a waiting eviction waits");
 }
 
 fn big<F, Fut>(f: F)
@@ -1314,3 +1368,4 @@ both!(scope, duty_scope);
 both!(precedence, precedence_and_who_withdraws);
 both!(anchor, device_replies_anchor_at_the_proposal);
 both!(lost_phone, an_evicted_device_does_not_answer);
+both!(waiting_eviction, a_waiting_eviction_waits);
