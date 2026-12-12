@@ -1449,11 +1449,26 @@ impl Scan {
             // answer no more. The head was read BEFORE the rows are.
             base.rows.mark(&changed, head.seq);
             base.heads.mark(&changed, head.seq);
-            // v62.8.0 — a verdict on an occurrence stands until a row of a
-            // build family is admitted (or the occurrence itself changed).
+            // v62.8.0 — a verdict stands until a row that can change it is
+            // admitted: a build row, or a row that can change WHICH
+            // STATEMENTS ARE PROVEN (a `key:record` or an `identity:occurrence`
+            // makes a key a key of its identity; an owner binding is what a
+            // `standing` refusal depended on). A verdict is computed from
+            // proven rows only, so one taken while a statement read unproven
+            // would otherwise stay stale for the life of the process.
             if !base.verdicts.is_empty() {
                 let heads = dir.edition2_row_heads(&changed).await?;
-                if heads.values().any(|h| is_build_family(&h.family)) {
+                let (record, occurrence, ownership) = (
+                    family_id("key:record"),
+                    family_id("identity:occurrence"),
+                    family_id(crate::ask::audience::OWNERSHIP_PREFIX),
+                );
+                if heads.values().any(|h| {
+                    is_build_family(&h.family)
+                        || h.family == record
+                        || h.family == occurrence
+                        || h.family == ownership
+                }) {
                     base.verdicts.clear(head.seq);
                 }
             }
