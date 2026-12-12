@@ -7484,7 +7484,7 @@ impl Engine {
     /// Statements this engine's queue has let go (a witness reads it).
     #[doc(hidden)]
     #[must_use]
-    pub fn awaiting_proof_dropped(&self) -> u64 {
+    pub fn awaiting_proof_drops(&self) -> u64 {
         self.awaiting_proof
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
