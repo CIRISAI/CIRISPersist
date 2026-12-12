@@ -371,8 +371,11 @@ pub enum GrantRefusal {
 #[derive(Debug)]
 pub enum KeyConfers {
     /// A root grant held here confers the scope (and project) on the key,
-    /// and the key's owner accepted it.
-    Yes(crate::ask::root::GrantReading),
+    /// and the key's owner accepted it. The second member is the **owner's
+    /// acceptance row**: the `refs.also.stands_on` a
+    /// [`crate::ask::produce::build_manifest`] draft names (v62.8.0,
+    /// CIRISPersist#1325; CC 3.1.2.1 "the acceptance the row stands on").
+    Yes(crate::ask::root::GrantReading, RowId),
     /// No grant held here confers it. Each grant row held about the key,
     /// with why it does not.
     No(Vec<(RowId, GrantRefusal)>),
@@ -416,8 +419,8 @@ where
     let mut refused = Vec::new();
     let mut lacks: BTreeSet<RowId> = BTreeSet::new();
     for id in ids {
-        match grant_confers(dir, reader, &id, wanted, project).await {
-            Ok(r) => return Ok(KeyConfers::Yes(r)),
+        match grant_confers_accepted(dir, reader, &id, wanted, project).await {
+            Ok((r, acceptance)) => return Ok(KeyConfers::Yes(r, acceptance)),
             Err(GrantRefusal::Root(e @ (RootError::Directory(_) | RootError::Gather(_)))) => {
                 return Err(e)
             }
@@ -459,6 +462,26 @@ pub async fn grant_confers<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    grant_confers_accepted(dir, reader, grant, wanted, project)
+        .await
+        .map(|(r, _)| r)
+}
+
+/// [`grant_confers`], with the owner's acceptance row it found (v62.8.0): the
+/// row a build or file-tree manifest row stands on (`refs.also.stands_on`).
+///
+/// # Errors
+/// [`GrantRefusal`].
+pub async fn grant_confers_accepted<D>(
+    dir: &D,
+    reader: Option<&ReaderAcks>,
+    grant: &RowId,
+    wanted: &str,
+    project: Option<&str>,
+) -> Result<(crate::ask::root::GrantReading, RowId), GrantRefusal>
+where
+    D: FederationDirectory + ?Sized,
+{
     let r = crate::ask::root::grant_in_force(dir, reader, grant).await?;
     if let Err(reason) = r.in_force {
         return Err(GrantRefusal::NotInForce {
@@ -477,8 +500,8 @@ where
             return Err(GrantRefusal::ProjectNotListed(p.to_owned()));
         }
     }
-    owner_accepted(dir, grant, &r.to).await?;
-    Ok(r)
+    let acceptance = owner_accepted(dir, grant, &r.to).await?;
+    Ok((r, acceptance))
 }
 
 /// The bundles a held lineage places, as Verify's reading looks them up.
@@ -510,7 +533,7 @@ impl bs::BundleLookup for HeldBundles {
 /// presents the bytes (the grant's and the answers' statements, the live
 /// owner bindings the seat lane keeps, the placed bundles, the held key
 /// records) and judges none of them.
-async fn owner_accepted<D>(dir: &D, grant: &RowId, key: &str) -> Result<(), GrantRefusal>
+async fn owner_accepted<D>(dir: &D, grant: &RowId, key: &str) -> Result<RowId, GrantRefusal>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -542,7 +565,7 @@ where
         },
     );
     match r.reading {
-        bs::Reading::Valid(_) => Ok(()),
+        bs::Reading::Valid(acceptance) => Ok(RowId(acceptance)),
         bs::Reading::Waiting(w) => Err(not(format!("waiting: {w:?}"))),
         bs::Reading::Refused(why) => Err(not(why.token())),
     }

@@ -431,10 +431,14 @@ struct Stalled {
 
 /// Split the rows of `set` whose past (by `names`, within the set) reaches a
 /// lacking or not-presentable row off it. Returns them with what each waits
-/// on; `set` is left complete.
-fn prune_stalled(set: &mut RowSet) -> Vec<Stalled> {
+/// on; `set` is left complete. With `objects`, a row that names a held signed
+/// object waits on it too (an occurrence naming one is left out).
+fn prune_stalled(set: &mut RowSet, objects: bool) -> Vec<Stalled> {
     let mut bad: BTreeSet<RowId> = set.lacks.iter().copied().collect();
     bad.extend(set.not_presentable.iter().map(|(id, _)| *id));
+    if objects {
+        bad.extend(set.objects.iter().copied());
+    }
     if bad.is_empty() {
         return Vec::new();
     }
@@ -586,7 +590,10 @@ where
             set.lacks.remove(&id);
         }
     }
-    if SEAT_CUT {
+    if SEAT_CUT || CUT_FORCED.try_with(|f| *f).unwrap_or(false) {
+        // ORDER: this runs after the gather and after the stalled-row pass
+        // (a stalled `identity:occurrence` is left out alone, by `LaneRun`);
+        // with `SEAT_CUT` false it does nothing.
         cut_built_occurrences(dir, &mut set, &roots, seed.allowed.as_ref()).await?;
     }
     let founding_stalls = seed.founding.is_some_and(|f| {
@@ -596,14 +603,26 @@ where
     // acceptance...) is left out: Kernel's ruling is that a pending change is
     // shown as pending, never as a member. Any other row with an unheld past
     // (a root-lane row naming an unheld bundle, a key-lane row) still waits.
+    //
+    // An `identity:occurrence` row (an ADD: it establishes a key,
+    // it ends nothing) whose past is not all held is not yet a key of its
+    // roster: it is left out alone, in a room read or not, and every other
+    // reading goes on. A row that ENDS something (a revocation, an
+    // eviction, a key end) still waits, and so does an occurrence asked for
+    // by id.
     let membership = family_id(P_MEMBERSHIP);
-    let only_membership_stalls = {
-        let mut probe = set.clone();
-        let st = prune_stalled(&mut probe);
-        !st.is_empty() && st.iter().all(|s| s.row.family == membership)
+    let occurrence = family_id(P_OCCURRENCE);
+    let may_leave_out = |s: &Stalled| {
+        (s.row.family == occurrence && !asked.contains(&s.row.id))
+            || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
     };
-    let stalled = if seed.prune_stalled && !founding_stalls && only_membership_stalls {
-        let stalled = prune_stalled(&mut set);
+    let leave_out_stalled = {
+        let mut probe = set.clone();
+        let st = prune_stalled(&mut probe, false);
+        !st.is_empty() && st.iter().all(may_leave_out)
+    };
+    let mut stalled = if leave_out_stalled {
+        let stalled = prune_stalled(&mut set, false);
         if seed
             .founding
             .is_some_and(|f| stalled.iter().any(|s| s.row.id == f))
@@ -621,6 +640,19 @@ where
         Vec::new()
     };
     set.complete()?;
+    // An occurrence that names a signed object (an `also.cites`
+    // an object id) is left out alone, as one whose past is not held.
+    if !set.objects.is_empty() {
+        let mut probe = set.clone();
+        let st = prune_stalled(&mut probe, true);
+        if !st.is_empty()
+            && st
+                .iter()
+                .all(|s| s.row.family == occurrence && !asked.contains(&s.row.id))
+        {
+            stalled.extend(prune_stalled(&mut set, true));
+        }
+    }
     // A row naming a signed object (a genesis bundle) is a root-lane matter:
     // the crate would silently leave it out of its kept set.
     if set
@@ -641,7 +673,20 @@ where
 /// (the build is read apart, by [`crate::ask::claim_build::build_of_claim`]).
 /// With `false`, a reading is exactly v62.7.0 for every occurrence, citing a
 /// build or not.
-pub const SEAT_CUT: bool = false;
+pub(crate) const SEAT_CUT: bool = false;
+
+tokio::task_local! {
+    /// Test seam: the cut applied in one task whatever `SEAT_CUT` says.
+    static CUT_FORCED: bool;
+}
+
+/// Test seam (`#[doc(hidden)]`): run `f` with the seat cut applied, as
+/// `SEAT_CUT = true` would. The witnesses of the cut run through it while the
+/// constant stays false.
+#[doc(hidden)]
+pub async fn with_seat_cut<F: std::future::Future>(f: F) -> F::Output {
+    CUT_FORCED.scope(true, f).await
+}
 
 /// v62.8.0 (CC 3.3.6, "The build an occurrence runs") — **an occurrence that
 /// cites its build is not asked the build's past.** "It counts at a node only
@@ -2530,6 +2575,49 @@ where
     }))
 }
 
+/// [`key_of_voice_at_row`] for several `(key, voice)` claims at once: ONE
+/// fold over the rows presented for `at`, one answer per claim, in order.
+/// Every answer is `false` where `at` is not held.
+///
+/// # Errors
+/// As [`person_keys`].
+pub async fn keys_of_voices_at_row<D>(
+    dir: &D,
+    claims: &[(Key, Key)],
+    at: &RowId,
+) -> Result<Vec<bool>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if claims.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut keys: Vec<Key> = Vec::new();
+    for (k, v) in claims {
+        for x in [k, v] {
+            if !keys.contains(x) {
+                keys.push(x.clone());
+            }
+        }
+    }
+    let seed = Seed {
+        rows: vec![*at],
+        keys,
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    let law = p.law;
+    Ok(p.read(|sc, spec| {
+        let Some(i) = sc.g.idx(at) else {
+            return vec![false; claims.len()];
+        };
+        claims
+            .iter()
+            .map(|(k, v)| key_of_voice_at(sc, i, law, spec, k, v))
+            .collect()
+    }))
+}
+
 /// v62.0.3 — `seat::deferral_seat_at`: the seat `attester` holds for
 /// `agent`'s deferrals at the held row `head` (the head a `deferral:response`
 /// names in `refs.head`), read over the concluded rows in `head`'s past, in
@@ -3485,6 +3573,13 @@ pub struct OwnerHeads {
     pub head: Option<RowId>,
     /// The other live bindings, newest first. Empty where `head` is `None`.
     pub further_heads: Vec<RowId>,
+    /// v62.8.0 (CC rc24, 3.1.8.1 "A trace names its owner"; CC 3.3.6) -- the
+    /// trace signer's own `identity:occurrence` rows that no held row of the
+    /// same key supersedes, in row-id order. A trace names them under
+    /// `refs.also.cites`, "so the build the agent ran is in the trace's causal
+    /// past". Empty where the signer holds none: such a trace names none (the
+    /// CC text: "a trace of an agent with neither names none").
+    pub occurrences: Vec<RowId>,
 }
 
 /// The live owner bindings of `o` as [`OwnerHeads`]: the crate's `live` set
@@ -3509,6 +3604,7 @@ where
     Ok(OwnerHeads {
         head: it.next(),
         further_heads: it.collect(),
+        occurrences: Vec::new(),
     })
 }
 
@@ -3523,11 +3619,78 @@ where
     D: FederationDirectory + ?Sized,
 {
     let ids = rows::rows_about_in_family(dir, &family_id(super::claims::OWNERSHIP), agent).await?;
-    if ids.is_empty() {
-        return Ok(OwnerHeads::default());
+    let mut heads = if ids.is_empty() {
+        OwnerHeads::default()
+    } else {
+        let o = owner_reading(dir, agent, &ids).await?;
+        live_heads(dir, &o).await?
+    };
+    heads.occurrences = occurrence_heads(dir, agent).await?;
+    Ok(heads)
+}
+
+/// v62.8.0 (CC rc24, 3.1.8.1; CC 3.3.6) -- **the occurrence rows of `key`
+/// that stand unsuperseded**: every held `identity:occurrence` row whose
+/// `sub` is `key`, less those another such row names as its predecessor
+/// (`refs.target` of a supersession, `refs.prev`). "An occurrence whose build
+/// changes supersedes its row before it signs again, so the occurrence row in
+/// a claim's causal past names the build its signer ran" (CC 3.3.6): a trace
+/// cites these. Row-id order. A key with no occurrence row yields none.
+///
+/// Only the ones NOT addressed (CC rc24, 3.1.8.1: "the occurrence's row
+/// addressed to no contact"): a row that carries `for_key_id` is for one
+/// contact and is never cited, and does not supersede an unaddressed one in
+/// this reading. More than one tip (a fork) are all returned: a reader never
+/// picks one.
+///
+/// # Errors
+/// A row read failure.
+pub async fn occurrence_heads<D>(dir: &D, key: &Key) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let ids = rows::rows_about_in_family(
+        dir,
+        &family_id(crate::federation::edition2::occurrence::OCCURRENCE_FAMILY),
+        key,
+    )
+    .await?;
+    // Only a `scores` or a `supersedes` row is an occurrence; a `withdraws`
+    // row of the family is never cited. The `for_key_id` is read from the
+    // statement bytes read here.
+    let mut open = Vec::with_capacity(ids.len());
+    for id in ids {
+        let mut kept = false;
+        let mut addressed = false;
+        for v in dir.edition2_voices(&id).await? {
+            if let Ok(d) = rows::decode_statement(&v) {
+                kept |= d.row_type == crate::federation::types::attestation_type::SCORES
+                    || d.row_type == crate::federation::types::attestation_type::SUPERSEDES;
+            }
+            if let Some((_, payload)) = crate::federation::edition2::liveness::statement_parts(&v) {
+                addressed |= payload.get_text("for_key_id").is_some();
+            }
+        }
+        if kept && !addressed {
+            open.push(id);
+        }
     }
-    let o = owner_reading(dir, agent, &ids).await?;
-    live_heads(dir, &o).await
+    let ids = open;
+    let mut tips = Vec::new();
+    for id in &ids {
+        let mut replaced = false;
+        for role in ["target", "prev"] {
+            for n in rows::rows_naming_role(dir, id, role).await? {
+                if n != *id && ids.contains(&n) {
+                    replaced = true;
+                }
+            }
+        }
+        if !replaced {
+            tips.push(*id);
+        }
+    }
+    Ok(tips)
 }
 
 /// Why a set of trace rows names no one owner (the Kernel's `OwnerSplit`,

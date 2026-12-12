@@ -55,6 +55,22 @@ pub struct Pen {
     pub iss: String,
 }
 
+impl Pen {
+    /// v62.8.0 (CIRISPersist#1325) — **the pen of the key an identity
+    /// reference names**: `iss` is `identity_ref` as given and `kid` the
+    /// thumbprint it carries. That is the pen of a key that has never
+    /// rotated, where `kid` and `iss` agree in form; a rotated key signs
+    /// under a `kid` that is the current key's and not the reference's, which
+    /// this cannot know. `None` where `identity_ref` is no identity reference.
+    #[must_use]
+    pub fn from_identity_ref(identity_ref: &str) -> Option<Self> {
+        Some(Self {
+            kid: ciris_verify_core::edition2::identity_ref_thumbprint(identity_ref)?,
+            iss: identity_ref.to_owned(),
+        })
+    }
+}
+
 /// Which record a group is: a family's or a community's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupKind {
@@ -1815,6 +1831,41 @@ pub fn key_grant(
     wrapped_dek: &[u8],
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
+    key_grant_signed(
+        pen,
+        &[],
+        to,
+        axis,
+        placement,
+        wrap_algorithm,
+        wrapped_dek,
+        asserted_at_ms,
+    )
+}
+
+/// [`key_grant`] by a signer that is NOT the first key of its voice (an added
+/// device, a second room key). The grant is read at its own causal past: the
+/// signer speaks for the sealer (the content's writer, the epoch's minter)
+/// only where the row's past holds the signer's seating. `signer_roster` is
+/// the heads of the SIGNER's own voice roster (the minter's self roster, or the
+/// room-key roster of its voice) and is cited beside the recipient's
+/// (`refs.also.cites`), so a grant signed by a device added after the room was
+/// founded concludes. A signer that is the first key of its voice, or a node
+/// or agent that is its own identity, passes `&[]` ([`key_grant`]).
+///
+/// # Errors
+/// As [`key_grant`].
+#[allow(clippy::too_many_arguments)]
+pub fn key_grant_signed(
+    pen: &Pen,
+    signer_roster: &[RowId],
+    to: &GrantTo<'_>,
+    axis: &GrantAxis<'_>,
+    placement: &GrantAt<'_>,
+    wrap_algorithm: &str,
+    wrapped_dek: &[u8],
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
     if !WRAP_ALGORITHMS.contains(&wrap_algorithm) {
         return Err(Error::InvalidArgument(format!(
             "key_grant: wrap_algorithm {wrap_algorithm:?} is not one the rule allows"
@@ -1895,7 +1946,12 @@ pub fn key_grant(
     m.push((t("asserted_at"), Value::Uint(asserted_at_ms)));
     // The recipient voice's roster head, cited so the key is the voice's in
     // the row's causal past (CC rc23 3.3.2, the Constitution's ruling).
-    let cites: Vec<Digest32> = to.roster.iter().map(|r| r.0).collect();
+    let mut cites: Vec<Digest32> = to.roster.iter().map(|r| r.0).collect();
+    for r in signer_roster {
+        if !cites.contains(&r.0) {
+            cites.push(r.0);
+        }
+    }
     match placement {
         GrantAt::SelfScope => {
             m.push((t("cohort_scope"), t("self")));
@@ -1951,6 +2007,47 @@ pub fn key_grant(
         attestation_type::SCORES,
         &stage_family(&dimension)?,
         m,
+    )
+}
+
+/// **A HOLDER'S FORWARD**: an epoch grant by a member who holds the epoch, to
+/// another key of its OWN voice. As [`key_grant`], and the row also CITES
+/// `entitling`, the grant the author's voice holds of the same mint (the
+/// minter's grant to the voice, or a forward that cites it). A forward
+/// concludes only where that grant is in the row's own causal past, so a
+/// grant the node merely holds, and does not cite, entitles nothing. The id
+/// goes under `refs.also.cites`, beside the voice's roster heads.
+///
+/// # Errors
+/// As [`key_grant`].
+#[allow(clippy::too_many_arguments)]
+pub fn forward_grant(
+    pen: &Pen,
+    signer_roster: &[RowId],
+    to: &GrantTo<'_>,
+    entitling: &RowId,
+    axis: &GrantAxis<'_>,
+    placement: &GrantAt<'_>,
+    wrap_algorithm: &str,
+    wrapped_dek: &[u8],
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    let mut roster = to.roster.to_vec();
+    if !roster.contains(entitling) {
+        roster.push(*entitling);
+    }
+    key_grant_signed(
+        pen,
+        signer_roster,
+        &GrantTo {
+            roster: &roster,
+            ..*to
+        },
+        axis,
+        placement,
+        wrap_algorithm,
+        wrapped_dek,
+        asserted_at_ms,
     )
 }
 
@@ -2317,8 +2414,17 @@ fn text_set(what: &str, items: &[&str]) -> Result<Value, Error> {
 
 /// The scope tokens a pipeline's grant may hold (CC 3.1.2.1, CC 4.2.1
 /// bound 1): any other is `pipeline_grant_out_of_role`.
-pub const PIPELINE_GRANT_SCOPES: &[&str] =
-    &["infra:attest", "infra:attest:provenance:build_manifest"];
+///
+/// v62.8.0 (CC rc24, `trust-confers`): `infra:attest`, or any of
+/// `infra:attest:provenance:build_manifest`,
+/// `infra:attest:provenance:file_manifest` and
+/// `infra:attest:agent_files:build`, and no other.
+pub const PIPELINE_GRANT_SCOPES: &[&str] = &[
+    "infra:attest",
+    "infra:attest:provenance:build_manifest",
+    "infra:attest:provenance:file_manifest",
+    "infra:attest:agent_files:build",
+];
 
 /// The refusal of a pipeline grant naming any other scope token.
 pub const PIPELINE_GRANT_OUT_OF_ROLE: &str = "pipeline_grant_out_of_role";
@@ -2346,6 +2452,10 @@ pub struct BuildManifest<'a> {
     /// A later row of the same (project, version, target) by the same
     /// signer: the earlier row it supersedes (`refs.target`).
     pub supersedes: Option<&'a Digest32>,
+    /// `refs.also.cites` (CC 3.1.2.1, "Builds that compose"): the manifest
+    /// rows of the builds this one is made of; each must stand for this row
+    /// to. New in 62.8.0: a compile-time change for a struct literal.
+    pub cites: &'a [Digest32],
     /// `asserted_at`, POSIX ms: the manifest's signed instant.
     pub asserted_at_ms: u64,
 }
@@ -2395,6 +2505,7 @@ pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> 
                 head: Some(b.head),
                 target: b.supersedes,
                 stands_on: &stands_on,
+                cites: b.cites,
                 ..Refs::default()
             }
             .value(),
@@ -2406,6 +2517,154 @@ pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> 
         attestation_type::SCORES
     };
     finish(pen, &pen.iss, row_type, &stage_family(&dim)?, m)
+}
+
+/// v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1) — what a file-tree manifest
+/// row states: the build manifest's members (`tree` for `build`), and the
+/// manifest rows of the builds it bundles.
+#[derive(Clone, Debug)]
+pub struct FileManifest<'a> {
+    /// The dimension's `{target}`.
+    pub target: &'a str,
+    /// `tree.project`, as the blob and the pipeline's grant state it.
+    pub project: &'a str,
+    /// `tree.version`, as the blob states it.
+    pub version: &'a str,
+    /// `tree.manifest_hash`: the SHA-256 of the `ciris-file-manifest/1` blob.
+    pub manifest_hash: &'a Digest32,
+    /// `tree.manifest_size`: the blob's length in bytes, at least 1.
+    pub manifest_size: u64,
+    /// `refs.head`: the bundle in force when the row is signed.
+    pub head: &'a Digest32,
+    /// `refs.also.stands_on`: the owner's acceptance of the grant the row
+    /// stands on ([`crate::ask::accord_root::KeyConfers::Yes`] carries it).
+    pub stands_on: Option<&'a Digest32>,
+    /// `refs.also.cites`: "a manifest row of a build that bundles other
+    /// builds MUST name, under `refs.also.cites`, the manifest row of each
+    /// build it bundles" (CC rc24, 3.1.2.1, "Builds that compose").
+    pub cites: &'a [Digest32],
+    /// A later row of the same (project, version, target) by the same
+    /// signer: the earlier row it supersedes (`refs.target`).
+    pub supersedes: Option<&'a Digest32>,
+    /// `asserted_at`, POSIX ms: the manifest's signed instant, which the blob
+    /// does not state.
+    pub asserted_at_ms: u64,
+}
+
+/// **A FILE-TREE MANIFEST ROW** (CC rc24, 3.1.2.1): family
+/// `provenance:file_manifest:{target}`, dimension
+/// `provenance:file_manifest:{target}:v1`, row type `scores` (or
+/// `supersedes` naming the earlier row). Built as [`build_manifest`] is, with
+/// the closed `tree` descriptor {project, version, manifest_hash,
+/// manifest_size} in place of `build`: the blob's digest in `evidence_refs`,
+/// the bundle in force in `refs.head`, the acceptance in `refs.also.stands_on`.
+/// The blob itself is unsigned and is kept beside the row
+/// (`Engine::put_file_tree_bytes`). Whether the row STANDS is Verify's
+/// reading (`ask::file_trees::file_tree_standing`).
+///
+/// # Errors
+/// `edition2_payload_invalid` for a `manifest_size` of 0 or an unregistered
+/// dimension; what persist's own check refuses.
+pub fn file_manifest(pen: &Pen, f: &FileManifest<'_>) -> Result<Draft, Error> {
+    if f.manifest_size == 0 {
+        return Err(Error::InvalidArgument(
+            "edition2_payload_invalid: tree.manifest_size must be at least 1".into(),
+        ));
+    }
+    let dim = format!("provenance:file_manifest:{}:v1", f.target);
+    let digest = ciris_verify_core::edition2::hash_digest_value(f.manifest_hash);
+    let tree = sorted_map(vec![
+        (t("project"), t(f.project)),
+        (t("version"), t(f.version)),
+        (t("manifest_hash"), digest.clone()),
+        (t("manifest_size"), Value::Uint(f.manifest_size)),
+    ]);
+    let stands_on: Vec<Digest32> = f.stands_on.copied().into_iter().collect();
+    let m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t(&dim)),
+        (t("tree"), tree),
+        (t("evidence_refs"), Value::Array(vec![digest])),
+        (t("cohort_scope"), t("federation")),
+        (t("asserted_at"), Value::Uint(f.asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                head: Some(f.head),
+                target: f.supersedes,
+                stands_on: &stands_on,
+                cites: f.cites,
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    let row_type = if f.supersedes.is_some() {
+        attestation_type::SUPERSEDES
+    } else {
+        attestation_type::SCORES
+    };
+    finish(pen, &pen.iss, row_type, &stage_family(&dim)?, m)
+}
+
+/// v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1, CC#279) — what an
+/// **approval of a file tree** states: the pipeline vouches that the tree
+/// whose blob has this digest is the one an agent build ships.
+#[derive(Clone, Debug)]
+pub struct BuildApproval<'a> {
+    /// The dimension's `{target}`: the one the tree blob names.
+    pub target: &'a str,
+    /// The tree blob's digest (`evidence_refs`): the blob's `project` must be
+    /// one the pipeline's grant lists.
+    pub tree_hash: &'a Digest32,
+    /// `refs.head`: a bundle of the pipeline grant's lineage.
+    pub head: &'a Digest32,
+    /// `refs.also.stands_on`: the owner's acceptance of the pipeline's grant.
+    pub stands_on: &'a Digest32,
+    /// `refs.also.cites`: the manifest row of the build the agent runs on.
+    pub build_row: &'a Digest32,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+}
+
+/// **AN AGENT-FILES BUILD APPROVAL** (CC rc24, 3.1.2.1): a `scores` row of
+/// family `agent_files:build:{target}`, dimension
+/// `agent_files:build:{target}:v1`, signed by the pipeline. It states the
+/// tree blob's digest in `evidence_refs`, `refs.head`, `refs.also.stands_on`
+/// (the owner's acceptance) and `refs.also.cites` (the build's manifest row);
+/// no descriptor, no score and no `subject_key_ids`. `cohort_scope` is
+/// `federation`. Whether it STANDS is Verify's reading
+/// (`ask::file_trees::approval_standing`).
+///
+/// # Errors
+/// An unregistered dimension; what persist's own check refuses.
+pub fn build_approval(pen: &Pen, a: &BuildApproval<'_>) -> Result<Draft, Error> {
+    let dim = format!("agent_files:build:{}:v1", a.target);
+    let digest = ciris_verify_core::edition2::hash_digest_value(a.tree_hash);
+    let m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t(&dim)),
+        (t("evidence_refs"), Value::Array(vec![digest])),
+        (t("cohort_scope"), t("federation")),
+        (t("asserted_at"), Value::Uint(a.asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                head: Some(a.head),
+                stands_on: &[*a.stands_on],
+                cites: &[*a.build_row],
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(&dim)?,
+        m,
+    )
 }
 
 /// **A PIPELINE GRANT** (the accord's bless of a CI build-signing key, CC

@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 215 delegations, generated. Every one: fault first, then delegate.
+// 216 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -362,6 +362,15 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.disclosure_seal_of(digest).await
+    }
+    async fn disclosure_seal_rows_at(
+        &self,
+        at_rest_sha256: &[u8; 32],
+    ) -> Result<Vec<String>, Error> {
+        if let Some(e) = self.faulted("disclosure_seal_rows_at") {
+            return Err(e);
+        }
+        self.inner.disclosure_seal_rows_at(at_rest_sha256).await
     }
     async fn drop_cosign_rows(&self, quorum_key: &str) -> Result<u64, Error> {
         if let Some(e) = self.faulted("drop_cosign_rows") {

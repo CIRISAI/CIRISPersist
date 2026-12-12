@@ -5731,6 +5731,20 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v62.8.0 (CC 4.4.3.16; V310 index) — the rows that sealed the blob at
+    /// `at_rest_sha256`, as lowercase-hex row ids, one indexed read: who wrote
+    /// the content a `key_grant:content`/`stream` row is a grant of. Empty where
+    /// no seal is held. Refuses by default.
+    async fn disclosure_seal_rows_at(
+        &self,
+        at_rest_sha256: &[u8; 32],
+    ) -> Result<Vec<String>, Error> {
+        let _ = at_rest_sha256;
+        Err(Error::Unsupported {
+            method: "disclosure_seal_rows_at",
+        })
+    }
+
     /// v62.0.3 (CC 2.6.1.10, V301) — every recorded seal, as `(digest,
     /// at_rest_sha256, row_id)`, ordered by row then digest: what the content
     /// grant cascade walks when a cohort gains a recipient

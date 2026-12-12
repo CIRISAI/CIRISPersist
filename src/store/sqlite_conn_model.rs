@@ -642,6 +642,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("get_active_halt", ConnClass::Read),
     ("get_aggregation", ConnClass::Read),
     ("get_at_rest_grant", ConnClass::Read),
+    ("get_at_rest_grant_row", ConnClass::Read),
     ("get_attestation", ConnClass::Read),
     ("get_blob", ConnClass::Write),
     ("get_blob_range", ConnClass::Write),
@@ -825,6 +826,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("pinned_blob_bytes", ConnClass::Read),
     ("purge_attestation_projections", ConnClass::Write),
     ("put_at_rest_grant", ConnClass::Write),
+    ("replace_at_rest_grant", ConnClass::Write),
+    ("stamp_at_rest_grant", ConnClass::Write),
     ("put_at_rest_grants", ConnClass::Write),
     // #848 §13–§14 (V146, PR #850 review) — the emission ledger and the
     // pending-content index.
@@ -903,6 +906,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("purge_tombstoned", ConnClass::Read),
     ("put_erasure_execution", ConnClass::Write),
     ("put_disclosure_seal", ConnClass::Write),
+    ("disclosure_seal_rows_at", ConnClass::Read),
     ("disclosure_seal_of", ConnClass::Read),
     ("list_disclosure_seals", ConnClass::Read),
     ("purge_tombstone_notices", ConnClass::Read),

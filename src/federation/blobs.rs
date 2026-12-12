@@ -2456,6 +2456,8 @@ pub trait BlobStorage: Send + Sync {
     /// `recipient_key_id` the recipient device key; `wrapped_dek` the
     /// `KeyGrantWrapV2` JSON. Idempotent on the `(at_rest_sha256,
     /// recipient_key_id)` key: a re-record is a no-op (first write wins).
+    /// The slot carries no `grant_row`; [`BlobStorage::replace_at_rest_grant`]
+    /// is the write of a concluding grant row.
     fn put_at_rest_grant(
         &self,
         at_rest_sha256: &[u8; 32],
@@ -2464,6 +2466,40 @@ pub trait BlobStorage: Send + Sync {
         wrapped_dek: &str,
         cohort_scope: &str,
     ) -> impl Future<Output = Result<(), BlobError>> + Send;
+
+    /// The slot for `(at_rest_sha256, recipient_key_id)` set to this wrap,
+    /// whatever it held (an upsert), and `grant_row` (the hex id of the
+    /// concluding `key_grant` row the wrap came from, `"walk"` for a wrap
+    /// this node made from a DEK it holds, `"opened"` for a served wrap this
+    /// node opened with its own key; `None` where the writer cannot say,
+    /// which the next read confirms lazily).
+    fn replace_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrap_algorithm: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+        grant_row: Option<&str>,
+    ) -> impl Future<Output = Result<(), BlobError>> + Send;
+
+    /// [`BlobStorage::get_at_rest_grant`] with the slot's `grant_row`:
+    /// `(wrap_algorithm, wrapped_dek, grant_row)`.
+    fn get_at_rest_grant_row(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+    ) -> impl Future<Output = Result<Option<(String, String, Option<String>)>, BlobError>> + Send;
+
+    /// Stamp `grant_row` on a slot that holds exactly `wrapped_dek` and no
+    /// `grant_row` yet. `true` when a slot was stamped.
+    fn stamp_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrapped_dek: &str,
+        grant_row: &str,
+    ) -> impl Future<Output = Result<bool, BlobError>> + Send;
 
     /// v4.14.0 (CIRISPersist#152) — fetch the at-rest grant for
     /// `(at_rest_sha256, recipient_key_id)`, returning
