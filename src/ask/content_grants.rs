@@ -419,9 +419,11 @@ const UNCONFIRMED_FOR: std::time::Duration = std::time::Duration::from_secs(300)
 
 type Unconfirmed = ([u8; 32], String, String);
 
-fn unconfirmed_memo() -> &'static std::sync::Mutex<BTreeMap<Unconfirmed, std::time::Instant>> {
-    static M: std::sync::OnceLock<std::sync::Mutex<BTreeMap<Unconfirmed, std::time::Instant>>> =
-        std::sync::OnceLock::new();
+fn unconfirmed_memo(
+) -> &'static std::sync::Mutex<BTreeMap<Unconfirmed, crate::host::clock::Instant>> {
+    static M: std::sync::OnceLock<
+        std::sync::Mutex<BTreeMap<Unconfirmed, crate::host::clock::Instant>>,
+    > = std::sync::OnceLock::new();
     M.get_or_init(Default::default)
 }
 
@@ -438,7 +440,7 @@ fn remember_unconfirmed(k: Unconfirmed) {
         if m.len() >= 4096 {
             m.clear();
         }
-        m.insert(k, std::time::Instant::now());
+        m.insert(k, crate::host::clock::monotonic_now());
     }
 }
 
