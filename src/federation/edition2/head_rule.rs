@@ -248,6 +248,7 @@ pub const NAMES_HEAD_TABLE: &[(&str, Option<NamesHead>)] = &[
         "provenance:build_manifest:{target}:locale:{lang_code}",
         Some(ByPlacement),
     ),
+    ("provenance:file_manifest:{target}", Some(NoHead)),
     ("provenance:skill_import:{source}", Some(ByPlacement)),
     ("provenance:slsa:{level}", Some(ByPlacement)),
     ("quarantine:{state}", Some(ByPlacement)),

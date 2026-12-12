@@ -39,6 +39,7 @@ pub mod concluded;
 pub mod consent;
 pub mod content_grants;
 pub mod counters;
+pub mod file_trees;
 pub use counters::{counters, Counters};
 #[cfg(all(test, feature = "sqlite"))]
 mod content_grants_invariants;
@@ -55,6 +56,7 @@ pub mod party;
 pub mod person;
 pub mod produce;
 pub mod reads;
+pub mod replies;
 pub mod root;
 pub mod route;
 pub mod route_read;

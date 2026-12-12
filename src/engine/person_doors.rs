@@ -71,6 +71,52 @@ impl Engine {
         on_backend!(self, b => crate::ask::owed::owed_by(b, person, voices).await)
     }
 
+    /// (CIRISPersist#1331) — **how a room invitation stands** over
+    /// the rows held: open, accepted, declined, contested, withdrawn or
+    /// expired, with the rows it rests on ([`crate::ask::replies`]).
+    ///
+    /// # Errors
+    /// [`PersonError`].
+    pub async fn proposal_reading(
+        &self,
+        proposal: &RowId,
+    ) -> Result<crate::ask::replies::ProposalReading, PersonError> {
+        on_backend!(self, b => crate::ask::replies::proposal_reading(b, proposal).await)
+    }
+
+    /// **draft a widening** after the signer's duty: refused with
+    /// `membership_declined` / `membership_reply_conflict` while this node
+    /// holds an unwithdrawn decline by the invitee to the proposal the cited
+    /// acceptance answers, or both replies.
+    ///
+    /// # Errors
+    /// [`crate::ask::replies::WideningError`].
+    pub async fn widening_draft(
+        &self,
+        pen: &crate::ask::produce::Pen,
+        change: &crate::ask::produce::Change<'_>,
+        acceptance: &RowId,
+        role: Option<&str>,
+        joined_at_ms: u64,
+    ) -> Result<crate::federation::edition2::emit::Draft, crate::ask::replies::WideningError> {
+        on_backend!(self, b => crate::ask::replies::draft_widening(
+            b, pen, change, acceptance, role, joined_at_ms
+        ).await)
+    }
+
+    /// **cosign a widening** (the further voice over `statement`)
+    /// after the same duty.
+    ///
+    /// # Errors
+    /// [`crate::ask::replies::WideningError`].
+    pub async fn widening_cosign(
+        &self,
+        pen: &crate::ask::produce::Pen,
+        statement: &[u8],
+    ) -> Result<crate::federation::edition2::emit::Draft, crate::ask::replies::WideningError> {
+        on_backend!(self, b => crate::ask::replies::cosign_widening(b, pen, statement).await)
+    }
+
     /// **Does `node` answer for `key`, as this store can say?** See
     /// [`crate::ask::person::node_answers_for`] (v62.6.0).
     ///
