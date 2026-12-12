@@ -119,14 +119,18 @@ where
     }
 }
 
-/// The owner's one open question on the epoch axis: may a member who HOLDS an
-/// epoch wrap it to another key of their OWN voice? `false` is the text as it
-/// stands (CC 4.4.3.16: only the minter grants its own epochs). `true` adds
-/// the holder's forward ([`holder_forwards`]) as the second arm of the epoch
-/// check. Nothing else reads this.
-pub const HOLDER_MAY_FORWARD: bool = false;
+/// May a member who HOLDS an epoch wrap it to another key of its OWN voice?
+/// Shipped `true` (CC 4.4.3.16, the Constitution session's ruling): the
+/// holder's forward ([`holder_forwards`]) is the second arm of the epoch
+/// check. The epoch axis only: nothing extends it to `content` or `stream`.
+/// One line turns it off; the witnesses run under both settings.
+pub const HOLDER_MAY_FORWARD: bool = true;
 
 /// [`grant_reading`] of a row already loaded.
+///
+/// On the stream axis the reading judges the signer against the `owner` the
+/// row names; the binding of that owner to the stream is not yet readable, so
+/// no reader may take a concluding stream grant as "this key holds stream X".
 ///
 /// One fold decides the three legs (the voice is seated, the key is the
 /// voice's, the row's proven voice speaks for its SEALER); the sealer leg
@@ -541,7 +545,9 @@ pub async fn concluded_grants_to<D>(dir: &D, voice: &Key) -> Result<Vec<(RowId, 
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(concluded_grants_to_waiting(dir, voice).await?.held)
+    Ok(concluded_grants_to_waiting(dir, voice, HOLDER_MAY_FORWARD)
+        .await?
+        .held)
 }
 
 /// What [`concluded_grants_to_waiting`] found (v62.8.0).
@@ -597,7 +603,11 @@ pub fn is_storage_failure(e: &AskError) -> bool {
 ///
 /// # Errors
 /// A row read, or a storage failure.
-pub async fn concluded_grants_to_waiting<D>(dir: &D, voice: &Key) -> Result<GrantsHeld, AskError>
+pub async fn concluded_grants_to_waiting<D>(
+    dir: &D,
+    voice: &Key,
+    forward: bool,
+) -> Result<GrantsHeld, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -609,7 +619,7 @@ where
         let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
             continue;
         };
-        match grant_reading_of(dir, &p).await {
+        match reading_with(dir, &p, forward).await {
             Ok(GrantReading::Concludes { key, .. }) => out.held.push((id, key)),
             Ok(_) => {}
             Err(AskError::Waiting {
@@ -656,7 +666,7 @@ where
         return Ok(Vec::new());
     };
     let wrap = seats::concluded_room(dir, &gid).await?.wrap_to();
-    let r = unreached_among(dir, community, minter, epoch, wrap).await?;
+    let r = unreached_among(dir, community, minter, epoch, wrap, HOLDER_MAY_FORWARD).await?;
     // The earlier answer: a grant that waits reached nothing yet.
     let mut all = r.unreached;
     all.extend(r.pending);
@@ -690,6 +700,7 @@ pub async fn unreached_among<D>(
     minter: &Key,
     epoch: u64,
     wrap: Vec<seats::WrapTo>,
+    forward: bool,
 ) -> Result<MintReading, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -718,7 +729,20 @@ where
         if !of_mint {
             continue;
         }
-        match grant_reading_of(dir, &p).await {
+        // The ONE reading decides REACHED: a mint row counts only where it
+        // concludes, and the sealer leg inside it requires the minter (or,
+        // with the holder arm on, the recipient's own voice). A row that
+        // does not conclude reaches nothing.
+        //
+        // PENDING (a row that is not yet decided) is claimed only by a row
+        // the minter's own key signed (a proven key of the row IS the
+        // minter): a member's row naming the mint cannot hide a key from the
+        // minter's list by waiting or failing. A minter's device row that
+        // waits is not recognised here (that needs the room fold the wait is
+        // for), so its key stays owed until the row concludes: owed, never
+        // hidden.
+        let minter_signed = p.voices.iter().any(|v| v.key == *minter);
+        match reading_with(dir, &p, forward).await {
             Ok(GrantReading::Concludes { key, .. }) => {
                 reached.insert(key);
             }
@@ -727,19 +751,23 @@ where
                 lacks,
                 not_presentable,
             }) => {
-                waiting.push(id);
-                waiting.extend(lacks);
-                waiting.extend(not_presentable.into_iter().map(|(i, _)| i));
-                if let Some(k) = text_of(payload, "recipient_key") {
-                    pending_keys.insert(k.to_owned());
+                if minter_signed {
+                    waiting.push(id);
+                    waiting.extend(lacks);
+                    waiting.extend(not_presentable.into_iter().map(|(i, _)| i));
+                    if let Some(k) = text_of(payload, "recipient_key") {
+                        pending_keys.insert(k.to_owned());
+                    }
                 }
             }
             Err(e) if is_storage_failure(&e) => return Err(e),
             Err(e) => {
                 count_unreadable();
                 failed.push((id, failure_token(&e)));
-                if let Some(k) = text_of(payload, "recipient_key") {
-                    pending_keys.insert(k.to_owned());
+                if minter_signed {
+                    if let Some(k) = text_of(payload, "recipient_key") {
+                        pending_keys.insert(k.to_owned());
+                    }
                 }
             }
         }

@@ -262,6 +262,18 @@ async fn publish_occurrence_of(
     for_key_id: Option<&str>,
     supersedes: Option<&RowId>,
 ) -> RowId {
+    publish_occurrence_row(k, at, for_key_id, supersedes)
+        .await
+        .0
+}
+
+/// As [`publish_occurrence_of`], with the statement too.
+async fn publish_occurrence_row(
+    k: &Person,
+    at: u64,
+    for_key_id: Option<&str>,
+    supersedes: Option<&RowId>,
+) -> (RowId, Vec<u8>) {
     let head = RowId::of_statement(&k.record).expect("record row");
     let draft = occurrence(
         &k.pen,
@@ -333,7 +345,7 @@ async fn publish_occurrence_of(
         .put_edition2_statement(&st, None)
         .await
         .unwrap_or_else(|e| panic!("the occurrence row is held: {e:?}"));
-    RowId::of_statement(&st).expect("occurrence row")
+    (RowId::of_statement(&st).expect("occurrence row"), st)
 }
 
 /// Seal and admit K's trace `trace_id` completing at `at`, naming K's live
@@ -426,6 +438,7 @@ enum Case {
     OccurrenceAddressed,
     OccurrenceSuperseded,
     OccurrenceFork,
+    OccurrenceWithdrawn,
 }
 
 async fn body(store: &Store, case: Case) {
@@ -591,6 +604,25 @@ async fn body(store: &Store, case: Case) {
         }
         // A fork: two unaddressed rows, neither superseding the other, are both
         // cited, so a reader sees the fork.
+        // A `withdraws` row of the occurrence is never cited as a tip.
+        Case::OccurrenceWithdrawn => {
+            let (first, st) = publish_occurrence_row(&k, 600, None, None).await;
+            let head = RowId::of_statement(&k.record).expect("record row");
+            let wd = ciris_persist::ask::produce::claim_withdraw(&k.pen, &st, Some(&head.0), 700)
+                .expect("withdraws draft");
+            let wst = k.engine.sign_draft(&wd).await.expect("K signs");
+            k.engine
+                .put_edition2_statement(&wst, None)
+                .await
+                .unwrap_or_else(|e| panic!("the withdrawal is held: {e:?}"));
+            let w = RowId::of_statement(&wst).expect("withdraws row");
+            let heads = k.engine.trace_owner_heads(&k.pen.iss).await.expect("heads");
+            assert!(
+                !heads.occurrences.contains(&w),
+                "a withdraws row is not a tip"
+            );
+            assert_eq!(heads.occurrences, vec![first]);
+        }
         Case::OccurrenceFork => {
             let a = publish_occurrence(&k, 600).await;
             let b = publish_occurrence(&k, 700).await;
@@ -685,4 +717,8 @@ both!(
 both!(
     a_forked_occurrence_is_cited_at_every_tip,
     Case::OccurrenceFork
+);
+both!(
+    a_withdrawn_occurrence_row_is_never_cited,
+    Case::OccurrenceWithdrawn
 );
