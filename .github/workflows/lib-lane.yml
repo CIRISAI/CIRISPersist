@@ -17,8 +17,7 @@ name: lib lane (partitioned lib suite on runners)
 on:
   push:
     branches:
-      - 'v62-int*'
-      - 'release/62'
+      - 'probe-sealer8-full'
   workflow_dispatch:
     inputs:
       partitions:
