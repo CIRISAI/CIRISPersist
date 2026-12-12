@@ -54,6 +54,56 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   changed. Witness: `tests/pg_role_race.rs`, eight fresh databases migrating
   at once.
 
+**One invitation, two opposite replies (CIRISPersist#1331, CIRISKernel#121;
+CC 2.7.7 rules 2 and 6).** The probe (run 48899538660) showed persist admits
+both an acceptance and a decline by the invitee, and that a widening citing
+the acceptance seats. That part stays: the door judges no pair, and a decline
+held later re-judges nothing. The Kernel's part is a widening whose own causal
+past holds a decline concluding nothing. Persist's part, here, is the signer's
+duty and a read that says why.
+
+- **The cosigner's duty.** A member's node does not draft or cosign a
+  widening on a proposal while it holds an unwithdrawn decline by the invitee
+  to it (`membership_declined`), or both replies (`membership_reply_conflict`).
+  A reply its own signer withdrew stops counting: with the decline withdrawn
+  the acceptance counts; with the acceptance withdrawn the decline stands.
+  `Engine::widening_draft` (over `produce::counted_widening`) and
+  `Engine::widening_cosign` (over `produce::further_voice`) refuse with
+  `WideningError::Refused { rule, proposal }`, and with
+  `WideningError::Waiting` while a row the duty needs is not held. It reads
+  what THIS node holds and is a duty on the signer, not a verdict on a row:
+  `room_member` and `concluded_room` are untouched. The pure `produce::`
+  drafts are unchanged for a caller that holds no store.
+- **The doors a host reaches a widening through.** A host's cosign of a
+  widening on a declined or contested proposal is now refused with the CC's
+  token. `Engine::voice_held_row` cosigns any held row and
+  `Engine::statement_draft` drafts any JSON row; both now run the duty
+  (`ask::replies::cosign_duty` / `duty_over_cites`) over a
+  `membership:widening` before a key signs or a draft is made, refusing with
+  `MembershipAcceptanceRefused` carrying the token. A widening whose cited
+  acceptance is not held waits on that row (`Waiting`): the node cannot read
+  which proposal it answers, and refusing from the member's other proposals
+  could refuse a legitimate widening. A widening that cites no
+  `membership:acceptance` (a node's seat in an infrastructure community, a
+  recovery widening) names no proposal: the duty is `Ok`.
+- **`ask::replies::proposal_reading` / `Engine::proposal_reading`**: open,
+  accepted, declined, contested, withdrawn (by the proposer) or expired
+  (`expires_at`), with the standing acceptances and declines, the replies
+  withdrawn by their signer, and the rows it waited on. A reply counts if ANY
+  proven voice of its row is the invitee's key, or a key of the invitee AT
+  THAT ROW (never at now: a device later revoked leaves its statements
+  standing, CC 2.7.7). Contested and declined first; withdrawn and expired
+  outrank accepted unless a held widening cites the acceptance. Who may
+  withdraw a reply is the Kernel's general withdrawal rule. Indexed reads
+  only: `expires_at`, then the answering rows; keys are read only for a row
+  that answers.
+- **`owed_by`'s `InvitationSeal`** counted any row naming the proposal under
+  `answers` as an answer. It now reads the proposal: owed only while the
+  proposal is open (no reply by the invitee stands, not withdrawn, not
+  expired). A reply withdrawn by its signer reopens it. A reading that
+  waits lists its rows in `OwedReading::waiting` and the proposal is skipped;
+  only a directory failure fails the list.
+
 ## [62.7.0] - 2026-12-11
 
 **What a person owes, from the rows held (CIRISServer#985).** A laptop
