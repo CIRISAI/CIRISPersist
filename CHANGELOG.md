@@ -27,7 +27,13 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   LIVE keys, empty where no live key of the voice holds it).
   Mints are found from the grants the caller's keys authored and the
   concluding grants to the caller's voices; **a mint with no grant row at
-  all is not visible to persist and is not listed.**
+  all is not visible to persist and is not listed.** CC 4.4.3.16: the
+  minter's current (highest) epoch is owed to every unreached key, an earlier
+  epoch only to an unreached key whose voice already holds it through another
+  key, never to a new member; a key whose grant row waits is not owed, and
+  the wait is in `waiting` (`key_grants::unreached_among`,
+  `concluded_grants_to_waiting`). The holder's forward duty is one function
+  with one call site.
 - **`OwedAct::RoomSeat { room, voice, keys, devices }`** (CC 3.1.3.2). For
   each voice passed in `voices`, per room it is seated in: listed when the
   voice's live room keys are fewer than the person's live devices (the
@@ -35,13 +41,17 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   lacks its key is the host's knowledge, never a row (the binding is never a
   row). With `voices` empty none is listed. `signer` the voice, `cites` its
   roster heads.
-- **`OwedAct::Rewrap { at_rest_sha256, key }`** (CC 4.4.x). For each at-rest
+- **`OwedAct::Rewrap { at_rest_sha256, key }`** (CC 4.4.x), listed by the new
+  `ask::owed::owed_rewraps` and `Engine::owed_rewraps`, NOT by `owed_by`: it
+  reads every content grant the person wrote, so call it at login and at a
+  device's admission, never after every sync. For each at-rest
   digest the person's concluding `key_grant:content:v1` rows at self name, a
   live content-KEM recipient key (`content_grants::recipients`) with no grant
   row of that digest. `signer` the person, `cites` the grant rows that exist
   for the digest. These rows name the at-rest digest, not the content row, so
   the act carries the digest. **Content with no grant row at all is not
-  visible to persist and is not listed.**
+  visible to persist and is not listed.** A withdrawn content row or a
+  purged digest is not applied: the grants name the digest, no content row.
 
 ## [62.7.0] - 2026-12-11
 
