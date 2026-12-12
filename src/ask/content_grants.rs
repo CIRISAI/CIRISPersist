@@ -298,6 +298,10 @@ where
 /// holds (no row id: the node is the sealer by construction).
 pub const WALK_WRITTEN: &str = "walk";
 
+/// The `grant_row` of a slot whose wrap a peer served and this node OPENED
+/// with its own content-KEM key, the plain bytes matching the row's digest.
+pub const OPENED_HERE: &str = "opened";
+
 /// The `at_rest_sha256` of a content grant payload.
 fn content_sha(payload: &Value) -> Option<[u8; 32]> {
     let sha = match payload.get_text("at_rest_sha256") {
@@ -745,8 +749,18 @@ where
                 Err(e) => return Err(e.into()),
             }
         }
-        dir.put_at_rest_grant(&address, me, &it.wrap_algorithm, &it.wrapped_dek, &scope)
-            .await?;
+        // The wrap opened with this node's own key and the bytes it opens
+        // match the row's digest: no junk wrap does that, so the slot says it
+        // was opened here ([`OPENED_HERE`]) and needs no grant row.
+        dir.replace_at_rest_grant(
+            &address,
+            me,
+            &it.wrap_algorithm,
+            &it.wrapped_dek,
+            &scope,
+            Some(OPENED_HERE),
+        )
+        .await?;
         let wrapped_self = arc::wrap_dek_for_persist(&master, &dek).map_err(at_rest)?;
         dir.put_disclosure_seal(&it.digest, &address, &row.hex(), &wrapped_self, &scope)
             .await?;
