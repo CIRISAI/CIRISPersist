@@ -5,6 +5,18 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.8.1] - unreleased
+
+**An occurrence-build verdict is put only by a reader of the newest
+generation.** Seat readings judge an `identity:occurrence` that cites its
+build once and keep the verdict across generations, clearing it when a row
+that can change it lands. The floor that stops a reader of an older
+generation from putting a verdict back was raised only by that clear, and
+the clear ran only when a verdict was already kept: with none kept, a reader
+that began before a key-plane change could store a verdict judged without
+it, and it stood for the life of the process. The floor now rises at every
+store change (`ask::rows`).
+
 ## [62.8.0] - 2026-12-11
 
 **The build a claim's signer ran, and the rows a read from a claim serves
