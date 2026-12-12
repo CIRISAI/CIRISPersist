@@ -586,7 +586,9 @@ where
             set.lacks.remove(&id);
         }
     }
-    cut_built_occurrences(dir, &mut set, &roots, seed.allowed.as_ref()).await?;
+    if SEAT_CUT {
+        cut_built_occurrences(dir, &mut set, &roots, seed.allowed.as_ref()).await?;
+    }
     let founding_stalls = seed.founding.is_some_and(|f| {
         set.lacks.contains(&f) || set.not_presentable.iter().any(|(id, _)| *id == f)
     });
@@ -632,6 +634,14 @@ where
     }
     Ok((GatheredSet { set, over }, stalled))
 }
+
+/// v62.8.0 — whether `gather_read` applies [`cut_built_occurrences`]. HELD
+/// `false` for the ruling on whether an occurrence that cites its build counts
+/// only where the build is rooted (the gate stays) or by its own signatures
+/// (the build is read apart, by [`crate::ask::claim_build::build_of_claim`]).
+/// With `false`, a reading is exactly v62.7.0 for every occurrence, citing a
+/// build or not.
+pub const SEAT_CUT: bool = false;
 
 /// v62.8.0 (CC 3.3.6, "The build an occurrence runs") — **an occurrence that
 /// cites its build is not asked the build's past.** "It counts at a node only

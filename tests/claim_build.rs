@@ -904,7 +904,9 @@ fn sqlite_the_build_of_a_claim_and_its_read() {
                 .block_on(async {
                     let _g = SERIAL.lock().await;
                     run(|| "sqlite::memory:".to_owned()).await;
-                    run_seat(|| "sqlite::memory:".to_owned()).await;
+                    if ciris_persist::ask::seats::SEAT_CUT {
+                        run_seat(|| "sqlite::memory:".to_owned()).await;
+                    }
                 })
         })
         .unwrap()
@@ -937,7 +939,9 @@ fn postgres_the_build_of_a_claim_and_its_read() {
                     let _g = SERIAL.lock().await;
                     let dsns = std::sync::Mutex::new(dsns);
                     run(|| dsns.lock().unwrap().pop().expect("a database")).await;
-                    run_seat(|| dsns.lock().unwrap().pop().expect("a database")).await;
+                    if ciris_persist::ask::seats::SEAT_CUT {
+                        run_seat(|| dsns.lock().unwrap().pop().expect("a database")).await;
+                    }
                     for n in names {
                         fresh_pg::drop_pg(&base, &n).await;
                     }
