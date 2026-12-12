@@ -368,6 +368,9 @@ impl BuildFamily {
 /// under `refs.head`), "with what the list above holds for each manifest row
 /// among them": each build manifest row's standing.
 ///
+/// The walk stops at a signed object (a genesis bundle): its id is served,
+/// the rows it names are not.
+///
 /// # Errors
 /// [`RootError`]: a read failure, a past over the limit, or the claim not held
 /// ([`RootError::Waiting`]).
@@ -468,6 +471,30 @@ where
         OccurrenceBuild::Waits { .. } => {}
     }
     Ok(verdict)
+}
+
+/// THE one read of a build row's slot peers (the signer's other build rows):
+/// every held one, and those among `allowed`. SEAM: `registry-fold`'s
+/// `builds::slot_peers` replaces the body.
+async fn slot_peer_statements<D>(
+    dir: &D,
+    signer: &str,
+    allowed: &BTreeSet<RowId>,
+) -> Result<(Vec<Vec<u8>>, Vec<Vec<u8>>), RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let peers = rows::rows_about_in_family(dir, &family_id(BUILD_MANIFEST_FAMILY), signer).await?;
+    let mut all_view: Vec<Vec<u8>> = Vec::new();
+    let mut past_view: Vec<Vec<u8>> = Vec::new();
+    for p in &peers {
+        let v = dir.edition2_voices(p).await?;
+        if allowed.contains(p) {
+            past_view.extend(v.iter().cloned());
+        }
+        all_view.extend(v);
+    }
+    Ok((all_view, past_view))
 }
 
 async fn judge<D>(dir: &D, occurrence: &RowId) -> Result<OccurrenceBuild, RootError>
@@ -575,16 +602,7 @@ where
     let bs::Reading::Valid(brow) = bs::read_build_row(statement, &keys) else {
         return Ok(OccurrenceBuild::Nothing);
     };
-    let peers = rows::rows_about_in_family(dir, &family_id(BUILD_MANIFEST_FAMILY), &b.sub).await?;
-    let mut all_view: Vec<Vec<u8>> = Vec::new();
-    let mut past_view: Vec<Vec<u8>> = Vec::new();
-    for p in &peers {
-        let v = dir.edition2_voices(p).await?;
-        if allowed.contains(p) {
-            past_view.extend(v.iter().cloned());
-        }
-        all_view.extend(v);
-    }
+    let (all_view, past_view) = slot_peer_statements(dir, &b.sub, &allowed).await?;
     let all_refs: Vec<&[u8]> = all_view.iter().map(Vec::as_slice).collect();
     let past_refs: Vec<&[u8]> = past_view.iter().map(Vec::as_slice).collect();
     if bs::build_row_state(&brow, Some(&all_refs), &keys).equivocation == Some(true) {

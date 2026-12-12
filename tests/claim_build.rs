@@ -362,13 +362,29 @@ async fn occ(
     cites: &[RowId],
     supersedes: Option<&RowId>,
 ) -> RowId {
-    occ_by(w, false, hash, cites, supersedes).await
+    occ_ex(w, false, None, hash, cites, supersedes).await
+}
+
+/// [`occ`] addressed to `to` (`for_key_id`, at `self`).
+async fn occ_to(w: &World, to: &str, hash: Option<[u8; 32]>, cites: &[RowId]) -> RowId {
+    occ_ex(w, false, Some(to), hash, cites, None).await
 }
 
 /// [`occ`], signed by the node (the pipeline) where `by_node`.
 async fn occ_by(
     w: &World,
     by_node: bool,
+    hash: Option<[u8; 32]>,
+    cites: &[RowId],
+    supersedes: Option<&RowId>,
+) -> RowId {
+    occ_ex(w, by_node, None, hash, cites, supersedes).await
+}
+
+async fn occ_ex(
+    w: &World,
+    by_node: bool,
+    to: Option<&str>,
     hash: Option<[u8; 32]>,
     cites: &[RowId],
     supersedes: Option<&RowId>,
@@ -395,8 +411,12 @@ async fn occ_by(
             further_heads: &[],
             cites: &[],
             room_binding_xwing_pubkey: None,
-            for_key_id: None,
-            at: BindingScope::Federation,
+            for_key_id: to,
+            at: if to.is_some() {
+                BindingScope::SelfScope
+            } else {
+                BindingScope::Federation
+            },
         },
     )
     .expect("occurrence draft");
@@ -554,6 +574,21 @@ async fn run(dsn: impl Fn() -> String) {
             assert_eq!(occurrences.into_iter().collect::<BTreeSet<_>>(), want);
         }
         other => panic!("a fork concludes nothing: {other:?}"),
+    }
+
+    // An ADDRESSED occurrence of the same signer naming another build is
+    // skipped: the claim answers from the unaddressed one, never Forked.
+    let o_addr = occ_to(&w, &w.pen.iss, Some(h2), &[b2]).await;
+    let ca = claim(&w, &[o1, o_addr]).await;
+    match w.node.build_of_claim(&ca).await.expect("read") {
+        ClaimBuild::Named {
+            occurrence,
+            build_row,
+            ..
+        } => {
+            assert_eq!((occurrence, build_row), (o1, b1));
+        }
+        other => panic!("an addressed occurrence is skipped: {other:?}"),
     }
 
     // A read from a claim: exactly the claim's closure, the signer's key
