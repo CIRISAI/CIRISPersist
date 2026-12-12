@@ -259,7 +259,7 @@ async fn the_devices_voice_alone_does_not_stop_the_owner_reading(dsn: &str) {
 
 /// The door keeps a statement of a row it already holds a voice of, even
 /// while this node's owner reading waits for another reason: here an
-/// addressed copy of the owner binding held in the owner's voice only
+/// addressed copy of the owner binding held in the node's voice only
 /// (CIRISPersist#1303). Before v62.1.1 the wait read as "no owner" and the
 /// author's statement was refused.
 async fn the_authors_statement_of_a_held_row_is_kept_while_the_owner_reading_waits(dsn: &str) {
@@ -271,7 +271,7 @@ async fn the_authors_statement_of_a_held_row_is_kept_while_the_owner_reading_wai
         .expect("the device's voice is kept");
     assert_eq!(voices(&w.store, &w.row).await, 1);
 
-    // The addressed copy of the binding, in the owner's voice only.
+    // The addressed copy of the binding, in the node's voice first.
     let abd = owner_binding_for(
         &w.b.pen,
         &w.nb.pen.iss,
@@ -285,7 +285,17 @@ async fn the_authors_statement_of_a_held_row_is_kept_while_the_owner_reading_wai
     )
     .expect("addressed binding");
     let ao = w.b.engine.sign_draft(&abd).await.expect("sign");
-    put(&w.store, &ao).await;
+    // The node's own voice over the binding copy lands FIRST (this node is the
+    // signer): the copy carries the node's proven voice and lacks the
+    // owner's. A binding with no voice of the node would be left out of the
+    // reading while the claimed binding concludes (v62.8.0, #1327); one the
+    // node has spoken on is not.
+    let voice =
+        w.nb.engine
+            .sign_draft(&further_voice(&ao, &w.nb.pen).expect("voice"))
+            .await
+            .expect("node signs");
+    put(&w.store, &voice).await;
     // The premise: a binding held in one voice makes the owner reading wait
     // (#1303). If that changes, this test needs another cause of waiting.
     let waiting = owner_of(&w.store, node, &[]).await;
@@ -300,13 +310,8 @@ async fn the_authors_statement_of_a_held_row_is_kept_while_the_owner_reading_wai
         .expect("the author's statement of a row already held is kept");
     assert_eq!(voices(&w.store, &w.row).await, 2, "both voices");
 
-    // The node's own voice over the binding copy is still kept.
-    let voice =
-        w.nb.engine
-            .sign_draft(&further_voice(&ao, &w.nb.pen).expect("voice"))
-            .await
-            .expect("node signs");
-    put(&w.store, &voice).await;
+    // The owner's voice over the binding copy is still kept.
+    put(&w.store, &ao).await;
 
     // v62.3.0 (CC rc23 2.6.8; CIRISServer#942) — the owner's contacts read
     // lists the binding's contact with the code it was added from.
