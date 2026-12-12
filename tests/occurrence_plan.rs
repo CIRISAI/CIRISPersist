@@ -1798,13 +1798,24 @@ mod person_reads {
         // The serving node holds B's own key record, as a node serving B's
         // rows must (CC 5.4.6, serve-side dependency closure: a row whose
         // attester the receiver can never verify is withheld, not served to
-        // be refused). The record states no placement, so B is still not
-        // ANNOUNCED at federation, and the equal-work claim below is about
-        // the rows, not the record.
-        store
-            .put_edition2_statement(&b.record, None)
-            .await
-            .expect("B's key record");
+        // be refused). The record is placed at `self`, so B is still not
+        // ANNOUNCED at federation (a federation record would make B publicly
+        // exist and change the stranger's work).
+        {
+            use ciris_persist::federation::edition2::emit::{
+                key_record_statement_draft, self_key_record_payload, with_member,
+            };
+            let payload =
+                self_key_record_payload(&b.key, &["user"], 0, None, None).expect("payload");
+            let payload = with_member(payload, "cohort_scope", Value::Text("self".to_owned()))
+                .expect("placement");
+            let draft = key_record_statement_draft(&b.key, &payload).expect("draft");
+            let rec = b.engine.sign_draft(&draft).await.expect("B signs");
+            store
+                .put_edition2_statement(&rec, None)
+                .await
+                .expect("B's key record at self");
+        }
         // B is NOT announced: no key record of B at federation is held. B's
         // devices are added at self, and an owner binding sits at self.
         let o1 = add_device_ex(
