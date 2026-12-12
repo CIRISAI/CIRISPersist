@@ -370,13 +370,6 @@ where
     Ok(out)
 }
 
-/// v62.8.0 — whether a family id is one an occurrence's cited build row is in
-/// (a build manifest, its locale sub-manifest, or an agent's approval).
-#[must_use]
-pub fn is_build_family(family: &str) -> bool {
-    family.starts_with("provenance:build_manifest") || family.starts_with("agent_files:build")
-}
-
 // ---- THE PAST ---------------------------------------------------------------
 
 /// A row and everything it names, transitively.
@@ -541,69 +534,7 @@ pub struct Kept {
     generation: crate::federation::edition2::store::Generation,
     rows: Arc<RowCache>,
     heads: Arc<HeadCache>,
-    /// v62.8.0 — what each occurrence that cites its build was judged.
-    verdicts: Arc<Verdicts>,
     scan: tokio::sync::OnceCell<Arc<Scan>>,
-}
-
-/// v62.8.0 — the verdicts on occurrences that cite their build
-/// ([`crate::ask::claim_build::occurrence_counts`]): `true` counts, `false`
-/// concludes nothing. A verdict is a function of the occurrence's own past,
-/// so it stays until a row of a build family is admitted (a slot peer may
-/// equivocate); a wait is never kept. `floor` is the generation from which
-/// a verdict may be put (a reader of an older generation cannot put one
-/// back after a clear).
-#[derive(Debug, Default)]
-pub(crate) struct Verdicts {
-    map: std::sync::Mutex<(BTreeMap<RowId, bool>, u64)>,
-}
-
-impl Verdicts {
-    fn clear(&self, floor: u64) {
-        let mut g = self
-            .map
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        g.0.clear();
-        g.1 = g.1.max(floor);
-    }
-
-    fn is_empty(&self) -> bool {
-        self.map
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .0
-            .is_empty()
-    }
-}
-
-/// The kept verdict on `occurrence`, under a read door's kept state.
-pub(crate) fn kept_verdict(occurrence: &RowId) -> Option<bool> {
-    HELD.try_with(|k| {
-        k.verdicts
-            .map
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .0
-            .get(occurrence)
-            .copied()
-    })
-    .ok()
-    .flatten()
-}
-
-/// Keep a verdict under the read door's kept state (none: nothing kept).
-pub(crate) fn keep_verdict(occurrence: RowId, counts: bool) {
-    let _ = HELD.try_with(|k| {
-        let mut g = k
-            .verdicts
-            .map
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if k.generation.seq >= g.1 {
-            g.0.insert(occurrence, counts);
-        }
-    });
 }
 
 /// v62.6.1 (CIRISPersist#1330) — the bytes a [`RowCache`] holds at most
@@ -1308,19 +1239,10 @@ impl Scan {
             // answer no more. The head was read BEFORE the rows are.
             base.rows.mark(&changed, head.seq);
             base.heads.mark(&changed, head.seq);
-            // v62.8.0 — a verdict on an occurrence stands until a row of a
-            // build family is admitted (or the occurrence itself changed).
-            if !base.verdicts.is_empty() {
-                let heads = dir.edition2_row_heads(&changed).await?;
-                if heads.values().any(|h| is_build_family(&h.family)) {
-                    base.verdicts.clear(head.seq);
-                }
-            }
             return Ok(Arc::new(Kept {
                 generation: head,
                 rows: base.rows.clone(),
                 heads: base.heads.clone(),
-                verdicts: base.verdicts.clone(),
                 scan: tokio::sync::OnceCell::new(),
             }));
         }
@@ -1328,7 +1250,6 @@ impl Scan {
             generation,
             rows: new_row_cache(),
             heads: new_head_cache(),
-            verdicts: Arc::default(),
             scan: tokio::sync::OnceCell::new(),
         }))
     }

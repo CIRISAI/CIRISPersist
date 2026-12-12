@@ -7,79 +7,6 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [62.8.0] - 2026-12-11
 
-**The build a claim's signer ran, and the rows a read from a claim serves
-(Constitution rc24, CC 3.3.6 and CC 3.1.2.1).** Persist adds no rule: it
-composes reads it already had.
-
-- **`ask::claim_build::build_of_claim`** and **`Engine::build_of_claim`**.
-  The build comes from "the signer's occurrence row in the claim's causal
-  past ... never from a version string the claim's producer asserts": the
-  rows are the `identity:occurrence` rows of the claim's signer that the
-  claim cites under `refs.also.cites` (an addressed one left out; a reader
-  never searches by key), and no member of the claim is read. Answers: `NoBuild` ("A claim that names no
-  occurrence names no build, and is never read as naming a failed one"; an
-  occurrence with `build_manifest_hash` and its cited build row both absent
-  names none); `Waiting` ("A claim whose cited chain is not yet held waits");
-  `HashMismatch` ("counts ... only where that row is Rooted there and its
-  manifest hash equals `build_manifest_hash`, and otherwise concludes
-  nothing"); `Unnamed` (one of the two build members without the other);
-  `Forked` (several cited occurrence rows naming different builds; several naming one build are one answer);
-  and `Named`, with two standings never merged: `at_registration` ("whether
-  the build's chain held as of the occurrence's registration, which is as far
-  as the claim's causal past reaches") and `at_head` (`build_standing`).
-  An agent's occurrence, which names an `agent_files:build:{target}` row,
-  answers `Waiting` on that row: its standing is not built yet (one seam, in
-  `BuildFamily::of`).
-- **`build_standing_in(dir, row, ends_from)`** is `build_standing` reading the
-  pipeline's ends (withdrawals of the grant, the owner's answers and their
-  withdrawals, the owner bindings, and any grant made later) only from the
-  given rows. LIMIT: the key records (a key's revocation or lapse), the
-  withdrawal of an owner binding and the bundles are read as held in both
-  answers, so an end of those kinds issued after the registration also shows
-  in `at_registration`: it can be stricter than the registration was, never
-  more lenient. RESIDUAL: a key revoked after the registration makes
-  `at_registration` say the chain did not hold then; closing it means
-  `admit::gather_keys` taking the row set.
-- **`read_from_claim` / `Engine::read_from_claim`**: "every row the claim's
-  `refs` reach" (the closure, bounded by `CLAIM_PAST_LIMIT`; more is
-  `PastLimit`), the signer's occurrence row and what it supersedes (in that
-  closure), the signer's key records, and the owner-binding the claim names;
-  with the standing of each manifest row among them.
-- **HELD (`seats::SEAT_CUT = false`): an occurrence that cites its build no longer makes its key's seat
-  reading Undecided (`seats::gather_read`).** In 62.7.0 the gather followed
-  `refs.also.cites` into the build manifest row, which names the bundle, and
-  `owner_of` / `devices_of` answered `WHAT_OBJECT_NAMED` for every agent or
-  node that registered its build. Now the cited row is a condition on the
-  occurrence, judged once over the occurrence's own causal past
-  (`claim_build::occurrence_counts`): it **counts** (read as if it did not cite
-  the row; the row and its bundle stay out of the gathered set) where the
-  build stands within that past and its manifest hash equals
-  `build_manifest_hash`; it **waits** where the row is not held, its standing
-  waits, or its blob is not held; it **concludes nothing** (left out, as a
-  stalled row is; no fault against the key) where the row fails within that
-  past, the hash differs, the row is withdrawn or superseded within that past,
-  or a held slot peer equivocates with it wherever the peer sits. A later
-  end never unseats. The verdict is kept in the kept state per occurrence row
-  id (`Counts` and `Nothing` only), dropped when a build-family row is
-  admitted; `counters().occurrence_verdicts` counts the walks. A set with no
-  citing occurrence is untouched. Supporting edits: `key_directory_over_in`
-  (a key record that renews an earlier one is not read unless in the given
-  rows), `seats::owner_reading_in`, `builds::build_standing_over`, and a
-  `FederationDirectory::manifest_blobs_surface` (default `None`; sqlite and
-  postgres return themselves). SEAM: Verify's `evaluate_build_standing` takes
-  the blob, so a blob not held waits; when Verify makes it optional for a
-  build row, the row alone counts. SEAM: an agent's `agent_files:build:{target}`
-  approval waits (`BuildFamily::of`). `build_standing` at the head passes no
-  slot peers (`composers: None`) and so reads no withdrawal, supersede or
-  equivocation: an existing gap, not changed here.
-- Registration: persist's door for `identity:occurrence` puts no constraint
-  on the family of a row it cites under `refs.also.cites`, so an agent's
-  occurrence may name an `agent_files:build:{target}` row. A superseding
-  occurrence naming a new build is admitted, and a claim citing the old row
-  still answers with the old build. Enforcing "An occurrence whose build
-  changes supersedes its row before it signs again" is the host's duty:
-  persist does not check it.
-
 **What a person owes, the remaining kinds (CIRISServer#985).** `owed_by`
 (62.7.0) gains the kinds of duty its header named as "not yet here".
 
@@ -227,7 +154,7 @@ four, `StandingRefusal::FileBlob`.
   that carries `for_key_id` is never cited. Where the unaddressed occurrence
   has more than one tip (a fork), the trace names each: a reader never picks
   one). A signer with no occurrence row names none: "a trace of an agent with
-  neither names none". Verify's `check_trace_complete` (bdf22903) passes a
+  neither names none". Verify's `check_trace_complete` (CIRISVerify v23.16.0) passes a
   `refs` with `head`, a non-empty `also.cites`, or both, so an agent with an
   occurrence row and NO owner is admitted.
 - **The cited rows of a build or a tree row are folded into its verdict** (CC
@@ -268,7 +195,14 @@ four, `StandingRefusal::FileBlob`.
   at one slot with different manifests are each refused
   `build_manifest_equivocation`; a `supersedes` of the earlier row is not
   equivocation (the earlier row reads `build_manifest_superseded`). More than 64
-  peers: the row waits (`slot_peers_over_cap:64`). An approval gets no view
+  peers: the row waits (`slot_peers_over_cap:64`). A peer is a row whose
+  PROVEN author is the judged row's signer: the index is keyed on `sub`,
+  which any registered key can write, so a candidate must carry the row's
+  `iss` and be signed by the row's own key or by a key the key records prove
+  to be of that `iss`; candidates are filtered before they are counted, and
+  the withdrawals are capped the same way (64, else the row waits). A
+  stranger's rows reach neither the cap nor Verify's equivocation reading. An
+  approval gets no view
   (Verify 23.16.0 models no approval equivocation). **Behaviour change:** a
   build row that stood with a peer at its slot is now refused.
 - **Three API items for Server (compile-time changes):**
@@ -316,6 +250,25 @@ which 62.7.0 concluded, now concludes nothing.
   heads the row names. The door still admits the row; the reading concludes nothing. The
   leg reads the fold `grant_reading_of` already runs and adds no second one
   on the room axes (one batched fold at `self`).
+- **The holder's forward is IN (`HOLDER_MAY_FORWARD = true`), epoch axis
+  only.** An epoch grant concludes where its author is the minter, OR where
+  the author's voice holds a CONCLUDED grant of the same mint (community,
+  minter, epoch) that the forward names under `refs.also.cites`, and
+  `recipient_key` is a key of the author's own voice seated at the head the
+  grant names. Concluded means by the minter's arm or by this arm: chains are
+  allowed, every chain starts at a row the minter signed to that voice, and
+  the rule has no hop bound (the implementation follows 8 hops of cites, then
+  the reading waits; it never refuses). A forward is a row of the mint, so
+  `unreached` counts a minter's grant and a holder's forward to one key as
+  the same reach, and earlier epochs are in for a holder. A forward to another
+  voice's key, of a mint the voice holds no concluded grant of, or naming no
+  entitling grant, concludes nothing. Forwards CIRISServer wrote before this
+  release cite nothing and conclude nothing; the holder writes them again.
+  `content` and `stream` have no holder arm.
+- **The stream axis is judged for its signer speaking for the `owner` it
+  names; the binding of that owner to the stream is not yet readable.**
+  Nothing held names a stream's writer, so no reader may treat a concluding
+  stream grant as "this key holds stream X" keyed by the stream id alone.
 - **A signer that is not its voice's first key (`produce::key_grant_signed`).**
   A grant is read in its own causal past, and `key_grant` cited only the
   RECIPIENT's roster heads, so a grant signed by an added device or a second

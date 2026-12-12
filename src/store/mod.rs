@@ -45,8 +45,6 @@ mod edition_upgrade_invariants;
 /// driver is the one wait, `federation_link_not_held`.
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
 mod link_not_held_invariants;
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
-mod manifest_blobs;
 /// #840 (I43/I44) — the migration-immutability gate and V070's repair.
 mod migration_immutability;
 /// v62.0.0 (WASM_UEFI_READINESS P6) — persist applies its own migrations:

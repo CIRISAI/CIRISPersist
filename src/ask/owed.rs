@@ -177,17 +177,40 @@ pub async fn owed_by<D>(dir: &D, person: &Key, voices: &[Key]) -> Result<OwedRea
 where
     D: FederationDirectory + ?Sized,
 {
-    rows::held(dir, Box::pin(owed_read(dir, person, voices))).await
+    owed_by_with(dir, person, voices, key_grants::HOLDER_MAY_FORWARD).await
 }
 
-async fn owed_read<D>(dir: &D, person: &Key, voices: &[Key]) -> Result<OwedReading, PersonError>
+/// [`owed_by`] with the holder's forward switched by `forward` (a test seam:
+/// production reads [`key_grants::HOLDER_MAY_FORWARD`], the one switch).
+///
+/// # Errors
+/// As [`owed_by`].
+#[doc(hidden)]
+pub async fn owed_by_with<D>(
+    dir: &D,
+    person: &Key,
+    voices: &[Key],
+    forward: bool,
+) -> Result<OwedReading, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held(dir, Box::pin(owed_read(dir, person, voices, forward))).await
+}
+
+async fn owed_read<D>(
+    dir: &D,
+    person: &Key,
+    voices: &[Key],
+    forward: bool,
+) -> Result<OwedReading, PersonError>
 where
     D: FederationDirectory + ?Sized,
 {
     let mut out = OwedReading::default();
     addressed_occurrences(dir, person, &mut out).await?;
     invitation_seals(dir, person, voices, &mut out).await?;
-    epoch_grants(dir, person, voices, &mut out).await?;
+    epoch_grants(dir, person, voices, forward, &mut out).await?;
     room_seats(dir, person, voices, &mut out).await?;
     out.waiting.sort();
     out.waiting.dedup();
@@ -477,6 +500,7 @@ async fn mint_reading<D>(
     community: &str,
     minter: &Key,
     epoch: u64,
+    forward: bool,
     out: &mut OwedReading,
 ) -> Result<Option<(key_grants::MintReading, Vec<seats::WrapTo>)>, PersonError>
 where
@@ -485,7 +509,9 @@ where
     let Some(wrap) = wraps.of(dir, community, out).await?.cloned() else {
         return Ok(None);
     };
-    let r = match key_grants::unreached_among(dir, community, minter, epoch, wrap.clone()).await {
+    let r = match key_grants::unreached_among(dir, community, minter, epoch, wrap.clone(), forward)
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             soft(out, community, e)?;
@@ -512,6 +538,7 @@ async fn epoch_grants<D>(
     dir: &D,
     person: &Key,
     voices: &[Key],
+    forward: bool,
     out: &mut OwedReading,
 ) -> Result<(), PersonError>
 where
@@ -549,7 +576,8 @@ where
             m
         });
     for ((community, minter, epoch), signer) in &minted {
-        let Some((r, wrap)) = mint_reading(dir, &mut wraps, community, minter, *epoch, out).await?
+        let Some((r, wrap)) =
+            mint_reading(dir, &mut wraps, community, minter, *epoch, forward, out).await?
         else {
             continue;
         };
@@ -583,7 +611,11 @@ where
             });
         }
     }
-    holder_forwards(dir, person, voices, &minted, &mut wraps, out).await
+    if forward {
+        holder_forwards(dir, person, voices, &minted, &mut wraps, forward, out).await
+    } else {
+        Ok(())
+    }
 }
 
 /// THE HOLDER'S FORWARD DUTY (one function, one call site; removable). A
@@ -598,6 +630,7 @@ async fn holder_forwards<D>(
     voices: &[Key],
     minted: &BTreeMap<(String, Key, u64), Key>,
     wraps: &mut Wraps,
+    forward: bool,
     out: &mut OwedReading,
 ) -> Result<(), PersonError>
 where
@@ -606,7 +639,7 @@ where
     let mut holders: BTreeSet<Key> = voices.iter().cloned().collect();
     holders.insert(person.clone());
     for voice in &holders {
-        let got = match key_grants::concluded_grants_to_waiting(dir, voice).await {
+        let got = match key_grants::concluded_grants_to_waiting(dir, voice, forward).await {
             Ok(g) => g,
             Err(AskError::Waiting { lacks, .. }) => {
                 out.waiting.extend(lacks);
@@ -635,7 +668,8 @@ where
             if minted.contains_key(&(community.clone(), minter.clone(), epoch)) {
                 continue;
             }
-            let Some((r, wrap)) = mint_reading(dir, wraps, &community, &minter, epoch, out).await?
+            let Some((r, wrap)) =
+                mint_reading(dir, wraps, &community, &minter, epoch, forward, out).await?
             else {
                 continue;
             };
