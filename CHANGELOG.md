@@ -20,6 +20,11 @@ through one private seam (`ask::file_trees::seam`) and `evaluate_file_manifest_s
 `pyproject` floor `ciris-verify>=23.16.0`. Compile-time breaks absorbed from
 Verify: `BuildRow.kind`, `BuildStanding.file_manifest`, `PIPELINE_SCOPES` of
 four, `StandingRefusal::FileBlob`.
+**Found:** the statement door refuses a tree row (`family_unknown`): its blind
+check (`present::k5::blind::admits`) is the Kernel's, kernel-v0.6.22, which
+vendors CC pre15 and names no family pattern for
+`provenance:file_manifest:{target}`. A tree row is admitted only by a Kernel
+that carries rc24; the two admission witnesses are `#[ignore]`d until then.
 
 - **CC rc24 vendored** at `5ca89be5`: the namespace registry and match
   vectors (195 families; `provenance:file_manifest:{target}`), `csd4_chain`,
