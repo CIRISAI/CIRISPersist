@@ -7,6 +7,20 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [62.8.0] - 2026-12-11
 
+**A row is presented from its proven statements (CC 2.6.1.7, 2.6.1.8
+step 8).** A held statement is a voice of its `iss` only when its signature
+verifies under the key of its `kid` and `kid` is a key of its `iss`. The door
+still keeps a statement before it can judge its signer; `ask::rows::load_row`
+now presents a row from the statements that are proven and leaves the rest
+stored. A row none of whose statements is proven is the new
+`ask::rows::Loaded::Unproven` (it carries no names: its references are not
+followed); readers treat it as an unheld row where they asked for it by id or
+a presented row names it, and skip it where they found it by an index. An
+unproven statement counts from the first read after its proof is held. The
+proofs are remembered per process (`ask::voice_gate`; counters `proofs_run`,
+`proof_memo_hits`). **Compile-time change for hosts: `ask::rows::Loaded`
+gains the variant `Unproven`, and `ask::rows::RowSet` the field `unproven`.**
+
 **What a person owes, the remaining kinds (CIRISServer#985).** `owed_by`
 (62.7.0) gains the kinds of duty its header named as "not yet here".
 
