@@ -629,6 +629,20 @@ async fn d_addressed(dsn: &str) {
             backend(dsn),
             owned_nodes(dir.as_ref(), &p.pen.iss).await
         );
+        println!(
+            "DIAG [{}] d devices_of(P): {:?}",
+            backend(dsn),
+            ciris_persist::ask::seats::devices_of(dir.as_ref(), &p.pen.iss, false).await
+        );
+        println!(
+            "DIAG [{}] d addressed_bindings: {:?}",
+            backend(dsn),
+            ciris_persist::ask::audience::addressed_bindings(
+                dir.as_ref(),
+                &owned_nodes(dir.as_ref(), &p.pen.iss).await.unwrap()
+            )
+            .await
+        );
     }
     for (label, id) in [
         ("P record", RowId::of_statement(&p.record).unwrap()),
