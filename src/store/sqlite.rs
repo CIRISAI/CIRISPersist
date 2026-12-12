@@ -2961,7 +2961,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             let tx = crate::store::sqlite_conn_model::write_tx(conn).map_err(be)?;
             let new = crate::federation::edition2::store::put_object_sqlite(&tx, &object)?;
             tx.commit().map_err(be)?;
-            crate::ask::voice_gate::bump_key_plane();
             Ok(new)
         })
         .await
@@ -3010,7 +3009,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             let new = crate::federation::edition2::store::put_row_sqlite(&tx, &row)?;
             tx.commit()
                 .map_err(|e| crate::federation::Error::Backend(format!("ceg_statements: {e}")))?;
-            crate::ask::voice_gate::note_kept(&row.family);
             Ok(new)
         })
         .await
@@ -3234,7 +3232,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         &self,
         write: &crate::federation::edition2::genesis::GenesisWrite,
     ) -> Result<Vec<bool>, crate::federation::Error> {
-        let _key_plane = crate::ask::voice_gate::BumpOnDrop;
         // v62.0.0 (slice C1) — one write transaction: the named rows, the
         // placed keys' read models, the bundle voices; all or nothing.
         let write = write.clone();
@@ -3276,7 +3273,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         &self,
         set: &crate::federation::edition2::projection::ProjectionSet,
     ) -> Result<(), crate::federation::Error> {
-        let _key_plane = crate::ask::voice_gate::BumpOnDrop;
         let set = set.clone();
         self.write(move |conn| {
             let be = |e: rusqlite::Error| {
@@ -5783,7 +5779,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         revocation: crate::federation::IdentityOccurrenceRevocation,
         _door: crate::federation::DoorToken,
     ) -> Result<(), crate::federation::Error> {
-        let _key_plane = crate::ask::voice_gate::BumpOnDrop;
         // #421 — trusted-local (grandfathered) write: NO signature gate, signed
         // columns NULL. Engine-internal self-writes only; never reached from the
         // replication apply (which delegates to the gated put). Mirrors
@@ -24148,7 +24143,6 @@ impl crate::federation::occurrence_admit::OccurrenceStore for SqliteBackend {
         &self,
         planned: crate::federation::occurrence_admit::PlannedOccurrence,
     ) -> Result<bool, crate::federation::Error> {
-        let _key_plane = crate::ask::voice_gate::BumpOnDrop;
         // v62.0.0 (wave GC3; CC 2.7.3) — the FK parents, for the fold: a
         // miss is a LINK NOT HELD, marked here, after the blocking write
         // returns (the fold attempt is task-local; the closure runs on the

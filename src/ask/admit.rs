@@ -821,6 +821,42 @@ where
     }
 }
 
+/// v62.8.0 (CC 2.6.1.7, CC 2.6.1.8 step 8) — **is this held statement a
+/// voice of its `iss`?** Verify's own statement reading
+/// (`verify_row_statement`) over the key directory the door gathers for it:
+/// the held key records, the genesis bundles' placed rows, and EVERY held
+/// occurrence of the keys involved. True only when that reading is Valid:
+/// the signature verifies under the key of `kid`, and `kid` is a key of
+/// `iss` (the key `iss` names, a record or rotation of it, a bundle's seat,
+/// or an occurrence whose two voices Verify itself checks one level deeper,
+/// `KeyRecordDirectory::occurrence_row`). A statement that waits on a key, a
+/// record or a proof, or that is Invalid, is no voice; neither is one whose
+/// key walk was cut short ([`MAX_DIRECTORY_KEYS`]: the bound holds back, it
+/// never admits).
+///
+/// It asks no seat reading and no row loader, so a row loader may call it.
+/// Every occurrence is offered because Verify checks each one it reaches
+/// (payload, both voices, span); which of the two admission paths of CC
+/// 3.3.6.4 an occurrence landed under is a seat reading's question, asked by
+/// the readers that conclude from a roster. It writes nothing.
+///
+/// # Errors
+/// Directory read failures.
+pub(crate) async fn voice_is_proven<D>(dir: &D, statement: &[u8]) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let gathered = gather_keys(dir, statement).await?;
+    if gathered.truncated {
+        return Ok(false);
+    }
+    let every: BTreeSet<RowId> = gathered.occurrences.iter().map(|(r, _)| *r).collect();
+    Ok(matches!(
+        verify_row_statement(statement, &gathered.directory(&every)),
+        Verdict::Valid(_)
+    ))
+}
+
 /// The selector facts Verify's authorship cells read, from held rows only.
 ///
 /// - `identity:occurrence_revocation` (`identity=user => counted ; authored`):

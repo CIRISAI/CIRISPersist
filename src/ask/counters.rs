@@ -27,6 +27,9 @@ pub(crate) static SCAN_ROWS_VISITED: AtomicU64 = AtomicU64::new(0);
 /// v62.8.0 — voice proofs run, and asks answered from the memo.
 pub(crate) static PROOFS_RUN: AtomicU64 = AtomicU64::new(0);
 pub(crate) static PROOF_MEMO_HITS: AtomicU64 = AtomicU64::new(0);
+/// v62.8.0 — voice proofs that answered unproven (a held statement that is
+/// not yet, or is not, a voice of its `iss`).
+pub(crate) static PROOFS_UNPROVEN: AtomicU64 = AtomicU64::new(0);
 
 /// v62.6.1 (CIRISPersist#1330) — gauges: what is held now, not a count.
 pub(crate) static SCAN_ROWS: AtomicU64 = AtomicU64::new(0);
@@ -143,6 +146,8 @@ pub struct Counters {
     pub proofs_run: u64,
     /// v62.8.0 — voice asks answered from the memo, no proof run.
     pub proof_memo_hits: u64,
+    /// v62.8.0 — voice proofs that answered unproven.
+    pub proofs_unproven: u64,
 }
 
 /// The counts so far in this process.
@@ -179,5 +184,6 @@ pub fn counters() -> Counters {
         scan_rows_visited: get(&SCAN_ROWS_VISITED),
         proofs_run: get(&PROOFS_RUN),
         proof_memo_hits: get(&PROOF_MEMO_HITS),
+        proofs_unproven: get(&PROOFS_UNPROVEN),
     }
 }
