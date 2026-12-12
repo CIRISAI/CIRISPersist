@@ -1848,6 +1848,41 @@ async fn the_holder_duty_follows_the_one_switch(dsn: &str) {
     assert!(after.owed.is_empty(), "the duty cleared: {after:?}");
 }
 
+/// The COST of `owed_by` for a minter with N epoch grants in one room, counted
+/// in directory calls (`FaultInjectingDirectory::calls`) for ONE read. It must
+/// grow no worse than linearly in N: 32 grants cost at most five times what 8
+/// do (quadratic growth would be sixteen times). The numbers are printed
+/// (`OWED cost`) so the per-grant figure can be read off a run.
+#[cfg(feature = "test-anchor")]
+async fn owed_by_costs_linearly_in_the_grants(dsn: &str) {
+    use ciris_persist::federation::directory_double::FaultInjectingDirectory;
+    let mut cost = Vec::new();
+    for n in [8u64, 32] {
+        let a = person(dsn, "user").await;
+        put(&a.engine, &a.record).await;
+        let store = a.engine.clone();
+        let (group, founding) = public_room(&store, &a).await;
+        for epoch in 1..=n {
+            grant_epoch(&store, &a, &a, &group, &a.pen.iss, &founding, epoch).await;
+        }
+        let dbl = FaultInjectingDirectory::new(store.federation_directory());
+        let before = dbl.calls();
+        let r = ciris_persist::ask::owed::owed_by(&dbl, &a.pen.iss, &[])
+            .await
+            .expect("read");
+        let calls = dbl.calls() - before;
+        println!("OWED cost: {n} grants -> {calls} directory calls ({r:?})");
+        assert!(r.owed.is_empty(), "every mint reached A: {r:?}");
+        cost.push(calls);
+    }
+    assert!(
+        cost[1] <= cost[0] * 5,
+        "8 grants cost {}, 32 cost {}: worse than linear",
+        cost[0],
+        cost[1]
+    );
+}
+
 /// A device record issued by `p`, held; its row id.
 async fn device_record(store: &Engine, p: &Person, dev: &Person) -> RowId {
     let rec = key_record(&KeyRecord {
@@ -2730,3 +2765,5 @@ both!(
     a_members_grant_of_the_mint_reaches_nothing_and_hides_nothing
 );
 both!(holder_switch, the_holder_duty_follows_the_one_switch);
+#[cfg(feature = "test-anchor")]
+both!(cost_is_linear, owed_by_costs_linearly_in_the_grants);
