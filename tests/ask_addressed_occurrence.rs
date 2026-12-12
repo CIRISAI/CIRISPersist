@@ -2437,8 +2437,8 @@ async fn a_waiting_grant_is_not_owed_again(dsn: &str) {
 
 /// CC 4.4.3.22 through the one sealer reading: a MEMBER's epoch grant naming
 /// the minter's mint reaches nothing and hides nothing. Member B signs a grant
-/// of A's epoch 1 to C's key, (i) citing a head that never arrives, (ii) at a
-/// room id other than the mint's community, (iii) at C's real roster head
+/// of A's epoch 1 to C's key, (i) citing a head that never arrives, (ii) at the
+/// head of ANOTHER room (held), (iii) at C's real roster head
 /// with a junk wrap. In every case A's `owed_by` STILL lists the grant to C's
 /// key; A's own grant then clears it.
 async fn a_members_grant_of_the_mint_reaches_nothing_and_hides_nothing(dsn: &str) {
@@ -2452,7 +2452,7 @@ async fn a_members_grant_of_the_mint_reaches_nothing_and_hides_nothing(dsn: &str
         put(&store, &x.record).await;
     }
     let (group, founding) = public_room(&store, &a).await;
-    let (other, _) = public_room(&store, &a).await;
+    let (_, other_founding) = public_room(&store, &a).await;
     let wid_b = join_room(&store, &a, &b, &group, &founding, 1_200).await;
     let wid_c = join_room(&store, &a, &c, &group, &founding, 2_000).await;
     grant_epoch(&store, &a, &a, &group, &a.pen.iss, &founding, 1).await;
@@ -2472,12 +2472,12 @@ async fn a_members_grant_of_the_mint_reaches_nothing_and_hides_nothing(dsn: &str
         .find(|w| w.key == c.pen.iss)
         .expect("C in the wrap set");
     let missing = RowId([0x66; 32]);
-    let cases: [(&str, &str, RowId, &[u8]); 3] = [
-        ("head never arrives", group.as_str(), missing, b"wrapped"),
-        ("another room id", other.as_str(), wid_c, b"wrapped"),
-        ("junk wrap", group.as_str(), wid_c, b"\x00junk"),
+    let cases: [(&str, RowId, &[u8]); 3] = [
+        ("head never arrives", missing, b"wrapped"),
+        ("head of another room", other_founding, b"wrapped"),
+        ("junk wrap", wid_c, b"\x00junk"),
     ];
-    for (name, room_id, head, wrap) in cases {
+    for (name, head, wrap) in cases {
         let g = key_grant(
             &b.pen,
             &to.grant_to(),
@@ -2488,7 +2488,7 @@ async fn a_members_grant_of_the_mint_reaches_nothing_and_hides_nothing(dsn: &str
             },
             &GrantAt::Room {
                 kind: GroupKind::Community,
-                id: room_id,
+                id: &group,
                 head: &head.0,
             },
             "xwing_hpke_aes256_gcm_hkdf_sha256",
