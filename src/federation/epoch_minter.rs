@@ -227,4 +227,91 @@ mod tests {
             .unwrap();
         assert_eq!(got, "em-author");
     }
+
+    /// Below the doors: register `key_id`, and (when `acts_for` names an
+    /// identity) hold an occurrence row saying `key_id` is that identity's
+    /// occurrence (no signed pair, so the directory trusts it locally).
+    #[cfg(feature = "sqlite")]
+    fn seat(
+        b: &crate::store::sqlite::SqliteBackend,
+        key_id: &str,
+        identity_type: &str,
+        acts_for: Option<&str>,
+    ) {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]).verifying_key();
+        b.add_public_key(key_id, key);
+        let conn = b.conn_handle();
+        let conn = conn.lock();
+        conn.execute(
+            "UPDATE federation_keys SET identity_type = ?2 WHERE key_id = ?1",
+            rusqlite::params![key_id, identity_type],
+        )
+        .expect("set the identity type");
+        if let Some(identity) = acts_for {
+            conn.execute(
+                "INSERT INTO federation_identity_occurrences (identity_key_id, occurrence_key_id, \
+                   device_class, asserted_at, persist_row_hash, admitted_at) \
+                 VALUES (?1, ?2, 'server', '2026-06-01T00:00:00Z', 'h', '2026-06-01T00:00:00Z')",
+                rusqlite::params![identity, key_id],
+            )
+            .expect("hold the occurrence");
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    fn grant(b: &crate::store::sqlite::SqliteBackend, minter: &str, viewer: &str) {
+        b.conn_handle()
+            .lock()
+            .execute(
+                "INSERT INTO federation_community_dek_member_grants (community_key_id, \
+                   minter_key_id, epoch, member_key_id, wrap_algorithm, wrapped_dek) \
+                 VALUES ('pr-comm', ?1, 0, ?2, 'x25519_mlkem768_aes256_gcm_hkdf_sha256', 'x')",
+                rusqlite::params![minter, viewer],
+            )
+            .expect("hold the grant");
+    }
+
+    /// A pair room: both nodes mint epoch 0 and wrap it to the viewer. The
+    /// epoch of the author's row is the minter that acts for the author, not
+    /// the author itself and not whichever sorts first.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_granting_minters_resolve_to_the_one_that_acts_for_the_author() {
+        let b = crate::store::test_backend::test_backend();
+        seat(&b, "pr-author", "user", None);
+        seat(&b, "pr-viewer", "user", None);
+        // "pr-a-other" sorts before the author's own node: first-of-several
+        // would pick it.
+        seat(&b, "pr-a-other", "node", None);
+        seat(&b, "pr-z-node", "node", Some("pr-author"));
+        grant(&b, "pr-a-other", "pr-viewer");
+        grant(&b, "pr-z-node", "pr-viewer");
+        let got = super::resolve(&b, None, "pr-comm", 0, "pr-viewer", "pr-author")
+            .await
+            .unwrap();
+        assert_eq!(got, "pr-z-node");
+    }
+
+    /// One granting minter that does not act for the author is not the
+    /// author's epoch either (#1271); and two that neither act for it leave
+    /// the author fallback.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_granting_minter_that_does_not_act_for_the_author_is_not_taken() {
+        let b = crate::store::test_backend::test_backend();
+        seat(&b, "pr-author", "user", None);
+        seat(&b, "pr-viewer", "user", None);
+        seat(&b, "pr-m1", "node", None);
+        seat(&b, "pr-m2", "node", None);
+        grant(&b, "pr-m1", "pr-viewer");
+        let one = super::resolve(&b, None, "pr-comm", 0, "pr-viewer", "pr-author")
+            .await
+            .unwrap();
+        assert_eq!(one, "pr-author", "one stranger minter");
+        grant(&b, "pr-m2", "pr-viewer");
+        let two = super::resolve(&b, None, "pr-comm", 0, "pr-viewer", "pr-author")
+            .await
+            .unwrap();
+        assert_eq!(two, "pr-author", "two stranger minters");
+    }
 }

@@ -19,7 +19,8 @@
 # they witnessed is gone from `principals_of` (an owner is read through
 # `owner_of` now). The witnesses are `self_collective::principal_witnesses`
 # (a user key, a machine or unknown key, a role set) and
-# `epoch_minter::tests` (a named minter, the author fallback).
+# `epoch_minter::tests` (a named minter, the author fallback, and the pair
+# room: two granting minters resolve to the one that acts for the author).
 
 tests: test(/principal_witnesses|epoch_minter::tests/)
 src/federation/self_collective.rs principals_of
