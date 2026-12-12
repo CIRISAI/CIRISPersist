@@ -89,7 +89,8 @@ pub enum OwedAct {
     ///   and forwards it to the keys of that same voice only, never to
     ///   another member (CIRISServer 9310b9f0). Any key of the voice that
     ///   holds the grant may discharge it: `cites` carries the held grant
-    ///   rows, so a host sees whether one names a key it holds.
+    ///   rows to LIVE keys of the voice (empty where none is live), so a host
+    ///   sees whether one names a key it holds.
     ///
     /// A mint with NO grant row at all is not visible to persist and is not
     /// listed.
@@ -453,13 +454,13 @@ where
             Err(e) => return Err(e.into()),
         };
         // The grant rows the voice holds, by mint.
-        let mut held: BTreeMap<(String, Key, u64), Vec<RowId>> = BTreeMap::new();
-        for (row, _) in grants {
+        let mut held: BTreeMap<(String, Key, u64), Vec<(RowId, Key)>> = BTreeMap::new();
+        for (row, held_by) in grants {
             let Loaded::Row(r) = rows::load_row(dir, &row).await? else {
                 continue;
             };
             if let Some(m) = mint_of(&r) {
-                held.entry(m).or_default().push(row);
+                held.entry(m).or_default().push((row, held_by));
             }
         }
         for ((community, minter, epoch), rows_held) in held {
@@ -470,9 +471,31 @@ where
             let Some(to) = unreached_of(dir, &community, &minter, epoch, out).await? else {
                 continue;
             };
+            // Only a grant to a key that is still LIVE can be discharged by
+            // it: a dead key's grant is not cited. The duty is listed with
+            // no cites where no live key of the voice holds the mint.
+            let live: BTreeSet<Key> = match seats::group_id32(&community) {
+                Some(gid) => match seats::wrap_set_to(dir, &gid).await {
+                    Ok(set) => set
+                        .into_iter()
+                        .filter(|w| w.voice == *voice)
+                        .map(|w| w.key)
+                        .collect(),
+                    Err(AskError::Waiting { lacks, .. }) => {
+                        out.waiting.extend(lacks);
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                },
+                None => continue,
+            };
+            let cites: Vec<RowId> = rows_held
+                .iter()
+                .filter(|(_, k)| live.contains(k))
+                .map(|(r, _)| *r)
+                .collect();
             for w in to.into_iter().filter(|w| w.voice == *voice) {
-                let mut cites = rows_held.clone();
-                cites.extend(w.roster_heads.iter().copied());
+                let cites = cites.clone();
                 out.owed.push(Owed {
                     act: OwedAct::EpochGrant {
                         community: community.clone(),

@@ -23,7 +23,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `signer` the minter). A VOICE of the caller that HOLDS a mint (a concluding
   grant to it) owes it to the keys of that same voice it has not reached,
   never to another member's key (`signer` the voice: any key of the voice
-  that holds the grant may discharge it; `cites` the held grant rows).
+  that holds the grant may discharge it; `cites` the held grant rows to
+  LIVE keys, empty where no live key of the voice holds it).
   Mints are found from the grants the caller's keys authored and the
   concluding grants to the caller's voices; **a mint with no grant row at
   all is not visible to persist and is not listed.**
