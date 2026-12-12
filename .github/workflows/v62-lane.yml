@@ -11,7 +11,7 @@ name: v62 lane (lint + integration tests on runners)
 on:
   push:
     branches:
-      - 'v62-run'
+      - 'v62-int-base8'
 
 permissions:
   contents: read
@@ -56,6 +56,20 @@ jobs:
     name: integration tests (tests/*.rs)
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ciris
+          POSTGRES_PASSWORD: ciris
+          POSTGRES_DB: ciris_persist_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ciris" --health-interval 5s --health-timeout 5s
+          --health-retries 10
+    env:
+      CIRIS_PERSIST_TEST_PG_URL: postgres://ciris:ciris@localhost:5432/ciris_persist_test
     steps:
       - uses: actions/checkout@v6
       - name: Free runner disk
