@@ -156,7 +156,11 @@ four, `StandingRefusal::FileBlob`.
   one). A signer with no occurrence row names none: "a trace of an agent with
   neither names none". Verify's `check_trace_complete` (CIRISVerify v23.16.0) passes a
   `refs` with `head`, a non-empty `also.cites`, or both, so an agent with an
-  occurrence row and NO owner is admitted.
+  occurrence row and NO owner is admitted. An occurrence counts as a tip only when a statement of the row is
+  the key's own (`iss` is the key and `identity_key_id` names it, signed by its
+  genesis key or a key its records prove): a row an unrelated key wrote with
+  `sub` = the key is neither a tip nor a replacement of one. A device key that
+  only an occurrence binds is not counted.
 - **The cited rows of a build or a tree row are folded into its verdict** (CC
   3.1.2.1, "Builds that compose"). `build_standing` and `file_tree_standing`
   read each row in the row's `refs.also.cites` (a build or a tree row, by its

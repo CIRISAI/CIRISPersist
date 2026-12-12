@@ -3466,6 +3466,16 @@ where
 /// this reading. More than one tip (a fork) are all returned: a reader never
 /// picks one.
 ///
+/// A held `identity:occurrence` counts only when a statement of the row is
+/// the key's own: its `iss` is `key`, the identity its `identity_key_id`
+/// names, and its kid is proven a key of that issuer (signed by the issuer's
+/// genesis key, or by a key the issuer's key records prove,
+/// `door::require_key_of_iss` over `key_directory_over`). A row any other
+/// registered key wrote with `sub` = `key` is neither a tip nor a replacement
+/// of one. LEFT OUT: a device key that only an occurrence binds (no
+/// occurrence enters `key_directory_over`), so a row signed by such a key is
+/// not counted here.
+///
 /// A WITHDRAWN occurrence is still a tip and is still cited, on purpose: the
 /// trace cites the row that bound its signer to the build it ran, withdrawn
 /// or not. A `withdraws` row of the family is never itself cited; whether the
@@ -3492,8 +3502,9 @@ where
         let mut addressed = false;
         for v in dir.edition2_voices(&id).await? {
             if let Ok(d) = rows::decode_statement(&v) {
-                kept |= d.row_type == crate::federation::types::attestation_type::SCORES
-                    || d.row_type == crate::federation::types::attestation_type::SUPERSEDES;
+                kept |= (d.row_type == crate::federation::types::attestation_type::SCORES
+                    || d.row_type == crate::federation::types::attestation_type::SUPERSEDES)
+                    && occurrence_voice_is_keys(dir, key, &d).await?;
             }
             if let Some((_, payload)) = crate::federation::edition2::liveness::statement_parts(&v) {
                 addressed |= payload.get_text("for_key_id").is_some();
@@ -3607,4 +3618,29 @@ where
             }
         }
     }))
+}
+
+/// Whether the statement `d` of an occurrence row is `key`'s own voice (see
+/// [`occurrence_heads`]).
+async fn occurrence_voice_is_keys<D>(
+    dir: &D,
+    key: &Key,
+    d: &crate::federation::edition2::door::AdmittedRow,
+) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let names_key = d
+        .payload
+        .get_text("identity_key_id")
+        .and_then(Value::as_text)
+        .is_some_and(|i| i == key);
+    if d.iss != *key || !names_key {
+        return Ok(false);
+    }
+    if crate::federation::edition2::ingest::kid_of_identity_ref(key) == Some(d.kid) {
+        return Ok(true);
+    }
+    let keys = super::admit::key_directory_over(dir, &[d.bytes.as_slice()]).await?;
+    Ok(crate::federation::edition2::door::require_key_of_iss(&keys, &d.kid, &d.iss).is_ok())
 }
