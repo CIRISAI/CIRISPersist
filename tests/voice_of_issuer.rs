@@ -899,7 +899,7 @@ async fn p_a_relay_carries_what_it_does_not_read(dsn_r: &str, dsn_q: &str) {
     }
     put(&relay, &q.record).await;
     let rec = device_record(&d, &p).await;
-    let rec_id = put(&relay, &rec).await;
+    let rec_id = RowId::of_statement(&rec).expect("record row id");
     put(&peer, &rec).await;
     let v9 = Value::Map(vec![(Value::Text("level".into()), Value::Uint(9))]);
     let pen = as_issuer(&d, &p.pen.iss);
@@ -933,6 +933,13 @@ async fn p_a_relay_carries_what_it_does_not_read(dsn_r: &str, dsn_q: &str) {
     };
     // R has no occurrence: its own reading does not see the row.
     assert!(!read(&relay).await, "R does not read the row");
+    let why = relay.voice_readings(&row.0).await.expect("voice readings");
+    println!("RELAY [{}] R waits: {why:?}", backend(dsn_r));
+    assert!(
+        why.iter().any(|(id, r)| *id == sid
+            && matches!(r, ciris_persist::ask::admit::VoiceReading::Waiting(_))),
+        "R's reading of the statement waits on the device's proof: {why:?}"
+    );
     // ... and carries it, byte for byte, by row and by statement.
     let by_row = relay
         .statement_for_peer(&q.pen.iss, &row)
