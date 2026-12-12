@@ -62,7 +62,7 @@ jobs:
             [ "${PIPESTATUS[0]}" = 0 ] || rc=1
           done
           if [ -n "$PROBE_LIB" ]; then
-            cargo test --features sqlite,postgres,test-anchor --lib $PROBE_LIB -- --test-threads=1 2>&1 | tee -a probe.log
+            cargo test --features sqlite,postgres,test-anchor --lib -- --test-threads=1 $PROBE_LIB 2>&1 | tee -a probe.log
             [ "${PIPESTATUS[0]}" = 0 ] || rc=1
           fi
           grep -E "^test |panicked|test result|finished in|Running|^DOOR|^WITNESS|^BEFORE|error(\[|:)" probe.log | head -300 >> "$GITHUB_STEP_SUMMARY"
