@@ -27,6 +27,14 @@ duty and a read that says why.
   what THIS node holds and is a duty on the signer, not a verdict on a row:
   `room_member` and `concluded_room` are untouched. The pure `produce::`
   drafts are unchanged for a caller that holds no store.
+- **The door a host reaches a widening through.** `Engine::voice_held_row`
+  cosigns any held row, so it now runs the same duty
+  (`ask::replies::cosign_duty`) over a held `membership:widening` before a
+  key signs, refusing with `MembershipAcceptanceRefused` carrying the CC's
+  token. A widening whose cited acceptance is not held, while this node holds
+  an unwithdrawn decline (or both replies) by the member in that room,
+  refuses (`membership_declined` / `membership_reply_conflict`) instead of
+  waiting; with no such reply it waits for the acceptance.
 - **`ask::replies::proposal_reading` / `Engine::proposal_reading`**: open,
   accepted, declined, contested, withdrawn (by the proposer) or expired
   (`expires_at`), with the standing acceptances and declines, the replies

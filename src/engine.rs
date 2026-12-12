@@ -3879,6 +3879,24 @@ impl Engine {
                 "voice_held_row: no statement of row {row_id_hex} is held"
             ))
         })?;
+        // (CIRISPersist#1331) The signer's duty over a widening: this door
+        // cosigns whatever row is held, so a held `membership:widening` is
+        // judged here, with the CC's tokens, before any key signs it.
+        if let Err(e) = crate::ask::replies::cosign_duty(&*self.federation_directory(), &held).await
+        {
+            return Err(match e {
+                crate::ask::replies::WideningError::Refused { rule, proposal } => {
+                    crate::federation::Error::MembershipAcceptanceRefused {
+                        group_key_id: format!("proposal:{}", proposal.hex()),
+                        member_key_id: row_id_hex.to_owned(),
+                        rule,
+                    }
+                }
+                other => {
+                    crate::federation::Error::InvalidArgument(format!("voice_held_row: {other}"))
+                }
+            });
+        }
         let signed = match signer {
             None => {
                 let pen = self.own_pen("voice_held_row").await?;
