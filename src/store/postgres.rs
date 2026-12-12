@@ -8454,6 +8454,32 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         Ok(<[u8; 32]>::try_from(v.as_slice()).ok())
     }
 
+    async fn disclosure_seal_rows_at(
+        &self,
+        at_rest_sha256: &[u8; 32],
+    ) -> Result<Vec<String>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let a = at_rest_sha256.to_vec();
+        let rows = client
+            .query(
+                "SELECT row_id FROM cirislens.disclosure_seals WHERE at_rest_sha256 = $1 \
+                 ORDER BY row_id",
+                &[&a],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("disclosure_seal_rows_at: {e}"))
+            })?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            out.push(row.safe_get_with(0, crate::federation::Error::Backend)?);
+        }
+        Ok(out)
+    }
+
     async fn list_disclosure_seals(
         &self,
     ) -> Result<Vec<([u8; 32], [u8; 32], String)>, crate::federation::Error> {
@@ -13658,6 +13684,108 @@ impl crate::federation::BlobStorage for PostgresBackend {
                 crate::federation::BlobError::Backend(format!("put_at_rest_grant: {e}"))
             })?;
         Ok(())
+    }
+
+    async fn replace_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrap_algorithm: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+        grant_row: Option<&str>,
+    ) -> Result<(), crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let sha_vec = at_rest_sha256.to_vec();
+        client
+            .execute(
+                "INSERT INTO cirislens.federation_blob_key_grants (\
+                    at_rest_sha256, recipient_key_id, wrap_algorithm, wrapped_dek, \
+                    cohort_scope, grant_row\
+                 ) VALUES ($1, $2, $3, $4, $5, $6) \
+                 ON CONFLICT (at_rest_sha256, recipient_key_id) DO UPDATE SET \
+                    wrap_algorithm = EXCLUDED.wrap_algorithm, \
+                    wrapped_dek = EXCLUDED.wrapped_dek, \
+                    cohort_scope = EXCLUDED.cohort_scope, \
+                    grant_row = EXCLUDED.grant_row",
+                &[
+                    &sha_vec,
+                    &recipient_key_id,
+                    &wrap_algorithm,
+                    &wrapped_dek,
+                    &cohort_scope,
+                    &grant_row,
+                ],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("replace_at_rest_grant: {e}"))
+            })?;
+        Ok(())
+    }
+
+    async fn get_at_rest_grant_row(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+    ) -> Result<Option<(String, String, Option<String>)>, crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let sha_vec = at_rest_sha256.to_vec();
+        let row = client
+            .query_opt(
+                "SELECT wrap_algorithm, wrapped_dek, grant_row \
+                 FROM cirislens.federation_blob_key_grants \
+                 WHERE at_rest_sha256 = $1 AND recipient_key_id = $2",
+                &[&sha_vec, &recipient_key_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("get_at_rest_grant_row: {e}"))
+            })?;
+        match row {
+            None => Ok(None),
+            Some(r) => {
+                let wrap_algorithm: String =
+                    r.safe_get_with("wrap_algorithm", crate::federation::BlobError::Backend)?;
+                let wrapped_dek: String =
+                    r.safe_get_with("wrapped_dek", crate::federation::BlobError::Backend)?;
+                let grant_row: Option<String> =
+                    r.safe_get_with("grant_row", crate::federation::BlobError::Backend)?;
+                Ok(Some((wrap_algorithm, wrapped_dek, grant_row)))
+            }
+        }
+    }
+
+    async fn stamp_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrapped_dek: &str,
+        grant_row: &str,
+    ) -> Result<bool, crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let sha_vec = at_rest_sha256.to_vec();
+        let n = client
+            .execute(
+                "UPDATE cirislens.federation_blob_key_grants SET grant_row = $4 \
+                 WHERE at_rest_sha256 = $1 AND recipient_key_id = $2 \
+                   AND wrapped_dek = $3 AND grant_row IS NULL",
+                &[&sha_vec, &recipient_key_id, &wrapped_dek, &grant_row],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("stamp_at_rest_grant: {e}"))
+            })?;
+        Ok(n > 0)
     }
 
     async fn get_at_rest_grant(

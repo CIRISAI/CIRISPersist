@@ -2386,6 +2386,49 @@ where
     }))
 }
 
+/// [`key_of_voice_at_row`] for several `(key, voice)` claims at once: ONE
+/// fold over the rows presented for `at`, one answer per claim, in order.
+/// Every answer is `false` where `at` is not held.
+///
+/// # Errors
+/// As [`person_keys`].
+pub async fn keys_of_voices_at_row<D>(
+    dir: &D,
+    claims: &[(Key, Key)],
+    at: &RowId,
+) -> Result<Vec<bool>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if claims.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut keys: Vec<Key> = Vec::new();
+    for (k, v) in claims {
+        for x in [k, v] {
+            if !keys.contains(x) {
+                keys.push(x.clone());
+            }
+        }
+    }
+    let seed = Seed {
+        rows: vec![*at],
+        keys,
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    let law = p.law;
+    Ok(p.read(|sc, spec| {
+        let Some(i) = sc.g.idx(at) else {
+            return vec![false; claims.len()];
+        };
+        claims
+            .iter()
+            .map(|(k, v)| key_of_voice_at(sc, i, law, spec, k, v))
+            .collect()
+    }))
+}
+
 /// v62.0.3 — `seat::deferral_seat_at`: the seat `attester` holds for
 /// `agent`'s deferrals at the held row `head` (the head a `deferral:response`
 /// names in `refs.head`), read over the concluded rows in `head`'s past, in
