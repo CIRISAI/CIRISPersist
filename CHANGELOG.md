@@ -14,16 +14,16 @@ composes reads it already had.
 - **`ask::claim_build::build_of_claim`** and **`Engine::build_of_claim`**.
   The build comes from "the signer's occurrence row in the claim's causal
   past ... never from a version string the claim's producer asserts": the
-  row is found in `rows::past` of the claim (an `identity:occurrence` row
-  whose `sub` signed the claim, not superseded by another in that past), and
-  no member of the claim is read. Answers: `NoBuild` ("A claim that names no
+  rows are the `identity:occurrence` rows of the claim's signer that the
+  claim cites under `refs.also.cites` (an addressed one left out; a reader
+  never searches by key), and no member of the claim is read. Answers: `NoBuild` ("A claim that names no
   occurrence names no build, and is never read as naming a failed one"; an
   occurrence with `build_manifest_hash` and its cited build row both absent
   names none); `Waiting` ("A claim whose cited chain is not yet held waits");
   `HashMismatch` ("counts ... only where that row is Rooted there and its
   manifest hash equals `build_manifest_hash`, and otherwise concludes
   nothing"); `Unnamed` (one of the two build members without the other);
-  `Ambiguous` (two un-superseded occurrence rows of the signer in the past);
+  `Forked` (several cited occurrence rows naming different builds; several naming one build are one answer);
   and `Named`, with two standings never merged: `at_registration` ("whether
   the build's chain held as of the occurrence's registration, which is as far
   as the claim's causal past reaches") and `at_head` (`build_standing`).

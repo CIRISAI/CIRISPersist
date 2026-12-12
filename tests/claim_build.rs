@@ -495,6 +495,24 @@ async fn run(dsn: impl Fn() -> String) {
         other => panic!("the claim citing the old row keeps the old build: {other:?}"),
     }
 
+    // Several cited occurrence rows naming ONE build are one answer.
+    let o1b = occ(&w, Some(h1), &[b1], None).await;
+    let cs = claim(&w, &[o1, o1b]).await;
+    match w.node.build_of_claim(&cs).await.expect("read") {
+        ClaimBuild::Named { build_row, .. } => assert_eq!(build_row, b1),
+        other => panic!("two occurrences of one build are one: {other:?}"),
+    }
+    // Several naming DIFFERENT builds (a fork): never a pass, never a pick.
+    let o_fork = occ(&w, Some(h2), &[b2], None).await;
+    let cf = claim(&w, &[o1, o_fork]).await;
+    match w.node.build_of_claim(&cf).await.expect("read") {
+        ClaimBuild::Forked { occurrences } => {
+            let want: BTreeSet<RowId> = [o1, o_fork].into_iter().collect();
+            assert_eq!(occurrences.into_iter().collect::<BTreeSet<_>>(), want);
+        }
+        other => panic!("a fork concludes nothing: {other:?}"),
+    }
+
     // A read from a claim: exactly the claim's closure, the signer's key
     // record, and each manifest row's standing.
     let served = w.node.read_from_claim(&c2).await.expect("read");
