@@ -152,6 +152,12 @@ struct World {
 /// `expires_in_ms`: the proposal's lifetime after `base`. Setup rows are held;
 /// the proposal and the replies are not.
 async fn world(dsn: &str, expires_at_ms: Option<u64>) -> World {
+    world_with(dsn, expires_at_ms, 1_050).await
+}
+
+/// `device_at`: when the invitee's second device joins (its record is 50 ms
+/// earlier); the proposal is signed at 1_200.
+async fn world_with(dsn: &str, expires_at_ms: Option<u64>, device_at: u64) -> World {
     let base = now_ms() - 86_400_000;
     let mem = "sqlite::memory:";
     let ra = person(dsn, "user").await;
@@ -216,7 +222,7 @@ async fn world(dsn: &str, expires_at_ms: Option<u64>) -> World {
     let dev_rec = key_record(&KeyRecord {
         key: &d.key,
         identity_types: &["user"],
-        asserted_at_ms: base + 1_000,
+        asserted_at_ms: base + device_at - 50,
         valid_until_ms: None,
         evidence: None,
         room: None,
@@ -235,7 +241,7 @@ async fn world(dsn: &str, expires_at_ms: Option<u64>) -> World {
             identity_key_id: &rb.pen.iss,
             occurrence_key_id: &d.pen.iss,
             device_class: "phone",
-            asserted_at_ms: base + 1_050,
+            asserted_at_ms: base + device_at,
             valid_until_ms: None,
             hardware_attestation: None,
             encryption_pubkeys: None,
@@ -403,14 +409,14 @@ impl World {
     }
 
     /// The device `d` revokes itself after `after`, keeping `held` good.
-    async fn revoke_device(&self, after: u64, held: &RowId) -> bool {
+    async fn revoke_device(&self, after: u64, held: Option<&RowId>) -> bool {
         let rev = revoke_key(
             &self.d.pen,
             &KeyRevocation {
                 revoked_key: &self.d.pen.iss,
                 revoked_after_ms: Some(self.base + after),
                 placement: GrantPlacement::SelfScope,
-                trusted_through: &[held.0],
+                trusted_through: &held.map(|h| h.0).into_iter().collect::<Vec<_>>(),
                 asserted_at_ms: self.base + after + 1,
             },
         )
@@ -857,7 +863,7 @@ async fn replies_stand_after_the_device_is_revoked(dsn: &str, _b: &str) {
     f.check(w.state().await == ProposalState::Contested, || {
         "before the revocation: not contested".into()
     });
-    f.check(w.revoke_device(1_351, &dec.row).await, || {
+    f.check(w.revoke_device(1_351, Some(&dec.row)).await, || {
         "the door refused the device's self-revocation".into()
     });
     let s = w.state().await;
@@ -868,7 +874,7 @@ async fn replies_stand_after_the_device_is_revoked(dsn: &str, _b: &str) {
     w.put(&w.prop_st).await;
     let acc = w.acceptance_by(1_300, true).await;
     w.put(&acc.st).await;
-    f.check(w.revoke_device(1_301, &acc.row).await, || {
+    f.check(w.revoke_device(1_301, Some(&acc.row)).await, || {
         "the door refused the device's self-revocation (acceptance)".into()
     });
     let s = w.state().await;
@@ -890,8 +896,10 @@ async fn a_strangers_voice_does_not_hide_the_reply(dsn: &str, _b: &str) {
     let sst = w.stranger.engine.sign_draft(&sv).await.expect("sign");
     // (If the door refuses a lone foreign voice, the case cannot arise
     // there; the reading is asserted either way.)
-    let _foreign_voice_first = w.put(&sst).await;
-    w.put(&dec.st).await;
+    let foreign_held = w.put(&sst).await;
+    let own_held = w.put(&dec.st).await && w.answers_hold(&dec.row).await;
+    f.check(own_held, || "the invitee's decline is not held".into());
+    let _ = foreign_held; // a refused lone foreign voice cannot hide anything
     let s = w.state().await;
     f.check(s == ProposalState::Declined, || {
         format!("a stranger's voice first, the invitee's second: {s:?}, wanted Declined")
@@ -1032,12 +1040,63 @@ async fn precedence_and_who_withdraws(dsn: &str, _b: &str) {
     let wd = w
         .withdraw(&forged, &w.stranger, &dec.st, &w.head_b, 1_360)
         .await;
-    let _ = w.put(&wd).await;
+    let wrow = RowId::of_statement(&wd).unwrap();
+    let dir = w.store.federation_directory();
+    let kept = w.put(&wd).await
+        && ciris_persist::ask::rows::rows_naming_role(dir.as_ref(), &dec.row, "target")
+            .await
+            .expect("naming")
+            .contains(&wrow);
+    f.check(kept, || {
+        "the forged withdrawal is not held: the negative would prove nothing".into()
+    });
     let s = w.state().await;
     f.check(s == ProposalState::Declined, || {
         format!("a third party's withdrawal of the decline: {s:?}, wanted Declined")
     });
     f.done("precedence and who withdraws");
+}
+
+/// The anchor is the PROPOSAL (signed at 1_200), not the reply's own instant:
+/// a device ended before it does not answer it, however the reply is dated; a
+/// device that joined after it does.
+async fn device_replies_anchor_at_the_proposal(dsn: &str, _b: &str) {
+    let mut f = Fails::default();
+    for (dec_at, tag) in [(1_050, "back-dated"), (1_350, "dated after")] {
+        let w = world(dsn, None).await;
+        w.put(&w.prop_st).await;
+        f.check(w.revoke_device(1_100, None).await, || {
+            format!("{tag}: the device's revocation was refused")
+        });
+        let dec = w.decline(dec_at, true).await;
+        let held = w.put(&dec.st).await && w.answers_hold(&dec.row).await;
+        f.check(held, || format!("{tag}: the reply is not held (vacuous)"));
+        let s = w.state().await;
+        f.check(s == ProposalState::Open, || {
+            format!("{tag}: a decline of a device revoked before the proposal: {s:?}, wanted Open")
+        });
+        // and the duty does not refuse on it
+        let acc = w.acceptance(1_300).await;
+        w.put(&acc.st).await;
+        let d = w
+            .store
+            .widening_draft(&w.ra.pen, &w.change(), &acc.row, None, w.base + 1_400)
+            .await;
+        f.check(d.is_ok(), || {
+            format!("{tag}: duty over an ex-device's decline: {d:?}")
+        });
+    }
+    // a device that joins AFTER the proposal answers it.
+    let w = world_with(dsn, None, 1_500).await;
+    w.put(&w.prop_st).await;
+    let dec = w.decline(1_550, true).await;
+    let held = w.put(&dec.st).await && w.answers_hold(&dec.row).await;
+    f.check(held, || "late device: the reply is not held".into());
+    let s = w.state().await;
+    f.check(s == ProposalState::Declined, || {
+        format!("a decline of a device that joined after the proposal: {s:?}, wanted Declined")
+    });
+    f.done("device replies anchor at the proposal");
 }
 
 fn big<F, Fut>(f: F)
@@ -1092,3 +1151,4 @@ both!(revoked_device, replies_stand_after_the_device_is_revoked);
 both!(stranger_voice, a_strangers_voice_does_not_hide_the_reply);
 both!(scope, duty_scope);
 both!(precedence, precedence_and_who_withdraws);
+both!(anchor, device_replies_anchor_at_the_proposal);

@@ -113,18 +113,32 @@ where
     rows::held(dir, Box::pin(reading(dir, proposal, now_ms))).await
 }
 
-/// Is `r` (the row `id`) a reply signed by the invitee: ANY proven voice of
-/// the row is the invitee's key, or a key of the invitee AS OF THAT REPLY,
-/// never as of now (a device later unbound or revoked leaves its statements
-/// standing, CC 2.7.7). A key is the invitee's as of the reply where either
-/// the seat law reads it so in the reply's own causal past, or an
-/// `identity:occurrence` of the invitee, held with the invitee's voice and the
-/// key's own, adds it, stated at or before the
-/// reply, and no revocation of it ends the key by the reply's instant. A
-/// voice that cannot be read to belong to the invitee does not count, and
-/// never makes the proposal wait (a stranger's statement over the invitee's
-/// payload must not hide the invitee's reply, nor stall it).
-async fn invitee_signed<D>(dir: &D, invitee: &Key, id: &RowId, r: &PRow) -> bool
+/// Is `r` (the row `id`) a reply signed by the invitee, **as the duty reads
+/// "the person's key for this proposal"**: ANY proven voice of the row is the
+/// invitee's own key, or a key that is the invitee's DEVICE (the seat law reads
+/// it so at the row, or an `identity:occurrence` held with the invitee's
+/// voice and the key's own adds it), AND no end of that key is stated at or
+/// before the PROPOSAL's `asserted_at` (`anchor_ms`): the key's revocation,
+/// the self roster's void, the unvoided rotation (every end
+/// [`seats::key_ends_of`] knows). The anchor is the proposal's instant and the
+/// end's own instant (its `revoked_after`, else its row's `asserted_at`), both
+/// signed by parties other than the replying device: the reply's own
+/// `asserted_at` is never read for this, so a back-dated reply of a device
+/// ended before the proposal does not count. A device ended AFTER the
+/// proposal keeps its held statements standing (CC 2.7.7); a device that
+/// joined after the proposal may answer it (that is what the invitation-seal
+/// duty is for). K's other keys can withdraw an ex-device's reply (the
+/// Kernel's withdrawal rule). A voice that cannot be read to belong to the
+/// invitee does not count and never stalls the proposal; but a key lane that
+/// WAITS is pushed to `waiting`: a hidden decline must not let the duty pass.
+async fn invitee_signed<D>(
+    dir: &D,
+    invitee: &Key,
+    id: &RowId,
+    r: &PRow,
+    anchor_ms: i64,
+    waiting: &mut Vec<RowId>,
+) -> bool
 where
     D: FederationDirectory + ?Sized,
 {
@@ -133,38 +147,62 @@ where
         if v.key == *invitee {
             return true;
         }
-        if matches!(
+        let mut theirs = matches!(
             seats::key_of_voice_at_row(dir, &v.key, invitee, id).await,
             Ok(true)
-        ) {
-            return true;
-        }
-        if history.is_none() {
-            history = Some(
-                seats::devices_of(dir, invitee, true)
-                    .await
-                    .unwrap_or_default(),
-            );
-        }
-        let at_ms = Some(r.asserted_at_ms);
-        for d in history.iter().flatten().filter(|d| d.key == v.key) {
-            let Some(occ) = d.occurrence_row else {
-                continue;
-            };
-            // The occurrence is held with BOTH voices: the invitee's own and
-            // the device's. (It is not asked to be concluded NOW: a device
-            // revoked since leaves its earlier statements standing.)
-            let o = match rows::load_row(dir, &occ).await {
-                Ok(Loaded::Row(o)) => o,
-                _ => continue,
-            };
-            let voiced = |k: &Key| o.voices.iter().any(|x| x.key == *k);
-            if !voiced(invitee) || !voiced(&v.key) || o.asserted_at_ms > r.asserted_at_ms {
-                continue;
+        );
+        if !theirs {
+            if history.is_none() {
+                history = Some(match seats::devices_of(dir, invitee, true).await {
+                    Ok(h) => h,
+                    Err(AskError::Waiting { lacks, .. }) => {
+                        waiting.extend(lacks);
+                        Vec::new()
+                    }
+                    Err(_) => Vec::new(),
+                });
             }
-            if matches!(seats::key_revoked_at(dir, &v.key, at_ms).await, Ok(false)) {
-                return true;
+            for d in history.iter().flatten().filter(|d| d.key == v.key) {
+                let Some(occ) = d.occurrence_row else {
+                    continue;
+                };
+                // Held with BOTH voices (not concluded now: a device ended
+                // since leaves its earlier statements standing).
+                if let Ok(Loaded::Row(o)) = rows::load_row(dir, &occ).await {
+                    if o.voices.iter().any(|x| x.key == *invitee)
+                        && o.voices.iter().any(|x| x.key == v.key)
+                    {
+                        theirs = true;
+                        break;
+                    }
+                }
             }
+        }
+        if !theirs {
+            continue;
+        }
+        match seats::key_ends_of(dir, &v.key).await {
+            Ok(ends) => {
+                let mut ended_before = false;
+                for e in ends {
+                    let at = match e.bound {
+                        Some(t) => t,
+                        None => match rows::load_row(dir, &e.row).await {
+                            Ok(Loaded::Row(er)) => er.asserted_at_ms,
+                            _ => continue,
+                        },
+                    };
+                    if at <= anchor_ms {
+                        ended_before = true;
+                        break;
+                    }
+                }
+                if !ended_before {
+                    return true;
+                }
+            }
+            Err(AskError::Waiting { lacks, .. }) => waiting.extend(lacks),
+            Err(_) => {}
         }
     }
     false
@@ -231,7 +269,7 @@ where
         replies.push((id, r, kind));
     }
     for (id, r, kind) in &replies {
-        if !invitee_signed(dir, &p.sub, id, r).await {
+        if !invitee_signed(dir, &p.sub, id, r, p.asserted_at_ms, &mut out.waiting).await {
             continue;
         }
         match withdrawals::withdrawn_held(dir, r).await? {
