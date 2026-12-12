@@ -276,15 +276,14 @@ async fn the_owner_of_a_node_does_not_flip_with_the_split_home_writes() {
             break;
         }
     }
-    // Every line carries the word the probe's log filter keeps.
-    let report = failures
-        .join("\n")
-        .lines()
-        .map(|l| format!("assert| {l}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    // One line: the probe's log filter keeps the panic's first line, and
+    // lines holding "assert" or "FAILED".
+    let report = failures.join(" ## ").replace('\n', " ## ");
+    if !failures.is_empty() {
+        println!("assert| {report}");
+    }
     assert!(
         failures.is_empty(),
-        "stopped at the first failure ({n} asked):\n{report}"
+        "assert| stopped at the first failure ({n} asked): {report}"
     );
 }
