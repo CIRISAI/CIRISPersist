@@ -445,6 +445,25 @@ async fn unprovenanced(e: &Engine, sha: &[u8; 32], key: &str, wrap: &str) {
     panic!("no backend");
 }
 
+/// The viewer read ([`read_for_viewer`]) over the engine's backend.
+async fn viewer_read(
+    e: &Engine,
+    sha: &[u8; 32],
+    key: &str,
+) -> Result<Vec<u8>, ciris_persist::federation::BlobError> {
+    use ciris_persist::federation::at_rest_cascade::orchestrate::read_for_viewer;
+    if let Some(b) = e.sqlite_backend() {
+        return read_for_viewer(b.as_ref(), sha, key).await;
+    }
+    #[cfg(feature = "postgres")]
+    {
+        if let Some(b) = e.postgres_backend() {
+            return read_for_viewer(b.as_ref(), sha, key).await;
+        }
+    }
+    panic!("no backend");
+}
+
 /// A slot's provenance: a junk wrap on the owner's own node is not filled and
 /// the owner's row takes the slot; a legitimate slot written before the
 /// column is confirmed once, stamped, and writes no row.
@@ -518,6 +537,28 @@ async fn slot_provenance(dsn: &str) {
         .expect("rows")
         .len();
     assert_eq!(held_before, held_after, "no grant row is written");
+
+    // (d) the viewer read does not serve a slot no concluding row stands
+    // behind: `NotGranted` for the junk, and past the gate (`NotHeld`, the
+    // bytes are not here) once the owner's row has taken the slot.
+    let sha3 = [22u8; 32];
+    occupy(store, &sha3, key, "pre-fix junk").await;
+    assert!(
+        matches!(
+            viewer_read(store, &sha3, key).await,
+            Err(ciris_persist::federation::BlobError::NotGranted { .. })
+        ),
+        "a junk slot authorizes no read"
+    );
+    let st3 = content_grant(&p, &p.pen, &to, voice, sha3, b"owner wrap three", 3_002).await;
+    put(store, &st3).await;
+    assert!(
+        matches!(
+            viewer_read(store, &sha3, key).await,
+            Err(ciris_persist::federation::BlobError::NotHeld { .. })
+        ),
+        "the owner's slot passes the gate"
+    );
 }
 
 // -------------------------------------------------------------------- epoch
