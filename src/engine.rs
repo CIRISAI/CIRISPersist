@@ -309,12 +309,14 @@ struct Awaited {
     seq: u64,
     statement_id: [u8; 32],
     kid: Option<[u8; 32]>,
-    iss: Option<[u8; 32]>,
     /// As received, with its presented disclosures.
     statement: Vec<u8>,
     presenter: OwnedPresenter,
     steps: Steps,
 }
+
+/// v62.8.0 — at most this many statements wait per signing key.
+const MAX_WAITING_PER_KEY: usize = 64;
 
 /// v62.8.0 — the bounded queue of [`Awaited`] statements, oldest first.
 struct AwaitingProof {
@@ -349,10 +351,28 @@ impl AwaitingProof {
         }
     }
 
-    /// Hold `a` (at its age, when it has one), unless its statement waits already.
+    /// Hold `a` (at its age, when it has one), unless its statement waits
+    /// already. At most [`MAX_WAITING_PER_KEY`] statements wait per signing
+    /// key: the oldest of that key goes (counted) to make room, so one key
+    /// cannot buy many re-proofs with one landing.
     fn hold(&mut self, mut a: Awaited, aged: bool) {
         if self.queue.iter().any(|x| x.statement_id == a.statement_id) {
             return;
+        }
+        if let Some(k) = a.kid {
+            let same: Vec<usize> = self
+                .queue
+                .iter()
+                .enumerate()
+                .filter(|(_, x)| x.kid == Some(k))
+                .map(|(i, _)| i)
+                .collect();
+            if same.len() >= MAX_WAITING_PER_KEY {
+                if let Some(old) = self.queue.remove(same[0]) {
+                    self.bytes = self.bytes.saturating_sub(old.statement.len());
+                    crate::ask::counters::bump(&crate::ask::counters::AWAITING_PROOF_DROPPED);
+                }
+            }
         }
         if !aged {
             a.seq = self.next_seq;
@@ -364,13 +384,12 @@ impl AwaitingProof {
         self.trim();
     }
 
-    /// Take out every entry whose signing key or issuer is in `keys`.
+    /// Take out every entry SIGNED BY a key in `keys`.
     fn take_matching(&mut self, keys: &std::collections::BTreeSet<[u8; 32]>) -> Vec<Awaited> {
         let mut out = Vec::new();
         let mut keep = std::collections::VecDeque::new();
         for a in self.queue.drain(..) {
-            let hit = a.kid.is_some_and(|k| keys.contains(&k))
-                || a.iss.is_some_and(|k| keys.contains(&k));
+            let hit = a.kid.is_some_and(|k| keys.contains(&k));
             if hit {
                 self.bytes = self.bytes.saturating_sub(a.statement.len());
                 out.push(a);
@@ -7301,11 +7320,25 @@ impl Engine {
     /// BEFORE the row that proves its signer (a device's first row before its
     /// `key:record`, or before the `identity:occurrence` binding it) finds its
     /// steps reading nothing. Such a statement waits, as received, in a
-    /// bounded in-memory queue; when a `key:record` or `identity:occurrence`
-    /// lands, each waiting statement whose signing key or issuer that row
-    /// names, and whose voice is now proven, has its steps run again (the
-    /// same steps, the same presenter), and its own keys are followed in turn.
-    /// A statement no landed row names is never judged again, so a statement
+    /// bounded in-memory queue (1024 statements, 32 MiB, and at most 64 per
+    /// signing key; the oldest goes, counted in `awaiting_proof_dropped`).
+    /// Three rules decide what runs again:
+    ///
+    /// 1. **Only a proven landing drains.** A `key:record` or
+    ///    `identity:occurrence` that is itself unproven (a forged one) proves
+    ///    nothing and drains nothing.
+    /// 2. **Match by signing key only.** A landed row makes provable the
+    ///    statements SIGNED BY the key it proves: a key record's recorded key,
+    ///    an occurrence's `occurrence_key_id`. A waiting statement is matched
+    ///    on its signing key alone, never on its issuer. The chain follows:
+    ///    a re-run entry that is itself a key record or an occurrence adds the
+    ///    keys it proves, so a person's record landing last re-runs the
+    ///    occurrence that adds a device, then the device's own rows.
+    /// 3. **Per-key cap.** One key holds at most 64 places.
+    ///
+    /// Each waiting statement a landing names, and whose voice is now proven,
+    /// has its steps run again (the same steps, the same presenter). A
+    /// statement no landed row names is never judged again, so a statement
     /// that never proves costs nothing on unrelated puts.
     ///
     /// Every step is idempotent (keeping a disclosure, re-granting a cohort,
@@ -7324,25 +7357,36 @@ impl Engine {
         let directory = self.federation_directory();
         // (a) a row statement whose voice is not proven yet waits. The proof
         // is the loader's own, memoised: a statement the steps' `load_row`
-        // just proved is a memo hit.
-        if let Ok(decoded) = crate::ask::rows::decode_statement(statement) {
-            if let Ok(false) = Self::voice_proven(directory.as_ref(), &decoded).await {
-                let a = Awaited {
-                    seq: 0,
-                    statement_id: decoded.statement_id,
-                    kid: Some(decoded.kid),
-                    iss: crate::ask::admit::statement_issuer(statement),
-                    statement: statement.to_vec(),
-                    presenter: OwnedPresenter::of(presenter),
-                    steps,
-                };
-                self.awaiting_proof
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .hold(a, false);
+        // just proved is a memo hit. A statement that does not decode as a row
+        // is judged by the plain proof (a key record, say).
+        let own_proven = match crate::ask::rows::decode_statement(statement) {
+            Ok(decoded) => {
+                let proven = Self::voice_proven(directory.as_ref(), &decoded).await;
+                if let Ok(false) = proven {
+                    let a = Awaited {
+                        seq: 0,
+                        statement_id: decoded.statement_id,
+                        kid: Some(decoded.kid),
+                        statement: statement.to_vec(),
+                        presenter: OwnedPresenter::of(presenter),
+                        steps,
+                    };
+                    self.awaiting_proof
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .hold(a, false);
+                }
+                matches!(proven, Ok(true))
             }
+            Err(_) => matches!(
+                crate::ask::admit::voice_is_proven(directory.as_ref(), statement).await,
+                Ok(true)
+            ),
+        };
+        // (b) a PROVEN row that proves a key: run what it unblocks.
+        if !own_proven {
+            return;
         }
-        // (b) a row that can prove a signer: run what it unblocks.
         let landed = crate::ask::admit::keys_proved_by(statement);
         if landed.is_empty() {
             return;

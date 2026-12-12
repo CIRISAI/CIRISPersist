@@ -849,39 +849,31 @@ where
     Ok(voice_reading(dir, statement).await? == VoiceReading::Proven)
 }
 
-/// v62.8.0 — the key a statement names as its issuer (`iss`), by thumbprint.
-pub(crate) fn statement_issuer(statement: &[u8]) -> Option<Digest32> {
-    let (protected, _) = statement_parts(statement)?;
-    protected
-        .get_int(15)
-        .and_then(|c| c.get_int(1))
-        .and_then(Value::as_text)
-        .and_then(identity_ref_thumbprint)
-}
-
-/// v62.8.0 — the keys a statement can prove a signer for, when it lands: a
-/// `key:record` (its signing key, its issuer, the key it records) or an
-/// `identity:occurrence` (its signing key, its issuer, every key its payload
-/// names: the identity and the occurrence key). Empty for every other
-/// statement: nothing a put of it changes makes an earlier statement
-/// provable.
+/// v62.8.0 — the keys a PROVEN landing makes provable: the statements
+/// SIGNED BY these keys may now read. For a `key:record`, the key it records;
+/// for an `identity:occurrence`, its `occurrence_key_id` (the key it binds).
+/// Nothing else of the payload and nothing of the landed row's own signer or
+/// issuer: a row proves the key it states, not the keys it mentions. Empty
+/// for every other statement.
 pub(crate) fn keys_proved_by(statement: &[u8]) -> Vec<Digest32> {
     let Some((family, _)) = family_of_statement(statement) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
     if family == KEY_RECORD_FAMILY {
-        out.extend(recorded_kid(statement));
-    } else if family == OCCURRENCE_FAMILY {
-        if let Some((_, payload)) = statement_parts(statement) {
-            out.extend(keys_named_by(&payload));
-        }
-    } else {
-        return out;
+        return recorded_kid(statement).into_iter().collect();
     }
-    out.extend(statement_kid(statement));
-    out.extend(statement_issuer(statement));
-    out
+    if family == OCCURRENCE_FAMILY {
+        return statement_parts(statement)
+            .and_then(|(_, payload)| {
+                payload
+                    .get_text("occurrence_key_id")
+                    .and_then(Value::as_text)
+                    .and_then(identity_ref_thumbprint)
+            })
+            .into_iter()
+            .collect();
+    }
+    Vec::new()
 }
 
 /// v62.8.0 — what [`voice_reading`] answers for one held statement: whether

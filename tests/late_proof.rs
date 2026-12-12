@@ -11,7 +11,10 @@
 //!   record lands;
 //! - w3: a statement no landed row can prove stays queued, and unrelated
 //!   key records and occurrences of the same issuer do not run its steps;
-//! - w4: the queue is bounded; the OLDEST waiting statement is let go.
+//! - w4: the queue is bounded; the OLDEST waiting statement is let go;
+//! - w5: the person's record landing last re-runs the occurrence that adds a
+//!   device, then the device's own rows;
+//! - w6: one signing key holds at most 64 places.
 //!
 //! The counters are process-wide: run with `--test-threads=1`.
 
@@ -331,6 +334,10 @@ async fn w3(dsn: &str) {
     // A stranger's key under P's `iss`: never provable.
     let (st, set) = note(&stranger, &p.pen, "a forged note", 5_000).await;
     let admitted = node.put_edition2_statement(&st, None).await.is_ok();
+    // A device of P whose record is not held, signing under P's `iss`.
+    let other = person(dsn).await;
+    let (other_st, other_set) = note(&other, &p.pen, "a device note", 5_100).await;
+    put(node, &other_st).await;
     let waiting = node.awaiting_proof_len();
     let before = counters().awaiting_proof_rerun;
     // Unrelated landings: the stranger's own record, a renewal-shaped record
@@ -341,6 +348,15 @@ async fn w3(dsn: &str) {
     put(node, &dev_record).await;
     put(node, &by_p).await;
     put(node, &by_d).await;
+    // A stranger's PROVEN own occurrence that names P's key as its
+    // occurrence key proves P's key for nobody under P's `iss`: the entries
+    // signed by other keys are not re-run.
+    let (_, by_stranger, _) = device_parts(&stranger, &p).await;
+    put(node, &by_stranger).await;
+    assert!(
+        !kept(node, &other_set).await && !is_read(node, &other_st).await,
+        "an entry signed by another key is not re-run by that occurrence"
+    );
     assert!(!is_read(node, &st).await, "the forged row is never read");
     assert!(!kept(node, &set).await, "nothing of it is kept");
     assert_eq!(
@@ -351,7 +367,7 @@ async fn w3(dsn: &str) {
     assert_eq!(
         node.awaiting_proof_len(),
         waiting,
-        "it stays queued, and nothing else waits"
+        "both stay queued, and nothing else waits"
     );
 }
 
@@ -404,6 +420,63 @@ async fn w4(dsn: &str) {
     }
     assert_eq!(node.awaiting_proof_len(), 2, "the bound holds on a put");
     assert_eq!(counters().awaiting_proof_dropped, dropped + 1);
+}
+
+// ---------------------------------------------------------------------- w5
+
+/// The PERSON's record lands last: the occurrence adding D waits (signed by
+/// P), D's row under P's `iss` waits (signed by D); D's record is held.
+async fn w5(dsn: &str) {
+    let p = person(dsn).await;
+    let dev = person(dsn).await;
+    let node = &p.engine;
+    let (dev_record, by_p, by_d) = device_parts(&p, &dev).await;
+    put(node, &dev_record).await;
+    put(node, &by_p).await;
+    let (st, set) = note(
+        &dev,
+        &p.pen,
+        "a note under a person not yet recorded",
+        5_000,
+    )
+    .await;
+    put(node, &st).await;
+    put(node, &by_d).await;
+    assert!(!is_read(node, &st).await, "the row is not read yet");
+    assert!(!kept(node, &set).await);
+    assert!(node.awaiting_proof_len() >= 2, "the add and the row wait");
+    let before = counters().awaiting_proof_rerun;
+    put(node, &p.record).await;
+    assert!(
+        is_read(node, &st).await,
+        "the chain proved the device's row"
+    );
+    assert!(
+        kept(node, &set).await,
+        "the occurrence was re-run, proved D, and D's row was re-run"
+    );
+    assert!(
+        counters().awaiting_proof_rerun >= before + 2,
+        "the occurrence and the row were re-run"
+    );
+    assert_eq!(node.awaiting_proof_len(), 0);
+}
+
+// ---------------------------------------------------------------------- w6
+
+/// One unproven key cannot hold more than 64 places.
+async fn w6(dsn: &str) {
+    let p = person(dsn).await;
+    let dev = person(dsn).await;
+    let node = &p.engine;
+    put(node, &p.record).await;
+    let dropped = counters().awaiting_proof_dropped;
+    for i in 0..70u64 {
+        let (st, _) = note(&dev, &p.pen, &format!("n{i}"), 5_000 + i).await;
+        put(node, &st).await;
+    }
+    assert_eq!(node.awaiting_proof_len(), 64, "70 statements, 64 places");
+    assert_eq!(counters().awaiting_proof_dropped, dropped + 6);
 }
 
 macro_rules! both {
@@ -460,3 +533,5 @@ both!(disclosures_kept_when_the_record_lands_peer, w1, Door::Peer);
 both!(a_grant_projects_when_the_record_lands, w2);
 both!(an_unprovable_statement_stays_queued, w3);
 both!(the_queue_lets_the_oldest_go, w4);
+both!(a_persons_record_landing_last_drains_the_chain, w5);
+both!(one_key_holds_at_most_64_places, w6);
