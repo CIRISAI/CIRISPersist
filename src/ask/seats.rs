@@ -561,6 +561,13 @@ where
         (None, None) => BTreeSet::new(),
     };
     ids.retain(|i| !left_out.contains(i));
+    // v62.8.0 — a row a selector found, no statement of which is proven, is
+    // stored and is no voice: it is not part of the reading and is not
+    // FOLLOWED (the rows it names are not gathered for it, so one it names
+    // that is not held does not make the reading wait). One asked for by id,
+    // or named by a row of the reading, still waits.
+    let asked_by_id: BTreeSet<RowId> = seed.rows.iter().copied().chain(seed.founding).collect();
+    let ids = without_unproven(dir, ids, &asked_by_id).await?;
     let ids = rows::past(dir, &ids).await?;
     let first = RowSet::gather(dir, &ids.iter().copied().collect::<Vec<_>>()).await?;
     // Item 2: the keys those rows are signed by or name, and their key lane.
@@ -584,6 +591,7 @@ where
     let answers = family_id(P_OBJECTION);
     let below = rows::over_in(dir, &all, &BTreeSet::from([windows, answers])).await?;
     all.extend(below);
+    let all = without_unproven(dir, all, &asked_by_id).await?;
     let roots = all.clone();
     let all = rows::past(dir, &all).await?;
     let mut set = RowSet::gather(dir, &all.into_iter().collect::<Vec<_>>()).await?;
@@ -674,12 +682,16 @@ where
             && !s.row.voices.iter().any(|v| insiders.contains(&v.key))
             && !s.row.author.as_ref().is_some_and(|a| insiders.contains(a))
     };
-    // An occurrence in its identity's OWN voice (a proven statement whose
-    // issuer is the identity the row names: the loader presents no other)
-    // whose past is not all held is the identity's own act in flight: the
-    // reading WAITS on it, as it always did, and a reader with a waiting list
-    // (`owed_by`) names what it lacks. Only an occurrence without that voice
-    // is left out alone.
+    // An occurrence in the OWN voice of an identity THIS READING IS ABOUT (a
+    // proven statement whose issuer is the identity the row names: the loader
+    // presents no other; and that identity is one of the keys the reading was
+    // asked about) whose past is not all held is that identity's own act in
+    // flight: the reading WAITS on it, as it always did, and a reader with a
+    // waiting list (`owed_by`) names what it lacks. Any other occurrence is
+    // left out alone: one without its identity's voice, and one in the voice
+    // of an identity the reading was not asked about (another identity that
+    // names a key of this reading as its occurrence key decides nothing here
+    // until its row can conclude).
     let own_voiced = |s: &Stalled| {
         s.row.author.is_some()
             && s.row.author.as_deref()
@@ -688,6 +700,7 @@ where
                     .as_ref()
                     .and_then(|p| p.get_text("identity_key_id"))
                     .and_then(Value::as_text)
+            && s.row.author.as_ref().is_some_and(|a| seed.keys.contains(a))
     };
     let may_leave_out = |s: &Stalled| {
         (s.row.family == occurrence && !asked.contains(&s.row.id) && !own_voiced(s))
@@ -739,6 +752,40 @@ where
         });
     }
     Ok((GatheredSet { set, over }, stalled))
+}
+
+/// v62.8.0 — `ids` without the rows that are no row yet: those no statement
+/// of which is proven ([`rows::Loaded::Unproven`]), and those held only as a
+/// voice whose author has stated nothing here (`NoAuthorStatement`: a key's
+/// voice over a row it names another as the author of). Such a row is not
+/// part of the reading and is not followed, so a row it names that is not
+/// held does not make the reading wait. Those in `asked` stay (a row asked
+/// for by id still waits by name), and one a row of the reading names is
+/// gathered again by the closure over that row.
+async fn without_unproven<D>(
+    dir: &D,
+    ids: BTreeSet<RowId>,
+    asked: &BTreeSet<RowId>,
+) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = BTreeSet::new();
+    for id in ids {
+        if asked.contains(&id)
+            || !matches!(
+                rows::load_row(dir, &id).await?,
+                rows::Loaded::Unproven { .. }
+                    | rows::Loaded::NotPresentable {
+                        error: crate::present::PresentError::NoAuthorStatement,
+                        ..
+                    }
+            )
+        {
+            out.insert(id);
+        }
+    }
+    Ok(out)
 }
 
 /// v62.8.0 -- the owner bindings an owner reading about `seed.owner_node`
@@ -3472,15 +3519,7 @@ where
     // v62.8.0 — the callers find these rows by an index (`sub`, family): a
     // row no statement of which is proven is no voice and is not part of the
     // reading, and does not make it wait.
-    let mut bindings_proven: Vec<RowId> = Vec::with_capacity(bindings.len());
-    for id in bindings {
-        if !matches!(
-            rows::load_row(dir, id).await?,
-            rows::Loaded::Unproven { .. }
-        ) {
-            bindings_proven.push(*id);
-        }
-    }
+    let bindings_proven = rows::drop_unproven(dir, bindings.iter().copied()).await?;
     let bindings: &[RowId] = &bindings_proven;
     let seed = Seed {
         rows: bindings.to_vec(),

@@ -116,13 +116,20 @@ fn revoke(for_key: Option<&str>, at: u64) -> Row<'_> {
 /// are the substrate's `Engine::consent_refs` over the store, unless `prev` is
 /// forced.
 async fn state(w: &World, by: &Person, r: &Row<'_>) -> Vec<u8> {
+    state_with_head(w, by, r, None).await
+}
+
+/// [`state`], naming `head` as the owner binding when the store cannot say
+/// (a device whose key record is deliberately not held resolves to no person,
+/// so the substrate has no head to offer it).
+async fn state_with_head(w: &World, by: &Person, r: &Row<'_>, forced: Option<RowId>) -> Vec<u8> {
     let series = r.for_key.map_or_else(|| by.pen.iss.clone(), str::to_owned);
     let refs =
         w.k.engine
             .consent_refs(&by.pen.iss, &series)
             .await
             .expect("the refs");
-    let head = refs.head.map(|h| h.0);
+    let head = forced.or(refs.head).map(|h| h.0);
     let voice = refs.voice.map(|h| h.0);
     let (prev, cites): (Option<[u8; 32]>, Vec<[u8; 32]>) = match r.prev {
         Some(p) => (Some(p.0), Vec::new()),
@@ -591,11 +598,15 @@ async fn evicted_revoke_blocks(dsn: &str) {
 /// l'2. A key whose add never concluded counts for no one as a grantor.
 async fn unresolved(dsn: &str) {
     {
-        let (w, _) = world(dsn).await;
+        let (w, bind) = world(dsn).await;
         let e = &w.k.engine;
         let k = &w.k.pen.iss;
         add_device(e, &w.w, &w.d, 600, false).await;
-        put(e, &state(&w, &w.d, &grant("analyze", Some(k), 1000)).await).await;
+        put(
+            e,
+            &state_with_head(&w, &w.d, &grant("analyze", Some(k), 1000), Some(bind)).await,
+        )
+        .await;
         let a = ask(e, &w.scorer, k, None, None).await;
         assert_ne!(a.stance, ConsentState::Granted, "l'2: an unresolved grant");
         assert_eq!(a.stance, ConsentState::Unspecified);

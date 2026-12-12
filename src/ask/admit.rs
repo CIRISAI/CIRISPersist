@@ -849,6 +849,41 @@ where
     Ok(voice_reading(dir, statement).await? == VoiceReading::Proven)
 }
 
+/// v62.8.0 — the key a statement names as its issuer (`iss`), by thumbprint.
+pub(crate) fn statement_issuer(statement: &[u8]) -> Option<Digest32> {
+    let (protected, _) = statement_parts(statement)?;
+    protected
+        .get_int(15)
+        .and_then(|c| c.get_int(1))
+        .and_then(Value::as_text)
+        .and_then(identity_ref_thumbprint)
+}
+
+/// v62.8.0 — the keys a statement can prove a signer for, when it lands: a
+/// `key:record` (its signing key, its issuer, the key it records) or an
+/// `identity:occurrence` (its signing key, its issuer, every key its payload
+/// names: the identity and the occurrence key). Empty for every other
+/// statement: nothing a put of it changes makes an earlier statement
+/// provable.
+pub(crate) fn keys_proved_by(statement: &[u8]) -> Vec<Digest32> {
+    let Some((family, _)) = family_of_statement(statement) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if family == KEY_RECORD_FAMILY {
+        out.extend(recorded_kid(statement));
+    } else if family == OCCURRENCE_FAMILY {
+        if let Some((_, payload)) = statement_parts(statement) {
+            out.extend(keys_named_by(&payload));
+        }
+    } else {
+        return out;
+    }
+    out.extend(statement_kid(statement));
+    out.extend(statement_issuer(statement));
+    out
+}
+
 /// v62.8.0 — what [`voice_reading`] answers for one held statement: whether
 /// it is a voice of its `iss`, and when it is not, what the proof waits on.
 #[derive(Clone, Debug, PartialEq, Eq)]

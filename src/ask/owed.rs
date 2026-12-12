@@ -735,6 +735,19 @@ where
     let key_record = family_id("key:record");
     let mut wraps = Wraps::default();
     for voice in voices.iter().collect::<BTreeSet<_>>() {
+        // v62.8.0 — what the voice's OWN key roster waits on (a further key
+        // it is adding whose record is not held yet) is named here, by the
+        // reading asked about the voice. The room's reading leaves such an
+        // add out alone and goes on with the keys that stand.
+        if let Err(AskError::Waiting {
+            lacks,
+            not_presentable,
+        }) = seats::person_keys(dir, voice).await
+        {
+            out.waiting.extend(lacks);
+            out.waiting
+                .extend(not_presentable.into_iter().map(|(i, _)| i));
+        }
         // A room key's own `key:record` names its room (CC 3.3.6.1): the
         // rooms of a voice, founder or invitee, by the family index on `sub`.
         let mut groups: BTreeSet<String> = BTreeSet::new();

@@ -239,6 +239,148 @@ pub struct Engine {
     /// ([`Self::park_file_bytes`]): in memory, bounded, expiring; handed to
     /// the blob plane when a file row naming their digest is admitted.
     file_park: Arc<std::sync::Mutex<crate::ask::blobs::FilePark>>,
+    /// v62.8.0 — statements admitted before the row that proves their
+    /// signer, kept in memory (bounded, shared by clones) so the
+    /// after-admission steps run again when the proof lands
+    /// ([`Self::after_admission`]).
+    awaiting_proof: Arc<std::sync::Mutex<AwaitingProof>>,
+}
+
+/// v62.8.0 — the steps an admission runs once the statement is held (each
+/// idempotent): cut a retracted file's bytes and adopt parked bytes
+/// (`files`), keep the presented disclosures (`disclosures`), project a
+/// content grant and re-grant a touched cohort (`grants`). Run in that order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Steps {
+    files: bool,
+    disclosures: bool,
+    grants: bool,
+}
+
+impl Steps {
+    /// The statement door: every step.
+    const ALL: Steps = Steps {
+        files: true,
+        disclosures: true,
+        grants: true,
+    };
+    /// The second-signer-voice put and the feed put: disclosures only.
+    const DISCLOSURES: Steps = Steps {
+        files: false,
+        disclosures: true,
+        grants: false,
+    };
+    /// The two replicated puts: files and disclosures.
+    const FILES_AND_DISCLOSURES: Steps = Steps {
+        files: true,
+        disclosures: true,
+        grants: false,
+    };
+}
+
+/// [`crate::ask::disclosures::Presenter`], owned, to wait in a queue.
+#[derive(Clone, Debug)]
+enum OwnedPresenter {
+    Local,
+    Peer(crate::present::Key),
+    Unknown,
+}
+
+impl OwnedPresenter {
+    fn of(p: crate::ask::disclosures::Presenter<'_>) -> Self {
+        match p {
+            crate::ask::disclosures::Presenter::Local => OwnedPresenter::Local,
+            crate::ask::disclosures::Presenter::Peer(k) => OwnedPresenter::Peer(k.clone()),
+            crate::ask::disclosures::Presenter::Unknown => OwnedPresenter::Unknown,
+        }
+    }
+
+    fn borrowed(&self) -> crate::ask::disclosures::Presenter<'_> {
+        match self {
+            OwnedPresenter::Local => crate::ask::disclosures::Presenter::Local,
+            OwnedPresenter::Peer(k) => crate::ask::disclosures::Presenter::Peer(k),
+            OwnedPresenter::Unknown => crate::ask::disclosures::Presenter::Unknown,
+        }
+    }
+}
+
+/// One statement waiting for the row that proves its signer.
+struct Awaited {
+    seq: u64,
+    statement_id: [u8; 32],
+    kid: Option<[u8; 32]>,
+    iss: Option<[u8; 32]>,
+    /// As received, with its presented disclosures.
+    statement: Vec<u8>,
+    presenter: OwnedPresenter,
+    steps: Steps,
+}
+
+/// v62.8.0 — the bounded queue of [`Awaited`] statements, oldest first.
+struct AwaitingProof {
+    queue: std::collections::VecDeque<Awaited>,
+    bytes: usize,
+    next_seq: u64,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl Default for AwaitingProof {
+    fn default() -> Self {
+        AwaitingProof {
+            queue: std::collections::VecDeque::new(),
+            bytes: 0,
+            next_seq: 0,
+            max_entries: 1024,
+            max_bytes: 32 << 20,
+        }
+    }
+}
+
+impl AwaitingProof {
+    /// Let the oldest go until both bounds hold; each one is counted.
+    fn trim(&mut self) {
+        while self.queue.len() > self.max_entries || self.bytes > self.max_bytes {
+            let Some(old) = self.queue.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(old.statement.len());
+            crate::ask::counters::bump(&crate::ask::counters::AWAITING_PROOF_DROPPED);
+        }
+    }
+
+    /// Hold `a` (at its age, when it has one), unless its statement waits already.
+    fn hold(&mut self, mut a: Awaited, aged: bool) {
+        if self.queue.iter().any(|x| x.statement_id == a.statement_id) {
+            return;
+        }
+        if !aged {
+            a.seq = self.next_seq;
+            self.next_seq += 1;
+        }
+        self.bytes += a.statement.len();
+        let at = self.queue.partition_point(|x| x.seq < a.seq);
+        self.queue.insert(at, a);
+        self.trim();
+    }
+
+    /// Take out every entry whose signing key or issuer is in `keys`.
+    fn take_matching(&mut self, keys: &std::collections::BTreeSet<[u8; 32]>) -> Vec<Awaited> {
+        let mut out = Vec::new();
+        let mut keep = std::collections::VecDeque::new();
+        for a in self.queue.drain(..) {
+            let hit = a.kid.is_some_and(|k| keys.contains(&k))
+                || a.iss.is_some_and(|k| keys.contains(&k));
+            if hit {
+                self.bytes = self.bytes.saturating_sub(a.statement.len());
+                out.push(a);
+            } else {
+                keep.push_back(a);
+            }
+        }
+        self.queue = keep;
+        out
+    }
 }
 
 /// v2.12.0 (CIRISPersist#112) — error from [`Engine::sign_composite`].
@@ -660,6 +802,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v30.2.0 (CIRISPersist#607) — a node knows who it IS at construction,
@@ -728,6 +871,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v30.2.0 (CIRISPersist#607) — a node knows who it IS at construction,
@@ -992,6 +1136,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // CIRISPersist#848 (I66) — see `with_signer`.
@@ -1079,6 +1224,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // CIRISPersist#848 (I66) — see `with_signer`.
@@ -1183,6 +1329,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v62.0.0 (LF-fix2, P4) — an engine with no composite local signer
@@ -1228,6 +1375,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         engine.tell_shared_backend_its_node_key()?;
@@ -1258,6 +1406,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -1304,6 +1453,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -2584,8 +2734,12 @@ impl Engine {
             crate::federation::edition2::ingest::INGEST_TIER,
         )
         .await?;
-        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Local)
-            .await;
+        self.after_admission(
+            statement,
+            crate::ask::disclosures::Presenter::Local,
+            Steps::DISCLOSURES,
+        )
+        .await;
         let status = crate::federation::edition2::second_signer_voice::outcome_of(
             directory.as_ref(),
             &outcome,
@@ -6643,9 +6797,10 @@ impl Engine {
             .await?;
         // v62.0.3 (CC 2.6.1.10) — a set presented beside the statement is
         // kept when the feed's peer may see it.
-        self.after_admission_disclosures(
+        self.after_admission(
             statement,
             crate::ask::disclosures::Presenter::Peer(&feed.peer),
+            Steps::DISCLOSURES,
         )
         .await;
         Ok(out)
@@ -6679,10 +6834,12 @@ impl Engine {
                 ),
             )
             .await?;
-        self.cut_retracted_file_bytes(statement).await;
-        self.adopt_parked_file_bytes(statement).await;
-        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Peer(peer))
-            .await;
+        self.after_admission(
+            statement,
+            crate::ask::disclosures::Presenter::Peer(peer),
+            Steps::FILES_AND_DISCLOSURES,
+        )
+        .await;
         Ok(out)
     }
 
@@ -6806,10 +6963,12 @@ impl Engine {
                 ),
             )
             .await?;
-        self.cut_retracted_file_bytes(statement).await;
-        self.adopt_parked_file_bytes(statement).await;
-        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Unknown)
-            .await;
+        self.after_admission(
+            statement,
+            crate::ask::disclosures::Presenter::Unknown,
+            Steps::FILES_AND_DISCLOSURES,
+        )
+        .await;
         Ok(out)
     }
 
@@ -7124,12 +7283,180 @@ impl Engine {
             crate::federation::edition2::ingest::INGEST_TIER,
         )
         .await?;
-        self.cut_retracted_file_bytes(statement).await;
-        self.adopt_parked_file_bytes(statement).await;
-        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Local)
-            .await;
-        self.after_admission_content_grants(statement).await;
+        self.after_admission(
+            statement,
+            crate::ask::disclosures::Presenter::Local,
+            Steps::ALL,
+        )
+        .await;
         Ok(out)
+    }
+
+    /// v62.8.0 — **what an admission does once the statement is held**, in
+    /// one place: the [`Steps`] a put runs (cut a retracted file's bytes,
+    /// adopt parked bytes, keep presented disclosures, project a content
+    /// grant), then the late-proof bookkeeping.
+    ///
+    /// A row is read only from proven statements, so a statement that arrives
+    /// BEFORE the row that proves its signer (a device's first row before its
+    /// `key:record`, or before the `identity:occurrence` binding it) finds its
+    /// steps reading nothing. Such a statement waits, as received, in a
+    /// bounded in-memory queue; when a `key:record` or `identity:occurrence`
+    /// lands, each waiting statement whose signing key or issuer that row
+    /// names, and whose voice is now proven, has its steps run again (the
+    /// same steps, the same presenter), and its own keys are followed in turn.
+    /// A statement no landed row names is never judged again, so a statement
+    /// that never proves costs nothing on unrelated puts.
+    ///
+    /// Every step is idempotent (keeping a disclosure, re-granting a cohort,
+    /// cutting and adopting bytes), so a second run is harmless. The queue is
+    /// memory only: a restart between a statement and its proof loses the
+    /// re-run; a host's boot sweep ([`Self::regrant_content`] with `None`)
+    /// and a re-fetch of the row's disclosures recover it.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn after_admission(
+        &self,
+        statement: &[u8],
+        presenter: crate::ask::disclosures::Presenter<'_>,
+        steps: Steps,
+    ) {
+        self.run_steps(statement, presenter, steps).await;
+        let directory = self.federation_directory();
+        // (a) a row statement whose voice is not proven yet waits. The proof
+        // is the loader's own, memoised: a statement the steps' `load_row`
+        // just proved is a memo hit.
+        if let Ok(decoded) = crate::ask::rows::decode_statement(statement) {
+            if let Ok(false) = Self::voice_proven(directory.as_ref(), &decoded).await {
+                let a = Awaited {
+                    seq: 0,
+                    statement_id: decoded.statement_id,
+                    kid: Some(decoded.kid),
+                    iss: crate::ask::admit::statement_issuer(statement),
+                    statement: statement.to_vec(),
+                    presenter: OwnedPresenter::of(presenter),
+                    steps,
+                };
+                self.awaiting_proof
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .hold(a, false);
+            }
+        }
+        // (b) a row that can prove a signer: run what it unblocks.
+        let landed = crate::ask::admit::keys_proved_by(statement);
+        if landed.is_empty() {
+            return;
+        }
+        let mut keys: std::collections::BTreeSet<[u8; 32]> = landed.into_iter().collect();
+        let mut pending = {
+            let mut q = self
+                .awaiting_proof
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if q.queue.is_empty() {
+                return;
+            }
+            q.take_matching(&keys)
+        };
+        loop {
+            let mut progressed = false;
+            let mut still = Vec::new();
+            for a in pending {
+                let proven = match crate::ask::rows::decode_statement(&a.statement) {
+                    Ok(decoded) => {
+                        matches!(
+                            Self::voice_proven(directory.as_ref(), &decoded).await,
+                            Ok(true)
+                        )
+                    }
+                    Err(_) => false,
+                };
+                if proven {
+                    self.run_steps(&a.statement, a.presenter.borrowed(), a.steps)
+                        .await;
+                    crate::ask::counters::bump(&crate::ask::counters::AWAITING_PROOF_RERUN);
+                    keys.extend(crate::ask::admit::keys_proved_by(&a.statement));
+                    progressed = true;
+                } else {
+                    still.push(a);
+                }
+            }
+            pending = still;
+            if !progressed {
+                break;
+            }
+            let more = self
+                .awaiting_proof
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take_matching(&keys);
+            pending.extend(more);
+        }
+        if !pending.is_empty() {
+            let mut q = self
+                .awaiting_proof
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for a in pending {
+                q.hold(a, true);
+            }
+        }
+    }
+
+    /// Whether `voice` is proven, as the loader judges it (the memoised
+    /// proof of the store's generation).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn voice_proven(
+        directory: &dyn crate::federation::FederationDirectory,
+        voice: &crate::federation::edition2::door::AdmittedRow,
+    ) -> Result<bool, crate::federation::Error> {
+        let state = crate::ask::rows::proof_state(directory).await;
+        crate::ask::voice_gate::is_proven(directory, state.as_deref(), voice).await
+    }
+
+    /// The statements waiting for a proof now (a witness reads it).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn awaiting_proof_len(&self) -> usize {
+        self.awaiting_proof
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .queue
+            .len()
+    }
+
+    /// Lower the awaiting-proof queue's bounds (a witness; the defaults are
+    /// 1024 statements and 32 MiB).
+    #[doc(hidden)]
+    pub fn set_awaiting_proof_bounds(&self, max_entries: usize, max_bytes: usize) {
+        let mut q = self
+            .awaiting_proof
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.max_entries = max_entries;
+        q.max_bytes = max_bytes;
+        q.trim();
+    }
+
+    /// [`Self::after_admission`]'s steps, in their order: cut, adopt,
+    /// disclosures, grants.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn run_steps(
+        &self,
+        statement: &[u8],
+        presenter: crate::ask::disclosures::Presenter<'_>,
+        steps: Steps,
+    ) {
+        if steps.files {
+            self.cut_retracted_file_bytes(statement).await;
+            self.adopt_parked_file_bytes(statement).await;
+        }
+        if steps.disclosures {
+            self.after_admission_disclosures(statement, presenter).await;
+        }
+        if steps.grants {
+            self.after_admission_content_grants(statement).await;
+        }
     }
 
     /// v62.0.3 — the self/family content-grant cascade after an admission
@@ -9488,6 +9815,7 @@ mod shared_node_key_tests {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         lazy.ensure_backend_node_key().await;
