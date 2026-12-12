@@ -654,6 +654,11 @@ def render(methods) -> str:
             A("        }")
         A(f"        self.inner.{name}({call}).await")
         A("    }")
+    # v62.8.0 -- the optional manifest-blob surface is forwarded to the inner
+    # directory (a default `None` would make every build reading wait).
+    A("    fn manifest_blobs_surface(&self) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {")
+    A("        self.inner.manifest_blobs_surface()")
+    A("    }")
     A("}")
     return "\n".join(L) + "\n"
 

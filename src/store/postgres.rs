@@ -2215,7 +2215,6 @@ impl crate::federation::occurrence_admit::OccurrenceStore for PostgresBackend {
         &self,
         planned: crate::federation::occurrence_admit::PlannedOccurrence,
     ) -> Result<bool, crate::federation::Error> {
-        let _key_plane = crate::ask::voice_gate::BumpOnDrop;
         // v62.0.0 (wave O1) — the door's own transaction around the
         // tx-level helper C1's genesis import also calls.
         let mut client = self
@@ -7691,7 +7690,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         tx.commit()
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("ceg_statements: {e}")))?;
-        crate::ask::voice_gate::bump_key_plane();
         Ok(new)
     }
 
@@ -7745,7 +7743,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         tx.commit()
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("ceg_statements: {e}")))?;
-        crate::ask::voice_gate::note_kept(&row.family);
         Ok(new)
     }
 
@@ -8005,7 +8002,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         &self,
         write: &crate::federation::edition2::genesis::GenesisWrite,
     ) -> Result<Vec<bool>, crate::federation::Error> {
-        let _key_plane = crate::ask::voice_gate::BumpOnDrop;
         // v62.0.0 (slice C1) — one transaction: the named rows, the placed
         // keys' read models, the bundle voices; all or nothing.
         use crate::federation::Error;
@@ -8051,7 +8047,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         &self,
         set: &crate::federation::edition2::projection::ProjectionSet,
     ) -> Result<(), crate::federation::Error> {
-        let _key_plane = crate::ask::voice_gate::BumpOnDrop;
         use crate::federation::Error;
         let mut client = self
             .get_client()
@@ -8131,6 +8126,10 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     // blackhole and edge-detection surfaces through these, so those calls
     // run inside persist's `.so`.
     fn blackhole_rules_surface(&self) -> Option<&dyn crate::federation::BlackholeRules> {
+        Some(self)
+    }
+
+    fn manifest_blobs_surface(&self) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {
         Some(self)
     }
 
@@ -10668,7 +10667,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         revocation: crate::federation::IdentityOccurrenceRevocation,
         _door: crate::federation::DoorToken,
     ) -> Result<(), crate::federation::Error> {
-        let _key_plane = crate::ask::voice_gate::BumpOnDrop;
         // #421 — trusted-local (grandfathered) write: NO signature gate, signed
         // columns NULL. Mirrors `put_identity_occurrence_local`.
         let mut row = revocation;
