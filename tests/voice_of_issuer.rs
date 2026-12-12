@@ -622,6 +622,25 @@ async fn d_addressed(dsn: &str) {
     let who = [("owed_by P", &p)];
     let before = owed_readings(&store, &who).await;
     println!("BEFORE d: {before:?}");
+    {
+        let dir = store.federation_directory();
+        println!(
+            "DIAG [{}] d owned_nodes(P): {:?}",
+            backend(dsn),
+            owned_nodes(dir.as_ref(), &p.pen.iss).await
+        );
+    }
+    for (label, id) in [
+        ("P record", RowId::of_statement(&p.record).unwrap()),
+        ("NB record", RowId::of_statement(&nb.record).unwrap()),
+        ("C record", RowId::of_statement(&c.record).unwrap()),
+    ] {
+        println!(
+            "DIAG [{}] d {label}: {:?}",
+            backend(dsn),
+            store.voice_readings(&id.0).await
+        );
+    }
     for (label, id) in [("binding", bound), ("addressed", addr), ("device", dev)] {
         println!(
             "DIAG [{}] d {label}: {:?}",
