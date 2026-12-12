@@ -1906,8 +1906,7 @@ where
     /// another key names an identity and speaks for none; it is never
     /// gathered, so it is never closed over.
     fn is_foreign_add(&self, r: &RowHead) -> bool {
-        let _ = r;
-        false
+        r.family == self.occ_add && (r.identity_key_id.is_none() || r.author != r.identity_key_id)
     }
 
     /// Whether a lane record, as the pass began, names `id` as a target.
