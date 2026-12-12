@@ -53,6 +53,17 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   visible to persist and is not listed.** A withdrawn content row or a
   purged digest is not applied: the grants name the digest, no content row.
 
+### Fixed
+
+- Two nodes first-migrating against one Postgres cluster at the same moment
+  could fail on the shared reader role: V300's `CREATE ROLE cirislens_reader`
+  guard absorbs `duplicate_object` only, and a concurrent create fails on the
+  catalog's unique index (SQLSTATE 23505). The migration advisory lock is per
+  database, so it did not serialize two databases. `run_migrations` now
+  ensures the role (tolerating both) before the runner. No migration file
+  changed. Witness: `tests/pg_role_race.rs`, eight fresh databases migrating
+  at once.
+
 ## [62.7.0] - 2026-12-11
 
 **What a person owes, from the rows held (CIRISServer#985).** A laptop

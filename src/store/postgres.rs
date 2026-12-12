@@ -3725,6 +3725,66 @@ mod migration_guard {
 
 pub use migration_guard::phases_entered as migration_phases_entered;
 
+/// v62.8.0 — migration phases that ensured the cluster-wide reader role
+/// before the runner (one per phase; a witness reads it).
+static ROLE_ENSURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many migration phases ensured the reader role first
+/// ([`ensure_reader_role`]).
+#[must_use]
+pub fn migration_role_ensures() -> u64 {
+    ROLE_ENSURES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The read-only role V300 grants to. A role is cluster-global while the
+/// migration advisory lock is per database, so two databases first-migrating
+/// in one cluster at the same moment can both reach `CREATE ROLE`; the loser
+/// fails on the catalog's unique index (SQLSTATE 23505), which V300's own
+/// guard (`duplicate_object` only) does not absorb. The role is ensured here,
+/// before the runner, tolerating both, and V300's guard then finds it.
+const READER_ROLE: &str = "cirislens_reader";
+
+async fn ensure_reader_role(client: &tokio_postgres::Client) -> Result<(), Error> {
+    async fn role_exists(client: &tokio_postgres::Client) -> Result<bool, Error> {
+        let r = client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)",
+                &[&READER_ROLE],
+            )
+            .await
+            .map_err(|e| Error::Backend(e.to_string()))?;
+        r.safe_get_with::<bool, _, _, _>(0, Error::Backend)
+    }
+    let mut last: Option<tokio_postgres::Error> = None;
+    for attempt in 0..6u64 {
+        if role_exists(client).await? {
+            ROLE_ENSURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Ok(());
+        }
+        let made = client
+            .batch_execute(
+                "DO $$ BEGIN \
+                   CREATE ROLE cirislens_reader NOLOGIN; \
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; \
+                 END $$",
+            )
+            .await;
+        match made {
+            Ok(()) => {}
+            Err(e) => last = Some(e),
+        }
+        if role_exists(client).await? {
+            ROLE_ENSURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50 * (attempt + 1))).await;
+    }
+    Err(Error::Backend(format!(
+        "ensuring role {READER_ROLE}: {}",
+        last.map_or_else(|| "it was not created".to_owned(), |e| e.to_string())
+    )))
+}
+
 /// v24.1.0 (CIRISPersist#559) — how long a single migration STATEMENT may wait
 /// for a table lock before erroring with SQLSTATE 55P03 (`lock_not_available`),
 /// which `migration_error` / `extract_sqlstate` already surface distinctly.
@@ -5990,6 +6050,15 @@ impl Backend for PostgresBackend {
             lock_id = MIGRATION_LOCK_ID,
             "ciris-persist: migration phase begin (advisory lock acquired)"
         );
+
+        // v62.8.0 — the cluster-wide reader role, ensured before anything the
+        // runner does (see `ensure_reader_role`).
+        if let Err(e) = ensure_reader_role(&lock_client).await {
+            let _ = lock_client
+                .execute("SELECT pg_advisory_unlock($1)", &[&MIGRATION_LOCK_ID])
+                .await;
+            return Err(e);
+        }
 
         // v62.0.0 (slice E2b) — THE EDITION UPGRADE, inside the advisory
         // lock and before the runner: an edition-1 store is found, guarded
