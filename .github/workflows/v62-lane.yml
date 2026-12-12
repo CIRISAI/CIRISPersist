@@ -5,7 +5,7 @@ name: v62 lane (lint + integration tests on runners)
 on:
   push:
     branches:
-      - 'probe-sealer8-late'
+      - 'probe-sealer8-mut'
 
 permissions:
   contents: read
