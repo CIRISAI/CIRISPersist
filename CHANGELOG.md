@@ -96,7 +96,9 @@ which an occurrence or a rotation proves. The
 proofs are remembered per store (`ask::voice_gate`; counters `proofs_run`,
 `proof_memo_hits`, `proofs_unproven`): a statement the door itself read Valid
 at admission, with no key awaited, is remembered as proven there, so its reads
-run no second proof; and `Engine::voice_readings(row_id)`
+run no second proof (measured against 62.7.0, `BENCHMARKS-v62-port.md`:
+ingest and the owner reading are level, a `may_receive` over a batch of rows
+reads at 1.4x to 1.65x); and `Engine::voice_readings(row_id)`
 answers why a row does not read: each held statement, proven or what its
 proof waits on. **Compile-time change for hosts: `ask::rows::Loaded`
 gains the variant `Unproven`, and `ask::rows::RowSet` the field `unproven`.**

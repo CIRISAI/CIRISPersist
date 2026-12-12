@@ -188,6 +188,37 @@ Reading: the three analytics reads at 25,000 traces are 0.73x to 0.90x of v61.4.
 `list_trace_summaries` is 1.41x (disjoint) and `aggregate_llm_costs` 0.46x. Two rounds is thin: the
 `overlap` rows are no result and the `DISJOINT` ones are two-versus-two.
 
+### v62.7.0 against the v62.8.0 candidate (run 48956013362, 3 rounds, head cbcbb919)
+
+v62.8.0 reads a row from its proven statements; the proof of a statement is
+remembered per store. Before (v62.7.0), after (the candidate), median in
+brackets.
+
+| bench | before | after | after/before (medians) | ranges |
+|---|---|---|---|---|
+| audience_read/may_receive_many/p_other_node/1 | 66.512 us..76.516 us (69.850 us) | 90.498 us..124.592 us (98.666 us) | 1.41x | DISJOINT |
+| audience_read/may_receive_many/p_other_node/16 | 1.028 ms..1.051 ms (1.044 ms) | 1.502 ms..1.585 ms (1.543 ms) | 1.48x | DISJOINT |
+| audience_read/may_receive_many/p_other_node/64 | 3.817 ms..3.962 ms (3.872 ms) | 5.198 ms..6.844 ms (6.247 ms) | 1.61x | DISJOINT |
+| audience_read/may_receive_many/stranger/1 | 73.250 us..75.370 us (74.147 us) | 98.998 us..117.896 us (110.559 us) | 1.49x | DISJOINT |
+| audience_read/may_receive_many/stranger/16 | 916.875 us..1.058 ms (1.046 ms) | 1.619 ms..1.819 ms (1.725 ms) | 1.65x | DISJOINT |
+| audience_read/may_receive_many/stranger/64 | 3.876 ms..4.126 ms (4.002 ms) | 5.384 ms..7.258 ms (5.759 ms) | 1.44x | DISJOINT |
+| audience_read/owned_nodes/p | 6.675 ms..7.377 ms (6.747 ms) | 7.148 ms..7.747 ms (7.420 ms) | 1.1x | overlap |
+| audience_read_write/store_change_then_64 | 11.605 ms..18.396 ms (15.269 ms) | 17.595 ms..22.938 ms (19.955 ms) | 1.31x | overlap |
+| ingest_pipeline/1 | 2.084 ms..2.216 ms (2.179 ms) | 2.188 ms..2.238 ms (2.214 ms) | 1.02x | overlap |
+| ingest_pipeline/16 | 2.426 ms..2.536 ms (2.511 ms) | 2.552 ms..2.641 ms (2.574 ms) | 1.02x | DISJOINT |
+| ingest_pipeline/6 | 2.225 ms..2.324 ms (2.294 ms) | 2.319 ms..2.346 ms (2.338 ms) | 1.02x | overlap |
+| ingest_pipeline/64 | 3.480 ms..3.578 ms (3.555 ms) | 3.575 ms..3.670 ms (3.629 ms) | 1.02x | overlap |
+| owner_of/no_owner/1000 | 254.144 us..291.463 us (264.234 us) | 239.111 us..287.606 us (279.790 us) | 1.06x | overlap |
+| owner_of/no_owner/4000 | 425.317 us..474.671 us (455.051 us) | 330.128 us..518.059 us (447.404 us) | 0.983x | overlap |
+| owner_of/one_owner/1000 | 572.215 us..714.408 us (700.248 us) | 604.560 us..742.899 us (654.564 us) | 0.935x | overlap |
+| owner_of/one_owner/4000 | 948.159 us..987.466 us (963.576 us) | 1.073 ms..1.123 ms (1.108 ms) | 1.15x | DISJOINT |
+
+Reading: ingest is level (1.02x). The owner reading is level but for the
+largest store (1.15x, disjoint). `may_receive` over a batch is 1.4x to 1.65x,
+disjoint: about 30 us more per row. `owned_nodes` and the read after a store
+change overlap. Three rounds is thin. The two commits after cbcbb919 change
+the person listing and a test fixture and were not measured.
+
 ## Paths with no v62 equivalent
 
 Not ported, and not faked. "Stub" means the function is present and answers
