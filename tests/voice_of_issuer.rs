@@ -1184,6 +1184,10 @@ async fn forge_composer(
         let payload = Value::Map(vec![
             (Value::Text("asserted_at".into()), Value::Uint(6_000)),
             (Value::Text("author".into()), Value::Text(n.pen.iss.clone())),
+            (
+                Value::Text("cohort_scope".into()),
+                Value::Text("federation".into()),
+            ),
             (Value::Text("refs".into()), Value::Map(refs)),
         ]);
         let Ok(draft) = ciris_persist::federation::edition2::emit::draft_row(
