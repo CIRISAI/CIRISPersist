@@ -655,7 +655,7 @@ where
             .extend(got.failed.iter().map(|(id, t)| (id.hex(), (*t).to_owned())));
         let grants = got.held;
         let mut held: BTreeMap<(String, Key, u64), Vec<(RowId, Key)>> = BTreeMap::new();
-        for (row, held_by) in grants {
+        for (row, held_by, _by) in grants {
             let Some(Loaded::Row(r)) = load_soft(dir, &row, out).await? else {
                 continue;
             };

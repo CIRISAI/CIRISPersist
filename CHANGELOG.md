@@ -269,6 +269,15 @@ which 62.7.0 concluded, now concludes nothing.
   names; the binding of that owner to the stream is not yet readable.**
   Nothing held names a stream's writer, so no reader may treat a concluding
   stream grant as "this key holds stream X" keyed by the stream id alone.
+- **The reading says WHICH arm concluded a grant (`ConcludedBy`).**
+  `GrantReading::Concludes` gains `by`: `Sealer` (the blob's writer, the
+  epoch's minter) or `Holder { entitling }` (the forward arm; `entitling` is
+  the sealer-concluded row at the root of the chain). `GrantsHeld.held` is
+  `(row, key, ConcludedBy)`. `concluded_grants_to` keeps `(row, key)` and now
+  GUARANTEES the order: every sealer-concluded row before any
+  holder-concluded row, then by row id. Adopters: prefer the sealer-concluded
+  grant when two rows reach one key. Any caller that builds
+  `GrantReading::Concludes { voice, key }` adds `by`.
 - **A signer that is not its voice's first key (`produce::key_grant_signed`).**
   A grant is read in its own causal past, and `key_grant` cited only the
   RECIPIENT's roster heads, so a grant signed by an added device or a second

@@ -58,6 +58,22 @@ pub const KEY_GRANT_KEY_NOT_OF_VOICE: &str = "key_grant_key_not_of_voice";
 /// The void token of a grant no proven voice of which speaks for its sealer.
 pub const KEY_GRANT_SIGNER_NOT_SEALER: &str = "key_grant_signer_not_sealer";
 
+/// Which arm of the reading concluded a grant (CC 4.4.3.16).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConcludedBy {
+    /// The sealer's arm: the blob's writer (content, stream) or the epoch's
+    /// minter.
+    Sealer,
+    /// The holder's forward (epoch axis): the author's voice holds a
+    /// concluded grant of the mint, named under the forward's cites. Carries
+    /// the entitling row the chain starts from: the sealer-concluded row at
+    /// its root.
+    Holder {
+        /// The sealer-concluded grant at the chain's root.
+        entitling: RowId,
+    },
+}
+
 /// What a held key-grant row is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GrantReading {
@@ -68,6 +84,8 @@ pub enum GrantReading {
         voice: Key,
         /// The row's `recipient_key`.
         key: Key,
+        /// Which arm concluded it.
+        by: ConcludedBy,
     },
     /// `key_grant_recipient_not_seat`: concludes nothing.
     NotSeat,
@@ -152,16 +170,15 @@ where
     D: FederationDirectory + ?Sized,
 {
     let core = core_reading(dir, p).await?;
-    if forward
-        && core.reading == GrantReading::NotSealer
-        && core.author_is_sub
-        && holder_forwards(dir, p).await?
-    {
-        if let Some(key) = p.payload.as_ref().and_then(|x| text_of(x, "recipient_key")) {
-            return Ok(GrantReading::Concludes {
-                voice: p.sub.clone(),
-                key: key.to_owned(),
-            });
+    if forward && core.reading == GrantReading::NotSealer && core.author_is_sub {
+        if let Some(entitling) = holder_forwards(dir, p).await? {
+            if let Some(key) = p.payload.as_ref().and_then(|x| text_of(x, "recipient_key")) {
+                return Ok(GrantReading::Concludes {
+                    voice: p.sub.clone(),
+                    key: key.to_owned(),
+                    by: ConcludedBy::Holder { entitling },
+                });
+            }
         }
     }
     Ok(core.reading)
@@ -286,7 +303,11 @@ where
     } else if !sealer {
         GrantReading::NotSealer
     } else {
-        GrantReading::Concludes { voice, key }
+        GrantReading::Concludes {
+            voice,
+            key,
+            by: ConcludedBy::Sealer,
+        }
     };
     Ok(Core {
         reading,
@@ -443,15 +464,15 @@ where
 /// same mint `(community, minter, epoch)` to the author's voice (`sub`) that
 /// concludes by the MINTER's arm ([`core_reading`]), directly or through the
 /// cites of an entitled forward. Nothing the node merely holds entitles.
-async fn holder_forwards<D>(dir: &D, p: &PRow) -> Result<bool, AskError>
+async fn holder_forwards<D>(dir: &D, p: &PRow) -> Result<Option<RowId>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
     let Some(payload) = p.payload.as_ref() else {
-        return Ok(false);
+        return Ok(None);
     };
     if text_of(payload, "dimension") != Some("key_grant:epoch:v1") {
-        return Ok(false);
+        return Ok(None);
     }
     let same_mint = |q: &ciris_verify_core::cde::Value| {
         text_of(q, "dimension") == Some("key_grant:epoch:v1")
@@ -484,7 +505,7 @@ where
                     Ok(Core {
                         reading: GrantReading::Concludes { .. },
                         ..
-                    }) => return Ok(true),
+                    }) => return Ok(Some(held.id)),
                     Ok(Core {
                         reading: GrantReading::NotSealer,
                         author_is_sub: true,
@@ -495,7 +516,7 @@ where
             }
         }
         if next.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         level = next;
     }
@@ -537,6 +558,11 @@ fn count_unreadable() {
 /// key the wrap is made to)`. A node installs the ones whose key is its own.
 /// A row whose reading waits is left out (it is not yet a grant).
 ///
+/// ORDER (a guarantee): every row the sealer's arm concluded comes before any
+/// row the holder's forward concluded, then by row id, so an installer that
+/// takes the first row reaching a key takes the sealer's. Use
+/// [`concluded_grants_to_waiting`] for the arm of each.
+///
 /// # Errors
 /// A storage failure ([`is_storage_failure`]). A row whose reading fails
 /// other than by waiting is skipped, counted ([`unreadable_grant_rows`]) and
@@ -547,14 +573,19 @@ where
 {
     Ok(concluded_grants_to_waiting(dir, voice, HOLDER_MAY_FORWARD)
         .await?
-        .held)
+        .held
+        .into_iter()
+        .map(|(id, key, _)| (id, key))
+        .collect())
 }
 
 /// What [`concluded_grants_to_waiting`] found (v62.8.0).
 #[derive(Clone, Debug, Default)]
 pub struct GrantsHeld {
-    /// The concluding grants, `(row, the key the wrap is made to)`.
-    pub held: Vec<(RowId, Key)>,
+    /// The concluding grants, `(row, the key the wrap is made to, the arm
+    /// that concluded it)`. Every sealer-concluded row comes before any
+    /// holder-concluded row, then by row id.
+    pub held: Vec<(RowId, Key, ConcludedBy)>,
     /// Rows whose reading waits: not yet a grant, and not absent either.
     pub waiting: Vec<RowId>,
     /// Rows the Kernel could not judge (rivals, undecided, ...), with a
@@ -620,7 +651,7 @@ where
             continue;
         };
         match reading_with(dir, &p, forward).await {
-            Ok(GrantReading::Concludes { key, .. }) => out.held.push((id, key)),
+            Ok(GrantReading::Concludes { key, by, .. }) => out.held.push((id, key, by)),
             Ok(_) => {}
             Err(AskError::Waiting {
                 lacks,
@@ -638,6 +669,10 @@ where
             }
         }
     }
+    out.held.sort_by(|a, b| {
+        let rank = |c: &ConcludedBy| u8::from(!matches!(c, ConcludedBy::Sealer));
+        (rank(&a.2), a.0).cmp(&(rank(&b.2), b.0))
+    });
     Ok(out)
 }
 
