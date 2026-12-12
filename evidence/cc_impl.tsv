@@ -247,3 +247,5 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 5.3.4	CLM-multi-steward	CIRISPersist	src/federation/edition2/genesis.rs#GenesisInForce::is_canonical	ciris-persist@62.8.0	dd3ac94d1baec3008f326387e9ddc763b1f330fd9a7a2c6521413159be887a92
 5.3.4	CLM-bundle-seeds-transit-pairs	CIRISPersist	src/federation/edition2/genesis.rs#GenesisInForce::seat	ciris-persist@62.8.0	e774a78446118bc57c9e3677ab73212a2fe14ef5976eb93679473ea6e48d260c
 3.4.7.1	CLM-identity-set	CIRISPersist	src/federation/types.rs#identity_type::set_contains	ciris-persist@62.8.0	d2b77d683821cdee90df13337fc7519814f8b30677df53275b0954e17689fc27
+3.1.2.1	CLM-file-manifest	CIRISPersist	src/ask/produce.rs#file_manifest	ciris-persist@62.8.0	c0f0ca9c8c81d1924f59a6005e0431c329ddf9c30459aa75f77ee52ef78d07d3
+3.1.2.1	CLM-file-manifest	CIRISPersist	src/ask/file_trees.rs#file_trees_of	ciris-persist@62.8.0	49555d89481612a5c007403bc2522e8aa831b2637214f3e70ec204566650508c
