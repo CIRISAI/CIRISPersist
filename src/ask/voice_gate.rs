@@ -32,6 +32,21 @@
 use crate::federation::edition2::door::AdmittedRow;
 use crate::federation::FederationDirectory;
 
+tokio::task_local! {
+    /// Fixture seam: statements read as stored in one task.
+    static AS_STORED: ();
+}
+
+/// Fixture seam (`#[doc(hidden)]`): run `f` with every held statement read
+/// as a voice, the loader of 62.7.0 ([`crate::ask::rows::load_row_as_stored`]
+/// for every read of the task). For test fixtures that write rows at the
+/// store, below the door, under identities no key record can prove; a host
+/// has no use for it. It reaches nothing outside the task that calls it.
+#[doc(hidden)]
+pub async fn fixture_voices_as_stored<F: std::future::Future>(f: F) -> F::Output {
+    AS_STORED.scope((), f).await
+}
+
 /// **Is this held statement a voice?** `kept` is where the answer is
 /// remembered ([`crate::ask::rows::proof_state`]).
 ///
@@ -45,6 +60,9 @@ pub async fn is_proven<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    if AS_STORED.try_with(|()| ()).is_ok() {
+        return Ok(true);
+    }
     if let Some(known) = kept.and_then(|k| k.proof_known(&voice.statement_id)) {
         crate::ask::counters::bump(&crate::ask::counters::PROOF_MEMO_HITS);
         return Ok(known);

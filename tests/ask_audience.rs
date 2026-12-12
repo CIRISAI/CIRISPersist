@@ -418,24 +418,31 @@ async fn a_room_keys_record_is_placed_in_its_room() {
 /// held record.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revocation_is_placed_with_its_keys_record() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    key_record(d.as_ref(), SEED_A, None).await;
-    let rev_a = revocation(d.as_ref(), SEED_A).await;
-    assert_eq!(placement_of(d.as_ref(), &rev_a).await.unwrap(), commons());
-    assert_eq!(
-        may_receive(d.as_ref(), &rev_a, &peer()).await.unwrap(),
-        MayReceive::Yes
-    );
-    let rev_b = revocation(d.as_ref(), 0x72).await;
-    assert_eq!(
-        placement_of(d.as_ref(), &rev_b).await.unwrap(),
-        Placed::Refused(Refusal::FollowsNotHeld)
-    );
-    assert_eq!(
-        may_receive(d.as_ref(), &rev_b, &peer()).await.unwrap(),
-        MayReceive::Undecided { why: ONLY_COMMONS }
-    );
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        key_record(d.as_ref(), SEED_A, None).await;
+        let rev_a = revocation(d.as_ref(), SEED_A).await;
+        assert_eq!(placement_of(d.as_ref(), &rev_a).await.unwrap(), commons());
+        assert_eq!(
+            may_receive(d.as_ref(), &rev_a, &peer()).await.unwrap(),
+            MayReceive::Yes
+        );
+        let rev_b = revocation(d.as_ref(), 0x72).await;
+        assert_eq!(
+            placement_of(d.as_ref(), &rev_b).await.unwrap(),
+            Placed::Refused(Refusal::FollowsNotHeld)
+        );
+        assert_eq!(
+            may_receive(d.as_ref(), &rev_b, &peer()).await.unwrap(),
+            MayReceive::Undecided { why: ONLY_COMMONS }
+        );
+    })
+    .await;
 }
 
 struct World {

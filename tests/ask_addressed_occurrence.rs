@@ -1640,6 +1640,49 @@ async fn grant_epoch(
     put(store, &by.engine.sign_draft(&g).await.expect("sign")).await;
 }
 
+/// `by` (a holder of the mint, signing with the first key of its voice)
+/// forwards the epoch to `key`, citing `entitling`: the grant it holds.
+async fn forward_epoch(
+    store: &Engine,
+    by: &Person,
+    minter: &Person,
+    group: &str,
+    key: &str,
+    head: &RowId,
+    entitling: &RowId,
+) {
+    use ciris_persist::ask::produce::forward_grant;
+    use ciris_persist::ask::seats::{group_id32, wrap_set_to};
+    let dir = store.federation_directory();
+    let to = wrap_set_to(dir.as_ref(), &group_id32(group).expect("a group id"))
+        .await
+        .expect("wrap set")
+        .into_iter()
+        .find(|w| w.key == key)
+        .unwrap_or_else(|| panic!("{key} is in the wrap set"));
+    let g = forward_grant(
+        &by.pen,
+        &[],
+        &to.grant_to(),
+        entitling,
+        &GrantAxis::Epoch {
+            community: group,
+            minter: &minter.pen.iss,
+            epoch: 1,
+        },
+        &GrantAt::Room {
+            kind: GroupKind::Community,
+            id: group,
+            head: &head.0,
+        },
+        "xwing_hpke_aes256_gcm_hkdf_sha256",
+        b"wrapped",
+        4_000,
+    )
+    .expect("forward draft");
+    put(store, &by.engine.sign_draft(&g).await.expect("sign")).await;
+}
+
 /// CC 4.4.3.22, 3.3.2 (CIRISServer 9310b9f0): the minter owes its mint to
 /// every room key it has not reached; a key of a member that HOLDS the mint
 /// owes it to that member's own later keys only, never to another member.
@@ -1720,7 +1763,9 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
     )
     .await;
     let rb = owed("D joined (B)", &b).await;
+    let mut entitling: Option<RowId> = None;
     if FWD {
+        entitling = Some(rb.owed[0].cites[0]);
         assert_eq!(rb.owed.len(), 1, "only D, not C: {rb:?}");
         match &rb.owed[0].act {
             OwedAct::EpochGrant { to, .. } => {
@@ -1740,8 +1785,20 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
     assert_eq!(ra.owed.len(), 2, "C and D: {ra:?}");
 
     // B forwards to D, A reaches C: nothing is owed.
-    let forwarder = if FWD { &b } else { &a };
-    grant_epoch(&store, forwarder, &a, &group, &d.pen.iss, &wid_b, 1).await;
+    if FWD {
+        forward_epoch(
+            &store,
+            &b,
+            &a,
+            &group,
+            &d.pen.iss,
+            &wid_b,
+            &entitling.expect("the duty cites it"),
+        )
+        .await;
+    } else {
+        grant_epoch(&store, &a, &a, &group, &d.pen.iss, &wid_b, 1).await;
+    }
     grant_epoch(&store, &a, &a, &group, &c.pen.iss, &wid_c, 1).await;
     for who in [&a, &b] {
         let r = owed("all reached", who).await;
@@ -1803,6 +1860,24 @@ async fn the_holder_duty_follows_the_one_switch(dsn: &str) {
     assert_eq!(duty.signer, b.pen.iss, "the voice signs");
     assert_eq!(duty.cites.len(), 1, "exactly the entitling grant: {duty:?}");
     let entitling = duty.cites[0];
+    // A forward that cites nothing reaches nothing, under either setting: the
+    // minter still owes D and so does the holder.
+    grant_epoch(&store, &b, &a, &group, &d.pen.iss, &wid_b, 1).await;
+    for forward in [false, true] {
+        let r = owed_by_with(dir.as_ref(), &a.pen.iss, &[], forward)
+            .await
+            .expect("read");
+        assert!(
+            r.owed
+                .iter()
+                .any(|o| matches!(&o.act, OwedAct::EpochGrant { to, .. } if to.key == d.pen.iss)),
+            "a forward citing nothing reaches nothing (forward={forward}): {r:?}"
+        );
+    }
+    let still = owed_by_with(dir.as_ref(), &b.pen.iss, &[], true)
+        .await
+        .expect("read");
+    assert_eq!(still.owed.len(), 1, "the holder still owes D: {still:?}");
     let wrap = wrap_set_to(dir.as_ref(), &group_id32(&group).expect("gid"))
         .await
         .expect("wrap set")
@@ -2250,6 +2325,47 @@ async fn private_grant(w: &PrivateWorld, by: &Person, key: &str, voice_head: &Ro
     put(&w.store, &by.engine.sign_draft(&g).await.expect("sign")).await;
 }
 
+/// `by` forwards the private room's epoch to `key`, citing `entitling`.
+async fn private_forward(
+    w: &PrivateWorld,
+    by: &Person,
+    key: &str,
+    voice_head: &RowId,
+    entitling: &RowId,
+) {
+    use ciris_persist::ask::produce::forward_grant;
+    use ciris_persist::ask::seats::{group_id32, wrap_set_to};
+    let gid = group_id32(&w.group).expect("a group id");
+    let to = wrap_set_to(w.store.federation_directory().as_ref(), &gid)
+        .await
+        .expect("wrap set")
+        .into_iter()
+        .find(|t| t.key == key)
+        .unwrap_or_else(|| panic!("{key} is in the wrap set"));
+    let g = forward_grant(
+        &by.pen,
+        &[],
+        &to.grant_to(),
+        entitling,
+        &GrantAxis::Epoch {
+            community: &w.group,
+            minter: &w.ra.pen.iss,
+            epoch: 1,
+        },
+        &GrantAt::PrivateRoom {
+            kind: GroupKind::Community,
+            id: &w.group,
+            head: &w.wid.0,
+            voice: &voice_head.0,
+        },
+        "xwing_hpke_aes256_gcm_hkdf_sha256",
+        b"wrapped",
+        4_000,
+    )
+    .expect("forward draft");
+    put(&w.store, &by.engine.sign_draft(&g).await.expect("sign")).await;
+}
+
 /// CIRISServer#985's pair chat, in a PRIVATE room: the minter owes the voice's
 /// further room key; the voice that holds the mint forwards it to its own
 /// further key, signed by the voice, citing the held grant to its live key.
@@ -2285,6 +2401,7 @@ async fn a_private_voices_further_key_is_owed_the_epoch_grant(dsn: &str) {
     let r = owed("further key (minter)", &w.ra, vec![w.ra.pen.iss.clone()]).await;
     assert_eq!(epoch(&r), 1, "{r:?}");
     assert_eq!(r.owed[0].signer, w.ra.pen.iss, "the minter signs");
+    let mut entitling: Option<RowId> = None;
     if FWD {
         let r = owed("further key (voice)", &w.pb, vec![w.rb.pen.iss.clone()]).await;
         assert_eq!(epoch(&r), 1, "{r:?}");
@@ -2296,12 +2413,15 @@ async fn a_private_voices_further_key_is_owed_the_epoch_grant(dsn: &str) {
         }
         assert_eq!(r.owed[0].signer, w.rb.pen.iss, "the voice signs");
         assert_eq!(r.owed[0].cites.len(), 1, "the grant to the live key: {r:?}");
+        entitling = Some(r.owed[0].cites[0]);
     }
     let r = owed("no voices passed", &w.pb, Vec::new()).await;
     assert_eq!(epoch(&r), 0, "a voice not passed owes nothing: {r:?}");
 
-    let forwarder = if FWD { &w.rb } else { &w.ra };
-    private_grant(&w, forwarder, &w.rb2.pen.iss, &w.head_b).await;
+    match entitling {
+        Some(e) => private_forward(&w, &w.rb, &w.rb2.pen.iss, &w.head_b, &e).await,
+        None => private_grant(&w, &w.ra, &w.rb2.pen.iss, &w.head_b).await,
+    }
     let r = owed("forwarded", &w.pb, vec![w.rb.pen.iss.clone()]).await;
     assert_eq!(epoch(&r), 0, "{r:?}");
     let r = owed("forwarded (minter)", &w.ra, vec![w.ra.pen.iss.clone()]).await;

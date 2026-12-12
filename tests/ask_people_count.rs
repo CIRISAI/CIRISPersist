@@ -440,6 +440,7 @@ enum Case {
     OccurrenceFork,
     OccurrenceWithdrawn,
     OccurrenceByStranger,
+    OccurrenceForeignNamesHead,
 }
 
 async fn body(store: &Store, case: Case) {
@@ -693,12 +694,100 @@ async fn body(store: &Store, case: Case) {
             let heads = k.engine.trace_owner_heads(&k.pen.iss).await.expect("heads");
             let sealed = seal(&k, "t1", 1_200_000, "r-A").await;
             let cited = named_cites(&sealed).contains(&id_bytes(&row));
-            // MEASURED (probe 48927180667), not wanted: the row is stored,
-            // returned as a tip, and cited by K's next trace. This pins the
-            // hole for the builder who owns `seats.rs`; flip it with the fix.
+            // The row is stored; it is not a tip and K's trace does not cite
+            // it (an occurrence counts only when K's own key voices it).
             assert!(stored.is_ok(), "stored");
-            assert!(heads.occurrences.contains(&row), "tip");
-            assert!(cited, "cited");
+            assert!(!heads.occurrences.contains(&row), "tip");
+            assert!(!cited, "cited");
+        }
+        Case::OccurrenceForeignNamesHead => {
+            // K's real occurrence row; then a row by an unrelated key (`w1`)
+            // with `sub` = K's key that NAMES the real row under `target`.
+            let real = publish_occurrence(&k, 600).await;
+            let head = RowId::of_statement(&w1.record).expect("record row");
+            let draft = occurrence(
+                &w1.pen,
+                &Occurrence {
+                    kind: OccurrenceKind::SelfRoute,
+                    identity_key_id: &w1.pen.iss,
+                    occurrence_key_id: &w1.pen.iss,
+                    device_class: "server",
+                    asserted_at_ms: 700,
+                    valid_until_ms: None,
+                    hardware_attestation: None,
+                    encryption_pubkeys: None,
+                    transport: None,
+                    dial_hints: &[],
+                    head: &head.0,
+                    further_heads: &[],
+                    cites: &[],
+                    room_binding_xwing_pubkey: None,
+                    for_key_id: None,
+                    at: BindingScope::SelfScope,
+                },
+            )
+            .expect("occurrence draft");
+            let protected = cde::decode(&draft.protected).expect("protected");
+            let family = protected
+                .get_int(-70002)
+                .and_then(Value::as_text)
+                .expect("family")
+                .to_owned();
+            let Value::Map(m) = cde::decode(&draft.payload).expect("payload") else {
+                panic!("a map")
+            };
+            let m = m
+                .into_iter()
+                .map(|(key, v)| {
+                    if key.as_text() == Some("refs") {
+                        let h = v.get_text("head").expect("head").clone();
+                        (
+                            key,
+                            sorted_map(vec![
+                                (Value::Text("head".into()), h),
+                                (
+                                    Value::Text("target".into()),
+                                    ciris_verify_core::edition2::row_ref(&real.0),
+                                ),
+                            ]),
+                        )
+                    } else {
+                        (key, v)
+                    }
+                })
+                .collect();
+            let forged = draft_row(
+                &w1.pen.kid,
+                &w1.pen.iss,
+                &k.pen.iss,
+                "scores",
+                &family,
+                &sorted_map(m),
+            )
+            .expect("forged draft");
+            let st = w1.engine.sign_draft(&forged).await.expect("w1 signs");
+            let stored = k.engine.put_edition2_statement(&st, None).await;
+            let foreign = RowId::of_statement(&st).expect("row");
+            let heads = k.engine.trace_owner_heads(&k.pen.iss).await.expect("heads");
+            let sealed = seal(&k, "t1", 1_200_000, "r-A").await;
+            let cites = named_cites(&sealed);
+            // K's own occurrence stays the tip; the foreign row that names it
+            // displaces nothing and is not cited.
+            assert!(
+                stored.is_ok(),
+                "ANSWER stored={stored:?} tips={:?} real={real:?} foreign={foreign:?}",
+                heads.occurrences
+            );
+            assert_eq!(
+                (
+                    heads.occurrences.contains(&real),
+                    heads.occurrences.contains(&foreign),
+                    cites.contains(&id_bytes(&real)),
+                    cites.contains(&id_bytes(&foreign)),
+                ),
+                (true, false, true, false),
+                "(real tip, foreign tip, cites real, cites foreign)"
+            );
         }
         Case::OccurrenceWithoutOwner => {
             let occ = publish_occurrence(&k, 600).await;
@@ -779,6 +868,10 @@ both!(
     Case::OccurrenceWithdrawn
 );
 both!(
-    an_occurrence_by_an_unrelated_key_naming_the_signer_is_cited_today,
+    an_occurrence_by_an_unrelated_key_naming_the_signer_is_not_a_tip,
     Case::OccurrenceByStranger
+);
+both!(
+    an_occurrence_by_an_unrelated_key_naming_the_real_head_displaces_nothing,
+    Case::OccurrenceForeignNamesHead
 );

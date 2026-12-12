@@ -89,7 +89,10 @@ stored. A row none of whose statements is proven is the new
 `ask::rows::Loaded::Unproven` (it carries no names: its references are not
 followed); readers treat it as an unheld row where they asked for it by id or
 a presented row names it, and skip it where they found it by an index. An
-unproven statement counts from the first read after its proof is held. The
+unproven statement counts from the first read after its proof is held. A
+key's own `key:record` (signed by the key it records) is read as Verify reads
+it: it proves possession of that key and nothing about the issuer it names,
+which an occurrence or a rotation proves. The
 proofs are remembered per store (`ask::voice_gate`; counters `proofs_run`,
 `proof_memo_hits`, `proofs_unproven`), and `Engine::voice_readings(row_id)`
 answers why a row does not read: each held statement, proven or what its
@@ -247,7 +250,11 @@ four, `StandingRefusal::FileBlob`.
   one). A signer with no occurrence row names none: "a trace of an agent with
   neither names none". Verify's `check_trace_complete` (CIRISVerify v23.16.0) passes a
   `refs` with `head`, a non-empty `also.cites`, or both, so an agent with an
-  occurrence row and NO owner is admitted.
+  occurrence row and NO owner is admitted. An occurrence counts as a tip only when a statement of the row is
+  the key's own (`iss` is the key and `identity_key_id` names it, signed by its
+  genesis key or a key its records prove): a row an unrelated key wrote with
+  `sub` = the key is neither a tip nor a replacement of one. A device key that
+  only an occurrence binds is not counted.
 - **The cited rows of a build or a tree row are folded into its verdict** (CC
   3.1.2.1, "Builds that compose"). `build_standing` and `file_tree_standing`
   read each row in the row's `refs.also.cites` (a build or a tree row, by its
@@ -360,6 +367,19 @@ which 62.7.0 concluded, now concludes nothing.
   names; the binding of that owner to the stream is not yet readable.**
   Nothing held names a stream's writer, so no reader may treat a concluding
   stream grant as "this key holds stream X" keyed by the stream id alone.
+- **A projection never displaces another signer's slot.** A second writer of
+  one address (an insider who authored its own row over the same digest)
+  concludes, but `project_grant_row` leaves a slot alone whose `grant_row` was
+  set by a grant of different signers, and one stamped `walk` or `opened`.
+- **The reading says WHICH arm concluded a grant (`ConcludedBy`).**
+  `GrantReading::Concludes` gains `by`: `Sealer` (the blob's writer, the
+  epoch's minter) or `Holder { entitling }` (the forward arm; `entitling` is
+  the sealer-concluded row at the root of the chain). `GrantsHeld.held` is
+  `(row, key, ConcludedBy)`. `concluded_grants_to` keeps `(row, key)` and now
+  GUARANTEES the order: every sealer-concluded row before any
+  holder-concluded row, then by row id. Adopters: prefer the sealer-concluded
+  grant when two rows reach one key. Any caller that builds
+  `GrantReading::Concludes { voice, key }` adds `by`.
 - **A signer that is not its voice's first key (`produce::key_grant_signed`).**
   A grant is read in its own causal past, and `key_grant` cited only the
   RECIPIENT's roster heads, so a grant signed by an added device or a second
@@ -392,24 +412,37 @@ which 62.7.0 concluded, now concludes nothing.
   the DEK it holds, so it is the sealer, with or without a row to emit) and a
   wrap a peer served that this node opened with its own key and checked
   against the row's digest (`grant_row` `opened`).
-- **The holder's forward** (`key_grants::HOLDER_MAY_FORWARD`, `false`): a
-  member who holds an epoch wraps it to another key of its own voice. The
-  forward concludes when its own causal past (`rows::past`) holds a grant of
-  the same mint to the author's voice that the minter signed; chains of
-  forwards need no bound, since the minter's grant is in the past of each.
-  `produce::forward_grant` drafts one: `key_grant` plus the entitling row id
-  under `refs.also.cites`. A grant the node holds but the row does not cite
-  entitles nothing. Built and witnessed under both settings, off until the
-  owner rules.
+- **The holder's forward** (`key_grants::HOLDER_MAY_FORWARD`, `true`; the rule
+  is stated above): `produce::forward_grant` drafts one, `key_grant_signed`
+  plus the entitling row id under `refs.also.cites`. A grant the node holds
+  but the row does not cite entitles nothing.
 
-**A seat reading no longer waits on an occurrence row that cannot yet conclude.**
+**A seat reading does not wait on an occurrence row its identity did not sign.**
 The key lane admits an `identity:occurrence` row only when the identity it names
-authored it, and an occurrence whose own references are not all held (or that
-names a held object that is no row) is left out of the reading by itself: it is
-not yet a key of its roster, and the reading answers for every other key. A
-reading asked for that row by id still waits on it. An occurrence that cites
-held rows (a room-key placement) is read exactly as before. Witnesses on both
-backends in `tests/seat_lane_author.rs`.
+authored it. An occurrence that is not in its identity's own voice and whose
+references are not all held (or that names a held object that is no row) is
+left out of the reading by itself, and the reading answers for every other key;
+a reading asked for that row by id still waits on it. An occurrence in its
+identity's own voice whose references are not all held makes the reading wait,
+as before, and `owed_by` names what it lacks. A key revocation or an eviction
+whose signer stands outside the roster read and whose references are not all
+held is left out alone; one signed inside the roster still waits. An occurrence
+that cites held rows (a room-key placement) is read exactly as before.
+Witnesses on both backends in `tests/seat_lane_author.rs`.
+
+**`person_rows` lists an occurrence only under its identity's own voice.** An
+`identity:occurrence` row was listed for a person when one of its members the
+writer fills in (`author`, `sub`, `identity_key_id`, `occurrence_key_id`) named
+the person or one of its devices. It is now listed only when a statement of it
+states the identity as its issuer and its signing key is proven a key of that
+issuer by the door's own reading (`admit::recheck`, Verify's key-of-issuer
+rule): the identity's own key, or the occurrence key of an occurrence of the
+same identity already so proven (a fixpoint over the identity's own held rows,
+`ask::person::voiced_rows`, no seat reading). A statement that waits only on
+rows it names still proves its voice, so an occurrence that has not yet
+concluded stays listed. The same rule gates an owned node's own route row under
+the node's voice. Other families are listed as before. Witnesses on both
+backends in `tests/person_rows_voice.rs`.
 
 - Internal: the pre-v62 benchmarks are ported to the v62 line (`ingest_pipeline`,
   `owner_of`, and the new `audience_read`). `bench.yml` gains two dispatch modes:

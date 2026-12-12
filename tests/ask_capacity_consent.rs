@@ -171,7 +171,9 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64, conclu
     let rec = key_record(&KeyRecord {
         key: &dev.key,
         identity_types: &["user"],
-        asserted_at_ms: 1_000,
+        // Before the occurrence that binds it (`at_ms`, 600 in every case):
+        // a key speaks from its record's instant.
+        asserted_at_ms: 550,
         valid_until_ms: None,
         evidence: None,
         room: None,
