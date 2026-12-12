@@ -33,6 +33,12 @@ pub(crate) static PROOF_MEMO_HITS: AtomicU64 = AtomicU64::new(0);
 /// not yet, or is not, a voice of its `iss`).
 pub(crate) static PROOFS_UNPROVEN: AtomicU64 = AtomicU64::new(0);
 
+/// v62.8.0 — statements held while the row that proves their signer was not
+/// yet held: those the bounded queue let go (oldest first), and those whose
+/// after-admission steps ran again when the proof landed.
+pub(crate) static AWAITING_PROOF_DROPPED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static AWAITING_PROOF_RERUN: AtomicU64 = AtomicU64::new(0);
+
 /// v62.6.1 (CIRISPersist#1330) — gauges: what is held now, not a count.
 pub(crate) static SCAN_ROWS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCAN_GENERATIONS_KEPT: AtomicU64 = AtomicU64::new(0);
@@ -154,6 +160,12 @@ pub struct Counters {
     pub proof_memo_hits: u64,
     /// v62.8.0 — voice proofs that answered unproven.
     pub proofs_unproven: u64,
+    /// v62.8.0 — statements the awaiting-proof queue let go, oldest first,
+    /// to stay within its bounds (1024 statements, 32 MiB).
+    pub awaiting_proof_dropped: u64,
+    /// v62.8.0 — statements whose after-admission steps ran again because
+    /// the row that proves their signer landed after them.
+    pub awaiting_proof_rerun: u64,
 }
 
 /// The counts so far in this process.
@@ -192,5 +204,7 @@ pub fn counters() -> Counters {
         proofs_run: get(&PROOFS_RUN),
         proof_memo_hits: get(&PROOF_MEMO_HITS),
         proofs_unproven: get(&PROOFS_UNPROVEN),
+        awaiting_proof_dropped: get(&AWAITING_PROOF_DROPPED),
+        awaiting_proof_rerun: get(&AWAITING_PROOF_RERUN),
     }
 }
