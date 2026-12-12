@@ -3777,7 +3777,7 @@ async fn ensure_reader_role(client: &tokio_postgres::Client) -> Result<(), Error
             ROLE_ENSURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Ok(());
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50 * (attempt + 1))).await;
+        crate::host::rt::sleep(std::time::Duration::from_millis(50 * (attempt + 1))).await;
     }
     Err(Error::Backend(format!(
         "ensuring role {READER_ROLE}: {}",
