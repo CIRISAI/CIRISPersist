@@ -925,3 +925,115 @@ async fn rulings(dsn: &str) {
 }
 
 both!(consent_rulings_r2_r3, rulings);
+
+// ---- v62.8: a stranger's one-voice binding of K on the consent plane ----
+
+/// A stranger `s` (its key record HELD) writes an owner binding whose `sub` is
+/// `k`, in its own voice only; with `node_voice` K also signs it (K's proven
+/// voice, the owner's lacking).
+async fn stranger_binding(store: &Engine, s: &Person, k: &Person, node_voice: bool) -> RowId {
+    let bd = owner_binding(
+        &s.pen,
+        &k.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        520,
+    )
+    .expect("binding");
+    let by_s = s.engine.sign_draft(&bd).await.expect("sign");
+    let id = put(store, &by_s).await;
+    if node_voice {
+        let by_k = k
+            .engine
+            .sign_draft(&further_voice(&by_s, &k.pen).expect("voice"))
+            .await
+            .expect("sign");
+        put(store, &by_k).await;
+    }
+    id
+}
+
+async fn held_stranger(dsn: &str, w: &World) -> Person {
+    let s = person(dsn, "user").await;
+    put(&w.k.engine, &s.record).await;
+    s
+}
+
+fn answer(a: &CapacityConsent) -> (ConsentState, Vec<RowId>) {
+    (a.stance, ids(a))
+}
+
+/// w1: K has a concluded owner binding and a real grant; a held stranger's
+/// one-voice binding of K changes nothing.
+async fn stranger_beside_concluded(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    let g = put(e, &state(&w, &w.k, &grant("analyze", None, 1000)).await).await;
+    let before = ask(e, &w.scorer, k, None, Some(10_000)).await;
+    assert_eq!(before.stance, ConsentState::Granted);
+    assert!(ids(&before).contains(&g));
+    let s = held_stranger(dsn, &w).await;
+    stranger_binding(e, &s, &w.k, false).await;
+    let after = ask(e, &w.scorer, k, None, Some(10_000)).await;
+    assert_eq!(
+        answer(&before),
+        answer(&after),
+        "w1: the stranger moves nothing"
+    );
+}
+
+/// w2: K has NO concluded binding: the half-voiced one still waits (#1327).
+async fn stranger_with_no_concluded(dsn: &str) {
+    let k = person(dsn, "node").await;
+    let w = World {
+        k,
+        w: person(dsn, "user").await,
+        d: person(dsn, "user").await,
+        x: person(dsn, "node").await,
+        scorer: person(dsn, "user").await.pen.iss.clone(),
+    };
+    let e = &w.k.engine;
+    put(e, &w.k.record).await;
+    put(e, &state(&w, &w.k, &grant("analyze", None, 1000)).await).await;
+    let s = held_stranger(dsn, &w).await;
+    stranger_binding(e, &s, &w.k, false).await;
+    let r = capacity_consent(
+        e.federation_directory().as_ref(),
+        &w.scorer,
+        &w.k.pen.iss,
+        None,
+        Some(10_000),
+    )
+    .await;
+    assert!(
+        matches!(r, Err(AskError::Waiting { .. })),
+        "w2: no binding concludes, the half-voiced one waits: {r:?}"
+    );
+}
+
+/// w3: a binding carrying K's own proven voice and lacking the owner's still
+/// waits, a concluded binding beside it notwithstanding.
+async fn nodes_voice_without_owner_waits(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    put(e, &state(&w, &w.k, &grant("analyze", None, 1000)).await).await;
+    let s = held_stranger(dsn, &w).await;
+    stranger_binding(e, &s, &w.k, true).await;
+    let r = capacity_consent(
+        e.federation_directory().as_ref(),
+        &w.scorer,
+        &w.k.pen.iss,
+        None,
+        Some(10_000),
+    )
+    .await;
+    assert!(
+        matches!(r, Err(AskError::Waiting { .. })),
+        "w3: the node has spoken: {r:?}"
+    );
+}
+
+both!(stranger_binding_w1, stranger_beside_concluded);
+both!(stranger_binding_w2, stranger_with_no_concluded);
+both!(stranger_binding_w3, nodes_voice_without_owner_waits);

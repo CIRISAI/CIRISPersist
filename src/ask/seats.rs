@@ -818,6 +818,77 @@ where
     }
 }
 
+/// v62.8.0 -- of `bindings` (owner bindings found about `node` by the `sub`
+/// index), the ones a SEAT reading over them leaves out: those with no proven
+/// voice of `node`, ONLY WHEN another binding of `node` concludes
+/// ([`owner_left_out`], the one rule). Where none concludes the set is empty
+/// and the reading waits (CIRISPersist#1327).
+///
+/// # Errors
+/// As [`owner_reading`].
+pub(crate) async fn owner_bindings_left_out<D>(
+    dir: &D,
+    node: &Key,
+    bindings: &[RowId],
+) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    owner_left_out(
+        dir,
+        node,
+        &Seed {
+            rows: bindings.to_vec(),
+            keys: vec![node.clone()],
+            owner_node: Some(node.clone()),
+            ..Seed::default()
+        },
+    )
+    .await
+}
+
+/// `bindings` minus [`owner_bindings_left_out`].
+///
+/// # Errors
+/// As [`owner_reading`].
+pub(crate) async fn owner_bindings_read<D>(
+    dir: &D,
+    node: &Key,
+    bindings: Vec<RowId>,
+) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let out = owner_bindings_left_out(dir, node, &bindings).await?;
+    Ok(bindings.into_iter().filter(|i| !out.contains(i)).collect())
+}
+
+/// [`presented_over`] leaving `left_out` out of the ids AND of the key lane
+/// (a binding of a party is also found by that party's key lane).
+///
+/// # Errors
+/// As [`presented_over`].
+pub(crate) async fn presented_over_leaving_out<D>(
+    dir: &D,
+    rows: Vec<RowId>,
+    keys: Vec<Key>,
+    left_out: BTreeSet<RowId>,
+) -> Result<Presented, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    present_for(
+        dir,
+        &Seed {
+            rows,
+            keys,
+            left_out: Some(left_out),
+            ..Seed::default()
+        },
+    )
+    .await
+}
+
 /// v62.8.0 -- **an owner binding changes a node's standing only with the
 /// node's own voice.** Of `ids`, the owner bindings (`ownership:*`) whose
 /// `sub` is `node` and that hold NO proven voice of it (a statement whose
