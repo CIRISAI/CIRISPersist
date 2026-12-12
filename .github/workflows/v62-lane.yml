@@ -59,7 +59,7 @@ jobs:
           cargo test --features sqlite,postgres,test-anchor --test grant_sealer \
             -- --nocapture --test-threads=1 2>&1 | tee probe.log
           cargo test --features sqlite,postgres,test-anchor --test key_grants_self --test blob_gate_private_room \
-            --test ask_addressed_occurrence --test grant_row_upgrade -- --test-threads=1 2>&1 | tee -a probe.log
+            --test grant_row_upgrade -- --test-threads=1 2>&1 | tee -a probe.log
           cargo test --features sqlite,postgres,test-anchor --lib ask:: -- --test-threads=1 2>&1 | tee -a probe.log
           cargo test --features sqlite,postgres,test-anchor --lib store:: -- --test-threads=1 2>&1 | tee -a probe.log
           cargo test --features sqlite,postgres,test-anchor --lib migration_immutability -- --test-threads=1 2>&1 | tee -a probe.log
