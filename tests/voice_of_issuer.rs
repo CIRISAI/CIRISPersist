@@ -1276,9 +1276,10 @@ async fn w4_forged_revocation(dsn: &str) {
     finish(f.into_iter().collect());
 }
 
-/// w5: the route-change feed examines an occurrence row again when the key
-/// record that completes its proof lands later.
-async fn w5_route_change_after_the_key_record(dsn: &str) {
+/// The route-change feed examines an occurrence row again when what completes
+/// its proof lands later: w5, the device's key record; w6, P's occurrence that
+/// adds the device (the key record is held first).
+async fn route_feed_case(dsn: &str, record_first: bool) {
     use ciris_persist::ask::produce::OccurrenceTransport;
     use ciris_persist::ask::reads::node_routes_changed_since;
     let p = person(dsn).await;
@@ -1322,22 +1323,27 @@ async fn w5_route_change_after_the_key_record(dsn: &str) {
         },
     )
     .expect("route draft");
+    if record_first {
+        put(&store, &rec).await;
+    }
     let route = put(&store, &sign(&d, &draft).await).await;
-    // P adds D as a device (both voices), still before D's key record.
     let by_p = sign(
         &p,
         &occurrence_draft(&p.pen, &head, &d, 1_500, &[rec_id], None),
     )
     .await;
     let by_d = sign(&d, &further_voice(&by_p, &d.pen).expect("voice")).await;
-    put(&store, &by_p).await;
-    put(&store, &by_d).await;
+    if !record_first {
+        // P adds D as a device (both voices), still before D's key record.
+        put(&store, &by_p).await;
+        put(&store, &by_d).await;
+    }
     let dir = store.federation_directory();
     let first = node_routes_changed_since(dir.as_ref(), None, 1000)
         .await
         .expect("first page");
     println!(
-        "W5 [{}] first page: {:?}",
+        "FEED [{}] first page: {:?}",
         backend(dsn),
         first.changes.iter().map(|c| c.0).collect::<Vec<_>>()
     );
@@ -1346,13 +1352,18 @@ async fn w5_route_change_after_the_key_record(dsn: &str) {
         "no change is reported while the voice is not proven: {:?}",
         first.changes
     );
-    // D's key record lands: the next page reports the route change.
-    put(&store, &rec).await;
+    // What completes the proof lands: the next page reports the route change.
+    if record_first {
+        put(&store, &by_p).await;
+        put(&store, &by_d).await;
+    } else {
+        put(&store, &rec).await;
+    }
     let second = node_routes_changed_since(dir.as_ref(), first.next.as_ref(), 1000)
         .await
         .expect("second page");
     println!(
-        "W5 [{}] second page: {:?}",
+        "FEED [{}] second page: {:?}",
         backend(dsn),
         second.changes.iter().map(|c| c.0).collect::<Vec<_>>()
     );
@@ -1360,6 +1371,93 @@ async fn w5_route_change_after_the_key_record(dsn: &str) {
         second.changes.iter().any(|(id, _)| *id == route),
         "the route change is reported once the key record lands: {:?}",
         second.changes
+    );
+}
+
+async fn w5_route_change_after_the_key_record(dsn: &str) {
+    route_feed_case(dsn, false).await;
+}
+
+async fn w6_route_change_after_the_occurrence(dsn: &str) {
+    route_feed_case(dsn, true).await;
+}
+
+/// w7: a location proof is withdrawn by its SUBJECT only. A stranger with a
+/// held key record of its own withdraws V's proof in its own voice: nothing
+/// reads it as a withdrawal; then V's own withdrawal is read by both readers.
+async fn w7_location_proof_withdrawn_by_the_subject_only(dsn: &str) {
+    use ciris_persist::ask::produce::{location_proof_withdraw, RoomVoice};
+    let v = person(dsn).await;
+    let s = person(dsn).await;
+    let store = v.engine.clone();
+    put(&store, &v.record).await;
+    put(&store, &s.record).await;
+    let now = now_ms();
+    let c5 = cell_at(37.0, h3o::Resolution::Five);
+    let real = proof_statement(&v, &v.pen, &c5, 5, now - 60_000).await;
+    let proof = put(&store, &real).await;
+    let before = location_readings(&store, &v.pen.iss).await;
+    println!("BEFORE w7: {before:?}");
+    // S's own voice (iss = sub = S: the door refuses a withdrawal whose `sub`
+    // is another's, `iss_not_in_role`), naming V's proof as its target.
+    let payload = Value::Map(vec![
+        (Value::Text("asserted_at".into()), Value::Uint(now - 20_000)),
+        (Value::Text("author".into()), Value::Text(s.pen.iss.clone())),
+        (
+            Value::Text("cohort_scope".into()),
+            Value::Text("federation".into()),
+        ),
+        (
+            Value::Text("refs".into()),
+            Value::Map(vec![(
+                Value::Text("target".into()),
+                ciris_verify_core::edition2::row_ref(&proof.0),
+            )]),
+        ),
+    ]);
+    let draft = ciris_persist::federation::edition2::emit::draft_row(
+        &s.pen.kid,
+        &s.pen.iss,
+        &s.pen.iss,
+        "withdraws",
+        &ciris_persist::ask::reads::location_proof_family(),
+        &payload,
+    )
+    .expect("a stranger's withdrawal draft");
+    let strangers = sign(&s, &draft).await;
+    put_foreign(
+        "w7 a withdrawal by a stranger",
+        backend(dsn),
+        &store,
+        &strangers,
+    )
+    .await;
+    let after = location_readings(&store, &v.pen.iss).await;
+    let f = compare(
+        "w7 a withdrawal by a stranger",
+        backend(dsn),
+        &before,
+        &after,
+    );
+    finish(f.into_iter().collect());
+    // The subject's own withdrawal is listed by both.
+    let own = sign(
+        &v,
+        &location_proof_withdraw(&v.pen, &real, RoomVoice::Public, now - 10_000)
+            .expect("withdraw draft"),
+    )
+    .await;
+    let w = put(&store, &own).await;
+    let last = location_readings(&store, &v.pen.iss).await;
+    println!("AFTER w7 own: {last:?}");
+    let w_dbg = format!("{w:?}");
+    assert!(
+        last[0].1.contains(&w_dbg),
+        "location_proofs_of lists the subject's withdrawal: {last:?}"
+    );
+    assert!(
+        last[1].1.contains(&w_dbg),
+        "the feed lists the subject's withdrawal: {last:?}"
     );
 }
 
@@ -1480,4 +1578,12 @@ both!(w4_forged_revocation_of_the_node, w4_forged_revocation);
 both!(
     w5_route_change_after_key_record,
     w5_route_change_after_the_key_record
+);
+both!(
+    w6_route_change_after_occurrence,
+    w6_route_change_after_the_occurrence
+);
+both!(
+    w7_withdrawn_by_subject_only,
+    w7_location_proof_withdrawn_by_the_subject_only
 );

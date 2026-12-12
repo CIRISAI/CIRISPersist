@@ -740,7 +740,11 @@ pub struct RouteChanges {
 /// (rows naming the key as `sub`, identity key or occurrence key), so the
 /// change is reported then. The lane is read by the store's indexes
 /// (`rows::key_lane_of`), only occurrence-family rows are kept, each once
-/// per page.
+/// per page. The same holds when the page presents an occurrence row that
+/// binds a key (`occurrence_key_id`): the lane of that key is examined, and the
+/// lane of a key is read at most once per page, so a page of N statements
+/// costs at most N lane reads. A lane read that answers a bound is skipped
+/// (`route_feed_lane_skipped`), never an error.
 ///
 /// A row appears at most once per page. A row held as several statements
 /// appears on each page that holds one of them: with a `limit` of 1 it
@@ -764,6 +768,8 @@ where
         not_presentable: Vec::new(),
     };
     let mut seen: BTreeSet<RowId> = BTreeSet::new();
+    // The keys whose lane this page has read: a lane is read at most once.
+    let mut lanes: BTreeSet<Key> = BTreeSet::new();
     for s in &page {
         // A signed object (a genesis bundle) is in the feed and is no row.
         if RowId::of_statement(&s.bytes).is_none() {
@@ -775,23 +781,21 @@ where
             why,
         })?;
         // v62.8.0 — a key record landing is the missing proof of every
-        // occurrence in its key's lane (`rows::key_lane_of`: the rows naming
-        // the key as `sub`, identity key or occurrence key; the store's
-        // indexes, no scan): those rows are examined again now, each once.
+        // occurrence in its key's lane: those rows are examined again now.
         if a.family == crate::federation::edition2::emit::KEY_RECORD_FAMILY {
-            for id in rows::key_lane_of(dir, std::slice::from_ref(&a.sub)).await? {
-                if seen.contains(&id) || !is_occurrence_row(dir, &id).await? {
-                    continue;
-                }
-                seen.insert(id);
-                examine_route_row(dir, &id, None, &mut out).await?;
-            }
+            reexamine_lane(dir, &a.sub, &mut lanes, &mut seen, &mut out).await?;
             continue;
         }
         if a.family != OCCURRENCE_FAMILY || !seen.insert(a.row_id) {
             continue;
         }
-        examine_route_row(dir, &a.row_id, Some(a.statement_id), &mut out).await?;
+        // An occurrence that binds a key under its issuer is the missing
+        // proof of the occurrence rows signed by that key.
+        if let Some(bound) =
+            examine_route_row(dir, &a.row_id, Some(a.statement_id), &mut out).await?
+        {
+            reexamine_lane(dir, &bound, &mut lanes, &mut seen, &mut out).await?;
+        }
     }
     Ok(out)
 }
@@ -804,15 +808,23 @@ async fn examine_route_row<D>(
     id: &RowId,
     statement: Option<[u8; 32]>,
     out: &mut RouteChanges,
-) -> Result<(), ReadError>
+) -> Result<Option<Key>, ReadError>
 where
     D: FederationDirectory + ?Sized,
 {
+    let mut bound = None;
     match load_row(dir, id).await? {
         Loaded::Row(p) => {
             if let Some(c) = route_change(&p) {
                 out.changes.push((*id, c));
             }
+            // The key this presented row binds, for the lane re-examination.
+            bound = p
+                .payload
+                .as_ref()
+                .and_then(|v| v.get_text("occurrence_key_id"))
+                .and_then(ciris_verify_core::cde::Value::as_text)
+                .map(str::to_owned);
         }
         Loaded::NotPresentable { error, .. } => out.not_presentable.push((*id, error)),
         // v62.8.0 — not a voice yet: left out of the change list.
@@ -824,6 +836,45 @@ where
                 why: "fed_statement_not_held_as_a_row",
             })
         }
+    }
+    Ok(bound)
+}
+
+/// Examine again every held occurrence-family row in `key`'s lane
+/// ([`rows::key_lane_of`]: the rows naming the key as `sub`, identity key or
+/// occurrence key; the store's indexes, no scan), each once per page, and the
+/// lane of a key at most once per page. BEST EFFORT: the lane index counts
+/// unproven rows too, so a lane past its bound (or any lane error that is not
+/// a directory failure) skips the re-examination for that key
+/// (`route_feed_lane_skipped`) and the page goes on; only a directory failure
+/// propagates. A row examined here starts no further lane read.
+async fn reexamine_lane<D>(
+    dir: &D,
+    key: &Key,
+    lanes: &mut BTreeSet<Key>,
+    seen: &mut BTreeSet<RowId>,
+    out: &mut RouteChanges,
+) -> Result<(), ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if !lanes.insert(key.clone()) {
+        return Ok(());
+    }
+    let lane = match rows::key_lane_of(dir, std::slice::from_ref(key)).await {
+        Ok(l) => l,
+        Err(e @ rows::Error::Directory(_)) => return Err(e.into()),
+        Err(_) => {
+            crate::ask::counters::bump(&crate::ask::counters::ROUTE_FEED_LANE_SKIPPED);
+            return Ok(());
+        }
+    };
+    for id in lane {
+        if seen.contains(&id) || !is_occurrence_row(dir, &id).await? {
+            continue;
+        }
+        seen.insert(id);
+        examine_route_row(dir, &id, None, out).await?;
     }
     Ok(())
 }
@@ -1037,8 +1088,26 @@ pub struct HeldLocationProof {
     pub cohort_scope: Option<String>,
     /// `community_id` as stated (a room placement).
     pub community_id: Option<String>,
-    /// Held `withdraws` rows of this family naming this row as `refs.target`.
+    /// Held `withdraws` rows of this family naming this row as `refs.target`,
+    /// IN THE SUBJECT'S VOICE: a proven statement whose `iss` is this proof's
+    /// subject (CC 3.3.3: only the subject withdraws its own proof).
     pub withdrawn_by: Vec<RowId>,
+}
+
+/// The subject (`sub`) of the first held statement of `row` that decodes in
+/// `family`; `None` when none does.
+async fn held_subject_in<D>(dir: &D, row: &RowId, family: &str) -> Result<Option<String>, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    for bytes in dir.edition2_voices(row).await? {
+        if let Ok(t) = decode_statement(&bytes) {
+            if t.family == family {
+                return Ok(Some(t.sub));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// A page of location-proof rows from the statement feed.
@@ -1046,8 +1115,11 @@ pub struct HeldLocationProof {
 pub struct LocationProofPage {
     /// The proofs this page examined, in feed order, each row once.
     pub proofs: Vec<HeldLocationProof>,
-    /// The withdrawals this page examined: `(withdrawal row, the proof it
-    /// names as refs.target)`, in feed order.
+    /// The withdrawals this page examined IN THE SUBJECT'S VOICE: `(withdrawal
+    /// row, the proof it names as refs.target)`, in feed order. A proven
+    /// withdrawal whose `iss` is not the proof's subject is not listed
+    /// (CC 3.3.3: a proof is withdrawn by its subject), nor is one whose
+    /// target is not held.
     pub withdrawals: Vec<(RowId, RowId)>,
     /// The cursor of the LAST statement examined (not the last kept); `None`
     /// only when nothing was examined. Pass it back to read on.
@@ -1094,6 +1166,8 @@ where
             let w = decode_statement(&bytes).map_err(|why| undecodable(n, why))?;
             if w.family == family
                 && w.row_type == crate::federation::types::attestation_type::WITHDRAWS
+                // v62.8.0 (CC 3.3.3) — only the proof's SUBJECT withdraws it.
+                && w.iss == a.sub
                 && crate::ask::voice_gate::is_proven(dir, state.as_deref(), &w).await?
             {
                 withdrawn_by.push(n);
@@ -1208,8 +1282,16 @@ where
         }
         seen.insert(a.row_id);
         if a.row_type == crate::federation::types::attestation_type::WITHDRAWS {
+            // v62.8.0 (CC 3.3.3) — a proof is withdrawn by its SUBJECT: listed
+            // only when the target's subject is this statement's `iss`. A
+            // target not held is passed over (the proof's own entry carries
+            // `withdrawn_by` when it lands).
             if let Some(n) = a.names.iter().find(|n| n.role == "target") {
-                out.withdrawals.push((a.row_id, n.row));
+                if let Some(subject) = held_subject_in(dir, &n.row, &family).await? {
+                    if subject == a.iss {
+                        out.withdrawals.push((a.row_id, n.row));
+                    }
+                }
             }
         } else {
             out.proofs.push(held_location_proof(dir, a).await?);

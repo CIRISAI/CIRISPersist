@@ -638,8 +638,16 @@ async fn changes_page_over_unrelated_statements() {
             if let Some(prev) = cursor {
                 assert!(next > prev, "the cursor advances (page {pages})");
             }
-            assert!(page.changes.len() <= 1);
-            seen.extend(page.changes);
+            // v62.8.0 — a presented occurrence row that binds a key examines
+            // that key's lane again, so a page may report more than the
+            // statement it holds, and a row may be reported again on a later
+            // page: a caller treats a repeated row id as idempotent. Only the
+            // first report of each row is kept here.
+            for c in page.changes {
+                if !seen.iter().any(|(r, _)| *r == c.0) {
+                    seen.push(c);
+                }
+            }
             cursor = Some(next);
             assert!(pages <= total, "more pages than statements ({total})");
         }
