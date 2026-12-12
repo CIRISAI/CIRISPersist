@@ -3,7 +3,7 @@ name: probe why (lead)
 on:
   push:
     branches:
-      - 'probe-lead8-why'
+      - 'probe-owed-fx2'
 
 permissions:
   contents: read
@@ -36,7 +36,7 @@ jobs:
         run: |
           set -uo pipefail
           T=""
-          for t in ask_addressed_occurrence ask_audience ask_capacity_consent ask_hello ask_reads ask_route_read ask_rows ask_scoring blob_gate_private_room claim_build grant_sealer mls_reads occurrence_plan person_reads reply_conflict seat_lane_author steward_purge_v62 voice_of_issuer; do T="$T --test $t"; done
+          for t in ask_addressed_half_voiced; do T="$T --test $t"; done
           cargo test --features sqlite,postgres,test-anchor $T --no-fail-fast \
             -- --test-threads=2 2>&1 | tee test.log
           rc=${PIPESTATUS[0]}
