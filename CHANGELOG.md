@@ -7,6 +7,79 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [62.8.0] - 2026-12-11
 
+**The build a claim's signer ran, and the rows a read from a claim serves
+(Constitution rc24, CC 3.3.6 and CC 3.1.2.1).** Persist adds no rule: it
+composes reads it already had.
+
+- **`ask::claim_build::build_of_claim`** and **`Engine::build_of_claim`**.
+  The build comes from "the signer's occurrence row in the claim's causal
+  past ... never from a version string the claim's producer asserts": the
+  rows are the `identity:occurrence` rows of the claim's signer that the
+  claim cites under `refs.also.cites` (an addressed one left out; a reader
+  never searches by key), and no member of the claim is read. Answers: `NoBuild` ("A claim that names no
+  occurrence names no build, and is never read as naming a failed one"; an
+  occurrence with `build_manifest_hash` and its cited build row both absent
+  names none); `Waiting` ("A claim whose cited chain is not yet held waits");
+  `HashMismatch` ("counts ... only where that row is Rooted there and its
+  manifest hash equals `build_manifest_hash`, and otherwise concludes
+  nothing"); `Unnamed` (one of the two build members without the other);
+  `Forked` (several cited occurrence rows naming different builds; several naming one build are one answer);
+  and `Named`, with two standings never merged: `at_registration` ("whether
+  the build's chain held as of the occurrence's registration, which is as far
+  as the claim's causal past reaches") and `at_head` (`build_standing`).
+  An agent's occurrence, which names an `agent_files:build:{target}` row,
+  answers `Waiting` on that row: its standing is not built yet (one seam, in
+  `BuildFamily::of`).
+- **`build_standing_in(dir, row, ends_from)`** is `build_standing` reading the
+  pipeline's ends (withdrawals of the grant, the owner's answers and their
+  withdrawals, the owner bindings, and any grant made later) only from the
+  given rows. LIMIT: the key records (a key's revocation or lapse), the
+  withdrawal of an owner binding and the bundles are read as held in both
+  answers, so an end of those kinds issued after the registration also shows
+  in `at_registration`: it can be stricter than the registration was, never
+  more lenient. RESIDUAL: a key revoked after the registration makes
+  `at_registration` say the chain did not hold then; closing it means
+  `admit::gather_keys` taking the row set.
+- **`read_from_claim` / `Engine::read_from_claim`**: "every row the claim's
+  `refs` reach" (the closure, bounded by `CLAIM_PAST_LIMIT`; more is
+  `PastLimit`), the signer's occurrence row and what it supersedes (in that
+  closure), the signer's key records, and the owner-binding the claim names;
+  with the standing of each manifest row among them.
+- **HELD (`seats::SEAT_CUT = false`): an occurrence that cites its build no longer makes its key's seat
+  reading Undecided (`seats::gather_read`).** In 62.7.0 the gather followed
+  `refs.also.cites` into the build manifest row, which names the bundle, and
+  `owner_of` / `devices_of` answered `WHAT_OBJECT_NAMED` for every agent or
+  node that registered its build. Now the cited row is a condition on the
+  occurrence, judged once over the occurrence's own causal past
+  (`claim_build::occurrence_counts`): it **counts** (read as if it did not cite
+  the row; the row and its bundle stay out of the gathered set) where the
+  build stands within that past and its manifest hash equals
+  `build_manifest_hash`; it **waits** where the row is not held, its standing
+  waits, or its blob is not held; it **concludes nothing** (left out, as a
+  stalled row is; no fault against the key) where the row fails within that
+  past, the hash differs, the row is withdrawn or superseded within that past,
+  or a held slot peer equivocates with it wherever the peer sits. A later
+  end never unseats. The verdict is kept in the kept state per occurrence row
+  id (`Counts` and `Nothing` only), dropped when a build-family row is
+  admitted; `counters().occurrence_verdicts` counts the walks. A set with no
+  citing occurrence is untouched. Supporting edits: `key_directory_over_in`
+  (a key record that renews an earlier one is not read unless in the given
+  rows), `seats::owner_reading_in`, `builds::build_standing_over`, and a
+  `FederationDirectory::manifest_blobs_surface` (default `None`; sqlite and
+  postgres return themselves). SEAM: Verify's `evaluate_build_standing` takes
+  the blob, so a blob not held waits; when Verify makes it optional for a
+  build row, the row alone counts. SEAM: an agent's `agent_files:build:{target}`
+  approval waits (`BuildFamily::of`). `build_standing` at the head passes no
+  slot peers (`composers: None`) and so reads no withdrawal, supersede or
+  equivocation: an existing gap, not changed here.
+- Registration: persist's door for `identity:occurrence` puts no constraint
+  on the family of a row it cites under `refs.also.cites`, so an agent's
+  occurrence may name an `agent_files:build:{target}` row. A superseding
+  occurrence naming a new build is admitted, and a claim citing the old row
+  still answers with the old build. Enforcing "An occurrence whose build
+  changes supersedes its row before it signs again" is the host's duty:
+  persist does not check it.
+
 **What a person owes, the remaining kinds (CIRISServer#985).** `owed_by`
 (62.7.0) gains the kinds of duty its header named as "not yet here".
 

@@ -654,7 +654,7 @@ where
     // involves, and NO revocation: a revocation is never an admission
     // refusal. A key record is its own key source, so the statement itself
     // is inserted when it is one.
-    let gathered = gather_keys(dir, statement).await?;
+    let gathered = gather_keys(dir, statement, None).await?;
     let truncated = gathered.truncated;
 
     let mut ctx = door_context(dir, statement).await?;
@@ -1019,10 +1019,30 @@ impl RecordToInsert {
 /// toward the bound even though their sources are unverified.
 // DRY(lead): ask::rows
 // SLOW(lead): cache the directory per engine
-async fn gather_keys<D>(dir: &D, statement: &[u8]) -> Result<Gathered, Error>
+async fn gather_keys<D>(
+    dir: &D,
+    statement: &[u8],
+    allowed: Option<&BTreeSet<RowId>>,
+) -> Result<Gathered, Error>
 where
     D: FederationDirectory + ?Sized,
 {
+    // v62.8.0 — with `allowed`, a key record that renews an earlier one (names
+    // it under `refs.target`) and is not among those rows is a later end of
+    // the key it replaces, and is not read. A key's first record is read
+    // whatever the set (the key's existence is no end).
+    let later_renewal = |st: &[u8]| -> bool {
+        let Some(a) = allowed else { return false };
+        let Some(row) = RowId::of_statement(st) else {
+            return false;
+        };
+        if a.contains(&row) {
+            return false;
+        }
+        statement_parts(st)
+            .and_then(|(_, p)| names_of(&p).ok())
+            .is_some_and(|ns| ns.iter().any(|n| n.role == "target"))
+    };
     let mut records: Vec<RecordToInsert> = Vec::new();
     let mut seen_rows: BTreeSet<Digest32> = BTreeSet::new();
     let mut occurrences: Vec<(RowId, Vec<u8>)> = Vec::new();
@@ -1078,6 +1098,9 @@ where
             let Some(row) = RowId::of_statement(&st) else {
                 continue;
             };
+            if later_renewal(&st) {
+                continue;
+            }
             if let Some((_, p)) = statement_parts(&st) {
                 if let Ok(names) = names_of(&p) {
                     for n in names.iter().filter(|n| n.role == "target") {
@@ -1091,7 +1114,9 @@ where
             // rotations, rivals included (all voices).
             for rival in dir.edition2_rows_naming(&row, "target").await? {
                 for v in dir.edition2_voices(&rival).await? {
-                    if family_of_statement(&v).is_some_and(|(f, _)| f == KEY_RECORD_FAMILY) {
+                    if family_of_statement(&v).is_some_and(|(f, _)| f == KEY_RECORD_FAMILY)
+                        && !later_renewal(&v)
+                    {
                         add_record(v, &mut queue);
                     }
                 }
@@ -1207,9 +1232,25 @@ pub async fn key_directory_over<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    key_directory_over_in(dir, statements, None).await
+}
+
+/// v62.8.0 — [`key_directory_over`], reading no key record that renews an
+/// earlier one unless it is among `allowed` (the rows of a causal past).
+///
+/// # Errors
+/// As [`key_directory_over`].
+pub async fn key_directory_over_in<D>(
+    dir: &D,
+    statements: &[&[u8]],
+    allowed: Option<&BTreeSet<RowId>>,
+) -> Result<KeyRecordDirectory, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
     let mut kd = KeyRecordDirectory::new();
     for s in statements {
-        let g = gather_keys(dir, s).await?;
+        let g = gather_keys(dir, s, allowed).await?;
         kd.hold_genesis_placed_rows(g.genesis_placed.iter().copied());
         for r in &g.records {
             kd.insert(r.clone());

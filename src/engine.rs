@@ -100,6 +100,8 @@ mod chunk_doors;
 
 // v62.0.3 — the two reads about one person.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod claim_doors;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod person_doors;
 
 // v62.0.3 — the MLS reads.
