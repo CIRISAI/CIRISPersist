@@ -100,6 +100,8 @@ mod chunk_doors;
 
 // v62.0.3 — the two reads about one person.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod claim_doors;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod person_doors;
 
 // v62.0.3 — the MLS reads.
@@ -4066,6 +4068,27 @@ impl Engine {
         crate::federation::withdrawn_content::held_row_state(
             self.federation_directory().as_ref(),
             attestation_id,
+        )
+        .await
+    }
+
+    /// v62.8.0 — **why a row reads or does not**: each statement this node
+    /// holds of `row_id` with whether it is a voice of its `iss`
+    /// ([`VoiceReading`](crate::ask::admit::VoiceReading)): proven, or what
+    /// its proof waits on. A statement that is not proven is stored, is
+    /// served to peers as before, and is no part of any reading (CC 2.6.1.7,
+    /// CC 2.6.1.8 step 8). Empty where the row is not held.
+    ///
+    /// # Errors
+    /// Directory reads.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn voice_readings(
+        &self,
+        row_id: &[u8; 32],
+    ) -> Result<Vec<([u8; 32], crate::ask::admit::VoiceReading)>, crate::federation::Error> {
+        crate::ask::voice_gate::why(
+            self.federation_directory().as_ref(),
+            &crate::federation::edition2::names::RowId(*row_id),
         )
         .await
     }

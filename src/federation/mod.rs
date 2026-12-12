@@ -2075,6 +2075,13 @@ pub trait FederationDirectory: Send + Sync {
         None
     }
 
+    /// v62.8.0 — the backend's manifest-blob read ([`blobs::ManifestBlobs`]),
+    /// for the seat lane's judgement of an occurrence that cites its build.
+    /// `None` by default; the sqlite and postgres backends return `self`.
+    fn manifest_blobs_surface(&self) -> Option<&dyn blobs::ManifestBlobs> {
+        None
+    }
+
     /// v61.4.0 (CIRISPersist#1244) — the backend's edge-detection admission
     /// ([`crate::derived::DerivedSchema::put_edge_detection_event`]), when it
     /// has one. `None` by default; the sqlite and postgres backends return

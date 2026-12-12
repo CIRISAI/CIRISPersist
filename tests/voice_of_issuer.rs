@@ -884,6 +884,96 @@ async fn p_a_foreign_voice_is_not_in_the_row(dsn: &str) {
     }
 }
 
+/// Carrying is not reading: node R holds a device-signed row and NOT the
+/// device's occurrence; a peer asks R for the row and is sent the bytes as at
+/// 62.7.0, R's own readings do not see the row, and the peer, which holds the
+/// occurrence, does.
+async fn p_a_relay_carries_what_it_does_not_read(dsn_r: &str, dsn_q: &str) {
+    let p = person(dsn_r).await;
+    let d = person(dsn_r).await;
+    let q = person(dsn_q).await;
+    let relay = p.engine.clone();
+    let peer = q.engine.clone();
+    for e in [&relay, &peer] {
+        put(e, &p.record).await;
+    }
+    put(&relay, &q.record).await;
+    let rec = device_record(&d, &p).await;
+    let rec_id = RowId::of_statement(&rec).expect("record row id");
+    put(&peer, &rec).await;
+    let v9 = Value::Map(vec![(Value::Text("level".into()), Value::Uint(9))]);
+    let pen = as_issuer(&d, &p.pen.iss);
+    let st = sign(
+        &d,
+        &config_set(
+            &pen,
+            &ConfigSet {
+                node: &p.pen.iss,
+                key: "load",
+                value: &v9,
+                scope: ClaimScope::Federation,
+                head: None,
+                replaces: None,
+                asserted_at_ms: 2_000,
+            },
+        )
+        .expect("draft"),
+    )
+    .await;
+    let row = put(&relay, &st).await;
+    put(&peer, &st).await;
+    let sid = ciris_persist::federation::edition2::receipts::statement_id_of(&st).expect("sid");
+    let read = |e: &Engine| {
+        let e = e.clone();
+        async move {
+            let dir = e.federation_directory();
+            let l = ciris_persist::ask::rows::load_row(dir.as_ref(), &row).await;
+            matches!(l, Ok(ciris_persist::ask::rows::Loaded::Row(_)))
+        }
+    };
+    // R has no occurrence: its own reading does not see the row.
+    assert!(!read(&relay).await, "R does not read the row");
+    let why = relay.voice_readings(&row.0).await.expect("voice readings");
+    println!("RELAY [{}] R waits: {why:?}", backend(dsn_r));
+    assert!(
+        why.iter().any(|(id, r)| *id == sid
+            && matches!(r, ciris_persist::ask::admit::VoiceReading::Waiting(_))),
+        "R's reading of the statement waits on the device's proof: {why:?}"
+    );
+    // ... and carries it, byte for byte, by row and by statement.
+    let by_row = relay
+        .statement_for_peer(&q.pen.iss, &row)
+        .await
+        .expect("serve");
+    assert_eq!(by_row.as_deref(), Some(st.as_slice()), "served by row");
+    let by_sid = relay
+        .statement_for_peer_by_statement(&q.pen.iss, &sid)
+        .await
+        .expect("serve");
+    assert_eq!(
+        by_sid.as_deref(),
+        Some(st.as_slice()),
+        "served by statement"
+    );
+    // The peer holds the occurrence: it reads the row.
+    let by_p = sign(
+        &p,
+        &occurrence_draft(
+            &p.pen,
+            &RowId::of_statement(&p.record).unwrap(),
+            &d,
+            1_500,
+            &[rec_id],
+            None,
+        ),
+    )
+    .await;
+    let by_d = sign(&d, &further_voice(&by_p, &d.pen).expect("voice")).await;
+    put(&peer, &by_p).await;
+    put(&peer, &by_d).await;
+    assert!(read(&peer).await, "the peer reads the row");
+}
+
 // ----------------------------------------------------------------- harness
 
 fn big<F, Fut>(f: F)
@@ -965,3 +1055,25 @@ both_ignored!(e_strangers_half_voiced_binding, e_stranger);
 both!(f_consent_refs, f_consent);
 both!(p_device_row_waits, p_device_row_waits_for_its_occurrence);
 both!(p_foreign_voice, p_a_foreign_voice_is_not_in_the_row);
+
+mod p_relay_carries {
+    use super::*;
+    #[test]
+    fn sqlite() {
+        big(|| p_a_relay_carries_what_it_does_not_read("sqlite::memory:", "sqlite::memory:"));
+    }
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn postgres() {
+        big(|| async {
+            let Some((a, base, na)) = fresh_pg::fresh_pg().await else {
+                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                return;
+            };
+            let (b, _, nb) = fresh_pg::fresh_pg().await.expect("second database");
+            p_a_relay_carries_what_it_does_not_read(&a, &b).await;
+            fresh_pg::drop_pg(&base, &na).await;
+            fresh_pg::drop_pg(&base, &nb).await;
+        });
+    }
+}

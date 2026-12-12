@@ -361,8 +361,9 @@ where
     // PROVEN statements. An unproven one stays stored and is no voice.
     let all_voices = voices.len();
     let mut proven: Vec<AdmittedRow> = Vec::with_capacity(all_voices);
+    let state = proof_state(dir).await;
     for v in voices {
-        if crate::ask::voice_gate::is_proven(dir, &v).await? {
+        if crate::ask::voice_gate::is_proven(dir, state.as_deref(), &v).await? {
             proven.push(v);
         }
     }
@@ -413,6 +414,13 @@ where
         out.push((*id, load_row(dir, id).await?));
     }
     Ok(out)
+}
+
+/// v62.8.0 — whether a family id is one an occurrence's cited build row is in
+/// (a build manifest, its locale sub-manifest, or an agent's approval).
+#[must_use]
+pub fn is_build_family(family: &str) -> bool {
+    family.starts_with("provenance:build_manifest") || family.starts_with("agent_files:build")
 }
 
 // ---- THE PAST ---------------------------------------------------------------
@@ -581,7 +589,134 @@ pub struct Kept {
     generation: crate::federation::edition2::store::Generation,
     rows: Arc<RowCache>,
     heads: Arc<HeadCache>,
+    /// v62.8.0 — what each occurrence that cites its build was judged.
+    verdicts: Arc<Verdicts>,
     scan: tokio::sync::OnceCell<Arc<Scan>>,
+    /// v62.8.0 — the statement ids proven a voice of their `iss`
+    /// ([`crate::ask::voice_gate`]), carried across generations of this store.
+    proven: Arc<ProofSet>,
+    /// v62.8.0 — the statement ids read unproven AT this generation.
+    unproven: ProofSet,
+}
+
+/// v62.8.0 — a bounded set of statement ids; past [`PROOFS_MAX`] it is
+/// emptied and the proofs are run again as they are asked.
+type ProofSet = std::sync::Mutex<std::collections::HashSet<[u8; 32]>>;
+
+/// The most statement ids a [`ProofSet`] holds.
+const PROOFS_MAX: usize = 262_144;
+
+fn proof_set_has(set: &ProofSet, id: &[u8; 32]) -> bool {
+    set.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(id)
+}
+
+fn proof_set_put(set: &ProofSet, id: [u8; 32]) {
+    let mut s = set
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if s.len() >= PROOFS_MAX {
+        s.clear();
+    }
+    s.insert(id);
+}
+
+/// v62.8.0 — the kept state a voice proof is remembered in: the one this
+/// read runs under ([`held`]), else the store's own at its generation now
+/// (one generation read). `None` for a directory that keeps no generation:
+/// its proofs are run each time.
+pub(crate) async fn proof_state<D>(dir: &D) -> Option<Arc<Kept>>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if let Ok(k) = HELD.try_with(Arc::clone) {
+        return Some(k);
+    }
+    Scan::kept(dir).await.ok().flatten()
+}
+
+impl Kept {
+    /// v62.8.0 — what is remembered of the proof of `statement_id`: `None`
+    /// where it was not asked at this generation.
+    pub(crate) fn proof_known(&self, statement_id: &[u8; 32]) -> Option<bool> {
+        if proof_set_has(&self.proven, statement_id) {
+            Some(true)
+        } else if proof_set_has(&self.unproven, statement_id) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// v62.8.0 — remember a proof's answer.
+    pub(crate) fn proof_note(&self, statement_id: [u8; 32], proven: bool) {
+        if proven {
+            proof_set_put(&self.proven, statement_id);
+        } else {
+            proof_set_put(&self.unproven, statement_id);
+        }
+    }
+}
+
+/// v62.8.0 — the verdicts on occurrences that cite their build
+/// ([`crate::ask::claim_build::occurrence_counts`]): `true` counts, `false`
+/// concludes nothing. A verdict is a function of the occurrence's own past,
+/// so it stays until a row of a build family is admitted (a slot peer may
+/// equivocate); a wait is never kept. `floor` is the generation from which
+/// a verdict may be put (a reader of an older generation cannot put one
+/// back after a clear).
+#[derive(Debug, Default)]
+pub(crate) struct Verdicts {
+    map: std::sync::Mutex<(BTreeMap<RowId, bool>, u64)>,
+}
+
+impl Verdicts {
+    fn clear(&self, floor: u64) {
+        let mut g = self
+            .map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.0.clear();
+        g.1 = g.1.max(floor);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+            .is_empty()
+    }
+}
+
+/// The kept verdict on `occurrence`, under a read door's kept state.
+pub(crate) fn kept_verdict(occurrence: &RowId) -> Option<bool> {
+    HELD.try_with(|k| {
+        k.verdicts
+            .map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+            .get(occurrence)
+            .copied()
+    })
+    .ok()
+    .flatten()
+}
+
+/// Keep a verdict under the read door's kept state (none: nothing kept).
+pub(crate) fn keep_verdict(occurrence: RowId, counts: bool) {
+    let _ = HELD.try_with(|k| {
+        let mut g = k
+            .verdicts
+            .map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if k.generation.seq >= g.1 {
+            g.0.insert(occurrence, counts);
+        }
+    });
 }
 
 /// v62.6.1 (CIRISPersist#1330) — the bytes a [`RowCache`] holds at most
@@ -1287,18 +1422,32 @@ impl Scan {
             // answer no more. The head was read BEFORE the rows are.
             base.rows.mark(&changed, head.seq);
             base.heads.mark(&changed, head.seq);
+            // v62.8.0 — a verdict on an occurrence stands until a row of a
+            // build family is admitted (or the occurrence itself changed).
+            if !base.verdicts.is_empty() {
+                let heads = dir.edition2_row_heads(&changed).await?;
+                if heads.values().any(|h| is_build_family(&h.family)) {
+                    base.verdicts.clear(head.seq);
+                }
+            }
             return Ok(Arc::new(Kept {
                 generation: head,
                 rows: base.rows.clone(),
                 heads: base.heads.clone(),
+                verdicts: base.verdicts.clone(),
                 scan: tokio::sync::OnceCell::new(),
+                proven: base.proven.clone(),
+                unproven: ProofSet::default(),
             }));
         }
         Ok(Arc::new(Kept {
             generation,
             rows: new_row_cache(),
             heads: new_head_cache(),
+            verdicts: Arc::default(),
             scan: tokio::sync::OnceCell::new(),
+            proven: Arc::default(),
+            unproven: ProofSet::default(),
         }))
     }
 
@@ -2422,4 +2571,85 @@ impl RowSet {
         }
         h.finalize().into()
     }
+}
+
+/// **Load a row as it is stored**, with no proof asked of any statement: the
+/// loader of 62.7.0. For CARRYING a statement to a peer (the serve doors
+/// answer "give peer P the bytes of row R"); never for a reading. A relay
+/// that lacks a signer's proof still carries the row to a peer that holds it;
+/// what the node itself concludes from the row is [`load_row`]'s.
+///
+/// # Errors
+/// As [`load_row`].
+pub async fn load_row_as_stored<D>(dir: &D, row_id: &RowId) -> Result<Loaded, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let held = dir.edition2_voices(row_id).await?;
+    if held.is_empty() {
+        return Ok(Loaded::Absent);
+    }
+    let mut voices = Vec::with_capacity(held.len());
+    let mut objects = 0usize;
+    for bytes in &held {
+        match kind_of(bytes) {
+            Kind::Unreadable => {
+                return Err(Error::Undecodable {
+                    row: *row_id,
+                    why: "not_cose_sign1",
+                })
+            }
+            Kind::Object => objects += 1,
+            Kind::Row => {
+                let v = decode_statement(bytes)
+                    .map_err(|why| Error::Undecodable { row: *row_id, why })?;
+                if v.row_id != *row_id {
+                    return Err(Error::Undecodable {
+                        row: *row_id,
+                        why: "held under another row's id, or its headers do not read",
+                    });
+                }
+                voices.push(v);
+            }
+        }
+    }
+    if objects > 0 && !voices.is_empty() {
+        return Err(Error::Undecodable {
+            row: *row_id,
+            why: "a row id also holds a non-row statement",
+        });
+    }
+    if voices.is_empty() {
+        let mut names = BTreeSet::new();
+        for b in &held {
+            names.extend(names_of_bytes(b).ok_or(Error::Undecodable {
+                row: *row_id,
+                why: "refs",
+            })?);
+        }
+        return Ok(Loaded::Object {
+            names,
+            statements: statement_ids(&held, row_id)?,
+        });
+    }
+    let first_held = if voices.len() == 1 {
+        vec![dir.edition2_first_held_us(row_id).await?]
+    } else {
+        vec![None; voices.len()]
+    };
+    Ok(match PRow::from_voices(&voices, &first_held) {
+        Ok(p) => Loaded::Row(Box::new(p)),
+        Err(error) => {
+            let mut names = BTreeSet::new();
+            for v in &voices {
+                names.extend(v.names.iter().map(|n| n.row));
+                names.extend(attached_digest(&v.payload));
+            }
+            Loaded::NotPresentable {
+                error,
+                names,
+                statements: voices.iter().map(|v| v.statement_id).collect(),
+            }
+        }
+    })
 }
