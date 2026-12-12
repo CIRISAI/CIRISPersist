@@ -254,6 +254,62 @@ where
         ))
 }
 
+/// The acceptance a widening cites is not held: this node cannot read which
+/// proposal it answers. If it holds an unwithdrawn decline (or both replies)
+/// by `member` to ANY proposal of `group`, the duty's own condition is met for
+/// all this node can tell, and it refuses with the CC's token; otherwise it
+/// waits for the acceptance. (A decline of an older proposal that a later
+/// accepted one superseded is refused too, until the acceptance is held and
+/// names its proposal: the refusal is a duty on the signer, retried then.)
+async fn unheld_acceptance<D>(
+    dir: &D,
+    group: &str,
+    member: &str,
+    acceptance: &RowId,
+) -> Result<std::convert::Infallible, WideningError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let family = ciris_verify_core::namespace_match::family_id("membership:{stage}");
+    let mut declined: Option<RowId> = None;
+    for id in rows::rows_about_in_family(dir, &family, member)
+        .await
+        .map_err(PersonError::from)?
+    {
+        let Loaded::Row(r) = rows::load_row(dir, &id).await.map_err(PersonError::from)? else {
+            continue;
+        };
+        let in_room = r
+            .payload
+            .as_ref()
+            .and_then(|p| p.get_text("group"))
+            .and_then(ciris_verify_core::cde::Value::as_text)
+            == Some(group);
+        if dimension(&r) != Some(PROPOSAL) || !in_room {
+            continue;
+        }
+        match proposal_reading(dir, &id).await?.state {
+            ProposalState::Contested => {
+                return Err(WideningError::Refused {
+                    rule: MEMBERSHIP_REPLY_CONFLICT,
+                    proposal: id,
+                })
+            }
+            ProposalState::Declined => declined = Some(id),
+            _ => {}
+        }
+    }
+    match declined {
+        Some(proposal) => Err(WideningError::Refused {
+            rule: MEMBERSHIP_DECLINED,
+            proposal,
+        }),
+        None => Err(WideningError::Waiting {
+            lacks: vec![*acceptance],
+        }),
+    }
+}
+
 /// **Draft a widening** (`produce::counted_widening`) after the signer's duty
 /// over the proposal the cited acceptance answers.
 ///
@@ -270,14 +326,75 @@ pub async fn draft_widening<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let proposal = proposal_of_acceptance(dir, acceptance).await?;
+    let proposal = match proposal_of_acceptance(dir, acceptance).await {
+        Err(WideningError::Waiting { .. }) => {
+            let Err(e) = unheld_acceptance(dir, change.group, change.member, acceptance).await;
+            return Err(e);
+        }
+        other => other?,
+    };
     widening_duty(dir, &proposal).await?;
     produce::counted_widening(pen, change, &acceptance.0, role, joined_at_ms)
         .map_err(|e| WideningError::Draft(Box::new(e)))
 }
 
+/// **The cosigning duty over a held or offered statement.** `Ok` for any
+/// statement that is not a `membership:widening:v1`; for a widening, the
+/// duty over each proposal its cited acceptances answer (and, for an
+/// acceptance not held, over the member's proposals in the room).
+///
+/// # Errors
+/// As [`widening_duty`].
+pub async fn cosign_duty<D>(dir: &D, statement: &[u8]) -> Result<(), WideningError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Ok(row) = rows::decode_statement(statement) else {
+        return Ok(());
+    };
+    let dim = row
+        .payload
+        .get_text("dimension")
+        .and_then(ciris_verify_core::cde::Value::as_text);
+    if dim != Some(WIDENING) {
+        return Ok(());
+    }
+    let group = row
+        .payload
+        .get_text("group")
+        .and_then(ciris_verify_core::cde::Value::as_text)
+        .unwrap_or_default()
+        .to_owned();
+    let member = row
+        .payload
+        .get_text("member")
+        .and_then(ciris_verify_core::cde::Value::as_text)
+        .unwrap_or_default()
+        .to_owned();
+    let mut proposals = BTreeSet::new();
+    for n in row.names.iter().filter(|n| n.role == "also:cites") {
+        // A cite that is not a held acceptance (a key record, say) names no
+        // proposal and is skipped; an acceptance not held is read as above.
+        match proposal_of_acceptance(dir, &n.row).await {
+            Ok(p) => {
+                proposals.insert(p);
+            }
+            Err(WideningError::NotAWidening(_)) => {}
+            Err(WideningError::Waiting { .. }) => {
+                let Err(e) = unheld_acceptance(dir, &group, &member, &n.row).await;
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    for p in &proposals {
+        widening_duty(dir, p).await?;
+    }
+    Ok(())
+}
+
 /// **Cosign a widening** (`produce::further_voice`) after the signer's duty
-/// over each proposal the statement's cited acceptances answer.
+/// ([`cosign_duty`]).
 ///
 /// # Errors
 /// [`WideningError::NotAWidening`] for a statement that is not a
@@ -299,29 +416,9 @@ where
     if dim != Some(WIDENING) {
         return Err(WideningError::NotAWidening("another dimension"));
     }
-    let cited: Vec<RowId> = row
-        .names
-        .iter()
-        .filter(|n| n.role == "also:cites")
-        .map(|n| n.row)
-        .collect();
-    if cited.is_empty() {
+    if !row.names.iter().any(|n| n.role == "also:cites") {
         return Err(WideningError::NotAWidening("it cites no acceptance"));
     }
-    let mut proposals = BTreeSet::new();
-    for c in &cited {
-        // A cite that is not a held acceptance (a key record, say) waits or is
-        // skipped: only an acceptance names a proposal.
-        match proposal_of_acceptance(dir, c).await {
-            Ok(p) => {
-                proposals.insert(p);
-            }
-            Err(WideningError::NotAWidening(_)) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    for p in &proposals {
-        widening_duty(dir, p).await?;
-    }
+    cosign_duty(dir, statement).await?;
     produce::further_voice(statement, pen).map_err(|e| WideningError::Draft(Box::new(e)))
 }

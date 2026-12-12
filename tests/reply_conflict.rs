@@ -560,7 +560,7 @@ async fn duty_refuses_draft_and_cosign(dsn: &str, _b: &str) {
     f.check(matches!(c, Err(WideningError::NotAWidening(_))), || {
         format!("e: cosign of a proposal: {c:?}")
     });
-    // f. an acceptance this node does not hold: wait, never a pass.
+    // f. an acceptance this node does not hold, and no decline: wait.
     let acc = w.acceptance(1_300).await;
     let d = w
         .store
@@ -569,6 +569,58 @@ async fn duty_refuses_draft_and_cosign(dsn: &str, _b: &str) {
     f.check(matches!(d, Err(WideningError::Waiting { .. })), || {
         format!("f: unheld acceptance: {d:?}")
     });
+    // g. an acceptance NOT held, a decline by the invitee held: the node
+    // holds an unwithdrawn decline to the room's proposal, so it refuses
+    // (membership_declined), it does not wait. Draft, cosign, and the
+    // `voice_held_row` door a host reaches a held widening through.
+    for by_device in [false, true] {
+        let tag = format!("device={by_device}");
+        let w = world(dsn, None).await;
+        w.put(&w.prop_st).await;
+        let acc = w.acceptance(1_300).await;
+        let dec = w.decline(1_350, by_device).await;
+        let (wid, wid_row) = w.widening(&acc).await;
+        w.put(&dec.st).await;
+        let d = w
+            .store
+            .widening_draft(&w.ra.pen, &w.change(), &acc.row, None, w.base + 1_400)
+            .await;
+        f.check(rule(&d) == Some("membership_declined"), || {
+            format!("{tag} g: decline held, acceptance unheld, draft: {d:?}")
+        });
+        let c = w.store.widening_cosign(&w.ra.pen, &wid).await;
+        f.check(rule(&c) == Some("membership_declined"), || {
+            format!("{tag} g: decline held, acceptance unheld, cosign: {c:?}")
+        });
+        // The host's own door: a widening held here is not voiced by this node.
+        w.put(&wid).await;
+        let v = w.store.voice_held_row(&wid_row.hex(), None).await;
+        f.check(
+            v.as_ref()
+                .err()
+                .is_some_and(|e| format!("{e:?}").contains("membership_declined")),
+            || format!("{tag} g: voice_held_row over a declined proposal: {v:?}"),
+        );
+    }
+    // h. `voice_held_row` voices a widening over an accepted proposal.
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    let acc = w.acceptance(1_300).await;
+    w.put(&acc.st).await;
+    let (wid, wid_row) = w.widening(&acc).await;
+    w.put(&wid).await;
+    let v = w.store.voice_held_row(&wid_row.hex(), None).await;
+    f.check(v.is_ok(), || format!("h: voice_held_row, accepted: {v:?}"));
+    // i. and refuses it once the decline is held too.
+    let dec = w.decline(1_350, false).await;
+    w.put(&dec.st).await;
+    let v = w.store.voice_held_row(&wid_row.hex(), None).await;
+    f.check(
+        v.as_ref()
+            .err()
+            .is_some_and(|e| format!("{e:?}").contains("membership_reply_conflict")),
+        || format!("i: voice_held_row, contested: {v:?}"),
+    );
     f.done("the signer's duty");
 }
 
