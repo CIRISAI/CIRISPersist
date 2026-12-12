@@ -91,5 +91,5 @@ jobs:
           grep -E "^test |panicked|test result|finished in|Running" probe.log | head -300 >> "$GITHUB_STEP_SUMMARY"
           exit $rc
         env:
-          PROBE_TESTS: seat_lane_author
-          PROBE_LIB: ""
+          PROBE_TESTS: seat_lane_author ask_addressed_occurrence ask_people_count ask_rows ask_root ask_accord_root accord_grants grant_standing blob_gate_private_room key_grants_self audience_parity audience_cost ask_seats seat_batch
+          PROBE_LIB: "ask::"
