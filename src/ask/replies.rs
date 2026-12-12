@@ -340,7 +340,7 @@ where
         replies.push((id, r, kind));
     }
     for (id, r, kind) in &replies {
-        if !invitee_signed(dir, &p.sub, id, r, r.asserted_at_ms, &mut out.waiting).await? {
+        if !invitee_signed(dir, &p.sub, id, r, p.asserted_at_ms, &mut out.waiting).await? {
             continue;
         }
         match withdrawals::withdrawn_held(dir, r).await? {
