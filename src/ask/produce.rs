@@ -1751,7 +1751,10 @@ pub enum GrantAxis<'a> {
         /// The content's owner (an identity reference).
         owner: &'a str,
     },
-    /// A stream's key at an epoch.
+    /// A stream's key at an epoch. The reading judges the signer against
+    /// the `owner` it names; the binding of that owner to the stream is not
+    /// yet readable (nothing held names a stream's writer), so a concluding
+    /// stream grant is never "this key holds stream X" by the stream id alone.
     Stream {
         /// The stream.
         stream_id: &'a str,
