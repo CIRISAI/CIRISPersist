@@ -80,6 +80,300 @@ composes reads it already had.
   changes supersedes its row before it signs again" is the host's duty:
   persist does not check it.
 
+**What a person owes, the remaining kinds (CIRISServer#985).** `owed_by`
+(62.7.0) gains the kinds of duty its header named as "not yet here".
+
+- **Compile-time change for Edge and Server: `ask::owed::OwedAct` gains
+  variants.** A `match` on it without a wildcard stops compiling. New
+  variants (each with a witness on both backends): `EpochGrant`, `RoomSeat`.
+- `InvitationSeal` gained its witness: a proposal unanswered, an invitee
+  device that goes live after it with a room-binding key is owed the seal,
+  signed by the inviter; once the invitee answers, nothing is owed.
+- **`OwedAct::EpochGrant { community, minter, epoch, to }`** (CC 4.4.3.22,
+  3.3.2; CIRISServer 9310b9f0). Two cases, one list. The minter owes its mint
+  to every room key it has not reached (`key_grants::unreached` folded in;
+  `signer` the minter). A VOICE of the caller that HOLDS a mint (a concluding
+  grant to it) owes it to the keys of that same voice it has not reached,
+  never to another member's key (`signer` the voice: any key of the voice
+  that holds the grant may discharge it; `cites` the held grant rows to
+  LIVE keys, empty where no live key of the voice holds it).
+  Mints are found from the grants the caller's keys authored and the
+  concluding grants to the caller's voices; **a mint with no grant row at
+  all is not visible to persist and is not listed.** CC 4.4.3.16: the
+  minter's current (highest) epoch is owed to every unreached key, an earlier
+  epoch only to an unreached key whose voice already holds it through another
+  key, never to a new member; a key whose grant row waits is not owed, and
+  the wait is in `waiting` (`key_grants::unreached_among`,
+  `concluded_grants_to_waiting`). The holder's forward duty is one function
+  with one call site.
+- **`OwedAct::RoomSeat { room, voice, keys, devices }`** (CC 3.1.3.2). For
+  each voice passed in `voices`, per room it is seated in: listed when the
+  voice's live room keys are fewer than the person's live devices (the
+  identity key excluded). A count, one entry per (room, voice); which device
+  lacks its key is the host's knowledge, never a row (the binding is never a
+  row). With `voices` empty none is listed. `signer` the voice, `cites` its
+  roster heads.
+- The self content re-wrap is not listed by `owed_by`; the content grant walk
+  (`content_grants::regrant`) covers it.
+- `OwedReading` gains `failed`: a row or room the Kernel cannot judge (rivals,
+  undecided, ...) is recorded as `(subject, reason)` and the read goes on;
+  only a storage failure fails `owed_by`.
+- "Current epoch" is the highest epoch of the minter's grant rows this node
+  HOLDS (current as this node holds it): under a partial sync an older epoch
+  may be listed to a new member until the newer one arrives.
+- Cost: each grant reading folds its room, and the minter's path loads every
+  `key_grant` row the person's keys authored (content grants included).
+
+### Fixed
+
+- Two nodes first-migrating against one Postgres cluster at the same moment
+  could fail on the shared reader role: V300's `CREATE ROLE cirislens_reader`
+  guard absorbs `duplicate_object` only, and a concurrent create fails on the
+  catalog's unique index (SQLSTATE 23505). The migration advisory lock is per
+  database, so it did not serialize two databases. `run_migrations` now
+  ensures the role (tolerating both) before the runner, only while V300 is
+  unapplied in that database; `insufficient_privilege` is not retried and
+  surfaces as the failure V300 would give. No migration file changed.
+  Witness: `tests/pg_role_race.rs`, eight connections racing one role.
+
+**One invitation, two opposite replies (CIRISPersist#1331, CIRISKernel#121;
+CC 2.7.7 rules 2 and 6).** The probe (run 48899538660) showed persist admits
+both an acceptance and a decline by the invitee, and that a widening citing
+the acceptance seats. That part stays: the door judges no pair, and a decline
+held later re-judges nothing. The Kernel's part is a widening whose own causal
+past holds a decline concluding nothing. Persist's part, here, is the signer's
+duty and a read that says why.
+
+- **The cosigner's duty.** A member's node does not draft or cosign a
+  widening on a proposal while it holds an unwithdrawn decline by the invitee
+  to it (`membership_declined`), or both replies (`membership_reply_conflict`).
+  A reply its own signer withdrew stops counting: with the decline withdrawn
+  the acceptance counts; with the acceptance withdrawn the decline stands.
+  `Engine::widening_draft` (over `produce::counted_widening`) and
+  `Engine::widening_cosign` (over `produce::further_voice`) refuse with
+  `WideningError::Refused { rule, proposal }`, and with
+  `WideningError::Waiting` while a row the duty needs is not held. It reads
+  what THIS node holds and is a duty on the signer, not a verdict on a row:
+  `room_member` and `concluded_room` are untouched. The pure `produce::`
+  drafts are unchanged for a caller that holds no store.
+- **The doors a host reaches a widening through.** A host's cosign of a
+  widening on a declined or contested proposal is now refused with the CC's
+  token. `Engine::voice_held_row` cosigns any held row and
+  `Engine::statement_draft` drafts any JSON row; both now run the duty
+  (`ask::replies::cosign_duty` / `duty_over_cites`) over a
+  `membership:widening` before a key signs or a draft is made, refusing with
+  `MembershipAcceptanceRefused` carrying the token. A widening whose cited
+  acceptance is not held waits on that row (`Waiting`): the node cannot read
+  which proposal it answers, and refusing from the member's other proposals
+  could refuse a legitimate widening. A widening that cites no
+  `membership:acceptance` (a node's seat in an infrastructure community, a
+  recovery widening) names no proposal: the duty is `Ok`.
+- **`ask::replies::proposal_reading` / `Engine::proposal_reading`**: open,
+  accepted, declined, contested, withdrawn (by the proposer) or expired
+  (`expires_at`), with the standing acceptances and declines, the replies
+  withdrawn by their signer, and the rows it waited on. A reply counts if ANY
+  proven voice of its row is the invitee's key, or a key of the invitee AT
+  THAT ROW (never at now: a device later revoked leaves its statements
+  standing, CC 2.7.7). Contested and declined first; withdrawn and expired
+  outrank accepted unless a held widening cites the acceptance. Who may
+  withdraw a reply is the Kernel's general withdrawal rule. Indexed reads
+  only: `expires_at`, then the answering rows; keys are read only for a row
+  that answers.
+- **`owed_by`'s `InvitationSeal`** counted any row naming the proposal under
+  `answers` as an answer. It now reads the proposal: owed only while the
+  proposal is open (no reply by the invitee stands, not withdrawn, not
+  expired). A reply withdrawn by its signer reopens it. A reading that
+  waits lists its rows in `OwedReading::waiting` and the proposal is skipped;
+  only a directory failure fails the list.
+
+**The registry fold, persist's remaining part (CIRISPersist#1325;
+CIRISConstitution#273).** The Constitution's rc24 cut (tag `v1.0-rc24-pre1`, commit
+`ac10449b`) adds the file-tree manifest, the build manifest's
+row with a `tree` member for a `ciris-file-manifest/1` blob. This cut vendors
+rc24 and builds persist's side of the family. What Verify decides (the tree
+row reader, the tree blob's twelve `file_manifest_*` refusals, tree standing:
+CIRISVerify#384, 23.16.0) persist does not decode a second time: it is called
+through one private seam (`ask::file_trees::seam`) and `evaluate_file_manifest_standing`.
+**Every CIRISVerify line moves to one TAG**, `v23.16.0` (commit `00b686b9`);
+`pyproject` floor `ciris-verify>=23.16.0`. Compile-time breaks absorbed from
+Verify: `BuildRow.kind`, `BuildStanding.file_manifest`, `PIPELINE_SCOPES` of
+four, `StandingRefusal::FileBlob`.
+
+- **CC rc24 vendored** at the tag `v1.0-rc24-pre1` (`ac10449b`; `VENDORED_CC_TAG` is `Recorded`): the namespace registry and match
+  vectors (195 families; `provenance:file_manifest:{target}`), `csd4_chain`,
+  `family_model`; `namespace_match_binds.json` regenerated (1391 vectors).
+  `scripts/check_vendored_cc.sh --commit-only`: all 15 files byte-identical.
+- **Reads:** `ask::file_trees::{file_tree_standing, file_trees_of}` and
+  `Engine::{file_tree_standing, file_trees_of}`, the answers of
+  `build_standing` / `builds_of` for a row with `tree` in place of `build`
+  (both families walk `ask::builds::judge_row`, one reading).
+- **Bytes:** `Engine::put_file_tree_bytes` keeps a tree blob for a held tree
+  row, public, at its `manifest_hash`; the length is checked against
+  `file_manifest_max_bytes` (8 MiB) before any read
+  (`TreePutOutcome::Refused("file_manifest_oversize")`), then Verify checks the
+  blob against the row. Served by digest with `Engine::file_bytes`.
+- **Draft:** `produce::file_manifest(pen, &FileManifest)`, the build manifest
+  draft with `tree`, plus `refs.also.cites` for the builds a tree bundles (CC
+  3.1.2.1, "Builds that compose"). `PIPELINE_GRANT_SCOPES` now also holds
+  `infra:attest:provenance:file_manifest` and `infra:attest:agent_files:build`
+  (the CC rc24 `trust-confers` rule).
+- **Trace sealing names the signer's occurrence row** (CC rc24, 3.1.8.1: "A
+  trace also names its signer's occurrence row under the also role `cites`").
+  `ingest::with_owner_heads` writes `refs.also.cites`; `OwnerHeads` gains
+  `occurrences` (filled by `Engine::trace_owner_heads`, from the new
+  `ask::seats::occurrence_heads`: the signer's `identity:occurrence` rows that
+  no held row of the key supersedes **and that is addressed to no contact**:
+  CC rc24, 3.1.8.1, "the occurrence's row addressed to no contact"; a row
+  that carries `for_key_id` is never cited. Where the unaddressed occurrence
+  has more than one tip (a fork), the trace names each: a reader never picks
+  one). A signer with no occurrence row names none: "a trace of an agent with
+  neither names none". Verify's `check_trace_complete` (bdf22903) passes a
+  `refs` with `head`, a non-empty `also.cites`, or both, so an agent with an
+  occurrence row and NO owner is admitted.
+- **The cited rows of a build or a tree row are folded into its verdict** (CC
+  3.1.2.1, "Builds that compose"). `build_standing` and `file_tree_standing`
+  read each row in the row's `refs.also.cites` (a build or a tree row, by its
+  family; depth bound 8 with a visited set), compute its standing the same
+  way, and fold with Verify's `fold_cited`. A cited row not held, not a
+  manifest row, past the bound, in a cycle, or among more than 256 cites of one row
+  (that row's cites are not walked: it waits, `cites_over_cap:256` in
+  `cited_verdicts`) reads as not held. A listing (`builds_of`, `file_trees_of`)
+  shares one walk: the held bundles are read once and each cited row once. **Behaviour
+  change:** v62.7.0's `build_standing` did not read `also.cites` at all, so a
+  build row that cites an unheld row now WAITS where it stood before; one that
+  cites a row that fails now fails (`cited_row_refused:{token}`), naming the
+  row. `produce::BuildManifest` gains `cites: &[Digest32]` (a compile-time
+  change for a struct literal).
+- **The agent-files build approval** (CC rc24, 3.1.2.1, CC#279):
+  `produce::build_approval(pen, &BuildApproval)` drafts the `scores` row of
+  `agent_files:build:{target}` (dimension `...:v1`, `cohort_scope` `federation`,
+  the tree blob's digest in `evidence_refs`, `refs.head`, `also.stands_on` the
+  owner's acceptance, `also.cites` the build's manifest row; no descriptor, score
+  or `subject_key_ids`). `Engine::approval_standing(row)` is Verify's
+  `evaluate_approval_standing` over the row, the tree blob its `evidence_refs`
+  names (waits until that blob is held) and the cited build row folded in. No
+  listing by (project, version, target): the approval names no project. No
+  evidence row for the approval.
+- **The file-tree family is read and judged but not yet admitted at the
+  door** (the Kernel's blind check, kernel-v0.6.22, names no family pattern for
+  it; the Kernel release is CIRISKernel#122); the registry fold completes in the
+  next release. Until then the admission witnesses are `#[ignore]`d naming that
+  issue (so are the approval's); no test path seeds such a row (the store's
+  statement door asks the same blind check), so the tree standing, listing and
+  approval standing are BELIEVED, not witnessed against a row, until then.
+- **Equivocation is seen** (CC 2.7.7 rule 2). `judge_row` presents the signer's
+  other rows of the same slot (family, dimension, project, version: the indexed
+  read of the signer's rows in the family, then filtered) and the withdrawals
+  naming the row or a peer, as Verify's `composers`. Two builds by one signer
+  at one slot with different manifests are each refused
+  `build_manifest_equivocation`; a `supersedes` of the earlier row is not
+  equivocation (the earlier row reads `build_manifest_superseded`). More than 64
+  peers: the row waits (`slot_peers_over_cap:64`). An approval gets no view
+  (Verify 23.16.0 models no approval equivocation). **Behaviour change:** a
+  build row that stood with a peer at its slot is now refused.
+- **Three API items for Server (compile-time changes):**
+  - `KeyConfers::Yes(GrantReading)` is now `KeyConfers::Yes(GrantReading,
+    RowId)`: the second member is the owner's acceptance row, the `stands_on`
+    a `produce::build_manifest` or `produce::file_manifest` draft names.
+    (`ask::accord_root::grant_confers_accepted` returns it for one grant.)
+  - `produce::Pen::from_identity_ref(&str) -> Option<Pen>`: the pen of a
+    never-rotated key from its identity reference (`kid` is the thumbprint it
+    carries).
+  - `OwnerHeads` has a new pub field `occurrences`; build it with
+    `..Default::default()`.
+- **Tree blobs: persist holds them up to the inline cap (1 MiB)** until
+  chunked blobs (CIRISEdge#1070, CIRISServer#896); the Agent's real tree is
+  about 0.2 MiB. The CC bound is 8 MiB (`file_manifest_max_bytes`). A blob over
+  8 MiB is refused `file_manifest_oversize` before any read (a verdict about the
+  blob). A blob between the cap and 8 MiB is refused as the STORE's capacity,
+  `BlobPlaneError::Store(BlobError::InlineSizeExceeded)`, never the CC's token.
+  Edge's `MAX_BLOB_LEN` (1 MiB + 4096) bounds what is advertised or
+  replicated. No evidence row claims the 8 MiB bound is served.
+
+**A key grant concludes only where its signer is its sealer (CC 3.1.3,
+CC 4.4.3.16).** The `key_grant` row is "sealer-only": the signer speaks for
+the content's or stream's owner, or is the epoch's minter, an active member
+at `asserted_at`; "only the minter grants its own epochs". 62.7.0 read none
+of it: `grant_reading_of` checked that `sub` was seated and `recipient_key`
+was a key of `sub`, never who signed. A grant row not signed by its sealer,
+which 62.7.0 concluded, now concludes nothing.
+
+- **`GrantReading::NotSealer`** (`key_grant_signer_not_sealer`): one leg in
+  `grant_reading_of`, so every consumer inherits it (`concluded_grants_to`,
+  `unreached`, `project_grant_row`). The row's PROVEN voices are the signer
+  (never a payload field); a key of a voice is judged AT THE ROW, so a
+  device revoked after the grant leaves the grant standing (CC 2.7.7). On
+  `content` the sealer is the blob's WRITER: the author of the row that sealed
+  its `at_rest_sha256` (`disclosure_seals`, one indexed read, the new V310
+  index `disclosure_seals_by_address`), a proven key of the grant must be a
+  key of that identity at the row (any of the writer's devices; another
+  family member is not), and the payload's `owner` (a claim, binding
+  nothing) must equal the writer or the cohort id the sealing row is
+  placed in. Where no sealing row is held the reading WAITS on the content
+  (`GrantReading::AwaitsContent`), concludes and projects nothing, and is
+  read again when the row lands. On `stream` a proven key must be a key of
+  the payload's `owner`; on `epoch` one must be the `minter`, seated at the
+  heads the row names. The door still admits the row; the reading concludes nothing. The
+  leg reads the fold `grant_reading_of` already runs and adds no second one
+  on the room axes (one batched fold at `self`).
+- **A signer that is not its voice's first key (`produce::key_grant_signed`).**
+  A grant is read in its own causal past, and `key_grant` cited only the
+  RECIPIENT's roster heads, so a grant signed by an added device or a second
+  room key did not conclude. `key_grant_signed(pen, signer_roster, ..)` also
+  cites the heads of the signer's own voice roster; `key_grant` is
+  `key_grant_signed` with none, and `forward_grant` takes the signer roster.
+  The node's own content-grant emitter cites its voice's heads where the
+  node is a device of a person, and nothing where it is its own identity.
+  An epoch grant now concludes only where its `community` is the id of the
+  room it is placed at. The two walks (`concluded_grants_to`, `unreached`)
+  skip and count (`unreadable_grant_rows`) a row whose reading fails other
+  than by waiting, and the holder's forward reads only the rows it cites
+  (visited set; past 8 hops the reading waits).
+- **A content grant in the table; one nullable column (V310).** The
+  projection used to store any concluding row's wrap, first write winning, so
+  a stranger's well-formed grant could occupy a recipient's slot with a junk
+  wrap ahead of the owner's, and the owner's walk, seeing the slot filled,
+  never repaired it. Now only a row that passes the leg is projected, and it
+  REPLACES the slot (`BlobStorage::replace_at_rest_grant`, an upsert on both
+  backends), recording the row it came from in the new nullable
+  `federation_blob_key_grants.grant_row`. V310 adds that one column and an index, and
+  rewrites nothing. A slot with no `grant_row` (every slot written before it,
+  a wrap a peer served) is confirmed lazily, once, when the walk
+  (`grant_envelope`) or `fetch_sealed` next reads it
+  (`content_grants::sealed_slot`): a concluding row of the same wrap is looked
+  up by the voice's index and stamped, and the slot is filled; where none is
+  held the slot is not filled, the walk replaces it and a read serves
+  nothing. The `'__persist_self__'` sentinel is always filled, and so is a
+  slot the node's own walk wrote (`grant_row` `walk`: it made the wrap from
+  the DEK it holds, so it is the sealer, with or without a row to emit) and a
+  wrap a peer served that this node opened with its own key and checked
+  against the row's digest (`grant_row` `opened`).
+- **The holder's forward** (`key_grants::HOLDER_MAY_FORWARD`, `false`): a
+  member who holds an epoch wraps it to another key of its own voice. The
+  forward concludes when its own causal past (`rows::past`) holds a grant of
+  the same mint to the author's voice that the minter signed; chains of
+  forwards need no bound, since the minter's grant is in the past of each.
+  `produce::forward_grant` drafts one: `key_grant` plus the entitling row id
+  under `refs.also.cites`. A grant the node holds but the row does not cite
+  entitles nothing. Built and witnessed under both settings, off until the
+  owner rules.
+
+**A seat reading no longer waits on an occurrence row that cannot yet conclude.**
+The key lane admits an `identity:occurrence` row only when the identity it names
+authored it, and an occurrence whose own references are not all held (or that
+names a held object that is no row) is left out of the reading by itself: it is
+not yet a key of its roster, and the reading answers for every other key. A
+reading asked for that row by id still waits on it. An occurrence that cites
+held rows (a room-key placement) is read exactly as before. Witnesses on both
+backends in `tests/seat_lane_author.rs`.
+
+- Internal: the pre-v62 benchmarks are ported to the v62 line (`ingest_pipeline`,
+  `owner_of`, and the new `audience_read`). `bench.yml` gains two dispatch modes:
+  `smoke` (each named bench once) and `ab` (a before ref and this one built on one
+  runner and run in alternating rounds, read by `scripts/bench_ab.py`). The weekly
+  suite enables the `queue` feature its `queue` bench requires. The measured
+  before/after tables are in `BENCHMARKS-v62-port.md`.
+
 ## [62.7.0] - 2026-12-11
 
 **What a person owes, from the rows held (CIRISServer#985).** A laptop

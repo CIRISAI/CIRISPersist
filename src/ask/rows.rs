@@ -1794,6 +1794,8 @@ struct LaneRun<'a, D: ?Sized> {
     dir: &'a D,
     rec: String,
     rev: String,
+    /// The `identity:occurrence` family (an add).
+    occ_add: String,
     ks: BTreeSet<Key>,
     lane: BTreeSet<RowId>,
     /// Rows to look at in this pass, by id.
@@ -1823,6 +1825,7 @@ where
             dir,
             rec: family_id("key:record"),
             rev: family_id("key:revocation"),
+            occ_add: family_id("identity:occurrence"),
             ks: BTreeSet::new(),
             lane: BTreeSet::new(),
             here: BTreeSet::new(),
@@ -1939,7 +1942,7 @@ where
                 || r.targets.iter().any(|t| self.lane.contains(t))
         } else if r.family == self.rev {
             self.ks.contains(&r.sub)
-        } else if occ {
+        } else if occ && !self.is_foreign_add(&r) {
             self.ks.contains(&r.sub)
                 || r.identity_key_id
                     .as_ref()
@@ -1973,6 +1976,16 @@ where
             }
         }
         Ok(())
+    }
+
+    /// An `identity:occurrence` row (an add) is a row of its
+    /// identity's roster only when the identity authored it: the structural
+    /// rule Verify applies when it judges key-of (`keys.rs`, `occurrence_row`:
+    /// the payload's `author` is its `identity_key_id`). A row authored by
+    /// another key names an identity and speaks for none; it is never
+    /// gathered, so it is never closed over.
+    fn is_foreign_add(&self, r: &RowHead) -> bool {
+        r.family == self.occ_add && (r.identity_key_id.is_none() || r.author != r.identity_key_id)
     }
 
     /// Whether a lane record, as the pass began, names `id` as a target.

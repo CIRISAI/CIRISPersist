@@ -539,7 +539,10 @@ where
         let Loaded::Row(b) = rows::load_row(dir, row).await? else {
             return Ok(Pick::Missing(*row));
         };
-        let h = b.payload.as_ref().and_then(builds::manifest_hash_of);
+        let h = b
+            .payload
+            .as_ref()
+            .and_then(|p| builds::manifest_hash_of(p, "build"));
         if h == Some(named) {
             matching.push(*row);
         }
@@ -552,13 +555,10 @@ where
     })
 }
 
-/// The most slot peers read for one build row; more wait.
-const SLOT_PEER_LIMIT: usize = 64;
-
 /// The slot state of `build_row`: equivocation with ANY held peer; a
 /// supersede or withdrawal among the peers in `allowed` (every peer where
 /// `None`). `Err(Waiting)` where the row is not readable yet or the signer
-/// holds more than [`SLOT_PEER_LIMIT`] peers.
+/// holds more than `builds::SLOT_PEERS_CAP` peers.
 async fn slot_state<D>(
     dir: &D,
     build_row: &RowId,
@@ -571,9 +571,6 @@ where
     let wait = || RootError::Waiting {
         lacks: vec![*build_row],
     };
-    let Loaded::Row(b) = rows::load_row(dir, build_row).await? else {
-        return Err(wait());
-    };
     let statements = dir.edition2_voices(build_row).await?;
     let Some(statement) = statements.first() else {
         return Err(wait());
@@ -585,7 +582,7 @@ where
         bs::Reading::Waiting(_) => return Err(wait()),
         bs::Reading::Refused(_) => return Ok(SlotState::Unreadable),
     };
-    let (all_view, past_view) = slot_peer_statements(dir, build_row, &b.sub, allowed).await?;
+    let (all_view, past_view) = slot_peer_statements(dir, build_row, allowed).await?;
     let all_refs: Vec<&[u8]> = all_view.iter().map(Vec::as_slice).collect();
     let past_refs: Vec<&[u8]> = past_view.iter().map(Vec::as_slice).collect();
     if bs::build_row_state(&brow, Some(&all_refs), &keys).equivocation == Some(true) {
@@ -600,34 +597,32 @@ where
     )
 }
 
-/// THE one read of a build row's slot peers (the signer's other build rows):
-/// every held one, and those among `allowed` (every one where `None`).
-/// SEAM: slot peers -- `registry-fold`'s `builds::slot_peers` replaces the
-/// body. The read is `rows_about_in_family(BUILD_MANIFEST_FAMILY, signer)`,
-/// the (family, subject) index; more than [`SLOT_PEER_LIMIT`] rows waits.
+/// THE one read of a build row's slot peers: every held one, and those among
+/// `allowed` (every one where `None`), as Verify's `build_row_state` reads
+/// them. SEAM: slot peers -- the read is `builds::slot_peers` (the indexed
+/// read of the signer's rows in the family, bounded at `SLOT_PEERS_CAP`, which
+/// waits past it); this function only splits its answer into the two views.
 async fn slot_peer_statements<D>(
     dir: &D,
     build_row: &RowId,
-    signer: &str,
     allowed: Option<&BTreeSet<RowId>>,
 ) -> Result<(Vec<Vec<u8>>, Vec<Vec<u8>>), RootError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let peers = rows::rows_about_in_family(dir, &family_id(BUILD_MANIFEST_FAMILY), signer).await?;
-    if peers.len() > SLOT_PEER_LIMIT {
+    let sp = builds::slot_peers(dir, build_row, "build").await?;
+    if sp.over_cap {
         return Err(RootError::Waiting {
             lacks: vec![*build_row],
         });
     }
     let mut all_view: Vec<Vec<u8>> = Vec::new();
     let mut past_view: Vec<Vec<u8>> = Vec::new();
-    for p in &peers {
-        let v = dir.edition2_voices(p).await?;
-        if allowed.is_none_or(|a| a.contains(p)) {
-            past_view.extend(v.iter().cloned());
+    for (id, bytes) in sp.peers {
+        if allowed.is_none_or(|a| a.contains(&id)) {
+            past_view.push(bytes.clone());
         }
-        all_view.extend(v);
+        all_view.push(bytes);
     }
     Ok((all_view, past_view))
 }

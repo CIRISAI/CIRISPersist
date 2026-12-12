@@ -16071,6 +16071,24 @@
     "path#symbol": "src/federation/types.rs#identity_type::set_contains",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "3.1.2.1",
+    "claim_id": "CLM-file-manifest",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/ask/produce.rs#file_manifest",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62.8-registry8",
+    "witness": "tests/grant_standing.rs `a_tree_row_draft_states_tree_not_build` (unit): the row is a provenance:file_manifest:{target}:v1 draft whose payload carries `tree` (exactly project, version, manifest_hash, manifest_size) and no `build`, the blob's digest in evidence_refs, refs.head, refs.also.stands_on and refs.also.cites, and a tree of 0 bytes is refused; `a_pipeline_grant_may_carry_the_file_tree_scopes` (unit): a pipeline grant may hold infra:attest:provenance:file_manifest and infra:attest:agent_files:build. NOT witnessed here: the tree blob's twelve file_manifest_* refusals and tree standing, which are CIRISVerify's (#384, 23.16): the seam in ask::file_trees is connected, but the `..._once_verify_is_connected` test is #[ignore] (CIRISKernel#122: the door's blind check refuses the family)"
+   },
+   {
+    "decimal_id": "3.1.2.1",
+    "claim_id": "CLM-file-manifest",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/ask/file_trees.rs#file_trees_of",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62.8-registry8",
+    "witness": "tests/grant_standing.rs `a_pipelines_file_tree_scopes_and_bound` (sqlite, postgres): `key_confers` finds the accepted grant for the file_manifest and agent_files:build scopes, carries the owner's acceptance row, and refuses a project the grant does not list; a blob over file_manifest_max_bytes (8 MiB) is refused `file_manifest_oversize` before it is read, and a row nobody holds keeps nothing. NOT witnessed yet: admission and listing of a tree row (the `..._admitted_and_listed_once_verify_is_connected` test is #[ignore]: CIRISKernel#122: the door's blind check, kernel-v0.6.22, names no family pattern for the row)"
    }
   ],
   "CIRISServer": [
