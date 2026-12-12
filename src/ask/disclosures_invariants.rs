@@ -70,6 +70,34 @@ async fn person(seed: u8) -> Person {
     }
 }
 
+/// Store `key`'s own `key:record` on `d` (its `iss` and `sub` are `me`).
+async fn hold_record_of<D>(d: &D, key: &ciris_crypto::composite::CompositeSigningKey, me: &str)
+where
+    D: FederationDirectory + ?Sized,
+{
+    let payload = crate::federation::edition2::emit::self_key_record_payload(
+        key.public_key(),
+        &["user"],
+        0,
+        None,
+        None,
+    )
+    .expect("record payload");
+    let st = ciris_verify_core::edition2::sign_row_statement(
+        key,
+        me,
+        me,
+        "scores",
+        crate::federation::edition2::emit::KEY_RECORD_FAMILY,
+        &payload,
+        vec![],
+    )
+    .expect("record");
+    d.put_edition2_statement(&crate::ask::rows::decode_statement(&st).expect("decode"))
+        .await
+        .expect("record held");
+}
+
 async fn sign(p: &Person, d: &Draft) -> Vec<u8> {
     p.engine.sign_draft(d).await.expect("sign draft")
 }
@@ -870,6 +898,9 @@ where
     )
     .unwrap();
     let me = identity_ref(&crate::ask::rows::decode_statement(&probe).unwrap().kid);
+    // The signer's own key record, held: a row is presented from the
+    // statements whose signer is proven a key of its issuer.
+    hold_record_of(d, &key, &me).await;
     let note = "a note about the self";
     let chat = ciris_verify_core::namespace_match::family_id("chat:*");
     let payload = Value::Map(vec![
@@ -1050,6 +1081,9 @@ where
     )
     .unwrap();
     let me = identity_ref(&crate::ask::rows::decode_statement(&probe).unwrap().kid);
+    // The signer's own key record, held: a row is presented from the
+    // statements whose signer is proven a key of its issuer.
+    hold_record_of(d, &key, &me).await;
     for (i, (dimension, want)) in [
         ("chat:*", WithdrawalDescent::BytesAndWords),
         ("config:{scope}", WithdrawalDescent::Row),

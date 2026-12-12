@@ -885,7 +885,8 @@ where
 /// family: an `identity:occurrence` (a device added) or
 /// `identity:occurrence_revocation` names its `identity_key_id`; a
 /// `membership:*` stage row or a roster row of a family names its
-/// `family_id`. `None` for any other row. A hint for which walk to run, never
+/// `family_id`; a `key:record` names the identity it speaks for (v62.8.0).
+/// `None` for any other row. A hint for which walk to run, never
 /// an answer: [`regrant`] asks the Kernel who the recipients are.
 #[must_use]
 pub fn cohort_touched(row: &PRow) -> Option<Cohort> {
@@ -894,6 +895,12 @@ pub fn cohort_touched(row: &PRow) -> Option<Cohort> {
         || text_of(payload, "occurrence_key_id").is_some()
     {
         return text_of(payload, "identity_key_id").map(|i| Cohort::Person(i.to_owned()));
+    }
+    // v62.8.0 — a key record can be the row that proves a device's own
+    // voice (a statement is a voice once its signer's record is held), so
+    // the person it speaks for may have gained a recipient.
+    if row.family == crate::federation::edition2::emit::KEY_RECORD_FAMILY {
+        return row.author.clone().map(Cohort::Person);
     }
     let family = text_of(payload, "family_id")?;
     let is_roster = text_of(payload, "dimension")
