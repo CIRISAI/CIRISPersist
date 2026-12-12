@@ -504,8 +504,8 @@ async fn body(store: &Store, case: Case) {
         // that is addressed to no contact.
         Case::OccurrenceAddressed => {
             let open = publish_occurrence_for(&k, 600, None).await;
-            publish_occurrence_for(&k, 610, Some("ciris:contact:one")).await;
-            publish_occurrence_for(&k, 620, Some("ciris:contact:two")).await;
+            publish_occurrence_for(&k, 610, Some(&w1.pen.iss)).await;
+            publish_occurrence_for(&k, 620, Some(&w2.pen.iss)).await;
             let heads = k.engine.trace_owner_heads(&k.pen.iss).await.expect("heads");
             assert_eq!(heads.occurrences, vec![open], "only the unaddressed tip");
             let st = seal_trace_row(
