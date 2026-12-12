@@ -13,7 +13,7 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::blobs::PutOutcome;
-use ciris_persist::ask::claim_build::{occurrence_counts, ClaimBuild, OccurrenceBuild};
+use ciris_persist::ask::claim_build::{occurrence_counts, ClaimBuild, OccurrenceBuild, SlotState};
 use ciris_persist::ask::produce::{
     build_manifest, claim_withdraw, deferral_request, further_voice, grant_acceptance, occurrence,
     pipeline_grant, BindingScope, BuildManifest, Occurrence, OccurrenceKind, Pen,
@@ -524,7 +524,13 @@ async fn run(dsn: impl Fn() -> String) {
             build_row,
             at_registration,
             at_head,
+            slot_at_head,
+            slot_at_registration,
         } => {
+            assert_eq!(
+                (slot_at_head, slot_at_registration),
+                (SlotState::Clear, SlotState::Clear)
+            );
             assert_eq!((occurrence, build_row), (o1, b1));
             assert!(stands(&at_registration), "{:?}", at_registration.standing);
             assert!(stands(&at_head), "{:?}", at_head.standing);
@@ -845,6 +851,42 @@ async fn run_seat(dsn: impl Fn() -> String) {
     seat_of(&w, &w.pen.iss)
         .await
         .expect("the pipeline's seat reads");
+
+    // THE READ reports the slot: equivocated and superseded rows are never a
+    // build that merely "stands".
+    let w = world(&dsn()).await;
+    let (b1, h1) = build(&w, "3.0.2").await;
+    let o = occ(&w, Some(h1), &[b1], None).await;
+    let c = claim(&w, &[o]).await;
+    let (_peer, _) = build_ex(&w, "3.0.2", 2, None, true).await;
+    match w.node.build_of_claim(&c).await.expect("read") {
+        ClaimBuild::Named {
+            slot_at_head,
+            slot_at_registration,
+            ..
+        } => assert_eq!(
+            (slot_at_head, slot_at_registration),
+            (SlotState::Equivocated, SlotState::Equivocated)
+        ),
+        other => panic!("{other:?}"),
+    }
+    let w = world(&dsn()).await;
+    let (b1, h1) = build(&w, "3.0.2").await;
+    let o = occ(&w, Some(h1), &[b1], None).await;
+    let c = claim(&w, &[o]).await;
+    let (_s, _) = build_ex(&w, "3.0.2", 2, Some(&b1), true).await;
+    match w.node.build_of_claim(&c).await.expect("read") {
+        ClaimBuild::Named {
+            slot_at_head,
+            slot_at_registration,
+            ..
+        } => assert_eq!(
+            (slot_at_head, slot_at_registration),
+            (SlotState::Superseded, SlotState::Clear),
+            "a supersede after the registration is a later end"
+        ),
+        other => panic!("{other:?}"),
+    }
 }
 
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

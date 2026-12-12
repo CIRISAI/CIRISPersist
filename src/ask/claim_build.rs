@@ -103,7 +103,31 @@ pub enum ClaimBuild {
         at_registration: Box<BuildEntry>,
         /// The standing as [`builds::build_standing`] gives it.
         at_head: Box<BuildEntry>,
+        /// The row's slot state with every slot peer held (v62.8.0): an
+        /// equivocated, superseded or withdrawn row is never a build that
+        /// "stands", whatever the standing says.
+        slot_at_head: SlotState,
+        /// The row's slot state as of the registration: equivocation with any
+        /// held peer, a supersede or withdrawal only inside the occurrence's
+        /// past.
+        slot_at_registration: SlotState,
     },
+}
+
+/// A build row's state among the signer's other rows of the same slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotState {
+    /// No peer equivocates, supersedes or withdraws it.
+    Clear,
+    /// The row's signer withdrew it.
+    Withdrawn,
+    /// A later row of its slot supersedes it.
+    Superseded,
+    /// A peer of the slot has another build, outside one `supersedes` chain
+    /// (CC 2.7.7 rule 2).
+    Equivocated,
+    /// The row does not read as a build row.
+    Unreadable,
 }
 
 /// What a read route serves for a claim ("A read from a claim", CC 3.1.2.1).
@@ -155,14 +179,13 @@ where
 /// `at_registration` is the same standing with the pipeline's ends (the
 /// withdrawals of its grant, the owner's answers and their withdrawals, the
 /// owner bindings, and any later grant) read only from the causal past of the
-/// occurrence row. NOT restricted, so read as held in both: the key records
-/// (a key's revocation or lapse), the withdrawal of an owner binding, and the
-/// bundles the grant is counted over. An end of those kinds issued after the
-/// registration therefore shows in `at_registration` too, which can only make
-/// it stricter, never more lenient, than the registration was. RESIDUAL: a
-/// key revoked after the registration makes `at_registration` say the chain
-/// did not hold then, which is wrong in that one direction; closing it means
-/// `admit::gather_keys` taking the row set (not changed yet).
+/// occurrence row. A key record that renews an earlier one is read only
+/// where it is in that past (`admit::key_directory_over_in`); the first record
+/// of a key, the withdrawal of an owner binding and the bundles the grant is
+/// counted over are read as held in both. RESIDUAL: the key directory reads no
+/// key revocation at all, so a key ended after the registration is not seen in
+/// either reading. A claim is matched to an occurrence row by the row's
+/// `occurrence_key_id` being a key that signed the claim.
 ///
 /// # Errors
 /// [`RootError`]: a read failure or a past over [`CLAIM_PAST_LIMIT`], never a
@@ -191,7 +214,10 @@ where
     let mut mine: Vec<RowId> = Vec::new();
     for id in &cited {
         let Some(h) = heads.get(id) else { continue };
-        if h.family != OCCURRENCE_FAMILY || !signers.contains(&h.sub) {
+        // The occurrence is the signer's by its OCCURRENCE key (a device's
+        // occurrence row has the person as `sub`).
+        let key = h.occurrence_key_id.as_ref().unwrap_or(&h.sub);
+        if h.family != OCCURRENCE_FAMILY || !signers.contains(key) {
             continue;
         }
         // An addressed occurrence (`for_key_id`) is not the signer's own.
@@ -283,55 +309,55 @@ where
         .iter()
         .filter_map(|c| Some((*c, BuildFamily::of(&cited_heads.get(c)?.family)?)))
         .collect();
-    let (build_row, family) = match (named, builds.as_slice()) {
-        (None, []) => return Ok(ClaimBuild::NoBuild),
-        (Some(_), [one]) => *one,
+    let named = match (named, builds.is_empty()) {
+        (None, true) => return Ok(ClaimBuild::NoBuild),
+        (Some(n), false) => n,
         _ => return Ok(ClaimBuild::Unnamed { occurrence }),
     };
-    let Some(named) = named else {
-        return Ok(ClaimBuild::Unnamed { occurrence });
-    };
-    match family {
+    match pick_build(dir, &builds, named).await? {
         // SEAM (the agent's build, CC 3.1.9.1): an agent's occurrence names
         // the `agent_files:build:{target}` row that approves its build, and
         // `build_manifest_hash` is the digest of the file list that row
         // cites. That row's standing is not built yet: the claim waits on it.
-        BuildFamily::AgentApproval => Ok(ClaimBuild::Waiting {
-            lacks: vec![build_row],
+        Pick::Approval(r) | Pick::Missing(r) => Ok(ClaimBuild::Waiting { lacks: vec![r] }),
+        Pick::Ambiguous => Ok(ClaimBuild::Unnamed { occurrence }),
+        Pick::Mismatch(build_row, published) => Ok(ClaimBuild::HashMismatch {
+            occurrence,
+            build_row,
+            named,
+            published,
         }),
-        BuildFamily::Provenance => {
-            let Loaded::Row(b) = rows::load_row(dir, &build_row).await? else {
-                return Ok(ClaimBuild::Waiting {
-                    lacks: vec![build_row],
-                });
-            };
-            let published = b.payload.as_ref().and_then(builds::manifest_hash_of);
-            if published != Some(named) {
-                return Ok(ClaimBuild::HashMismatch {
-                    occurrence,
-                    build_row,
-                    named,
-                    published: published.unwrap_or([0; 32]),
-                });
-            }
+        Pick::Row(build_row) => {
             let mut as_of = past_within(dir, &BTreeSet::from([occurrence])).await?;
             as_of.remove(&occurrence);
+            let wait = |e: RootError| match e {
+                RootError::Waiting { lacks } => Ok(ClaimBuild::Waiting { lacks }),
+                e => Err(e),
+            };
             let at_registration =
                 match builds::build_standing_in(dir, &build_row, Some(&as_of)).await {
                     Ok(e) => e,
-                    Err(RootError::Waiting { lacks }) => return Ok(ClaimBuild::Waiting { lacks }),
-                    Err(e) => return Err(e),
+                    Err(e) => return wait(e),
                 };
             let at_head = match builds::build_standing(dir, &build_row).await {
                 Ok(e) => e,
-                Err(RootError::Waiting { lacks }) => return Ok(ClaimBuild::Waiting { lacks }),
-                Err(e) => return Err(e),
+                Err(e) => return wait(e),
+            };
+            let slot_at_registration = match slot_state(dir, &build_row, Some(&as_of)).await {
+                Ok(s) => s,
+                Err(e) => return wait(e),
+            };
+            let slot_at_head = match slot_state(dir, &build_row, None).await {
+                Ok(s) => s,
+                Err(e) => return wait(e),
             };
             Ok(ClaimBuild::Named {
                 occurrence,
                 build_row,
                 at_registration: Box::new(at_registration),
                 at_head: Box::new(at_head),
+                slot_at_head,
+                slot_at_registration,
             })
         }
     }
@@ -473,23 +499,132 @@ where
     Ok(verdict)
 }
 
+/// What the cited rows of an occurrence come to for `named`.
+enum Pick {
+    /// The one provenance row whose manifest hash is `named`.
+    Row(RowId),
+    /// A single provenance row cited, with another manifest hash.
+    Mismatch(RowId, [u8; 32]),
+    /// An agent's `agent_files:build` approval row alone (SEAM).
+    Approval(RowId),
+    /// A cited row is not held.
+    Missing(RowId),
+    /// No one build is named.
+    Ambiguous,
+}
+
+/// THE row selection, shared by [`build_of_claim`] and the seat verdict.
+async fn pick_build<D>(
+    dir: &D,
+    builds: &[(RowId, BuildFamily)],
+    named: [u8; 32],
+) -> Result<Pick, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let provenance: Vec<RowId> = builds
+        .iter()
+        .filter(|(_, f)| *f == BuildFamily::Provenance)
+        .map(|(r, _)| *r)
+        .collect();
+    if provenance.is_empty() {
+        return Ok(match builds {
+            [(r, BuildFamily::AgentApproval)] => Pick::Approval(*r),
+            _ => Pick::Ambiguous,
+        });
+    }
+    let mut matching: Vec<RowId> = Vec::new();
+    let mut published: [u8; 32] = [0; 32];
+    for row in &provenance {
+        let Loaded::Row(b) = rows::load_row(dir, row).await? else {
+            return Ok(Pick::Missing(*row));
+        };
+        let h = b.payload.as_ref().and_then(builds::manifest_hash_of);
+        if h == Some(named) {
+            matching.push(*row);
+        }
+        published = h.unwrap_or([0; 32]);
+    }
+    Ok(match (matching.as_slice(), provenance.as_slice()) {
+        ([one], _) => Pick::Row(*one),
+        ([], [only]) => Pick::Mismatch(*only, published),
+        _ => Pick::Ambiguous,
+    })
+}
+
+/// The most slot peers read for one build row; more wait.
+const SLOT_PEER_LIMIT: usize = 64;
+
+/// The slot state of `build_row`: equivocation with ANY held peer; a
+/// supersede or withdrawal among the peers in `allowed` (every peer where
+/// `None`). `Err(Waiting)` where the row is not readable yet or the signer
+/// holds more than [`SLOT_PEER_LIMIT`] peers.
+async fn slot_state<D>(
+    dir: &D,
+    build_row: &RowId,
+    allowed: Option<&BTreeSet<RowId>>,
+) -> Result<SlotState, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use ciris_verify_core::edition2::build_standing as bs;
+    let wait = || RootError::Waiting {
+        lacks: vec![*build_row],
+    };
+    let Loaded::Row(b) = rows::load_row(dir, build_row).await? else {
+        return Err(wait());
+    };
+    let statements = dir.edition2_voices(build_row).await?;
+    let Some(statement) = statements.first() else {
+        return Err(wait());
+    };
+    let keys =
+        crate::ask::admit::key_directory_over_in(dir, &[statement.as_slice()], allowed).await?;
+    let brow = match bs::read_build_row(statement, &keys) {
+        bs::Reading::Valid(r) => r,
+        bs::Reading::Waiting(_) => return Err(wait()),
+        bs::Reading::Refused(_) => return Ok(SlotState::Unreadable),
+    };
+    let (all_view, past_view) = slot_peer_statements(dir, build_row, &b.sub, allowed).await?;
+    let all_refs: Vec<&[u8]> = all_view.iter().map(Vec::as_slice).collect();
+    let past_refs: Vec<&[u8]> = past_view.iter().map(Vec::as_slice).collect();
+    if bs::build_row_state(&brow, Some(&all_refs), &keys).equivocation == Some(true) {
+        return Ok(SlotState::Equivocated);
+    }
+    Ok(
+        match bs::build_row_state(&brow, Some(&past_refs), &keys).withdrawal_state {
+            bs::WithdrawalState::Withdrawn => SlotState::Withdrawn,
+            bs::WithdrawalState::Superseded => SlotState::Superseded,
+            _ => SlotState::Clear,
+        },
+    )
+}
+
 /// THE one read of a build row's slot peers (the signer's other build rows):
-/// every held one, and those among `allowed`. SEAM: `registry-fold`'s
-/// `builds::slot_peers` replaces the body.
+/// every held one, and those among `allowed` (every one where `None`).
+/// SEAM: slot peers -- `registry-fold`'s `builds::slot_peers` replaces the
+/// body. The read is `rows_about_in_family(BUILD_MANIFEST_FAMILY, signer)`,
+/// the (family, subject) index; more than [`SLOT_PEER_LIMIT`] rows waits.
 async fn slot_peer_statements<D>(
     dir: &D,
+    build_row: &RowId,
     signer: &str,
-    allowed: &BTreeSet<RowId>,
+    allowed: Option<&BTreeSet<RowId>>,
 ) -> Result<(Vec<Vec<u8>>, Vec<Vec<u8>>), RootError>
 where
     D: FederationDirectory + ?Sized,
 {
     let peers = rows::rows_about_in_family(dir, &family_id(BUILD_MANIFEST_FAMILY), signer).await?;
+    if peers.len() > SLOT_PEER_LIMIT {
+        return Err(RootError::Waiting {
+            lacks: vec![*build_row],
+        });
+    }
     let mut all_view: Vec<Vec<u8>> = Vec::new();
     let mut past_view: Vec<Vec<u8>> = Vec::new();
     for p in &peers {
         let v = dir.edition2_voices(p).await?;
-        if allowed.contains(p) {
+        if allowed.is_none_or(|a| a.contains(p)) {
             past_view.extend(v.iter().cloned());
         }
         all_view.extend(v);
@@ -501,7 +636,6 @@ async fn judge<D>(dir: &D, occurrence: &RowId) -> Result<OccurrenceBuild, RootEr
 where
     D: FederationDirectory + ?Sized,
 {
-    use ciris_verify_core::edition2::build_standing as bs;
     let waits = |r: RowId| Ok(OccurrenceBuild::Waits { lacks: vec![r] });
     let Loaded::Row(occ) = rows::load_row(dir, occurrence).await? else {
         return waits(*occurrence);
@@ -534,33 +668,12 @@ where
         // one member without the other names no build it can count
         return Ok(OccurrenceBuild::Nothing);
     };
-    // An agent's approval row: its standing is not built yet (CC 3.1.9.1).
-    if let [(approval, BuildFamily::AgentApproval)] = builds.as_slice() {
+    let build_row = match pick_build(dir, &builds, named).await? {
+        Pick::Row(r) => r,
         // SEAM: the approval's standing (registry fold).
-        return waits(*approval);
-    }
-    // The cited manifest rows may include others (a row a bundle names, or a
-    // row that supersedes it): the one the occurrence names is the one whose
-    // manifest hash is `build_manifest_hash`.
-    let mut matching: Vec<RowId> = Vec::new();
-    for (row, fam) in &builds {
-        if *fam != BuildFamily::Provenance {
-            continue;
-        }
-        let Loaded::Row(b) = rows::load_row(dir, row).await? else {
-            return waits(*row);
-        };
-        if b.payload.as_ref().and_then(builds::manifest_hash_of) == Some(named) {
-            matching.push(*row);
-        }
-    }
-    let [build_row] = matching.as_slice() else {
-        // none: the hash differs; several: no one build is named
-        return Ok(OccurrenceBuild::Nothing);
-    };
-    let build_row = *build_row;
-    let Loaded::Row(b) = rows::load_row(dir, &build_row).await? else {
-        return waits(build_row);
+        Pick::Approval(r) | Pick::Missing(r) => return waits(r),
+        // the hash differs, or no one build is named
+        Pick::Mismatch(..) | Pick::Ambiguous => return Ok(OccurrenceBuild::Nothing),
     };
     // The occurrence's own past, itself left out: a judgement reads only
     // strictly earlier rows.
@@ -592,26 +705,10 @@ where
     // The row's state under the slot peers the pipeline holds: a withdrawal
     // or supersede counts only inside the occurrence's past; an
     // equivocation, wherever the peer sits.
-    let statements = dir.edition2_voices(&build_row).await?;
-    let Some(statement) = statements.first() else {
-        return waits(build_row);
-    };
-    let keys =
-        crate::ask::admit::key_directory_over_in(dir, &[statement.as_slice()], Some(&allowed))
-            .await?;
-    let bs::Reading::Valid(brow) = bs::read_build_row(statement, &keys) else {
-        return Ok(OccurrenceBuild::Nothing);
-    };
-    let (all_view, past_view) = slot_peer_statements(dir, &b.sub, &allowed).await?;
-    let all_refs: Vec<&[u8]> = all_view.iter().map(Vec::as_slice).collect();
-    let past_refs: Vec<&[u8]> = past_view.iter().map(Vec::as_slice).collect();
-    if bs::build_row_state(&brow, Some(&all_refs), &keys).equivocation == Some(true) {
-        return Ok(OccurrenceBuild::Nothing);
-    }
-    match bs::build_row_state(&brow, Some(&past_refs), &keys).withdrawal_state {
-        bs::WithdrawalState::Withdrawn | bs::WithdrawalState::Superseded => {
-            Ok(OccurrenceBuild::Nothing)
-        }
-        _ => Ok(OccurrenceBuild::Counts),
-    }
+    Ok(match slot_state(dir, &build_row, Some(&allowed)).await {
+        Ok(SlotState::Clear) => OccurrenceBuild::Counts,
+        Ok(_) => OccurrenceBuild::Nothing,
+        Err(RootError::Waiting { lacks }) => OccurrenceBuild::Waits { lacks },
+        Err(e) => return Err(e),
+    })
 }
