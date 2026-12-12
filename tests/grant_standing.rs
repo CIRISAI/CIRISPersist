@@ -795,10 +795,8 @@ async fn a_pipelines_file_tree_scopes_and_bound(w: &World) {
     );
 }
 
-/// v62.8.0 (CIRISPersist#1325) — the file-tree row, admitted and listed.
-/// IGNORED until persist pins a Verify whose family model carries
-/// `provenance:file_manifest:{target}` (23.16): Verify's door admits no row of
-/// a family it does not know.
+/// v62.8.0 (CIRISPersist#1325) — the file-tree row, admitted and listed
+/// (Verify 23.16's family model carries `provenance:file_manifest:{target}`).
 async fn a_pipelines_file_tree_row_is_listed(w: &World) {
     let target = "x86_64-unknown-linux-gnu";
     let blob = tree_blob("agent", "3.0.2", target, &["bin/agent", "lib/x.so"]);
