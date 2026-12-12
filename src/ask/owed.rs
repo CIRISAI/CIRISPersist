@@ -39,7 +39,6 @@
 //! composition over persist's reads until then, behind one function.
 
 use crate::ask::audience::{addressed_bindings, owned_nodes, AudienceError};
-use crate::ask::content_grants;
 use crate::ask::key_grants;
 use crate::ask::person::PersonError;
 use crate::ask::rows::{self, Loaded};
@@ -128,19 +127,6 @@ pub enum OwedAct {
         keys: usize,
         /// The person's live devices.
         devices: usize,
-    },
-    /// v62.8.0 (CC 4.4.x) — wrap the DEK of the sealed content whose at-rest
-    /// digest is `at_rest_sha256`, at `self`, to `key`, a live content-KEM
-    /// recipient of the person that no `key_grant:content:v1` row of that
-    /// digest names. Signed by the person; `cites` the grant rows that exist
-    /// for the digest (their recipient keys are who can do it). Content with
-    /// NO grant row at all is not visible to persist and is not listed. Listed
-    /// by [`owed_rewraps`] only, never by [`owed_by`].
-    Rewrap {
-        /// SHA-256 of the content at rest, as its grants state it.
-        at_rest_sha256: [u8; 32],
-        /// The recipient key lacking a grant.
-        key: Key,
     },
 }
 
@@ -611,9 +597,9 @@ where
 /// CC 3.1.3.2: per voice of the caller, per room it is seated in, a further
 /// room key is owed when its live room keys are fewer than the person's
 /// live devices. With no `voices`, none is listed. The rooms of a voice are
-/// found by the membership rows naming it (the family index by `sub`), the
-/// room folded once; a voice that FOUNDED a room and never answered a
-/// proposal there has no such row and is not read.
+/// found by its room key's own `key:record`, which names the room (the family
+/// index by `sub`), so a founder voice is seen as an invitee is; each room
+/// folded once.
 ///
 /// The count is of LIVE room keys: a revoked device whose room key the
 /// voice's roster has not ended still counts, and masks a new device's
@@ -634,17 +620,19 @@ where
         return Ok(());
     };
     let n = devices.iter().filter(|d| d.key != *person).count();
-    let membership = family_id("membership:{stage}");
+    let key_record = family_id("key:record");
     let mut wraps = Wraps::default();
     for voice in voices.iter().collect::<BTreeSet<_>>() {
+        // A room key's own `key:record` names its room (CC 3.3.6.1): the
+        // rooms of a voice, founder or invitee, by the family index on `sub`.
         let mut groups: BTreeSet<String> = BTreeSet::new();
-        for id in rows::rows_about_in_family(dir, &membership, voice).await? {
+        for id in rows::rows_about_in_family(dir, &key_record, voice).await? {
             match rows::load_row(dir, &id).await? {
                 Loaded::Row(r) => {
                     if let Some(g) = r
                         .payload
                         .as_ref()
-                        .and_then(|p| p.get_text("group"))
+                        .and_then(|p| p.get_text("room"))
                         .and_then(Value::as_text)
                     {
                         groups.insert(g.to_owned());
@@ -679,132 +667,6 @@ where
                     signer: voice.clone(),
                     with: Vec::new(),
                     cites: cites.into_iter().collect(),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
-/// v62.8.0 — **the wraps a person owes** of the content at `self` (CC 4.4.x):
-/// a SEPARATE read from [`owed_by`], because it reads every content grant the
-/// person ever wrote (unbounded). The host calls it at login and when a
-/// device is admitted, as the Constitution has that walk run, never after
-/// every sync. Returns [`OwedAct::Rewrap`] duties only.
-///
-/// Not applied: a withdrawn content row or a purged digest. The grant rows
-/// name the at-rest digest and no content row, so the withdrawal (a row
-/// naming the content row) cannot be reached from them; a node that purged
-/// the bytes cannot discharge a duty, and another device of the person can.
-///
-/// # Errors
-/// [`PersonError`] for a failed read; waits are in [`OwedReading::waiting`].
-pub async fn owed_rewraps<D>(dir: &D, person: &Key) -> Result<OwedReading, PersonError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    rows::held(
-        dir,
-        Box::pin(async {
-            let mut out = OwedReading::default();
-            rewraps(dir, person, &mut out).await?;
-            out.waiting.sort();
-            out.waiting.dedup();
-            Ok(out)
-        }),
-    )
-    .await
-}
-
-/// CC 4.4.x: a content row at self is wrapped to every current recipient
-/// occurrence, one `key_grant:content:v1` row per wrap. For each at-rest
-/// digest the person's concluding grants name, a live content-KEM recipient
-/// key with no grant row of it is owed one.
-async fn rewraps<D>(dir: &D, person: &Key, out: &mut OwedReading) -> Result<(), PersonError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let (grants, waited) = match key_grants::concluded_grants_to_waiting(dir, person).await {
-        Ok(g) => g,
-        Err(AskError::Waiting { lacks, .. }) => {
-            out.waiting.extend(lacks);
-            return Ok(());
-        }
-        Err(e) => return Err(e.into()),
-    };
-    out.waiting.extend(waited);
-    let mut by_digest: BTreeMap<[u8; 32], (BTreeSet<Key>, Vec<RowId>)> = BTreeMap::new();
-    for (row, key) in grants {
-        let Loaded::Row(r) = rows::load_row(dir, &row).await? else {
-            continue;
-        };
-        let Some(payload) = r.payload.as_ref() else {
-            continue;
-        };
-        let text = |m: &str| payload.get_text(m).and_then(Value::as_text);
-        if text("dimension") != Some("key_grant:content:v1")
-            || text("cohort_scope") != Some("self")
-            || text("owner") != Some(person.as_str())
-        {
-            continue;
-        }
-        let Some(Value::Array(a)) = payload.get_text("at_rest_sha256") else {
-            continue;
-        };
-        let Some(Value::Bytes(b)) = a.get(1) else {
-            continue;
-        };
-        let Ok(digest) = <[u8; 32]>::try_from(b.as_slice()) else {
-            continue;
-        };
-        let e = by_digest.entry(digest).or_default();
-        e.0.insert(key);
-        e.1.push(row);
-    }
-    if by_digest.is_empty() {
-        return Ok(());
-    }
-    let Some(devices) = live_devices(dir, person, out).await? else {
-        return Ok(());
-    };
-    let recipients = match content_grants::recipients(
-        dir,
-        &content_grants::Cohort::Person(person.clone()),
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(content_grants::GrantError::Seats(AskError::Waiting {
-            lacks,
-            not_presentable,
-        })) => {
-            out.waiting.extend(lacks);
-            out.waiting
-                .extend(not_presentable.into_iter().map(|(i, _)| i));
-            return Ok(());
-        }
-        Err(content_grants::GrantError::Seats(e)) => return Err(e.into()),
-        Err(content_grants::GrantError::Rows(e)) => return Err(e.into()),
-        Err(content_grants::GrantError::Audience(e)) => return Err(e.into()),
-        Err(content_grants::GrantError::Directory(e)) => return Err(e.into()),
-        Err(_) => {
-            return Err(AskError::Undecided {
-                what: "content-grant recipients",
-            }
-            .into())
-        }
-    };
-    for (digest, (named, cites)) in by_digest {
-        for r in &recipients.granted {
-            if devices.iter().any(|d| d.key == r.to.key) && !named.contains(&r.to.key) {
-                out.owed.push(Owed {
-                    act: OwedAct::Rewrap {
-                        at_rest_sha256: digest,
-                        key: r.to.key.clone(),
-                    },
-                    signer: person.clone(),
-                    with: Vec::new(),
-                    cites: cites.clone(),
                 });
             }
         }

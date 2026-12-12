@@ -71,19 +71,6 @@ impl Engine {
         on_backend!(self, b => crate::ask::owed::owed_by(b, person, voices).await)
     }
 
-    /// v62.8.0 — **the content wraps `person` owes** at `self`
-    /// ([`crate::ask::owed::owed_rewraps`]): a separate read, for login and
-    /// a device's admission, never after every sync.
-    ///
-    /// # Errors
-    /// [`PersonError`].
-    pub async fn owed_rewraps(
-        &self,
-        person: &Key,
-    ) -> Result<crate::ask::owed::OwedReading, PersonError> {
-        on_backend!(self, b => crate::ask::owed::owed_rewraps(b, person).await)
-    }
-
     /// **Does `node` answer for `key`, as this store can say?** See
     /// [`crate::ask::person::node_answers_for`] (v62.6.0).
     ///
