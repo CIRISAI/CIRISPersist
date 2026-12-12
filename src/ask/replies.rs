@@ -117,8 +117,9 @@ where
 /// the row is the invitee's key, or a key of the invitee AS OF THAT REPLY,
 /// never as of now (a device later unbound or revoked leaves its statements
 /// standing, CC 2.7.7). A key is the invitee's as of the reply where either
-/// the seat law reads it so in the reply's own causal past, or a concluded
-/// `identity:occurrence` of the invitee adds it, stated at or before the
+/// the seat law reads it so in the reply's own causal past, or an
+/// `identity:occurrence` of the invitee, held with the invitee's voice and the
+/// key's own, adds it, stated at or before the
 /// reply, and no revocation of it ends the key by the reply's instant. A
 /// voice that cannot be read to belong to the invitee does not count, and
 /// never makes the proposal wait (a stranger's statement over the invitee's
@@ -150,14 +151,15 @@ where
             let Some(occ) = d.occurrence_row else {
                 continue;
             };
-            if !matches!(seats::occurrence_concluded(dir, &occ).await, Ok(true)) {
-                continue;
-            }
-            let stated = match rows::load_row(dir, &occ).await {
-                Ok(Loaded::Row(o)) => o.asserted_at_ms,
+            // The occurrence is held with BOTH voices: the invitee's own and
+            // the device's. (It is not asked to be concluded NOW: a device
+            // revoked since leaves its earlier statements standing.)
+            let o = match rows::load_row(dir, &occ).await {
+                Ok(Loaded::Row(o)) => o,
                 _ => continue,
             };
-            if stated > r.asserted_at_ms {
+            let voiced = |k: &Key| o.voices.iter().any(|x| x.key == *k);
+            if !voiced(invitee) || !voiced(&v.key) || o.asserted_at_ms > r.asserted_at_ms {
                 continue;
             }
             if matches!(seats::key_revoked_at(dir, &v.key, at_ms).await, Ok(false)) {
