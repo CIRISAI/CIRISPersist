@@ -50,6 +50,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   may be listed to a new member until the newer one arrives.
 - Cost: each grant reading folds its room, and the minter's path loads every
   `key_grant` row the person's keys authored (content grants included).
+  Measured (`tests/ask_addressed_occurrence.rs`, `owed_by_costs_linearly_in_the_grants`):
+  about 14 directory calls per grant over a fixed ~35, linear in the grants.
 
 ### Fixed
 
