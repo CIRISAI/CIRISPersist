@@ -22,7 +22,9 @@ which 62.7.0 concluded, now concludes nothing.
   device revoked after the grant leaves the grant standing (CC 2.7.7). On
   `content` and `stream` a proven key must be a key of the payload's
   `owner`; on `epoch` one must be the `minter`, seated at the heads the row
-  names. The door still admits the row; the reading concludes nothing. The
+  names. A family's content grant, which a node writes with the family as its
+  `owner`, is read as the family's own: a proven key must be a seated
+  member's. The door still admits the row; the reading concludes nothing. The
   leg reads the fold `grant_reading_of` already runs and adds no second one
   on the room axes (one batched fold at `self`).
 - **A content grant in the table; one nullable column (V310).** The
