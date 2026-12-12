@@ -281,6 +281,20 @@ reading asked for that row by id still waits on it. An occurrence that cites
 held rows (a room-key placement) is read exactly as before. Witnesses on both
 backends in `tests/seat_lane_author.rs`.
 
+**`person_rows` lists an occurrence only under its identity's own voice.** An
+`identity:occurrence` row was listed for a person when one of its members the
+writer fills in (`author`, `sub`, `identity_key_id`, `occurrence_key_id`) named
+the person or one of its devices. It is now listed only when a statement of it
+states the identity as its issuer and its signing key is proven a key of that
+issuer by the door's own reading (`admit::recheck`, Verify's key-of-issuer
+rule): the identity's own key, or the occurrence key of an occurrence of the
+same identity already so proven (a fixpoint over the identity's own held rows,
+`ask::person::voiced_rows`, no seat reading). A statement that waits only on
+rows it names still proves its voice, so an occurrence that has not yet
+concluded stays listed. The same rule gates an owned node's own route row under
+the node's voice. Other families are listed as before. Witnesses on both
+backends in `tests/person_rows_voice.rs`.
+
 ## [62.7.0] - 2026-12-11
 
 **What a person owes, from the rows held (CIRISServer#985).** A laptop
