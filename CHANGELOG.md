@@ -77,8 +77,9 @@ four, `StandingRefusal::FileBlob`.
   door** (the Kernel's blind check, kernel-v0.6.22, names no family pattern for
   it; the Kernel release is CIRISKernel#122); the registry fold completes in the
   next release. Until then the admission witnesses are `#[ignore]`d naming that
-  issue, and the standing, listing and approval are witnessed over rows seeded
-  into the store, not admitted. `build_standing` and `file_tree_standing` pass
+  issue (so are the approval's); no test path seeds such a row (the store's
+  statement door asks the same blind check), so the tree standing, listing and
+  approval standing are BELIEVED, not witnessed against a row, until then. `build_standing` and `file_tree_standing` pass
   `composers: None` to Verify: persist does not yet present the signer's other
   rows of the same slot, so equivocation between two build or tree rows is not
   seen by persist.

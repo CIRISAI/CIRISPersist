@@ -16088,7 +16088,7 @@
     "path#symbol": "src/ask/file_trees.rs#file_trees_of",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v62.8-registry8",
-    "witness": "tests/grant_standing.rs `a_pipelines_file_tree_scopes_and_bound` (sqlite, postgres): `key_confers` finds the accepted grant for the file_manifest and agent_files:build scopes, carries the owner's acceptance row, and refuses a project the grant does not list; a blob over file_manifest_max_bytes (8 MiB) is refused `file_manifest_oversize` before it is read, and a row nobody holds keeps nothing. NOT witnessed yet: admission and listing of a tree row (the `..._admitted_and_listed_once_verify_is_connected` test is #[ignore]: CIRISKernel#122: the door's blind check, kernel-v0.6.22, names no family pattern for the row; the tree is listed here over a SEEDED row, not an admitted one)"
+    "witness": "tests/grant_standing.rs `a_pipelines_file_tree_scopes_and_bound` (sqlite, postgres): `key_confers` finds the accepted grant for the file_manifest and agent_files:build scopes, carries the owner's acceptance row, and refuses a project the grant does not list; a blob over file_manifest_max_bytes (8 MiB) is refused `file_manifest_oversize` before it is read, and a row nobody holds keeps nothing. NOT witnessed yet: admission and listing of a tree row (the `..._admitted_and_listed_once_verify_is_connected` test is #[ignore]: CIRISKernel#122: the door's blind check, kernel-v0.6.22, names no family pattern for the row)"
    }
   ],
   "CIRISServer": [

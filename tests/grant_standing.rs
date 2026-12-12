@@ -15,10 +15,10 @@
 //! (`provenance:file_manifest:{target}`, member `tree`) is judged by Verify
 //! through the seam in `ask::file_trees` (CIRISVerify 23.16), listed beside and
 //! apart from the build rows, its blob bounded before any read. The rows of
-//! these witnesses are SEEDED into the store: the door's blind check is the
-//! Kernel's (kernel-v0.6.22, CC pre15) and refuses the family until
-//! CIRISKernel#122, so the `..._once_verify_is_connected` door tests are
-//! `#[ignore]`d.
+//! these witnesses cannot be held: the door's blind check is the Kernel's
+//! (kernel-v0.6.22, CC pre15) and refuses the family until CIRISKernel#122 (and
+//! `put_edition2_statement` asks it too, so no test path seeds the row), so the
+//! tree and approval witnesses are `#[ignore]`d.
 //!
 //! On sqlite, and on postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
 #![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
@@ -962,27 +962,19 @@ async fn a_pipelines_file_tree_stands(w: &World, door: bool) {
     );
 }
 
-/// Hold a row `st`: through the door (`submit_voice`, which asks the Kernel's
-/// blind check) or seeded straight into the store (`put_edition2_statement`,
-/// as the other witnesses seed rows), so the standing over a constructed row
-/// is witnessed while the door cannot admit the family (CIRISKernel#122).
-async fn hold(w: &World, st: &[u8], door: bool) {
-    if door {
-        w.node
-            .submit_voice(st)
-            .await
-            .unwrap_or_else(|e| panic!("the door admits the row: {e}"));
-    } else {
-        w.node
-            .put_edition2_statement(st, None)
-            .await
-            .unwrap_or_else(|e| panic!("the row is held: {e:?}"));
-    }
+/// Hold a row `st` through the door (`submit_voice`). There is no seeding
+/// path that avoids the Kernel's blind check: `put_edition2_statement` asks it
+/// too, so the file-tree and approval rows wait on CIRISKernel#122.
+async fn hold(w: &World, st: &[u8], _door: bool) {
+    w.node
+        .submit_voice(st)
+        .await
+        .unwrap_or_else(|e| panic!("the door admits the row: {e}"));
 }
 
 /// v62.8.0 (CC rc24, 3.1.2.1, CC#279) — an approval stands as its manifest
 /// row does, once the tree blob its `evidence_refs` names is held; before, it
-/// waits on the blob. Rows are seeded, not admitted at the door.
+/// waits on the blob.
 async fn an_approval_stands_once_its_blob_is_held(w: &World) {
     use ciris_persist::ask::blobs::TreePutOutcome;
     use ciris_persist::ask::produce::{build_approval, BuildApproval};
@@ -1040,8 +1032,6 @@ async fn run(dsn: impl Fn() -> String) {
     a_pipelines_build_stands(&w).await;
     a_pipelines_file_tree_scopes_and_bound(&w).await;
     a_build_that_cites_folds_its_cited_rows(&w).await;
-    a_pipelines_file_tree_stands(&w, false).await;
-    an_approval_stands_once_its_blob_is_held(&w).await;
     for case in [
         Case::SignedByGrantee,
         Case::AboutAnotherGrantee,
@@ -1121,11 +1111,12 @@ async fn sqlite_a_file_tree_row_is_admitted_and_listed_once_verify_is_connected(
     a_pipelines_file_tree_row_is_listed(&w, true).await;
 }
 
-/// v62.8.0 — the tree rows listed, over rows seeded into the store (not the
-/// door): by project, version and target, apart from the build rows.
+/// v62.8.0 — IGNORED until the Kernel's blind check knows the family
+/// (CIRISKernel#122): an approval stands once its tree blob is held.
 #[cfg(feature = "sqlite")]
+#[ignore = "waits on CIRISKernel#122: the door's blind check refuses provenance:file_manifest:{target} (family_unknown); put_edition2_statement asks it too, so no test path seeds the row"]
 #[tokio::test(flavor = "multi_thread")]
-async fn sqlite_a_seeded_file_tree_row_is_listed() {
+async fn sqlite_an_approval_stands_once_its_blob_is_held() {
     let w = world("sqlite::memory:", Case::OwnerAccepts).await;
-    a_pipelines_file_tree_row_is_listed(&w, false).await;
+    an_approval_stands_once_its_blob_is_held(&w).await;
 }
