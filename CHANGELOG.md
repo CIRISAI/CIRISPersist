@@ -473,9 +473,10 @@ states the identity as its issuer and its signing key is proven a key of that
 issuer by the door's own reading (`admit::recheck`, Verify's key-of-issuer
 rule): the identity's own key, or the occurrence key of an occurrence of the
 same identity already so proven (a fixpoint over the identity's own held rows,
-`ask::person::voiced_rows`, no seat reading). A statement that waits only on
-rows it names still proves its voice, so an occurrence that has not yet
-concluded stays listed. The same rule gates an owned node's own route row under
+`ask::person::voiced_rows`, no seat reading). An occurrence whose references
+are all held is listed whether or not it has concluded; one in the identity's
+own voice that names an unheld row makes the list wait on that row, as the seat
+reading does, and is listed once the row is held. The same rule gates an owned node's own route row under
 the node's voice. Other families are listed as before. Witnesses on both
 backends in `tests/person_rows_voice.rs`.
 
