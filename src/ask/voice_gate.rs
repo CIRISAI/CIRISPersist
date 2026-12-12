@@ -68,7 +68,36 @@ where
         return Ok(known);
     }
     crate::ask::counters::bump(&crate::ask::counters::PROOFS_RUN);
-    let ok = crate::ask::admit::voice_is_proven(dir, &voice.bytes).await?;
+    let reading = crate::ask::admit::voice_reading(dir, &voice.bytes).await?;
+    let ok = reading == crate::ask::admit::VoiceReading::Proven;
+    if !ok {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!(
+                "UNPROVEN family={} at={} kid={} iss={} sub={} author={:?} why={:?}",
+                voice.family,
+                voice.asserted_at_ms,
+                hex::encode(&voice.kid[..6]),
+                voice
+                    .iss
+                    .rsplit(':')
+                    .next()
+                    .map(|t| &t[..t.len().min(12)])
+                    .unwrap_or(""),
+                voice
+                    .sub
+                    .rsplit(':')
+                    .next()
+                    .map(|t| &t[..t.len().min(12)])
+                    .unwrap_or(""),
+                voice.author.as_deref().map(|a| a
+                    .rsplit(':')
+                    .next()
+                    .map(|t| t[..t.len().min(12)].to_owned())),
+                reading
+            );
+        }
+    }
     if !ok {
         crate::ask::counters::bump(&crate::ask::counters::PROOFS_UNPROVEN);
     }

@@ -1,0 +1,44 @@
+name: probe why (lead)
+
+on:
+  push:
+    branches:
+      - 'probe-lead8-why'
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  CARGO_TERM_COLOR: never
+  PYTHONUTF8: "1"
+  CARGO_NET_RETRY: '10'
+  CARGO_HTTP_MULTIPLEXING: 'false'
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+
+jobs:
+  why:
+    name: failing files with the proof's reasons
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                      /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost 2>/dev/null || true
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: ./.github/actions/ciriscache
+        with:
+          plat: linux-x86_64
+      - name: cargo test (the failing files)
+        run: |
+          set -uo pipefail
+          T=""
+          for t in ask_addressed_occurrence ask_audience ask_capacity_consent ask_hello ask_reads ask_route_read ask_rows ask_scoring blob_gate_private_room claim_build grant_sealer mls_reads occurrence_plan person_reads reply_conflict seat_lane_author steward_purge_v62 voice_of_issuer; do T="$T --test $t"; done
+          cargo test --features sqlite,postgres,test-anchor $T --no-fail-fast \
+            -- --test-threads=2 2>&1 | tee test.log
+          rc=${PIPESTATUS[0]}
+          grep -E "^test result|FAILED" test.log | head -150 >> "$GITHUB_STEP_SUMMARY" || true
+          exit "$rc"
