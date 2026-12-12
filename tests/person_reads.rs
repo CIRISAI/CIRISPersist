@@ -169,9 +169,17 @@ async fn paging_and_audience(dsn: &str) {
         .is_empty());
 }
 
+/// The paging fixture writes its rows at the store, below the door, under
+/// keys that have no key record: read as stored, so the paging is what is
+/// measured (v62.8.0: the listing carries proven statements only).
+async fn as_stored(dsn: &str) {
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(Box::pin(paging_and_audience(dsn)))
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn person_rows_pages_by_row_id_sqlite() {
-    paging_and_audience("sqlite::memory:").await;
+    as_stored("sqlite::memory:").await;
 }
 
 #[cfg(feature = "postgres")]
@@ -181,7 +189,7 @@ async fn person_rows_pages_by_row_id_postgres() {
         eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
-    paging_and_audience(&dsn).await;
+    as_stored(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
 }
 
