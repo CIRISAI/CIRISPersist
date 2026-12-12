@@ -26,7 +26,14 @@
 # gate over `include_str!` text, not a Rust site cargo-mutants reaches.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/./)
+# v62.8: I1320 and the `lifecycle`/`i142` reads are gone. Run with every lib
+# test (slice-gate run 48999650549) the `lifecycle_predicate` mutants that
+# add or alter its fragment are killed by I1813/I1814
+# (`attestation_page_order_pg_invariants`), and migrated_in_memory by
+# `the_clone_is_migrated_and_independent`. COVERAGE GAP: `lifecycle_predicate
+# -> None` and the three `hiding_composers` mutants are MISSED by every lib
+# test: no in-library test reads a retracted row through the Live view.
+tests: test(/i1321|i1323|i1813|i1814|the_clone_is_migrated/)
 features: postgres,sqlite,server
 
 src/federation/attestation_query.rs lifecycle_predicate

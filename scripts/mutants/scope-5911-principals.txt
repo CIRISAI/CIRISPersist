@@ -14,6 +14,13 @@
 # author when two minters granted the reader (a pair room: both nodes mint
 # epoch 0); it now keeps the minter that acts for the author (I128, I1475).
 # Grammar: docs/MUTATION_TESTING.md.
-tests: test(/./)
+# v62.8 COVERAGE GAP (the nightly's "no tests to run"): I141, I147x, I398 and the
+# *_invariants witnesses named above were deleted in the v62 refactor
+# (I1470-I1472 in 28b13a9b). Run with EVERY lib test (slice-gate run
+# 48999650549, 1171 tests), the 5 mutants of `principals_of` and
+# `epoch_minter::resolve` were all MISSED: no in-library test witnesses either
+# function. The filter below selects the modules that call them so the
+# baseline is real; it kills nothing yet.
+tests: test(/group_serve|cosign|epoch_minter|self_collective/)
 src/federation/self_collective.rs principals_of
 src/federation/epoch_minter.rs resolve

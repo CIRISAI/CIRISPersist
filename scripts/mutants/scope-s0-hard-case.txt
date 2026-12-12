@@ -26,7 +26,13 @@
 #   and the unit witness i1165_the_emitter_is_the_rows_signer_not_a_claim.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/./)
+# v62.8 COVERAGE GAP: I960 and I962 were deleted in the v62 refactor and I1165's
+# integration witness with them. The two unit witnesses `i1165_*` in
+# `hard_case.rs` kill every `project_hard_case_row` and `hard_case_envelope`
+# mutant. The 4 mutants of the two backends' `list_hard_case_events` were MISSED
+# with every lib test run (slice-gate run 48999650549): its only reader is
+# tests/ask_scoring.rs, which the lib-only build never runs.
+tests: test(/i1165/)
 features: postgres,sqlite,server
 
 src/federation/hard_case.rs project_hard_case_row hard_case_envelope

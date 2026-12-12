@@ -1,5 +1,5 @@
 # Mutation scope: the read and fold counters (CIRISPersist#1014, #1024).
-# Nightly, in two shards.
+# Nightly, in four shards (145 mutants; see mutants.yml).
 #
 # v54.1.0 (CIRISPersist#1051) — split from scope-consent.txt, which held these
 # and the consent gate together: 85 mutants did not fit the 2-hour budget

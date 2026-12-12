@@ -12,6 +12,10 @@
 # `checkout` -> Ok(Default) is unviable (a pooled Object has no Default).
 # 0 missed (measured 2026-10-30).
 # Grammar: docs/MUTATION_TESTING.md.
-tests: test(/./)
+# v62.8 (the nightly's "no tests to run"): I1480-I1483 are gone with the v61/v62
+# refactors. The witnesses that go red under `pool_config -> Default` today
+# (slice-gate run 48999650549, every lib test run) are I1553
+# (`foreign_runtime_1231_invariants`) and I320c (`postgres_runtime_connect`).
+tests: test(/i1553|i320c/)
 src/store/postgres.rs pool_config
 src/store/postgres.rs checkout
