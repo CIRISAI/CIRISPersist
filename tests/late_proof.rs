@@ -32,7 +32,8 @@ use ciris_persist::ask::produce::{
 };
 use ciris_persist::ask::rows::{load_row, Loaded};
 use ciris_persist::federation::edition2::emit::{
-    draft_row, family_of_dimension, key_record_draft, sorted_map, Draft,
+    draft_row, family_of_dimension, key_record_draft, key_record_end, key_record_payload,
+    refs_target, sorted_map, with_member, Draft,
 };
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -479,6 +480,106 @@ async fn w6(dsn: &str) {
     assert_eq!(node.awaiting_proof_drops(), dropped + 6);
 }
 
+// ---------------------------------------------------------------------- w7
+
+/// `new`'s rotation record under `issuer`'s genesis `iss`, naming the
+/// predecessor's record row: the new key's OWN statement of it.
+async fn rotation_record(new: &Person, issuer: &Pen, prev_record: &RowId, at: u64) -> Vec<u8> {
+    let payload = key_record_payload(
+        &new.key,
+        &["user"],
+        &issuer.iss,
+        at,
+        key_record_end(&["user"], at, None),
+        None,
+    )
+    .expect("record payload");
+    let payload = with_member(payload, "refs", refs_target(&prev_record.0)).expect("refs");
+    let d = draft_row(
+        &new.pen.kid,
+        &issuer.iss,
+        &new.pen.iss,
+        "scores",
+        "key:record",
+        &payload,
+    )
+    .expect("rotation draft");
+    new.engine.sign_draft(&d).await.expect("new key signs")
+}
+
+/// The predecessor's statement over the same row, under the same `iss`.
+async fn predecessor_voice(own: &[u8], prev: &Person, issuer: &Pen) -> Vec<u8> {
+    let pen = Pen {
+        kid: prev.pen.kid,
+        iss: issuer.iss.clone(),
+    };
+    prev.engine
+        .sign_draft(&further_voice(own, &pen).expect("voice"))
+        .await
+        .expect("predecessor signs")
+}
+
+/// Order A: a note signed by the rotated key K2 waits; the predecessor's
+/// (K0's) statement over K2's rotation record lands LAST.
+async fn w7a(dsn: &str) {
+    let p = person(dsn).await;
+    let k2 = person(dsn).await;
+    let node = &p.engine;
+    put(node, &p.record).await;
+    let k0_row = RowId::of_statement(&p.record).expect("row");
+    let own = rotation_record(&k2, &p.pen, &k0_row, 1_000).await;
+    let co = predecessor_voice(&own, &p, &p.pen).await;
+    let (st, set) = note(&k2, &p.pen, "a note by the rotated key", 5_000).await;
+    put(node, &st).await;
+    put(node, &own).await;
+    assert!(!is_read(node, &st).await, "A: the rotated key's row waits");
+    assert!(!kept(node, &set).await);
+    assert!(node.awaiting_proof_len() >= 1);
+    let before = node.awaiting_proof_reruns();
+    put(node, &co).await;
+    assert!(
+        is_read(node, &st).await,
+        "A: the chain closed, the row reads"
+    );
+    assert!(kept(node, &set).await, "A: its disclosure is kept");
+    assert!(node.awaiting_proof_reruns() > before, "A: it was re-run");
+    assert_eq!(node.awaiting_proof_len(), 0, "A: nothing waits");
+}
+
+/// Order B: two hops K0 -> K1 -> K2. K2's record (both voices) and the note
+/// are put while K1's OWN record is not held; K1's record (both voices)
+/// lands last.
+async fn w7b(dsn: &str) {
+    let p = person(dsn).await;
+    let k1 = person(dsn).await;
+    let k2 = person(dsn).await;
+    let node = &p.engine;
+    put(node, &p.record).await;
+    let k0_row = RowId::of_statement(&p.record).expect("row");
+    let k1_own = rotation_record(&k1, &p.pen, &k0_row, 1_000).await;
+    let k1_co = predecessor_voice(&k1_own, &p, &p.pen).await;
+    let k1_row = RowId::of_statement(&k1_own).expect("row");
+    let k2_own = rotation_record(&k2, &p.pen, &k1_row, 2_000).await;
+    let k2_co = predecessor_voice(&k2_own, &k1, &p.pen).await;
+    let (st, set) = note(&k2, &p.pen, "a note two rotations on", 5_000).await;
+    put(node, &k2_own).await;
+    put(node, &k2_co).await;
+    put(node, &st).await;
+    assert!(!is_read(node, &st).await, "B: the row waits");
+    let before = node.awaiting_proof_reruns();
+    // K1's record: its own voice, then K0's voice over it, LAST.
+    put(node, &k1_own).await;
+    assert!(!is_read(node, &st).await, "B: K1's chain is not closed yet");
+    put(node, &k1_co).await;
+    assert!(
+        is_read(node, &st).await,
+        "B: the row reads once K1's record lands"
+    );
+    assert!(kept(node, &set).await, "B: its disclosure is kept");
+    assert!(node.awaiting_proof_reruns() > before, "B: it was re-run");
+    assert_eq!(node.awaiting_proof_len(), 0, "B: nothing waits");
+}
+
 macro_rules! both {
     ($name:ident, $f:ident $(, $arg:expr)*) => {
         mod $name {
@@ -535,3 +636,8 @@ both!(an_unprovable_statement_stays_queued, w3);
 both!(the_queue_lets_the_oldest_go, w4);
 both!(a_persons_record_landing_last_drains_the_chain, w5);
 both!(one_key_holds_at_most_64_places, w6);
+both!(
+    a_rotated_key_row_reruns_when_the_predecessor_voice_lands,
+    w7a
+);
+both!(a_two_hop_rotation_reruns_when_the_middle_record_lands, w7b);
