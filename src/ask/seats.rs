@@ -597,17 +597,53 @@ where
     // reading goes on. A row that ENDS something (a revocation, an
     // eviction, a key end) still waits, and so does an occurrence asked for
     // by id.
+    //
+    // A key revocation or an eviction (an END) whose past is not all held is
+    // left out alone only when nothing in the roster read stands behind its
+    // signer: neither the voices' keys nor the claimed author is a key the
+    // read's own establishing rows (the asked keys, the occurrence adds, the
+    // roster, membership, delegation and ownership rows that are not
+    // themselves stalled) name. An insider's end, ended or evicted keys
+    // included, still waits the whole reading. The test reads those rows
+    // only; it runs no seat reading.
     let membership = family_id(P_MEMBERSHIP);
     let occurrence = family_id(P_OCCURRENCE);
+    let ends = [
+        family_id(P_KEY_REVOCATION),
+        family_id(P_OCCURRENCE_REVOCATION),
+    ];
+    let (stalled_rows, insiders) = {
+        let mut probe = set.clone();
+        let st = prune_stalled(&mut probe, false);
+        let mut insiders: BTreeSet<Key> = seed.keys.iter().cloned().collect();
+        if st.iter().any(|s| ends.contains(&s.row.family)) {
+            let establishing = [
+                occurrence.clone(),
+                membership.clone(),
+                family_id(P_ROSTER),
+                family_id(P_DELEGATES),
+                family_id(P_OWNERSHIP),
+            ];
+            for r in probe.rows.values() {
+                if establishing.contains(&r.family) {
+                    keys_of_row(r, &mut insiders);
+                }
+            }
+        }
+        (st, insiders)
+    };
+    let outsider_end = |s: &Stalled| {
+        ends.contains(&s.row.family)
+            && !asked.contains(&s.row.id)
+            && !s.row.voices.iter().any(|v| insiders.contains(&v.key))
+            && !s.row.author.as_ref().is_some_and(|a| insiders.contains(a))
+    };
     let may_leave_out = |s: &Stalled| {
         (s.row.family == occurrence && !asked.contains(&s.row.id))
             || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
+            || outsider_end(s)
     };
-    let leave_out_stalled = {
-        let mut probe = set.clone();
-        let st = prune_stalled(&mut probe, false);
-        !st.is_empty() && st.iter().all(may_leave_out)
-    };
+    let leave_out_stalled = !stalled_rows.is_empty() && stalled_rows.iter().all(may_leave_out);
     let mut stalled = if leave_out_stalled {
         let stalled = prune_stalled(&mut set, false);
         if seed

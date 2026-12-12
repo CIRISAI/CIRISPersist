@@ -50,6 +50,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   may be listed to a new member until the newer one arrives.
 - Cost: each grant reading folds its room, and the minter's path loads every
   `key_grant` row the person's keys authored (content grants included).
+  Measured (`tests/ask_addressed_occurrence.rs`, `owed_by_costs_linearly_in_the_grants`):
+  about 14 directory calls per grant over a fixed ~35, linear in the grants.
 
 ### Fixed
 
@@ -199,7 +201,7 @@ four, `StandingRefusal::FileBlob`.
   PROVEN author is the judged row's signer: the index is keyed on `sub`,
   which any registered key can write, so a candidate must carry the row's
   `iss` and be signed by the row's own key or by a key the key records prove
-  to be of that `iss`; candidates are filtered before they are counted, and
+  to be of that `iss` (the issuer's keys are read once per judgement, so no number of stranger keys makes a row wait); candidates are filtered before they are counted, and
   the withdrawals are capped the same way (64, else the row waits). A
   stranger's rows reach neither the cap nor Verify's equivocation reading. An
   approval gets no view
