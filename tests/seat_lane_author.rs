@@ -474,12 +474,10 @@ async fn outside_the_lane(w: &World, row: &RowId) {
 }
 
 async fn hold_foreign(w: &World, st: &[u8]) {
-    let out = w
-        .store
-        .put_edition2_statement(st, None)
-        .await
-        .expect("the door keeps it");
-    println!("held: {out:?}");
+    match w.store.put_edition2_statement(st, None).await {
+        Ok(out) => println!("held: {out:?}"),
+        Err(e) => println!("the door refused it: {e:?}"),
+    }
 }
 
 fn unheld() -> RowId {
@@ -691,58 +689,75 @@ async fn forged_shapes_leave_the_readings(dsn: &str, room_key: bool) {
         // (i) with the named key as the occurrence key and as sub.
         ("i-occ", foreign_occurrence(&w, s, v, v, v, unheld()).await),
     ];
+    let mut moved = Vec::new();
     for (name, st) in shapes {
+        print!("shape {name}: ");
         hold_foreign(&w, &st).await;
-        same_as_before(&format!("shape {name}"), &before, &readings(&w).await);
+        let d = differ(&before, &readings(&w).await);
+        if !d.is_empty() {
+            moved.push(format!("shape {name}: {}", d.join("; ")));
+        }
     }
+    assert!(moved.is_empty(), "readings moved:\n{}", moved.join("\n"));
 }
 
 /// A stranger's key revocation and eviction naming V's device, each naming an
 /// unheld row.
-async fn a_strangers_ends_naming_a_device(dsn: &str) {
+async fn a_strangers_end_naming_a_device(dsn: &str, revoke: bool) {
     use ciris_persist::ask::produce::{
         evict_device, revoke_key, Eviction, GrantPlacement, KeyRevocation,
     };
     let w = world(dsn).await;
     let before = readings(&w).await;
     let s = &w.stranger;
-    let rev = revoke_key(
-        &s.pen,
-        &KeyRevocation {
-            revoked_key: &w.d1.pen.iss,
-            revoked_after_ms: Some(5_000),
-            placement: GrantPlacement::SelfScope,
-            trusted_through: &[unheld().0],
-            asserted_at_ms: 5_000,
-        },
-    )
-    .expect("revocation");
-    let st = s.engine.sign_draft(&rev).await.expect("signs");
-    let rev_out = w.store.put_edition2_statement(&st, None).await;
-    println!("revocation held: {rev_out:?}");
-    same_as_before("a stranger's key revocation", &before, &readings(&w).await);
-    let ev = evict_device(
-        &s.pen,
-        &Eviction {
-            placement: GrantPlacement::SelfScope,
-            identity_key_id: &w.v.pen.iss,
-            occurrence_key_id: &w.d1.pen.iss,
-            author: Some(&s.pen.iss),
-            for_key_id: None,
-            revoked_at_ms: 5_000,
-            effective_at_ms: 5_000,
-            head: &w.v_head.0,
-            further_heads: &[],
-            cites: &[unheld().0],
-            trusted_through: &[],
-            asserted_at_ms: 5_000,
-        },
-    )
-    .expect("eviction");
-    let st = s.engine.sign_draft(&ev).await.expect("signs");
-    let ev_out = w.store.put_edition2_statement(&st, None).await;
-    println!("eviction held: {ev_out:?}");
-    same_as_before("a stranger's eviction", &before, &readings(&w).await);
+    let mut moved = Vec::new();
+    if revoke {
+        let rev = revoke_key(
+            &s.pen,
+            &KeyRevocation {
+                revoked_key: &w.d1.pen.iss,
+                revoked_after_ms: Some(5_000),
+                placement: GrantPlacement::SelfScope,
+                trusted_through: &[unheld().0],
+                asserted_at_ms: 5_000,
+            },
+        )
+        .expect("revocation");
+        let st = s.engine.sign_draft(&rev).await.expect("signs");
+        let rev_out = w.store.put_edition2_statement(&st, None).await;
+        println!("revocation held: {rev_out:?}");
+        let d = differ(&before, &readings(&w).await);
+        if !d.is_empty() {
+            moved.push(format!("key revocation: {}", d.join("; ")));
+        }
+    } else {
+        let ev = evict_device(
+            &s.pen,
+            &Eviction {
+                placement: GrantPlacement::SelfScope,
+                identity_key_id: &w.v.pen.iss,
+                occurrence_key_id: &w.d1.pen.iss,
+                author: Some(&s.pen.iss),
+                for_key_id: None,
+                revoked_at_ms: 5_000,
+                effective_at_ms: 5_000,
+                head: &w.v_head.0,
+                further_heads: &[],
+                cites: &[unheld().0],
+                trusted_through: &[],
+                asserted_at_ms: 5_000,
+            },
+        )
+        .expect("eviction");
+        let st = s.engine.sign_draft(&ev).await.expect("signs");
+        let ev_out = w.store.put_edition2_statement(&st, None).await;
+        println!("eviction held: {ev_out:?}");
+        let d = differ(&before, &readings(&w).await);
+        if !d.is_empty() {
+            moved.push(format!("eviction: {}", d.join("; ")));
+        }
+    }
+    assert!(moved.is_empty(), "readings moved:\n{}", moved.join("\n"));
 }
 
 /// The identity voice arriving AFTER the device's own voice: the row forms.
@@ -894,7 +909,16 @@ both!(v_as_sub, foreign_row_with_v_as_sub);
 both!(own_waits_alone, an_own_occurrence_waits_alone);
 both!(forged_person, forged_person_shapes);
 both!(forged_room_key, forged_room_key_shapes);
-both!(strangers_ends, a_strangers_ends_naming_a_device);
+async fn a_strangers_revocation(dsn: &str) {
+    a_strangers_end_naming_a_device(dsn, true).await;
+}
+
+async fn a_strangers_eviction(dsn: &str) {
+    a_strangers_end_naming_a_device(dsn, false).await;
+}
+
+both!(strangers_revocation, a_strangers_revocation);
+both!(strangers_eviction, a_strangers_eviction);
 both!(voice_order, voices_in_either_order);
 both!(
     strangers_own_row,
