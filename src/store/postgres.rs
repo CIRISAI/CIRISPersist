@@ -3744,12 +3744,65 @@ pub fn migration_role_ensures() -> u64 {
 /// before the runner, tolerating both, and V300's guard then finds it.
 const READER_ROLE: &str = "cirislens_reader";
 
+/// Whether V300 is applied in THIS database (the history table exists and
+/// holds version 300). No table yet is "unapplied".
+async fn v300_applied(client: &tokio_postgres::Client) -> Result<bool, Error> {
+    let table = crate::store::migration_runner::POSTGRES_HISTORY_TABLE;
+    let r = client
+        .query_one("SELECT to_regclass($1)::text IS NOT NULL", &[&table])
+        .await
+        .map_err(|e| Error::Backend(e.to_string()))?;
+    if !r.safe_get_with::<bool, _, _, _>(0, Error::Backend)? {
+        return Ok(false);
+    }
+    let r = client
+        .query_one(
+            &format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE version = 300)"),
+            &[],
+        )
+        .await
+        .map_err(|e| Error::Backend(e.to_string()))?;
+    r.safe_get_with::<bool, _, _, _>(0, Error::Backend)
+}
+
+/// The reader role V300 grants to, ensured ONLY while V300 is unapplied in
+/// this database: a database restored onto a new cluster, or run by a user
+/// without CREATEROLE, with V300 already applied, must keep booting.
 async fn ensure_reader_role(client: &tokio_postgres::Client) -> Result<(), Error> {
-    async fn role_exists(client: &tokio_postgres::Client) -> Result<bool, Error> {
+    if v300_applied(client).await? {
+        return Ok(());
+    }
+    ROLE_ENSURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ensure_cluster_role(client, READER_ROLE).await
+}
+
+/// Ensure the cluster-wide role `role` exists (`NOLOGIN`), tolerating a
+/// concurrent creator in another database (`duplicate_object` and
+/// `unique_violation`). Without the `unique_violation` arm two sessions
+/// creating the same role at once fail intermittently. An
+/// `insufficient_privilege` (42501) is NOT retried: it surfaces as the
+/// failure V300 itself would have given, naming the missing privilege.
+///
+/// # Errors
+/// [`Error::Migration`] with SQLSTATE 42501 where the role is missing and
+/// the connecting role may not create it; [`Error::Backend`] for any other
+/// failure after a few retries.
+#[doc(hidden)]
+pub async fn ensure_cluster_role(client: &tokio_postgres::Client, role: &str) -> Result<(), Error> {
+    if role.is_empty()
+        || !role
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(Error::Backend(format!(
+            "role name {role:?} is not a plain identifier"
+        )));
+    }
+    async fn exists(client: &tokio_postgres::Client, role: &str) -> Result<bool, Error> {
         let r = client
             .query_one(
                 "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)",
-                &[&READER_ROLE],
+                &[&role],
             )
             .await
             .map_err(|e| Error::Backend(e.to_string()))?;
@@ -3757,30 +3810,34 @@ async fn ensure_reader_role(client: &tokio_postgres::Client) -> Result<(), Error
     }
     let mut last: Option<tokio_postgres::Error> = None;
     for attempt in 0..6u64 {
-        if role_exists(client).await? {
-            ROLE_ENSURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if exists(client, role).await? {
             return Ok(());
         }
         let made = client
-            .batch_execute(
-                "DO $$ BEGIN \
-                   CREATE ROLE cirislens_reader NOLOGIN; \
-                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; \
-                 END $$",
-            )
+            .batch_execute(&format!(
+                "DO $$ BEGIN CREATE ROLE {role} NOLOGIN; \
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"
+            ))
             .await;
-        match made {
-            Ok(()) => {}
-            Err(e) => last = Some(e),
+        if let Err(e) = made {
+            if e.code() == Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE) {
+                return Err(Error::Migration {
+                    sqlstate: Some("42501".to_owned()),
+                    detail: format!(
+                        "[42501] role {role} does not exist and this connection lacks the \
+                         CREATEROLE privilege to create it (V300 needs it): {e}"
+                    ),
+                });
+            }
+            last = Some(e);
         }
-        if role_exists(client).await? {
-            ROLE_ENSURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if exists(client, role).await? {
             return Ok(());
         }
         crate::host::rt::sleep(std::time::Duration::from_millis(50 * (attempt + 1))).await;
     }
     Err(Error::Backend(format!(
-        "ensuring role {READER_ROLE}: {}",
+        "ensuring role {role}: {}",
         last.map_or_else(|| "it was not created".to_owned(), |e| e.to_string())
     )))
 }
