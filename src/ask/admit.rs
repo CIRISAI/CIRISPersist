@@ -799,6 +799,21 @@ where
         false
     };
 
+    // v62.8.0 — the door has just PROVEN this voice: Verify read the
+    // statement Valid over the key directory (its signature under the key of
+    // its `kid`, and `kid` a key of its `iss`), no key is awaited and the key
+    // walk is complete. That is the reader's proof ([`voice_reading`]: the
+    // same reading, over a directory holding at least the occurrences this
+    // one counted), so it is remembered in the store's kept state now and the
+    // row's first read runs no second proof. A statement the door holds for a
+    // key, for an undetermined authorship or over a truncated walk is NOT
+    // noted: its proof is asked at the read.
+    if store && waits.is_none() && !undetermined && not_of_iss.is_none() && !truncated {
+        if let Some(kept) = crate::ask::rows::proof_state(dir).await {
+            kept.proof_note(statement_id, true);
+        }
+    }
+
     let lacking = unheld(dir, &admitted.names).await?;
     if lacking.is_empty() && waits.is_none() && !undetermined && not_of_iss.is_none() && !truncated
     {

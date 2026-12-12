@@ -94,7 +94,9 @@ key's own `key:record` (signed by the key it records) is read as Verify reads
 it: it proves possession of that key and nothing about the issuer it names,
 which an occurrence or a rotation proves. The
 proofs are remembered per store (`ask::voice_gate`; counters `proofs_run`,
-`proof_memo_hits`, `proofs_unproven`), and `Engine::voice_readings(row_id)`
+`proof_memo_hits`, `proofs_unproven`): a statement the door itself read Valid
+at admission, with no key awaited, is remembered as proven there, so its reads
+run no second proof; and `Engine::voice_readings(row_id)`
 answers why a row does not read: each held statement, proven or what its
 proof waits on. **Compile-time change for hosts: `ask::rows::Loaded`
 gains the variant `Unproven`, and `ask::rows::RowSet` the field `unproven`.**
