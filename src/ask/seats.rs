@@ -3589,8 +3589,20 @@ where
 {
     // v62.8.0 — the callers find these rows by an index (`sub`, family): a
     // row no statement of which is proven is no voice and is not part of the
-    // reading, and does not make it wait.
-    let bindings_proven = rows::drop_unproven(dir, bindings.iter().copied()).await?;
+    // reading, and does not make it wait. A binding held only as a voice
+    // whose author has stated nothing STAYS: a caller may pass it by id, and
+    // a row asked for by id waits for its author (the lane's own find of it
+    // is left out by `leave_out_unauthored`). So this is not
+    // `rows::drop_unproven`, which drops both.
+    let mut bindings_proven: Vec<RowId> = Vec::with_capacity(bindings.len());
+    for id in bindings {
+        if !matches!(
+            rows::load_row(dir, id).await?,
+            rows::Loaded::Unproven { .. }
+        ) {
+            bindings_proven.push(*id);
+        }
+    }
     let bindings: &[RowId] = &bindings_proven;
     let seed = Seed {
         rows: bindings.to_vec(),
