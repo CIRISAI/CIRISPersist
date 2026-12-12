@@ -2279,4 +2279,7 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.withdraw_location_proof(proof).await
     }
+    fn manifest_blobs_surface(&self) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {
+        self.inner.manifest_blobs_surface()
+    }
 }
