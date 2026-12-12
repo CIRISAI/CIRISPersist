@@ -80,7 +80,7 @@ jobs:
       - name: cargo test (the named files, one at a time)
         run: |
           set +e
-          TESTS="claim_build seat_lane_author audience_parity audience_cost grant_standing accord_grants ask_rows ask_accord_root ask_addressed_occurrence"
+          TESTS="owner_binding_stranger owner_binding_node_voice ask_people_count claim_build seat_lane_author audience_parity audience_cost grant_standing accord_grants ask_rows ask_accord_root ask_addressed_occurrence"
           A=""
           for t in $TESTS; do A="$A --test $t"; done
           cargo test --features sqlite,postgres,test-anchor $A --no-run 2>&1 | tail -3

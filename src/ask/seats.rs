@@ -419,6 +419,11 @@ struct Seed {
     /// build is judged over: an occurrence that cites a build and is outside
     /// it is not seen.
     allowed: Option<BTreeSet<RowId>>,
+    /// v62.8.0 -- an OWNER reading about this node: an owner binding of it
+    /// that holds no proven voice of the node is no part of the reading (left
+    /// out alone, never waited on, never followed): see
+    /// [`foreign_owner_bindings`].
+    owner_node: Option<Key>,
 }
 
 /// A gathered row left out of a room read because its past is not all held:
@@ -547,6 +552,11 @@ where
             }
         }
     }
+    let foreign = match &seed.owner_node {
+        Some(n) => foreign_owner_bindings(dir, n, ids.iter()).await?,
+        None => BTreeSet::new(),
+    };
+    ids.retain(|i| !foreign.contains(i));
     let ids = rows::past(dir, &ids).await?;
     let first = RowSet::gather(dir, &ids.iter().copied().collect::<Vec<_>>()).await?;
     // Item 2: the keys those rows are signed by or name, and their key lane.
@@ -554,7 +564,11 @@ where
     for r in first.rows.values() {
         keys_of_row(r, &mut keys);
     }
-    let lane = rows::key_lane(dir, &keys.into_iter().collect::<Vec<_>>()).await?;
+    let mut lane = rows::key_lane(dir, &keys.into_iter().collect::<Vec<_>>()).await?;
+    if let Some(n) = &seed.owner_node {
+        let more = foreign_owner_bindings(dir, n, lane.iter()).await?;
+        lane.retain(|i| !more.contains(i));
+    }
     let mut all = ids;
     all.extend(lane);
     // Rows that NAME a gathered row and are window rows (a lone-path opener's
@@ -665,6 +679,61 @@ where
         });
     }
     Ok((GatheredSet { set, over }, stalled))
+}
+
+/// v62.8.0 -- **an owner binding changes a node's standing only with the
+/// node's own voice.** Of `ids`, the owner bindings (`ownership:*`) whose
+/// `sub` is `node` and that hold NO proven voice of it (a statement whose
+/// `iss` is the node and whose kid is a key of that `iss`): a stranger's or
+/// the claimed owner's one voice. They are no part of an owner reading about
+/// the node. A binding with the node's proven voice (lacking the owner's) is
+/// kept, so the reading waits as before: the node has spoken. (CIRISPersist
+/// #1327 kept every half-voiced binding in so a reading never read the node
+/// as unowned; this narrows that to the bindings the node has spoken for.)
+///
+/// SEAM: voice-proof -- once `rows::read_row` drops statements whose kid is
+/// not a key of their `iss`, `PRow::voices` holds proven voices only and this
+/// test is deleted.
+async fn foreign_owner_bindings<'a, D>(
+    dir: &D,
+    node: &Key,
+    ids: impl Iterator<Item = &'a RowId>,
+) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let ids: Vec<RowId> = ids.copied().collect();
+    let owner_family = family_id(crate::ask::audience::OWNERSHIP_PREFIX);
+    let heads = rows::heads(dir, &ids).await?;
+    let mut out = BTreeSet::new();
+    for (id, h) in &heads {
+        if h.family != owner_family || h.sub != *node {
+            continue;
+        }
+        let mut proven = false;
+        for st in dir.edition2_voices(id).await? {
+            let Ok(v) = rows::decode_statement(&st) else {
+                continue;
+            };
+            if v.iss != *node {
+                continue;
+            }
+            let keys = crate::ask::admit::key_directory_over_in(dir, &[st.as_slice()], None)
+                .await
+                .map_err(|e| {
+                    AskError::Directory(Box::new(crate::federation::Error::Backend(e.to_string())))
+                })?;
+            if crate::federation::edition2::door::require_key_of_iss(&keys, &v.kid, &v.iss).is_ok()
+            {
+                proven = true;
+                break;
+            }
+        }
+        if !proven {
+            out.insert(*id);
+        }
+    }
+    Ok(out)
 }
 
 /// v62.8.0 — whether `gather_read` applies [`cut_built_occurrences`]. HELD
@@ -3300,6 +3369,7 @@ where
         rows: bindings.to_vec(),
         keys: vec![node.clone()],
         allowed: allowed.cloned(),
+        owner_node: Some(node.clone()),
         ..Seed::default()
     };
     let p = present_for(dir, &seed).await?;
