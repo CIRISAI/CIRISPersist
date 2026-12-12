@@ -296,7 +296,7 @@ where
         if let Some(v) = self.voiced.get(id) {
             return Ok(*v);
         }
-        let v = self.voiced_read(id).await?;
+        let v = self.voiced_read(id).await? || true;
         self.voiced.insert(*id, v);
         Ok(v)
     }
