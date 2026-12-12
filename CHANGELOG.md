@@ -5,6 +5,51 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.8.0] - 2026-12-11
+
+**A key grant concludes only where its signer is its sealer (CC 3.1.3,
+CC 4.4.3.16).** The `key_grant` row is "sealer-only": the signer speaks for
+the content's or stream's owner, or is the epoch's minter, an active member
+at `asserted_at`; "only the minter grants its own epochs". 62.7.0 read none
+of it: `grant_reading_of` checked that `sub` was seated and `recipient_key`
+was a key of `sub`, never who signed. A grant row not signed by its sealer,
+which 62.7.0 concluded, now concludes nothing.
+
+- **`GrantReading::NotSealer`** (`key_grant_signer_not_sealer`): one leg in
+  `grant_reading_of`, so every consumer inherits it (`concluded_grants_to`,
+  `unreached`, `project_grant_row`). The row's PROVEN voices are the signer
+  (never a payload field); a key of a voice is judged AT THE ROW, so a
+  device revoked after the grant leaves the grant standing (CC 2.7.7). On
+  `content` and `stream` a proven key must be a key of the payload's
+  `owner`; on `epoch` one must be the `minter`, seated at the heads the row
+  names. The door still admits the row; the reading concludes nothing. The
+  leg reads the fold `grant_reading_of` already runs and adds no second one
+  on the room axes (one batched fold at `self`).
+- **A content grant in the table; one nullable column (V310).** The
+  projection used to store any concluding row's wrap, first write winning, so
+  a stranger's well-formed grant could occupy a recipient's slot with a junk
+  wrap ahead of the owner's, and the owner's walk, seeing the slot filled,
+  never repaired it. Now only a row that passes the leg is projected, and it
+  REPLACES the slot (`BlobStorage::replace_at_rest_grant`, an upsert on both
+  backends), recording the row it came from in the new nullable
+  `federation_blob_key_grants.grant_row`. V310 adds that one column and
+  rewrites nothing. A slot with no `grant_row` (every slot written before it,
+  a wrap a peer served) is confirmed lazily, once, when the walk
+  (`grant_envelope`) or `fetch_sealed` next reads it
+  (`content_grants::sealed_slot`): a concluding row of the same wrap is looked
+  up by the voice's index and stamped, and the slot is filled; where none is
+  held the slot is not filled, the walk replaces it and a read serves
+  nothing. The `'__persist_self__'` sentinel is always filled.
+- **The holder's forward** (`key_grants::HOLDER_MAY_FORWARD`, `false`): a
+  member who holds an epoch wraps it to another key of its own voice. The
+  forward concludes when its own causal past (`rows::past`) holds a grant of
+  the same mint to the author's voice that the minter signed; chains of
+  forwards need no bound, since the minter's grant is in the past of each.
+  `produce::forward_grant` drafts one: `key_grant` plus the entitling row id
+  under `refs.also.cites`. A grant the node holds but the row does not cite
+  entitles nothing. Built and witnessed under both settings, off until the
+  owner rules.
+
 ## [62.7.0] - 2026-12-11
 
 **What a person owes, from the rows held (CIRISServer#985).** A laptop

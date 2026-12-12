@@ -8800,6 +8800,93 @@ impl crate::federation::BlobStorage for SqliteBackend {
         .map_err(|e| crate::federation::BlobError::Backend(format!("put_at_rest_grant: {e}")))
     }
 
+    async fn replace_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrap_algorithm: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+        grant_row: Option<&str>,
+    ) -> Result<(), crate::federation::BlobError> {
+        let sha_vec = at_rest_sha256.to_vec();
+        let recipient = recipient_key_id.to_owned();
+        let wrap_alg = wrap_algorithm.to_owned();
+        let wrapped = wrapped_dek.to_owned();
+        let scope = cohort_scope.to_owned();
+        let row = grant_row.map(str::to_owned);
+        self.write(move |conn| -> Result<(), rusqlite::Error> {
+            conn.execute(
+                "INSERT INTO federation_blob_key_grants (\
+                    at_rest_sha256, recipient_key_id, wrap_algorithm, wrapped_dek, \
+                    cohort_scope, grant_row\
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT (at_rest_sha256, recipient_key_id) DO UPDATE SET \
+                    wrap_algorithm = excluded.wrap_algorithm, \
+                    wrapped_dek = excluded.wrapped_dek, \
+                    cohort_scope = excluded.cohort_scope, \
+                    grant_row = excluded.grant_row",
+                rusqlite::params![sha_vec, recipient, wrap_alg, wrapped, scope, row],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("replace_at_rest_grant: {e}")))
+    }
+
+    async fn get_at_rest_grant_row(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+    ) -> Result<Option<(String, String, Option<String>)>, crate::federation::BlobError> {
+        let sha_vec = at_rest_sha256.to_vec();
+        let recipient = recipient_key_id.to_owned();
+        self.read(
+            move |conn| -> Result<Option<(String, String, Option<String>)>, rusqlite::Error> {
+                conn.query_row(
+                    "SELECT wrap_algorithm, wrapped_dek, grant_row \
+                     FROM federation_blob_key_grants \
+                     WHERE at_rest_sha256 = ?1 AND recipient_key_id = ?2",
+                    rusqlite::params![sha_vec, recipient],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+            },
+        )
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("get_at_rest_grant_row: {e}")))
+    }
+
+    async fn stamp_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrapped_dek: &str,
+        grant_row: &str,
+    ) -> Result<bool, crate::federation::BlobError> {
+        let sha_vec = at_rest_sha256.to_vec();
+        let recipient = recipient_key_id.to_owned();
+        let wrapped = wrapped_dek.to_owned();
+        let row = grant_row.to_owned();
+        self.write(move |conn| -> Result<bool, rusqlite::Error> {
+            let n = conn.execute(
+                "UPDATE federation_blob_key_grants SET grant_row = ?4 \
+                 WHERE at_rest_sha256 = ?1 AND recipient_key_id = ?2 \
+                   AND wrapped_dek = ?3 AND grant_row IS NULL",
+                rusqlite::params![sha_vec, recipient, wrapped, row],
+            )?;
+            Ok(n > 0)
+        })
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("stamp_at_rest_grant: {e}")))
+    }
+
     async fn get_at_rest_grant(
         &self,
         at_rest_sha256: &[u8; 32],

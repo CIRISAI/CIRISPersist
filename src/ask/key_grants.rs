@@ -23,6 +23,12 @@
 //!   [`seats::wrap_set_to`]), so the key's seating is in its past; a rostered
 //!   key cited by no such head is `key_grant_key_not_of_voice`.
 //!
+//! A third leg reads the SIGNER (CC 3.1.3 `key_grant`, "sealer-only"; CC
+//! 4.4.3.16, "only the minter grants its own epochs"): a proven voice (a key)
+//! of the row must speak for the content's or stream's `owner`, or be the epoch's
+//! `minter` seated at the row's heads. A row that fails it is
+//! `key_grant_signer_not_sealer`: held, concluding nothing.
+//!
 //! Grants in the earlier shape (no `recipient_key`) are not read
 //! ([`GrantReading::EarlierShape`]): they are re-issued.
 //!
@@ -47,6 +53,9 @@ pub const KEY_GRANT_RECIPIENT_NOT_SEAT: &str = "key_grant_recipient_not_seat";
 /// voice.
 pub const KEY_GRANT_KEY_NOT_OF_VOICE: &str = "key_grant_key_not_of_voice";
 
+/// The void token of a grant no proven voice of which speaks for its sealer.
+pub const KEY_GRANT_SIGNER_NOT_SEALER: &str = "key_grant_signer_not_sealer";
+
 /// What a held key-grant row is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GrantReading {
@@ -62,6 +71,10 @@ pub enum GrantReading {
     NotSeat,
     /// `key_grant_key_not_of_voice`: concludes nothing.
     KeyNotOfVoice,
+    /// `key_grant_signer_not_sealer` (CC 3.1.3, 4.4.3.16): the row's proven
+    /// voices do not speak for its sealer (the owner of the content or stream;
+    /// the epoch's minter, seated at the row): concludes nothing.
+    NotSealer,
     /// A grant of the earlier shape (no `recipient_key`): not read.
     EarlierShape,
     /// Not a held key-grant row.
@@ -75,6 +88,7 @@ impl GrantReading {
         match self {
             Self::NotSeat => Some(KEY_GRANT_RECIPIENT_NOT_SEAT),
             Self::KeyNotOfVoice => Some(KEY_GRANT_KEY_NOT_OF_VOICE),
+            Self::NotSealer => Some(KEY_GRANT_SIGNER_NOT_SEALER),
             _ => None,
         }
     }
@@ -95,7 +109,18 @@ where
     }
 }
 
+/// The owner's one open question on the epoch axis: may a member who HOLDS an
+/// epoch wrap it to another key of their OWN voice? `false` is the text as it
+/// stands (CC 4.4.3.16: only the minter grants its own epochs). `true` adds
+/// the holder's forward ([`holder_forwards`]) as the second arm of the epoch
+/// check. Nothing else reads this.
+pub const HOLDER_MAY_FORWARD: bool = false;
+
 /// [`grant_reading`] of a row already loaded.
+///
+/// One fold decides the three legs (the voice is seated, the key is the
+/// voice's, the row's proven voice speaks for its SEALER); the sealer leg
+/// reads the same room fold the other two do and adds no second one.
 ///
 /// # Errors
 /// As [`grant_reading`].
@@ -103,65 +128,182 @@ pub async fn grant_reading_of<D>(dir: &D, p: &PRow) -> Result<GrantReading, AskE
 where
     D: FederationDirectory + ?Sized,
 {
-    let Some(payload) = p.payload.as_ref() else {
-        return Ok(GrantReading::NotAGrant);
-    };
-    if !text_of(payload, "dimension").is_some_and(|d| d.starts_with("key_grant:")) {
-        return Ok(GrantReading::NotAGrant);
+    reading_with(dir, p, HOLDER_MAY_FORWARD).await
+}
+
+/// [`grant_reading_of`] with the holder's forward switched by `forward`.
+#[doc(hidden)]
+pub async fn reading_with<D>(dir: &D, p: &PRow, forward: bool) -> Result<GrantReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let core = core_reading(dir, p).await?;
+    if forward
+        && core.reading == GrantReading::NotSealer
+        && core.author_is_sub
+        && holder_forwards(dir, p).await?
+    {
+        if let Some(key) = p.payload.as_ref().and_then(|x| text_of(x, "recipient_key")) {
+            return Ok(GrantReading::Concludes {
+                voice: p.sub.clone(),
+                key: key.to_owned(),
+            });
+        }
     }
-    let Some(key) = text_of(payload, "recipient_key").map(str::to_owned) else {
-        return Ok(GrantReading::EarlierShape);
+    Ok(core.reading)
+}
+
+/// What the one reading found: the verdict, and whether a proven voice of the
+/// row speaks for the row's `sub` (the holder's forward needs it).
+struct Core {
+    reading: GrantReading,
+    author_is_sub: bool,
+}
+
+impl Core {
+    fn of(reading: GrantReading) -> Self {
+        Self {
+            reading,
+            author_is_sub: false,
+        }
+    }
+}
+
+async fn core_reading<D>(dir: &D, p: &PRow) -> Result<Core, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(payload) = p.payload.as_ref() else {
+        return Ok(Core::of(GrantReading::NotAGrant));
     };
+    let Some(dimension) = text_of(payload, "dimension").filter(|d| d.starts_with("key_grant:"))
+    else {
+        return Ok(Core::of(GrantReading::NotAGrant));
+    };
+    let Some(key) = text_of(payload, "recipient_key").map(str::to_owned) else {
+        return Ok(Core::of(GrantReading::EarlierShape));
+    };
+    let epoch_axis = dimension == "key_grant:epoch:v1";
+    let owner_axis = dimension == "key_grant:content:v1" || dimension == "key_grant:stream:v1";
     let voice = p.sub.clone();
-    let ok = match text_of(payload, "cohort_scope") {
+    let (key_ok, sealer, author_is_sub) = match text_of(payload, "cohort_scope") {
         // At `self` the one voice is the person whose content or stream it is.
         Some("self") => {
             if text_of(payload, "owner") != Some(voice.as_str()) {
-                return Ok(GrantReading::NotSeat);
+                return Ok(Core::of(GrantReading::NotSeat));
             }
-            seats::key_of_voice_at_row(dir, &key, &voice, &p.id).await?
+            // One fold: the recipient key, then each proven voice of the row
+            // that signs as the owner.
+            let mut claims = vec![(key.clone(), voice.clone())];
+            claims.extend(proven_keys(p).map(|k| (k.clone(), voice.clone())));
+            let said = seats::keys_of_voices_at_row(dir, &claims, &p.id).await?;
+            let sealer = owner_axis && said.iter().skip(1).any(|b| *b);
+            (said[0], sealer, sealer)
         }
         Some(_) => {
             let group = text_of(payload, "community_id").or_else(|| text_of(payload, "family_id"));
             let Some(gid) = group.and_then(seats::group_id32) else {
-                return Ok(GrantReading::NotSeat);
+                return Ok(Core::of(GrantReading::NotSeat));
             };
-            match room_reading(dir, p.id, &gid, &voice, &key).await? {
-                None => return Ok(GrantReading::NotSeat),
-                Some(ok) => ok,
+            let mint_minter = text_of(payload, "minter").map(str::to_owned);
+            match room_reading(
+                dir,
+                p,
+                &gid,
+                &voice,
+                &key,
+                epoch_axis.then_some(mint_minter).flatten(),
+            )
+            .await?
+            {
+                None => return Ok(Core::of(GrantReading::NotSeat)),
+                Some((false, _, _)) => (false, false, false),
+                Some((true, in_room_sealer, author_is_sub)) => {
+                    let sealer = if epoch_axis {
+                        in_room_sealer
+                    } else if owner_axis {
+                        match text_of(payload, "owner") {
+                            Some(owner) => {
+                                let owner = owner.to_owned();
+                                let claims: Vec<(Key, Key)> =
+                                    proven_keys(p).map(|k| (k.clone(), owner.clone())).collect();
+                                seats::keys_of_voices_at_row(dir, &claims, &p.id)
+                                    .await?
+                                    .into_iter()
+                                    .any(|b| b)
+                            }
+                            None => false,
+                        }
+                    } else {
+                        false
+                    };
+                    (true, sealer, author_is_sub)
+                }
             }
         }
-        None => return Ok(GrantReading::NotSeat),
+        None => return Ok(Core::of(GrantReading::NotSeat)),
     };
-    Ok(if ok {
-        GrantReading::Concludes { voice, key }
-    } else {
+    let reading = if !key_ok {
         GrantReading::KeyNotOfVoice
+    } else if !sealer {
+        GrantReading::NotSealer
+    } else {
+        GrantReading::Concludes { voice, key }
+    };
+    Ok(Core {
+        reading,
+        author_is_sub,
     })
+}
+
+/// The keys of the row's PROVEN voices (verified statements over the payload,
+/// the presenting one first): who signed. Never a payload field. Whether each
+/// key speaks for a name AT THE ROW is the fold's to say
+/// ([`seats::keys_of_voices_at_row`]); a key is judged at the row, not now, so
+/// a key revoked after the grant still speaks (CC 2.7.7).
+fn proven_keys(p: &PRow) -> impl Iterator<Item = &Key> {
+    p.voices.iter().map(|v| &v.key)
 }
 
 /// A grant at a room (family or community, identity or private): `None` where
 /// the voice is not on the room's roster at the heads the row names (the
-/// Kernel's `seat::members_at_row`), else whether the key is the voice's in
-/// the row's past ([`seats::key_of_voice_at`]).
+/// Kernel's `seat::members_at_row`), else `(the key is the voice's in the
+/// row's past, the epoch sealer leg, a proven voice of the row speaks for the
+/// voice)`. The epoch sealer leg is read here, off the same fold: `minter`
+/// (given on the epoch axis) is seated at the row's heads and a proven voice
+/// of the row signed as it ([`seats::key_of_voice_at`]).
 async fn room_reading<D>(
     dir: &D,
-    id: RowId,
+    p: &PRow,
     gid: &seats::GroupId32,
     voice: &Key,
     key: &Key,
-) -> Result<Option<bool>, AskError>
+    minter: Option<Key>,
+) -> Result<Option<(bool, bool, bool)>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
+    let id = p.id;
     let cr = seats::concluded_room_with(dir, gid, vec![id]).await?;
     let room: Obj<RowId, Key> = Obj::Row(cr.room());
     let read = cr.ask(|c, spec, law| {
         let seated = kseat::members_at_row(c, law, spec, &id, &room)?;
         let x = c.g.idx(&id).ok_or(Wait(id))?;
-        Ok(seated
-            .contains(voice)
-            .then(|| seats::key_of_voice_at(c, x, law, spec, key, voice)))
+        if !seated.contains(voice) {
+            return Ok(None);
+        }
+        let key_ok = seats::key_of_voice_at(c, x, law, spec, key, voice);
+        let speaks =
+            |who: &Key| proven_keys(p).any(|k| seats::key_of_voice_at(c, x, law, spec, k, who));
+        let sealer = minter.as_ref().is_some_and(|m| {
+            // The minter is the minting key itself (a device key of no
+            // roster of its own) or a voice a proven key speaks for.
+            (proven_keys(p).any(|k| k == m) || speaks(m))
+                && seated
+                    .iter()
+                    .any(|v| v == m || seats::key_of_voice_at(c, x, law, spec, m, v))
+        });
+        Ok(Some((key_ok, sealer, speaks(voice))))
     });
     read.map_err(|w: Wait<RowId>| AskError::Waiting {
         lacks: vec![w.0],
@@ -169,8 +311,59 @@ where
     })
 }
 
+/// **The holder's forward** (gated by [`HOLDER_MAY_FORWARD`], called only for
+/// an epoch row that passed the seat and key legs and whose proven voice
+/// speaks for its `sub`): the author's voice holds a grant of the same mint
+/// `(community, minter, epoch)` IN THE FORWARD'S OWN CAUSAL PAST
+/// ([`rows::past`]; the row cites it, so what the node happens to hold, or
+/// when it arrived, decides nothing). The held grant is to the author's voice
+/// (`sub`) and concludes by the MINTER's arm ([`core_reading`]).
+///
+/// A chain needs no walk and no bound: a forward in the past is entitled by a
+/// grant in ITS past, and the past is transitive, so the minter's grant is in
+/// the past of every forward of the chain. A row is never in its own past, so
+/// the read ends.
+async fn holder_forwards<D>(dir: &D, p: &PRow) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(payload) = p.payload.as_ref() else {
+        return Ok(false);
+    };
+    if text_of(payload, "dimension") != Some("key_grant:epoch:v1") {
+        return Ok(false);
+    }
+    let same_mint = |q: &ciris_verify_core::cde::Value| {
+        text_of(q, "dimension") == Some("key_grant:epoch:v1")
+            && text_of(q, "community") == text_of(payload, "community")
+            && text_of(q, "minter") == text_of(payload, "minter")
+            && q.get_text("epoch") == payload.get_text("epoch")
+    };
+    let past = rows::past(dir, &std::collections::BTreeSet::from([p.id])).await?;
+    for id in past {
+        if id == p.id {
+            continue;
+        }
+        let Loaded::Row(held) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        if held.sub != p.sub || !held.payload.as_ref().is_some_and(&same_mint) {
+            continue;
+        }
+        match core_reading(dir, &held).await {
+            Ok(Core {
+                reading: GrantReading::Concludes { .. },
+                ..
+            }) => return Ok(true),
+            Ok(_) | Err(AskError::Waiting { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
+}
+
 /// The `key_grant:{axis}` family id, as rows are stored under it.
-fn grant_family() -> Option<&'static str> {
+pub(crate) fn grant_family() -> Option<&'static str> {
     static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     F.get_or_init(|| crate::federation::edition2::emit::family_of_dimension("key_grant:epoch:v1"))
         .as_deref()

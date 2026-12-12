@@ -1954,6 +1954,45 @@ pub fn key_grant(
     )
 }
 
+/// **A HOLDER'S FORWARD**: an epoch grant by a member who holds the epoch, to
+/// another key of its OWN voice. As [`key_grant`], and the row also CITES
+/// `entitling`, the grant the author's voice holds of the same mint (the
+/// minter's grant to the voice, or a forward that cites it). A forward
+/// concludes only where that grant is in the row's own causal past, so a
+/// grant the node merely holds, and does not cite, entitles nothing. The id
+/// goes under `refs.also.cites`, beside the voice's roster heads.
+///
+/// # Errors
+/// As [`key_grant`].
+#[allow(clippy::too_many_arguments)]
+pub fn forward_grant(
+    pen: &Pen,
+    to: &GrantTo<'_>,
+    entitling: &RowId,
+    axis: &GrantAxis<'_>,
+    placement: &GrantAt<'_>,
+    wrap_algorithm: &str,
+    wrapped_dek: &[u8],
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    let mut roster = to.roster.to_vec();
+    if !roster.contains(entitling) {
+        roster.push(*entitling);
+    }
+    key_grant(
+        pen,
+        &GrantTo {
+            roster: &roster,
+            ..*to
+        },
+        axis,
+        placement,
+        wrap_algorithm,
+        wrapped_dek,
+        asserted_at_ms,
+    )
+}
+
 /// One key-grant draft per `(recipient, wrapped_dek)`, in order. A
 /// convenience over [`key_grant`]: nothing is chosen or filtered.
 ///
