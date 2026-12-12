@@ -264,9 +264,29 @@ async fn one(iter: u64) -> Result<(), String> {
         rng.pause(5).await;
         let mut burst = 0u32;
         for k in 0..8u64 {
-            let extra = key_record_draft(&d_key, &["user"], now_ms + 10 + k, None, None)
-                .map_err(|e| format!("{e:?}"))?;
-            let st = d_engine.sign_draft(&extra).await.map_err(|e| format!("{e:?}"))?;
+            let extra = occurrence(
+                &p_pen,
+                &Occurrence {
+                    kind: OccurrenceKind::DeviceUnderPerson { bound_key_types: &["user"] },
+                    identity_key_id: &p_iss,
+                    occurrence_key_id: &d_iss,
+                    device_class: "tablet",
+                    asserted_at_ms: now_ms + 10 + k,
+                    valid_until_ms: None,
+                    hardware_attestation: None,
+                    encryption_pubkeys: None,
+                    transport: None,
+                    dial_hints: &[],
+                    head: &head.0,
+                    further_heads: &[],
+                    cites: &[d_rec_row.0],
+                    room_binding_xwing_pubkey: Some(&xwing),
+                    for_key_id: None,
+                    at: BindingScope::SelfScope,
+                },
+            )
+            .map_err(|e| format!("burst draft: {e:?}"))?;
+            let st = main.sign_draft(&extra).await.map_err(|e| format!("{e:?}"))?;
             if main.put_edition2_statement(&st, None).await.is_ok() {
                 burst += 1;
             }
