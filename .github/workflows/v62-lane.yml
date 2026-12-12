@@ -80,7 +80,7 @@ jobs:
       - name: cargo test (the named files, one at a time)
         run: |
           set +e
-          TESTS="seat_lane_author"
+          TESTS="ask_capacity_consent"
           A=""
           for t in $TESTS; do A="$A --test $t"; done
           cargo test --features sqlite,postgres,test-anchor $A --no-run 2>&1 | tail -3
