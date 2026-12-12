@@ -789,18 +789,58 @@ async fn a_stranger_is_not_a_slot_peer(w: &World) {
         "a row naming the victim as issuer, signed by another key, is not equivocation: {:?}",
         e.standing
     );
-    // (iii) 65 withdrawals by strangers naming the victim's row: no read of
-    // them, no wait, and the row still stands.
+    // (ii-b) 65 DISTINCT other keys, each writing one row whose `iss` is the
+    // victim's at the slot: no stranger's key count makes the victim wait.
+    for seed in 100..165u8 {
+        let pen = Pen {
+            kid: kid_of(seed),
+            iss: victim_pen.iss.clone(),
+        };
+        let d = stranger_row([seed; 32], now_ms() + 5_100 + u64::from(seed), &pen);
+        let st = holder_sign(seed, &d);
+        w.node
+            .put_edition2_statement(&st, None)
+            .await
+            .unwrap_or_else(|e| panic!("the forged-issuer row of key {seed} is held: {e:?}"));
+    }
+    let e = w.node.build_standing(&victim).await.expect("read");
+    assert!(
+        e.standing.stands,
+        "65 other keys writing the victim's `iss` do not make it wait: {:?}",
+        e.standing
+    );
+    // (iii) 65 withdrawals naming the victim's row. By the stranger's own
+    // identity the door refuses them (it is neither author nor subject)...
+    let mut refused = 0usize;
     for i in 0..65u64 {
         let d = claim_withdraw(&stranger, &vst, Some(&w.bundle), now_ms() + 6_000 + i)
             .expect("withdraws draft");
-        let st = holder_sign(7, &d);
-        // Whether the door holds a stranger's withdrawal is the door's;
-        // either way the victim's row is not withdrawn by it.
-        let _ = w.node.put_edition2_statement(&st, None).await;
+        if w.node
+            .put_edition2_statement(&holder_sign(7, &d), None)
+            .await
+            .is_err()
+        {
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 65, "the door refuses a stranger's withdrawal");
+    // ...so the filter is witnessed by the hand-drafted variant the door
+    // stores: `iss` = the victim, signed by another key (held, its key not of
+    // the issuer).
+    for i in 0..65u64 {
+        let d = claim_withdraw(&forged_pen, &vst, Some(&w.bundle), now_ms() + 7_000 + i)
+            .expect("withdraws draft");
+        w.node
+            .put_edition2_statement(&holder_sign(7, &d), None)
+            .await
+            .unwrap_or_else(|e| panic!("the forged-issuer withdrawal is held: {e:?}"));
     }
     let e = w.node.build_standing(&victim).await.expect("read");
-    assert!(e.standing.stands, "{:?}", e.standing);
+    assert!(
+        e.standing.stands,
+        "65 forged-issuer withdrawals do not withdraw or stall it: {:?}",
+        e.standing
+    );
     // (iv) the signer's own second, un-superseded row at the slot still
     // equivocates (the first witness of `a_slot_peer_is_seen`, here at the
     // slot the strangers wrote to).

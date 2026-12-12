@@ -199,7 +199,7 @@ four, `StandingRefusal::FileBlob`.
   PROVEN author is the judged row's signer: the index is keyed on `sub`,
   which any registered key can write, so a candidate must carry the row's
   `iss` and be signed by the row's own key or by a key the key records prove
-  to be of that `iss`; candidates are filtered before they are counted, and
+  to be of that `iss` (the issuer's keys are read once per judgement, so no number of stranger keys makes a row wait); candidates are filtered before they are counted, and
   the withdrawals are capped the same way (64, else the row waits). A
   stranger's rows reach neither the cap nor Verify's equivocation reading. An
   approval gets no view
