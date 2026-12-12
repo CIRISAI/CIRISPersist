@@ -514,8 +514,15 @@ where
     .await?;
     let mut ids1: BTreeSet<RowId> = own_ids.iter().copied().collect();
     ids1.extend(at.copied());
-    let p1 =
-        seats::presented_over(dir, ids1.into_iter().collect(), vec![subject_key.clone()]).await?;
+    let left1 = seats::owner_bindings_left_out(dir, &subject_key, &own_ids).await?;
+    ids1.retain(|i| !left1.contains(i));
+    let p1 = seats::presented_over_leaving_out(
+        dir,
+        ids1.into_iter().collect(),
+        vec![subject_key.clone()],
+        left1.clone(),
+    )
+    .await?;
     if p1.rows().iter().any(|r| is_person_record(r, subject)) {
         return Err(AskError::Undecided {
             what: "a person subject is not supported yet: its parties (the person and its proxies) have no reading",
@@ -576,7 +583,7 @@ where
     // 3. Present them with the subject's ownership rows, every key lane read,
     //    and the cut.
     let mut ids: BTreeSet<RowId> = counted.clone();
-    ids.extend(own_ids.iter().copied());
+    ids.extend(own_ids.iter().copied().filter(|i| !left1.contains(i)));
     ids.extend(at.copied());
     let mut pkeys: BTreeSet<Key> = keys.clone();
     pkeys.extend(
@@ -585,8 +592,13 @@ where
             .filter(|r| counted.contains(&r.id))
             .map(|r| r.signer.clone()),
     );
-    let p =
-        seats::presented_over(dir, ids.into_iter().collect(), pkeys.into_iter().collect()).await?;
+    let p = seats::presented_over_leaving_out(
+        dir,
+        ids.into_iter().collect(),
+        pkeys.into_iter().collect(),
+        left1,
+    )
+    .await?;
 
     p.read(|sc, spec| -> Result<CapacityConsent, AskError> {
         let kv = spec.key_view.ok_or(AskError::Undecided {
@@ -718,7 +730,15 @@ where
         rows::rows_about_in_family(dir, &family_id(OWNERSHIP), node).await?,
     )
     .await?;
-    let p1 = seats::presented_over(dir, own_ids.clone(), vec![node_key.clone()]).await?;
+    let left1 = seats::owner_bindings_left_out(dir, &node_key, &own_ids).await?;
+    let own_ids: Vec<RowId> = own_ids.into_iter().filter(|i| !left1.contains(i)).collect();
+    let p1 = seats::presented_over_leaving_out(
+        dir,
+        own_ids.clone(),
+        vec![node_key.clone()],
+        left1.clone(),
+    )
+    .await?;
     let owner: Option<Key> = p1.read(|sc, spec| {
         let kv = spec.key_view?;
         let rd = SeatReading {
@@ -766,8 +786,13 @@ where
             .filter(|r| counted.contains(&r.id))
             .map(|r| r.signer.clone()),
     );
-    let p =
-        seats::presented_over(dir, ids.into_iter().collect(), pkeys.into_iter().collect()).await?;
+    let p = seats::presented_over_leaving_out(
+        dir,
+        ids.into_iter().collect(),
+        pkeys.into_iter().collect(),
+        left1,
+    )
+    .await?;
 
     p.read(|sc, spec| -> Result<CommunityTrustConsent, AskError> {
         let kv = spec.key_view.ok_or(AskError::Undecided {

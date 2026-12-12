@@ -817,6 +817,7 @@ where
             people.insert(r.sub.clone());
         }
     }
+    let mut left_out: BTreeSet<RowId> = BTreeSet::new();
     for k in &people {
         // Each party's owner bindings: its owner, and its announcement (the
         // binding at `cohort_scope: federation`). Found by the `sub` index,
@@ -825,11 +826,21 @@ where
             .await?
             .into_iter()
             .filter(|i| !stalled.contains(i));
-        ids.extend(rows::drop_unproven(dir, found).await?);
+        let found = rows::drop_unproven(dir, found).await?;
+        // v62.8.0: a binding of `k` holding none of k's voice is left out
+        // where another binding of `k` concludes (the owner reading's rule).
+        left_out.extend(seats::owner_bindings_left_out(dir, k, &found).await?);
+        ids.extend(found);
     }
     ids.extend(at.copied());
-    let p =
-        seats::presented_over(dir, ids.into_iter().collect(), people.into_iter().collect()).await?;
+    ids.retain(|i| !left_out.contains(i));
+    let p = seats::presented_over_leaving_out(
+        dir,
+        ids.into_iter().collect(),
+        people.into_iter().collect(),
+        left_out,
+    )
+    .await?;
     Ok((p, waiting))
 }
 
