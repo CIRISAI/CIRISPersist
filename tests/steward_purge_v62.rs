@@ -626,7 +626,11 @@ async fn scenario_counted(nodes: NodeMaker) {
     assert_eq!(done.rows_dropped, 2);
     assert!(!holds(&node, &big_sha).await);
 
-    // (4) A counted ruling `reversed` restores STANDING, never the bytes.
+    // (4) PINS TODAY'S DOOR ANSWER. The counted `reversed` ruling cannot be
+    // admitted today: a second holder's voice on an AUTHORED reconsideration
+    // is not in a role (`iss_not_in_role`). The step pins the door's answer
+    // so that the fix flips it deliberately. One holder's ruling alone
+    // restores nothing, and the bytes stay gone.
     let rd = steward_purge_ruling(
         &holders::pen(1),
         &StewardPurgeRuling {
@@ -641,17 +645,31 @@ async fn scenario_counted(nodes: NodeMaker) {
     .unwrap();
     let r1 = holders::sign(1, &rd);
     let r2 = holders::sign(3, &further_voice(&r1, &holders::pen(3)).unwrap());
+    // (i) the first holder's ruling is admitted.
     put(&node, &r1).await;
-    put(&node, &r2).await;
-    assert_eq!(node.purge_withheld(&big_sha).await.unwrap(), None);
-    assert_eq!(
-        withheld_row(dir.as_ref(), &ct.small_row).await.unwrap(),
-        None
+    // (ii) the second holder's voice is refused by the door.
+    let refused = node
+        .put_edition2_statement(&r2, None)
+        .await
+        .expect_err("a second holder's voice on an authored ruling is refused");
+    let shown = format!("{refused:?}");
+    assert!(
+        shown.contains("edition2_family_invalid") && shown.contains("iss_not_in_role"),
+        "the door's answer: {shown}"
+    );
+    // (iii) one holder's ruling restores no standing; the bytes stay gone.
+    assert!(
+        node.purge_withheld(&big_sha).await.unwrap().is_some(),
+        "the blob is still withheld"
+    );
+    assert!(
+        withheld_row(dir.as_ref(), &ct.small_row)
+            .await
+            .unwrap()
+            .is_some(),
+        "the row is still withheld"
     );
     assert!(!holds(&node, &big_sha).await, "the bytes do not come back");
-    // The rows may be offered again.
-    put(&node, &ct.big_row_st).await;
-    put(&node, &ct.small_row_st).await;
 }
 
 /// The fixture genesis's custody evidence chains to the MOCK attestation root.
