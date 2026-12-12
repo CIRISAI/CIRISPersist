@@ -1795,6 +1795,16 @@ mod person_reads {
         let d1 = person(0xB5, "sqlite::memory:").await;
         let d2 = person(0xB6, "sqlite::memory:").await;
         let n = person(0xB7, "sqlite::memory:").await;
+        // The serving node holds B's own key record, as a node serving B's
+        // rows must (CC 5.4.6, serve-side dependency closure: a row whose
+        // attester the receiver can never verify is withheld, not served to
+        // be refused). The record states no placement, so B is still not
+        // ANNOUNCED at federation, and the equal-work claim below is about
+        // the rows, not the record.
+        store
+            .put_edition2_statement(&b.record, None)
+            .await
+            .expect("B's key record");
         // B is NOT announced: no key record of B at federation is held. B's
         // devices are added at self, and an owner binding sits at self.
         let o1 = add_device_ex(
