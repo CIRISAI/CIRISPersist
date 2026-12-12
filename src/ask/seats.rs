@@ -682,6 +682,7 @@ where
     if cuts.is_empty() {
         return Ok(());
     }
+    eprintln!("DBG8 cuts={cuts:?} roots={}", roots.len());
     let mut waits: Vec<RowId> = Vec::new();
     let mut nothing: BTreeSet<RowId> = BTreeSet::new();
     for occurrence in cuts.keys() {
@@ -709,6 +710,7 @@ where
             not_presentable: Vec::new(),
         });
     }
+    eprintln!("DBG8 nothing={nothing:?}");
     // An occurrence that concludes nothing, and every row over it, are gone.
     let mut gone = nothing;
     loop {
