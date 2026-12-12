@@ -163,7 +163,7 @@ where
         if assume_held.contains(&id) {
             continue;
         }
-        match rows::load_row(dir, &id).await? {
+        match rows::load_row_as_stored(dir, &id).await? {
             Loaded::Row(p) => {
                 let mut next: Vec<RowId> = p.names.clone();
                 let mut records: BTreeSet<RowId> = BTreeSet::new();
