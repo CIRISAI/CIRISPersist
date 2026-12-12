@@ -57,7 +57,7 @@ jobs:
           set -o pipefail
           export RUST_MIN_STACK=67108864
           cargo test --features sqlite,postgres,test-anchor --test late_proof \
-            -- --nocapture --test-threads=1 2>&1 | tee probe.log
+            -- --nocapture 2>&1 | tee probe.log
           cargo test --features sqlite,postgres,test-anchor --lib -- ask::content_grants --test-threads=1 2>&1 | tee -a probe.log
           cargo test --features sqlite,postgres,test-anchor --lib -- ask::disclosures --test-threads=1 2>&1 | tee -a probe.log
           grep -E "^test |panicked|test result|finished in" probe.log | head -150 >> "$GITHUB_STEP_SUMMARY" || true
