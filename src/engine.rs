@@ -323,6 +323,10 @@ struct AwaitingProof {
     queue: std::collections::VecDeque<Awaited>,
     bytes: usize,
     next_seq: u64,
+    /// This engine's own counts (the process-wide counters are shared by
+    /// every engine in the process): statements let go, and re-runs made.
+    dropped: u64,
+    reruns: u64,
     max_entries: usize,
     max_bytes: usize,
 }
@@ -333,6 +337,8 @@ impl Default for AwaitingProof {
             queue: std::collections::VecDeque::new(),
             bytes: 0,
             next_seq: 0,
+            dropped: 0,
+            reruns: 0,
             max_entries: 1024,
             max_bytes: 32 << 20,
         }
@@ -347,6 +353,7 @@ impl AwaitingProof {
                 break;
             };
             self.bytes = self.bytes.saturating_sub(old.statement.len());
+            self.dropped += 1;
             crate::ask::counters::bump(&crate::ask::counters::AWAITING_PROOF_DROPPED);
         }
     }
@@ -370,6 +377,7 @@ impl AwaitingProof {
             if same.len() >= MAX_WAITING_PER_KEY {
                 if let Some(old) = self.queue.remove(same[0]) {
                     self.bytes = self.bytes.saturating_sub(old.statement.len());
+                    self.dropped += 1;
                     crate::ask::counters::bump(&crate::ask::counters::AWAITING_PROOF_DROPPED);
                 }
             }
@@ -7419,6 +7427,10 @@ impl Engine {
                     self.run_steps(&a.statement, a.presenter.borrowed(), a.steps)
                         .await;
                     crate::ask::counters::bump(&crate::ask::counters::AWAITING_PROOF_RERUN);
+                    self.awaiting_proof
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .reruns += 1;
                     keys.extend(crate::ask::admit::keys_proved_by(&a.statement));
                     progressed = true;
                 } else {
@@ -7467,6 +7479,26 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .queue
             .len()
+    }
+
+    /// Statements this engine's queue has let go (a witness reads it).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn awaiting_proof_dropped(&self) -> u64 {
+        self.awaiting_proof
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .dropped
+    }
+
+    /// Re-runs this engine has made on a proof landing (a witness reads it).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn awaiting_proof_reruns(&self) -> u64 {
+        self.awaiting_proof
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reruns
     }
 
     /// Lower the awaiting-proof queue's bounds (a witness; the defaults are
