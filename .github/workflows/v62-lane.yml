@@ -1,17 +1,13 @@
 name: v62 lane (lint + integration tests on runners)
 
-# v62 — the integration test files under tests/ and the light lint, run on
-# GitHub runners when the lead pushes the ONE branch `v62-run`. Runners are
-# few: nothing else triggers this. The in-library suite is `lib-lane.yml`,
-# dispatched by hand on the same commit when wanted.
-#
-# `push` is the trigger because a workflow file that exists only on a branch
-# cannot be dispatched.
+# Probe branch of the index-reads work (CIRISPersist#1330): runs only the
+# named tests, on Linux, with a postgres service so the postgres legs of the
+# index witnesses run. Not for main.
 
 on:
   push:
     branches:
-      - 'v62-run'
+      - 'probe-owed-seeds3'
 
 permissions:
   contents: read
@@ -53,9 +49,23 @@ jobs:
           cargo clippy --features "$F" --lib --bins --test '*' --examples -- -D warnings
 
   integration:
-    name: integration tests (tests/*.rs)
+    name: owed8 tests (named)
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ciris
+          POSTGRES_PASSWORD: ciris
+          POSTGRES_DB: ciris_persist_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ciris" --health-interval 5s --health-timeout 5s
+          --health-retries 10
+    env:
+      CIRIS_PERSIST_TEST_PG_URL: postgres://ciris:ciris@localhost:5432/ciris_persist_test
     steps:
       - uses: actions/checkout@v6
       - name: Free runner disk
@@ -67,16 +77,44 @@ jobs:
       - uses: ./.github/actions/ciriscache
         with:
           plat: linux-x86_64
-      - name: cargo test (every integration test file, no fail fast)
+      - name: cargo test (the named files, one at a time)
         run: |
-          set -uo pipefail
-          cargo test --features sqlite,postgres,test-anchor --test '*' --no-fail-fast \
-            -- --test-threads=2 2>&1 | tee test.log
-          rc=${PIPESTATUS[0]}
+          set +e
+          TESTS="unproven_seed"
+          A=""
+          for t in $TESTS; do A="$A --test $t"; done
+          cargo test --features sqlite,postgres,test-anchor $A --no-run 2>&1 | tail -3
+          # An allocation past this fails with its size named, not a kill.
+          ulimit -v 12000000
+          export RUST_BACKTRACE=1
+          fails=""
+          for t in $TESTS; do
+            echo "=== $t"
+            timeout 900 cargo test --features sqlite,postgres,test-anchor --test "$t" \
+              -- --nocapture --test-threads=2 > "t-$t.log" 2>&1
+            rc=$?
+            echo "=== $t rc=$rc"
+            grep -E "^test result|FAILED|KEPT MEMORY|ROWS LOOKED|allocation|overflow" "t-$t.log" | cut -c1-400 | head -40
+            grep -A4 "panicked at" "t-$t.log" | cut -c1-2500 | head -40
+            grep -E "^OWED" "t-$t.log" | cut -c1-1500 | head -60
+            if [ "$rc" != 0 ]; then fails="$fails $t"; grep -vE "^rows:|Compiling|Running" "t-$t.log" | tail -80 | cut -c1-400; fi
+          done
           {
-            echo "## v62 lane: integration tests"
-            echo '```'
-            grep -E "^     Running|^test result|FAILED|panicked" test.log | sed 's/(target.*//' || true
-            echo '```'
+            echo "## probe: index-read tests"
+            echo "failed:$fails"
           } >> "$GITHUB_STEP_SUMMARY"
+          [ -z "$fails" ]
+      - name: lib gates (store::, ast_gate_parity, directory double, ask::)
+        if: always()
+        run: |
+          set +e
+          ulimit -v 12000000
+          export RUST_BACKTRACE=1
+          RUST_MIN_STACK=67108864 timeout 1500 cargo test --features sqlite,postgres,test-anchor --lib \
+            -- store:: ast_gate_parity federation::directory_double federation::edition2:: ask:: \
+            --test-threads=2 > lib.log 2>&1
+          rc=$?
+          grep -E "^test result|FAILED" lib.log | cut -c1-300 | head -60
+          grep -A14 "panicked at" lib.log | grep -vE "^ +[0-9]+: |^ +at " | cut -c1-600 | head -150
+          echo "lib rc=$rc"
           exit "$rc"
