@@ -24,9 +24,9 @@ use ciris_persist::ask::key_grants::{
     concluded_grants_to, grant_reading, reading_with, unreached, GrantReading, HOLDER_MAY_FORWARD,
 };
 use ciris_persist::ask::produce::{
-    accept_invitation, counted_widening, evict_device, forward_grant, found_room, further_voice,
-    key_grant, key_record, occurrence, propose_member, BindingScope, Change, Eviction, Founder,
-    Founding, GrantAt, GrantAxis, GrantPlacement, GrantTo, GroupKind, KeyRecord, Occurrence,
+    accept_invitation, counted_widening, forward_grant, found_room, further_voice, key_grant,
+    key_record, occurrence, propose_member, revoke_key, BindingScope, Change, Founder, Founding,
+    GrantAt, GrantAxis, GrantPlacement, GrantTo, GroupKind, KeyRecord, KeyRevocation, Occurrence,
     OccurrenceKind, Pen, Proposal, RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::ask::rows::{load_row, Loaded};
@@ -319,7 +319,7 @@ async fn device_signed_then_revoked(dsn: &str) {
     let dev = person(dsn).await;
     let store = &p.engine;
     put(store, &p.record).await;
-    let (add, dev_rec) = add_device(store, &p, &dev).await;
+    add_device(store, &p, &dev).await;
     let dir = store.federation_directory();
     let devices = devices_of(dir.as_ref(), &p.pen.iss, false)
         .await
@@ -356,39 +356,21 @@ async fn device_signed_then_revoked(dsn: &str) {
         "a device of the owner speaks for the owner"
     );
 
-    // The device is evicted afterwards: both keys of the self roster voice
-    // the counted revocation.
-    let head = *roster.first().expect("a roster head");
-    let p_rec = RowId::of_statement(&p.record).unwrap();
-    let ev = evict_device(
-        &p.pen,
-        &Eviction {
-            placement: GrantPlacement::SelfScope,
-            identity_key_id: &p.pen.iss,
-            occurrence_key_id: &dev.pen.iss,
-            author: None,
-            for_key_id: None,
-            revoked_at_ms: 9_000,
-            effective_at_ms: 9_000,
-            head: &head.0,
-            further_heads: &[],
-            cites: &[p_rec.0, dev_rec.0, add.0],
+    // The device revokes ITSELF afterwards (the door ends a key's liveness on
+    // a revocation the key signs itself).
+    let rev = revoke_key(
+        &dev.pen,
+        &KeyRevocation {
+            revoked_key: &dev.pen.iss,
+            revoked_after_ms: None,
+            placement: GrantPlacement::Federation,
             trusted_through: &[],
             asserted_at_ms: 9_000,
         },
     )
-    .expect("eviction");
-    let by_p = p.engine.sign_draft(&ev).await.expect("person signs");
-    let by_d = dev
-        .engine
-        .sign_draft(&further_voice(&by_p, &dev.pen).expect("voice"))
-        .await
-        .expect("device signs");
-    for st in [&by_p, &by_d] {
-        let out = store.put_edition2_statement(st, None).await;
-        println!("eviction: {out:?}");
-        out.expect("the eviction is held");
-    }
+    .expect("revocation draft");
+    let rs = dev.engine.sign_draft(&rev).await.expect("device signs");
+    put(store, &rs).await;
     let after = devices_of(dir.as_ref(), &p.pen.iss, false)
         .await
         .expect("devices");
