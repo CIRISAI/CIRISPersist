@@ -1210,15 +1210,18 @@ pub mod orchestrate {
     where
         B: BlobStorage + crate::federation::FederationDirectory + Sync,
     {
-        let Some((alg, wrapped, row)) = backend
+        let held = backend
             .get_at_rest_grant_row(at_rest_sha256, viewer_key_id)
-            .await?
-        else {
+            .await?;
+        if let Some((alg, wrapped, row)) = held {
+            if row.is_some() || viewer_key_id == PERSIST_SELF_RECIPIENT {
+                return Ok(Some((alg, wrapped)));
+            }
+        } else if viewer_key_id == PERSIST_SELF_RECIPIENT {
             return Ok(None);
-        };
-        if row.is_some() || viewer_key_id == PERSIST_SELF_RECIPIENT {
-            return Ok(Some((alg, wrapped)));
         }
+        // A NULL slot is confirmed, and no slot at all projects a grant that
+        // concluded once its sealing row landed ([`sealed_slot`]).
         let viewer = viewer_key_id.to_owned();
         let voice = crate::ask::seats::person_of_key(backend, &viewer)
             .await

@@ -33,6 +33,25 @@ which 62.7.0 concluded, now concludes nothing.
   heads the row names. The door still admits the row; the reading concludes nothing. The
   leg reads the fold `grant_reading_of` already runs and adds no second one
   on the room axes (one batched fold at `self`).
+- **The holder's forward is IN (`HOLDER_MAY_FORWARD = true`), epoch axis
+  only.** An epoch grant concludes where its author is the minter, OR where
+  the author's voice holds a CONCLUDED grant of the same mint (community,
+  minter, epoch) that the forward names under `refs.also.cites`, and
+  `recipient_key` is a key of the author's own voice seated at the head the
+  grant names. Concluded means by the minter's arm or by this arm: chains are
+  allowed, every chain starts at a row the minter signed to that voice, and
+  the rule has no hop bound (the implementation follows 8 hops of cites, then
+  the reading waits; it never refuses). A forward is a row of the mint, so
+  `unreached` counts a minter's grant and a holder's forward to one key as
+  the same reach, and earlier epochs are in for a holder. A forward to another
+  voice's key, of a mint the voice holds no concluded grant of, or naming no
+  entitling grant, concludes nothing. Forwards CIRISServer wrote before this
+  release cite nothing and conclude nothing; the holder writes them again.
+  `content` and `stream` have no holder arm.
+- **The stream axis is judged for its signer speaking for the `owner` it
+  names; the binding of that owner to the stream is not yet readable.**
+  Nothing held names a stream's writer, so no reader may treat a concluding
+  stream grant as "this key holds stream X" keyed by the stream id alone.
 - **A signer that is not its voice's first key (`produce::key_grant_signed`).**
   A grant is read in its own causal past, and `key_grant` cited only the
   RECIPIENT's roster heads, so a grant signed by an added device or a second
