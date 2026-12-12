@@ -692,6 +692,81 @@ fn a_tree_row_draft_states_tree_not_build() {
     );
 }
 
+/// v62.8.0 (CC rc24, 3.1.2.1, CC#279) — the approval draft states exactly its
+/// members: the tree blob's digest in `evidence_refs`, `head`, `stands_on`
+/// and `cites`; no descriptor, score or `subject_key_ids`; `cohort_scope`
+/// `federation`.
+#[test]
+fn an_approval_draft_states_the_blob_digest_and_its_refs() {
+    use ciris_persist::ask::produce::{build_approval, BuildApproval};
+    let pen = holder_pen(7);
+    let (head, on, build, hash) = ([1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32]);
+    let d = build_approval(
+        &pen,
+        &BuildApproval {
+            target: "x86_64-unknown-linux-gnu",
+            tree_hash: &hash,
+            head: &head,
+            stands_on: &on,
+            build_row: &build,
+            asserted_at_ms: 1_000,
+        },
+    )
+    .expect("draft");
+    let p = cde::decode(&d.payload).expect("payload");
+    assert_eq!(
+        p.get_text("dimension").and_then(Value::as_text),
+        Some("agent_files:build:x86_64-unknown-linux-gnu:v1")
+    );
+    let Value::Map(members) = &p else {
+        panic!("a map")
+    };
+    let mut names: Vec<&str> = members.iter().filter_map(|(k, _)| k.as_text()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "asserted_at",
+            "author",
+            "cohort_scope",
+            "dimension",
+            "evidence_refs",
+            "refs"
+        ],
+        "no descriptor, no score, no subject_key_ids"
+    );
+    assert_eq!(
+        p.get_text("cohort_scope").and_then(Value::as_text),
+        Some("federation")
+    );
+    assert_eq!(
+        p.get_text("evidence_refs")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    let refs = p.get_text("refs").expect("refs");
+    assert!(refs.get_text("head").is_some());
+    let also = refs.get_text("also").expect("also");
+    assert!(also.get_text("stands_on").is_some() && also.get_text("cites").is_some());
+}
+
+/// An approval nobody holds waits naming it; one held fails closed until
+/// Verify's approval reader is pinned.
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_an_approval_nobody_holds_waits() {
+    let w = world("sqlite::memory:", Case::OwnerAccepts).await;
+    let e = w
+        .node
+        .approval_standing(&RowId([0x6B; 32]))
+        .await
+        .expect_err("not held");
+    assert!(
+        matches!(e, ciris_persist::ask::root::RootError::Waiting { ref lacks } if lacks == &[RowId([0x6B; 32])]),
+        "{e:?}"
+    );
+}
+
 /// v62.8.0 — a pipeline's grant may now carry the two new scope tokens, and
 /// no other (CC rc24, `trust-confers`).
 #[test]

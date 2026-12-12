@@ -68,6 +68,15 @@ that carries rc24; the two admission witnesses are `#[ignore]`d until then.
   cites a row that fails now fails (`cited_row_refused:{token}`), naming the
   row. `produce::BuildManifest` gains `cites: &[Digest32]` (a compile-time
   change for a struct literal).
+- **The agent-files build approval** (CC rc24, 3.1.2.1, CC#279):
+  `produce::build_approval(pen, &BuildApproval)` drafts the `scores` row of
+  `agent_files:build:{target}` (dimension `...:v1`, `cohort_scope` `federation`,
+  the tree blob's digest in `evidence_refs`, `refs.head`, `also.stands_on` the
+  owner's acceptance, `also.cites` the build's manifest row; no descriptor, score
+  or `subject_key_ids`). `Engine::approval_standing(row)` is a **wait**
+  (`approval_reader_not_connected`) until Verify's approval reader and standing
+  are pinned: never a pass. No listing by (project, version, target): the
+  approval names no project. No evidence row until the CC text lands.
 - **Two API items for Server (compile-time changes):**
   - `KeyConfers::Yes(GrantReading)` is now `KeyConfers::Yes(GrantReading,
     RowId)`: the second member is the owner's acceptance row, the `stands_on`

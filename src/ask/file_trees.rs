@@ -167,3 +167,41 @@ pub(crate) mod seam {
             .map_err(|r| r.token())
     }
 }
+
+/// One approval row held here, with its verdict.
+#[derive(Clone, Debug)]
+pub struct ApprovalEntry {
+    /// The approval row.
+    pub row: RowId,
+    /// Whether it stands. **FAILS CLOSED until Verify's approval reader and
+    /// standing are pinned** (CIRISVerify, the rev after 23.16's tree): until
+    /// then `false`, and `waiting` names why.
+    pub stands: bool,
+    /// What the reading waits on.
+    pub waiting: Vec<String>,
+}
+
+/// The reason an approval waits until Verify's reader is pinned.
+pub const APPROVAL_NOT_CONNECTED: &str = "approval_reader_not_connected";
+
+/// **Does the `agent_files:build:{target}` approval `row` stand?** (CC rc24,
+/// 3.1.2.1.) Verify's approval reader and standing are not pinned yet, so
+/// the answer is a wait, never a pass: a held row waits on
+/// [`APPROVAL_NOT_CONNECTED`]. A read failure is an error (CSD-144).
+///
+/// # Errors
+/// [`RootError::Waiting`] naming `row` where it is not held;
+/// [`RootError::Directory`] for a failed read.
+pub async fn approval_standing<D>(dir: &D, row: &RowId) -> Result<ApprovalEntry, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if dir.edition2_voices(row).await?.is_empty() {
+        return Err(RootError::Waiting { lacks: vec![*row] });
+    }
+    Ok(ApprovalEntry {
+        row: *row,
+        stands: false,
+        waiting: vec![APPROVAL_NOT_CONNECTED.to_owned()],
+    })
+}

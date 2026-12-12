@@ -2526,6 +2526,66 @@ pub fn file_manifest(pen: &Pen, f: &FileManifest<'_>) -> Result<Draft, Error> {
     finish(pen, &pen.iss, row_type, &stage_family(&dim)?, m)
 }
 
+/// v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1, CC#279) — what an
+/// **approval of a file tree** states: the pipeline vouches that the tree
+/// whose blob has this digest is the one an agent build ships.
+#[derive(Clone, Debug)]
+pub struct BuildApproval<'a> {
+    /// The dimension's `{target}`: the one the tree blob names.
+    pub target: &'a str,
+    /// The tree blob's digest (`evidence_refs`): the blob's `project` must be
+    /// one the pipeline's grant lists.
+    pub tree_hash: &'a Digest32,
+    /// `refs.head`: a bundle of the pipeline grant's lineage.
+    pub head: &'a Digest32,
+    /// `refs.also.stands_on`: the owner's acceptance of the pipeline's grant.
+    pub stands_on: &'a Digest32,
+    /// `refs.also.cites`: the manifest row of the build the agent runs on.
+    pub build_row: &'a Digest32,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+}
+
+/// **AN AGENT-FILES BUILD APPROVAL** (CC rc24, 3.1.2.1): a `scores` row of
+/// family `agent_files:build:{target}`, dimension
+/// `agent_files:build:{target}:v1`, signed by the pipeline. It states the
+/// tree blob's digest in `evidence_refs`, `refs.head`, `refs.also.stands_on`
+/// (the owner's acceptance) and `refs.also.cites` (the build's manifest row);
+/// no descriptor, no score and no `subject_key_ids`. `cohort_scope` is
+/// `federation`. Whether it STANDS is Verify's reading
+/// (`ask::file_trees::approval_standing`).
+///
+/// # Errors
+/// An unregistered dimension; what persist's own check refuses.
+pub fn build_approval(pen: &Pen, a: &BuildApproval<'_>) -> Result<Draft, Error> {
+    let dim = format!("agent_files:build:{}:v1", a.target);
+    let digest = ciris_verify_core::edition2::hash_digest_value(a.tree_hash);
+    let m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t(&dim)),
+        (t("evidence_refs"), Value::Array(vec![digest])),
+        (t("cohort_scope"), t("federation")),
+        (t("asserted_at"), Value::Uint(a.asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                head: Some(a.head),
+                stands_on: &[*a.stands_on],
+                cites: &[*a.build_row],
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(&dim)?,
+        m,
+    )
+}
+
 /// **A PIPELINE GRANT** (the accord's bless of a CI build-signing key, CC
 /// 3.1.2.1, CC 4.2.1): `trust:confers:v1` (row type `delegates_to`, family
 /// `trust:{job}:{version}`), `sub` the pipeline's key by identity-ref.

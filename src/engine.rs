@@ -5727,6 +5727,29 @@ impl Engine {
         }
     }
 
+    /// v62.8.0 (CIRISPersist#1325) — **does the `agent_files:build:{target}`
+    /// approval `row` stand?** A wait until Verify's approval reader is pinned
+    /// ([`crate::ask::file_trees::approval_standing`]); never a pass.
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: not held, or a failed read.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn approval_standing(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::file_trees::ApprovalEntry, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::file_trees::approval_standing(b.as_ref(), row).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::file_trees::approval_standing(b.as_ref(), row).await
+            }
+        }
+    }
+
     /// v62.8.0 (CIRISPersist#1325) — **does the file-tree row `row` stand?**
     /// Verify's verdict ([`crate::ask::file_trees::file_tree_standing`]).
     ///
