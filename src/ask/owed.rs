@@ -205,6 +205,27 @@ fn soft(out: &mut OwedReading, what: &str, e: AskError) -> Result<(), PersonErro
     Ok(())
 }
 
+/// Load a row; a per-row failure (undecodable, past limit, ...) is recorded
+/// in `failed` and the row is skipped; only a directory failure is an error.
+async fn load_soft<D>(
+    dir: &D,
+    id: &RowId,
+    out: &mut OwedReading,
+) -> Result<Option<Loaded>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match rows::load_row(dir, id).await {
+        Ok(l) => Ok(Some(l)),
+        Err(rows::Error::Directory(d)) => Err((*d).into()),
+        Err(e) => {
+            out.failed
+                .push((id.hex(), key_grants::rows_failure_token(&e).to_owned()));
+            Ok(None)
+        }
+    }
+}
+
 /// The person's live devices, or the rows the reading waits on.
 async fn live_devices<D>(
     dir: &D,
@@ -270,8 +291,9 @@ where
         // The contacts an occurrence of this device is already addressed to.
         let mut held: BTreeSet<Key> = BTreeSet::new();
         for id in rows::rows_about_in_family(dir, &occ, &d.key).await? {
-            match rows::load_row(dir, &id).await? {
-                Loaded::Row(r) => {
+            match load_soft(dir, &id, out).await? {
+                None => {}
+                Some(Loaded::Row(r)) => {
                     let p = r.payload.as_ref();
                     let text = |m: &str| p.and_then(|p| p.get_text(m)).and_then(Value::as_text);
                     if text("identity_key_id") == Some(person.as_str()) {
@@ -282,8 +304,8 @@ where
                 }
                 // A half-voiced occurrence is being made: wait on it rather
                 // than owe it twice.
-                Loaded::NotPresentable { .. } => out.waiting.push(id),
-                _ => {}
+                Some(Loaded::NotPresentable { .. }) => out.waiting.push(id),
+                Some(_) => {}
             }
         }
         for (contact, binding) in &contacts {
@@ -331,7 +353,7 @@ where
             .edition2_rows_authored_in_family(&family, author)
             .await?
         {
-            let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+            let Some(Loaded::Row(r)) = load_soft(dir, &id, out).await? else {
                 continue;
             };
             let dim = r
@@ -501,7 +523,7 @@ where
     let mut minted: BTreeMap<(String, Key, u64), Key> = BTreeMap::new();
     for (author, signer) in &signs_for {
         for id in dir.edition2_rows_authored_in_family(family, author).await? {
-            let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+            let Some(Loaded::Row(r)) = load_soft(dir, &id, out).await? else {
                 continue;
             };
             if let Some(m) = mint_of(&r).filter(|m| m.1 == *author) {
@@ -591,7 +613,7 @@ where
         let grants = got.held;
         let mut held: BTreeMap<(String, Key, u64), Vec<(RowId, Key)>> = BTreeMap::new();
         for (row, held_by) in grants {
-            let Loaded::Row(r) = rows::load_row(dir, &row).await? else {
+            let Some(Loaded::Row(r)) = load_soft(dir, &row, out).await? else {
                 continue;
             };
             if let Some(m) = mint_of(&r) {
@@ -673,8 +695,9 @@ where
         // rooms of a voice, founder or invitee, by the family index on `sub`.
         let mut groups: BTreeSet<String> = BTreeSet::new();
         for id in rows::rows_about_in_family(dir, &key_record, voice).await? {
-            match rows::load_row(dir, &id).await? {
-                Loaded::Row(r) => {
+            match load_soft(dir, &id, out).await? {
+                None => {}
+                Some(Loaded::Row(r)) => {
                     if let Some(g) = r
                         .payload
                         .as_ref()
@@ -684,8 +707,8 @@ where
                         groups.insert(g.to_owned());
                     }
                 }
-                Loaded::NotPresentable { .. } => out.waiting.push(id),
-                _ => {}
+                Some(Loaded::NotPresentable { .. }) => out.waiting.push(id),
+                Some(_) => {}
             }
         }
         for group in groups {
