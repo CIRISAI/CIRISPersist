@@ -294,6 +294,13 @@ reading asked for that row by id still waits on it. An occurrence that cites
 held rows (a room-key placement) is read exactly as before. Witnesses on both
 backends in `tests/seat_lane_author.rs`.
 
+- Internal: the pre-v62 benchmarks are ported to the v62 line (`ingest_pipeline`,
+  `owner_of`, and the new `audience_read`). `bench.yml` gains two dispatch modes:
+  `smoke` (each named bench once) and `ab` (a before ref and this one built on one
+  runner and run in alternating rounds, read by `scripts/bench_ab.py`). The weekly
+  suite enables the `queue` feature its `queue` bench requires. The measured
+  before/after tables are in `BENCHMARKS-v62-port.md`.
+
 ## [62.7.0] - 2026-12-11
 
 **What a person owes, from the rows held (CIRISServer#985).** A laptop
