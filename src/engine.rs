@@ -7187,7 +7187,7 @@ impl Engine {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn emit_content_grants(&self, granted: &[crate::ask::content_grants::NewGrant]) {
         use crate::ask::content_grants::Cohort;
-        use crate::ask::produce::{key_grant, GrantAt, GrantAxis, GroupKind};
+        use crate::ask::produce::{key_grant_signed, GrantAt, GrantAxis, GroupKind};
         if granted.is_empty() {
             return;
         }
@@ -7200,6 +7200,22 @@ impl Engine {
         };
         let directory = self.federation_directory();
         let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+        // This node signs as a key of a voice (a device of a person) or as its
+        // own identity (an agent, a server node: no person names its key, and
+        // nothing is cited). A device's grant cites its OWN voice's roster
+        // heads, so the key's seating is in the row's causal past.
+        let signer_roster: Vec<crate::federation::edition2::names::RowId> =
+            match crate::ask::seats::person_of_key(directory.as_ref(), &pen.iss).await {
+                Ok(Some(person)) => {
+                    crate::ask::seats::devices_of(directory.as_ref(), &person, false)
+                        .await
+                        .ok()
+                        .and_then(|d| d.into_iter().find(|d| d.key == pen.iss))
+                        .map(|d| d.roster_heads)
+                        .unwrap_or_default()
+                }
+                _ => Vec::new(),
+            };
         for g in granted {
             let head = match &g.cohort {
                 Cohort::Person(_) => None,
@@ -7227,8 +7243,9 @@ impl Engine {
                 },
                 _ => GrantAt::SelfScope,
             };
-            let draft = match key_grant(
+            let draft = match key_grant_signed(
                 &pen,
+                &signer_roster,
                 &g.to.grant_to(),
                 &GrantAxis::Content {
                     at_rest_sha256: g.at_rest_sha256,

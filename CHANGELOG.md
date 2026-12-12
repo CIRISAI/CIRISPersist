@@ -123,8 +123,7 @@ rc24 and builds persist's side of the family. What Verify decides (the tree
 row reader, the tree blob's twelve `file_manifest_*` refusals, tree standing:
 CIRISVerify#384, 23.16.0) persist does not decode a second time: it is called
 through one private seam (`ask::file_trees::seam`) and `evaluate_file_manifest_standing`.
-**Every CIRISVerify line moves to one REV pin**, `10d68745` on the branch
-`verify-23.16` (crate 23.16.0, untagged; it becomes the tag `v23.16.0`);
+**Every CIRISVerify line moves to one TAG**, `v23.16.0` (commit `00b686b9`);
 `pyproject` floor `ciris-verify>=23.16.0`. Compile-time breaks absorbed from
 Verify: `BuildRow.kind`, `BuildStanding.file_manifest`, `PIPELINE_SCOPES` of
 four, `StandingRefusal::FileBlob`.
@@ -157,7 +156,7 @@ four, `StandingRefusal::FileBlob`.
   that carries `for_key_id` is never cited. Where the unaddressed occurrence
   has more than one tip (a fork), the trace names each: a reader never picks
   one). A signer with no occurrence row names none: "a trace of an agent with
-  neither names none". Verify's `check_trace_complete` (bdf22903) passes a
+  neither names none". Verify's `check_trace_complete` (CIRISVerify v23.16.0) passes a
   `refs` with `head`, a non-empty `also.cites`, or both, so an agent with an
   occurrence row and NO owner is admitted.
 - **The cited rows of a build or a tree row are folded into its verdict** (CC
@@ -190,10 +189,24 @@ four, `StandingRefusal::FileBlob`.
   next release. Until then the admission witnesses are `#[ignore]`d naming that
   issue (so are the approval's); no test path seeds such a row (the store's
   statement door asks the same blind check), so the tree standing, listing and
-  approval standing are BELIEVED, not witnessed against a row, until then. `build_standing` and `file_tree_standing` pass
-  `composers: None` to Verify: persist does not yet present the signer's other
-  rows of the same slot, so equivocation between two build or tree rows is not
-  seen by persist.
+  approval standing are BELIEVED, not witnessed against a row, until then.
+- **Equivocation is seen** (CC 2.7.7 rule 2). `judge_row` presents the signer's
+  other rows of the same slot (family, dimension, project, version: the indexed
+  read of the signer's rows in the family, then filtered) and the withdrawals
+  naming the row or a peer, as Verify's `composers`. Two builds by one signer
+  at one slot with different manifests are each refused
+  `build_manifest_equivocation`; a `supersedes` of the earlier row is not
+  equivocation (the earlier row reads `build_manifest_superseded`). More than 64
+  peers: the row waits (`slot_peers_over_cap:64`). A peer is a row whose
+  PROVEN author is the judged row's signer: the index is keyed on `sub`,
+  which any registered key can write, so a candidate must carry the row's
+  `iss` and be signed by the row's own key or by a key the key records prove
+  to be of that `iss`; candidates are filtered before they are counted, and
+  the withdrawals are capped the same way (64, else the row waits). A
+  stranger's rows reach neither the cap nor Verify's equivocation reading. An
+  approval gets no view
+  (Verify 23.16.0 models no approval equivocation). **Behaviour change:** a
+  build row that stood with a peer at its slot is now refused.
 - **Three API items for Server (compile-time changes):**
   - `KeyConfers::Yes(GrantReading)` is now `KeyConfers::Yes(GrantReading,
     RowId)`: the second member is the owner's acceptance row, the `stands_on`
@@ -239,6 +252,38 @@ which 62.7.0 concluded, now concludes nothing.
   heads the row names. The door still admits the row; the reading concludes nothing. The
   leg reads the fold `grant_reading_of` already runs and adds no second one
   on the room axes (one batched fold at `self`).
+- **The holder's forward is IN (`HOLDER_MAY_FORWARD = true`), epoch axis
+  only.** An epoch grant concludes where its author is the minter, OR where
+  the author's voice holds a CONCLUDED grant of the same mint (community,
+  minter, epoch) that the forward names under `refs.also.cites`, and
+  `recipient_key` is a key of the author's own voice seated at the head the
+  grant names. Concluded means by the minter's arm or by this arm: chains are
+  allowed, every chain starts at a row the minter signed to that voice, and
+  the rule has no hop bound (the implementation follows 8 hops of cites, then
+  the reading waits; it never refuses). A forward is a row of the mint, so
+  `unreached` counts a minter's grant and a holder's forward to one key as
+  the same reach, and earlier epochs are in for a holder. A forward to another
+  voice's key, of a mint the voice holds no concluded grant of, or naming no
+  entitling grant, concludes nothing. Forwards CIRISServer wrote before this
+  release cite nothing and conclude nothing; the holder writes them again.
+  `content` and `stream` have no holder arm.
+- **The stream axis is judged for its signer speaking for the `owner` it
+  names; the binding of that owner to the stream is not yet readable.**
+  Nothing held names a stream's writer, so no reader may treat a concluding
+  stream grant as "this key holds stream X" keyed by the stream id alone.
+- **A signer that is not its voice's first key (`produce::key_grant_signed`).**
+  A grant is read in its own causal past, and `key_grant` cited only the
+  RECIPIENT's roster heads, so a grant signed by an added device or a second
+  room key did not conclude. `key_grant_signed(pen, signer_roster, ..)` also
+  cites the heads of the signer's own voice roster; `key_grant` is
+  `key_grant_signed` with none, and `forward_grant` takes the signer roster.
+  The node's own content-grant emitter cites its voice's heads where the
+  node is a device of a person, and nothing where it is its own identity.
+  An epoch grant now concludes only where its `community` is the id of the
+  room it is placed at. The two walks (`concluded_grants_to`, `unreached`)
+  skip and count (`unreadable_grant_rows`) a row whose reading fails other
+  than by waiting, and the holder's forward reads only the rows it cites
+  (visited set; past 8 hops the reading waits).
 - **A content grant in the table; one nullable column (V310).** The
   projection used to store any concluding row's wrap, first write winning, so
   a stranger's well-formed grant could occupy a recipient's slot with a junk
@@ -267,6 +312,22 @@ which 62.7.0 concluded, now concludes nothing.
   under `refs.also.cites`. A grant the node holds but the row does not cite
   entitles nothing. Built and witnessed under both settings, off until the
   owner rules.
+
+**A seat reading no longer waits on an occurrence row that cannot yet conclude.**
+The key lane admits an `identity:occurrence` row only when the identity it names
+authored it, and an occurrence whose own references are not all held (or that
+names a held object that is no row) is left out of the reading by itself: it is
+not yet a key of its roster, and the reading answers for every other key. A
+reading asked for that row by id still waits on it. An occurrence that cites
+held rows (a room-key placement) is read exactly as before. Witnesses on both
+backends in `tests/seat_lane_author.rs`.
+
+- Internal: the pre-v62 benchmarks are ported to the v62 line (`ingest_pipeline`,
+  `owner_of`, and the new `audience_read`). `bench.yml` gains two dispatch modes:
+  `smoke` (each named bench once) and `ab` (a before ref and this one built on one
+  runner and run in alternating rounds, read by `scripts/bench_ab.py`). The weekly
+  suite enables the `queue` feature its `queue` bench requires. The measured
+  before/after tables are in `BENCHMARKS-v62-port.md`.
 
 ## [62.7.0] - 2026-12-11
 

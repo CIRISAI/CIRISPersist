@@ -1811,6 +1811,8 @@ async fn the_holder_duty_follows_the_one_switch(dsn: &str) {
         .expect("D in the wrap set");
     let g = forward_grant(
         &b.pen,
+        // B signs with the first key of its voice: no signer roster to cite.
+        &[],
         &wrap.grant_to(),
         &entitling,
         &GrantAxis::Epoch {

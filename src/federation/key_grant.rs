@@ -1151,6 +1151,12 @@ where
 
 /// §14 — every content-axis wrap this node holds for one self/family blob
 /// except persist's own self-retention row, or `None`.
+///
+/// The set is what the table holds: a wrap with no `grant_row` (written before
+/// V310, or one no concluding row stands behind) is listed too. It is the
+/// earlier, edition-1 outbound shape, and it authorizes nothing on its own:
+/// a node reads a wrap it receives through its own slot provenance
+/// ([`crate::ask::content_grants::sealed_slot`]), never on the sender's say.
 pub async fn build_content_set<B>(
     backend: &B,
     at_rest_sha256: &[u8; 32],
