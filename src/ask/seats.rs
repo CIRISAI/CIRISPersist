@@ -754,9 +754,14 @@ where
     Ok((GatheredSet { set, over }, stalled))
 }
 
-/// v62.8.0 — `ids` without the rows no statement of which is proven
-/// ([`rows::Loaded::Unproven`]), except those in `asked` (a row asked for by
-/// id still waits by name).
+/// v62.8.0 — `ids` without the rows that are no row yet: those no statement
+/// of which is proven ([`rows::Loaded::Unproven`]), and those held only as a
+/// voice whose author has stated nothing here (`NoAuthorStatement`: a key's
+/// voice over a row it names another as the author of). Such a row is not
+/// part of the reading and is not followed, so a row it names that is not
+/// held does not make the reading wait. Those in `asked` stay (a row asked
+/// for by id still waits by name), and one a row of the reading names is
+/// gathered again by the closure over that row.
 async fn without_unproven<D>(
     dir: &D,
     ids: BTreeSet<RowId>,
@@ -771,6 +776,10 @@ where
             || !matches!(
                 rows::load_row(dir, &id).await?,
                 rows::Loaded::Unproven { .. }
+                    | rows::Loaded::NotPresentable {
+                        error: crate::present::PresentError::NoAuthorStatement,
+                        ..
+                    }
             )
         {
             out.insert(id);
@@ -807,6 +816,77 @@ where
         Ok(_) | Err(AskError::Waiting { .. }) => Ok(BTreeSet::new()),
         Err(e) => Err(e),
     }
+}
+
+/// v62.8.0 -- of `bindings` (owner bindings found about `node` by the `sub`
+/// index), the ones a SEAT reading over them leaves out: those with no proven
+/// voice of `node`, ONLY WHEN another binding of `node` concludes
+/// ([`owner_left_out`], the one rule). Where none concludes the set is empty
+/// and the reading waits (CIRISPersist#1327).
+///
+/// # Errors
+/// As [`owner_reading`].
+pub(crate) async fn owner_bindings_left_out<D>(
+    dir: &D,
+    node: &Key,
+    bindings: &[RowId],
+) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    owner_left_out(
+        dir,
+        node,
+        &Seed {
+            rows: bindings.to_vec(),
+            keys: vec![node.clone()],
+            owner_node: Some(node.clone()),
+            ..Seed::default()
+        },
+    )
+    .await
+}
+
+/// `bindings` minus [`owner_bindings_left_out`].
+///
+/// # Errors
+/// As [`owner_reading`].
+pub(crate) async fn owner_bindings_read<D>(
+    dir: &D,
+    node: &Key,
+    bindings: Vec<RowId>,
+) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let out = owner_bindings_left_out(dir, node, &bindings).await?;
+    Ok(bindings.into_iter().filter(|i| !out.contains(i)).collect())
+}
+
+/// [`presented_over`] leaving `left_out` out of the ids AND of the key lane
+/// (a binding of a party is also found by that party's key lane).
+///
+/// # Errors
+/// As [`presented_over`].
+pub(crate) async fn presented_over_leaving_out<D>(
+    dir: &D,
+    rows: Vec<RowId>,
+    keys: Vec<Key>,
+    left_out: BTreeSet<RowId>,
+) -> Result<Presented, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    present_for(
+        dir,
+        &Seed {
+            rows,
+            keys,
+            left_out: Some(left_out),
+            ..Seed::default()
+        },
+    )
+    .await
 }
 
 /// v62.8.0 -- **an owner binding changes a node's standing only with the
@@ -3510,15 +3590,7 @@ where
     // v62.8.0 — the callers find these rows by an index (`sub`, family): a
     // row no statement of which is proven is no voice and is not part of the
     // reading, and does not make it wait.
-    let mut bindings_proven: Vec<RowId> = Vec::with_capacity(bindings.len());
-    for id in bindings {
-        if !matches!(
-            rows::load_row(dir, id).await?,
-            rows::Loaded::Unproven { .. }
-        ) {
-            bindings_proven.push(*id);
-        }
-    }
+    let bindings_proven = rows::drop_unproven(dir, bindings.iter().copied()).await?;
     let bindings: &[RowId] = &bindings_proven;
     let seed = Seed {
         rows: bindings.to_vec(),

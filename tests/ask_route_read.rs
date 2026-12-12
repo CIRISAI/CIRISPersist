@@ -501,29 +501,36 @@ async fn an_occurrence_revocation_of_the_node_key_is_named() {
 /// A re-bind row of the seat is held: named, not answered `Pinned`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rebind_of_the_seat_is_named() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let (key, _, at) = seat();
-    let p = map(vec![
-        ("asserted_at", Value::Uint(u64::try_from(at).unwrap() + 1)),
-        ("author", t(IDENT)),
-    ]);
-    let r = put(
-        d.as_ref(),
-        &sign(
-            0x11,
-            IDENT,
-            &key,
-            "scores",
-            "transport:canonical_rebind",
-            &p,
-        ),
-    )
+    // The row of this fixture is written at the store, below the door, by a
+    // key with no provable identity: it is read as stored (62.8.0 reads a row
+    // from its proven statements; `tests/voice_of_issuer.rs` witnesses that
+    // rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let (key, _, at) = seat();
+        let p = map(vec![
+            ("asserted_at", Value::Uint(u64::try_from(at).unwrap() + 1)),
+            ("author", t(IDENT)),
+        ]);
+        let r = put(
+            d.as_ref(),
+            &sign(
+                0x11,
+                IDENT,
+                &key,
+                "scores",
+                "transport:canonical_rebind",
+                &p,
+            ),
+        )
+        .await;
+        match route_of_node(d.as_ref(), &key, at, None).await {
+            Err(RouteReadError::Undecided { row, .. }) => assert_eq!(row, Some(r)),
+            other => panic!("expected Undecided naming the re-bind, got {other:?}"),
+        }
+    })
     .await;
-    match route_of_node(d.as_ref(), &key, at, None).await {
-        Err(RouteReadError::Undecided { row, .. }) => assert_eq!(row, Some(r)),
-        other => panic!("expected Undecided naming the re-bind, got {other:?}"),
-    }
 }
 
 /// A second bundle of the lineage, stored as a voice (store-level write; the

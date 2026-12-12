@@ -80,17 +80,17 @@ jobs:
       - name: cargo test (the named files, one at a time)
         run: |
           set +e
-          TESTS="seat_lane_author person_rows_voice owner_binding_stranger ask_addressed_half_voiced ask_people_count ask_addressed_occurrence"
+          TESTS="ask_capacity_consent ask_claims owner_binding_stranger ask_people_count"
           A=""
           for t in $TESTS; do A="$A --test $t"; done
-          cargo test --features sqlite,postgres,test-anchor $A --no-run 2>&1 | tail -3
+          cargo test --features sqlite,postgres,test-anchor,scrub $A --no-run 2>&1 | tail -3
           # An allocation past this fails with its size named, not a kill.
           ulimit -v 12000000
           export RUST_BACKTRACE=1
           fails=""
           for t in $TESTS; do
             echo "=== $t"
-            timeout 900 cargo test --features sqlite,postgres,test-anchor --test "$t" \
+            timeout 900 cargo test --features sqlite,postgres,test-anchor,scrub --test "$t" \
               -- --nocapture --test-threads=2 > "t-$t.log" 2>&1
             rc=$?
             echo "=== $t rc=$rc"
@@ -108,7 +108,7 @@ jobs:
           set +e
           ulimit -v 12000000
           export RUST_BACKTRACE=1
-          RUST_MIN_STACK=67108864 timeout 1500 cargo test --features sqlite,postgres,test-anchor --lib \
+          RUST_MIN_STACK=67108864 timeout 1500 cargo test --features sqlite,postgres,test-anchor,scrub --lib \
             -- store:: ast_gate_parity federation::directory_double federation::edition2:: ask:: \
             --test-threads=2 > lib.log 2>&1
           rc=$?
