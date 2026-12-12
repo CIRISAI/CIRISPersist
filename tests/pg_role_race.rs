@@ -2,7 +2,15 @@
 //! same moment must both succeed. The reader role V300 grants to is
 //! cluster-global; a concurrent `CREATE ROLE` fails on the catalog's unique
 //! index (23505), which V300's own guard does not absorb. The runner ensures
-//! the role first (`store::postgres::ensure_reader_role`). Postgres only.
+//! the role first, while V300 is unapplied in the database
+//! (`store::postgres::ensure_cluster_role`). Postgres only.
+//!
+//! Two witnesses. `eight_connections_create_one_role_at_once` races
+//! `ensure_cluster_role` on a role name unique to the run, so the CREATE path
+//! really runs: WITHOUT the `unique_violation` arm it fails intermittently
+//! (mutation note: delete that arm and rerun it a few times). The eight
+//! database test asserts every phase of an UNAPPLIED database ensured the
+//! role, and that a database with V300 applied does not ensure it again.
 
 #![cfg(all(feature = "sqlite", feature = "postgres"))]
 
@@ -32,7 +40,60 @@ async fn node(dsn: String) {
 }
 
 #[test]
-fn eight_fresh_databases_migrate_at_once_against_one_cluster() {
+fn eight_connections_create_one_role_at_once() {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(8)
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(async {
+                    let Some((_, base, name)) = fresh_pg::fresh_pg().await else {
+                        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                        return;
+                    };
+                    let role = format!("race_{}", uuid::Uuid::new_v4().simple());
+                    let mut tasks = Vec::new();
+                    for _ in 0..8 {
+                        let (base, role) = (base.clone(), role.clone());
+                        tasks.push(tokio::spawn(async move {
+                            let (client, conn) =
+                                tokio_postgres::connect(&base, tokio_postgres::NoTls)
+                                    .await
+                                    .expect("connect");
+                            tokio::spawn(conn);
+                            ciris_persist::store::postgres::ensure_cluster_role(&client, &role)
+                                .await
+                        }));
+                    }
+                    for t in tasks {
+                        t.await
+                            .expect("a task")
+                            .unwrap_or_else(|e| panic!("every racer ensures the role: {e}"));
+                    }
+                    let (client, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
+                        .await
+                        .expect("connect");
+                    tokio::spawn(conn);
+                    let n: i64 = client
+                        .query_one("SELECT count(*) FROM pg_roles WHERE rolname = $1", &[&role])
+                        .await
+                        .expect("count")
+                        .get(0);
+                    assert_eq!(n, 1, "the role exists once");
+                    let _ = client.batch_execute(&format!("DROP ROLE {role}")).await;
+                    fresh_pg::drop_pg(&base, &name).await;
+                });
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
+#[test]
+fn eight_fresh_databases_migrate_at_once_and_an_applied_one_does_not_ensure() {
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(|| {
@@ -60,11 +121,29 @@ fn eight_fresh_databases_migrate_at_once_against_one_cluster() {
                     for t in tasks {
                         t.await.expect("a node's task");
                     }
-                    // Every migration phase ensured the role before its runner.
+                    assert!(
+                        ciris_persist::store::postgres::migration_role_ensures() - ensured >= 8,
+                        "each unapplied database ensured the role first"
+                    );
+                    assert!(
+                        ciris_persist::store::postgres::migration_phases_entered() - phases >= 8
+                    );
+                    // The same database again, under another DSN string (so the
+                    // once-per-process guard does not skip the phase): V300 is
+                    // applied, so the ensure is not attempted.
+                    let (dsn, _, _) = &dbs[0];
+                    let ensured = ciris_persist::store::postgres::migration_role_ensures();
+                    let phases = ciris_persist::store::postgres::migration_phases_entered();
+                    node(format!("{dsn}?application_name=again")).await;
+                    assert_eq!(
+                        ciris_persist::store::postgres::migration_phases_entered() - phases,
+                        1,
+                        "the second construction ran a migration phase"
+                    );
                     assert_eq!(
                         ciris_persist::store::postgres::migration_role_ensures() - ensured,
-                        ciris_persist::store::postgres::migration_phases_entered() - phases,
-                        "each phase ensures the reader role first"
+                        0,
+                        "V300 applied: the ensure is not attempted"
                     );
                     for (_, base, name) in &dbs {
                         fresh_pg::drop_pg(base, name).await;

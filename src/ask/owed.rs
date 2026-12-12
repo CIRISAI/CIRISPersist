@@ -30,11 +30,12 @@
 //! the key for, so a later device never claims a duty it cannot sign.
 //!
 //! v62.8.0 adds the epoch key grant: a minter's grant a room member lacks
-//! (`key_grants::unreached`), and a key of the person that HOLDS a mint
-//! owing it to the person's own later keys.
+//! (the mint's reach over the room's wrap set), and a key of the person that
+//! HOLDS a mint owing it to the person's own later keys.
 //!
 //! v62.8.0 also adds the room seat (a COUNT of room keys against devices,
-//! per voice the caller passes) and the self content re-wrap.
+//! per voice the caller passes). The self content re-wrap is not listed here:
+//! the content grant walk covers it.
 //! The Constitution's rule belongs in the Kernel as a law; this read is its
 //! composition over persist's reads until then, behind one function.
 
@@ -158,6 +159,11 @@ pub struct OwedReading {
     /// Rows a reading waited on: duties that rest on them are not listed
     /// yet. Never a "nothing owed" while a row is missing.
     pub waiting: Vec<RowId>,
+    /// Rows or rooms the Kernel could not judge (rivals, undecided, ...):
+    /// `(subject, reason token)`. The read went on without them, so the
+    /// duties that rest on them are not listed; only a STORAGE failure fails
+    /// the call.
+    pub failed: Vec<(String, String)>,
 }
 
 /// v62.7.0 — **what `person` owes**, and what the caller's own `voices`
@@ -188,6 +194,17 @@ where
     Ok(out)
 }
 
+/// A per-row or per-room judgement error is recorded, not raised; a STORAGE
+/// failure still fails the call.
+fn soft(out: &mut OwedReading, what: &str, e: AskError) -> Result<(), PersonError> {
+    if key_grants::is_storage_failure(&e) {
+        return Err(e.into());
+    }
+    out.failed
+        .push((what.to_owned(), key_grants::failure_token(&e).to_owned()));
+    Ok(())
+}
+
 /// The person's live devices, or the rows the reading waits on.
 async fn live_devices<D>(
     dir: &D,
@@ -208,7 +225,10 @@ where
                 .extend(not_presentable.into_iter().map(|(i, _)| i));
             Ok(None)
         }
-        Err(e) => Err(e.into()),
+        Err(e) => {
+            soft(out, &format!("devices:{person}"), e)?;
+            Ok(None)
+        }
     }
 }
 
@@ -304,7 +324,7 @@ where
     match seats::person_keys(dir, person).await {
         Ok(k) => authors.extend(k),
         Err(AskError::Waiting { lacks, .. }) => out.waiting.extend(lacks),
-        Err(e) => return Err(e.into()),
+        Err(e) => soft(out, &format!("keys:{person}"), e)?,
     }
     for author in &authors {
         for id in dir
@@ -405,7 +425,10 @@ impl Wraps {
                         None
                     }
                     Err(AskError::NoRoom) => None,
-                    Err(e) => return Err(e.into()),
+                    Err(e) => {
+                        soft(out, community, e)?;
+                        None
+                    }
                 },
             };
             self.0.insert(community.to_owned(), got);
@@ -430,8 +453,16 @@ where
     let Some(wrap) = wraps.of(dir, community, out).await?.cloned() else {
         return Ok(None);
     };
-    let r = key_grants::unreached_among(dir, community, minter, epoch, wrap.clone()).await?;
+    let r = match key_grants::unreached_among(dir, community, minter, epoch, wrap.clone()).await {
+        Ok(r) => r,
+        Err(e) => {
+            soft(out, community, e)?;
+            return Ok(None);
+        }
+    };
     out.waiting.extend(r.waiting.iter().copied());
+    out.failed
+        .extend(r.failed.iter().map(|(id, t)| (id.hex(), (*t).to_owned())));
     Ok(Some((r, wrap)))
 }
 
@@ -441,6 +472,10 @@ where
 /// key whose voice already holds it through another key (a member's new
 /// device), never a new member ("and no earlier epoch's"). A key whose grant
 /// waits is not owed.
+///
+/// "Current" is the highest epoch among the grant rows this node HOLDS: on a
+/// partial sync an older epoch may be listed to a new member until the newer
+/// one arrives (current as this node holds it).
 async fn epoch_grants<D>(
     dir: &D,
     person: &Key,
@@ -460,7 +495,7 @@ where
     match seats::person_keys(dir, person).await {
         Ok(k) => signs_for.extend(k.into_iter().map(|k| (k, person.clone()))),
         Err(AskError::Waiting { lacks, .. }) => out.waiting.extend(lacks),
-        Err(e) => return Err(e.into()),
+        Err(e) => soft(out, &format!("keys:{person}"), e)?,
     }
     signs_for.extend(voices.iter().map(|v| (v.clone(), v.clone())));
     let mut minted: BTreeMap<(String, Key, u64), Key> = BTreeMap::new();
@@ -539,15 +574,21 @@ where
     let mut holders: BTreeSet<Key> = voices.iter().cloned().collect();
     holders.insert(person.clone());
     for voice in &holders {
-        let (grants, waited) = match key_grants::concluded_grants_to_waiting(dir, voice).await {
+        let got = match key_grants::concluded_grants_to_waiting(dir, voice).await {
             Ok(g) => g,
             Err(AskError::Waiting { lacks, .. }) => {
                 out.waiting.extend(lacks);
                 continue;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                soft(out, &format!("grants:{voice}"), e)?;
+                continue;
+            }
         };
-        out.waiting.extend(waited);
+        out.waiting.extend(got.waiting);
+        out.failed
+            .extend(got.failed.iter().map(|(id, t)| (id.hex(), (*t).to_owned())));
+        let grants = got.held;
         let mut held: BTreeMap<(String, Key, u64), Vec<(RowId, Key)>> = BTreeMap::new();
         for (row, held_by) in grants {
             let Loaded::Row(r) = rows::load_row(dir, &row).await? else {
@@ -576,6 +617,11 @@ where
                 .filter(|(_, k)| live.contains(k))
                 .map(|(row, _)| *row)
                 .collect();
+            // No live key of the voice holds the grant: a duty no key can
+            // sign is not listed (as the minter's path lists none).
+            if cites.is_empty() {
+                continue;
+            }
             for w in r.unreached.into_iter().filter(|w| w.voice == *voice) {
                 out.owed.push(Owed {
                     act: OwedAct::EpochGrant {

@@ -188,45 +188,76 @@ pub async fn concluded_grants_to<D>(dir: &D, voice: &Key) -> Result<Vec<(RowId, 
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(concluded_grants_to_waiting(dir, voice).await?.0)
+    Ok(concluded_grants_to_waiting(dir, voice).await?.held)
 }
 
-/// [`concluded_grants_to`], and the rows whose reading waits (v62.8.0): a
-/// grant that waits is not yet a grant, and is not absent either.
+/// What [`concluded_grants_to_waiting`] found (v62.8.0).
+#[derive(Clone, Debug, Default)]
+pub struct GrantsHeld {
+    /// The concluding grants, `(row, the key the wrap is made to)`.
+    pub held: Vec<(RowId, Key)>,
+    /// Rows whose reading waits: not yet a grant, and not absent either.
+    pub waiting: Vec<RowId>,
+    /// Rows the Kernel could not judge (rivals, undecided, ...), with a
+    /// token: the fold went on without them.
+    pub failed: Vec<(RowId, &'static str)>,
+}
+
+/// The token a per-row judgement error is reported under.
+#[must_use]
+pub fn failure_token(e: &AskError) -> &'static str {
+    match e {
+        AskError::Rivals(_) => "rivals",
+        AskError::Undecided { .. } | AskError::UndecidedAt { .. } => "undecided",
+        AskError::Present { .. } => "present",
+        AskError::NoRoom => "no_room",
+        AskError::Law(_) => "law",
+        _ => "error",
+    }
+}
+
+/// Whether the error is a STORAGE failure (the directory or the row gather)
+/// rather than a judgement about one row or room.
+#[must_use]
+pub fn is_storage_failure(e: &AskError) -> bool {
+    matches!(e, AskError::Directory(_) | AskError::Gather(_))
+}
+
+/// [`concluded_grants_to`], and the rows whose reading waits or fails
+/// (v62.8.0): a grant that waits is not yet a grant, and is not absent
+/// either. Only a storage failure is an error.
 ///
 /// # Errors
-/// As [`concluded_grants_to`].
-pub async fn concluded_grants_to_waiting<D>(
-    dir: &D,
-    voice: &Key,
-) -> Result<(Vec<(RowId, Key)>, Vec<RowId>), AskError>
+/// A row read, or a storage failure.
+pub async fn concluded_grants_to_waiting<D>(dir: &D, voice: &Key) -> Result<GrantsHeld, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
+    let mut out = GrantsHeld::default();
     let Some(family) = grant_family() else {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(out);
     };
-    let mut out = Vec::new();
-    let mut waiting = Vec::new();
     for id in rows::rows_about_in_family(dir, family, voice).await? {
         let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
             continue;
         };
         match grant_reading_of(dir, &p).await {
-            Ok(GrantReading::Concludes { key, .. }) => out.push((id, key)),
+            Ok(GrantReading::Concludes { key, .. }) => out.held.push((id, key)),
             Ok(_) => {}
             Err(AskError::Waiting {
                 lacks,
                 not_presentable,
             }) => {
-                waiting.push(id);
-                waiting.extend(lacks);
-                waiting.extend(not_presentable.into_iter().map(|(i, _)| i));
+                out.waiting.push(id);
+                out.waiting.extend(lacks);
+                out.waiting
+                    .extend(not_presentable.into_iter().map(|(i, _)| i));
             }
-            Err(e) => return Err(e),
+            Err(e) if is_storage_failure(&e) => return Err(e),
+            Err(e) => out.failed.push((id, failure_token(&e))),
         }
     }
-    Ok((out, waiting))
+    Ok(out)
 }
 
 /// **The keys a mint has not reached** (CC 4.4.3.22: a mint reached key K
@@ -272,6 +303,9 @@ pub struct MintReading {
     pub pending: Vec<seats::WrapTo>,
     /// The rows those readings wait on.
     pub waiting: Vec<RowId>,
+    /// Grant rows the Kernel could not judge (rivals, undecided, ...): their
+    /// keys are neither reached nor owed.
+    pub failed: Vec<(RowId, &'static str)>,
 }
 
 /// v62.8.0 — [`unreached`] over a wrap set the caller already folded (one
@@ -299,6 +333,7 @@ where
     let mut reached: std::collections::BTreeSet<Key> = std::collections::BTreeSet::new();
     let mut pending_keys: std::collections::BTreeSet<Key> = std::collections::BTreeSet::new();
     let mut waiting = Vec::new();
+    let mut failed = Vec::new();
     for id in rows::rows_at_address(dir, family, &address).await? {
         let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
             continue;
@@ -328,7 +363,13 @@ where
                     pending_keys.insert(k.to_owned());
                 }
             }
-            Err(e) => return Err(e),
+            Err(e) if is_storage_failure(&e) => return Err(e),
+            Err(e) => {
+                failed.push((id, failure_token(&e)));
+                if let Some(k) = text_of(payload, "recipient_key") {
+                    pending_keys.insert(k.to_owned());
+                }
+            }
         }
     }
     let (mut unreached, mut pending) = (Vec::new(), Vec::new());
@@ -346,5 +387,6 @@ where
         unreached,
         pending,
         waiting,
+        failed,
     })
 }
