@@ -538,6 +538,12 @@ reading does, and is listed once the row is held. The same rule gates an owned n
 the node's voice. Other families are listed as before. Witnesses on both
 backends in `tests/person_rows_voice.rs`.
 
+**`person_rows` lists a row by its proven statements.** `PersonRow.statements`
+carries the id of every held statement that is a voice of its `iss`; a held
+statement that is not is left out, and a row none of whose statements is
+proven is not listed. Witnessed on both backends in
+`tests/voice_of_issuer.rs` (`p_listing_proven`).
+
 - Internal: the pre-v62 benchmarks are ported to the v62 line (`ingest_pipeline`,
   `owner_of`, and the new `audience_read`). `bench.yml` gains two dispatch modes:
   `smoke` (each named bench once) and `ab` (a before ref and this one built on one

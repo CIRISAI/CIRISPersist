@@ -245,7 +245,8 @@ pub struct PersonWork {
 pub struct PersonRow {
     /// The row id (the cursor is this).
     pub row: RowId,
-    /// Every held statement id of the row.
+    /// The id of every held statement of the row that is a voice of its
+    /// `iss` (v62.8.0: an unproven statement is not listed).
     pub statements: Vec<[u8; 32]>,
     /// The serving class of the row's family ([`FEED_CLASSES`]).
     pub class: FeedClass,
@@ -434,16 +435,27 @@ where
     let mut rows = Vec::with_capacity(ids.len());
     let mut total = 0usize;
     let mut cut = false;
+    let proofs = rows::proof_state(dir).await;
     for id in ids {
         let held = dir.edition2_voices(&id).await?;
         rd.work.store_reads += 1;
         let mut statements = Vec::new();
         let mut class = FeedClass::Rest;
         for b in &held {
-            if let Ok(item) = feed_item(b) {
-                statements.push(item.statement_id);
-                class = item.class;
+            let Ok(item) = feed_item(b) else { continue };
+            // v62.8.0 — a row is listed by its PROVEN statements: a held
+            // statement that is no voice of its `iss` is not served, whatever
+            // else the row holds.
+            if let Ok(v) = rows::decode_statement(b) {
+                if !crate::ask::voice_gate::is_proven(dir, proofs.as_deref(), &v).await? {
+                    continue;
+                }
             }
+            statements.push(item.statement_id);
+            class = item.class;
+        }
+        if statements.is_empty() {
+            continue;
         }
         // ascending statement id, whatever order the backend returns
         statements.sort_unstable();

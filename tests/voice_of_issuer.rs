@@ -891,6 +891,85 @@ async fn p_a_foreign_voice_is_not_in_the_row(dsn: &str) {
     }
 }
 
+/// The person listing serves a row by its proven statements. A binding held
+/// with the owner's and the node's voice and one statement of another key
+/// under the node's `iss` is listed with the two; a binding "by U" that only
+/// another key signed under U's `iss`, with the node's own voice beside it, is
+/// listed without that statement.
+async fn p_the_listing_serves_proven_statements(dsn: &str) {
+    use ciris_persist::ask::reads::feed_item;
+    fn sid(st: &[u8]) -> [u8; 32] {
+        feed_item(st).expect("feed item").statement_id
+    }
+    let u = person(dsn).await;
+    let n = person(dsn).await;
+    let n2 = person(dsn).await;
+    let x = person(dsn).await;
+    let peer = person(dsn).await;
+    let store = n.engine.clone();
+    for p in [&u, &n, &n2, &x, &peer] {
+        put(&store, &p.record).await;
+    }
+    let scope = ["infra:serve".to_owned()];
+    // The held binding of N: U's voice, N's voice, and X's under N's `iss`.
+    let d =
+        owner_binding(&u.pen, &n.pen.iss, &scope, &BindingScope::Federation, 500).expect("binding");
+    let by_u = sign(&u, &d).await;
+    let by_n = sign(&n, &further_voice(&by_u, &n.pen).expect("voice")).await;
+    let foreign = sign(
+        &x,
+        &further_voice(&by_u, &as_issuer(&x, &n.pen.iss)).expect("voice"),
+    )
+    .await;
+    let real = put(&store, &by_u).await;
+    put(&store, &by_n).await;
+    put_foreign("p listing: a foreign voice", backend(dsn), &store, &foreign).await;
+    // A binding of N2 "by U": X's statement under U's `iss`, then N2's own.
+    let d2 = owner_binding(
+        &as_issuer(&x, &u.pen.iss),
+        &n2.pen.iss,
+        &scope,
+        &BindingScope::Federation,
+        600,
+    )
+    .expect("binding");
+    let forged = sign(&x, &d2).await;
+    let by_n2 = sign(&n2, &further_voice(&forged, &n2.pen).expect("voice")).await;
+    put_foreign("p listing: a forged issuer", backend(dsn), &store, &forged).await;
+    let half = RowId::of_statement(&forged).expect("row id");
+    put_foreign("p listing: the node's voice", backend(dsn), &store, &by_n2).await;
+
+    let mut want = vec![sid(&by_u), sid(&by_n)];
+    want.sort_unstable();
+    let mut own_lists_it = false;
+    for (label, to) in [("the person", &u.pen.iss), ("another peer", &peer.pen.iss)] {
+        let page = store
+            .person_rows(&u.pen.iss, to, 256, None)
+            .await
+            .expect("person_rows");
+        println!("P listing [{}] to {label}: {:?}", backend(dsn), page.rows);
+        for r in &page.rows {
+            assert!(
+                !r.statements.contains(&sid(&foreign)) && !r.statements.contains(&sid(&forged)),
+                "to {label}: an unproven statement is listed: {r:?}"
+            );
+            assert!(!r.statements.is_empty(), "to {label}: an empty row: {r:?}");
+            if r.row == real {
+                assert_eq!(r.statements, want, "to {label}: the two voices");
+                own_lists_it |= label == "the person";
+            }
+            if r.row == half {
+                assert_eq!(
+                    r.statements,
+                    vec![sid(&by_n2)],
+                    "to {label}: the node's voice only"
+                );
+            }
+        }
+    }
+    assert!(own_lists_it, "the person is listed its own binding");
+}
+
 /// Carrying is not reading: node R holds a device-signed row and NOT the
 /// device's occurrence; a peer asks R for the row and is sent the bytes as at
 /// 62.7.0, R's own readings do not see the row, and the peer, which holds the
@@ -1542,6 +1621,7 @@ both_ignored!(e_strangers_half_voiced_binding, e_stranger);
 both!(f_consent_refs, f_consent);
 both!(p_device_row_waits, p_device_row_waits_for_its_occurrence);
 both!(p_foreign_voice, p_a_foreign_voice_is_not_in_the_row);
+both!(p_listing_proven, p_the_listing_serves_proven_statements);
 
 mod p_relay_carries {
     use super::*;
