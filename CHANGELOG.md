@@ -99,6 +99,32 @@ answers why a row does not read: each held statement, proven or what its
 proof waits on. **Compile-time change for hosts: `ask::rows::Loaded`
 gains the variant `Unproven`, and `ask::rows::RowSet` the field `unproven`.**
 
+What a node holds for a row to read there: the key record of every signer,
+covering the instant the statement is stamped at (a key speaks from its
+record's `asserted_at`; a `node` or `agent` record ends a year after it); and,
+for a device or room key that signs under its person's `iss`, an
+`identity:occurrence` of that key in the person's voice dated at or before the
+statement (CC 5.4.6: placing occurrences where a person's rows go is the
+owner's duty; `ask::occurrence_plan::plan_occurrences` drafts them). A
+statement that lacks one of these stays stored and reads from the first read
+after it arrives; nothing is refused or dropped for it. A `key:record` that
+lands after the occurrence it completes starts the content re-grant for the
+identity it speaks for (`content_grants::cohort_touched`), as the occurrence
+row does.
+
+The doors that CARRY a held row to a peer load it as stored, as at 62.7.0
+(`ask::rows::load_row_as_stored`: `disclosures::statement_for_peer`, the served
+row of a disclosure fetch, the placement of a served row, the hello gather): a
+relay that cannot prove a signer still serves the row to a peer admitted to it,
+and concludes nothing from it itself. Witness: `p_relay_carries` in
+`tests/voice_of_issuer.rs`, with the forged-issuer cases a to f, on both
+backends.
+
+`ask::voice_gate::fixture_voices_as_stored` (`#[doc(hidden)]`) is a test
+seam: the task run under it reads statements as stored. Persist's own
+store-level fixtures that write rows no door admits run under it; a host has
+no use for it.
+
 **What a person owes, the remaining kinds (CIRISServer#985).** `owed_by`
 (62.7.0) gains the kinds of duty its header named as "not yet here".
 
@@ -422,13 +448,26 @@ The key lane admits an `identity:occurrence` row only when the identity it names
 authored it. An occurrence that is not in its identity's own voice and whose
 references are not all held (or that names a held object that is no row) is
 left out of the reading by itself, and the reading answers for every other key;
-a reading asked for that row by id still waits on it. An occurrence in its
-identity's own voice whose references are not all held makes the reading wait,
-as before, and `owed_by` names what it lacks. A key revocation or an eviction
+a reading asked for that row by id still waits on it. An occurrence in the
+own voice of an identity the reading was asked about, whose references are not
+all held, makes that reading wait, as before, and `owed_by` names what it
+lacks; the same row in a reading asked about other keys is left out alone (an
+identity that names another's key as its occurrence key does not make the
+other's readings wait). A row a selector found that no statement proves is not
+followed: a row it names that is not held does not make the reading wait. A key revocation or an eviction
 whose signer stands outside the roster read and whose references are not all
 held is left out alone; one signed inside the roster still waits. An occurrence
 that cites held rows (a room-key placement) is read exactly as before.
 Witnesses on both backends in `tests/seat_lane_author.rs`.
+
+**An owner reading leaves out a binding the node never voiced, where another
+concludes.** A binding of a node that holds no proven voice of the node is left
+out of that node's owner reading when another binding of the node concludes in
+the same read (`ask::seats::owner_left_out`; what concludes is decided with the
+candidates removed). Where none concludes the reading waits as before
+(CIRISPersist#1327): a half-voiced binding of a node with no owner yet still
+makes `owner_of` wait. Witnesses on both backends in
+`tests/owner_binding_stranger.rs`.
 
 **`person_rows` lists an occurrence only under its identity's own voice.** An
 `identity:occurrence` row was listed for a person when one of its members the
@@ -438,9 +477,10 @@ states the identity as its issuer and its signing key is proven a key of that
 issuer by the door's own reading (`admit::recheck`, Verify's key-of-issuer
 rule): the identity's own key, or the occurrence key of an occurrence of the
 same identity already so proven (a fixpoint over the identity's own held rows,
-`ask::person::voiced_rows`, no seat reading). A statement that waits only on
-rows it names still proves its voice, so an occurrence that has not yet
-concluded stays listed. The same rule gates an owned node's own route row under
+`ask::person::voiced_rows`, no seat reading). An occurrence whose references
+are all held is listed whether or not it has concluded; one in the identity's
+own voice that names an unheld row makes the list wait on that row, as the seat
+reading does, and is listed once the row is held. The same rule gates an owned node's own route row under
 the node's voice. Other families are listed as before. Witnesses on both
 backends in `tests/person_rows_voice.rs`.
 

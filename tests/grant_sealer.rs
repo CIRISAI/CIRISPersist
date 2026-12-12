@@ -340,7 +340,10 @@ async fn content_self(dsn: &str) {
             let id = RowId::of_statement(&st).unwrap();
             assert_eq!(
                 gr(dir.as_ref(), &id).await.expect("reading"),
-                GrantReading::NotSealer,
+                // The held key records disprove the kid under that `iss`
+                // (`kid_not_of_iss`): the forged row is not presented, so
+                // there is no grant to read. (Before: `NotSealer`.)
+                GrantReading::NotAGrant,
                 "another key under the owner's `iss`"
             );
             assert_eq!(slot(store, &[11u8; 32], &dev.pen.iss).await, None);
