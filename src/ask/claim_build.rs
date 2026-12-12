@@ -10,21 +10,17 @@
 //!
 //! WHICH OCCURRENCE ROW. The spec: "A trace also names its signer's
 //! occurrence row under the also role `cites`, so the build the agent ran is
-//! in the trace's causal past" (CC 3.3.6, "A trace names its owner"), and
-//! "a reader takes the build from the signer's occurrence row in the claim's
-//! causal past ([CC 2.4.1.1]), never from a version string the claim's
-//! producer asserts". So the row is found in the claim's causal past
-//! ([`crate::ask::rows::past`]): a row of the family `identity:occurrence`
-//! whose `sub` is a key that signed the claim, and that no other such row in
-//! that past supersedes ("An occurrence whose build changes supersedes its
-//! row before it signs again, so the occurrence row in a claim's causal past
-//! names the build its signer ran"). The text names no other way to find it:
-//! a claim whose past holds none names no build. No payload member of the
-//! claim is read.
+//! in the trace's causal past" (CC 3.3.6), and "a reader takes the build from
+//! the signer's occurrence row in the claim's causal past, never from a
+//! version string the claim's producer asserts". The rows are the ones the
+//! claim cites under `refs.also.cites` that are `identity:occurrence` rows
+//! of a key that signed it, an addressed one (`for_key_id`) left out. A
+//! reader never searches by key: "A claim that names no occurrence names no
+//! build". No payload member of the claim is read.
 //!
 //! WHAT THE TEXT LEAVES, kept and not decided here:
-//! - an occurrence row that is not superseded, more than once, in the past:
-//!   [`ClaimBuild::Ambiguous`] (the text says "the occurrence row", one);
+//! - several cited occurrence rows (a fork): one build among them is one
+//!   answer; different builds are [`ClaimBuild::Forked`], never a pick;
 //! - one of `build_manifest_hash` and the cited build row present without the
 //!   other: [`ClaimBuild::Unnamed`] ("A row with both members absent names no
 //!   build", and it "counts ... only where" the hash equals, so a half names
@@ -67,10 +63,10 @@ pub enum ClaimBuild {
         /// The rows waited on.
         lacks: Vec<RowId>,
     },
-    /// Two or more of the signer's occurrence rows in the claim's causal past
-    /// that none supersedes. The text speaks of "the occurrence row".
-    Ambiguous {
-        /// The rows.
+    /// The claim cites several occurrence rows of its signer that name
+    /// different builds (a fork): never a pass, and never a pick of one.
+    Forked {
+        /// The cited occurrence rows.
         occurrences: Vec<RowId>,
     },
     /// The occurrence row names one of the build members and not the other,
@@ -151,33 +147,6 @@ where
     Ok(set)
 }
 
-/// The signer's occurrence rows in `past` that none in `past` supersedes.
-async fn occurrence_tips<D>(
-    dir: &D,
-    past: &BTreeSet<RowId>,
-    signers: &BTreeSet<String>,
-) -> Result<Vec<RowId>, RootError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let ids: Vec<RowId> = past.iter().copied().collect();
-    let heads = rows::heads(dir, &ids).await?;
-    let ours: Vec<RowId> = heads
-        .iter()
-        .filter(|(_, h)| h.family == OCCURRENCE_FAMILY && signers.contains(&h.sub))
-        .map(|(i, _)| *i)
-        .collect();
-    let superseded: BTreeSet<RowId> = ours
-        .iter()
-        .filter_map(|i| heads.get(i))
-        .flat_map(|h| h.targets.iter().copied())
-        .collect();
-    Ok(ours
-        .into_iter()
-        .filter(|i| !superseded.contains(i))
-        .collect())
-}
-
 /// **What build did the signer of `claim` run?** See [`ClaimBuild`].
 ///
 /// The occurrence row is found in the claim's causal past, and the build row
@@ -199,18 +168,88 @@ pub async fn build_of_claim<D>(dir: &D, claim: &RowId) -> Result<ClaimBuild, Roo
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let Some(head) = rows::heads(dir, &[*claim]).await?.remove(claim) else {
+    let Loaded::Row(c) = rows::load_row(dir, claim).await? else {
         return Ok(ClaimBuild::Waiting {
             lacks: vec![*claim],
         });
     };
-    let past = past_within(dir, &BTreeSet::from([*claim])).await?;
-    let tips = occurrence_tips(dir, &past, &head.keys).await?;
-    let occurrence = match tips.as_slice() {
-        [] => return Ok(ClaimBuild::NoBuild),
-        [one] => *one,
-        _ => return Ok(ClaimBuild::Ambiguous { occurrences: tips }),
+    let signers: BTreeSet<String> = rows::heads(dir, &[*claim])
+        .await?
+        .remove(claim)
+        .map(|h| h.keys.clone())
+        .unwrap_or_default();
+    let cited: Vec<RowId> = c
+        .refs
+        .iter()
+        .filter(|n| n.role == CITES)
+        .map(|n| n.row)
+        .collect();
+    let heads = rows::heads(dir, &cited).await?;
+    let mut mine: Vec<RowId> = Vec::new();
+    for id in &cited {
+        let Some(h) = heads.get(id) else { continue };
+        if h.family != OCCURRENCE_FAMILY || !signers.contains(&h.sub) {
+            continue;
+        }
+        // An addressed occurrence (`for_key_id`) is not the signer's own.
+        if let Loaded::Row(o) = rows::load_row(dir, id).await? {
+            if o.payload
+                .as_ref()
+                .is_some_and(|p| p.get_text("for_key_id").is_some())
+            {
+                continue;
+            }
+        }
+        if !mine.contains(id) {
+            mine.push(*id);
+        }
+    }
+    let mut answers = Vec::new();
+    for o in &mine {
+        answers.push(build_of_occurrence(dir, *o).await?);
+    }
+    Ok(combine(mine, answers))
+}
+
+/// One answer for the occurrence rows a claim cites: none names none; one
+/// is its own; several naming one build are one; several that differ are
+/// [`ClaimBuild::Forked`]. A wait is a wait.
+fn combine(occurrences: Vec<RowId>, mut answers: Vec<ClaimBuild>) -> ClaimBuild {
+    if answers.len() <= 1 {
+        return answers.pop().unwrap_or(ClaimBuild::NoBuild);
+    }
+    let lacks: Vec<RowId> = answers
+        .iter()
+        .flat_map(|a| match a {
+            ClaimBuild::Waiting { lacks } => lacks.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    if !lacks.is_empty() {
+        return ClaimBuild::Waiting { lacks };
+    }
+    if answers.iter().all(|a| matches!(a, ClaimBuild::NoBuild)) {
+        return ClaimBuild::NoBuild;
+    }
+    let first = match &answers[0] {
+        ClaimBuild::Named { build_row, .. } => Some(*build_row),
+        _ => None,
     };
+    let same = first.is_some()
+        && answers
+            .iter()
+            .all(|a| matches!(a, ClaimBuild::Named { build_row, .. } if Some(*build_row) == first));
+    if same {
+        return answers.swap_remove(0);
+    }
+    ClaimBuild::Forked { occurrences }
+}
+
+/// What the occurrence row `occurrence` names, and the build's two standings.
+async fn build_of_occurrence<D>(dir: &D, occurrence: RowId) -> Result<ClaimBuild, RootError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
     let Loaded::Row(occ) = rows::load_row(dir, &occurrence).await? else {
         return Ok(ClaimBuild::Waiting {
             lacks: vec![occurrence],
