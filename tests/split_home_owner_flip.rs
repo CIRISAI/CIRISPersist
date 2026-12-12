@@ -182,8 +182,21 @@ async fn one(iter: u64) -> Result<(), String> {
             Ok(Some(o)) if o == p_iss => {}
             other => {
                 let why = ciris_persist::ask::voice_gate::why(dir.as_ref(), &brow).await;
+                let mut node_rec = String::new();
+                for st in dir
+                    .edition2_statements_about("key:record", &n_iss)
+                    .await
+                    .unwrap_or_default()
+                {
+                    if let Some(r) = RowId::of_statement(&st) {
+                        node_rec += &format!(
+                            " [node record {r:?}: {:?}]",
+                            ciris_persist::ask::voice_gate::why(dir.as_ref(), &r).await
+                        );
+                    }
+                }
                 return Err(format!(
-                    "owner_of right after the binding: {other:?}; why[binding]={why:?}; doors: binding={door_p:?} node-voice={door_n:?} person-record={door_r:?} node-registered={reg:?}"
+                    "owner_of right after the binding: {other:?}; why[binding]={why:?}; doors: binding={door_p:?} node-voice={door_n:?} person-record={door_r:?} node-registered={reg:?}{node_rec}"
                 ));
             }
         }
