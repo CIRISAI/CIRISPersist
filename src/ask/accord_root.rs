@@ -85,7 +85,9 @@ where
                 }
             }
             Loaded::Absent | Loaded::NotPresentable { .. } => lacks.push(id),
-            Loaded::Object { .. } => {}
+            // v62.8.0 — found by the author index: an unproven acceptance is
+            // no one's edge yet, and nobody waits on it.
+            Loaded::Object { .. } | Loaded::Unproven { .. } => {}
         }
     }
     if !lacks.is_empty() {

@@ -187,7 +187,7 @@ where
                     });
                 }
             }
-            Loaded::Absent | Loaded::NotPresentable { .. } => {
+            Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
                 g.lacks.insert(id);
             }
             Loaded::Object { .. } => {

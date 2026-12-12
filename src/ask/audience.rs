@@ -318,7 +318,7 @@ where
 {
     let mut p = match rows::load_row(dir, row).await? {
         Loaded::Row(p) => *p,
-        Loaded::Absent | Loaded::NotPresentable { .. } => {
+        Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
             return Err(AudienceError::Waiting { lacks: vec![*row] })
         }
         Loaded::Object { .. } => {
@@ -358,7 +358,9 @@ where
                 Loaded::Absent | Loaded::NotPresentable { .. } => {
                     return Err(AudienceError::Waiting { lacks: vec![rec] })
                 }
-                Loaded::Object { .. } => {}
+                // v62.8.0 — an unproven key record found by the index is not
+                // a voice yet: skipped.
+                Loaded::Object { .. } | Loaded::Unproven { .. } => {}
             }
         }
         Some(rooms)
@@ -1122,6 +1124,8 @@ where
                 .filter_map(|st| rows::decode_statement(st).ok())
                 .map(|v| v.author.unwrap_or(v.iss))
                 .collect(),
+            // v62.8.0 — no statement of it is proven: no voice, not read.
+            Loaded::Unproven { .. } => continue,
             _ => Vec::new(),
         };
         let mut room_key = false;

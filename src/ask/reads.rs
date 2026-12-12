@@ -141,6 +141,12 @@ where
     match load_row(dir, id).await? {
         Loaded::Row(p) => Ok(*p),
         Loaded::NotPresentable { error, .. } => Err(ReadError::NotPresentable(*id, error)),
+        // v62.8.0 — held, and no statement of it is a voice yet: asked by id,
+        // it is held and not presentable (no statement by its author proven).
+        Loaded::Unproven { .. } => Err(ReadError::NotPresentable(
+            *id,
+            crate::present::PresentError::NoAuthorStatement,
+        )),
         Loaded::Absent => Err(ReadError::Undecodable {
             row: Some(*id),
             statement: None,
@@ -466,7 +472,12 @@ where
             continue;
         }
         // A pinned row that is not held is the crate's `Undecided`.
-        if pinned == Some(&id) && matches!(load_row(dir, &id).await?, Loaded::Absent) {
+        if pinned == Some(&id)
+            && matches!(
+                load_row(dir, &id).await?,
+                Loaded::Absent | Loaded::Unproven { .. }
+            )
+        {
             continue;
         }
         let row = presented(dir, &id).await?;
@@ -741,6 +752,8 @@ where
                 }
             }
             Loaded::NotPresentable { error, .. } => out.not_presentable.push((a.row_id, error)),
+            // v62.8.0 — not a voice yet: left out of the change list.
+            Loaded::Unproven { .. } => {}
             Loaded::Absent | Loaded::Object { .. } => {
                 return Err(ReadError::Undecodable {
                     row: Some(a.row_id),

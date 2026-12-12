@@ -24,6 +24,10 @@ pub(crate) static STANDINGS_READ: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SEAT_GATHERS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCAN_ROWS_VISITED: AtomicU64 = AtomicU64::new(0);
 
+/// v62.8.0 — voice proofs run, and asks answered from the memo.
+pub(crate) static PROOFS_RUN: AtomicU64 = AtomicU64::new(0);
+pub(crate) static PROOF_MEMO_HITS: AtomicU64 = AtomicU64::new(0);
+
 /// v62.6.1 (CIRISPersist#1330) — gauges: what is held now, not a count.
 pub(crate) static SCAN_ROWS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCAN_GENERATIONS_KEPT: AtomicU64 = AtomicU64::new(0);
@@ -134,6 +138,11 @@ pub struct Counters {
     /// the rows it needs through the scan's indexes, so over one lookup this
     /// does not grow with the number of rows the store holds.
     pub scan_rows_visited: u64,
+    /// v62.8.0 — voice proofs run (`ask::voice_gate`): a held statement
+    /// judged a voice or not.
+    pub proofs_run: u64,
+    /// v62.8.0 — voice asks answered from the memo, no proof run.
+    pub proof_memo_hits: u64,
 }
 
 /// The counts so far in this process.
@@ -168,5 +177,7 @@ pub fn counters() -> Counters {
         standings_read: get(&STANDINGS_READ),
         seat_gathers: get(&SEAT_GATHERS),
         scan_rows_visited: get(&SCAN_ROWS_VISITED),
+        proofs_run: get(&PROOFS_RUN),
+        proof_memo_hits: get(&PROOF_MEMO_HITS),
     }
 }

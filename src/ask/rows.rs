@@ -235,6 +235,18 @@ pub enum Loaded {
         /// Each held statement id.
         statements: BTreeSet<[u8; 32]>,
     },
+    /// v62.8.0 (CC 2.6.1.7, 2.6.1.8 step 8) — held, and NO held statement of
+    /// it is proven (its signature does not verify under the key of its
+    /// `kid`, or `kid` is not a key of its `iss`): it is stored and is not a
+    /// voice of anyone. It carries NO names: an unproven row's references
+    /// are never followed. A reader that asked for the id answers Waiting
+    /// naming it; a reader that reached it through an index or as another
+    /// row's reference treats it as [`Loaded::Absent`]. It counts from the
+    /// first read after its proof is held.
+    Unproven {
+        /// Each held statement id.
+        statements: BTreeSet<[u8; 32]>,
+    },
 }
 
 /// Is every voice's first-held instant known? `load_row` knows it only for a
@@ -266,26 +278,36 @@ where
     // v62.5.1 — under a read door's kept state ([`held`]) a row loaded
     // since it last changed is answered from memory.
     let Ok(kept) = HELD.try_with(Arc::clone) else {
-        return read_row(dir, row_id).await;
+        return Ok(read_row(dir, row_id).await?.0);
     };
     if let Some(row) = kept.rows.get(row_id) {
         crate::ask::counters::bump(&crate::ask::counters::ROWS_SHARED);
         return Ok(row);
     }
-    let row = read_row(dir, row_id).await?;
-    kept.rows.put(*row_id, kept.generation.seq, row.clone());
+    let (row, keep) = read_row(dir, row_id).await?;
+    // v62.8.0 — a row read without all of its statements (some unproven) or
+    // none proven stays out of the kept state: the next key-plane change can
+    // prove more of it, and nothing in the change log names a row whose proof
+    // moved.
+    if keep {
+        kept.rows.put(*row_id, kept.generation.seq, row.clone());
+    }
     Ok(row)
 }
 
 /// [`load_row`], read from the directory.
-async fn read_row<D>(dir: &D, row_id: &RowId) -> Result<Loaded, Error>
+///
+/// The flag is whether the answer may be kept by the kept state: false for
+/// [`Loaded::Unproven`] and for a row presented from only some of its
+/// held statements.
+async fn read_row<D>(dir: &D, row_id: &RowId) -> Result<(Loaded, bool), Error>
 where
     D: FederationDirectory + ?Sized,
 {
     crate::ask::counters::bump(&crate::ask::counters::ROWS_READ);
     let held = dir.edition2_voices(row_id).await?;
     if held.is_empty() {
-        return Ok(Loaded::Absent);
+        return Ok((Loaded::Absent, true));
     }
     let mut voices = Vec::with_capacity(held.len());
     let mut objects = 0usize;
@@ -327,17 +349,39 @@ where
                 why: "refs",
             })?);
         }
-        return Ok(Loaded::Object {
-            names,
-            statements: statement_ids(&held, row_id)?,
-        });
+        return Ok((
+            Loaded::Object {
+                names,
+                statements: statement_ids(&held, row_id)?,
+            },
+            true,
+        ));
     }
-    let first_held = if voices.len() == 1 {
+    // v62.8.0 (CC 2.6.1.7, 2.6.1.8 step 8) — a row is presented from its
+    // PROVEN statements. An unproven one stays stored and is no voice.
+    let all_voices = voices.len();
+    let mut proven: Vec<AdmittedRow> = Vec::with_capacity(all_voices);
+    for v in voices {
+        if crate::ask::voice_gate::is_proven(dir, &v).await? {
+            proven.push(v);
+        }
+    }
+    let partial = proven.len() != all_voices;
+    if proven.is_empty() {
+        return Ok((
+            Loaded::Unproven {
+                statements: statement_ids(&held, row_id)?,
+            },
+            false,
+        ));
+    }
+    let voices = proven;
+    let first_held = if all_voices == 1 {
         vec![dir.edition2_first_held_us(row_id).await?]
     } else {
         vec![None; voices.len()]
     };
-    Ok(match PRow::from_voices(&voices, &first_held) {
+    let loaded = match PRow::from_voices(&voices, &first_held) {
         Ok(p) => Loaded::Row(Box::new(p)),
         Err(error) => {
             let mut names = BTreeSet::new();
@@ -351,7 +395,8 @@ where
                 statements: voices.iter().map(|v| v.statement_id).collect(),
             }
         }
-    })
+    };
+    Ok((loaded, !partial))
 }
 
 /// [`load_row`] for each id, in the order given (an id given twice loads
@@ -450,7 +495,9 @@ where
                 follow(&p.names.iter().copied().collect(), &mut seen, &mut queue);
                 past.rows.insert(id, *p);
             }
-            Loaded::Absent => {
+            // v62.8.0 — a row nobody has proven is named and not a voice: as
+            // an unheld row, the past lacks it.
+            Loaded::Absent | Loaded::Unproven { .. } => {
                 past.lacks.insert(id);
             }
             Loaded::Object { names, statements } => {
@@ -567,6 +614,7 @@ fn estimate(row: &Loaded) -> usize {
         }
         | Loaded::Object { names, statements } => ENTRY + 32 * (names.len() + statements.len()),
         Loaded::Absent => ENTRY,
+        Loaded::Unproven { statements } => ENTRY + 32 * statements.len(),
     }
 }
 
@@ -2221,6 +2269,12 @@ pub struct RowSet {
     pub objects: BTreeSet<RowId>,
     /// Every statement id held under each not-presentable or object id.
     pub statements: BTreeMap<RowId, BTreeSet<[u8; 32]>>,
+    /// v62.8.0 — asked for, held, and with no proven statement
+    /// ([`Loaded::Unproven`]): stored, no voice, left out of the answer. One a
+    /// presented row names is also in `lacks` (it waits on it, as on an
+    /// unheld row); one a reader asked for by id is put in `lacks` by that
+    /// reader.
+    pub unproven: BTreeSet<RowId>,
 }
 
 impl RowSet {
@@ -2263,6 +2317,23 @@ impl RowSet {
                     set.statements.insert(id, statements);
                     set.objects.insert(id);
                 }
+                // v62.8.0 — not a voice yet: left out, as an unheld row that
+                // nobody names.
+                Loaded::Unproven { .. } => {
+                    set.unproven.insert(id);
+                }
+            }
+        }
+        // A presented row that names an unproven row waits on it, as on one
+        // that is not held.
+        let named: BTreeSet<RowId> = set
+            .rows
+            .values()
+            .flat_map(|r| r.names.iter().copied())
+            .collect();
+        for id in &set.unproven {
+            if named.contains(id) {
+                set.lacks.insert(*id);
             }
         }
         Ok(set)
