@@ -145,8 +145,10 @@ async fn one(iter: u64) -> Result<(), String> {
             .await
             .map_err(|e| format!("register node: {e:?}"))?;
         rng.pause(3).await;
+        // Instants are real ones, taken after the node's registration: a key record holds from its own `asserted_at`.
+        let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
         // 2. the person's self record.
-        let rec: Draft = key_record_draft(&p_key, &["user"], 0, None, None)
+        let rec: Draft = key_record_draft(&p_key, &["user"], now_ms, None, None)
             .map_err(|e| format!("{e:?}"))?;
         let p_record = main.sign_draft(&rec).await.map_err(|e| format!("{e:?}"))?;
         let door_r = main
@@ -159,7 +161,7 @@ async fn one(iter: u64) -> Result<(), String> {
             &n_iss,
             &["infra:serve".to_owned()],
             &BindingScope::Federation,
-            500,
+            now_ms + 1,
         )
         .map_err(|e| format!("{e:?}"))?;
         let by_p = main.sign_draft(&bd).await.map_err(|e| format!("{e:?}"))?;
@@ -205,7 +207,7 @@ async fn one(iter: u64) -> Result<(), String> {
         let rec = key_record(&KeyRecord {
             key: &d_key,
             identity_types: &["user"],
-            asserted_at_ms: 1_000,
+            asserted_at_ms: now_ms + 2,
             valid_until_ms: None,
             evidence: None,
             room: None,
@@ -226,7 +228,7 @@ async fn one(iter: u64) -> Result<(), String> {
                 identity_key_id: &p_iss,
                 occurrence_key_id: &d_iss,
                 device_class: "phone",
-                asserted_at_ms: 3_000,
+                asserted_at_ms: now_ms + 3,
                 valid_until_ms: None,
                 hardware_attestation: None,
                 encryption_pubkeys: None,
