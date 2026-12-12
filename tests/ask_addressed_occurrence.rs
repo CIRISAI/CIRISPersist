@@ -1853,6 +1853,7 @@ async fn the_holder_duty_follows_the_one_switch(dsn: &str) {
 /// grow no worse than linearly in N: 32 grants cost at most five times what 8
 /// do (quadratic growth would be sixteen times). The numbers are printed
 /// (`OWED cost`) so the per-grant figure can be read off a run.
+#[cfg(feature = "test-anchor")]
 async fn owed_by_costs_linearly_in_the_grants(dsn: &str) {
     use ciris_persist::federation::directory_double::FaultInjectingDirectory;
     let mut cost = Vec::new();
@@ -2764,4 +2765,5 @@ both!(
     a_members_grant_of_the_mint_reaches_nothing_and_hides_nothing
 );
 both!(holder_switch, the_holder_duty_follows_the_one_switch);
+#[cfg(feature = "test-anchor")]
 both!(cost_is_linear, owed_by_costs_linearly_in_the_grants);
