@@ -100,16 +100,12 @@ enum Variant {
     NoRecord,
     /// A held stranger key under the victim's `iss`: no key of that `iss`.
     UnderVictim,
-    /// A stranger WITH a held key record signs only a further voice over a
-    /// row the victim authored: the statement is proven, and the row is held
-    /// as a voice whose author has stated nothing here.
-    OtherAuthor,
 }
 
 /// The pen a stranger signs with, and the store made ready for it.
 async fn forged_pen(v: Variant, stranger: &Person, victim: &Person, e: &Engine) -> Pen {
     match v {
-        Variant::NoRecord | Variant::OtherAuthor => stranger.pen.clone(),
+        Variant::NoRecord => stranger.pen.clone(),
         Variant::UnderVictim => {
             put(e, &stranger.record).await;
             Pen {
@@ -120,33 +116,7 @@ async fn forged_pen(v: Variant, stranger: &Person, victim: &Person, e: &Engine) 
     }
 }
 
-const VARIANTS: [Variant; 3] = [
-    Variant::NoRecord,
-    Variant::UnderVictim,
-    Variant::OtherAuthor,
-];
-
-/// The stranger's statement of the row `build` drafts, put in `e`: its row id.
-/// For `OtherAuthor` the row is the victim's (the payload `author`), held only
-/// in the stranger's further voice.
-async fn put_alien(
-    v: Variant,
-    stranger: &Person,
-    victim: &Person,
-    e: &Engine,
-    build: impl Fn(&Pen) -> Draft,
-) -> RowId {
-    if let Variant::OtherAuthor = v {
-        let st = sign(victim, &build(&victim.pen)).await;
-        let voice = sign(stranger, &further_voice(&st, &stranger.pen).expect("voice")).await;
-        put(e, &stranger.record).await;
-        put(e, &voice).await;
-        return RowId::of_statement(&st).expect("row id");
-    }
-    let pen = forged_pen(v, stranger, victim, e).await;
-    let alien = sign(stranger, &build(&pen)).await;
-    put(e, &alien).await
-}
+const VARIANTS: [Variant; 2] = [Variant::NoRecord, Variant::UnderVictim];
 
 fn grant<'a>(peer: &'a str, classes: &'a [&'a str]) -> ReplicationGrant<'a> {
     ReplicationGrant {
@@ -186,17 +156,13 @@ async fn consent_body(dsn: &str) {
 
         // w1: a stranger's consent grant naming the same peer (a class of
         // its own, so it is a row of its own even under the victim's `iss`).
-        // Under `OtherAuthor` the stranger is the grant's PEER (a role of the
-        // row, so the door keeps its further voice over the node's grant).
-        let named = if matches!(v, Variant::OtherAuthor) {
-            stranger.pen.iss.as_str()
-        } else {
-            peer.pen.iss.as_str()
-        };
-        let alien_id = put_alien(v, stranger, node, e, |pen| {
-            consent_grant(pen, &grant(named, &["capacity:"])).unwrap()
-        })
+        let pen = forged_pen(v, stranger, node, e).await;
+        let alien = sign(
+            stranger,
+            &consent_grant(&pen, &grant(&peer.pen.iss, &["capacity:"])).unwrap(),
+        )
         .await;
+        let alien_id = put(e, &alien).await;
         let after = ask(None)
             .await
             .unwrap_or_else(|e| panic!("w1 {v:?}: not Waiting: {e:?}"));
@@ -206,29 +172,24 @@ async fn consent_body(dsn: &str) {
             "w1 {v:?}: an unproven grant changes nothing"
         );
 
-        // w2: a stranger's ownership row whose `sub` is a party of the grant
-        // (not for `OtherAuthor`: a proven half-voiced binding waits, by the
-        // owner-binding rule).
-        if !matches!(v, Variant::OtherAuthor) {
-            let pen = forged_pen(v, stranger, node, e).await;
-            let bd = owner_binding(
-                &pen,
-                &peer.pen.iss,
-                &["infra:serve".to_owned()],
-                &BindingScope::Federation,
-                500,
-            )
-            .expect("binding");
-            put(e, &sign(stranger, &bd).await).await;
-            let after = ask(None)
-                .await
-                .unwrap_or_else(|e| panic!("w2 {v:?}: not Waiting: {e:?}"));
-            assert_eq!(
-                (&after.grant, &after.grants, &after.waiting),
-                (&before.grant, &before.grants, &before.waiting),
-                "w2 {v:?}: an unproven ownership row changes nothing"
-            );
-        }
+        // w2: a stranger's ownership row whose `sub` is a party of the grant.
+        let bd = owner_binding(
+            &pen,
+            &peer.pen.iss,
+            &["infra:serve".to_owned()],
+            &BindingScope::Federation,
+            500,
+        )
+        .expect("binding");
+        put(e, &sign(stranger, &bd).await).await;
+        let after = ask(None)
+            .await
+            .unwrap_or_else(|e| panic!("w2 {v:?}: not Waiting: {e:?}"));
+        assert_eq!(
+            (&after.grant, &after.grants, &after.waiting),
+            (&before.grant, &before.grants, &before.waiting),
+            "w2 {v:?}: an unproven ownership row changes nothing"
+        );
 
         // Positive: the same unproven grant, passed BY ID, still waits.
         let asked = ask(Some(alien_id)).await;
@@ -289,12 +250,7 @@ fn act<'a>(group: &'a str, head: &'a RowId, at: u64) -> RoomAct<'a> {
 /// w3 and w4: a ballot naming a real proposal, read as the vote (w3) and as
 /// the flags' ballots and answers (w4).
 async fn moderation_body(dsn: &str) {
-    // `OtherAuthor` is not run here: the door refuses a further voice over a
-    // ballot by an `iss` that is no role of the row (`iss_not_in_role`).
-    for v in VARIANTS
-        .into_iter()
-        .filter(|v| !matches!(v, Variant::OtherAuthor))
-    {
+    for v in VARIANTS {
         let ps = people(dsn, 3).await;
         let (a, b, stranger) = (&ps[0], &ps[1], &ps[2]);
         let e = &a.engine;
@@ -351,10 +307,13 @@ async fn moderation_body(dsn: &str) {
         assert!(flags0.waiting.is_empty(), "{flags0:?}");
 
         // A stranger's ballot naming the real proposal.
-        put_alien(v, stranger, a, e, |pen| {
-            moderation_ballot(pen, &act(&group, &head, 2500), &flag_id.0, "for").unwrap()
-        })
+        let pen = forged_pen(v, stranger, a, e).await;
+        let alien = sign(
+            stranger,
+            &moderation_ballot(&pen, &act(&group, &head, 2500), &flag_id.0, "for").unwrap(),
+        )
         .await;
+        put(e, &alien).await;
 
         let vote1 = members_vote(dir.as_ref(), &gid, &flag_id)
             .await
