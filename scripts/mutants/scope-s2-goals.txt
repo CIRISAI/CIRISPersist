@@ -18,7 +18,7 @@
 #   (tests/python/test_goal_rows_surface.py drives them).
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/i117[4-9]|i118[0-2]|canonicalize_collapses_whitespace|m1_dimension_wire_round_trip|goal_serde_round_trip/)
+tests: test(/./)
 
 src/federation/goal.rs
 src/federation/goal_projection.rs

@@ -33,7 +33,7 @@
 #   (W's boundary).
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/affiliation_licence_invariants::|delegation_term_invariants::|i1233_|licensure_chain_invariants::|grant_scope_invariants::|key_grant_invariants::|affiliation_config::|reconsideration|withdraws|self_roster::|owner_binding|stream_grant|i972|v51_invariants::|i313/)
+tests: test(/./)
 
 src/federation/operational.rs sets canonicalize_sets jcs_string_order check_partner_record_sets partner_record_of check_licence_payload
 src/federation/self_roster.rs outside_past_freshness_window

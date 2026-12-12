@@ -22,7 +22,7 @@
 #   verify, v62 F0-cp9r; nothing calls it.)
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/governance_policy::|two_path::tests::|i1307|i1132|cc_manifests::|namespace::registry::tests::|namespace_match_vectors_replay|the_pinning_census_is_exactly|retaining_the_contradiction_count|malformed_reasons_1114_invariants::|i84_malformed_subject_key_ids|i84b_/)
+tests: test(/./)
 
 src/federation/governance_policy.rs
 src/federation/two_path.rs check_corridor

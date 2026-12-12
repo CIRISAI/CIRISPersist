@@ -38,7 +38,7 @@
 #   call is caught by the witness that names its predicate.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/i150[0-9]|i151[0-4]|i1516|i1521|i162[0-5]|consensus::tests|i712_|i713_|i1320|i1340|attestation_apply::tests|infrastructure_protocol_must_be_quorum|widen_audience_writes_a_supersedes/)
+tests: test(/./)
 
 src/federation/crossing.rs same_placement
 src/federation/attestation_query.rs lifecycle_predicate

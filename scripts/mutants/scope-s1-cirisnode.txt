@@ -24,7 +24,7 @@
 #   another shard).
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/i1166|i1167|i1168|i1169|i1170|i1171|i1172|i84|i772|i786|i787|i789|i796|i798|legal_basis|the_basis_table|extract_takedown_notice_payload/)
+tests: test(/./)
 features: postgres,sqlite,server,cirisnode
 
 src/cirisnode/rows.rs

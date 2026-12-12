@@ -16,6 +16,6 @@
 #   every roster door, witnessed by I176 and I1484–I1486 in the wider lane).
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/i148[4-9]|i149[0-2]|i706|group_plane::tests/)
+tests: test(/./)
 
 src/federation/group_plane.rs

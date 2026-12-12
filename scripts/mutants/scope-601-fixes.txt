@@ -40,7 +40,7 @@
 #   #1124 is a doc comment.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/i1366|i1367|i1369|i1400|i1401|i1402|i1403|i1404|i1405|i1406|i1407|i1408|i1409|i754|i780_i783|i786|i788|i789|i790|i153|i513_|i1411/)
+tests: test(/./)
 features: postgres,sqlite,server
 
 src/federation/blobs.rs refuse_positioned_plaintext_chunks check_plaintext_dag_manifest check_external_chunk_size
