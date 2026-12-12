@@ -45,7 +45,7 @@ composes reads it already had.
   `PastLimit`), the signer's occurrence row and what it supersedes (in that
   closure), the signer's key records, and the owner-binding the claim names;
   with the standing of each manifest row among them.
-- **An occurrence that cites its build no longer makes its key's seat
+- **HELD (`seats::SEAT_CUT = false`): an occurrence that cites its build no longer makes its key's seat
   reading Undecided (`seats::gather_read`).** In 62.7.0 the gather followed
   `refs.also.cites` into the build manifest row, which names the bundle, and
   `owner_of` / `devices_of` answered `WHAT_OBJECT_NAMED` for every agent or
