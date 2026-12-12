@@ -799,8 +799,19 @@ async fn owner_left_out<D>(dir: &D, node: &Key, seed: &Seed) -> Result<BTreeSet<
 where
     D: FederationDirectory + ?Sized,
 {
+    // The candidates are owner bindings whose `sub` is the node: the rows the
+    // reading was given, and every other one the lane would find, by the
+    // family index on `sub` (one indexed read; the whole key lane was walked
+    // here a second time before).
     let mut pool: BTreeSet<RowId> = seed.rows.iter().copied().collect();
-    pool.extend(rows::key_lane(dir, std::slice::from_ref(node)).await?);
+    pool.extend(
+        rows::rows_about_in_family(
+            dir,
+            &family_id(crate::ask::audience::OWNERSHIP_PREFIX),
+            node,
+        )
+        .await?,
+    );
     let cands = foreign_owner_bindings(dir, node, pool.iter()).await?;
     if cands.is_empty() {
         return Ok(cands);
@@ -897,9 +908,11 @@ where
 /// the node. A binding with the node's proven voice (lacking the owner's) is
 /// kept, so the reading waits as before: the node has spoken.
 ///
-/// SEAM: voice-proof -- once `rows::read_row` drops statements whose kid is
-/// not a key of their `iss`, `PRow::voices` holds proven voices only and this
-/// test is deleted.
+/// "Proven" is the loader's own proof (`rows::read_row` presents a row from
+/// its proven statements, `ask::voice_gate`, memoised per store): a presented
+/// binding that carries the node's voice is settled from memory, and a
+/// binding that does not present is asked statement by statement through the
+/// same memo. No key directory is gathered here.
 async fn foreign_owner_bindings<'a, D>(
     dir: &D,
     node: &Key,
@@ -916,6 +929,12 @@ where
         if h.family != owner_family || h.sub != *node {
             continue;
         }
+        if let rows::Loaded::Row(r) = rows::load_row(dir, id).await? {
+            if r.voices.iter().any(|v| v.iss == *node) {
+                continue;
+            }
+        }
+        let state = rows::proof_state(dir).await;
         let mut proven = false;
         for st in dir.edition2_voices(id).await? {
             let Ok(v) = rows::decode_statement(&st) else {
@@ -924,12 +943,9 @@ where
             if v.iss != *node {
                 continue;
             }
-            let keys = crate::ask::admit::key_directory_over_in(dir, &[st.as_slice()], None)
+            if crate::ask::voice_gate::is_proven(dir, state.as_deref(), &v)
                 .await
-                .map_err(|e| {
-                    AskError::Directory(Box::new(crate::federation::Error::Backend(e.to_string())))
-                })?;
-            if crate::federation::edition2::door::require_key_of_iss(&keys, &v.kid, &v.iss).is_ok()
+                .map_err(|e| AskError::Directory(Box::new(e)))?
             {
                 proven = true;
                 break;
