@@ -69,4 +69,4 @@ jobs:
           exit $rc
         env:
           PROBE_TESTS: voice_of_issuer ask_reads
-          PROBE_LIB: ""
+          PROBE_LIB: "gate"
