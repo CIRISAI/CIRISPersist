@@ -13,7 +13,7 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::blobs::PutOutcome;
-use ciris_persist::ask::claim_build::ClaimBuild;
+use ciris_persist::ask::claim_build::{occurrence_counts, ClaimBuild, OccurrenceBuild};
 use ciris_persist::ask::produce::{
     build_manifest, claim_withdraw, deferral_request, further_voice, grant_acceptance, occurrence,
     pipeline_grant, BindingScope, BuildManifest, Occurrence, OccurrenceKind, Pen,
@@ -147,6 +147,7 @@ struct World {
     agent: Engine,
     agent_pen: Pen,
     agent_record: RowId,
+    node_record: RowId,
     pen: Pen,
     bundle: [u8; 32],
     grant: RowId,
@@ -270,6 +271,15 @@ async fn world(dsn: &str) -> World {
             iss: aiss,
         },
         agent_record: RowId::of_statement(&arec).expect("record row"),
+        node_record: *ciris_persist::ask::rows::rows_about_in_family(
+            dir.as_ref(),
+            &family_id("key:record"),
+            &pen.iss,
+        )
+        .await
+        .expect("records")
+        .first()
+        .expect("the node's key record"),
         pen,
         bundle,
         grant,
@@ -282,11 +292,23 @@ async fn world(dsn: &str) -> World {
 
 /// A build row of `version`, its blob held; the row and its manifest hash.
 async fn build(w: &World, version: &str) -> (RowId, [u8; 32]) {
+    build_ex(w, version, 1, None, true).await
+}
+
+/// A build row of `version`, its content made by `salt`, superseding
+/// `supersedes`; its blob held where `put_blob`.
+async fn build_ex(
+    w: &World,
+    version: &str,
+    salt: u8,
+    supersedes: Option<&RowId>,
+    put_blob: bool,
+) -> (RowId, [u8; 32]) {
     let m = BinaryManifest::new(
         "agent",
         version,
         TARGET,
-        [1; 32],
+        [salt; 32],
         vec![FunctionLeaf {
             name: "main".into(),
             offset: 0,
@@ -309,7 +331,7 @@ async fn build(w: &World, version: &str) -> (RowId, [u8; 32]) {
             manifest_size: u64::try_from(blob.len()).unwrap(),
             head: &w.bundle,
             stands_on: Some(&w.answer.0),
-            supersedes: None,
+            supersedes: supersedes.map(|r| &r.0),
             asserted_at_ms: w.at(),
         },
     )
@@ -320,13 +342,15 @@ async fn build(w: &World, version: &str) -> (RowId, [u8; 32]) {
         .await
         .expect("the door admits the build row");
     let row = RowId::of_statement(&st).expect("build row");
-    assert_eq!(
-        w.node
-            .put_build_manifest_bytes(&row, &blob)
-            .await
-            .expect("put"),
-        PutOutcome::Stored(hash)
-    );
+    if put_blob {
+        assert_eq!(
+            w.node
+                .put_build_manifest_bytes(&row, &blob)
+                .await
+                .expect("put"),
+            PutOutcome::Stored(hash)
+        );
+    }
     (row, hash)
 }
 
@@ -338,12 +362,28 @@ async fn occ(
     cites: &[RowId],
     supersedes: Option<&RowId>,
 ) -> RowId {
+    occ_by(w, false, hash, cites, supersedes).await
+}
+
+/// [`occ`], signed by the node (the pipeline) where `by_node`.
+async fn occ_by(
+    w: &World,
+    by_node: bool,
+    hash: Option<[u8; 32]>,
+    cites: &[RowId],
+    supersedes: Option<&RowId>,
+) -> RowId {
+    let (engine, pen, record) = if by_node {
+        (&w.node, &w.pen, w.node_record)
+    } else {
+        (&w.agent, &w.agent_pen, w.agent_record)
+    };
     let d = occurrence(
-        &w.agent_pen,
+        pen,
         &Occurrence {
             kind: OccurrenceKind::SelfRoute,
-            identity_key_id: &w.agent_pen.iss,
-            occurrence_key_id: &w.agent_pen.iss,
+            identity_key_id: &pen.iss,
+            occurrence_key_id: &pen.iss,
             device_class: "agent",
             asserted_at_ms: w.at(),
             valid_until_ms: None,
@@ -351,7 +391,7 @@ async fn occ(
             encryption_pubkeys: None,
             transport: None,
             dial_hints: &[],
-            head: &w.agent_record.0,
+            head: &record.0,
             further_heads: &[],
             cites: &[],
             room_binding_xwing_pubkey: None,
@@ -366,14 +406,17 @@ async fn occ(
         .collect();
     let d = amend(
         &d,
-        &w.agent_pen,
+        pen,
         supersedes.map(|_| "supersedes"),
         &[],
         members,
         cites,
         supersedes,
     );
-    let st = w.agent.sign_draft(&d).await.expect("the agent signs");
+    let st = engine
+        .sign_draft(&d)
+        .await
+        .expect("the occurrence's signer signs");
     put(w, &st).await
 }
 
@@ -641,6 +684,136 @@ async fn run(dsn: impl Fn() -> String) {
     }
 }
 
+/// The seat reading of `key` over `w`'s store.
+async fn seat_of(
+    w: &World,
+    key: &str,
+) -> Result<ciris_persist::ask::seats::OwnerReading, ciris_persist::ask::root::RootError> {
+    let dir = w.node.federation_directory();
+    ciris_persist::ask::accord_root::owner_of(dir.as_ref(), key).await
+}
+
+async fn verdict(w: &World, o: &RowId) -> OccurrenceBuild {
+    let dir = w.node.federation_directory();
+    occurrence_counts(dir.as_ref(), o).await.expect("verdict")
+}
+
+/// v62.8.0 -- an occurrence that cites its build is a condition judged once
+/// over its own past, not part of the seat question.
+async fn run_seat(dsn: impl Fn() -> String) {
+    // COUNTS: the seat reading of the agent's key answers (it was Undecided:
+    // the gather followed the cite into the build row and its bundle); the
+    // verdict is walked once and a second lookup pays none.
+    let w = world(&dsn()).await;
+    let (b1, h1) = build(&w, "3.0.2").await;
+    let o1 = occ(&w, Some(h1), &[b1], None).await;
+    let walks = ciris_persist::ask::counters().occurrence_verdicts;
+    seat_of(&w, &w.agent_pen.iss).await.expect("the seat reads");
+    let once = ciris_persist::ask::counters().occurrence_verdicts;
+    assert_eq!(once - walks, 1, "the verdict is walked once");
+    seat_of(&w, &w.agent_pen.iss).await.expect("the seat reads");
+    assert_eq!(
+        ciris_persist::ask::counters().occurrence_verdicts,
+        once,
+        "a second seat lookup walks nothing"
+    );
+    assert_eq!(verdict(&w, &o1).await, OccurrenceBuild::Counts);
+
+    // A later end never unseats: the grant withdrawn after it counted.
+    revoke_grant(&w).await;
+    assert_eq!(verdict(&w, &o1).await, OccurrenceBuild::Counts);
+    seat_of(&w, &w.agent_pen.iss).await.expect("the seat reads");
+
+    // NOTHING: the hash is not the manifest's; the key's seat still reads.
+    let w = world(&dsn()).await;
+    let (b1, _) = build(&w, "3.0.2").await;
+    let o = occ(&w, Some([9; 32]), &[b1], None).await;
+    assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Nothing);
+    seat_of(&w, &w.agent_pen.iss).await.expect("the seat reads");
+
+    // NOTHING: the grant was withdrawn before (in the occurrence's past).
+    let w = world(&dsn()).await;
+    let (b1, h1) = build(&w, "3.0.2").await;
+    let rev = revoke_grant(&w).await;
+    let o = occ(&w, Some(h1), &[b1, rev], None).await;
+    assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Nothing);
+    seat_of(&w, &w.agent_pen.iss).await.expect("the seat reads");
+
+    // WAITS: the build row is held and its blob is not (the SEAM).
+    let w = world(&dsn()).await;
+    let (b1, h1) = build_ex(&w, "3.0.2", 1, None, false).await;
+    let o = occ(&w, Some(h1), &[b1], None).await;
+    assert_eq!(
+        verdict(&w, &o).await,
+        OccurrenceBuild::Waits { lacks: vec![b1] }
+    );
+    match seat_of(&w, &w.agent_pen.iss).await {
+        Err(ciris_persist::ask::root::RootError::Waiting { lacks }) => {
+            assert!(
+                lacks.contains(&b1),
+                "waits lacking the build row: {lacks:?}"
+            )
+        }
+        other => panic!("a build waiting waits the seat: {other:?}"),
+    }
+
+    // EQUIVOCATION: a second row of the slot with other content lands after
+    // the occurrence counted: it concludes nothing from then.
+    let w = world(&dsn()).await;
+    let (b1, h1) = build(&w, "3.0.2").await;
+    let o = occ(&w, Some(h1), &[b1], None).await;
+    assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Counts);
+    seat_of(&w, &w.agent_pen.iss).await.expect("counted");
+    let (_peer, _) = build_ex(&w, "3.0.2", 2, None, true).await;
+    assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Nothing);
+    seat_of(&w, &w.agent_pen.iss)
+        .await
+        .expect("left out, no fault: the seat still reads");
+
+    // SUPERSEDE: inside the past it fails; outside it is a later end.
+    let w = world(&dsn()).await;
+    let (b1, h1) = build(&w, "3.0.2").await;
+    let o_before = occ(&w, Some(h1), &[b1], None).await;
+    let (b1s, _) = build_ex(&w, "3.0.2", 2, Some(&b1), true).await;
+    assert_eq!(
+        verdict(&w, &o_before).await,
+        OccurrenceBuild::Counts,
+        "a supersede outside the past is a later end"
+    );
+    let o_after = occ(&w, Some(h1), &[b1, b1s], None).await;
+    assert_eq!(
+        verdict(&w, &o_after).await,
+        OccurrenceBuild::Nothing,
+        "the cited row was superseded when it registered"
+    );
+
+    // BOOTSTRAP, the pipeline as signer: an occurrence naming no build, the
+    // build, then a superseding occurrence that cites it.
+    let w = world(&dsn()).await;
+    let o0 = occ_by(&w, true, None, &[], None).await;
+    seat_of(&w, &w.pen.iss)
+        .await
+        .expect("the pipeline's seat reads");
+    let (b1, h1) = build(&w, "3.0.2").await;
+    let o1 = occ_by(&w, true, Some(h1), &[b1], Some(&o0)).await;
+    assert_eq!(verdict(&w, &o1).await, OccurrenceBuild::Counts);
+    seat_of(&w, &w.pen.iss)
+        .await
+        .expect("the pipeline's seat reads");
+
+    // DEGENERATE: the pipeline's first and only occurrence cites a build it
+    // signed. It terminates; the build stands on its own past, so it counts.
+    let w = world(&dsn()).await;
+    let (b1, h1) = build(&w, "3.0.2").await;
+    let o = occ_by(&w, true, Some(h1), &[b1], None).await;
+    assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Counts);
+    seat_of(&w, &w.pen.iss)
+        .await
+        .expect("the pipeline's seat reads");
+}
+
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(feature = "sqlite")]
 #[test]
 fn sqlite_the_build_of_a_claim_and_its_read() {
@@ -651,7 +824,11 @@ fn sqlite_the_build_of_a_claim_and_its_read() {
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(run(|| "sqlite::memory:".to_owned()))
+                .block_on(async {
+                    let _g = SERIAL.lock().await;
+                    run(|| "sqlite::memory:".to_owned()).await;
+                    run_seat(|| "sqlite::memory:".to_owned()).await;
+                })
         })
         .unwrap()
         .join()
@@ -675,13 +852,15 @@ fn postgres_the_build_of_a_claim_and_its_read() {
                     };
                     let mut names = vec![name];
                     let mut dsns = vec![first];
-                    for _ in 0..3 {
+                    for _ in 0..11 {
                         let (d, _, n) = fresh_pg::fresh_pg().await.expect("db");
                         dsns.push(d);
                         names.push(n);
                     }
+                    let _g = SERIAL.lock().await;
                     let dsns = std::sync::Mutex::new(dsns);
                     run(|| dsns.lock().unwrap().pop().expect("a database")).await;
+                    run_seat(|| dsns.lock().unwrap().pop().expect("a database")).await;
                     for n in names {
                         fresh_pg::drop_pg(&base, &n).await;
                     }

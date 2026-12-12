@@ -4375,3 +4375,18 @@ pub(crate) fn refuse_positioned_plaintext_chunks(
     }
     Ok(())
 }
+
+/// v62.8.0 — **a manifest blob by its digest, through the directory.** The
+/// seat lane judges an occurrence that cites its build over a directory
+/// bound (`FederationDirectory`) and not [`BlobStorage`]; the backends that
+/// hold both hand the bytes through this object-safe surface
+/// ([`FederationDirectory::manifest_blobs_surface`](crate::federation::FederationDirectory::manifest_blobs_surface)).
+/// A directory with none answers `None`, and what stands on the blob waits.
+#[async_trait::async_trait]
+pub trait ManifestBlobs: Send + Sync {
+    /// The inline bytes held at `sha256`, where held inline.
+    async fn manifest_blob(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<Vec<u8>>, crate::federation::Error>;
+}

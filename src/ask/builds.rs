@@ -80,6 +80,46 @@ pub async fn build_standing_in<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
+    let blob = {
+        let voices = dir.edition2_voices(row).await?;
+        let Some(statement) = voices.first() else {
+            return Err(RootError::Waiting { lacks: vec![*row] });
+        };
+        let decoded = rows::decode_statement(statement).map_err(|why| RootError::Present {
+            id: Some(*row),
+            why: why.to_owned(),
+        })?;
+        match manifest_hash_of(&decoded.payload) {
+            Some(h) => match dir.get_blob(&h).await {
+                Ok(Some(crate::federation::blobs::BlobBody::Inline(b))) => Some(b),
+                Ok(_) => None,
+                Err(e) => {
+                    return Err(RootError::Directory(Box::new(
+                        crate::federation::Error::Backend(format!("build manifest blob: {e}")),
+                    )))
+                }
+            },
+            None => None,
+        }
+    };
+    build_standing_over(dir, row, ends_from, blob).await
+}
+
+/// [`build_standing_in`] over a directory that holds no blob store: the
+/// caller passes the manifest blob where it holds it (`None`: not held).
+/// v62.8.0 — the seat lane judges an occurrence through this.
+///
+/// # Errors
+/// As [`build_standing`].
+pub(crate) async fn build_standing_over<D>(
+    dir: &D,
+    row: &RowId,
+    ends_from: Option<&std::collections::BTreeSet<RowId>>,
+    blob: Option<Vec<u8>>,
+) -> Result<BuildEntry, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let voices = dir.edition2_voices(row).await?;
     let Some(statement) = voices.first() else {
         return Err(RootError::Waiting { lacks: vec![*row] });
@@ -90,18 +130,6 @@ where
     })?;
     // The pipeline is the row's signer and its `sub`.
     let pipeline = decoded.sub.clone();
-    let blob = match manifest_hash_of(&decoded.payload) {
-        Some(h) => match dir.get_blob(&h).await {
-            Ok(Some(crate::federation::blobs::BlobBody::Inline(b))) => Some(b),
-            Ok(_) => None,
-            Err(e) => {
-                return Err(RootError::Directory(Box::new(
-                    crate::federation::Error::Backend(format!("build manifest blob: {e}")),
-                )))
-            }
-        },
-        None => None,
-    };
     let blob_held = blob.is_some();
     let blob = blob.unwrap_or_default();
     let bundles = held_bundles(dir).await?;
@@ -114,7 +142,9 @@ where
     let mut last: Option<bs::BuildStanding> = None;
     for g in &grants {
         let gb = grant_bytes(dir, g, &pipeline, ends_from).await?;
-        let keys = crate::ask::admit::key_directory_over(dir, &gb.statements(&[statement])).await?;
+        let keys =
+            crate::ask::admit::key_directory_over_in(dir, &gb.statements(&[statement]), ends_from)
+                .await?;
         let owner = gb.owner(&keys);
         let grant: Vec<&[u8]> = gb.grant.iter().map(Vec::as_slice).collect();
         let gw: Vec<&[u8]> = gb.grant_withdrawals.iter().map(Vec::as_slice).collect();
@@ -145,7 +175,9 @@ where
         Some(s) => s,
         None => {
             // No grant held about the pipeline: Verify's verdict with none.
-            let keys = crate::ask::admit::key_directory_over(dir, &[statement.as_slice()]).await?;
+            let keys =
+                crate::ask::admit::key_directory_over_in(dir, &[statement.as_slice()], ends_from)
+                    .await?;
             let owner = bs::GranteeOwner::of_live(&[], &[]);
             bs::evaluate_build_standing(&bs::StandingInput {
                 build_row: statement,
