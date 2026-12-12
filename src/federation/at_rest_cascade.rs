@@ -1257,6 +1257,39 @@ pub mod orchestrate {
         })
     }
 
+    /// The viewer's grant on `at_rest_sha256`, where its slot is FILLED: it
+    /// names the concluding grant row it came from, was written by this
+    /// node's own walk, or a concluding row of the same wrap is held (the
+    /// lazy confirm of [`crate::ask::content_grants::sealed_slot`]). A wrap
+    /// no concluding row stands behind (one a node projected before the
+    /// signer was read) authorizes nothing.
+    async fn filled_viewer_grant<B>(
+        backend: &B,
+        at_rest_sha256: &[u8; 32],
+        viewer_key_id: &str,
+    ) -> Result<Option<(String, String)>, BlobError>
+    where
+        B: BlobStorage + crate::federation::FederationDirectory + Sync,
+    {
+        let Some((alg, wrapped, row)) = backend
+            .get_at_rest_grant_row(at_rest_sha256, viewer_key_id)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if row.is_some() || viewer_key_id == PERSIST_SELF_RECIPIENT {
+            return Ok(Some((alg, wrapped)));
+        }
+        let viewer = viewer_key_id.to_owned();
+        let voice = crate::ask::seats::person_of_key(backend, &viewer)
+            .await
+            .map_err(|e| BlobError::Backend(format!("viewer grant: {e}")))?
+            .unwrap_or(viewer);
+        crate::ask::content_grants::sealed_slot(backend, &voice, at_rest_sha256, viewer_key_id)
+            .await
+            .map_err(|e| BlobError::Backend(format!("viewer grant: {e}")))
+    }
+
     /// The default-tier read: recover the plaintext blob body for a
     /// granted viewer. Persist unwraps the DEK (via its content-master
     /// self-retention grant), AES-GCM-decrypts, and returns the bytes.
@@ -1264,23 +1297,22 @@ pub mod orchestrate {
     /// - [`BlobError::NotHeld`] if the at-rest bytes are absent.
     /// - [`BlobError::NotGranted`] if the viewer holds no grant (a
     ///   non-recipient, a revoked recipient, or a recipient that was
-    ///   fail-secure excluded at write time).
+    ///   fail-secure excluded at write time), or a slot no concluding grant
+    ///   row stands behind.
     pub async fn read_for_viewer<B>(
         backend: &B,
         at_rest_sha256: &[u8; 32],
         viewer_key_id: &str,
     ) -> Result<Vec<u8>, BlobError>
     where
-        B: BlobStorage + Sync,
+        B: BlobStorage + crate::federation::FederationDirectory + Sync,
     {
         // 1. The viewer's grant must exist (fail-secure gate). The
         //    grant's wrapped DEK shape is irrelevant to the default tier
         //    (persist decrypts via its own self-retention row); the
         //    viewer grant is the *authorization* predicate. A viewer with
         //    no grant is NotGranted even if the bytes are present.
-        let viewer_grant = backend
-            .get_at_rest_grant(at_rest_sha256, viewer_key_id)
-            .await?;
+        let viewer_grant = filled_viewer_grant(backend, at_rest_sha256, viewer_key_id).await?;
         if viewer_grant.is_none() {
             return Err(BlobError::NotGranted {
                 sha256_hex: hex::encode(at_rest_sha256),
