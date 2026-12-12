@@ -615,13 +615,20 @@ async fn d_addressed(dsn: &str) {
     for x in [&p, &nb, &c, &s] {
         put(&store, &x.record).await;
     }
-    bind(&store, &p, &nb).await;
-    address_to(&store, &p, &nb, &c.pen.iss).await;
+    let bound = bind(&store, &p, &nb).await;
+    let addr = address_to(&store, &p, &nb, &c.pen.iss).await;
     let p_head = RowId::of_statement(&p.record).unwrap();
-    add_device(&store, &p, &d1, 3_000, &p_head).await;
+    let dev = add_device(&store, &p, &d1, 3_000, &p_head).await;
     let who = [("owed_by P", &p)];
     let before = owed_readings(&store, &who).await;
     println!("BEFORE d: {before:?}");
+    for (label, id) in [("binding", bound), ("addressed", addr), ("device", dev)] {
+        println!(
+            "DIAG [{}] d {label}: {:?}",
+            backend(dsn),
+            store.voice_readings(&id.0).await
+        );
+    }
     assert!(
         before[0].1.contains("AddressedOccurrence"),
         "the legitimate world owes D1's occurrence to C: {before:?}"
