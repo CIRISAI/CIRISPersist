@@ -400,11 +400,15 @@ where
     Ok((loaded, !partial))
 }
 
-/// v62.8.0 -- of `ids`, those whose row is not [`Loaded::Unproven`].
+/// v62.8.0 -- of `ids`, those that are a row yet: not [`Loaded::Unproven`] and
+/// not held only as a voice whose author has stated nothing here
+/// ([`crate::present::PresentError::NoAuthorStatement`]).
 ///
 /// A reader that collects row ids by a SELECTOR (a scan by family, an index
-/// by `sub`, the rows naming X) must not hand a row no held statement of
-/// which is proven to the seat lane: it is no voice, is no part of the
+/// by `sub`, the rows naming X) must not hand the seat lane a row no
+/// statement proves, nor a proven voice whose author has said nothing (a key
+/// with a record of its own can sign a row naming a victim's row with the
+/// payload `author` set to someone else): it is no row yet, is no part of the
 /// reading, and does not make it wait. An id the CALLER passed by id still
 /// waits on it, so a caller keeps its own ids out of this filter. Loads are
 /// kept per generation, so this is cheap.
@@ -420,7 +424,15 @@ where
 {
     let mut kept = Vec::new();
     for id in ids {
-        if !matches!(load_row(dir, &id).await?, Loaded::Unproven { .. }) {
+        let no_row_yet = matches!(
+            load_row(dir, &id).await?,
+            Loaded::Unproven { .. }
+                | Loaded::NotPresentable {
+                    error: crate::present::PresentError::NoAuthorStatement,
+                    ..
+                }
+        );
+        if !no_row_yet {
             kept.push(id);
         }
     }
