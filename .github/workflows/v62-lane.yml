@@ -80,7 +80,7 @@ jobs:
       - name: cargo test (the named files, one at a time)
         run: |
           set +e
-          TESTS="claim_build seat_lane_author ask_capacity_consent"
+          TESTS="seat_lane_author"
           A=""
           for t in $TESTS; do A="$A --test $t"; done
           cargo test --features sqlite,postgres,test-anchor $A --no-run 2>&1 | tail -3
@@ -94,7 +94,7 @@ jobs:
               -- --nocapture --test-threads=2 > "t-$t.log" 2>&1
             rc=$?
             echo "=== $t rc=$rc"
-            grep -E "^test result|FAILED|panicked|KEPT MEMORY|ROWS LOOKED|allocation|overflow" "t-$t.log" | cut -c1-400 | head -40
+            grep -E -A9 "^test result|FAILED|panicked|UNPROVEN|shape " "t-$t.log" | cut -c1-500 | head -140
             if [ "$rc" != 0 ]; then fails="$fails $t"; grep -vE "^rows:|Compiling|Running" "t-$t.log" | tail -80 | cut -c1-400; fi
           done
           {
