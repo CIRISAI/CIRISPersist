@@ -59,3 +59,31 @@ where
     }
     Ok(ok)
 }
+
+/// **Why a row reads or does not**: each held statement of `row_id` with
+/// its [`VoiceReading`](crate::ask::admit::VoiceReading), computed now (no
+/// memo). Empty where the row is not held. For a host that expected a row
+/// to read: a statement that is not `Proven` is stored and is no part of any
+/// reading until what it names is held.
+///
+/// # Errors
+/// A directory read failure.
+pub async fn why<D>(
+    dir: &D,
+    row_id: &crate::federation::edition2::names::RowId,
+) -> Result<Vec<([u8; 32], crate::ask::admit::VoiceReading)>, crate::federation::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    for bytes in dir.edition2_voices(row_id).await? {
+        let Ok((statement_id, _)) = crate::ask::admit::ids_of(&bytes) else {
+            continue;
+        };
+        out.push((
+            statement_id,
+            crate::ask::admit::voice_reading(dir, &bytes).await?,
+        ));
+    }
+    Ok(out)
+}

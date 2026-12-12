@@ -846,15 +846,65 @@ pub(crate) async fn voice_is_proven<D>(dir: &D, statement: &[u8]) -> Result<bool
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(voice_reading(dir, statement).await? == VoiceReading::Proven)
+}
+
+/// v62.8.0 — what [`voice_reading`] answers for one held statement: whether
+/// it is a voice of its `iss`, and when it is not, what the proof waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VoiceReading {
+    /// The signature verifies and the signing key is a key of the `iss`.
+    Proven,
+    /// The proof waits on these: a key by its identity reference (no record
+    /// of it held, or none covering the statement's instant), `proof:<key>`
+    /// where no held row makes the key the issuer's, a record or voice by
+    /// `row:<hex>`, a bundle by `bundle:<hex>`.
+    Waiting(Vec<String>),
+    /// Verify reads the statement Invalid; its stable label.
+    Invalid(String),
+    /// The walk that gathers the key directory was cut short: unproven until
+    /// fewer keys are involved.
+    KeyWalkTruncated,
+}
+
+fn missing_label(m: &MissingKey) -> String {
+    match m {
+        MissingKey::Kid(k) | MissingKey::CoveringRecord { kid: k, .. } => identity_ref(k),
+        MissingKey::Proof { kid, .. } => format!("proof:{}", identity_ref(kid)),
+        MissingKey::Record(r) | MissingKey::Row(r) | MissingKey::Placement(r) => {
+            format!("row:{}", hex::encode(r))
+        }
+        MissingKey::Voice { kid, row } => {
+            format!("row:{}:{}", hex::encode(row), identity_ref(kid))
+        }
+        MissingKey::Bundle(b) => format!("bundle:{}", hex::encode(b)),
+        other => format!("{other:?}"),
+    }
+}
+
+/// v62.8.0 — **why a held statement is or is not a voice** (the reading
+/// behind [`voice_is_proven`], for a host that expected a row to read).
+///
+/// # Errors
+/// Directory read failures.
+pub async fn voice_reading<D>(dir: &D, statement: &[u8]) -> Result<VoiceReading, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
     let gathered = gather_keys(dir, statement).await?;
     if gathered.truncated {
-        return Ok(false);
+        return Ok(VoiceReading::KeyWalkTruncated);
     }
     let every: BTreeSet<RowId> = gathered.occurrences.iter().map(|(r, _)| *r).collect();
-    Ok(matches!(
-        verify_row_statement(statement, &gathered.directory(&every)),
-        Verdict::Valid(_)
-    ))
+    Ok(
+        match verify_row_statement(statement, &gathered.directory(&every)) {
+            Verdict::Valid(_) => VoiceReading::Proven,
+            Verdict::Waiting { missing } => {
+                VoiceReading::Waiting(missing.iter().map(missing_label).collect())
+            }
+            Verdict::Invalid(i) => VoiceReading::Invalid(invalid_label(&i)),
+        },
+    )
 }
 
 /// The selector facts Verify's authorship cells read, from held rows only.
