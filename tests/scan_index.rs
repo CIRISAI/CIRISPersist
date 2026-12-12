@@ -108,6 +108,8 @@ struct Cluster {
     records: Vec<RowId>,
     /// An occurrence row of key KO that names KI and KOCC in its payload.
     occurrence: RowId,
+    /// An occurrence row naming the same keys, authored by another key.
+    foreign: RowId,
     /// A row that names the record KC by its `attached_head_digest` alone.
     attached: RowId,
 }
@@ -127,6 +129,21 @@ async fn build(d: &dyn FederationDirectory, noise: u64) -> Cluster {
         "KO",
         &[],
         vec![
+            ("author", t("KI")),
+            ("identity_key_id", t("KI")),
+            ("occurrence_key_id", t("KOCC")),
+        ],
+    )
+    .await;
+    // The same keys named by another key's row: no row of KI's roster.
+    let foreign = row_with(
+        d,
+        10,
+        "identity:occurrence",
+        "KO",
+        &[],
+        vec![
+            ("author", t("KX")),
             ("identity_key_id", t("KI")),
             ("occurrence_key_id", t("KOCC")),
         ],
@@ -151,6 +168,7 @@ async fn build(d: &dyn FederationDirectory, noise: u64) -> Cluster {
         chain: vec![root, c1, c2],
         records: vec![a, b, c, rev],
         occurrence,
+        foreign,
         attached,
     }
 }
@@ -178,7 +196,10 @@ fn walk_key_lane(scan: &Scan, keys: &[String]) -> BTreeSet<RowId> {
                     || r.targets.iter().any(|t| lane.contains(t))
             } else if r.family == rev {
                 ks.contains(&r.sub)
-            } else if r.family == occ || r.family == occ_rev {
+            } else if (r.family == occ || r.family == occ_rev)
+                && (r.family != occ
+                    || (r.identity_key_id.is_some() && r.author == r.identity_key_id))
+            {
                 ks.contains(&r.sub)
                     || r.identity_key_id.as_ref().is_some_and(|k| ks.contains(k))
                     || r.occurrence_key_id.as_ref().is_some_and(|k| ks.contains(k))
@@ -373,6 +394,10 @@ async fn run(dsn: &str, noise: u64) -> Vec<(u64, u64)> {
     assert_eq!(answers[6], BTreeSet::from([c.records[2]]));
     assert!(answers[7].is_empty());
     assert!(answers[8].contains(&c.occurrence) && answers[8].len() == 2);
+    assert!(
+        !answers[8].contains(&c.foreign),
+        "a row authored by another key is no lane row"
+    );
     assert_eq!(answers[9].len(), 1);
 
     // signed_by_over and rows_by_signer are the walk's too.
