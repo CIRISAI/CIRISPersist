@@ -23,7 +23,7 @@
 //! kept by [`crate::ask::blobs`] (`Engine::put_file_tree_bytes`) and served
 //! by digest (`Engine::file_bytes`).
 
-use crate::ask::builds::{judge_row, manifest_rows_of};
+use crate::ask::builds::{composed, manifest_rows_of};
 use crate::ask::root::RootError;
 use crate::federation::edition2::names::RowId;
 use crate::federation::{BlobStorage, FederationDirectory};
@@ -82,14 +82,7 @@ pub async fn file_tree_standing<D>(dir: &D, row: &RowId) -> Result<TreeEntry, Ro
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let j = judge_row(
-        dir,
-        row,
-        "tree",
-        |s: &TreeStanding| s.stands,
-        bs::evaluate_file_manifest_standing,
-    )
-    .await?;
+    let j = composed(dir, row, bs::ManifestKind::FileTree).await?;
     Ok(TreeEntry {
         row: *row,
         standing: j.standing,

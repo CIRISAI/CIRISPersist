@@ -15,7 +15,7 @@ rc24 and builds persist's side of the family. What Verify decides (the tree
 row reader, the tree blob's twelve `file_manifest_*` refusals, tree standing:
 CIRISVerify#384, 23.16.0) persist does not decode a second time: it is called
 through one private seam (`ask::file_trees::seam`) and `evaluate_file_manifest_standing`.
-**Every CIRISVerify line moves to one REV pin**, `a000bcb1` on the branch
+**Every CIRISVerify line moves to one REV pin**, `bdf22903` on the branch
 `verify-23.16` (crate 23.16.0, untagged; it becomes the tag `v23.16.0`);
 `pyproject` floor `ciris-verify>=23.16.0`. Compile-time breaks absorbed from
 Verify: `BuildRow.kind`, `BuildStanding.file_manifest`, `PIPELINE_SCOPES` of
@@ -49,12 +49,25 @@ that carries rc24; the two admission witnesses are `#[ignore]`d until then.
   `ingest::with_owner_heads` writes `refs.also.cites`; `OwnerHeads` gains
   `occurrences` (filled by `Engine::trace_owner_heads`, from the new
   `ask::seats::occurrence_heads`: the signer's `identity:occurrence` rows that
-  no held row of the key supersedes). A signer with no occurrence row names
-  none: "a trace of an agent with neither names none".
-  **Until Verify 23.16**, Verify's `check_trace_complete` refuses a `refs`
-  that names no `head` (`trace_field_shape_violation: refs`): a trace of an
-  agent with an occurrence row and NO owner is sealed but not admitted. One
-  with an owner (`head`, plus `also.cites`) is admitted.
+  no held row of the key supersedes **and that is addressed to no contact**:
+  CC rc24, 3.1.8.1, "the occurrence's row addressed to no contact"; a row
+  that carries `for_key_id` is never cited. Where the unaddressed occurrence
+  has more than one tip (a fork), the trace names each: a reader never picks
+  one). A signer with no occurrence row names none: "a trace of an agent with
+  neither names none". Verify's `check_trace_complete` (bdf22903) passes a
+  `refs` with `head`, a non-empty `also.cites`, or both, so an agent with an
+  occurrence row and NO owner is admitted.
+- **The cited rows of a build or a tree row are folded into its verdict** (CC
+  3.1.2.1, "Builds that compose"). `build_standing` and `file_tree_standing`
+  read each row in the row's `refs.also.cites` (a build or a tree row, by its
+  family; depth bound 8 with a visited set), compute its standing the same
+  way, and fold with Verify's `fold_cited`. A cited row not held, not a
+  manifest row, past the bound or in a cycle reads as not held. **Behaviour
+  change:** v62.7.0's `build_standing` did not read `also.cites` at all, so a
+  build row that cites an unheld row now WAITS where it stood before; one that
+  cites a row that fails now fails (`cited_row_refused:{token}`), naming the
+  row. `produce::BuildManifest` gains `cites: &[Digest32]` (a compile-time
+  change for a struct literal).
 - **Two API items for Server (compile-time changes):**
   - `KeyConfers::Yes(GrantReading)` is now `KeyConfers::Yes(GrantReading,
     RowId)`: the second member is the owner's acceptance row, the `stands_on`
@@ -65,12 +78,14 @@ that carries rc24; the two admission witnesses are `#[ignore]`d until then.
     carries).
   - `OwnerHeads` has a new pub field `occurrences`; build it with
     `..Default::default()`.
-- **Found, not worked around:** a tree blob larger than 1 MiB cannot be stored
-  by `put_file_tree_bytes` today (`BlobError::InlineSizeExceeded`: the
-  deployment's inline cap, `DEFAULT_INLINE_BYTES_CAP`), and a blob over Edge's
-  `MAX_BLOB_LEN` (1 MiB + 4096) is not advertised or replicated. The CC bound is
-  8 MiB. Raising the cap for this blob, as the trace blob's door does, is a
-  ruling.
+- **Tree blobs: persist holds them up to the inline cap (1 MiB)** until
+  chunked blobs (CIRISEdge#1070, CIRISServer#896); the Agent's real tree is
+  about 0.2 MiB. The CC bound is 8 MiB (`file_manifest_max_bytes`). A blob over
+  8 MiB is refused `file_manifest_oversize` before any read (a verdict about the
+  blob). A blob between the cap and 8 MiB is refused as the STORE's capacity,
+  `BlobPlaneError::Store(BlobError::InlineSizeExceeded)`, never the CC's token.
+  Edge's `MAX_BLOB_LEN` (1 MiB + 4096) bounds what is advertised or
+  replicated. No evidence row claims the 8 MiB bound is served.
 
 ## [62.7.0] - 2026-12-11
 

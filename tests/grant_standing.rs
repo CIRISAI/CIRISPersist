@@ -333,6 +333,7 @@ async fn a_pipelines_build_stands(w: &World) {
             head: &w.bundle,
             stands_on: Some(&acceptance.0),
             supersedes: None,
+            cites: &[],
             asserted_at_ms: now_ms() + 3_000,
         },
     )
@@ -411,6 +412,164 @@ async fn a_pipelines_build_stands(w: &World) {
         Some(blob.as_slice()),
         "the blob is served by its digest"
     );
+}
+
+/// A held build row of `agent` at `version` citing `cites`, with its blob when
+/// `with_blob`. Returns the row id.
+async fn cited_build(w: &World, version: &str, cites: &[[u8; 32]], with_blob: bool) -> RowId {
+    use ciris_persist::ask::accord_root::KeyConfers;
+    use ciris_persist::ask::produce::{build_manifest, BuildManifest};
+    use ciris_verify_core::edition2::build_manifest::{encode, BinaryManifest, FunctionLeaf};
+    use sha2::{Digest, Sha256};
+    let target = "x86_64-unknown-linux-gnu";
+    let acceptance = match w
+        .node
+        .key_confers(
+            &w.node_key,
+            ciris_persist::ask::builds::BUILD_MANIFEST_SCOPE,
+            Some("agent"),
+        )
+        .await
+        .expect("read")
+    {
+        KeyConfers::Yes(_, a) => a,
+        other => panic!("the accepted grant confers: {other:?}"),
+    };
+    let m = BinaryManifest::new(
+        "agent",
+        version,
+        target,
+        [2; 32],
+        vec![FunctionLeaf {
+            name: "main".into(),
+            offset: 0,
+            size: 16,
+            hash: [9; 32],
+        }],
+        true,
+        "ciris-manifest-tool/23.6.0",
+    )
+    .expect("manifest");
+    let blob = encode(&m).expect("encode");
+    let hash: [u8; 32] = Sha256::digest(&blob).into();
+    let d = build_manifest(
+        &node_pen().await,
+        &BuildManifest {
+            target,
+            project: "agent",
+            version,
+            manifest_hash: &hash,
+            manifest_size: u64::try_from(blob.len()).unwrap(),
+            head: &w.bundle,
+            stands_on: Some(&acceptance.0),
+            supersedes: None,
+            cites,
+            asserted_at_ms: now_ms() + 3_000,
+        },
+    )
+    .expect("build row draft");
+    let st = w.node.sign_draft(&d).await.expect("the pipeline signs");
+    w.node
+        .submit_voice(&st)
+        .await
+        .unwrap_or_else(|e| panic!("the door admits the build row: {e}"));
+    let row = RowId::of_statement(&st).expect("build row");
+    if with_blob {
+        w.node
+            .put_build_manifest_bytes(&row, &blob)
+            .await
+            .expect("put");
+    }
+    row
+}
+
+/// v62.8.0 (CC 3.1.2.1, "Builds that compose") — the cited rows are folded
+/// into a build's verdict: a citation of a standing row stands; of an unheld
+/// row waits, naming it; of a row that fails fails, naming row and line; two
+/// levels deep; past eight levels waits.
+async fn a_build_that_cites_folds_its_cited_rows(w: &World) {
+    use ciris_verify_core::edition2::build_standing::{StandingRefusal, StandingWait};
+    let base = cited_build(w, "c-base", &[], true).await;
+    assert!(w.node.build_standing(&base).await.unwrap().standing.stands);
+
+    // Cites a standing row: stands, and the verdict names it.
+    let ok = cited_build(w, "c-ok", &[base.0], true).await;
+    let e = w.node.build_standing(&ok).await.expect("read");
+    assert!(e.standing.stands, "{:?}", e.standing);
+    assert_eq!(
+        e.standing.cited_verdicts,
+        vec![(base.0, "stands".to_owned())]
+    );
+
+    // Cites a row nobody holds: waits, naming it; never stands.
+    let ghost = [0xC1u8; 32];
+    let w1 = cited_build(w, "c-ghost", &[ghost], true).await;
+    let e = w.node.build_standing(&w1).await.expect("read");
+    assert!(
+        !e.standing.stands && e.standing.refusal.is_none(),
+        "{:?}",
+        e.standing
+    );
+    assert!(e.standing.waiting.contains(&StandingWait::Cited(ghost)));
+    assert_eq!(
+        e.standing.cited_verdicts,
+        vec![(ghost, "not_held".to_owned())]
+    );
+
+    // Cites a row that fails (its blob is not held): refused, naming the row
+    // and its line.
+    let bad = cited_build(w, "c-bad", &[], false).await;
+    assert!(!w.node.build_standing(&bad).await.unwrap().standing.stands);
+    let on_bad = cited_build(w, "c-on-bad", &[bad.0], true).await;
+    let e = w.node.build_standing(&on_bad).await.expect("read");
+    assert!(!e.standing.stands);
+    match &e.standing.refusal {
+        Some(StandingRefusal::CitedRow { row, refusal }) => {
+            assert_eq!(*row, bad.0);
+            assert_eq!(refusal.token(), "build_manifest_descriptor_mismatch");
+        }
+        other => panic!("refused naming the cited row: {other:?}"),
+    }
+    assert_eq!(
+        e.standing.token(),
+        "refused:cited_row_refused:build_manifest_descriptor_mismatch"
+    );
+
+    // Two levels: a row citing the one that cites a standing row stands; one
+    // citing the one that cites the failing row fails, naming the line.
+    let deep_ok = cited_build(w, "c-deep-ok", &[ok.0], true).await;
+    assert!(
+        w.node
+            .build_standing(&deep_ok)
+            .await
+            .unwrap()
+            .standing
+            .stands
+    );
+    let deep_bad = cited_build(w, "c-deep-bad", &[on_bad.0], true).await;
+    let e = w.node.build_standing(&deep_bad).await.expect("read");
+    assert!(!e.standing.stands);
+    assert_eq!(
+        e.standing.token(),
+        "refused:cited_row_refused:cited_row_refused:build_manifest_descriptor_mismatch"
+    );
+
+    // A chain past the depth bound (8) waits where one within it stands.
+    let mut prev = cited_build(w, "c-chain-0", &[], true).await;
+    let mut chain = vec![prev];
+    for i in 1..=9 {
+        prev = cited_build(w, &format!("c-chain-{i}"), &[prev.0], true).await;
+        chain.push(prev);
+    }
+    let within = w.node.build_standing(&chain[8]).await.expect("read");
+    assert!(within.standing.stands, "{:?}", within.standing);
+    let past = w.node.build_standing(&chain[9]).await.expect("read");
+    assert!(
+        !past.standing.stands && past.standing.refusal.is_none(),
+        "past the bound the row waits, never passes: {:?}",
+        past.standing
+    );
+    assert!(!past.standing.waiting.is_empty());
 }
 
 /// A `ciris-file-manifest/1` blob, as the CC rc24 text states it: a map of
@@ -608,6 +767,23 @@ async fn a_pipelines_file_tree_scopes_and_bound(w: &World) {
             .expect("put"),
         TreePutOutcome::Refused("file_manifest_oversize".to_owned())
     );
+    // Between the store's inline cap (1 MiB) and 8 MiB: the STORE's capacity
+    // refusal, never the CC's `file_manifest_oversize`.
+    let over_cap = vec![0u8; ciris_persist::federation::DEFAULT_INLINE_BYTES_CAP + 1];
+    let e = w
+        .node
+        .put_file_tree_bytes(&RowId([0x5A; 32]), &over_cap)
+        .await
+        .expect_err("over the inline cap");
+    assert!(
+        matches!(
+            e,
+            ciris_persist::ask::blobs::BlobPlaneError::Store(
+                ciris_persist::federation::BlobError::InlineSizeExceeded { .. }
+            )
+        ),
+        "{e:?}"
+    );
     // A row nobody holds keeps nothing.
     let blob = tree_blob("agent", "3.0.2", "x86_64-unknown-linux-gnu", &["bin/agent"]);
     assert_eq!(
@@ -723,6 +899,7 @@ async fn run(dsn: impl Fn() -> String) {
         .expect("a valid owner acceptance under a live binding confers");
     a_pipelines_build_stands(&w).await;
     a_pipelines_file_tree_scopes_and_bound(&w).await;
+    a_build_that_cites_folds_its_cited_rows(&w).await;
     for case in [
         Case::SignedByGrantee,
         Case::AboutAnotherGrantee,

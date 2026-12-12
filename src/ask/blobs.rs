@@ -354,6 +354,18 @@ where
     if bytes.len() > FILE_MANIFEST_MAX_BYTES {
         return Ok(TreePutOutcome::Refused(FILE_MANIFEST_OVERSIZE.to_owned()));
     }
+    // v62.8.0 (lead ruling): the STORE's capacity is its own refusal, never the
+    // CC's. Persist holds a tree blob inline, so up to the inline cap (1 MiB)
+    // until chunked blobs (CIRISEdge#1070, CIRISServer#896); a blob between
+    // the cap and 8 MiB is refused `InlineSizeExceeded`, not
+    // `file_manifest_oversize` (which is a verdict about the blob).
+    let cap = crate::federation::DEFAULT_INLINE_BYTES_CAP;
+    if bytes.len() > cap {
+        return Err(BlobPlaneError::Store(BlobError::InlineSizeExceeded {
+            size: bytes.len(),
+            cap,
+        }));
+    }
     let voices = dir.edition2_voices(row).await?;
     if voices.is_empty() {
         return Ok(TreePutOutcome::NoTreeRow);

@@ -3388,6 +3388,12 @@ where
 /// a claim's causal past names the build its signer ran" (CC 3.3.6): a trace
 /// cites these. Row-id order. A key with no occurrence row yields none.
 ///
+/// Only the ones NOT addressed (CC rc24, 3.1.8.1: "the occurrence's row
+/// addressed to no contact"): a row that carries `for_key_id` is for one
+/// contact and is never cited, and does not supersede an unaddressed one in
+/// this reading. More than one tip (a fork) are all returned: a reader never
+/// picks one.
+///
 /// # Errors
 /// A row read failure.
 pub async fn occurrence_heads<D>(dir: &D, key: &Key) -> Result<Vec<RowId>, AskError>
@@ -3400,6 +3406,19 @@ where
         key,
     )
     .await?;
+    let mut open = Vec::with_capacity(ids.len());
+    for id in ids {
+        let mut addressed = false;
+        for v in dir.edition2_voices(&id).await? {
+            if let Some((_, payload)) = crate::federation::edition2::liveness::statement_parts(&v) {
+                addressed |= payload.get_text("for_key_id").is_some();
+            }
+        }
+        if !addressed {
+            open.push(id);
+        }
+    }
+    let ids = open;
     let mut tips = Vec::new();
     for id in &ids {
         let mut replaced = false;

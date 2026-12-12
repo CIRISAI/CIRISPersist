@@ -2371,6 +2371,10 @@ pub struct BuildManifest<'a> {
     /// A later row of the same (project, version, target) by the same
     /// signer: the earlier row it supersedes (`refs.target`).
     pub supersedes: Option<&'a Digest32>,
+    /// `refs.also.cites` (CC 3.1.2.1, "Builds that compose"): the manifest
+    /// rows of the builds this one is made of; each must stand for this row
+    /// to. New in 62.8.0: a compile-time change for a struct literal.
+    pub cites: &'a [Digest32],
     /// `asserted_at`, POSIX ms: the manifest's signed instant.
     pub asserted_at_ms: u64,
 }
@@ -2420,6 +2424,7 @@ pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> 
                 head: Some(b.head),
                 target: b.supersedes,
                 stands_on: &stands_on,
+                cites: b.cites,
                 ..Refs::default()
             }
             .value(),

@@ -244,6 +244,11 @@ fn named_cites(row: &SealedTrace) -> Vec<Vec<u8>> {
 /// K states its own occurrence row (a self route) at `at`, into its store;
 /// returns the row. Its head is K's own key record.
 async fn publish_occurrence(k: &Person, at: u64) -> RowId {
+    publish_occurrence_for(k, at, None).await
+}
+
+/// An occurrence row of K's, addressed to the contact `for_key_id` or to none.
+async fn publish_occurrence_for(k: &Person, at: u64, for_key_id: Option<&str>) -> RowId {
     let head = RowId::of_statement(&k.record).expect("record row");
     let draft = occurrence(
         &k.pen,
@@ -262,7 +267,7 @@ async fn publish_occurrence(k: &Person, at: u64) -> RowId {
             further_heads: &[],
             cites: &[],
             room_binding_xwing_pubkey: None,
-            for_key_id: None,
+            for_key_id,
             at: BindingScope::SelfScope,
         },
     )
@@ -362,6 +367,7 @@ enum Case {
     SealedBeforeWithdrawal,
     OccurrenceNamed,
     OccurrenceWithoutOwner,
+    OccurrenceAddressed,
 }
 
 async fn body(store: &Store, case: Case) {
@@ -493,18 +499,15 @@ async fn body(store: &Store, case: Case) {
             );
             assert_eq!(count(full).await.expect("counted"), 2);
         }
-        // An agent with an occurrence and no owner: the occurrence is named
-        // and the owner is not (CC rc24, 3.1.8.1: "the signer's occurrence
-        // row, under the also role cites; ... where the agent has an owner or
-        // an occurrence row"). The row is SEALED here, not admitted: Verify
-        // 23.15's and 23.16's trace shape check (`check_trace_complete`) still refuses a
-        // `refs` that names no `head` (`trace_field_shape_violation: refs`):
-        // this row is not admitted until Verify lets a `refs` with `also` and no `head` through.
-        Case::OccurrenceWithoutOwner => {
-            let occ = publish_occurrence(&k, 600).await;
+        // v62.8.0 (Lead ruling; CC rc24, 3.1.8.1): a signer with one
+        // unaddressed occurrence and two addressed ones cites exactly the one
+        // that is addressed to no contact.
+        Case::OccurrenceAddressed => {
+            let open = publish_occurrence_for(&k, 600, None).await;
+            publish_occurrence_for(&k, 610, Some("ciris:contact:one")).await;
+            publish_occurrence_for(&k, 620, Some("ciris:contact:two")).await;
             let heads = k.engine.trace_owner_heads(&k.pen.iss).await.expect("heads");
-            assert_eq!(heads.head, None);
-            assert_eq!(heads.occurrences, vec![occ]);
+            assert_eq!(heads.occurrences, vec![open], "only the unaddressed tip");
             let st = seal_trace_row(
                 &k.signer,
                 &trace_json("t1", 1_200_000, "r-A"),
@@ -513,6 +516,18 @@ async fn body(store: &Store, case: Case) {
             )
             .await
             .expect("sealed");
+            assert_eq!(named_cites(&st), vec![id_bytes(&open)]);
+        }
+        // An agent with an occurrence and no owner: the occurrence is named
+        // and the owner is not (CC rc24, 3.1.8.1).
+        Case::OccurrenceWithoutOwner => {
+            let occ = publish_occurrence(&k, 600).await;
+            let heads = k.engine.trace_owner_heads(&k.pen.iss).await.expect("heads");
+            assert_eq!(heads.head, None);
+            assert_eq!(heads.occurrences, vec![occ]);
+            // Admitted (Verify's bdf22903: `refs` passes with `head`, a
+            // non-empty `also.cites`, or both).
+            let st = seal(&k, "t1", 1_200_000, "r-A").await;
             assert_eq!(named_heads(&st), (None, Vec::new()));
             assert_eq!(named_cites(&st), vec![id_bytes(&occ)]);
         }
@@ -566,4 +581,8 @@ both!(
 both!(
     an_occurrence_is_named_where_there_is_no_owner,
     Case::OccurrenceWithoutOwner
+);
+both!(
+    a_trace_cites_only_the_occurrence_addressed_to_no_contact,
+    Case::OccurrenceAddressed
 );
