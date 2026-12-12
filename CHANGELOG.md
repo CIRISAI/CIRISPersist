@@ -272,6 +272,15 @@ which 62.7.0 concluded, now concludes nothing.
   entitles nothing. Built and witnessed under both settings, off until the
   owner rules.
 
+**A seat reading no longer waits on an occurrence row that cannot yet conclude.**
+The key lane admits an `identity:occurrence` row only when the identity it names
+authored it, and an occurrence whose own references are not all held (or that
+names a held object that is no row) is left out of the reading by itself: it is
+not yet a key of its roster, and the reading answers for every other key. A
+reading asked for that row by id still waits on it. An occurrence that cites
+held rows (a room-key placement) is read exactly as before. Witnesses on both
+backends in `tests/seat_lane_author.rs`.
+
 ## [62.7.0] - 2026-12-11
 
 **What a person owes, from the rows held (CIRISServer#985).** A laptop
