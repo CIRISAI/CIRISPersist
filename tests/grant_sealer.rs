@@ -1013,6 +1013,30 @@ async fn epoch_public(dsn: &str) {
         stranger: &stranger,
     };
     epoch_scenario(&env).await;
+
+    // B3: the minter's SECOND device signs its grant (a key added to the
+    // minter's self roster after the room was founded). An honest grant from a
+    // non-genesis key concludes.
+    let adev = person(dsn).await;
+    add_device(store, &a, &adev).await;
+    let by_second = env
+        .row(
+            &adev,
+            &None,
+            &b.pen.iss,
+            2,
+            None,
+            "by the minter's second device",
+        )
+        .await;
+    assert_eq!(
+        read(store, &by_second, false).await,
+        GrantReading::Concludes {
+            voice: b.pen.iss.clone(),
+            key: b.pen.iss.clone()
+        },
+        "the minter's added device signs the minter's grant"
+    );
 }
 
 /// A room key record for `p` in `group`, its seat committed to `person`.
