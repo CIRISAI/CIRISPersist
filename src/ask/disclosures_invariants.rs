@@ -956,6 +956,11 @@ where
         crate::ask::disclosures::Fetched::NotHeld
     );
 
+    // From here the rows are written at the store, below the door, in a
+    // shape no door admits (a `community` scope naming no community): they
+    // are read as stored. The rule that a row is read from its proven
+    // statements is witnessed on door-admitted rows elsewhere.
+    crate::ask::voice_gate::fixture_voices_as_stored(async {
     // C26: a community row's disclosures are cut for an admitted notice.
     let c_payload = Value::Map(vec![
         (t("asserted_at"), Value::Uint(5_500)),
@@ -1031,6 +1036,8 @@ where
         keep_set(d, &row, &set, Presenter::Local).await.unwrap(),
         KeepOutcome::Withdrawn
     );
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1084,6 +1091,11 @@ where
     // The signer's own key record, held: a row is presented from the
     // statements whose signer is proven a key of its issuer.
     hold_record_of(d, &key, &me).await;
+    // From here the rows are written at the store, below the door, in a
+    // shape no door admits (a `community` scope naming no community): they
+    // are read as stored. The rule that a row is read from its proven
+    // statements is witnessed on door-admitted rows elsewhere.
+    crate::ask::voice_gate::fixture_voices_as_stored(async {
     for (i, (dimension, want)) in [
         ("chat:*", WithdrawalDescent::BytesAndWords),
         ("config:{scope}", WithdrawalDescent::Row),
@@ -1235,6 +1247,8 @@ where
             );
         }
     }
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
