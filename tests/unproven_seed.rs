@@ -77,13 +77,14 @@ async fn put(e: &Engine, st: &[u8]) -> RowId {
     RowId::of_statement(st).expect("row id")
 }
 
-/// `n` people whose key records the first one's store holds.
+/// `n` people; the first one's store holds the key records of all but the
+/// LAST, the stranger, whose key record is held nowhere.
 async fn people(dsn: &str, n: usize) -> Vec<Person> {
     let mut v = Vec::new();
     for _ in 0..n {
         v.push(person(dsn).await);
     }
-    for p in &v {
+    for p in &v[..n - 1] {
         v[0].engine
             .put_edition2_statement(&p.record, None)
             .await
