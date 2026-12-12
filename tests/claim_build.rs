@@ -929,7 +929,7 @@ fn postgres_the_build_of_a_claim_and_its_read() {
                     };
                     let mut names = vec![name];
                     let mut dsns = vec![first];
-                    for _ in 0..11 {
+                    for _ in 0..19 {
                         let (d, _, n) = fresh_pg::fresh_pg().await.expect("db");
                         dsns.push(d);
                         names.push(n);
