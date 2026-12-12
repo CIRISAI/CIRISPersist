@@ -48,7 +48,7 @@ four, `StandingRefusal::FileBlob`.
   that carries `for_key_id` is never cited. Where the unaddressed occurrence
   has more than one tip (a fork), the trace names each: a reader never picks
   one). A signer with no occurrence row names none: "a trace of an agent with
-  neither names none". Verify's `check_trace_complete` (bdf22903) passes a
+  neither names none". Verify's `check_trace_complete` (CIRISVerify v23.16.0) passes a
   `refs` with `head`, a non-empty `also.cites`, or both, so an agent with an
   occurrence row and NO owner is admitted.
 - **The cited rows of a build or a tree row are folded into its verdict** (CC
@@ -89,7 +89,14 @@ four, `StandingRefusal::FileBlob`.
   at one slot with different manifests are each refused
   `build_manifest_equivocation`; a `supersedes` of the earlier row is not
   equivocation (the earlier row reads `build_manifest_superseded`). More than 64
-  peers: the row waits (`slot_peers_over_cap:64`). An approval gets no view
+  peers: the row waits (`slot_peers_over_cap:64`). A peer is a row whose
+  PROVEN author is the judged row's signer: the index is keyed on `sub`,
+  which any registered key can write, so a candidate must carry the row's
+  `iss` and be signed by the row's own key or by a key the key records prove
+  to be of that `iss`; candidates are filtered before they are counted, and
+  the withdrawals are capped the same way (64, else the row waits). A
+  stranger's rows reach neither the cap nor Verify's equivocation reading. An
+  approval gets no view
   (Verify 23.16.0 models no approval equivocation). **Behaviour change:** a
   build row that stood with a peer at its slot is now refused.
 - **Three API items for Server (compile-time changes):**

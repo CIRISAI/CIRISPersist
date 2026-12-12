@@ -431,6 +431,20 @@ async fn slot_build(
     salt: u8,
     supersedes: Option<&RowId>,
 ) -> RowId {
+    slot_build_st(w, version, cites, with_blob, salt, supersedes)
+        .await
+        .0
+}
+
+/// [`slot_build`], and the statement the pipeline signed.
+async fn slot_build_st(
+    w: &World,
+    version: &str,
+    cites: &[[u8; 32]],
+    with_blob: bool,
+    salt: u8,
+    supersedes: Option<&RowId>,
+) -> (RowId, Vec<u8>) {
     use ciris_persist::ask::accord_root::KeyConfers;
     use ciris_persist::ask::produce::{build_manifest, BuildManifest};
     use ciris_verify_core::edition2::build_manifest::{encode, BinaryManifest, FunctionLeaf};
@@ -494,7 +508,7 @@ async fn slot_build(
             .await
             .expect("put");
     }
-    row
+    (row, st)
 }
 
 /// v62.8.0 (CC 3.1.2.1, "Builds that compose") — the cited rows are folded
@@ -695,6 +709,121 @@ async fn a_slot_peer_is_seen(w: &World) {
     let all = w.node.builds_of("agent", "e-1", None).await.expect("read");
     assert_eq!(all.len(), 2);
     assert!(all.iter().all(|e| !e.standing.stands));
+}
+
+/// v62.8.0 (reviewer, CIRISPersist#1325) — the slot peers are the signer's
+/// own rows, by PROVEN author. A stranger can write `sub` (the index key) and
+/// `iss` (stored even where the key is not of it): neither puts a stranger's
+/// row into the victim's peers, its cap, or Verify's equivocation reading.
+async fn a_stranger_is_not_a_slot_peer(w: &World) {
+    use ciris_persist::ask::produce::{build_manifest, claim_withdraw, BuildManifest};
+    let stranger = holder_pen(7);
+    let victim_pen = node_pen().await;
+    let (victim, vst) = slot_build_st(w, "s-1", &[], true, 9, None).await;
+    assert!(
+        w.node
+            .build_standing(&victim)
+            .await
+            .unwrap()
+            .standing
+            .stands
+    );
+    let target = "x86_64-unknown-linux-gnu";
+    let stranger_row = |hash: [u8; 32], at: u64, pen: &Pen| {
+        build_manifest(
+            pen,
+            &BuildManifest {
+                target,
+                project: "agent",
+                version: "s-1",
+                manifest_hash: &hash,
+                manifest_size: 10,
+                head: &w.bundle,
+                stands_on: Some(&w.answer.0),
+                supersedes: None,
+                cites: &[],
+                asserted_at_ms: at,
+            },
+        )
+        .expect("draft")
+    };
+    // (i) 65 rows by a stranger key whose `sub` is the victim, at the victim's
+    // slot: the victim's build still stands.
+    for i in 0..65u16 {
+        let mut hash = [0x30u8; 32];
+        hash[..2].copy_from_slice(&i.to_be_bytes());
+        let d = stranger_row(hash, now_ms() + 4_000 + u64::from(i), &stranger);
+        let rd = redraft(
+            &holder_sign(7, &d),
+            &stranger,
+            &victim_pen.iss,
+            &stranger.iss,
+        );
+        let st = holder_sign(7, &rd);
+        w.node
+            .put_edition2_statement(&st, None)
+            .await
+            .unwrap_or_else(|e| panic!("the stranger's row about the victim is held: {e:?}"));
+    }
+    let e = w.node.build_standing(&victim).await.expect("read");
+    assert!(
+        e.standing.stands,
+        "65 strangers' rows with the victim's `sub` do not move it: {:?}",
+        e.standing
+    );
+    // (ii) a row whose `iss` is the victim's, signed by the stranger's key
+    // (held, its key not of the issuer), with another manifest: not equivocation.
+    let forged_pen = Pen {
+        kid: stranger.kid,
+        iss: victim_pen.iss.clone(),
+    };
+    let d = stranger_row([0x77; 32], now_ms() + 5_000, &forged_pen);
+    let st = holder_sign(7, &d);
+    w.node
+        .put_edition2_statement(&st, None)
+        .await
+        .unwrap_or_else(|e| panic!("the forged-issuer row is held: {e:?}"));
+    let e = w.node.build_standing(&victim).await.expect("read");
+    assert!(
+        e.standing.stands,
+        "a row naming the victim as issuer, signed by another key, is not equivocation: {:?}",
+        e.standing
+    );
+    // (iii) 65 withdrawals by strangers naming the victim's row: no read of
+    // them, no wait, and the row still stands.
+    for i in 0..65u64 {
+        let d = claim_withdraw(&stranger, &vst, Some(&w.bundle), now_ms() + 6_000 + i)
+            .expect("withdraws draft");
+        let st = holder_sign(7, &d);
+        // Whether the door holds a stranger's withdrawal is the door's;
+        // either way the victim's row is not withdrawn by it.
+        let _ = w.node.put_edition2_statement(&st, None).await;
+    }
+    let e = w.node.build_standing(&victim).await.expect("read");
+    assert!(e.standing.stands, "{:?}", e.standing);
+    // (iv) the signer's own second, un-superseded row at the slot still
+    // equivocates (the first witness of `a_slot_peer_is_seen`, here at the
+    // slot the strangers wrote to).
+    let own2 = slot_build(w, "s-1", &[], true, 10, None).await;
+    for r in [victim, own2] {
+        let e = w.node.build_standing(&r).await.expect("read");
+        assert_eq!(e.standing.token(), "refused:build_manifest_equivocation");
+    }
+    // The cap: 66 of the signer's own rows at one slot read as waiting.
+    let mut last = None;
+    for salt in 1..=66u8 {
+        last = Some(slot_build(w, "s-cap", &[], false, salt, None).await);
+    }
+    let last = last.unwrap();
+    let e = w.node.build_standing(&last).await.expect("read");
+    assert!(!e.standing.stands, "{:?}", e.standing);
+    assert!(
+        e.standing
+            .cited_verdicts
+            .contains(&(last.0, "slot_peers_over_cap:64".to_owned())),
+        "{:?}",
+        e.standing.cited_verdicts
+    );
 }
 
 /// A `ciris-file-manifest/1` blob, as the CC rc24 text states it: a map of
@@ -1157,6 +1286,7 @@ async fn run(dsn: impl Fn() -> String) {
     a_pipelines_file_tree_scopes_and_bound(&w).await;
     a_build_that_cites_folds_its_cited_rows(&w).await;
     a_slot_peer_is_seen(&w).await;
+    a_stranger_is_not_a_slot_peer(&w).await;
     for case in [
         Case::SignedByGrantee,
         Case::AboutAnotherGrantee,
