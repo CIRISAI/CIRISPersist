@@ -1820,37 +1820,6 @@ where
     }
 }
 
-/// Is `row`'s wrap in this node's grant tables?
-async fn wrap_is_projected<B>(backend: &B, row: &KeyGrantRow, signer: &str) -> Result<bool, Error>
-where
-    B: BlobStorage + Sync,
-{
-    let r = row.recipient();
-    Ok(match &row.axis {
-        KeyGrantAxis::Epoch {
-            community_key_id,
-            minter_key_id,
-            epoch,
-        } => backend
-            .community_dek_has_member_grant(community_key_id, minter_key_id, *epoch, r)
-            .await
-            .map_err(map_blob_err)?,
-        KeyGrantAxis::Content { at_rest_sha256, .. } => backend
-            .get_at_rest_grant(&sha_of(at_rest_sha256)?, r)
-            .await
-            .map_err(map_blob_err)?
-            .is_some(),
-        KeyGrantAxis::Stream {
-            stream_id, epoch, ..
-        } => backend
-            .stream_dek_grants(stream_id, *epoch, signer)
-            .await
-            .map_err(map_blob_err)?
-            .iter()
-            .any(|g| g.recipient_key_id == r),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

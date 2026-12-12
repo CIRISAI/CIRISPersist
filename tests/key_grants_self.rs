@@ -122,6 +122,20 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person) -> RowId {
 
 /// The owner seals its own content to `to`, and the reading of the held row.
 async fn grant(store: &Engine, p: &Person, to: &GrantTo<'_>, n: u8) -> GrantReading {
+    // The owner's own row sealed the blob: the sealer of a content grant is
+    // the blob's writer.
+    let writer_row = RowId::of_statement(&p.record).unwrap();
+    store
+        .federation_directory()
+        .put_disclosure_seal(
+            &[n ^ 0xA5; 32],
+            &[n; 32],
+            &writer_row.hex(),
+            "self-wrap",
+            "self",
+        )
+        .await
+        .expect("the seal");
     let d = key_grant(
         &p.pen,
         to,

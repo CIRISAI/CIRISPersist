@@ -906,6 +906,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("purge_tombstoned", ConnClass::Read),
     ("put_erasure_execution", ConnClass::Write),
     ("put_disclosure_seal", ConnClass::Write),
+    ("disclosure_seal_rows_at", ConnClass::Read),
     ("disclosure_seal_of", ConnClass::Read),
     ("list_disclosure_seals", ConnClass::Read),
     ("purge_tombstone_notices", ConnClass::Read),

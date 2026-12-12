@@ -20,11 +20,17 @@ which 62.7.0 concluded, now concludes nothing.
   `unreached`, `project_grant_row`). The row's PROVEN voices are the signer
   (never a payload field); a key of a voice is judged AT THE ROW, so a
   device revoked after the grant leaves the grant standing (CC 2.7.7). On
-  `content` and `stream` a proven key must be a key of the payload's
-  `owner`; on `epoch` one must be the `minter`, seated at the heads the row
-  names. A family's content grant, which a node writes with the family as its
-  `owner`, is read as the family's own: a proven key must be a seated
-  member's. The door still admits the row; the reading concludes nothing. The
+  `content` the sealer is the blob's WRITER: the author of the row that sealed
+  its `at_rest_sha256` (`disclosure_seals`, one indexed read, the new V310
+  index `disclosure_seals_by_address`), a proven key of the grant must be a
+  key of that identity at the row (any of the writer's devices; another
+  family member is not), and the payload's `owner` (a claim, binding
+  nothing) must equal the writer or the cohort id the sealing row is
+  placed in. Where no sealing row is held the reading WAITS on the content
+  (`GrantReading::AwaitsContent`), concludes and projects nothing, and is
+  read again when the row lands. On `stream` a proven key must be a key of
+  the payload's `owner`; on `epoch` one must be the `minter`, seated at the
+  heads the row names. The door still admits the row; the reading concludes nothing. The
   leg reads the fold `grant_reading_of` already runs and adds no second one
   on the room axes (one batched fold at `self`).
 - **A content grant in the table; one nullable column (V310).** The
@@ -34,7 +40,7 @@ which 62.7.0 concluded, now concludes nothing.
   never repaired it. Now only a row that passes the leg is projected, and it
   REPLACES the slot (`BlobStorage::replace_at_rest_grant`, an upsert on both
   backends), recording the row it came from in the new nullable
-  `federation_blob_key_grants.grant_row`. V310 adds that one column and
+  `federation_blob_key_grants.grant_row`. V310 adds that one column and an index, and
   rewrites nothing. A slot with no `grant_row` (every slot written before it,
   a wrap a peer served) is confirmed lazily, once, when the walk
   (`grant_envelope`) or `fetch_sealed` next reads it

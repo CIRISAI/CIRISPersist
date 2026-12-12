@@ -8328,6 +8328,32 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         Ok(<[u8; 32]>::try_from(v.as_slice()).ok())
     }
 
+    async fn disclosure_seal_rows_at(
+        &self,
+        at_rest_sha256: &[u8; 32],
+    ) -> Result<Vec<String>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let a = at_rest_sha256.to_vec();
+        let rows = client
+            .query(
+                "SELECT row_id FROM cirislens.disclosure_seals WHERE at_rest_sha256 = $1 \
+                 ORDER BY row_id",
+                &[&a],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("disclosure_seal_rows_at: {e}"))
+            })?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            out.push(row.safe_get_with(0, crate::federation::Error::Backend)?);
+        }
+        Ok(out)
+    }
+
     async fn list_disclosure_seals(
         &self,
     ) -> Result<Vec<([u8; 32], [u8; 32], String)>, crate::federation::Error> {

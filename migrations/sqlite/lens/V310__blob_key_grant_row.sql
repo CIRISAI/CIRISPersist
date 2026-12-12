@@ -11,3 +11,7 @@
 -- (a concluding row of the same wrap is looked up and stamped), never here.
 -- Nothing is rewritten.
 ALTER TABLE federation_blob_key_grants ADD COLUMN grant_row TEXT;
+
+-- The content-grant signer leg reads who sealed the blob a grant is of by the
+-- grant's `at_rest_sha256` (CC 4.4.3.16): one indexed read, not a scan.
+CREATE INDEX disclosure_seals_by_address ON disclosure_seals (at_rest_sha256);
