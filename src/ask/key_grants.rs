@@ -188,21 +188,45 @@ pub async fn concluded_grants_to<D>(dir: &D, voice: &Key) -> Result<Vec<(RowId, 
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(concluded_grants_to_waiting(dir, voice).await?.0)
+}
+
+/// [`concluded_grants_to`], and the rows whose reading waits (v62.8.0): a
+/// grant that waits is not yet a grant, and is not absent either.
+///
+/// # Errors
+/// As [`concluded_grants_to`].
+pub async fn concluded_grants_to_waiting<D>(
+    dir: &D,
+    voice: &Key,
+) -> Result<(Vec<(RowId, Key)>, Vec<RowId>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let Some(family) = grant_family() else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let mut out = Vec::new();
+    let mut waiting = Vec::new();
     for id in rows::rows_about_in_family(dir, family, voice).await? {
         let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
             continue;
         };
         match grant_reading_of(dir, &p).await {
             Ok(GrantReading::Concludes { key, .. }) => out.push((id, key)),
-            Ok(_) | Err(AskError::Waiting { .. }) => {}
+            Ok(_) => {}
+            Err(AskError::Waiting {
+                lacks,
+                not_presentable,
+            }) => {
+                waiting.push(id);
+                waiting.extend(lacks);
+                waiting.extend(not_presentable.into_iter().map(|(i, _)| i));
+            }
             Err(e) => return Err(e),
         }
     }
-    Ok(out)
+    Ok((out, waiting))
 }
 
 /// **The keys a mint has not reached** (CC 4.4.3.22: a mint reached key K
@@ -230,11 +254,51 @@ where
         return Ok(Vec::new());
     };
     let wrap = seats::concluded_room(dir, &gid).await?.wrap_to();
+    let r = unreached_among(dir, community, minter, epoch, wrap).await?;
+    // The earlier answer: a grant that waits reached nothing yet.
+    let mut all = r.unreached;
+    all.extend(r.pending);
+    Ok(all)
+}
+
+/// What [`unreached_among`] found.
+#[derive(Clone, Debug, Default)]
+pub struct MintReading {
+    /// The wrap set less every key a concluding row of the mint names and
+    /// every key whose grant waits.
+    pub unreached: Vec<seats::WrapTo>,
+    /// Keys a grant row of the mint names whose reading waits: not reached,
+    /// not owed (the minter would wrap them twice).
+    pub pending: Vec<seats::WrapTo>,
+    /// The rows those readings wait on.
+    pub waiting: Vec<RowId>,
+}
+
+/// v62.8.0 — [`unreached`] over a wrap set the caller already folded (one
+/// fold of the room per call), reporting the grants whose reading waits.
+///
+/// # Errors
+/// A row read, or a reading that fails other than by waiting.
+pub async fn unreached_among<D>(
+    dir: &D,
+    community: &str,
+    minter: &Key,
+    epoch: u64,
+    wrap: Vec<seats::WrapTo>,
+) -> Result<MintReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let Some(family) = grant_family() else {
-        return Ok(wrap);
+        return Ok(MintReading {
+            unreached: wrap,
+            ..MintReading::default()
+        });
     };
     let address = crate::federation::edition2::store::mint_address(community, minter, epoch);
     let mut reached: std::collections::BTreeSet<Key> = std::collections::BTreeSet::new();
+    let mut pending_keys: std::collections::BTreeSet<Key> = std::collections::BTreeSet::new();
+    let mut waiting = Vec::new();
     for id in rows::rows_at_address(dir, family, &address).await? {
         let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
             continue;
@@ -252,12 +316,35 @@ where
             Ok(GrantReading::Concludes { key, .. }) => {
                 reached.insert(key);
             }
-            Ok(_) | Err(AskError::Waiting { .. }) => {}
+            Ok(_) => {}
+            Err(AskError::Waiting {
+                lacks,
+                not_presentable,
+            }) => {
+                waiting.push(id);
+                waiting.extend(lacks);
+                waiting.extend(not_presentable.into_iter().map(|(i, _)| i));
+                if let Some(k) = text_of(payload, "recipient_key") {
+                    pending_keys.insert(k.to_owned());
+                }
+            }
             Err(e) => return Err(e),
         }
     }
-    Ok(wrap
-        .into_iter()
-        .filter(|w| !reached.contains(&w.key))
-        .collect())
+    let (mut unreached, mut pending) = (Vec::new(), Vec::new());
+    for w in wrap {
+        if reached.contains(&w.key) {
+            continue;
+        }
+        if pending_keys.contains(&w.key) {
+            pending.push(w);
+        } else {
+            unreached.push(w);
+        }
+    }
+    Ok(MintReading {
+        unreached,
+        pending,
+        waiting,
+    })
 }
