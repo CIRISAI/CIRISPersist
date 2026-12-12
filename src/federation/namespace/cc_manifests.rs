@@ -96,7 +96,7 @@ pub const VENDORED_WIRE_VOCABULARY_FILE_SHA256: &str =
 /// `shape` and `descends_on_withdrawal`), compiled in by
 /// [`super::family_table`].
 pub const VENDORED_FAMILY_MODEL_FILE_SHA256: &str =
-    "7c93e5c49e9bbcbd549d645adcd2e32f9b1177b7bee956af6073ea6b5e8a7a8e";
+    "2490da3e7333a9f99ebdfa948cf44dcf03ace2c597e3f820ada8057070187f23";
 
 /// The six files, `(file under src/federation/namespace/, pinned sha256)`,
 /// in the order `scripts/check_vendored_cc.sh` compares them.

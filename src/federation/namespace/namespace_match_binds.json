@@ -1,6 +1,6 @@
 {
  "_meta": {
-  "cc_commit": "5ca89be505c37a6058be578620ad22633dda668f",
+  "cc_commit": "ac10449b12a71c9614a77efb0e6a625106156c71",
   "generator": "scripts/gen_namespace_match_binds.py",
   "reference": "tools/cc_namespace_match.py",
   "vectors_sha256": "a93904e1ab3006e5c95a9176e38bdf3415e5e7a5cac3ffc90024bc69dfe7c111"

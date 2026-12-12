@@ -8,8 +8,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 ## [62.8.0] - 2026-12-11
 
 **The registry fold, persist's remaining part (CIRISPersist#1325;
-CIRISConstitution#273).** The Constitution's rc24 cut (commit `5ca89be5`,
-untagged: `CcTag::Pending`) adds the file-tree manifest, the build manifest's
+CIRISConstitution#273).** The Constitution's rc24 cut (tag `v1.0-rc24-pre1`, commit
+`ac10449b`) adds the file-tree manifest, the build manifest's
 row with a `tree` member for a `ciris-file-manifest/1` blob. This cut vendors
 rc24 and builds persist's side of the family. What Verify decides (the tree
 row reader, the tree blob's twelve `file_manifest_*` refusals, tree standing:
@@ -21,7 +21,7 @@ through one private seam (`ask::file_trees::seam`) and `evaluate_file_manifest_s
 Verify: `BuildRow.kind`, `BuildStanding.file_manifest`, `PIPELINE_SCOPES` of
 four, `StandingRefusal::FileBlob`.
 
-- **CC rc24 vendored** at `5ca89be5`: the namespace registry and match
+- **CC rc24 vendored** at the tag `v1.0-rc24-pre1` (`ac10449b`; `VENDORED_CC_TAG` is `Recorded`): the namespace registry and match
   vectors (195 families; `provenance:file_manifest:{target}`), `csd4_chain`,
   `family_model`; `namespace_match_binds.json` regenerated (1391 vectors).
   `scripts/check_vendored_cc.sh --commit-only`: all 15 files byte-identical.
