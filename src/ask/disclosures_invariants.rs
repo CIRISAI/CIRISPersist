@@ -73,7 +73,7 @@ async fn person(seed: u8) -> Person {
 /// Store `key`'s own `key:record` on `d` (its `iss` and `sub` are `me`).
 async fn hold_record_of<D>(d: &D, key: &ciris_crypto::composite::CompositeSigningKey, me: &str)
 where
-    D: FederationDirectory + ?Sized,
+    D: crate::federation::FederationDirectory + ?Sized,
 {
     let payload = crate::federation::edition2::emit::self_key_record_payload(
         key.public_key(),

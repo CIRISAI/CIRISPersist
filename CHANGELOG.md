@@ -89,7 +89,10 @@ stored. A row none of whose statements is proven is the new
 `ask::rows::Loaded::Unproven` (it carries no names: its references are not
 followed); readers treat it as an unheld row where they asked for it by id or
 a presented row names it, and skip it where they found it by an index. An
-unproven statement counts from the first read after its proof is held. The
+unproven statement counts from the first read after its proof is held. A
+key's own `key:record` (signed by the key it records) is read as Verify reads
+it: it proves possession of that key and nothing about the issuer it names,
+which an occurrence or a rotation proves. The
 proofs are remembered per store (`ask::voice_gate`; counters `proofs_run`,
 `proof_memo_hits`, `proofs_unproven`), and `Engine::voice_readings(row_id)`
 answers why a row does not read: each held statement, proven or what its
