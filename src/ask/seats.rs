@@ -2755,7 +2755,7 @@ pub struct RoomsOf {
 /// roster rows that name one of those keys anywhere in their payload; each
 /// candidate is asked `concluded_room` and kept when its roster seats the
 /// identity.
-/// SLOW(lead): the roster candidates are a whole-store scan.
+/// The roster candidates are read by the `group:roster` family index (v62.7.0), never a scan; the family is every roster row on the node.
 ///
 /// # Errors
 /// As [`person_keys`] for the identity's own keys; a candidate's error goes
