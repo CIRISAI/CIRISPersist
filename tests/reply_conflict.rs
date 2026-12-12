@@ -612,9 +612,9 @@ async fn duty_refuses_draft_and_cosign(dsn: &str, _b: &str) {
         format!("f: unheld acceptance: {d:?}")
     });
     // g. an acceptance NOT held, a decline by the invitee held: the node
-    // holds an unwithdrawn decline to the room's proposal, so it refuses
-    // (membership_declined), it does not wait. Draft, cosign, and the
-    // `voice_held_row` door a host reaches a held widening through.
+    // cannot read which proposal the cited acceptance answers, so it WAITS on
+    // that row (draft, cosign, `voice_held_row`); once the acceptance lands
+    // it names the proposal, and the duty refuses (both replies held).
     for by_device in [false, true] {
         let tag = format!("device={by_device}");
         let w = world(dsn, None).await;
@@ -627,21 +627,36 @@ async fn duty_refuses_draft_and_cosign(dsn: &str, _b: &str) {
             .store
             .widening_draft(&w.ra.pen, &w.change(), &acc.row, None, w.base + 1_400)
             .await;
-        f.check(rule(&d) == Some("membership_declined"), || {
+        f.check(matches!(d, Err(WideningError::Waiting { .. })), || {
             format!("{tag} g: decline held, acceptance unheld, draft: {d:?}")
         });
         let c = w.store.widening_cosign(&w.ra.pen, &wid).await;
-        f.check(rule(&c) == Some("membership_declined"), || {
+        f.check(matches!(c, Err(WideningError::Waiting { .. })), || {
             format!("{tag} g: decline held, acceptance unheld, cosign: {c:?}")
         });
-        // The host's own door: a widening held here is not voiced by this node.
         w.put(&wid).await;
         let v = w.store.voice_held_row(&wid_row.hex(), None).await;
         f.check(
             v.as_ref()
                 .err()
-                .is_some_and(|e| format!("{e:?}").contains("membership_declined")),
-            || format!("{tag} g: voice_held_row over a declined proposal: {v:?}"),
+                .is_some_and(|e| format!("{e:?}").contains("waiting on")),
+            || format!("{tag} g: voice_held_row, acceptance unheld: {v:?}"),
+        );
+        // the acceptance lands: both replies are held, the duty refuses.
+        w.put(&acc.st).await;
+        let d = w
+            .store
+            .widening_draft(&w.ra.pen, &w.change(), &acc.row, None, w.base + 1_400)
+            .await;
+        f.check(rule(&d) == Some("membership_reply_conflict"), || {
+            format!("{tag} g: acceptance landed, draft: {d:?}")
+        });
+        let v = w.store.voice_held_row(&wid_row.hex(), None).await;
+        f.check(
+            v.as_ref()
+                .err()
+                .is_some_and(|e| format!("{e:?}").contains("membership_reply_conflict")),
+            || format!("{tag} g: acceptance landed, voice_held_row: {v:?}"),
         );
     }
     // h. `voice_held_row` voices a widening over an accepted proposal.

@@ -34,9 +34,9 @@ duty and a read that says why.
   (`ask::replies::cosign_duty` / `duty_over_cites`) over a
   `membership:widening` before a key signs or a draft is made, refusing with
   `MembershipAcceptanceRefused` carrying the token. A widening whose cited
-  acceptance is not held, while this node holds an unwithdrawn decline (or
-  both replies) by the member in that room, refuses instead of waiting; with
-  no such reply it waits for the acceptance. A widening that cites no
+  acceptance is not held waits on that row (`Waiting`): the node cannot read
+  which proposal it answers, and refusing from the member's other proposals
+  could refuse a legitimate widening. A widening that cites no
   `membership:acceptance` (a node's seat in an infrastructure community, a
   recovery widening) names no proposal: the duty is `Ok`.
 - **`ask::replies::proposal_reading` / `Engine::proposal_reading`**: open,
