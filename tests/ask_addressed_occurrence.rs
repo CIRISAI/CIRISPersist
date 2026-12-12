@@ -1608,6 +1608,7 @@ async fn grant_epoch(
     group: &str,
     key: &str,
     head: &RowId,
+    epoch: u64,
 ) {
     use ciris_persist::ask::seats::{group_id32, wrap_set_to};
     let dir = store.federation_directory();
@@ -1624,7 +1625,7 @@ async fn grant_epoch(
         &GrantAxis::Epoch {
             community: group,
             minter: &minter.pen.iss,
-            epoch: 1,
+            epoch,
         },
         &GrantAt::Room {
             kind: GroupKind::Community,
@@ -1655,8 +1656,8 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
     let (group, founding) = public_room(&store, &a).await;
     let wid_b = join_room(&store, &a, &b, &group, &founding, 1_200).await;
     // A mints epoch 1 to A and B.
-    grant_epoch(&store, &a, &a, &group, &a.pen.iss, &founding).await;
-    grant_epoch(&store, &a, &a, &group, &b.pen.iss, &wid_b).await;
+    grant_epoch(&store, &a, &a, &group, &a.pen.iss, &founding, 1).await;
+    grant_epoch(&store, &a, &a, &group, &b.pen.iss, &wid_b, 1).await;
     let owed = |label: &'static str, who: &Person| {
         let (store, who) = (store.clone(), who.pen.iss.clone());
         async move {
@@ -1673,31 +1674,6 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
 
     // C joins: the minter owes C the grant; B, a member, owes C nothing.
     let wid_c = join_room(&store, &a, &c, &group, &founding, 2_000).await;
-    {
-        let gid = ciris_persist::ask::seats::group_id32(&group).expect("a group id");
-        let dir = store.federation_directory();
-        let wrap = ciris_persist::ask::seats::wrap_set_to(dir.as_ref(), &gid)
-            .await
-            .expect("wrap set");
-        println!(
-            "OWED wrap set keys: {:?} (a {}, b {}, c {})",
-            wrap.iter().map(|w| (&w.voice, &w.key)).collect::<Vec<_>>(),
-            a.pen.iss,
-            b.pen.iss,
-            c.pen.iss
-        );
-        let un = ciris_persist::ask::key_grants::unreached(dir.as_ref(), &group, &a.pen.iss, 1)
-            .await
-            .expect("unreached");
-        println!(
-            "OWED unreached: {:?}",
-            un.iter().map(|w| &w.key).collect::<Vec<_>>()
-        );
-        assert!(
-            wrap.iter().any(|w| w.key == c.pen.iss),
-            "C is in the wrap set"
-        );
-    }
     let r = owed("C joined (A)", &a).await;
     assert_eq!(r.owed.len(), 1, "{r:?}");
     match &r.owed[0].act {
@@ -1759,8 +1735,8 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
     assert_eq!(ra.owed.len(), 2, "C and D: {ra:?}");
 
     // B forwards to D, A reaches C: nothing is owed.
-    grant_epoch(&store, &b, &a, &group, &d.pen.iss, &wid_b).await;
-    grant_epoch(&store, &a, &a, &group, &c.pen.iss, &wid_c).await;
+    grant_epoch(&store, &b, &a, &group, &d.pen.iss, &wid_b, 1).await;
+    grant_epoch(&store, &a, &a, &group, &c.pen.iss, &wid_c, 1).await;
     for who in [&a, &b] {
         let r = owed("all reached", who).await;
         assert!(r.owed.is_empty(), "{r:?}");
@@ -1868,7 +1844,7 @@ async fn a_later_device_is_owed_the_self_content_wrap(dsn: &str) {
     let owed = || {
         let (store, who) = (store.clone(), p.pen.iss.clone());
         async move {
-            let r = store.owed_by(&who, &[]).await.expect("read");
+            let r = store.owed_rewraps(&who).await.expect("read");
             println!("OWED rewrap: {:?}", r);
             assert!(r.waiting.is_empty(), "{r:?}");
             r
@@ -1926,6 +1902,13 @@ async fn a_later_device_is_owed_the_self_content_wrap(dsn: &str) {
     }
     assert_eq!(after.owed[0].signer, p.pen.iss);
     assert_eq!(after.owed[0].cites, vec![first], "cites the held grant");
+    let by = store.owed_by(&p.pen.iss, &[]).await.expect("read");
+    assert!(
+        by.owed
+            .iter()
+            .all(|o| !matches!(o.act, OwedAct::Rewrap { .. })),
+        "owed_by never reads content grants: {by:?}"
+    );
     grant(wrap_to(d2.pen.iss.clone()).await).await;
     let done = owed().await;
     assert!(done.owed.is_empty(), "{done:?}");
@@ -2298,6 +2281,92 @@ async fn a_voice_with_fewer_room_keys_than_devices_owes_a_seat(dsn: &str) {
     assert_eq!(seats(&r), 0, "{r:?}");
 }
 
+/// CC 4.4.3.16: a new member is granted the current epoch and no earlier
+/// one; a member's new device every epoch the member's other keys hold. A
+/// grant row that waits is not owed again.
+async fn a_new_member_is_owed_only_the_current_epoch(dsn: &str) {
+    use ciris_persist::ask::owed::OwedAct;
+    let a = person(dsn, "user").await;
+    let b = person(dsn, "user").await;
+    let c = person(dsn, "user").await;
+    let d = person(dsn, "user").await;
+    let store = a.engine.clone();
+    for x in [&a, &b, &c] {
+        put(&store, &x.record).await;
+    }
+    let (group, founding) = public_room(&store, &a).await;
+    let wid_b = join_room(&store, &a, &b, &group, &founding, 1_200).await;
+    for epoch in [1, 2] {
+        grant_epoch(&store, &a, &a, &group, &a.pen.iss, &founding, epoch).await;
+        grant_epoch(&store, &a, &a, &group, &b.pen.iss, &wid_b, epoch).await;
+    }
+    let wid_c = join_room(&store, &a, &c, &group, &founding, 2_000).await;
+    let _ = wid_c;
+    let epochs = |r: &ciris_persist::ask::owed::OwedReading, to: &str| {
+        let mut e: Vec<u64> = r
+            .owed
+            .iter()
+            .filter_map(|o| match &o.act {
+                OwedAct::EpochGrant { epoch, to: t, .. } if t.key == to => Some(*epoch),
+                _ => None,
+            })
+            .collect();
+        e.sort_unstable();
+        e
+    };
+    let r = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+    println!("OWED new member: {r:?}");
+    assert!(r.waiting.is_empty(), "{r:?}");
+    assert_eq!(epochs(&r, &c.pen.iss), vec![2], "C: the current epoch only");
+
+    // B's new device: every epoch B holds.
+    let b_head = RowId::of_statement(&b.record).unwrap();
+    let r1 = device_record(&store, &b, &d).await;
+    occurrence_of(
+        &store,
+        &b,
+        &d,
+        3_000,
+        None,
+        &Named {
+            head: b_head,
+            cites: vec![r1],
+        },
+    )
+    .await;
+    let r = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+    println!("OWED new device: {r:?}");
+    assert_eq!(epochs(&r, &c.pen.iss), vec![2], "C still the current only");
+    assert_eq!(epochs(&r, &d.pen.iss), vec![1, 2], "D: every epoch B holds");
+}
+
+/// A grant row whose reading waits (its roster head is not held) is not a
+/// key reached and not a key owed: the minter would wrap it twice.
+async fn a_waiting_grant_is_not_owed_again(dsn: &str) {
+    let a = person(dsn, "user").await;
+    let b = person(dsn, "user").await;
+    let store = a.engine.clone();
+    for x in [&a, &b] {
+        put(&store, &x.record).await;
+    }
+    let (group, founding) = public_room(&store, &a).await;
+    let wid_b = join_room(&store, &a, &b, &group, &founding, 1_200).await;
+    grant_epoch(&store, &a, &a, &group, &a.pen.iss, &founding, 1).await;
+    let before = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+    assert_eq!(before.owed.len(), 1, "B is unreached: {before:?}");
+    // B's grant cites a roster head that is not held.
+    let missing = RowId([0x77; 32]);
+    grant_epoch(&store, &a, &a, &group, &b.pen.iss, &missing, 1).await;
+    let _ = wid_b;
+    let after = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+    println!("OWED waiting grant: {after:?}");
+    assert!(
+        after.owed.is_empty(),
+        "a key whose grant waits is not owed: {after:?}"
+    );
+    assert!(!after.waiting.is_empty(), "the wait is reported: {after:?}");
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -2402,3 +2471,9 @@ both!(
     voice_owes_a_room_seat,
     a_voice_with_fewer_room_keys_than_devices_owes_a_seat
 );
+
+both!(
+    new_member_current_epoch_only,
+    a_new_member_is_owed_only_the_current_epoch
+);
+both!(waiting_grant_not_owed, a_waiting_grant_is_not_owed_again);
