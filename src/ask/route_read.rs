@@ -321,16 +321,6 @@ where
         let of_node = r.sub == node_key
             || r.identity_key_id.as_deref() == Some(node_key)
             || r.occurrence_key_id.as_deref() == Some(node_key);
-        // v62.8.0 — a row none of whose statements is a proven voice is no
-        // revocation and no re-bind.
-        let rebinds = r.family == rebind
-            && pinned.is_some()
-            && (r.sub == node_key || pinned.is_some_and(|p| r.names.contains(p)));
-        if ((r.family == occ_rev && of_node) || rebinds)
-            && matches!(rows::load_row(dir, id).await?, Loaded::Unproven { .. })
-        {
-            continue;
-        }
         if r.family == occ_rev && of_node {
             return Err(undecided_row(
                 "an occurrence revocation of the node key is held: the seat lane's end of a key is not read here",
