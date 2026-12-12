@@ -476,7 +476,7 @@ async fn slot_build(
             manifest_size: u64::try_from(blob.len()).unwrap(),
             head: &w.bundle,
             stands_on: Some(&acceptance.0),
-            supersedes,
+            supersedes: supersedes.map(|r| &r.0),
             cites,
             asserted_at_ms: now_ms() + 3_000,
         },
