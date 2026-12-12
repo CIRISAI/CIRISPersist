@@ -1088,8 +1088,26 @@ pub struct HeldLocationProof {
     pub cohort_scope: Option<String>,
     /// `community_id` as stated (a room placement).
     pub community_id: Option<String>,
-    /// Held `withdraws` rows of this family naming this row as `refs.target`.
+    /// Held `withdraws` rows of this family naming this row as `refs.target`,
+    /// IN THE SUBJECT'S VOICE: a proven statement whose `iss` is this proof's
+    /// subject (CC 3.3.3: only the subject withdraws its own proof).
     pub withdrawn_by: Vec<RowId>,
+}
+
+/// The subject (`sub`) of the first held statement of `row` that decodes in
+/// `family`; `None` when none does.
+async fn held_subject_in<D>(dir: &D, row: &RowId, family: &str) -> Result<Option<String>, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    for bytes in dir.edition2_voices(row).await? {
+        if let Ok(t) = decode_statement(&bytes) {
+            if t.family == family {
+                return Ok(Some(t.sub));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// A page of location-proof rows from the statement feed.
@@ -1097,8 +1115,11 @@ pub struct HeldLocationProof {
 pub struct LocationProofPage {
     /// The proofs this page examined, in feed order, each row once.
     pub proofs: Vec<HeldLocationProof>,
-    /// The withdrawals this page examined: `(withdrawal row, the proof it
-    /// names as refs.target)`, in feed order.
+    /// The withdrawals this page examined IN THE SUBJECT'S VOICE: `(withdrawal
+    /// row, the proof it names as refs.target)`, in feed order. A proven
+    /// withdrawal whose `iss` is not the proof's subject is not listed
+    /// (CC 3.3.3: a proof is withdrawn by its subject), nor is one whose
+    /// target is not held.
     pub withdrawals: Vec<(RowId, RowId)>,
     /// The cursor of the LAST statement examined (not the last kept); `None`
     /// only when nothing was examined. Pass it back to read on.
@@ -1145,6 +1166,8 @@ where
             let w = decode_statement(&bytes).map_err(|why| undecodable(n, why))?;
             if w.family == family
                 && w.row_type == crate::federation::types::attestation_type::WITHDRAWS
+                // v62.8.0 (CC 3.3.3) — only the proof's SUBJECT withdraws it.
+                && w.iss == a.sub
                 && crate::ask::voice_gate::is_proven(dir, state.as_deref(), &w).await?
             {
                 withdrawn_by.push(n);
@@ -1259,8 +1282,16 @@ where
         }
         seen.insert(a.row_id);
         if a.row_type == crate::federation::types::attestation_type::WITHDRAWS {
+            // v62.8.0 (CC 3.3.3) — a proof is withdrawn by its SUBJECT: listed
+            // only when the target's subject is this statement's `iss`. A
+            // target not held is passed over (the proof's own entry carries
+            // `withdrawn_by` when it lands).
             if let Some(n) = a.names.iter().find(|n| n.role == "target") {
-                out.withdrawals.push((a.row_id, n.row));
+                if let Some(subject) = held_subject_in(dir, &n.row, &family).await? {
+                    if subject == a.iss {
+                        out.withdrawals.push((a.row_id, n.row));
+                    }
+                }
             }
         } else {
             out.proofs.push(held_location_proof(dir, a).await?);

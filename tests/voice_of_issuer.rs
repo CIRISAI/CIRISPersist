@@ -1415,6 +1415,85 @@ async fn w6_route_change_after_the_occurrence(dsn: &str) {
     route_feed_case(dsn, true).await;
 }
 
+/// w7: a location proof is withdrawn by its SUBJECT only. A stranger with a
+/// held key record of its own withdraws V's proof in its own voice: nothing
+/// reads it as a withdrawal; then V's own withdrawal is read by both readers.
+async fn w7_location_proof_withdrawn_by_the_subject_only(dsn: &str) {
+    use ciris_persist::ask::produce::{location_proof_withdraw, RoomVoice};
+    let v = person(dsn).await;
+    let s = person(dsn).await;
+    let store = v.engine.clone();
+    put(&store, &v.record).await;
+    put(&store, &s.record).await;
+    let now = now_ms();
+    let c5 = cell_at(37.0, h3o::Resolution::Five);
+    let real = proof_statement(&v, &v.pen, &c5, 5, now - 60_000).await;
+    let proof = put(&store, &real).await;
+    let before = location_readings(&store, &v.pen.iss).await;
+    println!("BEFORE w7: {before:?}");
+    // S's own voice (iss = S), naming V's proof, `sub` V as a withdrawal of the
+    // proof's row states it.
+    let payload = Value::Map(vec![
+        (Value::Text("asserted_at".into()), Value::Uint(now - 20_000)),
+        (Value::Text("author".into()), Value::Text(s.pen.iss.clone())),
+        (
+            Value::Text("cohort_scope".into()),
+            Value::Text("federation".into()),
+        ),
+        (
+            Value::Text("refs".into()),
+            Value::Map(vec![(
+                Value::Text("target".into()),
+                ciris_verify_core::edition2::row_ref(&proof.0),
+            )]),
+        ),
+    ]);
+    let draft = ciris_persist::federation::edition2::emit::draft_row(
+        &s.pen.kid,
+        &s.pen.iss,
+        &v.pen.iss,
+        "withdraws",
+        &ciris_persist::ask::reads::location_proof_family(),
+        &payload,
+    )
+    .expect("a stranger's withdrawal draft");
+    let strangers = sign(&s, &draft).await;
+    put_foreign(
+        "w7 a withdrawal by a stranger",
+        backend(dsn),
+        &store,
+        &strangers,
+    )
+    .await;
+    let after = location_readings(&store, &v.pen.iss).await;
+    let f = compare(
+        "w7 a withdrawal by a stranger",
+        backend(dsn),
+        &before,
+        &after,
+    );
+    finish(f.into_iter().collect());
+    // The subject's own withdrawal is listed by both.
+    let own = sign(
+        &v,
+        &location_proof_withdraw(&v.pen, &real, RoomVoice::Public, now - 10_000)
+            .expect("withdraw draft"),
+    )
+    .await;
+    let w = put(&store, &own).await;
+    let last = location_readings(&store, &v.pen.iss).await;
+    println!("AFTER w7 own: {last:?}");
+    let w_dbg = format!("{w:?}");
+    assert!(
+        last[0].1.contains(&w_dbg),
+        "location_proofs_of lists the subject's withdrawal: {last:?}"
+    );
+    assert!(
+        last[1].1.contains(&w_dbg),
+        "the feed lists the subject's withdrawal: {last:?}"
+    );
+}
+
 // ----------------------------------------------------------------- harness
 
 fn big<F, Fut>(f: F)
@@ -1536,4 +1615,8 @@ both!(
 both!(
     w6_route_change_after_occurrence,
     w6_route_change_after_the_occurrence
+);
+both!(
+    w7_withdrawn_by_subject_only,
+    w7_location_proof_withdrawn_by_the_subject_only
 );
