@@ -595,6 +595,14 @@ where
     // so the author's statement landing changes the key.
     let asked: BTreeSet<RowId> = seed.rows.iter().copied().chain(seed.founding).collect();
     set.leave_out_unauthored(&asked);
+    // v62.8.0 — a row asked for by id that no statement proves yet is held and
+    // no voice: the answer waits on it by name. One a selector brought in is
+    // left out, as it stood before it was kept.
+    for id in set.unproven.clone() {
+        if asked.contains(&id) {
+            set.lacks.insert(id);
+        }
+    }
     // v62.0.3 (CC rc23-pre11, the stub ruling) — a content row a takedown
     // dropped whole (a small file's in-row bytes, at hard delete) is
     // presented as the kept set CC 2.7.10 names, so the notice naming it
@@ -625,17 +633,68 @@ where
     // reading goes on. A row that ENDS something (a revocation, an
     // eviction, a key end) still waits, and so does an occurrence asked for
     // by id.
+    //
+    // A key revocation or an eviction (an END) whose past is not all held is
+    // left out alone only when nothing in the roster read stands behind its
+    // signer: neither the voices' keys nor the claimed author is a key the
+    // read's own establishing rows (the asked keys, the occurrence adds, the
+    // roster, membership, delegation and ownership rows that are not
+    // themselves stalled) name. An insider's end, ended or evicted keys
+    // included, still waits the whole reading. The test reads those rows
+    // only; it runs no seat reading.
     let membership = family_id(P_MEMBERSHIP);
     let occurrence = family_id(P_OCCURRENCE);
-    let may_leave_out = |s: &Stalled| {
-        (s.row.family == occurrence && !asked.contains(&s.row.id))
-            || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
-    };
-    let leave_out_stalled = {
+    let ends = [
+        family_id(P_KEY_REVOCATION),
+        family_id(P_OCCURRENCE_REVOCATION),
+    ];
+    let (stalled_rows, insiders) = {
         let mut probe = set.clone();
         let st = prune_stalled(&mut probe, false);
-        !st.is_empty() && st.iter().all(may_leave_out)
+        let mut insiders: BTreeSet<Key> = seed.keys.iter().cloned().collect();
+        if st.iter().any(|s| ends.contains(&s.row.family)) {
+            let establishing = [
+                occurrence.clone(),
+                membership.clone(),
+                family_id(P_ROSTER),
+                family_id(P_DELEGATES),
+                family_id(P_OWNERSHIP),
+            ];
+            for r in probe.rows.values() {
+                if establishing.contains(&r.family) {
+                    keys_of_row(r, &mut insiders);
+                }
+            }
+        }
+        (st, insiders)
     };
+    let outsider_end = |s: &Stalled| {
+        ends.contains(&s.row.family)
+            && !asked.contains(&s.row.id)
+            && !s.row.voices.iter().any(|v| insiders.contains(&v.key))
+            && !s.row.author.as_ref().is_some_and(|a| insiders.contains(a))
+    };
+    // An occurrence in its identity's OWN voice (a proven statement whose
+    // issuer is the identity the row names: the loader presents no other)
+    // whose past is not all held is the identity's own act in flight: the
+    // reading WAITS on it, as it always did, and a reader with a waiting list
+    // (`owed_by`) names what it lacks. Only an occurrence without that voice
+    // is left out alone.
+    let own_voiced = |s: &Stalled| {
+        s.row.author.is_some()
+            && s.row.author.as_deref()
+                == s.row
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.get_text("identity_key_id"))
+                    .and_then(Value::as_text)
+    };
+    let may_leave_out = |s: &Stalled| {
+        (s.row.family == occurrence && !asked.contains(&s.row.id) && !own_voiced(s))
+            || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
+            || outsider_end(s)
+    };
+    let leave_out_stalled = !stalled_rows.is_empty() && stalled_rows.iter().all(may_leave_out);
     let mut stalled = if leave_out_stalled {
         let stalled = prune_stalled(&mut set, false);
         if seed
@@ -3410,6 +3469,19 @@ async fn owner_reading_seeded<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    // v62.8.0 — the callers find these rows by an index (`sub`, family): a
+    // row no statement of which is proven is no voice and is not part of the
+    // reading, and does not make it wait.
+    let mut bindings_proven: Vec<RowId> = Vec::with_capacity(bindings.len());
+    for id in bindings {
+        if !matches!(
+            rows::load_row(dir, id).await?,
+            rows::Loaded::Unproven { .. }
+        ) {
+            bindings_proven.push(*id);
+        }
+    }
+    let bindings: &[RowId] = &bindings_proven;
     let seed = Seed {
         rows: bindings.to_vec(),
         keys: vec![node.clone()],
@@ -3759,6 +3831,16 @@ where
 /// this reading. More than one tip (a fork) are all returned: a reader never
 /// picks one.
 ///
+/// A held `identity:occurrence` counts only when a statement of the row is
+/// the key's own: its `iss` is `key`, the identity its `identity_key_id`
+/// names, and its kid is proven a key of that issuer (signed by the issuer's
+/// genesis key, or by a key the issuer's key records prove,
+/// `door::require_key_of_iss` over `key_directory_over`). A row any other
+/// registered key wrote with `sub` = `key` is neither a tip nor a replacement
+/// of one. LEFT OUT: a device key that only an occurrence binds (no
+/// occurrence enters `key_directory_over`), so a row signed by such a key is
+/// not counted here.
+///
 /// A WITHDRAWN occurrence is still a tip and is still cited, on purpose: the
 /// trace cites the row that bound its signer to the build it ran, withdrawn
 /// or not. A `withdraws` row of the family is never itself cited; whether the
@@ -3785,8 +3867,9 @@ where
         let mut addressed = false;
         for v in dir.edition2_voices(&id).await? {
             if let Ok(d) = rows::decode_statement(&v) {
-                kept |= d.row_type == crate::federation::types::attestation_type::SCORES
-                    || d.row_type == crate::federation::types::attestation_type::SUPERSEDES;
+                kept |= (d.row_type == crate::federation::types::attestation_type::SCORES
+                    || d.row_type == crate::federation::types::attestation_type::SUPERSEDES)
+                    && occurrence_voice_is_keys(dir, key, &d).await?;
             }
             if let Some((_, payload)) = crate::federation::edition2::liveness::statement_parts(&v) {
                 addressed |= payload.get_text("for_key_id").is_some();
@@ -3900,4 +3983,29 @@ where
             }
         }
     }))
+}
+
+/// Whether the statement `d` of an occurrence row is `key`'s own voice (see
+/// [`occurrence_heads`]).
+async fn occurrence_voice_is_keys<D>(
+    dir: &D,
+    key: &Key,
+    d: &crate::federation::edition2::door::AdmittedRow,
+) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let names_key = d
+        .payload
+        .get_text("identity_key_id")
+        .and_then(Value::as_text)
+        .is_some_and(|i| i == key);
+    if d.iss != *key || !names_key {
+        return Ok(false);
+    }
+    if crate::federation::edition2::ingest::kid_of_identity_ref(key) == Some(d.kid) {
+        return Ok(true);
+    }
+    let keys = super::admit::key_directory_over(dir, &[d.bytes.as_slice()]).await?;
+    Ok(crate::federation::edition2::door::require_key_of_iss(&keys, &d.kid, &d.iss).is_ok())
 }

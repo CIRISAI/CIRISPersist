@@ -21,7 +21,8 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::key_grants::{
-    concluded_grants_to, grant_reading, reading_with, unreached, GrantReading, HOLDER_MAY_FORWARD,
+    concluded_grants_to, concluded_grants_to_waiting, grant_reading, reading_with, unreached,
+    ConcludedBy, GrantReading, HOLDER_MAY_FORWARD,
 };
 use ciris_persist::ask::produce::{
     accept_invitation, counted_widening, forward_grant, found_room, further_voice, key_grant,
@@ -228,9 +229,31 @@ async fn read(e: &Engine, id: &RowId, forward: bool) -> GrantReading {
     let Loaded::Row(p) = load_row(dir.as_ref(), id).await.expect("load") else {
         panic!("the row is held");
     };
-    reading_with(dir.as_ref(), &p, forward)
-        .await
-        .expect("reading")
+    norm(
+        reading_with(dir.as_ref(), &p, forward)
+            .await
+            .expect("reading"),
+    )
+}
+
+/// The reading with the arm that concluded it set aside: most witnesses ask
+/// WHETHER a row concludes; [`arms`] asks by which arm.
+fn norm(r: GrantReading) -> GrantReading {
+    match r {
+        GrantReading::Concludes { voice, key, .. } => GrantReading::Concludes {
+            voice,
+            key,
+            by: ConcludedBy::Sealer,
+        },
+        o => o,
+    }
+}
+
+async fn gr<D: ciris_persist::federation::FederationDirectory + ?Sized>(
+    dir: &D,
+    id: &RowId,
+) -> Result<GrantReading, ciris_persist::ask::seats::AskError> {
+    grant_reading(dir, id).await.map(norm)
 }
 
 // ------------------------------------------------------------------ content
@@ -261,6 +284,7 @@ async fn content_self(dsn: &str) {
     let want = GrantReading::Concludes {
         voice: p.pen.iss.clone(),
         key: dev.pen.iss.clone(),
+        by: ConcludedBy::Sealer,
     };
 
     // (1) The stranger's well-formed grant, naming the owner, BEFORE the
@@ -270,9 +294,7 @@ async fn content_self(dsn: &str) {
     let junk = content_grant(&s, &s.pen, &to, &p.pen.iss, sha, b"junk wrap", 3_000).await;
     let junk_id = put(store, &junk).await;
     assert_eq!(
-        grant_reading(dir.as_ref(), &junk_id)
-            .await
-            .expect("reading"),
+        gr(dir.as_ref(), &junk_id).await.expect("reading"),
         GrantReading::NotSealer,
         "a stranger is not the content's sealer"
     );
@@ -284,10 +306,7 @@ async fn content_self(dsn: &str) {
     );
     let own = content_grant(&p, &p.pen, &to, &p.pen.iss, sha, b"owner wrap", 3_001).await;
     let own_id = put(store, &own).await;
-    assert_eq!(
-        grant_reading(dir.as_ref(), &own_id).await.expect("reading"),
-        want
-    );
+    assert_eq!(gr(dir.as_ref(), &own_id).await.expect("reading"), want);
     assert_eq!(
         slot(store, &sha, &dev.pen.iss).await,
         Some((ALG.into(), "owner wrap".into())),
@@ -320,7 +339,7 @@ async fn content_self(dsn: &str) {
         Ok(_) => {
             let id = RowId::of_statement(&st).unwrap();
             assert_eq!(
-                grant_reading(dir.as_ref(), &id).await.expect("reading"),
+                gr(dir.as_ref(), &id).await.expect("reading"),
                 GrantReading::NotSealer,
                 "another key under the owner's `iss`"
             );
@@ -380,7 +399,7 @@ async fn content_owner_binding(dsn: &str) {
     .await;
     let id = put(store, &st).await;
     assert_eq!(
-        grant_reading(dir.as_ref(), &id).await.expect("reading"),
+        gr(dir.as_ref(), &id).await.expect("reading"),
         GrantReading::NotSealer,
         "owner = the signer, for a blob someone else wrote"
     );
@@ -398,10 +417,11 @@ async fn content_owner_binding(dsn: &str) {
     .await;
     let id = put(store, &st).await;
     assert_eq!(
-        grant_reading(dir.as_ref(), &id).await.expect("reading"),
+        gr(dir.as_ref(), &id).await.expect("reading"),
         GrantReading::Concludes {
             voice: p.pen.iss.clone(),
-            key: p.pen.iss.clone()
+            key: p.pen.iss.clone(),
+            by: ConcludedBy::Sealer,
         }
     );
 
@@ -420,17 +440,18 @@ async fn content_owner_binding(dsn: &str) {
     .await;
     let id = put(store, &st).await;
     assert_eq!(
-        grant_reading(dir.as_ref(), &id).await.expect("reading"),
+        gr(dir.as_ref(), &id).await.expect("reading"),
         GrantReading::AwaitsContent { address: sha },
         "no sealing row held: the reading waits on the content"
     );
     assert_eq!(slot(store, &sha, &p.pen.iss).await, None);
     seal(store, &p, &sha).await;
     assert_eq!(
-        grant_reading(dir.as_ref(), &id).await.expect("reading"),
+        gr(dir.as_ref(), &id).await.expect("reading"),
         GrantReading::Concludes {
             voice: p.pen.iss.clone(),
-            key: p.pen.iss.clone()
+            key: p.pen.iss.clone(),
+            by: ConcludedBy::Sealer,
         },
         "the sealing row landed"
     );
@@ -459,7 +480,7 @@ async fn content_owner_binding(dsn: &str) {
         )
         .await;
         let id = put(store, &st).await;
-        let r = grant_reading(dir.as_ref(), &id).await.expect("reading");
+        let r = gr(dir.as_ref(), &id).await.expect("reading");
         assert_eq!(matches!(r, GrantReading::Concludes { .. }), want, "{r:?}");
     }
 }
@@ -480,17 +501,15 @@ async fn content_family(dsn: &str) {
     }
     let founders = [&a, &b, &c].map(|p| Founder {
         key: p.pen.iss.clone(),
-        role: None,
+        role: Some("founder".into()),
     });
-    let holder = [a.pen.iss.as_str()];
-    let duties: [(&str, &[&str]); 1] = [("founding", &holder)];
     let founded = found_room(
         &a.pen,
         &Founding {
             kind: GroupKind::Family,
             name: "kin",
             founders: &founders,
-            duty_holders: &duties,
+            duty_holders: &[],
             consensus_protocol: "majority",
             founded_at_ms: 1000,
             nonce: &fresh(),
@@ -556,9 +575,7 @@ async fn content_family(dsn: &str) {
         .expect("signs");
     let by_b_id = put(store, &by_b).await;
     assert_eq!(
-        grant_reading(dir.as_ref(), &by_b_id)
-            .await
-            .expect("reading"),
+        gr(dir.as_ref(), &by_b_id).await.expect("reading"),
         GrantReading::NotSealer,
         "a seated member is not the blob's writer"
     );
@@ -573,13 +590,9 @@ async fn content_family(dsn: &str) {
     let want = GrantReading::Concludes {
         voice: c.pen.iss.clone(),
         key: c.pen.iss.clone(),
+        by: ConcludedBy::Sealer,
     };
-    assert_eq!(
-        grant_reading(dir.as_ref(), &by_a_id)
-            .await
-            .expect("reading"),
-        want
-    );
+    assert_eq!(gr(dir.as_ref(), &by_a_id).await.expect("reading"), want);
     assert_eq!(
         slot(store, &sha, &c.pen.iss).await,
         Some((ALG.into(), "A's wrap".into()))
@@ -613,11 +626,56 @@ async fn content_family(dsn: &str) {
         .expect("signs");
     let by_dev_id = put(store, &by_dev).await;
     assert_eq!(
-        grant_reading(dir.as_ref(), &by_dev_id)
-            .await
-            .expect("reading"),
+        gr(dir.as_ref(), &by_dev_id).await.expect("reading"),
         want,
         "the writer's added device speaks for the writer"
+    );
+
+    // TWO WRITERS of one address: B (an insider who holds the envelope)
+    // authors its own row over the same digest. B's grant concludes (B is a
+    // writer now) but its wrap never displaces the slot A's grant took.
+    let sha3 = [42u8; 32];
+    seal(store, &a, &sha3).await;
+    let by_a3 = a
+        .engine
+        .sign_draft(&draft(&a, Vec::new(), sha3, b"A's good wrap"))
+        .await
+        .expect("signs");
+    put(store, &by_a3).await;
+    seal(store, &b, &sha3).await;
+    let junk = key_grant_signed(
+        &b.pen,
+        &[],
+        &to_c.grant_to(),
+        &GrantAxis::Content {
+            at_rest_sha256: sha3,
+            owner: &b.pen.iss,
+        },
+        &GrantAt::Room {
+            kind: GroupKind::Family,
+            id: &founded.group,
+            head: &head.0,
+        },
+        ALG,
+        b"B's junk wrap",
+        3_000,
+    )
+    .expect("draft");
+    let junk = b.engine.sign_draft(&junk).await.expect("signs");
+    let junk_id = put(store, &junk).await;
+    assert!(
+        matches!(
+            grant_reading(dir.as_ref(), &junk_id)
+                .await
+                .expect("reading"),
+            GrantReading::Concludes { .. }
+        ),
+        "the second writer's grant concludes"
+    );
+    assert_eq!(
+        slot(store, &sha3, &c.pen.iss).await,
+        Some((ALG.into(), "A's good wrap".into())),
+        "C's slot still opens: the second writer's wrap displaced nothing"
     );
 }
 
@@ -659,9 +717,10 @@ async fn device_signed_then_revoked(dsn: &str) {
     let want = GrantReading::Concludes {
         voice: p.pen.iss.clone(),
         key: p.pen.iss.clone(),
+        by: ConcludedBy::Sealer,
     };
     assert_eq!(
-        grant_reading(dir.as_ref(), &id).await.expect("reading"),
+        gr(dir.as_ref(), &id).await.expect("reading"),
         want,
         "a device of the owner speaks for the owner"
     );
@@ -689,10 +748,75 @@ async fn device_signed_then_revoked(dsn: &str) {
         "PRECONDITION: the eviction concluded, the device is no longer live: {after:?}"
     );
     assert_eq!(
-        grant_reading(dir.as_ref(), &id).await.expect("reading"),
+        gr(dir.as_ref(), &id).await.expect("reading"),
         want,
         "the grant stands: its signer is judged at the row, not now"
     );
+}
+
+/// RESIDUAL (a ruling is pending): a device evicted BEFORE it signs, citing
+/// its pre-eviction roster heads through `key_grant_signed`. The reading
+/// judges a key AT THE ROW, and the row cites a past in which the key was
+/// live, so today it reads as the owner's key. The test EXPECTS refusal.
+async fn stale_past(dsn: &str) {
+    let p = person(dsn).await;
+    let dev = person(dsn).await;
+    let store = &p.engine;
+    put(store, &p.record).await;
+    add_device(store, &p, &dev).await;
+    let dir = store.federation_directory();
+    let before = devices_of(dir.as_ref(), &p.pen.iss, false)
+        .await
+        .expect("devices")
+        .into_iter()
+        .find(|d| d.key == dev.pen.iss)
+        .expect("live")
+        .roster_heads;
+    let rev = revoke_key(
+        &dev.pen,
+        &KeyRevocation {
+            revoked_key: &dev.pen.iss,
+            revoked_after_ms: None,
+            placement: GrantPlacement::Federation,
+            trusted_through: &[],
+            asserted_at_ms: 9_000,
+        },
+    )
+    .expect("revocation draft");
+    put(store, &dev.engine.sign_draft(&rev).await.expect("signs")).await;
+    let after = devices_of(dir.as_ref(), &p.pen.iss, false)
+        .await
+        .expect("devices");
+    assert!(after.iter().all(|d| d.key != dev.pen.iss), "evicted");
+    let sha = [50u8; 32];
+    seal(store, &p, &sha).await;
+    let to = GrantTo {
+        voice: &p.pen.iss,
+        key: &p.pen.iss,
+        roster: &before,
+    };
+    let st = content_grant(
+        &dev,
+        &dev.pen,
+        &to,
+        &p.pen.iss,
+        sha,
+        b"after eviction",
+        10_000,
+    )
+    .await;
+    let id = put(store, &st).await;
+    assert_eq!(
+        grant_reading(dir.as_ref(), &id).await.expect("reading"),
+        GrantReading::NotSealer,
+        "an evicted device's later grant is not the owner's"
+    );
+}
+
+#[test]
+#[ignore = "stale past: ruling pending"]
+fn stale_past_sqlite() {
+    big(|| stale_past("sqlite::memory:"));
 }
 
 /// `sealed_slot` over the engine's backend: the wrap a slot serves.
@@ -905,6 +1029,23 @@ impl Env<'_> {
         entitling: Option<&RowId>,
         tag: &str,
     ) -> RowId {
+        self.row_with(by, voice, key, epoch, entitling, tag, None)
+            .await
+    }
+
+    /// As [`Env::row`]; with `community`, the draft's `community` member is
+    /// REPLACED by hand (the producer refuses a mismatch) and re-signed.
+    #[allow(clippy::too_many_arguments)]
+    async fn row_with(
+        &self,
+        by: &Person,
+        voice: &Option<RowId>,
+        key: &str,
+        epoch: u64,
+        entitling: Option<&RowId>,
+        tag: &str,
+        community: Option<&str>,
+    ) -> RowId {
         let dir = self.store.federation_directory();
         let gid = group_id32(&self.group).expect("gid");
         let wt = wrap_set_to(dir.as_ref(), &gid).await.expect("wrap set");
@@ -972,6 +1113,31 @@ impl Env<'_> {
             ),
         }
         .expect("grant draft");
+        let d = match community {
+            None => d,
+            Some(c) => {
+                let v = ciris_verify_core::cde::decode(&d.payload).expect("payload");
+                let v = ciris_persist::federation::edition2::emit::with_member(
+                    v,
+                    "community",
+                    ciris_verify_core::cde::Value::Text(c.to_owned()),
+                )
+                .expect("member");
+                let family = ciris_persist::federation::edition2::emit::family_of_dimension(
+                    "key_grant:epoch:v1",
+                )
+                .expect("family");
+                ciris_persist::federation::edition2::emit::draft_row(
+                    &by.pen.kid,
+                    &by.pen.iss,
+                    &e.voice,
+                    "scores",
+                    &family,
+                    &v,
+                )
+                .expect("forged draft")
+            }
+        };
         let st = by.engine.sign_draft(&d).await.expect("signs");
         put(self.store, &st).await
     }
@@ -1013,6 +1179,7 @@ async fn epoch_scenario(env: &Env<'_>) {
     let concludes = |voice: &Person, key: &str| GrantReading::Concludes {
         voice: voice.pen.iss.clone(),
         key: key.to_owned(),
+        by: ConcludedBy::Sealer,
     };
     let b_key = b.pen.iss.clone();
 
@@ -1133,6 +1300,130 @@ async fn epoch_scenario(env: &Env<'_>) {
         env.unreached(0).await.contains(&env.other),
         "the earlier epoch reaches nobody through a non-minter"
     );
+    arms(env).await;
+    edges(env).await;
+}
+
+/// A mint row of the wrong room, and the chain bound.
+async fn edges(env: &Env<'_>) {
+    let (a, b) = (env.minter, env.b);
+    let (a_voice, b_voice) = (&env.minter_voice, &env.b_voice);
+    let b_key = b.pen.iss.clone();
+    // Item 4: `community` is not the room the row is placed at: the mint
+    // identity, the reach index and the holder arm read `community`, the room
+    // read comes from the placement. The row concludes nothing.
+    let other_room = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &["urn:another-founder"],
+        1000,
+        &[7u8; 32],
+    );
+    let wrong = env
+        .row_with(a, a_voice, &b_key, 5, None, "", Some(&other_room))
+        .await;
+    env.nothing(&wrong, "a `community` that is not the placement id")
+        .await;
+    // The forward chain: 8 hops of cites reach the minter's row, the 9th
+    // WAITS (never concludes, never refused).
+    let root = env.row(a, a_voice, &b_key, 6, None, "").await;
+    let keys = [env.b_second.clone(), b_key.clone()];
+    let mut prev = root;
+    let mut chain = Vec::new();
+    for i in 0..9 {
+        let id = env
+            .row(
+                b,
+                b_voice,
+                &keys[i % 2],
+                6,
+                Some(&prev),
+                &format!("hop {i}"),
+            )
+            .await;
+        chain.push(id);
+        prev = id;
+    }
+    let dir = env.store.federation_directory();
+    let judge = |id: RowId| {
+        let dir = dir.clone();
+        async move {
+            let Loaded::Row(p) = load_row(dir.as_ref(), &id).await.expect("load") else {
+                panic!("held");
+            };
+            reading_with(dir.as_ref(), &p, true).await
+        }
+    };
+    assert!(
+        matches!(judge(chain[7]).await, Ok(GrantReading::Concludes { .. })),
+        "8 hops conclude"
+    );
+    assert!(
+        matches!(
+            judge(chain[8]).await,
+            Err(ciris_persist::ask::seats::AskError::Waiting { .. })
+        ),
+        "the 9th hop waits"
+    );
+}
+
+/// A key reached by BOTH the minter's grant and a holder's forward: the list
+/// names the minter's row first, the kinds are right, and the order does not
+/// depend on which row arrived first.
+async fn arms(env: &Env<'_>) {
+    let (a, b) = (env.minter, env.b);
+    let (a_voice, b_voice) = (&env.minter_voice, &env.b_voice);
+    let b_key = b.pen.iss.clone();
+    let dir = env.store.federation_directory();
+    // Epoch 3: the forward arrives BEFORE the minter's own grant to the key.
+    let to_b3 = env.row(a, a_voice, &b_key, 3, None, "").await;
+    let fwd3 = env
+        .row(b, b_voice, &env.b_second, 3, Some(&to_b3), "fwd first")
+        .await;
+    let sealer3 = env.row(a, a_voice, &env.b_second, 3, None, "").await;
+    // Epoch 4: the minter's grant arrives BEFORE the forward.
+    let to_b4 = env.row(a, a_voice, &b_key, 4, None, "").await;
+    let sealer4 = env.row(a, a_voice, &env.b_second, 4, None, "").await;
+    let fwd4 = env
+        .row(b, b_voice, &env.b_second, 4, Some(&to_b4), "fwd second")
+        .await;
+    let held = concluded_grants_to_waiting(dir.as_ref(), &b_key, true)
+        .await
+        .expect("held")
+        .held;
+    let pos = |id: &RowId| {
+        held.iter()
+            .position(|(r, _, _)| r == id)
+            .unwrap_or_else(|| panic!("{id:?} concludes: {held:?}"))
+    };
+    for (fwd, sealer, entitling) in [(&fwd3, &sealer3, &to_b3), (&fwd4, &sealer4, &to_b4)] {
+        assert_eq!(held[pos(sealer)].2, ConcludedBy::Sealer);
+        assert_eq!(
+            held[pos(fwd)].2,
+            ConcludedBy::Holder {
+                entitling: *entitling
+            },
+            "the forward names the sealer's row at the root of its chain"
+        );
+        assert!(pos(sealer) < pos(fwd), "the minter's row comes first");
+    }
+    let first_holder = held
+        .iter()
+        .position(|(_, _, by)| !matches!(by, ConcludedBy::Sealer))
+        .expect("a holder row");
+    assert!(
+        held[first_holder..]
+            .iter()
+            .all(|(_, _, by)| !matches!(by, ConcludedBy::Sealer)),
+        "every sealer-concluded row precedes any holder-concluded row"
+    );
+    let plain = concluded_grants_to(dir.as_ref(), &b_key)
+        .await
+        .expect("plain");
+    assert_eq!(
+        plain.iter().map(|(r, _)| *r).collect::<Vec<_>>(),
+        held.iter().map(|(r, _, _)| *r).collect::<Vec<_>>(),
+        "concluded_grants_to keeps the order"
+    );
 }
 
 /// A public (identity) community of A, B and C; B has a second device.
@@ -1214,7 +1505,8 @@ async fn epoch_public(dsn: &str) {
         read(store, &by_second, false).await,
         GrantReading::Concludes {
             voice: b.pen.iss.clone(),
-            key: b.pen.iss.clone()
+            key: b.pen.iss.clone(),
+            by: ConcludedBy::Sealer,
         },
         "the minter's added device signs the minter's grant"
     );
@@ -1234,7 +1526,8 @@ async fn epoch_public(dsn: &str) {
         read(store, &fwd, true).await,
         GrantReading::Concludes {
             voice: b.pen.iss.clone(),
-            key: dev.pen.iss.clone()
+            key: dev.pen.iss.clone(),
+            by: ConcludedBy::Sealer,
         },
         "a forward signed by the holder's added device"
     );
@@ -1422,6 +1715,117 @@ async fn epoch_private(dsn: &str) {
         stranger: &stranger,
     };
     epoch_scenario(&env).await;
+
+    // B3, private: the MINTER's voice has a SECOND room key (ra2), and ra2
+    // signs the minter's grant, citing its own voice's roster head.
+    let ra2 = person(dsn).await;
+    let rec3 = room_key(
+        &env.group,
+        &ra2,
+        &pa.pen.iss,
+        8,
+        2_500,
+        Some(ra.pen.iss.as_str()),
+    )
+    .await;
+    let rec3_row = RowId::of_statement(&rec3).unwrap();
+    let occ_a = occurrence(
+        &ra.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &ra.pen.iss,
+            occurrence_key_id: &ra2.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_600,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head_a.0,
+            further_heads: &[],
+            cites: &[rec3_row.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::Community(&env.group),
+        },
+    )
+    .expect("occurrence draft");
+    let by_ra = ra.engine.sign_draft(&occ_a).await.expect("the voice signs");
+    let by_ra2 = ra2
+        .engine
+        .sign_draft(&further_voice(&by_ra, &ra2.pen).expect("voice"))
+        .await
+        .expect("the new key signs");
+    for st in [&rec3, &by_ra, &by_ra2] {
+        put(store, st).await;
+    }
+    let occ_row = RowId::of_statement(&by_ra).unwrap();
+    let dir = store.federation_directory();
+    let gid = group_id32(&env.group).expect("gid");
+    let to_b = wrap_set_to(dir.as_ref(), &gid)
+        .await
+        .expect("wrap set")
+        .into_iter()
+        .find(|e| e.key == rb.pen.iss)
+        .expect("B's key is in the wrap set");
+    let room_head = roster_heads(dir.as_ref(), &gid)
+        .await
+        .expect("heads")
+        .heads
+        .first()
+        .copied()
+        .expect("a head");
+    let mk = |roster: &[RowId]| {
+        key_grant_signed(
+            &ra2.pen,
+            roster,
+            &to_b.grant_to(),
+            &GrantAxis::Epoch {
+                community: &env.group,
+                minter: &ra.pen.iss,
+                epoch: 9,
+            },
+            &GrantAt::PrivateRoom {
+                kind: GroupKind::Community,
+                id: &env.group,
+                head: &room_head.0,
+                voice: &head_a.0,
+            },
+            ALG,
+            b"by the minter's second room key",
+            3_900,
+        )
+        .expect("draft")
+    };
+    // Citing nothing of its own voice: the key's seating is not in the row's
+    // past, the grant concludes nothing (the failure B3 named).
+    let bare = put(
+        store,
+        &ra2.engine.sign_draft(&mk(&[])).await.expect("signs"),
+    )
+    .await;
+    assert_eq!(
+        read(store, &bare, false).await,
+        GrantReading::NotSealer,
+        "a second room key citing nothing of its own voice"
+    );
+    let cited = put(
+        store,
+        &ra2.engine.sign_draft(&mk(&[occ_row])).await.expect("signs"),
+    )
+    .await;
+    assert_eq!(
+        read(store, &cited, false).await,
+        GrantReading::Concludes {
+            voice: rb.pen.iss.clone(),
+            key: rb.pen.iss.clone(),
+            by: ConcludedBy::Sealer,
+        },
+        "a second room key of the minter's voice, citing its voice's roster"
+    );
 }
 
 macro_rules! both {

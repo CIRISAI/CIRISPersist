@@ -196,56 +196,70 @@ async fn revocation(d: &dyn FederationDirectory, seed: u8) -> RowId {
 /// crate places each at commons, so `Yes`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_federation_scope_route_and_key_record_are_commons() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let node = key_ref(SEED_A);
-    let rec = put(
-        d.as_ref(),
-        &sign(
-            SEED_A,
-            &node,
-            &node,
-            "attests",
-            "key:record",
-            &map(vec![
-                ("asserted_at", Value::Uint(1_000)),
-                ("valid_until", Value::Uint(5_000)),
-                (
-                    "identity_type",
-                    Value::Tag(258, Box::new(Value::Array(vec![t("node")]))),
-                ),
-                ("cohort_scope", t("federation")),
-            ]),
-        ),
-    )
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let node = key_ref(SEED_A);
+        let rec = put(
+            d.as_ref(),
+            &sign(
+                SEED_A,
+                &node,
+                &node,
+                "attests",
+                "key:record",
+                &map(vec![
+                    ("asserted_at", Value::Uint(1_000)),
+                    ("valid_until", Value::Uint(5_000)),
+                    (
+                        "identity_type",
+                        Value::Tag(258, Box::new(Value::Array(vec![t("node")]))),
+                    ),
+                    ("cohort_scope", t("federation")),
+                ]),
+            ),
+        )
+        .await;
+        let route = route_row(d.as_ref(), "federation").await;
+        for id in [rec, route] {
+            assert_eq!(placement_of(d.as_ref(), &id).await.unwrap(), commons());
+        }
+        for id in [rec, route] {
+            assert_eq!(
+                may_receive(d.as_ref(), &id, &peer()).await.unwrap(),
+                MayReceive::Yes
+            );
+        }
+    })
     .await;
-    let route = route_row(d.as_ref(), "federation").await;
-    for id in [rec, route] {
-        assert_eq!(placement_of(d.as_ref(), &id).await.unwrap(), commons());
-    }
-    for id in [rec, route] {
-        assert_eq!(
-            may_receive(d.as_ref(), &id, &peer()).await.unwrap(),
-            MayReceive::Yes
-        );
-    }
 }
 
 /// The same route row at scope `self`: the crate places it for its signer's
 /// self, which a stranger peer is not: `No`.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_route_at_self_is_not_for_a_stranger() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let route = route_row(d.as_ref(), "self").await;
-    assert!(!matches!(
-        placement_of(d.as_ref(), &route).await.unwrap(),
-        Placed::Placed(ciris_persist::present::k5::audience::Placement::Commons, _)
-    ));
-    assert_eq!(
-        may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
-        MayReceive::No
-    );
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let route = route_row(d.as_ref(), "self").await;
+        assert!(!matches!(
+            placement_of(d.as_ref(), &route).await.unwrap(),
+            Placed::Placed(ciris_persist::present::k5::audience::Placement::Commons, _)
+        ));
+        assert_eq!(
+            may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
+            MayReceive::No
+        );
+    })
+    .await;
 }
 
 /// A room row at the community scope naming no room: the crate refuses it
@@ -253,39 +267,46 @@ async fn the_same_route_at_self_is_not_for_a_stranger() {
 /// Both `Undecided`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_private_room_row_is_undecided() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let mk = |at: u64, room: Option<&str>| {
-        let mut m = vec![
-            ("asserted_at", Value::Uint(at)),
-            ("author", t(IDENT)),
-            ("cohort_scope", t("community")),
-        ];
-        if let Some(r) = room {
-            m.push(("community_id", t(r)));
-        }
-        sign(0x11, IDENT, IDENT, "scores", "chat:general", &map(m))
-    };
-    let no_room = put(d.as_ref(), &mk(3_000, None)).await;
-    assert_eq!(
-        placement_of(d.as_ref(), &no_room).await.unwrap(),
-        Placed::Refused(Refusal::NoRoom)
-    );
-    assert_eq!(
-        may_receive(d.as_ref(), &no_room, &peer()).await.unwrap(),
-        MayReceive::Undecided { why: ONLY_COMMONS }
-    );
-    let in_room = put(d.as_ref(), &mk(3_001, Some("group-x"))).await;
-    assert!(matches!(
-        placement_of(d.as_ref(), &in_room).await,
-        Err(AudienceError::RoomUnresolved { .. })
-    ));
-    assert_eq!(
-        may_receive(d.as_ref(), &in_room, &peer()).await.unwrap(),
-        MayReceive::Undecided {
-            why: ROOM_NOT_RESOLVED
-        }
-    );
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let mk = |at: u64, room: Option<&str>| {
+            let mut m = vec![
+                ("asserted_at", Value::Uint(at)),
+                ("author", t(IDENT)),
+                ("cohort_scope", t("community")),
+            ];
+            if let Some(r) = room {
+                m.push(("community_id", t(r)));
+            }
+            sign(0x11, IDENT, IDENT, "scores", "chat:general", &map(m))
+        };
+        let no_room = put(d.as_ref(), &mk(3_000, None)).await;
+        assert_eq!(
+            placement_of(d.as_ref(), &no_room).await.unwrap(),
+            Placed::Refused(Refusal::NoRoom)
+        );
+        assert_eq!(
+            may_receive(d.as_ref(), &no_room, &peer()).await.unwrap(),
+            MayReceive::Undecided { why: ONLY_COMMONS }
+        );
+        let in_room = put(d.as_ref(), &mk(3_001, Some("group-x"))).await;
+        assert!(matches!(
+            placement_of(d.as_ref(), &in_room).await,
+            Err(AudienceError::RoomUnresolved { .. })
+        ));
+        assert_eq!(
+            may_receive(d.as_ref(), &in_room, &peer()).await.unwrap(),
+            MayReceive::Undecided {
+                why: ROOM_NOT_RESOLVED
+            }
+        );
+    })
+    .await;
 }
 
 /// A row not held waits on it.
@@ -348,14 +369,21 @@ async fn an_unheld_object_is_waited_on() {
 /// A key record that states no scope and no `room`: the commons.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ordinary_key_record_is_commons() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let rec = key_record(d.as_ref(), SEED_A, None).await;
-    assert_eq!(placement_of(d.as_ref(), &rec).await.unwrap(), commons());
-    assert_eq!(
-        may_receive(d.as_ref(), &rec, &peer()).await.unwrap(),
-        MayReceive::Yes
-    );
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let rec = key_record(d.as_ref(), SEED_A, None).await;
+        assert_eq!(placement_of(d.as_ref(), &rec).await.unwrap(), commons());
+        assert_eq!(
+            may_receive(d.as_ref(), &rec, &peer()).await.unwrap(),
+            MayReceive::Yes
+        );
+    })
+    .await;
 }
 
 /// A key record made by the real producer (no scope member): the commons.
@@ -392,25 +420,32 @@ async fn a_produced_key_record_is_commons() {
 /// A room key's record (it carries `room`): placed at its room, NOT commons.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_room_keys_record_is_placed_in_its_room() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let rec = key_record(d.as_ref(), SEED_A, Some("group-x")).await;
-    let room = RowId([9; 32]);
-    let resolve = move |g: &str| (g == "group-x").then_some(room);
-    match placement_of_resolving(d.as_ref(), &rec, &resolve)
-        .await
-        .unwrap()
-    {
-        Placed::Placed(Placement::TargetedRoom, _) => {}
-        other => panic!("expected a room placement, got {other:?}"),
-    }
-    // without a resolver the room is not resolved: not answered
-    assert_eq!(
-        may_receive(d.as_ref(), &rec, &peer()).await.unwrap(),
-        MayReceive::Undecided {
-            why: ROOM_NOT_RESOLVED
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let rec = key_record(d.as_ref(), SEED_A, Some("group-x")).await;
+        let room = RowId([9; 32]);
+        let resolve = move |g: &str| (g == "group-x").then_some(room);
+        match placement_of_resolving(d.as_ref(), &rec, &resolve)
+            .await
+            .unwrap()
+        {
+            Placed::Placed(Placement::TargetedRoom, _) => {}
+            other => panic!("expected a room placement, got {other:?}"),
         }
-    );
+        // without a resolver the room is not resolved: not answered
+        assert_eq!(
+            may_receive(d.as_ref(), &rec, &peer()).await.unwrap(),
+            MayReceive::Undecided {
+                why: ROOM_NOT_RESOLVED
+            }
+        );
+    })
+    .await;
 }
 
 /// A revocation is placed where its key's record is: commons for a key whose
@@ -418,24 +453,31 @@ async fn a_room_keys_record_is_placed_in_its_room() {
 /// held record.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revocation_is_placed_with_its_keys_record() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    key_record(d.as_ref(), SEED_A, None).await;
-    let rev_a = revocation(d.as_ref(), SEED_A).await;
-    assert_eq!(placement_of(d.as_ref(), &rev_a).await.unwrap(), commons());
-    assert_eq!(
-        may_receive(d.as_ref(), &rev_a, &peer()).await.unwrap(),
-        MayReceive::Yes
-    );
-    let rev_b = revocation(d.as_ref(), 0x72).await;
-    assert_eq!(
-        placement_of(d.as_ref(), &rev_b).await.unwrap(),
-        Placed::Refused(Refusal::FollowsNotHeld)
-    );
-    assert_eq!(
-        may_receive(d.as_ref(), &rev_b, &peer()).await.unwrap(),
-        MayReceive::Undecided { why: ONLY_COMMONS }
-    );
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        key_record(d.as_ref(), SEED_A, None).await;
+        let rev_a = revocation(d.as_ref(), SEED_A).await;
+        assert_eq!(placement_of(d.as_ref(), &rev_a).await.unwrap(), commons());
+        assert_eq!(
+            may_receive(d.as_ref(), &rev_a, &peer()).await.unwrap(),
+            MayReceive::Yes
+        );
+        let rev_b = revocation(d.as_ref(), 0x72).await;
+        assert_eq!(
+            placement_of(d.as_ref(), &rev_b).await.unwrap(),
+            Placed::Refused(Refusal::FollowsNotHeld)
+        );
+        assert_eq!(
+            may_receive(d.as_ref(), &rev_b, &peer()).await.unwrap(),
+            MayReceive::Undecided { why: ONLY_COMMONS }
+        );
+    })
+    .await;
 }
 
 struct World {
@@ -947,59 +989,66 @@ async fn drop_pg(base: &str, name: &str) {
 }
 
 async fn occurrence_audience_is_its_stated_scope_on(dsn: &str) {
-    // CC 2.1, CC 3.1.3 (part_3:1998); joint CC+Kernel ruling 2026-12-02: an occurrence's audience is its stated scope.
-    // Self-stated, a person's device with NO binding: not commons, not Yes.
-    let e = engine_on(dsn).await;
-    let d = e.federation_directory();
-    let route = route_row(d.as_ref(), "self").await;
-    assert_ne!(placement_of(d.as_ref(), &route).await.unwrap(), commons());
-    // A Keys audience answers No to a peer holding none of the keys (not Undecided).
-    assert_eq!(
-        may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
-        MayReceive::No
-    );
-    // Self-stated WITH a federation binding: a binding never widens it.
-    let (m, mroute) = node_route_stating(0x53, dsn, "self").await;
-    let owner = world_on(0x54, dsn).await;
-    own_it(&m, &owner, "federation").await;
-    let md = m.eng.federation_directory();
-    assert_eq!(
-        may_receive(md.as_ref(), &mroute, &peer()).await.unwrap(),
-        MayReceive::No
-    );
-    // Room-stated: placed in its room (targeted room), no binding needed.
-    let e2 = engine_on(dsn).await;
-    let d2 = e2.federation_directory();
-    let rrow = route_row_in(d2.as_ref(), "community", Some(("community_id", "group-x"))).await;
-    let room = RowId(Sha256::digest(b"room-x").into());
-    let rog = move |g: &str| (g == "group-x").then_some(room);
-    // the room's members: the keys the row names
-    let members: BTreeSet<String> = [IDENT.to_owned(), key_ref(SEED_A)].into();
-    let roster = move |r: &Id| -> BTreeSet<String> {
-        if *r == room {
-            members.clone()
-        } else {
-            BTreeSet::new()
-        }
-    };
-    let ctx = ciris_persist::ask::audience::AudienceContext::load(d2.as_ref())
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        // CC 2.1, CC 3.1.3 (part_3:1998); joint CC+Kernel ruling 2026-12-02: an occurrence's audience is its stated scope.
+        // Self-stated, a person's device with NO binding: not commons, not Yes.
+        let e = engine_on(dsn).await;
+        let d = e.federation_directory();
+        let route = route_row(d.as_ref(), "self").await;
+        assert_ne!(placement_of(d.as_ref(), &route).await.unwrap(), commons());
+        // A Keys audience answers No to a peer holding none of the keys (not Undecided).
+        assert_eq!(
+            may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
+            MayReceive::No
+        );
+        // Self-stated WITH a federation binding: a binding never widens it.
+        let (m, mroute) = node_route_stating(0x53, dsn, "self").await;
+        let owner = world_on(0x54, dsn).await;
+        own_it(&m, &owner, "federation").await;
+        let md = m.eng.federation_directory();
+        assert_eq!(
+            may_receive(md.as_ref(), &mroute, &peer()).await.unwrap(),
+            MayReceive::No
+        );
+        // Room-stated: placed in its room (targeted room), no binding needed.
+        let e2 = engine_on(dsn).await;
+        let d2 = e2.federation_directory();
+        let rrow = route_row_in(d2.as_ref(), "community", Some(("community_id", "group-x"))).await;
+        let room = RowId(Sha256::digest(b"room-x").into());
+        let rog = move |g: &str| (g == "group-x").then_some(room);
+        // the room's members: the keys the row names
+        let members: BTreeSet<String> = [IDENT.to_owned(), key_ref(SEED_A)].into();
+        let roster = move |r: &Id| -> BTreeSet<String> {
+            if *r == room {
+                members.clone()
+            } else {
+                BTreeSet::new()
+            }
+        };
+        let ctx = ciris_persist::ask::audience::AudienceContext::load(d2.as_ref())
+            .await
+            .unwrap();
+        match ciris_persist::ask::audience::placement_with_roster_in(
+            d2.as_ref(),
+            &ctx,
+            &rrow,
+            &rog,
+            &roster,
+        )
         .await
-        .unwrap();
-    match ciris_persist::ask::audience::placement_with_roster_in(
-        d2.as_ref(),
-        &ctx,
-        &rrow,
-        &rog,
-        &roster,
-    )
-    .await
-    .unwrap()
-    {
-        Placed::Placed(Placement::TargetedRoom, Audience::Keys(ks)) => {
-            assert!(ks.contains(IDENT));
+        .unwrap()
+        {
+            Placed::Placed(Placement::TargetedRoom, Audience::Keys(ks)) => {
+                assert!(ks.contains(IDENT));
+            }
+            other => panic!("expected a room placement, got {other:?}"),
         }
-        other => panic!("expected a room placement, got {other:?}"),
-    }
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -258,7 +258,7 @@ async fn world(dsn: &str) -> World {
         .expect("agent engine");
     let (akid, aiss) = signer_identity(&agent_signer).await.expect("identity");
     let akey = composite_public_key(&agent_signer).await.expect("key");
-    let arec = key_record_draft(&akey, &["agent"], 0, None, None).expect("record draft");
+    let arec = key_record_draft(&akey, &["agent"], base, None, None).expect("record draft");
     let arec = agent.sign_draft(&arec).await.expect("sign record");
     node.put_edition2_statement(&arec, None)
         .await

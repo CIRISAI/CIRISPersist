@@ -272,10 +272,6 @@ where
     slot_peers_of(dir, &decoded, descriptor).await
 }
 
-/// The most distinct other keys probed for "is this key of the signer?" while
-/// reading one row's slot peers; more waits like the peer cap.
-const KEY_PROBES_CAP: usize = 64;
-
 /// **The slot peers of a decoded manifest row**, by the indexed read of the
 /// signer's rows in the family ([`rows::rows_about_in_family`]), filtered to
 /// the row's dimension, project and version; then the `withdraws` rows
@@ -290,14 +286,17 @@ const KEY_PROBES_CAP: usize = 64;
 /// check). Verify re-reads each composer under the key records and counts
 /// only those that read valid, so a stranger's row is never an equivocation;
 /// this filter keeps a stranger's rows out of the cap and out of the reads.
+/// The issuer's keys are read ONCE per judgement (the key records and
+/// rotations reached from the judged row's own key and its issuer, which only
+/// the issuer's own keys can extend), and a candidate's kid is asked of that
+/// one directory in memory: nothing a stranger's key count can grow.
 /// Candidates are filtered BEFORE they are counted; the withdrawals are
 /// capped as the peers are.
 ///
 /// Cost: [`rows::rows_about_in_family`] loads every row of that `sub` in the
 /// family across all versions, once per judgement; each candidate of the same
-/// slot is decoded, and a candidate signed by a key other than the judged
-/// row's costs one key-record walk per distinct key (at most
-/// [`KEY_PROBES_CAP`]).
+/// slot is decoded, and one key-directory read serves every candidate signed
+/// by a key other than the judged row's.
 pub(crate) async fn slot_peers_of<D>(
     dir: &D,
     row: &crate::federation::edition2::door::AdmittedRow,
@@ -318,37 +317,39 @@ where
             .and_then(|d| text(d, "version")),
     );
     let mut out = SlotPeers::default();
-    // Distinct other keys already asked: kid -> proven of `row.iss`.
+    // The issuer's keys, read once and only if a candidate is signed by
+    // another key; kid -> proven of `row.iss`.
+    let mut keys: Option<ciris_verify_core::edition2::keys::KeyRecordDirectory> = None;
     let mut probed: std::collections::BTreeMap<[u8; 32], bool> = Default::default();
-    // The proven-author check for a decoded candidate (None: over the probe
-    // cap, which waits).
+    // The proven-author check for a decoded candidate.
     async fn proven<D2>(
         dir: &D2,
         row: &crate::federation::edition2::door::AdmittedRow,
         c: &crate::federation::edition2::door::AdmittedRow,
+        keys: &mut Option<ciris_verify_core::edition2::keys::KeyRecordDirectory>,
         probed: &mut std::collections::BTreeMap<[u8; 32], bool>,
-    ) -> Result<Option<bool>, RootError>
+    ) -> Result<bool, RootError>
     where
         D2: FederationDirectory + ?Sized,
     {
         if c.iss != row.iss {
-            return Ok(Some(false));
+            return Ok(false);
         }
         if c.kid == row.kid {
-            return Ok(Some(true));
+            return Ok(true);
         }
         if let Some(v) = probed.get(&c.kid) {
-            return Ok(Some(*v));
+            return Ok(*v);
         }
-        if probed.len() >= KEY_PROBES_CAP {
-            return Ok(None);
+        if keys.is_none() {
+            *keys =
+                Some(crate::ask::admit::key_directory_over(dir, &[row.bytes.as_slice()]).await?);
         }
-        let keys =
-            crate::ask::admit::key_directory_over(dir, &[row.bytes.as_slice(), c.bytes.as_slice()])
-                .await?;
-        let ok = require_key_of_iss(&keys, &c.kid, &c.iss).is_ok();
+        let ok = keys
+            .as_ref()
+            .is_some_and(|k| require_key_of_iss(k, &c.kid, &c.iss).is_ok());
         probed.insert(c.kid, ok);
-        Ok(Some(ok))
+        Ok(ok)
     }
     let mut ids = vec![row.row_id];
     for id in rows::rows_about_in_family(dir, &row.family, &row.sub).await? {
@@ -373,13 +374,8 @@ where
         if mine != want || c.family != row.family || c.sub != row.sub {
             continue;
         }
-        match proven(dir, row, &c, &mut probed).await? {
-            Some(true) => {}
-            Some(false) => continue,
-            None => {
-                out.over_cap = true;
-                break;
-            }
+        if !proven(dir, row, &c, &mut keys, &mut probed).await? {
+            continue;
         }
         if out.peers.len() >= SLOT_PEERS_CAP {
             out.over_cap = true;
@@ -406,13 +402,8 @@ where
             if c.row_type != "withdraws" {
                 continue;
             }
-            match proven(dir, row, &c, &mut probed).await? {
-                Some(true) => {}
-                Some(false) => continue,
-                None => {
-                    out.over_cap = true;
-                    break 'naming;
-                }
+            if !proven(dir, row, &c, &mut keys, &mut probed).await? {
+                continue;
             }
             if withdrawals >= SLOT_PEERS_CAP {
                 out.over_cap = true;

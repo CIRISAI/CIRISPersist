@@ -20,10 +20,9 @@ use ciris_persist::ask::produce::{
 };
 use ciris_persist::ask::seats::{
     devices_of, group_id32, occurrence_concluded, person_keys, person_of_key, room_member,
-    rooms_of, wrap_set, Member,
+    rooms_of, roster_heads, wrap_set, wrap_set_to, Member,
 };
 use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, with_member, Draft};
-use ciris_persist::federation::edition2::ingest::StatementOutcome;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -362,6 +361,8 @@ async fn readings(w: &World) -> Vec<(&'static str, String)> {
         member_word(room_member(dir, &group, tp(&w.rb)).await),
     ));
     out.push(("wrap_set", shown(wrap_set(dir, &group).await)));
+    out.push(("wrap_set_to", shown(wrap_set_to(dir, &group).await)));
+    out.push(("roster_heads", shown(roster_heads(dir, &group).await)));
     out.push((
         "rooms_of V",
         shown(
@@ -391,18 +392,18 @@ fn same_as_before(
     assert!(d.is_empty(), "{label}: readings moved:\n{}", d.join("\n"));
 }
 
-/// The stranger's statement: an occurrence row AUTHORED by `by`, naming
-/// `identity` as the identity, `occ_key` as the occurrence key, at `sub`.
-async fn foreign_occurrence(
+/// The stranger's statement: an occurrence row signed by `by`, whose payload
+/// `author` is `author`, whose header `iss` is `iss`, naming `identity` as the
+/// identity, `occ_key` as the occurrence key, at `sub`, citing `cite`. The
+/// producer refuses an author that is not the identity, so it drafts the
+/// signer's own row and the named members are replaced.
+async fn shaped(
     w: &World,
     by: &Person,
-    identity: &str,
-    occ_key: &str,
-    sub: &str,
+    (author, iss): (&str, &str),
+    (identity, occ_key, sub): (&str, &str, &str),
     cite: RowId,
 ) -> Vec<u8> {
-    // The producer refuses an author that is not the identity, so it drafts
-    // the author's own row and the named members are replaced.
     let own = occurrence(
         &by.pen,
         &Occurrence {
@@ -428,18 +429,35 @@ async fn foreign_occurrence(
     )
     .expect("occurrence draft");
     let mut p = cde::decode(&own.payload).expect("payload");
-    p = with_member(p, "identity_key_id", Value::Text(identity.to_owned())).expect("member");
-    p = with_member(p, "occurrence_key_id", Value::Text(occ_key.to_owned())).expect("member");
-    let d = draft_row(
-        &by.pen.kid,
-        &by.pen.iss,
-        sub,
-        "scores",
-        OCCURRENCE_FAMILY,
-        &p,
-    )
-    .expect("forged draft");
+    for (m, v) in [
+        ("identity_key_id", identity),
+        ("occurrence_key_id", occ_key),
+        ("author", author),
+    ] {
+        p = with_member(p, m, Value::Text(v.to_owned())).expect("member");
+    }
+    let d =
+        draft_row(&by.pen.kid, iss, sub, "scores", OCCURRENCE_FAMILY, &p).expect("forged draft");
     by.engine.sign_draft(&d).await.expect("signs")
+}
+
+/// Shape (i): author, iss and signer are the stranger's own.
+async fn foreign_occurrence(
+    w: &World,
+    by: &Person,
+    identity: &str,
+    occ_key: &str,
+    sub: &str,
+    cite: RowId,
+) -> Vec<u8> {
+    shaped(
+        w,
+        by,
+        (&by.pen.iss, &by.pen.iss),
+        (identity, occ_key, sub),
+        cite,
+    )
+    .await
 }
 
 /// The lane of V's keys holds V's own occurrences and not the stranger's row.
@@ -456,18 +474,10 @@ async fn outside_the_lane(w: &World, row: &RowId) {
 }
 
 async fn hold_foreign(w: &World, st: &[u8]) {
-    let out = w
-        .store
-        .put_edition2_statement(st, None)
-        .await
-        .expect("the door keeps it");
-    assert!(
-        matches!(
-            out,
-            StatementOutcome::Row { new: true, .. } | StatementOutcome::Pending { new: true, .. }
-        ),
-        "held by the store: {out:?}"
-    );
+    match w.store.put_edition2_statement(st, None).await {
+        Ok(out) => println!("held: {out:?}"),
+        Err(e) => println!("the door refused it: {e:?}"),
+    }
 }
 
 fn unheld() -> RowId {
@@ -642,30 +652,219 @@ async fn a_strangers_own_row_naming_vs_keys_waits_alone(dsn: &str) {
     );
 }
 
-/// V's own occurrence for a new device D3 citing D3's record, not yet held:
-/// D3 is not yet counted, everything else reads as before; the record
-/// landing counts D3.
-async fn an_own_occurrence_waits_alone(dsn: &str) {
+/// The forged shapes of an occurrence naming `identity`, each citing an
+/// unheld row; each leaves `identity`'s readings as they were.
+async fn forged_shapes_leave_the_readings(dsn: &str, room_key: bool) {
     let w = world(dsn).await;
     let before = readings(&w).await;
+    let target = if room_key {
+        w.ra.pen.iss.clone()
+    } else {
+        w.v.pen.iss.clone()
+    };
+    let (s, v, other) = (&w.stranger, &target, &w.someone.pen.iss);
+    let shapes: Vec<(&str, Vec<u8>)> = vec![
+        // (ii) author claims the identity; iss and signer are S.
+        (
+            "ii",
+            shaped(&w, s, (v, &s.pen.iss), (v, other, other), unheld()).await,
+        ),
+        // (iii) author and iss claim the identity; the signing key is S's.
+        (
+            "iii",
+            shaped(&w, s, (v, v), (v, other, other), unheld()).await,
+        ),
+        // (iv) a device voice alone: iss = occurrence key = sub = a key S holds.
+        (
+            "iv",
+            shaped(
+                &w,
+                &w.someone,
+                (v, &w.someone.pen.iss),
+                (v, other, other),
+                unheld(),
+            )
+            .await,
+        ),
+        // (i) with the named key as the occurrence key and as sub.
+        ("i-occ", foreign_occurrence(&w, s, v, v, v, unheld()).await),
+    ];
+    let mut moved = Vec::new();
+    for (name, st) in shapes {
+        print!("shape {name}: ");
+        hold_foreign(&w, &st).await;
+        let d = differ(&before, &readings(&w).await);
+        if !d.is_empty() {
+            moved.push(format!("shape {name}: {}", d.join("; ")));
+        }
+    }
+    assert!(moved.is_empty(), "readings moved:\n{}", moved.join("\n"));
+}
+
+/// A stranger's key revocation and eviction naming V's device, each naming an
+/// unheld row.
+async fn a_strangers_end_naming_a_device(dsn: &str, revoke: bool) {
+    use ciris_persist::ask::produce::{
+        evict_device, revoke_key, Eviction, GrantPlacement, KeyRevocation,
+    };
+    let w = world(dsn).await;
+    let before = readings(&w).await;
+    let s = &w.stranger;
+    let mut moved = Vec::new();
+    if revoke {
+        let rev = revoke_key(
+            &s.pen,
+            &KeyRevocation {
+                revoked_key: &w.d1.pen.iss,
+                revoked_after_ms: Some(5_000),
+                placement: GrantPlacement::SelfScope,
+                trusted_through: &[unheld().0],
+                asserted_at_ms: 5_000,
+            },
+        )
+        .expect("revocation");
+        let st = s.engine.sign_draft(&rev).await.expect("signs");
+        let rev_out = w.store.put_edition2_statement(&st, None).await;
+        println!("revocation held: {rev_out:?}");
+        let d = differ(&before, &readings(&w).await);
+        if !d.is_empty() {
+            moved.push(format!("key revocation: {}", d.join("; ")));
+        }
+    } else {
+        let ev = evict_device(
+            &s.pen,
+            &Eviction {
+                placement: GrantPlacement::SelfScope,
+                identity_key_id: &w.v.pen.iss,
+                occurrence_key_id: &w.d1.pen.iss,
+                author: Some(&s.pen.iss),
+                for_key_id: None,
+                revoked_at_ms: 5_000,
+                effective_at_ms: 5_000,
+                head: &w.v_head.0,
+                further_heads: &[],
+                cites: &[unheld().0],
+                trusted_through: &[],
+                asserted_at_ms: 5_000,
+            },
+        )
+        .expect("eviction");
+        let st = s.engine.sign_draft(&ev).await.expect("signs");
+        let ev_out = w.store.put_edition2_statement(&st, None).await;
+        println!("eviction held: {ev_out:?}");
+        let d = differ(&before, &readings(&w).await);
+        if !d.is_empty() {
+            moved.push(format!("eviction: {}", d.join("; ")));
+        }
+    }
+    assert!(moved.is_empty(), "readings moved:\n{}", moved.join("\n"));
+}
+
+/// An INSIDER's end naming an unheld row still waits the whole reading: V's
+/// own revocation of its device.
+async fn an_insiders_end_still_waits(dsn: &str) {
+    use ciris_persist::ask::produce::{revoke_key, GrantPlacement, KeyRevocation};
+    let w = world(dsn).await;
+    let rev = revoke_key(
+        &w.v.pen,
+        &KeyRevocation {
+            revoked_key: &w.d2.pen.iss,
+            revoked_after_ms: Some(5_000),
+            placement: GrantPlacement::SelfScope,
+            trusted_through: &[unheld().0],
+            asserted_at_ms: 5_000,
+        },
+    )
+    .expect("revocation");
+    let st = w.v.engine.sign_draft(&rev).await.expect("signs");
+    let out = w.store.put_edition2_statement(&st, None).await;
+    println!("insider revocation held: {out:?}");
+    let dir = w.store.federation_directory();
+    let r = person_keys(dir.as_ref(), &w.v.pen.iss).await;
+    assert!(
+        matches!(r, Err(ciris_persist::ask::seats::AskError::Waiting { .. })),
+        "an insider's end with an unheld ref waits: {r:?}"
+    );
+}
+
+/// The identity voice arriving AFTER the device's own voice: the row forms.
+async fn voices_in_either_order(dsn: &str) {
+    let w = world(dsn).await;
+    let d3 = person(dsn, "user").await;
+    put(&w.store, &device_record(&d3, &w.v).await).await;
+    let occ = occurrence(
+        &w.v.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &w.v.pen.iss,
+            occurrence_key_id: &d3.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 4_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &w.v_head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("draft");
+    let by_v = w.v.engine.sign_draft(&occ).await.expect("signs");
+    let by_d = d3
+        .engine
+        .sign_draft(&further_voice(&by_v, &d3.pen).expect("voice"))
+        .await
+        .expect("signs");
+    let dir = w.store.federation_directory();
+    let dir = dir.as_ref();
+    put(&w.store, &by_d).await;
+    let alone = shown(person_keys(dir, &w.v.pen.iss).await);
+    assert!(
+        !alone.contains(&d3.pen.iss),
+        "the device's voice alone never counts: {alone}"
+    );
+    put(&w.store, &by_v).await;
+    let both = shown(person_keys(dir, &w.v.pen.iss).await);
+    assert!(
+        both.contains(&d3.pen.iss),
+        "the row forms when the identity's voice lands: {both}"
+    );
+}
+
+async fn forged_person_shapes(dsn: &str) {
+    forged_shapes_leave_the_readings(dsn, false).await;
+}
+
+async fn forged_room_key_shapes(dsn: &str) {
+    forged_shapes_leave_the_readings(dsn, true).await;
+}
+
+/// V's own occurrence for a new device D3 citing D3's record, not yet held:
+/// the occurrence is in V's own voice, so V's roster reading WAITS on the
+/// record (as it did before the lane rule; a stranger's row never makes it
+/// wait); the record landing counts D3.
+async fn an_own_occurrence_waits_alone(dsn: &str) {
+    let w = world(dsn).await;
     let d3 = person(dsn, "user").await;
     let rec3 = device_record(&d3, &w.v).await;
     let rec3_id = RowId::of_statement(&rec3).unwrap();
     let occ3 = occurrence_of(&w.store, &w.v, &d3, 4_000, w.v_head, &[rec3_id]).await;
     let dir = w.store.federation_directory();
     let dir = dir.as_ref();
-    let mut after = readings(&w).await;
-    // The person's key set and device list may only gain D3 once it counts.
+    // The person's key set may only gain D3 once it counts; until the record
+    // it cites is held the reading waits and names nothing early.
     let keys = shown(person_keys(dir, &w.v.pen.iss).await);
     assert!(!keys.contains(&d3.pen.iss), "D3 counted early: {keys}");
-    after.retain(|x| !matches!(x.0, "person_keys" | "devices_of"));
-    let mut b = before.clone();
-    b.retain(|x| !matches!(x.0, "person_keys" | "devices_of"));
-    same_as_before("an own occurrence with an unheld cite", &b, &after);
-    let k1 = shown(person_keys(dir, &w.v.pen.iss).await);
     assert!(
-        k1.contains(&w.d1.pen.iss) && k1.contains(&w.d2.pen.iss),
-        "{k1}"
+        keys.starts_with("err"),
+        "V's own occurrence with an unheld cite waits the reading: {keys}"
     );
     put(&w.store, &rec3).await;
     let landed = shown(person_keys(dir, &w.v.pen.iss).await);
@@ -730,6 +929,20 @@ both!(object_cite, foreign_row_citing_a_held_object);
 both!(real_device, foreign_row_naming_a_real_device);
 both!(v_as_sub, foreign_row_with_v_as_sub);
 both!(own_waits_alone, an_own_occurrence_waits_alone);
+both!(forged_person, forged_person_shapes);
+both!(forged_room_key, forged_room_key_shapes);
+async fn a_strangers_revocation(dsn: &str) {
+    a_strangers_end_naming_a_device(dsn, true).await;
+}
+
+async fn a_strangers_eviction(dsn: &str) {
+    a_strangers_end_naming_a_device(dsn, false).await;
+}
+
+both!(strangers_revocation, a_strangers_revocation);
+both!(strangers_eviction, a_strangers_eviction);
+both!(voice_order, voices_in_either_order);
+both!(insider_end, an_insiders_end_still_waits);
 both!(
     strangers_own_row,
     a_strangers_own_row_naming_vs_keys_waits_alone

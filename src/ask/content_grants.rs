@@ -361,7 +361,10 @@ where
 /// written before the column (no `grant_row`) is confirmed once, lazily: a
 /// concluding row of the same wrap is looked up and stamped, and the slot is
 /// filled; where none is held it is not (the walk replaces it, and a read
-/// serves nothing). Never a scan, and never paid twice for one slot.
+/// serves nothing). A slot with no slot at all, or an unconfirmed one, costs
+/// one indexed read of the voice's grant rows per call (`concluding_row_of`);
+/// nothing is remembered, so a grant whose sealing row lands opens on the very
+/// next read. A confirmed slot costs one read of the slot.
 #[doc(hidden)]
 pub async fn sealed_slot<D>(
     dir: &D,
@@ -392,53 +395,13 @@ where
     if grant_row.is_some() || key == arc::PERSIST_SELF_RECIPIENT {
         return Ok(Some((alg, wrapped)));
     }
-    // The lookup reads every grant row of the voice, so a slot it found no
-    // row for is remembered as unconfirmed for [`UNCONFIRMED_FOR`] (in this
-    // process, bounded): a read of the same junk slot does not rescan. The
-    // memory is keyed by the wrap too, and expires, so a row that concludes
-    // later (its sealing row lands) is found within the window.
-    let memo = (*address, key.to_owned(), wrapped.clone());
-    if unconfirmed_recently(&memo) {
-        return Ok(None);
-    }
     match concluding_row_of(dir, voice, address, key, Some(&wrapped)).await? {
         Some(id) => {
             dir.stamp_at_rest_grant(address, key, &wrapped, &id.hex())
                 .await?;
             Ok(Some((alg, wrapped)))
         }
-        None => {
-            remember_unconfirmed(memo);
-            Ok(None)
-        }
-    }
-}
-
-/// How long a slot with no concluding row behind it is not looked up again.
-const UNCONFIRMED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
-
-type Unconfirmed = ([u8; 32], String, String);
-
-fn unconfirmed_memo() -> &'static std::sync::Mutex<BTreeMap<Unconfirmed, std::time::Instant>> {
-    static M: std::sync::OnceLock<std::sync::Mutex<BTreeMap<Unconfirmed, std::time::Instant>>> =
-        std::sync::OnceLock::new();
-    M.get_or_init(Default::default)
-}
-
-fn unconfirmed_recently(k: &Unconfirmed) -> bool {
-    unconfirmed_memo()
-        .lock()
-        .ok()
-        .and_then(|m| m.get(k).copied())
-        .is_some_and(|at| at.elapsed() < UNCONFIRMED_FOR)
-}
-
-fn remember_unconfirmed(k: Unconfirmed) {
-    if let Ok(mut m) = unconfirmed_memo().lock() {
-        if m.len() >= 4096 {
-            m.clear();
-        }
-        m.insert(k, std::time::Instant::now());
+        None => Ok(None),
     }
 }
 
@@ -707,6 +670,13 @@ pub enum KeepSealed {
 /// under this node's content master ([`crate::ask::disclosures`] reads it
 /// back like any sealed disclosure).
 ///
+/// The slot is stamped [`OPENED_HERE`] only after every wrap opened its
+/// envelope (AEAD, digest as AAD) and the plain bytes hashed to the digest: a
+/// well-formed wrap of a WRONG DEK returns [`KeepSealed::NotOpened`] before
+/// anything is written, so no slot is filled. That is read from the code, not
+/// witnessed: a fixture needs a disclosure row, an audience and a content-KEM
+/// keypair, which is more than a small one (BELIEVED, not TESTED).
+///
 /// # Errors
 /// [`GrantError`].
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -877,6 +847,35 @@ where
         Ok(_) | Err(AskError::Waiting { .. }) => return Ok(false),
         Err(e) => return Err(e.into()),
     };
+    // A slot another signer's grant (or this node's own walk, or a wrap it
+    // opened) already stands behind is not replaced: a second WRITER of the
+    // same address (an insider who authored its own row over the same digest)
+    // concludes, but its wrap may not displace a recipient's good slot. A
+    // slot with no provenance is replaced, as before.
+    if let Some((_, _, Some(standing))) = dir.get_at_rest_grant_row(&sha, &key).await? {
+        if standing == WALK_WRITTEN || standing == OPENED_HERE {
+            return Ok(false);
+        }
+        if standing != row.hex() {
+            let same_signer = match hex::decode(&standing)
+                .ok()
+                .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+                .map(RowId)
+            {
+                Some(id) => match rows::load_row(dir, &id).await? {
+                    Loaded::Row(q) => q
+                        .voices
+                        .iter()
+                        .any(|v| p.voices.iter().any(|w| w.key == v.key)),
+                    _ => false,
+                },
+                None => false,
+            };
+            if !same_signer {
+                return Ok(false);
+            }
+        }
+    }
     dir.replace_at_rest_grant(&sha, &key, alg, wrapped, scope, Some(&row.hex()))
         .await?;
     Ok(true)
@@ -886,7 +885,8 @@ where
 /// family: an `identity:occurrence` (a device added) or
 /// `identity:occurrence_revocation` names its `identity_key_id`; a
 /// `membership:*` stage row or a roster row of a family names its
-/// `family_id`. `None` for any other row. A hint for which walk to run, never
+/// `family_id`; a `key:record` names the identity it speaks for (v62.8.0).
+/// `None` for any other row. A hint for which walk to run, never
 /// an answer: [`regrant`] asks the Kernel who the recipients are.
 #[must_use]
 pub fn cohort_touched(row: &PRow) -> Option<Cohort> {
@@ -895,6 +895,12 @@ pub fn cohort_touched(row: &PRow) -> Option<Cohort> {
         || text_of(payload, "occurrence_key_id").is_some()
     {
         return text_of(payload, "identity_key_id").map(|i| Cohort::Person(i.to_owned()));
+    }
+    // v62.8.0 — a key record can be the row that proves a device's own
+    // voice (a statement is a voice once its signer's record is held), so
+    // the person it speaks for may have gained a recipient.
+    if row.family == crate::federation::edition2::emit::KEY_RECORD_FAMILY {
+        return row.author.clone().map(Cohort::Person);
     }
     let family = text_of(payload, "family_id")?;
     let is_roster = text_of(payload, "dimension")

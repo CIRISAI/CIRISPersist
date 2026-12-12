@@ -122,51 +122,58 @@ async fn all_pages(
 }
 
 async fn paging_and_audience(dsn: &str) {
-    let e = engine_on(dsn).await;
-    let d = e.federation_directory();
-    let d = d.as_ref();
-    let who = key_ref(PERSON_SEED);
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine_on(dsn).await;
+        let d = e.federation_directory();
+        let d = d.as_ref();
+        let who = key_ref(PERSON_SEED);
 
-    // 600 federation rows the person authored, interleaved with rows the
-    // peer is not to receive (a community it is not in, a `self` row).
-    let mut held = Vec::new();
-    for i in 0..600u64 {
-        held.push(authored(d, 3_000 + i, "federation", None).await);
-        if i % 50 == 0 {
-            authored(d, 9_000 + i, "community", Some("group-not-mine")).await;
-            authored(d, 9_500 + i, "self", None).await;
+        // 600 federation rows the person authored, interleaved with rows the
+        // peer is not to receive (a community it is not in, a `self` row).
+        let mut held = Vec::new();
+        for i in 0..600u64 {
+            held.push(authored(d, 3_000 + i, "federation", None).await);
+            if i % 50 == 0 {
+                authored(d, 9_000 + i, "community", Some("group-not-mine")).await;
+                authored(d, 9_500 + i, "self", None).await;
+            }
         }
-    }
-    held.sort();
+        held.sort();
 
-    let pages = all_pages(d, &who, &peer(), 256).await;
-    let sizes: Vec<usize> = pages.iter().map(|(ids, _)| ids.len()).collect();
-    assert_eq!(sizes, vec![256, 256, 88], "600 rows page 256/256/88");
-    assert_eq!(pages[0].1, pages[0].0.last().copied());
-    assert_eq!(pages[1].1, pages[1].0.last().copied());
-    assert_eq!(pages[2].1, None, "the last page has no next cursor");
-    let got: Vec<RowId> = pages.iter().flat_map(|(ids, _)| ids.clone()).collect();
-    assert_eq!(got, held, "stable row-id order, nothing doubled or lost");
+        let pages = all_pages(d, &who, &peer(), 256).await;
+        let sizes: Vec<usize> = pages.iter().map(|(ids, _)| ids.len()).collect();
+        assert_eq!(sizes, vec![256, 256, 88], "600 rows page 256/256/88");
+        assert_eq!(pages[0].1, pages[0].0.last().copied());
+        assert_eq!(pages[1].1, pages[1].0.last().copied());
+        assert_eq!(pages[2].1, None, "the last page has no next cursor");
+        let got: Vec<RowId> = pages.iter().flat_map(|(ids, _)| ids.clone()).collect();
+        assert_eq!(got, held, "stable row-id order, nothing doubled or lost");
 
-    // The limit is capped at the page maximum.
-    let big = person_rows(d, &who, &peer(), 10_000, None).await.unwrap();
-    assert_eq!(big.rows.len(), PAGE_MAX);
-    // A repeat is the same page.
-    let again = person_rows(d, &who, &peer(), 256, None).await.unwrap();
-    let again: Vec<RowId> = again.rows.iter().map(|r| r.row).collect();
-    assert_eq!(again, pages[0].0);
-    // A smaller page resumes exactly where it stopped.
-    let small = all_pages(d, &who, &peer(), 100).await;
-    let got: Vec<RowId> = small.iter().flat_map(|(ids, _)| ids.clone()).collect();
-    assert_eq!(got, held);
+        // The limit is capped at the page maximum.
+        let big = person_rows(d, &who, &peer(), 10_000, None).await.unwrap();
+        assert_eq!(big.rows.len(), PAGE_MAX);
+        // A repeat is the same page.
+        let again = person_rows(d, &who, &peer(), 256, None).await.unwrap();
+        let again: Vec<RowId> = again.rows.iter().map(|r| r.row).collect();
+        assert_eq!(again, pages[0].0);
+        // A smaller page resumes exactly where it stopped.
+        let small = all_pages(d, &who, &peer(), 100).await;
+        let got: Vec<RowId> = small.iter().flat_map(|(ids, _)| ids.clone()).collect();
+        assert_eq!(got, held);
 
-    // Another person's rows are not in it.
-    let stranger = key_ref(0x32);
-    assert!(person_rows(d, &stranger, &peer(), 256, None)
-        .await
-        .unwrap()
-        .rows
-        .is_empty());
+        // Another person's rows are not in it.
+        let stranger = key_ref(0x32);
+        assert!(person_rows(d, &stranger, &peer(), 256, None)
+            .await
+            .unwrap()
+            .rows
+            .is_empty());
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

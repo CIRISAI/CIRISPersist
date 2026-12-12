@@ -580,40 +580,47 @@ async fn put_trace(
 }
 
 async fn trace_body(store: &Store) {
-    let (node, agent) = scorer_and(store, 0x51, &["agent"]).await;
-    let other = party(0x55, "sqlite::memory:", &["agent"]).await;
-    let dir = node.engine.federation_directory();
-    put_trace(dir.as_ref(), &agent, "trace-a", "hash-a", T0).await;
-    put_trace(dir.as_ref(), &agent, "trace-b", "hash-a", T0 + 5).await;
-    put_trace(dir.as_ref(), &other, "trace-c", "hash-c", T0 + 9).await;
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let (node, agent) = scorer_and(store, 0x51, &["agent"]).await;
+        let other = party(0x55, "sqlite::memory:", &["agent"]).await;
+        let dir = node.engine.federation_directory();
+        put_trace(dir.as_ref(), &agent, "trace-a", "hash-a", T0).await;
+        put_trace(dir.as_ref(), &agent, "trace-b", "hash-a", T0 + 5).await;
+        put_trace(dir.as_ref(), &other, "trace-c", "hash-c", T0 + 9).await;
 
-    let h = trace_holding(dir.as_ref(), &agent.pen.iss, Some("trace-a"))
-        .await
-        .expect("holding");
-    assert_eq!(h.held, 2);
-    let newest = h.newest.as_ref().unwrap();
-    assert_eq!(newest.trace_id, "trace-b");
-    assert_eq!(newest.agent_id_hash, "hash-a");
-    assert_eq!(newest.agent_key, agent.pen.iss);
-    assert_eq!(newest.asserted_at_ms, (T0 + 5) as i64);
-    assert_eq!(h.asked, Some(("trace-a".to_owned(), true)));
-    // Another agent's trace is not this agent's.
-    let miss = trace_holding(dir.as_ref(), &agent.pen.iss, Some("trace-c"))
-        .await
-        .unwrap();
-    assert_eq!(miss.asked, Some(("trace-c".to_owned(), false)));
-    // By the agent_id_hash: the same answer.
-    let by_hash = trace_holding_by_hash(dir.as_ref(), "hash-a", Some("trace-a"))
-        .await
-        .unwrap();
-    assert_eq!(by_hash, h);
-    let nothing = trace_holding_by_hash(dir.as_ref(), "hash-z", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        (nothing.held, nothing.newest, nothing.asked),
-        (0, None, None)
-    );
+        let h = trace_holding(dir.as_ref(), &agent.pen.iss, Some("trace-a"))
+            .await
+            .expect("holding");
+        assert_eq!(h.held, 2);
+        let newest = h.newest.as_ref().unwrap();
+        assert_eq!(newest.trace_id, "trace-b");
+        assert_eq!(newest.agent_id_hash, "hash-a");
+        assert_eq!(newest.agent_key, agent.pen.iss);
+        assert_eq!(newest.asserted_at_ms, (T0 + 5) as i64);
+        assert_eq!(h.asked, Some(("trace-a".to_owned(), true)));
+        // Another agent's trace is not this agent's.
+        let miss = trace_holding(dir.as_ref(), &agent.pen.iss, Some("trace-c"))
+            .await
+            .unwrap();
+        assert_eq!(miss.asked, Some(("trace-c".to_owned(), false)));
+        // By the agent_id_hash: the same answer.
+        let by_hash = trace_holding_by_hash(dir.as_ref(), "hash-a", Some("trace-a"))
+            .await
+            .unwrap();
+        assert_eq!(by_hash, h);
+        let nothing = trace_holding_by_hash(dir.as_ref(), "hash-z", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            (nothing.held, nothing.newest, nothing.asked),
+            (0, None, None)
+        );
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

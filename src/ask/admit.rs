@@ -821,6 +821,171 @@ where
     }
 }
 
+/// v62.8.0 (CC 2.6.1.7, CC 2.6.1.8 step 8) — **is this held statement a
+/// voice of its `iss`?** Verify's own statement reading
+/// (`verify_row_statement`) over the key directory the door gathers for it:
+/// the held key records, the genesis bundles' placed rows, and EVERY held
+/// occurrence of the keys involved. True only when that reading is Valid:
+/// the signature verifies under the key of `kid`, and `kid` is a key of
+/// `iss` (the key `iss` names, a record or rotation of it, a bundle's seat,
+/// or an occurrence whose two voices Verify itself checks one level deeper,
+/// `KeyRecordDirectory::occurrence_row`). A statement that waits on a key, a
+/// record or a proof, or that is Invalid, is no voice; neither is one whose
+/// key walk was cut short ([`MAX_DIRECTORY_KEYS`]: the bound holds back, it
+/// never admits).
+///
+/// It asks no seat reading and no row loader, so a row loader may call it.
+/// Every occurrence is offered because Verify checks each one it reaches
+/// (payload, both voices, span); which of the two admission paths of CC
+/// 3.3.6.4 an occurrence landed under is a seat reading's question, asked by
+/// the readers that conclude from a roster. It writes nothing.
+///
+/// # Errors
+/// Directory read failures.
+pub(crate) async fn voice_is_proven<D>(dir: &D, statement: &[u8]) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(voice_reading(dir, statement).await? == VoiceReading::Proven)
+}
+
+/// v62.8.0 — what [`voice_reading`] answers for one held statement: whether
+/// it is a voice of its `iss`, and when it is not, what the proof waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VoiceReading {
+    /// The signature verifies and the signing key is a key of the `iss`.
+    Proven,
+    /// The proof waits on these: a key by its identity reference (no record
+    /// of it held, or none covering the statement's instant), `proof:<key>`
+    /// where no held row makes the key the issuer's, a record or voice by
+    /// `row:<hex>`, a bundle by `bundle:<hex>`.
+    Waiting(Vec<String>),
+    /// Verify reads the statement Invalid; its stable label.
+    Invalid(String),
+    /// The walk that gathers the key directory was cut short: unproven until
+    /// fewer keys are involved.
+    KeyWalkTruncated,
+}
+
+fn missing_label(m: &MissingKey) -> String {
+    match m {
+        MissingKey::Kid(k) | MissingKey::CoveringRecord { kid: k, .. } => identity_ref(k),
+        MissingKey::Proof { kid, .. } => format!("proof:{}", identity_ref(kid)),
+        MissingKey::Record(r) | MissingKey::Row(r) | MissingKey::Placement(r) => {
+            format!("row:{}", hex::encode(r))
+        }
+        MissingKey::Voice { kid, row } => {
+            format!("row:{}:{}", hex::encode(row), identity_ref(kid))
+        }
+        MissingKey::Bundle(b) => format!("bundle:{}", hex::encode(b)),
+        other => format!("{other:?}"),
+    }
+}
+
+/// v62.8.0 — **why a held statement is or is not a voice** (the reading
+/// behind [`voice_is_proven`], for a host that expected a row to read).
+///
+/// # Errors
+/// Directory read failures.
+pub async fn voice_reading<D>(dir: &D, statement: &[u8]) -> Result<VoiceReading, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let gathered = gather_keys(dir, statement, None).await?;
+    if gathered.truncated {
+        return Ok(VoiceReading::KeyWalkTruncated);
+    }
+    let every: BTreeSet<RowId> = gathered.occurrences.iter().map(|(r, _)| *r).collect();
+    let keys = gathered.directory(&every);
+    let plain = verify_row_statement(statement, &keys);
+    if matches!(plain, Verdict::Valid(_)) {
+        return Ok(VoiceReading::Proven);
+    }
+    // A key's own record, read as Verify reads it (its `own_records`): the
+    // statement proves possession of the key it records, and that is all it
+    // says. The issuer it names is not its word: whether the key is that
+    // issuer's is for an occurrence or a rotation to prove, and every reader
+    // asks those. A device's record is dated at or before the occurrence
+    // that binds it, so no occurrence covers the record's own instant.
+    // Only where the plain reading WAITS: what it reads Invalid (a rotation
+    // after its predecessor's revocation, a disproved key) stays Invalid.
+    if matches!(plain, Verdict::Waiting { .. }) {
+        if let Some(own) = OwnRecord::of(statement, &keys) {
+            if matches!(verify_row_statement(statement, &own), Verdict::Valid(_)) {
+                return Ok(VoiceReading::Proven);
+            }
+        }
+    }
+    Ok(match plain {
+        Verdict::Valid(_) => VoiceReading::Proven,
+        Verdict::Waiting { missing } => {
+            VoiceReading::Waiting(missing.iter().map(missing_label).collect())
+        }
+        Verdict::Invalid(i) => VoiceReading::Invalid(invalid_label(&i)),
+    })
+}
+
+/// The view a key's own record is verified through (Verify's own, in
+/// `KeyRecordDirectory`): the signing key is the one the payload records,
+/// and for that key alone the issuer question is not asked. Every other key
+/// is the directory's to prove.
+struct OwnRecord<'a> {
+    keys: &'a KeyRecordDirectory,
+    own: Digest32,
+    key: ciris_crypto::composite::CompositePublicKey,
+}
+
+impl<'a> OwnRecord<'a> {
+    /// `Some` where `statement` is a `key:record` signed by the key its
+    /// payload records.
+    fn of(statement: &[u8], keys: &'a KeyRecordDirectory) -> Option<Self> {
+        let (family, _) = family_of_statement(statement)?;
+        if family != KEY_RECORD_FAMILY {
+            return None;
+        }
+        let (_, payload) = statement_parts(statement)?;
+        let rec = ciris_verify_core::edition2::keys::check_key_record(&payload).ok()?;
+        (statement_kid(statement)? == rec.kid).then_some(Self {
+            keys,
+            own: rec.kid,
+            key: rec.key,
+        })
+    }
+}
+
+impl ciris_verify_core::edition2::KeyDirectory for OwnRecord<'_> {
+    fn lookup(&self, kid: &Digest32, asserted_at: u64) -> ciris_verify_core::edition2::KeyLookup {
+        if *kid == self.own {
+            return ciris_verify_core::edition2::KeyLookup::Held(Box::new(self.key.clone()));
+        }
+        self.keys.lookup(kid, asserted_at)
+    }
+
+    fn placed_by_genesis(&self, row_id: &Digest32) -> bool {
+        self.keys.placed_by_genesis(row_id)
+    }
+
+    fn key_of(&self, kid: &Digest32, iss: &Digest32) -> ciris_verify_core::edition2::KeyOf {
+        self.key_of_at(kid, iss, u64::MAX)
+    }
+
+    fn key_of_at(
+        &self,
+        kid: &Digest32,
+        iss: &Digest32,
+        at: u64,
+    ) -> ciris_verify_core::edition2::KeyOf {
+        if *kid == self.own {
+            return ciris_verify_core::edition2::KeyOf::Yes;
+        }
+        self.keys.key_of_at(kid, iss, at)
+    }
+
+    fn identity_types_at(&self, kid: &Digest32, at: u64) -> Option<Vec<String>> {
+        self.keys.identity_types_at(kid, at)
+    }
+}
+
 /// The selector facts Verify's authorship cells read, from held rows only.
 ///
 /// - `identity:occurrence_revocation` (`identity=user => counted ; authored`):

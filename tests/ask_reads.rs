@@ -230,199 +230,255 @@ fn in_force(a: RouteAnswer) -> (RowId, Box<ciris_persist::ask::route::NodeRoute>
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_route_is_in_force() {
-    let eng = engine().await;
-    let d = eng.federation_directory();
-    let n = key_ref(SEED_A);
-    let h = head(d.as_ref(), 10).await;
-    let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
-    let (id, r) = in_force(route(d.as_ref(), &n, KeyState::Live, None, 5_000).await);
-    assert_eq!(id, a);
-    assert_eq!(r.destination_hash, [1; 16]);
-    // The facts read agrees, and carries no verdict.
-    let facts = node_routes(d.as_ref(), &n).await.unwrap();
-    assert_eq!(facts.len(), 1);
-    assert!(facts[0].replaced_by.is_empty() && facts[0].withdrawn_by.is_empty());
-    // No binding for another key.
-    let other = key_ref(SEED_B);
-    assert_eq!(
-        route(d.as_ref(), &other, KeyState::Live, None, 5_000).await,
-        RouteAnswer::None
-    );
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let eng = engine().await;
+        let d = eng.federation_directory();
+        let n = key_ref(SEED_A);
+        let h = head(d.as_ref(), 10).await;
+        let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
+        let (id, r) = in_force(route(d.as_ref(), &n, KeyState::Live, None, 5_000).await);
+        assert_eq!(id, a);
+        assert_eq!(r.destination_hash, [1; 16]);
+        // The facts read agrees, and carries no verdict.
+        let facts = node_routes(d.as_ref(), &n).await.unwrap();
+        assert_eq!(facts.len(), 1);
+        assert!(facts[0].replaced_by.is_empty() && facts[0].withdrawn_by.is_empty());
+        // No binding for another key.
+        let other = key_ref(SEED_B);
+        assert_eq!(
+            route(d.as_ref(), &other, KeyState::Live, None, 5_000).await,
+            RouteAnswer::None
+        );
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_superseded_route_is_replaced() {
-    let eng = engine().await;
-    let d = eng.federation_directory();
-    let n = key_ref(SEED_A);
-    let h = head(d.as_ref(), 10).await;
-    let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
-    let c = bind(
-        d.as_ref(),
-        &B {
-            row_type: "supersedes",
-            target: Some(a.0),
-            ..bnd(&n, 3, 2_000, h)
-        },
-    )
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let eng = engine().await;
+        let d = eng.federation_directory();
+        let n = key_ref(SEED_A);
+        let h = head(d.as_ref(), 10).await;
+        let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
+        let c = bind(
+            d.as_ref(),
+            &B {
+                row_type: "supersedes",
+                target: Some(a.0),
+                ..bnd(&n, 3, 2_000, h)
+            },
+        )
+        .await;
+        let (id, r) = in_force(route(d.as_ref(), &n, KeyState::Live, None, 5_000).await);
+        assert_eq!(id, c);
+        assert_eq!(r.destination_hash, [3; 16]);
+        let facts = node_routes(d.as_ref(), &n).await.unwrap();
+        let old = facts.iter().find(|f| f.row == a).expect("old row listed");
+        assert_eq!(old.replaced_by, vec![c]);
+    })
     .await;
-    let (id, r) = in_force(route(d.as_ref(), &n, KeyState::Live, None, 5_000).await);
-    assert_eq!(id, c);
-    assert_eq!(r.destination_hash, [3; 16]);
-    let facts = node_routes(d.as_ref(), &n).await.unwrap();
-    let old = facts.iter().find(|f| f.row == a).expect("old row listed");
-    assert_eq!(old.replaced_by, vec![c]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_withdrawn_route_is_gone() {
-    let eng = engine().await;
-    let d = eng.federation_directory();
-    let n = key_ref(SEED_A);
-    let h = head(d.as_ref(), 10).await;
-    let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
-    let w = put(
-        d.as_ref(),
-        &occ(&n, "withdraws", &withdraw_payload(2_000, a.0)),
-    )
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let eng = engine().await;
+        let d = eng.federation_directory();
+        let n = key_ref(SEED_A);
+        let h = head(d.as_ref(), 10).await;
+        let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
+        let w = put(
+            d.as_ref(),
+            &occ(&n, "withdraws", &withdraw_payload(2_000, a.0)),
+        )
+        .await;
+        assert_eq!(
+            route(d.as_ref(), &n, KeyState::Live, None, 5_000).await,
+            RouteAnswer::None
+        );
+        let facts = node_routes(d.as_ref(), &n).await.unwrap();
+        assert_eq!(facts[0].withdrawn_by, vec![w]);
+    })
     .await;
-    assert_eq!(
-        route(d.as_ref(), &n, KeyState::Live, None, 5_000).await,
-        RouteAnswer::None
-    );
-    let facts = node_routes(d.as_ref(), &n).await.unwrap();
-    assert_eq!(facts[0].withdrawn_by, vec![w]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_unreplaced_bindings_are_contested_and_none_is_usable() {
-    let eng = engine().await;
-    let d = eng.federation_directory();
-    let n = key_ref(SEED_A);
-    let h = head(d.as_ref(), 10).await;
-    let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
-    // Later asserted, another destination, nothing names the first.
-    let b = bind(d.as_ref(), &bnd(&n, 2, 9_000, h)).await;
-    match route(d.as_ref(), &n, KeyState::Live, None, 20_000).await {
-        RouteAnswer::Contested(set) => assert_eq!(set, BTreeSet::from([a, b])),
-        other => panic!("expected Contested, got {other:?}"),
-    }
-    // A binding that names only the first leaves the second unreplaced.
-    let c = bind(
-        d.as_ref(),
-        &B {
-            row_type: "supersedes",
-            target: Some(a.0),
-            ..bnd(&n, 4, 10_000, h)
-        },
-    )
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let eng = engine().await;
+        let d = eng.federation_directory();
+        let n = key_ref(SEED_A);
+        let h = head(d.as_ref(), 10).await;
+        let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
+        // Later asserted, another destination, nothing names the first.
+        let b = bind(d.as_ref(), &bnd(&n, 2, 9_000, h)).await;
+        match route(d.as_ref(), &n, KeyState::Live, None, 20_000).await {
+            RouteAnswer::Contested(set) => assert_eq!(set, BTreeSet::from([a, b])),
+            other => panic!("expected Contested, got {other:?}"),
+        }
+        // A binding that names only the first leaves the second unreplaced.
+        let c = bind(
+            d.as_ref(),
+            &B {
+                row_type: "supersedes",
+                target: Some(a.0),
+                ..bnd(&n, 4, 10_000, h)
+            },
+        )
+        .await;
+        match route(d.as_ref(), &n, KeyState::Live, None, 20_000).await {
+            RouteAnswer::Contested(set) => assert_eq!(set, BTreeSet::from([b, c])),
+            other => panic!("expected Contested, got {other:?}"),
+        }
+    })
     .await;
-    match route(d.as_ref(), &n, KeyState::Live, None, 20_000).await {
-        RouteAnswer::Contested(set) => assert_eq!(set, BTreeSet::from([b, c])),
-        other => panic!("expected Contested, got {other:?}"),
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_pinned_binding_is_the_answer_whatever_else_is_held() {
-    let eng = engine().await;
-    let d = eng.federation_directory();
-    let n = key_ref(SEED_A);
-    let h = head(d.as_ref(), 10).await;
-    let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
-    let c = bind(
-        d.as_ref(),
-        &B {
-            row_type: "supersedes",
-            target: Some(a.0),
-            ..bnd(&n, 3, 2_000, h)
-        },
-    )
-    .await;
-    match route(d.as_ref(), &n, KeyState::Live, Some(&a), 5_000).await {
-        RouteAnswer::Pinned(id, r) => {
-            assert_eq!(id, a, "the replaced row, as the bundle cites it");
-            assert_eq!(r.destination_hash, [1; 16]);
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let eng = engine().await;
+        let d = eng.federation_directory();
+        let n = key_ref(SEED_A);
+        let h = head(d.as_ref(), 10).await;
+        let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
+        let c = bind(
+            d.as_ref(),
+            &B {
+                row_type: "supersedes",
+                target: Some(a.0),
+                ..bnd(&n, 3, 2_000, h)
+            },
+        )
+        .await;
+        match route(d.as_ref(), &n, KeyState::Live, Some(&a), 5_000).await {
+            RouteAnswer::Pinned(id, r) => {
+                assert_eq!(id, a, "the replaced row, as the bundle cites it");
+                assert_eq!(r.destination_hash, [1; 16]);
+            }
+            other => panic!("expected Pinned, got {other:?}"),
         }
-        other => panic!("expected Pinned, got {other:?}"),
-    }
-    // A lapsed key keeps its pinned seat; a revoked one has no route.
-    assert!(matches!(
-        route(d.as_ref(), &n, KeyState::Lapsed, Some(&c), 5_000).await,
-        RouteAnswer::Pinned(..)
-    ));
-    assert_eq!(
-        route(d.as_ref(), &n, KeyState::Revoked, Some(&c), 5_000).await,
-        RouteAnswer::None
-    );
-    // A pinned row not held: wait for it.
-    let missing = RowId([0xCD; 32]);
-    assert_eq!(
-        route(d.as_ref(), &n, KeyState::Live, Some(&missing), 5_000).await,
-        RouteAnswer::Undecided(missing)
-    );
+        // A lapsed key keeps its pinned seat; a revoked one has no route.
+        assert!(matches!(
+            route(d.as_ref(), &n, KeyState::Lapsed, Some(&c), 5_000).await,
+            RouteAnswer::Pinned(..)
+        ));
+        assert_eq!(
+            route(d.as_ref(), &n, KeyState::Revoked, Some(&c), 5_000).await,
+            RouteAnswer::None
+        );
+        // A pinned row not held: wait for it.
+        let missing = RowId([0xCD; 32]);
+        assert_eq!(
+            route(d.as_ref(), &n, KeyState::Live, Some(&missing), 5_000).await,
+            RouteAnswer::Undecided(missing)
+        );
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn key_state_and_expiry_are_the_callers_inputs() {
-    let eng = engine().await;
-    let d = eng.federation_directory();
-    let n = key_ref(SEED_A);
-    let h = head(d.as_ref(), 10).await;
-    let a = bind(
-        d.as_ref(),
-        &B {
-            valid_until: Some(2_000),
-            ..bnd(&n, 1, 1_000, h)
-        },
-    )
-    .await;
-    assert_eq!(
-        in_force(route(d.as_ref(), &n, KeyState::Live, None, 1_500).await).0,
-        a
-    );
-    // At or past its own end, at the instant the caller states.
-    assert_eq!(
-        route(d.as_ref(), &n, KeyState::Live, None, 2_000).await,
-        RouteAnswer::None
-    );
-    for st in [KeyState::Lapsed, KeyState::Revoked] {
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let eng = engine().await;
+        let d = eng.federation_directory();
+        let n = key_ref(SEED_A);
+        let h = head(d.as_ref(), 10).await;
+        let a = bind(
+            d.as_ref(),
+            &B {
+                valid_until: Some(2_000),
+                ..bnd(&n, 1, 1_000, h)
+            },
+        )
+        .await;
         assert_eq!(
-            route(d.as_ref(), &n, st, None, 1_500).await,
+            in_force(route(d.as_ref(), &n, KeyState::Live, None, 1_500).await).0,
+            a
+        );
+        // At or past its own end, at the instant the caller states.
+        assert_eq!(
+            route(d.as_ref(), &n, KeyState::Live, None, 2_000).await,
             RouteAnswer::None
         );
-    }
+        for st in [KeyState::Lapsed, KeyState::Revoked] {
+            assert_eq!(
+                route(d.as_ref(), &n, st, None, 1_500).await,
+                RouteAnswer::None
+            );
+        }
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_past_the_store_cannot_tell_names_the_row_to_fetch() {
-    let eng = engine().await;
-    let d = eng.federation_directory();
-    let n = key_ref(SEED_A);
-    let h = head(d.as_ref(), 10).await;
-    // `b` stands on a head that is not held: whether it names `a` is unknown.
-    let unheld = [0xAB; 32];
-    bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
-    bind(d.as_ref(), &bnd(&n, 2, 2_000, unheld)).await;
-    assert_eq!(
-        route(d.as_ref(), &n, KeyState::Live, None, 5_000).await,
-        RouteAnswer::Undecided(RowId(unheld))
-    );
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let eng = engine().await;
+        let d = eng.federation_directory();
+        let n = key_ref(SEED_A);
+        let h = head(d.as_ref(), 10).await;
+        // `b` stands on a head that is not held: whether it names `a` is unknown.
+        let unheld = [0xAB; 32];
+        bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
+        bind(d.as_ref(), &bnd(&n, 2, 2_000, unheld)).await;
+        assert_eq!(
+            route(d.as_ref(), &n, KeyState::Live, None, 5_000).await,
+            RouteAnswer::Undecided(RowId(unheld))
+        );
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_binding_without_the_nodes_own_statement_binds_nothing() {
-    let eng = engine().await;
-    let d = eng.federation_directory();
-    let n = key_ref(SEED_A);
-    let h = head(d.as_ref(), 10).await;
-    // Only the author's statement: the node key never signed it (Q4).
-    let p = route_payload_h(&n, 1, 1_000, h, &[]);
-    put(d.as_ref(), &occ(&n, "scores", &p)).await;
-    assert_eq!(
-        route(d.as_ref(), &n, KeyState::Live, None, 5_000).await,
-        RouteAnswer::None
-    );
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let eng = engine().await;
+        let d = eng.federation_directory();
+        let n = key_ref(SEED_A);
+        let h = head(d.as_ref(), 10).await;
+        // Only the author's statement: the node key never signed it (Q4).
+        let p = route_payload_h(&n, 1, 1_000, h, &[]);
+        put(d.as_ref(), &occ(&n, "scores", &p)).await;
+        assert_eq!(
+            route(d.as_ref(), &n, KeyState::Live, None, 5_000).await,
+            RouteAnswer::None
+        );
+    })
+    .await;
 }
 
 fn at_hash(a: &NodesAt) -> BTreeSet<String> {
@@ -431,57 +487,64 @@ fn at_hash(a: &NodesAt) -> BTreeSet<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn node_at_returns_every_node_in_force_at_the_destination() {
-    let eng = engine().await;
-    let d = eng.federation_directory();
-    let (n1, n2) = (key_ref(SEED_A), key_ref(SEED_B));
-    let h = head(d.as_ref(), 10).await;
-    let a = bind(d.as_ref(), &bnd(&n1, 1, 1_000, h)).await;
-    let none = BTreeSet::new();
-    let ctx = RouteContext {
-        now_ms: 5_000,
-        concluding: &none,
-        past_limit: 10_000,
-    };
-    let live = |_: &String| KeyState::Live;
-    let unpinned = |_: &String| -> Option<RowId> { None };
-    let one = node_at(d.as_ref(), [1; 16], &live, &unpinned, &ctx)
-        .await
-        .unwrap();
-    assert_eq!(one.in_force.len(), 1);
-    assert_eq!(one.in_force[0].row, a);
-    assert_eq!(one.in_force[0].node_key, n1);
-    assert!(
-        node_at(d.as_ref(), [7; 16], &live, &unpinned, &ctx)
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let eng = engine().await;
+        let d = eng.federation_directory();
+        let (n1, n2) = (key_ref(SEED_A), key_ref(SEED_B));
+        let h = head(d.as_ref(), 10).await;
+        let a = bind(d.as_ref(), &bnd(&n1, 1, 1_000, h)).await;
+        let none = BTreeSet::new();
+        let ctx = RouteContext {
+            now_ms: 5_000,
+            concluding: &none,
+            past_limit: 10_000,
+        };
+        let live = |_: &String| KeyState::Live;
+        let unpinned = |_: &String| -> Option<RowId> { None };
+        let one = node_at(d.as_ref(), [1; 16], &live, &unpinned, &ctx)
             .await
-            .unwrap()
-            == NodesAt::default()
-    );
-    // A second node states the same destination: both are returned, none
-    // is chosen.
-    bind(
-        d.as_ref(),
-        &B {
-            seed: SEED_B,
-            ..bnd(&n2, 1, 1_500, h)
-        },
-    )
+            .unwrap();
+        assert_eq!(one.in_force.len(), 1);
+        assert_eq!(one.in_force[0].row, a);
+        assert_eq!(one.in_force[0].node_key, n1);
+        assert!(
+            node_at(d.as_ref(), [7; 16], &live, &unpinned, &ctx)
+                .await
+                .unwrap()
+                == NodesAt::default()
+        );
+        // A second node states the same destination: both are returned, none
+        // is chosen.
+        bind(
+            d.as_ref(),
+            &B {
+                seed: SEED_B,
+                ..bnd(&n2, 1, 1_500, h)
+            },
+        )
+        .await;
+        let two = node_at(d.as_ref(), [1; 16], &live, &unpinned, &ctx)
+            .await
+            .unwrap();
+        assert_eq!(at_hash(&two), BTreeSet::from([n1.clone(), n2.clone()]));
+        // A revoked key is not usable at its destination.
+        let revoke_n2 = |k: &String| {
+            if *k == n2 {
+                KeyState::Revoked
+            } else {
+                KeyState::Live
+            }
+        };
+        let rest = node_at(d.as_ref(), [1; 16], &revoke_n2, &unpinned, &ctx)
+            .await
+            .unwrap();
+        assert_eq!(at_hash(&rest), BTreeSet::from([n1]));
+    })
     .await;
-    let two = node_at(d.as_ref(), [1; 16], &live, &unpinned, &ctx)
-        .await
-        .unwrap();
-    assert_eq!(at_hash(&two), BTreeSet::from([n1.clone(), n2.clone()]));
-    // A revoked key is not usable at its destination.
-    let revoke_n2 = |k: &String| {
-        if *k == n2 {
-            KeyState::Revoked
-        } else {
-            KeyState::Live
-        }
-    };
-    let rest = node_at(d.as_ref(), [1; 16], &revoke_n2, &unpinned, &ctx)
-        .await
-        .unwrap();
-    assert_eq!(at_hash(&rest), BTreeSet::from([n1]));
 }
 
 /// Every statement the feed holds, counted by paging `edition2_statements_since`
@@ -504,134 +567,149 @@ async fn feed_count(d: &dyn FederationDirectory) -> (usize, Option<StatementCurs
 
 #[tokio::test(flavor = "multi_thread")]
 async fn changes_page_over_unrelated_statements() {
-    let eng = engine().await;
-    let d = eng.federation_directory();
-    let (before, _) = feed_count(d.as_ref()).await;
-    let a = put(
-        d.as_ref(),
-        &occ(NODE, "scores", &route_payload(NODE, 1, 1_000, &[])),
-    )
-    .await;
-    put(
-        d.as_ref(),
-        &sign(
-            0x22,
-            IDENT,
-            NODE,
-            "scores",
-            "device:label",
-            &plain_payload(1_100),
-        ),
-    )
-    .await;
-    let c = put(
-        d.as_ref(),
-        &occ(
-            NODE,
-            "supersedes",
-            &route_payload(NODE, 3, 2_000, &[("target", a.0)]),
-        ),
-    )
-    .await;
-    put(
-        d.as_ref(),
-        &sign(
-            0x22,
-            IDENT,
-            NODE,
-            "scores",
-            "device:label",
-            &plain_payload(2_100),
-        ),
-    )
-    .await;
-    let w = put(
-        d.as_ref(),
-        &occ(NODE, "withdraws", &withdraw_payload(3_000, c.0)),
-    )
-    .await;
-    let (total, _) = feed_count(d.as_ref()).await;
-    assert_eq!(total, before + 5, "five statements were added");
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let eng = engine().await;
+        let d = eng.federation_directory();
+        let (before, _) = feed_count(d.as_ref()).await;
+        let a = put(
+            d.as_ref(),
+            &occ(NODE, "scores", &route_payload(NODE, 1, 1_000, &[])),
+        )
+        .await;
+        put(
+            d.as_ref(),
+            &sign(
+                0x22,
+                IDENT,
+                NODE,
+                "scores",
+                "device:label",
+                &plain_payload(1_100),
+            ),
+        )
+        .await;
+        let c = put(
+            d.as_ref(),
+            &occ(
+                NODE,
+                "supersedes",
+                &route_payload(NODE, 3, 2_000, &[("target", a.0)]),
+            ),
+        )
+        .await;
+        put(
+            d.as_ref(),
+            &sign(
+                0x22,
+                IDENT,
+                NODE,
+                "scores",
+                "device:label",
+                &plain_payload(2_100),
+            ),
+        )
+        .await;
+        let w = put(
+            d.as_ref(),
+            &occ(NODE, "withdraws", &withdraw_payload(3_000, c.0)),
+        )
+        .await;
+        let (total, _) = feed_count(d.as_ref()).await;
+        assert_eq!(total, before + 5, "five statements were added");
 
-    // Page the WHOLE feed, genesis included, one statement at a time.
-    let mut cursor: Option<StatementCursor> = None;
-    let mut seen: Vec<(RowId, RouteChange)> = Vec::new();
-    let mut pages = 0usize;
-    loop {
-        let page = node_routes_changed_since(d.as_ref(), cursor.as_ref(), 1)
-            .await
-            .unwrap();
-        let Some(next) = page.next else {
-            assert!(page.changes.is_empty(), "nothing examined, nothing kept");
-            break;
-        };
-        pages += 1;
-        // `next` moves on every page, kept or not.
-        if let Some(prev) = cursor {
-            assert!(next > prev, "the cursor advances (page {pages})");
+        // Page the WHOLE feed, genesis included, one statement at a time.
+        let mut cursor: Option<StatementCursor> = None;
+        let mut seen: Vec<(RowId, RouteChange)> = Vec::new();
+        let mut pages = 0usize;
+        loop {
+            let page = node_routes_changed_since(d.as_ref(), cursor.as_ref(), 1)
+                .await
+                .unwrap();
+            let Some(next) = page.next else {
+                assert!(page.changes.is_empty(), "nothing examined, nothing kept");
+                break;
+            };
+            pages += 1;
+            // `next` moves on every page, kept or not.
+            if let Some(prev) = cursor {
+                assert!(next > prev, "the cursor advances (page {pages})");
+            }
+            assert!(page.changes.len() <= 1);
+            seen.extend(page.changes);
+            cursor = Some(next);
+            assert!(pages <= total, "more pages than statements ({total})");
         }
-        assert!(page.changes.len() <= 1);
-        seen.extend(page.changes);
-        cursor = Some(next);
-        assert!(pages <= total, "more pages than statements ({total})");
-    }
-    assert_eq!(pages, total, "one page per statement examined");
+        assert_eq!(pages, total, "one page per statement examined");
 
-    let mine = [a, c, w];
-    let ours: Vec<&(RowId, RouteChange)> = seen.iter().filter(|(r, _)| mine.contains(r)).collect();
-    assert_eq!(ours.len(), 3, "seen: {seen:?}");
-    assert_eq!(ours[0].0, a);
-    assert!(matches!(&ours[0].1, RouteChange::Published { node_key } if node_key == NODE));
-    assert_eq!(ours[1].0, c);
-    assert!(matches!(&ours[1].1, RouteChange::Superseded { previous, .. } if *previous == a));
-    assert_eq!(ours[2].0, w);
-    assert!(matches!(&ours[2].1, RouteChange::Withdrawn { target, .. } if *target == c));
-    // Whatever else the feed kept came from the baked genesis, before ours:
-    // every such row is an occurrence row published at the seat's own node key.
-    let first_mine = seen.iter().position(|(r, _)| *r == a).unwrap();
-    for (i, (r, ch)) in seen
-        .iter()
-        .enumerate()
-        .filter(|(_, (r, _))| !mine.contains(r))
-    {
-        assert!(i < first_mine, "foreign change {r:?} after ours");
-        assert!(
-            matches!(ch, RouteChange::Published { node_key } if node_key != NODE),
-            "foreign change {r:?}: {ch:?}"
-        );
-    }
+        let mine = [a, c, w];
+        let ours: Vec<&(RowId, RouteChange)> =
+            seen.iter().filter(|(r, _)| mine.contains(r)).collect();
+        assert_eq!(ours.len(), 3, "seen: {seen:?}");
+        assert_eq!(ours[0].0, a);
+        assert!(matches!(&ours[0].1, RouteChange::Published { node_key } if node_key == NODE));
+        assert_eq!(ours[1].0, c);
+        assert!(matches!(&ours[1].1, RouteChange::Superseded { previous, .. } if *previous == a));
+        assert_eq!(ours[2].0, w);
+        assert!(matches!(&ours[2].1, RouteChange::Withdrawn { target, .. } if *target == c));
+        // Whatever else the feed kept came from the baked genesis, before ours:
+        // every such row is an occurrence row published at the seat's own node key.
+        let first_mine = seen.iter().position(|(r, _)| *r == a).unwrap();
+        for (i, (r, ch)) in seen
+            .iter()
+            .enumerate()
+            .filter(|(_, (r, _))| !mine.contains(r))
+        {
+            assert!(i < first_mine, "foreign change {r:?} after ours");
+            assert!(
+                matches!(ch, RouteChange::Published { node_key } if node_key != NODE),
+                "foreign change {r:?}: {ch:?}"
+            );
+        }
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_row_with_two_statements_is_one_change_per_page() {
-    let eng = engine().await;
-    let d = eng.federation_directory();
-    // Start after the baked genesis the engine imported at boot.
-    let (_, base) = feed_count(d.as_ref()).await;
-    let p = route_payload(NODE, 1, 1_000, &[]);
-    // The author's statement and the node key's, over one payload.
-    let a = put(d.as_ref(), &occ(NODE, "scores", &p)).await;
-    let a2 = put(d.as_ref(), &sign(0x33, NODE, NODE, "scores", OCC, &p)).await;
-    assert_eq!(a, a2, "one row, two statements");
-    let page = node_routes_changed_since(d.as_ref(), base.as_ref(), 1000)
-        .await
-        .unwrap();
-    let ids: Vec<RowId> = page.changes.iter().map(|(r, _)| *r).collect();
-    assert_eq!(ids, vec![a], "one page, one entry for the row: {ids:?}");
-    assert!(page.not_presentable.is_empty());
-    // With a limit of 1 the row's two statements fall on two pages: it is
-    // reported on each (idempotent), and `next` moves on.
-    let first = node_routes_changed_since(d.as_ref(), base.as_ref(), 1)
-        .await
-        .unwrap();
-    let second = node_routes_changed_since(d.as_ref(), first.next.as_ref(), 1)
-        .await
-        .unwrap();
-    assert!(second.next > first.next);
-    for (n, pg) in [first, second].iter().enumerate() {
-        let ids: Vec<RowId> = pg.changes.iter().map(|(r, _)| *r).collect();
-        assert_eq!(ids, vec![a], "page {n}: {ids:?}");
-    }
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let eng = engine().await;
+        let d = eng.federation_directory();
+        // Start after the baked genesis the engine imported at boot.
+        let (_, base) = feed_count(d.as_ref()).await;
+        let p = route_payload(NODE, 1, 1_000, &[]);
+        // The author's statement and the node key's, over one payload.
+        let a = put(d.as_ref(), &occ(NODE, "scores", &p)).await;
+        let a2 = put(d.as_ref(), &sign(0x33, NODE, NODE, "scores", OCC, &p)).await;
+        assert_eq!(a, a2, "one row, two statements");
+        let page = node_routes_changed_since(d.as_ref(), base.as_ref(), 1000)
+            .await
+            .unwrap();
+        let ids: Vec<RowId> = page.changes.iter().map(|(r, _)| *r).collect();
+        assert_eq!(ids, vec![a], "one page, one entry for the row: {ids:?}");
+        assert!(page.not_presentable.is_empty());
+        // With a limit of 1 the row's two statements fall on two pages: it is
+        // reported on each (idempotent), and `next` moves on.
+        let first = node_routes_changed_since(d.as_ref(), base.as_ref(), 1)
+            .await
+            .unwrap();
+        let second = node_routes_changed_since(d.as_ref(), first.next.as_ref(), 1)
+            .await
+            .unwrap();
+        assert!(second.next > first.next);
+        for (n, pg) in [first, second].iter().enumerate() {
+            let ids: Vec<RowId> = pg.changes.iter().map(|(r, _)| *r).collect();
+            assert_eq!(ids, vec![a], "page {n}: {ids:?}");
+        }
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
