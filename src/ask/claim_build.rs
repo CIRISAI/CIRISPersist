@@ -159,7 +159,10 @@ where
 /// (a key's revocation or lapse), the withdrawal of an owner binding, and the
 /// bundles the grant is counted over. An end of those kinds issued after the
 /// registration therefore shows in `at_registration` too, which can only make
-/// it stricter, never more lenient, than the registration was.
+/// it stricter, never more lenient, than the registration was. RESIDUAL: a
+/// key revoked after the registration makes `at_registration` say the chain
+/// did not hold then, which is wrong in that one direction; closing it means
+/// `admit::gather_keys` taking the row set (not changed yet).
 ///
 /// # Errors
 /// [`RootError`]: a read failure or a past over [`CLAIM_PAST_LIMIT`], never a

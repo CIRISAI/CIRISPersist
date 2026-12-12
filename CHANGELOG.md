@@ -37,7 +37,9 @@ composes reads it already had.
   withdrawal of an owner binding and the bundles are read as held in both
   answers, so an end of those kinds issued after the registration also shows
   in `at_registration`: it can be stricter than the registration was, never
-  more lenient.
+  more lenient. RESIDUAL: a key revoked after the registration makes
+  `at_registration` say the chain did not hold then; closing it means
+  `admit::gather_keys` taking the row set.
 - **`read_from_claim` / `Engine::read_from_claim`**: "every row the claim's
   `refs` reach" (the closure, bounded by `CLAIM_PAST_LIMIT`; more is
   `PastLimit`), the signer's occurrence row and what it supersedes (in that
