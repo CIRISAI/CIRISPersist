@@ -26,9 +26,9 @@ mod fresh_pg;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     accept_invitation, content_withdraw, counted_widening, decline_invitation, found_room,
-    further_voice, key_record, occurrence, propose_member, BindingScope, Change, Founder, Founding,
-    GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen, Proposal, Retraction, RoomKeyFacts,
-    RoomVoice,
+    further_voice, key_record, occurrence, propose_member, revoke_key, BindingScope, Change,
+    Founder, Founding, GrantPlacement, GroupKind, KeyRecord, KeyRevocation, Occurrence,
+    OccurrenceKind, Pen, Proposal, Retraction, RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::ask::replies::{ProposalState, WideningError};
 use ciris_persist::ask::seats::{group_id32, room_member, Member};
@@ -105,8 +105,15 @@ async fn room_key(p: &Person, group: &str, person: &str, nonce: u8, at: u64) -> 
     (st, id)
 }
 
+/// The one clock of this file: a fixed one, installed once, so expiry reads
+/// the same instant on every run and no test depends on the wall.
 fn now_ms() -> u64 {
-    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap()
+    static CLOCK: std::sync::Once = std::sync::Once::new();
+    CLOCK.call_once(|| {
+        let at = chrono::DateTime::from_timestamp_millis(1_800_000_000_000).unwrap();
+        ciris_persist::host::clock::install(Arc::new(ciris_persist::host::FixedClock::new(at)));
+    });
+    u64::try_from(ciris_persist::host::clock::now().timestamp_millis()).unwrap()
 }
 
 /// Failures collected, so one run names every disagreement.
@@ -293,8 +300,17 @@ struct Reply {
 
 impl World {
     async fn acceptance(&self, at: u64) -> Reply {
+        self.acceptance_by(at, false).await
+    }
+
+    async fn acceptance_by(&self, at: u64, by_device: bool) -> Reply {
+        let (pen, who) = if by_device {
+            (&self.dev_pen, &self.d)
+        } else {
+            (&self.rb.pen, &self.rb)
+        };
         let acc = accept_invitation(
-            &self.rb.pen,
+            pen,
             GroupKind::Community,
             &self.group,
             &self.prop_row.0,
@@ -303,7 +319,7 @@ impl World {
             self.base + at,
         )
         .expect("acceptance");
-        let st = self.rb.engine.sign_draft(&acc).await.expect("sign");
+        let st = who.engine.sign_draft(&acc).await.expect("sign");
         let row = RowId::of_statement(&st).unwrap();
         Reply { st, row }
     }
@@ -375,6 +391,32 @@ impl World {
         )
         .expect("withdraw draft");
         who.engine.sign_draft(&d).await.expect("sign")
+    }
+
+    /// Whether `row` is held under the proposal's `answers`.
+    async fn answers_hold(&self, row: &RowId) -> bool {
+        let dir = self.store.federation_directory();
+        ciris_persist::ask::rows::rows_naming_role(dir.as_ref(), &self.prop_row, "answers")
+            .await
+            .expect("answers")
+            .contains(row)
+    }
+
+    /// The device `d` revokes itself after `after`, keeping `held` good.
+    async fn revoke_device(&self, after: u64, held: &RowId) -> bool {
+        let rev = revoke_key(
+            &self.d.pen,
+            &KeyRevocation {
+                revoked_key: &self.d.pen.iss,
+                revoked_after_ms: Some(self.base + after),
+                placement: GrantPlacement::SelfScope,
+                trusted_through: &[held.0],
+                asserted_at_ms: self.base + after + 1,
+            },
+        )
+        .expect("revocation");
+        let st = self.d.engine.sign_draft(&rev).await.expect("sign");
+        self.put(&st).await
     }
 
     async fn put(&self, st: &[u8]) -> bool {
@@ -698,8 +740,18 @@ async fn proposal_reads_five_answers(dsn: &str, _b: &str) {
     )
     .expect("decline");
     let st = w.stranger.engine.sign_draft(&strange).await.expect("sign");
-    let _ = w.put(&st).await;
-    expect(w.state().await, ProposalState::Open, "a stranger's decline");
+    let srow = RowId::of_statement(&st).unwrap();
+    let held = w.put(&st).await && w.answers_hold(&srow).await;
+    // (the negative proves nothing unless the row is held under `answers`)
+    expect(
+        if held {
+            w.state().await
+        } else {
+            ProposalState::Contested
+        },
+        ProposalState::Open,
+        "a stranger's decline (held)",
+    );
     f.done("the proposal reading");
 }
 
@@ -724,7 +776,11 @@ async fn seal_is_owed_until_the_invitee_answers(dsn: &str, _b: &str) {
     )
     .expect("decline");
     let st = w.stranger.engine.sign_draft(&strange).await.expect("sign");
-    let _ = w.put(&st).await;
+    let srow = RowId::of_statement(&st).unwrap();
+    let held = w.put(&st).await && w.answers_hold(&srow).await;
+    f.check(held, || {
+        "the stranger's decline is not held under answers".into()
+    });
     let n = w.seals().await;
     f.check(n == 1, || {
         format!("a stranger's decline: {n} seals owed, wanted 1")
@@ -768,6 +824,204 @@ async fn seal_is_owed_until_the_invitee_answers(dsn: &str, _b: &str) {
         format!("proposal withdrawn: {n} seals owed, wanted 0")
     });
     f.done("the seal");
+}
+
+// ---- 5. replies are judged AT THEIR ROW, by any proven voice ------------------
+
+/// CC 2.7.7: "The owner's revocation leaves the key live and unowned and its
+/// statements standing." A device that signed a reply and was later revoked
+/// leaves the reply standing: the decline still counts, the acceptance too.
+async fn replies_stand_after_the_device_is_revoked(dsn: &str, _b: &str) {
+    let mut f = Fails::default();
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    let acc = w.acceptance(1_300).await;
+    let dec = w.decline(1_350, true).await;
+    w.put(&acc.st).await;
+    w.put(&dec.st).await;
+    f.check(w.state().await == ProposalState::Contested, || {
+        "before the revocation: not contested".into()
+    });
+    f.check(w.revoke_device(1_351, &dec.row).await, || {
+        "the door refused the device's self-revocation".into()
+    });
+    let s = w.state().await;
+    f.check(s == ProposalState::Contested, || {
+        format!("decline by a since-revoked device: {s:?}, wanted Contested")
+    });
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    let acc = w.acceptance_by(1_300, true).await;
+    w.put(&acc.st).await;
+    f.check(w.revoke_device(1_301, &acc.row).await, || {
+        "the door refused the device's self-revocation (acceptance)".into()
+    });
+    let s = w.state().await;
+    f.check(s == ProposalState::Accepted, || {
+        format!("acceptance by a since-revoked device: {s:?}, wanted Accepted")
+    });
+    f.done("replies judged at their row");
+}
+
+/// A stranger's statement over the invitee's decline payload (a further voice
+/// of another key) neither hides the invitee's reply nor makes it the
+/// stranger's.
+async fn a_strangers_voice_does_not_hide_the_reply(dsn: &str, _b: &str) {
+    let mut f = Fails::default();
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    let dec = w.decline(1_350, false).await;
+    let sv = further_voice(&dec.st, &w.stranger.pen).expect("voice");
+    let sst = w.stranger.engine.sign_draft(&sv).await.expect("sign");
+    let first = w.put(&sst).await;
+    f.check(first, || "the stranger's voice was refused".into());
+    w.put(&dec.st).await;
+    let s = w.state().await;
+    f.check(s == ProposalState::Declined, || {
+        format!("a stranger's voice first, the invitee's second: {s:?}, wanted Declined")
+    });
+    f.done("a stranger's voice");
+}
+
+// ---- 6. the duty's scope ------------------------------------------------------
+
+async fn duty_scope(dsn: &str, _b: &str) {
+    let mut f = Fails::default();
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    let acc = w.acceptance(1_300).await;
+    let dec = w.decline(1_350, false).await;
+    w.put(&acc.st).await;
+    w.put(&dec.st).await;
+    // A widening citing no acceptance (a key record; the proposal): no
+    // proposal, so the duty is Ok though the replies are contested.
+    for (what, cite) in [("a key record", w.head_b), ("the proposal", w.prop_row)] {
+        let wid = counted_widening(&w.ra.pen, &w.change(), &cite.0, None, w.base + 1_400)
+            .expect("widening");
+        let st = w.ra.engine.sign_draft(&wid).await.expect("sign");
+        let c = w.store.widening_cosign(&w.ra.pen, &st).await;
+        f.check(c.is_ok(), || format!("cites {what}: cosign refused: {c:?}"));
+        let d = w
+            .store
+            .widening_draft(&w.ra.pen, &w.change(), &cite, None, w.base + 1_400)
+            .await;
+        f.check(d.is_ok(), || format!("cites {what}: draft refused: {d:?}"));
+    }
+    // A widening drafted from JSON is under the duty too.
+    let env = serde_json::json!({
+        "dimension": "membership:widening:v1",
+        "group": w.group,
+        "member": w.rb.pen.iss,
+        "refs": { "also": { "cites": [acc.row.hex()] } },
+    });
+    let d = w
+        .store
+        .statement_draft(
+            "scores",
+            &env,
+            &w.ra.pen.iss,
+            &hex::encode(w.ra.pen.kid),
+            &w.rb.pen.iss,
+            w.base + 1_400,
+            None,
+        )
+        .await;
+    f.check(
+        d.as_ref()
+            .err()
+            .is_some_and(|e| format!("{e:?}").contains("membership_reply_conflict")),
+        || format!("statement_draft over contested replies: {d:?}"),
+    );
+    f.done("the duty's scope");
+}
+
+// ---- 7. precedence and withdrawals -------------------------------------------
+
+async fn precedence_and_who_withdraws(dsn: &str, _b: &str) {
+    let mut f = Fails::default();
+    // accepted, then the proposal withdrawn: Withdrawn outranks Accepted
+    // until a widening citing the acceptance is held.
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    let acc = w.acceptance(1_300).await;
+    w.put(&acc.st).await;
+    let wp = w
+        .withdraw(&w.ra.pen, &w.ra, &w.prop_st, &w.head_a, 1_320)
+        .await;
+    w.put(&wp).await;
+    let s = w.state().await;
+    f.check(s == ProposalState::Withdrawn, || {
+        format!("accepted then proposal withdrawn: {s:?}, wanted Withdrawn")
+    });
+    let (wid, _) = w.widening(&acc).await;
+    w.put(&wid).await;
+    let s = w.state().await;
+    f.check(s == ProposalState::Accepted, || {
+        format!("... with a widening citing the acceptance held: {s:?}, wanted Accepted")
+    });
+    // accepted and expired: Expired, then Accepted once widened.
+    let w = world(dsn, Some(now_ms() - 86_400_000 + 1_250)).await;
+    w.put(&w.prop_st).await;
+    let acc = w.acceptance(1_300).await;
+    w.put(&acc.st).await;
+    let s = w.state().await;
+    f.check(s == ProposalState::Expired, || {
+        format!("accepted, expired: {s:?}, wanted Expired")
+    });
+    let (wid, _) = w.widening(&acc).await;
+    w.put(&wid).await;
+    let s = w.state().await;
+    f.check(s == ProposalState::Accepted, || {
+        format!("accepted, expired, widened: {s:?}, wanted Accepted")
+    });
+    // an acceptance alone, withdrawn: Open.
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    let acc = w.acceptance(1_300).await;
+    w.put(&acc.st).await;
+    let wa = w
+        .withdraw(&w.rb.pen, &w.rb, &acc.st, &w.head_b, 1_320)
+        .await;
+    w.put(&wa).await;
+    let s = w.state().await;
+    f.check(s == ProposalState::Open, || {
+        format!("acceptance alone withdrawn: {s:?}, wanted Open")
+    });
+    // acceptance and decline, the decline withdrawn: Accepted.
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    let acc = w.acceptance(1_300).await;
+    let dec = w.decline(1_350, false).await;
+    w.put(&acc.st).await;
+    w.put(&dec.st).await;
+    let wd = w
+        .withdraw(&w.rb.pen, &w.rb, &dec.st, &w.head_b, 1_360)
+        .await;
+    w.put(&wd).await;
+    let s = w.state().await;
+    f.check(s == ProposalState::Accepted, || {
+        format!("decline withdrawn: {s:?}, wanted Accepted")
+    });
+    // a THIRD PARTY's withdrawal of the invitee's decline changes nothing: a
+    // stranger's key claims the invitee's identity, which no record proves;
+    // whether the door keeps the row or not, the decline stands.
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    let dec = w.decline(1_350, false).await;
+    w.put(&dec.st).await;
+    let forged = Pen {
+        kid: w.stranger.pen.kid,
+        iss: w.rb.pen.iss.clone(),
+    };
+    let wd = w
+        .withdraw(&forged, &w.stranger, &dec.st, &w.head_b, 1_360)
+        .await;
+    let _ = w.put(&wd).await;
+    let s = w.state().await;
+    f.check(s == ProposalState::Declined, || {
+        format!("a third party's withdrawal of the decline: {s:?}, wanted Declined")
+    });
+    f.done("precedence and who withdraws");
 }
 
 fn big<F, Fut>(f: F)
@@ -818,3 +1072,7 @@ both!(admitted, both_admitted_and_widening_seats);
 both!(duty, duty_refuses_draft_and_cosign);
 both!(reading, proposal_reads_five_answers);
 both!(seal, seal_is_owed_until_the_invitee_answers);
+both!(revoked_device, replies_stand_after_the_device_is_revoked);
+both!(stranger_voice, a_strangers_voice_does_not_hide_the_reply);
+both!(scope, duty_scope);
+both!(precedence, precedence_and_who_withdraws);

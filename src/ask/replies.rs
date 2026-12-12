@@ -46,6 +46,18 @@ const DECLINE: &str = "membership:decline:v1";
 const WIDENING: &str = "membership:widening:v1";
 
 /// How a proposal stands over the rows held.
+///
+/// Precedence: contested, declined; then withdrawn and expired OUTRANK
+/// accepted, unless a held widening cites the acceptance (then it reads
+/// accepted: a growth already admitted is never re-judged; CC 3.1.3.2 "P was
+/// neither declined nor withdrawn", "a withdrawn proposal counts as expired").
+/// A decline withdrawn by its signer reads open, or accepted where an
+/// acceptance stands (the Constitution session's ruling; the Kernel's attest
+/// may still count it, noted on CIRISKernel#121). An acceptance alone,
+/// withdrawn, reads open. WHO may withdraw a reply is the Kernel's general
+/// withdrawal rule ([`crate::ask::withdrawals`]); the duty invents no
+/// narrower one, so a third party's withdrawal of the invitee's decline
+/// changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProposalState {
     /// No reply stands, and the proposal is neither withdrawn nor expired.
@@ -101,6 +113,45 @@ where
     rows::held(dir, Box::pin(reading(dir, proposal, now_ms))).await
 }
 
+/// Is `r` (the row `id`) a reply signed by the invitee: ANY proven voice of
+/// the row is the invitee's key, or a key of the invitee AT THAT ROW (never at
+/// now: a device later unbound or revoked leaves its statements standing, CC
+/// 2.7.7). A voice that cannot be read to belong to the invitee does not
+/// count, and never makes the proposal wait (a stranger's statement over the
+/// invitee's payload must not hide the invitee's reply, nor stall it).
+async fn invitee_signed<D>(dir: &D, invitee: &Key, id: &RowId, r: &PRow) -> bool
+where
+    D: FederationDirectory + ?Sized,
+{
+    for v in &r.voices {
+        if v.key == *invitee {
+            return true;
+        }
+        if matches!(
+            seats::key_of_voice_at_row(dir, &v.key, invitee, id).await,
+            Ok(true)
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A widening that cites `acceptance` is held: the growth was admitted.
+async fn widened_on<D>(dir: &D, acceptance: &RowId) -> Result<bool, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    for id in rows::rows_naming_role(dir, acceptance, "also:cites").await? {
+        if let Ok(Loaded::Row(r)) = rows::load_row(dir, &id).await {
+            if dimension(&r) == Some(WIDENING) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 async fn reading<D>(dir: &D, proposal: &RowId, now_ms: u64) -> Result<ProposalReading, PersonError>
 where
     D: FederationDirectory + ?Sized,
@@ -123,48 +174,64 @@ where
         return Ok(out);
     }
     out.invitee = p.sub.clone();
-    let mut keys: BTreeSet<Key> = BTreeSet::new();
-    keys.insert(p.sub.clone());
-    match seats::person_keys(dir, &p.sub).await {
-        Ok(k) => keys.extend(k),
-        Err(AskError::Waiting { lacks, .. }) => out.waiting.extend(lacks),
-        Err(e) => return Err(e.into()),
-    }
-    for id in rows::rows_naming_role(dir, proposal, "answers").await? {
-        let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
-            continue;
-        };
-        let kind = dimension(&r);
-        if kind != Some(ACCEPTANCE) && kind != Some(DECLINE) {
-            continue;
-        }
-        // Only the invitee's own keys answer for the invitee.
-        if !keys.contains(&r.signer) {
-            continue;
-        }
-        match withdrawals::withdrawn_held(dir, &r).await? {
-            Ok(Some(_)) => out.withdrawn_replies.push(id),
-            Ok(None) if kind == Some(ACCEPTANCE) => out.acceptances.push(id),
-            Ok(None) => out.declines.push(id),
-            Err(_) => {
-                // Whether its signer withdrew it is not readable yet.
-                out.waiting.push(id);
-            }
-        }
-    }
-    let proposal_gone = matches!(withdrawals::withdrawn_held(dir, &p).await?, Ok(Some(_)));
+    // The cheap reads first: the payload's `expires_at`, then the one index
+    // read of the rows answering. The invitee's keys are read only for a row
+    // that answers.
     let expired = p
         .payload
         .as_ref()
         .and_then(|x| x.get_text("expires_at"))
         .and_then(ciris_verify_core::cde::Value::as_u64)
         .is_some_and(|e| e < now_ms);
+    let mut replies: Vec<(RowId, PRow, &'static str)> = Vec::new();
+    for id in rows::rows_naming_role(dir, proposal, "answers").await? {
+        let r = match rows::load_row(dir, &id).await {
+            Ok(Loaded::Row(r)) => *r,
+            Ok(_) | Err(rows::Error::Undecodable { .. }) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let kind = match dimension(&r) {
+            Some(ACCEPTANCE) => ACCEPTANCE,
+            Some(DECLINE) => DECLINE,
+            _ => continue,
+        };
+        replies.push((id, r, kind));
+    }
+    for (id, r, kind) in &replies {
+        if !invitee_signed(dir, &p.sub, id, r).await {
+            continue;
+        }
+        match withdrawals::withdrawn_held(dir, r).await? {
+            Ok(Some(_)) => out.withdrawn_replies.push(*id),
+            Ok(None) if *kind == ACCEPTANCE => out.acceptances.push(*id),
+            Ok(None) => out.declines.push(*id),
+            Err(_) => out.waiting.push(*id),
+        }
+    }
+    // An expired proposal nobody answered needs no withdrawal read.
+    let proposal_gone = if expired && out.acceptances.is_empty() && out.declines.is_empty() {
+        false
+    } else {
+        matches!(withdrawals::withdrawn_held(dir, &p).await?, Ok(Some(_)))
+    };
+    let ended = |gone: bool| {
+        if gone {
+            ProposalState::Withdrawn
+        } else {
+            ProposalState::Expired
+        }
+    };
     out.state = match (out.acceptances.is_empty(), out.declines.is_empty()) {
         (false, false) => ProposalState::Contested,
         (true, false) => ProposalState::Declined,
-        (false, true) => ProposalState::Accepted,
-        (true, true) if proposal_gone => ProposalState::Withdrawn,
-        (true, true) if expired => ProposalState::Expired,
+        (false, true) => {
+            if (proposal_gone || expired) && !widened_on(dir, &out.acceptances[0]).await? {
+                ended(proposal_gone)
+            } else {
+                ProposalState::Accepted
+            }
+        }
+        (true, true) if proposal_gone || expired => ended(proposal_gone),
         (true, true) => ProposalState::Open,
     };
     out.waiting.sort();
@@ -232,26 +299,30 @@ where
     })
 }
 
-/// The proposal a held acceptance answers.
-async fn proposal_of_acceptance<D>(dir: &D, acceptance: &RowId) -> Result<RowId, WideningError>
+/// The proposal a cited row answers: `Ok(None)` for a row that is no
+/// `membership:acceptance` (a grant's acceptance, a key record): it is no part
+/// of this duty. [`WideningError::Waiting`] where the row is not held.
+async fn proposal_of_acceptance<D>(
+    dir: &D,
+    acceptance: &RowId,
+) -> Result<Option<RowId>, WideningError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let Loaded::Row(a) = rows::load_row(dir, acceptance)
-        .await
-        .map_err(PersonError::from)?
-    else {
+    let loaded = match rows::load_row(dir, acceptance).await {
+        Ok(l) => l,
+        Err(rows::Error::Undecodable { .. }) => return Ok(None),
+        Err(e) => return Err(PersonError::from(e).into()),
+    };
+    let Loaded::Row(a) = loaded else {
         return Err(WideningError::Waiting {
             lacks: vec![*acceptance],
         });
     };
-    a.refs
-        .iter()
-        .find(|n| n.role == "answers")
-        .map(|n| n.row)
-        .ok_or(WideningError::NotAWidening(
-            "the acceptance names no proposal",
-        ))
+    if dimension(&a) != Some(ACCEPTANCE) {
+        return Ok(None);
+    }
+    Ok(a.refs.iter().find(|n| n.role == "answers").map(|n| n.row))
 }
 
 /// The acceptance a widening cites is not held: this node cannot read which
@@ -326,22 +397,51 @@ pub async fn draft_widening<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let proposal = match proposal_of_acceptance(dir, acceptance).await {
-        Err(WideningError::Waiting { .. }) => {
-            let Err(e) = unheld_acceptance(dir, change.group, change.member, acceptance).await;
-            return Err(e);
-        }
-        other => other?,
-    };
-    widening_duty(dir, &proposal).await?;
+    duty_over_cites(dir, change.group, change.member, &[*acceptance]).await?;
     produce::counted_widening(pen, change, &acceptance.0, role, joined_at_ms)
         .map_err(|e| WideningError::Draft(Box::new(e)))
 }
 
+/// **The duty over the rows a widening cites.** A cited row that is no
+/// `membership:acceptance` is no part of the duty; an acceptance not held is
+/// read through the member's proposals in the room ([`unheld_acceptance`]); a
+/// widening that cites no acceptance (a node's seat in an infrastructure
+/// community, a recovery widening) names no proposal: the duty is `Ok`.
+///
+/// # Errors
+/// As [`widening_duty`].
+pub async fn duty_over_cites<D>(
+    dir: &D,
+    group: &str,
+    member: &str,
+    cites: &[RowId],
+) -> Result<(), WideningError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut proposals = BTreeSet::new();
+    for c in cites {
+        match proposal_of_acceptance(dir, c).await {
+            Ok(Some(p)) => {
+                proposals.insert(p);
+            }
+            Ok(None) => {}
+            Err(WideningError::Waiting { .. }) => {
+                let Err(e) = unheld_acceptance(dir, group, member, c).await;
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    for p in &proposals {
+        widening_duty(dir, p).await?;
+    }
+    Ok(())
+}
+
 /// **The cosigning duty over a held or offered statement.** `Ok` for any
-/// statement that is not a `membership:widening:v1`; for a widening, the
-/// duty over each proposal its cited acceptances answer (and, for an
-/// acceptance not held, over the member's proposals in the room).
+/// statement that is not a `membership:widening:v1`; for a widening, the duty
+/// over the rows it cites ([`duty_over_cites`]).
 ///
 /// # Errors
 /// As [`widening_duty`].
@@ -352,45 +452,28 @@ where
     let Ok(row) = rows::decode_statement(statement) else {
         return Ok(());
     };
-    let dim = row
-        .payload
-        .get_text("dimension")
-        .and_then(ciris_verify_core::cde::Value::as_text);
-    if dim != Some(WIDENING) {
+    let text = |m: &str| {
+        row.payload
+            .get_text(m)
+            .and_then(ciris_verify_core::cde::Value::as_text)
+            .map(str::to_owned)
+    };
+    if text("dimension").as_deref() != Some(WIDENING) {
         return Ok(());
     }
-    let group = row
-        .payload
-        .get_text("group")
-        .and_then(ciris_verify_core::cde::Value::as_text)
-        .unwrap_or_default()
-        .to_owned();
-    let member = row
-        .payload
-        .get_text("member")
-        .and_then(ciris_verify_core::cde::Value::as_text)
-        .unwrap_or_default()
-        .to_owned();
-    let mut proposals = BTreeSet::new();
-    for n in row.names.iter().filter(|n| n.role == "also:cites") {
-        // A cite that is not a held acceptance (a key record, say) names no
-        // proposal and is skipped; an acceptance not held is read as above.
-        match proposal_of_acceptance(dir, &n.row).await {
-            Ok(p) => {
-                proposals.insert(p);
-            }
-            Err(WideningError::NotAWidening(_)) => {}
-            Err(WideningError::Waiting { .. }) => {
-                let Err(e) = unheld_acceptance(dir, &group, &member, &n.row).await;
-                return Err(e);
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    for p in &proposals {
-        widening_duty(dir, p).await?;
-    }
-    Ok(())
+    let cites: Vec<RowId> = row
+        .names
+        .iter()
+        .filter(|n| n.role == "also:cites")
+        .map(|n| n.row)
+        .collect();
+    duty_over_cites(
+        dir,
+        &text("group").unwrap_or_default(),
+        &text("member").unwrap_or_default(),
+        &cites,
+    )
+    .await
 }
 
 /// **Cosign a widening** (`produce::further_voice`) after the signer's duty
@@ -415,9 +498,6 @@ where
         .and_then(ciris_verify_core::cde::Value::as_text);
     if dim != Some(WIDENING) {
         return Err(WideningError::NotAWidening("another dimension"));
-    }
-    if !row.names.iter().any(|n| n.role == "also:cites") {
-        return Err(WideningError::NotAWidening("it cites no acceptance"));
     }
     cosign_duty(dir, statement).await?;
     produce::further_voice(statement, pen).map_err(|e| WideningError::Draft(Box::new(e)))

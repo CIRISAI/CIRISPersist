@@ -270,8 +270,16 @@ where
             // decline SIGNED BY THE INVITEE stands (any other row naming it
             // under `answers` is no answer); a proposal withdrawn or expired
             // is ended. Only an open proposal is owed a seal.
-            if crate::ask::replies::proposal_reading(dir, &id).await?.state
-                != crate::ask::replies::ProposalState::Open
+            let reading = match crate::ask::replies::proposal_reading(dir, &id).await {
+                Ok(r) => r,
+                // Only a directory failure fails the person's whole list, as
+                // before; a proposal whose reading fails otherwise is skipped.
+                Err(PersonError::Directory(e)) => return Err(PersonError::Directory(e)),
+                Err(_) => continue,
+            };
+            out.waiting.extend(reading.waiting.iter().copied());
+            if reading.state != crate::ask::replies::ProposalState::Open
+                || !reading.waiting.is_empty()
             {
                 continue;
             }

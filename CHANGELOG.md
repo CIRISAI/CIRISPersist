@@ -27,23 +27,35 @@ duty and a read that says why.
   what THIS node holds and is a duty on the signer, not a verdict on a row:
   `room_member` and `concluded_room` are untouched. The pure `produce::`
   drafts are unchanged for a caller that holds no store.
-- **The door a host reaches a widening through.** `Engine::voice_held_row`
-  cosigns any held row, so it now runs the same duty
-  (`ask::replies::cosign_duty`) over a held `membership:widening` before a
-  key signs, refusing with `MembershipAcceptanceRefused` carrying the CC's
-  token. A widening whose cited acceptance is not held, while this node holds
-  an unwithdrawn decline (or both replies) by the member in that room,
-  refuses (`membership_declined` / `membership_reply_conflict`) instead of
-  waiting; with no such reply it waits for the acceptance.
+- **The doors a host reaches a widening through.** A host's cosign of a
+  widening on a declined or contested proposal is now refused with the CC's
+  token. `Engine::voice_held_row` cosigns any held row and
+  `Engine::statement_draft` drafts any JSON row; both now run the duty
+  (`ask::replies::cosign_duty` / `duty_over_cites`) over a
+  `membership:widening` before a key signs or a draft is made, refusing with
+  `MembershipAcceptanceRefused` carrying the token. A widening whose cited
+  acceptance is not held, while this node holds an unwithdrawn decline (or
+  both replies) by the member in that room, refuses instead of waiting; with
+  no such reply it waits for the acceptance. A widening that cites no
+  `membership:acceptance` (a node's seat in an infrastructure community, a
+  recovery widening) names no proposal: the duty is `Ok`.
 - **`ask::replies::proposal_reading` / `Engine::proposal_reading`**: open,
   accepted, declined, contested, withdrawn (by the proposer) or expired
   (`expires_at`), with the standing acceptances and declines, the replies
-  withdrawn by their signer, and the rows it waited on. A reply counts only if
-  a key of the invitee signed it. Indexed reads only.
+  withdrawn by their signer, and the rows it waited on. A reply counts if ANY
+  proven voice of its row is the invitee's key, or a key of the invitee AT
+  THAT ROW (never at now: a device later revoked leaves its statements
+  standing, CC 2.7.7). Contested and declined first; withdrawn and expired
+  outrank accepted unless a held widening cites the acceptance. Who may
+  withdraw a reply is the Kernel's general withdrawal rule. Indexed reads
+  only: `expires_at`, then the answering rows; keys are read only for a row
+  that answers.
 - **`owed_by`'s `InvitationSeal`** counted any row naming the proposal under
   `answers` as an answer. It now reads the proposal: owed only while the
   proposal is open (no reply by the invitee stands, not withdrawn, not
-  expired). A reply withdrawn by its signer reopens it.
+  expired). A reply withdrawn by its signer reopens it. A reading that
+  waits lists its rows in `OwedReading::waiting` and the proposal is skipped;
+  only a directory failure fails the list.
 
 ## [62.7.0] - 2026-12-11
 
