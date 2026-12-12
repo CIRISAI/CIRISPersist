@@ -709,6 +709,13 @@ pub enum KeepSealed {
 /// under this node's content master ([`crate::ask::disclosures`] reads it
 /// back like any sealed disclosure).
 ///
+/// The slot is stamped [`OPENED_HERE`] only after every wrap opened its
+/// envelope (AEAD, digest as AAD) and the plain bytes hashed to the digest: a
+/// well-formed wrap of a WRONG DEK returns [`KeepSealed::NotOpened`] before
+/// anything is written, so no slot is filled. That is read from the code, not
+/// witnessed: a fixture needs a disclosure row, an audience and a content-KEM
+/// keypair, which is more than a small one (BELIEVED, not TESTED).
+///
 /// # Errors
 /// [`GrantError`].
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
