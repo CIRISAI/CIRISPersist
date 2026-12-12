@@ -760,6 +760,33 @@ async fn a_strangers_end_naming_a_device(dsn: &str, revoke: bool) {
     assert!(moved.is_empty(), "readings moved:\n{}", moved.join("\n"));
 }
 
+/// An INSIDER's end naming an unheld row still waits the whole reading: V's
+/// own revocation of its device.
+async fn an_insiders_end_still_waits(dsn: &str) {
+    use ciris_persist::ask::produce::{revoke_key, GrantPlacement, KeyRevocation};
+    let w = world(dsn).await;
+    let rev = revoke_key(
+        &w.v.pen,
+        &KeyRevocation {
+            revoked_key: &w.d2.pen.iss,
+            revoked_after_ms: Some(5_000),
+            placement: GrantPlacement::SelfScope,
+            trusted_through: &[unheld().0],
+            asserted_at_ms: 5_000,
+        },
+    )
+    .expect("revocation");
+    let st = w.v.engine.sign_draft(&rev).await.expect("signs");
+    let out = w.store.put_edition2_statement(&st, None).await;
+    println!("insider revocation held: {out:?}");
+    let dir = w.store.federation_directory();
+    let r = person_keys(dir.as_ref(), &w.v.pen.iss).await;
+    assert!(
+        matches!(r, Err(ciris_persist::ask::seats::AskError::Waiting { .. })),
+        "an insider's end with an unheld ref waits: {r:?}"
+    );
+}
+
 /// The identity voice arriving AFTER the device's own voice: the row forms.
 async fn voices_in_either_order(dsn: &str) {
     let w = world(dsn).await;
@@ -920,6 +947,7 @@ async fn a_strangers_eviction(dsn: &str) {
 both!(strangers_revocation, a_strangers_revocation);
 both!(strangers_eviction, a_strangers_eviction);
 both!(voice_order, voices_in_either_order);
+both!(insider_end, an_insiders_end_still_waits);
 both!(
     strangers_own_row,
     a_strangers_own_row_naming_vs_keys_waits_alone
