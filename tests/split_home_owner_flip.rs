@@ -272,14 +272,19 @@ async fn the_owner_of_a_node_does_not_flip_with_the_split_home_writes() {
     let mut failures = Vec::new();
     for iter in 0..n {
         if let Err(e) = one(iter).await {
-            println!("FLIP at iteration {iter}: {e}");
             failures.push(format!("iteration {iter}: {e}"));
+            break;
         }
     }
+    // Every line carries the word the probe's log filter keeps.
+    let report = failures
+        .join("\n")
+        .lines()
+        .map(|l| format!("assert| {l}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
         failures.is_empty(),
-        "{} of {n} iterations flipped:\n{}",
-        failures.len(),
-        failures.join("\n")
+        "stopped at the first failure ({n} asked):\n{report}"
     );
 }
