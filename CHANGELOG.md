@@ -43,7 +43,9 @@ which 62.7.0 concluded, now concludes nothing.
   held the slot is not filled, the walk replaces it and a read serves
   nothing. The `'__persist_self__'` sentinel is always filled, and so is a
   slot the node's own walk wrote (`grant_row` `walk`: it made the wrap from
-  the DEK it holds, so it is the sealer, with or without a row to emit).
+  the DEK it holds, so it is the sealer, with or without a row to emit) and a
+  wrap a peer served that this node opened with its own key and checked
+  against the row's digest (`grant_row` `opened`).
 - **The holder's forward** (`key_grants::HOLDER_MAY_FORWARD`, `false`): a
   member who holds an epoch wraps it to another key of its own voice. The
   forward concludes when its own causal past (`rows::past`) holds a grant of

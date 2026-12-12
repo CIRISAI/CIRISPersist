@@ -7,7 +7,7 @@
 //! Opening it again applies V310 over the held row. Both backends.
 #![cfg(feature = "sqlite")]
 
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "postgres", feature = "test-anchor"))]
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
 
@@ -77,14 +77,14 @@ async fn v310_applies_over_held_slots_sqlite() {
     assert_eq!(applied, 1, "V310 applied again");
 }
 
-#[cfg(feature = "postgres")]
+#[cfg(all(feature = "postgres", feature = "test-anchor"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn v310_applies_over_held_slots_postgres() {
     let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
         eprintln!("postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
-    drop(Engine::with_signer(signer(), &dsn).await.expect("engine"));
+    let first = Engine::with_signer(signer(), &dsn).await.expect("engine");
     let (client, conn) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls)
         .await
         .expect("connect");
@@ -111,6 +111,12 @@ async fn v310_applies_over_held_slots_postgres() {
         .expect("forget V310");
     assert_eq!(gone, 1, "V310 was recorded as applied");
 
+    // The process has migrated this database; a restarted one would not know.
+    first
+        .postgres_backend()
+        .expect("postgres")
+        .forget_migration_guard_for_tests();
+    drop(first);
     drop(Engine::with_signer(signer(), &dsn).await.expect("reopened"));
     let row = client
         .query_one(
