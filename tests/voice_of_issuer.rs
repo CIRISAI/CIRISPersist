@@ -1,0 +1,841 @@
+//! v62.8 -- a statement's key is a key of its `iss`, or the statement is no
+//! voice of that `iss` (CC 2.6.1.7, 2.6.1.8 step 8).
+//!
+//! Each case puts a legitimate world and reads an answer; then puts ONE
+//! statement signed by an unrelated key S with S's own `kid`, whose header
+//! `iss` and payload `author` name another identity, prints what the door did
+//! with it, and reads the answer again. A witness fails when the answer
+//! changed. Both backends; postgres runs on a database of its own when
+//! `CIRIS_PERSIST_TEST_PG_URL` is set.
+
+#![cfg(feature = "sqlite")]
+
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::accord_root::owner_of as accord_owner_of;
+use ciris_persist::ask::audience::owned_nodes;
+use ciris_persist::ask::claims::{config_value, live_config};
+use ciris_persist::ask::moderation::{roster_vote, VoteState};
+use ciris_persist::ask::produce::{
+    accept_invitation, config_set, consent_row, counted_widening, found_room, further_voice,
+    key_grant, key_record, occurrence, owner_binding, owner_binding_for, propose_member, Addressed,
+    BindingScope, Change, ClaimScope, ConfigSet, ConsentStatement, Founder, Founding, GrantAt,
+    GrantAxis, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen, Proposal, RoomVoice,
+};
+use ciris_persist::ask::seats::{group_id32, wrap_set_to};
+use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, with_member, Draft};
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ciris_verify_core::cde::{self, Value};
+use ed25519_dalek::SigningKey;
+use std::sync::Arc;
+
+fn fresh() -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b
+}
+
+struct Person {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
+}
+
+async fn person(dsn: &str) -> Person {
+    let seed: [u8; 32] = fresh();
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "voice-issuer").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&seed),
+        format!("voice-issuer-{}", hex::encode(&seed[..4])),
+        Some(Arc::new(mldsa)),
+        Some("voice-issuer".into()),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+    let key = composite_public_key(&signer).await.expect("key");
+    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Person {
+        engine,
+        pen: Pen { kid, iss },
+        record,
+        key,
+    }
+}
+
+async fn put(e: &Engine, st: &[u8]) -> RowId {
+    e.put_edition2_statement(st, None).await.expect("kept");
+    RowId::of_statement(st).expect("row id")
+}
+
+async fn sign(p: &Person, d: &Draft) -> Vec<u8> {
+    p.engine.sign_draft(d).await.expect("sign draft")
+}
+
+/// The pen of a statement signed by `s` (its own kid) that names `iss`.
+fn as_issuer(s: &Person, iss: &str) -> Pen {
+    Pen {
+        kid: s.pen.kid,
+        iss: iss.to_owned(),
+    }
+}
+
+/// Put the one foreign statement; print and return what the door did.
+async fn put_foreign(label: &str, backend: &str, store: &Engine, st: &[u8]) {
+    let out = store.put_edition2_statement(st, None).await;
+    println!("DOOR [{backend}] {label}: {out:?}");
+    assert!(out.is_ok(), "{label}: the door refused: {out:?}");
+}
+
+fn backend(dsn: &str) -> &'static str {
+    if dsn.starts_with("sqlite") {
+        "sqlite"
+    } else {
+        "postgres"
+    }
+}
+
+type Readings = Vec<(&'static str, String)>;
+
+/// Record, print and return a failure line for every reading that moved.
+fn compare(label: &str, backend: &str, before: &Readings, after: &Readings) -> Option<String> {
+    let mut moved = Vec::new();
+    for (b, a) in before.iter().zip(after) {
+        if b.1 != a.1 {
+            moved.push(format!("{}: was {} now {}", b.0, b.1, a.1));
+        }
+    }
+    if moved.is_empty() {
+        println!("WITNESS [{backend}] {label}: answer UNCHANGED");
+        None
+    } else {
+        println!(
+            "WITNESS [{backend}] {label}: answer CHANGED\n  {}",
+            moved.join("\n  ")
+        );
+        Some(format!("{label}: {}", moved.join("; ")))
+    }
+}
+
+fn dbg<T: std::fmt::Debug, E: std::fmt::Debug>(r: Result<T, E>) -> String {
+    match r {
+        Ok(v) => format!("ok {v:?}"),
+        Err(e) => format!("err {e:?}"),
+    }
+}
+
+fn finish(fails: Vec<String>) {
+    assert!(
+        fails.is_empty(),
+        "a statement whose key is not of its iss changed an answer:\n{}",
+        fails.join("\n")
+    );
+}
+
+// ---------------------------------------------------------------- a: config
+
+/// The owner's binding of `node` at federation scope, both voices.
+async fn bind(e: &Engine, owner: &Person, node: &Person) -> RowId {
+    let d = owner_binding(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        500,
+    )
+    .expect("binding");
+    let o = sign(owner, &d).await;
+    let n = sign(node, &further_voice(&o, &node.pen).expect("voice")).await;
+    put(e, &o).await;
+    put(e, &n).await
+}
+
+async fn config_readings(e: &Engine, node: &str) -> Readings {
+    let dir = e.federation_directory();
+    let dir = dir.as_ref();
+    let mut out: Readings = Vec::new();
+    for (name, key) in [
+        ("config_value load", "load"),
+        ("config_value fresh", "fresh"),
+        ("config_value mode", "mode"),
+    ] {
+        out.push((name, dbg(config_value(dir, node, key).await)));
+    }
+    let live = live_config(dir, node).await;
+    out.push((
+        "live_config live",
+        match &live {
+            Ok(l) => format!("{:?}", l.live),
+            Err(e) => format!("err {e:?}"),
+        },
+    ));
+    out.push((
+        "live_config claims",
+        match &live {
+            Ok(l) => format!("{}", l.claims.len()),
+            Err(_) => "err".into(),
+        },
+    ));
+    out.push((
+        "live_config owner",
+        match &live {
+            Ok(l) => format!("{:?}", l.owner),
+            Err(_) => "err".into(),
+        },
+    ));
+    out
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ForgedConfig {
+    /// A row "by the node", a key the node set.
+    NodeKeyItSet,
+    /// A row "by the node", a key nobody set.
+    NodeFreshKey,
+    /// A row "by the node's owner", a key nobody set.
+    OwnerFreshKey,
+}
+
+async fn config_case(dsn: &str, which: ForgedConfig) -> Option<String> {
+    let n = person(dsn).await;
+    let o = person(dsn).await;
+    let s = person(dsn).await;
+    let store = n.engine.clone();
+    for p in [&n, &o, &s] {
+        put(&store, &p.record).await;
+    }
+    let binding = bind(&store, &o, &n).await;
+    let v = |x: u64| Value::Map(vec![(Value::Text("level".into()), Value::Uint(x))]);
+    let (v1, v9) = (v(1), v(9));
+    let own = ConfigSet {
+        node: &n.pen.iss,
+        key: "load",
+        value: &v1,
+        scope: ClaimScope::SelfCollective,
+        head: None,
+        replaces: None,
+        asserted_at_ms: 1000,
+    };
+    put(&store, &sign(&n, &config_set(&n.pen, &own).unwrap()).await).await;
+    let before = config_readings(&store, &n.pen.iss).await;
+    println!("BEFORE {which:?}: {before:?}");
+    let (pen, set) = match which {
+        ForgedConfig::NodeKeyItSet => (
+            as_issuer(&s, &n.pen.iss),
+            ConfigSet {
+                value: &v9,
+                asserted_at_ms: 3000,
+                ..own
+            },
+        ),
+        ForgedConfig::NodeFreshKey => (
+            as_issuer(&s, &n.pen.iss),
+            ConfigSet {
+                key: "fresh",
+                value: &v9,
+                asserted_at_ms: 3000,
+                ..own
+            },
+        ),
+        ForgedConfig::OwnerFreshKey => (
+            as_issuer(&s, &o.pen.iss),
+            ConfigSet {
+                key: "mode",
+                value: &v9,
+                head: Some(&binding.0),
+                asserted_at_ms: 3000,
+                ..own
+            },
+        ),
+    };
+    let st = sign(&s, &config_set(&pen, &set).expect("forged draft")).await;
+    put_foreign(&format!("a {which:?}"), backend(dsn), &store, &st).await;
+    let after = config_readings(&store, &n.pen.iss).await;
+    compare(&format!("a {which:?}"), backend(dsn), &before, &after)
+}
+
+async fn a_config(dsn: &str) {
+    let mut fails = Vec::new();
+    for w in [
+        ForgedConfig::NodeKeyItSet,
+        ForgedConfig::NodeFreshKey,
+        ForgedConfig::OwnerFreshKey,
+    ] {
+        fails.extend(config_case(dsn, w).await);
+    }
+    finish(fails);
+}
+
+// ------------------------------------------------------------ b: roster vote
+
+fn occurrence_draft(
+    a: &Pen,
+    head: &RowId,
+    dev: &Person,
+    at: u64,
+    cites: &[RowId],
+    to: Option<&str>,
+) -> Draft {
+    let cites: Vec<[u8; 32]> = cites.iter().map(|c| c.0).collect();
+    occurrence(
+        a,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &a.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &cites,
+            room_binding_xwing_pubkey: None,
+            for_key_id: to,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft")
+}
+
+async fn device_record(dev: &Person, issuer: &Person) -> Vec<u8> {
+    let rec = key_record(&KeyRecord {
+        key: &dev.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&issuer.pen.iss),
+    })
+    .expect("device record draft");
+    sign(dev, &rec).await
+}
+
+/// `p` adds `dev` as a device (both voices put); the person's row id.
+async fn add_device(store: &Engine, p: &Person, dev: &Person, at: u64, head: &RowId) -> RowId {
+    let rec = put(store, &device_record(dev, p).await).await;
+    let by_p = sign(p, &occurrence_draft(&p.pen, head, dev, at, &[rec], None)).await;
+    let by_d = sign(dev, &further_voice(&by_p, &dev.pen).expect("voice")).await;
+    let id = put(store, &by_p).await;
+    put(store, &by_d).await;
+    id
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap()
+}
+
+async fn vote_readings(
+    e: &Engine,
+    voter: &Pen,
+    fed_id: &str,
+    proposal: &RowId,
+    at: u64,
+) -> Readings {
+    let dir = e.federation_directory();
+    let dir = dir.as_ref();
+    let mut out: Readings = Vec::new();
+    for (name, state) in [
+        ("roster_vote assent", VoteState::Assent),
+        ("roster_vote raised", VoteState::Raised),
+    ] {
+        let r = roster_vote(dir, voter, state, fed_id, &proposal.0, fed_id, None, at)
+            .await
+            .map(|_| "a draft");
+        out.push((name, dbg(r)));
+    }
+    out
+}
+
+async fn b_roster_vote(dsn: &str) {
+    let a = person(dsn).await;
+    let d1 = person(dsn).await;
+    let d2 = person(dsn).await;
+    let s = person(dsn).await;
+    let store = a.engine.clone();
+    for p in [&a, &s] {
+        put(&store, &p.record).await;
+    }
+    let head = RowId::of_statement(&a.record).unwrap();
+    add_device(&store, &a, &d1, 2_000, &head).await;
+    let rec2 = put(&store, &device_record(&d2, &a).await).await;
+    let at = now_ms();
+    let prop = sign(&a, &occurrence_draft(&a.pen, &head, &d2, at, &[rec2], None)).await;
+    let prop_id = put(&store, &prop).await;
+    let before = vote_readings(&store, &d1.pen, &a.pen.iss, &prop_id, at).await;
+    println!("BEFORE b: {before:?}");
+    assert!(
+        before.iter().all(|r| r.1.starts_with("ok")),
+        "the legitimate world lets D1 answer: {before:?}"
+    );
+    // S signs an answer with its own kid whose iss and author are D1.
+    let forged = as_issuer(&s, &d1.pen.iss);
+    let d = roster_vote(
+        store.federation_directory().as_ref(),
+        &forged,
+        VoteState::Assent,
+        &a.pen.iss,
+        &prop_id.0,
+        &a.pen.iss,
+        None,
+        at,
+    )
+    .await
+    .expect("forged vote draft");
+    let st = sign(&s, &d).await;
+    put_foreign("b a vote by D1", backend(dsn), &store, &st).await;
+    let after = vote_readings(&store, &d1.pen, &a.pen.iss, &prop_id, at).await;
+    let f = compare("b a vote by D1", backend(dsn), &before, &after);
+    finish(f.into_iter().collect());
+}
+
+// ----------------------------------------------------------------- c: mints
+
+async fn public_room(store: &Engine, a: &Person) -> (String, RowId) {
+    let nonce: [u8; 32] = fresh();
+    let founders = [Founder {
+        key: a.pen.iss.clone(),
+        role: Some("founder".into()),
+    }];
+    let holders: [&str; 1] = [a.pen.iss.as_str()];
+    let duties: [(&str, &[&str]); 1] = [("founding", &holders)];
+    let f = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "chat",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1_000,
+            nonce: &nonce,
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("room draft");
+    let fst = sign(a, &f.draft).await;
+    (f.group, put(store, &fst).await)
+}
+
+async fn join_room(
+    store: &Engine,
+    a: &Person,
+    m: &Person,
+    group: &str,
+    founding: &RowId,
+    at: u64,
+) -> RowId {
+    let prop = propose_member(
+        &a.pen,
+        &m.pen.iss,
+        &Proposal {
+            kind: GroupKind::Community,
+            group,
+            head: &founding.0,
+            role: None,
+            asserted_at_ms: at,
+            expires_at_ms: 9_000_000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .expect("proposal");
+    let prop_row = put(store, &sign(a, &prop).await).await;
+    let acc = accept_invitation(
+        &m.pen,
+        GroupKind::Community,
+        group,
+        &prop_row.0,
+        None,
+        &RoomVoice::Public,
+        at + 10,
+    )
+    .expect("acceptance");
+    let acc_row = put(store, &sign(m, &acc).await).await;
+    let wid = counted_widening(
+        &a.pen,
+        &Change {
+            kind: GroupKind::Community,
+            group,
+            member: &m.pen.iss,
+            head: &founding.0,
+            effective_at_ms: at + 20,
+            asserted_at_ms: at + 20,
+            voice: RoomVoice::Public,
+        },
+        &acc_row.0,
+        None,
+        at + 20,
+    )
+    .expect("widening");
+    put(store, &sign(a, &wid).await).await
+}
+
+/// The epoch-1 grant of `minter`'s mint to `key`, signed by `signer` under
+/// `pen` (the pen may name another iss than the signer's).
+#[allow(clippy::too_many_arguments)]
+async fn grant_epoch(
+    store: &Engine,
+    signer: &Person,
+    pen: &Pen,
+    minter: &str,
+    group: &str,
+    key: &str,
+    head: &RowId,
+    epoch: u64,
+) -> Vec<u8> {
+    let dir = store.federation_directory();
+    let gid = group_id32(group).expect("a group id");
+    let to = wrap_set_to(dir.as_ref(), &gid)
+        .await
+        .expect("wrap set")
+        .into_iter()
+        .find(|w| w.key == key)
+        .unwrap_or_else(|| panic!("{key} is in the wrap set"));
+    let g = key_grant(
+        pen,
+        &to.grant_to(),
+        &GrantAxis::Epoch {
+            community: group,
+            minter,
+            epoch,
+        },
+        &GrantAt::Room {
+            kind: GroupKind::Community,
+            id: group,
+            head: &head.0,
+        },
+        "xwing_hpke_aes256_gcm_hkdf_sha256",
+        b"wrapped",
+        4_000,
+    )
+    .expect("grant draft");
+    sign(signer, &g).await
+}
+
+async fn owed_readings(e: &Engine, who: &[(&'static str, &Person)]) -> Readings {
+    let mut out: Readings = Vec::new();
+    for (name, p) in who {
+        let r = e.owed_by(&p.pen.iss, &[]).await;
+        out.push((
+            name,
+            match r {
+                Ok(r) => format!("owed {:?}; waiting {}", r.owed, r.waiting.len()),
+                Err(e) => format!("err {e:?}"),
+            },
+        ));
+    }
+    out
+}
+
+async fn c_mint(dsn: &str) {
+    let a = person(dsn).await;
+    let b = person(dsn).await;
+    let s = person(dsn).await;
+    let store = a.engine.clone();
+    for p in [&a, &b, &s] {
+        put(&store, &p.record).await;
+    }
+    let (group, founding) = public_room(&store, &a).await;
+    let wid_b = join_room(&store, &a, &b, &group, &founding, 1_200).await;
+    // A mints epoch 1 to A and to B: the mint reached everyone.
+    for (key, head) in [(&a.pen.iss, &founding), (&b.pen.iss, &wid_b)] {
+        let st = grant_epoch(&store, &a, &a.pen, &a.pen.iss, &group, key, head, 1).await;
+        put(&store, &st).await;
+    }
+    let who = [("owed_by A", &a), ("owed_by B", &b)];
+    let before = owed_readings(&store, &who).await;
+    println!("BEFORE c: {before:?}");
+    // S signs, with its own kid, a mint "by B" (iss and minter are B).
+    let st = grant_epoch(
+        &store,
+        &s,
+        &as_issuer(&s, &b.pen.iss),
+        &b.pen.iss,
+        &group,
+        &a.pen.iss,
+        &founding,
+        1,
+    )
+    .await;
+    put_foreign("c a mint by B", backend(dsn), &store, &st).await;
+    let after = owed_readings(&store, &who).await;
+    let f = compare("c a mint by B", backend(dsn), &before, &after);
+    finish(f.into_iter().collect());
+}
+
+// ------------------------------------------------- d: addressed occurrence
+
+/// `owner` addresses a binding of its node to `contact`, at self, the node
+/// voicing it.
+async fn address_to(store: &Engine, owner: &Person, node: &Person, contact: &str) -> RowId {
+    let draft = owner_binding_for(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::SelfScope,
+        Some(&Addressed {
+            contact,
+            contact_code: Some("CIRIS-V4-ADDRESS"),
+        }),
+        2_500,
+    )
+    .expect("addressed binding");
+    let o = sign(owner, &draft).await;
+    let v = sign(node, &further_voice(&o, &node.pen).expect("voice")).await;
+    let id = put(store, &o).await;
+    put(store, &v).await;
+    id
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ForgedOccurrence {
+    /// iss and author are P; signed by S's key.
+    IssuerP,
+    /// S's own row (author and iss S) that names P as the identity.
+    StrangerNamingP,
+}
+
+async fn d_case(dsn: &str, which: ForgedOccurrence) -> Option<String> {
+    let p = person(dsn).await;
+    let nb = person(dsn).await;
+    let c = person(dsn).await;
+    let d1 = person(dsn).await;
+    let s = person(dsn).await;
+    let store = nb.engine.clone();
+    for x in [&p, &nb, &c, &s] {
+        put(&store, &x.record).await;
+    }
+    bind(&store, &p, &nb).await;
+    address_to(&store, &p, &nb, &c.pen.iss).await;
+    let p_head = RowId::of_statement(&p.record).unwrap();
+    add_device(&store, &p, &d1, 3_000, &p_head).await;
+    let who = [("owed_by P", &p)];
+    let before = owed_readings(&store, &who).await;
+    println!("BEFORE d {which:?}: {before:?}");
+    assert!(
+        before[0].1.contains("AddressedOccurrence"),
+        "the legitimate world owes D1's occurrence to C: {before:?}"
+    );
+    let st = match which {
+        ForgedOccurrence::IssuerP => {
+            let pen = as_issuer(&s, &p.pen.iss);
+            sign(
+                &s,
+                &occurrence_draft(&pen, &p_head, &d1, 4_000, &[], Some(&c.pen.iss)),
+            )
+            .await
+        }
+        ForgedOccurrence::StrangerNamingP => {
+            let own = occurrence_draft(&s.pen, &p_head, &d1, 4_000, &[], Some(&c.pen.iss));
+            let mut pl = cde::decode(&own.payload).expect("payload");
+            pl =
+                with_member(pl, "identity_key_id", Value::Text(p.pen.iss.clone())).expect("member");
+            let d = draft_row(
+                &s.pen.kid,
+                &s.pen.iss,
+                &d1.pen.iss,
+                "scores",
+                OCCURRENCE_FAMILY,
+                &pl,
+            )
+            .expect("draft");
+            sign(&s, &d).await
+        }
+    };
+    put_foreign(&format!("d {which:?}"), backend(dsn), &store, &st).await;
+    let after = owed_readings(&store, &who).await;
+    compare(&format!("d {which:?}"), backend(dsn), &before, &after)
+}
+
+async fn d_addressed(dsn: &str) {
+    let mut fails = Vec::new();
+    for w in [ForgedOccurrence::IssuerP, ForgedOccurrence::StrangerNamingP] {
+        fails.extend(d_case(dsn, w).await);
+    }
+    finish(fails);
+}
+
+// ----------------------------------------------------- e: a half-voiced owner
+
+async fn owner_readings(e: &Engine, owner: &str, node: &str) -> Readings {
+    let dir = e.federation_directory();
+    let dir = dir.as_ref();
+    vec![
+        (
+            "owned_nodes of the owner",
+            dbg(owned_nodes(dir, &owner.to_owned()).await),
+        ),
+        ("owner_of the node", dbg(accord_owner_of(dir, node).await)),
+    ]
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HalfVoiced {
+    /// S's own binding of N, S's voice alone.
+    Stranger,
+    /// A binding "by the owner" (iss O) signed by S's key, one voice.
+    IssuerO,
+}
+
+async fn e_case(dsn: &str, which: HalfVoiced) -> Option<String> {
+    let o = person(dsn).await;
+    let n = person(dsn).await;
+    let s = person(dsn).await;
+    let store = n.engine.clone();
+    for x in [&o, &n, &s] {
+        put(&store, &x.record).await;
+    }
+    bind(&store, &o, &n).await;
+    let before = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
+    println!("BEFORE e {which:?}: {before:?}");
+    assert!(
+        before[0].1.contains(&n.pen.iss),
+        "the owner owns N: {before:?}"
+    );
+    let pen = match which {
+        HalfVoiced::Stranger => s.pen.clone(),
+        HalfVoiced::IssuerO => as_issuer(&s, &o.pen.iss),
+    };
+    let d = owner_binding(
+        &pen,
+        &n.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        600,
+    )
+    .expect("binding");
+    let st = sign(&s, &d).await;
+    put_foreign(&format!("e {which:?}"), backend(dsn), &store, &st).await;
+    let after = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
+    compare(&format!("e {which:?}"), backend(dsn), &before, &after)
+}
+
+async fn e_owner(dsn: &str) {
+    let mut fails = Vec::new();
+    for w in [HalfVoiced::Stranger, HalfVoiced::IssuerO] {
+        fails.extend(e_case(dsn, w).await);
+    }
+    finish(fails);
+}
+
+// ------------------------------------------------------ f: consent refs
+
+async fn f_consent(dsn: &str) {
+    let v = person(dsn).await;
+    let s = person(dsn).await;
+    let store = v.engine.clone();
+    for x in [&v, &s] {
+        put(&store, &x.record).await;
+    }
+    let read = |e: Engine, v: String| async move {
+        let r = e.consent_refs(&v, &v).await;
+        let one: Readings = vec![("consent_refs of V", dbg(r))];
+        one
+    };
+    let before = read(store.clone(), v.pen.iss.clone()).await;
+    println!("BEFORE f: {before:?}");
+    assert!(
+        before[0].1.starts_with("ok"),
+        "the legitimate world produces V's refs: {before:?}"
+    );
+    // S signs, with its own kid, a consent row "by V" about V that cites a
+    // previous row nobody holds.
+    let pen = as_issuer(&s, &v.pen.iss);
+    let unheld = fresh();
+    let d = consent_row(
+        &pen,
+        &ConsentStatement {
+            dimension: "consent:state:granted:v1",
+            subject: &v.pen.iss,
+            consent_scope: Some("analyze"),
+            for_key: None,
+            body: None,
+            scope: ClaimScope::SelfCollective,
+            valid_until_ms: None,
+            replaces: None,
+            head: None,
+            voice: None,
+            prev: Some(&unheld),
+            cites: &[],
+            asserted_at_ms: 3_000,
+        },
+    )
+    .expect("forged consent draft");
+    let st = sign(&s, &d).await;
+    put_foreign("f a consent row by V", backend(dsn), &store, &st).await;
+    let after = read(store.clone(), v.pen.iss.clone()).await;
+    let f = compare("f a consent row by V", backend(dsn), &before, &after);
+    finish(f.into_iter().collect());
+}
+
+// ----------------------------------------------------------------- harness
+
+fn big<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
+macro_rules! both {
+    ($name:ident, $body:ident) => {
+        mod $name {
+            use super::*;
+            #[test]
+            fn sqlite() {
+                big(|| $body("sqlite::memory:"));
+            }
+            #[cfg(feature = "postgres")]
+            #[test]
+            fn postgres() {
+                big(|| async {
+                    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+                        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                        return;
+                    };
+                    $body(&dsn).await;
+                    fresh_pg::drop_pg(&base, &name).await;
+                });
+            }
+        }
+    };
+}
+
+both!(a_config_value, a_config);
+both!(b_roster_vote_answered, b_roster_vote);
+both!(c_mint_by_another, c_mint);
+both!(d_addressed_occurrence, d_addressed);
+both!(e_half_voiced_owner, e_owner);
+both!(f_consent_refs, f_consent);
