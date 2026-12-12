@@ -415,9 +415,9 @@ struct Seed {
     /// the concluded set is the same; one stalled row never stalls the room.
     /// Only the founding row stalling still waits.
     prune_stalled: bool,
-    /// v62.8.0 — where given, the rows a reading may use: the key lane and
-    /// what it brings are kept to these (the causal past an occurrence that
-    /// cites its build is judged over).
+    /// v62.8.0 — where given, the causal past an occurrence that cites its
+    /// build is judged over: an occurrence that cites a build and is outside
+    /// it is not seen.
     allowed: Option<BTreeSet<RowId>>,
 }
 
@@ -550,10 +550,7 @@ where
     for r in first.rows.values() {
         keys_of_row(r, &mut keys);
     }
-    let mut lane = rows::key_lane(dir, &keys.into_iter().collect::<Vec<_>>()).await?;
-    if let Some(a) = &seed.allowed {
-        lane.retain(|i| a.contains(i));
-    }
+    let lane = rows::key_lane(dir, &keys.into_iter().collect::<Vec<_>>()).await?;
     let mut all = ids;
     all.extend(lane);
     // Rows that NAME a gathered row and are window rows (a lone-path opener's
@@ -568,9 +565,6 @@ where
     let answers = family_id(P_OBJECTION);
     let below = rows::over_in(dir, &all, &BTreeSet::from([windows, answers])).await?;
     all.extend(below);
-    if let Some(a) = &seed.allowed {
-        all.retain(|i| a.contains(i));
-    }
     let roots = all.clone();
     let all = rows::past(dir, &all).await?;
     let mut set = RowSet::gather(dir, &all.into_iter().collect::<Vec<_>>()).await?;
@@ -592,7 +586,7 @@ where
             set.lacks.remove(&id);
         }
     }
-    cut_built_occurrences(dir, &mut set, &roots).await?;
+    cut_built_occurrences(dir, &mut set, &roots, seed.allowed.as_ref()).await?;
     let founding_stalls = seed.founding.is_some_and(|f| {
         set.lacks.contains(&f) || set.not_presentable.iter().any(|(id, _)| *id == f)
     });
@@ -658,6 +652,7 @@ async fn cut_built_occurrences<D>(
     dir: &D,
     set: &mut RowSet,
     roots: &BTreeSet<RowId>,
+    allowed: Option<&BTreeSet<RowId>>,
 ) -> Result<(), AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -686,6 +681,13 @@ where
     let mut waits: Vec<RowId> = Vec::new();
     let mut nothing: BTreeSet<RowId> = BTreeSet::new();
     for occurrence in cuts.keys() {
+        // A reading restricted to a causal past (an occurrence's own
+        // judgement) reaches only strictly EARLIER occurrences: one outside
+        // it is not seen, and is not judged (so a judgement ends).
+        if allowed.is_some_and(|a| !a.contains(occurrence)) {
+            nothing.insert(*occurrence);
+            continue;
+        }
         match crate::ask::claim_build::occurrence_counts(dir, occurrence)
             .await
             .map_err(|e| match e {
