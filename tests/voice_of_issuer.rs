@@ -981,6 +981,297 @@ async fn p_a_relay_carries_what_it_does_not_read(dsn_r: &str, dsn_q: &str) {
     assert!(read(&peer).await, "the peer reads the row");
 }
 
+// ------------------------------------------- w: location proofs and routes
+//
+// Readers that take rows from an index: a statement whose key is not a key of
+// its `iss` is held and is no voice, so it is passed over, never listed, never
+// counted, and never turned into an error.
+
+fn cell_at(lat: f64, res: h3o::Resolution) -> String {
+    h3o::LatLng::new(lat, -122.0)
+        .unwrap()
+        .to_cell(res)
+        .to_string()
+}
+
+async fn proof_statement(p: &Person, pen: &Pen, cell: &str, res: u8, at: u64) -> Vec<u8> {
+    use ciris_persist::ask::produce::{location_proof, LocationPlacement, LocationProofFacts};
+    sign(
+        p,
+        &location_proof(
+            pen,
+            &LocationProofFacts {
+                cell_id: cell,
+                cell_resolution: res,
+                asserted_at_ms: at,
+                valid_until_ms: Some(at + 86_400_000),
+                placement: LocationPlacement::Commons,
+            },
+        )
+        .expect("proof draft"),
+    )
+    .await
+}
+
+async fn location_readings(e: &Engine, subject: &str) -> Readings {
+    use ciris_persist::ask::reads::{location_proofs_of, location_proofs_since};
+    let dir = e.federation_directory();
+    let dir = dir.as_ref();
+    let of = match location_proofs_of(dir, subject).await {
+        Ok(v) => {
+            let mut v: Vec<String> = v
+                .iter()
+                .map(|h| {
+                    format!(
+                        "{:?} {} withdrawn_by {:?}",
+                        h.row, h.cell_id, h.withdrawn_by
+                    )
+                })
+                .collect();
+            v.sort();
+            format!("ok {v:?}")
+        }
+        Err(e) => format!("err {e:?}"),
+    };
+    let since = match location_proofs_since(dir, None, 1000).await {
+        Ok(pg) => {
+            let mut p: Vec<String> = pg.proofs.iter().map(|h| format!("{:?}", h.row)).collect();
+            p.sort();
+            let mut w: Vec<String> = pg.withdrawals.iter().map(|x| format!("{x:?}")).collect();
+            w.sort();
+            format!("ok proofs {p:?} withdrawals {w:?}")
+        }
+        Err(e) => format!("err {e:?}"),
+    };
+    vec![("location_proofs_of", of), ("location_proofs_since", since)]
+}
+
+/// w1: a stranger's statement of a location proof under the victim's `iss`.
+async fn w1_location_proof_listed(dsn: &str) {
+    let v = person(dsn).await;
+    let s = person(dsn).await;
+    let store = v.engine.clone();
+    put(&store, &v.record).await;
+    put(&store, &s.record).await;
+    let now = now_ms();
+    let c5 = cell_at(37.0, h3o::Resolution::Five);
+    let real = proof_statement(&v, &v.pen, &c5, 5, now - 60_000).await;
+    put(&store, &real).await;
+    let before = location_readings(&store, &v.pen.iss).await;
+    println!("BEFORE w1: {before:?}");
+    let c4 = cell_at(41.0, h3o::Resolution::Four);
+    let forged = proof_statement(&s, &as_issuer(&s, &v.pen.iss), &c4, 4, now - 30_000).await;
+    put_foreign("w1 a proof by V", backend(dsn), &store, &forged).await;
+    let after = location_readings(&store, &v.pen.iss).await;
+    let f = compare("w1 a proof by V", backend(dsn), &before, &after);
+    finish(f.into_iter().collect());
+}
+
+/// w2: a stranger's `withdraws` naming a real proof.
+async fn w2_location_proof_withdrawn(dsn: &str) {
+    use ciris_persist::ask::produce::{location_proof_withdraw, RoomVoice};
+    let v = person(dsn).await;
+    let s = person(dsn).await;
+    let store = v.engine.clone();
+    put(&store, &v.record).await;
+    put(&store, &s.record).await;
+    let now = now_ms();
+    let c5 = cell_at(37.0, h3o::Resolution::Five);
+    let real = proof_statement(&v, &v.pen, &c5, 5, now - 60_000).await;
+    put(&store, &real).await;
+    let before = location_readings(&store, &v.pen.iss).await;
+    println!("BEFORE w2: {before:?}");
+    let draft = location_proof_withdraw(
+        &as_issuer(&s, &v.pen.iss),
+        &real,
+        RoomVoice::Public,
+        now - 10_000,
+    )
+    .expect("withdraw draft");
+    let forged = sign(&s, &draft).await;
+    put_foreign("w2 a withdrawal by V", backend(dsn), &store, &forged).await;
+    let after = location_readings(&store, &v.pen.iss).await;
+    let f = compare("w2 a withdrawal by V", backend(dsn), &before, &after);
+    finish(f.into_iter().collect());
+}
+
+fn route_draft(pen: &Pen, node: &Person, head: &RowId, seed: u8) -> Draft {
+    use ciris_persist::ask::produce::OccurrenceTransport;
+    let aspects = ["node".to_owned()];
+    occurrence(
+        pen,
+        &Occurrence {
+            kind: OccurrenceKind::SelfRoute,
+            identity_key_id: &node.pen.iss,
+            occurrence_key_id: &node.pen.iss,
+            device_class: "server",
+            asserted_at_ms: 5_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: Some(OccurrenceTransport {
+                reticulum_x25519_pubkey: &[seed; 32],
+                reticulum_ed25519_pubkey: &[seed + 1; 32],
+                app_name: "ciris",
+                aspects: &aspects,
+                transit_xwing_pubkey: None,
+                onion_hop_xwing_pubkey: None,
+            }),
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::Federation,
+        },
+    )
+    .expect("route draft")
+}
+
+async fn route_readings(e: &Engine, node: &str, dest: [u8; 16]) -> Readings {
+    use ciris_persist::ask::route_read::{nodes_at, route_of_node};
+    let dir = e.federation_directory();
+    let dir = dir.as_ref();
+    vec![
+        (
+            "route_of_node",
+            dbg(route_of_node(dir, node, 10_000, None).await),
+        ),
+        ("nodes_at", dbg(nodes_at(dir, dest, 10_000, None).await)),
+    ]
+}
+
+/// A node N with one real route; its destination hash and the route row.
+async fn node_with_route(dsn: &str) -> (Person, Person, RowId, [u8; 16]) {
+    let n = person(dsn).await;
+    let s = person(dsn).await;
+    let store = n.engine.clone();
+    put(&store, &n.record).await;
+    put(&store, &s.record).await;
+    let head = RowId::of_statement(&n.record).unwrap();
+    let route = put(&store, &sign(&n, &route_draft(&n.pen, &n, &head, 7)).await).await;
+    let dir = store.federation_directory();
+    let held = ciris_persist::ask::reads::node_routes(dir.as_ref(), &n.pen.iss)
+        .await
+        .expect("the real route reads");
+    assert_eq!(held.len(), 1, "one real route: {held:?}");
+    let dest = held[0].route.destination_hash;
+    (n, s, route, dest)
+}
+
+/// A `withdraws` of `family` by S under N's `iss`, `sub` = N, naming `target`
+/// as `refs.target`: tried without a head, then with one; the first the door
+/// keeps is the one held. Fails when the door keeps neither.
+#[allow(clippy::too_many_arguments)]
+async fn forge_composer(
+    label: &str,
+    backend: &str,
+    store: &Engine,
+    s: &Person,
+    n: &Person,
+    family: &str,
+    target: &RowId,
+    head: &RowId,
+) {
+    let pen = as_issuer(s, &n.pen.iss);
+    let r = |x: &RowId| ciris_verify_core::edition2::row_ref(&x.0);
+    for with_head in [false, true] {
+        let mut refs = vec![(Value::Text("target".into()), r(target))];
+        if with_head {
+            refs.push((Value::Text("head".into()), r(head)));
+        }
+        let payload = Value::Map(vec![
+            (Value::Text("asserted_at".into()), Value::Uint(6_000)),
+            (Value::Text("author".into()), Value::Text(n.pen.iss.clone())),
+            (Value::Text("refs".into()), Value::Map(refs)),
+        ]);
+        let Ok(draft) = ciris_persist::federation::edition2::emit::draft_row(
+            &pen.kid,
+            &pen.iss,
+            &n.pen.iss,
+            "withdraws",
+            &ciris_verify_core::namespace_match::family_id(family),
+            &payload,
+        ) else {
+            println!("DRAFT [{backend}] {label}: refused (head {with_head})");
+            continue;
+        };
+        let forged = sign(s, &draft).await;
+        let out = store.put_edition2_statement(&forged, None).await;
+        println!("DOOR [{backend}] {label} (head {with_head}): {out:?}");
+        if out.is_ok() {
+            return;
+        }
+    }
+    panic!("{label}: the door kept no variant of the forged row");
+}
+
+/// w3a: a forged route row of the node, under the node's `iss`.
+async fn w3_forged_route_row(dsn: &str) {
+    let (n, s, _route, dest) = node_with_route(dsn).await;
+    let store = n.engine.clone();
+    let before = route_readings(&store, &n.pen.iss, dest).await;
+    println!("BEFORE w3a: {before:?}");
+    let head = RowId::of_statement(&n.record).unwrap();
+    let forged = sign(&s, &route_draft(&as_issuer(&s, &n.pen.iss), &n, &head, 9)).await;
+    put_foreign("w3a a route row by N", backend(dsn), &store, &forged).await;
+    let after = route_readings(&store, &n.pen.iss, dest).await;
+    let f = compare("w3a a route row by N", backend(dsn), &before, &after);
+    finish(f.into_iter().collect());
+}
+
+/// w3b: a forged row naming the node's route row as its `refs.target`.
+async fn w3_forged_row_naming_the_route(dsn: &str) {
+    let (n, s, route, dest) = node_with_route(dsn).await;
+    let store = n.engine.clone();
+    let before = route_readings(&store, &n.pen.iss, dest).await;
+    println!("BEFORE w3b: {before:?}");
+    let head = RowId::of_statement(&n.record).unwrap();
+    forge_composer(
+        "w3b a withdrawal of the route by N",
+        backend(dsn),
+        &store,
+        &s,
+        &n,
+        "identity:occurrence",
+        &route,
+        &head,
+    )
+    .await;
+    let after = route_readings(&store, &n.pen.iss, dest).await;
+    let f = compare(
+        "w3b a withdrawal of the route by N",
+        backend(dsn),
+        &before,
+        &after,
+    );
+    finish(f.into_iter().collect());
+}
+
+/// w4: a forged occurrence revocation whose `sub` is the node.
+async fn w4_forged_revocation(dsn: &str) {
+    let (n, s, route, dest) = node_with_route(dsn).await;
+    let store = n.engine.clone();
+    let before = route_readings(&store, &n.pen.iss, dest).await;
+    println!("BEFORE w4: {before:?}");
+    let head = RowId::of_statement(&n.record).unwrap();
+    forge_composer(
+        "w4 a revocation of N by N",
+        backend(dsn),
+        &store,
+        &s,
+        &n,
+        "identity:occurrence_revocation",
+        &route,
+        &head,
+    )
+    .await;
+    let after = route_readings(&store, &n.pen.iss, dest).await;
+    let f = compare("w4 a revocation of N by N", backend(dsn), &before, &after);
+    finish(f.into_iter().collect());
+}
+
 // ----------------------------------------------------------------- harness
 
 fn big<F, Fut>(f: F)
@@ -1084,3 +1375,14 @@ mod p_relay_carries {
         });
     }
 }
+both!(w1_location_proof_listed_case, w1_location_proof_listed);
+both!(
+    w2_location_proof_withdrawn_case,
+    w2_location_proof_withdrawn
+);
+both!(w3a_forged_route_row, w3_forged_route_row);
+both!(
+    w3b_forged_row_naming_the_route,
+    w3_forged_row_naming_the_route
+);
+both!(w4_forged_revocation_of_the_node, w4_forged_revocation);
