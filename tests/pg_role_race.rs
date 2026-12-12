@@ -7,8 +7,11 @@
 //!
 //! Two witnesses. `eight_connections_create_one_role_at_once` races
 //! `ensure_cluster_role` on a role name unique to the run, so the CREATE path
-//! really runs: WITHOUT the `unique_violation` arm it fails intermittently
-//! (mutation note: delete that arm and rerun it a few times). The eight
+//! really runs. It asserts all eight succeed AND that no racer's CREATE ROLE
+//! raised (`role_create_errors` delta 0): the retry loop would absorb a loser's
+//! error, so success alone proves nothing. Mutation note: without the
+//! `unique_violation` arm a losing racer's CREATE raises and the counter
+//! fails the test (when the race is lost, so rerun a few times). The eight
 //! database test asserts every phase of an UNAPPLIED database ensured the
 //! role, and that a database with V300 applied does not ensure it again.
 
@@ -55,6 +58,7 @@ fn eight_connections_create_one_role_at_once() {
                         return;
                     };
                     let role = format!("race_{}", uuid::Uuid::new_v4().simple());
+                    let errors = ciris_persist::store::postgres::role_create_errors();
                     let mut tasks = Vec::new();
                     for _ in 0..8 {
                         let (base, role) = (base.clone(), role.clone());
@@ -73,6 +77,11 @@ fn eight_connections_create_one_role_at_once() {
                             .expect("a task")
                             .unwrap_or_else(|e| panic!("every racer ensures the role: {e}"));
                     }
+                    assert_eq!(
+                        ciris_persist::store::postgres::role_create_errors() - errors,
+                        0,
+                        "no racer's CREATE ROLE raised: the DO block absorbed the race"
+                    );
                     let (client, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
                         .await
                         .expect("connect");
