@@ -256,8 +256,9 @@ async fn w2(dsn: &str) {
     let dev = person(dsn).await;
     let node = &p.engine;
     put(node, &p.record).await;
-    let (dev_record, by_p, _by_d) = device_parts(&p, &dev).await;
+    let (dev_record, by_p, by_d) = device_parts(&p, &dev).await;
     let occ_row = put(node, &by_p).await;
+    put(node, &by_d).await;
     // The blob's writer is P (its own row sealed it).
     let sha = [77u8; 32];
     let row = RowId::of_statement(&p.record).expect("row id");
@@ -361,37 +362,48 @@ async fn w4(dsn: &str) {
     let dev = person(dsn).await;
     let node = &p.engine;
     put(node, &p.record).await;
-    let (dev_record, by_p, _by_d) = device_parts(&p, &dev).await;
+    let (dev_record, by_p, by_d) = device_parts(&p, &dev).await;
     put(node, &by_p).await;
-    node.set_awaiting_proof_bounds(2, 32 << 20);
-    let base = node.awaiting_proof_len();
-    assert_eq!(base, 0, "PRECONDITION: nothing waits");
-    let dropped = counters().awaiting_proof_dropped;
+    assert_eq!(node.awaiting_proof_len(), 0, "PRECONDITION: nothing waits");
     let mut notes = Vec::new();
     for (i, at) in [5_000u64, 5_001, 5_002].into_iter().enumerate() {
         let (st, set) = note(&dev, &p.pen, &format!("note {i}"), at).await;
         put(node, &st).await;
         notes.push((st, set));
     }
+    // The device's voice of its occurrence is the newest of four.
+    put(node, &by_d).await;
+    assert_eq!(node.awaiting_proof_len(), 4);
+    // Lowering the bound lets the OLDEST go.
+    let dropped = counters().awaiting_proof_dropped;
+    node.set_awaiting_proof_bounds(2, 32 << 20);
     assert_eq!(node.awaiting_proof_len(), 2, "the queue holds two");
     assert_eq!(
         counters().awaiting_proof_dropped,
-        dropped + 1,
-        "the one it let go is counted"
+        dropped + 2,
+        "the two it let go are counted"
     );
     put(node, &dev_record).await;
     assert!(
-        !kept(node, &notes[0].1).await,
-        "the OLDEST was let go: its steps never run"
+        !kept(node, &notes[0].1).await && !kept(node, &notes[1].1).await,
+        "the OLDEST were let go: their steps never run"
     );
-    for (st, set) in &notes[1..] {
-        assert!(is_read(node, st).await);
-        assert!(
-            kept(node, set).await,
-            "the newer two ran when the proof landed"
-        );
-    }
+    assert!(is_read(node, &notes[2].0).await);
+    assert!(
+        kept(node, &notes[2].1).await,
+        "the newest ran when the proof landed"
+    );
     assert_eq!(node.awaiting_proof_len(), 0, "the queue is empty again");
+
+    // A put past the bound lets the oldest go as well.
+    let stranger = person(dsn).await;
+    let dropped = counters().awaiting_proof_dropped;
+    for (i, at) in [6_000u64, 6_001, 6_002].into_iter().enumerate() {
+        let (st, _) = note(&stranger, &p.pen, &format!("forged {i}"), at).await;
+        let _ = node.put_edition2_statement(&st, None).await;
+    }
+    assert_eq!(node.awaiting_proof_len(), 2, "the bound holds on a put");
+    assert_eq!(counters().awaiting_proof_dropped, dropped + 1);
 }
 
 macro_rules! both {
