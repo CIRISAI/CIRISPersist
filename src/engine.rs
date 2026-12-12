@@ -7322,18 +7322,15 @@ impl Engine {
     ) {
         self.run_steps(statement, presenter, steps).await;
         let directory = self.federation_directory();
-        // (a) a row statement whose voice is not proven yet waits.
-        let is_row = crate::federation::edition2::receipts::statement_id_of(statement).zip(
-            crate::federation::edition2::emit::family_of_statement(statement),
-        );
-        if let Some((statement_id, _)) = is_row {
-            if let Ok(false) =
-                crate::ask::admit::voice_is_proven(directory.as_ref(), statement).await
-            {
+        // (a) a row statement whose voice is not proven yet waits. The proof
+        // is the loader's own, memoised: a statement the steps' `load_row`
+        // just proved is a memo hit.
+        if let Ok(decoded) = crate::ask::rows::decode_statement(statement) {
+            if let Ok(false) = Self::voice_proven(directory.as_ref(), &decoded).await {
                 let a = Awaited {
                     seq: 0,
-                    statement_id,
-                    kid: crate::federation::edition2::ingest::statement_kid(statement),
+                    statement_id: decoded.statement_id,
+                    kid: Some(decoded.kid),
                     iss: crate::ask::admit::statement_issuer(statement),
                     statement: statement.to_vec(),
                     presenter: OwnedPresenter::of(presenter),
@@ -7365,10 +7362,15 @@ impl Engine {
             let mut progressed = false;
             let mut still = Vec::new();
             for a in pending {
-                let proven = matches!(
-                    crate::ask::admit::voice_is_proven(directory.as_ref(), &a.statement).await,
-                    Ok(true)
-                );
+                let proven = match crate::ask::rows::decode_statement(&a.statement) {
+                    Ok(decoded) => {
+                        matches!(
+                            Self::voice_proven(directory.as_ref(), &decoded).await,
+                            Ok(true)
+                        )
+                    }
+                    Err(_) => false,
+                };
                 if proven {
                     self.run_steps(&a.statement, a.presenter.borrowed(), a.steps)
                         .await;
@@ -7399,6 +7401,17 @@ impl Engine {
                 q.hold(a, true);
             }
         }
+    }
+
+    /// Whether `voice` is proven, as the loader judges it (the memoised
+    /// proof of the store's generation).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn voice_proven(
+        directory: &dyn crate::federation::FederationDirectory,
+        voice: &crate::federation::edition2::door::AdmittedRow,
+    ) -> Result<bool, crate::federation::Error> {
+        let state = crate::ask::rows::proof_state(directory).await;
+        crate::ask::voice_gate::is_proven(directory, state.as_deref(), voice).await
     }
 
     /// The statements waiting for a proof now (a witness reads it).
