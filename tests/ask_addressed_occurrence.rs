@@ -2168,12 +2168,10 @@ async fn a_waiting_voice_roster_does_not_fail_the_read(dsn: &str) {
     use ciris_persist::ask::owed::OwedAct;
     let w = private_world(dsn).await;
     let nb = person(dsn, "node").await;
-    let c = person(dsn, "user").await;
-    for x in [&nb, &c] {
-        put(&w.store, &x.record).await;
-    }
+    put(&w.store, &nb.record).await;
     bind_node(&w.store, &w.pb, &nb).await;
-    address_to(&w.store, &w.pb, &nb, &c.pen.iss, 2_500).await;
+    // Addressed to this store's own node key, so the door keeps it.
+    address_to(&w.store, &w.pb, &nb, &w.ra.pen.iss, 2_500).await;
     let pb_head = RowId::of_statement(&w.pb.record).unwrap();
     let d1 = person(dsn, "user").await;
     let r1 = device_record(&w.store, &w.pb, &d1).await;
