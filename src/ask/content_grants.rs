@@ -303,7 +303,7 @@ pub const WALK_WRITTEN: &str = "walk";
 pub const OPENED_HERE: &str = "opened";
 
 /// The `at_rest_sha256` of a content grant payload.
-fn content_sha(payload: &Value) -> Option<[u8; 32]> {
+pub(crate) fn content_sha(payload: &Value) -> Option<[u8; 32]> {
     let sha = match payload.get_text("at_rest_sha256") {
         Some(Value::Array(a)) => a.get(1).and_then(Value::as_bytes),
         Some(Value::Bytes(b)) => Some(b.as_slice()),

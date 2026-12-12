@@ -3628,6 +3628,24 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         Ok(got.and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok()))
     }
 
+    async fn disclosure_seal_rows_at(
+        &self,
+        at_rest_sha256: &[u8; 32],
+    ) -> Result<Vec<String>, crate::federation::Error> {
+        let a = at_rest_sha256.to_vec();
+        self.read(move |conn| -> Result<Vec<String>, rusqlite::Error> {
+            let mut stmt = conn.prepare(
+                "SELECT row_id FROM disclosure_seals WHERE at_rest_sha256 = ?1 ORDER BY row_id",
+            )?;
+            let out = stmt
+                .query_map([a], |r| r.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            Ok(out)
+        })
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("disclosure_seal_rows_at: {e}")))
+    }
+
     async fn list_disclosure_seals(
         &self,
     ) -> Result<Vec<([u8; 32], [u8; 32], String)>, crate::federation::Error> {

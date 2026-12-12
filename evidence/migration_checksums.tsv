@@ -52,5 +52,5 @@ sqlite	308	ceg_changes	13931478710688166157
 postgres	308	ceg_changes	10754955282869255319
 sqlite	309	ceg_statements_scan_columns	10389451748565595294
 postgres	309	ceg_statements_scan_columns	2223225854623459878
-sqlite	310	blob_key_grant_row	16749882308777197350
-postgres	310	blob_key_grant_row	16976492105656232289
+sqlite	310	blob_key_grant_row	6222300755241317288
+postgres	310	blob_key_grant_row	17902264461127044207

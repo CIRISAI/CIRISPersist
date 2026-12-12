@@ -1196,67 +1196,6 @@ pub mod orchestrate {
         ))
     }
 
-    /// The decrypt half of [`read_for_viewer`], for a caller that has ALREADY
-    /// authorized the viewer and parsed the envelope (the §11.3 read door).
-    /// Recovers the DEK through persist's self-retention row.
-    ///
-    /// #848 (§13, §17) — the DEK comes from persist's self-retention grant
-    /// where THIS node sealed the blob, and from the VIEWER's own grant —
-    /// opened with this node's content-KEM private halves — where a peer
-    /// did (the owner's other device, I65). The caller authorized the viewer
-    /// on the row already; the viewer's grant is the material, not the
-    /// decision.
-    pub async fn read_for_viewer_sealed<B>(
-        backend: &B,
-        at_rest_sha256: &[u8; 32],
-        viewer_key_id: &str,
-        envelope: &AtRestEnvelope,
-        aad: Option<&[u8]>,
-    ) -> Result<Vec<u8>, BlobError>
-    where
-        B: BlobStorage + Sync,
-    {
-        let dek = recover_blob_dek_for_viewer(backend, at_rest_sha256, viewer_key_id).await?;
-        open(&dek, envelope, aad).map_err(super::open_err(at_rest_sha256, map_at_rest_err))
-    }
-
-    /// #848 — recover a self/family blob's DEK: the self-retention row if
-    /// this node sealed it, else the viewer's own wrap under this node's
-    /// content-KEM identity (a peer sealed it and the grant arrived by
-    /// `KeyGrant`). Authorization is the caller's.
-    pub(crate) async fn recover_blob_dek_for_viewer<B>(
-        backend: &B,
-        at_rest_sha256: &[u8; 32],
-        viewer_key_id: &str,
-    ) -> Result<[u8; DEK_LEN], BlobError>
-    where
-        B: BlobStorage + Sync,
-    {
-        if let Some((_alg, wrapped)) = backend
-            .get_at_rest_grant(at_rest_sha256, PERSIST_SELF_RECIPIENT)
-            .await?
-        {
-            let content_master = backend.load_or_init_content_master().await?;
-            return unwrap_dek_for_persist(&content_master, &wrapped).map_err(map_at_rest_err);
-        }
-        let Some((_alg, wrapped)) = backend
-            .get_at_rest_grant(at_rest_sha256, viewer_key_id)
-            .await?
-        else {
-            return Err(BlobError::NotGranted {
-                sha256_hex: hex::encode(at_rest_sha256),
-                viewer_key_id: viewer_key_id.to_owned(),
-            });
-        };
-        let private = backend.load_content_kem_private_halves().await?;
-        unwrap_dek_v2_json(&private, &wrapped).map_err(|e| {
-            BlobError::Backend(format!(
-                "at-rest blob {}: no persist self-retention grant, and the wrap addressed to                  {viewer_key_id:?} does not open with this node's content-KEM identity — that                  occurrence's private half lives on another device ({e})",
-                hex::encode(at_rest_sha256)
-            ))
-        })
-    }
-
     /// The viewer's grant on `at_rest_sha256`, where its slot is FILLED: it
     /// names the concluding grant row it came from, was written by this
     /// node's own walk, or a concluding row of the same wrap is held (the

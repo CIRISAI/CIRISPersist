@@ -25,8 +25,9 @@
 //!
 //! A third leg reads the SIGNER (CC 3.1.3 `key_grant`, "sealer-only"; CC
 //! 4.4.3.16, "only the minter grants its own epochs"): a proven voice (a key)
-//! of the row must speak for the content's or stream's `owner`, or be the epoch's
-//! `minter` seated at the row's heads. A row that fails it is
+//! of the row must speak for the content's WRITER (the author of the row that
+//! sealed its address; where none is held the reading waits), or for the
+//! stream's `owner`, or be the epoch's `minter` seated at the row's heads. A row that fails it is
 //! `key_grant_signer_not_sealer`: held, concluding nothing.
 //!
 //! Grants in the earlier shape (no `recipient_key`) are not read
@@ -45,6 +46,7 @@ use crate::present::k5::seat::{self as kseat, Obj};
 use crate::present::k5::Wait;
 use crate::present::kind::text_of;
 use crate::present::{Key, PRow};
+use ciris_verify_core::cde::Value;
 
 /// The void token of a grant whose `sub` is not a seated voice.
 pub const KEY_GRANT_RECIPIENT_NOT_SEAT: &str = "key_grant_recipient_not_seat";
@@ -75,6 +77,14 @@ pub enum GrantReading {
     /// voices do not speak for its sealer (the owner of the content or stream;
     /// the epoch's minter, seated at the row): concludes nothing.
     NotSealer,
+    /// A content grant whose sealed blob has no sealing row held here: the
+    /// reading WAITS on the content (the sealer is the writer of the row that
+    /// sealed `at_rest_sha256`, CC 4.4.3.16). It concludes nothing, projects
+    /// nothing, and is read again when the sealing row lands.
+    AwaitsContent {
+        /// The `at_rest_sha256` the grant is of.
+        address: [u8; 32],
+    },
     /// A grant of the earlier shape (no `recipient_key`): not read.
     EarlierShape,
     /// Not a held key-grant row.
@@ -184,7 +194,9 @@ where
         return Ok(Core::of(GrantReading::EarlierShape));
     };
     let epoch_axis = dimension == "key_grant:epoch:v1";
-    let owner_axis = dimension == "key_grant:content:v1" || dimension == "key_grant:stream:v1";
+    let content_axis = dimension == "key_grant:content:v1";
+    let stream_axis = dimension == "key_grant:stream:v1";
+    let owner_axis = content_axis || stream_axis;
     let voice = p.sub.clone();
     let (key_ok, sealer, author_is_sub) = match text_of(payload, "cohort_scope") {
         // At `self` the one voice is the person whose content or stream it is.
@@ -197,8 +209,11 @@ where
             let mut claims = vec![(key.clone(), voice.clone())];
             claims.extend(proven_keys(p).map(|k| (k.clone(), voice.clone())));
             let said = seats::keys_of_voices_at_row(dir, &claims, &p.id).await?;
-            let sealer = owner_axis && said.iter().skip(1).any(|b| *b);
-            (said[0], sealer, sealer)
+            let signed = said.iter().skip(1).any(|b| *b);
+            // The stream axis reads the signer as a key of the owner the row
+            // names; the content axis reads it against the blob's writer
+            // below ([`content_sealer`]).
+            (said[0], stream_axis && signed, owner_axis && signed)
         }
         Some(_) => {
             let group = text_of(payload, "community_id").or_else(|| text_of(payload, "family_id"));
@@ -221,11 +236,8 @@ where
                 Some((true, in_room_sealer, author_is_sub, member_signed)) => {
                     let sealer = if epoch_axis {
                         in_room_sealer
-                    } else if owner_axis {
+                    } else if stream_axis {
                         match text_of(payload, "owner") {
-                            // The room's own content (the family's grants a
-                            // node writes name the family as `owner`): its
-                            // sealer is a seated member.
                             Some(owner) if Some(owner) == group => member_signed,
                             Some(owner) => {
                                 let owner = owner.to_owned();
@@ -247,6 +259,18 @@ where
         }
         None => return Ok(Core::of(GrantReading::NotSeat)),
     };
+    if key_ok && content_axis {
+        match content_sealer(dir, p, payload).await? {
+            Owned::Writer => {}
+            Owned::Not => {
+                return Ok(Core::of(GrantReading::NotSealer));
+            }
+            Owned::Awaits(address) => {
+                return Ok(Core::of(GrantReading::AwaitsContent { address }));
+            }
+        }
+    }
+    let sealer = sealer || (key_ok && content_axis);
     let reading = if !key_ok {
         GrantReading::KeyNotOfVoice
     } else if !sealer {
@@ -257,6 +281,89 @@ where
     Ok(Core {
         reading,
         author_is_sub,
+    })
+}
+
+/// The content leg's answer.
+enum Owned {
+    /// A proven key of the row is a key of the blob's writer.
+    Writer,
+    /// It is not: concludes nothing.
+    Not,
+    /// No sealing row is held for the address: wait on the content.
+    Awaits([u8; 32]),
+}
+
+/// **The sealer of a content grant is the blob's writer** (CC 4.4.3.16 /
+/// 4.4.5): the identity that authored the row that sealed `at_rest_sha256`
+/// (`disclosure_seals`, one indexed read). The grant's `owner` is a claim and
+/// binds nothing alone: it must equal that writer or the cohort id the sealing
+/// row is placed in, AND a proven key of the grant row must be a key of the
+/// writer at the grant row (any of the writer's devices; another seated member
+/// is not). Several sealing rows for one address (different authors) conclude
+/// for a signer who authored any one of them. None held: wait.
+async fn content_sealer<D>(dir: &D, p: &PRow, payload: &Value) -> Result<Owned, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(address) = super::content_grants::content_sha(payload) else {
+        return Ok(Owned::Not);
+    };
+    let Some(owner) = text_of(payload, "owner") else {
+        return Ok(Owned::Not);
+    };
+    let sealing = dir.disclosure_seal_rows_at(&address).await?;
+    if sealing.is_empty() {
+        return Ok(Owned::Awaits(address));
+    }
+    let mut lacks = Vec::new();
+    let mut claims: Vec<(Key, Key)> = Vec::new();
+    for hex_id in sealing {
+        let Some(id) = hex::decode(&hex_id)
+            .ok()
+            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+            .map(RowId)
+        else {
+            continue;
+        };
+        let sealed = match rows::load_row(dir, &id).await? {
+            Loaded::Row(r) => r,
+            _ => {
+                lacks.push(id);
+                continue;
+            }
+        };
+        // The writer: the person the sealing row's signer belongs to; a key
+        // of no person (an agent, a node) is its own identity.
+        let writer = seats::person_of_key(dir, &sealed.signer)
+            .await?
+            .unwrap_or_else(|| sealed.signer.clone());
+        let placed = sealed
+            .payload
+            .as_ref()
+            .filter(|x| text_of(x, "cohort_scope") == Some("family"))
+            .and_then(|x| text_of(x, "family_id"));
+        if owner == writer || Some(owner) == placed {
+            claims.extend(proven_keys(p).map(|k| (k.clone(), writer.clone())));
+        }
+    }
+    if claims.is_empty() {
+        // Every sealing row that was held names another owner; a sealing row
+        // not yet held might name this one.
+        return if lacks.is_empty() {
+            Ok(Owned::Not)
+        } else {
+            Err(AskError::Waiting {
+                lacks,
+                not_presentable: Vec::new(),
+            })
+        };
+    }
+    let said = seats::keys_of_voices_at_row(dir, &claims, &p.id).await?;
+    Ok(if said.into_iter().any(|b| b) {
+        Owned::Writer
+    } else {
+        Owned::Not
     })
 }
 

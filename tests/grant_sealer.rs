@@ -86,6 +86,20 @@ async fn put(e: &Engine, st: &[u8]) -> RowId {
     RowId::of_statement(st).expect("row id")
 }
 
+/// Record that `writer`'s own row (its key record) sealed the blob at `sha`:
+/// the sealer of a content grant is the blob's writer.
+async fn seal(e: &Engine, writer: &Person, sha: &[u8; 32]) {
+    let row = RowId::of_statement(&writer.record).expect("row id");
+    let mut h = sha2::Sha256::new();
+    h.update(sha);
+    h.update(row.hex().as_bytes());
+    let digest: [u8; 32] = h.finalize().into();
+    e.federation_directory()
+        .put_disclosure_seal(&digest, sha, &row.hex(), "self-wrap", "self")
+        .await
+        .expect("seal");
+}
+
 /// The wrap a store holds for `(sha, key)`, as the table has it.
 async fn slot(e: &Engine, sha: &[u8; 32], key: &str) -> Option<(String, String)> {
     use ciris_persist::federation::BlobStorage;
@@ -252,6 +266,7 @@ async fn content_self(dsn: &str) {
     // (1) The stranger's well-formed grant, naming the owner, BEFORE the
     // owner's: held, concluding nothing, and it takes no slot.
     let sha = [9u8; 32];
+    seal(store, &p, &sha).await;
     let junk = content_grant(&s, &s.pen, &to, &p.pen.iss, sha, b"junk wrap", 3_000).await;
     let junk_id = put(store, &junk).await;
     assert_eq!(
@@ -282,6 +297,7 @@ async fn content_self(dsn: &str) {
     // (1b) A wrap that reached the slot BEFORE the sealer's (a node that
     // projected it on 62.7.0) does not block the sealer's.
     let sha2 = [10u8; 32];
+    seal(store, &p, &sha2).await;
     occupy(store, &sha2, &dev.pen.iss, "pre-existing junk").await;
     let own2 = content_grant(&p, &p.pen, &to, &p.pen.iss, sha2, b"owner wrap 2", 3_002).await;
     put(store, &own2).await;
@@ -293,6 +309,7 @@ async fn content_self(dsn: &str) {
 
     // (2) A row under the owner's `iss` signed by a key that is not the
     // owner's: refused at the door, or held concluding nothing.
+    seal(store, &p, &[11u8; 32]).await;
     let spoof = Pen {
         kid: s.pen.kid,
         iss: p.pen.iss.clone(),
@@ -309,6 +326,134 @@ async fn content_self(dsn: &str) {
             );
             assert_eq!(slot(store, &[11u8; 32], &dev.pen.iss).await, None);
         }
+    }
+}
+
+/// The sealer is the blob's WRITER, read off the row that sealed it
+/// (CC 4.4.3.16), never off the grant's own `owner` claim.
+async fn content_owner_binding(dsn: &str) {
+    let p = person(dsn).await;
+    let s = person(dsn).await;
+    let x = person(dsn).await;
+    let store = &p.engine;
+    for q in [&p, &s, &x] {
+        put(store, &q.record).await;
+    }
+    let dir = store.federation_directory();
+    let mut rosters = std::collections::BTreeMap::new();
+    for q in [&p, &s, &x] {
+        let heads = devices_of(dir.as_ref(), &q.pen.iss, false)
+            .await
+            .expect("devices")
+            .iter()
+            .find(|d| d.key == q.pen.iss)
+            .expect("the genesis key is live")
+            .roster_heads
+            .clone();
+        rosters.insert(q.pen.iss.clone(), heads);
+    }
+    fn own<'a>(
+        q: &'a Person,
+        rosters: &'a std::collections::BTreeMap<String, Vec<RowId>>,
+    ) -> GrantTo<'a> {
+        GrantTo {
+            voice: &q.pen.iss,
+            key: &q.pen.iss,
+            roster: &rosters[&q.pen.iss],
+        }
+    }
+
+    // (1) Someone else's blob: p wrote it; s grants it to s's own key naming
+    // itself as owner. s is a seated voice of its own self scope, but not the
+    // blob's writer.
+    let sha = [30u8; 32];
+    seal(store, &p, &sha).await;
+    let st = content_grant(
+        &s,
+        &s.pen,
+        &own(&s, &rosters),
+        &s.pen.iss,
+        sha,
+        b"s takes it",
+        3_000,
+    )
+    .await;
+    let id = put(store, &st).await;
+    assert_eq!(
+        grant_reading(dir.as_ref(), &id).await.expect("reading"),
+        GrantReading::NotSealer,
+        "owner = the signer, for a blob someone else wrote"
+    );
+    assert_eq!(slot(store, &sha, &s.pen.iss).await, None, "nothing taken");
+    // p's own grant of its own blob concludes.
+    let st = content_grant(
+        &p,
+        &p.pen,
+        &own(&p, &rosters),
+        &p.pen.iss,
+        sha,
+        b"p's own",
+        3_001,
+    )
+    .await;
+    let id = put(store, &st).await;
+    assert_eq!(
+        grant_reading(dir.as_ref(), &id).await.expect("reading"),
+        GrantReading::Concludes {
+            voice: p.pen.iss.clone(),
+            key: p.pen.iss.clone()
+        }
+    );
+
+    // (2) A grant that arrives BEFORE its blob's sealing row waits on the
+    // content, projects nothing, and concludes once the row lands.
+    let sha = [31u8; 32];
+    let st = content_grant(
+        &p,
+        &p.pen,
+        &own(&p, &rosters),
+        &p.pen.iss,
+        sha,
+        b"early",
+        3_002,
+    )
+    .await;
+    let id = put(store, &st).await;
+    assert_eq!(
+        grant_reading(dir.as_ref(), &id).await.expect("reading"),
+        GrantReading::AwaitsContent { address: sha },
+        "no sealing row held: the reading waits on the content"
+    );
+    assert_eq!(slot(store, &sha, &p.pen.iss).await, None);
+    seal(store, &p, &sha).await;
+    assert_eq!(
+        grant_reading(dir.as_ref(), &id).await.expect("reading"),
+        GrantReading::Concludes {
+            voice: p.pen.iss.clone(),
+            key: p.pen.iss.clone()
+        },
+        "the sealing row landed"
+    );
+
+    // (3) Two sealing rows for one address, different authors: a signer who
+    // authored one concludes; a third party does not.
+    let sha = [32u8; 32];
+    seal(store, &p, &sha).await;
+    seal(store, &s, &sha).await;
+    for (who, want) in [(&p, true), (&s, true), (&x, false)] {
+        let st = content_grant(
+            who,
+            &who.pen,
+            &own(who, &rosters),
+            &who.pen.iss,
+            sha,
+            b"two",
+            3_003,
+        )
+        .await;
+        let id = put(store, &st).await;
+        let r = grant_reading(dir.as_ref(), &id).await.expect("reading");
+        assert_eq!(matches!(r, GrantReading::Concludes { .. }), want, "{r:?}");
     }
 }
 
@@ -335,6 +480,7 @@ async fn device_signed_then_revoked(dsn: &str) {
         key: &p.pen.iss,
         roster: &roster,
     };
+    seal(store, &p, &[12u8; 32]).await;
     let st = content_grant(
         &dev,
         &dev.pen,
@@ -493,6 +639,7 @@ async fn slot_provenance(dsn: &str) {
     // stands behind it, so the slot is not filled (the walk would replace it,
     // a read would serve nothing).
     let sha = [20u8; 32];
+    seal(store, &p, &sha).await;
     occupy(store, &sha, key, "pre-fix junk").await;
     assert_eq!(sealed(store, voice, &sha, key).await, None);
     let st = content_grant(&p, &p.pen, &to, voice, sha, b"owner wrap", 3_000).await;
@@ -511,6 +658,7 @@ async fn slot_provenance(dsn: &str) {
     // (b) a legitimate pre-column slot whose sealer row is held: stamped on
     // the first touch, filled, and no row is written.
     let sha2 = [21u8; 32];
+    seal(store, &p, &sha2).await;
     let st2 = content_grant(&p, &p.pen, &to, voice, sha2, b"owner wrap two", 3_001).await;
     let id2 = put(store, &st2).await;
     unprovenanced(store, &sha2, key, "owner wrap two").await;
@@ -542,6 +690,7 @@ async fn slot_provenance(dsn: &str) {
     // behind: `NotGranted` for the junk, and past the gate (`NotHeld`, the
     // bytes are not here) once the owner's row has taken the slot.
     let sha3 = [22u8; 32];
+    seal(store, &p, &sha3).await;
     occupy(store, &sha3, key, "pre-fix junk").await;
     assert!(
         matches!(
@@ -1101,5 +1250,6 @@ both!(
     device_signed_then_revoked
 );
 both!(a_slots_provenance, slot_provenance);
+both!(content_owner_is_the_blobs_writer, content_owner_binding);
 both!(epoch_in_a_public_room, epoch_public);
 both!(epoch_in_a_private_room, epoch_private);
