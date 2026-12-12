@@ -87,6 +87,19 @@ pub(crate) const EDITION_TWO_ADDITIONS: &[&str] = &[
 #[cfg_attr(not(test), allow(dead_code))] // the witnesses read it
 pub(crate) const EDITION_TWO_FUNCTIONS: &[&str] = &["ceg_generation_bump"];
 
+/// The columns a migration AFTER the baseline adds to an edition-1 table:
+/// `(table, column, the column's SQLite DDL as ALTER appends it)`. The I1950
+/// catalog leaves each out of the baseline's side (edition 1's schema is what
+/// V300 builds; a later migration's column is not V300's). Added in v62.8.0
+/// with V310's `grant_row`: a migration that adds a column to an edition-1
+/// table lists it here, or the witness reads it as a column V300 invented.
+#[cfg_attr(not(test), allow(dead_code))] // the witnesses read it
+pub(crate) const LATER_COLUMNS: &[(&str, &str, &str)] = &[(
+    "federation_blob_key_grants",
+    "grant_row",
+    ", grant_row TEXT",
+)];
+
 /// The columns edition 2 adds to edition 1's `federation_keys`: the
 /// projection of a verified edition-2 key:record (slice E2a) keeps every FK to
 /// `federation_keys` valid. `edition` (1 or 2), `record_row_id` and `kid` (32
@@ -344,6 +357,15 @@ pub(crate) mod catalog {
             }
             if ty == "table" {
                 tables.push(name.clone());
+            }
+            // A column a later migration appended is not the baseline's.
+            let mut sql = sql;
+            if ty == "table" {
+                for (t, _, ddl) in super::LATER_COLUMNS {
+                    if *t == tbl {
+                        sql = sql.map(|s| s.replacen(ddl, "", 1));
+                    }
+                }
             }
             out.push(format!(
                 "object\t{ty}\t{name}\t{tbl}\t{}",
@@ -964,6 +986,18 @@ mod tests {
             "I1950: the halt latch column is there"
         );
         let all: Vec<String> = all.into_iter().filter(|l| !latch(l)).collect();
+        // A column a migration after the baseline adds to an edition-1 table.
+        let later = |l: &String| {
+            super::LATER_COLUMNS.iter().any(|(t, col, _)| {
+                l.starts_with(&format!("col\tcirislens.{t}\t")) && l.split('\t').nth(3) == Some(col)
+            })
+        };
+        assert_eq!(
+            all.iter().filter(|l| later(l)).count(),
+            super::LATER_COLUMNS.len(),
+            "I1950: each later column is there"
+        );
+        let all: Vec<String> = all.into_iter().filter(|l| !later(l)).collect();
         // v62.0.0 (PRE4-V300-a) — the four typed membership tables'
         // `record_row_id` column and its named check, and the two revocation
         // tables' `leaf` column and its named check: edition 2's.
