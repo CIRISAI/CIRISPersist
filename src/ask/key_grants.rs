@@ -497,7 +497,9 @@ pub async fn concluded_grants_to<D>(dir: &D, voice: &Key) -> Result<Vec<(RowId, 
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(concluded_grants_to_waiting(dir, voice).await?.held)
+    Ok(concluded_grants_to_waiting(dir, voice, HOLDER_MAY_FORWARD)
+        .await?
+        .held)
 }
 
 /// What [`concluded_grants_to_waiting`] found (v62.8.0).
@@ -553,7 +555,11 @@ pub fn is_storage_failure(e: &AskError) -> bool {
 ///
 /// # Errors
 /// A row read, or a storage failure.
-pub async fn concluded_grants_to_waiting<D>(dir: &D, voice: &Key) -> Result<GrantsHeld, AskError>
+pub async fn concluded_grants_to_waiting<D>(
+    dir: &D,
+    voice: &Key,
+    forward: bool,
+) -> Result<GrantsHeld, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -565,7 +571,7 @@ where
         let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
             continue;
         };
-        match grant_reading_of(dir, &p).await {
+        match reading_with(dir, &p, forward).await {
             Ok(GrantReading::Concludes { key, .. }) => out.held.push((id, key)),
             Ok(_) => {}
             Err(AskError::Waiting {
@@ -609,7 +615,7 @@ where
         return Ok(Vec::new());
     };
     let wrap = seats::concluded_room(dir, &gid).await?.wrap_to();
-    let r = unreached_among(dir, community, minter, epoch, wrap).await?;
+    let r = unreached_among(dir, community, minter, epoch, wrap, HOLDER_MAY_FORWARD).await?;
     // The earlier answer: a grant that waits reached nothing yet.
     let mut all = r.unreached;
     all.extend(r.pending);
@@ -643,6 +649,7 @@ pub async fn unreached_among<D>(
     minter: &Key,
     epoch: u64,
     wrap: Vec<seats::WrapTo>,
+    forward: bool,
 ) -> Result<MintReading, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -684,7 +691,7 @@ where
         // for), so its key stays owed until the row concludes: owed, never
         // hidden.
         let minter_signed = p.voices.iter().any(|v| v.key == *minter);
-        match grant_reading_of(dir, &p).await {
+        match reading_with(dir, &p, forward).await {
             Ok(GrantReading::Concludes { key, .. }) => {
                 reached.insert(key);
             }
