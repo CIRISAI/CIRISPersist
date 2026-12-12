@@ -400,11 +400,15 @@ where
     Ok((loaded, !partial))
 }
 
-/// v62.8.0 -- of `ids`, those whose row is not [`Loaded::Unproven`].
+/// v62.8.0 -- of `ids`, those that are a row yet: not [`Loaded::Unproven`] and
+/// not held only as a voice whose author has stated nothing here
+/// ([`crate::present::PresentError::NoAuthorStatement`]).
 ///
 /// A reader that collects row ids by a SELECTOR (a scan by family, an index
-/// by `sub`, the rows naming X) must not hand a row no held statement of
-/// which is proven to the seat lane: it is no voice, is no part of the
+/// by `sub`, the rows naming X) must not hand the seat lane a row no
+/// statement proves, nor a proven voice whose author has said nothing (a key
+/// with a record of its own can sign a row naming a victim's row with the
+/// payload `author` set to someone else): it is no row yet, is no part of the
 /// reading, and does not make it wait. An id the CALLER passed by id still
 /// waits on it, so a caller keeps its own ids out of this filter. Loads are
 /// kept per generation, so this is cheap.
@@ -420,7 +424,15 @@ where
 {
     let mut kept = Vec::new();
     for id in ids {
-        if !matches!(load_row(dir, &id).await?, Loaded::Unproven { .. }) {
+        let no_row_yet = matches!(
+            load_row(dir, &id).await?,
+            Loaded::Unproven { .. }
+                | Loaded::NotPresentable {
+                    error: crate::present::PresentError::NoAuthorStatement,
+                    ..
+                }
+        );
+        if !no_row_yet {
             kept.push(id);
         }
     }
@@ -1449,11 +1461,26 @@ impl Scan {
             // answer no more. The head was read BEFORE the rows are.
             base.rows.mark(&changed, head.seq);
             base.heads.mark(&changed, head.seq);
-            // v62.8.0 — a verdict on an occurrence stands until a row of a
-            // build family is admitted (or the occurrence itself changed).
+            // v62.8.0 — a verdict stands until a row that can change it is
+            // admitted: a build row, or a row that can change WHICH
+            // STATEMENTS ARE PROVEN (a `key:record` or an `identity:occurrence`
+            // makes a key a key of its identity; an owner binding is what a
+            // `standing` refusal depended on). A verdict is computed from
+            // proven rows only, so one taken while a statement read unproven
+            // would otherwise stay stale for the life of the process.
             if !base.verdicts.is_empty() {
                 let heads = dir.edition2_row_heads(&changed).await?;
-                if heads.values().any(|h| is_build_family(&h.family)) {
+                let (record, occurrence, ownership) = (
+                    family_id("key:record"),
+                    family_id("identity:occurrence"),
+                    family_id(crate::ask::audience::OWNERSHIP_PREFIX),
+                );
+                if heads.values().any(|h| {
+                    is_build_family(&h.family)
+                        || h.family == record
+                        || h.family == occurrence
+                        || h.family == ownership
+                }) {
                     base.verdicts.clear(head.seq);
                 }
             }
