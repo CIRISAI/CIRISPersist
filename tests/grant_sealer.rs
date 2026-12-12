@@ -25,12 +25,12 @@ use ciris_persist::ask::key_grants::{
 };
 use ciris_persist::ask::produce::{
     accept_invitation, counted_widening, forward_grant, found_room, further_voice, key_grant,
-    key_record, occurrence, propose_member, revoke_key, BindingScope, Change, Founder, Founding,
-    GrantAt, GrantAxis, GrantPlacement, GrantTo, GroupKind, KeyRecord, KeyRevocation, Occurrence,
-    OccurrenceKind, Pen, Proposal, RoomKeyFacts, RoomVoice,
+    key_grant_signed, key_record, occurrence, propose_member, revoke_key, BindingScope, Change,
+    Founder, Founding, GrantAt, GrantAxis, GrantPlacement, GrantTo, GroupKind, KeyRecord,
+    KeyRevocation, Occurrence, OccurrenceKind, Pen, Proposal, RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::ask::rows::{load_row, Loaded};
-use ciris_persist::ask::seats::{devices_of, group_id32, roster_heads, wrap_set_to};
+use ciris_persist::ask::seats::{devices_of, group_id32, person_of_key, roster_heads, wrap_set_to};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -763,6 +763,21 @@ impl Env<'_> {
                 voice: &v.0,
             },
         };
+        // The signer's own voice roster heads, cited so a key added after the
+        // room was founded is seated in the row's past.
+        let signer_roster = match person_of_key(dir.as_ref(), &by.pen.iss)
+            .await
+            .expect("person")
+        {
+            Some(person) => devices_of(dir.as_ref(), &person, false)
+                .await
+                .expect("devices")
+                .into_iter()
+                .find(|d| d.key == by.pen.iss)
+                .map(|d| d.roster_heads)
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
         let wrap = format!("wrap {epoch} to {key} by {} {tag}", by.pen.iss);
         let axis = GrantAxis::Epoch {
             community: &self.group,
@@ -770,8 +785,9 @@ impl Env<'_> {
             epoch,
         };
         let d = match entitling {
-            None => key_grant(
+            None => key_grant_signed(
                 &by.pen,
+                &signer_roster,
                 &e.grant_to(),
                 &axis,
                 &placement,
@@ -781,6 +797,7 @@ impl Env<'_> {
             ),
             Some(en) => forward_grant(
                 &by.pen,
+                &signer_roster,
                 &e.grant_to(),
                 en,
                 &axis,
@@ -1036,6 +1053,26 @@ async fn epoch_public(dsn: &str) {
             key: b.pen.iss.clone()
         },
         "the minter's added device signs the minter's grant"
+    );
+    // The holder's forward signed by B's added device, standing on that grant.
+    let fwd = env
+        .row(
+            &dev,
+            &None,
+            &dev.pen.iss,
+            2,
+            Some(&by_second),
+            "forward by B's device",
+        )
+        .await;
+    assert_eq!(read(store, &fwd, false).await, GrantReading::NotSealer);
+    assert_eq!(
+        read(store, &fwd, true).await,
+        GrantReading::Concludes {
+            voice: b.pen.iss.clone(),
+            key: dev.pen.iss.clone()
+        },
+        "a forward signed by the holder's added device"
     );
 }
 

@@ -220,6 +220,12 @@ where
             let Some(gid) = group.and_then(seats::group_id32) else {
                 return Ok(Core::of(GrantReading::NotSeat));
             };
+            // The epoch's mint identity, its `unreached` index and the holder
+            // arm all read `community`; the room read here comes from the
+            // placement. They must be one id, or the row concludes nothing.
+            if epoch_axis && text_of(payload, "community") != group {
+                return Ok(Core::of(GrantReading::NotSealer));
+            }
             let mint_minter = text_of(payload, "minter").map(str::to_owned);
             match room_reading(
                 dir,
@@ -429,16 +435,10 @@ where
 
 /// **The holder's forward** (gated by [`HOLDER_MAY_FORWARD`], called only for
 /// an epoch row that passed the seat and key legs and whose proven voice
-/// speaks for its `sub`): the author's voice holds a grant of the same mint
-/// `(community, minter, epoch)` IN THE FORWARD'S OWN CAUSAL PAST
-/// ([`rows::past`]; the row cites it, so what the node happens to hold, or
-/// when it arrived, decides nothing). The held grant is to the author's voice
-/// (`sub`) and concludes by the MINTER's arm ([`core_reading`]).
-///
-/// A chain needs no walk and no bound: a forward in the past is entitled by a
-/// grant in ITS past, and the past is transitive, so the minter's grant is in
-/// the past of every forward of the chain. A row is never in its own past, so
-/// the read ends.
+/// speaks for its `sub`): the forward CITES (`refs.also.cites`) a grant of the
+/// same mint `(community, minter, epoch)` to the author's voice (`sub`) that
+/// concludes by the MINTER's arm ([`core_reading`]), directly or through the
+/// cites of an entitled forward. Nothing the node merely holds entitles.
 async fn holder_forwards<D>(dir: &D, p: &PRow) -> Result<bool, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -455,34 +455,84 @@ where
             && text_of(q, "minter") == text_of(payload, "minter")
             && q.get_text("epoch") == payload.get_text("epoch")
     };
-    let past = rows::past(dir, &std::collections::BTreeSet::from([p.id])).await?;
-    for id in past {
-        if id == p.id {
-            continue;
+    // Only the rows the forward ITSELF cites are read (never the whole past:
+    // a cite is the author's statement of what entitles it, and the read costs
+    // the cites, not the history). A cited row is entitling when it is of the
+    // same mint, to the author's voice, and concludes by the minter's arm, or
+    // is itself a forward entitled the same way (its own cites are followed).
+    // A visited set ends cycles; past `FORWARD_DEPTH` hops the reading waits.
+    let mut seen: std::collections::BTreeSet<RowId> = std::collections::BTreeSet::from([p.id]);
+    let mut level: Vec<PRow> = vec![p.clone()];
+    for _ in 0..FORWARD_DEPTH {
+        let mut next: Vec<PRow> = Vec::new();
+        for row in &level {
+            for n in row.refs.iter().filter(|n| n.role == "also:cites") {
+                if !seen.insert(n.row) {
+                    continue;
+                }
+                let Loaded::Row(held) = rows::load_row(dir, &n.row).await? else {
+                    continue;
+                };
+                if held.sub != p.sub || !held.payload.as_ref().is_some_and(&same_mint) {
+                    continue;
+                }
+                match core_reading(dir, &held).await {
+                    Ok(Core {
+                        reading: GrantReading::Concludes { .. },
+                        ..
+                    }) => return Ok(true),
+                    Ok(Core {
+                        reading: GrantReading::NotSealer,
+                        author_is_sub: true,
+                    }) => next.push(*held),
+                    Ok(_) | Err(AskError::Waiting { .. }) => {}
+                    Err(e) => return Err(e),
+                }
+            }
         }
-        let Loaded::Row(held) = rows::load_row(dir, &id).await? else {
-            continue;
-        };
-        if held.sub != p.sub || !held.payload.as_ref().is_some_and(&same_mint) {
-            continue;
+        if next.is_empty() {
+            return Ok(false);
         }
-        match core_reading(dir, &held).await {
-            Ok(Core {
-                reading: GrantReading::Concludes { .. },
-                ..
-            }) => return Ok(true),
-            Ok(_) | Err(AskError::Waiting { .. }) => {}
-            Err(e) => return Err(e),
-        }
+        level = next;
     }
-    Ok(false)
+    Err(AskError::Waiting {
+        lacks: Vec::new(),
+        not_presentable: Vec::new(),
+    })
 }
+
+/// How many forwards deep the holder's arm follows cites before it waits.
+const FORWARD_DEPTH: usize = 8;
 
 /// The `key_grant:{axis}` family id, as rows are stored under it.
 pub(crate) fn grant_family() -> Option<&'static str> {
     static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     F.get_or_init(|| crate::federation::edition2::emit::family_of_dimension("key_grant:epoch:v1"))
         .as_deref()
+}
+
+static UNREADABLE_GRANT_ROWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many held grant rows a walk ([`concluded_grants_to`], [`unreached`])
+/// has skipped in this process because their reading failed other than by
+/// waiting (a room with rival founders, an undecidable fold): one such row
+/// concludes nothing and must not fail the walk for every other row.
+#[must_use]
+pub fn unreadable_grant_rows() -> u64 {
+    UNREADABLE_GRANT_ROWS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A walk's answer to a row whose reading failed: only a failed directory
+/// read fails the walk; any other failure concludes nothing for that row,
+/// is counted, and the walk continues.
+fn skip_unreadable(e: AskError) -> Result<(), AskError> {
+    match e {
+        AskError::Directory(_) | AskError::Gather(_) => Err(e),
+        _ => {
+            UNREADABLE_GRANT_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+    }
 }
 
 /// **The grants to `voice` that conclude** (CC rc23 3.3.2): every held
@@ -492,7 +542,8 @@ pub(crate) fn grant_family() -> Option<&'static str> {
 /// A row whose reading waits is left out (it is not yet a grant).
 ///
 /// # Errors
-/// A row read, or a reading that fails other than by waiting.
+/// A directory or row read. A row whose reading fails other than by waiting
+/// is skipped and counted ([`unreadable_grant_rows`]).
 pub async fn concluded_grants_to<D>(dir: &D, voice: &Key) -> Result<Vec<(RowId, Key)>, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -508,7 +559,7 @@ where
         match grant_reading_of(dir, &p).await {
             Ok(GrantReading::Concludes { key, .. }) => out.push((id, key)),
             Ok(_) | Err(AskError::Waiting { .. }) => {}
-            Err(e) => return Err(e),
+            Err(e) => skip_unreadable(e)?,
         }
     }
     Ok(out)
@@ -562,7 +613,7 @@ where
                 reached.insert(key);
             }
             Ok(_) | Err(AskError::Waiting { .. }) => {}
-            Err(e) => return Err(e),
+            Err(e) => skip_unreadable(e)?,
         }
     }
     Ok(wrap

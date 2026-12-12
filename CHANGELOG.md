@@ -33,6 +33,19 @@ which 62.7.0 concluded, now concludes nothing.
   heads the row names. The door still admits the row; the reading concludes nothing. The
   leg reads the fold `grant_reading_of` already runs and adds no second one
   on the room axes (one batched fold at `self`).
+- **A signer that is not its voice's first key (`produce::key_grant_signed`).**
+  A grant is read in its own causal past, and `key_grant` cited only the
+  RECIPIENT's roster heads, so a grant signed by an added device or a second
+  room key did not conclude. `key_grant_signed(pen, signer_roster, ..)` also
+  cites the heads of the signer's own voice roster; `key_grant` is
+  `key_grant_signed` with none, and `forward_grant` takes the signer roster.
+  The node's own content-grant emitter cites its voice's heads where the
+  node is a device of a person, and nothing where it is its own identity.
+  An epoch grant now concludes only where its `community` is the id of the
+  room it is placed at. The two walks (`concluded_grants_to`, `unreached`)
+  skip and count (`unreadable_grant_rows`) a row whose reading fails other
+  than by waiting, and the holder's forward reads only the rows it cites
+  (visited set; past 8 hops the reading waits).
 - **A content grant in the table; one nullable column (V310).** The
   projection used to store any concluding row's wrap, first write winning, so
   a stranger's well-formed grant could occupy a recipient's slot with a junk
