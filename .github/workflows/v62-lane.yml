@@ -68,5 +68,5 @@ jobs:
           grep -E "^test |panicked|test result|finished in|Running|^DOOR|^WITNESS|^BEFORE|error(\[|:)" probe.log | head -300 >> "$GITHUB_STEP_SUMMARY"
           exit $rc
         env:
-          PROBE_TESTS: voice_of_issuer ask_route_read location_proofs
-          PROBE_LIB: "gate ask::reads ask::route"
+          PROBE_TESTS: voice_of_issuer ask_reads
+          PROBE_LIB: ""
