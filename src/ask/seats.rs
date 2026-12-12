@@ -659,8 +659,23 @@ where
             && !s.row.voices.iter().any(|v| insiders.contains(&v.key))
             && !s.row.author.as_ref().is_some_and(|a| insiders.contains(a))
     };
+    // An occurrence in its identity's OWN voice (a proven statement whose
+    // issuer is the identity the row names: the loader presents no other)
+    // whose past is not all held is the identity's own act in flight: the
+    // reading WAITS on it, as it always did, and a reader with a waiting list
+    // (`owed_by`) names what it lacks. Only an occurrence without that voice
+    // is left out alone.
+    let own_voiced = |s: &Stalled| {
+        s.row.author.is_some()
+            && s.row.author.as_deref()
+                == s.row
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.get_text("identity_key_id"))
+                    .and_then(Value::as_text)
+    };
     let may_leave_out = |s: &Stalled| {
-        (s.row.family == occurrence && !asked.contains(&s.row.id))
+        (s.row.family == occurrence && !asked.contains(&s.row.id) && !own_voiced(s))
             || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
             || outsider_end(s)
     };

@@ -405,24 +405,23 @@ which 62.7.0 concluded, now concludes nothing.
   the DEK it holds, so it is the sealer, with or without a row to emit) and a
   wrap a peer served that this node opened with its own key and checked
   against the row's digest (`grant_row` `opened`).
-- **The holder's forward** (`key_grants::HOLDER_MAY_FORWARD`, `false`): a
-  member who holds an epoch wraps it to another key of its own voice. The
-  forward concludes when its own causal past (`rows::past`) holds a grant of
-  the same mint to the author's voice that the minter signed; chains of
-  forwards need no bound, since the minter's grant is in the past of each.
-  `produce::forward_grant` drafts one: `key_grant` plus the entitling row id
-  under `refs.also.cites`. A grant the node holds but the row does not cite
-  entitles nothing. Built and witnessed under both settings, off until the
-  owner rules.
+- **The holder's forward** (`key_grants::HOLDER_MAY_FORWARD`, `true`; the rule
+  is stated above): `produce::forward_grant` drafts one, `key_grant_signed`
+  plus the entitling row id under `refs.also.cites`. A grant the node holds
+  but the row does not cite entitles nothing.
 
-**A seat reading no longer waits on an occurrence row that cannot yet conclude.**
+**A seat reading does not wait on an occurrence row its identity did not sign.**
 The key lane admits an `identity:occurrence` row only when the identity it names
-authored it, and an occurrence whose own references are not all held (or that
-names a held object that is no row) is left out of the reading by itself: it is
-not yet a key of its roster, and the reading answers for every other key. A
-reading asked for that row by id still waits on it. An occurrence that cites
-held rows (a room-key placement) is read exactly as before. Witnesses on both
-backends in `tests/seat_lane_author.rs`.
+authored it. An occurrence that is not in its identity's own voice and whose
+references are not all held (or that names a held object that is no row) is
+left out of the reading by itself, and the reading answers for every other key;
+a reading asked for that row by id still waits on it. An occurrence in its
+identity's own voice whose references are not all held makes the reading wait,
+as before, and `owed_by` names what it lacks. A key revocation or an eviction
+whose signer stands outside the roster read and whose references are not all
+held is left out alone; one signed inside the roster still waits. An occurrence
+that cites held rows (a room-key placement) is read exactly as before.
+Witnesses on both backends in `tests/seat_lane_author.rs`.
 
 **`person_rows` lists an occurrence only under its identity's own voice.** An
 `identity:occurrence` row was listed for a person when one of its members the
