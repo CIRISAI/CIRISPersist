@@ -5728,8 +5728,8 @@ impl Engine {
     }
 
     /// v62.8.0 (CIRISPersist#1325) — **does the `agent_files:build:{target}`
-    /// approval `row` stand?** A wait until Verify's approval reader is pinned
-    /// ([`crate::ask::file_trees::approval_standing`]); never a pass.
+    /// approval `row` stand?** Verify's verdict; it waits until the tree blob it names is held
+    /// ([`crate::ask::file_trees::approval_standing`]).
     ///
     /// # Errors
     /// [`crate::ask::root::RootError`]: not held, or a failed read.

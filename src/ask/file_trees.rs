@@ -168,40 +168,35 @@ pub(crate) mod seam {
     }
 }
 
-/// One approval row held here, with its verdict.
+/// One approval row held here, with Verify's verdict on it.
 #[derive(Clone, Debug)]
 pub struct ApprovalEntry {
     /// The approval row.
     pub row: RowId,
-    /// Whether it stands. **FAILS CLOSED until Verify's approval reader and
-    /// standing are pinned** (CIRISVerify, the rev after 23.16's tree): until
-    /// then `false`, and `waiting` names why.
-    pub stands: bool,
-    /// What the reading waits on.
-    pub waiting: Vec<String>,
+    /// Verify's verdict (`evaluate_approval_standing`): the approval stands as
+    /// its manifest row does, once the tree blob it names is held.
+    pub standing: TreeStanding,
+    /// Whether this node holds the tree blob the approval's `evidence_refs`
+    /// names. Without it the verdict waits.
+    pub blob_held: bool,
 }
 
-/// The reason an approval waits until Verify's reader is pinned.
-pub const APPROVAL_NOT_CONNECTED: &str = "approval_reader_not_connected";
-
 /// **Does the `agent_files:build:{target}` approval `row` stand?** (CC rc24,
-/// 3.1.2.1.) Verify's approval reader and standing are not pinned yet, so
-/// the answer is a wait, never a pass: a held row waits on
-/// [`APPROVAL_NOT_CONNECTED`]. A read failure is an error (CSD-144).
+/// 3.1.2.1.) Verify's verdict over the row, the tree blob its `evidence_refs`
+/// names (held here: put it with `Engine::put_file_tree_bytes`' sibling, the
+/// blob plane), and the cited build row folded in. A blob not held waits.
 ///
 /// # Errors
 /// [`RootError::Waiting`] naming `row` where it is not held;
-/// [`RootError::Directory`] for a failed read.
+/// [`RootError::Directory`] and [`RootError::Gather`] for a failed read.
 pub async fn approval_standing<D>(dir: &D, row: &RowId) -> Result<ApprovalEntry, RootError>
 where
-    D: FederationDirectory + ?Sized,
+    D: FederationDirectory + BlobStorage + ?Sized,
 {
-    if dir.edition2_voices(row).await?.is_empty() {
-        return Err(RootError::Waiting { lacks: vec![*row] });
-    }
+    let j = composed(dir, row, bs::ManifestKind::Approval).await?;
     Ok(ApprovalEntry {
         row: *row,
-        stands: false,
-        waiting: vec![APPROVAL_NOT_CONNECTED.to_owned()],
+        standing: j.standing,
+        blob_held: j.blob_held,
     })
 }

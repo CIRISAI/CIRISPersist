@@ -15,16 +15,11 @@ rc24 and builds persist's side of the family. What Verify decides (the tree
 row reader, the tree blob's twelve `file_manifest_*` refusals, tree standing:
 CIRISVerify#384, 23.16.0) persist does not decode a second time: it is called
 through one private seam (`ask::file_trees::seam`) and `evaluate_file_manifest_standing`.
-**Every CIRISVerify line moves to one REV pin**, `bdf22903` on the branch
+**Every CIRISVerify line moves to one REV pin**, `10d68745` on the branch
 `verify-23.16` (crate 23.16.0, untagged; it becomes the tag `v23.16.0`);
 `pyproject` floor `ciris-verify>=23.16.0`. Compile-time breaks absorbed from
 Verify: `BuildRow.kind`, `BuildStanding.file_manifest`, `PIPELINE_SCOPES` of
 four, `StandingRefusal::FileBlob`.
-**Found:** the statement door refuses a tree row (`family_unknown`): its blind
-check (`present::k5::blind::admits`) is the Kernel's, kernel-v0.6.22, which
-vendors CC pre15 and names no family pattern for
-`provenance:file_manifest:{target}`. A tree row is admitted only by a Kernel
-that carries rc24; the two admission witnesses are `#[ignore]`d until then.
 
 - **CC rc24 vendored** at `5ca89be5`: the namespace registry and match
   vectors (195 families; `provenance:file_manifest:{target}`), `csd4_chain`,
@@ -73,10 +68,20 @@ that carries rc24; the two admission witnesses are `#[ignore]`d until then.
   `agent_files:build:{target}` (dimension `...:v1`, `cohort_scope` `federation`,
   the tree blob's digest in `evidence_refs`, `refs.head`, `also.stands_on` the
   owner's acceptance, `also.cites` the build's manifest row; no descriptor, score
-  or `subject_key_ids`). `Engine::approval_standing(row)` is a **wait**
-  (`approval_reader_not_connected`) until Verify's approval reader and standing
-  are pinned: never a pass. No listing by (project, version, target): the
-  approval names no project. No evidence row until the CC text lands.
+  or `subject_key_ids`). `Engine::approval_standing(row)` is Verify's
+  `evaluate_approval_standing` over the row, the tree blob its `evidence_refs`
+  names (waits until that blob is held) and the cited build row folded in. No
+  listing by (project, version, target): the approval names no project. No
+  evidence row for the approval.
+- **The file-tree family is read and judged but not yet admitted at the
+  door** (the Kernel's blind check, kernel-v0.6.22, names no family pattern for
+  it; the Kernel release is CIRISKernel#122); the registry fold completes in the
+  next release. Until then the admission witnesses are `#[ignore]`d naming that
+  issue, and the standing, listing and approval are witnessed over rows seeded
+  into the store, not admitted. `build_standing` and `file_tree_standing` pass
+  `composers: None` to Verify: persist does not yet present the signer's other
+  rows of the same slot, so equivocation between two build or tree rows is not
+  seen by persist.
 - **Two API items for Server (compile-time changes):**
   - `KeyConfers::Yes(GrantReading)` is now `KeyConfers::Yes(GrantReading,
     RowId)`: the second member is the owner's acceptance row, the `stands_on`

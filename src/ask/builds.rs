@@ -166,6 +166,7 @@ fn descriptor_of(kind: bs::ManifestKind) -> &'static str {
     match kind {
         bs::ManifestKind::Build => "build",
         bs::ManifestKind::FileTree => "tree",
+        bs::ManifestKind::Approval => "evidence_refs",
     }
 }
 
@@ -270,7 +271,7 @@ where
     })
 }
 
-async fn judge_kind<D>(
+pub(crate) async fn judge_kind<D>(
     dir: &D,
     row: &RowId,
     kind: bs::ManifestKind,
@@ -283,7 +284,14 @@ where
         row,
         descriptor_of(kind),
         |s: &bs::BuildStanding| s.stands,
-        |i| bs::evaluate_manifest_standing(kind, i),
+        |i| match kind {
+            // An approval's blob is the tree it cites; an empty slice is a
+            // blob this node does not hold, and the verdict waits.
+            bs::ManifestKind::Approval => {
+                bs::evaluate_approval_standing(i, (!i.blob.is_empty()).then_some(i.blob))
+            }
+            _ => bs::evaluate_manifest_standing(kind, i),
+        },
     )
     .await
 }
@@ -398,7 +406,12 @@ where
 /// `{descriptor}.manifest_hash` of a manifest row's payload (`build` of a
 /// build row, `tree` of a file-tree row), where it reads.
 pub(crate) fn manifest_hash_of(payload: &Value, descriptor: &str) -> Option<[u8; 32]> {
-    let h = payload.get_text(descriptor)?.get_text("manifest_hash")?;
+    // An approval names its blob by digest only: `evidence_refs[0]`.
+    let h = if descriptor == "evidence_refs" {
+        payload.get_text("evidence_refs")?.as_array()?.first()?
+    } else {
+        payload.get_text(descriptor)?.get_text("manifest_hash")?
+    };
     let d = match h {
         Value::Bytes(b) => b.as_slice(),
         Value::Array(a) => match a.as_slice() {
