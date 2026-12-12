@@ -19,6 +19,7 @@ on:
     branches:
       - 'v62-int*'
       - 'release/62'
+      - 'probe-voice8'
   workflow_dispatch:
     inputs:
       partitions:

@@ -1,6 +1,12 @@
 name: v62 lane (lint + integration tests on runners)
 
-# Probe: voice8: voice_of_issuer (sqlite + postgres). Not for main.
+# v62 — the integration test files under tests/ and the light lint, run on
+# GitHub runners when the lead pushes the ONE branch `v62-run`. Runners are
+# few: nothing else triggers this. The in-library suite is `lib-lane.yml`,
+# dispatched by hand on the same commit when wanted.
+#
+# `push` is the trigger because a workflow file that exists only on a branch
+# cannot be dispatched.
 
 on:
   push:
@@ -23,24 +29,33 @@ env:
   CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
 
 jobs:
-  integration:
-    name: voice8 probe
+  lint:
+    name: lint (lib, bins, integration tests, examples)
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: ciris
-          POSTGRES_PASSWORD: ciris
-          POSTGRES_DB: ciris_persist_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U ciris" --health-interval 5s --health-timeout 5s
-          --health-retries 10
-    env:
-      CIRIS_PERSIST_TEST_PG_URL: postgres://ciris:ciris@localhost:5432/ciris_persist_test
+    steps:
+      - uses: actions/checkout@v6
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                      /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost 2>/dev/null || true
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: clippy
+      - uses: ./.github/actions/ciriscache
+        with:
+          plat: linux-x86_64
+      - name: cargo clippy
+        run: |
+          set -euo pipefail
+          F="$(python3 scripts/ci_feature_matrix.py set lint)"
+          cargo clippy --features "$F" --lib --bins --test '*' --examples -- -D warnings
+
+  integration:
+    name: integration tests (tests/*.rs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
       - name: Free runner disk
@@ -52,21 +67,16 @@ jobs:
       - uses: ./.github/actions/ciriscache
         with:
           plat: linux-x86_64
-      - name: probe
+      - name: cargo test (every integration test file, no fail fast)
         run: |
-          set +e
-          export RUST_MIN_STACK=67108864
-          rc=0
-          for t in $PROBE_TESTS; do
-            cargo test --features sqlite,postgres,test-anchor --test $t -- --test-threads=1 --nocapture 2>&1 | tee -a probe.log
-            [ "${PIPESTATUS[0]}" = 0 ] || rc=1
-          done
-          if [ -n "$PROBE_LIB" ]; then
-            cargo test --features sqlite,postgres,test-anchor --lib $PROBE_LIB -- --test-threads=1 2>&1 | tee -a probe.log
-            [ "${PIPESTATUS[0]}" = 0 ] || rc=1
-          fi
-          grep -E "^test |panicked|test result|finished in|Running|^DOOR|^WITNESS|^BEFORE|error(\[|:)" probe.log | head -300 >> "$GITHUB_STEP_SUMMARY"
-          exit $rc
-        env:
-          PROBE_TESTS: voice_of_issuer
-          PROBE_LIB: ""
+          set -uo pipefail
+          cargo test --features sqlite,postgres,test-anchor --test '*' --no-fail-fast \
+            -- --test-threads=2 2>&1 | tee test.log
+          rc=${PIPESTATUS[0]}
+          {
+            echo "## v62 lane: integration tests"
+            echo '```'
+            grep -E "^     Running|^test result|FAILED|panicked" test.log | sed 's/(target.*//' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
