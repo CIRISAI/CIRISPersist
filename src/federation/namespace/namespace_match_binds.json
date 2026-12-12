@@ -1,9 +1,9 @@
 {
  "_meta": {
-  "cc_commit": "c9e0360c94a27dc1b71b18c2c97bdef8c1e09bd6",
+  "cc_commit": "ac10449b12a71c9614a77efb0e6a625106156c71",
   "generator": "scripts/gen_namespace_match_binds.py",
   "reference": "tools/cc_namespace_match.py",
-  "vectors_sha256": "a8a997faf49232cd58192ba39f669c6100fe7751070f06e271f830e74b38a6b1"
+  "vectors_sha256": "a93904e1ab3006e5c95a9176e38bdf3415e5e7a5cac3ffc90024bc69dfe7c111"
  },
  "binds": [
   {
@@ -7468,6 +7468,47 @@
    "dimension": "provenance:build_manifest:id1:locale:en-us:v1",
    "family": "provenance:build_manifest:{target}:locale:{lang_code}",
    "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "target": "id1",
+    "version": "v1"
+   },
+   "dimension": "provenance:file_manifest:id1:v1",
+   "family": "provenance:file_manifest:{target}",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "provenance:file_manifest:id1:V1",
+   "family": "provenance:file_manifest:{target}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "provenance:file_manifest:id1:v1:v2",
+   "family": "provenance:file_manifest:{target}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "provenance:file_manifest:id1:v1beta",
+   "family": "provenance:file_manifest:{target}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Provenance:file_manifest:id1:v1",
+   "family": "provenance:file_manifest:{target}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "target": "id1"
+   },
+   "dimension": "provenance:file_manifest:id1",
+   "family": "provenance:file_manifest:{target}",
+   "refusal": "missing_version_segment"
   },
   {
    "binds": {

@@ -44,6 +44,575 @@ pub struct BuildEntry {
     pub blob_held: bool,
 }
 
+/// What the standing reading of one manifest row measured: the verdict `S`
+/// (Verify's, for the family asked) and whether this node holds the blob.
+#[derive(Clone)]
+pub(crate) struct Judged<S> {
+    /// The verdict.
+    pub(crate) standing: S,
+    /// Whether the blob at the row's descriptor is held here.
+    pub(crate) blob_held: bool,
+    /// The signer's slot peers passed [`SLOT_PEERS_CAP`]: the verdict waits.
+    pub(crate) slot_over_cap: bool,
+}
+
+/// **The one standing reading both manifest families share** (CC 3.1.2.1:
+/// the file-tree manifest's "standing, projects, owner's acceptance, faults,
+/// verdicts and read answer are the build manifest's"). The row `row`, the
+/// blob its `descriptor` member (`build` or `tree`) names, and each root
+/// grant held about the signer are presented to `judge`, which is Verify's
+/// evaluation for the family. The first grant under which `stands` holds is
+/// the answer, else the verdict under the last grant tried (or under none).
+///
+/// # Errors
+/// [`RootError::Waiting`] naming `row` where it is not held;
+/// [`RootError::Directory`] and [`RootError::Gather`] for a failed read.
+pub(crate) async fn judge_row<D, S>(
+    dir: &D,
+    row: &RowId,
+    descriptor: &str,
+    stands: impl Fn(&S) -> bool,
+    judge: impl Fn(&bs::StandingInput<'_>) -> S,
+) -> Result<Judged<S>, RootError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let bundles = held_bundles(dir).await?;
+    judge_row_with(dir, row, descriptor, stands, judge, &bundles).await
+}
+
+/// [`judge_row`] over bundles the caller already read (one read per walk).
+pub(crate) async fn judge_row_with<D, S>(
+    dir: &D,
+    row: &RowId,
+    descriptor: &str,
+    stands: impl Fn(&S) -> bool,
+    judge: impl Fn(&bs::StandingInput<'_>) -> S,
+    bundles: &crate::ask::accord_root::HeldBundles,
+) -> Result<Judged<S>, RootError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let voices = dir.edition2_voices(row).await?;
+    let Some(statement) = voices.first() else {
+        return Err(RootError::Waiting { lacks: vec![*row] });
+    };
+    let decoded = rows::decode_statement(statement).map_err(|why| RootError::Present {
+        id: Some(*row),
+        why: why.to_owned(),
+    })?;
+    // The pipeline is the row's signer and its `sub`.
+    let pipeline = decoded.sub.clone();
+    // v62.8.0: the signer's other rows of the same slot (and its
+    // withdrawals), so Verify sees equivocation, a supersession and a
+    // withdrawal. An approval's slot is not modelled by Verify (its peers'
+    // project and version live in blobs): no view.
+    let peers = if descriptor == "evidence_refs" {
+        None
+    } else {
+        Some(slot_peers_of(dir, &decoded, descriptor).await?)
+    };
+    let slot_over_cap = peers.as_ref().is_some_and(|p| p.over_cap);
+    let view: Option<Vec<&[u8]>> = peers
+        .as_ref()
+        .map(|p| p.peers.iter().map(|(_, b)| b.as_slice()).collect());
+    let blob = match manifest_hash_of(&decoded.payload, descriptor) {
+        Some(h) => match dir.get_blob(&h).await {
+            Ok(Some(crate::federation::blobs::BlobBody::Inline(b))) => Some(b),
+            Ok(_) => None,
+            Err(e) => {
+                return Err(RootError::Directory(Box::new(
+                    crate::federation::Error::Backend(format!("manifest blob: {e}")),
+                )))
+            }
+        },
+        None => None,
+    };
+    let blob_held = blob.is_some();
+    let blob = blob.unwrap_or_default();
+    // `GRANT_FAMILY` is already the family id (`trust:.job:.version`).
+    let grants = rows::rows_about_in_family(dir, GRANT_FAMILY, &pipeline).await?;
+    let mut last: Option<S> = None;
+    for g in &grants {
+        let gb = grant_bytes(dir, g, &pipeline).await?;
+        let keys = crate::ask::admit::key_directory_over(dir, &gb.statements(&[statement])).await?;
+        let owner = gb.owner(&keys);
+        let grant: Vec<&[u8]> = gb.grant.iter().map(Vec::as_slice).collect();
+        let gw: Vec<&[u8]> = gb.grant_withdrawals.iter().map(Vec::as_slice).collect();
+        let an: Vec<&[u8]> = gb.answers.iter().map(Vec::as_slice).collect();
+        let aw: Vec<&[u8]> = gb.answer_withdrawals.iter().map(Vec::as_slice).collect();
+        let standing = judge(&bs::StandingInput {
+            build_row: statement,
+            blob: &blob,
+            keys: &keys,
+            grant: &grant,
+            grant_withdrawals: &gw,
+            answers: &an,
+            answer_withdrawals: &aw,
+            owner: &owner,
+            composers: view.as_deref(),
+            bundles,
+        });
+        if stands(&standing) {
+            return Ok(Judged {
+                standing,
+                blob_held,
+                slot_over_cap,
+            });
+        }
+        last = Some(standing);
+    }
+    let standing = match last {
+        Some(s) => s,
+        None => {
+            // No grant held about the pipeline: Verify's verdict with none.
+            let keys = crate::ask::admit::key_directory_over(dir, &[statement.as_slice()]).await?;
+            let owner = bs::GranteeOwner::of_live(&[], &[]);
+            judge(&bs::StandingInput {
+                build_row: statement,
+                blob: &blob,
+                keys: &keys,
+                grant: &[],
+                grant_withdrawals: &[],
+                answers: &[],
+                answer_withdrawals: &[],
+                owner: &owner,
+                composers: view.as_deref(),
+                bundles,
+            })
+        }
+    };
+    Ok(Judged {
+        standing,
+        blob_held,
+        slot_over_cap,
+    })
+}
+
+/// The most slot peers read for one row (CIRISPersist#1325): more, and the
+/// row waits (a signer with that many rows at one project, version and target
+/// is not read as standing).
+pub(crate) const SLOT_PEERS_CAP: usize = 64;
+
+/// A row's slot peers: held rows by its signer at the same family, dimension,
+/// project and version (the rows Verify's `build_row_state` reads), and the
+/// `withdraws` rows naming the row or a peer, each as `(row id, first
+/// statement)`. The row itself is not among them. `over_cap`: more than
+/// [`SLOT_PEERS_CAP`] peers; the list is cut there.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SlotPeers {
+    /// `(row id, statement bytes)`, peers first (row-id order), then
+    /// withdrawals. The caller filters (for a causal past, say).
+    pub(crate) peers: Vec<(RowId, Vec<u8>)>,
+    /// More than [`SLOT_PEERS_CAP`] peers were held.
+    pub(crate) over_cap: bool,
+}
+
+/// [`slot_peers_of`] for the held row `row`; `descriptor` is its blob member
+/// (`build` or `tree`).
+///
+/// # Errors
+/// [`RootError::Waiting`] naming `row` where it is not held.
+pub(crate) async fn slot_peers<D>(
+    dir: &D,
+    row: &RowId,
+    descriptor: &str,
+) -> Result<SlotPeers, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let voices = dir.edition2_voices(row).await?;
+    let Some(statement) = voices.first() else {
+        return Err(RootError::Waiting { lacks: vec![*row] });
+    };
+    let decoded = rows::decode_statement(statement).map_err(|why| RootError::Present {
+        id: Some(*row),
+        why: why.to_owned(),
+    })?;
+    slot_peers_of(dir, &decoded, descriptor).await
+}
+
+/// The most distinct other keys probed for "is this key of the signer?" while
+/// reading one row's slot peers; more waits like the peer cap.
+const KEY_PROBES_CAP: usize = 64;
+
+/// **The slot peers of a decoded manifest row**, by the indexed read of the
+/// signer's rows in the family ([`rows::rows_about_in_family`]), filtered to
+/// the row's dimension, project and version; then the `withdraws` rows
+/// naming the row or a peer by `target`.
+///
+/// A peer is a row whose PROVEN author is the judged row's signer. The index
+/// is keyed on `sub`, which any registered key may write, and a statement's
+/// `iss` is stored even where its key is not yet proven of it (the door holds
+/// such a row, `KidNotOfIss`). So a candidate must carry the judged row's
+/// `iss` and be signed by the judged row's own key, or by a key the key
+/// records prove to be of that `iss` ([`require_key_of_iss`], the door's own
+/// check). Verify re-reads each composer under the key records and counts
+/// only those that read valid, so a stranger's row is never an equivocation;
+/// this filter keeps a stranger's rows out of the cap and out of the reads.
+/// Candidates are filtered BEFORE they are counted; the withdrawals are
+/// capped as the peers are.
+///
+/// Cost: [`rows::rows_about_in_family`] loads every row of that `sub` in the
+/// family across all versions, once per judgement; each candidate of the same
+/// slot is decoded, and a candidate signed by a key other than the judged
+/// row's costs one key-record walk per distinct key (at most
+/// [`KEY_PROBES_CAP`]).
+pub(crate) async fn slot_peers_of<D>(
+    dir: &D,
+    row: &crate::federation::edition2::door::AdmittedRow,
+    descriptor: &str,
+) -> Result<SlotPeers, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::federation::edition2::door::require_key_of_iss;
+    let text = |v: &Value, m: &str| v.get_text(m).and_then(Value::as_text).map(str::to_owned);
+    let want = (
+        text(&row.payload, "dimension"),
+        row.payload
+            .get_text(descriptor)
+            .and_then(|d| text(d, "project")),
+        row.payload
+            .get_text(descriptor)
+            .and_then(|d| text(d, "version")),
+    );
+    let mut out = SlotPeers::default();
+    // Distinct other keys already asked: kid -> proven of `row.iss`.
+    let mut probed: std::collections::BTreeMap<[u8; 32], bool> = Default::default();
+    // The proven-author check for a decoded candidate (None: over the probe
+    // cap, which waits).
+    async fn proven<D2>(
+        dir: &D2,
+        row: &crate::federation::edition2::door::AdmittedRow,
+        c: &crate::federation::edition2::door::AdmittedRow,
+        probed: &mut std::collections::BTreeMap<[u8; 32], bool>,
+    ) -> Result<Option<bool>, RootError>
+    where
+        D2: FederationDirectory + ?Sized,
+    {
+        if c.iss != row.iss {
+            return Ok(Some(false));
+        }
+        if c.kid == row.kid {
+            return Ok(Some(true));
+        }
+        if let Some(v) = probed.get(&c.kid) {
+            return Ok(Some(*v));
+        }
+        if probed.len() >= KEY_PROBES_CAP {
+            return Ok(None);
+        }
+        let keys =
+            crate::ask::admit::key_directory_over(dir, &[row.bytes.as_slice(), c.bytes.as_slice()])
+                .await?;
+        let ok = require_key_of_iss(&keys, &c.kid, &c.iss).is_ok();
+        probed.insert(c.kid, ok);
+        Ok(Some(ok))
+    }
+    let mut ids = vec![row.row_id];
+    for id in rows::rows_about_in_family(dir, &row.family, &row.sub).await? {
+        if id == row.row_id {
+            continue;
+        }
+        let Some(b) = dir.edition2_voices(&id).await?.into_iter().next() else {
+            continue;
+        };
+        let Ok(c) = rows::decode_statement(&b) else {
+            continue;
+        };
+        let mine = (
+            text(&c.payload, "dimension"),
+            c.payload
+                .get_text(descriptor)
+                .and_then(|d| text(d, "project")),
+            c.payload
+                .get_text(descriptor)
+                .and_then(|d| text(d, "version")),
+        );
+        if mine != want || c.family != row.family || c.sub != row.sub {
+            continue;
+        }
+        match proven(dir, row, &c, &mut probed).await? {
+            Some(true) => {}
+            Some(false) => continue,
+            None => {
+                out.over_cap = true;
+                break;
+            }
+        }
+        if out.peers.len() >= SLOT_PEERS_CAP {
+            out.over_cap = true;
+            break;
+        }
+        ids.push(id);
+        out.peers.push((id, b));
+    }
+    // The signer's withdrawals of the row or of a peer: the same proof, and
+    // the same cap.
+    let mut seen: std::collections::BTreeSet<RowId> = ids.iter().copied().collect();
+    let mut withdrawals = 0usize;
+    'naming: for id in &ids {
+        for n in rows::rows_naming_role(dir, id, "target").await? {
+            if !seen.insert(n) {
+                continue;
+            }
+            let Some(b) = dir.edition2_voices(&n).await?.into_iter().next() else {
+                continue;
+            };
+            let Ok(c) = rows::decode_statement(&b) else {
+                continue;
+            };
+            if c.row_type != "withdraws" {
+                continue;
+            }
+            match proven(dir, row, &c, &mut probed).await? {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    out.over_cap = true;
+                    break 'naming;
+                }
+            }
+            if withdrawals >= SLOT_PEERS_CAP {
+                out.over_cap = true;
+                break 'naming;
+            }
+            withdrawals += 1;
+            out.peers.push((n, b));
+        }
+    }
+    Ok(out)
+}
+
+/// How many rows deep the cited-rows walk goes (CC 3.1.2.1, "Builds that
+/// compose"). A cited row past the bound reads as not held, so the row that
+/// cites it WAITS: never a pass.
+pub(crate) const CITES_DEPTH: usize = 8;
+
+/// The descriptor member and Verify's evaluation of a manifest family.
+fn descriptor_of(kind: bs::ManifestKind) -> &'static str {
+    match kind {
+        bs::ManifestKind::Build => "build",
+        bs::ManifestKind::FileTree => "tree",
+        bs::ManifestKind::Approval => "evidence_refs",
+    }
+}
+
+/// Which manifest family the row `id` is (by its family id), where it is held
+/// and is one; `None` for a row not held or not a manifest row.
+async fn manifest_kind_of<D>(dir: &D, id: &RowId) -> Result<Option<bs::ManifestKind>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let voices = dir.edition2_voices(id).await?;
+    let Some(statement) = voices.first() else {
+        return Ok(None);
+    };
+    let Ok(decoded) = rows::decode_statement(statement) else {
+        return Ok(None);
+    };
+    let family = |f: &str| ciris_verify_core::namespace_match::family_id(f);
+    Ok(if decoded.family == family(BUILD_MANIFEST_FAMILY) {
+        Some(bs::ManifestKind::Build)
+    } else if decoded.family == family(crate::ask::file_trees::FILE_MANIFEST_FAMILY) {
+        Some(bs::ManifestKind::FileTree)
+    } else {
+        None
+    })
+}
+
+/// The most rows one row may cite for the walk to read them: a row citing
+/// more is not walked (each cite reads as not held, so it WAITS) and says so
+/// (`cites_over_cap:256` in `cited_verdicts`, under its own id).
+pub(crate) const CITES_CAP: usize = 256;
+
+/// What one cited-rows walk has read, shared by every row of one listing:
+/// the held bundles once, and each manifest row's own (unfolded) standing.
+#[derive(Default)]
+pub(crate) struct Walk {
+    bundles: Option<crate::ask::accord_root::HeldBundles>,
+    own: std::collections::BTreeMap<[u8; 32], Option<Judged<bs::BuildStanding>>>,
+}
+
+impl Walk {
+    async fn own_of<D>(
+        &mut self,
+        dir: &D,
+        id: &RowId,
+        kind: Option<bs::ManifestKind>,
+    ) -> Result<Option<Judged<bs::BuildStanding>>, RootError>
+    where
+        D: FederationDirectory + BlobStorage + ?Sized,
+    {
+        if let Some(j) = self.own.get(&id.0) {
+            return Ok(j.clone());
+        }
+        let kind = match kind {
+            Some(k) => Some(k),
+            None => manifest_kind_of(dir, id).await?,
+        };
+        let j = match kind {
+            Some(k) => {
+                if self.bundles.is_none() {
+                    self.bundles = Some(held_bundles(dir).await?);
+                }
+                let bundles = self.bundles.as_ref().expect("read above");
+                Some(judge_kind_with(dir, id, k, bundles).await?)
+            }
+            None => None,
+        };
+        self.own.insert(id.0, j.clone());
+        Ok(j)
+    }
+}
+
+/// **Own verdict, then the cited rows' folded in** (CC 3.1.2.1, "Builds that
+/// compose"). The row's own standing is [`judge_row`]'s; each row id in its
+/// `refs.also.cites` (a build or a tree row) gets its own standing the same
+/// way and its own cites folded first, to [`CITES_DEPTH`] (breadth first from
+/// the row) with a visited set; Verify's `fold_cited` decides. Not held, not a
+/// manifest row, past the bound, a cycle, or more than [`CITES_CAP`] cites:
+/// reads as not held, so the citing row waits.
+pub(crate) async fn composed<D>(
+    dir: &D,
+    row: &RowId,
+    kind: bs::ManifestKind,
+) -> Result<Judged<bs::BuildStanding>, RootError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    composed_in(dir, row, kind, &mut Walk::default()).await
+}
+
+/// [`composed`] over a [`Walk`] shared across a listing.
+pub(crate) async fn composed_in<D>(
+    dir: &D,
+    row: &RowId,
+    kind: bs::ManifestKind,
+    walk: &mut Walk,
+) -> Result<Judged<bs::BuildStanding>, RootError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut own = walk
+        .own_of(dir, row, Some(kind))
+        .await?
+        .expect("a kind was given");
+    if own.standing.cites.is_empty() {
+        return Ok(own);
+    }
+    type Nodes = std::collections::BTreeMap<[u8; 32], bs::BuildStanding>;
+    let mut nodes: Nodes = Default::default();
+    let capped = own.standing.cites.len() > CITES_CAP;
+    if capped {
+        own.standing
+            .cited_verdicts
+            .push((row.0, format!("cites_over_cap:{CITES_CAP}")));
+    } else {
+        // Gather: every reachable cited row's own standing, breadth first.
+        let mut frontier: Vec<[u8; 32]> = own.standing.cites.clone();
+        for _depth in 1..=CITES_DEPTH {
+            let mut next = Vec::new();
+            for id in frontier {
+                if id == row.0 || nodes.contains_key(&id) {
+                    continue;
+                }
+                let Some(j) = walk.own_of(dir, &RowId(id), None).await? else {
+                    continue;
+                };
+                if j.standing.cites.len() <= CITES_CAP {
+                    next.extend(j.standing.cites.iter().copied());
+                }
+                nodes.insert(id, j.standing);
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+    }
+    // Fold, deepest first; a row on the path being folded is a cycle. `nodes`
+    // holds exactly the rows within BFS distance CITES_DEPTH, so the fold
+    // needs no depth test of its own (a depth test along a DFS path made the
+    // verdict depend on the order of the cites).
+    fn fold(id: &[u8; 32], path: &mut Vec<[u8; 32]>, nodes: &Nodes, memo: &mut Nodes) {
+        if memo.contains_key(id) || path.contains(id) {
+            return;
+        }
+        let Some(own) = nodes.get(id) else {
+            return;
+        };
+        path.push(*id);
+        if own.cites.len() <= CITES_CAP {
+            for c in &own.cites {
+                fold(c, path, nodes, memo);
+            }
+        }
+        path.pop();
+        let folded = bs::fold_cited(own.clone(), |c| {
+            memo.get(c)
+                .filter(|s| s.manifest_row_id.is_none_or(|m| m == *c))
+        });
+        memo.insert(*id, folded);
+    }
+    let mut memo = Nodes::new();
+    let mut path = vec![row.0];
+    if !capped {
+        for c in &own.standing.cites {
+            fold(c, &mut path, &nodes, &mut memo);
+        }
+    }
+    // A verdict is for its own row only: a node whose measured row id is
+    // another's is not held.
+    let held = |c: &[u8; 32]| {
+        memo.get(c)
+            .filter(|s| s.manifest_row_id.is_none_or(|m| m == *c))
+    };
+    let standing = bs::fold_cited(own.standing, held);
+    Ok(Judged {
+        standing,
+        blob_held: own.blob_held,
+        slot_over_cap: own.slot_over_cap,
+    })
+}
+
+async fn judge_kind_with<D>(
+    dir: &D,
+    row: &RowId,
+    kind: bs::ManifestKind,
+    bundles: &crate::ask::accord_root::HeldBundles,
+) -> Result<Judged<bs::BuildStanding>, RootError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut j = judge_row_with(
+        dir,
+        row,
+        descriptor_of(kind),
+        |s: &bs::BuildStanding| s.stands,
+        |i| match kind {
+            // An approval's blob is the tree it cites; an empty slice is a
+            // blob this node does not hold, and the verdict waits.
+            bs::ManifestKind::Approval => {
+                bs::evaluate_approval_standing(i, (!i.blob.is_empty()).then_some(i.blob))
+            }
+            _ => bs::evaluate_manifest_standing(kind, i),
+        },
+        bundles,
+    )
+    .await?;
+    if j.slot_over_cap {
+        // More than SLOT_PEERS_CAP rows at the slot: the verdict waits.
+        j.standing.stands = false;
+        j.standing.waiting.push(bs::StandingWait::Cited(row.0));
+        j.standing
+            .cited_verdicts
+            .push((row.0, format!("slot_peers_over_cap:{SLOT_PEERS_CAP}")));
+    }
+    Ok(j)
+}
+
 /// **Does the build row `row` stand?** Verify's verdict over the row, the
 /// blob it cites (where this node holds it), and each root grant held about
 /// the row's signer, the pipeline: the first grant under which the row
@@ -59,87 +628,11 @@ pub async fn build_standing<D>(dir: &D, row: &RowId) -> Result<BuildEntry, RootE
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let voices = dir.edition2_voices(row).await?;
-    let Some(statement) = voices.first() else {
-        return Err(RootError::Waiting { lacks: vec![*row] });
-    };
-    let decoded = rows::decode_statement(statement).map_err(|why| RootError::Present {
-        id: Some(*row),
-        why: why.to_owned(),
-    })?;
-    // The pipeline is the row's signer and its `sub`.
-    let pipeline = decoded.sub.clone();
-    let blob = match manifest_hash_of(&decoded.payload) {
-        Some(h) => match dir.get_blob(&h).await {
-            Ok(Some(crate::federation::blobs::BlobBody::Inline(b))) => Some(b),
-            Ok(_) => None,
-            Err(e) => {
-                return Err(RootError::Directory(Box::new(
-                    crate::federation::Error::Backend(format!("build manifest blob: {e}")),
-                )))
-            }
-        },
-        None => None,
-    };
-    let blob_held = blob.is_some();
-    let blob = blob.unwrap_or_default();
-    let bundles = held_bundles(dir).await?;
-    // `GRANT_FAMILY` is already the family id (`trust:.job:.version`).
-    let grants = rows::rows_about_in_family(dir, GRANT_FAMILY, &pipeline).await?;
-    let mut last: Option<bs::BuildStanding> = None;
-    for g in &grants {
-        let gb = grant_bytes(dir, g, &pipeline).await?;
-        let keys = crate::ask::admit::key_directory_over(dir, &gb.statements(&[statement])).await?;
-        let owner = gb.owner(&keys);
-        let grant: Vec<&[u8]> = gb.grant.iter().map(Vec::as_slice).collect();
-        let gw: Vec<&[u8]> = gb.grant_withdrawals.iter().map(Vec::as_slice).collect();
-        let an: Vec<&[u8]> = gb.answers.iter().map(Vec::as_slice).collect();
-        let aw: Vec<&[u8]> = gb.answer_withdrawals.iter().map(Vec::as_slice).collect();
-        let standing = bs::evaluate_build_standing(&bs::StandingInput {
-            build_row: statement,
-            blob: &blob,
-            keys: &keys,
-            grant: &grant,
-            grant_withdrawals: &gw,
-            answers: &an,
-            answer_withdrawals: &aw,
-            owner: &owner,
-            composers: None,
-            bundles: &bundles,
-        });
-        if standing.stands {
-            return Ok(BuildEntry {
-                row: *row,
-                standing,
-                blob_held,
-            });
-        }
-        last = Some(standing);
-    }
-    let standing = match last {
-        Some(s) => s,
-        None => {
-            // No grant held about the pipeline: Verify's verdict with none.
-            let keys = crate::ask::admit::key_directory_over(dir, &[statement.as_slice()]).await?;
-            let owner = bs::GranteeOwner::of_live(&[], &[]);
-            bs::evaluate_build_standing(&bs::StandingInput {
-                build_row: statement,
-                blob: &blob,
-                keys: &keys,
-                grant: &[],
-                grant_withdrawals: &[],
-                answers: &[],
-                answer_withdrawals: &[],
-                owner: &owner,
-                composers: None,
-                bundles: &bundles,
-            })
-        }
-    };
+    let j = composed(dir, row, bs::ManifestKind::Build).await?;
     Ok(BuildEntry {
         row: *row,
-        standing,
-        blob_held,
+        standing: j.standing,
+        blob_held: j.blob_held,
     })
 }
 
@@ -160,7 +653,52 @@ pub async fn builds_of<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let family = ciris_verify_core::namespace_match::family_id(BUILD_MANIFEST_FAMILY);
+    let mut out = Vec::new();
+    // One walk for the listing: the bundles once, each cited row once.
+    let mut walk = Walk::default();
+    for id in manifest_rows_of(
+        dir,
+        BUILD_MANIFEST_FAMILY,
+        "build",
+        "provenance:build_manifest",
+        project,
+        version,
+        target,
+    )
+    .await?
+    {
+        let j = composed_in(dir, &id, bs::ManifestKind::Build, &mut walk).await?;
+        out.push(BuildEntry {
+            row: id,
+            standing: j.standing,
+            blob_held: j.blob_held,
+        });
+    }
+    Ok(out)
+}
+
+/// The rows of `family` held for `project` at `version` (every target, or
+/// `target`), ordered by row id: those whose payload's `descriptor` member
+/// (`build`, or `tree`) names that project and version. A row that does not
+/// is passed over. `stem` is the dimension's family stem
+/// (`provenance:build_manifest`); a `target` asks for the dimension
+/// `{stem}:{target}:v1`. Shared by the two manifest families (CC 3.1.2.1).
+///
+/// # Errors
+/// [`RootError::Directory`] and [`RootError::Gather`] for a failed read.
+pub(crate) async fn manifest_rows_of<D>(
+    dir: &D,
+    family: &str,
+    descriptor: &str,
+    stem: &str,
+    project: &str,
+    version: &str,
+    target: Option<&str>,
+) -> Result<Vec<RowId>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let family = ciris_verify_core::namespace_match::family_id(family);
     let mut out = Vec::new();
     for id in dir.edition2_rows_of_family(&family).await? {
         let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
@@ -169,15 +707,10 @@ where
         let Some(p) = r.payload.as_ref() else {
             continue;
         };
-        let Some(build) = p.get_text("build") else {
+        let Some(desc) = p.get_text(descriptor) else {
             continue;
         };
-        let text = |m: &str| {
-            build
-                .get_text(m)
-                .and_then(Value::as_text)
-                .map(str::to_owned)
-        };
+        let text = |m: &str| desc.get_text(m).and_then(Value::as_text).map(str::to_owned);
         if text("project").as_deref() != Some(project)
             || text("version").as_deref() != Some(version)
         {
@@ -185,18 +718,24 @@ where
         }
         if let Some(t) = target {
             let dim = p.get_text("dimension").and_then(Value::as_text);
-            if dim != Some(format!("provenance:build_manifest:{t}:v1").as_str()) {
+            if dim != Some(format!("{stem}:{t}:v1").as_str()) {
                 continue;
             }
         }
-        out.push(build_standing(dir, &id).await?);
+        out.push(id);
     }
     Ok(out)
 }
 
-/// `build.manifest_hash` of a build row's payload, where it reads.
-fn manifest_hash_of(payload: &Value) -> Option<[u8; 32]> {
-    let h = payload.get_text("build")?.get_text("manifest_hash")?;
+/// `{descriptor}.manifest_hash` of a manifest row's payload (`build` of a
+/// build row, `tree` of a file-tree row), where it reads.
+pub(crate) fn manifest_hash_of(payload: &Value, descriptor: &str) -> Option<[u8; 32]> {
+    // An approval names its blob by digest only: `evidence_refs[0]`.
+    let h = if descriptor == "evidence_refs" {
+        payload.get_text("evidence_refs")?.as_array()?.first()?
+    } else {
+        payload.get_text(descriptor)?.get_text("manifest_hash")?
+    };
     let d = match h {
         Value::Bytes(b) => b.as_slice(),
         Value::Array(a) => match a.as_slice() {
