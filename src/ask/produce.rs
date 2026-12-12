@@ -1831,6 +1831,41 @@ pub fn key_grant(
     wrapped_dek: &[u8],
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
+    key_grant_signed(
+        pen,
+        &[],
+        to,
+        axis,
+        placement,
+        wrap_algorithm,
+        wrapped_dek,
+        asserted_at_ms,
+    )
+}
+
+/// [`key_grant`] by a signer that is NOT the first key of its voice (an added
+/// device, a second room key). The grant is read at its own causal past: the
+/// signer speaks for the sealer (the content's writer, the epoch's minter)
+/// only where the row's past holds the signer's seating. `signer_roster` is
+/// the heads of the SIGNER's own voice roster (the minter's self roster, or the
+/// room-key roster of its voice) and is cited beside the recipient's
+/// (`refs.also.cites`), so a grant signed by a device added after the room was
+/// founded concludes. A signer that is the first key of its voice, or a node
+/// or agent that is its own identity, passes `&[]` ([`key_grant`]).
+///
+/// # Errors
+/// As [`key_grant`].
+#[allow(clippy::too_many_arguments)]
+pub fn key_grant_signed(
+    pen: &Pen,
+    signer_roster: &[RowId],
+    to: &GrantTo<'_>,
+    axis: &GrantAxis<'_>,
+    placement: &GrantAt<'_>,
+    wrap_algorithm: &str,
+    wrapped_dek: &[u8],
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
     if !WRAP_ALGORITHMS.contains(&wrap_algorithm) {
         return Err(Error::InvalidArgument(format!(
             "key_grant: wrap_algorithm {wrap_algorithm:?} is not one the rule allows"
@@ -1911,7 +1946,12 @@ pub fn key_grant(
     m.push((t("asserted_at"), Value::Uint(asserted_at_ms)));
     // The recipient voice's roster head, cited so the key is the voice's in
     // the row's causal past (CC rc23 3.3.2, the Constitution's ruling).
-    let cites: Vec<Digest32> = to.roster.iter().map(|r| r.0).collect();
+    let mut cites: Vec<Digest32> = to.roster.iter().map(|r| r.0).collect();
+    for r in signer_roster {
+        if !cites.contains(&r.0) {
+            cites.push(r.0);
+        }
+    }
     match placement {
         GrantAt::SelfScope => {
             m.push((t("cohort_scope"), t("self")));
@@ -1967,6 +2007,47 @@ pub fn key_grant(
         attestation_type::SCORES,
         &stage_family(&dimension)?,
         m,
+    )
+}
+
+/// **A HOLDER'S FORWARD**: an epoch grant by a member who holds the epoch, to
+/// another key of its OWN voice. As [`key_grant`], and the row also CITES
+/// `entitling`, the grant the author's voice holds of the same mint (the
+/// minter's grant to the voice, or a forward that cites it). A forward
+/// concludes only where that grant is in the row's own causal past, so a
+/// grant the node merely holds, and does not cite, entitles nothing. The id
+/// goes under `refs.also.cites`, beside the voice's roster heads.
+///
+/// # Errors
+/// As [`key_grant`].
+#[allow(clippy::too_many_arguments)]
+pub fn forward_grant(
+    pen: &Pen,
+    signer_roster: &[RowId],
+    to: &GrantTo<'_>,
+    entitling: &RowId,
+    axis: &GrantAxis<'_>,
+    placement: &GrantAt<'_>,
+    wrap_algorithm: &str,
+    wrapped_dek: &[u8],
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    let mut roster = to.roster.to_vec();
+    if !roster.contains(entitling) {
+        roster.push(*entitling);
+    }
+    key_grant_signed(
+        pen,
+        signer_roster,
+        &GrantTo {
+            roster: &roster,
+            ..*to
+        },
+        axis,
+        placement,
+        wrap_algorithm,
+        wrapped_dek,
+        asserted_at_ms,
     )
 }
 
