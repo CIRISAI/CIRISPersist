@@ -290,7 +290,7 @@ async fn world(dsn: &str) -> World {
     let r1 = put(&store, &device_record(&d1, &v).await).await;
     let r2 = put(&store, &device_record(&d2, &v).await).await;
     let occ1 = occurrence_of(&store, &v, &d1, 2_000, v_head, &[r1]).await;
-    let occ2 = occurrence_of(&store, &v, &d2, 2_100, occ1, &[r2]).await;
+    let occ2 = occurrence_of(&store, &v, &d2, 2_100, v_head, &[r2]).await;
     World {
         store,
         v,
@@ -449,8 +449,11 @@ async fn hold_foreign(w: &World, st: &[u8]) {
         .await
         .expect("the door keeps it");
     assert!(
-        matches!(out, StatementOutcome::Row { new: true, .. }),
-        "held as a row: {out:?}"
+        matches!(
+            out,
+            StatementOutcome::Row { new: true, .. } | StatementOutcome::Pending { new: true, .. }
+        ),
+        "held by the store: {out:?}"
     );
 }
 
@@ -460,7 +463,10 @@ fn unheld() -> RowId {
 
 /// A held OBJECT (a bundle-shaped voice) the store holds under `id`.
 async fn hold_object(w: &World, id: RowId) {
-    let protected = cde::encode(&Value::Map(vec![]));
+    let protected = cde::encode(&Value::Map(vec![(
+        Value::Uint(16),
+        Value::Text("ceg-genesis-bundle/2".to_owned()),
+    )]));
     let payload = cde::encode(&Value::Map(vec![(
         Value::Text("refs".into()),
         Value::Map(vec![]),
@@ -584,6 +590,42 @@ async fn foreign_row_with_v_as_sub(dsn: &str) {
     same_as_before("V as sub", &before, &readings(&w).await);
 }
 
+/// A stranger's row of its OWN identity that names V's device key (and V's
+/// own key) as the occurrence key, citing a row nobody holds: authored by the
+/// identity it names, so it is in the lane, and it waits alone.
+async fn a_strangers_own_row_naming_vs_keys_waits_alone(dsn: &str) {
+    let w = world(dsn).await;
+    let before = readings(&w).await;
+    for key in [w.d1.pen.iss.clone(), w.v.pen.iss.clone()] {
+        let st =
+            foreign_occurrence(&w, &w.stranger, &w.stranger.pen.iss, &key, &key, unheld()).await;
+        hold_foreign(&w, &st).await;
+        same_as_before(
+            "a stranger's own row naming V's key",
+            &before,
+            &readings(&w).await,
+        );
+    }
+    // And citing a held object.
+    let obj = unheld();
+    hold_object(&w, obj).await;
+    let st = foreign_occurrence(
+        &w,
+        &w.stranger,
+        &w.stranger.pen.iss,
+        &w.d2.pen.iss,
+        &w.d2.pen.iss,
+        obj,
+    )
+    .await;
+    hold_foreign(&w, &st).await;
+    same_as_before(
+        "a stranger's own row citing an object",
+        &before,
+        &readings(&w).await,
+    );
+}
+
 /// V's own occurrence for a new device D3 citing D3's record, not yet held:
 /// D3 is not yet counted, everything else reads as before; the record
 /// landing counts D3.
@@ -593,7 +635,7 @@ async fn an_own_occurrence_waits_alone(dsn: &str) {
     let d3 = person(dsn, "user").await;
     let rec3 = device_record(&d3, &w.v).await;
     let rec3_id = RowId::of_statement(&rec3).unwrap();
-    let occ3 = occurrence_of(&w.store, &w.v, &d3, 4_000, w.occ2, &[rec3_id]).await;
+    let occ3 = occurrence_of(&w.store, &w.v, &d3, 4_000, w.v_head, &[rec3_id]).await;
     let dir = w.store.federation_directory();
     let dir = dir.as_ref();
     let mut after = readings(&w).await;
@@ -620,7 +662,6 @@ async fn an_own_occurrence_waits_alone(dsn: &str) {
         "ok true",
         "the new occurrence concludes once its cite lands"
     );
-    let _ = w.v_head;
 }
 
 fn big<F, Fut>(f: F)
@@ -673,3 +714,7 @@ both!(object_cite, foreign_row_citing_a_held_object);
 both!(real_device, foreign_row_naming_a_real_device);
 both!(v_as_sub, foreign_row_with_v_as_sub);
 both!(own_waits_alone, an_own_occurrence_waits_alone);
+both!(
+    strangers_own_row,
+    a_strangers_own_row_naming_vs_keys_waits_alone
+);
