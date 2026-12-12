@@ -526,7 +526,8 @@ where
                 }
             }
             Loaded::Absent | Loaded::NotPresentable { .. } => lacks.push(id),
-            Loaded::Object { .. } => {}
+            // v62.8.0 — found by the holder's index: not a voice yet, skipped.
+            Loaded::Object { .. } | Loaded::Unproven { .. } => {}
         }
     }
     if !lacks.is_empty() {
@@ -616,7 +617,7 @@ where
     use k5::root::RootGrant as _;
     let row = match rows::load_row(dir, grant).await? {
         Loaded::Row(r) => r,
-        Loaded::Absent | Loaded::NotPresentable { .. } => {
+        Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
             return Err(RootError::Waiting {
                 lacks: vec![*grant],
             })
@@ -770,7 +771,8 @@ where
                 Loaded::Absent | Loaded::NotPresentable { .. } => {
                     return Err(RootError::Waiting { lacks: vec![*id] })
                 }
-                Loaded::Object { .. } => {}
+                // v62.8.0 — found by the family index: not a voice yet.
+                Loaded::Object { .. } | Loaded::Unproven { .. } => {}
             }
         }
     }
@@ -820,7 +822,9 @@ where
         let mut routes: BTreeMap<Key, BTreeSet<RowId>> = BTreeMap::new();
         for id in cites {
             match rows::load_row(dir, &id).await? {
-                Loaded::Absent | Loaded::NotPresentable { .. } => out.lacks.push(id),
+                Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
+                    out.lacks.push(id)
+                }
                 Loaded::Object { .. } => {}
                 Loaded::Row(row) => {
                     let pr = PRoute::new(*row, 0, false)

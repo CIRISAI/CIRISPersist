@@ -539,7 +539,9 @@ where
         // that is not a file row is a refusal.
         return Ok(match rows::load_row(dir, row).await? {
             Loaded::Row(_) => MayServe::No,
-            Loaded::Absent | Loaded::NotPresentable { .. } => MayServe::Waiting(vec![*row]),
+            Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
+                MayServe::Waiting(vec![*row])
+            }
             Loaded::Object { .. } => MayServe::No,
         });
     };

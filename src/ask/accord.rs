@@ -362,7 +362,9 @@ where
                 continue;
             }
             match rows::load_row(dir, &id).await? {
-                Loaded::Absent | Loaded::NotPresentable { .. } => out.lacks.push(id),
+                Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
+                    out.lacks.push(id)
+                }
                 Loaded::Object { .. } => {}
                 Loaded::Row(row) => {
                     let kind = classify_cited(*row)

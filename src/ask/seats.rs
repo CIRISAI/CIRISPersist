@@ -580,6 +580,14 @@ where
     // so the author's statement landing changes the key.
     let asked: BTreeSet<RowId> = seed.rows.iter().copied().chain(seed.founding).collect();
     set.leave_out_unauthored(&asked);
+    // v62.8.0 — a row asked for by id that no statement proves yet is held and
+    // no voice: the answer waits on it by name. One a selector brought in is
+    // left out, as it stood before it was kept.
+    for id in set.unproven.clone() {
+        if asked.contains(&id) {
+            set.lacks.insert(id);
+        }
+    }
     // v62.0.3 (CC rc23-pre11, the stub ruling) — a content row a takedown
     // dropped whole (a small file's in-row bytes, at hard delete) is
     // presented as the kept set CC 2.7.10 names, so the notice naming it
@@ -3332,6 +3340,19 @@ pub async fn owner_reading_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    // v62.8.0 — the callers find these rows by an index (`sub`, family): a
+    // row no statement of which is proven is no voice and is not part of the
+    // reading, and does not make it wait.
+    let mut bindings_proven: Vec<RowId> = Vec::with_capacity(bindings.len());
+    for id in bindings {
+        if !matches!(
+            rows::load_row(dir, id).await?,
+            rows::Loaded::Unproven { .. }
+        ) {
+            bindings_proven.push(*id);
+        }
+    }
+    let bindings: &[RowId] = &bindings_proven;
     let seed = Seed {
         rows: bindings.to_vec(),
         keys: vec![node.clone()],

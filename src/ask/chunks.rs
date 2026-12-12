@@ -1299,7 +1299,9 @@ where
     D: FederationDirectory + ?Sized,
 {
     Ok(match crate::ask::rows::load_row(dir, row).await? {
-        crate::ask::rows::Loaded::Absent => Holders::NotHeld,
+        crate::ask::rows::Loaded::Absent | crate::ask::rows::Loaded::Unproven { .. } => {
+            Holders::NotHeld
+        }
         _ => Holders::NotAFile,
     })
 }
