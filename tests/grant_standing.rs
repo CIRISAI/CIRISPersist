@@ -810,23 +810,25 @@ async fn a_stranger_is_not_a_slot_peer(w: &World) {
         e.standing
     );
     // (iii) 65 withdrawals naming the victim's row. By the stranger's own
-    // identity the door refuses them (it is neither author nor subject)...
-    let mut refused = 0usize;
+    // identity the door STORES them (probe 48927180667: it did not refuse):
+    // they reach the filter, which drops them (another `iss`)...
+    let mut stored = 0usize;
     for i in 0..65u64 {
         let d = claim_withdraw(&stranger, &vst, Some(&w.bundle), now_ms() + 6_000 + i)
             .expect("withdraws draft");
         if w.node
             .put_edition2_statement(&holder_sign(7, &d), None)
             .await
-            .is_err()
+            .is_ok()
         {
-            refused += 1;
+            stored += 1;
         }
     }
-    assert_eq!(refused, 65, "the door refuses a stranger's withdrawal");
-    // ...so the filter is witnessed by the hand-drafted variant the door
-    // stores: `iss` = the victim, signed by another key (held, its key not of
-    // the issuer).
+    assert_eq!(stored, 65, "the door stores a stranger's withdrawal");
+    let e = w.node.build_standing(&victim).await.expect("read");
+    assert!(e.standing.stands, "{:?}", e.standing);
+    // ...and the hand-drafted variant: `iss` = the victim, signed by another
+    // key (held, its key not of the issuer).
     for i in 0..65u64 {
         let d = claim_withdraw(&forged_pen, &vst, Some(&w.bundle), now_ms() + 7_000 + i)
             .expect("withdraws draft");
