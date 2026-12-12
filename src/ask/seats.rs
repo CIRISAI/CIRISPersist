@@ -834,17 +834,9 @@ pub(crate) async fn owner_bindings_left_out<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    owner_left_out(
-        dir,
-        node,
-        &Seed {
-            rows: bindings.to_vec(),
-            keys: vec![node.clone()],
-            owner_node: Some(node.clone()),
-            ..Seed::default()
-        },
-    )
-    .await
+    // MUTATION: an empty left-out set.
+    let _ = (dir, node, bindings);
+    Ok(BTreeSet::new())
 }
 
 /// `bindings` minus [`owner_bindings_left_out`].
