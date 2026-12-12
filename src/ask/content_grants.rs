@@ -376,13 +376,53 @@ where
     if grant_row.is_some() || key == arc::PERSIST_SELF_RECIPIENT {
         return Ok(Some((alg, wrapped)));
     }
+    // The lookup reads every grant row of the voice, so a slot it found no
+    // row for is remembered as unconfirmed for [`UNCONFIRMED_FOR`] (in this
+    // process, bounded): a read of the same junk slot does not rescan. The
+    // memory is keyed by the wrap too, and expires, so a row that concludes
+    // later (its sealing row lands) is found within the window.
+    let memo = (*address, key.to_owned(), wrapped.clone());
+    if unconfirmed_recently(&memo) {
+        return Ok(None);
+    }
     match concluding_row_of(dir, voice, address, key, &wrapped).await? {
         Some(id) => {
             dir.stamp_at_rest_grant(address, key, &wrapped, &id.hex())
                 .await?;
             Ok(Some((alg, wrapped)))
         }
-        None => Ok(None),
+        None => {
+            remember_unconfirmed(memo);
+            Ok(None)
+        }
+    }
+}
+
+/// How long a slot with no concluding row behind it is not looked up again.
+const UNCONFIRMED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
+
+type Unconfirmed = ([u8; 32], String, String);
+
+fn unconfirmed_memo() -> &'static std::sync::Mutex<BTreeMap<Unconfirmed, std::time::Instant>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<BTreeMap<Unconfirmed, std::time::Instant>>> =
+        std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+fn unconfirmed_recently(k: &Unconfirmed) -> bool {
+    unconfirmed_memo()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(k).copied())
+        .is_some_and(|at| at.elapsed() < UNCONFIRMED_FOR)
+}
+
+fn remember_unconfirmed(k: Unconfirmed) {
+    if let Ok(mut m) = unconfirmed_memo().lock() {
+        if m.len() >= 4096 {
+            m.clear();
+        }
+        m.insert(k, std::time::Instant::now());
     }
 }
 
