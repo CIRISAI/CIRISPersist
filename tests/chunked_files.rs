@@ -1121,17 +1121,43 @@ async fn drop_pg(base: &str, name: &str) {
         .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn chunked_files_sqlite() {
-    run("sqlite::memory:", fresh_base()).await;
+/// Run a test body on a big stack: the scenario's one future overflows the
+/// 2 MiB stack a test thread gets.
+fn big<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn chunked_files_postgres() {
-    let Some((dsn, base, name)) = fresh_pg().await else {
-        eprintln!("chunked_files_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-        return;
-    };
-    run(&dsn, fresh_base()).await;
-    drop_pg(&base, &name).await;
+#[test]
+fn chunked_files_sqlite() {
+    big(|| async {
+        Box::pin(run("sqlite::memory:", fresh_base())).await;
+    });
+}
+
+#[test]
+fn chunked_files_postgres() {
+    big(|| async {
+        let Some((dsn, base, name)) = fresh_pg().await else {
+            eprintln!("chunked_files_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        Box::pin(run(&dsn, fresh_base())).await;
+        drop_pg(&base, &name).await;
+    });
 }
