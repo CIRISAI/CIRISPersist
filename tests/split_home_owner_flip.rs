@@ -280,7 +280,7 @@ async fn the_owner_of_a_node_does_not_flip_with_the_split_home_writes() {
     // lines holding "assert" or "FAILED".
     let report = failures.join(" ## ").replace('\n', " ## ");
     if !failures.is_empty() {
-        println!("assert| {report}");
+        println!("panicked| {report}");
     }
     assert!(
         failures.is_empty(),
