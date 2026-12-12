@@ -217,12 +217,16 @@ where
             .await?
             {
                 None => return Ok(Core::of(GrantReading::NotSeat)),
-                Some((false, _, _)) => (false, false, false),
-                Some((true, in_room_sealer, author_is_sub)) => {
+                Some((false, _, _, _)) => (false, false, false),
+                Some((true, in_room_sealer, author_is_sub, member_signed)) => {
                     let sealer = if epoch_axis {
                         in_room_sealer
                     } else if owner_axis {
                         match text_of(payload, "owner") {
+                            // The room's own content (the family's grants a
+                            // node writes name the family as `owner`): its
+                            // sealer is a seated member.
+                            Some(owner) if Some(owner) == group => member_signed,
                             Some(owner) => {
                                 let owner = owner.to_owned();
                                 let claims: Vec<(Key, Key)> =
@@ -269,7 +273,7 @@ fn proven_keys(p: &PRow) -> impl Iterator<Item = &Key> {
 /// the voice is not on the room's roster at the heads the row names (the
 /// Kernel's `seat::members_at_row`), else `(the key is the voice's in the
 /// row's past, the epoch sealer leg, a proven voice of the row speaks for the
-/// voice)`. The epoch sealer leg is read here, off the same fold: `minter`
+/// voice, a proven key is a key of a seated member)`. The epoch sealer leg is read here, off the same fold: `minter`
 /// (given on the epoch axis) is seated at the row's heads and a proven voice
 /// of the row signed as it ([`seats::key_of_voice_at`]).
 async fn room_reading<D>(
@@ -279,7 +283,7 @@ async fn room_reading<D>(
     voice: &Key,
     key: &Key,
     minter: Option<Key>,
-) -> Result<Option<(bool, bool, bool)>, AskError>
+) -> Result<Option<(bool, bool, bool, bool)>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -303,7 +307,12 @@ where
                     .iter()
                     .any(|v| v == m || seats::key_of_voice_at(c, x, law, spec, m, v))
         });
-        Ok(Some((key_ok, sealer, speaks(voice))))
+        let member_signed = proven_keys(p).any(|k| {
+            seated
+                .iter()
+                .any(|v| seats::key_of_voice_at(c, x, law, spec, k, v))
+        });
+        Ok(Some((key_ok, sealer, speaks(voice), member_signed)))
     });
     read.map_err(|w: Wait<RowId>| AskError::Waiting {
         lacks: vec![w.0],
