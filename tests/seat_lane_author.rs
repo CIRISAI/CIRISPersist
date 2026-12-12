@@ -442,6 +442,19 @@ async fn foreign_occurrence(
     by.engine.sign_draft(&d).await.expect("signs")
 }
 
+/// The lane of V's keys holds V's own occurrences and not the stranger's row.
+async fn outside_the_lane(w: &World, row: &RowId) {
+    let dir = w.store.federation_directory();
+    let lane = ciris_persist::ask::rows::key_lane(dir.as_ref(), std::slice::from_ref(&w.v.pen.iss))
+        .await
+        .expect("the lane");
+    assert!(lane.contains(&w.occ1), "V's own occurrence is in its lane");
+    assert!(
+        !lane.contains(row),
+        "a row authored by another key is not in the identity's lane"
+    );
+}
+
 async fn hold_foreign(w: &World, st: &[u8]) {
     let out = w
         .store
@@ -534,6 +547,7 @@ async fn foreign_row_citing_an_unheld_id(dsn: &str) {
     )
     .await;
     hold_foreign(&w, &st).await;
+    outside_the_lane(&w, &RowId::of_statement(&st).unwrap()).await;
     same_as_before("an unheld cite", &before, &readings(&w).await);
 }
 
@@ -570,6 +584,7 @@ async fn foreign_row_naming_a_real_device(dsn: &str) {
     )
     .await;
     hold_foreign(&w, &st).await;
+    outside_the_lane(&w, &RowId::of_statement(&st).unwrap()).await;
     same_as_before("a real device key", &before, &readings(&w).await);
 }
 
@@ -587,6 +602,7 @@ async fn foreign_row_with_v_as_sub(dsn: &str) {
     )
     .await;
     hold_foreign(&w, &st).await;
+    outside_the_lane(&w, &RowId::of_statement(&st).unwrap()).await;
     same_as_before("V as sub", &before, &readings(&w).await);
 }
 
