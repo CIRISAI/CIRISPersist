@@ -419,6 +419,14 @@ struct Seed {
     /// build is judged over: an occurrence that cites a build and is outside
     /// it is not seen.
     allowed: Option<BTreeSet<RowId>>,
+    /// v62.8.0 -- an OWNER reading about this node: an owner binding of it
+    /// that holds no proven voice of the node is no part of the reading (left
+    /// out alone, never waited on, never followed): see
+    /// [`foreign_owner_bindings`].
+    owner_node: Option<Key>,
+    /// v62.8.0 -- rows an owner reading leaves out, decided by
+    /// [`owner_left_out`] (set on the inner reading that decides it).
+    left_out: Option<BTreeSet<RowId>>,
 }
 
 /// A gathered row left out of a room read because its past is not all held:
@@ -547,6 +555,12 @@ where
             }
         }
     }
+    let left_out: BTreeSet<RowId> = match (&seed.left_out, &seed.owner_node) {
+        (Some(l), _) => l.clone(),
+        (None, Some(n)) => owner_left_out(dir, n, seed).await?,
+        (None, None) => BTreeSet::new(),
+    };
+    ids.retain(|i| !left_out.contains(i));
     let ids = rows::past(dir, &ids).await?;
     let first = RowSet::gather(dir, &ids.iter().copied().collect::<Vec<_>>()).await?;
     // Item 2: the keys those rows are signed by or name, and their key lane.
@@ -554,7 +568,8 @@ where
     for r in first.rows.values() {
         keys_of_row(r, &mut keys);
     }
-    let lane = rows::key_lane(dir, &keys.into_iter().collect::<Vec<_>>()).await?;
+    let mut lane = rows::key_lane(dir, &keys.into_iter().collect::<Vec<_>>()).await?;
+    lane.retain(|i| !left_out.contains(i));
     let mut all = ids;
     all.extend(lane);
     // Rows that NAME a gathered row and are window rows (a lone-path opener's
@@ -659,8 +674,23 @@ where
             && !s.row.voices.iter().any(|v| insiders.contains(&v.key))
             && !s.row.author.as_ref().is_some_and(|a| insiders.contains(a))
     };
+    // An occurrence in its identity's OWN voice (a proven statement whose
+    // issuer is the identity the row names: the loader presents no other)
+    // whose past is not all held is the identity's own act in flight: the
+    // reading WAITS on it, as it always did, and a reader with a waiting list
+    // (`owed_by`) names what it lacks. Only an occurrence without that voice
+    // is left out alone.
+    let own_voiced = |s: &Stalled| {
+        s.row.author.is_some()
+            && s.row.author.as_deref()
+                == s.row
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.get_text("identity_key_id"))
+                    .and_then(Value::as_text)
+    };
     let may_leave_out = |s: &Stalled| {
-        (s.row.family == occurrence && !asked.contains(&s.row.id))
+        (s.row.family == occurrence && !asked.contains(&s.row.id) && !own_voiced(s))
             || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
             || outsider_end(s)
     };
@@ -709,6 +739,89 @@ where
         });
     }
     Ok((GatheredSet { set, over }, stalled))
+}
+
+/// v62.8.0 -- the owner bindings an owner reading about `seed.owner_node`
+/// leaves out: those with no proven voice of the node
+/// ([`foreign_owner_bindings`]), ONLY WHEN some other binding of the node in
+/// the read already CONCLUDES. Where none concludes nothing changes: the
+/// half-voiced binding stays in and the reading waits, never reads the node
+/// as unowned (CIRISPersist#1327). "Concludes" is decided by an inner
+/// reading with the candidates left out, so it never consults them.
+async fn owner_left_out<D>(dir: &D, node: &Key, seed: &Seed) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut pool: BTreeSet<RowId> = seed.rows.iter().copied().collect();
+    pool.extend(rows::key_lane(dir, std::slice::from_ref(node)).await?);
+    let cands = foreign_owner_bindings(dir, node, pool.iter()).await?;
+    if cands.is_empty() {
+        return Ok(cands);
+    }
+    let rest: Vec<RowId> = seed
+        .rows
+        .iter()
+        .copied()
+        .filter(|i| !cands.contains(i))
+        .collect();
+    match owner_reading_seeded(dir, node, &rest, seed.allowed.as_ref(), Some(cands.clone())).await {
+        Ok(r) if r.owner.is_some() && !r.live.is_empty() => Ok(cands),
+        Ok(_) | Err(AskError::Waiting { .. }) => Ok(BTreeSet::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// v62.8.0 -- **an owner binding changes a node's standing only with the
+/// node's own voice.** Of `ids`, the owner bindings (`ownership:*`) whose
+/// `sub` is `node` and that hold NO proven voice of it (a statement whose
+/// `iss` is the node and whose kid is a key of that `iss`): a stranger's or
+/// the claimed owner's one voice. They are no part of an owner reading about
+/// the node. A binding with the node's proven voice (lacking the owner's) is
+/// kept, so the reading waits as before: the node has spoken.
+///
+/// SEAM: voice-proof -- once `rows::read_row` drops statements whose kid is
+/// not a key of their `iss`, `PRow::voices` holds proven voices only and this
+/// test is deleted.
+async fn foreign_owner_bindings<'a, D>(
+    dir: &D,
+    node: &Key,
+    ids: impl Iterator<Item = &'a RowId>,
+) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let ids: Vec<RowId> = ids.copied().collect();
+    let owner_family = family_id(crate::ask::audience::OWNERSHIP_PREFIX);
+    let heads = rows::heads(dir, &ids).await?;
+    let mut out = BTreeSet::new();
+    for (id, h) in &heads {
+        if h.family != owner_family || h.sub != *node {
+            continue;
+        }
+        let mut proven = false;
+        for st in dir.edition2_voices(id).await? {
+            let Ok(v) = rows::decode_statement(&st) else {
+                continue;
+            };
+            if v.iss != *node {
+                continue;
+            }
+            let keys = crate::ask::admit::key_directory_over_in(dir, &[st.as_slice()], None)
+                .await
+                .map_err(|e| {
+                    AskError::Directory(Box::new(crate::federation::Error::Backend(e.to_string())))
+                })?;
+            if crate::federation::edition2::door::require_key_of_iss(&keys, &v.kid, &v.iss).is_ok()
+            {
+                proven = true;
+                break;
+            }
+        }
+        if !proven {
+            out.insert(*id);
+        }
+    }
+    Ok(out)
 }
 
 /// v62.8.0 — whether `gather_read` applies [`cut_built_occurrences`]. HELD
@@ -3340,6 +3453,22 @@ pub async fn owner_reading_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    owner_reading_seeded(dir, node, bindings, allowed, None).await
+}
+
+/// [`owner_reading_in`] with `left_out` given: the rows it leaves out, no
+/// decision made (the inner reading of [`owner_left_out`]). `None`: the
+/// reading decides.
+async fn owner_reading_seeded<D>(
+    dir: &D,
+    node: &Key,
+    bindings: &[RowId],
+    allowed: Option<&BTreeSet<RowId>>,
+    left_out: Option<BTreeSet<RowId>>,
+) -> Result<OwnerReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     // v62.8.0 — the callers find these rows by an index (`sub`, family): a
     // row no statement of which is proven is no voice and is not part of the
     // reading, and does not make it wait.
@@ -3357,6 +3486,8 @@ where
         rows: bindings.to_vec(),
         keys: vec![node.clone()],
         allowed: allowed.cloned(),
+        owner_node: Some(node.clone()),
+        left_out,
         ..Seed::default()
     };
     let p = present_for(dir, &seed).await?;
@@ -3700,6 +3831,16 @@ where
 /// this reading. More than one tip (a fork) are all returned: a reader never
 /// picks one.
 ///
+/// A held `identity:occurrence` counts only when a statement of the row is
+/// the key's own: its `iss` is `key`, the identity its `identity_key_id`
+/// names, and its kid is proven a key of that issuer (signed by the issuer's
+/// genesis key, or by a key the issuer's key records prove,
+/// `door::require_key_of_iss` over `key_directory_over`). A row any other
+/// registered key wrote with `sub` = `key` is neither a tip nor a replacement
+/// of one. LEFT OUT: a device key that only an occurrence binds (no
+/// occurrence enters `key_directory_over`), so a row signed by such a key is
+/// not counted here.
+///
 /// A WITHDRAWN occurrence is still a tip and is still cited, on purpose: the
 /// trace cites the row that bound its signer to the build it ran, withdrawn
 /// or not. A `withdraws` row of the family is never itself cited; whether the
@@ -3726,8 +3867,9 @@ where
         let mut addressed = false;
         for v in dir.edition2_voices(&id).await? {
             if let Ok(d) = rows::decode_statement(&v) {
-                kept |= d.row_type == crate::federation::types::attestation_type::SCORES
-                    || d.row_type == crate::federation::types::attestation_type::SUPERSEDES;
+                kept |= (d.row_type == crate::federation::types::attestation_type::SCORES
+                    || d.row_type == crate::federation::types::attestation_type::SUPERSEDES)
+                    && occurrence_voice_is_keys(dir, key, &d).await?;
             }
             if let Some((_, payload)) = crate::federation::edition2::liveness::statement_parts(&v) {
                 addressed |= payload.get_text("for_key_id").is_some();
@@ -3841,4 +3983,29 @@ where
             }
         }
     }))
+}
+
+/// Whether the statement `d` of an occurrence row is `key`'s own voice (see
+/// [`occurrence_heads`]).
+async fn occurrence_voice_is_keys<D>(
+    dir: &D,
+    key: &Key,
+    d: &crate::federation::edition2::door::AdmittedRow,
+) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let names_key = d
+        .payload
+        .get_text("identity_key_id")
+        .and_then(Value::as_text)
+        .is_some_and(|i| i == key);
+    if d.iss != *key || !names_key {
+        return Ok(false);
+    }
+    if crate::federation::edition2::ingest::kid_of_identity_ref(key) == Some(d.kid) {
+        return Ok(true);
+    }
+    let keys = super::admit::key_directory_over(dir, &[d.bytes.as_slice()]).await?;
+    Ok(crate::federation::edition2::door::require_key_of_iss(&keys, &d.kid, &d.iss).is_ok())
 }

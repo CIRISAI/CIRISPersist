@@ -11,7 +11,7 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::key_grants::{grant_reading, GrantReading};
+use ciris_persist::ask::key_grants::{grant_reading, ConcludedBy, GrantReading};
 use ciris_persist::ask::produce::{
     further_voice, key_grant, key_record, occurrence, BindingScope, GrantAt, GrantAxis, GrantTo,
     KeyRecord, Occurrence, OccurrenceKind, Pen,
@@ -194,6 +194,7 @@ async fn self_grants(dsn: &str) {
     let concludes = |key: &str| GrantReading::Concludes {
         voice: p.pen.iss.clone(),
         key: key.to_owned(),
+        by: ConcludedBy::Sealer,
     };
     for (n, key) in [(1u8, &dev.pen.iss), (2, &p.pen.iss)] {
         let to = GrantTo {

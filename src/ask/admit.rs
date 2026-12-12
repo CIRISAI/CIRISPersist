@@ -896,15 +896,94 @@ where
         return Ok(VoiceReading::KeyWalkTruncated);
     }
     let every: BTreeSet<RowId> = gathered.occurrences.iter().map(|(r, _)| *r).collect();
-    Ok(
-        match verify_row_statement(statement, &gathered.directory(&every)) {
-            Verdict::Valid(_) => VoiceReading::Proven,
-            Verdict::Waiting { missing } => {
-                VoiceReading::Waiting(missing.iter().map(missing_label).collect())
+    let keys = gathered.directory(&every);
+    let plain = verify_row_statement(statement, &keys);
+    if matches!(plain, Verdict::Valid(_)) {
+        return Ok(VoiceReading::Proven);
+    }
+    // A key's own record, read as Verify reads it (its `own_records`): the
+    // statement proves possession of the key it records, and that is all it
+    // says. The issuer it names is not its word: whether the key is that
+    // issuer's is for an occurrence or a rotation to prove, and every reader
+    // asks those. A device's record is dated at or before the occurrence
+    // that binds it, so no occurrence covers the record's own instant.
+    // Only where the plain reading WAITS: what it reads Invalid (a rotation
+    // after its predecessor's revocation, a disproved key) stays Invalid.
+    if matches!(plain, Verdict::Waiting { .. }) {
+        if let Some(own) = OwnRecord::of(statement, &keys) {
+            if matches!(verify_row_statement(statement, &own), Verdict::Valid(_)) {
+                return Ok(VoiceReading::Proven);
             }
-            Verdict::Invalid(i) => VoiceReading::Invalid(invalid_label(&i)),
-        },
-    )
+        }
+    }
+    Ok(match plain {
+        Verdict::Valid(_) => VoiceReading::Proven,
+        Verdict::Waiting { missing } => {
+            VoiceReading::Waiting(missing.iter().map(missing_label).collect())
+        }
+        Verdict::Invalid(i) => VoiceReading::Invalid(invalid_label(&i)),
+    })
+}
+
+/// The view a key's own record is verified through (Verify's own, in
+/// `KeyRecordDirectory`): the signing key is the one the payload records,
+/// and for that key alone the issuer question is not asked. Every other key
+/// is the directory's to prove.
+struct OwnRecord<'a> {
+    keys: &'a KeyRecordDirectory,
+    own: Digest32,
+    key: ciris_crypto::composite::CompositePublicKey,
+}
+
+impl<'a> OwnRecord<'a> {
+    /// `Some` where `statement` is a `key:record` signed by the key its
+    /// payload records.
+    fn of(statement: &[u8], keys: &'a KeyRecordDirectory) -> Option<Self> {
+        let (family, _) = family_of_statement(statement)?;
+        if family != KEY_RECORD_FAMILY {
+            return None;
+        }
+        let (_, payload) = statement_parts(statement)?;
+        let rec = ciris_verify_core::edition2::keys::check_key_record(&payload).ok()?;
+        (statement_kid(statement)? == rec.kid).then_some(Self {
+            keys,
+            own: rec.kid,
+            key: rec.key,
+        })
+    }
+}
+
+impl ciris_verify_core::edition2::KeyDirectory for OwnRecord<'_> {
+    fn lookup(&self, kid: &Digest32, asserted_at: u64) -> ciris_verify_core::edition2::KeyLookup {
+        if *kid == self.own {
+            return ciris_verify_core::edition2::KeyLookup::Held(Box::new(self.key.clone()));
+        }
+        self.keys.lookup(kid, asserted_at)
+    }
+
+    fn placed_by_genesis(&self, row_id: &Digest32) -> bool {
+        self.keys.placed_by_genesis(row_id)
+    }
+
+    fn key_of(&self, kid: &Digest32, iss: &Digest32) -> ciris_verify_core::edition2::KeyOf {
+        self.key_of_at(kid, iss, u64::MAX)
+    }
+
+    fn key_of_at(
+        &self,
+        kid: &Digest32,
+        iss: &Digest32,
+        at: u64,
+    ) -> ciris_verify_core::edition2::KeyOf {
+        if *kid == self.own {
+            return ciris_verify_core::edition2::KeyOf::Yes;
+        }
+        self.keys.key_of_at(kid, iss, at)
+    }
+
+    fn identity_types_at(&self, kid: &Digest32, at: u64) -> Option<Vec<String>> {
+        self.keys.identity_types_at(kid, at)
+    }
 }
 
 /// The selector facts Verify's authorship cells read, from held rows only.

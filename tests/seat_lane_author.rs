@@ -847,29 +847,24 @@ async fn forged_room_key_shapes(dsn: &str) {
 }
 
 /// V's own occurrence for a new device D3 citing D3's record, not yet held:
-/// D3 is not yet counted, everything else reads as before; the record
-/// landing counts D3.
+/// the occurrence is in V's own voice, so V's roster reading WAITS on the
+/// record (as it did before the lane rule; a stranger's row never makes it
+/// wait); the record landing counts D3.
 async fn an_own_occurrence_waits_alone(dsn: &str) {
     let w = world(dsn).await;
-    let before = readings(&w).await;
     let d3 = person(dsn, "user").await;
     let rec3 = device_record(&d3, &w.v).await;
     let rec3_id = RowId::of_statement(&rec3).unwrap();
     let occ3 = occurrence_of(&w.store, &w.v, &d3, 4_000, w.v_head, &[rec3_id]).await;
     let dir = w.store.federation_directory();
     let dir = dir.as_ref();
-    let mut after = readings(&w).await;
-    // The person's key set and device list may only gain D3 once it counts.
+    // The person's key set may only gain D3 once it counts; until the record
+    // it cites is held the reading waits and names nothing early.
     let keys = shown(person_keys(dir, &w.v.pen.iss).await);
     assert!(!keys.contains(&d3.pen.iss), "D3 counted early: {keys}");
-    after.retain(|x| !matches!(x.0, "person_keys" | "devices_of"));
-    let mut b = before.clone();
-    b.retain(|x| !matches!(x.0, "person_keys" | "devices_of"));
-    same_as_before("an own occurrence with an unheld cite", &b, &after);
-    let k1 = shown(person_keys(dir, &w.v.pen.iss).await);
     assert!(
-        k1.contains(&w.d1.pen.iss) && k1.contains(&w.d2.pen.iss),
-        "{k1}"
+        keys.starts_with("err"),
+        "V's own occurrence with an unheld cite waits the reading: {keys}"
     );
     put(&w.store, &rec3).await;
     let landed = shown(person_keys(dir, &w.v.pen.iss).await);
