@@ -400,6 +400,33 @@ where
     Ok((loaded, !partial))
 }
 
+/// v62.8.0 -- of `ids`, those whose row is not [`Loaded::Unproven`].
+///
+/// A reader that collects row ids by a SELECTOR (a scan by family, an index
+/// by `sub`, the rows naming X) must not hand a row no held statement of
+/// which is proven to the seat lane: it is no voice, is no part of the
+/// reading, and does not make it wait. An id the CALLER passed by id still
+/// waits on it, so a caller keeps its own ids out of this filter. Loads are
+/// kept per generation, so this is cheap.
+///
+/// # Errors
+/// As [`load_row`], at the first id that fails.
+pub(crate) async fn drop_unproven<D>(
+    dir: &D,
+    ids: impl IntoIterator<Item = RowId>,
+) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut kept = Vec::new();
+    for id in ids {
+        if !matches!(load_row(dir, &id).await?, Loaded::Unproven { .. }) {
+            kept.push(id);
+        }
+    }
+    Ok(kept)
+}
+
 /// [`load_row`] for each id, in the order given (an id given twice loads
 /// twice).
 ///

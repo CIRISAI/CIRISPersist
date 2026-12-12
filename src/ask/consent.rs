@@ -505,7 +505,13 @@ where
 
     // 1. Present the subject's ownership rows and key lane: the owner, and
     //    whether the subject is a person.
-    let own_ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), subject).await?;
+    // v62.8.0: found by the `sub` index, so a row no statement of which is
+    // proven is no voice and is left out (never a wait).
+    let own_ids = rows::drop_unproven(
+        dir,
+        rows::rows_about_in_family(dir, &family_id(OWNERSHIP), subject).await?,
+    )
+    .await?;
     let mut ids1: BTreeSet<RowId> = own_ids.iter().copied().collect();
     ids1.extend(at.copied());
     let p1 =
@@ -555,6 +561,9 @@ where
                         }
                         held.insert(id, *r);
                     }
+                    // v62.8.0: no statement of it is proven, so it is no voice
+                    // and does not make the reading wait.
+                    Loaded::Unproven { .. } => {}
                     _ => {
                         waiting.insert(id);
                     }
@@ -704,7 +713,11 @@ where
     let node_key: Key = node.to_owned();
 
     // 1. The node's owner, from the ownership rows and the node's key lane.
-    let own_ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), node).await?;
+    let own_ids = rows::drop_unproven(
+        dir,
+        rows::rows_about_in_family(dir, &family_id(OWNERSHIP), node).await?,
+    )
+    .await?;
     let p1 = seats::presented_over(dir, own_ids.clone(), vec![node_key.clone()]).await?;
     let owner: Option<Key> = p1.read(|sc, spec| {
         let kv = spec.key_view?;
@@ -735,6 +748,7 @@ where
                     held.insert(id, *r);
                 }
             }
+            Loaded::Unproven { .. } => {}
             _ => {
                 waiting.insert(id);
             }
