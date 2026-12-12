@@ -7343,7 +7343,7 @@ impl Engine {
             }
         }
         // (b) a row that can prove a signer: run what it unblocks.
-        let landed = crate::ask::admit::keys_proved_by(statement);
+        let landed: Vec<[u8; 32]> = Vec::new();
         if landed.is_empty() {
             return;
         }
