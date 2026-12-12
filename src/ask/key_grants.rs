@@ -526,17 +526,9 @@ pub fn unreadable_grant_rows() -> u64 {
     UNREADABLE_GRANT_ROWS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// A walk's answer to a row whose reading failed: only a failed directory
-/// read fails the walk; any other failure concludes nothing for that row,
-/// is counted, and the walk continues.
-fn skip_unreadable(e: AskError) -> Result<(), AskError> {
-    match e {
-        AskError::Directory(_) | AskError::Gather(_) => Err(e),
-        _ => {
-            UNREADABLE_GRANT_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Ok(())
-        }
-    }
+/// Count one held grant row a walk went on without ([`unreadable_grant_rows`]).
+fn count_unreadable() {
+    UNREADABLE_GRANT_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// **The grants to `voice` that conclude** (CC rc23 3.3.2): every held
@@ -546,24 +538,104 @@ fn skip_unreadable(e: AskError) -> Result<(), AskError> {
 /// A row whose reading waits is left out (it is not yet a grant).
 ///
 /// # Errors
-/// A directory or row read. A row whose reading fails other than by waiting
-/// is skipped and counted ([`unreadable_grant_rows`]).
+/// A storage failure ([`is_storage_failure`]). A row whose reading fails
+/// other than by waiting is skipped, counted ([`unreadable_grant_rows`]) and
+/// reported by [`concluded_grants_to_waiting`].
 pub async fn concluded_grants_to<D>(dir: &D, voice: &Key) -> Result<Vec<(RowId, Key)>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(concluded_grants_to_waiting(dir, voice, HOLDER_MAY_FORWARD)
+        .await?
+        .held)
+}
+
+/// What [`concluded_grants_to_waiting`] found (v62.8.0).
+#[derive(Clone, Debug, Default)]
+pub struct GrantsHeld {
+    /// The concluding grants, `(row, the key the wrap is made to)`.
+    pub held: Vec<(RowId, Key)>,
+    /// Rows whose reading waits: not yet a grant, and not absent either.
+    pub waiting: Vec<RowId>,
+    /// Rows the Kernel could not judge (rivals, undecided, ...), with a
+    /// token: the fold went on without them.
+    pub failed: Vec<(RowId, &'static str)>,
+}
+
+/// The token a per-row judgement error is reported under.
+#[must_use]
+pub fn failure_token(e: &AskError) -> &'static str {
+    match e {
+        AskError::Rivals(_) => "rivals",
+        AskError::Undecided { .. } | AskError::UndecidedAt { .. } => "undecided",
+        AskError::Present { .. } => "present",
+        AskError::NoRoom => "no_room",
+        AskError::Law(_) => "law",
+        AskError::Gather(g) => rows_failure_token(g),
+        _ => "error",
+    }
+}
+
+/// The token a per-row gather error is reported under.
+#[must_use]
+pub fn rows_failure_token(e: &rows::Error) -> &'static str {
+    match e {
+        rows::Error::Undecodable { .. } => "undecodable",
+        rows::Error::NotARowStatement => "not_a_row",
+        rows::Error::LaneLimit { .. } => "lane_limit",
+        rows::Error::PastLimit { .. } => "past_limit",
+        _ => "error",
+    }
+}
+
+/// Whether the error is a STORAGE failure (a directory read) rather than a judgement about one row or room.
+#[must_use]
+pub fn is_storage_failure(e: &AskError) -> bool {
+    matches!(
+        e,
+        AskError::Directory(_) | AskError::Gather(rows::Error::Directory(_))
+    )
+}
+
+/// [`concluded_grants_to`], and the rows whose reading waits or fails
+/// (v62.8.0): a grant that waits is not yet a grant, and is not absent
+/// either. Only a storage failure is an error.
+///
+/// # Errors
+/// A row read, or a storage failure.
+pub async fn concluded_grants_to_waiting<D>(
+    dir: &D,
+    voice: &Key,
+    forward: bool,
+) -> Result<GrantsHeld, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = GrantsHeld::default();
     let Some(family) = grant_family() else {
-        return Ok(Vec::new());
+        return Ok(out);
     };
-    let mut out = Vec::new();
     for id in rows::rows_about_in_family(dir, family, voice).await? {
         let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
             continue;
         };
-        match grant_reading_of(dir, &p).await {
-            Ok(GrantReading::Concludes { key, .. }) => out.push((id, key)),
-            Ok(_) | Err(AskError::Waiting { .. }) => {}
-            Err(e) => skip_unreadable(e)?,
+        match reading_with(dir, &p, forward).await {
+            Ok(GrantReading::Concludes { key, .. }) => out.held.push((id, key)),
+            Ok(_) => {}
+            Err(AskError::Waiting {
+                lacks,
+                not_presentable,
+            }) => {
+                out.waiting.push(id);
+                out.waiting.extend(lacks);
+                out.waiting
+                    .extend(not_presentable.into_iter().map(|(i, _)| i));
+            }
+            Err(e) if is_storage_failure(&e) => return Err(e),
+            Err(e) => {
+                count_unreadable();
+                out.failed.push((id, failure_token(&e)));
+            }
         }
     }
     Ok(out)
@@ -594,11 +666,56 @@ where
         return Ok(Vec::new());
     };
     let wrap = seats::concluded_room(dir, &gid).await?.wrap_to();
+    let r = unreached_among(dir, community, minter, epoch, wrap, HOLDER_MAY_FORWARD).await?;
+    // The earlier answer: a grant that waits reached nothing yet.
+    let mut all = r.unreached;
+    all.extend(r.pending);
+    Ok(all)
+}
+
+/// What [`unreached_among`] found.
+#[derive(Clone, Debug, Default)]
+pub struct MintReading {
+    /// The wrap set less every key a concluding row of the mint names and
+    /// every key whose grant waits.
+    pub unreached: Vec<seats::WrapTo>,
+    /// Keys a grant row of the mint names whose reading waits: not reached,
+    /// not owed (the minter would wrap them twice).
+    pub pending: Vec<seats::WrapTo>,
+    /// The rows those readings wait on.
+    pub waiting: Vec<RowId>,
+    /// Grant rows the Kernel could not judge (rivals, undecided, ...): their
+    /// keys are neither reached nor owed.
+    pub failed: Vec<(RowId, &'static str)>,
+}
+
+/// v62.8.0 — [`unreached`] over a wrap set the caller already folded (one
+/// fold of the room per call), reporting the grants whose reading waits.
+///
+/// # Errors
+/// A row read, or a reading that fails other than by waiting.
+pub async fn unreached_among<D>(
+    dir: &D,
+    community: &str,
+    minter: &Key,
+    epoch: u64,
+    wrap: Vec<seats::WrapTo>,
+    forward: bool,
+) -> Result<MintReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let Some(family) = grant_family() else {
-        return Ok(wrap);
+        return Ok(MintReading {
+            unreached: wrap,
+            ..MintReading::default()
+        });
     };
     let address = crate::federation::edition2::store::mint_address(community, minter, epoch);
     let mut reached: std::collections::BTreeSet<Key> = std::collections::BTreeSet::new();
+    let mut pending_keys: std::collections::BTreeSet<Key> = std::collections::BTreeSet::new();
+    let mut waiting = Vec::new();
+    let mut failed = Vec::new();
     for id in rows::rows_at_address(dir, family, &address).await? {
         let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
             continue;
@@ -612,16 +729,64 @@ where
         if !of_mint {
             continue;
         }
-        match grant_reading_of(dir, &p).await {
+        // The ONE reading decides REACHED: a mint row counts only where it
+        // concludes, and the sealer leg inside it requires the minter (or,
+        // with the holder arm on, the recipient's own voice). A row that
+        // does not conclude reaches nothing.
+        //
+        // PENDING (a row that is not yet decided) is claimed only by a row
+        // the minter's own key signed (a proven key of the row IS the
+        // minter): a member's row naming the mint cannot hide a key from the
+        // minter's list by waiting or failing. A minter's device row that
+        // waits is not recognised here (that needs the room fold the wait is
+        // for), so its key stays owed until the row concludes: owed, never
+        // hidden.
+        let minter_signed = p.voices.iter().any(|v| v.key == *minter);
+        match reading_with(dir, &p, forward).await {
             Ok(GrantReading::Concludes { key, .. }) => {
                 reached.insert(key);
             }
-            Ok(_) | Err(AskError::Waiting { .. }) => {}
-            Err(e) => skip_unreadable(e)?,
+            Ok(_) => {}
+            Err(AskError::Waiting {
+                lacks,
+                not_presentable,
+            }) => {
+                if minter_signed {
+                    waiting.push(id);
+                    waiting.extend(lacks);
+                    waiting.extend(not_presentable.into_iter().map(|(i, _)| i));
+                    if let Some(k) = text_of(payload, "recipient_key") {
+                        pending_keys.insert(k.to_owned());
+                    }
+                }
+            }
+            Err(e) if is_storage_failure(&e) => return Err(e),
+            Err(e) => {
+                count_unreadable();
+                failed.push((id, failure_token(&e)));
+                if minter_signed {
+                    if let Some(k) = text_of(payload, "recipient_key") {
+                        pending_keys.insert(k.to_owned());
+                    }
+                }
+            }
         }
     }
-    Ok(wrap
-        .into_iter()
-        .filter(|w| !reached.contains(&w.key))
-        .collect())
+    let (mut unreached, mut pending) = (Vec::new(), Vec::new());
+    for w in wrap {
+        if reached.contains(&w.key) {
+            continue;
+        }
+        if pending_keys.contains(&w.key) {
+            pending.push(w);
+        } else {
+            unreached.push(w);
+        }
+    }
+    Ok(MintReading {
+        unreached,
+        pending,
+        waiting,
+        failed,
+    })
 }

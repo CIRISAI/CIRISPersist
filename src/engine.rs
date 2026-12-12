@@ -3772,6 +3772,18 @@ impl Engine {
             }
         };
         let envelope = placed_envelope.as_ref().unwrap_or(envelope);
+        // (CIRISPersist#1331) A widening drafted from JSON is under the same
+        // duty as one drafted by `produce::counted_widening`.
+        if envelope.get("dimension").and_then(|v| v.as_str()) == Some("membership:widening:v1") {
+            let mut cites = Vec::new();
+            Self::cited_rows(envelope, &mut cites);
+            if let Some(t) = target_row_id_hex {
+                cites.extend(Self::voice_row_id(t).ok());
+            }
+            crate::ask::replies::duty_over_cites(&*self.federation_directory(), &cites)
+                .await
+                .map_err(|e| Self::widening_refusal(e, "statement_draft"))?;
+        }
         crate::federation::edition2::emit::draft_from_envelope(
             &kid,
             signer_iss,
@@ -3879,6 +3891,13 @@ impl Engine {
                 "voice_held_row: no statement of row {row_id_hex} is held"
             ))
         })?;
+        // (CIRISPersist#1331) The signer's duty over a widening: this door
+        // cosigns whatever row is held, so a held `membership:widening` is
+        // judged here, with the CC's tokens, before any key signs it.
+        if let Err(e) = crate::ask::replies::cosign_duty(&*self.federation_directory(), &held).await
+        {
+            return Err(Self::widening_refusal(e, row_id_hex));
+        }
         let signed = match signer {
             None => {
                 let pen = self.own_pen("voice_held_row").await?;
@@ -3907,6 +3926,46 @@ impl Engine {
             }
         };
         Ok(self.put_and_status(&signed).await?.1)
+    }
+
+    /// A widening duty's refusal as the door's error: the CC's token in
+    /// `MembershipAcceptanceRefused`, anything else as `InvalidArgument`.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    fn widening_refusal(
+        e: crate::ask::replies::WideningError,
+        subject: &str,
+    ) -> crate::federation::Error {
+        match e {
+            crate::ask::replies::WideningError::Refused { rule, proposal } => {
+                crate::federation::Error::MembershipAcceptanceRefused {
+                    group_key_id: format!("proposal:{}", proposal.hex()),
+                    member_key_id: subject.to_owned(),
+                    rule,
+                }
+            }
+            other => crate::federation::Error::InvalidArgument(format!("{subject}: {other}")),
+        }
+    }
+
+    /// Every 64-hex row id under a `cites` member of a JSON envelope.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    fn cited_rows(v: &serde_json::Value, out: &mut Vec<crate::federation::edition2::names::RowId>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (k, x) in m {
+                    if k == "cites" {
+                        for c in x.as_array().into_iter().flatten() {
+                            if let Some(r) = c.as_str().and_then(|h| Self::voice_row_id(h).ok()) {
+                                out.push(r);
+                            }
+                        }
+                    }
+                    Self::cited_rows(x, out);
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| Self::cited_rows(x, out)),
+            _ => {}
+        }
     }
 
     /// The row id (64 hex) a voice surface names, as a [`RowId`].
@@ -5695,6 +5754,104 @@ impl Engine {
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await
+            }
+        }
+    }
+
+    /// v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1) — keep a file-tree
+    /// manifest blob for the held tree row `row` ([`crate::ask::blobs`]): its
+    /// length is checked against `file_manifest_max_bytes` (8 MiB) before it is
+    /// read, then Verify reads the row and checks the blob against it, and the
+    /// bytes are kept, public, at the row's `manifest_hash`. Served by digest
+    /// with [`Self::file_bytes`].
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`]; `Waiting` naming the row where
+    /// Verify's reading of it waits on a key record not held yet.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn put_file_tree_bytes(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+        bytes: &[u8],
+    ) -> Result<crate::ask::blobs::TreePutOutcome, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await
+            }
+        }
+    }
+
+    /// v62.8.0 (CIRISPersist#1325) — **does the `agent_files:build:{target}`
+    /// approval `row` stand?** Verify's verdict; it waits until the tree blob it names is held
+    /// ([`crate::ask::file_trees::approval_standing`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: not held, or a failed read.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn approval_standing(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::file_trees::ApprovalEntry, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::file_trees::approval_standing(b.as_ref(), row).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::file_trees::approval_standing(b.as_ref(), row).await
+            }
+        }
+    }
+
+    /// v62.8.0 (CIRISPersist#1325) — **does the file-tree row `row` stand?**
+    /// Verify's verdict ([`crate::ask::file_trees::file_tree_standing`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: a read failure, never a verdict.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn file_tree_standing(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::file_trees::TreeEntry, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::file_trees::file_tree_standing(b.as_ref(), row).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::file_trees::file_tree_standing(b.as_ref(), row).await
+            }
+        }
+    }
+
+    /// v62.8.0 (CIRISPersist#1325) — **the file-tree manifest rows held for
+    /// `project` at `version`** (every target, or `target`), each with
+    /// Verify's verdict ([`crate::ask::file_trees::file_trees_of`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: a read failure, never "none".
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn file_trees_of(
+        &self,
+        project: &str,
+        version: &str,
+        target: Option<&str>,
+    ) -> Result<Vec<crate::ask::file_trees::TreeEntry>, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::file_trees::file_trees_of(b.as_ref(), project, version, target).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::file_trees::file_trees_of(b.as_ref(), project, version, target).await
             }
         }
     }

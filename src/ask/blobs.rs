@@ -312,6 +312,107 @@ where
     .await
 }
 
+/// What [`crate::Engine::put_file_tree_bytes`] did with the bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreePutOutcome {
+    /// Kept, at this address.
+    Stored([u8; 32]),
+    /// Already held at this address.
+    AlreadyHeld([u8; 32]),
+    /// `row` is not a held file-tree row Verify reads as valid: nothing kept.
+    NoTreeRow,
+    /// Verify's check of the bytes against the row refused them; the token is
+    /// its refusal (`file_manifest_oversize` before any decode, then the
+    /// others of CC rc24, 3.1.2.1's table, or a descriptor mismatch). Nothing
+    /// kept.
+    Refused(String),
+}
+
+/// v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1) -- keep a file-tree blob for
+/// the held tree row `row`, as [`put_for_build_row`] keeps a build manifest's:
+/// the length is checked against `file_manifest_max_bytes` before anything
+/// reads the bytes, then Verify reads the row and checks the blob against it
+/// (the seam, [`crate::ask::file_trees`]). Only then are the bytes kept,
+/// public, at the row's `manifest_hash`. Whether the row STANDS is a separate
+/// reading ([`crate::ask::file_trees::file_tree_standing`]).
+///
+/// # Errors
+/// [`BlobPlaneError::Waiting`] naming `row` where Verify's reading of it
+/// waits (a key record not held yet); otherwise as [`put_for_row`].
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn put_for_tree_row<D>(
+    dir: &D,
+    row: &RowId,
+    bytes: &[u8],
+) -> Result<TreePutOutcome, BlobPlaneError>
+where
+    D: crate::federation::blob_admit::BlobWriteStore,
+{
+    use crate::ask::file_trees::{seam, FILE_MANIFEST_MAX_BYTES, FILE_MANIFEST_OVERSIZE};
+    // The bound comes first (CC rc24, 3.1.2.1: "a reader checks its length
+    // before it decodes it"): no byte of an over-long blob is hashed or read.
+    if bytes.len() > FILE_MANIFEST_MAX_BYTES {
+        return Ok(TreePutOutcome::Refused(FILE_MANIFEST_OVERSIZE.to_owned()));
+    }
+    // v62.8.0 (lead ruling): the STORE's capacity is its own refusal, never the
+    // CC's. Persist holds a tree blob inline, so up to the inline cap (1 MiB)
+    // until chunked blobs (CIRISEdge#1070, CIRISServer#896); a blob between
+    // the cap and 8 MiB is refused `InlineSizeExceeded`, not
+    // `file_manifest_oversize` (which is a verdict about the blob).
+    let cap = crate::federation::DEFAULT_INLINE_BYTES_CAP;
+    if bytes.len() > cap {
+        return Err(BlobPlaneError::Store(BlobError::InlineSizeExceeded {
+            size: bytes.len(),
+            cap,
+        }));
+    }
+    let voices = dir.edition2_voices(row).await?;
+    if voices.is_empty() {
+        return Ok(TreePutOutcome::NoTreeRow);
+    }
+    let all: Vec<&[u8]> = voices.iter().map(Vec::as_slice).collect();
+    let keys = crate::ask::admit::key_directory_over(dir, &all).await?;
+    let mut waits = false;
+    let mut tree = None;
+    for v in &voices {
+        match seam::read_row(v, &keys) {
+            seam::RowRead::Valid(t) => {
+                tree = Some(*t);
+                break;
+            }
+            seam::RowRead::Waiting => waits = true,
+            seam::RowRead::Refused => {}
+        }
+    }
+    let Some(t) = tree else {
+        if waits {
+            return Err(BlobPlaneError::Waiting { lacks: vec![*row] });
+        }
+        return Ok(TreePutOutcome::NoTreeRow);
+    };
+    if let Err(token) = seam::check_blob(&t, bytes) {
+        return Ok(TreePutOutcome::Refused(token));
+    }
+    Ok(
+        match keep(
+            dir,
+            &t.manifest_hash,
+            bytes,
+            "federation",
+            CryptoTier::Plaintext,
+        )
+        .await?
+        {
+            PutOutcome::AlreadyHeld(h) => TreePutOutcome::AlreadyHeld(h),
+            PutOutcome::Stored(h) => TreePutOutcome::Stored(h),
+            // `keep` answers only those two; the rest are the file row's.
+            PutOutcome::NotTheAddress | PutOutcome::NoFileRow | PutOutcome::ChunkedNotServed => {
+                TreePutOutcome::NoTreeRow
+            }
+        },
+    )
+}
+
 /// The blob at `sha256`, whole, when this node holds it inline.
 ///
 /// # Errors
