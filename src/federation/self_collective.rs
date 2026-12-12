@@ -122,3 +122,61 @@ where
     let of_signer = principals_of(dir, signer).await?;
     Ok(of_signer.iter().any(|p| of_author.contains(p)))
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod principal_witnesses {
+    use super::principals_of;
+    use crate::store::sqlite::SqliteBackend;
+    use crate::store::test_backend::test_backend;
+
+    /// Register `key_id` with the given identity type, below the doors.
+    fn register(b: &SqliteBackend, key_id: &str, identity_type: &str) {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]).verifying_key();
+        b.add_public_key(key_id, key);
+        b.conn_handle()
+            .lock()
+            .execute(
+                "UPDATE federation_keys SET identity_type = ?2 WHERE key_id = ?1",
+                rusqlite::params![key_id, identity_type],
+            )
+            .expect("set the identity type");
+    }
+
+    /// A user-role key speaks for itself, and only itself.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_user_key_is_its_own_principal() {
+        let b = test_backend();
+        register(&b, "sc-user", "user");
+        assert_eq!(
+            principals_of(&b, "sc-user").await.unwrap(),
+            vec!["sc-user".to_owned()]
+        );
+    }
+
+    /// A machine key with no occurrence binding speaks for no person, and a
+    /// key nobody holds speaks for nobody.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_machine_key_and_an_unknown_key_have_no_principal() {
+        let b = test_backend();
+        register(&b, "sc-node", "node");
+        register(&b, "sc-agent", "agent");
+        for k in ["sc-node", "sc-agent", "sc-nobody"] {
+            assert!(
+                principals_of(&b, k).await.unwrap().is_empty(),
+                "{k} names no principal"
+            );
+        }
+    }
+
+    /// The user role is read from a comma-joined set, and the answer is
+    /// sorted and deduplicated (one entry, not one per set member).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_user_role_in_a_set_counts_once() {
+        let b = test_backend();
+        register(&b, "sc-set", "agent,user");
+        assert_eq!(
+            principals_of(&b, "sc-set").await.unwrap(),
+            vec!["sc-set".to_owned()]
+        );
+    }
+}

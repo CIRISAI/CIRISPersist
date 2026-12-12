@@ -1,5 +1,5 @@
 # Mutation scope: the read and fold counters (CIRISPersist#1014, #1024).
-# Nightly, in two shards.
+# Nightly, in four shards (145 mutants; see mutants.yml).
 #
 # v54.1.0 (CIRISPersist#1051) — split from scope-consent.txt, which held these
 # and the consent gate together: 85 mutants did not fit the 2-hour budget
@@ -10,8 +10,12 @@
 #
 # Not in this scope: the backend byte meters and the fold entries in the
 # 3k-28k-line files; see scope-observe-sites.txt.
-
-tests: test(/i549|i550|i551|i552|i553|i69[0-9]|i116[34]_/)
+#
+# v62.8: the per-caller counters' witnesses (CIRISPersist#1235) are the whole
+# of `caller_1235_tests.rs`, which the filter never named, so the nightly
+# left the `caller`, `validate_caller_label` and `Counters::snapshot` mutants
+# missed; v62.8 adds the sum, the refusal text and the decoded-byte meter there.
+tests: test(/i549|i550|i551|i552|i553|i69[0-9]|i116[34]_|caller_1235_tests/)
 witnesses: src/observe/tests.rs
 
 src/observe/mod.rs

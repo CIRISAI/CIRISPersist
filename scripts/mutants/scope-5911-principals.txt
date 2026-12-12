@@ -14,6 +14,14 @@
 # author when two minters granted the reader (a pair room: both nodes mint
 # epoch 0); it now keeps the minter that acts for the author (I128, I1475).
 # Grammar: docs/MUTATION_TESTING.md.
-tests: test(/i147[0-2]|i398|occurrence_principal_invariants::run::|membership_acceptance|epoch_minter_invariants::run::/)
+# v62.8: I141, I147x, I398 and the *_invariants witnesses named above were
+# deleted in the v62 refactor (I1470-I1472 in 28b13a9b), and the owner clause
+# they witnessed is gone from `principals_of` (an owner is read through
+# `owner_of` now). The witnesses are `self_collective::principal_witnesses`
+# (a user key, a machine or unknown key, a role set) and
+# `epoch_minter::tests` (a named minter, the author fallback, and the pair
+# room: two granting minters resolve to the one that acts for the author).
+
+tests: test(/principal_witnesses|epoch_minter::tests/)
 src/federation/self_collective.rs principals_of
 src/federation/epoch_minter.rs resolve

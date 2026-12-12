@@ -756,6 +756,28 @@ mod tests {
         );
     }
 
+    /// `refuse_retired_framed` refuses the wire token of every retired framed
+    /// kind (naming it), and lets every other kind's token through.
+    #[test]
+    fn a_retired_framed_kind_is_refused_and_a_live_one_is_not() {
+        for k in RETIRED_FRAMED {
+            match refuse_retired_framed(k.as_str()) {
+                Err(crate::federation::Error::EnvelopeKindRetired { kind }) => {
+                    assert_eq!(kind, k, "the refusal names the kind it refused");
+                }
+                other => panic!("{k:?} is retired and must be refused: {other:?}"),
+            }
+        }
+        for k in EnvelopeKind::ALL {
+            if !RETIRED_FRAMED.contains(&k) {
+                refuse_retired_framed(k.as_str())
+                    .unwrap_or_else(|e| panic!("{k:?} is live and must pass: {e}"));
+            }
+        }
+        refuse_retired_framed("NotAKind").expect("a token no kind spells passes");
+        refuse_retired_framed("").expect("an empty token passes");
+    }
+
     /// Every kind has a policy (guaranteed by the exhaustive match, pinned
     /// here so the ALL array and the match can't silently diverge).
     #[test]

@@ -26,7 +26,13 @@
 #   and the unit witness i1165_the_emitter_is_the_rows_signer_not_a_claim.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/i1165|i960_|i962_/)
+# v62.8: I960 and I962 were deleted in the v62 refactor and I1165's
+# integration witness with them. The unit witnesses `i1165_*` in `hard_case.rs`
+# kill every `project_hard_case_row` and `hard_case_envelope` mutant; the
+# two backends' `list_hard_case_events` are witnessed by
+# `store::silo_read_witnesses` (kind, recency, emitter and the unfiltered read).
+
+tests: test(/i1165|silo_read_witnesses/)
 features: postgres,sqlite,server
 
 src/federation/hard_case.rs project_hard_case_row hard_case_envelope
