@@ -521,15 +521,30 @@ pub fn failure_token(e: &AskError) -> &'static str {
         AskError::Present { .. } => "present",
         AskError::NoRoom => "no_room",
         AskError::Law(_) => "law",
+        AskError::Gather(g) => rows_failure_token(g),
         _ => "error",
     }
 }
 
-/// Whether the error is a STORAGE failure (the directory or the row gather)
-/// rather than a judgement about one row or room.
+/// The token a per-row gather error is reported under.
+#[must_use]
+pub fn rows_failure_token(e: &rows::Error) -> &'static str {
+    match e {
+        rows::Error::Undecodable { .. } => "undecodable",
+        rows::Error::NotARowStatement => "not_a_row",
+        rows::Error::LaneLimit { .. } => "lane_limit",
+        rows::Error::PastLimit { .. } => "past_limit",
+        _ => "error",
+    }
+}
+
+/// Whether the error is a STORAGE failure (a directory read) rather than a judgement about one row or room.
 #[must_use]
 pub fn is_storage_failure(e: &AskError) -> bool {
-    matches!(e, AskError::Directory(_) | AskError::Gather(_))
+    matches!(
+        e,
+        AskError::Directory(_) | AskError::Gather(rows::Error::Directory(_))
+    )
 }
 
 /// [`concluded_grants_to`], and the rows whose reading waits or fails

@@ -3727,6 +3727,16 @@ pub use migration_guard::phases_entered as migration_phases_entered;
 
 /// v62.8.0 — migration phases that ensured the cluster-wide reader role
 /// before the runner (one per phase; a witness reads it).
+static ROLE_CREATE_ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many `CREATE ROLE` attempts in `ensure_cluster_role` raised an error
+/// (the DO block absorbs `duplicate_object` and `unique_violation`, so a
+/// healthy race raises none). A witness reads it.
+#[doc(hidden)]
+pub fn role_create_errors() -> u64 {
+    ROLE_CREATE_ERRORS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static ROLE_ENSURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// How many migration phases ensured the reader role first
@@ -3820,6 +3830,7 @@ pub async fn ensure_cluster_role(client: &tokio_postgres::Client, role: &str) ->
             ))
             .await;
         if let Err(e) = made {
+            ROLE_CREATE_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if e.code() == Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE) {
                 return Err(Error::Migration {
                     sqlstate: Some("42501".to_owned()),

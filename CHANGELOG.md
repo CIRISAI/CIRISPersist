@@ -42,6 +42,14 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   roster heads.
 - The self content re-wrap is not listed by `owed_by`; the content grant walk
   (`content_grants::regrant`) covers it.
+- `OwedReading` gains `failed`: a row or room the Kernel cannot judge (rivals,
+  undecided, ...) is recorded as `(subject, reason)` and the read goes on;
+  only a storage failure fails `owed_by`.
+- "Current epoch" is the highest epoch of the minter's grant rows this node
+  HOLDS (current as this node holds it): under a partial sync an older epoch
+  may be listed to a new member until the newer one arrives.
+- Cost: each grant reading folds its room, and the minter's path loads every
+  `key_grant` row the person's keys authored (content grants included).
 
 ### Fixed
 
@@ -50,9 +58,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   guard absorbs `duplicate_object` only, and a concurrent create fails on the
   catalog's unique index (SQLSTATE 23505). The migration advisory lock is per
   database, so it did not serialize two databases. `run_migrations` now
-  ensures the role (tolerating both) before the runner. No migration file
-  changed. Witness: `tests/pg_role_race.rs`, eight fresh databases migrating
-  at once.
+  ensures the role (tolerating both) before the runner, only while V300 is
+  unapplied in that database; `insufficient_privilege` is not retried and
+  surfaces as the failure V300 would give. No migration file changed.
+  Witness: `tests/pg_role_race.rs`, eight connections racing one role.
 
 **One invitation, two opposite replies (CIRISPersist#1331, CIRISKernel#121;
 CC 2.7.7 rules 2 and 6).** The probe (run 48899538660) showed persist admits
