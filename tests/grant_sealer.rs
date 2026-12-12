@@ -630,6 +630,53 @@ async fn content_family(dsn: &str) {
         want,
         "the writer's added device speaks for the writer"
     );
+
+    // TWO WRITERS of one address: B (an insider who holds the envelope)
+    // authors its own row over the same digest. B's grant concludes (B is a
+    // writer now) but its wrap never displaces the slot A's grant took.
+    let sha3 = [42u8; 32];
+    seal(store, &a, &sha3).await;
+    let by_a3 = a
+        .engine
+        .sign_draft(&draft(&a, Vec::new(), sha3, b"A's good wrap"))
+        .await
+        .expect("signs");
+    put(store, &by_a3).await;
+    seal(store, &b, &sha3).await;
+    let junk = key_grant_signed(
+        &b.pen,
+        &[],
+        &to_c.grant_to(),
+        &GrantAxis::Content {
+            at_rest_sha256: sha3,
+            owner: &b.pen.iss,
+        },
+        &GrantAt::Room {
+            kind: GroupKind::Family,
+            id: &founded.group,
+            head: &head.0,
+        },
+        ALG,
+        b"B's junk wrap",
+        3_000,
+    )
+    .expect("draft");
+    let junk = b.engine.sign_draft(&junk).await.expect("signs");
+    let junk_id = put(store, &junk).await;
+    assert!(
+        matches!(
+            grant_reading(dir.as_ref(), &junk_id)
+                .await
+                .expect("reading"),
+            GrantReading::Concludes { .. }
+        ),
+        "the second writer's grant concludes"
+    );
+    assert_eq!(
+        slot(store, &sha3, &c.pen.iss).await,
+        Some((ALG.into(), "A's good wrap".into())),
+        "C's slot still opens: the second writer's wrap displaced nothing"
+    );
 }
 
 /// A grant signed by a device that is revoked AFTER the grant still

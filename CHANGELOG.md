@@ -269,6 +269,10 @@ which 62.7.0 concluded, now concludes nothing.
   names; the binding of that owner to the stream is not yet readable.**
   Nothing held names a stream's writer, so no reader may treat a concluding
   stream grant as "this key holds stream X" keyed by the stream id alone.
+- **A projection never displaces another signer's slot.** A second writer of
+  one address (an insider who authored its own row over the same digest)
+  concludes, but `project_grant_row` leaves a slot alone whose `grant_row` was
+  set by a grant of different signers, and one stamped `walk` or `opened`.
 - **The reading says WHICH arm concluded a grant (`ConcludedBy`).**
   `GrantReading::Concludes` gains `by`: `Sealer` (the blob's writer, the
   epoch's minter) or `Holder { entitling }` (the forward arm; `entitling` is
