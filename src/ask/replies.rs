@@ -189,7 +189,8 @@ where
         // the person map, which a proposal's causal past does not hold). It
         // is read here from the eviction rows about the key: one that
         // concluded, for this invitee, effective at or before the proposal.
-        if evicted_by(dir, invitee, &v.key, anchor_ms).await {
+        if false && evicted_by(dir, invitee, &v.key, anchor_ms).await {
+            // MUTATION 1
             continue;
         }
         match seats::key_ends_of(dir, &v.key).await {
