@@ -1431,8 +1431,8 @@ async fn w7_location_proof_withdrawn_by_the_subject_only(dsn: &str) {
     let proof = put(&store, &real).await;
     let before = location_readings(&store, &v.pen.iss).await;
     println!("BEFORE w7: {before:?}");
-    // S's own voice (iss = S), naming V's proof, `sub` V as a withdrawal of the
-    // proof's row states it.
+    // S's own voice (iss = sub = S: the door refuses a withdrawal whose `sub`
+    // is another's, `iss_not_in_role`), naming V's proof as its target.
     let payload = Value::Map(vec![
         (Value::Text("asserted_at".into()), Value::Uint(now - 20_000)),
         (Value::Text("author".into()), Value::Text(s.pen.iss.clone())),
@@ -1451,7 +1451,7 @@ async fn w7_location_proof_withdrawn_by_the_subject_only(dsn: &str) {
     let draft = ciris_persist::federation::edition2::emit::draft_row(
         &s.pen.kid,
         &s.pen.iss,
-        &v.pen.iss,
+        &s.pen.iss,
         "withdraws",
         &ciris_persist::ask::reads::location_proof_family(),
         &payload,
