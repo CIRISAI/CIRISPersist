@@ -907,9 +907,13 @@ where
     // issuer's is for an occurrence or a rotation to prove, and every reader
     // asks those. A device's record is dated at or before the occurrence
     // that binds it, so no occurrence covers the record's own instant.
-    if let Some(own) = OwnRecord::of(statement, &keys) {
-        if matches!(verify_row_statement(statement, &own), Verdict::Valid(_)) {
-            return Ok(VoiceReading::Proven);
+    // Only where the plain reading WAITS: what it reads Invalid (a rotation
+    // after its predecessor's revocation, a disproved key) stays Invalid.
+    if matches!(plain, Verdict::Waiting { .. }) {
+        if let Some(own) = OwnRecord::of(statement, &keys) {
+            if matches!(verify_row_statement(statement, &own), Verdict::Valid(_)) {
+                return Ok(VoiceReading::Proven);
+            }
         }
     }
     Ok(match plain {
