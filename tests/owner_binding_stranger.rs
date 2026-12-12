@@ -300,6 +300,32 @@ async fn owner_still_concludes(dsn: &str) {
     );
 }
 
+/// N with NO concluded binding and the owner's one-voice binding: the reading
+/// WAITS as before (#1327), never reads the node as unowned.
+async fn no_concluded_waits(dsn: &str) {
+    let o = person(dsn).await;
+    let n = person(dsn).await;
+    let store = n.engine.clone();
+    for x in [&o, &n] {
+        put(&store, &x.record).await;
+    }
+    let d = owner_binding(
+        &o.pen,
+        &n.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        500,
+    )
+    .expect("binding");
+    put(&store, &sign(&o, &d).await).await;
+    let after = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
+    assert!(
+        after[1].1.starts_with("err") && after[1].1.contains("Waiting"),
+        "no binding concludes: owner_of waits: {after:?}"
+    );
+}
+
+both!(d_no_concluded_binding_waits, no_concluded_waits);
 both!(a_strangers_half_voiced_binding, stranger);
 both!(b_node_voiced_half_waits, node_voiced_half);
 both!(

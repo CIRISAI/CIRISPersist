@@ -424,6 +424,9 @@ struct Seed {
     /// out alone, never waited on, never followed): see
     /// [`foreign_owner_bindings`].
     owner_node: Option<Key>,
+    /// v62.8.0 -- rows an owner reading leaves out, decided by
+    /// [`owner_left_out`] (set on the inner reading that decides it).
+    left_out: Option<BTreeSet<RowId>>,
 }
 
 /// A gathered row left out of a room read because its past is not all held:
@@ -552,11 +555,12 @@ where
             }
         }
     }
-    let foreign = match &seed.owner_node {
-        Some(n) => foreign_owner_bindings(dir, n, ids.iter()).await?,
-        None => BTreeSet::new(),
+    let left_out: BTreeSet<RowId> = match (&seed.left_out, &seed.owner_node) {
+        (Some(l), _) => l.clone(),
+        (None, Some(n)) => owner_left_out(dir, n, seed).await?,
+        (None, None) => BTreeSet::new(),
     };
-    ids.retain(|i| !foreign.contains(i));
+    ids.retain(|i| !left_out.contains(i));
     let ids = rows::past(dir, &ids).await?;
     let first = RowSet::gather(dir, &ids.iter().copied().collect::<Vec<_>>()).await?;
     // Item 2: the keys those rows are signed by or name, and their key lane.
@@ -565,10 +569,7 @@ where
         keys_of_row(r, &mut keys);
     }
     let mut lane = rows::key_lane(dir, &keys.into_iter().collect::<Vec<_>>()).await?;
-    if let Some(n) = &seed.owner_node {
-        let more = foreign_owner_bindings(dir, n, lane.iter()).await?;
-        lane.retain(|i| !more.contains(i));
-    }
+    lane.retain(|i| !left_out.contains(i));
     let mut all = ids;
     all.extend(lane);
     // Rows that NAME a gathered row and are window rows (a lone-path opener's
@@ -681,15 +682,43 @@ where
     Ok((GatheredSet { set, over }, stalled))
 }
 
+/// v62.8.0 -- the owner bindings an owner reading about `seed.owner_node`
+/// leaves out: those with no proven voice of the node
+/// ([`foreign_owner_bindings`]), ONLY WHEN some other binding of the node in
+/// the read already CONCLUDES. Where none concludes nothing changes: the
+/// half-voiced binding stays in and the reading waits, never reads the node
+/// as unowned (CIRISPersist#1327). "Concludes" is decided by an inner
+/// reading with the candidates left out, so it never consults them.
+async fn owner_left_out<D>(dir: &D, node: &Key, seed: &Seed) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut pool: BTreeSet<RowId> = seed.rows.iter().copied().collect();
+    pool.extend(rows::key_lane(dir, std::slice::from_ref(node)).await?);
+    let cands = foreign_owner_bindings(dir, node, pool.iter()).await?;
+    if cands.is_empty() {
+        return Ok(cands);
+    }
+    let rest: Vec<RowId> = seed
+        .rows
+        .iter()
+        .copied()
+        .filter(|i| !cands.contains(i))
+        .collect();
+    match owner_reading_seeded(dir, node, &rest, seed.allowed.as_ref(), Some(cands.clone())).await {
+        Ok(r) if r.owner.is_some() && !r.live.is_empty() => Ok(cands),
+        Ok(_) | Err(AskError::Waiting { .. }) => Ok(BTreeSet::new()),
+        Err(e) => Err(e),
+    }
+}
+
 /// v62.8.0 -- **an owner binding changes a node's standing only with the
 /// node's own voice.** Of `ids`, the owner bindings (`ownership:*`) whose
 /// `sub` is `node` and that hold NO proven voice of it (a statement whose
 /// `iss` is the node and whose kid is a key of that `iss`): a stranger's or
 /// the claimed owner's one voice. They are no part of an owner reading about
 /// the node. A binding with the node's proven voice (lacking the owner's) is
-/// kept, so the reading waits as before: the node has spoken. (CIRISPersist
-/// #1327 kept every half-voiced binding in so a reading never read the node
-/// as unowned; this narrows that to the bindings the node has spoken for.)
+/// kept, so the reading waits as before: the node has spoken.
 ///
 /// SEAM: voice-proof -- once `rows::read_row` drops statements whose kid is
 /// not a key of their `iss`, `PRow::voices` holds proven voices only and this
@@ -3365,11 +3394,28 @@ pub async fn owner_reading_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    owner_reading_seeded(dir, node, bindings, allowed, None).await
+}
+
+/// [`owner_reading_in`] with `left_out` given: the rows it leaves out, no
+/// decision made (the inner reading of [`owner_left_out`]). `None`: the
+/// reading decides.
+async fn owner_reading_seeded<D>(
+    dir: &D,
+    node: &Key,
+    bindings: &[RowId],
+    allowed: Option<&BTreeSet<RowId>>,
+    left_out: Option<BTreeSet<RowId>>,
+) -> Result<OwnerReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let seed = Seed {
         rows: bindings.to_vec(),
         keys: vec![node.clone()],
         allowed: allowed.cloned(),
         owner_node: Some(node.clone()),
+        left_out,
         ..Seed::default()
     };
     let p = present_for(dir, &seed).await?;
