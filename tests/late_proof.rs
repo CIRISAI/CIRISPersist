@@ -16,7 +16,8 @@
 //!   device, then the device's own rows;
 //! - w6: one signing key holds at most 64 places.
 //!
-//! The counters are process-wide: run with `--test-threads=1`.
+//! Every count asserted is the engine's own (`awaiting_proof_*`), so the
+//! tests may run in parallel threads.
 
 #![cfg(feature = "sqlite")]
 
@@ -25,7 +26,6 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::counters::counters;
 use ciris_persist::ask::produce::{
     further_voice, key_grant, key_record, occurrence, BindingScope, GrantAt, GrantAxis, GrantTo,
     KeyRecord, Occurrence, OccurrenceKind, Pen,
@@ -220,7 +220,7 @@ async fn w1(dsn: &str, door: Door) {
     put(node, &by_p).await;
     put(node, &by_d).await;
     let (st, set) = note(&dev, &p.pen, "a note the device wrote", 5_000).await;
-    let before = counters().awaiting_proof_rerun;
+    let before = node.awaiting_proof_reruns();
     put_via(node, &st, door, &p.pen.iss).await;
     assert!(
         !is_read(node, &st).await,
@@ -246,7 +246,7 @@ async fn w1(dsn: &str, door: Door) {
         "{door:?}: the disclosures are kept when the proof lands"
     );
     assert!(
-        counters().awaiting_proof_rerun > before,
+        node.awaiting_proof_reruns() > before,
         "{door:?}: the re-run is counted"
     );
 }
@@ -339,7 +339,7 @@ async fn w3(dsn: &str) {
     let (other_st, other_set) = note(&other, &p.pen, "a device note", 5_100).await;
     put(node, &other_st).await;
     let waiting = node.awaiting_proof_len();
-    let before = counters().awaiting_proof_rerun;
+    let before = node.awaiting_proof_reruns();
     // Unrelated landings: the stranger's own record, a renewal-shaped record
     // of P's, and a new device of P with its occurrence.
     put(node, &stranger.record).await;
@@ -360,7 +360,7 @@ async fn w3(dsn: &str) {
     assert!(!is_read(node, &st).await, "the forged row is never read");
     assert!(!kept(node, &set).await, "nothing of it is kept");
     assert_eq!(
-        counters().awaiting_proof_rerun,
+        node.awaiting_proof_reruns(),
         before,
         "no step of the forged statement ran again (admitted: {admitted})"
     );
@@ -391,11 +391,11 @@ async fn w4(dsn: &str) {
     put(node, &by_d).await;
     assert_eq!(node.awaiting_proof_len(), 4);
     // Lowering the bound lets the OLDEST go.
-    let dropped = counters().awaiting_proof_dropped;
+    let dropped = node.awaiting_proof_dropped();
     node.set_awaiting_proof_bounds(2, 32 << 20);
     assert_eq!(node.awaiting_proof_len(), 2, "the queue holds two");
     assert_eq!(
-        counters().awaiting_proof_dropped,
+        node.awaiting_proof_dropped(),
         dropped + 2,
         "the two it let go are counted"
     );
@@ -413,13 +413,13 @@ async fn w4(dsn: &str) {
 
     // A put past the bound lets the oldest go as well.
     let stranger = person(dsn).await;
-    let dropped = counters().awaiting_proof_dropped;
+    let dropped = node.awaiting_proof_dropped();
     for (i, at) in [6_000u64, 6_001, 6_002].into_iter().enumerate() {
         let (st, _) = note(&stranger, &p.pen, &format!("forged {i}"), at).await;
         let _ = node.put_edition2_statement(&st, None).await;
     }
     assert_eq!(node.awaiting_proof_len(), 2, "the bound holds on a put");
-    assert_eq!(counters().awaiting_proof_dropped, dropped + 1);
+    assert_eq!(node.awaiting_proof_dropped(), dropped + 1);
 }
 
 // ---------------------------------------------------------------------- w5
@@ -445,7 +445,7 @@ async fn w5(dsn: &str) {
     assert!(!is_read(node, &st).await, "the row is not read yet");
     assert!(!kept(node, &set).await);
     assert!(node.awaiting_proof_len() >= 2, "the add and the row wait");
-    let before = counters().awaiting_proof_rerun;
+    let before = node.awaiting_proof_reruns();
     put(node, &p.record).await;
     assert!(
         is_read(node, &st).await,
@@ -456,7 +456,7 @@ async fn w5(dsn: &str) {
         "the occurrence was re-run, proved D, and D's row was re-run"
     );
     assert!(
-        counters().awaiting_proof_rerun >= before + 2,
+        node.awaiting_proof_reruns() >= before + 2,
         "the occurrence and the row were re-run"
     );
     assert_eq!(node.awaiting_proof_len(), 0);
@@ -470,13 +470,13 @@ async fn w6(dsn: &str) {
     let dev = person(dsn).await;
     let node = &p.engine;
     put(node, &p.record).await;
-    let dropped = counters().awaiting_proof_dropped;
+    let dropped = node.awaiting_proof_dropped();
     for i in 0..70u64 {
         let (st, _) = note(&dev, &p.pen, &format!("n{i}"), 5_000 + i).await;
         put(node, &st).await;
     }
     assert_eq!(node.awaiting_proof_len(), 64, "70 statements, 64 places");
-    assert_eq!(counters().awaiting_proof_dropped, dropped + 6);
+    assert_eq!(node.awaiting_proof_dropped(), dropped + 6);
 }
 
 macro_rules! both {
