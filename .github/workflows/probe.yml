@@ -1,0 +1,127 @@
+name: probe (dispatch only)
+
+# A probe: named integration test files on any pushed ref, by hand. It is
+# the ONE way to run a narrow test set on runners. Nothing pushes to it: a
+# builder pushes its branch (no workflow file edited) and dispatches
+#
+#   gh workflow run probe.yml --ref main -f ref=<branch-or-sha> \
+#     -f tests="late_proof ask_reads" [-f features=...] [-f expect=fail]
+#
+# `expect=fail` is for a mutation or an unfixed tree: the run is GREEN when
+# at least one named file fails, and red when all pass. So a probe that
+# shows what it was meant to show never sends a failure mail.
+# Postgres runs as a service; each file runs on its own, under a timeout.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or full SHA to test"
+        required: true
+      tests:
+        description: "Space-separated integration test files under tests/ (no .rs)"
+        required: true
+      features:
+        description: "Cargo features"
+        required: false
+        default: "sqlite,postgres,test-anchor"
+      expect:
+        description: "pass, or fail (a mutation / unfixed tree: green when a file fails)"
+        required: false
+        default: "pass"
+        type: choice
+        options: [pass, fail]
+      filter:
+        description: "Optional test-name filter passed to every file"
+        required: false
+        default: ""
+
+run-name: "probe ${{ inputs.ref }}: ${{ inputs.tests }} (expect ${{ inputs.expect }})"
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: probe-${{ inputs.ref }}-${{ inputs.tests }}-${{ inputs.expect }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  PYTHONUTF8: "1"
+  CARGO_NET_RETRY: '10'
+  CARGO_HTTP_MULTIPLEXING: 'false'
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+
+jobs:
+  probe:
+    name: probe (${{ inputs.expect }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ciris
+          POSTGRES_PASSWORD: ciris
+          POSTGRES_DB: ciris_persist_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ciris" --health-interval 5s --health-timeout 5s
+          --health-retries 10
+    env:
+      CIRIS_PERSIST_TEST_PG_URL: postgres://ciris:ciris@localhost:5432/ciris_persist_test
+      RUST_MIN_STACK: "67108864"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                      /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost 2>/dev/null || true
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: ./.github/actions/ciriscache
+        with:
+          plat: linux-x86_64
+      - name: cargo test (each named file on its own)
+        env:
+          TESTS: ${{ inputs.tests }}
+          FEATURES: ${{ inputs.features }}
+          EXPECT: ${{ inputs.expect }}
+          FILTER: ${{ inputs.filter }}
+        run: |
+          set +e
+          for t in $TESTS; do
+            case "$t" in *[!A-Za-z0-9_]*|'') echo "::error::bad test name: $t"; exit 2;; esac
+          done
+          A=""; for t in $TESTS; do A="$A --test $t"; done
+          if ! cargo test --features "$FEATURES" $A --no-run; then
+            echo "::error::the named files do not build"; exit 2
+          fi
+          export RUST_BACKTRACE=1
+          failed=""; passed=""
+          for t in $TESTS; do
+            timeout 1500 cargo test --features "$FEATURES" --test "$t" -- $FILTER --test-threads=2 \
+              > "t-$t.log" 2>&1
+            rc=$?
+            if [ "$rc" = 0 ]; then passed="$passed $t"; else failed="$failed $t"; fi
+            grep -E "^test .*(ok|FAILED|ignored)$|^test result|panicked" "t-$t.log" | tail -60
+          done
+          {
+            echo "## probe \`${{ inputs.ref }}\` (expect $EXPECT)"
+            echo "- passed:${passed:- none}"
+            echo "- failed:${failed:- none}"
+            for t in $failed; do
+              echo "### $t"; echo '```'
+              grep -E "FAILED|panicked|assert" "t-$t.log" | head -30
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$EXPECT" = fail ]; then
+            [ -n "$failed" ] && { echo "expected a failure, got one:$failed"; exit 0; }
+            echo "::error::expected a failure, every file passed"; exit 1
+          fi
+          [ -z "$failed" ]
