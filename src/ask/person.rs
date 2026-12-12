@@ -9,12 +9,14 @@
 //! ([`crate::ask::seats`]): the Kernel's answers decide who is live and who
 //! owns what.
 
+use crate::ask::admit::{self, Admitted, ConcludedOccurrences};
 use crate::ask::audience::{
     live_owner_of, may_receive_in, AudienceContext, AudienceError, MayReceive,
 };
 use crate::ask::reads::{feed_item, FeedClass};
 use crate::ask::rows::{self, Loaded};
 use crate::ask::seats::{self, AskError, Device};
+use crate::federation::edition2::index_reads::RowSelector;
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::Key;
@@ -81,6 +83,98 @@ where
     Ok((keys, all))
 }
 
+/// The occurrences `ConcludedOccurrences` answers true for: a fixed set.
+struct Proven(BTreeSet<RowId>);
+
+#[async_trait::async_trait]
+impl ConcludedOccurrences for Proven {
+    async fn is_concluded(&self, occurrence_row_id: &RowId) -> bool {
+        self.0.contains(occurrence_row_id)
+    }
+}
+
+/// v62.8.0 — **the `identity:occurrence` rows of `identity` that stand in its
+/// own voice**: a row that names `identity` as its `identity_key_id` and that
+/// holds a statement whose issuer is `identity` and whose signing key is
+/// proven a key of that issuer, by the door's own reading
+/// ([`admit::recheck`], Verify's key-of-issuer rule) over the held key records
+/// and these rows themselves: a key is the identity's when it is the
+/// identity's own key or the `occurrence_key_id` of a row already in the set,
+/// so the set is the fixpoint of that rule over the identity's own held
+/// rows. A statement the door holds for want of that proof
+/// (`key_not_yet_of_iss`, a key or record it awaits) proves nothing; a
+/// statement that waits only on rows it names does (the voice is proven, the
+/// row has not concluded). No seat reading is asked.
+///
+/// The members a row states (`author`, `sub`, `identity_key_id`,
+/// `occurrence_key_id`) and a bare `iss` are claims by whoever wrote it; only
+/// a verified statement in the identity's voice puts a row in this set. A
+/// device's own statement (its `iss` is the device) is no voice of the
+/// identity.
+///
+/// # Errors
+/// [`PersonError`] for a failed read.
+pub(crate) async fn voiced_rows<D>(dir: &D, identity: &Key) -> Result<BTreeSet<RowId>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let occ = family_id("identity:occurrence");
+    let ids = rows::select(dir, &RowSelector::OccurrenceKey(identity.clone())).await?;
+    // Each candidate with the statements it holds in the identity's voice.
+    let mut cands: Vec<(RowId, Vec<[u8; 32]>)> = Vec::new();
+    for id in ids {
+        let mut sids = Vec::new();
+        for bytes in dir.edition2_voices(&id).await? {
+            let Ok(a) = rows::decode_statement(&bytes) else {
+                continue;
+            };
+            let names_it = a
+                .payload
+                .get_text("identity_key_id")
+                .and_then(Value::as_text)
+                == Some(identity.as_str());
+            if a.family == occ && a.iss == *identity && names_it {
+                sids.push(a.statement_id);
+            }
+        }
+        if !sids.is_empty() {
+            cands.push((id, sids));
+        }
+    }
+    let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+    let mut proven: BTreeSet<RowId> = BTreeSet::new();
+    loop {
+        let mut grew = false;
+        for (id, sids) in &cands {
+            if proven.contains(id) {
+                continue;
+            }
+            let concluded = Proven(proven.clone());
+            for sid in sids {
+                let read = admit::recheck(dir, sid, &concluded, now_ms).await;
+                if matches!(
+                    read,
+                    Ok(Admitted::Kept { .. })
+                        | Ok(Admitted::Held {
+                            waits_on_key: None,
+                            key_not_yet_of_iss: None,
+                            key_walk_truncated: false,
+                            ..
+                        })
+                ) {
+                    proven.insert(*id);
+                    grew = true;
+                    break;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    Ok(proven)
+}
+
 /// The families of a node's own key and route: its key records and their
 /// revocations, its occurrence rows and theirs (the families of the key lane,
 /// [`rows::key_lane`]).
@@ -112,6 +206,7 @@ where
         Err(e) => return Err(e.into()),
     };
     let mut out = BTreeSet::new();
+    rd.node_keys.extend(owned.iter().map(|n| n.node.clone()));
     for n in &owned {
         for f in NODE_FAMILIES {
             rd.work.store_reads += 1;
@@ -176,12 +271,64 @@ struct Reader<'a, D: ?Sized> {
     peer: &'a Key,
     yes: BTreeMap<RowId, bool>,
     work: PersonWork,
+    /// The identity asked about.
+    identity: &'a Key,
+    /// The nodes the identity owns, once read ([`node_rows`]): an occurrence
+    /// row of one of them is listed under that node's own voice.
+    node_keys: BTreeSet<Key>,
+    /// Per identity, its occurrence rows in its own voice ([`voiced_rows`]).
+    voices: BTreeMap<Key, BTreeSet<RowId>>,
+    /// Whether a row may be listed for the identity ([`Reader::voiced`]).
+    voiced: BTreeMap<RowId, bool>,
 }
 
 impl<D> Reader<'_, D>
 where
     D: FederationDirectory + ?Sized,
 {
+    /// Whether `id` may be listed for the identity at all: any row that is
+    /// not an `identity:occurrence` add, and an occurrence add only where it
+    /// is in the voice of the identity it names ([`voiced_rows`]) and that
+    /// identity is the one asked about or a node it owns. The members an
+    /// occurrence states (`author`, `identity_key_id`, `occurrence_key_id`,
+    /// the `sub`) are the writer's claims and select nothing here.
+    async fn voiced(&mut self, id: &RowId) -> Result<bool, PersonError> {
+        if let Some(v) = self.voiced.get(id) {
+            return Ok(*v);
+        }
+        let v = self.voiced_read(id).await?;
+        self.voiced.insert(*id, v);
+        Ok(v)
+    }
+
+    async fn voiced_read(&mut self, id: &RowId) -> Result<bool, PersonError> {
+        self.work.store_reads += 1;
+        let held = self.dir.edition2_voices(id).await?;
+        let Some(head) = held.iter().find_map(|b| rows::decode_statement(b).ok()) else {
+            return Ok(true);
+        };
+        if head.family != family_id("identity:occurrence") {
+            return Ok(true);
+        }
+        let Some(named) = head
+            .payload
+            .get_text("identity_key_id")
+            .and_then(Value::as_text)
+            .map(str::to_owned)
+        else {
+            return Ok(false);
+        };
+        if &named != self.identity && !self.node_keys.contains(&named) {
+            return Ok(false);
+        }
+        if !self.voices.contains_key(&named) {
+            self.work.store_reads += 1;
+            let set = voiced_rows(self.dir, &named).await?;
+            self.voices.insert(named.clone(), set);
+        }
+        Ok(self.voices.get(&named).is_some_and(|s| s.contains(id)))
+    }
+
     async fn may(&mut self, id: &RowId) -> Result<bool, PersonError> {
         if let Some(v) = self.yes.get(id) {
             return Ok(*v);
@@ -205,6 +352,9 @@ where
 /// first); `limit` counts STATEMENT ids and is capped at [`PAGE_MAX`]: a page
 /// is cut on a row boundary, and a row whose own ids pass the limit is
 /// returned alone. A row's statement ids ascend.
+///
+/// An `identity:occurrence` row is a candidate only under its identity's own
+/// voice ([`voiced_rows`]); the members it states name no one.
 ///
 /// A row is returned only where [`may_receive_in`] answers `Yes` for `peer`:
 /// no second audience rule lives here. A row the audience read cannot decide
@@ -268,6 +418,10 @@ where
         peer,
         yes: BTreeMap::new(),
         work,
+        identity,
+        node_keys: BTreeSet::new(),
+        voices: BTreeMap::new(),
+        voiced: BTreeMap::new(),
     };
     let (ids, next) = if own {
         own_rows(&mut rd, identity, limit, cursor).await?
@@ -403,7 +557,7 @@ where
         }
         let batch: Vec<RowId> = cands.into_iter().take(PAGE_MAX).collect();
         for id in &batch {
-            if rd.may(id).await? {
+            if rd.voiced(id).await? && rd.may(id).await? {
                 out.push(*id);
                 if out.len() == limit {
                     return Ok((out, Some(*id)));
@@ -440,7 +594,7 @@ where
             .edition2_rows_open_of_key(identity, at.as_ref(), PAGE_MAX)
             .await?;
         for id in &page {
-            if rd.may(id).await? {
+            if rd.voiced(id).await? && rd.may(id).await? {
                 public = true;
                 break 'probe;
             }
@@ -508,7 +662,7 @@ where
         cands.extend(addressed);
         let batch: Vec<RowId> = cands.into_iter().take(PAGE_MAX).collect();
         for id in &batch {
-            if rd.may(id).await? {
+            if rd.voiced(id).await? && rd.may(id).await? {
                 out.push(*id);
                 if out.len() == limit {
                     return Ok((out, Some(*id)));

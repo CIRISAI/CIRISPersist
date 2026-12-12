@@ -360,6 +360,10 @@ which 62.7.0 concluded, now concludes nothing.
   names; the binding of that owner to the stream is not yet readable.**
   Nothing held names a stream's writer, so no reader may treat a concluding
   stream grant as "this key holds stream X" keyed by the stream id alone.
+- **A projection never displaces another signer's slot.** A second writer of
+  one address (an insider who authored its own row over the same digest)
+  concludes, but `project_grant_row` leaves a slot alone whose `grant_row` was
+  set by a grant of different signers, and one stamped `walk` or `opened`.
 - **The reading says WHICH arm concluded a grant (`ConcludedBy`).**
   `GrantReading::Concludes` gains `by`: `Sealer` (the blob's writer, the
   epoch's minter) or `Holder { entitling }` (the forward arm; `entitling` is
@@ -419,6 +423,20 @@ not yet a key of its roster, and the reading answers for every other key. A
 reading asked for that row by id still waits on it. An occurrence that cites
 held rows (a room-key placement) is read exactly as before. Witnesses on both
 backends in `tests/seat_lane_author.rs`.
+
+**`person_rows` lists an occurrence only under its identity's own voice.** An
+`identity:occurrence` row was listed for a person when one of its members the
+writer fills in (`author`, `sub`, `identity_key_id`, `occurrence_key_id`) named
+the person or one of its devices. It is now listed only when a statement of it
+states the identity as its issuer and its signing key is proven a key of that
+issuer by the door's own reading (`admit::recheck`, Verify's key-of-issuer
+rule): the identity's own key, or the occurrence key of an occurrence of the
+same identity already so proven (a fixpoint over the identity's own held rows,
+`ask::person::voiced_rows`, no seat reading). A statement that waits only on
+rows it names still proves its voice, so an occurrence that has not yet
+concluded stays listed. The same rule gates an owned node's own route row under
+the node's voice. Other families are listed as before. Witnesses on both
+backends in `tests/person_rows_voice.rs`.
 
 - Internal: the pre-v62 benchmarks are ported to the v62 line (`ingest_pipeline`,
   `owner_of`, and the new `audience_read`). `bench.yml` gains two dispatch modes:

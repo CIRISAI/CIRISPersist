@@ -847,6 +847,35 @@ where
         Ok(_) | Err(AskError::Waiting { .. }) => return Ok(false),
         Err(e) => return Err(e.into()),
     };
+    // A slot another signer's grant (or this node's own walk, or a wrap it
+    // opened) already stands behind is not replaced: a second WRITER of the
+    // same address (an insider who authored its own row over the same digest)
+    // concludes, but its wrap may not displace a recipient's good slot. A
+    // slot with no provenance is replaced, as before.
+    if let Some((_, _, Some(standing))) = dir.get_at_rest_grant_row(&sha, &key).await? {
+        if standing == WALK_WRITTEN || standing == OPENED_HERE {
+            return Ok(false);
+        }
+        if standing != row.hex() {
+            let same_signer = match hex::decode(&standing)
+                .ok()
+                .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+                .map(RowId)
+            {
+                Some(id) => match rows::load_row(dir, &id).await? {
+                    Loaded::Row(q) => q
+                        .voices
+                        .iter()
+                        .any(|v| p.voices.iter().any(|w| w.key == v.key)),
+                    _ => false,
+                },
+                None => false,
+            };
+            if !same_signer {
+                return Ok(false);
+            }
+        }
+    }
     dir.replace_at_rest_grant(&sha, &key, alg, wrapped, scope, Some(&row.hex()))
         .await?;
     Ok(true)
