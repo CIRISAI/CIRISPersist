@@ -1,0 +1,176 @@
+# v2.0.1 (CIRISPersist#95 cut) — nextest configuration.
+#
+# Why this file exists: pre-2.0.1, the CI test job ran `cargo test`
+# whose output buffers per-test. When a test hung against the CI PG
+# container (the 2.0 widened substrate test suite did, twice — both
+# 0626ce9 and 7d1831c sat >1h before manual cancel), the log just
+# went silent — no way to tell which test was running. Switching to
+# nextest gives us per-test streaming AND a bounded kill on hangs:
+#
+#   slow-timeout.period = "60s"        — print a "SLOW" line with the
+#                                        test name after 60s, and again
+#                                        every 60s thereafter.
+#   slow-timeout.terminate-after = 6   — after 6 such warnings (= 6
+#                                        minutes), SIGKILL the test
+#                                        and mark it timed out. A
+#                                        legitimate heavy bench-smoke
+#                                        completes in ≤2 min on CI;
+#                                        6 min is honest headroom.
+#
+# Combined with the workflow-step `timeout-minutes: 25` in
+# `.github/workflows/ci.yml`, a real hang now surfaces in <6 min with
+# the test name in the log, and the whole step is bounded at 25 min
+# regardless. No more silent hour-long waits.
+
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 6 }
+# Keep going after a failure so all failing tests surface in one run,
+# not just the first. Mirrors the `--no-fail-fast` we pass on the CLI.
+fail-fast = false
+
+# v3.5.1 (CIRISPersist#128) — PG test serialization.
+#
+# Why: 175+ tests carry `#[serial_test::serial(postgres)]`, but that
+# crate only serializes WITHIN a process. Nextest spawns one process
+# per test by default, so the serial annotation does nothing across
+# the process boundary. Multiple PG tests then race on the single
+# shared `CIRIS_PERSIST_TEST_PG_URL` database, producing intermittent
+# FK violations / row-conflicts / cleanup races that vary per run.
+# Confirmed by a 5-run gauntlet at v3.5.0: each run failed on a
+# different test (pg_backfill_mixed_and_idempotent, sweeper_evicts_
+# lowest_score_first_pg, maintenance_pg_maintain_umbrella_runs_all,
+# pg_lookup_trust_grant_exact_and_wildcard). All passed cleanly with
+# `--test-threads=1`.
+#
+# The right fix is structural: declare a `postgres` test group with
+# `max-threads = 1`, bind every PG-touching test to it, let non-PG
+# tests keep their parallelism. Honors the user directive
+# [feedback_hundred_percent_green] without paying the
+# `--test-threads=1` global tax.
+#
+# Binding is by test-path filter — anything matching the listed module
+# paths goes into the group. Mirrors the existing serial_test
+# annotation distribution (src/store/postgres.rs, src/secrets/postgres.rs,
+# src/cirisnode/postgres.rs, src/sequence/postgres.rs,
+# src/continuity_awareness/postgres.rs, src/graph/postgres.rs,
+# src/maintenance/postgres.rs, src/federation/{emit,backfill,read}.rs,
+# plus pg_*_pg test-name pattern across the substrate modules).
+# 2026-09-22 (CIRISPersist#879) — the cap above was written when every PG test
+# shared ONE database. Since v42.1.0 `test_pg::dsn()` hands each test
+# PROCESS its own database — a file-level `CREATE DATABASE … TEMPLATE` copy
+# of the migrated template (~50 ms), reaped by PID — so the tests no longer
+# share state and the serialization was only cost: the expensive certify
+# legs ran at ~40% thread efficiency (CIRISPersist#879, measured). The
+# group is kept as a CONNECTION budget, not an isolation device: each test
+# process opens its own deadpool (default max_size = cpus×4, lazily filled)
+# against a cluster with `max_connections = 400`; sixteen concurrent PG test
+# processes stay well inside it. The `#[serial_test::serial(postgres)]`
+# markers in the tree are inert under nextest (an in-process lock, one
+# process per test). v54.1.0 (#1003): they still hold under `cargo test`, where
+# `test_pg::dsn()` gives every test of the one process the same database; the
+# 49 on tests that own their database or touch none are gone, and
+# rules/serial-keys.yml lists every remaining key with its reason.
+[test-groups.postgres]
+max-threads = 16
+
+[[profile.default.overrides]]
+# v3.5.2 (CIRISPersist#128) — `serial_test`'s `#[serial(postgres)]` only
+# serializes within a process; nextest spawns one process per test, so the
+# annotation is a no-op across the process boundary. A test-group's
+# max-threads IS the cross-process serializer.
+filter = 'test(/_pg$/) + test(/_postgres$/) + test(/::pg_/) + test(/postgres_tests::/) + test(/::postgres::/)'
+test-group = "postgres"
+
+# 2026-09-22 (CIRISPersist#879) — the TEN tests that genuinely share ONE
+# database. The `tests/*.rs` integration binaries read
+# `CIRIS_PERSIST_TEST_PG_URL` directly, because `test_pg` (the per-test
+# database provisioner) is a private module of the lib and no integration
+# test can reach it. They mutate global state in that one database — schema
+# objects and whole-corpus counts — so they serialize against each other, exactly as the whole PG
+# suite used to. Lifting the `postgres` cap to 16 raised the concurrency
+# around them and three went red on precisely this sharing (`db error` from
+# a torn-down connection): the honest split is that these ten share and the
+# other 508 do not. Making `test_pg` reachable from an integration test
+# would let these go wide too — tracked on #879.
+[test-groups.postgres-shared]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'binary(/^(dedup_shard|accord_holder_real_custody|qa_harness|wholeness_witness|trace_hybrid_hard_cut|aggregation_tier|fountain_content)$/) and test(/^postgres_/)'
+test-group = "postgres-shared"
+
+# v22.0.0 (CIRISPersist#543) — THE SUBSTRATE GAUNTLET NEEDS A LONGER LEASH.
+#
+# `src/federation/substrate_machine.rs` runs stateful proptests over
+# {op sequences} × {families} × {backends}. Locally the memory+sqlite
+# differential takes ~60-90s and the three-way postgres arm ~80s against a
+# local container. CI runners are slower and the pg arm talks to a service
+# container, so the default `terminate-after = 6` (six 60s warnings, then
+# SIGKILL) is uncomfortably close to a legitimate run — and a SIGKILL here
+# reads in the log exactly like the hangs this file exists to catch, so a
+# false kill would be actively misleading.
+#
+# 20 minutes of headroom for these tests only. Everything else keeps the 6
+# minute bound: a real hang in the rest of the suite still surfaces fast with
+# its name in the log, which is the property that mattered in #95.
+#
+# Deliberately NOT raising the global timeout — that would trade this cut's
+# gauntlet coverage for the hang-detection the whole file was written to get.
+[[profile.default.overrides]]
+filter = 'test(/substrate_machine/)'
+slow-timeout = { period = "60s", terminate-after = 20 }
+
+# v62.0.3 pre12 — THE MINTED-CASE REPLAY'S LEASH.
+#
+# `door_admit_replays_the_minted_cases` admits every statement of Verify's
+# minted seats, key-view, persons and voices cases (hundreds of real
+# ML-DSA-65 + Ed25519 composite verifications) in a debug build: 410 s with
+# the pre12 placement vectors, over the 6 minute default. 12 minutes of
+# headroom for this ONE test; every other test keeps the default bound.
+[[profile.default.overrides]]
+filter = 'binary(door_admit) and test(door_admit_replays_the_minted_cases)'
+slow-timeout = { period = "60s", terminate-after = 12 }
+
+# v54.1.0 (CIRISPersist#1051) — THE MUTATION RUN'S LEASH.
+#
+# `scripts/mutants.sh` runs the scope's witnesses under every mutant with
+# `--profile mutants`. A mutant that turns a loop infinite (record_read's
+# fold-mask loop: `&=` to `|=`, `-` to `+`, `-` to `/`) hung every witness
+# that read inside a fold until cargo-mutants' own 300 s timeout: three such
+# mutants cost 1049 s of the first nightly run's 7200 s budget, and the tool
+# credits a timeout to no witness. The slowest witness in the scopes takes
+# 7 s on a CI runner (postgres::i548c), so 60 s is honest headroom: a hung
+# witness is killed here and reads as that witness's FAIL.
+[profile.mutants]
+slow-timeout = { period = "20s", terminate-after = 3 }
+fail-fast = false
+
+# CIRISPersist#1310 — THE BENCH ROW'S BOUND.
+#
+# CI's `benches` row runs every bench target once, as a test, with
+# `--bench '*' --profile bench`; the test rows exclude them. The bench cases
+# are not unit tests: `attestation_read` seeds up to 100,000 rows before it
+# measures, and on a loaded shared runner that alone passed the default
+# profile's 6 minutes (three rows red on 52703afc, no test failed).
+#
+# 20 minutes per case. The bound is still a bound: a case that hangs is
+# killed by name here, well inside the step's 75-minute limit. Everything
+# else is inherited from `profile.default`.
+[profile.bench]
+slow-timeout = { period = "60s", terminate-after = 20 }
+fail-fast = false
+
+# v62 — THE LIB LANE'S JUNIT.
+#
+# `.github/workflows/lib-lane.yml` runs the lib suite as N hash partitions on
+# GitHub runners with `--profile lib-lane`; its summary job merges the junit
+# files into one page. A profile of its own so the default profile writes no
+# junit file. Everything else is inherited from `profile.default`, including
+# its overrides (the postgres test-group, the substrate_machine leash).
+[profile.lib-lane]
+fail-fast = false
+
+[profile.lib-lane.junit]
+path = "junit.xml"
+store-failure-output = true
+store-success-output = false

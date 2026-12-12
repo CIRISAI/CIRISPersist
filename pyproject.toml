@@ -1,0 +1,217 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "ciris-persist"
+description = "Unified Rust persistence for the CIRIS federation — signed events, time-series, runtime state."
+readme = "README.md"
+license = { text = "AGPL-3.0-or-later" }
+authors = [{ name = "CIRIS AI", email = "hello@ciris.ai" }]
+requires-python = ">=3.10"
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Topic :: Database",
+    "Topic :: System :: Logging",
+]
+# v0.2.4 — verify subsumption (CIRISPersist#4): pip-install-time
+# subsumption. `pip install ciris-persist` pulls `ciris-verify`
+# transitively, which puts `ciris-build-sign` + `ciris-build-verify`
+# on PATH. Lens / agent / bridge get one install command for the
+# whole verify+persist stack — no separate `pip install ciris-verify`
+# step needed for the build-manifest signing CLIs.
+#
+# v2.0.2 (post-2.0.1 hotfix) — bumped to v3.0.1 floor for the
+# CIRIS 3.0 federation-line consolidation. The Rust-side Cargo.toml
+# pin moved to ciris-verify-core/keyring/crypto v3.0.1 in the 2.0
+# cut (0626ce96), but THIS line — the Python wheel's
+# Requires-Dist for the transitive `ciris-verify` PyPI package —
+# stayed at `<3`. 2.0.1 published with that mismatch:
+# `Requires-Dist: ciris-verify<3,>=2.1.5` while every persist
+# consumer needs `ciris-verify>=3.0.1`, so pip resolved the pair
+# as an irreconcilable conflict and refused to install. 2.0.2
+# fixes that metadata. The Python `ciris-verify` package on PATH
+# is now the v3.x major (build-sign / build-verify CLIs); pin to
+# `<4` to follow semver-major.
+#
+# v4.10.0 (CIRISPersist#154 cut) — bumped floor to v5.0.0 (`<6`). The
+# Rust-side Cargo.toml moved to ciris-verify-core/keyring/crypto v5.0.0
+# in the v4.6.1 cut, but THIS Python wheel Requires-Dist stayed at `<5`
+# — the same drift the v2.0.1 hotfix above describes. The mismatch
+# meant `pip install ciris-persist` refused `ciris-verify==5.0.0`, so
+# CIRISConformance could not put verify 5.0 (the `jcs_canonicalize`
+# Python binding, CIRISVerify#61) into its matrix alongside persist.
+# Floor is v5.0.0 to require the JCS-cutover line, coherent with the
+# Rust pin.
+#
+# v9.0.3 (CIRISPersist#241 metadata-only retag) — bumped floor to v6.0.0
+# (`<7`). The Rust-side Cargo.toml moved to ciris-verify-core/keyring/
+# crypto v6.x in the v9.0.0 cut (re-pinned 6.0.0→6.1.1→6.2.0 across
+# v9.0.0/.1/.2), but THIS Python wheel Requires-Dist stayed at `<6` —
+# the same drift class as the v2.0.1 / v4.10.0 entries above. The
+# mismatch made the published v9.0.2 wheel declare `ciris-verify<6`
+# while its Cargo deps pin v6.2.0, so sibling-repo cohabitation jobs
+# (`pip install ciris-persist==9.0.2 ciris-verify==6.2.0`) hit a hard
+# pip resolution conflict. Floor is v6.0.0 to track the v6 family floor,
+# coherent with the Rust pin.
+# v10.7.0 (CIRISVerify v8.0.0 re-pin) — verify MAJOR 7→8 (tss-esapi deleted
+# from ciris-keyring; the runtime dlopen TPM plugin is the sole backend,
+# CIRISVerify #141). Floor moves to v8.0.0 (`<9`) in lockstep with the six
+# Rust pins, or the published wheel declares `ciris-verify<8` while its Cargo
+# deps pin v8.0.0 → the recurring cohab-conflict class
+# (`pip install ciris-persist ciris-verify==8.0.0`). Same drift firewall as
+# the v2.0.1 / v4.10.0 / v9.0.3 entries above.
+# v15.0.0 (CIRISVerify v9.0.0 re-pin) — verify MAJOR 8→9 (ScrubTarget gained a
+# required `roles` field; CIRISVerify #185, the accord-co-scrub "same ceremony"
+# milestone that CIRISPersist#422's infra:attest adopt-gate pairs with). Floor
+# moves to v9.0.0 (`<10`) in lockstep with the six Rust pins.
+# v54.0.0 (CIRISPersist#992, CIRISVerify v20.1.0 re-pin) — verify MAJOR 19→20.
+# Floor moves to v20.1.0 (`<21`) in lockstep with the seven Rust pins; the
+# floor is the minor that ships the wheel-identity refusals (CIRISVerify#307)
+# the tag job's signer relies on.
+# v61.0.0 (CIRISVerify v22.0.0 re-pin) — verify MAJOR 20→22. Floor moves to
+# v22.0.0 (`<23`) in lockstep with the seven Rust pins.
+# v62.0.0 (CIRISVerify v23.1.3 re-pin) — verify MAJOR 22→23. Floor moves to
+# v23.1.3 (`<24`) in lockstep with the Rust pins: the minor that ships
+# `PqcSigner::sign_with_context` and the earlier-form verifiers persist calls
+# (23.1.2 carried the same code mis-versioned and was never published).
+# v62.0.0 (CIRISVerify v23.3.1 re-pin, R1) — floor moves to v23.3.1 (`<24`) in
+# lockstep with the seven Rust pins: v62 needs 23.3.1's behaviour (what it
+# brings is listed in FSD/v62_wip/parallel/R1.md and the Cargo.toml comment).
+# v62.0.0 (CIRISVerify v23.3.2 re-pin, R1-v2332) — floor moves to v23.3.2
+# (`<24`) in lockstep with the Rust pins: the body-decimal ceg-value, the
+# own-voice key record and the possession voice's iss.
+# v62.0.0 (CIRISVerify 23.4.0 re-pin, VB-repin; 4l-regen) — floor moves to
+# v23.4.0 (`<24`) in lockstep with the eight Rust pins (release/23.4.0
+# 7943a2af): dial hints, the composite delivery receipt, bundle-voice CWT sub.
+# v62.0.0 (CIRISVerify v23.9.0 re-pin, Eric 11-30) — floor moves to v23.9.0
+# (`<24`) in lockstep with the Rust pins.
+# v62.0.3 (pre12 roll) — floor moves to v23.11.0: persist builds against its
+# placement rule (`cohort_scope` required), so no older Verify pairs with it.
+# v62.0.4 — floor moves to v23.13.0 in lockstep with the Rust pins (its
+# root count is Kernel 0.6.13's, as persist's is).
+# v62.8.0 — floor moves to v23.16.0 in lockstep with the Rust pins (tag `v23.16.0`).
+dependencies = [
+    "ciris-verify>=23.16.0,<24",
+]
+dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://ciris.ai"
+Repository = "https://github.com/CIRISAI/CIRISPersist"
+Issues = "https://github.com/CIRISAI/CIRISPersist/issues"
+
+[tool.maturin]
+# v0.9.0 (CIRISPersist#41) — wheel ships the FULL agent-adoption
+# feature set so `pip install ciris-persist==0.9.0` works for
+# every deployment shape without a source-rebuild step:
+#
+# - `pyo3`            — Python FFI surface. Transitively pulls in
+#                       `postgres` (the FastAPI-integration shape
+#                       from FSD §3.5).
+# - `sqlite`          — SQLite backend for sovereign-mode / Pi /
+#                       iOS deployments. Backend selection happens
+#                       at `Engine` construction time per DSN
+#                       scheme (`postgres://...` vs `sqlite://...`).
+# - `cirisgraph`      — graph nodes/edges substrate (v0.8.0 PG /
+#                       v0.8.4 SQLite). Absorbs MemoryService +
+#                       ConfigService.
+# - `cirisaudit`      — hash-chained audit log (v0.8.1 PG / v0.8.5
+#                       SQLite). Absorbs AuditService.
+# - `telemetry`       — metric writes + 6h TSDB rollup (v0.8.2 PG /
+#                       v0.8.6 SQLite). Absorbs TelemetryService +
+#                       TSDBConsolidationService.
+# - `cirisincident`   — incident records with correlation-keyed
+#                       dedup + state machine (v0.8.3 PG / v0.8.7
+#                       SQLite). Absorbs IncidentManagementService.
+# - `secrets`         — federated SecretsService (v0.6.1 PG only;
+#                       SQLite parity tracked v0.9.1, issue #39).
+#                       Shipped in the wheel anyway so Postgres
+#                       deployments get the API; SQLite callers
+#                       hit a clean NotImplemented at the trait
+#                       boundary until #39 lands.
+# - `cirisnode`       — CIRISNodeCore federation-consensus substrate
+#                       (v0.7.x PG only; SQLite parity tracked
+#                       v0.9.2, issue #40). Same shape as secrets:
+#                       wheel exposes the API; SQLite deployments
+#                       don't consume it in v2.9.0 anyway.
+# - `extract` / `classify` / `scrub` — post-ingest pipeline
+#                       (v0.6.0+ substrate). Already wired into
+#                       `Engine.receive_and_persist` at v0.7.4.
+#
+# Cost: rusqlite's bundled libsqlite3 + the pipeline ML deps add
+# ~3-5 MB to the wheel vs the v0.8.3 postgres-only shape.
+# Acceptable given the deployment-ergonomics win: one
+# `pip install`, every backend + every module, zero source-build.
+#
+# v35.0.0 (CIRISPersist#710) — THIS LIST IS THE SHIPPED ARTIFACT, and it is
+# read, never restated: `scripts/wheel_features.py line` derives the tested
+# dev-wheel's feature line from it (minus written exclusions like
+# `extension-module`, plus test-only riders like `test-panic`), and
+# `scripts/wheel_features.py check` — a ci.yml gate AND a certify.sh fast
+# gate — fails the build if the tested wheel stops being a superset of this
+# list. Add a feature here and the wheel pytest suite tests it with nothing
+# to remember; that is the point.
+features = [
+    "pyo3",
+    # v1.13.0 (CIRISPersist#92) — `extension-module` is its own crate
+    # feature (not folded into `pyo3`) so `cargo test --features pyo3`
+    # links libpython normally. The WHEEL still needs it: it tells PyO3
+    # not to link libpython (the host interpreter provides the symbols
+    # at import). maturin enabling it here preserves the wheel shape.
+    "extension-module",
+    "sqlite",
+    # v9.2.0 (CIRISPersist#243 part 3) — XChaCha20-Poly1305 EncryptedKVStore
+    # over the bundled rusqlite (the openmls StorageProvider cold-state
+    # CIRISEdge layers on top). Pure-Rust crypto; no new C dep / no wheel risk.
+    "encrypted-kv",
+    "cirisgraph",
+    "cirisaudit",
+    "telemetry",
+    "cirisincident",
+    "cirislens_tasks",
+    "cirislens_thoughts",
+    "cirislens_correlations",
+    "cirislens_scheduled_tasks",
+    "cirislens_tickets",
+    "cirislens_deferral_reports",
+    "cirislens_maintenance_locks",
+    "cirislens_creation_ceremonies",
+    "cirislens_continuity_awareness",
+    "cirislens_feedback_mappings",
+    "cirislens_wa_cert",
+    "cirislens_service_token_revocation",
+    "cirislens_sequence",
+    "cirislens_occurrence",
+    "cirislens_legacy_migration",
+    "ledgers",
+    "registry_key_escrows",
+    "secrets",
+    "cirisnode",
+    "extract",
+    "classify",
+    "scrub",
+]
+module-name = "ciris_persist"
+# abi3-py310: one wheel covers Python 3.10+ (lowered from 3.11 for
+# BeeWare iOS compatibility). PLATFORM_ARCHITECTURE.md §3.5.
+python-source = "python"
+# No `strip = true` (CIRISPersist#1234): maturin ORs it with `--strip`, so it
+# could not be turned off for the linux wheel, which is built unstripped and
+# split by scripts/split_wheel_debuginfo.py. Every other build still strips:
+# Cargo.toml's `[profile.release] strip = "symbols"`, and ci.yml passes
+# `--strip` to the macOS / Windows wheel builds.
+
+# v0.5.4 (CIRISPersist#29) — pytest discovery scoped to tests/python/.
+# CI builds the wheel with `--features test-panic,pyo3`, then runs
+# pytest to validate the FFI catch_panic invariant. Release wheels
+# skip these tests (the panic injector is gated out by feature flag).
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+python_files = ["test_*.py"]
