@@ -653,12 +653,17 @@ async fn an_unconcluded_own_occurrence(dsn: &str) {
     let rec6 = device_record(&d6, &w.v).await;
     let r6 = RowId::of_statement(&rec6).unwrap();
     let occ6 = occurrence_of(&w.store, &w.v, &d6, 5_000, w.v_head, &[r6]).await;
-    let (own, other) = both_listings(&w).await;
-    eprintln!(
-        "unconcluded own occurrence listed to V: {}, to another: {}",
-        own.contains(&occ6),
-        other.contains(&occ6)
-    );
+    let v = w.v.pen.iss.clone();
+    for peer in [&w.v.pen.iss, &w.someone.pen.iss] {
+        match w.store.person_rows(&v, peer, 256, None).await {
+            Ok(p) => eprintln!(
+                "unconcluded own occurrence listed to {}: {}",
+                if peer == &v { "V" } else { "another" },
+                p.rows.iter().any(|r| r.row == occ6)
+            ),
+            Err(e) => eprintln!("unconcluded own occurrence: person_rows answers {e:?}"),
+        }
+    }
 }
 
 fn big<F, Fut>(f: F)
