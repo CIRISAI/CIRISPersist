@@ -140,7 +140,8 @@ async fn one(iter: u64) -> Result<(), String> {
     let result = async {
         // 1. the node registers its key.
         let until = chrono::Utc::now() + chrono::Duration::days(365);
-        node.register_self_federation_key("node", Some(until), None)
+        let reg = node
+            .register_self_federation_key("node", Some(until), None)
             .await
             .map_err(|e| format!("register node: {e:?}"))?;
         rng.pause(3).await;
@@ -148,7 +149,8 @@ async fn one(iter: u64) -> Result<(), String> {
         let rec: Draft = key_record_draft(&p_key, &["user"], 0, None, None)
             .map_err(|e| format!("{e:?}"))?;
         let p_record = main.sign_draft(&rec).await.map_err(|e| format!("{e:?}"))?;
-        main.put_edition2_statement(&p_record, None)
+        let door_r = main
+            .put_edition2_statement(&p_record, None)
             .await
             .map_err(|e| format!("put person record: {e:?}"))?;
         // 3. the owner binding, both voices.
@@ -165,10 +167,12 @@ async fn one(iter: u64) -> Result<(), String> {
             .sign_draft(&further_voice(&by_p, &n_pen).map_err(|e| format!("{e:?}"))?)
             .await
             .map_err(|e| format!("{e:?}"))?;
-        main.put_edition2_statement(&by_p, None)
+        let door_p = main
+            .put_edition2_statement(&by_p, None)
             .await
             .map_err(|e| format!("put binding: {e:?}"))?;
-        node.put_edition2_statement(&by_n, None)
+        let door_n = node
+            .put_edition2_statement(&by_n, None)
             .await
             .map_err(|e| format!("put node voice: {e:?}"))?;
         let brow = RowId::of_statement(&by_p).ok_or("row id")?;
@@ -176,7 +180,12 @@ async fn one(iter: u64) -> Result<(), String> {
         // 4. read at once.
         match accord_owner_of(dir.as_ref(), &n_iss).await.map(|r| r.owner) {
             Ok(Some(o)) if o == p_iss => {}
-            other => return Err(format!("owner_of right after the binding: {other:?}")),
+            other => {
+                let why = ciris_persist::ask::voice_gate::why(dir.as_ref(), &brow).await;
+                return Err(format!(
+                    "owner_of right after the binding: {other:?}; why[binding]={why:?}; doors: binding={door_p:?} node-voice={door_n:?} person-record={door_r:?} node-registered={reg:?}"
+                ));
+            }
         }
         rng.pause(15).await;
         // 5. the device key record (issuer = the person, signed by the device).
