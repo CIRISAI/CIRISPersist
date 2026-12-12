@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const ITERATIONS: u64 = 200;
+const ITERATIONS: u64 = 1000;
 
 fn seed_of(iter: u64, role: u8) -> [u8; 32] {
     let mut b = [0u8; 32];
@@ -60,6 +60,13 @@ impl Lcg {
         let us = self.next() % (max_ms * 1000 + 1);
         tokio::time::sleep(Duration::from_micros(us)).await;
     }
+}
+
+/// Straight to the log, past the test harness's capture, as a line the
+/// probe's summary keeps.
+fn info(what: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "test info {what} ... ok");
 }
 
 async fn one(iter: u64) -> Result<(), String> {
@@ -114,7 +121,7 @@ async fn one(iter: u64) -> Result<(), String> {
     let dir = main.federation_directory();
     let binding_row: Arc<std::sync::Mutex<Option<RowId>>> = Arc::default();
     let mut readers = Vec::new();
-    for lane in 0..2u8 {
+    for lane in 0..4u8 {
         let (dir, stop, n_iss, row) = (
             dir.clone(),
             stop.clone(),
@@ -123,7 +130,7 @@ async fn one(iter: u64) -> Result<(), String> {
         );
         readers.push(tokio::spawn(async move {
             while !stop.load(Ordering::Relaxed) {
-                if lane == 0 {
+                if lane % 2 == 0 {
                     let _ = accord_owner_of(dir.as_ref(), &n_iss).await;
                 } else {
                     let _ = AudienceContext::load(dir.as_ref()).await;
@@ -246,11 +253,36 @@ async fn one(iter: u64) -> Result<(), String> {
         let occ_st = main.sign_draft(&occ).await.map_err(|e| format!("{e:?}"))?;
         let occ_out = main.put_edition2_statement(&occ_st, None).await;
         let occ_row = RowId::of_statement(&occ_st).ok_or("row id")?;
-        println!("iter {iter}: device record door {d_out:?}; occurrence door {occ_out:?}");
-        // 7. owner_of must hold as the person for ~2 s.
+        // 6b. what the agent writes in the real run: a restart-style
+        // re-registration through the node engine, then a burst of unrelated
+        // statements through the main engine.
+        let until2 = chrono::Utc::now() + chrono::Duration::days(365);
+        let rereg = node
+            .register_self_federation_key("node", Some(until2), None)
+            .await
+            .map_err(|e| format!("re-register node: {e:?}"))?;
+        rng.pause(5).await;
+        let mut burst = 0u32;
+        for k in 0..8u64 {
+            let extra = key_record_draft(&d_key, &["user"], now_ms + 10 + k, None, None)
+                .map_err(|e| format!("{e:?}"))?;
+            let st = d_engine.sign_draft(&extra).await.map_err(|e| format!("{e:?}"))?;
+            if main.put_edition2_statement(&st, None).await.is_ok() {
+                burst += 1;
+            }
+            rng.pause(2).await;
+        }
+        if iter < 3 {
+            info(&format!(
+                "iter{iter} device-record-door={d_out:?} occurrence-door={occ_out:?} reregister={rereg:?} burst-kept={burst}/8 device-record-voices={:?} occurrence-voices={:?}",
+                ciris_persist::ask::voice_gate::why(dir.as_ref(), &d_rec_row).await,
+                ciris_persist::ask::voice_gate::why(dir.as_ref(), &occ_row).await,
+            ));
+        }
+        // 7. owner_of must hold as the person for ~600 ms.
         let t = Instant::now();
         let mut reads = 0u32;
-        while t.elapsed() < Duration::from_secs(2) {
+        while t.elapsed() < Duration::from_millis(600) {
             let now = main.owner_of(&n_iss).await.map_err(|e| format!("{e:?}"));
             let via = accord_owner_of(dir.as_ref(), &n_iss).await.map(|r| r.owner);
             reads += 1;
@@ -270,6 +302,18 @@ async fn one(iter: u64) -> Result<(), String> {
                         ciris_persist::ask::voice_gate::why(dir.as_ref(), &row).await
                     );
                 }
+                let reading = ciris_persist::ask::seats::owner_reading(
+                    dir.as_ref(),
+                    &n_iss,
+                    &[brow],
+                )
+                .await;
+                let loaded = match ciris_persist::ask::rows::load_row(dir.as_ref(), &brow).await {
+                    Ok(ciris_persist::ask::rows::Loaded::Unproven { .. }) => "Unproven".to_string(),
+                    Ok(_) => "a row (not Unproven)".to_string(),
+                    Err(e) => format!("load_row error {e:?}"),
+                };
+                why += &format!("\n  owner_reading={reading:?}\n  load_row(binding)={loaded}");
                 return Err(format!(
                     "owner flipped after {reads} reads, {:?} into the window: engine.owner_of={now:?} accord_root={via:?}{why}",
                     t.elapsed()
