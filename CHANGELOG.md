@@ -12,8 +12,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 - **Compile-time change for Edge and Server: `ask::owed::OwedAct` gains
   variants.** A `match` on it without a wildcard stops compiling. New
-  variants (each with a witness on both backends): `EpochGrant`, `RoomSeat`,
-  `Rewrap`.
+  variants (each with a witness on both backends): `EpochGrant`, `RoomSeat`.
 - `InvitationSeal` gained its witness: a proposal unanswered, an invitee
   device that goes live after it with a room-binding key is owed the seal,
   signed by the inviter; once the invitee answers, nothing is owed.
@@ -41,17 +40,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   lacks its key is the host's knowledge, never a row (the binding is never a
   row). With `voices` empty none is listed. `signer` the voice, `cites` its
   roster heads.
-- **`OwedAct::Rewrap { at_rest_sha256, key }`** (CC 4.4.x), listed by the new
-  `ask::owed::owed_rewraps` and `Engine::owed_rewraps`, NOT by `owed_by`: it
-  reads every content grant the person wrote, so call it at login and at a
-  device's admission, never after every sync. For each at-rest
-  digest the person's concluding `key_grant:content:v1` rows at self name, a
-  live content-KEM recipient key (`content_grants::recipients`) with no grant
-  row of that digest. `signer` the person, `cites` the grant rows that exist
-  for the digest. These rows name the at-rest digest, not the content row, so
-  the act carries the digest. **Content with no grant row at all is not
-  visible to persist and is not listed.** A withdrawn content row or a
-  purged digest is not applied: the grants name the digest, no content row.
+- The self content re-wrap is not listed by `owed_by`; the content grant walk
+  (`content_grants::regrant`) covers it.
 
 ### Fixed
 
