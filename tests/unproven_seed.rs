@@ -118,10 +118,10 @@ async fn forged_pen(v: Variant, stranger: &Person, victim: &Person, e: &Engine) 
 
 const VARIANTS: [Variant; 2] = [Variant::NoRecord, Variant::UnderVictim];
 
-fn grant<'a>(peer: &'a str) -> ReplicationGrant<'a> {
+fn grant<'a>(peer: &'a str, classes: &'a [&'a str]) -> ReplicationGrant<'a> {
     ReplicationGrant {
         peer,
-        classes: &["trace:"],
+        classes,
         for_key: None,
         valid_until_ms: None,
         scope: ClaimScope::SelfCollective,
@@ -141,7 +141,7 @@ async fn consent_body(dsn: &str) {
         let dir = e.federation_directory();
         let g = sign(
             node,
-            &consent_grant(&node.pen, &grant(&peer.pen.iss)).unwrap(),
+            &consent_grant(&node.pen, &grant(&peer.pen.iss, &["trace:"])).unwrap(),
         )
         .await;
         let grant_id = put(e, &g).await;
@@ -154,11 +154,12 @@ async fn consent_body(dsn: &str) {
         let before = ask(None).await.expect("the legitimate answer");
         assert_eq!(before.grants, vec![grant_id], "{v:?}");
 
-        // w1: a stranger's consent grant naming the same peer.
+        // w1: a stranger's consent grant naming the same peer (a class of
+        // its own, so it is a row of its own even under the victim's `iss`).
         let pen = forged_pen(v, stranger, node, e).await;
         let alien = sign(
             stranger,
-            &consent_grant(&pen, &grant(&peer.pen.iss)).unwrap(),
+            &consent_grant(&pen, &grant(&peer.pen.iss, &["capacity:"])).unwrap(),
         )
         .await;
         let alien_id = put(e, &alien).await;
