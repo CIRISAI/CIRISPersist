@@ -23,7 +23,7 @@
 //! kept by [`crate::ask::blobs`] (`Engine::put_file_tree_bytes`) and served
 //! by digest (`Engine::file_bytes`).
 
-use crate::ask::builds::{composed, manifest_rows_of};
+use crate::ask::builds::{composed, composed_in, manifest_rows_of, Walk};
 use crate::ask::root::RootError;
 use crate::federation::edition2::names::RowId;
 use crate::federation::{BlobStorage, FederationDirectory};
@@ -108,6 +108,7 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let mut out = Vec::new();
+    let mut walk = Walk::default();
     for id in manifest_rows_of(
         dir,
         FILE_MANIFEST_FAMILY,
@@ -119,7 +120,12 @@ where
     )
     .await?
     {
-        out.push(file_tree_standing(dir, &id).await?);
+        let j = composed_in(dir, &id, bs::ManifestKind::FileTree, &mut walk).await?;
+        out.push(TreeEntry {
+            row: id,
+            standing: j.standing,
+            blob_held: j.blob_held,
+        });
     }
     Ok(out)
 }

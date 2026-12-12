@@ -3406,15 +3406,23 @@ where
         key,
     )
     .await?;
+    // Only a `scores` or a `supersedes` row is an occurrence; a `withdraws`
+    // row of the family is never cited. The `for_key_id` is read from the
+    // statement bytes read here.
     let mut open = Vec::with_capacity(ids.len());
     for id in ids {
+        let mut kept = false;
         let mut addressed = false;
         for v in dir.edition2_voices(&id).await? {
+            if let Ok(d) = rows::decode_statement(&v) {
+                kept |= d.row_type == crate::federation::types::attestation_type::SCORES
+                    || d.row_type == crate::federation::types::attestation_type::SUPERSEDES;
+            }
             if let Some((_, payload)) = crate::federation::edition2::liveness::statement_parts(&v) {
                 addressed |= payload.get_text("for_key_id").is_some();
             }
         }
-        if !addressed {
+        if kept && !addressed {
             open.push(id);
         }
     }

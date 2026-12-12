@@ -405,8 +405,10 @@ where
         {
             PutOutcome::AlreadyHeld(h) => TreePutOutcome::AlreadyHeld(h),
             PutOutcome::Stored(h) => TreePutOutcome::Stored(h),
-            // `keep` answers only those two.
-            _ => TreePutOutcome::NoTreeRow,
+            // `keep` answers only those two; the rest are the file row's.
+            PutOutcome::NotTheAddress | PutOutcome::NoFileRow | PutOutcome::ChunkedNotServed => {
+                TreePutOutcome::NoTreeRow
+            }
         },
     )
 }

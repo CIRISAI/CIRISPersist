@@ -57,7 +57,10 @@ four, `StandingRefusal::FileBlob`.
   read each row in the row's `refs.also.cites` (a build or a tree row, by its
   family; depth bound 8 with a visited set), compute its standing the same
   way, and fold with Verify's `fold_cited`. A cited row not held, not a
-  manifest row, past the bound or in a cycle reads as not held. **Behaviour
+  manifest row, past the bound, in a cycle, or among more than 256 cites of one row
+  (that row's cites are not walked: it waits, `cites_over_cap:256` in
+  `cited_verdicts`) reads as not held. A listing (`builds_of`, `file_trees_of`)
+  shares one walk: the held bundles are read once and each cited row once. **Behaviour
   change:** v62.7.0's `build_standing` did not read `also.cites` at all, so a
   build row that cites an unheld row now WAITS where it stood before; one that
   cites a row that fails now fails (`cited_row_refused:{token}`), naming the
@@ -83,7 +86,7 @@ four, `StandingRefusal::FileBlob`.
   `composers: None` to Verify: persist does not yet present the signer's other
   rows of the same slot, so equivocation between two build or tree rows is not
   seen by persist.
-- **Two API items for Server (compile-time changes):**
+- **Three API items for Server (compile-time changes):**
   - `KeyConfers::Yes(GrantReading)` is now `KeyConfers::Yes(GrantReading,
     RowId)`: the second member is the owner's acceptance row, the `stands_on`
     a `produce::build_manifest` or `produce::file_manifest` draft names.

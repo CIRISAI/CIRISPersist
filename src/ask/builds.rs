@@ -46,6 +46,7 @@ pub struct BuildEntry {
 
 /// What the standing reading of one manifest row measured: the verdict `S`
 /// (Verify's, for the family asked) and whether this node holds the blob.
+#[derive(Clone)]
 pub(crate) struct Judged<S> {
     /// The verdict.
     pub(crate) standing: S,
@@ -74,6 +75,22 @@ pub(crate) async fn judge_row<D, S>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
+    let bundles = held_bundles(dir).await?;
+    judge_row_with(dir, row, descriptor, stands, judge, &bundles).await
+}
+
+/// [`judge_row`] over bundles the caller already read (one read per walk).
+pub(crate) async fn judge_row_with<D, S>(
+    dir: &D,
+    row: &RowId,
+    descriptor: &str,
+    stands: impl Fn(&S) -> bool,
+    judge: impl Fn(&bs::StandingInput<'_>) -> S,
+    bundles: &crate::ask::accord_root::HeldBundles,
+) -> Result<Judged<S>, RootError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
     let voices = dir.edition2_voices(row).await?;
     let Some(statement) = voices.first() else {
         return Err(RootError::Waiting { lacks: vec![*row] });
@@ -98,7 +115,6 @@ where
     };
     let blob_held = blob.is_some();
     let blob = blob.unwrap_or_default();
-    let bundles = held_bundles(dir).await?;
     // `GRANT_FAMILY` is already the family id (`trust:.job:.version`).
     let grants = rows::rows_about_in_family(dir, GRANT_FAMILY, &pipeline).await?;
     let mut last: Option<S> = None;
@@ -120,7 +136,7 @@ where
             answer_withdrawals: &aw,
             owner: &owner,
             composers: None,
-            bundles: &bundles,
+            bundles,
         });
         if stands(&standing) {
             return Ok(Judged {
@@ -146,7 +162,7 @@ where
                 answer_withdrawals: &[],
                 owner: &owner,
                 composers: None,
-                bundles: &bundles,
+                bundles,
             })
         }
     };
@@ -193,12 +209,58 @@ where
     })
 }
 
+/// The most rows one row may cite for the walk to read them: a row citing
+/// more is not walked (each cite reads as not held, so it WAITS) and says so
+/// (`cites_over_cap:256` in `cited_verdicts`, under its own id).
+pub(crate) const CITES_CAP: usize = 256;
+
+/// What one cited-rows walk has read, shared by every row of one listing:
+/// the held bundles once, and each manifest row's own (unfolded) standing.
+#[derive(Default)]
+pub(crate) struct Walk {
+    bundles: Option<crate::ask::accord_root::HeldBundles>,
+    own: std::collections::BTreeMap<[u8; 32], Option<Judged<bs::BuildStanding>>>,
+}
+
+impl Walk {
+    async fn own_of<D>(
+        &mut self,
+        dir: &D,
+        id: &RowId,
+        kind: Option<bs::ManifestKind>,
+    ) -> Result<Option<Judged<bs::BuildStanding>>, RootError>
+    where
+        D: FederationDirectory + BlobStorage + ?Sized,
+    {
+        if let Some(j) = self.own.get(&id.0) {
+            return Ok(j.clone());
+        }
+        let kind = match kind {
+            Some(k) => Some(k),
+            None => manifest_kind_of(dir, id).await?,
+        };
+        let j = match kind {
+            Some(k) => {
+                if self.bundles.is_none() {
+                    self.bundles = Some(held_bundles(dir).await?);
+                }
+                let bundles = self.bundles.as_ref().expect("read above");
+                Some(judge_kind_with(dir, id, k, bundles).await?)
+            }
+            None => None,
+        };
+        self.own.insert(id.0, j.clone());
+        Ok(j)
+    }
+}
+
 /// **Own verdict, then the cited rows' folded in** (CC 3.1.2.1, "Builds that
 /// compose"). The row's own standing is [`judge_row`]'s; each row id in its
 /// `refs.also.cites` (a build or a tree row) gets its own standing the same
-/// way and its own cites folded first, to [`CITES_DEPTH`] with a visited
-/// set; Verify's `fold_cited` decides. Not held, not a manifest row, past
-/// the bound, or a cycle: reads as not held, so the citing row waits.
+/// way and its own cites folded first, to [`CITES_DEPTH`] (breadth first from
+/// the row) with a visited set; Verify's `fold_cited` decides. Not held, not a
+/// manifest row, past the bound, a cycle, or more than [`CITES_CAP`] cites:
+/// reads as not held, so the citing row waits.
 pub(crate) async fn composed<D>(
     dir: &D,
     row: &RowId,
@@ -207,79 +269,107 @@ pub(crate) async fn composed<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let own = judge_kind(dir, row, kind).await?;
+    composed_in(dir, row, kind, &mut Walk::default()).await
+}
+
+/// [`composed`] over a [`Walk`] shared across a listing.
+pub(crate) async fn composed_in<D>(
+    dir: &D,
+    row: &RowId,
+    kind: bs::ManifestKind,
+    walk: &mut Walk,
+) -> Result<Judged<bs::BuildStanding>, RootError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut own = walk
+        .own_of(dir, row, Some(kind))
+        .await?
+        .expect("a kind was given");
     if own.standing.cites.is_empty() {
         return Ok(own);
     }
-    // Gather: every reachable cited row's own standing, breadth first.
-    let mut nodes: std::collections::BTreeMap<[u8; 32], bs::BuildStanding> = Default::default();
-    let mut frontier: Vec<[u8; 32]> = own.standing.cites.clone();
-    for _depth in 1..=CITES_DEPTH {
-        let mut next = Vec::new();
-        for id in frontier {
-            if id == row.0 || nodes.contains_key(&id) {
-                continue;
+    type Nodes = std::collections::BTreeMap<[u8; 32], bs::BuildStanding>;
+    let mut nodes: Nodes = Default::default();
+    let capped = own.standing.cites.len() > CITES_CAP;
+    if capped {
+        own.standing
+            .cited_verdicts
+            .push((row.0, format!("cites_over_cap:{CITES_CAP}")));
+    } else {
+        // Gather: every reachable cited row's own standing, breadth first.
+        let mut frontier: Vec<[u8; 32]> = own.standing.cites.clone();
+        for _depth in 1..=CITES_DEPTH {
+            let mut next = Vec::new();
+            for id in frontier {
+                if id == row.0 || nodes.contains_key(&id) {
+                    continue;
+                }
+                let Some(j) = walk.own_of(dir, &RowId(id), None).await? else {
+                    continue;
+                };
+                if j.standing.cites.len() <= CITES_CAP {
+                    next.extend(j.standing.cites.iter().copied());
+                }
+                nodes.insert(id, j.standing);
             }
-            let rid = RowId(id);
-            let Some(k) = manifest_kind_of(dir, &rid).await? else {
-                continue;
-            };
-            let j = judge_kind(dir, &rid, k).await?;
-            next.extend(j.standing.cites.iter().copied());
-            nodes.insert(id, j.standing);
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
         }
-        if next.is_empty() {
-            break;
-        }
-        frontier = next;
     }
-    // Fold, deepest first; a row on the path being folded is a cycle.
-    fn fold(
-        id: &[u8; 32],
-        depth: usize,
-        path: &mut Vec<[u8; 32]>,
-        nodes: &std::collections::BTreeMap<[u8; 32], bs::BuildStanding>,
-        memo: &mut std::collections::BTreeMap<[u8; 32], bs::BuildStanding>,
-    ) -> bool {
-        if memo.contains_key(id) {
-            return true;
-        }
-        if depth > CITES_DEPTH || path.contains(id) {
-            return false;
+    // Fold, deepest first; a row on the path being folded is a cycle. `nodes`
+    // holds exactly the rows within BFS distance CITES_DEPTH, so the fold
+    // needs no depth test of its own (a depth test along a DFS path made the
+    // verdict depend on the order of the cites).
+    fn fold(id: &[u8; 32], path: &mut Vec<[u8; 32]>, nodes: &Nodes, memo: &mut Nodes) {
+        if memo.contains_key(id) || path.contains(id) {
+            return;
         }
         let Some(own) = nodes.get(id) else {
-            return false;
+            return;
         };
         path.push(*id);
-        for c in &own.cites {
-            fold(c, depth + 1, path, nodes, memo);
+        if own.cites.len() <= CITES_CAP {
+            for c in &own.cites {
+                fold(c, path, nodes, memo);
+            }
         }
         path.pop();
         let folded = bs::fold_cited(own.clone(), |c| memo.get(c));
         memo.insert(*id, folded);
-        true
     }
-    let mut memo = std::collections::BTreeMap::new();
+    let mut memo = Nodes::new();
     let mut path = vec![row.0];
-    for c in &own.standing.cites {
-        fold(c, 1, &mut path, &nodes, &mut memo);
+    if !capped {
+        for c in &own.standing.cites {
+            fold(c, &mut path, &nodes, &mut memo);
+        }
     }
-    let standing = bs::fold_cited(own.standing, |c| memo.get(c));
+    // A verdict is for its own row only: a node whose measured row id is
+    // another's is not held.
+    let held = |c: &[u8; 32]| {
+        memo.get(c)
+            .filter(|s| s.manifest_row_id.is_none_or(|m| m == *c))
+    };
+    let standing = bs::fold_cited(own.standing, held);
     Ok(Judged {
         standing,
         blob_held: own.blob_held,
     })
 }
 
-pub(crate) async fn judge_kind<D>(
+async fn judge_kind_with<D>(
     dir: &D,
     row: &RowId,
     kind: bs::ManifestKind,
+    bundles: &crate::ask::accord_root::HeldBundles,
 ) -> Result<Judged<bs::BuildStanding>, RootError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    judge_row(
+    judge_row_with(
         dir,
         row,
         descriptor_of(kind),
@@ -292,6 +382,7 @@ where
             }
             _ => bs::evaluate_manifest_standing(kind, i),
         },
+        bundles,
     )
     .await
 }
@@ -337,6 +428,8 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let mut out = Vec::new();
+    // One walk for the listing: the bundles once, each cited row once.
+    let mut walk = Walk::default();
     for id in manifest_rows_of(
         dir,
         BUILD_MANIFEST_FAMILY,
@@ -348,7 +441,12 @@ where
     )
     .await?
     {
-        out.push(build_standing(dir, &id).await?);
+        let j = composed_in(dir, &id, bs::ManifestKind::Build, &mut walk).await?;
+        out.push(BuildEntry {
+            row: id,
+            standing: j.standing,
+            blob_held: j.blob_held,
+        });
     }
     Ok(out)
 }

@@ -570,7 +570,31 @@ async fn a_build_that_cites_folds_its_cited_rows(w: &World) {
         "past the bound the row waits, never passes: {:?}",
         past.standing
     );
-    assert!(!past.standing.waiting.is_empty());
+    // It waits on the row whose own verdict waits (the one that cites the
+    // row past the bound), not on any other.
+    assert!(
+        past.standing
+            .waiting
+            .contains(&StandingWait::Cited(chain[8].0)),
+        "{:?}",
+        past.standing.waiting
+    );
+
+    // The same rows within the bound stand whatever the order of the cites
+    // (R cites A and B; A -> a2 -> .. -> a6 -> B; B -> C -> D).
+    let d = cited_build(w, "o-d", &[], true).await;
+    let c = cited_build(w, "o-c", &[d.0], true).await;
+    let b = cited_build(w, "o-b", &[c.0], true).await;
+    let mut tip = b;
+    for i in (1..=6).rev() {
+        tip = cited_build(w, &format!("o-a{i}"), &[tip.0], true).await;
+    }
+    let r1 = cited_build(w, "o-r1", &[tip.0, b.0], true).await;
+    let r2 = cited_build(w, "o-r2", &[b.0, tip.0], true).await;
+    for r in [r1, r2] {
+        let e = w.node.build_standing(&r).await.expect("read");
+        assert!(e.standing.stands, "{:?}", e.standing);
+    }
 }
 
 /// A `ciris-file-manifest/1` blob, as the CC rc24 text states it: a map of

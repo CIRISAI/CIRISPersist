@@ -2426,8 +2426,10 @@ pub async fn seal_trace_row(
 /// the agent at its completion") -- `payload` with the agent's live owner
 /// bindings named in `refs`: the newest in `refs.head`, the others in
 /// `refs.further_heads` (a row-ref set, sorted by encoding, no repeat). An
-/// agent with no owner (no `head`) names none: no `refs` member is written,
-/// and the trace reads no owner. Pure; the caller finds the heads
+/// agent with no owner (no `head`) names no head. v62.8.0 (CC rc24, 3.1.8.1):
+/// the signer's occurrence rows addressed to no contact are named under
+/// `refs.also.cites` (every tip of a fork); a signer with neither writes no
+/// `refs` member, and the trace reads no owner. Pure; the caller finds the heads
 /// ([`crate::ask::seats::owner_heads`], `Engine::trace_owner_heads`).
 #[must_use]
 pub fn with_owner_heads(

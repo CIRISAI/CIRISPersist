@@ -43,7 +43,7 @@ use ciris_persist::ask::produce::{
 };
 use ciris_persist::ask::scoring::PeopleCountError;
 use ciris_persist::engine::BackendDispatch;
-use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, sorted_map, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::ingest::{
@@ -56,6 +56,7 @@ use ciris_persist::schema::{
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::store::Backend;
 use ciris_persist::Engine;
+use ciris_verify_core::cde;
 use ciris_verify_core::cde::Value;
 use ed25519_dalek::SigningKey;
 
@@ -249,6 +250,18 @@ async fn publish_occurrence(k: &Person, at: u64) -> RowId {
 
 /// An occurrence row of K's, addressed to the contact `for_key_id` or to none.
 async fn publish_occurrence_for(k: &Person, at: u64, for_key_id: Option<&str>) -> RowId {
+    publish_occurrence_of(k, at, for_key_id, None).await
+}
+
+/// As [`publish_occurrence_for`]; with `supersedes` the row is a `supersedes`
+/// row naming the earlier occurrence row (`refs.target`): `produce::Occurrence`
+/// has no way to state one, so the draft is re-drafted here.
+async fn publish_occurrence_of(
+    k: &Person,
+    at: u64,
+    for_key_id: Option<&str>,
+    supersedes: Option<&RowId>,
+) -> RowId {
     let head = RowId::of_statement(&k.record).expect("record row");
     let draft = occurrence(
         &k.pen,
@@ -272,6 +285,49 @@ async fn publish_occurrence_for(k: &Person, at: u64, for_key_id: Option<&str>) -
         },
     )
     .expect("occurrence draft");
+    let draft = match supersedes {
+        None => draft,
+        Some(old) => {
+            let protected = cde::decode(&draft.protected).expect("protected");
+            let family = protected
+                .get_int(-70002)
+                .and_then(Value::as_text)
+                .expect("family")
+                .to_owned();
+            let Value::Map(m) = cde::decode(&draft.payload).expect("payload") else {
+                panic!("a map")
+            };
+            let m = m
+                .into_iter()
+                .map(|(key, v)| {
+                    if key.as_text() == Some("refs") {
+                        let head = v.get_text("head").expect("head").clone();
+                        (
+                            key,
+                            sorted_map(vec![
+                                (Value::Text("head".into()), head),
+                                (
+                                    Value::Text("target".into()),
+                                    ciris_verify_core::edition2::row_ref(&old.0),
+                                ),
+                            ]),
+                        )
+                    } else {
+                        (key, v)
+                    }
+                })
+                .collect();
+            draft_row(
+                &k.pen.kid,
+                &k.pen.iss,
+                &k.pen.iss,
+                "supersedes",
+                &family,
+                &sorted_map(m),
+            )
+            .expect("supersedes draft")
+        }
+    };
     let st = k.engine.sign_draft(&draft).await.expect("K signs");
     k.engine
         .put_edition2_statement(&st, None)
@@ -368,6 +424,8 @@ enum Case {
     OccurrenceNamed,
     OccurrenceWithoutOwner,
     OccurrenceAddressed,
+    OccurrenceSuperseded,
+    OccurrenceFork,
 }
 
 async fn body(store: &Store, case: Case) {
@@ -520,6 +578,40 @@ async fn body(store: &Store, case: Case) {
         }
         // An agent with an occurrence and no owner: the occurrence is named
         // and the owner is not (CC rc24, 3.1.8.1).
+        // Only the superseding row of an occurrence is cited.
+        Case::OccurrenceSuperseded => {
+            let first = publish_occurrence(&k, 600).await;
+            let second = publish_occurrence_of(&k, 700, None, Some(&first)).await;
+            let heads = k.engine.trace_owner_heads(&k.pen.iss).await.expect("heads");
+            assert_eq!(
+                heads.occurrences,
+                vec![second],
+                "the superseded row is not a tip"
+            );
+        }
+        // A fork: two unaddressed rows, neither superseding the other, are both
+        // cited, so a reader sees the fork.
+        Case::OccurrenceFork => {
+            let a = publish_occurrence(&k, 600).await;
+            let b = publish_occurrence(&k, 700).await;
+            let heads = k.engine.trace_owner_heads(&k.pen.iss).await.expect("heads");
+            let mut want = vec![a, b];
+            want.sort();
+            assert_eq!(heads.occurrences, want);
+            let st = seal_trace_row(
+                &k.signer,
+                &trace_json("t1", 1_200_000, "r-A"),
+                TraceLevel::Generic,
+                &heads,
+            )
+            .await
+            .expect("sealed");
+            let mut cites = named_cites(&st);
+            cites.sort();
+            let mut ids = vec![id_bytes(&a), id_bytes(&b)];
+            ids.sort();
+            assert_eq!(cites, ids);
+        }
         Case::OccurrenceWithoutOwner => {
             let occ = publish_occurrence(&k, 600).await;
             let heads = k.engine.trace_owner_heads(&k.pen.iss).await.expect("heads");
@@ -585,4 +677,12 @@ both!(
 both!(
     a_trace_cites_only_the_occurrence_addressed_to_no_contact,
     Case::OccurrenceAddressed
+);
+both!(
+    a_superseded_occurrence_is_not_cited,
+    Case::OccurrenceSuperseded
+);
+both!(
+    a_forked_occurrence_is_cited_at_every_tip,
+    Case::OccurrenceFork
 );
