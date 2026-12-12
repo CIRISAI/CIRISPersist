@@ -448,9 +448,13 @@ The key lane admits an `identity:occurrence` row only when the identity it names
 authored it. An occurrence that is not in its identity's own voice and whose
 references are not all held (or that names a held object that is no row) is
 left out of the reading by itself, and the reading answers for every other key;
-a reading asked for that row by id still waits on it. An occurrence in its
-identity's own voice whose references are not all held makes the reading wait,
-as before, and `owed_by` names what it lacks. A key revocation or an eviction
+a reading asked for that row by id still waits on it. An occurrence in the
+own voice of an identity the reading was asked about, whose references are not
+all held, makes that reading wait, as before, and `owed_by` names what it
+lacks; the same row in a reading asked about other keys is left out alone (an
+identity that names another's key as its occurrence key does not make the
+other's readings wait). A row a selector found that no statement proves is not
+followed: a row it names that is not held does not make the reading wait. A key revocation or an eviction
 whose signer stands outside the roster read and whose references are not all
 held is left out alone; one signed inside the roster still waits. An occurrence
 that cites held rows (a room-key placement) is read exactly as before.
