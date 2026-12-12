@@ -418,6 +418,19 @@ async fn a_pipelines_build_stands(w: &World) {
 /// A held build row of `agent` at `version` citing `cites`, with its blob when
 /// `with_blob`. Returns the row id.
 async fn cited_build(w: &World, version: &str, cites: &[[u8; 32]], with_blob: bool) -> RowId {
+    slot_build(w, version, cites, with_blob, 9, None).await
+}
+
+/// As [`cited_build`], with the manifest's content chosen by `salt` (so two
+/// rows at one slot can differ) and optionally superseding an earlier row.
+async fn slot_build(
+    w: &World,
+    version: &str,
+    cites: &[[u8; 32]],
+    with_blob: bool,
+    salt: u8,
+    supersedes: Option<&RowId>,
+) -> RowId {
     use ciris_persist::ask::accord_root::KeyConfers;
     use ciris_persist::ask::produce::{build_manifest, BuildManifest};
     use ciris_verify_core::edition2::build_manifest::{encode, BinaryManifest, FunctionLeaf};
@@ -445,7 +458,7 @@ async fn cited_build(w: &World, version: &str, cites: &[[u8; 32]], with_blob: bo
             name: "main".into(),
             offset: 0,
             size: 16,
-            hash: [9; 32],
+            hash: [salt; 32],
         }],
         true,
         "ciris-manifest-tool/23.6.0",
@@ -463,7 +476,7 @@ async fn cited_build(w: &World, version: &str, cites: &[[u8; 32]], with_blob: bo
             manifest_size: u64::try_from(blob.len()).unwrap(),
             head: &w.bundle,
             stands_on: Some(&acceptance.0),
-            supersedes: None,
+            supersedes,
             cites,
             asserted_at_ms: now_ms() + 3_000,
         },
@@ -595,6 +608,41 @@ async fn a_build_that_cites_folds_its_cited_rows(w: &World) {
         let e = w.node.build_standing(&r).await.expect("read");
         assert!(e.standing.stands, "{:?}", e.standing);
     }
+}
+
+/// v62.8.0 (CC 2.7.7 rule 2; CC 3.1.2.1) — persist presents the signer's other
+/// rows of the slot, so Verify sees equivocation and a supersession: two
+/// builds by one signer at one (project, version, target) with different
+/// manifests are each refused; a `supersedes` of the earlier row is not
+/// equivocation (the earlier one is superseded, the later one stands); a
+/// row of another signer is not a peer.
+async fn a_slot_peer_is_seen(w: &World) {
+    let x = slot_build(w, "e-1", &[], true, 9, None).await;
+    assert!(
+        w.node.build_standing(&x).await.unwrap().standing.stands,
+        "alone it stands"
+    );
+    let y = slot_build(w, "e-1", &[], true, 10, None).await;
+    for r in [x, y] {
+        let e = w.node.build_standing(&r).await.expect("read");
+        assert!(!e.standing.stands, "{:?}", e.standing);
+        assert_eq!(
+            e.standing.token(),
+            "refused:build_manifest_equivocation",
+            "whichever is asked"
+        );
+    }
+    // A legitimate supersession is not equivocation.
+    let z1 = slot_build(w, "e-2", &[], true, 9, None).await;
+    let z2 = slot_build(w, "e-2", &[], true, 10, Some(&z1)).await;
+    let e = w.node.build_standing(&z2).await.expect("read");
+    assert!(e.standing.stands, "{:?}", e.standing);
+    let e = w.node.build_standing(&z1).await.expect("read");
+    assert_eq!(e.standing.token(), "refused:build_manifest_superseded");
+    // A listing sees the same.
+    let all = w.node.builds_of("agent", "e-1", None).await.expect("read");
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|e| !e.standing.stands));
 }
 
 /// A `ciris-file-manifest/1` blob, as the CC rc24 text states it: a map of
@@ -1056,6 +1104,7 @@ async fn run(dsn: impl Fn() -> String) {
     a_pipelines_build_stands(&w).await;
     a_pipelines_file_tree_scopes_and_bound(&w).await;
     a_build_that_cites_folds_its_cited_rows(&w).await;
+    a_slot_peer_is_seen(&w).await;
     for case in [
         Case::SignedByGrantee,
         Case::AboutAnotherGrantee,

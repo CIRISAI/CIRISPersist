@@ -52,6 +52,8 @@ pub(crate) struct Judged<S> {
     pub(crate) standing: S,
     /// Whether the blob at the row's descriptor is held here.
     pub(crate) blob_held: bool,
+    /// The signer's slot peers passed [`SLOT_PEERS_CAP`]: the verdict waits.
+    pub(crate) slot_over_cap: bool,
 }
 
 /// **The one standing reading both manifest families share** (CC 3.1.2.1:
@@ -101,6 +103,19 @@ where
     })?;
     // The pipeline is the row's signer and its `sub`.
     let pipeline = decoded.sub.clone();
+    // v62.8.0: the signer's other rows of the same slot (and its
+    // withdrawals), so Verify sees equivocation, a supersession and a
+    // withdrawal. An approval's slot is not modelled by Verify (its peers'
+    // project and version live in blobs): no view.
+    let peers = if descriptor == "evidence_refs" {
+        None
+    } else {
+        Some(slot_peers_of(dir, &decoded, descriptor).await?)
+    };
+    let slot_over_cap = peers.as_ref().is_some_and(|p| p.over_cap);
+    let view: Option<Vec<&[u8]>> = peers
+        .as_ref()
+        .map(|p| p.peers.iter().map(|(_, b)| b.as_slice()).collect());
     let blob = match manifest_hash_of(&decoded.payload, descriptor) {
         Some(h) => match dir.get_blob(&h).await {
             Ok(Some(crate::federation::blobs::BlobBody::Inline(b))) => Some(b),
@@ -135,13 +150,14 @@ where
             answers: &an,
             answer_withdrawals: &aw,
             owner: &owner,
-            composers: None,
+            composers: view.as_deref(),
             bundles,
         });
         if stands(&standing) {
             return Ok(Judged {
                 standing,
                 blob_held,
+                slot_over_cap,
             });
         }
         last = Some(standing);
@@ -161,7 +177,7 @@ where
                 answers: &[],
                 answer_withdrawals: &[],
                 owner: &owner,
-                composers: None,
+                composers: view.as_deref(),
                 bundles,
             })
         }
@@ -169,7 +185,116 @@ where
     Ok(Judged {
         standing,
         blob_held,
+        slot_over_cap,
     })
+}
+
+/// The most slot peers read for one row (CIRISPersist#1325): more, and the
+/// row waits (a signer with that many rows at one project, version and target
+/// is not read as standing).
+pub(crate) const SLOT_PEERS_CAP: usize = 64;
+
+/// A row's slot peers: held rows by its signer at the same family, dimension,
+/// project and version (the rows Verify's `build_row_state` reads), and the
+/// `withdraws` rows naming the row or a peer, each as `(row id, first
+/// statement)`. The row itself is not among them. `over_cap`: more than
+/// [`SLOT_PEERS_CAP`] peers; the list is cut there.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SlotPeers {
+    /// `(row id, statement bytes)`, peers first (row-id order), then
+    /// withdrawals. The caller filters (for a causal past, say).
+    pub(crate) peers: Vec<(RowId, Vec<u8>)>,
+    /// More than [`SLOT_PEERS_CAP`] peers were held.
+    pub(crate) over_cap: bool,
+}
+
+/// [`slot_peers_of`] for the held row `row`; `descriptor` is its blob member
+/// (`build` or `tree`).
+///
+/// # Errors
+/// [`RootError::Waiting`] naming `row` where it is not held.
+pub(crate) async fn slot_peers<D>(
+    dir: &D,
+    row: &RowId,
+    descriptor: &str,
+) -> Result<SlotPeers, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let voices = dir.edition2_voices(row).await?;
+    let Some(statement) = voices.first() else {
+        return Err(RootError::Waiting { lacks: vec![*row] });
+    };
+    let decoded = rows::decode_statement(statement).map_err(|why| RootError::Present {
+        id: Some(*row),
+        why: why.to_owned(),
+    })?;
+    slot_peers_of(dir, &decoded, descriptor).await
+}
+
+/// **The slot peers of a decoded manifest row**, by the indexed read of the
+/// signer's rows in the family ([`rows::rows_about_in_family`]), filtered to
+/// the row's dimension, project and version; then the rows naming the row or
+/// a peer by `target` (a withdrawal).
+pub(crate) async fn slot_peers_of<D>(
+    dir: &D,
+    row: &crate::federation::edition2::door::AdmittedRow,
+    descriptor: &str,
+) -> Result<SlotPeers, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let text = |v: &Value, m: &str| v.get_text(m).and_then(Value::as_text).map(str::to_owned);
+    let want = (
+        text(&row.payload, "dimension"),
+        row.payload
+            .get_text(descriptor)
+            .and_then(|d| text(d, "project")),
+        row.payload
+            .get_text(descriptor)
+            .and_then(|d| text(d, "version")),
+    );
+    let mut out = SlotPeers::default();
+    let mut ids = vec![row.row_id];
+    for id in rows::rows_about_in_family(dir, &row.family, &row.sub).await? {
+        if id == row.row_id {
+            continue;
+        }
+        let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        let Some(p) = r.payload.as_ref() else {
+            continue;
+        };
+        let mine = (
+            text(p, "dimension"),
+            p.get_text(descriptor).and_then(|d| text(d, "project")),
+            p.get_text(descriptor).and_then(|d| text(d, "version")),
+        );
+        if mine != want {
+            continue;
+        }
+        if out.peers.len() >= SLOT_PEERS_CAP {
+            out.over_cap = true;
+            break;
+        }
+        if let Some(b) = dir.edition2_voices(&id).await?.into_iter().next() {
+            ids.push(id);
+            out.peers.push((id, b));
+        }
+    }
+    // The signer's withdrawals of the row or of a peer.
+    let mut seen: std::collections::BTreeSet<RowId> = ids.iter().copied().collect();
+    for id in &ids {
+        for n in rows::rows_naming_role(dir, id, "target").await? {
+            if seen.insert(n) {
+                if let Some(b) = dir.edition2_voices(&n).await?.into_iter().next() {
+                    out.peers.push((n, b));
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// How many rows deep the cited-rows walk goes (CC 3.1.2.1, "Builds that
@@ -357,6 +482,7 @@ where
     Ok(Judged {
         standing,
         blob_held: own.blob_held,
+        slot_over_cap: own.slot_over_cap,
     })
 }
 
@@ -369,7 +495,7 @@ async fn judge_kind_with<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    judge_row_with(
+    let mut j = judge_row_with(
         dir,
         row,
         descriptor_of(kind),
@@ -384,7 +510,16 @@ where
         },
         bundles,
     )
-    .await
+    .await?;
+    if j.slot_over_cap {
+        // More than SLOT_PEERS_CAP rows at the slot: the verdict waits.
+        j.standing.stands = false;
+        j.standing.waiting.push(bs::StandingWait::Cited(row.0));
+        j.standing
+            .cited_verdicts
+            .push((row.0, format!("slot_peers_over_cap:{SLOT_PEERS_CAP}")));
+    }
+    Ok(j)
 }
 
 /// **Does the build row `row` stand?** Verify's verdict over the row, the

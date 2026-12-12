@@ -121,8 +121,7 @@ rc24 and builds persist's side of the family. What Verify decides (the tree
 row reader, the tree blob's twelve `file_manifest_*` refusals, tree standing:
 CIRISVerify#384, 23.16.0) persist does not decode a second time: it is called
 through one private seam (`ask::file_trees::seam`) and `evaluate_file_manifest_standing`.
-**Every CIRISVerify line moves to one REV pin**, `10d68745` on the branch
-`verify-23.16` (crate 23.16.0, untagged; it becomes the tag `v23.16.0`);
+**Every CIRISVerify line moves to one TAG**, `v23.16.0` (commit `00b686b9`);
 `pyproject` floor `ciris-verify>=23.16.0`. Compile-time breaks absorbed from
 Verify: `BuildRow.kind`, `BuildStanding.file_manifest`, `PIPELINE_SCOPES` of
 four, `StandingRefusal::FileBlob`.
@@ -188,10 +187,17 @@ four, `StandingRefusal::FileBlob`.
   next release. Until then the admission witnesses are `#[ignore]`d naming that
   issue (so are the approval's); no test path seeds such a row (the store's
   statement door asks the same blind check), so the tree standing, listing and
-  approval standing are BELIEVED, not witnessed against a row, until then. `build_standing` and `file_tree_standing` pass
-  `composers: None` to Verify: persist does not yet present the signer's other
-  rows of the same slot, so equivocation between two build or tree rows is not
-  seen by persist.
+  approval standing are BELIEVED, not witnessed against a row, until then.
+- **Equivocation is seen** (CC 2.7.7 rule 2). `judge_row` presents the signer's
+  other rows of the same slot (family, dimension, project, version: the indexed
+  read of the signer's rows in the family, then filtered) and the withdrawals
+  naming the row or a peer, as Verify's `composers`. Two builds by one signer
+  at one slot with different manifests are each refused
+  `build_manifest_equivocation`; a `supersedes` of the earlier row is not
+  equivocation (the earlier row reads `build_manifest_superseded`). More than 64
+  peers: the row waits (`slot_peers_over_cap:64`). An approval gets no view
+  (Verify 23.16.0 models no approval equivocation). **Behaviour change:** a
+  build row that stood with a peer at its slot is now refused.
 - **Three API items for Server (compile-time changes):**
   - `KeyConfers::Yes(GrantReading)` is now `KeyConfers::Yes(GrantReading,
     RowId)`: the second member is the owner's acceptance row, the `stands_on`
