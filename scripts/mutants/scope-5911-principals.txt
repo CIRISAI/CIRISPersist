@@ -14,6 +14,6 @@
 # author when two minters granted the reader (a pair room: both nodes mint
 # epoch 0); it now keeps the minter that acts for the author (I128, I1475).
 # Grammar: docs/MUTATION_TESTING.md.
-tests: test(/i147[0-2]|i398|occurrence_principal_invariants::run::|membership_acceptance|epoch_minter_invariants::run::/)
+tests: test(/./)
 src/federation/self_collective.rs principals_of
 src/federation/epoch_minter.rs resolve

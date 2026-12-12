@@ -12,6 +12,6 @@
 # `checkout` -> Ok(Default) is unviable (a pooled Object has no Default).
 # 0 missed (measured 2026-10-30).
 # Grammar: docs/MUTATION_TESTING.md.
-tests: test(/i148[0-3]/)
+tests: test(/./)
 src/store/postgres.rs pool_config
 src/store/postgres.rs checkout

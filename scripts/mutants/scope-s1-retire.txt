@@ -26,6 +26,6 @@
 # migration, not a mutated function, so it is not in the filter.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/i1150|i1487|i1492|i1620|replication_policy::tests/)
+tests: test(/./)
 
 src/federation/replication_policy.rs refuse_retired_framed

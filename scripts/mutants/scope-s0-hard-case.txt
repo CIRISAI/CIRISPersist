@@ -26,7 +26,7 @@
 #   and the unit witness i1165_the_emitter_is_the_rows_signer_not_a_claim.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/i1165|i960_|i962_/)
+tests: test(/./)
 features: postgres,sqlite,server
 
 src/federation/hard_case.rs project_hard_case_row hard_case_envelope

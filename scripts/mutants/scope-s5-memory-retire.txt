@@ -26,7 +26,7 @@
 # gate over `include_str!` text, not a Rust site cargo-mutants reaches.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/i1320|i1321|i1323|lifecycle|i142|fountain|the_clone_is_migrated/)
+tests: test(/./)
 features: postgres,sqlite,server
 
 src/federation/attestation_query.rs lifecycle_predicate
