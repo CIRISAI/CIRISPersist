@@ -22,6 +22,10 @@ pub mod decompose;
 /// v8.0.0 (CIRISPersist#227) — the shared fountain read assembler.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod fountain_read;
+/// In-library witnesses of the hard-case listing and the lifecycle views
+/// (the mutation scopes' witnesses; the mutants build runs the lib only).
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod silo_read_witnesses;
 // v3.12.x (CIRISPersist#156) — always-compiled migration-timing
 // diagnostic. Sibling to the `debug-tools`-gated panic hook in
 // `crate::debug`. Gated on `postgres` OR `sqlite`, the two backends that

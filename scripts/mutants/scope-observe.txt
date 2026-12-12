@@ -10,12 +10,12 @@
 #
 # Not in this scope: the backend byte meters and the fold entries in the
 # 3k-28k-line files; see scope-observe-sites.txt.
-
-# v62.8: the per-caller counters' witnesses (CIRISPersist#1235) are I1582-I1588
-# in `caller_1235_tests.rs`, which the filter never named, so the nightly
+#
+# v62.8: the per-caller counters' witnesses (CIRISPersist#1235) are the whole
+# of `caller_1235_tests.rs`, which the filter never named, so the nightly
 # left the `caller`, `validate_caller_label` and `Counters::snapshot` mutants
-# missed.
-tests: test(/i549|i550|i551|i552|i553|i69[0-9]|i116[34]_|i158[0-9]/)
+# missed; v62.8 adds the sum, the refusal text and the decoded-byte meter there.
+tests: test(/i549|i550|i551|i552|i553|i69[0-9]|i116[34]_|caller_1235_tests/)
 witnesses: src/observe/tests.rs
 
 src/observe/mod.rs

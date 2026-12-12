@@ -201,4 +201,30 @@ mod tests {
         assert!(e.to_string().contains("minter_key_id"), "{e}");
         check_named("node-a").expect("a real key id");
     }
+
+    /// A named minter is the minter, whatever the directory holds.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_named_minter_is_the_minter() {
+        let b = crate::store::test_backend::test_backend();
+        let got = super::resolve(&b, Some("em-named"), "em-comm", 3, "em-viewer", "em-author")
+            .await
+            .unwrap();
+        assert_eq!(got, "em-named");
+        super::resolve(&b, Some("  "), "em-comm", 3, "em-viewer", "em-author")
+            .await
+            .expect_err("a blank name is refused, not taken for the author");
+    }
+
+    /// With no name and no minter granting the viewer, the epoch falls back to
+    /// the author: the binding the stranded repair and the read-side heal fix.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_granting_minter_falls_back_to_the_author() {
+        let b = crate::store::test_backend::test_backend();
+        let got = super::resolve(&b, None, "em-comm", 3, "em-viewer", "em-author")
+            .await
+            .unwrap();
+        assert_eq!(got, "em-author");
+    }
 }

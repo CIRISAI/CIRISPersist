@@ -339,3 +339,68 @@ mod sqlite {
 mod postgres {
     use crate::store::Backend as _;
 }
+
+// ── v62.8: what the snapshot adds up, and what a refusal says ────────────
+
+#[test]
+fn a_door_read_by_two_callers_and_by_none_adds_up_per_caller() {
+    let local = LocalCounters::install();
+    let (one, two) = (
+        Caller::new("sum.one").expect("legal"),
+        Caller::new("sum.two").expect("legal"),
+    );
+    {
+        let _g = ThreadCallerScope::enter(Some(one));
+        read_at(Door::GetAttestation, 3, 100);
+    }
+    {
+        let _g = ThreadCallerScope::enter(Some(two));
+        read_at(Door::GetAttestation, 4, 200);
+    }
+    read_at(Door::GetAttestation, 5, 40);
+    let snap = local.snapshot();
+    let at = |c: &str| snap.caller(StoreBackend::Sqlite, Door::GetAttestation, c);
+    assert_eq!(at("sum.one"), (1, 3, 100));
+    assert_eq!(at("sum.two"), (1, 4, 200));
+    assert_eq!(
+        at(CALLER_UNATTRIBUTED),
+        (1, 5, 40),
+        "the unattributed share is the door's total less the callers' sum, rows and bytes too"
+    );
+    assert_eq!(
+        snap.door(StoreBackend::Sqlite, Door::GetAttestation),
+        (3, 12, 340)
+    );
+}
+
+#[test]
+fn every_caller_label_refusal_says_what_it_refused() {
+    let said = |e: CallerLabelError| e.to_string();
+    assert!(said(CallerLabelError::Empty).contains("empty"));
+    let long = said(CallerLabelError::TooLong { len: 99 });
+    assert!(long.contains("99") && long.contains(&MAX_CALLER_LABEL_LEN.to_string()));
+    let bad = said(CallerLabelError::BadByte { at: 4 });
+    assert!(bad.contains('4') && bad.contains("a-z"));
+    assert!(said(CallerLabelError::Reserved).contains(CALLER_UNATTRIBUTED));
+}
+
+#[test]
+fn the_decoded_byte_meter_counts_this_thread_and_zeroes_when_taken() {
+    let _ = super::take_decoded_bytes();
+    super::note_decoded_bytes(10);
+    super::note_decoded_bytes(5);
+    assert_eq!(super::take_decoded_bytes(), 15);
+    assert_eq!(super::take_decoded_bytes(), 0, "taking zeroes it");
+    let other = std::thread::spawn(|| {
+        super::note_decoded_bytes(7);
+        super::take_decoded_bytes()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(other, 7);
+    assert_eq!(
+        super::take_decoded_bytes(),
+        0,
+        "another thread's meter is its own"
+    );
+}
