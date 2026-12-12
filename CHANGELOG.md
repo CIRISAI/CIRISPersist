@@ -15,8 +15,7 @@ rc24 and builds persist's side of the family. What Verify decides (the tree
 row reader, the tree blob's twelve `file_manifest_*` refusals, tree standing:
 CIRISVerify#384, 23.16.0) persist does not decode a second time: it is called
 through one private seam (`ask::file_trees::seam`) and `evaluate_file_manifest_standing`.
-**Every CIRISVerify line moves to one REV pin**, `10d68745` on the branch
-`verify-23.16` (crate 23.16.0, untagged; it becomes the tag `v23.16.0`);
+**Every CIRISVerify line moves to one TAG**, `v23.16.0` (commit `00b686b9`);
 `pyproject` floor `ciris-verify>=23.16.0`. Compile-time breaks absorbed from
 Verify: `BuildRow.kind`, `BuildStanding.file_manifest`, `PIPELINE_SCOPES` of
 four, `StandingRefusal::FileBlob`.
