@@ -3725,6 +3725,134 @@ mod migration_guard {
 
 pub use migration_guard::phases_entered as migration_phases_entered;
 
+/// v62.8.0 — migration phases that ensured the cluster-wide reader role
+/// before the runner (one per phase; a witness reads it).
+static ROLE_CREATE_ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many `CREATE ROLE` attempts in `ensure_cluster_role` raised an error
+/// (the DO block absorbs `duplicate_object` and `unique_violation`, so a
+/// healthy race raises none). A witness reads it.
+#[doc(hidden)]
+pub fn role_create_errors() -> u64 {
+    ROLE_CREATE_ERRORS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static ROLE_ENSURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many migration phases ensured the reader role first
+/// ([`ensure_reader_role`]).
+#[must_use]
+pub fn migration_role_ensures() -> u64 {
+    ROLE_ENSURES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The read-only role V300 grants to. A role is cluster-global while the
+/// migration advisory lock is per database, so two databases first-migrating
+/// in one cluster at the same moment can both reach `CREATE ROLE`; the loser
+/// fails on the catalog's unique index (SQLSTATE 23505), which V300's own
+/// guard (`duplicate_object` only) does not absorb. The role is ensured here,
+/// before the runner, tolerating both, and V300's guard then finds it.
+const READER_ROLE: &str = "cirislens_reader";
+
+/// Whether V300 is applied in THIS database (the history table exists and
+/// holds version 300). No table yet is "unapplied".
+async fn v300_applied(client: &tokio_postgres::Client) -> Result<bool, Error> {
+    let table = crate::store::migration_runner::POSTGRES_HISTORY_TABLE;
+    let r = client
+        .query_one("SELECT to_regclass($1)::text IS NOT NULL", &[&table])
+        .await
+        .map_err(|e| Error::Backend(e.to_string()))?;
+    if !r.safe_get_with::<bool, _, _, _>(0, Error::Backend)? {
+        return Ok(false);
+    }
+    let r = client
+        .query_one(
+            &format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE version = 300)"),
+            &[],
+        )
+        .await
+        .map_err(|e| Error::Backend(e.to_string()))?;
+    r.safe_get_with::<bool, _, _, _>(0, Error::Backend)
+}
+
+/// The reader role V300 grants to, ensured ONLY while V300 is unapplied in
+/// this database: a database restored onto a new cluster, or run by a user
+/// without CREATEROLE, with V300 already applied, must keep booting.
+async fn ensure_reader_role(client: &tokio_postgres::Client) -> Result<(), Error> {
+    if v300_applied(client).await? {
+        return Ok(());
+    }
+    ROLE_ENSURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ensure_cluster_role(client, READER_ROLE).await
+}
+
+/// Ensure the cluster-wide role `role` exists (`NOLOGIN`), tolerating a
+/// concurrent creator in another database (`duplicate_object` and
+/// `unique_violation`). Without the `unique_violation` arm two sessions
+/// creating the same role at once fail intermittently. An
+/// `insufficient_privilege` (42501) is NOT retried: it surfaces as the
+/// failure V300 itself would have given, naming the missing privilege.
+///
+/// # Errors
+/// [`Error::Migration`] with SQLSTATE 42501 where the role is missing and
+/// the connecting role may not create it; [`Error::Backend`] for any other
+/// failure after a few retries.
+#[doc(hidden)]
+pub async fn ensure_cluster_role(client: &tokio_postgres::Client, role: &str) -> Result<(), Error> {
+    if role.is_empty()
+        || !role
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(Error::Backend(format!(
+            "role name {role:?} is not a plain identifier"
+        )));
+    }
+    async fn exists(client: &tokio_postgres::Client, role: &str) -> Result<bool, Error> {
+        let r = client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)",
+                &[&role],
+            )
+            .await
+            .map_err(|e| Error::Backend(e.to_string()))?;
+        r.safe_get_with::<bool, _, _, _>(0, Error::Backend)
+    }
+    let mut last: Option<tokio_postgres::Error> = None;
+    for attempt in 0..6u64 {
+        if exists(client, role).await? {
+            return Ok(());
+        }
+        let made = client
+            .batch_execute(&format!(
+                "DO $$ BEGIN CREATE ROLE {role} NOLOGIN; \
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"
+            ))
+            .await;
+        if let Err(e) = made {
+            ROLE_CREATE_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if e.code() == Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE) {
+                return Err(Error::Migration {
+                    sqlstate: Some("42501".to_owned()),
+                    detail: format!(
+                        "[42501] role {role} does not exist and this connection lacks the \
+                         CREATEROLE privilege to create it (V300 needs it): {e}"
+                    ),
+                });
+            }
+            last = Some(e);
+        }
+        if exists(client, role).await? {
+            return Ok(());
+        }
+        crate::host::rt::sleep(std::time::Duration::from_millis(50 * (attempt + 1))).await;
+    }
+    Err(Error::Backend(format!(
+        "ensuring role {role}: {}",
+        last.map_or_else(|| "it was not created".to_owned(), |e| e.to_string())
+    )))
+}
+
 /// v24.1.0 (CIRISPersist#559) — how long a single migration STATEMENT may wait
 /// for a table lock before erroring with SQLSTATE 55P03 (`lock_not_available`),
 /// which `migration_error` / `extract_sqlstate` already surface distinctly.
@@ -4582,6 +4710,23 @@ impl PostgresBackend {
     /// this runs; every new insert writes a non-`NULL` shard, so after the
     /// one-time backfill this is a near-free empty-index probe on each boot.
     /// Runs inside `run_migrations`, BEFORE the engine serves any write.
+    /// v62.7.0 (V309; CIRISPersist#1330) — read every statement held before
+    /// the V309 columns for them and for its attached-head name
+    /// ([`crate::federation::edition2::index_reads::backfill_postgres`]).
+    /// Idempotent and safe under a second worker; one empty partial-index
+    /// probe once done. Runs on every open, as the shard-key backfill does,
+    /// before the engine serves a read.
+    pub async fn backfill_scan_columns(&self) -> Result<(), Error> {
+        let mut client = self.get_client().await?;
+        crate::federation::edition2::index_reads::backfill_postgres(&mut client)
+            .await
+            .map(|_| ())
+            .map_err(|e| Error::Migration {
+                sqlstate: None,
+                detail: format!("V309 scan-column backfill: {e}"),
+            })
+    }
+
     async fn backfill_trace_dedup_shard_keys(&self) -> Result<(), Error> {
         const BATCH: i64 = 5_000;
         loop {
@@ -5923,6 +6068,8 @@ impl Backend for PostgresBackend {
             // The shard-key backfill still runs — see the comment at the tail
             // of this function for why it is NOT under the guard.
             self.backfill_trace_dedup_shard_keys().await?;
+            // v62.7.0 (V309) — the scan columns, here too.
+            self.backfill_scan_columns().await?;
             // v62.0.0 (wave G0 v4) — the interrupted re-fold repair, here too.
             return Ok(());
         }
@@ -5971,6 +6118,15 @@ impl Backend for PostgresBackend {
             lock_id = MIGRATION_LOCK_ID,
             "ciris-persist: migration phase begin (advisory lock acquired)"
         );
+
+        // v62.8.0 — the cluster-wide reader role, ensured before anything the
+        // runner does (see `ensure_reader_role`).
+        if let Err(e) = ensure_reader_role(&lock_client).await {
+            let _ = lock_client
+                .execute("SELECT pg_advisory_unlock($1)", &[&MIGRATION_LOCK_ID])
+                .await;
+            return Err(e);
+        }
 
         // v62.0.0 (slice E2b) — THE EDITION UPGRADE, inside the advisory
         // lock and before the runner: an edition-1 store is found, guarded
@@ -6078,6 +6234,9 @@ impl Backend for PostgresBackend {
         // nulls a shard key and re-runs migrations expecting it filled —
         // caught it. Cheap when there is nothing to do (one indexed SELECT).
         self.backfill_trace_dedup_shard_keys().await?;
+        // v62.7.0 (V309; CIRISPersist#1330) — the scan columns of rows held
+        // before them, before any read.
+        self.backfill_scan_columns().await?;
         // v62.0.0 (wave G0 v4; CC 2.7.3) — a re-fold interrupted between
         // taking a row out of its typed table and recording why (`refolding`)
         // is repaired before anything serves. One indexed probe when none is.
@@ -7420,6 +7579,30 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .await
     }
 
+    async fn edition2_changed_since(
+        &self,
+        from: &crate::federation::edition2::store::Generation,
+    ) -> Result<crate::federation::edition2::store::Changed, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::store::changed_since_postgres(&client, from).await
+    }
+
+    async fn edition2_generation(
+        &self,
+    ) -> Result<Option<crate::federation::edition2::store::Generation>, crate::federation::Error>
+    {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::store::generation_postgres(&client)
+            .await
+            .map(Some)
+    }
+
     async fn edition2_rows_of_family(
         &self,
         family: &str,
@@ -7441,6 +7624,46 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .await
             .map_err(crate::store::Error::into_federation)?;
         crate::federation::edition2::store::rows_at_address_postgres(&client, family, address).await
+    }
+
+    async fn edition2_row_heads(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+    ) -> Result<
+        std::collections::BTreeMap<
+            crate::federation::edition2::names::RowId,
+            crate::federation::edition2::index_reads::RowHead,
+        >,
+        crate::federation::Error,
+    > {
+        use crate::federation::edition2::index_reads as ix;
+        // v62.7.0 (review) — see the sqlite impl: statements written after the
+        // open are read for their columns first; an undecodable one refuses.
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        if ix::guard_postgres(&client).await? {
+            ix::backfill_postgres(&mut client).await?;
+            ix::guard_postgres(&client).await?;
+        }
+        ix::row_heads_postgres(&client, ids).await
+    }
+
+    async fn edition2_rows_where(
+        &self,
+        selector: &crate::federation::edition2::index_reads::RowSelector,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        use crate::federation::edition2::index_reads as ix;
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        if ix::guard_postgres(&client).await? {
+            ix::backfill_postgres(&mut client).await?;
+            ix::guard_postgres(&client).await?;
+        }
+        ix::rows_where_postgres(&client, selector).await
     }
 
     async fn edition2_objects(&self, typ: &str) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
@@ -7906,6 +8129,10 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         Some(self)
     }
 
+    fn manifest_blobs_surface(&self) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {
+        Some(self)
+    }
+
     fn edge_detection_surface(&self) -> Option<&dyn crate::derived::EdgeDetectionSink> {
         Some(self)
     }
@@ -8240,6 +8467,32 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         };
         let v: Vec<u8> = row.safe_get_with(0, crate::federation::Error::Backend)?;
         Ok(<[u8; 32]>::try_from(v.as_slice()).ok())
+    }
+
+    async fn disclosure_seal_rows_at(
+        &self,
+        at_rest_sha256: &[u8; 32],
+    ) -> Result<Vec<String>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let a = at_rest_sha256.to_vec();
+        let rows = client
+            .query(
+                "SELECT row_id FROM cirislens.disclosure_seals WHERE at_rest_sha256 = $1 \
+                 ORDER BY row_id",
+                &[&a],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("disclosure_seal_rows_at: {e}"))
+            })?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            out.push(row.safe_get_with(0, crate::federation::Error::Backend)?);
+        }
+        Ok(out)
     }
 
     async fn list_disclosure_seals(
@@ -13446,6 +13699,108 @@ impl crate::federation::BlobStorage for PostgresBackend {
                 crate::federation::BlobError::Backend(format!("put_at_rest_grant: {e}"))
             })?;
         Ok(())
+    }
+
+    async fn replace_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrap_algorithm: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+        grant_row: Option<&str>,
+    ) -> Result<(), crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let sha_vec = at_rest_sha256.to_vec();
+        client
+            .execute(
+                "INSERT INTO cirislens.federation_blob_key_grants (\
+                    at_rest_sha256, recipient_key_id, wrap_algorithm, wrapped_dek, \
+                    cohort_scope, grant_row\
+                 ) VALUES ($1, $2, $3, $4, $5, $6) \
+                 ON CONFLICT (at_rest_sha256, recipient_key_id) DO UPDATE SET \
+                    wrap_algorithm = EXCLUDED.wrap_algorithm, \
+                    wrapped_dek = EXCLUDED.wrapped_dek, \
+                    cohort_scope = EXCLUDED.cohort_scope, \
+                    grant_row = EXCLUDED.grant_row",
+                &[
+                    &sha_vec,
+                    &recipient_key_id,
+                    &wrap_algorithm,
+                    &wrapped_dek,
+                    &cohort_scope,
+                    &grant_row,
+                ],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("replace_at_rest_grant: {e}"))
+            })?;
+        Ok(())
+    }
+
+    async fn get_at_rest_grant_row(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+    ) -> Result<Option<(String, String, Option<String>)>, crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let sha_vec = at_rest_sha256.to_vec();
+        let row = client
+            .query_opt(
+                "SELECT wrap_algorithm, wrapped_dek, grant_row \
+                 FROM cirislens.federation_blob_key_grants \
+                 WHERE at_rest_sha256 = $1 AND recipient_key_id = $2",
+                &[&sha_vec, &recipient_key_id],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("get_at_rest_grant_row: {e}"))
+            })?;
+        match row {
+            None => Ok(None),
+            Some(r) => {
+                let wrap_algorithm: String =
+                    r.safe_get_with("wrap_algorithm", crate::federation::BlobError::Backend)?;
+                let wrapped_dek: String =
+                    r.safe_get_with("wrapped_dek", crate::federation::BlobError::Backend)?;
+                let grant_row: Option<String> =
+                    r.safe_get_with("grant_row", crate::federation::BlobError::Backend)?;
+                Ok(Some((wrap_algorithm, wrapped_dek, grant_row)))
+            }
+        }
+    }
+
+    async fn stamp_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrapped_dek: &str,
+        grant_row: &str,
+    ) -> Result<bool, crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let sha_vec = at_rest_sha256.to_vec();
+        let n = client
+            .execute(
+                "UPDATE cirislens.federation_blob_key_grants SET grant_row = $4 \
+                 WHERE at_rest_sha256 = $1 AND recipient_key_id = $2 \
+                   AND wrapped_dek = $3 AND grant_row IS NULL",
+                &[&sha_vec, &recipient_key_id, &wrapped_dek, &grant_row],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("stamp_at_rest_grant: {e}"))
+            })?;
+        Ok(n > 0)
     }
 
     async fn get_at_rest_grant(

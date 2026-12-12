@@ -5,6 +5,1205 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.8.0] - 2026-12-11
+
+**The build a claim's signer ran, and the rows a read from a claim serves
+(Constitution rc24, CC 3.3.6 and CC 3.1.2.1).** Persist adds no rule: it
+composes reads it already had.
+
+- **`ask::claim_build::build_of_claim`** and **`Engine::build_of_claim`**.
+  The build comes from "the signer's occurrence row in the claim's causal
+  past ... never from a version string the claim's producer asserts": the
+  rows are the `identity:occurrence` rows of the claim's signer that the
+  claim cites under `refs.also.cites` (an addressed one left out; a reader
+  never searches by key), and no member of the claim is read. Answers: `NoBuild` ("A claim that names no
+  occurrence names no build, and is never read as naming a failed one"; an
+  occurrence with `build_manifest_hash` and its cited build row both absent
+  names none); `Waiting` ("A claim whose cited chain is not yet held waits");
+  `HashMismatch` ("counts ... only where that row is Rooted there and its
+  manifest hash equals `build_manifest_hash`, and otherwise concludes
+  nothing"); `Unnamed` (one of the two build members without the other);
+  `Forked` (several cited occurrence rows naming different builds; several naming one build are one answer);
+  and `Named`, with two standings never merged: `at_registration` ("whether
+  the build's chain held as of the occurrence's registration, which is as far
+  as the claim's causal past reaches") and `at_head` (`build_standing`).
+  An agent's occurrence, which names an `agent_files:build:{target}` row,
+  answers `Waiting` on that row: its standing is not built yet (one seam, in
+  `BuildFamily::of`).
+- **`build_standing_in(dir, row, ends_from)`** is `build_standing` reading the
+  pipeline's ends (withdrawals of the grant, the owner's answers and their
+  withdrawals, the owner bindings, and any grant made later) only from the
+  given rows. LIMIT: the key records (a key's revocation or lapse), the
+  withdrawal of an owner binding and the bundles are read as held in both
+  answers, so an end of those kinds issued after the registration also shows
+  in `at_registration`: it can be stricter than the registration was, never
+  more lenient. RESIDUAL: a key revoked after the registration makes
+  `at_registration` say the chain did not hold then; closing it means
+  `admit::gather_keys` taking the row set.
+- **`read_from_claim` / `Engine::read_from_claim`**: "every row the claim's
+  `refs` reach" (the closure, bounded by `CLAIM_PAST_LIMIT`; more is
+  `PastLimit`), the signer's occurrence row and what it supersedes (in that
+  closure), the signer's key records, and the owner-binding the claim names;
+  with the standing of each manifest row among them.
+- **HELD (`seats::SEAT_CUT = false`): an occurrence that cites its build no longer makes its key's seat
+  reading Undecided (`seats::gather_read`).** In 62.7.0 the gather followed
+  `refs.also.cites` into the build manifest row, which names the bundle, and
+  `owner_of` / `devices_of` answered `WHAT_OBJECT_NAMED` for every agent or
+  node that registered its build. Now the cited row is a condition on the
+  occurrence, judged once over the occurrence's own causal past
+  (`claim_build::occurrence_counts`): it **counts** (read as if it did not cite
+  the row; the row and its bundle stay out of the gathered set) where the
+  build stands within that past and its manifest hash equals
+  `build_manifest_hash`; it **waits** where the row is not held, its standing
+  waits, or its blob is not held; it **concludes nothing** (left out, as a
+  stalled row is; no fault against the key) where the row fails within that
+  past, the hash differs, the row is withdrawn or superseded within that past,
+  or a held slot peer equivocates with it wherever the peer sits. A later
+  end never unseats. The verdict is kept in the kept state per occurrence row
+  id (`Counts` and `Nothing` only), dropped when a build-family row is
+  admitted; `counters().occurrence_verdicts` counts the walks. A set with no
+  citing occurrence is untouched. Supporting edits: `key_directory_over_in`
+  (a key record that renews an earlier one is not read unless in the given
+  rows), `seats::owner_reading_in`, `builds::build_standing_over`, and a
+  `FederationDirectory::manifest_blobs_surface` (default `None`; sqlite and
+  postgres return themselves). SEAM: Verify's `evaluate_build_standing` takes
+  the blob, so a blob not held waits; when Verify makes it optional for a
+  build row, the row alone counts. SEAM: an agent's `agent_files:build:{target}`
+  approval waits (`BuildFamily::of`). `build_standing` at the head passes no
+  slot peers (`composers: None`) and so reads no withdrawal, supersede or
+  equivocation: an existing gap, not changed here.
+- Registration: persist's door for `identity:occurrence` puts no constraint
+  on the family of a row it cites under `refs.also.cites`, so an agent's
+  occurrence may name an `agent_files:build:{target}` row. A superseding
+  occurrence naming a new build is admitted, and a claim citing the old row
+  still answers with the old build. Enforcing "An occurrence whose build
+  changes supersedes its row before it signs again" is the host's duty:
+  persist does not check it.
+
+**A row is presented from its proven statements (CC 2.6.1.7, 2.6.1.8
+step 8).** A held statement is a voice of its `iss` only when its signature
+verifies under the key of its `kid` and `kid` is a key of its `iss`. The door
+still keeps a statement before it can judge its signer; `ask::rows::load_row`
+now presents a row from the statements that are proven and leaves the rest
+stored. A row none of whose statements is proven is the new
+`ask::rows::Loaded::Unproven` (it carries no names: its references are not
+followed); readers treat it as an unheld row where they asked for it by id or
+a presented row names it, and skip it where they found it by an index. An
+unproven statement counts from the first read after its proof is held. A
+key's own `key:record` (signed by the key it records) is read as Verify reads
+it: it proves possession of that key and nothing about the issuer it names,
+which an occurrence or a rotation proves. The
+proofs are remembered per store (`ask::voice_gate`; counters `proofs_run`,
+`proof_memo_hits`, `proofs_unproven`): a statement the door itself read Valid
+at admission, with no key awaited, is remembered as proven there, so its reads
+run no second proof (measured against 62.7.0, `BENCHMARKS-v62-port.md`:
+ingest and the owner reading are level, a `may_receive` over a batch of rows
+reads at 1.4x to 1.65x); and `Engine::voice_readings(row_id)`
+answers why a row does not read: each held statement, proven or what its
+proof waits on. **Compile-time change for hosts: `ask::rows::Loaded`
+gains the variant `Unproven`, and `ask::rows::RowSet` the field `unproven`.**
+
+What a node holds for a row to read there: the key record of every signer,
+covering the instant the statement is stamped at (a key speaks from its
+record's `asserted_at`; a `node` or `agent` record ends a year after it); and,
+for a device or room key that signs under its person's `iss`, an
+`identity:occurrence` of that key in the person's voice dated at or before the
+statement (CC 5.4.6: placing occurrences where a person's rows go is the
+owner's duty; `ask::occurrence_plan::plan_occurrences` drafts them). A
+statement that lacks one of these stays stored and reads from the first read
+after it arrives; nothing is refused or dropped for it. A `key:record` that
+lands after the occurrence it completes starts the content re-grant for the
+identity it speaks for (`content_grants::cohort_touched`), as the occurrence
+row does.
+
+The doors that CARRY a held row to a peer load it as stored, as at 62.7.0
+(`ask::rows::load_row_as_stored`: `disclosures::statement_for_peer`, the served
+row of a disclosure fetch, the placement of a served row, the hello gather): a
+relay that cannot prove a signer still serves the row to a peer admitted to it,
+and concludes nothing from it itself. Witness: `p_relay_carries` in
+`tests/voice_of_issuer.rs`, with the forged-issuer cases a to f, on both
+backends.
+
+A row that no statement proves is LEFT OUT, never an error and never a wait,
+wherever a reader found it by an index or a scan and did not ask for it by id:
+the seat lane (a selector-found row is dropped before its past is gathered,
+so a row it names that is not held is not waited on), the consent,
+moderation and MLS leaf-vouch readings (`ask::rows::drop_unproven` filters the
+rows a scan found before they seed the reading; witnesses in
+`tests/unproven_seed.rs`),
+`node_routes`, the route gather, the rows naming a route, and the route
+answer's refusal scan. The same holds for a row held only as a voice whose
+author has stated nothing. A row a caller asks for BY ID still answers "held,
+not presentable" or waits by name. `location_proofs_of` and
+`location_proofs_since` list a proof from its proven statements only; the feed
+passes over an unproven statement (a statement proven later is found by
+`location_proofs_of`).
+
+**A location proof is withdrawn in its subject's voice (CC 3.3.3).**
+`HeldLocationProof::withdrawn_by` and the feed's `withdrawals` count a
+`withdraws` row only when a proven statement of it has the proof's subject as
+its `iss`; the feed lists a withdrawal only when its target is held. A
+withdrawal in another issuer's voice is not listed.
+
+**A statement that arrives before the row that proves its signer.** Its
+after-admission steps (keeping the disclosures presented with it, the content
+grant cascade, adopting parked file bytes, cutting withdrawn bytes) read
+nothing at that moment. `Engine` now keeps such a statement, as received, in a
+bounded in-memory queue (1024 statements, 32 MiB, at most 64 per signing key;
+the oldest is dropped and counted in `ask::counters` `awaiting_proof_dropped`).
+When a `key:record` or an `identity:occurrence` lands that is itself proven,
+the waiting statements SIGNED BY the key it proves (a key record: the key it
+records; an occurrence: its `occurrence_key_id`) whose voice is then proven
+have the same steps run again (`awaiting_proof_rerun`), and a re-run statement
+that is itself a key record or an occurrence is followed in turn. A landing
+that is not proven drains nothing, and a statement no landed row names is never
+judged again. The queue is memory only: across a restart between a statement
+and its proof, a host's boot sweep (`regrant_content(None)`) and a re-fetch of
+the row's disclosures recover it. Witnesses on both backends in
+`tests/late_proof.rs`.
+
+`node_routes_changed_since` examines the occurrence rows of a key's lane again
+when the page meets that key's `key:record`, or presents an occurrence that
+binds the key, so a route whose signer is proven later is reported then. A
+key's lane is read at most once per page; a lane read that answers a bound is
+skipped and counted (`route_feed_lane_skipped`), never an error. **For
+Server:** a row id can be reported again on a later page; a repeated row id is
+idempotent, as the function documents. Kept build verdicts are also cleared
+when a key record, an occurrence or an owner binding is admitted.
+
+`ask::voice_gate::fixture_voices_as_stored` (`#[doc(hidden)]`) is a test
+seam: the task run under it reads statements as stored. Persist's own
+store-level fixtures that write rows no door admits run under it; a host has
+no use for it.
+
+**What a person owes, the remaining kinds (CIRISServer#985).** `owed_by`
+(62.7.0) gains the kinds of duty its header named as "not yet here".
+
+- **Compile-time change for Edge and Server: `ask::owed::OwedAct` gains
+  variants.** A `match` on it without a wildcard stops compiling. New
+  variants (each with a witness on both backends): `EpochGrant`, `RoomSeat`.
+- `InvitationSeal` gained its witness: a proposal unanswered, an invitee
+  device that goes live after it with a room-binding key is owed the seal,
+  signed by the inviter; once the invitee answers, nothing is owed.
+- **`OwedAct::EpochGrant { community, minter, epoch, to }`** (CC 4.4.3.22,
+  3.3.2; CIRISServer 9310b9f0). Two cases, one list. The minter owes its mint
+  to every room key it has not reached (`key_grants::unreached` folded in;
+  `signer` the minter). A VOICE of the caller that HOLDS a mint (a concluding
+  grant to it) owes it to the keys of that same voice it has not reached,
+  never to another member's key (`signer` the voice: any key of the voice
+  that holds the grant may discharge it; `cites` the held grant rows to
+  LIVE keys, empty where no live key of the voice holds it).
+  Mints are found from the grants the caller's keys authored and the
+  concluding grants to the caller's voices; **a mint with no grant row at
+  all is not visible to persist and is not listed.** CC 4.4.3.16: the
+  minter's current (highest) epoch is owed to every unreached key, an earlier
+  epoch only to an unreached key whose voice already holds it through another
+  key, never to a new member; a key whose grant row waits is not owed, and
+  the wait is in `waiting` (`key_grants::unreached_among`,
+  `concluded_grants_to_waiting`). The holder's forward duty is one function
+  with one call site.
+- **`OwedAct::RoomSeat { room, voice, keys, devices }`** (CC 3.1.3.2). For
+  each voice passed in `voices`, per room it is seated in: listed when the
+  voice's live room keys are fewer than the person's live devices (the
+  identity key excluded). A count, one entry per (room, voice); which device
+  lacks its key is the host's knowledge, never a row (the binding is never a
+  row). With `voices` empty none is listed. `signer` the voice, `cites` its
+  roster heads.
+- The self content re-wrap is not listed by `owed_by`; the content grant walk
+  (`content_grants::regrant`) covers it.
+- `OwedReading` gains `failed`: a row or room the Kernel cannot judge (rivals,
+  undecided, ...) is recorded as `(subject, reason)` and the read goes on;
+  only a storage failure fails `owed_by`.
+- "Current epoch" is the highest epoch of the minter's grant rows this node
+  HOLDS (current as this node holds it): under a partial sync an older epoch
+  may be listed to a new member until the newer one arrives.
+- Cost: each grant reading folds its room, and the minter's path loads every
+  `key_grant` row the person's keys authored (content grants included).
+  Measured (`tests/ask_addressed_occurrence.rs`, `owed_by_costs_linearly_in_the_grants`):
+  about 14 directory calls per grant over a fixed ~35, linear in the grants.
+
+### Fixed
+
+- Two nodes first-migrating against one Postgres cluster at the same moment
+  could fail on the shared reader role: V300's `CREATE ROLE cirislens_reader`
+  guard absorbs `duplicate_object` only, and a concurrent create fails on the
+  catalog's unique index (SQLSTATE 23505). The migration advisory lock is per
+  database, so it did not serialize two databases. `run_migrations` now
+  ensures the role (tolerating both) before the runner, only while V300 is
+  unapplied in that database; `insufficient_privilege` is not retried and
+  surfaces as the failure V300 would give. No migration file changed.
+  Witness: `tests/pg_role_race.rs`, eight connections racing one role.
+
+**One invitation, two opposite replies (CIRISPersist#1331, CIRISKernel#121;
+CC 2.7.7 rules 2 and 6).** The probe (run 48899538660) showed persist admits
+both an acceptance and a decline by the invitee, and that a widening citing
+the acceptance seats. That part stays: the door judges no pair, and a decline
+held later re-judges nothing. The Kernel's part is a widening whose own causal
+past holds a decline concluding nothing. Persist's part, here, is the signer's
+duty and a read that says why.
+
+- **The cosigner's duty.** A member's node does not draft or cosign a
+  widening on a proposal while it holds an unwithdrawn decline by the invitee
+  to it (`membership_declined`), or both replies (`membership_reply_conflict`).
+  A reply its own signer withdrew stops counting: with the decline withdrawn
+  the acceptance counts; with the acceptance withdrawn the decline stands.
+  `Engine::widening_draft` (over `produce::counted_widening`) and
+  `Engine::widening_cosign` (over `produce::further_voice`) refuse with
+  `WideningError::Refused { rule, proposal }`, and with
+  `WideningError::Waiting` while a row the duty needs is not held. It reads
+  what THIS node holds and is a duty on the signer, not a verdict on a row:
+  `room_member` and `concluded_room` are untouched. The pure `produce::`
+  drafts are unchanged for a caller that holds no store.
+- **The doors a host reaches a widening through.** A host's cosign of a
+  widening on a declined or contested proposal is now refused with the CC's
+  token. `Engine::voice_held_row` cosigns any held row and
+  `Engine::statement_draft` drafts any JSON row; both now run the duty
+  (`ask::replies::cosign_duty` / `duty_over_cites`) over a
+  `membership:widening` before a key signs or a draft is made, refusing with
+  `MembershipAcceptanceRefused` carrying the token. A widening whose cited
+  acceptance is not held waits on that row (`Waiting`): the node cannot read
+  which proposal it answers, and refusing from the member's other proposals
+  could refuse a legitimate widening. A widening that cites no
+  `membership:acceptance` (a node's seat in an infrastructure community, a
+  recovery widening) names no proposal: the duty is `Ok`.
+- **`ask::replies::proposal_reading` / `Engine::proposal_reading`**: open,
+  accepted, declined, contested, withdrawn (by the proposer) or expired
+  (`expires_at`), with the standing acceptances and declines, the replies
+  withdrawn by their signer, and the rows it waited on. A reply counts if ANY
+  proven voice of its row is the invitee's key, or a key of the invitee AT
+  THAT ROW (never at now: a device later revoked leaves its statements
+  standing, CC 2.7.7). Contested and declined first; withdrawn and expired
+  outrank accepted unless a held widening cites the acceptance. Who may
+  withdraw a reply is the Kernel's general withdrawal rule. Indexed reads
+  only: `expires_at`, then the answering rows; keys are read only for a row
+  that answers.
+- **`owed_by`'s `InvitationSeal`** counted any row naming the proposal under
+  `answers` as an answer. It now reads the proposal: owed only while the
+  proposal is open (no reply by the invitee stands, not withdrawn, not
+  expired). A reply withdrawn by its signer reopens it. A reading that
+  waits lists its rows in `OwedReading::waiting` and the proposal is skipped;
+  only a directory failure fails the list.
+
+**The registry fold, persist's remaining part (CIRISPersist#1325;
+CIRISConstitution#273).** The Constitution's rc24 cut (tag `v1.0-rc24-pre1`, commit
+`ac10449b`) adds the file-tree manifest, the build manifest's
+row with a `tree` member for a `ciris-file-manifest/1` blob. This cut vendors
+rc24 and builds persist's side of the family. What Verify decides (the tree
+row reader, the tree blob's twelve `file_manifest_*` refusals, tree standing:
+CIRISVerify#384, 23.16.0) persist does not decode a second time: it is called
+through one private seam (`ask::file_trees::seam`) and `evaluate_file_manifest_standing`.
+**Every CIRISVerify line moves to one TAG**, `v23.16.0` (commit `00b686b9`);
+`pyproject` floor `ciris-verify>=23.16.0`. Compile-time breaks absorbed from
+Verify: `BuildRow.kind`, `BuildStanding.file_manifest`, `PIPELINE_SCOPES` of
+four, `StandingRefusal::FileBlob`.
+
+- **CC rc24 vendored** at the tag `v1.0-rc24-pre1` (`ac10449b`; `VENDORED_CC_TAG` is `Recorded`): the namespace registry and match
+  vectors (195 families; `provenance:file_manifest:{target}`), `csd4_chain`,
+  `family_model`; `namespace_match_binds.json` regenerated (1391 vectors).
+  `scripts/check_vendored_cc.sh --commit-only`: all 15 files byte-identical.
+- **Reads:** `ask::file_trees::{file_tree_standing, file_trees_of}` and
+  `Engine::{file_tree_standing, file_trees_of}`, the answers of
+  `build_standing` / `builds_of` for a row with `tree` in place of `build`
+  (both families walk `ask::builds::judge_row`, one reading).
+- **Bytes:** `Engine::put_file_tree_bytes` keeps a tree blob for a held tree
+  row, public, at its `manifest_hash`; the length is checked against
+  `file_manifest_max_bytes` (8 MiB) before any read
+  (`TreePutOutcome::Refused("file_manifest_oversize")`), then Verify checks the
+  blob against the row. Served by digest with `Engine::file_bytes`.
+- **Draft:** `produce::file_manifest(pen, &FileManifest)`, the build manifest
+  draft with `tree`, plus `refs.also.cites` for the builds a tree bundles (CC
+  3.1.2.1, "Builds that compose"). `PIPELINE_GRANT_SCOPES` now also holds
+  `infra:attest:provenance:file_manifest` and `infra:attest:agent_files:build`
+  (the CC rc24 `trust-confers` rule).
+- **Trace sealing names the signer's occurrence row** (CC rc24, 3.1.8.1: "A
+  trace also names its signer's occurrence row under the also role `cites`").
+  `ingest::with_owner_heads` writes `refs.also.cites`; `OwnerHeads` gains
+  `occurrences` (filled by `Engine::trace_owner_heads`, from the new
+  `ask::seats::occurrence_heads`: the signer's `identity:occurrence` rows that
+  no held row of the key supersedes **and that is addressed to no contact**:
+  CC rc24, 3.1.8.1, "the occurrence's row addressed to no contact"; a row
+  that carries `for_key_id` is never cited. Where the unaddressed occurrence
+  has more than one tip (a fork), the trace names each: a reader never picks
+  one). A signer with no occurrence row names none: "a trace of an agent with
+  neither names none". Verify's `check_trace_complete` (CIRISVerify v23.16.0) passes a
+  `refs` with `head`, a non-empty `also.cites`, or both, so an agent with an
+  occurrence row and NO owner is admitted. An occurrence counts as a tip only when a statement of the row is
+  the key's own (`iss` is the key and `identity_key_id` names it, signed by its
+  genesis key or a key its records prove): a row an unrelated key wrote with
+  `sub` = the key is neither a tip nor a replacement of one. A device key that
+  only an occurrence binds is not counted.
+- **The cited rows of a build or a tree row are folded into its verdict** (CC
+  3.1.2.1, "Builds that compose"). `build_standing` and `file_tree_standing`
+  read each row in the row's `refs.also.cites` (a build or a tree row, by its
+  family; depth bound 8 with a visited set), compute its standing the same
+  way, and fold with Verify's `fold_cited`. A cited row not held, not a
+  manifest row, past the bound, in a cycle, or among more than 256 cites of one row
+  (that row's cites are not walked: it waits, `cites_over_cap:256` in
+  `cited_verdicts`) reads as not held. A listing (`builds_of`, `file_trees_of`)
+  shares one walk: the held bundles are read once and each cited row once. **Behaviour
+  change:** v62.7.0's `build_standing` did not read `also.cites` at all, so a
+  build row that cites an unheld row now WAITS where it stood before; one that
+  cites a row that fails now fails (`cited_row_refused:{token}`), naming the
+  row. `produce::BuildManifest` gains `cites: &[Digest32]` (a compile-time
+  change for a struct literal).
+- **The agent-files build approval** (CC rc24, 3.1.2.1, CC#279):
+  `produce::build_approval(pen, &BuildApproval)` drafts the `scores` row of
+  `agent_files:build:{target}` (dimension `...:v1`, `cohort_scope` `federation`,
+  the tree blob's digest in `evidence_refs`, `refs.head`, `also.stands_on` the
+  owner's acceptance, `also.cites` the build's manifest row; no descriptor, score
+  or `subject_key_ids`). `Engine::approval_standing(row)` is Verify's
+  `evaluate_approval_standing` over the row, the tree blob its `evidence_refs`
+  names (waits until that blob is held) and the cited build row folded in. No
+  listing by (project, version, target): the approval names no project. No
+  evidence row for the approval.
+- **The file-tree family is read and judged but not yet admitted at the
+  door** (the Kernel's blind check, kernel-v0.6.22, names no family pattern for
+  it; the Kernel release is CIRISKernel#122); the registry fold completes in the
+  next release. Until then the admission witnesses are `#[ignore]`d naming that
+  issue (so are the approval's); no test path seeds such a row (the store's
+  statement door asks the same blind check), so the tree standing, listing and
+  approval standing are BELIEVED, not witnessed against a row, until then.
+- **Equivocation is seen** (CC 2.7.7 rule 2). `judge_row` presents the signer's
+  other rows of the same slot (family, dimension, project, version: the indexed
+  read of the signer's rows in the family, then filtered) and the withdrawals
+  naming the row or a peer, as Verify's `composers`. Two builds by one signer
+  at one slot with different manifests are each refused
+  `build_manifest_equivocation`; a `supersedes` of the earlier row is not
+  equivocation (the earlier row reads `build_manifest_superseded`). More than 64
+  peers: the row waits (`slot_peers_over_cap:64`). A peer is a row whose
+  PROVEN author is the judged row's signer: the index is keyed on `sub`,
+  which any registered key can write, so a candidate must carry the row's
+  `iss` and be signed by the row's own key or by a key the key records prove
+  to be of that `iss` (the issuer's keys are read once per judgement, so no number of stranger keys makes a row wait); candidates are filtered before they are counted, and
+  the withdrawals are capped the same way (64, else the row waits). A
+  stranger's rows reach neither the cap nor Verify's equivocation reading. An
+  approval gets no view
+  (Verify 23.16.0 models no approval equivocation). **Behaviour change:** a
+  build row that stood with a peer at its slot is now refused.
+- **Three API items for Server (compile-time changes):**
+  - `KeyConfers::Yes(GrantReading)` is now `KeyConfers::Yes(GrantReading,
+    RowId)`: the second member is the owner's acceptance row, the `stands_on`
+    a `produce::build_manifest` or `produce::file_manifest` draft names.
+    (`ask::accord_root::grant_confers_accepted` returns it for one grant.)
+  - `produce::Pen::from_identity_ref(&str) -> Option<Pen>`: the pen of a
+    never-rotated key from its identity reference (`kid` is the thumbprint it
+    carries).
+  - `OwnerHeads` has a new pub field `occurrences`; build it with
+    `..Default::default()`.
+- **Tree blobs: persist holds them up to the inline cap (1 MiB)** until
+  chunked blobs (CIRISEdge#1070, CIRISServer#896); the Agent's real tree is
+  about 0.2 MiB. The CC bound is 8 MiB (`file_manifest_max_bytes`). A blob over
+  8 MiB is refused `file_manifest_oversize` before any read (a verdict about the
+  blob). A blob between the cap and 8 MiB is refused as the STORE's capacity,
+  `BlobPlaneError::Store(BlobError::InlineSizeExceeded)`, never the CC's token.
+  Edge's `MAX_BLOB_LEN` (1 MiB + 4096) bounds what is advertised or
+  replicated. No evidence row claims the 8 MiB bound is served.
+
+**A key grant concludes only where its signer is its sealer (CC 3.1.3,
+CC 4.4.3.16).** The `key_grant` row is "sealer-only": the signer speaks for
+the content's or stream's owner, or is the epoch's minter, an active member
+at `asserted_at`; "only the minter grants its own epochs". 62.7.0 read none
+of it: `grant_reading_of` checked that `sub` was seated and `recipient_key`
+was a key of `sub`, never who signed. A grant row not signed by its sealer,
+which 62.7.0 concluded, now concludes nothing.
+
+- **`GrantReading::NotSealer`** (`key_grant_signer_not_sealer`): one leg in
+  `grant_reading_of`, so every consumer inherits it (`concluded_grants_to`,
+  `unreached`, `project_grant_row`). The row's PROVEN voices are the signer
+  (never a payload field); a key of a voice is judged AT THE ROW, so a
+  device revoked after the grant leaves the grant standing (CC 2.7.7). On
+  `content` the sealer is the blob's WRITER: the author of the row that sealed
+  its `at_rest_sha256` (`disclosure_seals`, one indexed read, the new V310
+  index `disclosure_seals_by_address`), a proven key of the grant must be a
+  key of that identity at the row (any of the writer's devices; another
+  family member is not), and the payload's `owner` (a claim, binding
+  nothing) must equal the writer or the cohort id the sealing row is
+  placed in. Where no sealing row is held the reading WAITS on the content
+  (`GrantReading::AwaitsContent`), concludes and projects nothing, and is
+  read again when the row lands. On `stream` a proven key must be a key of
+  the payload's `owner`; on `epoch` one must be the `minter`, seated at the
+  heads the row names. The door still admits the row; the reading concludes nothing. The
+  leg reads the fold `grant_reading_of` already runs and adds no second one
+  on the room axes (one batched fold at `self`).
+- **The holder's forward is IN (`HOLDER_MAY_FORWARD = true`), epoch axis
+  only.** An epoch grant concludes where its author is the minter, OR where
+  the author's voice holds a CONCLUDED grant of the same mint (community,
+  minter, epoch) that the forward names under `refs.also.cites`, and
+  `recipient_key` is a key of the author's own voice seated at the head the
+  grant names. Concluded means by the minter's arm or by this arm: chains are
+  allowed, every chain starts at a row the minter signed to that voice, and
+  the rule has no hop bound (the implementation follows 8 hops of cites, then
+  the reading waits; it never refuses). A forward is a row of the mint, so
+  `unreached` counts a minter's grant and a holder's forward to one key as
+  the same reach, and earlier epochs are in for a holder. A forward to another
+  voice's key, of a mint the voice holds no concluded grant of, or naming no
+  entitling grant, concludes nothing. Forwards CIRISServer wrote before this
+  release cite nothing and conclude nothing; the holder writes them again.
+  `content` and `stream` have no holder arm.
+- **The stream axis is judged for its signer speaking for the `owner` it
+  names; the binding of that owner to the stream is not yet readable.**
+  Nothing held names a stream's writer, so no reader may treat a concluding
+  stream grant as "this key holds stream X" keyed by the stream id alone.
+- **A projection never displaces another signer's slot.** A second writer of
+  one address (an insider who authored its own row over the same digest)
+  concludes, but `project_grant_row` leaves a slot alone whose `grant_row` was
+  set by a grant of different signers, and one stamped `walk` or `opened`.
+- **The reading says WHICH arm concluded a grant (`ConcludedBy`).**
+  `GrantReading::Concludes` gains `by`: `Sealer` (the blob's writer, the
+  epoch's minter) or `Holder { entitling }` (the forward arm; `entitling` is
+  the sealer-concluded row at the root of the chain). `GrantsHeld.held` is
+  `(row, key, ConcludedBy)`. `concluded_grants_to` keeps `(row, key)` and now
+  GUARANTEES the order: every sealer-concluded row before any
+  holder-concluded row, then by row id. Adopters: prefer the sealer-concluded
+  grant when two rows reach one key. Any caller that builds
+  `GrantReading::Concludes { voice, key }` adds `by`.
+- **A signer that is not its voice's first key (`produce::key_grant_signed`).**
+  A grant is read in its own causal past, and `key_grant` cited only the
+  RECIPIENT's roster heads, so a grant signed by an added device or a second
+  room key did not conclude. `key_grant_signed(pen, signer_roster, ..)` also
+  cites the heads of the signer's own voice roster; `key_grant` is
+  `key_grant_signed` with none, and `forward_grant` takes the signer roster.
+  The node's own content-grant emitter cites its voice's heads where the
+  node is a device of a person, and nothing where it is its own identity.
+  An epoch grant now concludes only where its `community` is the id of the
+  room it is placed at. The two walks (`concluded_grants_to`, `unreached`)
+  skip and count (`unreadable_grant_rows`) a row whose reading fails other
+  than by waiting, and the holder's forward reads only the rows it cites
+  (visited set; past 8 hops the reading waits).
+- **A content grant in the table; one nullable column (V310).** The
+  projection used to store any concluding row's wrap, first write winning, so
+  a stranger's well-formed grant could occupy a recipient's slot with a junk
+  wrap ahead of the owner's, and the owner's walk, seeing the slot filled,
+  never repaired it. Now only a row that passes the leg is projected, and it
+  REPLACES the slot (`BlobStorage::replace_at_rest_grant`, an upsert on both
+  backends), recording the row it came from in the new nullable
+  `federation_blob_key_grants.grant_row`. V310 adds that one column and an index, and
+  rewrites nothing. A slot with no `grant_row` (every slot written before it,
+  a wrap a peer served) is confirmed lazily, once, when the walk
+  (`grant_envelope`) or `fetch_sealed` next reads it
+  (`content_grants::sealed_slot`): a concluding row of the same wrap is looked
+  up by the voice's index and stamped, and the slot is filled; where none is
+  held the slot is not filled, the walk replaces it and a read serves
+  nothing. The `'__persist_self__'` sentinel is always filled, and so is a
+  slot the node's own walk wrote (`grant_row` `walk`: it made the wrap from
+  the DEK it holds, so it is the sealer, with or without a row to emit) and a
+  wrap a peer served that this node opened with its own key and checked
+  against the row's digest (`grant_row` `opened`).
+- **The holder's forward** (`key_grants::HOLDER_MAY_FORWARD`, `true`; the rule
+  is stated above): `produce::forward_grant` drafts one, `key_grant_signed`
+  plus the entitling row id under `refs.also.cites`. A grant the node holds
+  but the row does not cite entitles nothing.
+
+**A seat reading does not wait on an occurrence row its identity did not sign.**
+The key lane admits an `identity:occurrence` row only when the identity it names
+authored it. An occurrence that is not in its identity's own voice and whose
+references are not all held (or that names a held object that is no row) is
+left out of the reading by itself, and the reading answers for every other key;
+a reading asked for that row by id still waits on it. An occurrence in the
+own voice of an identity the reading was asked about, whose references are not
+all held, makes that reading wait, as before, and `owed_by` names what it
+lacks; the same row in a reading asked about other keys is left out alone (an
+identity that names another's key as its occurrence key does not make the
+other's readings wait). A row a selector found that no statement proves, or
+that is held only as a voice whose author has stated nothing, is not followed:
+a row it names that is not held does not make the reading wait. A key revocation or an eviction
+whose signer stands outside the roster read and whose references are not all
+held is left out alone; one signed inside the roster still waits. An occurrence
+that cites held rows (a room-key placement) is read exactly as before.
+Witnesses on both backends in `tests/seat_lane_author.rs`.
+
+**An owner reading leaves out a binding the node never voiced, where another
+concludes.** A binding of a node that holds no proven voice of the node is left
+out of that node's owner reading when another binding of the node concludes in
+the same read (`ask::seats::owner_left_out`; what concludes is decided with the
+candidates removed). Where none concludes the reading waits as before
+(CIRISPersist#1327): a half-voiced binding of a node with no owner yet still
+makes `owner_of` wait. Witnesses on both backends in
+`tests/owner_binding_stranger.rs`. The consent readings (the rows behind
+`claims::consent_may_send`, `consent::capacity_consent` and
+`consent::community_trust_consent`) apply the same rule to the owner bindings
+of each party they gather (`ask::seats::owner_bindings_left_out`); witnesses in
+`tests/ask_capacity_consent.rs`.
+
+**`person_rows` lists an occurrence only under its identity's own voice.** An
+`identity:occurrence` row was listed for a person when one of its members the
+writer fills in (`author`, `sub`, `identity_key_id`, `occurrence_key_id`) named
+the person or one of its devices. It is now listed only when a statement of it
+states the identity as its issuer and its signing key is proven a key of that
+issuer by the door's own reading (`admit::recheck`, Verify's key-of-issuer
+rule): the identity's own key, or the occurrence key of an occurrence of the
+same identity already so proven (a fixpoint over the identity's own held rows,
+`ask::person::voiced_rows`, no seat reading). An occurrence whose references
+are all held is listed whether or not it has concluded; one in the identity's
+own voice that names an unheld row makes the list wait on that row, as the seat
+reading does, and is listed once the row is held. The same rule gates an owned node's own route row under
+the node's voice. Other families are listed as before. Witnesses on both
+backends in `tests/person_rows_voice.rs`.
+
+**`person_rows` lists a row by its proven statements.** `PersonRow.statements`
+carries the id of every held statement that is a voice of its `iss`; a held
+statement that is not is left out, and a row none of whose statements is
+proven is not listed. Witnessed on both backends in
+`tests/voice_of_issuer.rs` (`p_listing_proven`).
+
+- Internal: the pre-v62 benchmarks are ported to the v62 line (`ingest_pipeline`,
+  `owner_of`, and the new `audience_read`). `bench.yml` gains two dispatch modes:
+  `smoke` (each named bench once) and `ab` (a before ref and this one built on one
+  runner and run in alternating rounds, read by `scripts/bench_ab.py`). The weekly
+  suite enables the `queue` feature its `queue` bench requires. The measured
+  before/after tables are in `BENCHMARKS-v62-port.md`.
+
+## [62.7.0] - 2026-12-11
+
+**What a person owes, from the rows held (CIRISServer#985).** A laptop
+joined its person by the add-device code and hit three bugs of one kind: a
+state existed, and a node or contact that arrived later never got it. Each
+was fixed host-side in 0.6.9 by a sweep of its own. In Eric's words, "what
+is needed to get a node caught up is a function of the current rows": one
+read, so a host runs one sweep and a harness can assert it empties.
+
+- **`ask::owed::owed_by(dir, person, voices)`** and
+  **`Engine::owed_by`** list the duties:
+  - `OwedAct::AddressedOccurrence { device, contact, binding }`: CC 5.4.6
+    ("each contact a binding was addressed to, so each of a person's
+    devices is held wherever one of them is placed"). For each contact the
+    person addressed a live binding to, an occurrence of each live device
+    addressed to that contact; owed where none is held. Signed by the
+    person. This is the 0.6.9 field case: a device that joined after a
+    contact was added.
+  - `OwedAct::InvitationSeal { proposal, invitee, device }`: a held,
+    unanswered `membership:proposal` the person or one of the caller's
+    `voices` authored, owed sealed to each live device of the invitee that
+    holds a room-binding key (CIRISServer#982). The envelope is no row, so
+    the host skips devices it already sealed to.
+- Each duty names its signer, and in `with` the further voices it needs. An
+  occurrence carries the occurrence key's own statement, its proof of
+  possession (CC 3.3.6), so an addressed occurrence of a device needs that
+  device's voice as well as the person's. A host does only the parts it holds
+  the key for, and passes the draft to the other node. A reading that waits lists its rows in `waiting`; it is never an empty
+  list while a row is missing.
+- **Not yet:** epoch key grants (still `key_grants::unreached`), a later
+  device's room seat, and a self file re-wrap to a new occurrence. The rule
+  belongs in the Kernel as a law; this read composes persist's reads behind
+  one function until then.
+
+Witness: `tests/ask_addressed_occurrence.rs`
+(`a_later_device_owes_its_occurrence_to_each_earlier_contact`). P adds
+contact C with no device: nothing is owed. D1 joins: its occurrence
+addressed to C is owed, signed by P with D1's voice. Once it is held,
+nothing is owed. The invitation seal has no witness yet.
+
+**The seat and audience lookups read the store's own indexes and hold no
+whole-store index in memory (CIRISPersist#1330, step 2).** Until
+v62.6.1 the seat lane read a whole-store scan: one summary per held row and
+six reverse indexes, kept in memory (two generations since 62.6.1), with the
+maps' spines copied at each change (about 250 bytes per store row per
+change, measured). Memory grew with the store. Now:
+
+- **Two directory reads serve every seat lookup**, on both backends, with
+  the same answers: `edition2_row_heads(ids)` (a row's family, `sub`, author,
+  names, signing keys, targets and payload key members) and
+  `edition2_rows_where(selector)` with `RowSelector`: by `sub`, by signer, by
+  occurrence key, the rows naming one, the key records targeting one, the
+  lane's candidates for a key, and the two reachability closures (the past of
+  some rows, and the rows over some rows, optionally kept to some families),
+  each closure one recursive query over `ceg_row_names`. The defaults read a
+  whole scan (a directory with no index: the capsule proxy), so every
+  directory answers the same.
+- **V309** stores what no column held: `ceg_statements.identity_key_id` and
+  `occurrence_key_id` (written at insert), `index_v` (0 until a statement is
+  read for them), indexes on them, on `(kid, row_id)` and on
+  `(sub, family, row_id)`, and a row's `attached_head_digest` as one more
+  `ceg_row_names` row under the role `~attached_head_digest` (a role no signed
+  `refs` member can spell, so "the rows that name X" is one table). Rows held
+  before V309 are read for these at the open, before any read, batched and
+  idempotent (one empty partial-index probe thereafter), as V094 and V163 do.
+- **`ask::rows::Kept` holds no per-row structure.** It is the generation,
+  the row cache (64 MiB budget) and a head cache (16 MiB); both are carried
+  from one generation to the next over the rows the change log names. The
+  record of changed rows is bounded (4,096, the oldest forgotten with a
+  floor under which nothing answers: a re-read, never a stale row); it held
+  one entry for every row ever changed. A whole scan is built, on the first
+  asker that needs one, and freed with its generation.
+- **Converted (no scan):** `seats::gather` and everything under it
+  (`owner_reading`, `person_keys`, `person_of_key`, `owned_nodes`,
+  `node_member`, the key lane), `find_room`, `rooms_of`, the audience path,
+  `rows_about`, `rows_naming`, `rows_by_signer`, `over_object`,
+  `key_lane_of`, `signed_by_over`, `trusted_through_of`, the root lane's
+  holder revocations and halts, the accord edges, `route_read`'s key lane.
+  New: `rows::heads`, `rows::select`, `rows::over`, `rows::over_in`,
+  `rows::past`, `rows::key_lane`. `Scan::key_lane` is gone (the async
+  `rows::key_lane` is the one implementation; its pass semantics and its
+  `LaneLimit` count are unchanged).
+- **Still read a whole scan, by `Scan::shared`:** scoring (four reads),
+  moderation (five), claims (two), MLS, `reads.rs`, `accord_set`, and
+  `route_read`'s two route walks. Each iterates every row of a family or of
+  the store by its nature, or filters on payload members no column holds.
+  Their scan is built when one of them asks and held with its generation.
+- **Gauges and a counter:** `head_cache_bytes`, `head_cache_rows`,
+  `head_cache_evicted`, and `index_reads` (directory reads made for the seat
+  lookups: one call each, whatever the store holds).
+- **Witnesses:** `tests/scan_index.rs` (every selector and every head, on
+  sqlite and, where `CIRIS_PERSIST_TEST_PG_URL` is set, postgres, equal to
+  the scan's own answer; every lookup equal to the 62.5.3 walk; the same rows
+  looked at and reads made in stores of 20 and 400 noise rows),
+  `tests/kept_memory.rs` (a counting allocator: what an admitted row leaves
+  in the kept state does not grow between stores of 200 and 800 rows, and a
+  seat reading builds and holds no scan), `tests/scan_columns_backfill.rs`
+  (a store of V308 rows gets the same answers after the open).
+
+- **Review fixes (the independent review of the first cut):**
+  (1) the postgres backfill writes `index_v` and the attached-head name in
+  ONE transaction per batch (a crash between them could leave a row marked
+  read without its name for good); (2) a directory that keeps no generation
+  (the capsule proxy) answers one read door from ONE whole scan, built on
+  the door's first lookup (`held` and `held_in` open the door; `key_lane`
+  is a door of its own), never one whole-store read per lookup; (3) a name
+  walk (`Over`, `OverIn`, `Naming`, `Past`) follows only rows still held, on
+  both backends, as the scan which indexed held rows only did; (4) a
+  statement an older persist wrote after the open (`index_v = 0`) is read
+  for its columns, in a transaction, before an indexed read is served (one
+  partial-index probe per read; the backfill moves the generation, so kept
+  heads are read again); (5) a held statement that did not decode
+  (`index_v = 2`, found by a second partial index) refuses every indexed read
+  with `ask::rows::Error::Undecodable`, as the whole-store scan did, and so
+  one such statement refuses the seat lane until it is dealt with; (6) the
+  key lane is made from ONE generation: the token its state was made at is
+  checked when the run ends, and the run is made again over the newest
+  state if it moved, to three runs in all; if it is
+  still moving after the third (a write storm) the last run's answer is
+  returned and `key_lane_unsettled` is counted: no whole-store read, no
+  new outcome; (7) the attached-head role is `~attached_head_digest`, not
+  spelled by any `refs` member (V309 is not shipped); (8) witnesses in
+  `tests/scan_index_review.rs`: more than 400 seeds, a row voiced by two
+  signers, a cycle (written raw: no signed row can name its own
+  descendant), a purged row, a late old-writer row, an undecodable row, and
+  a no-generation directory (`FaultInjectingDirectory::without_generation`,
+  `calls_of`) counted in whole-store reads; and a postgres leg of
+  `tests/scan_columns_backfill.rs`.
+
+- **Gate bookkeeping the 62.6.1 tag was already red on** (a probe run of the
+  lib gates on the tag showed it), fixed because V309 needs the same rows:
+  `evidence/migration_checksums.tsv` pins V307, V308 and V309 (the hasher
+  is a SipHash-1-3 port that reproduces every earlier row); `ceg_generation`
+  and `ceg_changes` are in `EDITION_TWO_ADDITIONS`; `edition2_generation`,
+  `edition2_changed_since` and `backfill_scan_columns` are in
+  `SQLITE_CONN_CLASSES`. Two more reds the tag carried on postgres are
+  fixed, each rooted before it was changed: (1) I1954..I1957: V307 added a
+  function, `cirislens.ceg_generation_bump`, and the witness fixture that
+  builds an edition-1 store (run every migration, drop the edition-2 tables)
+  left it behind, so the guard counted one function in an edition-1 store.
+  The guard was right and is unchanged: a real store upgrading 62.5 to 62.6.x
+  has a V300+ history, is found as edition 2 before the guard runs, and is
+  never judged by it; a real edition-1 store has no V307. The fixture now
+  drops `EDITION_TWO_FUNCTIONS` with the tables, and I1957e witnesses that an
+  edition-1 store holding a function (even one of that name) is still refused
+  untouched. (2) I1950: its `func` catalog query listed V307's function on
+  the baseline side only; it now leaves `EDITION_TWO_FUNCTIONS` out, as the
+  table queries leave out the additions. The `cirislens_reader` grants diff
+  was the probe workflow's database, not a migration: the frozen catalog
+  records grants by the role `ciris`, the real lanes run postgres as
+  `ciris`, and the probe ran it as `postgres`.
+
+NOT done: the whole-scan callers listed above; moka-style expiry and
+frequency admission for the two caches (they are byte-budgeted and
+least-recently-used); `descendants` has no depth bound (a row is visited once,
+so cycles end it) and answers the whole closure, however large; a node
+writing rows with an older persist against a shared postgres leaves them at
+`index_v = 0` until the next open fills them.
+
+## [62.6.1] - 2026-12-10
+
+**The kept state no longer copies the whole store per change, and keeps two
+generations, not eight (CIRISPersist#1330).** A read-only walk of the
+canonical's heap (server 0.6.7, persist v62.5.3, about 14,300 rows) found
+ten copies of the whole store's scan alive: about 1.9 KB per row per copy,
+about 19 KB per row in all. Every admitted row made a new generation by a
+deep copy of every row's sets and strings, about 27 MB per changed row,
+growing with the store.
+
+- **Rows and index sets are shared between generations.** `Scan::rows` holds
+  `Arc<ScanRow>`, and each index entry an `Arc` set copied only when that
+  set changes. An advance copies the maps' spines and what changed, not
+  every row. The spines are still copied per change, so this bounds the
+  per-row cost; it does not make memory independent of the store. Serving
+  these selectors from the store's own indexes is the next minor.
+- **Two generations kept**, scans and audience contexts both: the present
+  one and the one just passed (was 8 each). Where both are still being
+  built, the newest finished scan is kept too, as the base the next advance
+  starts from; without it a burst of changes made the next build read the
+  whole store (11 whole reads where 1 had been, on Server's seat run).
+- **The row cache has a byte budget (64 MiB, estimated) and evicts the least
+  recently used**, where it held 32,768 rows and then dropped them all at
+  once.
+- **Gauges in `ask::counters()`**: `scan_rows`, `scan_generations_kept`,
+  `row_cache_bytes`, `row_cache_rows`, and the count `row_cache_evicted`.
+  The server serializes the struct already (`persist_ask`).
+- **`Scan::rows` values are `Arc<ScanRow>`** (they were `ScanRow`): code that
+  reads them through `.` is unchanged; code that names the value type is not.
+
+**A contact's direct link no longer drops while their room forms
+(CIRISPersist#1327).** On agent CI a both-add pair's direct link was
+retired 18 seconds after it came up, and the pair was relayed for about a
+minute. While the pair's room formed, the contact's node got an in-room
+owner binding by the room key, and its statement landed before the node's
+own voice. The owner reading kept the half-voiced binding in so it would
+wait, never read a node as unowned, and the wait made `may_show_address`
+answer `No` until the second voice arrived. `audience::not_by_room_keys`
+now reads who signed a binding that is not presentable yet, from its held
+statements, and sets it aside when a room key signed it. A half-voiced
+binding by any other key still makes the reading wait.
+
+**A build manifest row states its placement.** `produce::build_manifest`
+(v62.6.0) left out `cohort_scope`, and the door refused the row
+(`PayloadInvalid { member: "cohort_scope" }`): no pipeline could have
+registered a build. The family is placed at the commons; the row states
+`federation`.
+
+**`node_answers_for`: a node key is answered for by that node alone
+(CIRISPersist#1326).** For a node key whose person's nodes the store did
+not know, another claiming node read `CannotSay`. A seat honours that
+unchecked, so mail addressed to one node's key could be delivered to
+another. It now answers `NoNotAmongKnown`. No new variant.
+
+**The at-rest refusal says which step failed and where it looked
+(CIRISPersist#1329).** The cached resolver the backends call mapped every
+failed derivation to `None`. It now keeps the reason (not hardware-backed;
+the seed absent; the seed present and not deriving), and both refusals name
+the resolved keyring directory (`$CIRIS_DATA_DIR/keyring`).
+`at_rest_cascade::hardware_content_master_cached_or_reason` is the new read.
+
+**`tests/scan_index.rs` counts the rows the engine seeds (CIRISPersist#1328).**
+The v62.6.0 lane failed on the fixture's row count before any lookup was
+checked: the engine boots with the genesis's five rows. The count now allows
+for them, so the index's answers are checked against the walk.
+
+Witnesses:
+- `tests/kept_memory.rs`: a counting allocator over one advance at 200 and
+  800 rows. What each row of the store adds to an advance stays under 400
+  bytes (the deep copy was about 1.9 KB; measured about 250), and at most two
+  generations are kept.
+- `tests/ask_addressed_occurrence.rs`: an accepted contact's address stays
+  shown while their node's in-room binding by a room key is half-voiced, and
+  while a new key of their person is half-voiced.
+- `tests/grant_standing.rs`: the build row is now admitted, so its
+  witness reaches the standing checks.
+- `tests/ask_addressed_occurrence.rs`: an unbound node claiming another
+  unbound node's key is `NoNotAmongKnown`.
+- `tests/scan_index.rs`, now reaching its answer checks.
+
+## [62.6.0] - 2026-12-08
+
+**One reading of "does this node answer for this key".** Edge's adapter
+composed it from `person_of_key` and `owned_nodes`, and mapped "no node of
+this person known" to `No`. So a seat refused an unannounced person's claim
+to their own mail: their owner binding is placed at `self`, and a seat never
+holds it (CIRISServer#926). Edge fixed its mapping in 47.2.1. This puts the
+rule in one place, with every fact the caller needs to decide.
+
+- **`ask::person::node_answers_for(dir, node, key)`** and
+  **`Engine::node_answers_for(node, key)`** answer `NodeAnswersFor`:
+  - `Yes`: the node is the key, or a node the key's person owns by a binding
+    held here.
+  - `NoHeldAsAnothers { owner }`: the store holds the node as another
+    person's. Room keys' in-room bindings are set aside, as for the audience.
+  - `NoNotAmongKnown`: the store knows nodes of the key's person, and this
+    is not one.
+  - `CannotSay`: no self-signed record of the key is held, or no node of the
+    key's person is.
+  - `Waiting { lacks }`: never a `No` while a row is missing.
+- `audience::OWNERSHIP_PREFIX` is public.
+- **The kept scan is indexed** (`ask::rows::Scan`). Every seat lookup
+  (`person_of_key`, `owned_nodes`, `node_member`, the owner readings) walked
+  the whole in-memory scan several times: `owner_of` on 62.5.3 took 0.58 ms
+  at 1k bindings and 3.2 ms at 4k, against a flat 200 us on v61, and a node
+  with no rows paid the growth. A scan now holds reverse indexes derived from
+  its rows (by `sub`, by family, by signing key, by named row, by the rows a
+  `key:record` targets, by the key an occurrence row carries), built once with
+  the scan and kept exact by `Scan::advanced` (a changed row's old entries are
+  removed, its new ones added). `naming`, `descendants`, `over`, `of_family`
+  (new), `rows_about`, `rows_by_signer`, `scan_rows_of_family` and `key_lane`
+  look only at the rows they need; `key_lane` runs the same passes over the
+  candidates a new key or lane row makes, so its answer and its pass count are
+  unchanged. The seat gather's walk for membership and delegation rows reads
+  the family index. Each index set that empties is removed, so an advanced scan
+  equals a whole read, indexes included. New counter
+  `Counters::scan_rows_visited`. Roughly 150-250 bytes of index per row.
+  Callers that walk every row for their own reasons (scoring, MLS, claims,
+  moderation, routes) still do.
+  Witnesses: `tests/scan_index.rs` (the same cluster among 20 and 400
+  unrelated rows: each lookup answers as the old walk over every row did,
+  and looks at the same number of rows in both stores, by the counter, not by
+  a timing); `tests/scan_advance.rs` now asserts the advanced scan equals the
+  whole read as a whole value.
+
+Witness: `tests/ask_addressed_occurrence.rs`
+(`a_node_answers_for_a_key_as_the_store_can_say`), both backends: each of
+the five answers.
+
+**Build manifests, for CIRISServer 0.7.0 (CIRISPersist#1325).** The
+registry folds into the canonicals, and the release pipelines of Verify,
+Agent, Edge and Persist register their builds there. On v62 a key record
+carries no capability role, so `admission::has_accord_conferred_role`
+answers `false` for every key: standing is a counted `trust:confers:v1`
+grant the key's owner accepted. These are the reads and the producer that
+path needs. Each keeps "none held" and "could not read" apart (CSD-144).
+
+- **`ask::accord_root::key_confers(dir, reader, key, wanted, project)`** and
+  **`Engine::key_confers`**: the root grant found by the key. Every grant row
+  about the key is asked of `grant_confers`. The answer is
+  `KeyConfers::Yes(reading)`, `No` with each grant's refusal, or
+  `Waiting { lacks }`. A build pipeline's standing for a project asks
+  `"infra:attest:provenance:build_manifest"` with `Some(project)`
+  (`builds::BUILD_MANIFEST_SCOPE`).
+- **`ask::produce::build_manifest(pen, &BuildManifest)`**: the row of CC
+  3.1.2.1 and CC 2.6.1.4. Family `provenance:build_manifest:{target}`,
+  dimension `…:{target}:v1`, `scores` (or `supersedes` naming the earlier
+  row). Signed by the pipeline, which is its `author` and `sub`. It states
+  the closed `build` descriptor, the blob's digest in `evidence_refs`,
+  `refs.head` the bundle in force, and `refs.also.stands_on` the acceptance
+  it stands on.
+- **`Engine::put_build_manifest_bytes(row, bytes)`**: keeps the unsigned
+  manifest blob for a held build row, public, at its `manifest_hash`. It is
+  kept only once Verify reads the row (`read_build_row`) and checks the blob
+  against it (`check_blob`: length before hashing, SHA-256, decode within
+  1 MiB, and the row's project, version and target). Served by digest with
+  `Engine::file_bytes`. The file door and this one now share one write
+  (tombstone check, then store).
+- **`ask::builds::build_standing` / `Engine::build_standing(row)`** and
+  **`builds_of` / `Engine::builds_of(project, version, target)`**: Verify's
+  verdict (`evaluate_build_standing`) over the row, its blob where held, and
+  each grant about the pipeline, with every measurement. `BuildEntry::blob_held`
+  says whether the blob is here. The grant's statements are gathered by one
+  helper (`accord_root::grant_bytes`), which `grant_confers` uses too.
+
+Witness: `tests/grant_standing.rs` (`a_pipelines_build_stands`). A node
+holding a grant counted by two of three holders and accepted by its owner:
+- `key_confers` is `Yes` for its project, `No` with a refusal for another,
+  `No` with none for a key no grant names, and `No` in each world where the
+  acceptance concludes nothing.
+- It signs a build row for `x86_64-unknown-linux-gnu`, which the door
+  admits. Before its blob the row does not stand; other bytes are refused;
+  the blob is kept; then the row stands, `builds_of` lists it (and nothing
+  for another target or version), and the blob is served by its digest.
+
+## [62.5.3] - 2026-12-08
+
+**A seat reading keeps the rows it loads, whoever asks.** 62.5.1 on the
+canonical: 14% of a core for a minute with a full first sync, against 221%
+for the comparable minute on 62.5.0. Bridge's counters for that minute also
+showed 16,249 row reads with 3 rows changed and 3,670 statements held. The
+row cache answered only inside the read doors 62.5.1 named. A seat reading
+the host asks directly (`person_of_key`, `owned_nodes`, `node_member`, the
+owner readings) loaded every row of its lane from the directory each time
+and kept none: 72 seat gathers in the minute, 3 of them inside a door.
+
+- **The seat lane's gather runs over the store's kept state** (`rows::held`),
+  as do `owned_nodes`, `person_directory` and `contacts_of`. Each is a pure
+  read, and the kept generation is read as it starts, so it sees everything
+  committed. A row is then loaded once until it changes, across every seat
+  reading and every door.
+
+Witness: `tests/audience_cost.rs`: `owned_nodes` asked again with no write
+reads no row from the directory.
+
+## [62.5.2] - 2026-12-08
+
+**A node's address is shown only to whom its own person chose.** On the
+62.5.0 candidate a cross-NAT direct link came up about 12 seconds before the
+responder accepted the contact. Edge gated a direct link on `may_show_route`,
+which answers `Yes` to anyone for an announced node, because its route row
+is public. A punch shows the node's public IP and port, and behind NAT that
+address is on no row. The ruling (Eric, 2026-10-30 and again 2026-12-08): a
+direct link forms only after the contact is accepted; someone holding your
+code must not get your IP until you say yes.
+
+- **`ask::reads::may_show_address(dir, &ctx, me, peer)`** and
+  **`Engine::may_show_address(me, peer)`**: the gate on a direct link. `Yes`
+  where:
+  1. `peer` is a node of `me`'s own person;
+  2. `me`'s person holds a live owner binding addressed to `peer` (to its
+     key, its owner, its person or one of the person's keys): `me`'s person
+     added or accepted `peer`'s;
+  3. one of `me`'s standing route rows names an audience `peer` is in (a
+     room's co-members, an addressed row's contact, `me`'s own self). A route
+     row placed for everyone does not count.
+- **One direction.** Each end answers for itself, and a punch needs both.
+  A, who added B, answers `Yes` for B. B answers `Yes` for A only once B has
+  accepted. A binding the other side addressed opens nothing here.
+- Removing a contact ends the standing only if its addressed binding is
+  withdrawn: a live binding stands.
+- **`may_show_route` is unchanged and means what its name says**: may the
+  peer receive one of my route rows. It is not the gate on a direct link.
+  Its doc said it was, in 62.5.0 and 62.5.1.
+- `audience::addressed_bindings` is the one listing of a person's live
+  addressed bindings; `contacts_of` and the address read both ask it.
+
+Witness: `tests/ask_addressed_occurrence.rs`
+(`an_address_is_shown_only_to_whom_its_person_chose`), both backends. An
+announced node's route is `Yes` for a stranger and its address is `No`.
+After the stranger's person adds the node's person it is still `No`. After
+the node's person accepts it is `Yes`, for the person's other node too, and
+`No` for a third person's node. The person's own second node is `Yes` with
+no contact row.
+
+## [62.5.1] - 2026-12-08
+
+**The kept state is advanced, not rebuilt, and a row is loaded once.**
+62.5.0 on the seat halved the CPU, and Server's harness and Bridge's profile
+of the live seat showed what was left:
+
+- Every store change still rebuilt the whole scan, so the cost per arriving
+  node stayed linear in the store.
+- Nearly all the rest was the per-row path, repeated for every id a peer
+  asked about: fetch the row's bytes through the read pool, copy them, hash
+  them, decode them (40% malloc, 20% thread switches, 18% SHA-256).
+- With no peers at all, the dial path asked every held node (about 1,300)
+  for its routes on each of about ten dials a minute: half a core, idle.
+
+CC 2.7.10: "A node MAY keep its folded state and fold only the rows it has
+not yet folded."
+
+### Which rows changed (V308)
+
+- **`ceg_generation.seq`** counts the changes, and **`ceg_changes`** keeps,
+  for the last 4,096, the token each change set and the row id it touched.
+  The V307 triggers write them in the change's own transaction.
+- **`FederationDirectory::edition2_changed_since(from)`** answers the row ids
+  changed after a generation, with the present one, in one read. It answers
+  `None` where the log cannot vouch for the asker's state: the log no longer
+  reaches back, or its entry there carries another token (a copy of the store
+  that diverged). The caller then reads everything again.
+- `store::Generation` is now `{ token, seq }` (it was the token alone).
+
+### Advanced, not rebuilt
+
+- **`Scan::shared` advances the newest kept scan over the changed rows**
+  (`Scan::advanced`): each is read again and replaces its entry. Past 64
+  changed rows, or a quarter of the scan if that is more, it reads the whole
+  store.
+- **`ask::rows::held` runs a read door over the store's kept state**
+  (`rows::Kept`). Inside it, `load_row` answers a row already loaded since
+  that row last changed from memory: no directory read, no hash, no decode.
+  The loaded rows carry from one generation to the next; a changed row is
+  read again. The audience read (`may_receive_in`, by its context),
+  `person_rows`, `may_show_route`, `route_of_node` and `nodes_at` run under
+  it. It is for a read door over one directory: a door that writes and
+  reads back does not use it.
+- Up to eight generations are kept (a harness runs several stores in one
+  process). A scan holds each row's names and keys, not its bytes; the row
+  cache holds the presented rows asked for, up to 32,768.
+
+### The route lookup by destination
+
+- **`nodes_at` and `reads::node_at` take as candidates only the nodes with a
+  held occurrence row stating that `destination_hash`** (or one whose hash
+  does not read), from the shared scan (`ScanRow::destination_hash`). A row
+  at another destination cannot be in the answer. One consequence: an
+  unreadable route row of an unrelated node no longer fails every lookup.
+
+### Smaller
+
+- `load_row` hashed each voice's row id twice; it takes the decode's own.
+- `ask::counters()` gains `scans_advanced`, `scan_rows_refolded`,
+  `scans_unshared`, `rows_read`, `rows_shared`, and why a whole scan was
+  read although one was kept: `scans_reread_unvouched` and
+  `scans_reread_many`.
+- Memory: a kept row is the presented row (decoded payload and facts, no
+  statement bytes or signatures), one per row id asked for. At the cap the
+  cache drops every entry and starts over. Its size per row is not measured.
+
+Witnesses: `tests/scan_advance.rs` (after a new row, a further statement of
+a held row, a re-put, a removed row, a diverged log, a pruned log and eighty
+rows at once, the shared scan equals a whole read; the first four advance,
+the last three read whole). `tests/audience_cost.rs` (the scan after writes
+is advanced and equals a whole read). V307 and V308 for postgres were run by
+hand against a postgres 16; the lane has no postgres.
+
+## [62.5.0] - 2026-12-08
+
+**The hot paths 0.6 lost, restored: one scan per store change, one audience
+context per store change, no bundle re-verification per load; and the read
+Edge needs for direct links.** Canonical-1 ran 2 to 3.8 cores with two fresh
+nodes. Bridge's profile of the seat (3,342 statements, 20.7 MB): a quarter in
+software SHA-256, a quarter in BTree inserts, a third in malloc. The cause
+was in the code: every seat, owner and person reading asked for its own scan
+of the whole store, at least five per audience context, and Edge loads a
+context per feed page. 62.4.0 and 62.4.1 were never tagged; they ship here.
+
+### The store's generation (V307)
+
+- **`ceg_generation`**: one random token that changes with every change to
+  `ceg_statements`, written by triggers in the change's own transaction. A
+  reader sees the new token exactly when it sees the changed rows. It is a
+  token, not a counter: two copies of one store share it only while their
+  statements are the same. A re-put of a held statement moves nothing.
+- **`FederationDirectory::edition2_generation()`** reads it (sqlite and
+  postgres). The default is `None`: a directory that keeps none (the capsule
+  proxy) has nothing kept for it.
+- On postgres the one row serialises concurrent statement writers on its
+  row lock until they commit.
+
+### Shared until the store changes
+
+- **`ask::rows::Scan::shared`**: the whole-store scan of the present
+  generation, built once and handed to every asker; askers that miss together
+  share one build. Every scan inside `ask` now goes through it (seat, owner
+  and person readings, the root lane, moderation, scoring, routes). The token
+  is read before the scan, so a kept scan is never older than its token.
+  `Scan::of` is unchanged and still builds a fresh one.
+- **`AudienceContext::load` hands out one context per generation**, with the
+  peer standings read so far; loads that miss together share one build, and
+  askers of one peer share one standing read. Edge keeps loading per page and changes
+  nothing: a peer's standing is now read once per store change, not once per
+  page. Nothing in a context reads the clock or anything but the held
+  statements.
+- At most two generations of each are kept. A scan pins about the store's
+  size in memory.
+
+### Cheaper per read
+
+- The sqlite edition2 reads (`voices`, `statement`, `first_held_us`, the row
+  listings, the generation) reuse their compiled statements
+  (`prepare_cached`). In the seat's profile about three quarters of the
+  sqlite time was compiling SQL text, once per read.
+- A scan hashed every held statement's row id twice; it now takes the
+  decode's own.
+
+### Counted
+
+- **`ask::counters()`** (`ask::Counters`), cumulative per process, for a host
+  to export: store generations seen, scans built and shared, lineage reads
+  and shared, contexts built and shared, standings read, seat gathers.
+
+### No bundle re-verification per load (was 62.4.1)
+
+**Loading an audience context no longer re-verifies every bundle.** Edge
+measured `AudienceContext::load` at 84 ms (debug build, one bundle) against
+0.5 ms for one row's audience read, and loads one context per feed page. On
+the canonical, every new link walks the whole feed, about 6,900 rows: 110
+loads a session at page 64, 860 at page 8. Each load ran Verify's lineage
+reader, which re-verifies every bundle signature that admission already
+verified.
+
+- **The lineage reading is memoised by a digest of its whole input**: the
+  held bundle voices, the rows they name and the test attestation roots.
+  Verify's `read_lineage` is pure (no clock, no I/O), so a reading is reused
+  only for the same bytes. It has no staleness window: a new or removed voice,
+  a changed named row, or a write by another process is another key. An
+  anchored read is not memoised. The memo is process-wide, keeps at most 16
+  readings, and is cleared when full. Every caller of the lineage benefits:
+  the audience context, `root::in_force`, `root_lane`, the grant reads and
+  `counted_bundles`.
+- `ask::root::lineage_reads()` (test builds) counts the reader's runs.
+
+Witness: `tests/lineage_memo.rs`. A bundle two voices short is held and not
+counted. A second load reads nothing new. The third voice makes the next
+load read again, and the bundle counts, so no stale reading. Eight further
+loads read nothing.
+
+### May a node's address be shown to a peer (was 62.4.0)
+
+**A read for whether a node's address may be shown to a peer**, so Edge can
+propose and accept direct links. Edge asks the store before it proposes or
+accepts a direct link, and with no such read it answered "unavailable". A
+wait is never a yes, so no pair behind NAT ever went direct: every byte
+relayed through the canonical.
+
+- **`ask::reads::may_show_route(dir, &ctx, me, peer)`** and
+  **`Engine::may_show_route(me, peer)`** (over a fresh context). The address
+  a direct dial needs is on the node's own `identity:occurrence` rows, and an
+  occurrence is served by its stated `cohort_scope` alone (CC 5.4.6). So the
+  answer is `may_receive_in` over `me`'s standing route rows: those that carry
+  a `transport_destination` and that no held row withdraws or replaces.
+  - `Yes` if `peer` may receive one of them: anyone for an announced node at
+    `federation`; co-members for a room; the contact for an addressed row;
+    the person's own nodes for `self`.
+  - Otherwise: an error from any row; else `Waiting`, naming every row waited
+    on; else the first `Undecided`; else `No`. A node with no route row is
+    `No`.
+  - No audience rule is new. A contact is one-sided: `me`'s rows reach the
+    contacts `me`'s owner addressed.
+- `ask::reads::ShowError`, the read's error.
+
+Witness: `tests/ask_addressed_occurrence.rs`
+(`a_nodes_address_follows_its_route_rows`), both backends:
+- an announced node's address is shown to a stranger's node;
+- a node bound at `self` only is shown to its person's other node and to no
+  stranger;
+- once that node's route is addressed to A, A's node sees it and C's does
+  not;
+- a node with no route row shows nothing.
+
+Witness for the sharing: `tests/audience_cost.rs`, both backends. A peer's
+standing is read once over four loads and 81 rows. After one write, four
+reads at once build at most one scan, one context and one standing between
+them. With no write, 64 more rows build no scan, no
+context and no standing. A node P does not own is refused; P binds it, and
+the next read serves it, so nothing kept from before the write answers.
+
+## [62.3.2] - 2026-12-07
+
+**A stranger who adds a person by code gets the person's node.** Edge asks
+the canonical for a person's rows (`person_rows`) when one person adds
+another by code. The canonical held the whole announce: the person's key
+record, the owner binding of the person's node at `federation` (both
+voices), the node's key record and the node's own route at `federation`.
+It paged only the rows of the person's own keys, so the node's key record
+and route were left out. Edge serves a requester who cannot already reach
+the person a page only if it carries an ownership row AND an occurrence, so
+every by-person fetch ended `NotReachableWithoutCode`. The contact crossed
+only if bulk replication happened to deliver the node's rows
+(CIRISServer#920; minutes in the cross-NAT run, or never).
+
+- **`person_rows` now also pages the key and route rows of the nodes the
+  person owns** (`audience::owned_nodes`): rows whose `sub` is the node, in
+  `key:record`, `key:revocation`, `identity:occurrence` and
+  `identity:occurrence_revocation`. They are candidates like every other
+  row: `may_receive_in` decides each, and no audience rule changed. Both
+  paths read them. A stranger's path reads them only once the person
+  publicly exists for that peer, like the device set, so an unannounced
+  identity still costs what a never-held one costs (CC 5.4.6).
+
+Witness: `tests/ask_addressed_occurrence.rs`
+(`a_stranger_reaches_the_person_through_its_node`), both backends. A
+stranger's node asks for P's rows and gets P's key record, the owner binding
+of P's node, the node's key record and its route at `federation`, and no row
+of a node P does not own.
+
+## [62.3.1] - 2026-12-07
+
+**The audience read pays for a peer once, not once per row.** Canonical-1
+on server 0.6.4 (persist 62.3.0) went from ~14% of 4 cores to all 4, with
+Edge's replication unchanged. It asks `may_receive` about 1,600 times per
+peer per minute, nearly all for rows at `self`. 62.3.0's same-self check
+(CIRISServer#942) walked the live owner of every key in a row's audience,
+for every row and every peer.
+
+- **`AudienceContext` now keeps each peer's standing** (its in-room owners,
+  its live owner, that owner's person and live keys, and the person's
+  nodes). It reads that once, on the first ask about the peer, so
+  `may_receive_in` does no owner or seat walk per row. That also drops the
+  per-row owner reading 62.1 already paid. The context's contract is
+  unchanged: it is valid until the next statement is stored. A failed read
+  is not kept.
+- **"A node of the same self" has one reading**, `audience::self_nodes_of`,
+  which is `owned_nodes` of the owner's person. The addressed door uses it
+  too; `node_of_same_owner` is gone.
+- **`ConcludedRoom` no longer reads the voice roster heads on every
+  construction** (the audience read builds one per room row). `wrap_to`
+  reads them when asked.
+- **`AudienceContext` gains a private field.** Build it with
+  `AudienceContext::load`, as before; a struct literal no longer compiles.
+  Nothing else in the API changed.
+- `FaultInjectingDirectory::calls()` counts the directory calls made through
+  the double, so a witness can count what a read costs.
+
+Witness: `tests/audience_cost.rs`. Over 64 owner bindings at `self`, asked
+for a node of the same person (all `Yes`) and for a stranger's node (all
+`No`), one more row must cost less than half of the first row, counted in
+directory calls.
+
 ## [62.3.0] - 2026-12-07
 
 A FLAG DAY with every peer (CIRISPersist#1323; CIRISConstitution#262, CC

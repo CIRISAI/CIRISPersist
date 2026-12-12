@@ -362,7 +362,9 @@ where
                 continue;
             }
             match rows::load_row(dir, &id).await? {
-                Loaded::Absent | Loaded::NotPresentable { .. } => out.lacks.push(id),
+                Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
+                    out.lacks.push(id)
+                }
                 Loaded::Object { .. } => {}
                 Loaded::Row(row) => {
                     let kind = classify_cited(*row)
@@ -404,7 +406,7 @@ where
     }
 
     // 3. the accord rows, in ancestry order.
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     let accord: BTreeSet<String> = ACCORD_FAMILIES.iter().map(|p| family_id(p)).collect();
     let ids: BTreeSet<RowId> = scan
         .rows

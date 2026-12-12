@@ -59,35 +59,47 @@ where
 /// it) is not a row held good: it is excluded.
 ///
 /// # Errors
-/// As [`super::rows::Scan::of`] and [`super::rows::load_row`].
+/// As [`super::rows::load_row`] and the directory's indexed reads.
 pub async fn trusted_through_of<D>(dir: &D, key: &Key) -> Result<Vec<RowId>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
     use super::rows::{self, Loaded};
+    use crate::federation::edition2::index_reads::RowSelector;
     use std::collections::BTreeSet;
     /// The most tips a `refs.trusted_through` names.
     const MAX: usize = crate::federation::edition2::produce::TRUSTED_THROUGH_MAX;
-    let scan = rows::Scan::of(dir).await?;
     let ends = |f: &str| {
         f.starts_with("identity:occurrence_revocation")
             || f.starts_with("key:revocation")
             || f.starts_with("membership:resignation")
     };
-    let mine: BTreeSet<RowId> = scan
-        .rows
-        .iter()
-        .filter(|(_, r)| r.keys.contains(key) && !ends(&r.family))
-        .map(|(id, _)| *id)
+    // v62.7.0 (CIRISPersist#1330) — by the store's indexes, no scan: the
+    // key's rows by the `(kid, row_id)` index, and one closure of what they
+    // name.
+    let signed: Vec<RowId> = rows::select(dir, &RowSelector::Signer(key.clone()))
+        .await?
+        .into_iter()
         .collect();
-    let mut tips: Vec<RowId> = Vec::new();
-    for id in &mine {
-        // a tip: no other row of the key has this one in its past
-        let after = scan.descendants(&BTreeSet::from([*id]));
-        if !after.iter().any(|d| d != id && mine.contains(d)) {
-            tips.push(*id);
-        }
-    }
+    let heads = rows::heads(dir, &signed).await?;
+    let mine: BTreeSet<RowId> = signed
+        .into_iter()
+        .filter(|id| heads.get(id).is_some_and(|h| !ends(&h.family)))
+        .collect();
+    // a tip: no other row of the key has this one in its past. A row is in
+    // the past of another of the key's rows exactly when it is in the closure
+    // of what those rows name.
+    let named: BTreeSet<RowId> = mine
+        .iter()
+        .filter_map(|id| heads.get(id))
+        .flat_map(|h| h.names.iter().copied())
+        .collect();
+    let below = rows::past(dir, &named).await?;
+    let mut tips: Vec<RowId> = mine
+        .iter()
+        .filter(|id| !below.contains(id))
+        .copied()
+        .collect();
     if tips.len() > MAX {
         let mut dated: Vec<(i64, RowId)> = Vec::new();
         for id in &tips {

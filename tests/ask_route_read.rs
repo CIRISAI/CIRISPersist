@@ -179,54 +179,68 @@ async fn bind(d: &dyn FederationDirectory, seed: u8, dest: u8, at: u64) -> RowId
 /// for `Live` with no pinned binding and one unreplaced route.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_live_key_with_one_route_is_in_force() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let node = key_ref(SEED_A);
-    record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
-    let b = bind(d.as_ref(), SEED_A, 7, 2_000).await;
-    assert_eq!(
-        key_state_of(d.as_ref(), &node, 3_000).await.unwrap(),
-        KeyState::Live
-    );
-    assert_eq!(
-        pinned_binding_of(d.as_ref(), &node, None).await.unwrap(),
-        None
-    );
-    match route_of_node(d.as_ref(), &node, 3_000, None).await.unwrap() {
-        RouteAnswer::InForce(row, route) => {
-            assert_eq!(row, b);
-            assert_eq!(route.destination_hash, [7; 16]);
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let node = key_ref(SEED_A);
+        record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
+        let b = bind(d.as_ref(), SEED_A, 7, 2_000).await;
+        assert_eq!(
+            key_state_of(d.as_ref(), &node, 3_000).await.unwrap(),
+            KeyState::Live
+        );
+        assert_eq!(
+            pinned_binding_of(d.as_ref(), &node, None).await.unwrap(),
+            None
+        );
+        match route_of_node(d.as_ref(), &node, 3_000, None).await.unwrap() {
+            RouteAnswer::InForce(row, route) => {
+                assert_eq!(row, b);
+                assert_eq!(route.destination_hash, [7; 16]);
+            }
+            other => panic!("expected InForce, got {other:?}"),
         }
-        other => panic!("expected InForce, got {other:?}"),
-    }
-    // The nodes at the destination: this node, not pinned.
-    let at = nodes_at(d.as_ref(), [7; 16], 3_000, None).await.unwrap();
-    let hit = at
-        .in_force
-        .iter()
-        .find(|h| h.node_key == node)
-        .expect("the node is at its destination");
-    assert_eq!((hit.row, hit.pinned), (b, false));
+        // The nodes at the destination: this node, not pinned.
+        let at = nodes_at(d.as_ref(), [7; 16], 3_000, None).await.unwrap();
+        let hit = at
+            .in_force
+            .iter()
+            .find(|h| h.node_key == node)
+            .expect("the node is at its destination");
+        assert_eq!((hit.row, hit.pinned), (b, false));
+    })
+    .await;
 }
 
 /// The key revokes itself: the crate's `route::in_force` says `None` for
 /// `KeyState::Revoked`, "its end is final, and it has no route".
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_key_has_no_route() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let node = key_ref(SEED_A);
-    record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
-    bind(d.as_ref(), SEED_A, 7, 2_000).await;
-    revoke(d.as_ref(), SEED_A, 2_500).await;
-    assert_eq!(
-        key_state_of(d.as_ref(), &node, 3_000).await.unwrap(),
-        KeyState::Revoked
-    );
-    assert_eq!(
-        route_of_node(d.as_ref(), &node, 3_000, None).await.unwrap(),
-        RouteAnswer::None
-    );
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let node = key_ref(SEED_A);
+        record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
+        bind(d.as_ref(), SEED_A, 7, 2_000).await;
+        revoke(d.as_ref(), SEED_A, 2_500).await;
+        assert_eq!(
+            key_state_of(d.as_ref(), &node, 3_000).await.unwrap(),
+            KeyState::Revoked
+        );
+        assert_eq!(
+            route_of_node(d.as_ref(), &node, 3_000, None).await.unwrap(),
+            RouteAnswer::None
+        );
+    })
+    .await;
 }
 
 /// Past its record's `valid_until` no record covers the instant: `Lapsed`,
@@ -234,25 +248,32 @@ async fn a_revoked_key_has_no_route() {
 /// ("its rows lapse, and only a pinned seat's binding stands").
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lapsed_key_has_no_route_unless_pinned() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let node = key_ref(SEED_A);
-    record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
-    bind(d.as_ref(), SEED_A, 7, 2_000).await;
-    assert_eq!(
-        key_state_of(d.as_ref(), &node, 6_000).await.unwrap(),
-        KeyState::Lapsed
-    );
-    assert_eq!(
-        route_of_node(d.as_ref(), &node, 6_000, None).await.unwrap(),
-        RouteAnswer::None
-    );
-    // The same key, asked inside the record: live again (the instant is the
-    // caller's, nothing reads a clock).
-    assert_eq!(
-        key_state_of(d.as_ref(), &node, 4_999).await.unwrap(),
-        KeyState::Live
-    );
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let node = key_ref(SEED_A);
+        record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
+        bind(d.as_ref(), SEED_A, 7, 2_000).await;
+        assert_eq!(
+            key_state_of(d.as_ref(), &node, 6_000).await.unwrap(),
+            KeyState::Lapsed
+        );
+        assert_eq!(
+            route_of_node(d.as_ref(), &node, 6_000, None).await.unwrap(),
+            RouteAnswer::None
+        );
+        // The same key, asked inside the record: live again (the instant is the
+        // caller's, nothing reads a clock).
+        assert_eq!(
+            key_state_of(d.as_ref(), &node, 4_999).await.unwrap(),
+            KeyState::Live
+        );
+    })
+    .await;
 }
 
 /// A key with no record held at all: no record covers the instant and it has
@@ -273,18 +294,25 @@ async fn a_key_with_no_record_is_lapsed() {
 /// waits on exactly that row.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_withheld_key_record_is_waited_on_by_name() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let absent = [0xEE; 32];
-    record(d.as_ref(), SEED_B, 1_000, 5_000, Some(absent)).await;
-    match key_state_of(d.as_ref(), &key_ref(SEED_B), 3_000).await {
-        Err(RouteReadError::Waiting { lacks }) => assert_eq!(lacks, vec![RowId(absent)]),
-        other => panic!("expected Waiting, got {other:?}"),
-    }
-    match route_of_node(d.as_ref(), &key_ref(SEED_B), 3_000, None).await {
-        Err(RouteReadError::Waiting { lacks }) => assert_eq!(lacks, vec![RowId(absent)]),
-        other => panic!("expected Waiting, got {other:?}"),
-    }
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let absent = [0xEE; 32];
+        record(d.as_ref(), SEED_B, 1_000, 5_000, Some(absent)).await;
+        match key_state_of(d.as_ref(), &key_ref(SEED_B), 3_000).await {
+            Err(RouteReadError::Waiting { lacks }) => assert_eq!(lacks, vec![RowId(absent)]),
+            other => panic!("expected Waiting, got {other:?}"),
+        }
+        match route_of_node(d.as_ref(), &key_ref(SEED_B), 3_000, None).await {
+            Err(RouteReadError::Waiting { lacks }) => assert_eq!(lacks, vec![RowId(absent)]),
+            other => panic!("expected Waiting, got {other:?}"),
+        }
+    })
+    .await;
 }
 
 // ---- the REAL genesis seat ----------------------------------------------------
@@ -389,16 +417,23 @@ async fn withdraw(d: &dyn FederationDirectory, seed: u8, node: &str, target: Row
 /// crate's own to read: the binding is gone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_withdrawal_by_a_voice_is_read_by_the_crate() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let node = key_ref(SEED_A);
-    record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
-    let b = bind(d.as_ref(), SEED_A, 7, 2_000).await;
-    withdraw(d.as_ref(), 0x11, &node, b).await;
-    assert_eq!(
-        route_of_node(d.as_ref(), &node, 3_000, None).await.unwrap(),
-        RouteAnswer::None
-    );
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let node = key_ref(SEED_A);
+        record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
+        let b = bind(d.as_ref(), SEED_A, 7, 2_000).await;
+        withdraw(d.as_ref(), 0x11, &node, b).await;
+        assert_eq!(
+            route_of_node(d.as_ref(), &node, 3_000, None).await.unwrap(),
+            RouteAnswer::None
+        );
+    })
+    .await;
 }
 
 /// A withdrawal signed by a key that is no voice of the binding: this lane
@@ -406,75 +441,96 @@ async fn a_withdrawal_by_a_voice_is_read_by_the_crate() {
 /// the withdrawal instead of answering InForce.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_withdrawal_by_a_non_voice_is_named_not_answered() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let node = key_ref(SEED_A);
-    record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
-    let b = bind(d.as_ref(), SEED_A, 7, 2_000).await;
-    let w = withdraw(d.as_ref(), 0x44, &node, b).await;
-    match route_of_node(d.as_ref(), &node, 3_000, None).await {
-        Err(RouteReadError::Undecided { row, .. }) => assert_eq!(row, Some(w)),
-        other => panic!("expected Undecided naming the withdrawal, got {other:?}"),
-    }
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let node = key_ref(SEED_A);
+        record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
+        let b = bind(d.as_ref(), SEED_A, 7, 2_000).await;
+        let w = withdraw(d.as_ref(), 0x44, &node, b).await;
+        match route_of_node(d.as_ref(), &node, 3_000, None).await {
+            Err(RouteReadError::Undecided { row, .. }) => assert_eq!(row, Some(w)),
+            other => panic!("expected Undecided naming the withdrawal, got {other:?}"),
+        }
+    })
+    .await;
 }
 
 /// An occurrence revocation of the node key is held: named, not answered.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_occurrence_revocation_of_the_node_key_is_named() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let node = key_ref(SEED_A);
-    record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
-    bind(d.as_ref(), SEED_A, 7, 2_000).await;
-    let p = map(vec![
-        ("asserted_at", Value::Uint(2_700)),
-        ("author", t(IDENT)),
-        ("occurrence_key_id", t(&node)),
-    ]);
-    let r = put(
-        d.as_ref(),
-        &sign(
-            0x11,
-            IDENT,
-            &node,
-            "withdraws",
-            "identity:occurrence_revocation",
-            &p,
-        ),
-    )
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let node = key_ref(SEED_A);
+        record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
+        bind(d.as_ref(), SEED_A, 7, 2_000).await;
+        let p = map(vec![
+            ("asserted_at", Value::Uint(2_700)),
+            ("author", t(IDENT)),
+            ("occurrence_key_id", t(&node)),
+        ]);
+        let r = put(
+            d.as_ref(),
+            &sign(
+                0x11,
+                IDENT,
+                &node,
+                "withdraws",
+                "identity:occurrence_revocation",
+                &p,
+            ),
+        )
+        .await;
+        match route_of_node(d.as_ref(), &node, 3_000, None).await {
+            Err(RouteReadError::Undecided { row, .. }) => assert_eq!(row, Some(r)),
+            other => panic!("expected Undecided naming the revocation, got {other:?}"),
+        }
+    })
     .await;
-    match route_of_node(d.as_ref(), &node, 3_000, None).await {
-        Err(RouteReadError::Undecided { row, .. }) => assert_eq!(row, Some(r)),
-        other => panic!("expected Undecided naming the revocation, got {other:?}"),
-    }
 }
 
 /// A re-bind row of the seat is held: named, not answered `Pinned`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rebind_of_the_seat_is_named() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let (key, _, at) = seat();
-    let p = map(vec![
-        ("asserted_at", Value::Uint(u64::try_from(at).unwrap() + 1)),
-        ("author", t(IDENT)),
-    ]);
-    let r = put(
-        d.as_ref(),
-        &sign(
-            0x11,
-            IDENT,
-            &key,
-            "scores",
-            "transport:canonical_rebind",
-            &p,
-        ),
-    )
+    // The row of this fixture is written at the store, below the door, by a
+    // key with no provable identity: it is read as stored (62.8.0 reads a row
+    // from its proven statements; `tests/voice_of_issuer.rs` witnesses that
+    // rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let (key, _, at) = seat();
+        let p = map(vec![
+            ("asserted_at", Value::Uint(u64::try_from(at).unwrap() + 1)),
+            ("author", t(IDENT)),
+        ]);
+        let r = put(
+            d.as_ref(),
+            &sign(
+                0x11,
+                IDENT,
+                &key,
+                "scores",
+                "transport:canonical_rebind",
+                &p,
+            ),
+        )
+        .await;
+        match route_of_node(d.as_ref(), &key, at, None).await {
+            Err(RouteReadError::Undecided { row, .. }) => assert_eq!(row, Some(r)),
+            other => panic!("expected Undecided naming the re-bind, got {other:?}"),
+        }
+    })
     .await;
-    match route_of_node(d.as_ref(), &key, at, None).await {
-        Err(RouteReadError::Undecided { row, .. }) => assert_eq!(row, Some(r)),
-        other => panic!("expected Undecided naming the re-bind, got {other:?}"),
-    }
 }
 
 /// A second bundle of the lineage, stored as a voice (store-level write; the

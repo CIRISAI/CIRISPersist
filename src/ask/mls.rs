@@ -247,7 +247,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let group = group_text(room);
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let (fc, fk, fv) = (
         family_id(P_COMMIT),
         family_id(P_KEY_PACKAGE),
@@ -256,7 +256,11 @@ where
     let mut want: Vec<RowId> = Vec::new();
     for (id, r) in &scan.rows {
         if r.family == fv {
-            want.push(*id);
+            // v62.8.0: found by the family scan, so a row no statement of
+            // which is proven is no voice and is left out.
+            if !matches!(rows::load_row(dir, id).await?, Loaded::Unproven { .. }) {
+                want.push(*id);
+            }
         } else if r.family == fc || r.family == fk {
             if let Loaded::Row(p) = rows::load_row(dir, id).await? {
                 if same_group(&p, &group) {

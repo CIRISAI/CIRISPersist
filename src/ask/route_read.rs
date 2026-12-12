@@ -141,16 +141,17 @@ async fn key_lane_set<D>(dir: &D, key: &Key) -> Result<RowSet, RouteReadError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = rows::Scan::of(dir).await?;
-    let lane = scan.key_lane(std::slice::from_ref(key))?;
+    // v62.7.0 (CIRISPersist#1330) — by the store's indexes, no scan.
+    let lane = rows::key_lane(dir, std::slice::from_ref(key)).await?;
     let rec = family_id("key:record");
     let rev = family_id("key:revocation");
+    let heads = rows::heads(dir, &lane.iter().copied().collect::<Vec<_>>()).await?;
     let ids: Vec<RowId> = lane
         .into_iter()
         .filter(|i| {
-            scan.rows
+            heads
                 .get(i)
-                .is_some_and(|r| r.family == rec || r.family == rev)
+                .is_some_and(|h| h.family == rec || h.family == rev)
         })
         .collect();
     let mut asked: BTreeSet<RowId> = ids.iter().copied().collect();
@@ -313,13 +314,23 @@ where
             }
         }
     }
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     let rebind = family_id("transport:canonical_rebind");
     let occ_rev = family_id("identity:occurrence_revocation");
     for (id, r) in &scan.rows {
         let of_node = r.sub == node_key
             || r.identity_key_id.as_deref() == Some(node_key)
             || r.occurrence_key_id.as_deref() == Some(node_key);
+        // v62.8.0 — a row none of whose statements is a proven voice is no
+        // revocation and no re-bind.
+        let rebinds = r.family == rebind
+            && pinned.is_some()
+            && (r.sub == node_key || pinned.is_some_and(|p| r.names.contains(p)));
+        if ((r.family == occ_rev && of_node) || rebinds)
+            && matches!(rows::load_row(dir, id).await?, Loaded::Unproven { .. })
+        {
+            continue;
+        }
         if r.family == occ_rev && of_node {
             return Err(undecided_row(
                 "an occurrence revocation of the node key is held: the seat lane's end of a key is not read here",
@@ -360,6 +371,22 @@ pub async fn route_of_node<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    rows::held(
+        dir,
+        Box::pin(route_of_node_read(dir, node_key, at_ms, reader)),
+    )
+    .await
+}
+
+async fn route_of_node_read<D>(
+    dir: &D,
+    node_key: &str,
+    at_ms: i64,
+    reader: Option<&ReaderAcks>,
+) -> Result<RouteAnswer, RouteReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let state = key_state_of(dir, node_key, at_ms).await?;
     let pinned = pinned_binding_of(dir, node_key, reader).await?;
     refuse_unread(dir, node_key, pinned.as_ref()).await?;
@@ -383,7 +410,11 @@ where
 ///
 /// # Errors
 /// As [`route_of_node`], for any node with a route at the destination.
-// SLOW(lead): each node reads the key lane through a full scan.
+// v62.5.1 — the candidates are the nodes with a held occurrence row whose
+// stated `destination_hash` is the asked one (or does not read), from the
+// shared scan: the seat's dial path asked every held node (about 1,300) for
+// its routes on every dial. A row at another destination cannot be in the
+// answer, and is no longer read (nor fails the read where it is unreadable).
 pub async fn nodes_at<D>(
     dir: &D,
     destination_hash: [u8; 16],
@@ -393,11 +424,27 @@ pub async fn nodes_at<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = rows::Scan::of(dir).await?;
+    rows::held(
+        dir,
+        Box::pin(nodes_at_read(dir, destination_hash, at_ms, reader)),
+    )
+    .await
+}
+
+async fn nodes_at_read<D>(
+    dir: &D,
+    destination_hash: [u8; 16],
+    at_ms: i64,
+    reader: Option<&ReaderAcks>,
+) -> Result<NodesAt, RouteReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let scan = rows::Scan::shared(dir).await?;
     let candidates: BTreeSet<Key> = scan
         .rows
         .values()
-        .filter(|r| r.family == OCCURRENCE_FAMILY)
+        .filter(|r| r.family == OCCURRENCE_FAMILY && r.may_be_at(&destination_hash))
         .map(|r| r.sub.clone())
         .collect();
     let mut states: BTreeMap<Key, KeyState> = BTreeMap::new();
