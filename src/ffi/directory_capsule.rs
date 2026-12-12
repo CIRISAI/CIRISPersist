@@ -1183,6 +1183,13 @@ pub enum DirectoryOp {
     /// [`crate::federation::BlackholeRules::blackhole_list`]. Result rides
     /// `BlackholeRecords`. APPEND-ONLY (Growth).
     BlackholeList {},
+    /// v62.8.0 -- [`crate::federation::blobs::ManifestBlobs::manifest_blob`].
+    /// Result rides `ManifestBlobBytes`. APPEND-ONLY (Growth).
+    ManifestBlob {
+        /// The manifest's sha-256.
+        #[serde(with = "crate::federation::serde_bytes_b64")]
+        sha256: Vec<u8>,
+    },
     /// v61.4.0 (CIRISPersist#1244) —
     /// [`crate::federation::BlackholeRules::blackhole_upsert`]. Result rides
     /// `Unit`. APPEND-ONLY (Growth).
@@ -2270,6 +2277,15 @@ pub enum DirectoryOpResult {
     ),
     /// v61.4.0 (CIRISPersist#1244) — `blackhole_list`. APPEND-ONLY (Growth).
     BlackholeRecords(Vec<crate::federation::BlackholeRecord>),
+    /// v62.8.0 -- `manifest_blob`: whether the blob is held, and its bytes
+    /// (empty where not held). APPEND-ONLY (Growth).
+    ManifestBlobBytes {
+        /// The blob is held.
+        held: bool,
+        /// Its bytes.
+        #[serde(with = "crate::federation::serde_bytes_b64")]
+        bytes: Vec<u8>,
+    },
     /// v61.4.0 (CIRISPersist#1244 round 2) — `get_attestation`. APPEND-ONLY (Growth).
     Attestation(Option<Attestation>),
     /// v61.4.0 (CIRISPersist#1244 round 2) — `list_settled_self_roster_proposals`. APPEND-ONLY (Growth).
@@ -3491,6 +3507,24 @@ impl OpsDirectory {
     }
 }
 
+#[async_trait::async_trait]
+impl crate::federation::blobs::ManifestBlobs for OpsDirectory {
+    async fn manifest_blob(&self, sha256: &[u8; 32]) -> Result<Option<Vec<u8>>, Error> {
+        match self
+            .run_op(&DirectoryOp::ManifestBlob {
+                sha256: sha256.to_vec(),
+            })
+            .await?
+        {
+            DirectoryOpResult::ManifestBlobBytes { held, bytes } => Ok(held.then_some(bytes)),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+}
+
 /// v61.4.0 (CIRISPersist#1244) — the blackhole surface over the capsule. The
 /// 16-byte length check runs here as well as on the far side, so a short
 /// hash is still [`Error::InvalidArgument`], not a flattened backend error.
@@ -3687,6 +3721,12 @@ impl FederationDirectory for OpsDirectory {
     // routed through the capsule), so a directory capsule built over a proxy
     // forwards them too.
     fn blackhole_rules_surface(&self) -> Option<&dyn crate::federation::BlackholeRules> {
+        Some(self)
+    }
+
+    // v62.8.0 -- the manifest blob, through the capsule (without it every
+    // reading of an occurrence that cites its build waits for ever).
+    fn manifest_blobs_surface(&self) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {
         Some(self)
     }
 

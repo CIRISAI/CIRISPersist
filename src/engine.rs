@@ -100,6 +100,8 @@ mod chunk_doors;
 
 // v62.0.3 — the two reads about one person.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod claim_doors;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod person_doors;
 
 // v62.0.3 — the MLS reads.
@@ -237,6 +239,175 @@ pub struct Engine {
     /// ([`Self::park_file_bytes`]): in memory, bounded, expiring; handed to
     /// the blob plane when a file row naming their digest is admitted.
     file_park: Arc<std::sync::Mutex<crate::ask::blobs::FilePark>>,
+    /// v62.8.0 — statements admitted before the row that proves their
+    /// signer, kept in memory (bounded, shared by clones) so the
+    /// after-admission steps run again when the proof lands
+    /// ([`Self::after_admission`]).
+    awaiting_proof: Arc<std::sync::Mutex<AwaitingProof>>,
+}
+
+/// v62.8.0 — the steps an admission runs once the statement is held (each
+/// idempotent): cut a retracted file's bytes and adopt parked bytes
+/// (`files`), keep the presented disclosures (`disclosures`), project a
+/// content grant and re-grant a touched cohort (`grants`). Run in that order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Steps {
+    files: bool,
+    disclosures: bool,
+    grants: bool,
+}
+
+impl Steps {
+    /// The statement door: every step.
+    const ALL: Steps = Steps {
+        files: true,
+        disclosures: true,
+        grants: true,
+    };
+    /// The second-signer-voice put and the feed put: disclosures only.
+    const DISCLOSURES: Steps = Steps {
+        files: false,
+        disclosures: true,
+        grants: false,
+    };
+    /// The two replicated puts: files and disclosures.
+    const FILES_AND_DISCLOSURES: Steps = Steps {
+        files: true,
+        disclosures: true,
+        grants: false,
+    };
+}
+
+/// [`crate::ask::disclosures::Presenter`], owned, to wait in a queue.
+#[derive(Clone, Debug)]
+enum OwnedPresenter {
+    Local,
+    Peer(crate::present::Key),
+    Unknown,
+}
+
+impl OwnedPresenter {
+    fn of(p: crate::ask::disclosures::Presenter<'_>) -> Self {
+        match p {
+            crate::ask::disclosures::Presenter::Local => OwnedPresenter::Local,
+            crate::ask::disclosures::Presenter::Peer(k) => OwnedPresenter::Peer(k.clone()),
+            crate::ask::disclosures::Presenter::Unknown => OwnedPresenter::Unknown,
+        }
+    }
+
+    fn borrowed(&self) -> crate::ask::disclosures::Presenter<'_> {
+        match self {
+            OwnedPresenter::Local => crate::ask::disclosures::Presenter::Local,
+            OwnedPresenter::Peer(k) => crate::ask::disclosures::Presenter::Peer(k),
+            OwnedPresenter::Unknown => crate::ask::disclosures::Presenter::Unknown,
+        }
+    }
+}
+
+/// One statement waiting for the row that proves its signer.
+struct Awaited {
+    seq: u64,
+    statement_id: [u8; 32],
+    kid: Option<[u8; 32]>,
+    /// As received, with its presented disclosures.
+    statement: Vec<u8>,
+    presenter: OwnedPresenter,
+    steps: Steps,
+}
+
+/// v62.8.0 — at most this many statements wait per signing key.
+const MAX_WAITING_PER_KEY: usize = 64;
+
+/// v62.8.0 — the bounded queue of [`Awaited`] statements, oldest first.
+struct AwaitingProof {
+    queue: std::collections::VecDeque<Awaited>,
+    bytes: usize,
+    next_seq: u64,
+    /// This engine's own counts (the process-wide counters are shared by
+    /// every engine in the process): statements let go, and re-runs made.
+    dropped: u64,
+    reruns: u64,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl Default for AwaitingProof {
+    fn default() -> Self {
+        AwaitingProof {
+            queue: std::collections::VecDeque::new(),
+            bytes: 0,
+            next_seq: 0,
+            dropped: 0,
+            reruns: 0,
+            max_entries: 1024,
+            max_bytes: 32 << 20,
+        }
+    }
+}
+
+impl AwaitingProof {
+    /// Let the oldest go until both bounds hold; each one is counted.
+    fn trim(&mut self) {
+        while self.queue.len() > self.max_entries || self.bytes > self.max_bytes {
+            let Some(old) = self.queue.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(old.statement.len());
+            self.dropped += 1;
+            crate::ask::counters::bump(&crate::ask::counters::AWAITING_PROOF_DROPPED);
+        }
+    }
+
+    /// Hold `a` (at its age, when it has one), unless its statement waits
+    /// already. At most [`MAX_WAITING_PER_KEY`] statements wait per signing
+    /// key: the oldest of that key goes (counted) to make room, so one key
+    /// cannot buy many re-proofs with one landing.
+    fn hold(&mut self, mut a: Awaited, aged: bool) {
+        if self.queue.iter().any(|x| x.statement_id == a.statement_id) {
+            return;
+        }
+        if let Some(k) = a.kid {
+            let same: Vec<usize> = self
+                .queue
+                .iter()
+                .enumerate()
+                .filter(|(_, x)| x.kid == Some(k))
+                .map(|(i, _)| i)
+                .collect();
+            if same.len() >= MAX_WAITING_PER_KEY {
+                if let Some(old) = self.queue.remove(same[0]) {
+                    self.bytes = self.bytes.saturating_sub(old.statement.len());
+                    self.dropped += 1;
+                    crate::ask::counters::bump(&crate::ask::counters::AWAITING_PROOF_DROPPED);
+                }
+            }
+        }
+        if !aged {
+            a.seq = self.next_seq;
+            self.next_seq += 1;
+        }
+        self.bytes += a.statement.len();
+        let at = self.queue.partition_point(|x| x.seq < a.seq);
+        self.queue.insert(at, a);
+        self.trim();
+    }
+
+    /// Take out every entry SIGNED BY a key in `keys`.
+    fn take_matching(&mut self, keys: &std::collections::BTreeSet<[u8; 32]>) -> Vec<Awaited> {
+        let mut out = Vec::new();
+        let mut keep = std::collections::VecDeque::new();
+        for a in self.queue.drain(..) {
+            let hit = a.kid.is_some_and(|k| keys.contains(&k));
+            if hit {
+                self.bytes = self.bytes.saturating_sub(a.statement.len());
+                out.push(a);
+            } else {
+                keep.push_back(a);
+            }
+        }
+        self.queue = keep;
+        out
+    }
 }
 
 /// v2.12.0 (CIRISPersist#112) — error from [`Engine::sign_composite`].
@@ -658,6 +829,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v30.2.0 (CIRISPersist#607) — a node knows who it IS at construction,
@@ -726,6 +898,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v30.2.0 (CIRISPersist#607) — a node knows who it IS at construction,
@@ -990,6 +1163,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // CIRISPersist#848 (I66) — see `with_signer`.
@@ -1077,6 +1251,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // CIRISPersist#848 (I66) — see `with_signer`.
@@ -1181,6 +1356,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v62.0.0 (LF-fix2, P4) — an engine with no composite local signer
@@ -1226,6 +1402,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         engine.tell_shared_backend_its_node_key()?;
@@ -1256,6 +1433,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -1302,6 +1480,7 @@ impl Engine {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -2582,8 +2761,12 @@ impl Engine {
             crate::federation::edition2::ingest::INGEST_TIER,
         )
         .await?;
-        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Local)
-            .await;
+        self.after_admission(
+            statement,
+            crate::ask::disclosures::Presenter::Local,
+            Steps::DISCLOSURES,
+        )
+        .await;
         let status = crate::federation::edition2::second_signer_voice::outcome_of(
             directory.as_ref(),
             &outcome,
@@ -3772,6 +3955,18 @@ impl Engine {
             }
         };
         let envelope = placed_envelope.as_ref().unwrap_or(envelope);
+        // (CIRISPersist#1331) A widening drafted from JSON is under the same
+        // duty as one drafted by `produce::counted_widening`.
+        if envelope.get("dimension").and_then(|v| v.as_str()) == Some("membership:widening:v1") {
+            let mut cites = Vec::new();
+            Self::cited_rows(envelope, &mut cites);
+            if let Some(t) = target_row_id_hex {
+                cites.extend(Self::voice_row_id(t).ok());
+            }
+            crate::ask::replies::duty_over_cites(&*self.federation_directory(), &cites)
+                .await
+                .map_err(|e| Self::widening_refusal(e, "statement_draft"))?;
+        }
         crate::federation::edition2::emit::draft_from_envelope(
             &kid,
             signer_iss,
@@ -3879,6 +4074,13 @@ impl Engine {
                 "voice_held_row: no statement of row {row_id_hex} is held"
             ))
         })?;
+        // (CIRISPersist#1331) The signer's duty over a widening: this door
+        // cosigns whatever row is held, so a held `membership:widening` is
+        // judged here, with the CC's tokens, before any key signs it.
+        if let Err(e) = crate::ask::replies::cosign_duty(&*self.federation_directory(), &held).await
+        {
+            return Err(Self::widening_refusal(e, row_id_hex));
+        }
         let signed = match signer {
             None => {
                 let pen = self.own_pen("voice_held_row").await?;
@@ -3907,6 +4109,46 @@ impl Engine {
             }
         };
         Ok(self.put_and_status(&signed).await?.1)
+    }
+
+    /// A widening duty's refusal as the door's error: the CC's token in
+    /// `MembershipAcceptanceRefused`, anything else as `InvalidArgument`.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    fn widening_refusal(
+        e: crate::ask::replies::WideningError,
+        subject: &str,
+    ) -> crate::federation::Error {
+        match e {
+            crate::ask::replies::WideningError::Refused { rule, proposal } => {
+                crate::federation::Error::MembershipAcceptanceRefused {
+                    group_key_id: format!("proposal:{}", proposal.hex()),
+                    member_key_id: subject.to_owned(),
+                    rule,
+                }
+            }
+            other => crate::federation::Error::InvalidArgument(format!("{subject}: {other}")),
+        }
+    }
+
+    /// Every 64-hex row id under a `cites` member of a JSON envelope.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    fn cited_rows(v: &serde_json::Value, out: &mut Vec<crate::federation::edition2::names::RowId>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (k, x) in m {
+                    if k == "cites" {
+                        for c in x.as_array().into_iter().flatten() {
+                            if let Some(r) = c.as_str().and_then(|h| Self::voice_row_id(h).ok()) {
+                                out.push(r);
+                            }
+                        }
+                    }
+                    Self::cited_rows(x, out);
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| Self::cited_rows(x, out)),
+            _ => {}
+        }
     }
 
     /// The row id (64 hex) a voice surface names, as a [`RowId`].
@@ -4007,6 +4249,27 @@ impl Engine {
         crate::federation::withdrawn_content::held_row_state(
             self.federation_directory().as_ref(),
             attestation_id,
+        )
+        .await
+    }
+
+    /// v62.8.0 — **why a row reads or does not**: each statement this node
+    /// holds of `row_id` with whether it is a voice of its `iss`
+    /// ([`VoiceReading`](crate::ask::admit::VoiceReading)): proven, or what
+    /// its proof waits on. A statement that is not proven is stored, is
+    /// served to peers as before, and is no part of any reading (CC 2.6.1.7,
+    /// CC 2.6.1.8 step 8). Empty where the row is not held.
+    ///
+    /// # Errors
+    /// Directory reads.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn voice_readings(
+        &self,
+        row_id: &[u8; 32],
+    ) -> Result<Vec<([u8; 32], crate::ask::admit::VoiceReading)>, crate::federation::Error> {
+        crate::ask::voice_gate::why(
+            self.federation_directory().as_ref(),
+            &crate::federation::edition2::names::RowId(*row_id),
         )
         .await
     }
@@ -5671,6 +5934,177 @@ impl Engine {
         }
     }
 
+    /// v62.6.0 (CIRISPersist#1325; CC 3.1.2.1) — keep a build manifest blob
+    /// for the held build row `row` ([`crate::ask::blobs`]): Verify reads the
+    /// row and checks the blob against it (length, SHA-256, decode within
+    /// 1 MiB, project, version and target) before the bytes are kept,
+    /// public, at the row's `manifest_hash`. Served by digest with
+    /// [`Self::file_bytes`].
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`]; `Waiting` naming the row where
+    /// Verify's reading of it waits on a key record not held yet.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn put_build_manifest_bytes(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+        bytes: &[u8],
+    ) -> Result<crate::ask::blobs::PutOutcome, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await
+            }
+        }
+    }
+
+    /// v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1) — keep a file-tree
+    /// manifest blob for the held tree row `row` ([`crate::ask::blobs`]): its
+    /// length is checked against `file_manifest_max_bytes` (8 MiB) before it is
+    /// read, then Verify reads the row and checks the blob against it, and the
+    /// bytes are kept, public, at the row's `manifest_hash`. Served by digest
+    /// with [`Self::file_bytes`].
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`]; `Waiting` naming the row where
+    /// Verify's reading of it waits on a key record not held yet.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn put_file_tree_bytes(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+        bytes: &[u8],
+    ) -> Result<crate::ask::blobs::TreePutOutcome, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await
+            }
+        }
+    }
+
+    /// v62.8.0 (CIRISPersist#1325) — **does the `agent_files:build:{target}`
+    /// approval `row` stand?** Verify's verdict; it waits until the tree blob it names is held
+    /// ([`crate::ask::file_trees::approval_standing`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: not held, or a failed read.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn approval_standing(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::file_trees::ApprovalEntry, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::file_trees::approval_standing(b.as_ref(), row).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::file_trees::approval_standing(b.as_ref(), row).await
+            }
+        }
+    }
+
+    /// v62.8.0 (CIRISPersist#1325) — **does the file-tree row `row` stand?**
+    /// Verify's verdict ([`crate::ask::file_trees::file_tree_standing`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: a read failure, never a verdict.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn file_tree_standing(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::file_trees::TreeEntry, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::file_trees::file_tree_standing(b.as_ref(), row).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::file_trees::file_tree_standing(b.as_ref(), row).await
+            }
+        }
+    }
+
+    /// v62.8.0 (CIRISPersist#1325) — **the file-tree manifest rows held for
+    /// `project` at `version`** (every target, or `target`), each with
+    /// Verify's verdict ([`crate::ask::file_trees::file_trees_of`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: a read failure, never "none".
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn file_trees_of(
+        &self,
+        project: &str,
+        version: &str,
+        target: Option<&str>,
+    ) -> Result<Vec<crate::ask::file_trees::TreeEntry>, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::file_trees::file_trees_of(b.as_ref(), project, version, target).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::file_trees::file_trees_of(b.as_ref(), project, version, target).await
+            }
+        }
+    }
+
+    /// v62.6.0 (CIRISPersist#1325) — **does the build row `row` stand?**
+    /// Verify's verdict ([`crate::ask::builds::build_standing`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: a read failure, never a verdict.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn build_standing(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::builds::BuildEntry, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::ask::builds::build_standing(b.as_ref(), row).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::builds::build_standing(b.as_ref(), row).await
+            }
+        }
+    }
+
+    /// v62.6.0 (CIRISPersist#1325) — **the build manifest rows held for
+    /// `project` at `version`** (every target, or `target`), each with
+    /// Verify's verdict ([`crate::ask::builds::builds_of`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: a read failure, never "none".
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn builds_of(
+        &self,
+        project: &str,
+        version: &str,
+        target: Option<&str>,
+    ) -> Result<Vec<crate::ask::builds::BuildEntry>, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::builds::builds_of(b.as_ref(), project, version, target).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::builds::builds_of(b.as_ref(), project, version, target).await
+            }
+        }
+    }
+
     /// v62.2.0 (CIRISPersist#1292) — the length of the stored object at
     /// `sha256`, without reading an inline body ([`crate::ask::blobs::len`]);
     /// for a chunked file's manifest, the length of the manifest's own bytes.
@@ -6390,9 +6824,10 @@ impl Engine {
             .await?;
         // v62.0.3 (CC 2.6.1.10) — a set presented beside the statement is
         // kept when the feed's peer may see it.
-        self.after_admission_disclosures(
+        self.after_admission(
             statement,
             crate::ask::disclosures::Presenter::Peer(&feed.peer),
+            Steps::DISCLOSURES,
         )
         .await;
         Ok(out)
@@ -6426,10 +6861,12 @@ impl Engine {
                 ),
             )
             .await?;
-        self.cut_retracted_file_bytes(statement).await;
-        self.adopt_parked_file_bytes(statement).await;
-        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Peer(peer))
-            .await;
+        self.after_admission(
+            statement,
+            crate::ask::disclosures::Presenter::Peer(peer),
+            Steps::FILES_AND_DISCLOSURES,
+        )
+        .await;
         Ok(out)
     }
 
@@ -6553,10 +6990,12 @@ impl Engine {
                 ),
             )
             .await?;
-        self.cut_retracted_file_bytes(statement).await;
-        self.adopt_parked_file_bytes(statement).await;
-        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Unknown)
-            .await;
+        self.after_admission(
+            statement,
+            crate::ask::disclosures::Presenter::Unknown,
+            Steps::FILES_AND_DISCLOSURES,
+        )
+        .await;
         Ok(out)
     }
 
@@ -6871,12 +7310,229 @@ impl Engine {
             crate::federation::edition2::ingest::INGEST_TIER,
         )
         .await?;
-        self.cut_retracted_file_bytes(statement).await;
-        self.adopt_parked_file_bytes(statement).await;
-        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Local)
-            .await;
-        self.after_admission_content_grants(statement).await;
+        self.after_admission(
+            statement,
+            crate::ask::disclosures::Presenter::Local,
+            Steps::ALL,
+        )
+        .await;
         Ok(out)
+    }
+
+    /// v62.8.0 — **what an admission does once the statement is held**, in
+    /// one place: the [`Steps`] a put runs (cut a retracted file's bytes,
+    /// adopt parked bytes, keep presented disclosures, project a content
+    /// grant), then the late-proof bookkeeping.
+    ///
+    /// A row is read only from proven statements, so a statement that arrives
+    /// BEFORE the row that proves its signer (a device's first row before its
+    /// `key:record`, or before the `identity:occurrence` binding it) finds its
+    /// steps reading nothing. Such a statement waits, as received, in a
+    /// bounded in-memory queue (1024 statements, 32 MiB, and at most 64 per
+    /// signing key; the oldest goes, counted in `awaiting_proof_dropped`).
+    /// Three rules decide what runs again:
+    ///
+    /// 1. **Only a proven landing drains.** A `key:record` or
+    ///    `identity:occurrence` that is itself unproven (a forged one) proves
+    ///    nothing and drains nothing.
+    /// 2. **Match by signing key only.** A landed row makes provable the
+    ///    statements SIGNED BY the key it proves: a key record's recorded key,
+    ///    an occurrence's `occurrence_key_id`. A waiting statement is matched
+    ///    on its signing key alone, never on its issuer. The chain follows:
+    ///    a re-run entry that is itself a key record or an occurrence adds the
+    ///    keys it proves, so a person's record landing last re-runs the
+    ///    occurrence that adds a device, then the device's own rows.
+    /// 3. **Per-key cap.** One key holds at most 64 places.
+    ///
+    /// Each waiting statement a landing names, and whose voice is now proven,
+    /// has its steps run again (the same steps, the same presenter). A
+    /// statement no landed row names is never judged again, so a statement
+    /// that never proves costs nothing on unrelated puts.
+    ///
+    /// Every step is idempotent (keeping a disclosure, re-granting a cohort,
+    /// cutting and adopting bytes), so a second run is harmless. The queue is
+    /// memory only: a restart between a statement and its proof loses the
+    /// re-run; a host's boot sweep ([`Self::regrant_content`] with `None`)
+    /// and a re-fetch of the row's disclosures recover it.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn after_admission(
+        &self,
+        statement: &[u8],
+        presenter: crate::ask::disclosures::Presenter<'_>,
+        steps: Steps,
+    ) {
+        self.run_steps(statement, presenter, steps).await;
+        let directory = self.federation_directory();
+        // (a) a row statement whose voice is not proven yet waits. The proof
+        // is the loader's own, memoised: a statement the steps' `load_row`
+        // just proved is a memo hit. A statement that does not decode as a row
+        // is judged by the plain proof (a key record, say).
+        let own_proven = match crate::ask::rows::decode_statement(statement) {
+            Ok(decoded) => {
+                let proven = Self::voice_proven(directory.as_ref(), &decoded).await;
+                if let Ok(false) = proven {
+                    let a = Awaited {
+                        seq: 0,
+                        statement_id: decoded.statement_id,
+                        kid: Some(decoded.kid),
+                        statement: statement.to_vec(),
+                        presenter: OwnedPresenter::of(presenter),
+                        steps,
+                    };
+                    self.awaiting_proof
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .hold(a, false);
+                }
+                matches!(proven, Ok(true))
+            }
+            Err(_) => matches!(
+                crate::ask::admit::voice_is_proven(directory.as_ref(), statement).await,
+                Ok(true)
+            ),
+        };
+        // (b) a PROVEN row that proves a key: run what it unblocks.
+        if !own_proven {
+            return;
+        }
+        let landed = crate::ask::admit::keys_proved_by(statement);
+        if landed.is_empty() {
+            return;
+        }
+        let mut keys: std::collections::BTreeSet<[u8; 32]> = landed.into_iter().collect();
+        let mut pending = {
+            let mut q = self
+                .awaiting_proof
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if q.queue.is_empty() {
+                return;
+            }
+            q.take_matching(&keys)
+        };
+        loop {
+            let mut progressed = false;
+            let mut still = Vec::new();
+            for a in pending {
+                let proven = match crate::ask::rows::decode_statement(&a.statement) {
+                    Ok(decoded) => {
+                        matches!(
+                            Self::voice_proven(directory.as_ref(), &decoded).await,
+                            Ok(true)
+                        )
+                    }
+                    Err(_) => false,
+                };
+                if proven {
+                    self.run_steps(&a.statement, a.presenter.borrowed(), a.steps)
+                        .await;
+                    crate::ask::counters::bump(&crate::ask::counters::AWAITING_PROOF_RERUN);
+                    self.awaiting_proof
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .reruns += 1;
+                    keys.extend(crate::ask::admit::keys_proved_by(&a.statement));
+                    progressed = true;
+                } else {
+                    still.push(a);
+                }
+            }
+            pending = still;
+            if !progressed {
+                break;
+            }
+            let more = self
+                .awaiting_proof
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take_matching(&keys);
+            pending.extend(more);
+        }
+        if !pending.is_empty() {
+            let mut q = self
+                .awaiting_proof
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for a in pending {
+                q.hold(a, true);
+            }
+        }
+    }
+
+    /// Whether `voice` is proven, as the loader judges it (the memoised
+    /// proof of the store's generation).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn voice_proven(
+        directory: &dyn crate::federation::FederationDirectory,
+        voice: &crate::federation::edition2::door::AdmittedRow,
+    ) -> Result<bool, crate::federation::Error> {
+        let state = crate::ask::rows::proof_state(directory).await;
+        crate::ask::voice_gate::is_proven(directory, state.as_deref(), voice).await
+    }
+
+    /// The statements waiting for a proof now (a witness reads it).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn awaiting_proof_len(&self) -> usize {
+        self.awaiting_proof
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .queue
+            .len()
+    }
+
+    /// Statements this engine's queue has let go (a witness reads it).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn awaiting_proof_drops(&self) -> u64 {
+        self.awaiting_proof
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .dropped
+    }
+
+    /// Re-runs this engine has made on a proof landing (a witness reads it).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn awaiting_proof_reruns(&self) -> u64 {
+        self.awaiting_proof
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reruns
+    }
+
+    /// Lower the awaiting-proof queue's bounds (a witness; the defaults are
+    /// 1024 statements and 32 MiB).
+    #[doc(hidden)]
+    pub fn set_awaiting_proof_bounds(&self, max_entries: usize, max_bytes: usize) {
+        let mut q = self
+            .awaiting_proof
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.max_entries = max_entries;
+        q.max_bytes = max_bytes;
+        q.trim();
+    }
+
+    /// [`Self::after_admission`]'s steps, in their order: cut, adopt,
+    /// disclosures, grants.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn run_steps(
+        &self,
+        statement: &[u8],
+        presenter: crate::ask::disclosures::Presenter<'_>,
+        steps: Steps,
+    ) {
+        if steps.files {
+            self.cut_retracted_file_bytes(statement).await;
+            self.adopt_parked_file_bytes(statement).await;
+        }
+        if steps.disclosures {
+            self.after_admission_disclosures(statement, presenter).await;
+        }
+        if steps.grants {
+            self.after_admission_content_grants(statement).await;
+        }
     }
 
     /// v62.0.3 — the self/family content-grant cascade after an admission
@@ -6957,7 +7613,7 @@ impl Engine {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn emit_content_grants(&self, granted: &[crate::ask::content_grants::NewGrant]) {
         use crate::ask::content_grants::Cohort;
-        use crate::ask::produce::{key_grant, GrantAt, GrantAxis, GroupKind};
+        use crate::ask::produce::{key_grant_signed, GrantAt, GrantAxis, GroupKind};
         if granted.is_empty() {
             return;
         }
@@ -6970,6 +7626,22 @@ impl Engine {
         };
         let directory = self.federation_directory();
         let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+        // This node signs as a key of a voice (a device of a person) or as its
+        // own identity (an agent, a server node: no person names its key, and
+        // nothing is cited). A device's grant cites its OWN voice's roster
+        // heads, so the key's seating is in the row's causal past.
+        let signer_roster: Vec<crate::federation::edition2::names::RowId> =
+            match crate::ask::seats::person_of_key(directory.as_ref(), &pen.iss).await {
+                Ok(Some(person)) => {
+                    crate::ask::seats::devices_of(directory.as_ref(), &person, false)
+                        .await
+                        .ok()
+                        .and_then(|d| d.into_iter().find(|d| d.key == pen.iss))
+                        .map(|d| d.roster_heads)
+                        .unwrap_or_default()
+                }
+                _ => Vec::new(),
+            };
         for g in granted {
             let head = match &g.cohort {
                 Cohort::Person(_) => None,
@@ -6997,8 +7669,9 @@ impl Engine {
                 },
                 _ => GrantAt::SelfScope,
             };
-            let draft = match key_grant(
+            let draft = match key_grant_signed(
                 &pen,
+                &signer_roster,
                 &g.to.grant_to(),
                 &GrantAxis::Content {
                     at_rest_sha256: g.at_rest_sha256,
@@ -7979,6 +8652,32 @@ impl Engine {
             &binding.0,
             at_ms,
         )
+    }
+
+    /// v62.6.0 (CIRISPersist#1325) — **does any root grant held here confer
+    /// `wanted` (and `project`) on `key`, for this node?** The grant found by
+    /// the key ([`crate::ask::accord_root::key_confers`]); a build pipeline's
+    /// standing for a project asks
+    /// `"infra:attest:provenance:build_manifest"` with `Some(project)`.
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: a read failure, never a "no".
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn key_confers(
+        &self,
+        key: &str,
+        wanted: &str,
+        project: Option<&str>,
+    ) -> Result<crate::ask::accord_root::KeyConfers, crate::ask::root::RootError> {
+        let reader = self.node_root_reader().await?;
+        crate::ask::accord_root::key_confers(
+            self.federation_directory().as_ref(),
+            reader.as_ref(),
+            key,
+            wanted,
+            project,
+        )
+        .await
     }
 
     /// v62.0.3 — **does the root grant `grant_row_hex` confer `wanted` (and
@@ -9192,6 +9891,7 @@ mod shared_node_key_tests {
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
+            awaiting_proof: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         lazy.ensure_backend_node_key().await;

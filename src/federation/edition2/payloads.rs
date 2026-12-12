@@ -655,7 +655,11 @@ pub const FAMILIES: &[FamilyPayload] = &[
             m("run_kind", Ty::Tstr, R, "CC 3.1.5 (pre14): the run kind, REQUIRED at the top level: production | prod-personal | prod-managed | qa | battery | mock; derived at the seal from the components' signed data.run_kind"),
             m("manifest", Ty::Map, R, "trace_manifest:v1: schema, content_hash (sha256: + 64 lowercase hex over the trace blob's bytes as stored), byte_len, component_count; the trace itself is a blob named by evidence_refs, never inline"),
         ],
-        refs: &[],
+        refs: &[
+            RefRole { role: "head", presence: O, from: "the agent's live owner binding it signs under (CC 3.1.8.1); none for an agent with no owner" },
+            RefRole { role: "further_heads", presence: O, from: "the agent's other live bindings of the same owner" },
+            RefRole { role: "also:cites", presence: O, from: "the signer's occurrence row (rc24, CC 3.1.8.1): the build the agent ran is in the trace's causal past" },
+        ],
         voices: &[
             Voice { from: "signature (Ed25519) and signature_ml_dsa_65 bound over the trace's canonical bytes", becomes: "the agent's statement over the manifest" },
         ],

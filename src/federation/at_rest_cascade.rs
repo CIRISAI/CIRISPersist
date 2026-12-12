@@ -231,19 +231,43 @@ pub fn content_master_key(create_seed_if_absent: bool) -> ContentMasterSource {
 /// Only the HARDWARE arm is cached: a software master lives in the database
 /// row and is read there.
 pub async fn hardware_content_master_cached() -> Option<[u8; 32]> {
+    hardware_content_master_cached_or_reason().await.ok()
+}
+
+/// v62.6.1 (CIRISPersist#1329) — [`hardware_content_master_cached`] with the
+/// reason the derivation failed, where it failed: not hardware-backed, the
+/// seed absent, or the seed present and not deriving. The cached path used
+/// to map every failure to `None`, so a refusal could not say which.
+pub async fn hardware_content_master_cached_or_reason() -> Result<[u8; 32], String> {
     static CACHE: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
     if let Some(v) = CACHE.get() {
-        return Some(*v);
+        return Ok(*v);
     }
     // Re-derivation of a master in use: NEVER mint a seed (§11.7).
     let derived = crate::host::rt::try_dispatch_blocking(|| match content_master_key(false) {
-        ContentMasterSource::Hardware { key, .. } => Some(*key),
-        ContentMasterSource::SoftwareFallback { .. } => None,
+        ContentMasterSource::Hardware { key, .. } => Ok(*key),
+        ContentMasterSource::SoftwareFallback { reason } => Err(reason),
     })
     .await
-    .ok()
-    .flatten();
-    remember_only_success(&CACHE, derived)
+    .map_err(|e| format!("the derivation did not finish: {e}"))
+    .and_then(|r| r);
+    match derived {
+        Ok(key) => remember_only_success(&CACHE, Some(key)).ok_or_else(String::new),
+        Err(reason) => Err(reason),
+    }
+}
+
+/// v62.6.1 (CIRISPersist#1329) — where the hardware-sealed seed is looked
+/// for: `$CIRIS_DATA_DIR/keyring`, resolved, or that the variable is unset.
+fn keyring_dir_note() -> String {
+    match std::env::var("CIRIS_DATA_DIR") {
+        Ok(d) if !d.is_empty() => {
+            let dir = std::path::PathBuf::from(d).join("keyring");
+            let shown = std::fs::canonicalize(&dir).unwrap_or(dir);
+            format!("looked in the keyring directory {}", shown.display())
+        }
+        _ => "CIRIS_DATA_DIR is not set, so no keyring directory was looked in".to_owned(),
+    }
 }
 
 /// §11.8 / I29 — **the cache remembers only success.** A transient TPM or
@@ -270,14 +294,16 @@ pub async fn resolve_persisted_content_master_cached(
     stored_b64: Option<&str>,
 ) -> Result<[u8; 32], AtRestError> {
     if key_kind == "hardware" {
-        return hardware_content_master_cached().await.ok_or_else(|| {
-            AtRestError::Crypto(
-                "content master is recorded hardware-rooted but the hardware-sealed seed \
-                 cannot be reached on this host — refusing to re-mint over a corpus sealed \
-                 under it (BLOB_ENCRYPTION_AT_REST.md §11.7)"
-                    .to_owned(),
-            )
-        });
+        return hardware_content_master_cached_or_reason()
+            .await
+            .map_err(|reason| {
+                AtRestError::Crypto(format!(
+                    "content master is recorded hardware-rooted but the hardware-sealed seed \
+                     cannot be reached on this host ({reason}; {}) — refusing to re-mint over a \
+                     corpus sealed under it (BLOB_ENCRYPTION_AT_REST.md §11.7)",
+                    keyring_dir_note()
+                ))
+            });
     }
     resolve_persisted_content_master(key_kind, stored_b64)
 }
@@ -326,9 +352,10 @@ pub fn resolve_persisted_content_master(
             ContentMasterSource::Hardware { key, .. } => Ok(*key),
             ContentMasterSource::SoftwareFallback { reason } => Err(AtRestError::Crypto(format!(
                 "content master is recorded hardware-rooted but the hardware-sealed seed \
-                 is unreachable ({reason}); everything sealed under it — including the \
+                 is unreachable ({reason}; {}); everything sealed under it — including the \
                  content-KEM private halves — cannot be decrypted without it. Refusing to \
-                 mint a replacement, which would report success over an unreadable corpus"
+                 mint a replacement, which would report success over an unreadable corpus",
+                keyring_dir_note()
             ))),
         },
         ("software", None) => Err(AtRestError::Crypto(
@@ -1169,65 +1196,40 @@ pub mod orchestrate {
         ))
     }
 
-    /// The decrypt half of [`read_for_viewer`], for a caller that has ALREADY
-    /// authorized the viewer and parsed the envelope (the §11.3 read door).
-    /// Recovers the DEK through persist's self-retention row.
-    ///
-    /// #848 (§13, §17) — the DEK comes from persist's self-retention grant
-    /// where THIS node sealed the blob, and from the VIEWER's own grant —
-    /// opened with this node's content-KEM private halves — where a peer
-    /// did (the owner's other device, I65). The caller authorized the viewer
-    /// on the row already; the viewer's grant is the material, not the
-    /// decision.
-    pub async fn read_for_viewer_sealed<B>(
+    /// The viewer's grant on `at_rest_sha256`, where its slot is FILLED: it
+    /// names the concluding grant row it came from, was written by this
+    /// node's own walk, or a concluding row of the same wrap is held (the
+    /// lazy confirm of [`crate::ask::content_grants::sealed_slot`]). A wrap
+    /// no concluding row stands behind (one a node projected before the
+    /// signer was read) authorizes nothing.
+    async fn filled_viewer_grant<B>(
         backend: &B,
         at_rest_sha256: &[u8; 32],
         viewer_key_id: &str,
-        envelope: &AtRestEnvelope,
-        aad: Option<&[u8]>,
-    ) -> Result<Vec<u8>, BlobError>
+    ) -> Result<Option<(String, String)>, BlobError>
     where
-        B: BlobStorage + Sync,
+        B: BlobStorage + crate::federation::FederationDirectory + Sync,
     {
-        let dek = recover_blob_dek_for_viewer(backend, at_rest_sha256, viewer_key_id).await?;
-        open(&dek, envelope, aad).map_err(super::open_err(at_rest_sha256, map_at_rest_err))
-    }
-
-    /// #848 — recover a self/family blob's DEK: the self-retention row if
-    /// this node sealed it, else the viewer's own wrap under this node's
-    /// content-KEM identity (a peer sealed it and the grant arrived by
-    /// `KeyGrant`). Authorization is the caller's.
-    pub(crate) async fn recover_blob_dek_for_viewer<B>(
-        backend: &B,
-        at_rest_sha256: &[u8; 32],
-        viewer_key_id: &str,
-    ) -> Result<[u8; DEK_LEN], BlobError>
-    where
-        B: BlobStorage + Sync,
-    {
-        if let Some((_alg, wrapped)) = backend
-            .get_at_rest_grant(at_rest_sha256, PERSIST_SELF_RECIPIENT)
-            .await?
-        {
-            let content_master = backend.load_or_init_content_master().await?;
-            return unwrap_dek_for_persist(&content_master, &wrapped).map_err(map_at_rest_err);
+        let held = backend
+            .get_at_rest_grant_row(at_rest_sha256, viewer_key_id)
+            .await?;
+        if let Some((alg, wrapped, row)) = held {
+            if row.is_some() || viewer_key_id == PERSIST_SELF_RECIPIENT {
+                return Ok(Some((alg, wrapped)));
+            }
+        } else if viewer_key_id == PERSIST_SELF_RECIPIENT {
+            return Ok(None);
         }
-        let Some((_alg, wrapped)) = backend
-            .get_at_rest_grant(at_rest_sha256, viewer_key_id)
-            .await?
-        else {
-            return Err(BlobError::NotGranted {
-                sha256_hex: hex::encode(at_rest_sha256),
-                viewer_key_id: viewer_key_id.to_owned(),
-            });
-        };
-        let private = backend.load_content_kem_private_halves().await?;
-        unwrap_dek_v2_json(&private, &wrapped).map_err(|e| {
-            BlobError::Backend(format!(
-                "at-rest blob {}: no persist self-retention grant, and the wrap addressed to                  {viewer_key_id:?} does not open with this node's content-KEM identity — that                  occurrence's private half lives on another device ({e})",
-                hex::encode(at_rest_sha256)
-            ))
-        })
+        // A NULL slot is confirmed, and no slot at all projects a grant that
+        // concluded once its sealing row landed ([`sealed_slot`]).
+        let viewer = viewer_key_id.to_owned();
+        let voice = crate::ask::seats::person_of_key(backend, &viewer)
+            .await
+            .map_err(|e| BlobError::Backend(format!("viewer grant: {e}")))?
+            .unwrap_or(viewer);
+        crate::ask::content_grants::sealed_slot(backend, &voice, at_rest_sha256, viewer_key_id)
+            .await
+            .map_err(|e| BlobError::Backend(format!("viewer grant: {e}")))
     }
 
     /// The default-tier read: recover the plaintext blob body for a
@@ -1237,23 +1239,22 @@ pub mod orchestrate {
     /// - [`BlobError::NotHeld`] if the at-rest bytes are absent.
     /// - [`BlobError::NotGranted`] if the viewer holds no grant (a
     ///   non-recipient, a revoked recipient, or a recipient that was
-    ///   fail-secure excluded at write time).
+    ///   fail-secure excluded at write time), or a slot no concluding grant
+    ///   row stands behind.
     pub async fn read_for_viewer<B>(
         backend: &B,
         at_rest_sha256: &[u8; 32],
         viewer_key_id: &str,
     ) -> Result<Vec<u8>, BlobError>
     where
-        B: BlobStorage + Sync,
+        B: BlobStorage + crate::federation::FederationDirectory + Sync,
     {
         // 1. The viewer's grant must exist (fail-secure gate). The
         //    grant's wrapped DEK shape is irrelevant to the default tier
         //    (persist decrypts via its own self-retention row); the
         //    viewer grant is the *authorization* predicate. A viewer with
         //    no grant is NotGranted even if the bytes are present.
-        let viewer_grant = backend
-            .get_at_rest_grant(at_rest_sha256, viewer_key_id)
-            .await?;
+        let viewer_grant = filled_viewer_grant(backend, at_rest_sha256, viewer_key_id).await?;
         if viewer_grant.is_none() {
             return Err(BlobError::NotGranted {
                 sha256_hex: hex::encode(at_rest_sha256),

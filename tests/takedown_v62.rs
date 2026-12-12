@@ -190,9 +190,23 @@ fn sqlite_nodes() -> NodeMaker {
     })
 }
 
+/// Whether the running scenario's nodes are the files under [`HOME`]. The
+/// two backends' tests share one process under `cargo test`, and `HOME`
+/// outlives the SQLite one: without this the Postgres scenario scanned the
+/// files the SQLite scenario left behind (its last step holds the small file
+/// again), and read its own erasure as failed.
+static ON_FILES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn on_files() -> bool {
+    ON_FILES.load(Ordering::SeqCst)
+}
+
 /// The files of node `seed` (its store, -wal, -shm) that hold `mark`; empty
 /// off SQLite.
 fn on_disk(seed: u8, mark: &[u8]) -> Vec<String> {
+    if !on_files() {
+        return Vec::new();
+    }
     let Some(home) = HOME.get() else {
         return Vec::new();
     };
@@ -519,7 +533,7 @@ async fn scenario(nodes: NodeMaker) {
     // is a file: nothing of them in the database, its -wal or its -shm.
     let big_mark = &big[..33];
     assert!(
-        HOME.get().is_none() || !on_disk(0xD2, big_mark).is_empty(),
+        !on_files() || !on_disk(0xD2, big_mark).is_empty(),
         "the scan is live: node2 still holds the bytes it was not asked to finalize"
     );
     assert_eq!(on_disk(0xD1, big_mark), Vec::<String>::new());
@@ -537,7 +551,7 @@ async fn scenario(nodes: NodeMaker) {
         .expect("still read");
     assert!(r.in_force, "the notice stays readable after finalize");
     assert!(
-        HOME.get().is_none() || !on_disk(0xD1, &small).is_empty(),
+        !on_files() || !on_disk(0xD1, &small).is_empty(),
         "the scan is live: the small file's bytes are on disk before its finalize"
     );
     let f = node
@@ -677,6 +691,7 @@ async fn scenario(nodes: NodeMaker) {
 #[tokio::test(flavor = "multi_thread")]
 async fn takedown_on_sqlite() {
     let _g = SERIAL.lock().await;
+    ON_FILES.store(true, Ordering::SeqCst);
     scenario(sqlite_nodes()).await;
 }
 
@@ -688,6 +703,7 @@ async fn takedown_on_postgres() {
         return;
     };
     let _g = SERIAL.lock().await;
+    ON_FILES.store(false, Ordering::SeqCst);
     let (admin, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
         .await
         .expect("connect to the base test database");

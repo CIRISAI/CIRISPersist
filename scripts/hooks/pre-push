@@ -47,6 +47,16 @@ if [ -f "$CI_ENV" ] && [ -f scripts/ci_feature_matrix.py ]; then
     HOOK_FEATURES="$(ci_feature_csv core)"
     export RUSTFLAGS="$HOOK_RUSTFLAGS"
     HOOK_CMD=(cargo nextest run --features "$HOOK_FEATURES" --lib)
+    # GRACE (Server, 2026-12-08): the lib tests compile and run on the
+    # shared box, so they run as a grace job, kind `persist-pre-push`, unless
+    # the push already runs inside one (`GRACE_SCHED_JOB`). Only the cargo
+    # step is wrapped: the hook reads the pushed refs from stdin. The peak
+    # is a first declaration; grace learns the real one from its runs.
+    GRACE_SCHED="${GRACE_SCHED:-$HOME/.local/bin/grace-sched}"
+    if [ -z "${GRACE_SCHED_JOB:-}" ] && [ -x "$GRACE_SCHED" ]; then
+        HOOK_CMD=("$GRACE_SCHED" run --owner persist --kind persist-pre-push \
+            --peak 6 --cap 10 --priority critical -- "${HOOK_CMD[@]}")
+    fi
 fi
 
 if [ "${CIRIS_HOOK_FINGERPRINT_ONLY:-0}" = "1" ]; then

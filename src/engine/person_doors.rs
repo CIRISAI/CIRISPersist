@@ -1,5 +1,6 @@
 //! v62.0.3 — **two reads about one person**, for Edge: the Engine's verbs
-//! over [`crate::ask::person`], run on the Engine's one backend.
+//! over [`crate::ask::person`], run on the Engine's one backend; v62.5.0 adds
+//! whether a node's address may be shown to a peer.
 
 use super::{BackendDispatch, Engine};
 use crate::ask::person::{self, PersonDirectory, PersonError, PersonPage};
@@ -53,5 +54,116 @@ impl Engine {
     /// [`PersonError`].
     pub async fn person_directory(&self, identity: &Key) -> Result<PersonDirectory, PersonError> {
         on_backend!(self, b => person::person_directory(b, identity).await)
+    }
+
+    /// v62.7.0 — **what `person` owes, and what the caller's own `voices`
+    /// owe as inviters**, from the rows held
+    /// ([`crate::ask::owed::owed_by`]): one list for every kind of state a
+    /// later device or contact must be brought.
+    ///
+    /// # Errors
+    /// [`PersonError`].
+    pub async fn owed_by(
+        &self,
+        person: &Key,
+        voices: &[Key],
+    ) -> Result<crate::ask::owed::OwedReading, PersonError> {
+        on_backend!(self, b => crate::ask::owed::owed_by(b, person, voices).await)
+    }
+
+    /// (CIRISPersist#1331) — **how a room invitation stands** over
+    /// the rows held: open, accepted, declined, contested, withdrawn or
+    /// expired, with the rows it rests on ([`crate::ask::replies`]).
+    ///
+    /// # Errors
+    /// [`PersonError`].
+    pub async fn proposal_reading(
+        &self,
+        proposal: &RowId,
+    ) -> Result<crate::ask::replies::ProposalReading, PersonError> {
+        on_backend!(self, b => crate::ask::replies::proposal_reading(b, proposal).await)
+    }
+
+    /// **draft a widening** after the signer's duty: refused with
+    /// `membership_declined` / `membership_reply_conflict` while this node
+    /// holds an unwithdrawn decline by the invitee to the proposal the cited
+    /// acceptance answers, or both replies.
+    ///
+    /// # Errors
+    /// [`crate::ask::replies::WideningError`].
+    pub async fn widening_draft(
+        &self,
+        pen: &crate::ask::produce::Pen,
+        change: &crate::ask::produce::Change<'_>,
+        acceptance: &RowId,
+        role: Option<&str>,
+        joined_at_ms: u64,
+    ) -> Result<crate::federation::edition2::emit::Draft, crate::ask::replies::WideningError> {
+        on_backend!(self, b => crate::ask::replies::draft_widening(
+            b, pen, change, acceptance, role, joined_at_ms
+        ).await)
+    }
+
+    /// **cosign a widening** (the further voice over `statement`)
+    /// after the same duty.
+    ///
+    /// # Errors
+    /// [`crate::ask::replies::WideningError`].
+    pub async fn widening_cosign(
+        &self,
+        pen: &crate::ask::produce::Pen,
+        statement: &[u8],
+    ) -> Result<crate::federation::edition2::emit::Draft, crate::ask::replies::WideningError> {
+        on_backend!(self, b => crate::ask::replies::cosign_widening(b, pen, statement).await)
+    }
+
+    /// **Does `node` answer for `key`, as this store can say?** See
+    /// [`crate::ask::person::node_answers_for`] (v62.6.0).
+    ///
+    /// # Errors
+    /// [`PersonError`].
+    pub async fn node_answers_for(
+        &self,
+        node: &Key,
+        key: &Key,
+    ) -> Result<person::NodeAnswersFor, PersonError> {
+        on_backend!(self, b => person::node_answers_for(b, node, key).await)
+    }
+
+    /// **May `me`'s address be shown to `peer`** (the gate on a direct
+    /// link)? `Yes` where `peer` is a node of `me`'s own person, or `me`'s
+    /// person addressed a live owner binding to `peer`, or a route row of
+    /// `me` names an audience `peer` is in; a public route does not count.
+    /// See [`crate::ask::reads::may_show_address`] (v62.5.2).
+    ///
+    /// # Errors
+    /// [`crate::ask::reads::ShowError`].
+    pub async fn may_show_address(
+        &self,
+        me: &Key,
+        peer: &Key,
+    ) -> Result<crate::ask::audience::MayReceive, crate::ask::reads::ShowError> {
+        on_backend!(self, b => {
+            let ctx = crate::ask::audience::AudienceContext::load(b).await?;
+            crate::ask::reads::may_show_address(b, &ctx, me, peer).await
+        })
+    }
+
+    /// **May `me`'s ROUTE rows be shown to `peer`?** `Yes` where `peer` may
+    /// receive one of `me`'s standing route rows (CC 5.4.6), over a fresh
+    /// audience context; see [`crate::ask::reads::may_show_route`]. Not the
+    /// gate on a direct link: [`Self::may_show_address`] is.
+    ///
+    /// # Errors
+    /// [`crate::ask::reads::ShowError`].
+    pub async fn may_show_route(
+        &self,
+        me: &Key,
+        peer: &Key,
+    ) -> Result<crate::ask::audience::MayReceive, crate::ask::reads::ShowError> {
+        on_backend!(self, b => {
+            let ctx = crate::ask::audience::AudienceContext::load(b).await?;
+            crate::ask::reads::may_show_route(b, &ctx, me, peer).await
+        })
     }
 }

@@ -857,24 +857,33 @@ async fn vote_of<D>(dir: &D, room: &GroupId32, proposal: &RowId) -> Result<VoteR
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let fam_ballot = family_id("ballot:moderation_action");
     let mut seed = vec![*proposal];
     let fam_window = family_id("window:{state}");
-    let ballots: Vec<RowId> = scan
-        .naming(proposal)
-        .into_iter()
-        .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_ballot))
-        .collect();
-    // the window's own steps (a receipt, a landing) name the proposal too
-    seed.extend(
+    // v62.8.0: rows found by the naming index are no voice while no held
+    // statement of them is proven: they are left out of the reading, never a
+    // wait. The `proposal` the caller asked about stays as asked.
+    let ballots: Vec<RowId> = rows::drop_unproven(
+        dir,
         scan.naming(proposal)
             .into_iter()
-            .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_window)),
+            .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_ballot)),
+    )
+    .await?;
+    // the window's own steps (a receipt, a landing) name the proposal too
+    seed.extend(
+        rows::drop_unproven(
+            dir,
+            scan.naming(proposal)
+                .into_iter()
+                .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_window)),
+        )
+        .await?,
     );
     for b in &ballots {
         // a ballot's withdrawal names it
-        seed.extend(scan.naming(b));
+        seed.extend(rows::drop_unproven(dir, scan.naming(b)).await?);
     }
     seed.extend(ballots.iter().copied());
     let cr = seats::concluded_room_with(dir, room, seed).await?;
@@ -1211,18 +1220,21 @@ pub async fn content_class_flags<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let fam = family_id(P_CONTENT_CLASS);
-    let flag_ids: Vec<RowId> = scan
-        .naming(item)
-        .into_iter()
-        .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam))
-        .collect();
+    // v62.8.0: found by the naming index, so an unproven row is left out.
+    let flag_ids: Vec<RowId> = rows::drop_unproven(
+        dir,
+        scan.naming(item)
+            .into_iter()
+            .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam)),
+    )
+    .await?;
     // Rows that answer a flag: retractions (`refs.target`) and
     // reconsiderations naming it.
     let mut answer_ids: Vec<RowId> = Vec::new();
     for f in &flag_ids {
-        answer_ids.extend(scan.naming(f));
+        answer_ids.extend(rows::drop_unproven(dir, scan.naming(f)).await?);
     }
     // The item is in each flag's past; it is not seeded itself, so an item
     // no flag names asks nothing it does not hold.
@@ -1440,13 +1452,15 @@ pub async fn act_standing<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let fam_obj = family_id(P_OBJECTION);
-    let objection_ids: Vec<RowId> = scan
-        .naming(act)
-        .into_iter()
-        .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_obj))
-        .collect();
+    let objection_ids: Vec<RowId> = rows::drop_unproven(
+        dir,
+        scan.naming(act)
+            .into_iter()
+            .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_obj)),
+    )
+    .await?;
     let mut seed = vec![*act];
     seed.extend(objection_ids.iter().copied());
     let cr = seats::concluded_room_with(dir, room, seed).await?;
@@ -1616,17 +1630,19 @@ where
     if act_standing(dir, room, act, now_ms).await?.standing != Standing::Lifted {
         return Ok(None);
     }
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let fam_consent = family_id(crate::present::moderation::P_VIEW_CONSENT);
-    let consents: Vec<RowId> = scan
-        .naming(item)
-        .into_iter()
-        .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_consent))
-        .collect();
+    let consents: Vec<RowId> = rows::drop_unproven(
+        dir,
+        scan.naming(item)
+            .into_iter()
+            .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_consent)),
+    )
+    .await?;
     let mut seed = vec![*item];
     seed.extend(consents.iter().copied());
     for c in &consents {
-        seed.extend(scan.naming(c));
+        seed.extend(rows::drop_unproven(dir, scan.naming(c)).await?);
     }
     let cr = seats::concluded_room_with(dir, room, seed).await?;
     let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
@@ -1807,17 +1823,17 @@ pub async fn members_window_step<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let fam_ballot = family_id("ballot:moderation_action");
     let fam_window = family_id("window:{state}");
     let mut seed = vec![*proposal];
-    for i in scan.naming(proposal) {
+    for i in rows::drop_unproven(dir, scan.naming(proposal)).await? {
         let Some(r) = scan.rows.get(&i) else { continue };
         if r.family == fam_window {
             seed.push(i);
         } else if r.family == fam_ballot {
             seed.push(i);
-            seed.extend(scan.naming(&i));
+            seed.extend(rows::drop_unproven(dir, scan.naming(&i)).await?);
         }
     }
     let cr = seats::concluded_room_with(dir, room, seed).await?;

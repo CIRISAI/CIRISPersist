@@ -116,13 +116,20 @@ fn revoke(for_key: Option<&str>, at: u64) -> Row<'_> {
 /// are the substrate's `Engine::consent_refs` over the store, unless `prev` is
 /// forced.
 async fn state(w: &World, by: &Person, r: &Row<'_>) -> Vec<u8> {
+    state_with_head(w, by, r, None).await
+}
+
+/// [`state`], naming `head` as the owner binding when the store cannot say
+/// (a device whose key record is deliberately not held resolves to no person,
+/// so the substrate has no head to offer it).
+async fn state_with_head(w: &World, by: &Person, r: &Row<'_>, forced: Option<RowId>) -> Vec<u8> {
     let series = r.for_key.map_or_else(|| by.pen.iss.clone(), str::to_owned);
     let refs =
         w.k.engine
             .consent_refs(&by.pen.iss, &series)
             .await
             .expect("the refs");
-    let head = refs.head.map(|h| h.0);
+    let head = forced.or(refs.head).map(|h| h.0);
     let voice = refs.voice.map(|h| h.0);
     let (prev, cites): (Option<[u8; 32]>, Vec<[u8; 32]>) = match r.prev {
         Some(p) => (Some(p.0), Vec::new()),
@@ -171,7 +178,9 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64, conclu
     let rec = key_record(&KeyRecord {
         key: &dev.key,
         identity_types: &["user"],
-        asserted_at_ms: 1_000,
+        // Before the occurrence that binds it (`at_ms`, 600 in every case):
+        // a key speaks from its record's instant.
+        asserted_at_ms: 550,
         valid_until_ms: None,
         evidence: None,
         room: None,
@@ -589,11 +598,15 @@ async fn evicted_revoke_blocks(dsn: &str) {
 /// l'2. A key whose add never concluded counts for no one as a grantor.
 async fn unresolved(dsn: &str) {
     {
-        let (w, _) = world(dsn).await;
+        let (w, bind) = world(dsn).await;
         let e = &w.k.engine;
         let k = &w.k.pen.iss;
         add_device(e, &w.w, &w.d, 600, false).await;
-        put(e, &state(&w, &w.d, &grant("analyze", Some(k), 1000)).await).await;
+        put(
+            e,
+            &state_with_head(&w, &w.d, &grant("analyze", Some(k), 1000), Some(bind)).await,
+        )
+        .await;
         let a = ask(e, &w.scorer, k, None, None).await;
         assert_ne!(a.stance, ConsentState::Granted, "l'2: an unresolved grant");
         assert_eq!(a.stance, ConsentState::Unspecified);
@@ -912,3 +925,115 @@ async fn rulings(dsn: &str) {
 }
 
 both!(consent_rulings_r2_r3, rulings);
+
+// ---- v62.8: a stranger's one-voice binding of K on the consent plane ----
+
+/// A stranger `s` (its key record HELD) writes an owner binding whose `sub` is
+/// `k`, in its own voice only; with `node_voice` only K's voice of it is stored
+/// (K's proven voice, the owner's lacking).
+async fn stranger_binding(store: &Engine, s: &Person, k: &Person, node_voice: bool) -> RowId {
+    let bd = owner_binding(
+        &s.pen,
+        &k.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        520,
+    )
+    .expect("binding");
+    let by_s = s.engine.sign_draft(&bd).await.expect("sign");
+    if node_voice {
+        // K's voice alone: the stranger's own statement is NOT stored.
+        let by_k = k
+            .engine
+            .sign_draft(&further_voice(&by_s, &k.pen).expect("voice"))
+            .await
+            .expect("sign");
+        return put(store, &by_k).await;
+    }
+    put(store, &by_s).await
+}
+
+async fn held_stranger(dsn: &str, w: &World) -> Person {
+    let s = person(dsn, "user").await;
+    put(&w.k.engine, &s.record).await;
+    s
+}
+
+fn answer(a: &CapacityConsent) -> (ConsentState, Vec<RowId>) {
+    (a.stance, ids(a))
+}
+
+/// w1: K has a concluded owner binding and a real grant; a held stranger's
+/// one-voice binding of K changes nothing.
+async fn stranger_beside_concluded(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    let g = put(e, &state(&w, &w.k, &grant("analyze", None, 1000)).await).await;
+    let before = ask(e, &w.scorer, k, None, Some(10_000)).await;
+    assert_eq!(before.stance, ConsentState::Granted);
+    assert!(ids(&before).contains(&g));
+    let s = held_stranger(dsn, &w).await;
+    stranger_binding(e, &s, &w.k, false).await;
+    let after = ask(e, &w.scorer, k, None, Some(10_000)).await;
+    assert_eq!(
+        answer(&before),
+        answer(&after),
+        "w1: the stranger moves nothing"
+    );
+}
+
+/// w2: K has NO concluded binding: the half-voiced one still waits (#1327).
+async fn stranger_with_no_concluded(dsn: &str) {
+    let k = person(dsn, "node").await;
+    let w = World {
+        k,
+        w: person(dsn, "user").await,
+        d: person(dsn, "user").await,
+        x: person(dsn, "node").await,
+        scorer: person(dsn, "user").await.pen.iss.clone(),
+    };
+    let e = &w.k.engine;
+    put(e, &w.k.record).await;
+    put(e, &state(&w, &w.k, &grant("analyze", None, 1000)).await).await;
+    let s = held_stranger(dsn, &w).await;
+    stranger_binding(e, &s, &w.k, false).await;
+    let r = capacity_consent(
+        e.federation_directory().as_ref(),
+        &w.scorer,
+        &w.k.pen.iss,
+        None,
+        Some(10_000),
+    )
+    .await;
+    assert!(
+        matches!(r, Err(AskError::Waiting { .. })),
+        "w2: no binding concludes, the half-voiced one waits: {r:?}"
+    );
+}
+
+/// w3: a binding carrying K's own proven voice and lacking the owner's still
+/// waits, a concluded binding beside it notwithstanding.
+async fn nodes_voice_without_owner_waits(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    put(e, &state(&w, &w.k, &grant("analyze", None, 1000)).await).await;
+    let s = held_stranger(dsn, &w).await;
+    stranger_binding(e, &s, &w.k, true).await;
+    let r = capacity_consent(
+        e.federation_directory().as_ref(),
+        &w.scorer,
+        &w.k.pen.iss,
+        None,
+        Some(10_000),
+    )
+    .await;
+    assert!(
+        matches!(r, Err(AskError::Waiting { .. })),
+        "w3: the node has spoken: {r:?}"
+    );
+}
+
+both!(stranger_binding_w1, stranger_beside_concluded);
+both!(stranger_binding_w2, stranger_with_no_concluded);
+both!(stranger_binding_w3, nodes_voice_without_owner_waits);

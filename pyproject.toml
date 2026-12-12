@@ -96,8 +96,9 @@ classifiers = [
 # placement rule (`cohort_scope` required), so no older Verify pairs with it.
 # v62.0.4 — floor moves to v23.13.0 in lockstep with the Rust pins (its
 # root count is Kernel 0.6.13's, as persist's is).
+# v62.8.0 — floor moves to v23.16.0 in lockstep with the Rust pins (tag `v23.16.0`).
 dependencies = [
-    "ciris-verify>=23.15.0,<24",
+    "ciris-verify>=23.16.0,<24",
 ]
 dynamic = ["version"]
 

@@ -73,6 +73,7 @@ pub mod group_serve;
 pub mod halt;
 // v62.0.0 (HEAD-1; CC 2.4.1.1) — the head rule: which head a row names.
 pub mod head_rule;
+pub mod index_reads;
 pub mod ingest;
 pub mod liveness;
 pub mod names;

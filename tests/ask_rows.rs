@@ -252,157 +252,172 @@ async fn agree(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_row_loads_with_its_voices() {
-    let mut seen_named: BTreeSet<String> = BTreeSet::new();
-    for (case, stmts) in cases() {
-        let eng = engine().await;
-        let d = eng.federation_directory();
-        let rows = store(d.as_ref(), &stmts, &BTreeSet::new()).await;
-        let mut voices: BTreeMap<RowId, usize> = BTreeMap::new();
-        let mut family: BTreeMap<RowId, String> = BTreeMap::new();
-        for a in rows.iter().flatten() {
-            *voices.entry(a.row_id).or_default() += 1;
-            family.insert(a.row_id, a.family.clone());
-        }
-        let ids: Vec<RowId> = voices.keys().copied().collect();
-        let named = twice_by_author(&rows);
-        let loaded = load_rows(d.as_ref(), &ids).await.expect("load_rows");
-        assert_eq!(loaded.len(), ids.len(), "{case}");
-        for (id, l) in loaded {
-            match l {
-                Loaded::Row(p) => {
-                    assert_eq!(p.id, id, "{case}");
-                    assert_eq!(p.voices.len(), voices[&id], "{case}: voice count");
-                    let mine: Vec<&AdmittedRow> =
-                        rows.iter().flatten().filter(|a| a.row_id == id).collect();
-                    if named.contains(&id) {
-                        seen_named.insert(short(&id));
-                        // Signer: least statement id among iss == author.
-                        let author = mine[0].author.clone().expect("authored");
-                        let least = mine
-                            .iter()
-                            .filter(|a| a.iss == author)
-                            .min_by_key(|a| a.statement_id)
-                            .expect("an author statement");
-                        assert_eq!(p.signer, identity_ref(&least.kid), "{case}: signer");
-                        assert_eq!(p.voices[0].statement_id, least.statement_id, "{case}");
-                        for m in &mine {
-                            assert!(
-                                p.voices.iter().any(|v| v.statement_id == m.statement_id),
-                                "{case}: every other statement is a cosigner"
-                            );
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let mut seen_named: BTreeSet<String> = BTreeSet::new();
+        for (case, stmts) in cases() {
+            let eng = engine().await;
+            let d = eng.federation_directory();
+            let rows = store(d.as_ref(), &stmts, &BTreeSet::new()).await;
+            let mut voices: BTreeMap<RowId, usize> = BTreeMap::new();
+            let mut family: BTreeMap<RowId, String> = BTreeMap::new();
+            for a in rows.iter().flatten() {
+                *voices.entry(a.row_id).or_default() += 1;
+                family.insert(a.row_id, a.family.clone());
+            }
+            let ids: Vec<RowId> = voices.keys().copied().collect();
+            let named = twice_by_author(&rows);
+            let loaded = load_rows(d.as_ref(), &ids).await.expect("load_rows");
+            assert_eq!(loaded.len(), ids.len(), "{case}");
+            for (id, l) in loaded {
+                match l {
+                    Loaded::Row(p) => {
+                        assert_eq!(p.id, id, "{case}");
+                        assert_eq!(p.voices.len(), voices[&id], "{case}: voice count");
+                        let mine: Vec<&AdmittedRow> =
+                            rows.iter().flatten().filter(|a| a.row_id == id).collect();
+                        if named.contains(&id) {
+                            seen_named.insert(short(&id));
+                            // Signer: least statement id among iss == author.
+                            let author = mine[0].author.clone().expect("authored");
+                            let least = mine
+                                .iter()
+                                .filter(|a| a.iss == author)
+                                .min_by_key(|a| a.statement_id)
+                                .expect("an author statement");
+                            assert_eq!(p.signer, identity_ref(&least.kid), "{case}: signer");
+                            assert_eq!(p.voices[0].statement_id, least.statement_id, "{case}");
+                            for m in &mine {
+                                assert!(
+                                    p.voices.iter().any(|v| v.statement_id == m.statement_id),
+                                    "{case}: every other statement is a cosigner"
+                                );
+                            }
                         }
                     }
-                }
-                Loaded::NotPresentable {
-                    error, statements, ..
-                } => {
-                    assert_eq!(statements.len(), voices[&id], "{case}: statements held");
-                    assert!(
-                        family[&id].starts_with("ownership:") && error == PresentError::Incomplete,
-                        "{case}: only an incomplete owner binding may be unpresentable, \
+                    Loaded::NotPresentable {
+                        error, statements, ..
+                    } => {
+                        assert_eq!(statements.len(), voices[&id], "{case}: statements held");
+                        assert!(
+                            family[&id].starts_with("ownership:")
+                                && error == PresentError::Incomplete,
+                            "{case}: only an incomplete owner binding may be unpresentable, \
                          got {error:?} for {id:?}"
-                    );
+                        );
+                    }
+                    other => panic!("{case}: {other:?}"),
                 }
-                other => panic!("{case}: {other:?}"),
             }
-        }
-        // The per-voice first-held instants are unknown on a multi-voice row.
-        for (id, l) in load_rows(d.as_ref(), &ids).await.expect("load_rows") {
-            if let Loaded::Row(p) = l {
-                assert_eq!(first_held_known(&p), voices[&id] == 1, "{case}");
+            // The per-voice first-held instants are unknown on a multi-voice row.
+            for (id, l) in load_rows(d.as_ref(), &ids).await.expect("load_rows") {
+                if let Loaded::Row(p) = l {
+                    assert_eq!(first_held_known(&p), voices[&id] == 1, "{case}");
+                }
             }
+            // A row id nothing holds is Absent, never an error.
+            assert!(matches!(
+                load_row(d.as_ref(), &RowId([0xEE; 32]))
+                    .await
+                    .expect("load"),
+                Loaded::Absent
+            ));
         }
-        // A row id nothing holds is Absent, never an error.
-        assert!(matches!(
-            load_row(d.as_ref(), &RowId([0xEE; 32]))
-                .await
-                .expect("load"),
-            Loaded::Absent
-        ));
-    }
-    assert!(
-        seen_named.len() >= AMBIGUOUS_AT_LEAST,
-        "rows with two statements of their author are in the cases and each presents once: \
+        assert!(
+            seen_named.len() >= AMBIGUOUS_AT_LEAST,
+            "rows with two statements of their author are in the cases and each presents once: \
          {seen_named:?}"
-    );
+        );
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn past_holds_every_named_row() {
-    for (case, stmts) in cases() {
-        let eng = engine().await;
-        let d = eng.federation_directory();
-        let rows = store(d.as_ref(), &stmts, &BTreeSet::new()).await;
-        let held = row_ids(&rows);
-        let objects = object_ids(&stmts);
-        let mut names: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
-        for a in rows.iter().flatten() {
-            names
-                .entry(a.row_id)
-                .or_default()
-                .extend(a.names.iter().map(|n| n.row));
-        }
-        let last = rows.iter().flatten().last().expect("a row").row_id;
-        let past = past_of(d.as_ref(), &last, 10_000).await.expect("past_of");
-        // Brute force closure over names.
-        let mut expect: BTreeSet<RowId> = BTreeSet::from([last]);
-        let mut todo = vec![last];
-        while let Some(id) = todo.pop() {
-            for n in names.get(&id).into_iter().flatten() {
-                if expect.insert(*n) {
-                    todo.push(*n);
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        for (case, stmts) in cases() {
+            let eng = engine().await;
+            let d = eng.federation_directory();
+            let rows = store(d.as_ref(), &stmts, &BTreeSet::new()).await;
+            let held = row_ids(&rows);
+            let objects = object_ids(&stmts);
+            let mut names: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
+            for a in rows.iter().flatten() {
+                names
+                    .entry(a.row_id)
+                    .or_default()
+                    .extend(a.names.iter().map(|n| n.row));
+            }
+            let last = rows.iter().flatten().last().expect("a row").row_id;
+            let past = past_of(d.as_ref(), &last, 10_000).await.expect("past_of");
+            // Brute force closure over names.
+            let mut expect: BTreeSet<RowId> = BTreeSet::from([last]);
+            let mut todo = vec![last];
+            while let Some(id) = todo.pop() {
+                for n in names.get(&id).into_iter().flatten() {
+                    if expect.insert(*n) {
+                        todo.push(*n);
+                    }
                 }
             }
-        }
-        let got: BTreeSet<RowId> = past
-            .rows
-            .keys()
-            .chain(past.not_presentable.iter().map(|(i, _)| i))
-            .copied()
-            .collect();
-        let expect_held: BTreeSet<RowId> = expect.intersection(&held).copied().collect();
-        assert_eq!(got, expect_held, "{case}: the held past");
-        assert!(
-            past.lacks.is_subset(&objects),
-            "{case}: only objects lack: {:?}",
-            past.lacks
-        );
-        assert!(past.objects.is_empty(), "{case}: no object is stored");
-        assert!(
-            expect.difference(&held).all(|i| past.lacks.contains(i)),
-            "{case}: every named row not held is reported as lacking"
-        );
-        let np: BTreeSet<RowId> = past.not_presentable.iter().map(|(i, _)| *i).collect();
-        match past.complete() {
-            Ok(()) => assert!(np.is_empty() && past.lacks.is_empty(), "{case}"),
-            Err(inc) => {
-                assert_eq!(
-                    inc.not_presentable
-                        .iter()
-                        .map(|(i, _)| *i)
-                        .collect::<BTreeSet<_>>(),
-                    np,
-                    "{case}"
-                );
-                assert_eq!(
-                    inc.lacks.into_iter().collect::<BTreeSet<_>>(),
-                    past.lacks,
-                    "{case}"
-                );
+            let got: BTreeSet<RowId> = past
+                .rows
+                .keys()
+                .chain(past.not_presentable.iter().map(|(i, _)| i))
+                .copied()
+                .collect();
+            let expect_held: BTreeSet<RowId> = expect.intersection(&held).copied().collect();
+            assert_eq!(got, expect_held, "{case}: the held past");
+            assert!(
+                past.lacks.is_subset(&objects),
+                "{case}: only objects lack: {:?}",
+                past.lacks
+            );
+            assert!(past.objects.is_empty(), "{case}: no object is stored");
+            assert!(
+                expect.difference(&held).all(|i| past.lacks.contains(i)),
+                "{case}: every named row not held is reported as lacking"
+            );
+            let np: BTreeSet<RowId> = past.not_presentable.iter().map(|(i, _)| *i).collect();
+            match past.complete() {
+                Ok(()) => assert!(np.is_empty() && past.lacks.is_empty(), "{case}"),
+                Err(inc) => {
+                    assert_eq!(
+                        inc.not_presentable
+                            .iter()
+                            .map(|(i, _)| *i)
+                            .collect::<BTreeSet<_>>(),
+                        np,
+                        "{case}"
+                    );
+                    assert_eq!(
+                        inc.lacks.into_iter().collect::<BTreeSet<_>>(),
+                        past.lacks,
+                        "{case}"
+                    );
+                }
             }
-        }
-        // A limit below the size is an error, never a truncation.
-        if got.len() > 1 {
-            match past_of(d.as_ref(), &last, got.len() - 1).await {
-                Err(Error::PastLimit { .. }) => {}
-                other => panic!("{case}: expected PastLimit, got {other:?}"),
+            // A limit below the size is an error, never a truncation.
+            if got.len() > 1 {
+                match past_of(d.as_ref(), &last, got.len() - 1).await {
+                    Err(Error::PastLimit { .. }) => {}
+                    other => panic!("{case}: expected PastLimit, got {other:?}"),
+                }
             }
+            assert!(
+                past_of(d.as_ref(), &last, got.len()).await.is_ok(),
+                "{case}"
+            );
         }
-        assert!(
-            past_of(d.as_ref(), &last, got.len()).await.is_ok(),
-            "{case}"
-        );
-    }
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -742,69 +757,76 @@ async fn the_key_lane_reaches_the_predecessor_and_the_identity() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_set_key_follows_voices_not_order() {
-    let mut checked = 0;
-    let mut checked_np = 0;
-    for (case, stmts) in cases() {
-        // Every row held in several statements: withhold its last, then add it.
-        let mut count: BTreeMap<RowId, Vec<usize>> = BTreeMap::new();
-        for (i, s) in stmts.iter().enumerate() {
-            if let Some(r) = s.row_id {
-                count.entry(r).or_default().push(i);
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let mut checked = 0;
+        let mut checked_np = 0;
+        for (case, stmts) in cases() {
+            // Every row held in several statements: withhold its last, then add it.
+            let mut count: BTreeMap<RowId, Vec<usize>> = BTreeMap::new();
+            for (i, s) in stmts.iter().enumerate() {
+                if let Some(r) = s.row_id {
+                    count.entry(r).or_default().push(i);
+                }
+            }
+            let multi: Vec<(RowId, usize)> = count
+                .iter()
+                .filter(|(_, v)| v.len() > 1)
+                .map(|(r, v)| (*r, *v.last().unwrap()))
+                .collect();
+            // The rows two statements of whose author voice them (derived, as in
+            // `every_row_loads_with_its_voices`).
+            let named: BTreeSet<RowId> = if multi.is_empty() {
+                BTreeSet::new()
+            } else {
+                let eng = engine().await;
+                let d = eng.federation_directory();
+                let all = store(d.as_ref(), &stmts, &BTreeSet::new()).await;
+                twice_by_author(&all)
+            };
+            // At most one plain row and every such row.
+            let mut picks: Vec<(RowId, usize)> = multi.first().copied().into_iter().collect();
+            picks.extend(multi.iter().filter(|(r, _)| named.contains(r)).copied());
+            picks.dedup();
+            for (row, idx) in picks {
+                let np = named.contains(&row);
+                let eng = engine().await;
+                let d = eng.federation_directory();
+                let rows = store(d.as_ref(), &stmts, &BTreeSet::from([idx])).await;
+                let mut ids: Vec<RowId> = row_ids(&rows).into_iter().collect();
+                let before = RowSet::gather(d.as_ref(), &ids).await.expect("gather");
+                let before_key = before.key();
+                // Stable under repetition and under order.
+                let mut shuffled: Vec<RowId> = ids.iter().rev().copied().collect();
+                shuffled.extend(ids.iter().copied());
+                let again = RowSet::gather(d.as_ref(), &shuffled).await.expect("gather");
+                assert_eq!(again.key(), before_key, "{case}: order and repeats");
+                // One more voice changes it, on a presented row or not.
+                let a = rows[idx].as_ref().expect("a row statement");
+                assert!(d.put_edition2_statement(a).await.expect("put"));
+                ids.reverse();
+                let after = RowSet::gather(d.as_ref(), &ids).await.expect("gather");
+                assert_ne!(
+                    before_key,
+                    after.key(),
+                    "{case}: a new voice changes the key"
+                );
+                assert!(
+                    after.complete().is_ok()
+                        == (after.not_presentable.is_empty() && after.lacks.is_empty())
+                );
+                if np {
+                    assert!(after.rows.contains_key(&row), "{case}: presents");
+                    checked_np += 1;
+                }
+                checked += 1;
             }
         }
-        let multi: Vec<(RowId, usize)> = count
-            .iter()
-            .filter(|(_, v)| v.len() > 1)
-            .map(|(r, v)| (*r, *v.last().unwrap()))
-            .collect();
-        // The rows two statements of whose author voice them (derived, as in
-        // `every_row_loads_with_its_voices`).
-        let named: BTreeSet<RowId> = if multi.is_empty() {
-            BTreeSet::new()
-        } else {
-            let eng = engine().await;
-            let d = eng.federation_directory();
-            let all = store(d.as_ref(), &stmts, &BTreeSet::new()).await;
-            twice_by_author(&all)
-        };
-        // At most one plain row and every such row.
-        let mut picks: Vec<(RowId, usize)> = multi.first().copied().into_iter().collect();
-        picks.extend(multi.iter().filter(|(r, _)| named.contains(r)).copied());
-        picks.dedup();
-        for (row, idx) in picks {
-            let np = named.contains(&row);
-            let eng = engine().await;
-            let d = eng.federation_directory();
-            let rows = store(d.as_ref(), &stmts, &BTreeSet::from([idx])).await;
-            let mut ids: Vec<RowId> = row_ids(&rows).into_iter().collect();
-            let before = RowSet::gather(d.as_ref(), &ids).await.expect("gather");
-            let before_key = before.key();
-            // Stable under repetition and under order.
-            let mut shuffled: Vec<RowId> = ids.iter().rev().copied().collect();
-            shuffled.extend(ids.iter().copied());
-            let again = RowSet::gather(d.as_ref(), &shuffled).await.expect("gather");
-            assert_eq!(again.key(), before_key, "{case}: order and repeats");
-            // One more voice changes it, on a presented row or not.
-            let a = rows[idx].as_ref().expect("a row statement");
-            assert!(d.put_edition2_statement(a).await.expect("put"));
-            ids.reverse();
-            let after = RowSet::gather(d.as_ref(), &ids).await.expect("gather");
-            assert_ne!(
-                before_key,
-                after.key(),
-                "{case}: a new voice changes the key"
-            );
-            assert!(
-                after.complete().is_ok()
-                    == (after.not_presentable.is_empty() && after.lacks.is_empty())
-            );
-            if np {
-                assert!(after.rows.contains_key(&row), "{case}: presents");
-                checked_np += 1;
-            }
-            checked += 1;
-        }
-    }
-    assert!(checked > 0, "no case has a row with two statements");
-    assert!(checked_np > 0, "no not-presentable row was exercised");
+        assert!(checked > 0, "no case has a row with two statements");
+        assert!(checked_np > 0, "no not-presentable row was exercised");
+    })
+    .await;
 }

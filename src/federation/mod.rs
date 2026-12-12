@@ -2075,6 +2075,13 @@ pub trait FederationDirectory: Send + Sync {
         None
     }
 
+    /// v62.8.0 — the backend's manifest-blob read ([`blobs::ManifestBlobs`]),
+    /// for the seat lane's judgement of an occurrence that cites its build.
+    /// `None` by default; the sqlite and postgres backends return `self`.
+    fn manifest_blobs_surface(&self) -> Option<&dyn blobs::ManifestBlobs> {
+        None
+    }
+
     /// v61.4.0 (CIRISPersist#1244) — the backend's edge-detection admission
     /// ([`crate::derived::DerivedSchema::put_edge_detection_event`]), when it
     /// has one. `None` by default; the sqlite and postgres backends return
@@ -2173,6 +2180,35 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v62.5.1 (V308) — the row ids changed after the generation `from`, with
+    /// the store's present generation, read together. `None` when the store
+    /// cannot say: it keeps no log (the default), its log no longer reaches
+    /// back to `from` (4,096 changes are kept), or `from` is not a state of
+    /// THIS store's history (the log's entry at `from.seq` carries another
+    /// token: a diverged copy). The caller then reads everything again. A
+    /// row id listed may have gained, lost or re-stamped a statement, or be
+    /// gone.
+    async fn edition2_changed_since(
+        &self,
+        from: &crate::federation::edition2::store::Generation,
+    ) -> Result<crate::federation::edition2::store::Changed, Error> {
+        let _ = from;
+        Ok(None)
+    }
+
+    /// v62.5.0 (V307) — the store's generation
+    /// ([`crate::federation::edition2::store::Generation`]): it changes with
+    /// every change to the held statements, in that change's transaction, so
+    /// a reading that is a pure function of the held statements may be kept
+    /// while the token stands (`ask::rows::Scan::shared`). `None` (the
+    /// default; the capsule proxy): the directory keeps none, and nothing is
+    /// kept for it. The sqlite and postgres backends read `ceg_generation`.
+    async fn edition2_generation(
+        &self,
+    ) -> Result<Option<crate::federation::edition2::store::Generation>, Error> {
+        Ok(None)
+    }
+
     /// v62.2.0 (V306; Edge's file wiring) — the held rows of `family`,
     /// ascending by row id. The sqlite and postgres backends read the
     /// `(family, row_id)` index; the default reads every held statement
@@ -2202,6 +2238,48 @@ pub trait FederationDirectory: Send + Sync {
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
         let _ = address;
         self.edition2_rows_of_family(family).await
+    }
+
+    /// v62.7.0 (V309; CIRISPersist#1330) — the [`RowHead`] of each held row
+    /// among `ids` (a row not held has none): what the seat's lookups need of
+    /// a row, read from the store's columns and names, never from a
+    /// whole-store scan. The sqlite and postgres backends read
+    /// `ceg_statements` and `ceg_row_names` by row id; the default reads every
+    /// held statement ([`crate::ask::rows::Scan`]), so a directory without the
+    /// columns (the capsule proxy) answers the same, slowly.
+    ///
+    /// [`RowHead`]: crate::federation::edition2::index_reads::RowHead
+    async fn edition2_row_heads(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+    ) -> Result<
+        std::collections::BTreeMap<
+            crate::federation::edition2::names::RowId,
+            crate::federation::edition2::index_reads::RowHead,
+        >,
+        Error,
+    > {
+        crate::ask::rows::scan_row_heads(self, ids)
+            .await
+            .map_err(|e| Error::Backend(format!("edition2_row_heads: {e}")))
+    }
+
+    /// v62.7.0 (V309; CIRISPersist#1330) — the held rows a
+    /// [`RowSelector`] finds, ascending by row id: by `sub`, by signer, by
+    /// occurrence key, the rows naming one, the key records targeting one, and
+    /// the past and the rows over some rows (a recursive query over
+    /// `ceg_row_names`). The sqlite and postgres backends answer each by an
+    /// index; the default reads every held statement, as
+    /// [`Self::edition2_row_heads`].
+    ///
+    /// [`RowSelector`]: crate::federation::edition2::index_reads::RowSelector
+    async fn edition2_rows_where(
+        &self,
+        selector: &crate::federation::edition2::index_reads::RowSelector,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        crate::ask::rows::scan_rows_where(self, selector)
+            .await
+            .map_err(|e| Error::Backend(format!("edition2_rows_where: {e}")))
     }
 
     /// v62.0.0 (slice E2a, CC 2.6.1.9) — every held voice of one edition-2
@@ -5650,6 +5728,20 @@ pub trait FederationDirectory: Send + Sync {
         let _ = digest;
         Err(Error::Unsupported {
             method: "disclosure_seal_of",
+        })
+    }
+
+    /// v62.8.0 (CC 4.4.3.16; V310 index) — the rows that sealed the blob at
+    /// `at_rest_sha256`, as lowercase-hex row ids, one indexed read: who wrote
+    /// the content a `key_grant:content`/`stream` row is a grant of. Empty where
+    /// no seal is held. Refuses by default.
+    async fn disclosure_seal_rows_at(
+        &self,
+        at_rest_sha256: &[u8; 32],
+    ) -> Result<Vec<String>, Error> {
+        let _ = at_rest_sha256;
+        Err(Error::Unsupported {
+            method: "disclosure_seal_rows_at",
         })
     }
 

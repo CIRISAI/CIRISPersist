@@ -1601,10 +1601,12 @@ mod tests {
         // Of its two new families the `signed` `contribution:{subject_kind}`
         // joins the retained side (a pin is a function of the polarity alone,
         // and every `signed` row is retained) and the `positive-only`
-        // `stream:head` pins on neither.
+        // `stream:head` pins on neither. v62.8.0 (CC rc24, 195 families): 161 /
+        // 16 - `provenance:file_manifest:{target}` is `boolean-via-score`, so
+        // it joins the retained side as `provenance:build_manifest:{target}` does.
         assert_eq!(
             (retained, withheld),
-            (160, 16),
+            (161, 16),
             "the contradiction-count contrast moved (retained={retained}, \
              withheld={withheld})"
         );

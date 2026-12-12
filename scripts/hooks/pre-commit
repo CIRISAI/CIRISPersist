@@ -23,6 +23,18 @@ if git diff --cached --quiet; then
     exit 0
 fi
 
+# ── GRACE (Server, 2026-12-08): the hook schedules itself ──
+# Every compile on the shared box goes through `grace sched`. This hook
+# compiles (fmt + clippy, about 3.7 GB at its peak), so unless it already
+# runs inside a grace job (`GRACE_SCHED_JOB` is set: a caller wrapped the
+# `git commit`), it re-runs itself as one, kind `persist-pre-commit`.
+# Without grace installed it runs as before.
+GRACE_SCHED="${GRACE_SCHED:-$HOME/.local/bin/grace-sched}"
+if [ -z "${GRACE_SCHED_JOB:-}" ] && [ -x "$GRACE_SCHED" ]; then
+    exec "$GRACE_SCHED" run --owner persist --kind persist-pre-commit \
+        --peak 4.5 --cap 7 --priority critical -- "$0" "$@" < /dev/null
+fi
+
 STAGED="$(git diff --cached --name-only)"
 
 # ── A GATE WHOSE SCRIPT PREDATES THE BRANCH SKIPS; IT DOES NOT ABORT ──

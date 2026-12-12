@@ -1470,6 +1470,9 @@ impl Backend for SqliteBackend {
         self.backfill_trace_dedup_shard_keys().await?;
         // #784 (V163) — every revocation's subject digest, before any read.
         self.backfill_revocation_subject_digests().await?;
+        // v62.7.0 (V309; CIRISPersist#1330) — the scan columns of rows held
+        // before them, before any read.
+        self.backfill_scan_columns().await?;
         // v62.0.0 (wave G0 v4; CC 2.7.3) — a re-fold interrupted between
         // taking a row out of its typed table and recording why (`refolding`)
         // is repaired before anything serves. One indexed probe when none is.
@@ -2067,6 +2070,20 @@ impl SqliteBackend {
             });
         }
         Ok(())
+    }
+
+    /// v62.7.0 (V309; CIRISPersist#1330) — read every statement held before
+    /// the V309 columns for them and for its attached-head name
+    /// ([`crate::federation::edition2::index_reads::backfill_sqlite`]).
+    /// Idempotent and batched; one empty partial-index probe once done.
+    async fn backfill_scan_columns(&self) -> Result<(), Error> {
+        self.write(crate::federation::edition2::index_reads::backfill_sqlite)
+            .await
+            .map(|_| ())
+            .map_err(|e| Error::Migration {
+                sqlstate: None,
+                detail: format!("V309 scan-column backfill: {e}"),
+            })
     }
 
     async fn backfill_trace_dedup_shard_keys(&self) -> Result<(), Error> {
@@ -2825,6 +2842,23 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .await
     }
 
+    async fn edition2_changed_since(
+        &self,
+        from: &crate::federation::edition2::store::Generation,
+    ) -> Result<crate::federation::edition2::store::Changed, crate::federation::Error> {
+        let from = *from;
+        self.read(move |conn| crate::federation::edition2::store::changed_since_sqlite(conn, &from))
+            .await
+    }
+
+    async fn edition2_generation(
+        &self,
+    ) -> Result<Option<crate::federation::edition2::store::Generation>, crate::federation::Error>
+    {
+        self.read(|conn| crate::federation::edition2::store::generation_sqlite(conn).map(Some))
+            .await
+    }
+
     async fn edition2_rows_of_family(
         &self,
         family: &str,
@@ -2844,6 +2878,67 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         let (family, address) = (family.to_owned(), address.to_owned());
         self.read(move |conn| {
             crate::federation::edition2::store::rows_at_address_sqlite(conn, &family, &address)
+        })
+        .await
+    }
+
+    async fn edition2_row_heads(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+    ) -> Result<
+        std::collections::BTreeMap<
+            crate::federation::edition2::names::RowId,
+            crate::federation::edition2::index_reads::RowHead,
+        >,
+        crate::federation::Error,
+    > {
+        use crate::federation::edition2::index_reads as ix;
+        // v62.7.0 (review) — a statement an older persist wrote after the open
+        // (`index_v = 0`) is read for its columns first; an undecodable one
+        // refuses the read.
+        let ids = ids.to_vec();
+        let again = ids.clone();
+        let first = self
+            .read(move |conn| {
+                if ix::guard_sqlite(conn)? {
+                    return Ok(None);
+                }
+                ix::row_heads_sqlite(conn, &ids).map(Some)
+            })
+            .await?;
+        if let Some(h) = first {
+            return Ok(h);
+        }
+        self.write(ix::backfill_sqlite).await?;
+        self.read(move |conn| {
+            ix::guard_sqlite(conn)?;
+            ix::row_heads_sqlite(conn, &again)
+        })
+        .await
+    }
+
+    async fn edition2_rows_where(
+        &self,
+        selector: &crate::federation::edition2::index_reads::RowSelector,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        use crate::federation::edition2::index_reads as ix;
+        let selector = selector.clone();
+        let again = selector.clone();
+        let first = self
+            .read(move |conn| {
+                if ix::guard_sqlite(conn)? {
+                    return Ok(None);
+                }
+                ix::rows_where_sqlite(conn, &selector).map(Some)
+            })
+            .await?;
+        if let Some(r) = first {
+            return Ok(r);
+        }
+        self.write(ix::backfill_sqlite).await?;
+        self.read(move |conn| {
+            ix::guard_sqlite(conn)?;
+            ix::rows_where_sqlite(conn, &again)
         })
         .await
     }
@@ -3259,6 +3354,10 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         Some(self)
     }
 
+    fn manifest_blobs_surface(&self) -> Option<&dyn crate::federation::blobs::ManifestBlobs> {
+        Some(self)
+    }
+
     fn edge_detection_surface(&self) -> Option<&dyn crate::derived::EdgeDetectionSink> {
         Some(self)
     }
@@ -3531,6 +3630,24 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("disclosure_seal_of: {e}")))?;
         Ok(got.and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok()))
+    }
+
+    async fn disclosure_seal_rows_at(
+        &self,
+        at_rest_sha256: &[u8; 32],
+    ) -> Result<Vec<String>, crate::federation::Error> {
+        let a = at_rest_sha256.to_vec();
+        self.read(move |conn| -> Result<Vec<String>, rusqlite::Error> {
+            let mut stmt = conn.prepare(
+                "SELECT row_id FROM disclosure_seals WHERE at_rest_sha256 = ?1 ORDER BY row_id",
+            )?;
+            let out = stmt
+                .query_map([a], |r| r.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            Ok(out)
+        })
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("disclosure_seal_rows_at: {e}")))
     }
 
     async fn list_disclosure_seals(
@@ -8703,6 +8820,93 @@ impl crate::federation::BlobStorage for SqliteBackend {
         })
         .await
         .map_err(|e| crate::federation::BlobError::Backend(format!("put_at_rest_grant: {e}")))
+    }
+
+    async fn replace_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrap_algorithm: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+        grant_row: Option<&str>,
+    ) -> Result<(), crate::federation::BlobError> {
+        let sha_vec = at_rest_sha256.to_vec();
+        let recipient = recipient_key_id.to_owned();
+        let wrap_alg = wrap_algorithm.to_owned();
+        let wrapped = wrapped_dek.to_owned();
+        let scope = cohort_scope.to_owned();
+        let row = grant_row.map(str::to_owned);
+        self.write(move |conn| -> Result<(), rusqlite::Error> {
+            conn.execute(
+                "INSERT INTO federation_blob_key_grants (\
+                    at_rest_sha256, recipient_key_id, wrap_algorithm, wrapped_dek, \
+                    cohort_scope, grant_row\
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT (at_rest_sha256, recipient_key_id) DO UPDATE SET \
+                    wrap_algorithm = excluded.wrap_algorithm, \
+                    wrapped_dek = excluded.wrapped_dek, \
+                    cohort_scope = excluded.cohort_scope, \
+                    grant_row = excluded.grant_row",
+                rusqlite::params![sha_vec, recipient, wrap_alg, wrapped, scope, row],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("replace_at_rest_grant: {e}")))
+    }
+
+    async fn get_at_rest_grant_row(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+    ) -> Result<Option<(String, String, Option<String>)>, crate::federation::BlobError> {
+        let sha_vec = at_rest_sha256.to_vec();
+        let recipient = recipient_key_id.to_owned();
+        self.read(
+            move |conn| -> Result<Option<(String, String, Option<String>)>, rusqlite::Error> {
+                conn.query_row(
+                    "SELECT wrap_algorithm, wrapped_dek, grant_row \
+                     FROM federation_blob_key_grants \
+                     WHERE at_rest_sha256 = ?1 AND recipient_key_id = ?2",
+                    rusqlite::params![sha_vec, recipient],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+            },
+        )
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("get_at_rest_grant_row: {e}")))
+    }
+
+    async fn stamp_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrapped_dek: &str,
+        grant_row: &str,
+    ) -> Result<bool, crate::federation::BlobError> {
+        let sha_vec = at_rest_sha256.to_vec();
+        let recipient = recipient_key_id.to_owned();
+        let wrapped = wrapped_dek.to_owned();
+        let row = grant_row.to_owned();
+        self.write(move |conn| -> Result<bool, rusqlite::Error> {
+            let n = conn.execute(
+                "UPDATE federation_blob_key_grants SET grant_row = ?4 \
+                 WHERE at_rest_sha256 = ?1 AND recipient_key_id = ?2 \
+                   AND wrapped_dek = ?3 AND grant_row IS NULL",
+                rusqlite::params![sha_vec, recipient, wrapped, row],
+            )?;
+            Ok(n > 0)
+        })
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("stamp_at_rest_grant: {e}")))
     }
 
     async fn get_at_rest_grant(

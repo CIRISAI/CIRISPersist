@@ -810,7 +810,7 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
     // Constitution's ruling of 2026-12-07), so the key is the voice's in the
     // row's causal past. The later device gets a new row of the same mint.
     use ciris_persist::ask::key_grants::{
-        concluded_grants_to, grant_reading, unreached, GrantReading,
+        concluded_grants_to, grant_reading, unreached, ConcludedBy, GrantReading,
     };
     use ciris_persist::ask::produce::GrantTo;
     // The wrap set as grants state it: per key, its voice and the heads of
@@ -900,6 +900,7 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
             GrantReading::Concludes {
                 voice: w.rb.pen.iss.clone(),
                 key: to.key.to_owned(),
+                by: ConcludedBy::Sealer,
             },
             "the grant to {} concludes",
             to.key

@@ -490,7 +490,7 @@ where
 {
     let family = fam("file:v1")?;
     // SLOW(lead): needs an indexed read by family and room.
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     let ids: Vec<RowId> = scan
         .rows
         .iter()
@@ -771,7 +771,7 @@ where
 {
     let grant_family = fam("consent:replication:v1")?;
     // SLOW(lead): needs an indexed read by family.
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     // A consent row whose past is not all held concludes nothing (a
     // federation grant WAITS on the bindings it cites, CC 3.3.7): it is left
     // out and reported, so one such row never stalls every other grant.
@@ -796,36 +796,51 @@ where
         .filter(|(i, r)| r.family == grant_family && stalled.contains(i))
         .map(|(i, _)| *i)
         .collect();
-    let mut ids: BTreeSet<RowId> = scan
-        .rows
-        .iter()
-        .filter(|(i, r)| r.family == grant_family && !stalled.contains(i))
-        .map(|(i, _)| *i)
-        .collect();
+    // v62.8.0: the scan finds these rows by a selector (the family), so a
+    // grant row no statement of which is proven is no voice: it adds no
+    // party and does not make the reading wait. The `at` ids below are asked
+    // by id and still wait.
+    let grant_ids = rows::drop_unproven(
+        dir,
+        scan.rows
+            .iter()
+            .filter(|(i, r)| r.family == grant_family && !stalled.contains(i))
+            .map(|(i, _)| *i),
+    )
+    .await?;
+    let mut ids: BTreeSet<RowId> = grant_ids.iter().copied().collect();
     let mut people: BTreeSet<Key> = keys.iter().map(|k| (*k).to_owned()).collect();
     people.insert(node.to_owned());
-    for r in scan
-        .rows
-        .iter()
-        .filter(|(i, r)| r.family == grant_family && !stalled.contains(i))
-        .map(|(_, r)| r)
-    {
-        people.extend(r.keys.iter().cloned());
-        people.insert(r.sub.clone());
+    for id in &grant_ids {
+        if let Some(r) = scan.rows.get(id) {
+            people.extend(r.keys.iter().cloned());
+            people.insert(r.sub.clone());
+        }
     }
+    let mut left_out: BTreeSet<RowId> = BTreeSet::new();
     for k in &people {
         // Each party's owner bindings: its owner, and its announcement (the
-        // binding at `cohort_scope: federation`).
-        ids.extend(
-            rows::rows_about_in_family(dir, &family_id(OWNERSHIP), k)
-                .await?
-                .into_iter()
-                .filter(|i| !stalled.contains(i)),
-        );
+        // binding at `cohort_scope: federation`). Found by the `sub` index,
+        // so an unproven one is dropped.
+        let found = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), k)
+            .await?
+            .into_iter()
+            .filter(|i| !stalled.contains(i));
+        let found = rows::drop_unproven(dir, found).await?;
+        // v62.8.0: a binding of `k` holding none of k's voice is left out
+        // where another binding of `k` concludes (the owner reading's rule).
+        left_out.extend(seats::owner_bindings_left_out(dir, k, &found).await?);
+        ids.extend(found);
     }
     ids.extend(at.copied());
-    let p =
-        seats::presented_over(dir, ids.into_iter().collect(), people.into_iter().collect()).await?;
+    ids.retain(|i| !left_out.contains(i));
+    let p = seats::presented_over_leaving_out(
+        dir,
+        ids.into_iter().collect(),
+        people.into_iter().collect(),
+        left_out,
+    )
+    .await?;
     Ok((p, waiting))
 }
 

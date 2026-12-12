@@ -429,40 +429,47 @@ async fn an_unowned_node_has_no_owner_binding_set() {
 /// truncated set.
 #[tokio::test(flavor = "multi_thread")]
 async fn over_the_bound_is_an_error() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let node = key_ref(NODE_SEED);
-    record(d.as_ref(), NODE_SEED, 1_000, true).await;
-    let mut prev: Option<RowId> = None;
-    for n in 0..MAX_HELLO_STATEMENTS {
-        let mut m = vec![
-            ("asserted_at", Value::Uint(1_500 + n as u64)),
-            ("author", t(&node)),
-        ];
-        if let Some(p) = prev {
-            m.push(("refs", map(vec![("head", row_ref(&p.0))])));
+    // The rows of this fixture are written at the store, below the door, by
+    // keys with no provable identity: they are read as stored (62.8.0 reads a
+    // row from its proven statements; `tests/voice_of_issuer.rs` witnesses
+    // that rule on real identities).
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let node = key_ref(NODE_SEED);
+        record(d.as_ref(), NODE_SEED, 1_000, true).await;
+        let mut prev: Option<RowId> = None;
+        for n in 0..MAX_HELLO_STATEMENTS {
+            let mut m = vec![
+                ("asserted_at", Value::Uint(1_500 + n as u64)),
+                ("author", t(&node)),
+            ];
+            if let Some(p) = prev {
+                m.push(("refs", map(vec![("head", row_ref(&p.0))])));
+            }
+            prev = Some(
+                put(
+                    d.as_ref(),
+                    &sign(NODE_SEED, &node, &node, "scores", "device:label", &map(m)),
+                )
+                .await,
+            );
         }
-        prev = Some(
-            put(
-                d.as_ref(),
-                &sign(NODE_SEED, &node, &node, "scores", "device:label", &map(m)),
-            )
-            .await,
-        );
-    }
-    let p = route_payload(&node, &node, prev.unwrap());
-    put(
-        d.as_ref(),
-        &sign(NODE_SEED, &node, &node, "scores", OCC, &p),
-    )
+        let p = route_payload(&node, &node, prev.unwrap());
+        put(
+            d.as_ref(),
+            &sign(NODE_SEED, &node, &node, "scores", OCC, &p),
+        )
+        .await;
+        match route_admission_set(d.as_ref(), &node, AT, None, &none()).await {
+            Err(HelloError::TooLarge { statements, limit }) => {
+                assert!(statements > limit);
+                assert_eq!(limit, MAX_HELLO_STATEMENTS);
+            }
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+    })
     .await;
-    match route_admission_set(d.as_ref(), &node, AT, None, &none()).await {
-        Err(HelloError::TooLarge { statements, limit }) => {
-            assert!(statements > limit);
-            assert_eq!(limit, MAX_HELLO_STATEMENTS);
-        }
-        other => panic!("expected TooLarge, got {other:?}"),
-    }
 }
 
 /// (e) rows the receiver holds are dropped and not followed.

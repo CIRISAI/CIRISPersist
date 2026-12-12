@@ -361,12 +361,14 @@ pub fn put_row_sqlite(
     let held = super::receipts::held_bytes(&row.bytes);
     let (placement, recipient) = placement_of(row);
     let address = address_of(row);
+    // v62.7.0 (V309) — the columns the seat's lookups select on.
+    let cols = super::index_reads::scan_columns_of(row);
     let n = tx
         .execute(
             "INSERT OR IGNORE INTO ceg_statements (statement_id, row_id, typ, row_type, family, \
              kid, iss, sub, author, asserted_at_ms, bytes, admitted_us, first_held_us, placement, \
-             recipient, address) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, \
-             ?13, ?14, ?15)",
+             recipient, address, identity_key_id, occurrence_key_id, index_v) VALUES (?1, ?2, \
+             ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17, 1)",
             rusqlite::params![
                 &row.statement_id[..],
                 &row.row_id.0[..],
@@ -383,12 +385,26 @@ pub fn put_row_sqlite(
                 placement,
                 recipient,
                 address,
+                cols.identity_key_id,
+                cols.occurrence_key_id,
             ],
         )
         .map_err(be)?;
     // v62.0.0 (P10) — a held statement takes a later copy's receipts.
     if n == 0 {
         merge_receipts_sqlite(tx, &row.statement_id, &row.bytes).map_err(be)?;
+    }
+    // v62.7.0 (V309) — the attached head, as one more name of the row.
+    if let Some(att) = cols.attached {
+        tx.execute(
+            "INSERT OR IGNORE INTO ceg_row_names (row_id, named_row_id, role) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                &row.row_id.0[..],
+                &att.0[..],
+                super::index_reads::ATTACHED_ROLE
+            ],
+        )
+        .map_err(be)?;
     }
     for name in &row.names {
         tx.execute(
@@ -412,7 +428,7 @@ pub fn statements_about_sqlite(
 ) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
     let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
     let mut st = conn
-        .prepare(
+        .prepare_cached(
             "SELECT bytes FROM ceg_statements WHERE family = ?1 AND sub = ?2 ORDER BY \
              statement_id",
         )
@@ -435,7 +451,7 @@ pub fn rows_authored_sqlite(
 ) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
     let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
     let mut st = conn
-        .prepare(&format!("{ROWS_AUTHORED_SQLITE} ORDER BY row_id"))
+        .prepare_cached(&format!("{ROWS_AUTHORED_SQLITE} ORDER BY row_id"))
         .map_err(be)?;
     let rows = st
         .query_map(rusqlite::params![family, author], |r| {
@@ -524,7 +540,7 @@ pub fn rows_of_key_sqlite(
     let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
     let after: Vec<u8> = after.map(|r| r.0.to_vec()).unwrap_or_default();
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-    let mut st = conn.prepare(ROWS_OF_KEY_SQLITE).map_err(be)?;
+    let mut st = conn.prepare_cached(ROWS_OF_KEY_SQLITE).map_err(be)?;
     let rows = st
         .query_map(rusqlite::params![key, after, limit], |r| {
             r.get::<_, Vec<u8>>(0)
@@ -613,7 +629,7 @@ fn page_ids_sqlite(
     let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
     let after: Vec<u8> = after.map(|r| r.0.to_vec()).unwrap_or_default();
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-    let mut st = conn.prepare(sql).map_err(be)?;
+    let mut st = conn.prepare_cached(sql).map_err(be)?;
     let rows = st
         .query_map(rusqlite::params![key, after, limit], |r| {
             r.get::<_, Vec<u8>>(0)
@@ -737,14 +753,201 @@ pub const ROWS_AT_ADDRESS_POSTGRES: &str = "SELECT row_id FROM cirislens.ceg_sta
      WHERE address = $2 AND family = $1 UNION SELECT row_id FROM \
      cirislens.ceg_statements WHERE family = $1 AND address IS NULL ORDER BY row_id";
 
+/// v62.5.0 (V307), v62.5.1 (V308) — the store's generation: a random token
+/// that changes with every change to `ceg_statements`, and the count of those
+/// changes. Both are written in the change's own transaction. The TOKEN
+/// names the state (two copies of a store share it only while their
+/// statements are the same); `seq` orders the changes of one store and finds
+/// them in `ceg_changes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Generation {
+    /// 16 random bytes, new at every change.
+    pub token: [u8; 16],
+    /// How many changes the store has seen.
+    pub seq: u64,
+}
+
+/// What a changed-since read answers: the head generation and the row ids
+/// changed after the asked one, or `None` where the store cannot say.
+pub type Changed = Option<(Generation, Vec<super::names::RowId>)>;
+
+/// One row of the changed-since query.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+type ChangeRow = (Vec<u8>, i64, Option<i64>, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// Read the answer of the one changed-since query (`token`, `seq` of the
+/// head, then each log entry from the asked seq on: its seq, token, row id).
+/// See [`crate::federation::FederationDirectory::edition2_changed_since`].
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+fn changed_since_of(
+    from: &Generation,
+    rows: &[ChangeRow],
+) -> Result<Changed, crate::federation::Error> {
+    let bad = |what: &str| crate::federation::Error::Backend(format!("ceg_changes: {what}"));
+    let Some((token, seq, ..)) = rows.first() else {
+        return Err(bad("no generation row"));
+    };
+    let head = Generation {
+        token: <[u8; 16]>::try_from(token.as_slice()).map_err(|_| bad("token"))?,
+        seq: u64::try_from(*seq).map_err(|_| bad("seq"))?,
+    };
+    if head == *from {
+        return Ok(Some((head, Vec::new())));
+    }
+    if head.seq <= from.seq {
+        return Ok(None);
+    }
+    let mut out: Vec<super::names::RowId> = Vec::new();
+    let mut next = from.seq;
+    for (_, _, cseq, ctoken, row) in rows {
+        let (Some(cseq), Some(ctoken), Some(row)) = (cseq, ctoken, row) else {
+            return Ok(None);
+        };
+        // Every entry from the asked one to the head, none missing.
+        if u64::try_from(*cseq).ok() != Some(next) {
+            return Ok(None);
+        }
+        if next == from.seq {
+            // The reader's own entry: the store's history holds its state.
+            if ctoken.as_slice() != from.token.as_slice() {
+                return Ok(None);
+            }
+        } else {
+            let id = super::names::RowId(
+                <[u8; 32]>::try_from(row.as_slice()).map_err(|_| bad("row_id"))?,
+            );
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        next += 1;
+    }
+    if next != head.seq + 1 {
+        return Ok(None);
+    }
+    Ok(Some((head, out)))
+}
+
+/// sqlite: the store's [`Generation`].
+///
+/// # Errors
+/// sqlite errors.
 #[cfg(feature = "sqlite")]
-fn ids_sqlite(
+pub fn generation_sqlite(
+    conn: &rusqlite::Connection,
+) -> Result<Generation, crate::federation::Error> {
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_generation: {e}"));
+    let (b, seq): (Vec<u8>, i64) = conn
+        .prepare_cached("SELECT token, seq FROM ceg_generation")
+        .map_err(be)?
+        .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(be)?;
+    let bad = || crate::federation::Error::Backend("ceg_generation: token or seq".into());
+    Ok(Generation {
+        token: <[u8; 16]>::try_from(b.as_slice()).map_err(|_| bad())?,
+        seq: u64::try_from(seq).map_err(|_| bad())?,
+    })
+}
+
+/// v62.5.1 (V308) — sqlite: the rows changed after `from`, with the head
+/// generation, in one statement (one snapshot).
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn changed_since_sqlite(
+    conn: &rusqlite::Connection,
+    from: &Generation,
+) -> Result<Changed, crate::federation::Error> {
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_changes: {e}"));
+    let seq = i64::try_from(from.seq)
+        .map_err(|_| crate::federation::Error::Backend("ceg_changes: seq".into()))?;
+    let mut st = conn
+        .prepare_cached(
+            "SELECT g.token, g.seq, c.seq, c.token, c.row_id FROM ceg_generation g \
+             LEFT JOIN ceg_changes c ON c.seq >= ?1 ORDER BY c.seq",
+        )
+        .map_err(be)?;
+    let rows = st
+        .query_map([seq], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .map_err(be)?
+        .collect::<Result<Vec<ChangeRow>, _>>()
+        .map_err(be)?;
+    changed_since_of(from, &rows)
+}
+
+/// postgres: [`generation_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn generation_postgres<C>(client: &C) -> Result<Generation, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let be = |e: tokio_postgres::Error| {
+        crate::federation::Error::Backend(format!("ceg_generation: {e}"))
+    };
+    let row = client
+        .query_one("SELECT token, seq FROM cirislens.ceg_generation", &[])
+        .await
+        .map_err(be)?;
+    let b: Vec<u8> = row.try_get(0).map_err(be)?;
+    let seq: i64 = row.try_get(1).map_err(be)?;
+    let bad = || crate::federation::Error::Backend("ceg_generation: token or seq".into());
+    Ok(Generation {
+        token: <[u8; 16]>::try_from(b.as_slice()).map_err(|_| bad())?,
+        seq: u64::try_from(seq).map_err(|_| bad())?,
+    })
+}
+
+/// postgres: [`changed_since_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn changed_since_postgres<C>(
+    client: &C,
+    from: &Generation,
+) -> Result<Changed, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let be =
+        |e: tokio_postgres::Error| crate::federation::Error::Backend(format!("ceg_changes: {e}"));
+    let seq = i64::try_from(from.seq)
+        .map_err(|_| crate::federation::Error::Backend("ceg_changes: seq".into()))?;
+    let found = client
+        .query(
+            "SELECT g.token, g.seq, c.seq, c.token, c.row_id FROM cirislens.ceg_generation g \
+             LEFT JOIN cirislens.ceg_changes c ON c.seq >= $1 ORDER BY c.seq",
+            &[&seq],
+        )
+        .await
+        .map_err(be)?;
+    let mut rows: Vec<ChangeRow> = Vec::with_capacity(found.len());
+    for r in &found {
+        rows.push((
+            r.try_get(0).map_err(be)?,
+            r.try_get(1).map_err(be)?,
+            r.try_get(2).map_err(be)?,
+            r.try_get(3).map_err(be)?,
+            r.try_get(4).map_err(be)?,
+        ));
+    }
+    changed_since_of(from, &rows)
+}
+
+#[cfg(feature = "sqlite")]
+pub(super) fn ids_sqlite(
     conn: &rusqlite::Connection,
     sql: &str,
     params: &[&dyn rusqlite::ToSql],
 ) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
     let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
-    let mut st = conn.prepare(sql).map_err(be)?;
+    let mut st = conn.prepare_cached(sql).map_err(be)?;
     let rows = st
         .query_map(params, |r| r.get::<_, Vec<u8>>(0))
         .map_err(be)?;
@@ -758,7 +961,7 @@ fn ids_sqlite(
 }
 
 #[cfg(feature = "postgres")]
-async fn ids_postgres<C>(
+pub(super) async fn ids_postgres<C>(
     client: &C,
     sql: &str,
     params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
@@ -852,7 +1055,7 @@ pub fn rows_naming_sqlite(
 ) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
     let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_row_names: {e}"));
     let mut st = conn
-        .prepare(
+        .prepare_cached(
             "SELECT row_id FROM ceg_row_names WHERE named_row_id = ?1 AND role = ?2 ORDER BY \
              row_id",
         )
@@ -895,12 +1098,15 @@ where
     let held = super::receipts::held_bytes(&row.bytes);
     let (placement, recipient) = placement_of(row);
     let address = address_of(row);
+    // v62.7.0 (V309) — the columns the seat's lookups select on.
+    let cols = super::index_reads::scan_columns_of(row);
     let n = client
         .execute(
             "INSERT INTO cirislens.ceg_statements (statement_id, row_id, typ, row_type, family, \
              kid, iss, sub, author, asserted_at_ms, bytes, admitted_us, first_held_us, placement, \
-             recipient, address) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, \
-             $13, $14, $15) ON CONFLICT (statement_id) DO NOTHING",
+             recipient, address, identity_key_id, occurrence_key_id, index_v) VALUES ($1, $2, \
+             $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14, $15, $16, $17, 1) ON \
+             CONFLICT (statement_id) DO NOTHING",
             &[
                 &&row.statement_id[..],
                 &&row.row_id.0[..],
@@ -917,6 +1123,8 @@ where
                 &placement,
                 &recipient,
                 &address,
+                &cols.identity_key_id,
+                &cols.occurrence_key_id,
             ],
         )
         .await
@@ -924,6 +1132,21 @@ where
     // v62.0.0 (P10) — a held statement takes a later copy's receipts.
     if n == 0 {
         merge_receipts_postgres(client, &row.statement_id, &row.bytes)
+            .await
+            .map_err(be)?;
+    }
+    // v62.7.0 (V309) — the attached head, as one more name of the row.
+    if let Some(att) = cols.attached {
+        client
+            .execute(
+                "INSERT INTO cirislens.ceg_row_names (row_id, named_row_id, role) VALUES ($1, \
+                 $2, $3) ON CONFLICT DO NOTHING",
+                &[
+                    &&row.row_id.0[..],
+                    &&att.0[..],
+                    &super::index_reads::ATTACHED_ROLE,
+                ],
+            )
             .await
             .map_err(be)?;
     }
@@ -1008,7 +1231,7 @@ pub fn voices_of_sqlite(
 ) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
     let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
     let mut st = conn
-        .prepare("SELECT bytes FROM ceg_statements WHERE row_id = ?1 ORDER BY statement_id")
+        .prepare_cached("SELECT bytes FROM ceg_statements WHERE row_id = ?1 ORDER BY statement_id")
         .map_err(be)?;
     let rows = st
         .query_map(rusqlite::params![&row_id.0[..]], |r| r.get::<_, Vec<u8>>(0))
@@ -1026,12 +1249,13 @@ pub fn first_held_us_sqlite(
     conn: &rusqlite::Connection,
     row_id: &super::names::RowId,
 ) -> Result<Option<i64>, crate::federation::Error> {
-    conn.query_row(
-        "SELECT MIN(first_held_us) FROM ceg_statements WHERE row_id = ?1",
-        rusqlite::params![&row_id.0[..]],
-        |r| r.get::<_, Option<i64>>(0),
-    )
-    .map_err(|e| crate::federation::Error::Backend(format!("ceg_statements: {e}")))
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
+    conn.prepare_cached("SELECT MIN(first_held_us) FROM ceg_statements WHERE row_id = ?1")
+        .map_err(be)?
+        .query_row(rusqlite::params![&row_id.0[..]], |r| {
+            r.get::<_, Option<i64>>(0)
+        })
+        .map_err(be)
 }
 
 /// v62.0.0 (AU-fix1, AU-fix3) — postgres: the least `first_held_us`
@@ -1117,7 +1341,7 @@ pub fn put_object_sqlite(
     let n = conn
         .execute(
             "INSERT OR IGNORE INTO ceg_statements (statement_id, row_id, typ, kid, iss, bytes, \
-             admitted_us, first_held_us) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+             admitted_us, first_held_us, index_v) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1)",
             rusqlite::params![
                 &o.statement_id[..],
                 &o.object_id.0[..],
@@ -1147,7 +1371,7 @@ pub fn objects_of_sqlite(
 ) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
     let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
     let mut st = conn
-        .prepare("SELECT bytes FROM ceg_statements WHERE typ = ?1 ORDER BY statement_id")
+        .prepare_cached("SELECT bytes FROM ceg_statements WHERE typ = ?1 ORDER BY statement_id")
         .map_err(be)?;
     let rows = st
         .query_map(rusqlite::params![typ], |r| r.get::<_, Vec<u8>>(0))
@@ -1179,8 +1403,8 @@ where
     let n = client
         .execute(
             "INSERT INTO cirislens.ceg_statements (statement_id, row_id, typ, kid, iss, bytes, \
-             admitted_us, first_held_us) VALUES ($1, $2, $3, $4, $5, $6, $7, $7) ON CONFLICT \
-             (statement_id) DO NOTHING",
+             admitted_us, first_held_us, index_v) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 1) ON \
+             CONFLICT (statement_id) DO NOTHING",
             &[
                 &&o.statement_id[..],
                 &&o.object_id.0[..],
@@ -1258,7 +1482,7 @@ pub fn statements_since_sqlite(
         (c.admitted_us, c.statement_id.to_vec())
     });
     let mut st = conn
-        .prepare(
+        .prepare_cached(
             "SELECT admitted_us, statement_id, bytes FROM ceg_statements \
              WHERE admitted_us > ?1 OR (admitted_us = ?1 AND statement_id > ?2) \
              ORDER BY admitted_us, statement_id LIMIT ?3",
@@ -1449,13 +1673,14 @@ pub fn statement_by_id_sqlite(
     statement_id: &[u8; 32],
 ) -> Result<Option<Vec<u8>>, crate::federation::Error> {
     use rusqlite::OptionalExtension as _;
-    conn.query_row(
-        "SELECT bytes FROM ceg_statements WHERE statement_id = ?1",
-        rusqlite::params![&statement_id[..]],
-        |r| r.get::<_, Vec<u8>>(0),
-    )
-    .optional()
-    .map_err(|e| crate::federation::Error::Backend(format!("ceg_statements: {e}")))
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
+    conn.prepare_cached("SELECT bytes FROM ceg_statements WHERE statement_id = ?1")
+        .map_err(be)?
+        .query_row(rusqlite::params![&statement_id[..]], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+        .optional()
+        .map_err(be)
 }
 
 /// postgres: one held statement by its statement id.
@@ -1499,7 +1724,7 @@ pub fn statement_ids_since_sqlite(
     let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
     let after = after.map_or_else(Vec::new, |a| a.to_vec());
     let mut st = conn
-        .prepare(
+        .prepare_cached(
             "SELECT statement_id FROM ceg_statements WHERE statement_id > ?1 \
              ORDER BY statement_id LIMIT ?2",
         )

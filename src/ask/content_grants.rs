@@ -294,6 +294,117 @@ where
         .is_some())
 }
 
+/// The `grant_row` of a slot this node's own walk wrote from the DEK it
+/// holds (no row id: the node is the sealer by construction).
+pub const WALK_WRITTEN: &str = "walk";
+
+/// The `grant_row` of a slot whose wrap a peer served and this node OPENED
+/// with its own content-KEM key, the plain bytes matching the row's digest.
+pub const OPENED_HERE: &str = "opened";
+
+/// The `at_rest_sha256` of a content grant payload.
+pub(crate) fn content_sha(payload: &Value) -> Option<[u8; 32]> {
+    let sha = match payload.get_text("at_rest_sha256") {
+        Some(Value::Array(a)) => a.get(1).and_then(Value::as_bytes),
+        Some(Value::Bytes(b)) => Some(b.as_slice()),
+        _ => None,
+    };
+    <[u8; 32]>::try_from(sha?).ok()
+}
+
+/// A concluding content-grant row to `voice` for `(address, key)` whose wrap is
+/// `wrapped`: the row a stored wrap came from. One indexed read of the voice's
+/// grant rows; only a row that names this slot and this wrap is read by the
+/// signer leg.
+async fn concluding_row_of<D>(
+    dir: &D,
+    voice: &str,
+    address: &[u8; 32],
+    key: &str,
+    wrapped: Option<&str>,
+) -> Result<Option<RowId>, GrantError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(family) = crate::ask::key_grants::grant_family() else {
+        return Ok(None);
+    };
+    for id in rows::rows_about_in_family(dir, family, voice).await? {
+        let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        let Some(payload) = p.payload.as_ref() else {
+            continue;
+        };
+        let names_slot = text_of(payload, "dimension") == Some(CONTENT_GRANT_DIMENSION)
+            && text_of(payload, "recipient_key") == Some(key)
+            && content_sha(payload).as_ref() == Some(address)
+            && wrapped.is_none_or(|w| {
+                matches!(payload.get_text("wrapped_dek"),
+                    Some(Value::Bytes(b)) if b.as_slice() == w.as_bytes())
+            });
+        if !names_slot {
+            continue;
+        }
+        match crate::ask::key_grants::grant_reading_of(dir, &p).await {
+            Ok(crate::ask::key_grants::GrantReading::Concludes { .. }) => return Ok(Some(id)),
+            Ok(_) | Err(AskError::Waiting { .. }) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(None)
+}
+
+/// **The wrap of a FILLED slot** `(wrap_algorithm, wrapped_dek)` for
+/// `(address, key)`, `key` a key of `voice`: a slot is filled when it names the
+/// concluding grant row it came from, or is persist's own sentinel. A slot
+/// written before the column (no `grant_row`) is confirmed once, lazily: a
+/// concluding row of the same wrap is looked up and stamped, and the slot is
+/// filled; where none is held it is not (the walk replaces it, and a read
+/// serves nothing). A slot with no slot at all, or an unconfirmed one, costs
+/// one indexed read of the voice's grant rows per call (`concluding_row_of`);
+/// nothing is remembered, so a grant whose sealing row lands opens on the very
+/// next read. A confirmed slot costs one read of the slot.
+#[doc(hidden)]
+pub async fn sealed_slot<D>(
+    dir: &D,
+    voice: &str,
+    address: &[u8; 32],
+    key: &str,
+) -> Result<Option<(String, String)>, GrantError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let Some((alg, wrapped, grant_row)) = dir.get_at_rest_grant_row(address, key).await? else {
+        // No slot. A grant that arrived before its sealing row concluded
+        // nothing and projected nothing; once the seal is held it concludes,
+        // and the first touch of the slot projects it (a device is not left
+        // out until some walk).
+        // (One indexed read of the voice's grant rows per miss; not
+        // remembered, since the seal landing is what turns the answer.)
+        if key == arc::PERSIST_SELF_RECIPIENT {
+            return Ok(None);
+        }
+        return match concluding_row_of(dir, voice, address, key, None).await? {
+            Some(id) if project_grant_row(dir, &id).await? => {
+                Ok(dir.get_at_rest_grant(address, key).await?)
+            }
+            _ => Ok(None),
+        };
+    };
+    if grant_row.is_some() || key == arc::PERSIST_SELF_RECIPIENT {
+        return Ok(Some((alg, wrapped)));
+    }
+    match concluding_row_of(dir, voice, address, key, Some(&wrapped)).await? {
+        Some(id) => {
+            dir.stamp_at_rest_grant(address, key, &wrapped, &id.hex())
+                .await?;
+            Ok(Some((alg, wrapped)))
+        }
+        None => Ok(None),
+    }
+}
+
 /// Wrap `dek` to each recipient lacking a grant on `address`; record each.
 async fn grant_envelope<D>(
     dir: &D,
@@ -307,17 +418,27 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     for r in &to.granted {
-        if dir.get_at_rest_grant(address, &r.to.key).await?.is_some() {
+        if sealed_slot(dir, &r.to.voice, address, &r.to.key)
+            .await?
+            .is_some()
+        {
             continue;
         }
         let wrap = arc::wrap_dek_v2(&B64.encode(&r.x25519), &B64.encode(&r.ml_kem_768), dek)
             .map_err(at_rest)?;
-        dir.put_at_rest_grant(
+        // The slot is replaced, not kept: a wrap no concluding row stands
+        // behind (one a node projected before the signer was read) must not
+        // stand between the recipient and the owner's grant. This node made
+        // the wrap from the DEK it holds, so it is the sealer: the slot says
+        // so ([`WALK_WRITTEN`]), whether or not a row can be emitted for it
+        // (a family whose roster head the Kernel does not answer has none).
+        dir.replace_at_rest_grant(
             address,
             &r.to.key,
             arc::WRAP_ALGORITHM_V2,
             &wrap,
             cohort.scope(),
+            Some(WALK_WRITTEN),
         )
         .await?;
         report.granted.push(NewGrant {
@@ -481,9 +602,15 @@ where
     let Some(cohort) = cohort_of(dir, &p).await? else {
         return Ok(None);
     };
-    if !recipients(dir, &cohort).await?.contains(peer) {
+    let granted = recipients(dir, &cohort).await?;
+    let Some(voice) = granted
+        .granted
+        .iter()
+        .find(|r| &r.to.key == peer)
+        .map(|r| r.to.voice.clone())
+    else {
         return Ok(None);
-    }
+    };
     if crate::ask::disclosures::admitted_withdrawal(dir, row)
         .await
         .map_err(at_rest)?
@@ -497,7 +624,7 @@ where
         if r != row_hex || tombstoned(dir, &digest).await? || tombstoned(dir, &address).await? {
             continue;
         }
-        let Some((alg, wrapped)) = dir.get_at_rest_grant(&address, peer).await? else {
+        let Some((alg, wrapped)) = sealed_slot(dir, &voice, &address, peer).await? else {
             continue;
         };
         let Some(BlobBody::Inline(envelope)) = dir.get_blob(&address).await? else {
@@ -542,6 +669,13 @@ pub enum KeepSealed {
 /// own address, the recipient's grant recorded, and the DEK self-retained
 /// under this node's content master ([`crate::ask::disclosures`] reads it
 /// back like any sealed disclosure).
+///
+/// The slot is stamped [`OPENED_HERE`] only after every wrap opened its
+/// envelope (AEAD, digest as AAD) and the plain bytes hashed to the digest: a
+/// well-formed wrap of a WRONG DEK returns [`KeepSealed::NotOpened`] before
+/// anything is written, so no slot is filled. That is read from the code, not
+/// witnessed: a fixture needs a disclosure row, an audience and a content-KEM
+/// keypair, which is more than a small one (BELIEVED, not TESTED).
 ///
 /// # Errors
 /// [`GrantError`].
@@ -641,8 +775,18 @@ where
                 Err(e) => return Err(e.into()),
             }
         }
-        dir.put_at_rest_grant(&address, me, &it.wrap_algorithm, &it.wrapped_dek, &scope)
-            .await?;
+        // The wrap opened with this node's own key and the bytes it opens
+        // match the row's digest: no junk wrap does that, so the slot says it
+        // was opened here ([`OPENED_HERE`]) and needs no grant row.
+        dir.replace_at_rest_grant(
+            &address,
+            me,
+            &it.wrap_algorithm,
+            &it.wrapped_dek,
+            &scope,
+            Some(OPENED_HERE),
+        )
+        .await?;
         let wrapped_self = arc::wrap_dek_for_persist(&master, &dek).map_err(at_rest)?;
         dir.put_disclosure_seal(&it.digest, &address, &row.hex(), &wrapped_self, &scope)
             .await?;
@@ -654,7 +798,8 @@ where
 /// **Project an admitted `key_grant:content:v1` row** into the grant table:
 /// the wrap it carries, addressed to its `recipient_key`, on its
 /// `at_rest_sha256`, at its `cohort_scope`. The table is a union (first
-/// write wins). Projecting a row authorizes nothing: [`fetch_sealed`] serves
+/// write replaces: the sealer's wrap is the one served, whatever reached the
+/// slot before). Projecting a row authorizes nothing: [`fetch_sealed`] serves
 /// only a live recipient as the Kernel reads it. `false` when `row` is no
 /// content grant row, or (v62.3.0, CIRISPersist#1323) one that does not
 /// conclude ([`crate::ask::key_grants`]: the earlier shape, a void, or a
@@ -675,12 +820,7 @@ where
     if text_of(payload, "dimension") != Some(CONTENT_GRANT_DIMENSION) {
         return Ok(false);
     }
-    let sha = match payload.get_text("at_rest_sha256") {
-        Some(Value::Array(a)) => a.get(1).and_then(Value::as_bytes),
-        Some(Value::Bytes(b)) => Some(b.as_slice()),
-        _ => None,
-    };
-    let Some(Ok(sha)) = sha.map(<[u8; 32]>::try_from) else {
+    let Some(sha) = content_sha(payload) else {
         return Ok(false);
     };
     let (Some(alg), Some(Value::Bytes(wrapped)), Some(scope)) = (
@@ -695,16 +835,48 @@ where
     };
     // v62.3.0 (CIRISPersist#1323) — only a grant that CONCLUDES is projected,
     // to its `recipient_key`. An earlier-shape row, a void, or a row whose
-    // reading waits is not: the table is first-write-wins per (address, key),
-    // so a row that never concludes must not take a key's slot. A wait is
-    // fail-closed; the owner's own walk re-grants what is missing
+    // reading waits is not, nor one whose signer is not the sealer
+    // ([`GrantReading::NotSealer`]): a row that never concludes must not take
+    // a key's slot. A concluding row's wrap REPLACES what the slot holds
+    // (the table has no sealer column, so a wrap that reached the slot
+    // before the sealer's cannot be told from it; the sealer's is the one
+    // served). A wait is fail-closed; the owner's own walk re-grants what is missing
     // ([`regrant`] skips a key only where the table holds its grant).
     let key = match crate::ask::key_grants::grant_reading_of(dir, &p).await {
         Ok(crate::ask::key_grants::GrantReading::Concludes { key, .. }) => key,
         Ok(_) | Err(AskError::Waiting { .. }) => return Ok(false),
         Err(e) => return Err(e.into()),
     };
-    dir.put_at_rest_grant(&sha, &key, alg, wrapped, scope)
+    // A slot another signer's grant (or this node's own walk, or a wrap it
+    // opened) already stands behind is not replaced: a second WRITER of the
+    // same address (an insider who authored its own row over the same digest)
+    // concludes, but its wrap may not displace a recipient's good slot. A
+    // slot with no provenance is replaced, as before.
+    if let Some((_, _, Some(standing))) = dir.get_at_rest_grant_row(&sha, &key).await? {
+        if standing == WALK_WRITTEN || standing == OPENED_HERE {
+            return Ok(false);
+        }
+        if standing != row.hex() {
+            let same_signer = match hex::decode(&standing)
+                .ok()
+                .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+                .map(RowId)
+            {
+                Some(id) => match rows::load_row(dir, &id).await? {
+                    Loaded::Row(q) => q
+                        .voices
+                        .iter()
+                        .any(|v| p.voices.iter().any(|w| w.key == v.key)),
+                    _ => false,
+                },
+                None => false,
+            };
+            if !same_signer {
+                return Ok(false);
+            }
+        }
+    }
+    dir.replace_at_rest_grant(&sha, &key, alg, wrapped, scope, Some(&row.hex()))
         .await?;
     Ok(true)
 }
@@ -713,7 +885,8 @@ where
 /// family: an `identity:occurrence` (a device added) or
 /// `identity:occurrence_revocation` names its `identity_key_id`; a
 /// `membership:*` stage row or a roster row of a family names its
-/// `family_id`. `None` for any other row. A hint for which walk to run, never
+/// `family_id`; a `key:record` names the identity it speaks for (v62.8.0).
+/// `None` for any other row. A hint for which walk to run, never
 /// an answer: [`regrant`] asks the Kernel who the recipients are.
 #[must_use]
 pub fn cohort_touched(row: &PRow) -> Option<Cohort> {
@@ -722,6 +895,12 @@ pub fn cohort_touched(row: &PRow) -> Option<Cohort> {
         || text_of(payload, "occurrence_key_id").is_some()
     {
         return text_of(payload, "identity_key_id").map(|i| Cohort::Person(i.to_owned()));
+    }
+    // v62.8.0 — a key record can be the row that proves a device's own
+    // voice (a statement is a voice once its signer's record is held), so
+    // the person it speaks for may have gained a recipient.
+    if row.family == crate::federation::edition2::emit::KEY_RECORD_FAMILY {
+        return row.author.clone().map(Cohort::Person);
     }
     let family = text_of(payload, "family_id")?;
     let is_roster = text_of(payload, "dimension")

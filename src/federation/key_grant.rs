@@ -1151,6 +1151,12 @@ where
 
 /// §14 — every content-axis wrap this node holds for one self/family blob
 /// except persist's own self-retention row, or `None`.
+///
+/// The set is what the table holds: a wrap with no `grant_row` (written before
+/// V310, or one no concluding row stands behind) is listed too. It is the
+/// earlier, edition-1 outbound shape, and it authorizes nothing on its own:
+/// a node reads a wrap it receives through its own slot provenance
+/// ([`crate::ask::content_grants::sealed_slot`]), never on the sender's say.
 pub async fn build_content_set<B>(
     backend: &B,
     at_rest_sha256: &[u8; 32],
@@ -1818,37 +1824,6 @@ where
             .map_err(map_blob_err)?
             .owner_key_id),
     }
-}
-
-/// Is `row`'s wrap in this node's grant tables?
-async fn wrap_is_projected<B>(backend: &B, row: &KeyGrantRow, signer: &str) -> Result<bool, Error>
-where
-    B: BlobStorage + Sync,
-{
-    let r = row.recipient();
-    Ok(match &row.axis {
-        KeyGrantAxis::Epoch {
-            community_key_id,
-            minter_key_id,
-            epoch,
-        } => backend
-            .community_dek_has_member_grant(community_key_id, minter_key_id, *epoch, r)
-            .await
-            .map_err(map_blob_err)?,
-        KeyGrantAxis::Content { at_rest_sha256, .. } => backend
-            .get_at_rest_grant(&sha_of(at_rest_sha256)?, r)
-            .await
-            .map_err(map_blob_err)?
-            .is_some(),
-        KeyGrantAxis::Stream {
-            stream_id, epoch, ..
-        } => backend
-            .stream_dek_grants(stream_id, *epoch, signer)
-            .await
-            .map_err(map_blob_err)?
-            .iter()
-            .any(|g| g.recipient_key_id == r),
-    })
 }
 
 #[cfg(test)]

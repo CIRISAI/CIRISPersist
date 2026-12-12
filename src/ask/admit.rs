@@ -654,7 +654,7 @@ where
     // involves, and NO revocation: a revocation is never an admission
     // refusal. A key record is its own key source, so the statement itself
     // is inserted when it is one.
-    let gathered = gather_keys(dir, statement).await?;
+    let gathered = gather_keys(dir, statement, None).await?;
     let truncated = gathered.truncated;
 
     let mut ctx = door_context(dir, statement).await?;
@@ -799,6 +799,23 @@ where
         false
     };
 
+    // v62.8.0 — the door has just PROVEN this voice: Verify read the
+    // statement Valid over the key directory (its signature under the key of
+    // its `kid`, and `kid` a key of its `iss`), no key is awaited and the key
+    // walk is complete. That is the reader's proof ([`voice_reading`]: the
+    // same reading, over a directory holding at least the occurrences this
+    // one counted), so it is remembered in the store's kept state now and the
+    // row's first read runs no second proof. A statement the door holds for a
+    // key, for an undetermined authorship or over a truncated walk is NOT
+    // noted: its proof is asked at the read. The note goes to THIS store's
+    // kept state by its own generation (`Scan::kept`), never to a read door's
+    // task-local one, which could be another store's.
+    if store && waits.is_none() && !undetermined && not_of_iss.is_none() && !truncated {
+        if let Ok(Some(kept)) = crate::ask::rows::Scan::kept(dir).await {
+            kept.proof_note(statement_id, true);
+        }
+    }
+
     let lacking = unheld(dir, &admitted.names).await?;
     if lacking.is_empty() && waits.is_none() && !undetermined && not_of_iss.is_none() && !truncated
     {
@@ -818,6 +835,198 @@ where
             key_not_yet_of_iss: not_of_iss,
             key_walk_truncated: truncated,
         })
+    }
+}
+
+/// v62.8.0 (CC 2.6.1.7, CC 2.6.1.8 step 8) — **is this held statement a
+/// voice of its `iss`?** Verify's own statement reading
+/// (`verify_row_statement`) over the key directory the door gathers for it:
+/// the held key records, the genesis bundles' placed rows, and EVERY held
+/// occurrence of the keys involved. True only when that reading is Valid:
+/// the signature verifies under the key of `kid`, and `kid` is a key of
+/// `iss` (the key `iss` names, a record or rotation of it, a bundle's seat,
+/// or an occurrence whose two voices Verify itself checks one level deeper,
+/// `KeyRecordDirectory::occurrence_row`). A statement that waits on a key, a
+/// record or a proof, or that is Invalid, is no voice; neither is one whose
+/// key walk was cut short ([`MAX_DIRECTORY_KEYS`]: the bound holds back, it
+/// never admits).
+///
+/// It asks no seat reading and no row loader, so a row loader may call it.
+/// Every occurrence is offered because Verify checks each one it reaches
+/// (payload, both voices, span); which of the two admission paths of CC
+/// 3.3.6.4 an occurrence landed under is a seat reading's question, asked by
+/// the readers that conclude from a roster. It writes nothing.
+///
+/// # Errors
+/// Directory read failures.
+pub(crate) async fn voice_is_proven<D>(dir: &D, statement: &[u8]) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(voice_reading(dir, statement).await? == VoiceReading::Proven)
+}
+
+/// v62.8.0 — the keys a PROVEN landing makes provable: the statements
+/// SIGNED BY these keys may now read. For a `key:record`, the key it records;
+/// for an `identity:occurrence`, its `occurrence_key_id` (the key it binds).
+/// Nothing else of the payload and nothing of the landed row's own signer or
+/// issuer: a row proves the key it states, not the keys it mentions. Empty
+/// for every other statement.
+pub(crate) fn keys_proved_by(statement: &[u8]) -> Vec<Digest32> {
+    let Some((family, _)) = family_of_statement(statement) else {
+        return Vec::new();
+    };
+    if family == KEY_RECORD_FAMILY {
+        return recorded_kid(statement).into_iter().collect();
+    }
+    if family == OCCURRENCE_FAMILY {
+        return statement_parts(statement)
+            .and_then(|(_, payload)| {
+                payload
+                    .get_text("occurrence_key_id")
+                    .and_then(Value::as_text)
+                    .and_then(identity_ref_thumbprint)
+            })
+            .into_iter()
+            .collect();
+    }
+    Vec::new()
+}
+
+/// v62.8.0 — what [`voice_reading`] answers for one held statement: whether
+/// it is a voice of its `iss`, and when it is not, what the proof waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VoiceReading {
+    /// The signature verifies and the signing key is a key of the `iss`.
+    Proven,
+    /// The proof waits on these: a key by its identity reference (no record
+    /// of it held, or none covering the statement's instant), `proof:<key>`
+    /// where no held row makes the key the issuer's, a record or voice by
+    /// `row:<hex>`, a bundle by `bundle:<hex>`.
+    Waiting(Vec<String>),
+    /// Verify reads the statement Invalid; its stable label.
+    Invalid(String),
+    /// The walk that gathers the key directory was cut short: unproven until
+    /// fewer keys are involved.
+    KeyWalkTruncated,
+}
+
+fn missing_label(m: &MissingKey) -> String {
+    match m {
+        MissingKey::Kid(k) | MissingKey::CoveringRecord { kid: k, .. } => identity_ref(k),
+        MissingKey::Proof { kid, .. } => format!("proof:{}", identity_ref(kid)),
+        MissingKey::Record(r) | MissingKey::Row(r) | MissingKey::Placement(r) => {
+            format!("row:{}", hex::encode(r))
+        }
+        MissingKey::Voice { kid, row } => {
+            format!("row:{}:{}", hex::encode(row), identity_ref(kid))
+        }
+        MissingKey::Bundle(b) => format!("bundle:{}", hex::encode(b)),
+        other => format!("{other:?}"),
+    }
+}
+
+/// v62.8.0 — **why a held statement is or is not a voice** (the reading
+/// behind [`voice_is_proven`], for a host that expected a row to read).
+///
+/// # Errors
+/// Directory read failures.
+pub async fn voice_reading<D>(dir: &D, statement: &[u8]) -> Result<VoiceReading, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let gathered = gather_keys(dir, statement, None).await?;
+    if gathered.truncated {
+        return Ok(VoiceReading::KeyWalkTruncated);
+    }
+    let every: BTreeSet<RowId> = gathered.occurrences.iter().map(|(r, _)| *r).collect();
+    let keys = gathered.directory(&every);
+    let plain = verify_row_statement(statement, &keys);
+    if matches!(plain, Verdict::Valid(_)) {
+        return Ok(VoiceReading::Proven);
+    }
+    // A key's own record, read as Verify reads it (its `own_records`): the
+    // statement proves possession of the key it records, and that is all it
+    // says. The issuer it names is not its word: whether the key is that
+    // issuer's is for an occurrence or a rotation to prove, and every reader
+    // asks those. A device's record is dated at or before the occurrence
+    // that binds it, so no occurrence covers the record's own instant.
+    // Only where the plain reading WAITS: what it reads Invalid (a rotation
+    // after its predecessor's revocation, a disproved key) stays Invalid.
+    if matches!(plain, Verdict::Waiting { .. }) {
+        if let Some(own) = OwnRecord::of(statement, &keys) {
+            if matches!(verify_row_statement(statement, &own), Verdict::Valid(_)) {
+                return Ok(VoiceReading::Proven);
+            }
+        }
+    }
+    Ok(match plain {
+        Verdict::Valid(_) => VoiceReading::Proven,
+        Verdict::Waiting { missing } => {
+            VoiceReading::Waiting(missing.iter().map(missing_label).collect())
+        }
+        Verdict::Invalid(i) => VoiceReading::Invalid(invalid_label(&i)),
+    })
+}
+
+/// The view a key's own record is verified through (Verify's own, in
+/// `KeyRecordDirectory`): the signing key is the one the payload records,
+/// and for that key alone the issuer question is not asked. Every other key
+/// is the directory's to prove.
+struct OwnRecord<'a> {
+    keys: &'a KeyRecordDirectory,
+    own: Digest32,
+    key: ciris_crypto::composite::CompositePublicKey,
+}
+
+impl<'a> OwnRecord<'a> {
+    /// `Some` where `statement` is a `key:record` signed by the key its
+    /// payload records.
+    fn of(statement: &[u8], keys: &'a KeyRecordDirectory) -> Option<Self> {
+        let (family, _) = family_of_statement(statement)?;
+        if family != KEY_RECORD_FAMILY {
+            return None;
+        }
+        let (_, payload) = statement_parts(statement)?;
+        let rec = ciris_verify_core::edition2::keys::check_key_record(&payload).ok()?;
+        (statement_kid(statement)? == rec.kid).then_some(Self {
+            keys,
+            own: rec.kid,
+            key: rec.key,
+        })
+    }
+}
+
+impl ciris_verify_core::edition2::KeyDirectory for OwnRecord<'_> {
+    fn lookup(&self, kid: &Digest32, asserted_at: u64) -> ciris_verify_core::edition2::KeyLookup {
+        if *kid == self.own {
+            return ciris_verify_core::edition2::KeyLookup::Held(Box::new(self.key.clone()));
+        }
+        self.keys.lookup(kid, asserted_at)
+    }
+
+    fn placed_by_genesis(&self, row_id: &Digest32) -> bool {
+        self.keys.placed_by_genesis(row_id)
+    }
+
+    fn key_of(&self, kid: &Digest32, iss: &Digest32) -> ciris_verify_core::edition2::KeyOf {
+        self.key_of_at(kid, iss, u64::MAX)
+    }
+
+    fn key_of_at(
+        &self,
+        kid: &Digest32,
+        iss: &Digest32,
+        at: u64,
+    ) -> ciris_verify_core::edition2::KeyOf {
+        if *kid == self.own {
+            return ciris_verify_core::edition2::KeyOf::Yes;
+        }
+        self.keys.key_of_at(kid, iss, at)
+    }
+
+    fn identity_types_at(&self, kid: &Digest32, at: u64) -> Option<Vec<String>> {
+        self.keys.identity_types_at(kid, at)
     }
 }
 
@@ -1019,10 +1228,30 @@ impl RecordToInsert {
 /// toward the bound even though their sources are unverified.
 // DRY(lead): ask::rows
 // SLOW(lead): cache the directory per engine
-async fn gather_keys<D>(dir: &D, statement: &[u8]) -> Result<Gathered, Error>
+async fn gather_keys<D>(
+    dir: &D,
+    statement: &[u8],
+    allowed: Option<&BTreeSet<RowId>>,
+) -> Result<Gathered, Error>
 where
     D: FederationDirectory + ?Sized,
 {
+    // v62.8.0 — with `allowed`, a key record that renews an earlier one (names
+    // it under `refs.target`) and is not among those rows is a later end of
+    // the key it replaces, and is not read. A key's first record is read
+    // whatever the set (the key's existence is no end).
+    let later_renewal = |st: &[u8]| -> bool {
+        let Some(a) = allowed else { return false };
+        let Some(row) = RowId::of_statement(st) else {
+            return false;
+        };
+        if a.contains(&row) {
+            return false;
+        }
+        statement_parts(st)
+            .and_then(|(_, p)| names_of(&p).ok())
+            .is_some_and(|ns| ns.iter().any(|n| n.role == "target"))
+    };
     let mut records: Vec<RecordToInsert> = Vec::new();
     let mut seen_rows: BTreeSet<Digest32> = BTreeSet::new();
     let mut occurrences: Vec<(RowId, Vec<u8>)> = Vec::new();
@@ -1078,6 +1307,9 @@ where
             let Some(row) = RowId::of_statement(&st) else {
                 continue;
             };
+            if later_renewal(&st) {
+                continue;
+            }
             if let Some((_, p)) = statement_parts(&st) {
                 if let Ok(names) = names_of(&p) {
                     for n in names.iter().filter(|n| n.role == "target") {
@@ -1091,7 +1323,9 @@ where
             // rotations, rivals included (all voices).
             for rival in dir.edition2_rows_naming(&row, "target").await? {
                 for v in dir.edition2_voices(&rival).await? {
-                    if family_of_statement(&v).is_some_and(|(f, _)| f == KEY_RECORD_FAMILY) {
+                    if family_of_statement(&v).is_some_and(|(f, _)| f == KEY_RECORD_FAMILY)
+                        && !later_renewal(&v)
+                    {
                         add_record(v, &mut queue);
                     }
                 }
@@ -1207,9 +1441,25 @@ pub async fn key_directory_over<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    key_directory_over_in(dir, statements, None).await
+}
+
+/// v62.8.0 — [`key_directory_over`], reading no key record that renews an
+/// earlier one unless it is among `allowed` (the rows of a causal past).
+///
+/// # Errors
+/// As [`key_directory_over`].
+pub async fn key_directory_over_in<D>(
+    dir: &D,
+    statements: &[&[u8]],
+    allowed: Option<&BTreeSet<RowId>>,
+) -> Result<KeyRecordDirectory, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
     let mut kd = KeyRecordDirectory::new();
     for s in statements {
-        let g = gather_keys(dir, s).await?;
+        let g = gather_keys(dir, s, allowed).await?;
         kd.hold_genesis_placed_rows(g.genesis_placed.iter().copied());
         for r in &g.records {
             kd.insert(r.clone());

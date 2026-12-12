@@ -47,8 +47,10 @@
 //! Any other signed object has no placement: [`may_receive`] answers
 //! `Undecided { why: "no rule read for a signed object" }`.
 
+use crate::ask::counters;
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::names::RowId;
+use crate::federation::edition2::store::Generation;
 use crate::federation::FederationDirectory;
 use crate::present::audience::{derive, derive_key, key_record_room, AudCtx, AudKeyCtx};
 use crate::present::content::ContentError;
@@ -59,6 +61,7 @@ use crate::present::k5::Wait;
 use crate::present::{Id, Key};
 use ciris_verify_core::namespace_match::family_id;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Why a placement could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -128,19 +131,53 @@ impl From<rows::Error> for AudienceError {
 }
 
 /// What does not depend on the row: the counted bundle ids and the rows
-/// they cite. Computed ONCE by [`AudienceContext::load`] (one run of Verify's
-/// lineage reader and the kernel's root). The caller holds it; persist caches
-/// nothing across calls. It is valid only until the next statement is stored.
+/// they cite, and each peer's standing as it is asked. It is valid only until
+/// the next statement is stored or removed.
+///
+/// v62.5.0 — [`AudienceContext::load`] hands out ONE context per store
+/// generation (`edition2_generation`, V307): every load until the next change
+/// to the held statements shares it, with the standings read so far. Nothing
+/// in it reads the clock or anything but the held statements, and the
+/// generation moves in the same transaction as any change to them, so a
+/// caller that loads per page (Edge) holds a current one and pays for a
+/// peer's standing once per store change, not once per page. A directory
+/// that keeps no generation gets a fresh context per load, as before.
 #[derive(Clone, Debug, Default)]
 pub struct AudienceContext {
     /// Object ids of the bundles that count on this node.
     pub counted: BTreeSet<RowId>,
     /// Rows any counted bundle cites.
     pub cited: BTreeSet<RowId>,
+    /// v62.3.1 — each peer's standing, read once per context (see
+    /// `PeerStanding`). Shared by clones of the context.
+    peers: Arc<std::sync::Mutex<BTreeMap<Key, KeptStanding>>>,
+    /// v62.5.1 — the store's kept state of this context's generation
+    /// (`rows::Kept`): each audience read runs over it, so a row is loaded
+    /// once however many peers are asked about it. `None` for a directory
+    /// that keeps no generation.
+    held: Option<Arc<rows::Kept>>,
 }
 
+/// The contexts [`AudienceContext::load`] keeps, newest first, by generation.
+static KEPT_CONTEXTS: std::sync::LazyLock<std::sync::Mutex<Vec<KeptOf>>> =
+    std::sync::LazyLock::new(Default::default);
+
+type KeptContext = Arc<tokio::sync::OnceCell<AudienceContext>>;
+
+/// A generation token and the context kept for it.
+type KeptOf = ([u8; 16], KeptContext);
+
+/// One peer's standing in a context: read once, by whoever asks first.
+type KeptStanding = Arc<tokio::sync::OnceCell<Arc<PeerStanding>>>;
+
+/// The most generations [`KEPT_CONTEXTS`] keeps (as `rows::Scan::shared`).
+/// v62.6.1 (CIRISPersist#1330): was 8; each context holds its generation's
+/// kept scan alive.
+const KEPT_CONTEXTS_MAX: usize = 2;
+
 impl AudienceContext {
-    /// Compute the context once.
+    /// The context of the store's present generation: built on the first
+    /// load after a change, shared until the next.
     ///
     /// # Errors
     /// [`AudienceError::Bundles`].
@@ -148,8 +185,41 @@ impl AudienceContext {
     where
         D: FederationDirectory + ?Sized,
     {
-        let (counted, cited) = crate::ask::accord::bundle_facts(dir).await?;
-        Ok(Self { counted, cited })
+        // The token is read BEFORE the facts: a context may be newer than
+        // its token (the next load then builds again), never older.
+        let build = || async {
+            let (counted, cited) = crate::ask::accord::bundle_facts(dir).await?;
+            counters::bump(&counters::CONTEXTS_BUILT);
+            Ok::<_, AudienceError>(Self {
+                counted,
+                cited,
+                peers: Arc::default(),
+                held: rows::Scan::kept(dir).await?,
+            })
+        };
+        let Some(Generation { token, .. }) = dir.edition2_generation().await? else {
+            return build().await;
+        };
+        let cell = {
+            let mut kept = KEPT_CONTEXTS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((_, c)) = kept.iter().find(|(t, _)| *t == token) {
+                c.clone()
+            } else {
+                let c: KeptContext = Arc::default();
+                kept.insert(0, (token, c.clone()));
+                kept.truncate(KEPT_CONTEXTS_MAX);
+                c
+            }
+        };
+        if let Some(ctx) = cell.get() {
+            counters::bump(&counters::CONTEXTS_SHARED);
+            return Ok(ctx.clone());
+        }
+        // One build for every load of this generation; a failed build
+        // leaves the cell empty for the next load.
+        cell.get_or_try_init(build).await.cloned()
     }
 }
 
@@ -246,9 +316,9 @@ pub async fn placement_with_roster_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut p = match rows::load_row(dir, row).await? {
+    let mut p = match rows::load_row_as_stored(dir, row).await? {
         Loaded::Row(p) => *p,
-        Loaded::Absent | Loaded::NotPresentable { .. } => {
+        Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
             return Err(AudienceError::Waiting { lacks: vec![*row] })
         }
         Loaded::Object { .. } => {
@@ -288,7 +358,9 @@ where
                 Loaded::Absent | Loaded::NotPresentable { .. } => {
                     return Err(AudienceError::Waiting { lacks: vec![rec] })
                 }
-                Loaded::Object { .. } => {}
+                // v62.8.0 — an unproven key record found by the index is not
+                // a voice yet: skipped.
+                Loaded::Object { .. } | Loaded::Unproven { .. } => {}
             }
         }
         Some(rooms)
@@ -407,7 +479,7 @@ where
 }
 
 /// The family id of an owner binding (`ownership:{relation}:{target_kind}:{version}`).
-pub(crate) const OWNERSHIP_PREFIX: &str = "ownership:{relation}:{target_kind}:{version}";
+pub const OWNERSHIP_PREFIX: &str = "ownership:{relation}:{target_kind}:{version}";
 
 /// The answer of [`may_receive`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -491,6 +563,149 @@ pub async fn may_receive_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    // v62.5.1 — over the context's kept state: a row is loaded once
+    // however many peers are asked about it, until it changes.
+    rows::held_in(
+        ctx.held.as_ref(),
+        Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::Yes)),
+    )
+    .await
+}
+
+/// v62.5.2 — [`may_receive_in`] where a row placed for EVERYONE answers
+/// `No`: is `peer` in an audience the row NAMES (its keys: a room's, an
+/// addressed row's, a self)? A public row says nothing about who its signer
+/// chose (see [`may_show_address_in`]).
+pub(crate) async fn may_receive_named_in<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+    peer: &Key,
+) -> Result<MayReceive, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held_in(
+        ctx.held.as_ref(),
+        Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::No)),
+    )
+    .await
+}
+
+/// A live owner binding of one of a person's nodes that is addressed to one
+/// contact (`for_key_id`), as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddressedBinding {
+    /// The contact (`for_key_id`).
+    pub contact: Key,
+    /// `contact_code`, as handed.
+    pub contact_code: Option<String>,
+    /// The person's node the binding binds.
+    pub node: Key,
+    /// The binding row.
+    pub binding: RowId,
+}
+
+/// The LIVE owner bindings of `owned` that are addressed to one contact
+/// (CC rc23 2.6.8). A withdrawn or replaced binding is not live and is not
+/// listed ([`owned_nodes`] keeps the live ones). Ordered by node, then
+/// binding.
+///
+/// # Errors
+/// [`AudienceError`].
+pub async fn addressed_bindings<D>(
+    dir: &D,
+    owned: &[OwnedNode],
+) -> Result<Vec<AddressedBinding>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    for n in owned {
+        for id in &n.bindings {
+            let Loaded::Row(r) = rows::load_row(dir, id).await? else {
+                continue;
+            };
+            let Some(p) = r.payload.as_ref() else {
+                continue;
+            };
+            let text = |m: &str| {
+                p.get_text(m)
+                    .and_then(ciris_verify_core::cde::Value::as_text)
+                    .map(str::to_owned)
+            };
+            if let Some(contact) = text("for_key_id") {
+                out.push(AddressedBinding {
+                    contact,
+                    contact_code: text("contact_code"),
+                    node: n.node.clone(),
+                    binding: *id,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// v62.5.2 (Eric, 2026-10-30 and 2026-12-08: a direct link forms only after
+/// the contact is accepted; someone holding your code must not get your IP
+/// until you say yes) — **has `me`'s own person chosen `peer`?** `true`
+/// where:
+///
+/// - `peer` is `me`, or a node of `me`'s own person (the person's second
+///   device needs no contact row); or
+/// - `me`'s person holds a LIVE owner binding, of any of its nodes,
+///   ADDRESSED to `peer`: to the peer's own key, its one live owner, that
+///   owner's person or one of the person's keys ([`PeerStanding`]: the walk
+///   node, owner, person, which also reads an unannounced peer whose binding
+///   is held because it was addressed here). A person who addressed a
+///   binding to a contact has made each of its devices known to that
+///   contact (CC 5.4.6: "each of a person's devices is held wherever one of
+///   them is placed"), so any node of the person's counts.
+///
+/// ONE direction only: what `me`'s person addressed to `peer`. A binding
+/// that `peer`'s person addressed to `me`'s says nothing here; that is the
+/// other end's answer, and a punch needs both. A node with no live owner has
+/// chosen nobody.
+///
+/// # Errors
+/// [`AudienceError`]; [`AudienceError::Waiting`] where a row needed is not
+/// held.
+pub(crate) async fn chosen_by_owner_of<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    me: &Key,
+    peer: &Key,
+) -> Result<bool, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let standing = ctx.standing(dir, peer).await?;
+    if me == peer || standing.self_nodes.contains(me) {
+        return Ok(true);
+    }
+    let Some(owner) = live_owner_of(dir, me).await? else {
+        return Ok(false);
+    };
+    let person = person_of_owner(dir, &owner).await?;
+    let owned = owned_nodes(dir, &person).await?;
+    Ok(addressed_bindings(dir, &owned)
+        .await?
+        .iter()
+        .any(|b| standing.keys.contains(&b.contact)))
+}
+
+/// `everyone`: the answer for a row placed for everyone.
+async fn may_receive_read<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+    peer: &Key,
+    everyone: MayReceive,
+) -> Result<MayReceive, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let _ = peer;
     // v62.0.3 (CC 4.5.3, CC 5.3) — a small file's row IS its bytes: while a
     // standing takedown tombstone names its digest it is withheld whole.
@@ -548,14 +763,14 @@ where
         }
     };
     Ok(match placed {
-        Ok(Placed::Placed(_, Audience::Everyone)) => MayReceive::Yes,
+        Ok(Placed::Placed(_, Audience::Everyone)) => everyone,
         Ok(Placed::Placed(at, Audience::Keys(ks))) => {
             // A row at `self` (addressed or not) is held by the signer's
             // whole self. The presenting signer of an owner binding is the
             // bound NODE, and a node's self is its owner's: the person's
             // other nodes hold the row too.
             let selfs = matches!(at, Placement::SelfCollective | Placement::Addressed);
-            if peer_holds_one_of(dir, peer, &ks, selfs).await? {
+            if ks.contains(peer) || ctx.standing(dir, peer).await?.within(&ks, selfs) {
                 MayReceive::Yes
             } else {
                 MayReceive::No
@@ -578,98 +793,121 @@ where
 /// A row names at most this many rooms before the read stops resolving.
 const MAX_ROOMS_PER_ROW: usize = 4;
 
-/// Whether the peer node receives for one of `audience`: the node key itself,
-/// or its one live owner and that owner's live keys (the seat lane's owner
-/// reading and person keys). A node with no owner, or two, receives only as
-/// itself.
-async fn peer_holds_one_of<D>(
-    dir: &D,
-    peer: &Key,
-    audience: &BTreeSet<Key>,
-    selfs: bool,
-) -> Result<bool, AudienceError>
+/// What a peer node receives for, read once per peer per [`AudienceContext`]
+/// (v62.3.1): every answer in it is the same for every row the context is
+/// asked about, so `may_receive_in` reads none of it per row.
+#[derive(Debug, Default)]
+pub(crate) struct PeerStanding {
+    /// The keys whose audiences the peer is within: the node key itself; the
+    /// room keys that own it IN-ROOM by a concluded binding (a private room's
+    /// wrap set holds ROOM keys, and a room key maps to its voice, never to
+    /// the person behind it, CC 3.1.3.2); and, where it has one live owner,
+    /// that owner, the owner's person and the person's live keys. A node with
+    /// no owner, or two, receives only as itself and its in-room owners.
+    keys: BTreeSet<Key>,
+    /// The person's nodes ([`owned_nodes`]): at `self` a row is the signer's
+    /// whole self, and the presenting signer of an owner binding is the bound
+    /// NODE, so a node of the same person is within it (CIRISServer#942).
+    self_nodes: BTreeSet<Key>,
+}
+
+impl PeerStanding {
+    /// Is the peer within `audience`? `selfs`: the row is placed at `self`
+    /// (addressed or not).
+    fn within(&self, audience: &BTreeSet<Key>, selfs: bool) -> bool {
+        audience
+            .iter()
+            .any(|k| self.keys.contains(k) || (selfs && self.self_nodes.contains(k)))
+    }
+}
+
+impl AudienceContext {
+    /// The peer's standing, read on the first ask in this context and kept
+    /// for its life (the context is valid only until the next statement is
+    /// stored). A failed read is not kept.
+    async fn standing<D>(&self, dir: &D, peer: &Key) -> Result<Arc<PeerStanding>, AudienceError>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let cell = self
+            .peers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(peer.clone())
+            .or_default()
+            .clone();
+        // Askers of one peer at once share one read; a failed read is not
+        // kept.
+        cell.get_or_try_init(|| async {
+            let s = Arc::new(peer_standing(dir, peer).await?);
+            counters::bump(&counters::STANDINGS_READ);
+            Ok::<_, AudienceError>(s)
+        })
+        .await
+        .cloned()
+    }
+}
+
+/// Read a peer's [`PeerStanding`]. Stand-in for the in-room part until the
+/// crate's `audience::receives` (Kernel 0.6).
+async fn peer_standing<D>(dir: &D, peer: &Key) -> Result<PeerStanding, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
-    if audience.contains(peer) {
-        return Ok(true);
-    }
-    let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), peer).await?;
-    // A private room's wrap set holds ROOM keys. A room key maps to its
-    // voice, never to the person behind it (CC 3.1.3.2: that binding is not
-    // a row). So a node receives a room's rows only if it holds one of the
-    // room keys (handled above) or is owned IN-ROOM by one: a concluded owner
-    // binding of this node authored by a key in the audience. Stand-in until
-    // the crate's `audience::receives` (Kernel 0.6).
-    for id in &ids {
+    let mut keys: BTreeSet<Key> = BTreeSet::from([peer.clone()]);
+    for id in &rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), peer).await? {
         if let Loaded::Row(r) = rows::load_row(dir, id).await? {
             let in_room = r.payload.as_ref().is_some_and(|p| {
                 p.get_text("community_id").is_some() || p.get_text("family_id").is_some()
             });
-            let by = r.author.as_deref().unwrap_or(r.signer.as_str());
-            if in_room && audience.contains(by) && crate::ask::seats::row_concluded(dir, id).await?
-            {
-                return Ok(true);
+            if in_room && crate::ask::seats::row_concluded(dir, id).await? {
+                keys.insert(r.author.clone().unwrap_or_else(|| r.signer.clone()));
             }
         }
     }
     let Some(owner) = live_owner_of(dir, peer).await? else {
-        return Ok(false);
+        return Ok(PeerStanding {
+            keys,
+            self_nodes: BTreeSet::new(),
+        });
     };
-    if audience.contains(&owner) {
-        return Ok(true);
-    }
-    // `person_keys` takes the person (its voice), not a device key.
-    let person = crate::ask::seats::person_of_key(dir, &owner)
-        .await?
-        .unwrap_or_else(|| owner.clone());
-    if audience.contains(&person) {
-        return Ok(true);
-    }
-    let keys = crate::ask::seats::person_keys(dir, &person).await?;
-    if keys.iter().any(|k| audience.contains(k)) {
-        return Ok(true);
-    }
-    // v62.3.0 (CIRISServer#942) — at `self`, a key of the audience that is
-    // itself a node of the peer's owner: the two nodes are one self.
-    if selfs {
-        for k in audience {
-            if k != peer && node_of_same_owner(dir, &owner, k).await? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    let person = person_of_owner(dir, &owner).await?;
+    keys.extend(crate::ask::seats::person_keys(dir, &person).await?);
+    keys.insert(owner);
+    keys.insert(person.clone());
+    let self_nodes = self_nodes_of(dir, &person).await?;
+    Ok(PeerStanding { keys, self_nodes })
 }
 
-/// Is `key` a node whose one live owner is `owner`, or a key of `owner`'s
-/// person? The one reading of "two nodes of one self", for the audience read
-/// here and the addressed door (`ask::addressed`).
+/// The person an owner key acts for (`person_keys` takes the person, its
+/// voice, not a device key); the key itself where it is no one's.
 ///
 /// # Errors
 /// [`AudienceError`] for a read failure.
-pub(crate) async fn node_of_same_owner<D>(
-    dir: &D,
-    owner: &Key,
-    key: &Key,
-) -> Result<bool, AudienceError>
+pub(crate) async fn person_of_owner<D>(dir: &D, owner: &Key) -> Result<Key, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let Some(theirs) = live_owner_of(dir, key).await? else {
-        return Ok(false);
-    };
-    if theirs == *owner {
-        return Ok(true);
-    }
-    let person_of = |k: Key| async move {
-        Ok::<Key, AudienceError>(
-            crate::ask::seats::person_of_key(dir, &k)
-                .await?
-                .unwrap_or(k),
-        )
-    };
-    Ok(person_of(theirs).await? == person_of(owner.clone()).await?)
+    Ok(crate::ask::seats::person_of_key(dir, owner)
+        .await?
+        .unwrap_or_else(|| owner.clone()))
+}
+
+/// The nodes of one self: the nodes `person` owns ([`owned_nodes`]). The one
+/// reading of "two nodes of one self", for the audience read here and the
+/// addressed door (`ask::addressed`).
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn self_nodes_of<D>(dir: &D, person: &Key) -> Result<BTreeSet<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(owned_nodes(dir, person)
+        .await?
+        .into_iter()
+        .map(|n| n.node)
+        .collect())
 }
 
 /// The node's one live owner, as the seat lane reads it over the node's
@@ -801,11 +1039,20 @@ pub struct OwnedNode {
 /// as its owner with at least one live binding. A node whose bindings are not
 /// all held is not listed (a wait is not an answer). Ordered by node. The one
 /// reading of "the person's nodes" for `person::person_directory`,
-/// `person::contacts_of` and `occurrence_plan::read_facts`.
+/// `person::contacts_of`, `occurrence_plan::read_facts`, and (through
+/// [`self_nodes_of`]) the audience read and the addressed door.
 ///
 /// # Errors
 /// [`AudienceError`].
 pub async fn owned_nodes<D>(dir: &D, person: &Key) -> Result<Vec<OwnedNode>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // v62.5.3 — over the kept state (a pure read; see `seats::gather`).
+    rows::held(dir, Box::pin(owned_nodes_read(dir, person))).await
+}
+
+async fn owned_nodes_read<D>(dir: &D, person: &Key) -> Result<Vec<OwnedNode>, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -859,22 +1106,39 @@ where
     let key_record = family_id("key:record");
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
-        // A binding not presentable yet stays in: the owner reading then
-        // waits on it (fail closed), never reads the node as unowned.
-        let Loaded::Row(r) = rows::load_row(dir, id).await? else {
-            out.push(*id);
-            continue;
+        // Who wrote the binding: its author where it is presentable; where it
+        // is not yet (one voice held of two), the issuer of each held
+        // statement. v62.6.1 (CIRISPersist#1327): a half-voiced binding by a
+        // room key was kept in, the owner reading waited on it, and the node
+        // read as unowned until the node's own voice landed: on agent CI a
+        // contact's direct link was retired for a minute while the pair's
+        // room formed. A half-voiced binding by any OTHER key still stays in
+        // (fail closed: the owner reading waits, never reads the node as
+        // unowned).
+        let by: Vec<Key> = match rows::load_row(dir, id).await? {
+            Loaded::Row(r) => vec![r.author.clone().unwrap_or_else(|| r.signer.clone())],
+            Loaded::NotPresentable { .. } => dir
+                .edition2_voices(id)
+                .await?
+                .iter()
+                .filter_map(|st| rows::decode_statement(st).ok())
+                .map(|v| v.author.unwrap_or(v.iss))
+                .collect(),
+            // v62.8.0 — no statement of it is proven: no voice, not read.
+            Loaded::Unproven { .. } => continue,
+            _ => Vec::new(),
         };
-        let by = r.author.clone().unwrap_or_else(|| r.signer.clone());
         let mut room_key = false;
-        for rec in rows::rows_about_in_family(dir, &key_record, &by).await? {
-            if let Loaded::Row(k) = rows::load_row(dir, &rec).await? {
-                if k.payload
-                    .as_ref()
-                    .is_some_and(|p| p.get_text("room").is_some())
-                {
-                    room_key = true;
-                    break;
+        'by: for k in &by {
+            for rec in rows::rows_about_in_family(dir, &key_record, k).await? {
+                if let Loaded::Row(r) = rows::load_row(dir, &rec).await? {
+                    if r.payload
+                        .as_ref()
+                        .is_some_and(|p| p.get_text("room").is_some())
+                    {
+                        room_key = true;
+                        break 'by;
+                    }
                 }
             }
         }

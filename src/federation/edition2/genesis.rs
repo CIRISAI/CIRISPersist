@@ -98,7 +98,7 @@ fn refuse(reason: &'static str, message: impl Into<String>) -> Error {
 static TEST_ATTESTATION_ROOTS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "test-anchor"))]
-fn test_attestation_roots() -> Vec<Vec<u8>> {
+pub(crate) fn test_attestation_roots() -> Vec<Vec<u8>> {
     TEST_ATTESTATION_ROOTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -106,7 +106,7 @@ fn test_attestation_roots() -> Vec<Vec<u8>> {
 }
 
 #[cfg(not(any(test, feature = "test-anchor")))]
-fn test_attestation_roots() -> Vec<Vec<u8>> {
+pub(crate) fn test_attestation_roots() -> Vec<Vec<u8>> {
     Vec::new()
 }
 

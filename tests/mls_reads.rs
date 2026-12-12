@@ -87,7 +87,7 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64) -> Row
     let rec = key_record(&KeyRecord {
         key: &dev.key,
         identity_types: &["user"],
-        asserted_at_ms: 1_000,
+        asserted_at_ms: 0,
         valid_until_ms: None,
         evidence: None,
         room: None,

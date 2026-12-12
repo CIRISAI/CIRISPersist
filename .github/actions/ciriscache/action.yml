@@ -29,7 +29,10 @@ runs:
       run: |
         RUSTC=$(rustc -V | awk '{print $2}')
         P=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
-        V=$(grep -m1 'tag = "v' Cargo.toml | sed -E 's/.*tag = "v([0-9.]+)".*/\1/')
+        # `|| true`: a REV pin (v62.8.0, Verify 23.16 before its tag) has no `tag = "v`
+        # line; under `-e -o pipefail` the empty grep would fail the step. V is then
+        # `none`, as the keys already spell it.
+        V=$(grep -m1 'tag = "v' Cargo.toml | sed -E 's/.*tag = "v([0-9.]+)".*/\1/' || true)
         BASE="ciris-substrate-v1-${{ inputs.plat }}-release-rustc${RUSTC}"
         echo "CIRISCACHE_KEY=${BASE}-p${P:-none}-enone-v${V:-none}" >> "$GITHUB_ENV"
         # CIRISPersist#320-followup — a ROLLING "most-recent persist build" key.

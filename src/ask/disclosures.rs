@@ -458,7 +458,7 @@ where
 {
     // At `self` / `family` the bytes leave sealed to a live grantee, or not
     // at all; asked before the audience, and never in clear.
-    if let Loaded::Row(p) = rows::load_row(dir, row).await? {
+    if let Loaded::Row(p) = rows::load_row_as_stored(dir, row).await? {
         if let Some(payload) = p.payload.as_ref() {
             use crate::federation::blobs::StorageFloor;
             use crate::federation::types::cohort_scope::CryptoTier;
@@ -484,7 +484,7 @@ where
         MayReceive::Waiting { lacks } => return Ok(Fetched::Waiting(lacks)),
         MayReceive::Undecided { why } => return Ok(Fetched::Undecided(why)),
     }
-    let Loaded::Row(p) = rows::load_row(dir, row).await? else {
+    let Loaded::Row(p) = rows::load_row_as_stored(dir, row).await? else {
         return Ok(Fetched::Waiting(vec![*row]));
     };
     let Some(payload) = p.payload.as_ref() else {
@@ -524,7 +524,7 @@ pub async fn statement_for_peer<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let Loaded::Row(p) = rows::load_row(dir, row).await? else {
+    let Loaded::Row(p) = rows::load_row_as_stored(dir, row).await? else {
         return Ok(None);
     };
     let Some(first) = p.voices.first() else {

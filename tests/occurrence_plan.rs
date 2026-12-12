@@ -1644,7 +1644,10 @@ mod person_reads {
         let _occ1 = add_device(store, &p, &d1, 2_000, BindingScope::Federation, None, true).await;
         let _occ2 = add_device(store, &p, &d2, 2_001, BindingScope::Federation, None, false).await;
         for n in [&n1, &n2] {
-            let rec = key_record_draft(&n.key, &["node"], 0, None, None).expect("node record");
+            // A node record ends a year after it begins: it begins before the
+            // bindings it speaks inside (stamped at `now_ms() + 1_000`).
+            let rec = key_record_draft(&n.key, &["node"], now_ms() - 10_000, None, None)
+                .expect("node record");
             let signed = n.engine.sign_draft(&rec).await.expect("node signs");
             store.put_edition2_statement(&signed, None).await.unwrap();
         }
@@ -1795,6 +1798,34 @@ mod person_reads {
         let d1 = person(0xB5, "sqlite::memory:").await;
         let d2 = person(0xB6, "sqlite::memory:").await;
         let n = person(0xB7, "sqlite::memory:").await;
+        let d3 = person(0xB8, "sqlite::memory:").await;
+        // The serving node holds the key record of every signer whose rows it
+        // serves (CC 5.4.6, serve-side dependency closure: a row whose
+        // attester the receiver can never verify is withheld, not served to be
+        // refused; a key speaks only from its own record). B's record is
+        // placed at `self`: a federation record would announce B and change
+        // the stranger's work, which is what this test measures.
+        {
+            use ciris_persist::federation::edition2::emit::{
+                key_record_statement_draft, self_key_record_payload, with_member,
+            };
+            let payload =
+                self_key_record_payload(&b.key, &["user"], 0, None, None).expect("payload");
+            let payload = with_member(payload, "cohort_scope", Value::Text("self".to_owned()))
+                .expect("placement");
+            let draft = key_record_statement_draft(&b.key, &payload).expect("draft");
+            let rec = b.engine.sign_draft(&draft).await.expect("B signs");
+            store
+                .put_edition2_statement(&rec, None)
+                .await
+                .expect("B's key record at self");
+        }
+        for who in [&d1, &d2, &d3, &n] {
+            store
+                .put_edition2_statement(&who.record, None)
+                .await
+                .expect("the signer's own record");
+        }
         // B is NOT announced: no key record of B at federation is held. B's
         // devices are added at self, and an owner binding sits at self.
         let o1 = add_device_ex(
@@ -1843,7 +1874,7 @@ mod person_reads {
         let to_a_occ = add_device_ex(
             store,
             &b,
-            &person(0xB8, "sqlite::memory:").await,
+            &d3,
             2_003,
             BindingScope::SelfScope,
             Some(&a.pen.iss),
@@ -1943,6 +1974,11 @@ mod person_reads {
         let d1 = person(0xC2, "sqlite::memory:").await;
         let n = person(0xC3, "sqlite::memory:").await;
         let c = person(0xC4, "sqlite::memory:").await;
+        // The node speaks inside its own record (CC 5.4.6).
+        store
+            .put_edition2_statement(&n.record, None)
+            .await
+            .expect("the node's own record");
         let o1 = add_device(store, &b, &d1, 2_000, BindingScope::SelfScope, None, true).await;
         let own_self = bind_self(store, &n, &b, 2_001, None).await;
         // announce B: its owner binding of `n` at federation
