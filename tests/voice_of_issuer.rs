@@ -1276,6 +1276,93 @@ async fn w4_forged_revocation(dsn: &str) {
     finish(f.into_iter().collect());
 }
 
+/// w5: the route-change feed examines an occurrence row again when the key
+/// record that completes its proof lands later.
+async fn w5_route_change_after_the_key_record(dsn: &str) {
+    use ciris_persist::ask::produce::OccurrenceTransport;
+    use ciris_persist::ask::reads::node_routes_changed_since;
+    let p = person(dsn).await;
+    let d = person(dsn).await;
+    let store = p.engine.clone();
+    put(&store, &p.record).await;
+    let head = RowId::of_statement(&p.record).unwrap();
+    let rec = device_record(&d, &p).await;
+    let rec_id = RowId::of_statement(&rec).unwrap();
+    let aspects = ["node".to_owned()];
+    // A route of device D under P, signed by D alone, before D's key record.
+    let pen = as_issuer(&d, &p.pen.iss);
+    let draft = occurrence(
+        &pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &d.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: Some(OccurrenceTransport {
+                reticulum_x25519_pubkey: &[3; 32],
+                reticulum_ed25519_pubkey: &[4; 32],
+                app_name: "ciris",
+                aspects: &aspects,
+                transit_xwing_pubkey: None,
+                onion_hop_xwing_pubkey: None,
+            }),
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[rec_id.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("route draft");
+    let route = put(&store, &sign(&d, &draft).await).await;
+    // P adds D as a device (both voices), still before D's key record.
+    let by_p = sign(
+        &p,
+        &occurrence_draft(&p.pen, &head, &d, 1_500, &[rec_id], None),
+    )
+    .await;
+    let by_d = sign(&d, &further_voice(&by_p, &d.pen).expect("voice")).await;
+    put(&store, &by_p).await;
+    put(&store, &by_d).await;
+    let dir = store.federation_directory();
+    let first = node_routes_changed_since(dir.as_ref(), None, 1000)
+        .await
+        .expect("first page");
+    println!(
+        "W5 [{}] first page: {:?}",
+        backend(dsn),
+        first.changes.iter().map(|c| c.0).collect::<Vec<_>>()
+    );
+    assert!(
+        !first.changes.iter().any(|(id, _)| *id == route),
+        "no change is reported while the voice is not proven: {:?}",
+        first.changes
+    );
+    // D's key record lands: the next page reports the route change.
+    put(&store, &rec).await;
+    let second = node_routes_changed_since(dir.as_ref(), first.next.as_ref(), 1000)
+        .await
+        .expect("second page");
+    println!(
+        "W5 [{}] second page: {:?}",
+        backend(dsn),
+        second.changes.iter().map(|c| c.0).collect::<Vec<_>>()
+    );
+    assert!(
+        second.changes.iter().any(|(id, _)| *id == route),
+        "the route change is reported once the key record lands: {:?}",
+        second.changes
+    );
+}
+
 // ----------------------------------------------------------------- harness
 
 fn big<F, Fut>(f: F)
@@ -1390,3 +1477,7 @@ both!(
     w3_forged_row_naming_the_route
 );
 both!(w4_forged_revocation_of_the_node, w4_forged_revocation);
+both!(
+    w5_route_change_after_key_record,
+    w5_route_change_after_the_key_record
+);

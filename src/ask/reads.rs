@@ -733,6 +733,15 @@ pub struct RouteChanges {
 /// clamps), and keep the rows [`route_change`] recognises. A recognition from
 /// one row: whether a change is in force is the rule crate's answer.
 ///
+/// v62.8.0 — an occurrence row none of whose statements is a proven voice yet
+/// is left out of the page and the cursor moves on; the key record that
+/// completes its proof, when it lands, is a later statement, and the page that
+/// examines it examines again every held occurrence row of that key's lane
+/// (rows naming the key as `sub`, identity key or occurrence key), so the
+/// change is reported then. The lane is read by the store's indexes
+/// (`rows::key_lane_of`), only occurrence-family rows are kept, each once
+/// per page.
+///
 /// A row appears at most once per page. A row held as several statements
 /// appears on each page that holds one of them: with a `limit` of 1 it
 /// necessarily appears on successive pages, so a caller must treat a repeated
@@ -765,28 +774,58 @@ where
             statement: Some(s.cursor.statement_id),
             why,
         })?;
+        // v62.8.0 — a key record landing is the missing proof of every
+        // occurrence in its key's lane (`rows::key_lane_of`: the rows naming
+        // the key as `sub`, identity key or occurrence key; the store's
+        // indexes, no scan): those rows are examined again now, each once.
+        if a.family == crate::federation::edition2::emit::KEY_RECORD_FAMILY {
+            for id in rows::key_lane_of(dir, std::slice::from_ref(&a.sub)).await? {
+                if seen.contains(&id) || !is_occurrence_row(dir, &id).await? {
+                    continue;
+                }
+                seen.insert(id);
+                examine_route_row(dir, &id, None, &mut out).await?;
+            }
+            continue;
+        }
         if a.family != OCCURRENCE_FAMILY || !seen.insert(a.row_id) {
             continue;
         }
-        match load_row(dir, &a.row_id).await? {
-            Loaded::Row(p) => {
-                if let Some(c) = route_change(&p) {
-                    out.changes.push((a.row_id, c));
-                }
-            }
-            Loaded::NotPresentable { error, .. } => out.not_presentable.push((a.row_id, error)),
-            // v62.8.0 — not a voice yet: left out of the change list.
-            Loaded::Unproven { .. } => {}
-            Loaded::Absent | Loaded::Object { .. } => {
-                return Err(ReadError::Undecodable {
-                    row: Some(a.row_id),
-                    statement: Some(a.statement_id),
-                    why: "fed_statement_not_held_as_a_row",
-                })
-            }
-        }
+        examine_route_row(dir, &a.row_id, Some(a.statement_id), &mut out).await?;
     }
     Ok(out)
+}
+
+/// One occurrence row of the route-change feed: kept when [`route_change`]
+/// recognises it, reported when held and not presentable, left out when none
+/// of its statements is a proven voice yet.
+async fn examine_route_row<D>(
+    dir: &D,
+    id: &RowId,
+    statement: Option<[u8; 32]>,
+    out: &mut RouteChanges,
+) -> Result<(), ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match load_row(dir, id).await? {
+        Loaded::Row(p) => {
+            if let Some(c) = route_change(&p) {
+                out.changes.push((*id, c));
+            }
+        }
+        Loaded::NotPresentable { error, .. } => out.not_presentable.push((*id, error)),
+        // v62.8.0 — not a voice yet: left out of the change list.
+        Loaded::Unproven { .. } => {}
+        Loaded::Absent | Loaded::Object { .. } => {
+            return Err(ReadError::Undecodable {
+                row: Some(*id),
+                statement,
+                why: "fed_statement_not_held_as_a_row",
+            })
+        }
+    }
+    Ok(())
 }
 
 // ---- the feed's item ids and class -----------------------------------------
