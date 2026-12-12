@@ -123,31 +123,49 @@ backends.
 A row that no statement proves is LEFT OUT, never an error and never a wait,
 wherever a reader found it by an index or a scan and did not ask for it by id:
 the seat lane (a selector-found row is dropped before its past is gathered,
-so a row it names that is not held is not waited on), the consent and
-moderation readings (the rows a scan found are filtered before they seed the
-reading),
+so a row it names that is not held is not waited on), the consent,
+moderation and MLS leaf-vouch readings (`ask::rows::drop_unproven` filters the
+rows a scan found before they seed the reading; witnesses in
+`tests/unproven_seed.rs`),
 `node_routes`, the route gather, the rows naming a route, and the route
-answer's refusal scan. A row a caller asks for BY ID still answers "held, not
-presentable" or waits by name. `location_proofs_of` and `location_proofs_since`
-list a proof from its proven statements only, and count a withdrawal that some
-statement proves; the feed passes over an unproven statement (a statement
-proven later is found by `location_proofs_of`).
+answer's refusal scan. The same holds for a row held only as a voice whose
+author has stated nothing. A row a caller asks for BY ID still answers "held,
+not presentable" or waits by name. `location_proofs_of` and
+`location_proofs_since` list a proof from its proven statements only; the feed
+passes over an unproven statement (a statement proven later is found by
+`location_proofs_of`).
+
+**A location proof is withdrawn in its subject's voice (CC 3.3.3).**
+`HeldLocationProof::withdrawn_by` and the feed's `withdrawals` count a
+`withdraws` row only when a proven statement of it has the proof's subject as
+its `iss`; the feed lists a withdrawal only when its target is held. A
+withdrawal in another issuer's voice is not listed.
 
 **A statement that arrives before the row that proves its signer.** Its
 after-admission steps (keeping the disclosures presented with it, the content
 grant cascade, adopting parked file bytes, cutting withdrawn bytes) read
 nothing at that moment. `Engine` now keeps such a statement, as received, in a
-bounded in-memory queue (1024 statements, 32 MiB; the oldest is dropped and
-counted in `ask::counters` `awaiting_proof_dropped`), and when a `key:record`
-or an `identity:occurrence` lands that names its signing key or its issuer and
-its voice is then proven, runs the same steps again (`awaiting_proof_rerun`).
-A statement no landed row names is never judged again. The queue is memory
-only: across a restart between a statement and its proof, a host's boot sweep
-(`regrant_content(None)`) and a re-fetch of the row's disclosures recover it.
+bounded in-memory queue (1024 statements, 32 MiB, at most 64 per signing key;
+the oldest is dropped and counted in `ask::counters` `awaiting_proof_dropped`).
+When a `key:record` or an `identity:occurrence` lands that is itself proven,
+the waiting statements SIGNED BY the key it proves (a key record: the key it
+records; an occurrence: its `occurrence_key_id`) whose voice is then proven
+have the same steps run again (`awaiting_proof_rerun`), and a re-run statement
+that is itself a key record or an occurrence is followed in turn. A landing
+that is not proven drains nothing, and a statement no landed row names is never
+judged again. The queue is memory only: across a restart between a statement
+and its proof, a host's boot sweep (`regrant_content(None)`) and a re-fetch of
+the row's disclosures recover it. Witnesses on both backends in
+`tests/late_proof.rs`.
+
 `node_routes_changed_since` examines the occurrence rows of a key's lane again
-when the page meets that key's `key:record`, so a route whose signer is proven
-later is reported then. Kept build verdicts are also cleared when a key
-record, an occurrence or an owner binding is admitted.
+when the page meets that key's `key:record`, or presents an occurrence that
+binds the key, so a route whose signer is proven later is reported then. A
+key's lane is read at most once per page; a lane read that answers a bound is
+skipped and counted (`route_feed_lane_skipped`), never an error. **For
+Server:** a row id can be reported again on a later page; a repeated row id is
+idempotent, as the function documents. Kept build verdicts are also cleared
+when a key record, an occurrence or an owner binding is admitted.
 
 `ask::voice_gate::fixture_voices_as_stored` (`#[doc(hidden)]`) is a test
 seam: the task run under it reads statements as stored. Persist's own
@@ -497,7 +515,11 @@ the same read (`ask::seats::owner_left_out`; what concludes is decided with the
 candidates removed). Where none concludes the reading waits as before
 (CIRISPersist#1327): a half-voiced binding of a node with no owner yet still
 makes `owner_of` wait. Witnesses on both backends in
-`tests/owner_binding_stranger.rs`.
+`tests/owner_binding_stranger.rs`. The consent readings (the rows behind
+`claims::consent_may_send`, `consent::capacity_consent` and
+`consent::community_trust_consent`) apply the same rule to the owner bindings
+of each party they gather (`ask::seats::owner_bindings_left_out`); witnesses in
+`tests/ask_capacity_consent.rs`.
 
 **`person_rows` lists an occurrence only under its identity's own voice.** An
 `identity:occurrence` row was listed for a person when one of its members the
