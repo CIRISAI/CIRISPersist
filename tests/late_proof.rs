@@ -391,11 +391,11 @@ async fn w4(dsn: &str) {
     put(node, &by_d).await;
     assert_eq!(node.awaiting_proof_len(), 4);
     // Lowering the bound lets the OLDEST go.
-    let dropped = node.awaiting_proof_dropped();
+    let dropped = node.awaiting_proof_drops();
     node.set_awaiting_proof_bounds(2, 32 << 20);
     assert_eq!(node.awaiting_proof_len(), 2, "the queue holds two");
     assert_eq!(
-        node.awaiting_proof_dropped(),
+        node.awaiting_proof_drops(),
         dropped + 2,
         "the two it let go are counted"
     );
@@ -413,13 +413,13 @@ async fn w4(dsn: &str) {
 
     // A put past the bound lets the oldest go as well.
     let stranger = person(dsn).await;
-    let dropped = node.awaiting_proof_dropped();
+    let dropped = node.awaiting_proof_drops();
     for (i, at) in [6_000u64, 6_001, 6_002].into_iter().enumerate() {
         let (st, _) = note(&stranger, &p.pen, &format!("forged {i}"), at).await;
         let _ = node.put_edition2_statement(&st, None).await;
     }
     assert_eq!(node.awaiting_proof_len(), 2, "the bound holds on a put");
-    assert_eq!(node.awaiting_proof_dropped(), dropped + 1);
+    assert_eq!(node.awaiting_proof_drops(), dropped + 1);
 }
 
 // ---------------------------------------------------------------------- w5
@@ -470,13 +470,13 @@ async fn w6(dsn: &str) {
     let dev = person(dsn).await;
     let node = &p.engine;
     put(node, &p.record).await;
-    let dropped = node.awaiting_proof_dropped();
+    let dropped = node.awaiting_proof_drops();
     for i in 0..70u64 {
         let (st, _) = note(&dev, &p.pen, &format!("n{i}"), 5_000 + i).await;
         put(node, &st).await;
     }
     assert_eq!(node.awaiting_proof_len(), 64, "70 statements, 64 places");
-    assert_eq!(node.awaiting_proof_dropped(), dropped + 6);
+    assert_eq!(node.awaiting_proof_drops(), dropped + 6);
 }
 
 macro_rules! both {
