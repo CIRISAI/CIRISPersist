@@ -120,7 +120,10 @@ where
 /// voice and the key's own adds it), AND no end of that key is stated at or
 /// before the PROPOSAL's `asserted_at` (`anchor_ms`): the key's revocation,
 /// the self roster's void, the unvoided rotation (every end
-/// [`seats::key_ends_of`] knows). The anchor is the proposal's instant and the
+/// [`seats::key_ends_of`] knows), or a concluded EVICTION of the key from the
+/// invitee's self roster ([`evicted_by`]: the Kernel does not count it among a
+/// key's own ends). An owner's unbinding of a NODE is not read (a node is not a
+/// person's device): believed, not witnessed. The anchor is the proposal's instant and the
 /// end's own instant (its `revoked_after`, else its row's `asserted_at`), both
 /// signed by parties other than the replying device: the reply's own
 /// `asserted_at` is never read for this, so a back-dated reply of a device
@@ -181,6 +184,14 @@ where
         if !theirs {
             continue;
         }
+        // An eviction from the person's SELF ROSTER is not among the key's own
+        // ends (the Kernel: it ends the key as a key of that person, read by
+        // the person map, which a proposal's causal past does not hold). It
+        // is read here from the eviction rows about the key: one that
+        // concluded, for this invitee, effective at or before the proposal.
+        if evicted_by(dir, invitee, &v.key, anchor_ms).await {
+            continue;
+        }
         match seats::key_ends_of(dir, &v.key).await {
             Ok(ends) => {
                 let mut ended_before = false;
@@ -203,6 +214,44 @@ where
             }
             Err(AskError::Waiting { lacks, .. }) => waiting.extend(lacks),
             Err(_) => {}
+        }
+    }
+    false
+}
+
+/// Did the invitee's self roster evict `key` (a concluded
+/// `identity:occurrence_revocation` about it, for this invitee) effective at or
+/// before `anchor_ms`? The owner's unbinding of a NODE is not read here (a
+/// node is not a person's device); it is believed, not witnessed.
+async fn evicted_by<D>(dir: &D, invitee: &Key, key: &Key, anchor_ms: i64) -> bool
+where
+    D: FederationDirectory + ?Sized,
+{
+    let family = ciris_verify_core::namespace_match::family_id("identity:occurrence_revocation");
+    let Ok(ids) = rows::rows_about_in_family(dir, &family, key).await else {
+        return false;
+    };
+    for id in ids {
+        let Ok(Loaded::Row(e)) = rows::load_row(dir, &id).await else {
+            continue;
+        };
+        let text = |m: &str| {
+            e.payload
+                .as_ref()
+                .and_then(|p| p.get_text(m))
+                .and_then(ciris_verify_core::cde::Value::as_text)
+        };
+        let effective = e
+            .payload
+            .as_ref()
+            .and_then(|p| p.get_text("effective_at"))
+            .and_then(ciris_verify_core::cde::Value::as_u64)
+            .and_then(|t| i64::try_from(t).ok());
+        if text("identity_key_id") == Some(invitee.as_str())
+            && effective.is_some_and(|t| t <= anchor_ms)
+            && matches!(seats::row_concluded(dir, &id).await, Ok(true))
+        {
+            return true;
         }
     }
     false

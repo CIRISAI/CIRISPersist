@@ -24,12 +24,14 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::moderation::{roster_vote, VoteState};
 use ciris_persist::ask::produce::{
     accept_invitation, content_withdraw, counted_widening, decline_invitation, found_room,
     further_voice, key_record, occurrence, propose_member, revoke_key, BindingScope, Change,
     Founder, Founding, GrantPlacement, GroupKind, KeyRecord, KeyRevocation, Occurrence,
     OccurrenceKind, Pen, Proposal, Retraction, RoomKeyFacts, RoomVoice,
 };
+use ciris_persist::ask::produce::{evict_device, Eviction};
 use ciris_persist::ask::replies::{ProposalState, WideningError};
 use ciris_persist::ask::seats::{group_id32, room_member, Member};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -144,6 +146,8 @@ struct World {
     base: u64,
     prop_st: Vec<u8>,
     prop_row: RowId,
+    /// The row of the device's own addition to the self roster.
+    occ_row: RowId,
     stranger: Person,
     /// Statements held so far (setup rows are held by `world`).
     _fresh: (),
@@ -257,6 +261,7 @@ async fn world_with(dsn: &str, expires_at_ms: Option<u64>, device_at: u64) -> Wo
     )
     .expect("occurrence");
     let occ_a = rb.engine.sign_draft(&occ).await.expect("sign");
+    let occ_row = RowId::of_statement(&occ_a).unwrap();
     let occ_b = d
         .engine
         .sign_draft(&further_voice(&occ_a, &d.pen).expect("voice"))
@@ -292,6 +297,7 @@ async fn world_with(dsn: &str, expires_at_ms: Option<u64>, device_at: u64) -> Wo
         base,
         prop_st,
         prop_row,
+        occ_row,
         stranger,
         _fresh: (),
     }
@@ -1099,6 +1105,161 @@ async fn device_replies_anchor_at_the_proposal(dsn: &str, _b: &str) {
     f.done("device replies anchor at the proposal");
 }
 
+/// The invitee's self roster, {person, device, d2}, EVICTS the device (a
+/// counted eviction: the person's row, d2's assent) effective at `effective`
+/// (ms after `base`). The roster steps all precede the eviction. True when the
+/// eviction concluded.
+async fn evict_the_device(w: &World, effective: u64) -> bool {
+    let d2 = person("sqlite::memory:", "user").await;
+    let rec = key_record(&KeyRecord {
+        key: &d2.key,
+        identity_types: &["user"],
+        asserted_at_ms: w.base + 1_020,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&w.rb.pen.iss),
+    })
+    .expect("d2 record");
+    let rec_st = d2.engine.sign_draft(&rec).await.expect("sign");
+    w.put(&rec_st).await;
+    let add = occurrence(
+        &w.rb.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &w.rb.pen.iss,
+            occurrence_key_id: &d2.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: w.base + 1_060,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &w.occ_row.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("add d2");
+    let add_st = w.rb.engine.sign_draft(&add).await.expect("sign");
+    let add_voice = d2
+        .engine
+        .sign_draft(&further_voice(&add_st, &d2.pen).expect("voice"))
+        .await
+        .expect("sign");
+    let add_row = RowId::of_statement(&add_st).unwrap();
+    w.put(&add_st).await;
+    w.put(&add_voice).await;
+    let dir = w.store.federation_directory();
+    let vote = |who: &Person, proposal: RowId, at: u64| {
+        let dir = dir.clone();
+        let (fed, who_pen) = (w.rb.pen.iss.clone(), who.pen.clone());
+        let engine = who.engine.clone();
+        async move {
+            let d = roster_vote(
+                dir.as_ref(),
+                &who_pen,
+                VoteState::Assent,
+                &fed,
+                &proposal.0,
+                &fed,
+                None,
+                at,
+            )
+            .await
+            .expect("vote draft");
+            engine.sign_draft(&d).await.expect("sign")
+        }
+    };
+    // the device (D1) assents to d2's addition: it lands
+    let yes = vote(&w.d, add_row, w.base + 1_080).await;
+    let yes_row = RowId::of_statement(&yes).unwrap();
+    w.put(&yes).await;
+    // the person evicts the device; d2 assents
+    let ev = evict_device(
+        &w.rb.pen,
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &w.rb.pen.iss,
+            occurrence_key_id: &w.d.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: w.base + effective,
+            effective_at_ms: w.base + effective,
+            head: &add_row.0,
+            further_heads: &[],
+            cites: &[w.head_b.0, yes_row.0],
+            trusted_through: &[],
+            asserted_at_ms: w.base + effective,
+        },
+    )
+    .expect("eviction");
+    let ev_st = w.rb.engine.sign_draft(&ev).await.expect("sign");
+    let ev_row = RowId::of_statement(&ev_st).unwrap();
+    w.put(&ev_st).await;
+    let ev_yes = vote(&d2, ev_row, w.base + effective + 1).await;
+    w.put(&ev_yes).await;
+    matches!(
+        ciris_persist::ask::seats::row_concluded(dir.as_ref(), &ev_row).await,
+        Ok(true)
+    )
+}
+
+/// THE LOST PHONE: a device the self roster evicted BEFORE the proposal signs
+/// a decline: the proposal does not read Declined, and the duty does not
+/// refuse. A device evicted AFTER the proposal keeps its held decline.
+async fn an_evicted_device_does_not_answer(dsn: &str, _b: &str) {
+    let mut f = Fails::default();
+    // evicted (effective 1_100) before the proposal (1_200): its decline,
+    // dated after, does not count.
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    f.check(evict_the_device(&w, 1_100).await, || {
+        "the eviction did not conclude (fixture)".into()
+    });
+    let dec = w.decline(1_350, true).await;
+    let held = w.put(&dec.st).await && w.answers_hold(&dec.row).await;
+    f.check(held, || {
+        "the evicted device's decline is not held (vacuous)".into()
+    });
+    let s = w.state().await;
+    f.check(s == ProposalState::Open, || {
+        format!("a decline of a device evicted before the proposal: {s:?}, wanted Open")
+    });
+    let acc = w.acceptance(1_300).await;
+    w.put(&acc.st).await;
+    let d = w
+        .store
+        .widening_draft(&w.ra.pen, &w.change(), &acc.row, None, w.base + 1_400)
+        .await;
+    f.check(d.is_ok(), || {
+        format!("duty over an evicted device's decline: {d:?}")
+    });
+    // evicted (effective 1_300) AFTER the proposal: the decline signed at
+    // 1_250 stands.
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    let dec = w.decline(1_250, true).await;
+    let held = w.put(&dec.st).await && w.answers_hold(&dec.row).await;
+    f.check(held, || {
+        "the later-evicted device's decline is not held".into()
+    });
+    f.check(evict_the_device(&w, 1_300).await, || {
+        "the second eviction did not conclude (fixture)".into()
+    });
+    let s = w.state().await;
+    f.check(s == ProposalState::Declined, || {
+        format!("a decline of a device evicted after the proposal: {s:?}, wanted Declined")
+    });
+    f.done("an evicted device does not answer");
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -1152,3 +1313,4 @@ both!(stranger_voice, a_strangers_voice_does_not_hide_the_reply);
 both!(scope, duty_scope);
 both!(precedence, precedence_and_who_withdraws);
 both!(anchor, device_replies_anchor_at_the_proposal);
+both!(lost_phone, an_evicted_device_does_not_answer);
