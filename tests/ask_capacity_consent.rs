@@ -929,8 +929,8 @@ both!(consent_rulings_r2_r3, rulings);
 // ---- v62.8: a stranger's one-voice binding of K on the consent plane ----
 
 /// A stranger `s` (its key record HELD) writes an owner binding whose `sub` is
-/// `k`, in its own voice only; with `node_voice` K also signs it (K's proven
-/// voice, the owner's lacking).
+/// `k`, in its own voice only; with `node_voice` only K's voice of it is stored
+/// (K's proven voice, the owner's lacking).
 async fn stranger_binding(store: &Engine, s: &Person, k: &Person, node_voice: bool) -> RowId {
     let bd = owner_binding(
         &s.pen,
@@ -941,16 +941,16 @@ async fn stranger_binding(store: &Engine, s: &Person, k: &Person, node_voice: bo
     )
     .expect("binding");
     let by_s = s.engine.sign_draft(&bd).await.expect("sign");
-    let id = put(store, &by_s).await;
     if node_voice {
+        // K's voice alone: the stranger's own statement is NOT stored.
         let by_k = k
             .engine
             .sign_draft(&further_voice(&by_s, &k.pen).expect("voice"))
             .await
             .expect("sign");
-        put(store, &by_k).await;
+        return put(store, &by_k).await;
     }
-    id
+    put(store, &by_s).await
 }
 
 async fn held_stranger(dsn: &str, w: &World) -> Person {
