@@ -314,7 +314,8 @@ where
                     published: published.unwrap_or([0; 32]),
                 });
             }
-            let as_of = past_within(dir, &BTreeSet::from([occurrence])).await?;
+            let mut as_of = past_within(dir, &BTreeSet::from([occurrence])).await?;
+            as_of.remove(&occurrence);
             let at_registration =
                 match builds::build_standing_in(dir, &build_row, Some(&as_of)).await {
                     Ok(e) => e,
@@ -395,4 +396,204 @@ where
         rows: served,
         builds: builds_out,
     })
+}
+
+// ---- THE OCCURRENCE THAT CITES ITS BUILD --------------------------------
+
+/// What an occurrence that cites its build comes to for the seat lane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OccurrenceBuild {
+    /// "It counts at a node only where that row is Rooted there and its
+    /// manifest hash equals `build_manifest_hash`": the occurrence is read as
+    /// if it did not cite the manifest row.
+    Counts,
+    /// "The occurrence waits for the provenance row it cites": the row is
+    /// not held, or its standing waits.
+    Waits {
+        /// What it waits on.
+        lacks: Vec<RowId>,
+    },
+    /// "and otherwise concludes nothing": the row fails within the
+    /// occurrence's past, the hash differs, the row is withdrawn or
+    /// superseded within that past, or equivocates with a held peer. The
+    /// occurrence is left out; nothing is recorded against its key.
+    Nothing,
+}
+
+tokio::task_local! {
+    /// The occurrences being judged on this task: a safety guard (a judgement
+    /// reads only strictly earlier occurrences, so it ends by construction).
+    static JUDGING: BTreeSet<RowId>;
+}
+
+/// **Does the occurrence `occurrence` count, wait, or conclude nothing?**
+/// Judged ONCE, over the occurrence's own causal past (`rows::past` of it,
+/// itself left out): its build row stands there (Verify's reading,
+/// [`builds::build_standing_over`]) and its manifest hash equals the
+/// occurrence's `build_manifest_hash`. A later end never unseats it. Held
+/// slot peers of the build row are asked for equivocation (all of them) and
+/// for a withdrawal or supersede (those in the past only). `Counts` and
+/// `Nothing` are kept in the read door's kept state; a wait never is.
+///
+/// SEAM (the blob): Verify's `evaluate_build_standing` cannot be called
+/// without the manifest blob, so a blob not held answers `Waits` here; when
+/// Verify makes it optional for a build row, the row alone counts. For an
+/// agent's `agent_files:build:{target}` approval the standing is not built
+/// yet: `Waits` on that row ([`BuildFamily::of`] is the one seam).
+///
+/// # Errors
+/// [`RootError`]: a read failure, never a verdict.
+pub async fn occurrence_counts<D>(dir: &D, occurrence: &RowId) -> Result<OccurrenceBuild, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if let Some(counts) = rows::kept_verdict(occurrence) {
+        return Ok(if counts {
+            OccurrenceBuild::Counts
+        } else {
+            OccurrenceBuild::Nothing
+        });
+    }
+    let mut judging = JUDGING.try_with(Clone::clone).unwrap_or_default();
+    if !judging.insert(*occurrence) {
+        return Ok(OccurrenceBuild::Waits {
+            lacks: vec![*occurrence],
+        });
+    }
+    crate::ask::counters::bump(&crate::ask::counters::OCCURRENCE_VERDICTS);
+    let verdict = JUDGING.scope(judging, judge(dir, occurrence)).await?;
+    match &verdict {
+        OccurrenceBuild::Counts => rows::keep_verdict(*occurrence, true),
+        OccurrenceBuild::Nothing => rows::keep_verdict(*occurrence, false),
+        OccurrenceBuild::Waits { .. } => {}
+    }
+    Ok(verdict)
+}
+
+async fn judge<D>(dir: &D, occurrence: &RowId) -> Result<OccurrenceBuild, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use ciris_verify_core::edition2::build_standing as bs;
+    let waits = |r: RowId| Ok(OccurrenceBuild::Waits { lacks: vec![r] });
+    let Loaded::Row(occ) = rows::load_row(dir, occurrence).await? else {
+        return waits(*occurrence);
+    };
+    let named: Option<[u8; 32]> = occ
+        .payload
+        .as_ref()
+        .and_then(|p| p.get_text("build_manifest_hash"))
+        .and_then(digest_of);
+    let cited: Vec<RowId> = occ
+        .refs
+        .iter()
+        .filter(|n| n.role == CITES)
+        .map(|n| n.row)
+        .collect();
+    let heads = rows::heads(dir, &cited).await?;
+    let lacks: Vec<RowId> = cited
+        .iter()
+        .filter(|c| !heads.contains_key(c))
+        .copied()
+        .collect();
+    if !lacks.is_empty() {
+        return Ok(OccurrenceBuild::Waits { lacks });
+    }
+    let builds: Vec<(RowId, BuildFamily)> = cited
+        .iter()
+        .filter_map(|c| Some((*c, BuildFamily::of(&heads.get(c)?.family)?)))
+        .collect();
+    let Some(named) = named else {
+        // one member without the other names no build it can count
+        return Ok(OccurrenceBuild::Nothing);
+    };
+    // An agent's approval row: its standing is not built yet (CC 3.1.9.1).
+    if let [(approval, BuildFamily::AgentApproval)] = builds.as_slice() {
+        // SEAM: the approval's standing (registry fold).
+        return waits(*approval);
+    }
+    // The cited manifest rows may include others (a row a bundle names, or a
+    // row that supersedes it): the one the occurrence names is the one whose
+    // manifest hash is `build_manifest_hash`.
+    let mut matching: Vec<RowId> = Vec::new();
+    for (row, fam) in &builds {
+        if *fam != BuildFamily::Provenance {
+            continue;
+        }
+        let Loaded::Row(b) = rows::load_row(dir, row).await? else {
+            return waits(*row);
+        };
+        if b.payload.as_ref().and_then(builds::manifest_hash_of) == Some(named) {
+            matching.push(*row);
+        }
+    }
+    let [build_row] = matching.as_slice() else {
+        // none: the hash differs; several: no one build is named
+        return Ok(OccurrenceBuild::Nothing);
+    };
+    let build_row = *build_row;
+    let Loaded::Row(b) = rows::load_row(dir, &build_row).await? else {
+        return waits(build_row);
+    };
+    // The occurrence's own past, itself left out: a judgement reads only
+    // strictly earlier rows.
+    let mut allowed = past_within(dir, &BTreeSet::from([*occurrence])).await?;
+    allowed.remove(occurrence);
+    // SEAM (Verify optional blob): without the blob the evaluation cannot be
+    // asked, so the row waits.
+    let blob = match dir.manifest_blobs_surface() {
+        Some(s) => s.manifest_blob(&named).await?,
+        None => None,
+    };
+    if blob.is_none() {
+        return waits(build_row);
+    }
+    let entry = match builds::build_standing_over(dir, &build_row, Some(&allowed), blob).await {
+        Ok(e) => e,
+        Err(RootError::Waiting { lacks }) => return Ok(OccurrenceBuild::Waits { lacks }),
+        Err(e) => return Err(e),
+    };
+    if !entry.standing.stands {
+        return Ok(if entry.standing.refusal.is_some() {
+            OccurrenceBuild::Nothing
+        } else {
+            OccurrenceBuild::Waits {
+                lacks: vec![build_row],
+            }
+        });
+    }
+    // The row's state under the slot peers the pipeline holds: a withdrawal
+    // or supersede counts only inside the occurrence's past; an
+    // equivocation, wherever the peer sits.
+    let statements = dir.edition2_voices(&build_row).await?;
+    let Some(statement) = statements.first() else {
+        return waits(build_row);
+    };
+    let keys =
+        crate::ask::admit::key_directory_over_in(dir, &[statement.as_slice()], Some(&allowed))
+            .await?;
+    let bs::Reading::Valid(brow) = bs::read_build_row(statement, &keys) else {
+        return Ok(OccurrenceBuild::Nothing);
+    };
+    let peers = rows::rows_about_in_family(dir, &family_id(BUILD_MANIFEST_FAMILY), &b.sub).await?;
+    let mut all_view: Vec<Vec<u8>> = Vec::new();
+    let mut past_view: Vec<Vec<u8>> = Vec::new();
+    for p in &peers {
+        let v = dir.edition2_voices(p).await?;
+        if allowed.contains(p) {
+            past_view.extend(v.iter().cloned());
+        }
+        all_view.extend(v);
+    }
+    let all_refs: Vec<&[u8]> = all_view.iter().map(Vec::as_slice).collect();
+    let past_refs: Vec<&[u8]> = past_view.iter().map(Vec::as_slice).collect();
+    if bs::build_row_state(&brow, Some(&all_refs), &keys).equivocation == Some(true) {
+        return Ok(OccurrenceBuild::Nothing);
+    }
+    match bs::build_row_state(&brow, Some(&past_refs), &keys).withdrawal_state {
+        bs::WithdrawalState::Withdrawn | bs::WithdrawalState::Superseded => {
+            Ok(OccurrenceBuild::Nothing)
+        }
+        _ => Ok(OccurrenceBuild::Counts),
+    }
 }

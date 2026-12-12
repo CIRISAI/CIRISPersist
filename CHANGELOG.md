@@ -45,6 +45,33 @@ composes reads it already had.
   `PastLimit`), the signer's occurrence row and what it supersedes (in that
   closure), the signer's key records, and the owner-binding the claim names;
   with the standing of each manifest row among them.
+- **An occurrence that cites its build no longer makes its key's seat
+  reading Undecided (`seats::gather_read`).** In 62.7.0 the gather followed
+  `refs.also.cites` into the build manifest row, which names the bundle, and
+  `owner_of` / `devices_of` answered `WHAT_OBJECT_NAMED` for every agent or
+  node that registered its build. Now the cited row is a condition on the
+  occurrence, judged once over the occurrence's own causal past
+  (`claim_build::occurrence_counts`): it **counts** (read as if it did not cite
+  the row; the row and its bundle stay out of the gathered set) where the
+  build stands within that past and its manifest hash equals
+  `build_manifest_hash`; it **waits** where the row is not held, its standing
+  waits, or its blob is not held; it **concludes nothing** (left out, as a
+  stalled row is; no fault against the key) where the row fails within that
+  past, the hash differs, the row is withdrawn or superseded within that past,
+  or a held slot peer equivocates with it wherever the peer sits. A later
+  end never unseats. The verdict is kept in the kept state per occurrence row
+  id (`Counts` and `Nothing` only), dropped when a build-family row is
+  admitted; `counters().occurrence_verdicts` counts the walks. A set with no
+  citing occurrence is untouched. Supporting edits: `key_directory_over_in`
+  (a key record that renews an earlier one is not read unless in the given
+  rows), `seats::owner_reading_in`, `builds::build_standing_over`, and a
+  `FederationDirectory::manifest_blobs_surface` (default `None`; sqlite and
+  postgres return themselves). SEAM: Verify's `evaluate_build_standing` takes
+  the blob, so a blob not held waits; when Verify makes it optional for a
+  build row, the row alone counts. SEAM: an agent's `agent_files:build:{target}`
+  approval waits (`BuildFamily::of`). `build_standing` at the head passes no
+  slot peers (`composers: None`) and so reads no withdrawal, supersede or
+  equivocation: an existing gap, not changed here.
 - Registration: persist's door for `identity:occurrence` puts no constraint
   on the family of a row it cites under `refs.also.cites`, so an agent's
   occurrence may name an `agent_files:build:{target}` row. A superseding

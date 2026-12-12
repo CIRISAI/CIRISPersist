@@ -138,7 +138,7 @@ where
             id: None,
             why: e.to_string(),
         })?;
-    crate::ask::seats::owner_reading(dir, &node.to_owned(), &ids)
+    crate::ask::seats::owner_reading_in(dir, &node.to_owned(), &ids, allowed)
         .await
         .map_err(|e| match e {
             crate::ask::seats::AskError::Waiting { lacks, .. } => RootError::Waiting { lacks },
