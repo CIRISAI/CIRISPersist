@@ -179,7 +179,7 @@ async fn world_with(dsn: &str, expires_at_ms: Option<u64>, device_at: u64) -> Wo
         &nonce,
     );
     let (rec_a, head_a) = room_key(&ra, &group, &pa.pen.iss, 5, base + 900).await;
-    let (rec_b, head_b) = room_key(&rb, &group, &pb.pen.iss, 6, base + 1100).await;
+    let (rec_b, head_b) = room_key(&rb, &group, &pb.pen.iss, 6, base + 900).await;
     let founders = [Founder {
         key: ra.pen.iss.clone(),
         role: Some("founder".into()),
