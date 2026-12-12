@@ -275,13 +275,12 @@ fn selection_of(c: &Content) -> Vec<String> {
     ]
 }
 
-/// The instant the fixture ceremony's seat records begin (a holder speaks
-/// only from its record's instant, and the node holds the bundle's records).
+/// The instant the fixture ceremony's bundle is asserted (after its seat
+/// records begin): a holder speaks from its record's instant, and the roster
+/// the notice's `iss` must be in is the bundle in force at the notice.
 #[cfg(feature = "test-anchor")]
 fn holder_epoch_ms() -> u64 {
-    ciris_persist::federation::edition2::fixture_genesis::bundle_v2()
-        .spec
-        .t0_ms
+    ciris_persist::federation::edition2::fixture_genesis::bundle_v2().asserted_at_ms
 }
 
 /// Without the ceremony no holder signs: the instants are the plain ones.
