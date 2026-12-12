@@ -358,62 +358,6 @@ where
     Ok(a.refs.iter().find(|n| n.role == "answers").map(|n| n.row))
 }
 
-/// The acceptance a widening cites is not held: this node cannot read which
-/// proposal it answers. If it holds an unwithdrawn decline (or both replies)
-/// by `member` to ANY proposal of `group`, the duty's own condition is met for
-/// all this node can tell, and it refuses with the CC's token; otherwise it
-/// waits for the acceptance. (A decline of an older proposal that a later
-/// accepted one superseded is refused too, until the acceptance is held and
-/// names its proposal: the refusal is a duty on the signer, retried then.)
-async fn unheld_acceptance<D>(
-    dir: &D,
-    group: &str,
-    member: &str,
-    acceptance: &RowId,
-) -> Result<std::convert::Infallible, WideningError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let family = ciris_verify_core::namespace_match::family_id("membership:{stage}");
-    let mut declined: Option<RowId> = None;
-    for id in rows::rows_about_in_family(dir, &family, member)
-        .await
-        .map_err(PersonError::from)?
-    {
-        let Loaded::Row(r) = rows::load_row(dir, &id).await.map_err(PersonError::from)? else {
-            continue;
-        };
-        let in_room = r
-            .payload
-            .as_ref()
-            .and_then(|p| p.get_text("group"))
-            .and_then(ciris_verify_core::cde::Value::as_text)
-            == Some(group);
-        if dimension(&r) != Some(PROPOSAL) || !in_room {
-            continue;
-        }
-        match proposal_reading(dir, &id).await?.state {
-            ProposalState::Contested => {
-                return Err(WideningError::Refused {
-                    rule: MEMBERSHIP_REPLY_CONFLICT,
-                    proposal: id,
-                })
-            }
-            ProposalState::Declined => declined = Some(id),
-            _ => {}
-        }
-    }
-    match declined {
-        Some(proposal) => Err(WideningError::Refused {
-            rule: MEMBERSHIP_DECLINED,
-            proposal,
-        }),
-        None => Err(WideningError::Waiting {
-            lacks: vec![*acceptance],
-        }),
-    }
-}
-
 /// **Draft a widening** (`produce::counted_widening`) after the signer's duty
 /// over the proposal the cited acceptance answers.
 ///
@@ -430,25 +374,20 @@ pub async fn draft_widening<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    duty_over_cites(dir, change.group, change.member, &[*acceptance]).await?;
+    duty_over_cites(dir, &[*acceptance]).await?;
     produce::counted_widening(pen, change, &acceptance.0, role, joined_at_ms)
         .map_err(|e| WideningError::Draft(Box::new(e)))
 }
 
 /// **The duty over the rows a widening cites.** A cited row that is no
 /// `membership:acceptance` is no part of the duty; an acceptance not held is
-/// read through the member's proposals in the room ([`unheld_acceptance`]); a
+/// waited on (`Waiting`); a
 /// widening that cites no acceptance (a node's seat in an infrastructure
 /// community, a recovery widening) names no proposal: the duty is `Ok`.
 ///
 /// # Errors
 /// As [`widening_duty`].
-pub async fn duty_over_cites<D>(
-    dir: &D,
-    group: &str,
-    member: &str,
-    cites: &[RowId],
-) -> Result<(), WideningError>
+pub async fn duty_over_cites<D>(dir: &D, cites: &[RowId]) -> Result<(), WideningError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -459,10 +398,9 @@ where
                 proposals.insert(p);
             }
             Ok(None) => {}
-            Err(WideningError::Waiting { .. }) => {
-                let Err(e) = unheld_acceptance(dir, group, member, c).await;
-                return Err(e);
-            }
+            // A cited acceptance this node does not hold names no proposal it
+            // can read: it waits on that row (a guess from the member's other
+            // proposals could refuse a legitimate widening).
             Err(e) => return Err(e),
         }
     }
@@ -500,13 +438,7 @@ where
         .filter(|n| n.role == "also:cites")
         .map(|n| n.row)
         .collect();
-    duty_over_cites(
-        dir,
-        &text("group").unwrap_or_default(),
-        &text("member").unwrap_or_default(),
-        &cites,
-    )
-    .await
+    duty_over_cites(dir, &cites).await
 }
 
 /// **Cosign a widening** (`produce::further_voice`) after the signer's duty

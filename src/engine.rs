@@ -3780,15 +3780,9 @@ impl Engine {
             if let Some(t) = target_row_id_hex {
                 cites.extend(Self::voice_row_id(t).ok());
             }
-            let text = |m: &str| envelope.get(m).and_then(|v| v.as_str()).unwrap_or_default();
-            crate::ask::replies::duty_over_cites(
-                &*self.federation_directory(),
-                text("group"),
-                text("member"),
-                &cites,
-            )
-            .await
-            .map_err(|e| Self::widening_refusal(e, "statement_draft"))?;
+            crate::ask::replies::duty_over_cites(&*self.federation_directory(), &cites)
+                .await
+                .map_err(|e| Self::widening_refusal(e, "statement_draft"))?;
         }
         crate::federation::edition2::emit::draft_from_envelope(
             &kid,
