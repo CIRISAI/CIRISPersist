@@ -37,8 +37,11 @@ async fn v310_applies_over_held_slots_sqlite() {
     // Put the store back as V309 left it, with one slot in the old shape.
     {
         let sql = rusqlite::Connection::open(&path).expect("open the file");
-        sql.execute_batch("ALTER TABLE federation_blob_key_grants DROP COLUMN grant_row;")
-            .expect("drop the column");
+        sql.execute_batch(
+            "DROP INDEX disclosure_seals_by_address; \
+             ALTER TABLE federation_blob_key_grants DROP COLUMN grant_row;",
+        )
+        .expect("drop the column");
         sql.execute(
             "INSERT INTO federation_blob_key_grants \
              (at_rest_sha256, recipient_key_id, wrap_algorithm, wrapped_dek, cohort_scope) \
@@ -90,7 +93,10 @@ async fn v310_applies_over_held_slots_postgres() {
         .expect("connect");
     tokio::spawn(conn);
     client
-        .batch_execute("ALTER TABLE cirislens.federation_blob_key_grants DROP COLUMN grant_row")
+        .batch_execute(
+            "DROP INDEX cirislens.disclosure_seals_by_address; \
+             ALTER TABLE cirislens.federation_blob_key_grants DROP COLUMN grant_row",
+        )
         .await
         .expect("drop the column");
     client

@@ -1811,6 +1811,8 @@ async fn the_holder_duty_follows_the_one_switch(dsn: &str) {
         .expect("D in the wrap set");
     let g = forward_grant(
         &b.pen,
+        // B signs with the first key of its voice: no signer roster to cite.
+        &[],
         &wrap.grant_to(),
         &entitling,
         &GrantAxis::Epoch {
@@ -1852,7 +1854,11 @@ async fn the_holder_duty_follows_the_one_switch(dsn: &str) {
 /// in directory calls (`FaultInjectingDirectory::calls`) for ONE read. It must
 /// grow no worse than linearly in N: 32 grants cost at most five times what 8
 /// do (quadratic growth would be sixteen times). The numbers are printed
-/// (`OWED cost`) so the per-grant figure can be read off a run.
+/// (`OWED cost`). Measured on CI: 8 grants -> 147 calls, 32 grants -> 483 (485
+/// on postgres): about 14 directory calls per grant over a fixed ~35. Each
+/// grant reading folds its room (`concluded_room_with`), which is where the
+/// per-grant cost sits; it is not memoised here (that is inside
+/// `grant_reading_of`).
 #[cfg(feature = "test-anchor")]
 async fn owed_by_costs_linearly_in_the_grants(dsn: &str) {
     use ciris_persist::federation::directory_double::FaultInjectingDirectory;
