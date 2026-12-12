@@ -186,8 +186,15 @@ async fn consent_body(dsn: &str) {
 
         // w1: a stranger's consent grant naming the same peer (a class of
         // its own, so it is a row of its own even under the victim's `iss`).
+        // Under `OtherAuthor` the stranger is the grant's PEER (a role of the
+        // row, so the door keeps its further voice over the node's grant).
+        let named = if matches!(v, Variant::OtherAuthor) {
+            stranger.pen.iss.as_str()
+        } else {
+            peer.pen.iss.as_str()
+        };
         let alien_id = put_alien(v, stranger, node, e, |pen| {
-            consent_grant(pen, &grant(&peer.pen.iss, &["capacity:"])).unwrap()
+            consent_grant(pen, &grant(named, &["capacity:"])).unwrap()
         })
         .await;
         let after = ask(None)
@@ -282,7 +289,12 @@ fn act<'a>(group: &'a str, head: &'a RowId, at: u64) -> RoomAct<'a> {
 /// w3 and w4: a ballot naming a real proposal, read as the vote (w3) and as
 /// the flags' ballots and answers (w4).
 async fn moderation_body(dsn: &str) {
-    for v in VARIANTS {
+    // `OtherAuthor` is not run here: the door refuses a further voice over a
+    // ballot by an `iss` that is no role of the row (`iss_not_in_role`).
+    for v in VARIANTS
+        .into_iter()
+        .filter(|v| !matches!(v, Variant::OtherAuthor))
+    {
         let ps = people(dsn, 3).await;
         let (a, b, stranger) = (&ps[0], &ps[1], &ps[2]);
         let e = &a.engine;
