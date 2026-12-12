@@ -332,6 +332,7 @@ async fn build_ex(
             head: &w.bundle,
             stands_on: Some(&w.answer.0),
             supersedes: supersedes.map(|r| &r.0),
+            cites: &[],
             asserted_at_ms: w.at(),
         },
     )
