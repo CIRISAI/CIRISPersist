@@ -742,7 +742,7 @@ fn an_approval_draft_states_the_blob_digest_and_its_refs() {
     assert_eq!(
         p.get_text("evidence_refs")
             .and_then(Value::as_array)
-            .map(Vec::len),
+            .map(<[Value]>::len),
         Some(1)
     );
     let refs = p.get_text("refs").expect("refs");
