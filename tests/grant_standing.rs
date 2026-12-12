@@ -639,6 +639,58 @@ async fn a_slot_peer_is_seen(w: &World) {
     assert!(e.standing.stands, "{:?}", e.standing);
     let e = w.node.build_standing(&z1).await.expect("read");
     assert_eq!(e.standing.token(), "refused:build_manifest_superseded");
+    // Another signer's row at the same (project, version, target) is not a
+    // peer: the pipeline's own row there still stands.
+    {
+        use ciris_persist::ask::produce::{build_manifest, BuildManifest};
+        let other = holder_pen(7);
+        let d = build_manifest(
+            &other,
+            &BuildManifest {
+                target: "x86_64-unknown-linux-gnu",
+                project: "agent",
+                version: "e-3",
+                manifest_hash: &[1u8; 32],
+                manifest_size: 10,
+                head: &w.bundle,
+                stands_on: Some(&w.answer.0),
+                supersedes: None,
+                cites: &[],
+                asserted_at_ms: now_ms() + 3_000,
+            },
+        )
+        .expect("draft");
+        let st = holder_sign(7, &d);
+        w.node
+            .put_edition2_statement(&st, None)
+            .await
+            .expect("another signer's row is held");
+        let mine = slot_build(w, "e-3", &[], true, 9, None).await;
+        let e = w.node.build_standing(&mine).await.expect("read");
+        assert!(e.standing.stands, "{:?}", e.standing);
+    }
+    // A row citing more than 256 rows is not walked: it waits, naming the cap.
+    let many: Vec<[u8; 32]> = (0..257u16)
+        .map(|i| {
+            let mut d = [0xEEu8; 32];
+            d[..2].copy_from_slice(&i.to_be_bytes());
+            d
+        })
+        .collect();
+    let capped = slot_build(w, "e-cap", &many, true, 9, None).await;
+    let e = w.node.build_standing(&capped).await.expect("read");
+    assert!(
+        !e.standing.stands && e.standing.refusal.is_none(),
+        "{:?}",
+        e.standing
+    );
+    assert!(
+        e.standing
+            .cited_verdicts
+            .contains(&(capped.0, "cites_over_cap:256".to_owned())),
+        "{:?}",
+        e.standing.cited_verdicts
+    );
     // A listing sees the same.
     let all = w.node.builds_of("agent", "e-1", None).await.expect("read");
     assert_eq!(all.len(), 2);
