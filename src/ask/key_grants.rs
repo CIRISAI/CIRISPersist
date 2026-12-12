@@ -671,6 +671,19 @@ where
         if !of_mint {
             continue;
         }
+        // The ONE reading decides REACHED: a mint row counts only where it
+        // concludes, and the sealer leg inside it requires the minter (or,
+        // with the holder arm on, the recipient's own voice). A row that
+        // does not conclude reaches nothing.
+        //
+        // PENDING (a row that is not yet decided) is claimed only by a row
+        // the minter's own key signed (a proven key of the row IS the
+        // minter): a member's row naming the mint cannot hide a key from the
+        // minter's list by waiting or failing. A minter's device row that
+        // waits is not recognised here (that needs the room fold the wait is
+        // for), so its key stays owed until the row concludes: owed, never
+        // hidden.
+        let minter_signed = p.voices.iter().any(|v| v.key == *minter);
         match grant_reading_of(dir, &p).await {
             Ok(GrantReading::Concludes { key, .. }) => {
                 reached.insert(key);
@@ -680,18 +693,22 @@ where
                 lacks,
                 not_presentable,
             }) => {
-                waiting.push(id);
-                waiting.extend(lacks);
-                waiting.extend(not_presentable.into_iter().map(|(i, _)| i));
-                if let Some(k) = text_of(payload, "recipient_key") {
-                    pending_keys.insert(k.to_owned());
+                if minter_signed {
+                    waiting.push(id);
+                    waiting.extend(lacks);
+                    waiting.extend(not_presentable.into_iter().map(|(i, _)| i));
+                    if let Some(k) = text_of(payload, "recipient_key") {
+                        pending_keys.insert(k.to_owned());
+                    }
                 }
             }
             Err(e) if is_storage_failure(&e) => return Err(e),
             Err(e) => {
                 failed.push((id, failure_token(&e)));
-                if let Some(k) = text_of(payload, "recipient_key") {
-                    pending_keys.insert(k.to_owned());
+                if minter_signed {
+                    if let Some(k) = text_of(payload, "recipient_key") {
+                        pending_keys.insert(k.to_owned());
+                    }
                 }
             }
         }

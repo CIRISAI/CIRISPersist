@@ -2326,6 +2326,77 @@ async fn a_waiting_grant_is_not_owed_again(dsn: &str) {
     assert!(!after.waiting.is_empty(), "the wait is reported: {after:?}");
 }
 
+/// CC 4.4.3.22 through the one sealer reading: a MEMBER's epoch grant naming
+/// the minter's mint reaches nothing and hides nothing. Member B signs a grant
+/// of A's epoch 1 to C's key, (i) citing a head that never arrives, (ii) at a
+/// room id other than the mint's community, (iii) at C's real roster head
+/// with a junk wrap. In every case A's `owed_by` STILL lists the grant to C's
+/// key; A's own grant then clears it.
+async fn a_members_grant_of_the_mint_reaches_nothing_and_hides_nothing(dsn: &str) {
+    use ciris_persist::ask::owed::OwedAct;
+    use ciris_persist::ask::seats::{group_id32, wrap_set_to};
+    let a = person(dsn, "user").await;
+    let b = person(dsn, "user").await;
+    let c = person(dsn, "user").await;
+    let store = a.engine.clone();
+    for x in [&a, &b, &c] {
+        put(&store, &x.record).await;
+    }
+    let (group, founding) = public_room(&store, &a).await;
+    let (other, _) = public_room(&store, &a).await;
+    let wid_b = join_room(&store, &a, &b, &group, &founding, 1_200).await;
+    let wid_c = join_room(&store, &a, &c, &group, &wid_b, 1_400).await;
+    grant_epoch(&store, &a, &a, &group, &a.pen.iss, &founding, 1).await;
+    grant_epoch(&store, &a, &a, &group, &b.pen.iss, &wid_b, 1).await;
+    let lists_c = |r: &ciris_persist::ask::owed::OwedReading| {
+        r.owed
+            .iter()
+            .any(|o| matches!(&o.act, OwedAct::EpochGrant { to, .. } if to.key == c.pen.iss))
+    };
+    let r = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+    assert!(lists_c(&r), "C is unreached to begin with: {r:?}");
+    let dir = store.federation_directory();
+    let to = wrap_set_to(dir.as_ref(), &group_id32(&group).expect("gid"))
+        .await
+        .expect("wrap set")
+        .into_iter()
+        .find(|w| w.key == c.pen.iss)
+        .expect("C in the wrap set");
+    let missing = RowId([0x66; 32]);
+    let cases: [(&str, &str, RowId, &[u8]); 3] = [
+        ("head never arrives", group.as_str(), missing, b"wrapped"),
+        ("another room id", other.as_str(), wid_c, b"wrapped"),
+        ("junk wrap", group.as_str(), wid_c, b"\x00junk"),
+    ];
+    for (name, room_id, head, wrap) in cases {
+        let g = key_grant(
+            &b.pen,
+            &to.grant_to(),
+            &GrantAxis::Epoch {
+                community: &group,
+                minter: &a.pen.iss,
+                epoch: 1,
+            },
+            &GrantAt::Room {
+                kind: GroupKind::Community,
+                id: room_id,
+                head: &head.0,
+            },
+            "xwing_hpke_aes256_gcm_hkdf_sha256",
+            wrap,
+            4_000,
+        )
+        .expect("grant draft");
+        put(&store, &b.engine.sign_draft(&g).await.expect("sign")).await;
+        let r = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+        println!("OWED member grant {name}: {r:?}");
+        assert!(lists_c(&r), "{name}: a member's row hides C's key: {r:?}");
+    }
+    grant_epoch(&store, &a, &a, &group, &c.pen.iss, &wid_c, 1).await;
+    let r = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+    assert!(!lists_c(&r), "A's own grant clears it: {r:?}");
+}
+
 /// One room the Kernel cannot judge must not cost the person their other
 /// duties: a grant naming a community whose founding has RIVALS (two founding
 /// rows of one group id) is `failed`, and the occurrence duty is still listed.
@@ -2544,4 +2615,8 @@ both!(
 both!(
     rivals_do_not_fail_the_read,
     a_room_with_rivals_does_not_fail_the_read
+);
+both!(
+    members_grant_hides_nothing,
+    a_members_grant_of_the_mint_reaches_nothing_and_hides_nothing
 );
