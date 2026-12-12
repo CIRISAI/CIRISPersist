@@ -75,12 +75,18 @@ async fn put(e: &Engine, st: &[u8]) -> RowId {
 
 /// `owner` binds `node` (the node voices it too).
 async fn bind_node(store: &Engine, owner: &Person, node: &Person) -> RowId {
+    bind_node_at(store, owner, node, 500).await
+}
+
+/// [`bind_node`] at `at_ms`: an owner that is a later device speaks only from
+/// its own key record's instant, so it binds after that.
+async fn bind_node_at(store: &Engine, owner: &Person, node: &Person, at_ms: u64) -> RowId {
     let bd = owner_binding(
         &owner.pen,
         &node.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::Federation,
-        500,
+        at_ms,
     )
     .expect("binding");
     let o = owner.engine.sign_draft(&bd).await.expect("sign");
@@ -497,7 +503,9 @@ async fn a_later_devices_node_receives_the_addressed_binding(dsn: &str) {
         },
     )
     .await;
-    bind_node(&store, &d, &nd).await;
+    // D owns ND from after its device occurrence (2_000): it speaks only from
+    // its key record (1_000).
+    bind_node_at(&store, &d, &nd, 2_100).await;
     // Now the addressed binding reaches ND: kept, not refused as
     // `federation_addressed_not_recipient`.
     for (what, st) in [("B's voice", &ao), ("NB's voice", &ao_voice)] {
