@@ -5,6 +5,12 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [Unreleased]
+
+### Fixed
+
+- The key lane admits an `identity:occurrence` row only when its own identity authored it, and an occurrence whose past is not all held waits alone instead of stalling every seat reading about its identity.
+
 ## [62.7.0] - 2026-12-11
 
 **What a person owes, from the rows held (CIRISServer#985).** A laptop

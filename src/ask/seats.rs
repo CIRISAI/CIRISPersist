@@ -425,10 +425,14 @@ struct Stalled {
 
 /// Split the rows of `set` whose past (by `names`, within the set) reaches a
 /// lacking or not-presentable row off it. Returns them with what each waits
-/// on; `set` is left complete.
-fn prune_stalled(set: &mut RowSet) -> Vec<Stalled> {
+/// on; `set` is left complete. With `objects`, a row that names a held signed
+/// object waits on it too (an occurrence naming one is left out).
+fn prune_stalled(set: &mut RowSet, objects: bool) -> Vec<Stalled> {
     let mut bad: BTreeSet<RowId> = set.lacks.iter().copied().collect();
     bad.extend(set.not_presentable.iter().map(|(id, _)| *id));
+    if objects {
+        bad.extend(set.objects.iter().copied());
+    }
     if bad.is_empty() {
         return Vec::new();
     }
@@ -586,14 +590,26 @@ where
     // acceptance...) is left out: Kernel's ruling is that a pending change is
     // shown as pending, never as a member. Any other row with an unheld past
     // (a root-lane row naming an unheld bundle, a key-lane row) still waits.
+    //
+    // An `identity:occurrence` row (an ADD: it establishes a key,
+    // it ends nothing) whose past is not all held is not yet a key of its
+    // roster: it is left out alone, in a room read or not, and every other
+    // reading goes on. A row that ENDS something (a revocation, an
+    // eviction, a key end) still waits, and so does an occurrence asked for
+    // by id.
     let membership = family_id(P_MEMBERSHIP);
-    let only_membership_stalls = {
-        let mut probe = set.clone();
-        let st = prune_stalled(&mut probe);
-        !st.is_empty() && st.iter().all(|s| s.row.family == membership)
+    let occurrence = family_id(P_OCCURRENCE);
+    let may_leave_out = |s: &Stalled| {
+        (s.row.family == occurrence && !asked.contains(&s.row.id))
+            || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
     };
-    let stalled = if seed.prune_stalled && !founding_stalls && only_membership_stalls {
-        let stalled = prune_stalled(&mut set);
+    let leave_out_stalled = {
+        let mut probe = set.clone();
+        let st = prune_stalled(&mut probe, false);
+        !st.is_empty() && st.iter().all(may_leave_out)
+    };
+    let mut stalled = if leave_out_stalled {
+        let stalled = prune_stalled(&mut set, false);
         if seed
             .founding
             .is_some_and(|f| stalled.iter().any(|s| s.row.id == f))
@@ -611,6 +627,19 @@ where
         Vec::new()
     };
     set.complete()?;
+    // An occurrence that names a signed object (an `also.cites`
+    // an object id) is left out alone, as one whose past is not held.
+    if !set.objects.is_empty() {
+        let mut probe = set.clone();
+        let st = prune_stalled(&mut probe, true);
+        if !st.is_empty()
+            && st
+                .iter()
+                .all(|s| s.row.family == occurrence && !asked.contains(&s.row.id))
+        {
+            stalled.extend(prune_stalled(&mut set, true));
+        }
+    }
     // A row naming a signed object (a genesis bundle) is a root-lane matter:
     // the crate would silently leave it out of its kept set.
     if set
