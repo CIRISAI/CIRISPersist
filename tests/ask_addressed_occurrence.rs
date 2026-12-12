@@ -1749,6 +1749,105 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
     }
 }
 
+/// The holder arm is ONE switch (`HOLDER_MAY_FORWARD`; the test seam is
+/// `owed_by_with`). OFF: a member that holds the mint owes its own later
+/// device nothing, and the minter owes it. ON: the member's voice owes the
+/// forward, citing the entitling grant; a forward BUILT from the listed duty
+/// (`produce::forward_grant`, citing exactly that row) concludes under the
+/// sealer reading, and the duty then clears.
+async fn the_holder_duty_follows_the_one_switch(dsn: &str) {
+    use ciris_persist::ask::key_grants::{reading_with, GrantReading};
+    use ciris_persist::ask::owed::{owed_by_with, OwedAct};
+    use ciris_persist::ask::produce::forward_grant;
+    use ciris_persist::ask::rows::{load_row, Loaded};
+    use ciris_persist::ask::seats::{group_id32, wrap_set_to};
+    let a = person(dsn, "user").await;
+    let b = person(dsn, "user").await;
+    let d = person(dsn, "user").await;
+    let store = a.engine.clone();
+    for x in [&a, &b] {
+        put(&store, &x.record).await;
+    }
+    let (group, founding) = public_room(&store, &a).await;
+    let wid_b = join_room(&store, &a, &b, &group, &founding, 1_200).await;
+    grant_epoch(&store, &a, &a, &group, &a.pen.iss, &founding, 1).await;
+    grant_epoch(&store, &a, &a, &group, &b.pen.iss, &wid_b, 1).await;
+    let b_head = RowId::of_statement(&b.record).unwrap();
+    let r1 = device_record(&store, &b, &d).await;
+    occurrence_of(
+        &store,
+        &b,
+        &d,
+        3_000,
+        None,
+        &Named {
+            head: b_head,
+            cites: vec![r1],
+        },
+    )
+    .await;
+    let dir = store.federation_directory();
+    let off = owed_by_with(dir.as_ref(), &b.pen.iss, &[], false)
+        .await
+        .expect("read");
+    assert!(off.owed.is_empty(), "switch off: B owes nothing: {off:?}");
+    let on = owed_by_with(dir.as_ref(), &b.pen.iss, &[], true)
+        .await
+        .expect("read");
+    println!("OWED holder switch on: {on:?}");
+    assert_eq!(on.owed.len(), 1, "switch on: B owes D: {on:?}");
+    let duty = &on.owed[0];
+    let OwedAct::EpochGrant { to, .. } = &duty.act else {
+        panic!("{duty:?}");
+    };
+    assert_eq!(duty.signer, b.pen.iss, "the voice signs");
+    assert_eq!(duty.cites.len(), 1, "exactly the entitling grant: {duty:?}");
+    let entitling = duty.cites[0];
+    let wrap = wrap_set_to(dir.as_ref(), &group_id32(&group).expect("gid"))
+        .await
+        .expect("wrap set")
+        .into_iter()
+        .find(|w| w.key == to.key)
+        .expect("D in the wrap set");
+    let g = forward_grant(
+        &b.pen,
+        &wrap.grant_to(),
+        &entitling,
+        &GrantAxis::Epoch {
+            community: &group,
+            minter: &a.pen.iss,
+            epoch: 1,
+        },
+        &GrantAt::Room {
+            kind: GroupKind::Community,
+            id: &group,
+            head: &wid_b.0,
+        },
+        "xwing_hpke_aes256_gcm_hkdf_sha256",
+        b"wrapped",
+        4_000,
+    )
+    .expect("forward draft");
+    let id = put(&store, &b.engine.sign_draft(&g).await.expect("sign")).await;
+    let Loaded::Row(row) = load_row(dir.as_ref(), &id).await.expect("load") else {
+        panic!("the forward is held");
+    };
+    let read_on = reading_with(dir.as_ref(), &row, true).await.expect("read");
+    assert!(
+        matches!(read_on, GrantReading::Concludes { .. }),
+        "switch on: the built forward concludes: {read_on:?}"
+    );
+    let read_off = reading_with(dir.as_ref(), &row, false).await.expect("read");
+    assert!(
+        !matches!(read_off, GrantReading::Concludes { .. }),
+        "switch off: it does not: {read_off:?}"
+    );
+    let after = owed_by_with(dir.as_ref(), &b.pen.iss, &[], true)
+        .await
+        .expect("read");
+    assert!(after.owed.is_empty(), "the duty cleared: {after:?}");
+}
+
 /// A device record issued by `p`, held; its row id.
 async fn device_record(store: &Engine, p: &Person, dev: &Person) -> RowId {
     let rec = key_record(&KeyRecord {
@@ -2355,7 +2454,7 @@ async fn a_members_grant_of_the_mint_reaches_nothing_and_hides_nothing(dsn: &str
     let (group, founding) = public_room(&store, &a).await;
     let (other, _) = public_room(&store, &a).await;
     let wid_b = join_room(&store, &a, &b, &group, &founding, 1_200).await;
-    let wid_c = join_room(&store, &a, &c, &group, &wid_b, 1_400).await;
+    let wid_c = join_room(&store, &a, &c, &group, &founding, 2_000).await;
     grant_epoch(&store, &a, &a, &group, &a.pen.iss, &founding, 1).await;
     grant_epoch(&store, &a, &a, &group, &b.pen.iss, &wid_b, 1).await;
     let lists_c = |r: &ciris_persist::ask::owed::OwedReading| {
@@ -2630,3 +2729,4 @@ both!(
     members_grant_hides_nothing,
     a_members_grant_of_the_mint_reaches_nothing_and_hides_nothing
 );
+both!(holder_switch, the_holder_duty_follows_the_one_switch);
