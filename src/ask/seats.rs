@@ -754,9 +754,14 @@ where
     Ok((GatheredSet { set, over }, stalled))
 }
 
-/// v62.8.0 — `ids` without the rows no statement of which is proven
-/// ([`rows::Loaded::Unproven`]), except those in `asked` (a row asked for by
-/// id still waits by name).
+/// v62.8.0 — `ids` without the rows that are no row yet: those no statement
+/// of which is proven ([`rows::Loaded::Unproven`]), and those held only as a
+/// voice whose author has stated nothing here (`NoAuthorStatement`: a key's
+/// voice over a row it names another as the author of). Such a row is not
+/// part of the reading and is not followed, so a row it names that is not
+/// held does not make the reading wait. Those in `asked` stay (a row asked
+/// for by id still waits by name), and one a row of the reading names is
+/// gathered again by the closure over that row.
 async fn without_unproven<D>(
     dir: &D,
     ids: BTreeSet<RowId>,
@@ -771,6 +776,10 @@ where
             || !matches!(
                 rows::load_row(dir, &id).await?,
                 rows::Loaded::Unproven { .. }
+                    | rows::Loaded::NotPresentable {
+                        error: crate::present::PresentError::NoAuthorStatement,
+                        ..
+                    }
             )
         {
             out.insert(id);

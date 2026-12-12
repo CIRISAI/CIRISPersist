@@ -120,6 +120,35 @@ and concludes nothing from it itself. Witness: `p_relay_carries` in
 `tests/voice_of_issuer.rs`, with the forged-issuer cases a to f, on both
 backends.
 
+A row that no statement proves is LEFT OUT, never an error and never a wait,
+wherever a reader found it by an index or a scan and did not ask for it by id:
+the seat lane (a selector-found row is dropped before its past is gathered,
+so a row it names that is not held is not waited on), the consent and
+moderation readings (the rows a scan found are filtered before they seed the
+reading),
+`node_routes`, the route gather, the rows naming a route, and the route
+answer's refusal scan. A row a caller asks for BY ID still answers "held, not
+presentable" or waits by name. `location_proofs_of` and `location_proofs_since`
+list a proof from its proven statements only, and count a withdrawal that some
+statement proves; the feed passes over an unproven statement (a statement
+proven later is found by `location_proofs_of`).
+
+**A statement that arrives before the row that proves its signer.** Its
+after-admission steps (keeping the disclosures presented with it, the content
+grant cascade, adopting parked file bytes, cutting withdrawn bytes) read
+nothing at that moment. `Engine` now keeps such a statement, as received, in a
+bounded in-memory queue (1024 statements, 32 MiB; the oldest is dropped and
+counted in `ask::counters` `awaiting_proof_dropped`), and when a `key:record`
+or an `identity:occurrence` lands that names its signing key or its issuer and
+its voice is then proven, runs the same steps again (`awaiting_proof_rerun`).
+A statement no landed row names is never judged again. The queue is memory
+only: across a restart between a statement and its proof, a host's boot sweep
+(`regrant_content(None)`) and a re-fetch of the row's disclosures recover it.
+`node_routes_changed_since` examines the occurrence rows of a key's lane again
+when the page meets that key's `key:record`, so a route whose signer is proven
+later is reported then. Kept build verdicts are also cleared when a key
+record, an occurrence or an owner binding is admitted.
+
 `ask::voice_gate::fixture_voices_as_stored` (`#[doc(hidden)]`) is a test
 seam: the task run under it reads statements as stored. Persist's own
 store-level fixtures that write rows no door admits run under it; a host has
@@ -453,8 +482,9 @@ own voice of an identity the reading was asked about, whose references are not
 all held, makes that reading wait, as before, and `owed_by` names what it
 lacks; the same row in a reading asked about other keys is left out alone (an
 identity that names another's key as its occurrence key does not make the
-other's readings wait). A row a selector found that no statement proves is not
-followed: a row it names that is not held does not make the reading wait. A key revocation or an eviction
+other's readings wait). A row a selector found that no statement proves, or
+that is held only as a voice whose author has stated nothing, is not followed:
+a row it names that is not held does not make the reading wait. A key revocation or an eviction
 whose signer stands outside the roster read and whose references are not all
 held is left out alone; one signed inside the roster still waits. An occurrence
 that cites held rows (a room-key placement) is read exactly as before.
