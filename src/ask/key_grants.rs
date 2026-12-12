@@ -119,14 +119,18 @@ where
     }
 }
 
-/// The owner's one open question on the epoch axis: may a member who HOLDS an
-/// epoch wrap it to another key of their OWN voice? `false` is the text as it
-/// stands (CC 4.4.3.16: only the minter grants its own epochs). `true` adds
-/// the holder's forward ([`holder_forwards`]) as the second arm of the epoch
-/// check. Nothing else reads this.
-pub const HOLDER_MAY_FORWARD: bool = false;
+/// May a member who HOLDS an epoch wrap it to another key of its OWN voice?
+/// Shipped `true` (CC 4.4.3.16, the Constitution session's ruling): the
+/// holder's forward ([`holder_forwards`]) is the second arm of the epoch
+/// check. The epoch axis only: nothing extends it to `content` or `stream`.
+/// One line turns it off; the witnesses run under both settings.
+pub const HOLDER_MAY_FORWARD: bool = true;
 
 /// [`grant_reading`] of a row already loaded.
+///
+/// On the stream axis the reading judges the signer against the `owner` the
+/// row names; the binding of that owner to the stream is not yet readable, so
+/// no reader may take a concluding stream grant as "this key holds stream X".
 ///
 /// One fold decides the three legs (the voice is seated, the key is the
 /// voice's, the row's proven voice speaks for its SEALER); the sealer leg

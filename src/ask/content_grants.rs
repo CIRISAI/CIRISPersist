@@ -321,7 +321,7 @@ async fn concluding_row_of<D>(
     voice: &str,
     address: &[u8; 32],
     key: &str,
-    wrapped: &str,
+    wrapped: Option<&str>,
 ) -> Result<Option<RowId>, GrantError>
 where
     D: FederationDirectory + ?Sized,
@@ -339,8 +339,10 @@ where
         let names_slot = text_of(payload, "dimension") == Some(CONTENT_GRANT_DIMENSION)
             && text_of(payload, "recipient_key") == Some(key)
             && content_sha(payload).as_ref() == Some(address)
-            && matches!(payload.get_text("wrapped_dek"),
-                Some(Value::Bytes(b)) if b.as_slice() == wrapped.as_bytes());
+            && wrapped.is_none_or(|w| {
+                matches!(payload.get_text("wrapped_dek"),
+                    Some(Value::Bytes(b)) if b.as_slice() == w.as_bytes())
+            });
         if !names_slot {
             continue;
         }
@@ -371,7 +373,21 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let Some((alg, wrapped, grant_row)) = dir.get_at_rest_grant_row(address, key).await? else {
-        return Ok(None);
+        // No slot. A grant that arrived before its sealing row concluded
+        // nothing and projected nothing; once the seal is held it concludes,
+        // and the first touch of the slot projects it (a device is not left
+        // out until some walk).
+        // (One indexed read of the voice's grant rows per miss; not
+        // remembered, since the seal landing is what turns the answer.)
+        if key == arc::PERSIST_SELF_RECIPIENT {
+            return Ok(None);
+        }
+        return match concluding_row_of(dir, voice, address, key, None).await? {
+            Some(id) if project_grant_row(dir, &id).await? => {
+                Ok(dir.get_at_rest_grant(address, key).await?)
+            }
+            _ => Ok(None),
+        };
     };
     if grant_row.is_some() || key == arc::PERSIST_SELF_RECIPIENT {
         return Ok(Some((alg, wrapped)));
@@ -385,7 +401,7 @@ where
     if unconfirmed_recently(&memo) {
         return Ok(None);
     }
-    match concluding_row_of(dir, voice, address, key, &wrapped).await? {
+    match concluding_row_of(dir, voice, address, key, Some(&wrapped)).await? {
         Some(id) => {
             dir.stamp_at_rest_grant(address, key, &wrapped, &id.hex())
                 .await?;
