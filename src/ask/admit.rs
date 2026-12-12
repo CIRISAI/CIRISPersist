@@ -807,9 +807,11 @@ where
     // one counted), so it is remembered in the store's kept state now and the
     // row's first read runs no second proof. A statement the door holds for a
     // key, for an undetermined authorship or over a truncated walk is NOT
-    // noted: its proof is asked at the read.
+    // noted: its proof is asked at the read. The note goes to THIS store's
+    // kept state by its own generation (`Scan::kept`), never to a read door's
+    // task-local one, which could be another store's.
     if store && waits.is_none() && !undetermined && not_of_iss.is_none() && !truncated {
-        if let Some(kept) = crate::ask::rows::proof_state(dir).await {
+        if let Ok(Some(kept)) = crate::ask::rows::Scan::kept(dir).await {
             kept.proof_note(statement_id, true);
         }
     }
