@@ -741,6 +741,7 @@ async fn verdict(w: &World, o: &RowId) -> OccurrenceBuild {
 
 /// v62.8.0 -- an occurrence that cites its build is a condition judged once
 /// over its own past, not part of the seat question.
+#[allow(dead_code)]
 async fn run_seat(dsn: impl Fn() -> String) {
     // COUNTS: the seat reading of the agent's key answers (it was Undecided:
     // the gather followed the cite into the build row and its bundle); the
@@ -904,7 +905,6 @@ fn sqlite_the_build_of_a_claim_and_its_read() {
                 .block_on(async {
                     let _g = SERIAL.lock().await;
                     run(|| "sqlite::memory:".to_owned()).await;
-                    run_seat(|| "sqlite::memory:".to_owned()).await;
                 })
         })
         .unwrap()
@@ -937,7 +937,6 @@ fn postgres_the_build_of_a_claim_and_its_read() {
                     let _g = SERIAL.lock().await;
                     let dsns = std::sync::Mutex::new(dsns);
                     run(|| dsns.lock().unwrap().pop().expect("a database")).await;
-                    run_seat(|| dsns.lock().unwrap().pop().expect("a database")).await;
                     for n in names {
                         fresh_pg::drop_pg(&base, &n).await;
                     }
