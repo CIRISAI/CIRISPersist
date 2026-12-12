@@ -505,10 +505,7 @@ where
         .collect();
     let Some(named) = named else {
         // one member without the other names no build it can count
-        return Ok({
-            eprintln!("DBG8 nothing#1");
-            OccurrenceBuild::Nothing
-        });
+        return Ok(OccurrenceBuild::Nothing);
     };
     // An agent's approval row: its standing is not built yet (CC 3.1.9.1).
     if let [(approval, BuildFamily::AgentApproval)] = builds.as_slice() {
@@ -532,10 +529,7 @@ where
     }
     let [build_row] = matching.as_slice() else {
         // none: the hash differs; several: no one build is named
-        return Ok({
-            eprintln!("DBG8 nothing#2");
-            OccurrenceBuild::Nothing
-        });
+        return Ok(OccurrenceBuild::Nothing);
     };
     let build_row = *build_row;
     let Loaded::Row(b) = rows::load_row(dir, &build_row).await? else {
@@ -560,7 +554,6 @@ where
         Err(e) => return Err(e),
     };
     if !entry.standing.stands {
-        eprintln!("DBG8 standing {:?}", entry.standing);
         return Ok(if entry.standing.refusal.is_some() {
             OccurrenceBuild::Nothing
         } else {
@@ -580,10 +573,7 @@ where
         crate::ask::admit::key_directory_over_in(dir, &[statement.as_slice()], Some(&allowed))
             .await?;
     let bs::Reading::Valid(brow) = bs::read_build_row(statement, &keys) else {
-        return Ok({
-            eprintln!("DBG8 nothing#3");
-            OccurrenceBuild::Nothing
-        });
+        return Ok(OccurrenceBuild::Nothing);
     };
     let peers = rows::rows_about_in_family(dir, &family_id(BUILD_MANIFEST_FAMILY), &b.sub).await?;
     let mut all_view: Vec<Vec<u8>> = Vec::new();
@@ -598,14 +588,10 @@ where
     let all_refs: Vec<&[u8]> = all_view.iter().map(Vec::as_slice).collect();
     let past_refs: Vec<&[u8]> = past_view.iter().map(Vec::as_slice).collect();
     if bs::build_row_state(&brow, Some(&all_refs), &keys).equivocation == Some(true) {
-        return Ok({
-            eprintln!("DBG8 nothing#4");
-            OccurrenceBuild::Nothing
-        });
+        return Ok(OccurrenceBuild::Nothing);
     }
     match bs::build_row_state(&brow, Some(&past_refs), &keys).withdrawal_state {
         bs::WithdrawalState::Withdrawn | bs::WithdrawalState::Superseded => {
-            eprintln!("DBG8 withdrawn/superseded");
             Ok(OccurrenceBuild::Nothing)
         }
         _ => Ok(OccurrenceBuild::Counts),
