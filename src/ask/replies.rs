@@ -114,15 +114,20 @@ where
 }
 
 /// Is `r` (the row `id`) a reply signed by the invitee: ANY proven voice of
-/// the row is the invitee's key, or a key of the invitee AT THAT ROW (never at
-/// now: a device later unbound or revoked leaves its statements standing, CC
-/// 2.7.7). A voice that cannot be read to belong to the invitee does not
-/// count, and never makes the proposal wait (a stranger's statement over the
-/// invitee's payload must not hide the invitee's reply, nor stall it).
+/// the row is the invitee's key, or a key of the invitee AS OF THAT REPLY,
+/// never as of now (a device later unbound or revoked leaves its statements
+/// standing, CC 2.7.7). A key is the invitee's as of the reply where either
+/// the seat law reads it so in the reply's own causal past, or a concluded
+/// `identity:occurrence` of the invitee adds it, stated at or before the
+/// reply, and no revocation of it ends the key by the reply's instant. A
+/// voice that cannot be read to belong to the invitee does not count, and
+/// never makes the proposal wait (a stranger's statement over the invitee's
+/// payload must not hide the invitee's reply, nor stall it).
 async fn invitee_signed<D>(dir: &D, invitee: &Key, id: &RowId, r: &PRow) -> bool
 where
     D: FederationDirectory + ?Sized,
 {
+    let mut history: Option<Vec<seats::Device>> = None;
     for v in &r.voices {
         if v.key == *invitee {
             return true;
@@ -132,6 +137,32 @@ where
             Ok(true)
         ) {
             return true;
+        }
+        if history.is_none() {
+            history = Some(
+                seats::devices_of(dir, invitee, true)
+                    .await
+                    .unwrap_or_default(),
+            );
+        }
+        let at_ms = Some(r.asserted_at_ms);
+        for d in history.iter().flatten().filter(|d| d.key == v.key) {
+            let Some(occ) = d.occurrence_row else {
+                continue;
+            };
+            if !matches!(seats::occurrence_concluded(dir, &occ).await, Ok(true)) {
+                continue;
+            }
+            let stated = match rows::load_row(dir, &occ).await {
+                Ok(Loaded::Row(o)) => o.asserted_at_ms,
+                _ => continue,
+            };
+            if stated > r.asserted_at_ms {
+                continue;
+            }
+            if matches!(seats::key_revoked_at(dir, &v.key, at_ms).await, Ok(false)) {
+                return true;
+            }
         }
     }
     false
