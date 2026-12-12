@@ -615,13 +615,20 @@ async fn d_addressed(dsn: &str) {
     for x in [&p, &nb, &c, &s] {
         put(&store, &x.record).await;
     }
-    bind(&store, &p, &nb).await;
-    address_to(&store, &p, &nb, &c.pen.iss).await;
+    let bound = bind(&store, &p, &nb).await;
+    let addr = address_to(&store, &p, &nb, &c.pen.iss).await;
     let p_head = RowId::of_statement(&p.record).unwrap();
-    add_device(&store, &p, &d1, 3_000, &p_head).await;
+    let dev = add_device(&store, &p, &d1, 3_000, &p_head).await;
     let who = [("owed_by P", &p)];
     let before = owed_readings(&store, &who).await;
     println!("BEFORE d: {before:?}");
+    for (label, id) in [("binding", bound), ("addressed", addr), ("device", dev)] {
+        println!(
+            "DIAG [{}] d {label}: {:?}",
+            backend(dsn),
+            store.voice_readings(&id.0).await
+        );
+    }
     assert!(
         before[0].1.contains("AddressedOccurrence"),
         "the legitimate world owes D1's occurrence to C: {before:?}"
@@ -899,7 +906,7 @@ async fn p_a_relay_carries_what_it_does_not_read(dsn_r: &str, dsn_q: &str) {
     }
     put(&relay, &q.record).await;
     let rec = device_record(&d, &p).await;
-    let rec_id = put(&relay, &rec).await;
+    let rec_id = RowId::of_statement(&rec).expect("record row id");
     put(&peer, &rec).await;
     let v9 = Value::Map(vec![(Value::Text("level".into()), Value::Uint(9))]);
     let pen = as_issuer(&d, &p.pen.iss);
@@ -933,6 +940,13 @@ async fn p_a_relay_carries_what_it_does_not_read(dsn_r: &str, dsn_q: &str) {
     };
     // R has no occurrence: its own reading does not see the row.
     assert!(!read(&relay).await, "R does not read the row");
+    let why = relay.voice_readings(&row.0).await.expect("voice readings");
+    println!("RELAY [{}] R waits: {why:?}", backend(dsn_r));
+    assert!(
+        why.iter().any(|(id, r)| *id == sid
+            && matches!(r, ciris_persist::ask::admit::VoiceReading::Waiting(_))),
+        "R's reading of the statement waits on the device's proof: {why:?}"
+    );
     // ... and carries it, byte for byte, by row and by statement.
     let by_row = relay
         .statement_for_peer(&q.pen.iss, &row)

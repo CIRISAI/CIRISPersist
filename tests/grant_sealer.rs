@@ -1312,8 +1312,14 @@ async fn edges(env: &Env<'_>) {
     // Item 4: `community` is not the room the row is placed at: the mint
     // identity, the reach index and the holder arm read `community`, the room
     // read comes from the placement. The row concludes nothing.
+    let other_room = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &["urn:another-founder"],
+        1000,
+        &[7u8; 32],
+    );
     let wrong = env
-        .row_with(a, a_voice, &b_key, 5, None, "", Some("group-not-this-room"))
+        .row_with(a, a_voice, &b_key, 5, None, "", Some(&other_room))
         .await;
     env.nothing(&wrong, "a `community` that is not the placement id")
         .await;
