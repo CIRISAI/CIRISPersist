@@ -119,14 +119,18 @@ where
     }
 }
 
-/// The owner's one open question on the epoch axis: may a member who HOLDS an
-/// epoch wrap it to another key of their OWN voice? `false` is the text as it
-/// stands (CC 4.4.3.16: only the minter grants its own epochs). `true` adds
-/// the holder's forward ([`holder_forwards`]) as the second arm of the epoch
-/// check. Nothing else reads this.
-pub const HOLDER_MAY_FORWARD: bool = false;
+/// May a member who HOLDS an epoch wrap it to another key of its OWN voice?
+/// Shipped `true` (CC 4.4.3.16, the Constitution session's ruling): the
+/// holder's forward ([`holder_forwards`]) is the second arm of the epoch
+/// check. The epoch axis only: nothing extends it to `content` or `stream`.
+/// One line turns it off; the witnesses run under both settings.
+pub const HOLDER_MAY_FORWARD: bool = true;
 
 /// [`grant_reading`] of a row already loaded.
+///
+/// On the stream axis the reading judges the signer against the `owner` the
+/// row names; the binding of that owner to the stream is not yet readable, so
+/// no reader may take a concluding stream grant as "this key holds stream X".
 ///
 /// One fold decides the three legs (the voice is seated, the key is the
 /// voice's, the row's proven voice speaks for its SEALER); the sealer leg
@@ -220,6 +224,12 @@ where
             let Some(gid) = group.and_then(seats::group_id32) else {
                 return Ok(Core::of(GrantReading::NotSeat));
             };
+            // The epoch's mint identity, its `unreached` index and the holder
+            // arm all read `community`; the room read here comes from the
+            // placement. They must be one id, or the row concludes nothing.
+            if epoch_axis && text_of(payload, "community") != group {
+                return Ok(Core::of(GrantReading::NotSealer));
+            }
             let mint_minter = text_of(payload, "minter").map(str::to_owned);
             match room_reading(
                 dir,
@@ -429,16 +439,10 @@ where
 
 /// **The holder's forward** (gated by [`HOLDER_MAY_FORWARD`], called only for
 /// an epoch row that passed the seat and key legs and whose proven voice
-/// speaks for its `sub`): the author's voice holds a grant of the same mint
-/// `(community, minter, epoch)` IN THE FORWARD'S OWN CAUSAL PAST
-/// ([`rows::past`]; the row cites it, so what the node happens to hold, or
-/// when it arrived, decides nothing). The held grant is to the author's voice
-/// (`sub`) and concludes by the MINTER's arm ([`core_reading`]).
-///
-/// A chain needs no walk and no bound: a forward in the past is entitled by a
-/// grant in ITS past, and the past is transitive, so the minter's grant is in
-/// the past of every forward of the chain. A row is never in its own past, so
-/// the read ends.
+/// speaks for its `sub`): the forward CITES (`refs.also.cites`) a grant of the
+/// same mint `(community, minter, epoch)` to the author's voice (`sub`) that
+/// concludes by the MINTER's arm ([`core_reading`]), directly or through the
+/// cites of an entitled forward. Nothing the node merely holds entitles.
 async fn holder_forwards<D>(dir: &D, p: &PRow) -> Result<bool, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -455,34 +459,76 @@ where
             && text_of(q, "minter") == text_of(payload, "minter")
             && q.get_text("epoch") == payload.get_text("epoch")
     };
-    let past = rows::past(dir, &std::collections::BTreeSet::from([p.id])).await?;
-    for id in past {
-        if id == p.id {
-            continue;
+    // Only the rows the forward ITSELF cites are read (never the whole past:
+    // a cite is the author's statement of what entitles it, and the read costs
+    // the cites, not the history). A cited row is entitling when it is of the
+    // same mint, to the author's voice, and concludes by the minter's arm, or
+    // is itself a forward entitled the same way (its own cites are followed).
+    // A visited set ends cycles; past `FORWARD_DEPTH` hops the reading waits.
+    let mut seen: std::collections::BTreeSet<RowId> = std::collections::BTreeSet::from([p.id]);
+    let mut level: Vec<PRow> = vec![p.clone()];
+    for _ in 0..FORWARD_DEPTH {
+        let mut next: Vec<PRow> = Vec::new();
+        for row in &level {
+            for n in row.refs.iter().filter(|n| n.role == "also:cites") {
+                if !seen.insert(n.row) {
+                    continue;
+                }
+                let Loaded::Row(held) = rows::load_row(dir, &n.row).await? else {
+                    continue;
+                };
+                if held.sub != p.sub || !held.payload.as_ref().is_some_and(&same_mint) {
+                    continue;
+                }
+                match core_reading(dir, &held).await {
+                    Ok(Core {
+                        reading: GrantReading::Concludes { .. },
+                        ..
+                    }) => return Ok(true),
+                    Ok(Core {
+                        reading: GrantReading::NotSealer,
+                        author_is_sub: true,
+                    }) => next.push(*held),
+                    Ok(_) | Err(AskError::Waiting { .. }) => {}
+                    Err(e) => return Err(e),
+                }
+            }
         }
-        let Loaded::Row(held) = rows::load_row(dir, &id).await? else {
-            continue;
-        };
-        if held.sub != p.sub || !held.payload.as_ref().is_some_and(&same_mint) {
-            continue;
+        if next.is_empty() {
+            return Ok(false);
         }
-        match core_reading(dir, &held).await {
-            Ok(Core {
-                reading: GrantReading::Concludes { .. },
-                ..
-            }) => return Ok(true),
-            Ok(_) | Err(AskError::Waiting { .. }) => {}
-            Err(e) => return Err(e),
-        }
+        level = next;
     }
-    Ok(false)
+    Err(AskError::Waiting {
+        lacks: Vec::new(),
+        not_presentable: Vec::new(),
+    })
 }
+
+/// How many forwards deep the holder's arm follows cites before it waits.
+const FORWARD_DEPTH: usize = 8;
 
 /// The `key_grant:{axis}` family id, as rows are stored under it.
 pub(crate) fn grant_family() -> Option<&'static str> {
     static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     F.get_or_init(|| crate::federation::edition2::emit::family_of_dimension("key_grant:epoch:v1"))
         .as_deref()
+}
+
+static UNREADABLE_GRANT_ROWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many held grant rows a walk ([`concluded_grants_to`], [`unreached`])
+/// has skipped in this process because their reading failed other than by
+/// waiting (a room with rival founders, an undecidable fold): one such row
+/// concludes nothing and must not fail the walk for every other row.
+#[must_use]
+pub fn unreadable_grant_rows() -> u64 {
+    UNREADABLE_GRANT_ROWS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Count one held grant row a walk went on without ([`unreadable_grant_rows`]).
+fn count_unreadable() {
+    UNREADABLE_GRANT_ROWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// **The grants to `voice` that conclude** (CC rc23 3.3.2): every held
@@ -492,12 +538,16 @@ pub(crate) fn grant_family() -> Option<&'static str> {
 /// A row whose reading waits is left out (it is not yet a grant).
 ///
 /// # Errors
-/// A row read, or a reading that fails other than by waiting.
+/// A storage failure ([`is_storage_failure`]). A row whose reading fails
+/// other than by waiting is skipped, counted ([`unreadable_grant_rows`]) and
+/// reported by [`concluded_grants_to_waiting`].
 pub async fn concluded_grants_to<D>(dir: &D, voice: &Key) -> Result<Vec<(RowId, Key)>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(concluded_grants_to_waiting(dir, voice).await?.held)
+    Ok(concluded_grants_to_waiting(dir, voice, HOLDER_MAY_FORWARD)
+        .await?
+        .held)
 }
 
 /// What [`concluded_grants_to_waiting`] found (v62.8.0).
@@ -553,7 +603,11 @@ pub fn is_storage_failure(e: &AskError) -> bool {
 ///
 /// # Errors
 /// A row read, or a storage failure.
-pub async fn concluded_grants_to_waiting<D>(dir: &D, voice: &Key) -> Result<GrantsHeld, AskError>
+pub async fn concluded_grants_to_waiting<D>(
+    dir: &D,
+    voice: &Key,
+    forward: bool,
+) -> Result<GrantsHeld, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -565,7 +619,7 @@ where
         let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
             continue;
         };
-        match grant_reading_of(dir, &p).await {
+        match reading_with(dir, &p, forward).await {
             Ok(GrantReading::Concludes { key, .. }) => out.held.push((id, key)),
             Ok(_) => {}
             Err(AskError::Waiting {
@@ -578,7 +632,10 @@ where
                     .extend(not_presentable.into_iter().map(|(i, _)| i));
             }
             Err(e) if is_storage_failure(&e) => return Err(e),
-            Err(e) => out.failed.push((id, failure_token(&e))),
+            Err(e) => {
+                count_unreadable();
+                out.failed.push((id, failure_token(&e)));
+            }
         }
     }
     Ok(out)
@@ -609,7 +666,7 @@ where
         return Ok(Vec::new());
     };
     let wrap = seats::concluded_room(dir, &gid).await?.wrap_to();
-    let r = unreached_among(dir, community, minter, epoch, wrap).await?;
+    let r = unreached_among(dir, community, minter, epoch, wrap, HOLDER_MAY_FORWARD).await?;
     // The earlier answer: a grant that waits reached nothing yet.
     let mut all = r.unreached;
     all.extend(r.pending);
@@ -643,6 +700,7 @@ pub async fn unreached_among<D>(
     minter: &Key,
     epoch: u64,
     wrap: Vec<seats::WrapTo>,
+    forward: bool,
 ) -> Result<MintReading, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -671,7 +729,20 @@ where
         if !of_mint {
             continue;
         }
-        match grant_reading_of(dir, &p).await {
+        // The ONE reading decides REACHED: a mint row counts only where it
+        // concludes, and the sealer leg inside it requires the minter (or,
+        // with the holder arm on, the recipient's own voice). A row that
+        // does not conclude reaches nothing.
+        //
+        // PENDING (a row that is not yet decided) is claimed only by a row
+        // the minter's own key signed (a proven key of the row IS the
+        // minter): a member's row naming the mint cannot hide a key from the
+        // minter's list by waiting or failing. A minter's device row that
+        // waits is not recognised here (that needs the room fold the wait is
+        // for), so its key stays owed until the row concludes: owed, never
+        // hidden.
+        let minter_signed = p.voices.iter().any(|v| v.key == *minter);
+        match reading_with(dir, &p, forward).await {
             Ok(GrantReading::Concludes { key, .. }) => {
                 reached.insert(key);
             }
@@ -680,18 +751,23 @@ where
                 lacks,
                 not_presentable,
             }) => {
-                waiting.push(id);
-                waiting.extend(lacks);
-                waiting.extend(not_presentable.into_iter().map(|(i, _)| i));
-                if let Some(k) = text_of(payload, "recipient_key") {
-                    pending_keys.insert(k.to_owned());
+                if minter_signed {
+                    waiting.push(id);
+                    waiting.extend(lacks);
+                    waiting.extend(not_presentable.into_iter().map(|(i, _)| i));
+                    if let Some(k) = text_of(payload, "recipient_key") {
+                        pending_keys.insert(k.to_owned());
+                    }
                 }
             }
             Err(e) if is_storage_failure(&e) => return Err(e),
             Err(e) => {
+                count_unreadable();
                 failed.push((id, failure_token(&e)));
-                if let Some(k) = text_of(payload, "recipient_key") {
-                    pending_keys.insert(k.to_owned());
+                if minter_signed {
+                    if let Some(k) = text_of(payload, "recipient_key") {
+                        pending_keys.insert(k.to_owned());
+                    }
                 }
             }
         }

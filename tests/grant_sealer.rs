@@ -25,12 +25,12 @@ use ciris_persist::ask::key_grants::{
 };
 use ciris_persist::ask::produce::{
     accept_invitation, counted_widening, forward_grant, found_room, further_voice, key_grant,
-    key_record, occurrence, propose_member, revoke_key, BindingScope, Change, Founder, Founding,
-    GrantAt, GrantAxis, GrantPlacement, GrantTo, GroupKind, KeyRecord, KeyRevocation, Occurrence,
-    OccurrenceKind, Pen, Proposal, RoomKeyFacts, RoomVoice,
+    key_grant_signed, key_record, occurrence, propose_member, revoke_key, BindingScope, Change,
+    Founder, Founding, GrantAt, GrantAxis, GrantPlacement, GrantTo, GroupKind, KeyRecord,
+    KeyRevocation, Occurrence, OccurrenceKind, Pen, Proposal, RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::ask::rows::{load_row, Loaded};
-use ciris_persist::ask::seats::{devices_of, group_id32, roster_heads, wrap_set_to};
+use ciris_persist::ask::seats::{devices_of, group_id32, person_of_key, roster_heads, wrap_set_to};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -434,6 +434,13 @@ async fn content_owner_binding(dsn: &str) {
         },
         "the sealing row landed"
     );
+    // The recipient's fetch finds it concluding and the slot is filled: a
+    // device is not left out until some walk.
+    assert_eq!(
+        sealed(store, &p.pen.iss, &sha, &p.pen.iss).await,
+        Some((ALG.into(), "early".into())),
+        "the first touch after the seal projects the grant"
+    );
 
     // (3) Two sealing rows for one address, different authors: a signer who
     // authored one concludes; a third party does not.
@@ -455,6 +462,163 @@ async fn content_owner_binding(dsn: &str) {
         let r = grant_reading(dir.as_ref(), &id).await.expect("reading");
         assert_eq!(matches!(r, GrantReading::Concludes { .. }), want, "{r:?}");
     }
+}
+
+/// A FAMILY's blob: member B's grant of member A's blob to member C's key
+/// concludes nothing, takes no slot, and does not displace A's grant; A's own
+/// (and A's added device's) concludes.
+async fn content_family(dsn: &str) {
+    let (a, b, c, adev) = (
+        person(dsn).await,
+        person(dsn).await,
+        person(dsn).await,
+        person(dsn).await,
+    );
+    let store = &a.engine;
+    for p in [&a, &b, &c] {
+        put(store, &p.record).await;
+    }
+    let founders = [&a, &b, &c].map(|p| Founder {
+        key: p.pen.iss.clone(),
+        role: None,
+    });
+    let holder = [a.pen.iss.as_str()];
+    let duties: [(&str, &[&str]); 1] = [("founding", &holder)];
+    let founded = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Family,
+            name: "kin",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &fresh(),
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found");
+    let fa = a.engine.sign_draft(&founded.draft).await.expect("sign");
+    put(store, &fa).await;
+    for p in [&b, &c] {
+        let st = p
+            .engine
+            .sign_draft(&further_voice(&fa, &p.pen).unwrap())
+            .await
+            .expect("sign");
+        put(store, &st).await;
+    }
+    add_device(store, &a, &adev).await;
+    let dir = store.federation_directory();
+    let gid = group_id32(&founded.group).expect("gid");
+    let to_c = wrap_set_to(dir.as_ref(), &gid)
+        .await
+        .expect("wrap set")
+        .into_iter()
+        .find(|e| e.key == c.pen.iss)
+        .expect("C's key is in the wrap set");
+    let head = roster_heads(dir.as_ref(), &gid)
+        .await
+        .expect("heads")
+        .heads
+        .first()
+        .copied()
+        .expect("a head");
+    let draft = |by: &Person, roster: Vec<RowId>, sha: [u8; 32], wrap: &'static [u8]| {
+        key_grant_signed(
+            &by.pen,
+            &roster,
+            &to_c.grant_to(),
+            &GrantAxis::Content {
+                at_rest_sha256: sha,
+                owner: &a.pen.iss,
+            },
+            &GrantAt::Room {
+                kind: GroupKind::Family,
+                id: &founded.group,
+                head: &head.0,
+            },
+            ALG,
+            wrap,
+            3_000,
+        )
+        .expect("draft")
+    };
+    let sha = [40u8; 32];
+    seal(store, &a, &sha).await;
+    // B (seated in the family, not the blob's writer) grants A's blob to C's key.
+    let by_b = b
+        .engine
+        .sign_draft(&draft(&b, Vec::new(), sha, b"B's wrap"))
+        .await
+        .expect("signs");
+    let by_b_id = put(store, &by_b).await;
+    assert_eq!(
+        grant_reading(dir.as_ref(), &by_b_id)
+            .await
+            .expect("reading"),
+        GrantReading::NotSealer,
+        "a seated member is not the blob's writer"
+    );
+    assert_eq!(slot(store, &sha, &c.pen.iss).await, None, "no slot taken");
+    // A's own grant concludes and takes the slot.
+    let by_a = a
+        .engine
+        .sign_draft(&draft(&a, Vec::new(), sha, b"A's wrap"))
+        .await
+        .expect("signs");
+    let by_a_id = put(store, &by_a).await;
+    let want = GrantReading::Concludes {
+        voice: c.pen.iss.clone(),
+        key: c.pen.iss.clone(),
+    };
+    assert_eq!(
+        grant_reading(dir.as_ref(), &by_a_id)
+            .await
+            .expect("reading"),
+        want
+    );
+    assert_eq!(
+        slot(store, &sha, &c.pen.iss).await,
+        Some((ALG.into(), "A's wrap".into()))
+    );
+    // B's later grant does not displace A's.
+    let again = b
+        .engine
+        .sign_draft(&draft(&b, Vec::new(), sha, b"B's second wrap"))
+        .await
+        .expect("signs");
+    put(store, &again).await;
+    assert_eq!(
+        slot(store, &sha, &c.pen.iss).await,
+        Some((ALG.into(), "A's wrap".into())),
+        "B's row displaced nothing"
+    );
+    // A's added device, citing its own voice's roster, grants another blob.
+    let a_roster = devices_of(dir.as_ref(), &a.pen.iss, false)
+        .await
+        .expect("devices")
+        .into_iter()
+        .find(|d| d.key == adev.pen.iss)
+        .expect("live")
+        .roster_heads;
+    let sha2 = [41u8; 32];
+    seal(store, &a, &sha2).await;
+    let by_dev = adev
+        .engine
+        .sign_draft(&draft(&adev, a_roster, sha2, b"A's device wrap"))
+        .await
+        .expect("signs");
+    let by_dev_id = put(store, &by_dev).await;
+    assert_eq!(
+        grant_reading(dir.as_ref(), &by_dev_id)
+            .await
+            .expect("reading"),
+        want,
+        "the writer's added device speaks for the writer"
+    );
 }
 
 /// A grant signed by a device that is revoked AFTER the grant still
@@ -763,6 +927,21 @@ impl Env<'_> {
                 voice: &v.0,
             },
         };
+        // The signer's own voice roster heads, cited so a key added after the
+        // room was founded is seated in the row's past.
+        let signer_roster = match person_of_key(dir.as_ref(), &by.pen.iss)
+            .await
+            .expect("person")
+        {
+            Some(person) => devices_of(dir.as_ref(), &person, false)
+                .await
+                .expect("devices")
+                .into_iter()
+                .find(|d| d.key == by.pen.iss)
+                .map(|d| d.roster_heads)
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
         let wrap = format!("wrap {epoch} to {key} by {} {tag}", by.pen.iss);
         let axis = GrantAxis::Epoch {
             community: &self.group,
@@ -770,8 +949,9 @@ impl Env<'_> {
             epoch,
         };
         let d = match entitling {
-            None => key_grant(
+            None => key_grant_signed(
                 &by.pen,
+                &signer_roster,
                 &e.grant_to(),
                 &axis,
                 &placement,
@@ -781,6 +961,7 @@ impl Env<'_> {
             ),
             Some(en) => forward_grant(
                 &by.pen,
+                &signer_roster,
                 &e.grant_to(),
                 en,
                 &axis,
@@ -1037,6 +1218,26 @@ async fn epoch_public(dsn: &str) {
         },
         "the minter's added device signs the minter's grant"
     );
+    // The holder's forward signed by B's added device, standing on that grant.
+    let fwd = env
+        .row(
+            &dev,
+            &None,
+            &dev.pen.iss,
+            2,
+            Some(&by_second),
+            "forward by B's device",
+        )
+        .await;
+    assert_eq!(read(store, &fwd, false).await, GrantReading::NotSealer);
+    assert_eq!(
+        read(store, &fwd, true).await,
+        GrantReading::Concludes {
+            voice: b.pen.iss.clone(),
+            key: dev.pen.iss.clone()
+        },
+        "a forward signed by the holder's added device"
+    );
 }
 
 /// A room key record for `p` in `group`, its seat committed to `person`.
@@ -1274,6 +1475,7 @@ both!(
     device_signed_then_revoked
 );
 both!(a_slots_provenance, slot_provenance);
+both!(content_in_a_family, content_family);
 both!(content_owner_is_the_blobs_writer, content_owner_binding);
 both!(epoch_in_a_public_room, epoch_public);
 both!(epoch_in_a_private_room, epoch_private);

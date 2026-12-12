@@ -3466,6 +3466,11 @@ where
 /// this reading. More than one tip (a fork) are all returned: a reader never
 /// picks one.
 ///
+/// A WITHDRAWN occurrence is still a tip and is still cited, on purpose: the
+/// trace cites the row that bound its signer to the build it ran, withdrawn
+/// or not. A `withdraws` row of the family is never itself cited; whether the
+/// occurrence stands is judged elsewhere, by the reader of the cited row.
+///
 /// # Errors
 /// A row read failure.
 pub async fn occurrence_heads<D>(dir: &D, key: &Key) -> Result<Vec<RowId>, AskError>
