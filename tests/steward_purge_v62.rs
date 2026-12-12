@@ -275,6 +275,21 @@ fn selection_of(c: &Content) -> Vec<String> {
     ]
 }
 
+/// The instant the fixture ceremony's seat records begin (a holder speaks
+/// only from its record's instant, and the node holds the bundle's records).
+#[cfg(feature = "test-anchor")]
+fn holder_epoch_ms() -> u64 {
+    ciris_persist::federation::edition2::fixture_genesis::bundle_v2()
+        .spec
+        .t0_ms
+}
+
+/// Without the ceremony no holder signs: the instants are the plain ones.
+#[cfg(not(feature = "test-anchor"))]
+fn holder_epoch_ms() -> u64 {
+    0
+}
+
 fn notice_draft(pen: &Pen, bundle: &Digest32, lineage: &str, selection: &[String]) -> Draft {
     steward_purge_notice(
         pen,
@@ -289,7 +304,7 @@ fn notice_draft(pen: &Pen, bundle: &Digest32, lineage: &str, selection: &[String
             claim_text: "mock-LLM traces that never ran",
             expires_at_ms: None,
             placement: PurgePlacement::Commons,
-            asserted_at_ms: 4000,
+            asserted_at_ms: holder_epoch_ms() + 4000,
         },
     )
     .expect("notice draft")
@@ -621,7 +636,7 @@ async fn scenario_counted(nodes: NodeMaker) {
             bundle: &bundle,
             notice: &n.0,
             placement: PurgePlacement::Commons,
-            asserted_at_ms: 5000,
+            asserted_at_ms: holder_epoch_ms() + 5000,
         },
     )
     .unwrap();
