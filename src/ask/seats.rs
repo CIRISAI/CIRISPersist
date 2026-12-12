@@ -845,17 +845,13 @@ pub(crate) async fn owner_bindings_left_out<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    owner_left_out(
-        dir,
-        node,
-        &Seed {
-            rows: bindings.to_vec(),
-            keys: vec![node.clone()],
-            owner_node: Some(node.clone()),
-            ..Seed::default()
-        },
-    )
-    .await
+    let seed = Seed {
+        rows: bindings.to_vec(),
+        keys: vec![node.clone()],
+        owner_node: Some(node.clone()),
+        ..Seed::default()
+    };
+    rows::held(dir, Box::pin(owner_left_out(dir, node, &seed))).await
 }
 
 /// `bindings` minus [`owner_bindings_left_out`].
@@ -3587,7 +3583,14 @@ pub async fn owner_reading_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    owner_reading_seeded(dir, node, bindings, allowed, None).await
+    // One read door for the whole reading: the binding checks before the
+    // gather load rows too, and under the kept state they are answered from
+    // memory and share its proof memo (nested doors keep the outer state).
+    rows::held(
+        dir,
+        Box::pin(owner_reading_seeded(dir, node, bindings, allowed, None)),
+    )
+    .await
 }
 
 /// [`owner_reading_in`] with `left_out` given: the rows it leaves out, no
