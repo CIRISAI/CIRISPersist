@@ -5,7 +5,48 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [62.9.0] - unreleased
+## [62.9.0] - 2026-12-13
+
+**Kernel 0.6.23 and the rc24 build rows (CIRISKernel#122).**
+`ciris-kernel` re-pinned to `kernel-v0.6.23` (tables regenerated from
+Constitution `v1.0-rc24-pre1`); the vendored CC manifests were already at
+that tag (`scripts/check_vendored_cc.sh` passes: 15 files byte-identical).
+
+- **The door admits the file-tree manifest row.** `provenance:file_manifest:{target}`
+  was refused `family_unknown` by the Kernel's blind check; at 0.6.23 it is
+  admitted. The three `#[ignore]`d file-tree and approval witnesses
+  (`tests/grant_standing.rs`) now run, on sqlite and on postgres.
+- **Known, not changed here: the door does not apply the Kernel's family
+  placement table.** Kernel 0.6.23 places `age_self_declared:band:*` at
+  `self_collective` only (CC 3.4.11). Persist's door calls the Kernel's blind
+  check and applies the placement table at read time (`audience::place`), so
+  an age row placed elsewhere is still kept by the door. A door-side
+  placement check is new behaviour across every family, and is left for a
+  later release.
+- **Rules the Kernel does not carry (CIRISKernel#122), and where each is
+  enforced:** `cohort_scope` `federation` on build, file-manifest and
+  approval rows is Verify's standing reading
+  (`edition2_payload_invalid` naming `cohort_scope`), witnessed for a tree
+  row placed at `self`; an occurrence cites the row of its build (CC 3.3.6)
+  is `claim_build::occurrence_counts` (an occurrence naming a manifest hash
+  and citing no build row concludes nothing, now witnessed); the pipeline's
+  second signature is `approval_standing` over the grant's scope reaching
+  `infra:attest:agent_files:build`. The trace `refs` rule is not enforced:
+  CC's table (2.6.1.4, "A trace") makes `refs` required only where the agent
+  has an owner or an occurrence row, which is not the Kernel issue's wording.
+- **Removed: the dead seat cut.** `seats::SEAT_CUT`, `cut_built_occurrences`,
+  the `CUT_FORCED` seam, `seats::with_seat_cut` and `WHAT_BUILD_UNJUDGED` are
+  gone.
+- **Fixed: the build an occurrence names never gates its seat (CC 3.3.6).**
+  62.8.0's seat reading could refuse (`Undecided`, `WHAT_OBJECT_NAMED`) or
+  wait an owner reading where the node's occurrence cited its build. The seat
+  gather now reads an `identity:occurrence` as if it cited no build row: a
+  cite of a build row (held; or, where no held cite is a build row, the one cite not held of
+  an occurrence that names a `build_manifest_hash`; any other unheld cite
+  still waits) is dropped
+  from its names, and the build row and what only it reaches leave the set
+  (`seats::strip_build_cites`). The build is read apart, through
+  `claim_build::occurrence_counts` and `build_of_claim`, unchanged.
 
 **A producer for the reachability observation (CIRISPersist#1340; CC 3.1.9.4).**
 Additive API; no rule changes.

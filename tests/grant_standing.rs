@@ -16,9 +16,9 @@
 //! through the seam in `ask::file_trees` (CIRISVerify 23.16), listed beside and
 //! apart from the build rows, its blob bounded before any read. The rows of
 //! these witnesses cannot be held: the door's blind check is the Kernel's
-//! (kernel-v0.6.22, CC pre15) and refuses the family until CIRISKernel#122 (and
-//! `put_edition2_statement` asks it too, so no test path seeds the row), so the
-//! tree and approval witnesses are `#[ignore]`d.
+//! (kernel-v0.6.22, CC pre15) refused the family (`family_unknown`) until
+//! CIRISKernel#122; at kernel-v0.6.23 (CC rc24-pre1) it admits it, so the tree
+//! and approval witnesses run, on sqlite and on postgres.
 //!
 //! On sqlite, and on postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
 #![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
@@ -1258,8 +1258,7 @@ async fn a_pipelines_file_tree_stands(w: &World, door: bool) {
 }
 
 /// Hold a row `st` through the door (`submit_voice`). There is no seeding
-/// path that avoids the Kernel's blind check: `put_edition2_statement` asks it
-/// too, so the file-tree and approval rows wait on CIRISKernel#122.
+/// path that avoids the Kernel's blind check: `put_edition2_statement` asks it too.
 async fn hold(w: &World, st: &[u8], _door: bool) {
     w.node
         .submit_voice(st)
@@ -1275,7 +1274,7 @@ async fn an_approval_stands_once_its_blob_is_held(w: &World) {
     use ciris_persist::ask::produce::{build_approval, BuildApproval};
     use ciris_verify_core::edition2::build_standing::StandingWait;
     let target = "x86_64-unknown-linux-gnu";
-    let blob = tree_blob("agent", "4.0.0", target, &["bin/agent"]);
+    let blob = tree_blob("agent", "3.0.2", target, &["bin/agent"]);
     let (d, hash) = tree_draft(&node_pen().await, w, target, &blob, &w.answer, &[]);
     let st = w.node.sign_draft(&d).await.expect("the pipeline signs");
     hold(w, &st, false).await;
@@ -1304,7 +1303,7 @@ async fn an_approval_stands_once_its_blob_is_held(w: &World) {
     );
     let rows = w
         .node
-        .file_trees_of("agent", "4.0.0", Some(target))
+        .file_trees_of("agent", "3.0.2", Some(target))
         .await
         .expect("read");
     assert_eq!(
@@ -1392,7 +1391,6 @@ async fn postgres_an_acceptance_outside_the_rule_is_admitted_and_concludes_nothi
 /// (CIRISVerify#384): the twelve refusals and tree standing are Verify's, and
 /// persist writes no second decoder.
 #[cfg(feature = "sqlite")]
-#[ignore = "waits on CIRISKernel#122: its blind check (present::k5::blind::admits, kernel-v0.6.22 pre15) names no family pattern for provenance:file_manifest:{target}, so the door refuses the row (family_unknown)"]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_a_file_tree_stands_once_verify_is_connected() {
     let w = world("sqlite::memory:", Case::OwnerAccepts).await;
@@ -1401,19 +1399,126 @@ async fn sqlite_a_file_tree_stands_once_verify_is_connected() {
 
 /// v62.8.0 — the tree row is admitted and listed.
 #[cfg(feature = "sqlite")]
-#[ignore = "waits on CIRISKernel#122: its blind check (present::k5::blind::admits, kernel-v0.6.22 pre15) names no family pattern for provenance:file_manifest:{target}, so the door refuses the row (family_unknown)"]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_a_file_tree_row_is_admitted_and_listed_once_verify_is_connected() {
     let w = world("sqlite::memory:", Case::OwnerAccepts).await;
     a_pipelines_file_tree_row_is_listed(&w, true).await;
 }
 
-/// v62.8.0 — IGNORED until the Kernel's blind check knows the family
-/// (CIRISKernel#122): an approval stands once its tree blob is held.
+/// v62.8.0 — an approval stands once its tree blob is held.
 #[cfg(feature = "sqlite")]
-#[ignore = "waits on CIRISKernel#122: the door's blind check refuses provenance:file_manifest:{target} (family_unknown); put_edition2_statement asks it too, so no test path seeds the row"]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_an_approval_stands_once_its_blob_is_held() {
     let w = world("sqlite::memory:", Case::OwnerAccepts).await;
     an_approval_stands_once_its_blob_is_held(&w).await;
+}
+
+/// Kernel 0.6.23 / CC rc24-pre1 (3.1.2.1, 2.1): the tree row, the build row and
+/// the approval are placed at `federation`. A tree row placed anywhere else
+/// does not stand: it is refused at the door, or held and refused by Verify's
+/// standing reading naming `cohort_scope` (`edition2_payload_invalid`).
+async fn a_tree_row_placed_elsewhere_does_not_stand(w: &World) {
+    let target = "aarch64-apple-darwin";
+    let blob = tree_blob("agent", "3.0.2", target, &["bin/agent"]);
+    let (d, _hash) = tree_draft(&node_pen().await, w, target, &blob, &w.answer, &[]);
+    let protected = cde::decode(&d.protected).expect("protected");
+    let Value::Map(m) = cde::decode(&d.payload).expect("payload") else {
+        panic!("payload is a map")
+    };
+    let m: Vec<(Value, Value)> = m
+        .into_iter()
+        .map(|(k, v)| {
+            if k.as_text() == Some("cohort_scope") {
+                (k, Value::Text("self".into()))
+            } else {
+                (k, v)
+            }
+        })
+        .collect();
+    let text = |k: i64| {
+        protected
+            .get_int(k)
+            .and_then(Value::as_text)
+            .unwrap()
+            .to_owned()
+    };
+    let pen = node_pen().await;
+    let Ok(other) = draft_row(
+        &pen.kid,
+        &pen.iss,
+        &pen.iss,
+        &text(-70001),
+        &text(-70002),
+        &sorted_map(m),
+    ) else {
+        return; // persist's own payload gate refused to draft it: the same refusal
+    };
+    let st = w.node.sign_draft(&other).await.expect("the pipeline signs");
+    match w.node.submit_voice(&st).await {
+        Err(e) => {
+            let e = e.to_string();
+            assert!(
+                e.contains("cohort_scope") || e.contains("payload_invalid"),
+                "refused, naming the member: {e}"
+            );
+        }
+        Ok(_) => {
+            let row = RowId::of_statement(&st).expect("tree row");
+            let e = w.node.file_tree_standing(&row).await.expect("read");
+            assert!(
+                !e.standing.stands,
+                "a tree row at self stands: {:?}",
+                e.standing
+            );
+            assert!(
+                format!("{:?}", e.standing.refusal).contains("cohort_scope"),
+                "refusal names cohort_scope: {:?}",
+                e.standing
+            );
+        }
+    }
+}
+
+async fn on_postgres(
+    f: impl for<'a> Fn(&'a World) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>,
+) {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let w = world(&dsn, Case::OwnerAccepts).await;
+    f(&w).await;
+    drop(w);
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_tree_row_placed_elsewhere_does_not_stand() {
+    let w = world("sqlite::memory:", Case::OwnerAccepts).await;
+    a_tree_row_placed_elsewhere_does_not_stand(&w).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_tree_row_placed_elsewhere_does_not_stand() {
+    on_postgres(|w| Box::pin(a_tree_row_placed_elsewhere_does_not_stand(w))).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_file_tree_stands_once_verify_is_connected() {
+    on_postgres(|w| Box::pin(a_pipelines_file_tree_stands(w, true))).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_file_tree_row_is_admitted_and_listed_once_verify_is_connected() {
+    on_postgres(|w| Box::pin(a_pipelines_file_tree_row_is_listed(w, true))).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_an_approval_stands_once_its_blob_is_held() {
+    on_postgres(|w| Box::pin(an_approval_stands_once_its_blob_is_held(w))).await;
 }
