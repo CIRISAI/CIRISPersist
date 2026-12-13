@@ -184,6 +184,13 @@ async fn world(dsn: &str) -> (Person, Person, Person, Engine, RowId) {
     (o, n, s, store, binding)
 }
 
+/// The readings up to the keys met: the owner and the live bindings.
+fn core(r: &Readings) -> Vec<String> {
+    r.iter()
+        .map(|(_, v)| v.split("nodes_of").next().unwrap_or(v).to_owned())
+        .collect()
+}
+
 /// The owner's revocation ends the binding: the owner reads none, and a
 /// stranger's revocation of the same binding does nothing.
 async fn owner_revokes(dsn: &str) {
@@ -194,11 +201,6 @@ async fn owner_revokes(dsn: &str) {
     let after = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
     // `nodes_of` lists every key the reading met (S, with no nodes): the
     // owner and the live bindings are what a revocation moves.
-    let core = |r: &Readings| -> Vec<String> {
-        r.iter()
-            .map(|(_, v)| v.split("nodes_of").next().unwrap_or(v).to_owned())
-            .collect()
-    };
     assert_eq!(
         core(&before),
         core(&after),
@@ -213,7 +215,7 @@ async fn owner_revokes(dsn: &str) {
         "the owner owns nothing now: {after:?}"
     );
     assert!(
-        after[1].1.starts_with("ok") && !after[1].1.contains(&o.pen.iss),
+        core(&after)[1].starts_with("ok") && core(&after)[1].contains("owner: None"),
         "N reads unowned: {after:?}"
     );
 }
