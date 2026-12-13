@@ -24,10 +24,13 @@
 #   another shard).
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/i1166|i1167|i1168|i1169|i1170|i1171|i1172|i84|i772|i786|i787|i789|i796|i798|legal_basis|the_basis_table|extract_takedown_notice_payload/)
+# v62.8 (weekly repair): the original filter plus `cirisnode_door_witnesses`
+# (the Engine doors and the held-row check, which no lib witness ran).
+tests: test(/i1166|i1167|i1168|i1169|i1170|i1171|i1172|i84|i772|i786|i787|i789|i796|i798|legal_basis|the_basis_table|extract_takedown_notice_payload|cirisnode_door_witnesses|subject_id_witnesses|ledger_witnesses|ledger_value_witnesses/)
 features: postgres,sqlite,server,cirisnode
 
-src/cirisnode/rows.rs
+# dead on v62: writes via retired emit_attestation_self; removal at the next major (cirisnode_put_slashing_attestation left out)
+src/cirisnode/rows.rs is_promotion_target decode_input check_promotion_targets check_announcement_held vocab_segment row_id envelope envelope_with_score exact_member input held_on_family plan_contribution_row plan_takedown_notice_row plan_vote_row plan_moderation_row plan_slashing_row plan_reconsideration_request_row plan_reconsideration_ruling_row plan_credits_row plan_expertise_row plan_any_contribution page_limit run list_contributions list_votes list_takedowns cirisnode_emit cirisnode_signer_key_id cirisnode_put_contribution cirisnode_cast_vote cirisnode_put_moderation_event cirisnode_put_reconsideration_request cirisnode_put_reconsideration_attestation cirisnode_update_credits_ledger cirisnode_update_expertise_ledger cirisnode_rehome_ledgers
 src/cirisnode/takedown_handler.rs
 src/federation/ledger_projection.rs
 src/federation/mod.rs validate_subject_key_ids

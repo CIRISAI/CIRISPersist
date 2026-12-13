@@ -1001,3 +1001,176 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod reader_witnesses {
+    use super::*;
+    use crate::federation::types::attestation_type::{DELEGATES_TO, SCORES, SUPERSEDES};
+    use crate::federation::witness_rows::attestation;
+    use serde_json::json;
+
+    fn alignment() -> serde_json::Value {
+        json!({"dimension": "plurality", "rationale": "keeps the cohort heterogeneous"})
+    }
+
+    #[test]
+    fn the_members_are_read_from_the_body_when_it_holds_them_else_the_envelope() {
+        let top = json!({"goal_text": "top", "meta_goal_alignment": alignment()});
+        assert_eq!(
+            goal_members(&top),
+            &top,
+            "a declaration states them at the top"
+        );
+
+        let amended = json!({"body": {"goal_text": "new"}, "goal_text": "old"});
+        assert_eq!(goal_members(&amended)["goal_text"], "new");
+
+        let alignment_only = json!({"body": {"meta_goal_alignment": alignment()}, "x": 1});
+        assert_eq!(goal_members(&alignment_only), &alignment_only["body"]);
+
+        let no_goal_member = json!({"body": {"other": 1}, "goal_text": "top"});
+        assert_eq!(
+            goal_members(&no_goal_member),
+            &no_goal_member,
+            "a body without them is not it"
+        );
+
+        let not_an_object = json!({"body": "text", "goal_text": "top"});
+        assert_eq!(goal_members(&not_an_object), &not_an_object);
+
+        let array_body = json!({"body": [{"goal_text": "x"}], "goal_text": "top"});
+        assert_eq!(goal_members(&array_body), &array_body);
+
+        let bare = json!({"score": 1.0});
+        assert_eq!(goal_members(&bare), &bare);
+    }
+
+    #[test]
+    fn only_the_goal_stem_names_the_goal_family() {
+        assert!(is_goal_dimension("goal:self:v1"));
+        assert!(is_goal_dimension("goal:"));
+        assert!(!is_goal_dimension("licensure:a:v1"));
+        assert!(!is_goal_dimension("a:goal:self:v1"));
+        assert!(!is_goal_dimension(""));
+    }
+
+    fn row(ty: &str, dimension: &str, goal_text: Option<&str>) -> Attestation {
+        let mut env =
+            json!({ "dimension": dimension, "score": 1.0, "meta_goal_alignment": alignment() });
+        if let Some(t) = goal_text {
+            env["goal_text"] = json!(t);
+        }
+        attestation("gr-row", "gr-author", "gr-subject", ty, env)
+    }
+
+    #[test]
+    fn a_goal_body_is_read_off_a_scores_or_supersedes_row_on_the_goal_family_only() {
+        for ty in [SCORES, SUPERSEDES] {
+            let body = goal_body_of(&row(ty, "goal:self:v1", Some("publish")))
+                .unwrap_or_else(|| panic!("{ty} carries a body"));
+            assert_eq!(body.goal_text, "publish");
+            assert_eq!(body.scope.scale(), "self");
+        }
+        assert!(goal_body_of(&row(DELEGATES_TO, "goal:self:v1", Some("publish"))).is_none());
+        assert!(goal_body_of(&row(SCORES, "licensure:a:v1", Some("publish"))).is_none());
+        assert!(
+            goal_body_of(&row(SCORES, "goal:self:v1", None)).is_none(),
+            "not well formed"
+        );
+        let mut no_dimension = row(SCORES, "goal:self:v1", Some("publish"));
+        no_dimension.attestation_envelope = json!({"goal_text": "publish"});
+        assert!(goal_body_of(&no_dimension).is_none());
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod engine_goal_witnesses {
+    //! The Engine's goal verbs over a sqlite engine: a goal is amended and
+    //! retired by its declarer alone. The refusal is read before the write,
+    //! so it is witnessed whatever the write door answers.
+    use super::*;
+    use crate::{BackendDispatch, Engine};
+
+    async fn engine() -> Engine {
+        let signer = crate::federation::tier_ingest::test_support::local_signer("goal-witness");
+        Engine::with_signer(signer, "sqlite::memory:")
+            .await
+            .expect("sqlite engine")
+    }
+
+    fn input(text: &str) -> GoalInput {
+        GoalInput {
+            goal_text: text.into(),
+            scale: SCALE_COHORT.into(),
+            cohort_id: Some("stewards".into()),
+            meta_goal_alignment: MetaGoalAlignment::new(
+                M1Dimension::Coherence,
+                "epistemic transparency".into(),
+                None,
+            ),
+            score: 1.0,
+        }
+    }
+
+    /// Hold a goal in the projection, below every door (its keys and its
+    /// declaring row are not part of what the witness reads).
+    fn hold_goal(sq: &crate::store::sqlite::SqliteBackend, goal_id: &str, declarer: &str) {
+        let conn = sq.conn_handle();
+        let conn = conn.lock();
+        conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        conn.execute(
+            "INSERT INTO goals (goal_id, declared_by_key_id, declared_at, goal_text, \
+                goal_text_canonical, scale, scope_cohort_id, meta_dimension, meta_rationale, \
+                persist_row_hash, attestation_id, score) \
+             VALUES (?1, ?2, '2026-06-01T00:00:00Z', 'held', 'held', 'cohort', 'stewards', \
+                'coherence', 'r', 'h', ?1, 1.0)",
+            rusqlite::params![goal_id, declarer],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_declarer_amends_or_retires_a_goal() {
+        let engine = engine().await;
+        let me = engine.local_derived_key_id().await.unwrap();
+        let theirs = "f".repeat(64);
+        let mine = "e".repeat(64);
+        let BackendDispatch::Sqlite(sq) = engine.backend() else {
+            panic!("a sqlite engine");
+        };
+        hold_goal(sq, &theirs, "goal-someone-else");
+        hold_goal(sq, &mine, &me);
+        let dir = engine.federation_directory();
+        assert!(
+            dir.get_goal(&theirs).await.unwrap().is_some(),
+            "their goal is held"
+        );
+        assert!(
+            dir.get_goal(&mine).await.unwrap().is_some(),
+            "my goal is held"
+        );
+
+        let e = engine
+            .amend_goal(&theirs, &input("mine now"))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("was declared by"), "{e}");
+        let e = engine.retire_goal(&theirs).await.unwrap_err();
+        assert!(e.to_string().contains("was declared by"), "{e}");
+        let e = engine
+            .amend_goal(&"0".repeat(64), &input("x"))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("is not held here"), "{e}");
+
+        // My own goal passes the declarer check: whatever the write door
+        // answers after, it is not the declarer refusal.
+        if let Err(e) = engine.amend_goal(&mine, &input("amended")).await {
+            assert!(!e.to_string().contains("was declared by"), "{e}");
+        }
+        if let Err(e) = engine.retire_goal(&mine).await {
+            assert!(!e.to_string().contains("was declared by"), "{e}");
+        }
+    }
+}

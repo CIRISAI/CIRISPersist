@@ -1048,3 +1048,154 @@ mod tests {
         assert!(reject_payment_processor_identifiers(&json!({"x": "cus_"})).is_ok());
     }
 }
+
+#[cfg(test)]
+mod partner_witnesses {
+    use super::*;
+    use crate::federation::types::attestation_type::{DELEGATES_TO, SCORES};
+    use crate::federation::witness_rows::attestation;
+    use serde_json::json;
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn record() -> PartnerRecord {
+        PartnerRecord {
+            license_id: "lic-1".into(),
+            license_type: "community".into(),
+            capabilities_granted: strings(&["g1", "g2"]),
+            capabilities_denied: strings(&["d1"]),
+            max_autonomy_tier: "A1".into(),
+            requires_supervisor: false,
+            geographic_restrictions: strings(&["DE", "FR"]),
+            allowed_identity_templates: strings(&["t1"]),
+            deployment_limit: 3,
+            offline_grace_hours: 24,
+            revision: 1,
+            issued_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+            expires_at: "2027-01-01T00:00:00Z".parse().unwrap(),
+        }
+    }
+
+    fn licence_row(
+        dimension: &str,
+        ty: &str,
+        rec: Option<&PartnerRecord>,
+    ) -> crate::federation::Attestation {
+        let mut env = json!({ "dimension": dimension });
+        if let Some(r) = rec {
+            env[PARTNER_RECORD_MEMBER] = serde_json::to_value(r).unwrap();
+        }
+        attestation("pw-row", "pw-authority", "pw-partner", ty, env)
+    }
+
+    const LICENCE: &str = "licensure:pw-authority:v1";
+
+    #[test]
+    fn the_four_sets_are_named_in_field_order_with_their_own_members() {
+        let r = record();
+        let sets = r.sets();
+        let names: Vec<&str> = sets.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, PARTNER_RECORD_SET_FIELDS);
+        assert_eq!(sets[0].1, strings(&["t1"]).as_slice());
+        assert_eq!(sets[1].1, strings(&["d1"]).as_slice());
+        assert_eq!(sets[2].1, strings(&["g1", "g2"]).as_slice());
+        assert_eq!(sets[3].1, strings(&["DE", "FR"]).as_slice());
+    }
+
+    #[test]
+    fn canonicalizing_sorts_each_set_by_utf16_and_drops_repeats() {
+        let mut r = record();
+        // U+E000 sorts before U+10000 by bytes, after it by UTF-16 code units.
+        r.capabilities_granted = strings(&["b", "\u{E000}", "a", "\u{10000}", "b"]);
+        r.capabilities_denied = strings(&["z", "y", "z"]);
+        r.geographic_restrictions = strings(&["FR", "DE"]);
+        r.allowed_identity_templates = strings(&["t2", "t1", "t1"]);
+        r.canonicalize_sets();
+        assert_eq!(
+            r.capabilities_granted,
+            strings(&["a", "b", "\u{10000}", "\u{E000}"])
+        );
+        assert_eq!(r.capabilities_denied, strings(&["y", "z"]));
+        assert_eq!(r.geographic_restrictions, strings(&["DE", "FR"]));
+        assert_eq!(r.allowed_identity_templates, strings(&["t1", "t2"]));
+        check_partner_record_sets(&r).expect("what canonicalize made, the door admits");
+    }
+
+    #[test]
+    fn a_set_must_be_strictly_increasing() {
+        check_partner_record_sets(&record()).expect("sorted and unique");
+
+        let mut repeats = record();
+        repeats.geographic_restrictions = strings(&["DE", "DE"]);
+        let e = check_partner_record_sets(&repeats).expect_err("a repeat");
+        let said = e.to_string();
+        assert!(
+            said.contains("geographic_restrictions") && said.contains("repeats"),
+            "{said}"
+        );
+        assert!(matches!(e, Error::SetSemanticsUnsorted(_)));
+
+        let mut unsorted = record();
+        unsorted.capabilities_granted = strings(&["g2", "g1"]);
+        let e = check_partner_record_sets(&unsorted).expect_err("out of order");
+        let said = e.to_string();
+        assert!(
+            said.contains("capabilities_granted") && said.contains("is out of order after"),
+            "{said}"
+        );
+
+        let mut astral = record();
+        astral.capabilities_denied = strings(&["\u{E000}", "\u{10000}"]);
+        check_partner_record_sets(&astral).expect_err("UTF-16 order, not byte order");
+    }
+
+    #[test]
+    fn a_licence_payload_is_read_only_off_a_scores_row_on_a_licensure_dimension() {
+        let r = record();
+        let got = partner_record_of(&licence_row(LICENCE, SCORES, Some(&r)))
+            .unwrap()
+            .expect("the payload");
+        assert_eq!(got, r);
+        assert_eq!(
+            partner_record_of(&licence_row(LICENCE, SCORES, None)).unwrap(),
+            None,
+            "no member"
+        );
+        assert_eq!(
+            partner_record_of(&licence_row(LICENCE, DELEGATES_TO, Some(&r))).unwrap(),
+            None,
+            "not a scores row"
+        );
+        assert_eq!(
+            partner_record_of(&licence_row("observation:x:v1", SCORES, Some(&r))).unwrap(),
+            None,
+            "not a licensure dimension"
+        );
+        let mut bad = licence_row(LICENCE, SCORES, None);
+        bad.attestation_envelope[PARTNER_RECORD_MEMBER] = json!({ "license_id": 7 });
+        let e = partner_record_of(&bad).expect_err("a member that is not the typed payload");
+        assert!(matches!(e, Error::MalformedRow { .. }), "{e:?}");
+    }
+
+    #[test]
+    fn the_licence_payload_checks_run_together() {
+        check_licence_payload(&licence_row(LICENCE, SCORES, None)).expect("no payload, no check");
+        check_licence_payload(&licence_row(LICENCE, SCORES, Some(&record()))).expect("a clean one");
+
+        let mut unsorted = record();
+        unsorted.capabilities_granted = strings(&["g2", "g1"]);
+        assert!(matches!(
+            check_licence_payload(&licence_row(LICENCE, SCORES, Some(&unsorted))),
+            Err(Error::SetSemanticsUnsorted(_))
+        ));
+
+        let mut leaky = licence_row(LICENCE, SCORES, Some(&record()));
+        leaky.attestation_envelope["note"] = json!("cus_12345");
+        assert!(matches!(
+            check_licence_payload(&leaky),
+            Err(Error::PaymentProcessorIdentifier { .. })
+        ));
+    }
+}

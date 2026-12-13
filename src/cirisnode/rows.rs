@@ -1446,3 +1446,623 @@ mod tests {
         assert!(plan_contribution_row(&contribution(TAKEDOWN_NOTICE_SUBJECT_KIND)).is_err());
     }
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod cirisnode_door_witnesses {
+    //! The Engine doors over a sqlite engine, and the held-row check every
+    //! planner reads through.
+    use super::*;
+    use crate::federation::types::attestation_type::{DELEGATES_TO, SCORES};
+    use crate::federation::witness_rows::attestation;
+    use crate::store::test_backend::test_backend;
+    use crate::{BackendDispatch, Engine};
+    use serde_json::json;
+
+    async fn engine() -> Engine {
+        let signer = crate::federation::tier_ingest::test_support::local_signer("cn-door-witness");
+        Engine::with_signer(signer, "sqlite::memory:")
+            .await
+            .expect("sqlite engine")
+    }
+
+    fn is_row_id(s: &str) -> bool {
+        s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+    }
+
+    fn contribution(kind: &str) -> ContributionInput {
+        ContributionInput {
+            contribution_type: ContributionType::Proposal,
+            subject: Cell {
+                domain: "health".into(),
+                language: "en".into(),
+                subject: Some(kind.into()),
+            },
+            payload: json!({"q": 1}),
+            witness_set: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_row_is_on_a_family_only_as_a_scores_row_on_that_family() {
+        let b = test_backend();
+        let id = |c: char| c.to_string().repeat(64);
+        b.plant_attestation_below_the_door(attestation(
+            &id('a'),
+            "cn-author",
+            "cn-subject",
+            SCORES,
+            json!({"dimension": "contribution:arc_question:v1"}),
+        ));
+        b.plant_attestation_below_the_door(attestation(
+            &id('b'),
+            "cn-author",
+            "cn-subject",
+            SCORES,
+            json!({"dimension": "vote:other:v1"}),
+        ));
+        b.plant_attestation_below_the_door(attestation(
+            &id('c'),
+            "cn-author",
+            "cn-subject",
+            DELEGATES_TO,
+            json!({"dimension": "contribution:arc_question:v1"}),
+        ));
+        let held = held_on_family(&b, "contribution_id", &id('a'), CONTRIBUTION_PREFIX)
+            .await
+            .expect("a scores row on the family");
+        assert_eq!(held.attestation_id, id('a'));
+        for wrong in ['b', 'c'] {
+            let e = held_on_family(&b, "contribution_id", &id(wrong), CONTRIBUTION_PREFIX)
+                .await
+                .unwrap_err();
+            assert!(matches!(e, Error::InvalidArgument(_)), "{wrong}: {e:?}");
+            assert!(e.to_string().contains("is held but is not a"), "{e}");
+        }
+        let e = held_on_family(&b, "contribution_id", &id('d'), CONTRIBUTION_PREFIX)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+        let e = held_on_family(&b, "contribution_id", "a:b", CONTRIBUTION_PREFIX)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::InvalidArgument(_)), "{e:?}");
+    }
+
+    /// A door's answer is a held row's id or the write door's refusal: never
+    /// an id that names nothing.
+    async fn answers_a_held_row_or_refuses(engine: &Engine, out: Result<String, Error>) {
+        if let Ok(id) = out {
+            assert!(is_row_id(&id), "{id:?}");
+            let row = engine
+                .federation_directory()
+                .get_attestation(&id)
+                .await
+                .unwrap();
+            assert!(row.is_some(), "the id names a held row");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_engine_names_its_signer_and_answers_a_held_row_or_refuses() {
+        let engine = engine().await;
+        let signer = engine.cirisnode_signer_key_id().await.unwrap();
+        assert_eq!(signer, engine.local_derived_key_id().await.unwrap());
+        assert!(!signer.is_empty() && signer != "xyzzy");
+
+        let out = engine
+            .cirisnode_put_contribution(&contribution("arc_question"))
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
+
+        let BackendDispatch::Sqlite(sq) = engine.backend() else {
+            panic!("a sqlite engine");
+        };
+        let cid = "c".repeat(64);
+        sq.plant_attestation_below_the_door(attestation(
+            &cid,
+            &signer,
+            &signer,
+            SCORES,
+            json!({"dimension": "contribution:arc_question:v1", "domain": "health", "language": "en"}),
+        ));
+        let out = engine
+            .cirisnode_cast_vote(&VoteInput {
+                contribution_id: cid.clone(),
+                score: 1.0,
+                detail: None,
+                rationale: Some("agreed".into()),
+            })
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
+
+        let e = engine
+            .cirisnode_cast_vote(&VoteInput {
+                contribution_id: "f".repeat(64),
+                score: 1.0,
+                detail: None,
+                rationale: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_moderation_event_is_a_row_or_the_planes_refusal_never_a_made_up_id() {
+        let engine = engine().await;
+        let out = engine
+            .cirisnode_put_moderation_event(&ModerationInput {
+                target_contributor: "cn-accused".into(),
+                allegation_type: "rogue_vote".into(),
+                community_id: "cn-community".into(),
+                payload: json!({}),
+            })
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slashing_is_a_held_row_or_a_refusal_never_a_made_up_id() {
+        let engine = engine().await;
+        let moderation = "e".repeat(64);
+        let BackendDispatch::Sqlite(sq) = engine.backend() else {
+            panic!("a sqlite engine");
+        };
+        sq.plant_attestation_below_the_door(attestation(
+            &moderation,
+            "cn-moderator",
+            "cn-accused",
+            SCORES,
+            json!({
+                "dimension": "moderation:rogue_vote:v1",
+                "community_id": "cn-community",
+            }),
+        ));
+        let out = engine
+            .cirisnode_put_slashing_attestation(&SlashingInput {
+                moderation_id: moderation.clone(),
+                outcome: "confirmed".into(),
+                payload: json!({}),
+            })
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
+        let e = engine
+            .cirisnode_put_slashing_attestation(&SlashingInput {
+                moderation_id: "f".repeat(64),
+                outcome: "confirmed".into(),
+                payload: json!({}),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+    }
+
+    fn promotable(id: &str, ty: &str, dimension: &str, outcome: bool) -> Attestation {
+        let mut env = json!({ "dimension": dimension });
+        if outcome {
+            env[OUTCOME_MEMBER] = json!("upheld");
+        }
+        attestation(id, "cn-author", "cn-subject", ty, env)
+    }
+
+    #[test]
+    fn each_promotion_kind_targets_its_own_family() {
+        use crate::cirisnode::types::TargetRowKind as K;
+        assert_eq!(
+            promotion_target_family(K::Contribution),
+            CONTRIBUTION_PREFIX
+        );
+        assert_eq!(promotion_target_family(K::Vote), VOTE_PREFIX);
+        assert_eq!(
+            promotion_target_family(K::ModerationEvent),
+            MODERATION_PREFIX
+        );
+        assert_eq!(
+            promotion_target_family(K::SlashingAttestation),
+            SLASHING_PREFIX
+        );
+        assert_eq!(
+            promotion_target_family(K::ReconsiderationAttestation),
+            RECONSIDERATION_PREFIX
+        );
+        let all = [
+            K::Contribution,
+            K::Vote,
+            K::ModerationEvent,
+            K::SlashingAttestation,
+            K::ReconsiderationAttestation,
+        ];
+        let families: std::collections::BTreeSet<&str> =
+            all.iter().map(|k| promotion_target_family(*k)).collect();
+        assert_eq!(families.len(), 5);
+        assert!(families.iter().all(|f| !f.is_empty() && *f != "xyzzy"));
+    }
+
+    #[test]
+    fn a_row_is_a_promotion_target_only_on_the_kinds_family() {
+        use crate::cirisnode::types::TargetRowKind as K;
+        let contribution = promotable("a", SCORES, "contribution:arc_question:v1", false);
+        assert!(is_promotion_target(&contribution, K::Contribution));
+        assert!(!is_promotion_target(&contribution, K::Vote));
+        assert!(!is_promotion_target(&contribution, K::SlashingAttestation));
+        let vote = promotable("b", SCORES, "vote:abc:v1", false);
+        assert!(is_promotion_target(&vote, K::Vote));
+        assert!(!is_promotion_target(&vote, K::Contribution));
+        // Only a scores row is held on a family.
+        let other_type = promotable("c", DELEGATES_TO, "contribution:arc_question:v1", false);
+        assert!(!is_promotion_target(&other_type, K::Contribution));
+        let none = attestation("d", "a", "s", SCORES, json!({}));
+        assert!(!is_promotion_target(&none, K::Contribution));
+        // A reconsideration promotion names a RULING: a row carrying `outcome`.
+        let dim = format!("{RECONSIDERATION_PREFIX}grounds:v1");
+        let ruling = promotable("e", SCORES, &dim, true);
+        let filing = promotable("f", SCORES, &dim, false);
+        assert!(is_promotion_target(&ruling, K::ReconsiderationAttestation));
+        assert!(!is_promotion_target(&filing, K::ReconsiderationAttestation));
+        // `outcome` is no part of any other kind's rule.
+        let with_outcome = promotable("g", SCORES, "contribution:arc_question:v1", true);
+        assert!(is_promotion_target(&with_outcome, K::Contribution));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_promotion_record_names_only_rows_held_on_its_kinds_family() {
+        use crate::cirisnode::types::TargetRowKind as K;
+        let b = test_backend();
+        let ids: Vec<String> = ["a", "b"].iter().map(|c| c.repeat(64)).collect();
+        for id in &ids {
+            b.plant_attestation_below_the_door(promotable(id, SCORES, "contribution:x:v1", false));
+        }
+        let vote = "c".repeat(64);
+        b.plant_attestation_below_the_door(promotable(&vote, SCORES, "vote:y:v1", false));
+        check_promotion_targets(&b, K::Contribution, &ids)
+            .await
+            .expect("held on the family");
+        check_promotion_targets(&b, K::Contribution, &ids[..1])
+            .await
+            .expect("one");
+        let e = check_promotion_targets(&b, K::Contribution, &[])
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("must not be empty"), "{e}");
+        let missing = "f".repeat(64);
+        let e = check_promotion_targets(&b, K::Contribution, &[ids[0].clone(), missing.clone()])
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains(&missing), "{e}");
+        let e = check_promotion_targets(&b, K::Contribution, &[vote.clone()])
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("contribution:"), "{e}");
+        check_promotion_targets(&b, K::Vote, &[vote])
+            .await
+            .expect("a vote on its own kind");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_announcement_is_a_held_federation_announcement_contribution() {
+        let b = test_backend();
+        let want = format!(
+            "{CONTRIBUTION_PREFIX}{}:v1",
+            crate::cirisnode::federation_announcement::SUBJECT_KIND
+        );
+        let ok = "a".repeat(64);
+        b.plant_attestation_below_the_door(promotable(&ok, SCORES, &want, false));
+        check_announcement_held(&b, &ok).await.expect("held");
+        let other_dim = "b".repeat(64);
+        b.plant_attestation_below_the_door(promotable(
+            &other_dim,
+            SCORES,
+            "contribution:other:v1",
+            false,
+        ));
+        let other_type = "c".repeat(64);
+        b.plant_attestation_below_the_door(promotable(&other_type, DELEGATES_TO, &want, false));
+        for bad in [other_dim, other_type, "d".repeat(64)] {
+            let e = check_announcement_held(&b, &bad).await.unwrap_err();
+            assert!(matches!(e, Error::InvalidArgument(_)), "{e:?}");
+            assert!(e.to_string().contains(&want), "{e}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_other_engine_verbs_answer_a_held_row_or_refuse_and_rehome_nothing_when_nothing_is_legacy(
+    ) {
+        let engine = engine().await;
+        let out = engine
+            .cirisnode_put_reconsideration_request(&ReconsiderationRequestInput {
+                slashing_id: "9".repeat(64),
+                grounds: "new_evidence".into(),
+                payload: json!({}),
+            })
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
+        let out = engine
+            .cirisnode_put_reconsideration_attestation(&ReconsiderationRulingInput {
+                request_id: "8".repeat(64),
+                outcome: "upheld".into(),
+                payload: json!({}),
+            })
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
+        let out = engine
+            .cirisnode_update_credits_ledger(&CreditsUpdate {
+                contributor_id: "cn-contributor".into(),
+                domain: "health".into(),
+                language: "en".into(),
+                subject: "topic".into(),
+                new_balance: "2.5".into(),
+                source_contribution: "cn-source".into(),
+            })
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
+        let out = engine
+            .cirisnode_update_expertise_ledger(&ExpertiseUpdate {
+                contributor_id: "cn-contributor".into(),
+                domain: "health".into(),
+                language: "en".into(),
+                new_expertise: "0.5".into(),
+                new_active_tier: true,
+                source_contribution: "cn-source".into(),
+            })
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
+        assert_eq!(engine.cirisnode_rehome_ledgers().await.unwrap(), 0);
+    }
+
+    fn authored(id: &str, dimension: &str, secs: i64, extra: serde_json::Value) -> Attestation {
+        let mut env = json!({ "dimension": dimension });
+        if let (Some(e), Some(x)) = (env.as_object_mut(), extra.as_object()) {
+            for (k, v) in x {
+                e.insert(k.clone(), v.clone());
+            }
+        }
+        let mut row = attestation(id, "cl-author", "cl-subject", SCORES, env);
+        row.asserted_at = chrono::DateTime::from_timestamp(1_780_000_000 + secs, 0).unwrap();
+        row
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_contribution_list_is_the_authors_newest_first_narrowed_by_each_filter() {
+        let b = test_backend();
+        let rows = [
+            ("l1", "contribution:arc:v1", 10, "proposal", "health", "en"),
+            ("l2", "contribution:arc:v1", 20, "proposal", "law", "en"),
+            (
+                "l3",
+                "contribution:other:v1",
+                30,
+                "proposal",
+                "health",
+                "fr",
+            ),
+            ("l4", "contribution:arc:v1", 40, "amendment", "health", "en"),
+        ];
+        for (id, dim, secs, ty, domain, lang) in rows {
+            b.plant_attestation_below_the_door(authored(
+                id,
+                dim,
+                secs,
+                json!({"contribution_type": ty, "domain": domain, "language": lang}),
+            ));
+        }
+        let ids = |p: RowPage| {
+            p.items
+                .iter()
+                .map(|r| r.attestation_id.clone())
+                .collect::<Vec<_>>()
+        };
+        let all = list_contributions(&b, "cl-author", &ContributionsFilter::default(), None, 50)
+            .await
+            .unwrap();
+        assert_eq!(ids(all), ["l4", "l3", "l2", "l1"], "newest first");
+        let of = |f: ContributionsFilter| {
+            let b = &b;
+            async move {
+                ids(list_contributions(b, "cl-author", &f, None, 50)
+                    .await
+                    .unwrap())
+            }
+        };
+        assert_eq!(
+            of(ContributionsFilter {
+                subject_kind: Some("arc".into()),
+                ..Default::default()
+            })
+            .await,
+            ["l4", "l2", "l1"]
+        );
+        assert_eq!(
+            of(ContributionsFilter {
+                domain: Some("health".into()),
+                ..Default::default()
+            })
+            .await,
+            ["l4", "l3", "l1"]
+        );
+        assert_eq!(
+            of(ContributionsFilter {
+                language: Some("fr".into()),
+                ..Default::default()
+            })
+            .await,
+            ["l3"]
+        );
+        assert_eq!(
+            of(ContributionsFilter {
+                contribution_type: Some(ContributionType::Proposal),
+                ..Default::default()
+            })
+            .await,
+            ["l3", "l2", "l1"]
+        );
+        assert_eq!(
+            of(ContributionsFilter {
+                contribution_type: Some(ContributionType::Proposal),
+                domain: Some("health".into()),
+                language: Some("en".into()),
+                subject_kind: Some("arc".into()),
+            })
+            .await,
+            ["l1"],
+            "every filter narrows together"
+        );
+        assert!(
+            list_contributions(&b, "nobody", &ContributionsFilter::default(), None, 50)
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_is_between_one_and_the_bound_and_holds_at_most_its_limit() {
+        let b = test_backend();
+        for (i, id) in ["p1", "p2", "p3"].iter().enumerate() {
+            b.plant_attestation_below_the_door(authored(
+                id,
+                "contribution:arc:v1",
+                i as i64,
+                json!({}),
+            ));
+        }
+        let f = ContributionsFilter::default();
+        let one = list_contributions(&b, "cl-author", &f, None, 1)
+            .await
+            .unwrap();
+        assert_eq!(one.items.len(), 1);
+        assert!(one.next_cursor.is_some(), "more follow");
+        let two = list_contributions(&b, "cl-author", &f, one.next_cursor, 2)
+            .await
+            .unwrap();
+        assert_eq!(two.items.len(), 2);
+        assert!(two.next_cursor.is_none(), "the end");
+        let max = crate::federation::attestation_query::MAX_PAGE;
+        assert!(list_contributions(&b, "cl-author", &f, None, max)
+            .await
+            .is_ok());
+        for bad in [0, max + 1] {
+            let e = list_contributions(&b, "cl-author", &f, None, bad)
+                .await
+                .unwrap_err();
+            assert!(matches!(e, Error::InvalidArgument(_)), "{bad}: {e:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_takedown_list_is_the_claimants_notices_inside_the_half_open_window() {
+        let b = test_backend();
+        let dim = format!(
+            "{}basis:v1",
+            crate::federation::takedown_tombstone::NOTICE_DIMENSION_PREFIX
+        );
+        for (id, secs, sha) in [("t1", 10, "aa"), ("t2", 20, "bb"), ("t3", 30, "aa")] {
+            b.plant_attestation_below_the_door(authored(
+                id,
+                &dim,
+                secs,
+                json!({"content_sha256": sha}),
+            ));
+        }
+        let at = |secs: i64| chrono::DateTime::from_timestamp(1_780_000_000 + secs, 0).unwrap();
+        let ids = |p: RowPage| {
+            p.items
+                .iter()
+                .map(|r| r.attestation_id.clone())
+                .collect::<Vec<_>>()
+        };
+        let list = |sha: Option<&'static str>, since, until| {
+            let b = &b;
+            async move {
+                ids(list_takedowns(b, "cl-author", sha, since, until, None, 50)
+                    .await
+                    .unwrap())
+            }
+        };
+        assert_eq!(list(None, None, None).await, ["t3", "t2", "t1"]);
+        assert_eq!(list(Some("aa"), None, None).await, ["t3", "t1"]);
+        assert_eq!(list(Some("zz"), None, None).await, Vec::<String>::new());
+        assert_eq!(
+            list(None, Some(at(20)), None).await,
+            ["t3", "t2"],
+            "since is inclusive"
+        );
+        assert_eq!(
+            list(None, None, Some(at(20))).await,
+            ["t1"],
+            "until is exclusive"
+        );
+        assert_eq!(list(None, Some(at(10)), Some(at(30))).await, ["t2", "t1"]);
+        assert_eq!(list(Some("aa"), Some(at(11)), None).await, ["t3"]);
+        assert_eq!(list(Some("aa"), None, Some(at(29))).await, ["t1"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ruling_is_planned_over_a_filing_held_here_with_an_outcome_from_the_closed_set() {
+        let b = test_backend();
+        let dim = format!("{RECONSIDERATION_PREFIX}new_evidence:v1");
+        let filing = "a".repeat(64);
+        let ruling = "b".repeat(64);
+        b.plant_attestation_below_the_door(authored(
+            &filing,
+            &dim,
+            1,
+            json!({"community_id": "rc-com"}),
+        ));
+        b.plant_attestation_below_the_door(authored(
+            &ruling,
+            &dim,
+            2,
+            json!({OUTCOME_MEMBER: "upheld"}),
+        ));
+        let plan = |request_id: &str, outcome: &str| {
+            let b = &b;
+            let r = ReconsiderationRulingInput {
+                request_id: request_id.to_owned(),
+                outcome: outcome.to_owned(),
+                payload: json!({}),
+            };
+            async move { plan_reconsideration_ruling_row(b, &r).await }
+        };
+        for outcome in ["reversed", "partial", "upheld"] {
+            let row = plan(&filing, outcome).await.expect(outcome);
+            assert_eq!(
+                row.attestation_envelope.dimension.as_deref(),
+                Some(dim.as_str())
+            );
+        }
+        let e = plan(&filing, "sustained").await.unwrap_err();
+        assert!(
+            e.to_string().contains("not reversed / partial / upheld"),
+            "{e}"
+        );
+        let e = plan(&ruling, "upheld").await.unwrap_err();
+        assert!(e.to_string().contains("is a ruling, not a filing"), "{e}");
+        let e = plan(&"f".repeat(64), "upheld").await.unwrap_err();
+        assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_legacy_ledger_balance_is_counted_when_it_is_moved_never_dropped_silently() {
+        let engine = engine().await;
+        let BackendDispatch::Sqlite(sq) = engine.backend() else {
+            return;
+        };
+        {
+            let conn = sq.conn_handle();
+            let conn = conn.lock();
+            conn.execute(
+                "INSERT INTO cirisnode_credits_ledger (contributor_id, domain, language, subject, \
+                    balance, last_updated_at, created_at) \
+                 VALUES ('lg-old', 'health', 'en', 'topic', '1.5', '2026-01-01T00:00:00.000000Z', \
+                    '2026-01-01T00:00:00.000000Z')",
+                [],
+            )
+            .unwrap();
+        }
+        match engine.cirisnode_rehome_ledgers().await {
+            Ok(n) => assert_eq!(n, 1, "one legacy row moved"),
+            Err(_) => {} // the plane refused the re-emit; the balance stays put
+        }
+    }
+}

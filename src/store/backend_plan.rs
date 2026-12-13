@@ -208,3 +208,94 @@ pub(crate) async fn put_aggregated_tier_planned<D: BackendStore>(
     let planned = plan_fountain_content(manifest, symbols, Some(aggregation))?;
     dir.store_planned_fountain_content(planned).await
 }
+
+#[cfg(test)]
+mod plan_witnesses {
+    use super::*;
+
+    fn erasure(scope: TraceErasureScope) -> PlannedTraceErasure {
+        PlannedTraceErasure {
+            agent_id_hash: "bp-agent".into(),
+            scope,
+            attester: HardCaseAttester {
+                key_id: "bp-node".into(),
+                identity_type: "node".into(),
+            },
+            received_at: "2026-06-01T00:00:00Z".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_one_key_scope_pins_its_signing_key_and_may_take_the_federation_rows() {
+        let with = erasure(TraceErasureScope::OneKey {
+            signature_key_id: "bp-key".into(),
+            include_federation_key: true,
+        });
+        assert_eq!(with.signature_key_id(), Some("bp-key"));
+        assert!(with.includes_federation_key());
+        let without = erasure(TraceErasureScope::OneKey {
+            signature_key_id: "bp-key".into(),
+            include_federation_key: false,
+        });
+        assert_eq!(without.signature_key_id(), Some("bp-key"));
+        assert!(!without.includes_federation_key());
+        let full = erasure(TraceErasureScope::Full);
+        assert_eq!(full.signature_key_id(), None);
+        assert!(!full.includes_federation_key());
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod door_witnesses {
+    use super::*;
+    use crate::store::test_backend::test_backend;
+
+    fn unsupported_manifest() -> FountainManifestV1 {
+        FountainManifestV1 {
+            content_id: "bp-content".into(),
+            corpus_kind: "trace".into(),
+            manifest_version: 99,
+            n_source: 1,
+            k_repair: 0,
+            symbol_size: 1,
+            original_content_length: 1,
+            min_viable_symbols: 1,
+            symbol_hashes: Vec::new(),
+            envelope: serde_json::json!({}),
+            signature: String::new(),
+            signature_ml_dsa_65: String::new(),
+            pqc_key_id: String::new(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fountain_write_that_fails_admission_stores_nothing() {
+        let b = test_backend();
+        let manifest = unsupported_manifest();
+        assert!(put_fountain_content_planned(&b, &manifest, &[])
+            .await
+            .is_err());
+        let agg = AggregationMetaV1 {
+            aggregate_content_id: "bp-content".into(),
+            source_corpus_kind: "trace".into(),
+            aggregation_level: 1,
+            fan_in: 2,
+            member_commitment: String::new(),
+            aggregation_meta: Vec::new(),
+            verification: serde_json::from_value(serde_json::json!({
+                "version": 1,
+                "content_id": "bp-content",
+                "corpus_kind": "aggregate:trace",
+                "tier": 1,
+                "aggregation_algorithm_id": "x",
+                "source_count": 2,
+                "member_commitment_hex": "",
+                "noise_floor_descriptor": "",
+            }))
+            .expect("verify inputs"),
+        };
+        assert!(put_aggregated_tier_planned(&b, &manifest, &[], &agg, 1)
+            .await
+            .is_err());
+    }
+}

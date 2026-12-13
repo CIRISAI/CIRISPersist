@@ -23,7 +23,10 @@
 #   only the verdict and its refusal text.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/transport|destination|provenance|self_at_login|occurrence|family|roster|group_plane|group_amendment|hard_case|supersede|lineage_head|roster_head|rc5_adopts|cohort|amend|dissol|^store::parity::|ast_gate_parity::|device_readd_invariants::|i1622/)
+# v62.8 (weekly repair): run with every lib test (slice-gate 49040262322) NO
+# test killed a mutant here: the witnesses the old filter named were deleted
+# with the v62 refactor. These are the in-lib witnesses of the plans.
+tests: test(/verdict_witnesses|put_witnesses|head_witnesses|projection_witnesses/)
 features: postgres,sqlite,server,cirisaudit
 
 src/federation/transport_admit.rs

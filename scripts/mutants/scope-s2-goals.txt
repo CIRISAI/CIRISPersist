@@ -18,7 +18,12 @@
 #   (tests/python/test_goal_rows_surface.py drives them).
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/i117[4-9]|i118[0-2]|canonicalize_collapses_whitespace|m1_dimension_wire_round_trip|goal_serde_round_trip/)
+# v62.8 (weekly repair): run with every lib test (slice-gate 49040289324) the
+# goal-reader mutants were killed by `federation::goal::tests` alone; the rest
+# had no witness: `goal::reader_witnesses` and
+# `goal_projection::projection_witnesses` are theirs.
+tests: test(/federation::goal::tests|reader_witnesses|projection_witnesses|engine_goal_witnesses/)
 
-src/federation/goal.rs
+# dead on v62: writes via retired emit_attestation_self; removal at the next major (amend_goal left out)
+src/federation/goal.rs as_str from_wire_str try_from scale cohort_id default_score parse_goal_body goal_members is_goal_dimension goal_body_of goal_envelope row_input plan_goal_row plan_goal_amendment_row plan_goal_retraction_row decode_goal_input canonicalize_goal_text put_goal own_goal retire_goal recant_goal
 src/federation/goal_projection.rs

@@ -101,6 +101,8 @@ pub(crate) mod sweep_plan;
 /// once, with the per-backend `TransportStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod transport_admit;
+#[cfg(test)]
+pub(crate) mod witness_rows;
 // v56.0.0 (CIRISPersist#1001) — the typed bounded attestation read.
 pub mod attestation_query;
 pub mod blackhole;
@@ -7206,10 +7208,8 @@ pub trait FederationDirectory: Send + Sync {
     /// Empty when none. Liveness filtering (on `last_seen_at` age) is
     /// caller-side. Default impl errors; the three backends override.
     ///
-    /// v61 (CIRISPersist#1122) — one destination, one live key: a route a
-    /// newer route on its destination by a tied key displaces is not returned
-    /// ([`transport_routes::fold_one_live_key`] over
-    /// [`Self::list_transport_destinations_for_unfolded`]).
+    /// The v62 route read is `ask::route_read::nodes_at`: it returns every
+    /// node at a destination and chooses none (the choice is the dialer's).
     async fn list_transport_destinations_for(
         &self,
         _occurrence_key_id: &str,

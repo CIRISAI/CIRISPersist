@@ -2708,3 +2708,41 @@ mod signing_bytes_tests {
         );
     }
 }
+
+#[cfg(all(test, any(feature = "postgres", feature = "sqlite")))]
+mod floor_witnesses {
+    use super::*;
+
+    fn floor(reversed: &[&str]) -> TombstoneFloor {
+        TombstoneFloor::new(
+            true,
+            ReversedTakedowns::of(reversed.iter().map(|s| (*s).to_owned())),
+        )
+    }
+
+    #[test]
+    fn a_standing_notice_refuses_the_write_and_a_reversed_or_absent_one_does_not() {
+        let sha = [0xabu8; 32];
+        refuse_tombstoned_at_write(&sha, Vec::new(), &floor(&[])).expect("no tombstone");
+        let e = refuse_tombstoned_at_write(&sha, vec!["n1".into()], &floor(&[])).unwrap_err();
+        assert_eq!(e.notice_id, "n1");
+        assert_eq!(e.sha256_hex, hex::encode(sha));
+        refuse_tombstoned_at_write(&sha, vec!["n1".into()], &floor(&["n1"])).expect("reversed");
+        let e = refuse_tombstoned_at_write(&sha, vec!["n1".into(), "n2".into()], &floor(&["n1"]))
+            .unwrap_err();
+        assert_eq!(
+            e.notice_id, "n2",
+            "a reversal of one notice passes over only that one"
+        );
+    }
+
+    #[test]
+    fn a_notice_names_the_refusal() {
+        refuse_standing_notice(&[1, 2], None).expect("none");
+        let e = refuse_standing_notice(&[1, 2], Some("n9".into())).unwrap_err();
+        assert_eq!(
+            (e.sha256_hex.as_str(), e.notice_id.as_str()),
+            ("0102", "n9")
+        );
+    }
+}

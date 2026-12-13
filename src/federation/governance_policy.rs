@@ -513,3 +513,417 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod policy_witnesses {
+    //! Witnesses of the table's readers: the base law, the `counted` cells,
+    //! the window floor, the corridor over a row, and the door's call.
+    use super::*;
+    use crate::federation::two_path::CorridorRefusal;
+
+    fn vendored() -> PolicyTable {
+        PolicyTable::parse(cc_manifests::GOVERNANCE_POLICY_JSON).expect("the vendored table")
+    }
+
+    fn edited(f: impl Fn(&mut serde_json::Value)) -> PolicyTable {
+        let mut v: serde_json::Value =
+            serde_json::from_str(cc_manifests::GOVERNANCE_POLICY_JSON).expect("json");
+        f(&mut v);
+        PolicyTable::parse(&v.to_string()).expect("table")
+    }
+
+    fn edit_row(family: &'static str, f: impl Fn(&mut serde_json::Value)) -> PolicyTable {
+        edited(|v| {
+            let row = v["families"]
+                .as_array_mut()
+                .expect("families")
+                .iter_mut()
+                .find(|r| r["family"] == family)
+                .expect("row");
+            f(row);
+        })
+    }
+
+    /// The vendored table with the two self rows' `at_window` set to a form
+    /// the reader reads (`cancelled`), then `f` applied to the table.
+    fn self_readable(f: impl Fn(&mut serde_json::Value)) -> PolicyTable {
+        edited(|v| {
+            for r in v["families"].as_array_mut().expect("families") {
+                if r["family"] == FAMILY_SELF_ROSTER_ADD || r["family"] == FAMILY_SELF_ROSTER_EVICT
+                {
+                    r["at_window"] = "cancelled".into();
+                }
+            }
+            f(v);
+        })
+    }
+
+    fn reason_of<T: std::fmt::Debug>(r: Result<T, Error>) -> &'static str {
+        match r {
+            Err(Error::GovernancePolicyRefused { reason, .. }) => reason,
+            other => panic!("expected a policy refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_base_law_counts_every_member_up_to_k_and_a_tail_beyond_it() {
+        let law = BaseLaw {
+            k: 4,
+            tail: 3,
+            min: 2,
+        };
+        assert_eq!(law.expected_active(0), 0);
+        assert_eq!(law.expected_active(3), 3);
+        assert_eq!(law.expected_active(4), 4, "k itself counts whole");
+        assert_eq!(law.expected_active(5), 4, "one in three beyond k");
+        assert_eq!(law.expected_active(10), 6);
+        let floored = BaseLaw {
+            k: 4,
+            tail: 3,
+            min: 9,
+        };
+        assert_eq!(floored.expected_active(10), 9, "never below min");
+        assert_eq!(
+            floored.expected_active(3),
+            3,
+            "min does not lift a small community"
+        );
+        let zero_tail = BaseLaw {
+            k: 4,
+            tail: 0,
+            min: 2,
+        };
+        assert_eq!(
+            zero_tail.expected_active(10),
+            10,
+            "a zero tail reads as one"
+        );
+        // The vendored provisional law (k 12, tail 30, min 3).
+        assert_eq!(
+            vendored().base_law.expected_active(EXPECTED_ACTIVE_PROBE_N),
+            344
+        );
+    }
+
+    #[test]
+    fn only_a_yes_target_voice_cell_counts_the_target() {
+        let t = vendored();
+        assert!(t.row("community_invite").unwrap().target_voice());
+        assert!(!t.row("default_content").unwrap().target_voice());
+        let mut bare = t.row("default_content").unwrap().clone();
+        bare.counted = serde_json::Value::Null;
+        assert!(!bare.target_voice());
+    }
+
+    #[test]
+    fn a_rows_window_floor_is_its_classes() {
+        let t = vendored();
+        assert_eq!(
+            t.window_floor(t.row("default_irreversible").unwrap())
+                .unwrap(),
+            604_800
+        );
+        assert_eq!(
+            t.window_floor(t.row("default_content").unwrap()).unwrap(),
+            86_400
+        );
+        assert_eq!(
+            t.window_floor(t.row("default_standing").unwrap()).unwrap(),
+            259_200
+        );
+        let no_class = edited(|v| {
+            v["window_classes"]
+                .as_object_mut()
+                .unwrap()
+                .remove("standing_72h");
+        });
+        assert_eq!(
+            reason_of(no_class.window_floor(no_class.row("default_standing").unwrap())),
+            refusal::ROW_UNREADABLE
+        );
+    }
+
+    fn policy(enact: Threshold, window_secs: i64, reverse_path: bool) -> TwoPathPolicy {
+        use crate::federation::two_path::{AtWindow, Base, CancelOver, FloorClass, SilenceRule};
+        TwoPathPolicy {
+            base: Base::StandingRoster,
+            enact,
+            cancel: Some(Threshold::Fraction {
+                num: 1,
+                den: 3,
+                cmp: Cmp::AtLeast,
+            }),
+            cancel_over: CancelOver::Base,
+            floor: Some(Threshold::Fraction {
+                num: 1,
+                den: 3,
+                cmp: Cmp::AtLeast,
+            }),
+            floor_class: FloorClass::Voters,
+            reverse_path,
+            at_window: AtWindow::Cancel,
+            irreversible: false,
+            window_secs,
+            silence: SilenceRule::EvictOnly,
+            one_open_per_proposer: false,
+            one_open_per_target: false,
+        }
+    }
+
+    use crate::federation::two_path::Cmp;
+
+    fn frac(num: u32, den: u32, cmp: Cmp) -> Threshold {
+        Threshold::Fraction { num, den, cmp }
+    }
+
+    #[test]
+    fn a_forward_only_row_is_checked_at_every_base_for_its_enact_and_window() {
+        let t = vendored();
+        // A standing-class community row (window floor 259_200).
+        let row = t.row("default_standing").unwrap();
+        let ok = |p: &TwoPathPolicy| t.check_corridor(row, p).expect("a readable row");
+
+        let good = policy(frac(2, 3, Cmp::MoreThan), 259_200, false);
+        assert_eq!(ok(&good), Ok(()), "enact 2/3 at the floor window");
+        assert_eq!(
+            ok(&policy(frac(2, 3, Cmp::MoreThan), 400_000, false)),
+            Ok(())
+        );
+        assert_eq!(
+            ok(&policy(frac(2, 3, Cmp::MoreThan), 259_199, false)),
+            Err(CorridorRefusal::WindowBelowFloor)
+        );
+        assert_eq!(
+            ok(&policy(frac(1, 3, Cmp::AtLeast), 259_200, false)),
+            Err(CorridorRefusal::EnactBySingleVoter),
+            "one voter enacts at base 3"
+        );
+        assert_eq!(
+            ok(&policy(frac(1, 3, Cmp::MoreThan), 259_200, false)),
+            Err(CorridorRefusal::EnactBelowStrictMajority)
+        );
+        assert_eq!(
+            ok(&policy(frac(1, 2, Cmp::MoreThan), 259_200, false)),
+            Ok(()),
+            "exactly half over the base is a strict majority of votes"
+        );
+    }
+
+    #[test]
+    fn a_reverse_path_row_is_checked_by_the_policys_own_corridor_at_each_base() {
+        let t = vendored();
+        let row = t.row("default_standing").unwrap();
+        let good = policy(frac(2, 3, Cmp::MoreThan), 259_200, true);
+        assert_eq!(t.check_corridor(row, &good).unwrap(), Ok(()));
+        let short = policy(frac(2, 3, Cmp::MoreThan), 10, true);
+        assert_eq!(
+            t.check_corridor(row, &short).unwrap(),
+            Err(CorridorRefusal::WindowBelowFloor)
+        );
+    }
+
+    #[test]
+    fn a_self_row_is_checked_over_the_roster_of_three_and_the_ruled_window() {
+        let t = self_readable(|_| {});
+        let row = t.row("self_roster_add").unwrap();
+        let p = t.policy_of(row, DoorRule::SELF_ROSTER).unwrap();
+        assert_eq!(t.check_corridor(row, &p).unwrap(), Ok(()));
+        let mut short = p;
+        short.window_secs = 10;
+        assert_eq!(
+            t.check_corridor(row, &short).unwrap(),
+            Err(CorridorRefusal::WindowBelowFloor),
+            "the self corridor's window is ruled_24h"
+        );
+        let no_ruled = self_readable(|v| {
+            v["window_classes"]
+                .as_object_mut()
+                .unwrap()
+                .remove("ruled_24h");
+        });
+        let row = no_ruled.row("self_roster_add").unwrap();
+        // The window class is gone, so the row is not even read as a policy.
+        assert_eq!(
+            reason_of(no_ruled.policy_of(row, DoorRule::SELF_ROSTER)),
+            refusal::ROW_UNREADABLE
+        );
+    }
+
+    #[test]
+    fn a_row_in_no_corridor_the_table_reads_is_unreadable() {
+        let t = vendored();
+        let mut row = t.row("default_standing").unwrap().clone();
+        let p = policy(frac(2, 3, Cmp::MoreThan), 259_200, true);
+        row.corridor = "role".into();
+        assert_eq!(
+            reason_of(t.check_corridor(&row, &p)),
+            refusal::ROW_UNREADABLE
+        );
+        let mut self_row = t.row("self_roster_add").unwrap().clone();
+        let no_ruled = edited(|v| {
+            v["window_classes"]
+                .as_object_mut()
+                .unwrap()
+                .remove("ruled_24h");
+        });
+        self_row.corridor = CORRIDOR_SELF.into();
+        assert_eq!(
+            reason_of(no_ruled.check_corridor(&self_row, &p)),
+            refusal::ROW_UNREADABLE
+        );
+    }
+
+    #[test]
+    fn the_door_admits_a_standing_row_and_refuses_an_active_one_as_not_built() {
+        let t = vendored();
+        let door = DoorRule::SELF_ROSTER;
+        t.admit("community_invite", door)
+            .expect("a standing two-path row");
+        assert_eq!(
+            reason_of(t.admit("default_content", door)),
+            refusal::BASE_NOT_BUILT
+        );
+        assert_eq!(
+            reason_of(t.admit("no_such_family", door)),
+            refusal::ROW_MISSING
+        );
+        assert_eq!(
+            reason_of(t.admit("community_remove", door)),
+            refusal::NOT_TWO_PATH
+        );
+    }
+
+    #[test]
+    fn the_door_refuses_a_row_the_corridor_refuses_by_the_corridors_token() {
+        // A one-voter enact on a community row: refused by the corridor.
+        let t = edit_row("community_invite", |r| {
+            r["enact"] = serde_json::json!({"num": 1, "den": 3});
+        });
+        assert_eq!(
+            reason_of(t.admit("community_invite", DoorRule::SELF_ROSTER)),
+            CorridorRefusal::EnactBelowStrictMajority.as_str(),
+        );
+    }
+
+    #[test]
+    fn the_self_rosters_two_rows_are_one_policy_or_they_disagree() {
+        let t = self_readable(|_| {});
+        let p = t.self_roster().expect("the two rows agree");
+        assert!(p.reverse_path);
+        let split = self_readable(|v| {
+            for r in v["families"].as_array_mut().unwrap() {
+                if r["family"] == FAMILY_SELF_ROSTER_EVICT {
+                    r["irreversible"] = serde_json::json!(true);
+                }
+            }
+        });
+        assert_eq!(reason_of(split.self_roster()), refusal::ROWS_DISAGREE);
+        let missing = self_readable(|v| {
+            v["families"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|r| r["family"] != FAMILY_SELF_ROSTER_EVICT);
+        });
+        assert_eq!(reason_of(missing.self_roster()), refusal::ROW_MISSING);
+    }
+
+    #[test]
+    fn a_threshold_the_reader_does_not_read_is_unreadable() {
+        let t = vendored();
+        let door = DoorRule::SELF_ROSTER;
+        t.policy_of(t.row("community_invite").unwrap(), door)
+            .expect("the vendored row reads");
+        let read = |f: &dyn Fn(&mut serde_json::Value)| {
+            let t = edit_row("community_invite", |r| f(r));
+            reason_of(t.policy_of(t.row("community_invite").unwrap(), door))
+        };
+        assert_eq!(
+            read(&|r| r["enact"] = serde_json::json!({"num": 2, "den": 0})),
+            refusal::ROW_UNREADABLE,
+            "a zero denominator"
+        );
+        assert_eq!(
+            read(&|r| r["cancel"] = serde_json::json!({"num": 1, "den": 0})),
+            refusal::ROW_UNREADABLE
+        );
+        assert_eq!(
+            read(&|r| r["cancel"] = serde_json::json!("some other phrase")),
+            refusal::ROW_UNREADABLE,
+            "a phrase that is not the strict-majority one"
+        );
+        assert_eq!(
+            read(&|r| r["floor"] = serde_json::json!("some other phrase")),
+            refusal::ROW_UNREADABLE
+        );
+        assert_eq!(
+            read(&|r| r["enact"] = serde_json::json!("protocol")),
+            refusal::ROW_UNREADABLE
+        );
+        // The two phrases it does read.
+        let phrased = edit_row("community_invite", |r| {
+            r["cancel"] = serde_json::json!(CANCEL_STRICT_MAJORITY_OF_OTHERS);
+            r["cancel_over"] = serde_json::json!("others");
+            r["floor"] = serde_json::json!(FLOOR_ONE_VOTER);
+        });
+        let p = phrased
+            .policy_of(phrased.row("community_invite").unwrap(), door)
+            .expect("both phrases read");
+        assert_eq!(p.cancel, Some(Threshold::StrictMajority));
+        assert_eq!(
+            p.floor,
+            Some(Threshold::Fraction {
+                num: 0,
+                den: 1,
+                cmp: Cmp::AtLeast
+            })
+        );
+    }
+
+    #[test]
+    fn a_row_without_a_cancel_names_none_and_a_window_that_stays_open_is_read() {
+        use crate::federation::two_path::{AtWindow, CancelOver};
+        let door = DoorRule::SELF_ROSTER;
+        let t = edit_row("community_invite", |r| {
+            r["cancel"] = serde_json::Value::Null;
+            r["cancel_over"] = serde_json::json!("\u{2014}");
+            r["at_window"] = serde_json::json!("stay_open");
+        });
+        let p = t
+            .policy_of(t.row("community_invite").unwrap(), door)
+            .expect("a row with no cancel reads");
+        assert_eq!(p.cancel, None);
+        assert_eq!(p.cancel_over, CancelOver::Base);
+        assert_eq!(p.at_window, AtWindow::StayOpen);
+        let cancelled = vendored();
+        let p = cancelled
+            .policy_of(cancelled.row("community_invite").unwrap(), door)
+            .unwrap();
+        assert_eq!(p.at_window, AtWindow::Cancel);
+        assert_eq!(p.cancel_over, CancelOver::Base);
+        // A cancel the row has, over a denominator it does not name.
+        let bad = edit_row("community_invite", |r| {
+            r["cancel_over"] = serde_json::json!("neither");
+        });
+        assert_eq!(
+            reason_of(bad.policy_of(bad.row("community_invite").unwrap(), door)),
+            refusal::ROW_UNREADABLE
+        );
+        let others = edit_row("community_invite", |r| {
+            r["cancel_over"] = serde_json::json!("others");
+        });
+        assert_eq!(
+            others
+                .policy_of(others.row("community_invite").unwrap(), door)
+                .unwrap()
+                .cancel_over,
+            CancelOver::Others
+        );
+        let window = edit_row("community_invite", |r| {
+            r["at_window"] = serde_json::json!("lapsed");
+        });
+        assert_eq!(
+            reason_of(window.policy_of(window.row("community_invite").unwrap(), door)),
+            refusal::ROW_UNREADABLE
+        );
+    }
+}

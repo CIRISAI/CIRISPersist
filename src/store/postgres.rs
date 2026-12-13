@@ -26409,3 +26409,305 @@ pub(crate) mod postgres_serial_scan {
 /// claim is retracted (an Engine door supplies its own, which does).
 #[async_trait::async_trait]
 impl crate::federation::steward_purge::BytesEvictor for PostgresBackend {}
+
+#[cfg(test)]
+mod checkout_witnesses {
+    use super::CheckoutError;
+
+    #[test]
+    fn a_checkout_failure_names_itself() {
+        let waited = std::time::Duration::from_millis(1500);
+        let said = CheckoutError::Exhausted { waited }.to_string();
+        assert!(
+            said.starts_with("pool exhausted") && said.contains("1.5s"),
+            "{said}"
+        );
+        assert_eq!(
+            CheckoutError::Failed("closed pool".into()).to_string(),
+            "closed pool"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tombstone_witnesses {
+    use super::*;
+    use crate::federation::steward_purge::{
+        PurgePlane, PurgeTombstone, ReversedTakedowns, TombstoneFloor,
+    };
+    use crate::federation::BlobError;
+    use crate::store::Backend as _;
+
+    const SHA: [u8; 32] = [0x5a; 32];
+
+    fn notice(n: char) -> String {
+        n.to_string().repeat(64)
+    }
+
+    fn floor(reversed: &[char]) -> TombstoneFloor {
+        TombstoneFloor::new(
+            true,
+            ReversedTakedowns::of(reversed.iter().map(|c| notice(*c))),
+        )
+    }
+
+    async fn seeded() -> Option<PostgresBackend> {
+        let dsn = crate::test_pg::isolated_dsn()?;
+        let b = PostgresBackend::connect(&dsn).await.unwrap();
+        b.run_migrations().await.unwrap();
+        let client = b.get_client().await.unwrap();
+        for (i, n) in ['b', 'a'].iter().enumerate() {
+            client
+                .execute(
+                    "INSERT INTO cirislens.purge_executions (notice_id, selection_digest, \
+                        claimant_key_id, record_count, notice_jcs, cosignatures_json, executed_by, \
+                        origin, executed_at, legal_basis) \
+                     VALUES ($1, $1, 'tw-claimant', 1, '{}', '[]', 'tw-node', 'local', now(), 'tw-basis')",
+                    &[&notice(*n)],
+                )
+                .await
+                .unwrap();
+            client
+                .execute(
+                    "INSERT INTO cirislens.purge_tombstones (notice_id, plane, record_ref, ordinal) \
+                     VALUES ($1, 'blob', $2, $3)",
+                    &[&notice(*n), &hex::encode(SHA), &(i as i64)],
+                )
+                .await
+                .unwrap();
+        }
+        drop(client);
+        Some(b)
+    }
+
+    async fn advisory_locks(tx: &tokio_postgres::Transaction<'_>, mode: &str) -> i64 {
+        tx.query_one(
+            "SELECT count(*) FROM pg_locks \
+              WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND mode = $1",
+            &[&mode],
+        )
+        .await
+        .unwrap()
+        .get(0)
+    }
+
+    #[tokio::test]
+    async fn the_notices_naming_an_address_are_read_sorted_and_refuse_the_write_postgres() {
+        let Some(b) = seeded().await else {
+            eprintln!("skipping: no test postgres");
+            return;
+        };
+        let mut client = b.get_client().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        assert_eq!(
+            pg_tombstone_at_write(&tx, &SHA, &floor(&[])).await.unwrap(),
+            [notice('a'), notice('b')]
+        );
+        assert!(pg_tombstone_at_write(&tx, &[0x22; 32], &floor(&[]))
+            .await
+            .unwrap()
+            .is_empty());
+        let off = TombstoneFloor::new(false, ReversedTakedowns::default());
+        assert!(pg_tombstone_at_write(&tx, &SHA, &off)
+            .await
+            .unwrap()
+            .is_empty());
+        match pg_refuse_tombstoned_at_write(&tx, &[SHA], &floor(&[])).await {
+            Err(BlobError::Purged { notice_id, .. }) => assert_eq!(notice_id, notice('a')),
+            other => panic!("a standing tombstone refuses: {other:?}"),
+        }
+        pg_refuse_tombstoned_at_write(&tx, &[SHA], &floor(&['a', 'b']))
+            .await
+            .expect("reversed");
+        pg_refuse_tombstoned_at_write(&tx, &[[0x22; 32]], &floor(&[]))
+            .await
+            .expect("none held");
+    }
+
+    #[tokio::test]
+    async fn a_byte_write_takes_the_shared_lock_and_a_tombstone_write_the_exclusive_one() {
+        let Some(b) = seeded().await else {
+            eprintln!("skipping: no test postgres");
+            return;
+        };
+        let mut client = b.get_client().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        pg_lock_bytes_tombstones(&tx, &[SHA, SHA, [0x22; 32]], false)
+            .await
+            .unwrap();
+        assert_eq!(
+            advisory_locks(&tx, "ShareLock").await,
+            0,
+            "no plane, no lock"
+        );
+        pg_lock_bytes_tombstones(&tx, &[SHA, SHA, [0x22; 32]], true)
+            .await
+            .unwrap();
+        assert_eq!(
+            advisory_locks(&tx, "ShareLock").await,
+            2,
+            "one per distinct address"
+        );
+        let blob = |r: &str| PurgeTombstone {
+            notice_id: notice('a'),
+            ordinal: 0,
+            plane: PurgePlane::Blob,
+            record_ref: r.to_owned(),
+            derived_from: None,
+        };
+        let attestation = PurgeTombstone {
+            plane: PurgePlane::Attestation,
+            ..blob("att-1")
+        };
+        pg_lock_bytes_tombstones_exclusive(&tx, &[blob("aa"), blob("aa"), blob("bb"), attestation])
+            .await
+            .unwrap();
+        assert_eq!(
+            advisory_locks(&tx, "ExclusiveLock").await,
+            2,
+            "one per distinct blob record, none for another plane"
+        );
+    }
+}
+
+#[cfg(test)]
+mod ledger_witnesses {
+    use super::*;
+    use crate::federation::ledger_projection::{self as lp, Ledger};
+    use crate::federation::silo_projection::SiloProjection;
+    use crate::federation::witness_rows::ledger_rows;
+
+    const NODE: &str = "lg-node";
+
+    async fn plant(client: &deadpool_postgres::Object, row: &crate::federation::Attestation) {
+        let envelope = row.attestation_envelope.to_string();
+        client
+            .execute(
+                "INSERT INTO cirislens.federation_attestations (attestation_id, attesting_key_id, \
+                   attested_key_id, attestation_type, weight, asserted_at, expires_at, \
+                   attestation_envelope, original_content_hash, scrub_signature_classical, \
+                   scrub_signature_pqc, scrub_key_id, scrub_timestamp, pqc_completed_at, \
+                   persist_row_hash, subject_key_ids, withdraws_admission_rule, cohort_scope, \
+                   tier, promoted_at, additional_scrubs, admitted_at) \
+                 VALUES ($1, $2, $3, 'scores', NULL, $4, NULL, ($5::text)::jsonb, \
+                   decode($6, 'hex'), 'sig', NULL, $2, $4, NULL, $7, '[]', NULL, 'federation', \
+                   'federation', NULL, '[]', $4)",
+                &[
+                    &row.attestation_id,
+                    &row.attesting_key_id,
+                    &row.attested_key_id,
+                    &row.asserted_at,
+                    &envelope,
+                    &row.original_content_hash,
+                    &row.persist_row_hash,
+                ],
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn project(b: &PostgresBackend, row: &crate::federation::Attestation) {
+        let mut client = b.get_client().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let p = lp::project_ledger_row(row, Some(NODE)).expect("a ledger row");
+        pg_project_ledger(&*tx, None, &p).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn held(b: &PostgresBackend, ledger: Ledger) -> Vec<String> {
+        let table = pg_ledger_table(ledger, None);
+        let client = b.get_client().await.unwrap();
+        client
+            .query(
+                &format!("SELECT attestation_id FROM {table} ORDER BY attestation_id"),
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| -> String {
+                r.safe_get_with(0, crate::federation::Error::Backend)
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    async fn rebuild(
+        b: &PostgresBackend,
+        p: SiloProjection,
+    ) -> crate::federation::silo_projection::ProjectionRebuild {
+        let mut client = b.get_client().await.unwrap();
+        pg_ledger_projection_rebuild(&mut client, p, Some(NODE))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_ledger_holds_the_greater_row_and_the_rebuild_renders_what_it_holds() {
+        let Some(dsn) = crate::test_pg::isolated_dsn() else {
+            eprintln!("skipping: no test postgres");
+            return;
+        };
+        let b = PostgresBackend::connect(&dsn).await.unwrap();
+        b.run_migrations().await.unwrap();
+        let (credits, expertise) = ledger_rows(NODE);
+        let mut later = credits.clone();
+        later.attestation_id = "lg-credits-later".into();
+        later.asserted_at = "2026-07-01T00:00:00Z".parse().unwrap();
+        let mut earlier = credits.clone();
+        earlier.attestation_id = "lg-credits-earlier".into();
+        earlier.asserted_at = "2026-05-01T00:00:00Z".parse().unwrap();
+        {
+            let client = b.get_client().await.unwrap();
+            let (pk, _) = crate::federation::tier_ingest::test_support::hybrid_pubkeys("lg-pg");
+            client
+                .execute(
+                    "INSERT INTO cirislens.federation_keys (key_id, pubkey_ed25519_base64, \
+                       algorithm, identity_type, identity_ref, valid_from, registration_envelope, \
+                       original_content_hash, scrub_signature_classical, scrub_key_id, \
+                       scrub_timestamp, persist_row_hash, admitted_at) \
+                     VALUES ('lg-node', $1, 'hybrid', 'agent', 'lg-node', \
+                       '2026-01-01T00:00:00Z', '{}', '\\x00', 'sig', 'lg-node', \
+                       '2026-01-01T00:00:01Z', 'h', '2026-01-01T00:00:01Z')",
+                    &[&pk],
+                )
+                .await
+                .unwrap();
+            plant(&client, &credits).await;
+            plant(&client, &expertise).await;
+        }
+        for (p, want) in [
+            (SiloProjection::CreditsLedger, "lg-credits"),
+            (SiloProjection::ExpertiseLedger, "lg-expertise"),
+        ] {
+            let r = rebuild(&b, p).await;
+            assert!(r.live.is_empty(), "{p:?}: nothing projected yet");
+            assert_eq!(r.rebuilt.len(), 1, "{p:?}");
+            assert!(r.rebuilt[0].contains(want), "{p:?}: {}", r.rebuilt[0]);
+            assert!(r.divergence().is_some());
+        }
+        project(&b, &credits).await;
+        project(&b, &expertise).await;
+        assert_eq!(held(&b, Ledger::Credits).await, ["lg-credits"]);
+        assert_eq!(held(&b, Ledger::Expertise).await, ["lg-expertise"]);
+        for p in [
+            SiloProjection::CreditsLedger,
+            SiloProjection::ExpertiseLedger,
+        ] {
+            let r = rebuild(&b, p).await;
+            assert_eq!(r.live.len(), 1, "{p:?}");
+            assert_eq!(r.live, r.rebuilt, "{p:?}");
+            assert!(r.divergence().is_none());
+        }
+        // A later row on the key replaces; an earlier one does not.
+        {
+            let client = b.get_client().await.unwrap();
+            plant(&client, &later).await;
+            plant(&client, &earlier).await;
+        }
+        project(&b, &later).await;
+        assert_eq!(held(&b, Ledger::Credits).await, ["lg-credits-later"]);
+        project(&b, &earlier).await;
+        assert_eq!(held(&b, Ledger::Credits).await, ["lg-credits-later"]);
+    }
+}

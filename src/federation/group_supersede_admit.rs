@@ -142,3 +142,85 @@ impl PlannedHead {
         .map_err(|e| Error::Backend(format!("tip snapshot serialize: {e}")))
     }
 }
+
+#[cfg(test)]
+mod head_witnesses {
+    use super::*;
+    use serde_json::json;
+
+    fn family(prev: &str, proof: bool) -> PlannedHead {
+        let mut v = json!({
+            "family": {
+                "family_key_id": "gs-family",
+                "family_name": "n",
+                "members": [],
+                "founded_at": "2026-01-01T00:00:00Z",
+                "consensus_protocol": "otherwise",
+                "prev_head_digest": prev,
+                "persist_row_hash": "h-fam",
+            },
+        });
+        if proof {
+            v["supersede_proof"] = proof_json();
+        }
+        PlannedHead::Family(serde_json::from_value(v).expect("a signed family"))
+    }
+
+    fn community(prev: &str, proof: bool) -> PlannedHead {
+        let mut v = json!({
+            "community": {
+                "community_key_id": "gs-community",
+                "community_name": "n",
+                "members": [],
+                "founded_at": "2026-01-01T00:00:00Z",
+                "consensus_protocol": "otherwise",
+                "prev_head_digest": prev,
+                "persist_row_hash": "h-com",
+            },
+        });
+        if proof {
+            v["supersede_proof"] = proof_json();
+        }
+        PlannedHead::Community(serde_json::from_value(v).expect("a signed community"))
+    }
+
+    fn proof_json() -> serde_json::Value {
+        json!({
+            "prior_persist_row_hash": "prior-hash",
+            "change_envelope": { "k": 1 },
+            "quorum_signatures": [],
+        })
+    }
+
+    #[test]
+    fn a_head_names_its_group_its_predecessor_and_its_proof() {
+        let f = family("prev-f", true);
+        assert_eq!(f.group_key_id(), "gs-family");
+        assert_eq!(f.prev_head_digest(), "prev-f");
+        assert_eq!(
+            f.supersede_proof()
+                .expect("the proof")
+                .prior_persist_row_hash,
+            "prior-hash"
+        );
+        let c = community("prev-c", false);
+        assert_eq!(c.group_key_id(), "gs-community");
+        assert_eq!(c.prev_head_digest(), "prev-c");
+        assert!(c.supersede_proof().is_none());
+        assert!(community("", true).supersede_proof().is_some());
+        assert!(family("", false).supersede_proof().is_none());
+    }
+
+    #[test]
+    fn the_tip_snapshot_is_the_signed_wrapper_as_it_came() {
+        let f = family("prev-f", true).signed_json().expect("serializes");
+        assert_eq!(f["family"]["family_key_id"], "gs-family");
+        assert_eq!(f["family"]["persist_row_hash"], "h-fam");
+        assert_eq!(f["supersede_proof"]["prior_persist_row_hash"], "prior-hash");
+        let c = community("prev-c", false)
+            .signed_json()
+            .expect("serializes");
+        assert_eq!(c["community"]["community_key_id"], "gs-community");
+        assert_eq!(c["community"]["prev_head_digest"], "prev-c");
+    }
+}

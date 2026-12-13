@@ -38,7 +38,11 @@
 #   call is caught by the witness that names its predicate.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/i150[0-9]|i151[0-4]|i1516|i1521|i162[0-5]|consensus::tests|i712_|i713_|i1320|i1340|attestation_apply::tests|infrastructure_protocol_must_be_quorum|widen_audience_writes_a_supersedes/)
+# v62.8 (weekly repair): run with every lib test (slice-gate 49040283823) the
+# killers are the page-order and silo-read witnesses; `same_placement`, the
+# dissolution fold and `composer_replay_held` had none and have
+# `placement_witnesses`, `dissolution_witnesses` and `replay_witnesses`.
+tests: test(/attestation_page_order_pg_invariants|silo_read_witnesses|dissolution_witnesses|placement_witnesses|replay_witnesses/)
 
 src/federation/crossing.rs same_placement
 src/federation/attestation_query.rs lifecycle_predicate

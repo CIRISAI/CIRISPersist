@@ -1035,3 +1035,649 @@ where
     }
     Ok(group_projection_rebuild(table, read.live, &rows))
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod dissolution_witnesses {
+    use super::*;
+    use crate::federation::types::attestation_type::{SCORES, SUPERSEDES, WITHDRAWS};
+    use crate::federation::witness_rows::attestation;
+    use crate::store::test_backend::test_backend;
+    use serde_json::json;
+
+    fn record(key: &str) -> serde_json::Value {
+        let signed: crate::federation::SignedCommunity = serde_json::from_value(json!({
+            "community": {
+                "community_key_id": key,
+                "community_name": "n",
+                "members": [],
+                "founded_at": "2026-01-01T00:00:00Z",
+                "consensus_protocol": "otherwise",
+                "persist_row_hash": "",
+            },
+        }))
+        .expect("a signed community");
+        GroupSigned::Community(signed).object().expect("encodes")
+    }
+
+    /// A community's roster row, targeted at `target` (the envelope's alias)
+    /// while its record names `record_key`.
+    fn roster(id: &str, target: &str, record_key: &str) -> Attestation {
+        let mut row = attestation(
+            id,
+            "gd-author",
+            "gd-subject",
+            SCORES,
+            json!({
+                "dimension": GROUP_ROSTER_DIMENSION,
+                GROUP_KIND_MEMBER: "community",
+                GROUP_RECORD_MEMBER: record(record_key),
+                "community_key_id": target,
+            }),
+        );
+        row.cohort_scope = "community".into();
+        row
+    }
+
+    fn composer(id: &str, ty: &str, of: &str, at: &str, rule: Option<u8>) -> Attestation {
+        let mut row = attestation(
+            id,
+            "gd-author",
+            "gd-subject",
+            ty,
+            json!({
+                "dimension": GROUP_ROSTER_DIMENSION,
+                "references_attestation_id": of,
+            }),
+        );
+        row.asserted_at = at.parse().unwrap();
+        row.withdraws_admission_rule = rule;
+        row
+    }
+
+    /// The planting fixture stores no admission rule: a composer an older
+    /// build admitted under one gets it written back, as the door stamps it.
+    fn plant(b: &crate::store::sqlite::SqliteBackend, row: Attestation) {
+        let rule = row.withdraws_admission_rule;
+        let id = row.attestation_id.clone();
+        b.plant_attestation_below_the_door(row);
+        if let Some(rule) = rule {
+            b.conn_handle()
+                .lock()
+                .execute(
+                    "UPDATE federation_attestations SET withdraws_admission_rule = ?2 \
+                      WHERE attestation_id = ?1",
+                    rusqlite::params![id, i64::from(rule)],
+                )
+                .unwrap();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_community_dissolves_at_the_earliest_rule_withdrawal_of_its_own_record() {
+        let b = test_backend();
+        assert_eq!(
+            community_dissolved_at(&b, "gd-c").await.unwrap(),
+            None,
+            "nothing held"
+        );
+        refuse_if_community_dissolved(&b, "gd-c")
+            .await
+            .expect("not dissolved");
+
+        // The record row, and a record row targeted at the community that
+        // carries another community's record.
+        plant(&b, roster("gd-rec", "gd-c", "gd-c"));
+        plant(&b, roster("gd-liar", "gd-c", "gd-other"));
+        // Not dissolutions: a withdrawal without the rule, a supersede with one.
+        plant(
+            &b,
+            composer("gd-w0", WITHDRAWS, "gd-rec", "2026-02-01T00:00:00Z", None),
+        );
+        plant(
+            &b,
+            composer(
+                "gd-s1",
+                SUPERSEDES,
+                "gd-rec",
+                "2026-02-02T00:00:00Z",
+                Some(1),
+            ),
+        );
+        assert_eq!(community_dissolved_at(&b, "gd-c").await.unwrap(), None);
+        refuse_if_community_dissolved(&b, "gd-c")
+            .await
+            .expect("still not dissolved");
+
+        // The record that is another community's, withdrawn: not this one's.
+        plant(
+            &b,
+            composer(
+                "gd-w-liar",
+                WITHDRAWS,
+                "gd-liar",
+                "2026-03-01T00:00:00Z",
+                Some(1),
+            ),
+        );
+        assert_eq!(community_dissolved_at(&b, "gd-c").await.unwrap(), None);
+
+        // Two dissolutions of its own record: the earliest.
+        plant(
+            &b,
+            composer(
+                "gd-w2",
+                WITHDRAWS,
+                "gd-rec",
+                "2026-05-01T00:00:00Z",
+                Some(1),
+            ),
+        );
+        plant(
+            &b,
+            composer(
+                "gd-w1",
+                WITHDRAWS,
+                "gd-rec",
+                "2026-04-01T00:00:00Z",
+                Some(1),
+            ),
+        );
+        let at = community_dissolved_at(&b, "gd-c").await.unwrap();
+        assert_eq!(at, Some("2026-04-01T00:00:00Z".parse().unwrap()));
+        match refuse_if_community_dissolved(&b, "gd-c").await {
+            Err(Error::GroupDissolved {
+                group_key_id,
+                dissolved_at,
+            }) => {
+                assert_eq!(group_key_id, "gd-c");
+                assert_eq!(Some(dissolved_at), at);
+            }
+            other => panic!("a dissolved community refuses a change: {other:?}"),
+        }
+        assert_eq!(
+            community_dissolved_at(&b, "gd-elsewhere").await.unwrap(),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod group_row_witnesses {
+    use super::*;
+    use crate::federation::types::attestation_type::{DELEGATES_TO, RECANTS, SCORES, WITHDRAWS};
+    use crate::federation::witness_rows::attestation;
+    use serde_json::json;
+
+    const T: &str = "2026-06-01T00:00:00Z";
+
+    fn cosig(who: &str) -> serde_json::Value {
+        json!({"authority_key_id": who, "scrub_signature_classical": "cs"})
+    }
+
+    fn signed(v: serde_json::Value) -> serde_json::Value {
+        let mut v = v;
+        v["authority_key_id"] = json!("pw-authority");
+        v["scrub_signature_classical"] = json!("sig");
+        v["cosignatures"] = json!([cosig("pw-co")]);
+        v
+    }
+
+    fn family(key: &str) -> GroupSigned {
+        GroupSigned::Family(
+            serde_json::from_value(signed(json!({"family": {
+                "family_key_id": key, "family_name": "n", "members": [],
+                "founded_at": T, "consensus_protocol": "otherwise", "persist_row_hash": "",
+            }})))
+            .expect("a family"),
+        )
+    }
+
+    fn community(key: &str) -> GroupSigned {
+        GroupSigned::Community(
+            serde_json::from_value(signed(json!({"community": {
+                "community_key_id": key, "community_name": "n", "members": [],
+                "founded_at": T, "consensus_protocol": "otherwise", "persist_row_hash": "",
+            }})))
+            .expect("a community"),
+        )
+    }
+
+    fn revocation(removed: &str, authority: &str) -> (GroupSigned, GroupSigned) {
+        let mut f = signed(json!({"family_membership_revocation": {
+            "family_key_id": "pw-fam", "removed_identity_key_id": removed,
+            "removed_at": T, "effective_at": T, "persist_row_hash": "",
+        }}));
+        f["authority_key_id"] = json!(authority);
+        let mut c = signed(json!({"community_membership_revocation": {
+            "community_key_id": "pw-com", "removed_identity_key_id": removed,
+            "removed_at": T, "effective_at": T, "persist_row_hash": "",
+        }}));
+        c["authority_key_id"] = json!(authority);
+        (
+            GroupSigned::FamilyRevocation(serde_json::from_value(f).unwrap()),
+            GroupSigned::CommunityRevocation(serde_json::from_value(c).unwrap()),
+        )
+    }
+
+    fn widening() -> (GroupSigned, GroupSigned) {
+        let f = signed(json!({"family_membership_widening": {
+            "family_key_id": "pw-fam", "member_key_id": "pw-new",
+            "joined_at": T, "effective_at": T, "persist_row_hash": "",
+        }}));
+        let c = signed(json!({"community_membership_widening": {
+            "community_key_id": "pw-com", "member_key_id": "pw-new",
+            "joined_at": T, "effective_at": T, "persist_row_hash": "",
+        }}));
+        (
+            GroupSigned::FamilyWidening(serde_json::from_value(f).unwrap()),
+            GroupSigned::CommunityWidening(serde_json::from_value(c).unwrap()),
+        )
+    }
+
+    #[test]
+    fn a_kind_names_its_placement_and_its_target_member() {
+        assert_eq!(GroupKind::Family.as_str(), "family");
+        assert_eq!(GroupKind::Community.as_str(), "community");
+        assert_eq!(GroupKind::Family.target_member(), "family_key_id");
+        assert_eq!(GroupKind::Community.target_member(), "community_key_id");
+        assert_eq!(GroupKind::of_str("family"), Some(GroupKind::Family));
+        assert_eq!(GroupKind::of_str("community"), Some(GroupKind::Community));
+        assert_eq!(GroupKind::of_str("affiliations"), None);
+        assert_eq!(GroupKind::of_str(""), None);
+    }
+
+    #[test]
+    fn each_family_has_its_own_dimension_and_member() {
+        use std::collections::BTreeSet;
+        let want = [
+            (
+                GroupPlaneFamily::Roster,
+                GROUP_ROSTER_DIMENSION,
+                GROUP_RECORD_MEMBER,
+            ),
+            (
+                GroupPlaneFamily::Widening,
+                MEMBERSHIP_WIDENING_DIMENSION,
+                WIDENING_MEMBER,
+            ),
+            (
+                GroupPlaneFamily::Removal,
+                MEMBERSHIP_REMOVAL_DIMENSION,
+                REVOCATION_MEMBER,
+            ),
+            (
+                GroupPlaneFamily::Resignation,
+                MEMBERSHIP_RESIGNATION_DIMENSION,
+                REVOCATION_MEMBER,
+            ),
+        ];
+        for (f, dimension, member) in want {
+            assert_eq!(f.dimension(), dimension);
+            assert_eq!(f.member(), member);
+            assert_eq!(GroupPlaneFamily::of_dimension(dimension), Some(f));
+            assert!(!dimension.is_empty() && !member.is_empty());
+        }
+        let dims: BTreeSet<&str> = want.iter().map(|w| w.1).collect();
+        assert_eq!(dims.len(), 4);
+        assert_eq!(GroupPlaneFamily::of_dimension("group:other:v1"), None);
+        assert_eq!(GroupPlaneFamily::of_dimension(""), None);
+    }
+
+    #[test]
+    fn a_row_is_of_a_family_only_as_a_scores_row_on_its_dimension() {
+        let env = json!({ "dimension": GROUP_ROSTER_DIMENSION });
+        let scores = attestation("pw-r", "a", "s", SCORES, env.clone());
+        assert_eq!(
+            GroupPlaneFamily::of_row(&scores),
+            Some(GroupPlaneFamily::Roster)
+        );
+        assert!(is_group_plane_row(&scores));
+        let delegates = attestation("pw-r", "a", "s", DELEGATES_TO, env);
+        assert_eq!(GroupPlaneFamily::of_row(&delegates), None);
+        assert!(!is_group_plane_row(&delegates));
+        let other = attestation("pw-r", "a", "s", SCORES, json!({"dimension": "x:v1"}));
+        assert!(!is_group_plane_row(&other));
+    }
+
+    #[test]
+    fn a_projection_names_its_table_and_a_table_its_projection() {
+        for t in GroupPlaneTable::ALL {
+            assert_eq!(GroupPlaneTable::of_projection(t.projection()), Some(t));
+        }
+        let unrelated = crate::federation::silo_projection::SiloProjection::ALL
+            .into_iter()
+            .find(|p| GroupPlaneTable::ALL.iter().all(|t| t.projection() != *p));
+        if let Some(p) = unrelated {
+            assert_eq!(GroupPlaneTable::of_projection(p), None);
+        }
+    }
+
+    #[test]
+    fn a_signed_object_names_its_group_signer_cosigners_and_kind() {
+        let (f_rev, c_rev) = revocation("pw-gone", "pw-authority");
+        let (f_wid, c_wid) = widening();
+        let all = [
+            (family("pw-fam"), "pw-fam", GroupKind::Family, None),
+            (community("pw-com"), "pw-com", GroupKind::Community, None),
+            (f_rev, "pw-fam", GroupKind::Family, Some("pw-gone")),
+            (c_rev, "pw-com", GroupKind::Community, Some("pw-gone")),
+            (f_wid, "pw-fam", GroupKind::Family, Some("pw-new")),
+            (c_wid, "pw-com", GroupKind::Community, Some("pw-new")),
+        ];
+        for (s, group, kind, member) in &all {
+            assert_eq!(s.group_key_id(), *group);
+            assert_eq!(s.kind(), *kind);
+            assert_eq!(s.member_key_id(), *member);
+            assert_eq!(s.authority_key_id(), "pw-authority");
+            assert_eq!(s.cosignatures().len(), 1);
+            assert_eq!(s.cosignatures()[0].authority_key_id, "pw-co");
+            let link = s.link();
+            assert_eq!(link.group_key_id, *group);
+            assert_eq!(link.member_key_id.as_deref(), *member);
+            assert_eq!(link.table, s.table());
+            assert_eq!(link.effective_at.is_some(), member.is_some());
+            let stripped = s.with_cosignatures(Vec::new());
+            assert!(stripped.cosignatures().is_empty());
+            assert_eq!(s.cosignatures().len(), 1, "the original keeps its own");
+        }
+    }
+
+    #[test]
+    fn a_revocation_by_the_removed_member_is_a_resignation_and_any_other_a_removal() {
+        let (f_self, c_self) = revocation("pw-gone", "pw-gone");
+        let (f_other, c_other) = revocation("pw-gone", "pw-steward");
+        assert_eq!(f_self.family(), GroupPlaneFamily::Resignation);
+        assert_eq!(c_self.family(), GroupPlaneFamily::Resignation);
+        assert_eq!(f_other.family(), GroupPlaneFamily::Removal);
+        assert_eq!(c_other.family(), GroupPlaneFamily::Removal);
+        assert_eq!(family("a").family(), GroupPlaneFamily::Roster);
+        assert_eq!(community("a").family(), GroupPlaneFamily::Roster);
+        let (f_wid, c_wid) = widening();
+        assert_eq!(f_wid.family(), GroupPlaneFamily::Widening);
+        assert_eq!(c_wid.family(), GroupPlaneFamily::Widening);
+        assert!(family("a").plane_signing_envelope().is_none());
+        assert!(f_wid.plane_signing_envelope().is_some());
+    }
+
+    #[test]
+    fn two_objects_are_the_same_at_the_substrates_resolution() {
+        let a = family("pw-fam");
+        assert!(a.same_object_at_substrate(&a.clone()));
+        assert!(!a.same_object_at_substrate(&family("pw-other")));
+        assert!(!a.same_object_at_substrate(&community("pw-fam")));
+        let mut nanos = a.clone();
+        if let GroupSigned::Family(f) = &mut nanos {
+            f.family.founded_at = "2026-06-01T00:00:00.000000007Z".parse().unwrap();
+        }
+        let mut base = a.clone();
+        if let GroupSigned::Family(f) = &mut base {
+            f.family.founded_at = "2026-06-01T00:00:00Z".parse().unwrap();
+        }
+        assert!(
+            base.same_object_at_substrate(&nanos),
+            "below a microsecond is not a difference"
+        );
+    }
+
+    fn row_of(signed: &GroupSigned, kind: &str, id: &str) -> Attestation {
+        let mut env = json!({ "dimension": signed.family().dimension() });
+        env[GROUP_KIND_MEMBER] = json!(kind);
+        env[signed.family().member()] = signed.object().unwrap();
+        env[signed.kind().target_member()] = json!(signed.group_key_id());
+        let mut row = attestation(id, "pw-authority", "pw-subject", SCORES, env);
+        row.cohort_scope = kind.to_owned();
+        row
+    }
+
+    #[test]
+    fn a_rows_kind_is_its_envelopes_when_the_placement_agrees() {
+        let c = community("pw-com");
+        let good = row_of(&c, "community", "pw-r1");
+        assert_eq!(row_kind(&good), Some(GroupKind::Community));
+        let mut misplaced = good.clone();
+        misplaced.cohort_scope = "family".into();
+        assert_eq!(row_kind(&misplaced), None);
+        let mut unknown = good.clone();
+        unknown.attestation_envelope[GROUP_KIND_MEMBER] = json!("affiliations");
+        assert_eq!(row_kind(&unknown), None);
+        let mut absent = good;
+        absent
+            .attestation_envelope
+            .as_object_mut()
+            .unwrap()
+            .remove(GROUP_KIND_MEMBER);
+        assert_eq!(row_kind(&absent), None);
+    }
+
+    #[test]
+    fn a_group_plane_row_reads_back_its_signed_object() {
+        let c = community("pw-com");
+        let row = row_of(&c, "community", "pw-r1");
+        let got = group_signed_of_row(&row).unwrap().expect("a group row");
+        assert_eq!(got.group_key_id(), "pw-com");
+        assert!(got.same_object_at_substrate(&c));
+        let plain = attestation("pw-x", "a", "s", SCORES, json!({"dimension": "x:v1"}));
+        assert!(group_signed_of_row(&plain).unwrap().is_none());
+        let mut unreadable = row;
+        unreadable
+            .attestation_envelope
+            .as_object_mut()
+            .unwrap()
+            .remove(GROUP_KIND_MEMBER);
+        assert!(group_signed_of_row(&unreadable).is_err());
+    }
+
+    #[test]
+    fn a_group_row_is_what_its_own_object_plans_to() {
+        let offered = row_of(&community("pw-com"), "community", "pw-r1");
+        let mut canonical = offered.clone();
+        crate::federation::canonical_at_rest::canonicalize_in_place(
+            &mut canonical.attestation_envelope,
+        )
+        .unwrap();
+        let hash = crate::federation::types::compute_persist_row_hash(&canonical).unwrap();
+        let mut planned = offered.clone();
+        planned.persist_row_hash = hash.clone();
+        check_canonical_group_row(&offered, &planned).expect("the planned row");
+
+        let mut other_hash = planned.clone();
+        other_hash.persist_row_hash = format!("{hash}0");
+        assert!(
+            check_canonical_group_row(&offered, &other_hash).is_err(),
+            "another hash"
+        );
+        let mut other_id = planned.clone();
+        other_id.attestation_id = "pw-r2".into();
+        assert!(
+            check_canonical_group_row(&offered, &other_id).is_err(),
+            "another id"
+        );
+        let mut neither = other_id;
+        neither.persist_row_hash = "x".into();
+        assert!(check_canonical_group_row(&offered, &neither).is_err());
+    }
+
+    #[test]
+    fn a_projection_row_renders_its_object_and_the_row_it_names() {
+        let c = community("pw-com");
+        let named = render_group_projection(&c, Some("pw-att"));
+        assert!(named.contains("\"attestation_id\":\"pw-att\""), "{named}");
+        assert!(named.contains("pw-com"));
+        let unnamed = render_group_projection(&c, None);
+        assert!(unnamed.contains("\"attestation_id\":null"), "{unnamed}");
+        assert_ne!(named, unnamed);
+        assert_ne!(
+            named,
+            render_group_projection(&community("pw-other"), Some("pw-att"))
+        );
+        assert!(!named.is_empty());
+    }
+
+    #[test]
+    fn the_rebuild_compares_the_live_table_with_the_rows_of_its_own_table() {
+        let fam = family("pw-fam");
+        let com = community("pw-com");
+        let rows = [
+            row_of(&fam, "family", "pw-rf"),
+            row_of(&com, "community", "pw-rc"),
+        ];
+        let live = vec![
+            (fam.clone(), Some("pw-rf".to_owned())),
+            (com.clone(), Some("pw-rc".to_owned())),
+        ];
+        let families = group_projection_rebuild(GroupPlaneTable::Families, live.clone(), &rows);
+        assert_eq!(families.live.len(), 1);
+        assert_eq!(
+            families.live, families.rebuilt,
+            "a held record with its row"
+        );
+        let communities =
+            group_projection_rebuild(GroupPlaneTable::Communities, live.clone(), &rows);
+        assert_eq!(communities.live, communities.rebuilt);
+        assert_ne!(families.live, communities.live);
+        // Another table sees neither.
+        let none = group_projection_rebuild(GroupPlaneTable::FamilyWidenings, live.clone(), &rows);
+        assert!(none.live.is_empty() && none.rebuilt.is_empty());
+        // A record whose row is missing, or whose row names another id, differs.
+        let lonely = group_projection_rebuild(GroupPlaneTable::Families, live.clone(), &[]);
+        assert_eq!((lonely.live.len(), lonely.rebuilt.len()), (1, 0));
+        let renamed = vec![(fam, Some("pw-other".to_owned()))];
+        let differs = group_projection_rebuild(GroupPlaneTable::Families, renamed, &rows[..1]);
+        assert_ne!(differs.live, differs.rebuilt);
+        // Unreadable rows rebuild nothing.
+        let mut broken = rows[0].clone();
+        broken
+            .attestation_envelope
+            .as_object_mut()
+            .unwrap()
+            .remove(GROUP_KIND_MEMBER);
+        assert!(
+            group_projection_rebuild(GroupPlaneTable::Families, Vec::new(), &[broken])
+                .rebuilt
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_replicated_apply_is_told_apart_from_a_local_write() {
+        assert!(!applying_replicated_group_row());
+        assert!(as_replicated_group_row(async { applying_replicated_group_row() }).await);
+        assert!(!applying_replicated_group_row());
+    }
+
+    #[test]
+    fn a_group_plane_dimension_is_admitted_only_as_a_minted_scores_row() {
+        for d in [
+            GROUP_ROSTER_DIMENSION,
+            MEMBERSHIP_WIDENING_DIMENSION,
+            MEMBERSHIP_REMOVAL_DIMENSION,
+            MEMBERSHIP_RESIGNATION_DIMENSION,
+        ] {
+            check_generic_row_dimension(SCORES, d)
+                .expect_err("scores is minted through the door, not generic");
+            let e = check_generic_row_dimension(DELEGATES_TO, d).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    Error::DimensionRejected {
+                        reason: GROUP_PLANE_ROW_SHAPE_REASON,
+                        ..
+                    }
+                ),
+                "{e:?}"
+            );
+            check_generic_row_dimension(WITHDRAWS, d)
+                .expect("a retraction names its target's dimension");
+            check_generic_row_dimension(RECANTS, d).expect("a recant too");
+        }
+        check_generic_row_dimension(DELEGATES_TO, "other:v1").expect("not a group plane dimension");
+        check_generic_row_dimension(SCORES, "other:v1").expect("not a group plane dimension");
+    }
+
+    #[test]
+    fn a_family_names_where_its_consensus_is_declared() {
+        assert_eq!(
+            consensus_source_for(GROUP_ROSTER_DIMENSION),
+            Some(ConsensusSource::Group)
+        );
+        assert_eq!(
+            consensus_source_for(MEMBERSHIP_WIDENING_DIMENSION),
+            Some(ConsensusSource::Group)
+        );
+        assert_eq!(
+            consensus_source_for(MEMBERSHIP_REMOVAL_DIMENSION),
+            Some(ConsensusSource::Group)
+        );
+        assert_eq!(
+            consensus_source_for(MEMBERSHIP_RESIGNATION_DIMENSION),
+            Some(ConsensusSource::Signer),
+            "a resignation is the leaving member's own act"
+        );
+        assert_eq!(consensus_source_for("other:v1"), None);
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod rebuild_witnesses {
+    use super::*;
+    use crate::federation::types::attestation_type::{SCORES, WITHDRAWS};
+    use crate::federation::witness_rows::attestation;
+    use crate::store::test_backend::test_backend;
+    use serde_json::json;
+
+    fn community_row(id: &str, key: &str) -> Attestation {
+        let signed: crate::federation::SignedCommunity = serde_json::from_value(json!({
+            "community": {
+                "community_key_id": key, "community_name": "n", "members": [],
+                "founded_at": "2026-06-01T00:00:00Z", "consensus_protocol": "otherwise",
+                "persist_row_hash": "",
+            },
+        }))
+        .unwrap();
+        let object = GroupSigned::Community(signed).object().unwrap();
+        let mut row = attestation(
+            id,
+            "rb-author",
+            "rb-subject",
+            SCORES,
+            json!({
+                "dimension": GROUP_ROSTER_DIMENSION,
+                GROUP_KIND_MEMBER: "community",
+                GROUP_RECORD_MEMBER: object,
+                "community_key_id": key,
+            }),
+        );
+        row.cohort_scope = "community".into();
+        row
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retracted_roster_event_is_not_projected() {
+        let b = test_backend();
+        b.plant_attestation_below_the_door(community_row("rb-live", "rb-com-1"));
+        b.plant_attestation_below_the_door(community_row("rb-gone", "rb-com-2"));
+        let mut withdraw = attestation(
+            "rb-w",
+            "rb-author",
+            "rb-subject",
+            WITHDRAWS,
+            json!({"dimension": GROUP_ROSTER_DIMENSION, "references_attestation_id": "rb-gone"}),
+        );
+        withdraw.cohort_scope = "community".into();
+        b.plant_attestation_below_the_door(withdraw);
+        let rebuilt = projection_rebuild(&b, GroupPlaneTable::Communities)
+            .await
+            .unwrap();
+        assert!(rebuilt.live.is_empty());
+        assert_eq!(
+            rebuilt.rebuilt.len(),
+            1,
+            "only the roster event nothing retracted"
+        );
+        assert!(rebuilt.rebuilt[0].contains("rb-live") && rebuilt.rebuilt[0].contains("rb-com-1"));
+        let families = projection_rebuild(&b, GroupPlaneTable::Families)
+            .await
+            .unwrap();
+        assert!(families.rebuilt.is_empty());
+    }
+}
