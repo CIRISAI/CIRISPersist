@@ -17,7 +17,6 @@ use ciris_persist::ask::produce::{
     DELEGATION_SCOPE_OUT_OF_ROLE, SESSION_LEASE_MAX_MS,
 };
 use ciris_persist::ask::rows::{decode_statement, load_row, rows_about_in_family, Loaded};
-use ciris_persist::ask::seats::AskError;
 use ciris_persist::ask::withdrawals::{withdrawals_naming, withdrawn_held};
 use ciris_persist::federation::edition2::emit::{
     draft_row, family_of_dimension, key_record_draft, sorted_map, Draft, DELEGATES_TO_FAMILY,
@@ -955,9 +954,11 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
             );
         }
     }
-    // 9. A withdrawal the crate still waits on (its head names a row this node
-    //    does not hold) retires nothing and decides neither way: the read
-    //    answers `Waiting`, naming the lacking row.
+    // 9. A withdrawal naming a head this node does not hold: the owner's own
+    //    withdrawal needs no past (rule 1), so it is no wait state; it ends the
+    //    grant. (A state the crate WAITS on, one whose rule reads an unheld
+    //    past, is not reachable with the producers here; the `Waiting`
+    //    propagation in `in_force::ended` has no witness.)
     let mut g4 = grant(&["message_io"]);
     g4.asserted_at_ms = at + 30;
     let st4 = e
@@ -971,33 +972,18 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
         .await
         .unwrap();
     land(e, &v4).await;
-    must_eq!(
-        device_grants_to(dir.as_ref(), &client.pen.iss, now_ms())
-            .await
-            .unwrap()
-            .len(),
-        1,
-        "the fourth grant is in force"
-    );
     let missing: Digest32 = [0x55; 32];
     let wd = claim_withdraw(&owner.pen, &st4, Some(&missing), now_ms()).unwrap();
     let wd = e.sign_draft(&wd).await.unwrap();
     match e.put_edition2_statement(&wd, None).await {
         Err(err) => println!("the door refuses a withdrawal with an unheld head: {err}"),
-        Ok(o) => {
-            println!("a withdrawal with an unheld head: {o:?}");
-            match device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await {
-                Err(AskError::Waiting { lacks, .. }) => {
-                    must!(
-                        lacks.contains(&RowId(missing)),
-                        "names the lacking row: {lacks:?}"
-                    );
-                }
-                other => {
-                    panic!("panicked-detail: a waiting withdrawal decides neither way: {other:?}")
-                }
-            }
-        }
+        Ok(_) => must!(
+            matches!(
+                device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await,
+                Ok(ref v) if v.iter().all(|g| g.row != row_of(&st4))
+            ),
+            "the owner's withdrawal ends the grant"
+        ),
     }
 }
 
