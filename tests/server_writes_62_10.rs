@@ -644,7 +644,7 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
         .unwrap();
     let landed = e.put_edition2_statement(&renew4, None).await;
     must!(
-        matches!(landed, Ok(StatementOutcome::Row { .. })),
+        matches!(landed, Ok(StatementOutcome::Pending { .. })),
         "the door's outcome for a renewal without its first row: {landed:?}"
     );
     match session_holder(dir.as_ref(), &only_p, &room, "session-4", now).await {
