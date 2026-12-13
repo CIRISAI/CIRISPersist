@@ -5,7 +5,7 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [62.10.0] - unreleased
+## [62.10.0] - 2026-12-13
 
 **Kernel 0.6.25 (CIRISKernel#121, #114).** `ciris-kernel` re-pinned to
 `kernel-v0.6.25` (CC pin unchanged, `v1.0-rc24-pre1`).
