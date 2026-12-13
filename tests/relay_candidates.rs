@@ -238,8 +238,11 @@ async fn listed_on(dsn: &str) {
     assert_eq!(h.facts.device_class.as_deref(), Some("server"));
     assert_eq!(h.routes.len(), 1);
     assert_eq!(h.routes[0].route.node_key, home);
-    // No owner binding: left out (drop the owner condition and this lists it).
-    assert!(find(&c, &anon.iref).is_none(), "an unowned node is listed");
+    // No owner binding, a phone: LISTED (CC 5.4.3: a route in force is all
+    // that is asked); the facts say so.
+    let a = find(&c, &anon.iref).expect("an unowned phone with a route is listed");
+    assert!(a.facts.owner.is_none());
+    assert_eq!(a.device_class, "phone");
     // Owned, no route: left out.
     assert!(
         find(&c, &quiet.iref).is_none(),
