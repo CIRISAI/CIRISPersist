@@ -10,6 +10,9 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::in_force::{
+    device_grants_to, duty_conferrals_to, handler_for, is_strict_majority, session_holder,
+};
 use ciris_persist::ask::produce::{
     claim_withdraw, device_grant, duty_conferral, found_room, further_voice, session_claim,
     BindingScope, DeviceGrant, DutyConferral, Founder, Founding, GroupKind, Pen, RoomVoice,
@@ -325,6 +328,46 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
         vec![RowId(row1)]
     );
 
+    // 2b. The read that answers "who handles this session": the claim is in
+    //     force inside its lease and lapsed after it.
+    let me = [p.pen.iss.as_str()];
+    let who = |at: u64| session_holder(dir.as_ref(), &me, &room, "session-1", at);
+    let held_by = who(claimed + 10_000).await.unwrap();
+    must_eq!(
+        held_by.as_ref().map(|c| c.occurrence_key_id.as_str()),
+        Some(p.pen.iss.as_str())
+    );
+    must!(
+        who(claimed + 120_000).await.unwrap().is_none(),
+        "lease lapsed"
+    );
+    must!(
+        session_holder(
+            dir.as_ref(),
+            &me,
+            &room,
+            "another-session",
+            claimed + 10_000
+        )
+        .await
+        .unwrap()
+        .is_none(),
+        "a claim holds one session"
+    );
+    let via_identity = handler_for(
+        dir.as_ref(),
+        &p.pen.iss,
+        &room,
+        "session-1",
+        claimed + 10_000,
+    )
+    .await
+    .unwrap();
+    must_eq!(
+        via_identity.map(|c| c.occurrence_key_id),
+        Some(p.pen.iss.clone())
+    );
+
     // 3. The producer refuses a claim the family would not take.
     must!(session_claim(&p.pen, &facts(claimed)).is_err(), "no lease");
     must!(
@@ -364,6 +407,19 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
         "a claim replaces only its own signer's"
     );
 
+    // 4b. The renewal replaces the claim: where the first lease has lapsed
+    //     the renewal's still holds the session, and its claim time is the
+    //     first's.
+    let renewed = who(claimed + 150_000).await.unwrap();
+    must_eq!(
+        renewed.map(|c| (c.occurrence_key_id, c.claimed_at.timestamp_millis())),
+        Some((p.pen.iss.clone(), i64::try_from(claimed).unwrap()))
+    );
+    must!(
+        who(claimed + 240_000).await.unwrap().is_none(),
+        "renewal lapsed"
+    );
+
     // 5. The way back: the occurrence withdraws its claim.
     let w = claim_withdraw(&p.pen, &st2, None, now_ms()).expect("withdraw draft");
     must_eq!(
@@ -387,6 +443,15 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
     must!(
         matches!(withdrawn_held(dir.as_ref(), &r2).await, Ok(Ok(Some(_)))),
         "the author's withdrawal ends the claim"
+    );
+
+    must!(
+        who(claimed + 150_000).await.unwrap().is_none(),
+        "a withdrawn claim holds nothing"
+    );
+    must!(
+        who(claimed + 10_000).await.unwrap().is_none(),
+        "the replaced claim is not revived by the withdrawal of its renewal"
     );
 
     // 6. A wrong signer cannot end it: another key's withdrawal is refused or
@@ -478,6 +543,15 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
         matches!(out, StatementOutcome::Row { row_id, new: true } if row_id.0 == row),
         "{out:?}"
     );
+    let now = now_ms();
+    let before = device_grants_to(dir.as_ref(), &client.pen.iss, now)
+        .await
+        .unwrap();
+    must_eq!(before.len(), 1, "the grant is in force at once");
+    must!(
+        !before[0].voiced_by_client,
+        "the client has not voiced it yet"
+    );
     let vd: Draft = further_voice(&st, &client.pen).expect("the client's voice");
     let voice = client.engine.sign_draft(&vd).await.unwrap();
     must_eq!(row_of(&voice), row_of(&st), "same payload, same row");
@@ -526,6 +600,37 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
         Some(owner.pen.iss.as_str())
     );
 
+    let live = device_grants_to(dir.as_ref(), &client.pen.iss, now)
+        .await
+        .unwrap();
+    must_eq!(live.len(), 1);
+    must_eq!(live[0].row, row_of(&st));
+    must_eq!(live[0].owner, owner.pen.iss);
+    must_eq!(live[0].purpose.as_deref(), Some("read the weather"));
+    must_eq!(live[0].valid_until_ms, Some(until));
+    must!(live[0].voiced_by_client, "the client's voice is on the row");
+    must!(
+        device_grants_to(dir.as_ref(), &client.pen.iss, until)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the term ended"
+    );
+    must!(
+        device_grants_to(dir.as_ref(), &client.pen.iss, at - 1)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the term has not begun"
+    );
+    must!(
+        device_grants_to(dir.as_ref(), &owner.pen.iss, now)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a grant is in force to its client only"
+    );
+
     // 3. A wrong signer: a row stating the owner as its author, signed by a
     //    stranger, is no grant; and a stranger's withdrawal ends nothing.
     let forged = redraft_authored(&st, &stranger.pen, &client.pen.iss, &owner.pen.iss);
@@ -546,6 +651,14 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
             matches!(withdrawn_held(dir.as_ref(), &held).await, Ok(Ok(None))),
             "a stranger's withdrawal ends nothing"
         );
+        must_eq!(
+            device_grants_to(dir.as_ref(), &client.pen.iss, now)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "and the grant stays in force"
+        );
     }
 
     // 4. The way back: the owner revokes. The grant is withdrawn.
@@ -556,6 +669,13 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
     must!(
         matches!(withdrawn_held(dir.as_ref(), &held).await, Ok(Ok(Some(_)))),
         "the owner's withdrawal ends the grant"
+    );
+    must!(
+        device_grants_to(dir.as_ref(), &client.pen.iss, now_ms())
+            .await
+            .unwrap()
+            .is_empty(),
+        "a withdrawn grant is no longer in force"
     );
 }
 
@@ -638,6 +758,33 @@ async fn run_duty(dsn: &str, sd: [u8; 32]) {
         scope.contains(&"slash".to_owned()) && scope.contains(&"moderate".to_owned()),
         "{scope:?}"
     );
+
+    // 3b. In force only when the accord's holders voice it by a strict
+    //     majority: here no accord is held, and a voice of a non-holder counts
+    //     for nothing. (The count over real holders needs their keys, which a
+    //     test cannot plant; the rule is checked on its own below.)
+    must!(
+        duty_conferrals_to(dir.as_ref(), None, &delegate.pen.iss, now_ms())
+            .await
+            .unwrap()
+            .is_empty(),
+        "a conferral no holder voiced is not in force"
+    );
+    for (voiced, holders, want) in [
+        (2, 3, true),
+        (1, 3, false),
+        (1, 2, false),
+        (2, 2, true),
+        (3, 5, true),
+        (2, 5, false),
+        (0, 0, false),
+    ] {
+        must_eq!(
+            is_strict_majority(voiced, holders),
+            want,
+            "{voiced} of {holders}"
+        );
+    }
 
     // 4. A further holder's voice is the same row.
     let vd = further_voice(&st, &delegate.pen).expect("voice draft");

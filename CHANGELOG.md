@@ -37,10 +37,26 @@ with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
   (that family's scope is a build pipeline's) and not a `duty:{kind}` row.
   Duties outside `DELEGATED_DUTY_SCOPES` are refused
   (`DELEGATION_SCOPE_OUT_OF_ROLE`).
-- **`claim_withdraw` states the placement id of its target.** A withdrawal
-  of a row at a `community` or `family` placement now carries the target's
-  `community_id` / `family_id` beside `cohort_scope`; without it the
-  withdrawal of a room-placed claim was malformed.
+- **Fixed: `claim_withdraw` states the placement id of its target.** A
+  withdrawal of a row at a `community` or `family` placement now carries the
+  target's `community_id` / `family_id` beside `cohort_scope`; without it the
+  withdrawal of a room-placed row was malformed (a 62.8 defect). Witnessed on
+  a room-placed session claim, which is withdrawn and then holds nothing.
+- **The reads that say what is in force, on `ask::in_force`.** The earlier
+  `session_claim::handler_for`, `delegations_to` and `reachable_under_scope`
+  read the typed attestation table, which an edition-2 row never reaches, so
+  a claim, grant or conferral written by the producers above could not be
+  read back. `session_holder` / `handler_for` answer the session claim in
+  force (a renewal replaces the claim it names, a withdrawn claim is gone, a
+  lapsed `valid_until` holds nothing at the caller's instant);
+  `device_grants_to` the grants in force to a client key (window honoured,
+  withdrawn gone, whether the client has voiced each stated);
+  `duty_conferrals_to` the counted conferrals in force for a key (placed at
+  `federation`, naming a bundle of the accord in force, voiced by a strict
+  majority of its holders). All three share `withdrawals::withdrawn_held`.
+  A conferral placed at a room is counted at that room's roster, which
+  `duty_conferrals_to` does not do. The majority rule is witnessed on its
+  own; the count over real holders needs holder keys a test cannot plant.
 - Witnessed by `tests/server_writes_62_10.rs`, on sqlite and postgres.
 
 ## [62.9.0] - unreleased
