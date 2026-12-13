@@ -12,9 +12,11 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
-    reachability_observation, BindingScope, Pen, ReachabilityObservation,
+    reachability_observation, reachability_observation_withdraw, BindingScope, Pen,
+    ReachabilityObservation,
 };
-use ciris_persist::ask::rows::decode_statement;
+use ciris_persist::ask::rows::{decode_statement, load_row, Loaded};
+use ciris_persist::ask::withdrawals::withdrawn_held;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::ingest::StatementOutcome;
 use ciris_persist::federation::edition2::names::RowId;
@@ -276,6 +278,58 @@ async fn run(dsn: &str, seed: [u8; 32]) {
     let fout = e.put_edition2_statement(&fst, None).await;
     let err = fout.expect_err("a malformed family id is refused");
     assert!(err.to_string().contains("family_id"), "{err}");
+
+    // 6. The way back: the signer withdraws the FIRST observation.
+    let withdrawn = |row: [u8; 32]| {
+        let dir = dir.clone();
+        async move {
+            let Loaded::Row(r) = load_row(dir.as_ref(), &RowId(row)).await.unwrap() else {
+                panic!("row not held")
+            };
+            matches!(withdrawn_held(dir.as_ref(), &r).await.unwrap(), Ok(Some(_)))
+        }
+    };
+    assert!(!withdrawn(row1).await && !withdrawn(row2).await);
+    // Another key cannot draft a withdrawal of it.
+    let other = person([0x6C; 32], "sqlite::memory:").await;
+    assert!(reachability_observation_withdraw(&other.pen, &st1, at + 90_000).is_err());
+    // Nor can one be hand-signed to retire it: the door refuses it, or the
+    // read ignores it. Either way the row stays live.
+    {
+        use ciris_persist::federation::edition2::emit::draft_row;
+        let good = reachability_observation_withdraw(&p.pen, &st1, at + 90_000).unwrap();
+        let Value::Map(members) = cde::decode(&good.payload).unwrap() else {
+            panic!("payload map")
+        };
+        let forged = draft_row(
+            &other.pen.kid,
+            &other.pen.iss,
+            &p.pen.iss,
+            "withdraws",
+            &family(),
+            &Value::Map(members),
+        )
+        .expect("hand draft");
+        let fst = other.engine.sign_draft(&forged).await.unwrap();
+        let _ = e.put_edition2_statement(&other.record, None).await;
+        let _ = e.put_edition2_statement(&fst, None).await;
+        assert!(
+            !withdrawn(row1).await,
+            "another key's withdrawal retired it"
+        );
+    }
+    let w = reachability_observation_withdraw(&p.pen, &st1, at + 90_000).expect("draft");
+    let wst = e.sign_draft(&w).await.unwrap();
+    verdict("withdrawal", &wst, &kd);
+    e.put_edition2_statement(&wst, None)
+        .await
+        .expect("withdrawal landed");
+    assert!(withdrawn(row1).await, "the observation reads as withdrawn");
+    assert!(!withdrawn(row2).await, "the other observation stays live");
+    // Bytes stay held.
+    assert_eq!(dir.edition2_voices(&RowId(row1)).await.unwrap().len(), 1);
+    // A withdrawal is no observation, and a withdrawal of a withdrawal is refused.
+    assert!(reachability_observation_withdraw(&p.pen, &wst, at + 91_000).is_err());
 }
 
 #[cfg(feature = "sqlite")]

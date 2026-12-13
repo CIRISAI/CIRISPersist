@@ -5009,3 +5009,71 @@ pub fn reachability_observation(
     }
     finish(pen, &pen.iss, attestation_type::SCORES, &family, m)
 }
+
+/// **WITHDRAW A REACHABILITY OBSERVATION** (v62.9.0, CIRISPersist#1340): the
+/// way back CC 3.1.9.4 gives `observation:reachability` (`withdraw`, self,
+/// selfAct), the replacement for a status node's `purge_attestation_v31`
+/// retention pass. A `withdraws` row naming the observation under
+/// `refs.target`, family and `sub` copied from it, placement copied from it,
+/// signed by the observation's own signer.
+///
+/// Withdrawal retires the row from reads (`withdrawals::withdrawn_held`
+/// answers `Some`); it does NOT delete the row's bytes, which stay held.
+///
+/// # Errors
+/// `InvalidArgument` when the target does not decode, is not an
+/// `observation:reachability` `scores` row, or is not `pen.iss`'s own (its
+/// `sub`, and its `author` where it states one, is not the signer);
+/// `edition2_payload_invalid` when persist's payload check refuses it.
+pub fn reachability_observation_withdraw(
+    pen: &Pen,
+    target_statement: &[u8],
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    let target = TargetRow::read(target_statement)?;
+    if target.family != ciris_verify_core::namespace_match::family_id("observation:reachability")
+        || target.row_type != attestation_type::SCORES
+    {
+        return Err(Error::InvalidArgument(
+            "target statement: not an observation:reachability row".into(),
+        ));
+    }
+    if target.sub != pen.iss
+        || target
+            .payload
+            .get_text("author")
+            .and_then(Value::as_text)
+            .is_some_and(|a| a != pen.iss)
+    {
+        return Err(Error::InvalidArgument(
+            "target statement: the signer is not the observation's own signer".into(),
+        ));
+    }
+    let mut m = vec![(t("asserted_at"), Value::Uint(asserted_at_ms))];
+    if crate::federation::edition2::emit::family_is_authored(
+        &target.family,
+        Some("observation:reachability:v1"),
+    ) {
+        m.push((t("author"), t(&pen.iss)));
+    }
+    for member in ["cohort_scope", "community_id", "family_id"] {
+        if let Some(v) = target.text(member) {
+            m.push((t(member), t(&v)));
+        }
+    }
+    m.push((
+        t("refs"),
+        Refs {
+            target: Some(&target.id),
+            ..Refs::default()
+        }
+        .value(),
+    ));
+    finish(
+        pen,
+        &target.sub,
+        attestation_type::WITHDRAWS,
+        &target.family,
+        m,
+    )
+}
