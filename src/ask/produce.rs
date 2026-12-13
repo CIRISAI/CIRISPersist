@@ -2400,6 +2400,60 @@ pub fn accept_root(
     )
 }
 
+/// v62.9.0 — **WITHDRAW an acceptance of a root**: a `withdraws` naming a held
+/// `trust:accepts:v1` edge (`refs.target`), so the signer no longer accepts
+/// that root. The `trust:{job}:{version}` family has the `withdraw` verb and
+/// CC 3.2 reads "the edge withdrawn" as `NotRooted`. The edge has no room
+/// roster and no voice, so the row names no `refs.head` and no voice; its
+/// family, `sub` (the lineage) and placement are the edge's, and it carries
+/// no `dimension`.
+///
+/// Refused when the statement is not a `delegates_to` of the acceptance
+/// dimension, or `pen.iss` is not the edge's author.
+///
+/// # Errors
+/// `InvalidArgument` as above; `edition2_payload_invalid` when persist's own
+/// payload check refuses it.
+pub fn accept_root_withdraw(
+    pen: &Pen,
+    acceptance_statement: &[u8],
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    let target = TargetRow::read(acceptance_statement)?;
+    if target.row_type != attestation_type::DELEGATES_TO
+        || target.text("dimension").as_deref() != Some("trust:accepts:v1")
+    {
+        return Err(Error::InvalidArgument(
+            "accept_root_withdraw: the target is not a trust:accepts:v1 acceptance".into(),
+        ));
+    }
+    target.require_author(pen)?;
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+    ];
+    for member in ["cohort_scope", "community_id", "family_id"] {
+        if let Some(v) = target.text(member) {
+            m.push((t(member), t(&v)));
+        }
+    }
+    m.push((
+        t("refs"),
+        Refs {
+            target: Some(&target.id),
+            ..Refs::default()
+        }
+        .value(),
+    ));
+    finish(
+        pen,
+        &target.sub,
+        attestation_type::WITHDRAWS,
+        &target.family,
+        m,
+    )
+}
+
 /// A set of text members as the wire carries a set: sorted by encoding,
 /// refused when one is repeated or the set is empty.
 fn text_set(what: &str, items: &[&str]) -> Result<Value, Error> {

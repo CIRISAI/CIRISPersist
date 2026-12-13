@@ -74,6 +74,16 @@ where
                     .and_then(ciris_verify_core::cde::Value::as_text)
                     == Some(ACCEPTS_DIMENSION);
                 any |= is_edge;
+                // v62.9.0 — an edge its author withdrew
+                // (`produce::accept_root_withdraw`) attaches no root.
+                if is_edge
+                    && matches!(
+                        crate::ask::withdrawals::withdrawn_held(dir, &row).await?,
+                        Ok(Some(_))
+                    )
+                {
+                    continue;
+                }
                 // the edge's attached head as the crate reads it
                 // (`RootGrant::attached_head`), not a refs entry: where the
                 // digest is already among the row's names, `PGrant::edge`
