@@ -65,8 +65,9 @@ with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
   - `device_grants_to`: the grants in force to a client key. A scoped grant is
     read only with the owner's and the client's own statements (CC 2.6.1.9,
     CC 2.7.5); a grant replaced by a later row of its owner is gone; the
-    window is honoured; a withdrawal the crate still waits on reads as
-    ended. The grant states its client in `subject_key_ids`, so the client's
+    window is honoured; a withdrawal the crate still waits on makes
+    the read answer `AskError::Waiting` naming the lacking row (session and
+    grant reads), deciding neither way. The grant states its client in `subject_key_ids`, so the client's
     own withdrawal ends it (CC 2.4.1.1 rule 2).
   - `duty_holders` / `holds_duty`: the keys that hold each duty over a
     community, read as the crate's seat law reads the room's rows

@@ -17,6 +17,7 @@ use ciris_persist::ask::produce::{
     DELEGATION_SCOPE_OUT_OF_ROLE, SESSION_LEASE_MAX_MS,
 };
 use ciris_persist::ask::rows::{decode_statement, load_row, rows_about_in_family, Loaded};
+use ciris_persist::ask::seats::AskError;
 use ciris_persist::ask::withdrawals::{withdrawals_naming, withdrawn_held};
 use ciris_persist::federation::edition2::emit::{
     draft_row, family_of_dimension, key_record_draft, sorted_map, Draft, DELEGATES_TO_FAMILY,
@@ -32,7 +33,7 @@ use ciris_verify_core::edition2::family::{
     select::Act, verify_row_in_family_with, FamilyVerdict, SelectContext, VendoredFamilyModel,
 };
 use ciris_verify_core::edition2::keys::KeyRecordDirectory;
-use ciris_verify_core::edition2::Digest32;
+use ciris_verify_core::edition2::{row_ref, Digest32};
 use ed25519_dalek::SigningKey;
 use std::sync::Arc;
 
@@ -891,6 +892,113 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
         1,
         "and is in force from its start"
     );
+
+    // 8. A superseding row of the owner replaces the grant (drafted by hand:
+    //    no producer states one). The replaced grant is gone; the replacement
+    //    is no grant of its own (a `supersedes`, not a `delegates_to`).
+    let mut g5 = grant(&["act_on_behalf"]);
+    g5.asserted_at_ms = at + 40;
+    let st5 = e
+        .sign_draft(&device_grant(&owner.pen, &g5).unwrap())
+        .await
+        .unwrap();
+    land(e, &st5).await;
+    let v5 = client
+        .engine
+        .sign_draft(&further_voice(&st5, &client.pen).unwrap())
+        .await
+        .unwrap();
+    land(e, &v5).await;
+    let live_before = device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await;
+    let ids_before: Vec<RowId> = match &live_before {
+        Ok(v) => v.iter().map(|g| g.row).collect(),
+        Err(_) => Vec::new(),
+    };
+    let target = row_of(&st5);
+    let supersede = {
+        let a5 = decode_statement(&st5).unwrap();
+        let Value::Map(m) = a5.payload else {
+            panic!("payload is a map")
+        };
+        let mut m: Vec<(Value, Value)> = m
+            .into_iter()
+            .filter(|(k, _)| k.as_text() != Some("asserted_at"))
+            .collect();
+        m.push((Value::Text("asserted_at".into()), Value::Uint(at + 50)));
+        m.push((
+            Value::Text("refs".into()),
+            sorted_map(vec![(Value::Text("target".into()), row_ref(&target.0))]),
+        ));
+        draft_row(
+            &owner.pen.kid,
+            &owner.pen.iss,
+            &client.pen.iss,
+            "supersedes",
+            DELEGATES_TO_FAMILY,
+            &sorted_map(m),
+        )
+        .expect("supersedes draft")
+    };
+    let sup = e.sign_draft(&supersede).await.unwrap();
+    match e.put_edition2_statement(&sup, None).await {
+        Err(err) => println!("the door refuses a superseding grant: {err}"),
+        Ok(o) => {
+            println!("a superseding grant: {o:?}");
+            let now_ids: Vec<RowId> =
+                match device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await {
+                    Ok(v) => v.iter().map(|g| g.row).collect(),
+                    Err(err) => panic!("panicked-detail: read after supersede: {err}"),
+                };
+            must!(
+                !now_ids.contains(&target),
+                "the replaced grant is no longer in force: {now_ids:?} (before {ids_before:?})"
+            );
+        }
+    }
+    // 9. A withdrawal the crate still waits on (its head names a row this node
+    //    does not hold) retires nothing and decides neither way: the read
+    //    answers `Waiting`, naming the lacking row.
+    let mut g4 = grant(&["message_io"]);
+    g4.asserted_at_ms = at + 30;
+    let st4 = e
+        .sign_draft(&device_grant(&owner.pen, &g4).unwrap())
+        .await
+        .unwrap();
+    land(e, &st4).await;
+    let v4 = client
+        .engine
+        .sign_draft(&further_voice(&st4, &client.pen).unwrap())
+        .await
+        .unwrap();
+    land(e, &v4).await;
+    must_eq!(
+        device_grants_to(dir.as_ref(), &client.pen.iss, now_ms())
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the fourth grant is in force"
+    );
+    let missing: Digest32 = [0x55; 32];
+    let wd = claim_withdraw(&owner.pen, &st4, Some(&missing), now_ms()).unwrap();
+    let wd = e.sign_draft(&wd).await.unwrap();
+    match e.put_edition2_statement(&wd, None).await {
+        Err(err) => println!("the door refuses a withdrawal with an unheld head: {err}"),
+        Ok(o) => {
+            println!("a withdrawal with an unheld head: {o:?}");
+            match device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await {
+                Err(AskError::Waiting { lacks, .. }) => {
+                    must!(
+                        lacks.contains(&RowId(missing)),
+                        "names the lacking row: {lacks:?}"
+                    );
+                }
+                other => {
+                    panic!("panicked-detail: a waiting withdrawal decides neither way: {other:?}")
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------- withdrawal placement

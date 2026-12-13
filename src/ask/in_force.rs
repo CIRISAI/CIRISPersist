@@ -65,14 +65,22 @@ fn replaced_by(rows: &RowSet, by: &str) -> BTreeSet<RowId> {
         .collect()
 }
 
-/// Is the held row out of force for a withdrawal? A withdrawal the crate
-/// counts ends it; a withdrawal the crate still WAITS on (`Err(Wait)`) reads
-/// as ended too: a row is in force only where nothing leaves it open.
-async fn ended<D>(dir: &D, r: &PRow) -> Result<bool, rows::Error>
+/// Is the held row ended by a withdrawal the crate counts? A withdrawal the
+/// crate still WAITS on (a row of its past or its signer's record not held)
+/// decides neither way: the read answers [`AskError::Waiting`] naming the
+/// lacking row, so a not-yet-presentable row retires nothing.
+async fn ended<D>(dir: &D, r: &PRow) -> Result<bool, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(!matches!(withdrawn_held(dir, r).await?, Ok(None)))
+    match withdrawn_held(dir, r).await? {
+        Ok(None) => Ok(false),
+        Ok(Some(_)) => Ok(true),
+        Err(wait) => Err(AskError::Waiting {
+            lacks: vec![wait.0],
+            not_presentable: Vec::new(),
+        }),
+    }
 }
 
 fn ms_instant(ms: u64) -> Option<chrono::DateTime<chrono::Utc>> {
