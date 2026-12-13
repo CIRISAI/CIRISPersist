@@ -36,6 +36,84 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `seat.json`/`seats.json` are byte-identical at 0.6.23 and 0.6.25; the
   vendored copies in `tests/vectors/kernel_expected/` are unchanged.
 
+**Producers for the three rows Server 0.6.10 writes through the retired
+`put_attestation_authored` / `emit_attestation_self` (CC rc24).** Additive API;
+no rule changes. Each is `ask::produce::<producer>(pen, ...) -> Draft`, signed
+with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
+
+- **`ask::produce::session_claim`** drafts `session:claim:v1`, a self-report
+  `scores` row of family `session:{kind}` (CC 3.1.3.1): `author` = `sub` = the
+  occurrence key; members `session_id`, `claimed_at`, `valid_until` (POSIX ms)
+  and the room it keys, `community_id` (the room's group id), at
+  `cohort_scope` `community`. A placement id is stated only at a `community`
+  placement, so a claim "at `self`" has no `community_id` and is no claim; the
+  claim is placed in the room it keys. The lease runs forward and is at most
+  `SESSION_LEASE_MAX_MS` (one day). A renewal is a `supersedes` naming the
+  signer's own claim (`SessionClaimFacts::replaces`); the end is
+  `claim_withdraw`. Server's envelope members `score` and `expires_at` are not
+  members of the family and are not written.
+- **`ask::produce::device_grant`** drafts an owner's delegation to a client key
+  as `self:delegates_to` (CC 4.4.3.19, CC 2.6.1.9): authored by the owner,
+  `sub` the client key; members `scope` (a set, no `infra:*` token),
+  `subject_key_ids` (the client), `delegation_valid_until`, optional
+  `delegation_valid_from` and `delegation_purpose` (Server's `goal`). The
+  client key's voice is
+  `further_voice`. The family has no member for a re-delegation budget, so a
+  grant is a leaf. The revocation is `claim_withdraw`.
+- **`ask::produce::duty_conferral`** drafts a community's conferral of a duty
+  seat (CC 2.7.5, CC 4.5.4 line (iv)): `moderate`, `review`, `slash` or
+  `takedown`, one duty to a row, as the counted `self:delegates_to` row placed
+  at the community (`cohort_scope` `community`, `community_id` the room,
+  `refs.head` a roster head). A strict majority of the duty holders voices it
+  (or the lone holder alone), and the new holder's own statement over the
+  same payload is its acceptance (`further_voice`). It is not a root grant:
+  the accord confers no duty and no federation-wide duty seat exists (CC
+  3.1.3: `trust:{job}` labels are not a `self:` family; CC 4.4.3.34: the two
+  conferral planes). Its way back is `counted_withdraw`.
+- **Fixed: `claim_withdraw` states the placement id of its target.** A
+  withdrawal of a row at a `community` or `family` placement now carries the
+  target's `community_id` / `family_id` beside `cohort_scope`; without it the
+  withdrawal of a room-placed row was malformed (a 62.8 defect). Witnessed on
+  a room-placed session claim, which is withdrawn and then holds nothing.
+- **The reads that say what is in force, on `ask::in_force`.** The earlier
+  `session_claim::handler_for`, `delegations_to` and `reachable_under_scope`
+  read the typed attestation table, which an edition-2 row never reaches, so
+  a claim, grant or conferral written by the producers above could not be
+  read back. Each read takes its rows from their PROVEN statements only
+  (`rows::load_row` leaves a statement whose signer is not proven a key of
+  its `iss` out of the row), so `author`, `sub` and a voice's `iss` are a
+  verified voice's.
+  - `session_holder` / `handler_for`: the session claim in force. A renewal
+    replaces the claim it names, a withdrawn claim is gone, a lapsed
+    `valid_until` holds nothing at the caller's instant, and the lease is
+    bounded in milliseconds from each row's OWN `claimed_at`. The session's
+    place among competing occurrences is the `claimed_at` of the FIRST row of
+    the claim's supersedes chain (ties: the lowest key), so a renewal extends
+    the lease and keeps the place; a reader that does not hold the chain's
+    first row waits on it. PROVISIONAL pending the Kernel's fold.
+  - `device_grants_to`: the grants in force to a client key. A scoped grant is
+    read only with the owner's and the client's own statements (CC 2.6.1.9,
+    CC 2.7.5); a grant replaced by a later row of its owner is gone; the
+    window is honoured; a withdrawal the crate still waits on makes
+    the read answer `AskError::Waiting` naming the lacking row (session and
+    grant reads), deciding neither way. The grant states its client in `subject_key_ids`, so the client's
+    own withdrawal ends it (CC 2.4.1.1 rule 2).
+  - `duty_holders` / `holds_duty`: the keys that hold each duty over a
+    community, read as the crate's seat law reads the room's rows
+    (`Seats::holders`): the founding record's `duty_holders`, seats conferred
+    by a strict majority of the duty holders (or the lone holder) with the
+    new holder's own statement, seats withdrawn by a strict majority of the
+    others, the holder concerned not counted. Persist counts nothing here.
+    The new `ask::produce::counted_withdraw` drafts the counted withdrawal.
+    A counted withdrawal of a duty seat concludes nothing until the Kernel
+    reads its count; the seat reading leaves it out.
+- **Fixed: `claim_withdraw` copies a placement id only where the target's
+  placement states one** (`community_id` at `community` / `affiliations`,
+  `family_id` at `family`).
+- Witnessed by `tests/server_writes_62_10.rs` and, over a founded room's
+  real duty holders, `tests/server_writes_62_10_duty.rs` (sqlite and
+  postgres).
+
 ## [62.9.0] - 2026-12-13
 
 **Kernel 0.6.23 and the rc24 build rows (CIRISKernel#122).**
