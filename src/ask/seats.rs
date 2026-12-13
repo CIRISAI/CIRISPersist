@@ -1290,18 +1290,22 @@ fn founder_only(law: &SeatLaw, done: &BTreeMap<RowId, PRow>, row: &PRow) -> bool
     })
 }
 
-/// `policy` and `counted` (**T**) for a derived row.
+/// The `(policy, counted)` pair of a derived row.
+type TableInputs = (Option<Word>, Option<Word>);
+
+/// `policy` and `counted` (**T**) for a derived row; `None`: the row is left
+/// out of the seat read.
 fn table_inputs(
     law: &SeatLaw,
     done: &BTreeMap<RowId, PRow>,
     row: &PRow,
-) -> Result<(Option<Word>, Option<Word>), AskError> {
+) -> Result<Option<TableInputs>, AskError> {
     let get = |i: &RowId| done.get(i);
     let Some((act, sc, kind)) = seat::act_of(law, &get, row) else {
-        return Ok((None, None));
+        return Ok(Some((None, None)));
     };
     let Some((listed, choice)) = seat::policy_for(law, act, sc, kind) else {
-        return Ok((None, None));
+        return Ok(Some((None, None)));
     };
     let policy = match choice {
         Choice::Fixed => listed.first().cloned(),
@@ -1323,13 +1327,27 @@ fn table_inputs(
         }
     };
     if act == Act::Recall {
+        // v62.10.0 — a COUNTED `withdraws` whose target is a duty seat's
+        // `delegates_to` is left out of the seat read: it concludes nothing
+        // until the Kernel reads its count (the wire states no body, and the
+        // crate evaluates both counts itself). Any other recall keeps the
+        // refusal.
+        let of_duty_seat = row.row_type == "withdraws"
+            && row.author.is_none()
+            && names_of(row, &[ROLE_TARGET])
+                .first()
+                .and_then(|t| done.get(t))
+                .is_some_and(|t| fam(t, P_DELEGATES));
+        if of_duty_seat {
+            return Ok(None);
+        }
         return Err(AskError::UndecidedAt {
             what: WHAT_RECALL,
             row: row.id,
         });
     }
     let counted = counted_word(law, act, kind, row, done)?;
-    Ok((policy, counted))
+    Ok(Some((policy, counted)))
 }
 
 /// A resignation's ONE target (KERNEL_ANSWERS_SEAT section 31 item 4): the
@@ -1619,7 +1637,9 @@ fn present_rows(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Vec<PRow>,
         // First derivation: the shape. Then the table inputs, read off that
         // shape by the crate's own `act_of`, and the second derivation.
         crate::present::seat::derive(&mut row, &ctx).map_err(|e| fail(id, e))?;
-        let (policy, counted) = table_inputs(law, &done, &row)?;
+        let Some((policy, counted)) = table_inputs(law, &done, &row)? else {
+            continue;
+        };
         if policy.is_some() || counted.is_some() {
             ctx.policy = policy;
             ctx.counted = counted;
