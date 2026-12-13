@@ -4435,6 +4435,11 @@ pub fn claim_withdraw(
 /// voice, and the conferral ends when a strict majority of the holders other
 /// than its delegate have voiced it. One holder's alone ends nothing.
 ///
+/// `head` must name the newest counted change over the object that is in the
+/// withdrawal's own past: for a duty conferral not yet withdrawn, the
+/// conferral's own row id. A withdrawal whose `head` is the room's roster
+/// head, or `None`, concludes nothing, whatever its voices.
+///
 /// # Errors
 /// As [`claim_withdraw`].
 pub fn counted_withdraw(
