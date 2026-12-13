@@ -175,7 +175,7 @@ where
                     signed.push(SignedAcceptance {
                         row_id: row.id,
                         root: row.sub.clone(),
-                        withdrawn,
+                        withdrawn: false,
                     });
                 }
                 if withdrawn {
