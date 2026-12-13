@@ -254,7 +254,7 @@ fn scope_of(r: &PRow) -> Vec<String> {
 
 /// **THE DEVICE GRANTS IN FORCE TO A CLIENT KEY** at `now_ms`: the authored
 /// `delegates_to` rows about `client` (an owner's grant; a counted row is a
-/// duty conferral, [`duty_conferrals_to`]), voiced by the OWNER and by the
+/// duty seat, [`duty_holders`]), voiced by the OWNER and by the
 /// CLIENT key itself (a scoped grant seats only with the delegate's own
 /// statement, CC 2.6.1.9, CC 2.7.5), not replaced by a later row of the
 /// owner (`supersedes`), none withdrawn, whose stated term holds
