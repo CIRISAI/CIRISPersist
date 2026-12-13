@@ -5516,9 +5516,8 @@ pub struct DutyConferral<'a> {
 /// WAY BACK. [`counted_withdraw`] on the conferral: a strict majority of the
 /// other duty holders, the holder concerned not counted, neither of two
 /// holders taking fewer than two voices. Who holds a duty is read by
-/// `ask::in_force::duty_holders`. A counted withdrawal of a duty seat
-/// concludes nothing until the Kernel reads its count; the seat reading
-/// leaves it out.
+/// `ask::in_force::duty_holders`. Kernel 0.6.26 judges a counted withdrawal
+/// of a duty seat under both the duty holders' count and the members' recall.
 ///
 /// # Errors
 /// [`DELEGATION_SCOPE_OUT_OF_ROLE`] for a duty outside the four;
