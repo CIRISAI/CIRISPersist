@@ -10,6 +10,16 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 **A producer for the reachability observation (CIRISPersist#1340; CC 3.1.9.4).**
 Additive API; no rule changes.
 
+- **`ask::produce::accept_root_withdraw`** drafts the `withdraws` that
+  retracts a held `trust:accepts:v1` acceptance, so a node (or its owner) can
+  un-trust a root. Signature: `(pen, acceptance_statement, asserted_at_ms)`.
+  `refs.target` is the edge's row id; the family, `sub` (the lineage) and
+  placement are the edge's; no `dimension`, no `refs.head`, no voice (an edge
+  has neither). Refused unless the target is a `trust:accepts:v1`
+  `delegates_to` and the pen is its author. CC 3.2 reads a withdrawn edge as
+  `NotRooted`; `ask::accord_root::node_reader` now skips an edge with a
+  held withdrawal, so a withdrawn acceptance no longer counts as an
+  acknowledged head.
 - **`ask::produce::reachability_observation`** drafts
   `observation:reachability:v1`, a first-person `scores` row: `sub` =
   attesting = attested = the pen's key, `witness_relation: self`, no
