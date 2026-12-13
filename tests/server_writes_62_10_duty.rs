@@ -316,6 +316,11 @@ async fn run(dsn: &str) {
     );
     let wb = sign(&b, &further_voice(&wa, &b.pen).unwrap()).await;
     put(e, &wb, "B's voice on the withdrawal").await;
+    {
+        let wr = ciris_persist::federation::edition2::names::RowId::of_statement(&wa).unwrap();
+        let rr = ciris_persist::ask::seats::row_reading(dir.as_ref(), &wr).await;
+        println!("test DIAG withdraw row_reading {rr:?} ... FAILED");
+    }
     must!(
         !holds(e, &room_id, &k).await,
         "with A's and B's voices (a strict majority of the other holders) K's seat ends"
