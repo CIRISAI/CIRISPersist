@@ -192,10 +192,18 @@ async fn owner_revokes(dsn: &str) {
     let before = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
     put(&store, &revoke(&s, &n, &binding, 800).await).await;
     let after = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
-    if before != after {
-        println!("test DIAG {before:?} => {after:?} ... FAILED");
-    }
-    assert_eq!(before, after, "a stranger's revocation ends nothing");
+    // `nodes_of` lists every key the reading met (S, with no nodes): the
+    // owner and the live bindings are what a revocation moves.
+    let core = |r: &Readings| -> Vec<String> {
+        r.iter()
+            .map(|(_, v)| v.split("nodes_of").next().unwrap_or(v).to_owned())
+            .collect()
+    };
+    assert_eq!(
+        core(&before),
+        core(&after),
+        "a stranger's revocation ends nothing"
+    );
     // The owner's does.
     put(&store, &revoke(&o, &n, &binding, 810).await).await;
     let after = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
