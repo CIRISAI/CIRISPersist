@@ -7434,10 +7434,13 @@ impl Engine {
     ///   (`row_id_mismatch`);
     /// - applies the key record's end rule.
     ///
-    /// A key-plane row (`key:record`, `key:revocation`) is then held in the
-    /// edition-2 store. Any other row is mapped onto persist's typed row and
-    /// meets the SAME attestation gates as the JSON door, stored under its
-    /// row id. A further voice of a held row joins its fold. Replication and
+    /// Every row is then held as its statement bytes in the edition-2 store,
+    /// under its row id, with its names indexed (`ask::admit`); no row is
+    /// mapped onto the typed attestation table, so the earlier typed readers
+    /// never see it (read it through `ask::in_force` and the other `ask`
+    /// reads). A key-plane row (`key:record`, `key:revocation`) also
+    /// refreshes its key's `federation_keys` and `federation_revocations`
+    /// rows. A further voice of a held row joins its fold. Replication and
     /// tier ingest deliver edition-2 statements here.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn put_edition2_statement(
