@@ -35,7 +35,7 @@ use ciris_persist::federation::edition2::ingest::StatementOutcome;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
-use ciris_verify_core::cde::Value;
+use ciris_verify_core::cde::{self, Value};
 use ed25519_dalek::SigningKey;
 
 struct Store {
@@ -181,6 +181,45 @@ fn refusal(e: &ciris_persist::federation::Error) -> String {
     e.to_string()
 }
 
+/// `d` re-drafted by `pen` with `cohort_scope` placed at `scope` (kernel 0.6.23:
+/// the family places at `self_collective` only, CC 3.4.11).
+fn placed_at(
+    d: &Draft,
+    pen: &Pen,
+    scope: &str,
+) -> Result<Draft, ciris_persist::federation::edition2::produce::ProduceError> {
+    let protected = cde::decode(&d.protected).expect("protected");
+    let Value::Map(m) = cde::decode(&d.payload).expect("payload") else {
+        panic!("payload is a map")
+    };
+    let m: Vec<(Value, Value)> = m
+        .into_iter()
+        .map(|(k, v)| {
+            if k.as_text() == Some("cohort_scope") {
+                (k, Value::Text(scope.to_owned()))
+            } else {
+                (k, v)
+            }
+        })
+        .collect();
+    let text = |k: i64| {
+        protected
+            .get_int(k)
+            .and_then(Value::as_text)
+            .unwrap()
+            .to_owned()
+    };
+    let sub = pen.iss.clone();
+    ciris_persist::federation::edition2::emit::draft_row(
+        &pen.kid,
+        &pen.iss,
+        &sub,
+        &text(-70001),
+        &text(-70002),
+        &ciris_persist::federation::edition2::emit::sorted_map(m),
+    )
+}
+
 async fn body(store: &Store) {
     let (k, owner, other) = world(store).await;
     let me = owner.pen.iss.clone();
@@ -209,6 +248,22 @@ async fn body(store: &Store) {
             || format!("{level:?}").contains("SelfDeclaredLevelReserved"),
         "{level}"
     );
+
+    // Kernel 0.6.23 (CC 3.4.11): a row placed anywhere but `self` is refused
+    // at the door's placement check, and nothing is held.
+    for scope in ["federation", "family", "community", "species"] {
+        // The producer's own gate (persist's payload validator) may refuse
+        // to draft it; that is the same refusal, earlier.
+        let Ok(elsewhere) = placed_at(&d, &owner.pen, scope) else {
+            continue;
+        };
+        let st = owner.engine.sign_draft(&elsewhere).await.expect("sign");
+        let out = k.engine.put_edition2_statement(&st, None).await;
+        assert!(
+            !matches!(out, Ok(StatementOutcome::Row { .. })),
+            "an age row placed at {scope} is admitted: {out:?}"
+        );
+    }
 
     // No row yet: unknown.
     assert_eq!(

@@ -7,6 +7,35 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [62.9.0] - unreleased
 
+**Kernel 0.6.23 and the rc24 build rows (CIRISKernel#122).**
+`ciris-kernel` re-pinned to `kernel-v0.6.23` (tables regenerated from
+Constitution `v1.0-rc24-pre1`); the vendored CC manifests were already at
+that tag (`scripts/check_vendored_cc.sh` passes: 15 files byte-identical).
+
+- **The door admits the file-tree manifest row.** `provenance:file_manifest:{target}`
+  was refused `family_unknown` by the Kernel's blind check; at 0.6.23 it is
+  admitted. The three `#[ignore]`d file-tree and approval witnesses
+  (`tests/grant_standing.rs`) now run, on sqlite and on postgres.
+- **`age_self_declared:band:*` places at `self_collective` only** (Kernel
+  0.6.23, CC 3.4.11): a row of the family at any other placement is refused
+  at the door (`tests/age_self_declared.rs`).
+- **Rules the Kernel does not carry (CIRISKernel#122), and where each is
+  enforced:** `cohort_scope` `federation` on build, file-manifest and
+  approval rows is Verify's standing reading
+  (`edition2_payload_invalid` naming `cohort_scope`), witnessed for a tree
+  row placed at `self`; an occurrence cites the row of its build (CC 3.3.6)
+  is `claim_build::occurrence_counts` (an occurrence naming a manifest hash
+  and citing no build row concludes nothing, now witnessed); the pipeline's
+  second signature is `approval_standing` over the grant's scope reaching
+  `infra:attest:agent_files:build`. The trace `refs` rule is not enforced:
+  CC's table (2.6.1.4, "A trace") makes `refs` required only where the agent
+  has an owner or an occurrence row, which is not the Kernel issue's wording.
+- **Removed: the dead seat cut.** A build never gates a seat (CC 3.3.6, Eric's
+  ruling): `seats::SEAT_CUT`, `cut_built_occurrences`, the `CUT_FORCED` seam,
+  `seats::with_seat_cut` and `WHAT_BUILD_UNJUDGED` are gone. The build is read
+  apart (`claim_build::occurrence_counts`, `build_of_claim`), and its verdict
+  witnesses in `tests/claim_build.rs` stay without the seat reads.
+
 **A producer for the reachability observation (CIRISPersist#1340; CC 3.1.9.4).**
 Additive API; no rule changes.
 
