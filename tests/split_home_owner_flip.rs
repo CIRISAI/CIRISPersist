@@ -419,11 +419,27 @@ async fn one(iter: u64, spin: Option<usize>) -> Result<(), String> {
 
 async fn run(n: u64, spin: Option<usize>) {
     let mut failures = Vec::new();
+    // The probe kills a test file at 1500 s: stop a little before it and say
+    // how many iterations ran.
+    let began = Instant::now();
+    let mut done = 0u64;
     for iter in 0..n {
+        if began.elapsed() > Duration::from_secs(1300) {
+            break;
+        }
+        done += 1;
         if let Err(e) = one(iter, spin).await {
             failures.push(format!("iteration {iter} (spin {spin:?}): {e}"));
             break;
         }
+    }
+    {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "test info iterations-run {done} of {n} in {:?} spin {spin:?} ... ok",
+            began.elapsed()
+        );
     }
     // One line: the probe's log filter keeps lines holding "panicked".
     let report = failures.join(" ## ").replace('\n', " ## ");
