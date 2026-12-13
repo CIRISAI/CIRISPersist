@@ -1479,6 +1479,7 @@ async fn a_tree_row_placed_elsewhere_does_not_stand(w: &World) {
     }
 }
 
+#[cfg(feature = "postgres")]
 async fn on_postgres(
     f: impl for<'a> Fn(&'a World) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>,
 ) {
