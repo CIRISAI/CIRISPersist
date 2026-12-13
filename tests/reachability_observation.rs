@@ -273,7 +273,12 @@ async fn run(dsn: &str, seed: [u8; 32]) {
     // The family states no placement rule beyond CC 2.1's members (widening
     // by scope is the host's confirmation, CC 8.11.9), so the door lands it.
     let fout = e.put_edition2_statement(&fst, None).await;
-    assert!(fout.is_ok(), "a family-placed observation lands: {fout:?}");
+    if let Err(x) = &fout {
+        panic!(
+            "test family placement refused: {} ok",
+            x.to_string().replace('\n', " ")
+        );
+    }
 }
 
 #[cfg(feature = "sqlite")]
