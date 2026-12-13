@@ -752,6 +752,8 @@ async fn run_gather(dsn: impl Fn() -> String) {
     seat_of(&w, &w.agent_pen.iss)
         .await
         .expect("a held build cite does not make the seat undecided");
+    // (c) the build is still judged through its own path.
+    assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Counts);
     // (d) a held build cite accounts for the build: an unheld row it also cites
     // keeps waiting.
     let w = world(&dsn()).await;
@@ -767,8 +769,6 @@ async fn run_gather(dsn: impl Fn() -> String) {
         }
         other => panic!("an unheld cite beside a held build waits: {other:?}"),
     }
-    // (c) the build is still judged through its own path.
-    assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Counts);
 }
 
 async fn verdict(w: &World, o: &RowId) -> OccurrenceBuild {
