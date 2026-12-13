@@ -443,6 +443,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("edition2_rows_open_of_key", ConnClass::Read),
     ("edition2_rows_addressed_to", ConnClass::Read),
     ("edition2_rows_of_family", ConnClass::Read),
+    ("edition2_subs_of_family", ConnClass::Read),
     ("edition2_rows_at_address", ConnClass::Read),
     // v62.5.0 (V307) and v62.5.1 (V308) — the generation token and its log;
     // classified by v62.7.0 (the gate was red since).

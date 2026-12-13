@@ -2223,6 +2223,23 @@ pub trait FederationDirectory: Send + Sync {
             .map_err(|e| Error::Backend(format!("edition2_rows_of_family: {e}")))
     }
 
+    /// v62.12.0 (V312; CIRISEdge#1108) — one page of the distinct `sub` of the
+    /// held rows of `family` (the node keys of `identity:occurrence`),
+    /// ascending in byte order, strictly after `after` (`None`: from the
+    /// first), at most `limit`. Indexed by `(family, sub)`. Refuses by default
+    /// (`Unsupported`); the sqlite and postgres backends read `ceg_statements`.
+    async fn edition2_subs_of_family(
+        &self,
+        family: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, Error> {
+        let _ = (family, after, limit);
+        Err(Error::Unsupported {
+            method: "edition2_subs_of_family",
+        })
+    }
+
     /// v62.2.0 (V306; Edge's file wiring) — CANDIDATES for the held rows of
     /// `family` whose stated address is `address` (a file row's `digest` as
     /// `sha256:` and lowercase hex, or its `stream_id`; a trace row's

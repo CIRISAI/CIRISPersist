@@ -1011,6 +1011,68 @@ where
     ids_postgres(client, ROWS_OF_FAMILY_POSTGRES, &[&family]).await
 }
 
+/// The statement [`subs_of_family_sqlite`] runs: the distinct `sub` of the
+/// family's rows after one, ascending in byte order, by the `(family, sub)`
+/// index (V312).
+pub const SUBS_OF_FAMILY_SQLITE: &str = "SELECT DISTINCT sub FROM ceg_statements \
+     INDEXED BY ceg_statements_family_sub WHERE family = ?1 AND sub > ?2 \
+     ORDER BY sub LIMIT ?3";
+
+/// The statement [`subs_of_family_postgres`] runs (byte order, as the index).
+pub const SUBS_OF_FAMILY_POSTGRES: &str = "SELECT DISTINCT (sub COLLATE \"C\") AS sub FROM \
+     cirislens.ceg_statements WHERE family = $1 AND (sub COLLATE \"C\") > $2 \
+     ORDER BY sub LIMIT $3";
+
+/// v62.12.0 (V312) — sqlite: one page of the distinct `sub` of the rows of
+/// `family`, ascending in byte order, strictly after `after` (`None`: from the
+/// first), at most `limit`. By the `(family, sub)` index.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn subs_of_family_sqlite(
+    conn: &rusqlite::Connection,
+    family: &str,
+    after: Option<&str>,
+    limit: usize,
+) -> Result<Vec<String>, crate::federation::Error> {
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut st = conn.prepare_cached(SUBS_OF_FAMILY_SQLITE).map_err(be)?;
+    let rows = st
+        .query_map(rusqlite::params![family, after.unwrap_or(""), limit], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(be)?;
+    rows.map(|r| r.map_err(be)).collect()
+}
+
+/// postgres: [`subs_of_family_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn subs_of_family_postgres<C>(
+    client: &C,
+    family: &str,
+    after: Option<&str>,
+    limit: usize,
+) -> Result<Vec<String>, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let be = |e: tokio_postgres::Error| {
+        crate::federation::Error::Backend(format!("ceg_statements: {e}"))
+    };
+    let after = after.unwrap_or("");
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = client
+        .query(SUBS_OF_FAMILY_POSTGRES, &[&family, &after, &limit])
+        .await
+        .map_err(be)?;
+    rows.iter().map(|r| r.try_get(0).map_err(be)).collect()
+}
+
 /// v62.2.0 (V306) — sqlite: the held rows of `family` whose stored
 /// [`address_of`] is `address`, and the family's rows whose address is
 /// unknown (NULL: held before V306), ascending by row id. Candidates: the

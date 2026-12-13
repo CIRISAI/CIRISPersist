@@ -7614,6 +7614,20 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         crate::federation::edition2::store::rows_of_family_postgres(&client, family).await
     }
 
+    async fn edition2_subs_of_family(
+        &self,
+        family: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::store::subs_of_family_postgres(&client, family, after, limit)
+            .await
+    }
+
     async fn edition2_rows_at_address(
         &self,
         family: &str,

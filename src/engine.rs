@@ -1085,6 +1085,44 @@ impl Engine {
         crate::federation::edition2::genesis::genesis_in_force(dir.as_ref()).await
     }
 
+    /// v62.12.0 (CIRISEdge#1108; CC rc24 relay rules) — **the relay
+    /// candidates**, a page at a time in node-key order: the nodes an Edge
+    /// seat may refer a peer to as a relay, each with the facts the rows say
+    /// about it ([`crate::ask::relay::NodeFacts`]). The rule applied is
+    /// [`crate::ask::relay::eligible_for_relay_referral`] (CC 5.4.3: a route in
+    /// force); the relay offer and the 600 s free-slot report are the caller's
+    /// live facts and are not read.
+    ///
+    /// This is the FULL SYNC. The delta is
+    /// [`crate::ask::reads::node_routes_changed_since`]; Edge pairs the two:
+    /// it reads every page once, then follows the route-change feed from its
+    /// cursor and re-reads a node's facts when one of its route rows changes.
+    /// `limit` is cut to [`crate::ask::relay::MAX_PAGE`]; a page may be short
+    /// with a cursor (see [`crate::ask::relay::MAX_EXAMINED`]): only
+    /// `next == None` is the end.
+    ///
+    /// # Errors
+    /// [`crate::ask::relay::RelayError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn relay_candidates(
+        &self,
+        cursor: Option<crate::ask::relay::Cursor>,
+        limit: usize,
+    ) -> Result<
+        crate::ask::relay::Page<crate::ask::relay::RelayCandidate>,
+        crate::ask::relay::RelayError,
+    > {
+        let dir = self.federation_directory();
+        let at_ms = crate::host::clock::now().timestamp_millis();
+        Box::pin(crate::ask::relay::relay_candidates(
+            dir.as_ref(),
+            at_ms,
+            cursor.as_ref(),
+            limit,
+        ))
+        .await
+    }
+
     /// v62.0.0 (ceremony gap 2; CC 3.3.6.2, CC 3.4.7) — **the counted
     /// re-bind live for a seat**, the edition-2 answer to a pre-roll gate:
     /// the re-bind whose `transit_xwing_pubkey` is the seat's live key, or

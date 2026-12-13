@@ -2870,6 +2870,24 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .await
     }
 
+    async fn edition2_subs_of_family(
+        &self,
+        family: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, crate::federation::Error> {
+        let (family, after) = (family.to_owned(), after.map(str::to_owned));
+        self.read(move |conn| {
+            crate::federation::edition2::store::subs_of_family_sqlite(
+                conn,
+                &family,
+                after.as_deref(),
+                limit,
+            )
+        })
+        .await
+    }
+
     async fn edition2_rows_at_address(
         &self,
         family: &str,

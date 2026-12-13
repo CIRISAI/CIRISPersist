@@ -5,6 +5,27 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.12.0] - unreleased
+
+- **`Engine::relay_candidates` (CIRISEdge#1108; CC rc24 relay rules).** The
+  full sync of the nodes an Edge seat may refer a peer to as a relay, a page
+  at a time in node-key order (`ask::relay`: `relay_candidates`, `Page`,
+  `Cursor`, `RelayCandidate { node_kid, kind: Home | ServeSeat, device_class,
+  routes, facts }`, `NodeFacts { owner, occurrence_live, transport_destination,
+  opted_out, device_class, holds_serve_seat }`). Each fact is presented from
+  rows (the node's live owner, its occurrence in force and the route on it,
+  the bundle in force's serve seats). The one rule applied is
+  `eligible_for_relay_referral` (CC 5.4.3): a route in force. Owner, device
+  class, opt-out and serve seat are returned as facts and narrow nothing; a
+  serve seat is listed as `ServeSeat`. The relay offer and the 600 s free-slot
+  report are the caller's live facts and are not read. A page is at most 500 candidates and a call examines at
+  most 2,000 nodes (a short page with a cursor is not the end). The delta
+  stays on `node_routes_changed_since`; Edge pairs the two.
+- **V312, `ceg_statements (family, sub)`** (sqlite and postgres; the postgres
+  index and read name the byte-order collation) and
+  `FederationDirectory::edition2_subs_of_family`, the indexed page of the node
+  keys of a family. Witnessed on both backends (`tests/relay_candidates.rs`).
+
 ## [62.10.0] - 2026-12-13
 
 **Kernel 0.6.25 (CIRISKernel#121, #114).** `ciris-kernel` re-pinned to
