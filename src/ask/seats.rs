@@ -973,9 +973,20 @@ fn strip_build_cites(set: &mut RowSet, roots: &BTreeSet<RowId>) {
                 .rows
                 .get(&n.row)
                 .is_some_and(|b| rows::is_build_family(&b.family));
-            // Not held: only where nothing but occurrence cites names it.
+            // Not held: its family is unknown, so it is the build's only where
+            // the occurrence names a build (`build_manifest_hash`) and this is
+            // the one cite not held (a key record it cites that is not held
+            // still waits), and nothing but occurrence cites names it.
             let unheld = set.lacks.contains(&n.row)
-                && set.rows.iter().all(|(_, o)| {
+                && r.payload
+                    .as_ref()
+                    .is_some_and(|p| p.get_text("build_manifest_hash").is_some())
+                && r.refs
+                    .iter()
+                    .filter(|m| m.role == ROLE_CITES && set.lacks.contains(&m.row))
+                    .count()
+                    == 1
+                && set.rows.values().all(|o| {
                     !o.names.contains(&n.row)
                         || (o.family == occurrence_family
                             && o.refs

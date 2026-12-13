@@ -37,7 +37,8 @@ that tag (`scripts/check_vendored_cc.sh` passes: 15 files byte-identical).
   62.8.0's seat reading could refuse (`Undecided`, `WHAT_OBJECT_NAMED`) or
   wait an owner reading where the node's occurrence cited its build. The seat
   gather now reads an `identity:occurrence` as if it cited no build row: a
-  cite of a build row (held, or not held and named by nothing else) is dropped
+  cite of a build row (held, or the one cite not held of an occurrence that names a
+  `build_manifest_hash`) is dropped
   from its names, and the build row and what only it reaches leave the set
   (`seats::strip_build_cites`). The build is read apart, through
   `claim_build::occurrence_counts` and `build_of_claim`, unchanged.
