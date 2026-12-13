@@ -590,6 +590,7 @@ where
     let below = rows::over_in(dir, &all, &BTreeSet::from([windows, answers])).await?;
     all.extend(below);
     let all = without_unproven(dir, all, &asked_by_id).await?;
+    let roots = all.clone();
     let all = rows::past(dir, &all).await?;
     let mut set = RowSet::gather(dir, &all.into_iter().collect::<Vec<_>>()).await?;
     let over = set.key();
@@ -618,6 +619,9 @@ where
             set.lacks.remove(&id);
         }
     }
+    // CC 3.3.6 — the build an occurrence names never gates its seat: it is read
+    // as if it cited no build row, and never waits on that row.
+    strip_build_cites(&mut set, &roots);
     let founding_stalls = seed.founding.is_some_and(|f| {
         set.lacks.contains(&f) || set.not_presentable.iter().any(|(id, _)| *id == f)
     });
@@ -943,6 +947,73 @@ where
         }
     }
     Ok(out)
+}
+
+/// CC 3.3.6 ("The build an occurrence runs"): **the build an occurrence names
+/// never gates its seat.** A reader judges the occurrence as if it cited no
+/// build row, and never waits on that row for the roster. Every
+/// `refs.also.cites` of an `identity:occurrence` that names a build row
+/// (a build manifest, its locale sub-manifest or an agent's approval) held in
+/// the set, or a row not held that no other row of the set names, is dropped
+/// from the occurrence's names; the build row, and what only it reaches (its
+/// bundle), leave the set. The build is read apart
+/// ([`crate::ask::claim_build`]), through its own path.
+fn strip_build_cites(set: &mut RowSet, roots: &BTreeSet<RowId>) {
+    let occurrence_family = family_id(P_OCCURRENCE);
+    let mut cuts: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
+    for (id, r) in &set.rows {
+        if r.family != occurrence_family {
+            continue;
+        }
+        for n in &r.refs {
+            if n.role != ROLE_CITES {
+                continue;
+            }
+            let build = set
+                .rows
+                .get(&n.row)
+                .is_some_and(|b| rows::is_build_family(&b.family));
+            // Not held: only where nothing but occurrence cites names it.
+            let unheld = set.lacks.contains(&n.row)
+                && set.rows.iter().all(|(_, o)| {
+                    !o.names.contains(&n.row)
+                        || (o.family == occurrence_family
+                            && o.refs
+                                .iter()
+                                .filter(|m| m.row == n.row)
+                                .all(|m| m.role == ROLE_CITES))
+                });
+            if build || unheld {
+                cuts.entry(*id).or_default().insert(n.row);
+            }
+        }
+    }
+    if cuts.is_empty() {
+        return;
+    }
+    for (occurrence, builds) in &cuts {
+        if let Some(r) = set.rows.get_mut(occurrence) {
+            r.names.retain(|n| !builds.contains(n));
+            r.refs.retain(|n| !builds.contains(&n.row));
+        }
+    }
+    // What is left is what the asked-for rows reach without those cites.
+    let mut keep: BTreeSet<RowId> = roots.clone();
+    let mut queue: Vec<RowId> = keep.iter().copied().collect();
+    while let Some(id) = queue.pop() {
+        if let Some(r) = set.rows.get(&id) {
+            for n in &r.names {
+                if keep.insert(*n) {
+                    queue.push(*n);
+                }
+            }
+        }
+    }
+    set.rows.retain(|i, _| keep.contains(i));
+    set.lacks.retain(|i| keep.contains(i));
+    set.not_presentable.retain(|(i, _)| keep.contains(i));
+    set.objects.retain(|i| keep.contains(i));
+    set.statements.retain(|i, _| keep.contains(i));
 }
 
 /// A gathered set and the key of the set as gathered (before any stalled row

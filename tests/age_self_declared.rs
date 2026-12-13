@@ -259,6 +259,7 @@ async fn body(store: &Store) {
         };
         let st = owner.engine.sign_draft(&elsewhere).await.expect("sign");
         let out = k.engine.put_edition2_statement(&st, None).await;
+        println!("test DIAG {scope} {out:?} ... FAILED");
         assert!(
             !matches!(out, Ok(StatementOutcome::Row { .. })),
             "an age row placed at {scope} is admitted: {out:?}"

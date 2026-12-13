@@ -726,14 +726,39 @@ async fn run(dsn: impl Fn() -> String) {
     }
 }
 
+/// The seat reading of `key` over `w`'s store.
+async fn seat_of(
+    w: &World,
+    key: &str,
+) -> Result<ciris_persist::ask::seats::OwnerReading, ciris_persist::ask::root::RootError> {
+    let dir = w.node.federation_directory();
+    ciris_persist::ask::accord_root::owner_of(dir.as_ref(), key).await
+}
+
+/// CC 3.3.6 -- the build an occurrence names never gates its seat.
+async fn run_gather(dsn: impl Fn() -> String) {
+    // (a) the cited build row is NOT held: the owner reads, nothing waits.
+    let w = world(&dsn()).await;
+    let absent = RowId([0xAB; 32]);
+    let _o = occ(&w, Some([7; 32]), &[absent], None).await;
+    seat_of(&w, &w.agent_pen.iss)
+        .await
+        .expect("a build cite not held does not wait the seat");
+    // (b) the build row and its bundle are held: the owner reads, never
+    // Undecided (a signed object named).
+    let w = world(&dsn()).await;
+    let (b1, h1) = build(&w, "3.0.2").await;
+    let o = occ(&w, Some(h1), &[b1], None).await;
+    seat_of(&w, &w.agent_pen.iss)
+        .await
+        .expect("a held build cite does not make the seat undecided");
+    // (c) the build is still judged through its own path.
+    assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Counts);
+}
+
 async fn verdict(w: &World, o: &RowId) -> OccurrenceBuild {
     let dir = w.node.federation_directory();
-    occurrence_counts(dir.as_ref(), o)
-        .await
-        .unwrap_or_else(|e| {
-            println!("test DIAG verdict {o:?} {e:?} ... FAILED");
-            panic!("assertion: the verdict reads: {e:?}")
-        })
+    occurrence_counts(dir.as_ref(), o).await.expect("verdict")
 }
 
 /// v62.8.0 -- an occurrence that cites its build is a condition judged once
@@ -873,6 +898,7 @@ fn sqlite_the_build_of_a_claim_and_its_read() {
                     let _g = SERIAL.lock().await;
                     run(|| "sqlite::memory:".to_owned()).await;
                     run_verdict(|| "sqlite::memory:".to_owned()).await;
+                    run_gather(|| "sqlite::memory:".to_owned()).await;
                 })
         })
         .unwrap()
@@ -906,6 +932,7 @@ fn postgres_the_build_of_a_claim_and_its_read() {
                     let dsns = std::sync::Mutex::new(dsns);
                     run(|| dsns.lock().unwrap().pop().expect("a database")).await;
                     run_verdict(|| dsns.lock().unwrap().pop().expect("a database")).await;
+                    run_gather(|| dsns.lock().unwrap().pop().expect("a database")).await;
                     for n in names {
                         fresh_pg::drop_pg(&base, &n).await;
                     }
