@@ -75,6 +75,10 @@ with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
     new holder's own statement, seats withdrawn by a strict majority of the
     others, the holder concerned not counted. Persist counts nothing here.
     The new `ask::produce::counted_withdraw` drafts the counted withdrawal.
+    **Known gap:** the crate does not decide a counted unseat of a duty at
+    this pin (the wire states no `counted` body to tell a recall from the
+    duty holders' withdrawal), so a room holding such a withdrawal answers
+    `AskError::UndecidedAt`, never a guess.
 - **Fixed: `claim_withdraw` copies a placement id only where the target's
   placement states one** (`community_id` at `community` / `affiliations`,
   `family_id` at `family`).

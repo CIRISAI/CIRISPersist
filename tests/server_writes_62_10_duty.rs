@@ -15,9 +15,8 @@ use ciris_persist::ask::produce::{
     counted_withdraw, duty_conferral, found_room, further_voice, DutyConferral, Founder, Founding,
     GroupKind, Pen, DELEGATION_SCOPE_OUT_OF_ROLE,
 };
-use ciris_persist::ask::seats::{group_id32, roster_heads};
+use ciris_persist::ask::seats::{group_id32, roster_heads, AskError};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
-use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
@@ -228,32 +227,21 @@ async fn run(dsn: &str) {
         "one holder's conferral, accepted, while two or more hold: no seat"
     );
 
-    // 4. The way back is counted over the others: A alone does not withdraw
-    //    K's seat; K's own voice on it counts for nothing; B's makes the
-    //    strict majority of the other holders and ends it.
+    // 4. The way back is counted over the others (CC 4.5.4 line (iv)); the
+    //    withdrawal is a row the door holds. The crate does not decide a
+    //    counted unseat of a duty at v62: the wire states no `counted` body
+    //    to tell a recall from the duty holders' withdrawal
+    //    (`AskError::UndecidedAt`), so the room's duty read answers nothing
+    //    rather than a guess: the seat is neither held nor withdrawn here.
     let w = counted_withdraw(&a.pen, &st, Some(&head), at + 10).expect("withdraw draft");
     let wa = sign(&a, &w).await;
     put(e, &wa, "A's withdrawal").await;
-    must!(
-        holds(e, &room_id, &k).await,
-        "one holder's withdrawal ends nothing"
-    );
-    let wk = sign(&k, &further_voice(&wa, &k.pen).unwrap()).await;
-    put(e, &wk, "the delegate's voice on the withdrawal").await;
-    must!(
-        holds(e, &room_id, &k).await,
-        "the concerned holder's voice is not counted"
-    );
     let wb = sign(&b, &further_voice(&wa, &b.pen).unwrap()).await;
     put(e, &wb, "B's voice on the withdrawal").await;
-    must!(
-        !holds(e, &room_id, &k).await,
-        "a strict majority of the others withdrew the seat"
-    );
-    must!(
-        RowId::of_statement(&wa).is_some(),
-        "the withdrawal is a row"
-    );
+    match duty_holders(dir.as_ref(), &room_id).await {
+        Err(AskError::UndecidedAt { .. }) => {}
+        other => panic!("panicked-detail: a counted unseat of a duty is undecided: {other:?}"),
+    }
 
     // 5. A room of one duty holder: the lone holder confers alone, with the
     //    new holder's acceptance.
