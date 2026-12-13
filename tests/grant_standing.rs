@@ -1274,7 +1274,7 @@ async fn an_approval_stands_once_its_blob_is_held(w: &World) {
     use ciris_persist::ask::produce::{build_approval, BuildApproval};
     use ciris_verify_core::edition2::build_standing::StandingWait;
     let target = "x86_64-unknown-linux-gnu";
-    let blob = tree_blob("agent", "4.0.0", target, &["bin/agent"]);
+    let blob = tree_blob("agent", "3.0.2", target, &["bin/agent"]);
     let (d, hash) = tree_draft(&node_pen().await, w, target, &blob, &w.answer, &[]);
     let st = w.node.sign_draft(&d).await.expect("the pipeline signs");
     hold(w, &st, false).await;
@@ -1303,7 +1303,7 @@ async fn an_approval_stands_once_its_blob_is_held(w: &World) {
     );
     let rows = w
         .node
-        .file_trees_of("agent", "4.0.0", Some(target))
+        .file_trees_of("agent", "3.0.2", Some(target))
         .await
         .expect("read");
     assert_eq!(
