@@ -7,6 +7,35 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [62.11.0] - unreleased
 
+**Eviction of the cached file-tree blobs (CIRISServer ask).** Additive API; V311
+adds `file_tree_cache` on both backends.
+
+- **`Engine::evict_file_tree_cache(budget_bytes)`** evicts the manifest blobs
+  kept by `put_file_tree_bytes`, least recently served first (last-served at
+  minute resolution), until the cached bytes held are within the budget, and
+  answers `TreeCacheEviction { evicted, bytes_freed, held_bytes }`. The
+  caller passes the budget and tightens it under disk pressure; persist reads
+  none. It never evicts a blob whose tree row this node's own key authored, a
+  blob being served now (`Engine::file_bytes` holds a guard for its read;
+  `Engine::file_tree_serve_guard(sha)` holds one for a caller's stream), or a
+  blob a `custody:ack:v1` `here` row cites. Afterwards `file_bytes` answers
+  `None` and `put_file_tree_bytes` keeps the blob again. No other blob kind is
+  in scope. `Engine::file_tree_cache_held_bytes()` is the gauge. `file_bytes`
+  writes the minute only when it has changed. Blobs kept before this release
+  are listed the next time `put_file_tree_bytes` sees them (`AlreadyHeld`).
+
+- **A held tree-manifest row is served and planned like a file row.**
+  `ask::blobs::file_row_of` presents a held, valid, `federation`-placed
+  file-tree row (Verify's reading) as a file row at its `manifest_hash` and
+  `manifest_size`, so Edge's `blob_plan` answers for it. `ask::blobs::may_serve`
+  answers `Yes` for it, to any peer, when the row is held, not withdrawn and
+  no takedown withholds the blob (a different digest is `No`); whether the
+  bytes are held is the caller's read, as for a file row: `Yes` is the
+  audience answer, and Edge's own contract defines it as "row cites id and
+  peer may receive row" (Edge answers `blob_not_held` then). `put_file_bytes` on a tree row lands the blob through
+  the tree check (`put_file_tree_bytes`) and lists it for eviction.
+  `holders_of(tree_row)` stays `NotAFile`: a tree row has no custody receipt.
+
 - The read proof of a voice proven late runs the same family checks as the
   door: a voice that fails them is not a voice of the row.
 
