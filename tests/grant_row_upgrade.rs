@@ -56,6 +56,22 @@ async fn v310_applies_over_held_slots_sqlite() {
             )
             .expect("forget V310");
         assert_eq!(gone, 1, "V310 was recorded as applied");
+        // Every later migration is undone too, so the store is as V309 left
+        // it: refinery refuses a store with a later version applied over a
+        // missing V310. Each migration after V310 adds its undo here.
+        sql.execute_batch(
+            "DROP TABLE file_tree_cache; \
+             DELETE FROM refinery_schema_history WHERE version = 311;",
+        )
+        .expect("undo V311");
+        let later: i64 = sql
+            .query_row(
+                "SELECT COUNT(*) FROM refinery_schema_history WHERE version > 310",
+                [],
+                |r| r.get(0),
+            )
+            .expect("history");
+        assert_eq!(later, 0, "no migration after V310 is left applied");
     }
 
     drop(Engine::with_signer(signer(), &dsn).await.expect("reopened"));
