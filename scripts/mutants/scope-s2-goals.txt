@@ -22,7 +22,7 @@
 # goal-reader mutants were killed by `federation::goal::tests` alone; the rest
 # had no witness: `goal::reader_witnesses` and
 # `goal_projection::projection_witnesses` are theirs.
-tests: test(/federation::goal::tests|reader_witnesses|projection_witnesses/)
+tests: test(/federation::goal::tests|reader_witnesses|projection_witnesses|engine_goal_witnesses/)
 
 src/federation/goal.rs
 src/federation/goal_projection.rs

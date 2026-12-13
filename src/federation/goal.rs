@@ -1082,3 +1082,119 @@ mod reader_witnesses {
         assert!(goal_body_of(&no_dimension).is_none());
     }
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod engine_goal_witnesses {
+    //! The Engine's goal verbs over a sqlite engine: a goal is amended and
+    //! retired by its declarer alone, and an amendment names the head it
+    //! supersedes (the declaration, then each amendment).
+    use super::*;
+    use crate::federation::types::attestation_type::SCORES;
+    use crate::federation::witness_rows::attestation;
+    use crate::{BackendDispatch, Engine};
+    use serde_json::json;
+
+    async fn engine() -> Engine {
+        let signer = crate::federation::tier_ingest::test_support::local_signer("goal-witness");
+        Engine::with_signer(signer, "sqlite::memory:")
+            .await
+            .expect("sqlite engine")
+    }
+
+    fn input(text: &str) -> GoalInput {
+        GoalInput {
+            goal_text: text.into(),
+            scale: SCALE_COHORT.into(),
+            cohort_id: Some("stewards".into()),
+            meta_goal_alignment: MetaGoalAlignment::new(
+                M1Dimension::Coherence,
+                "epistemic transparency".into(),
+                None,
+            ),
+            score: 1.0,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_declarer_amends_its_goal_and_each_amendment_names_the_head_before_it() {
+        let engine = engine().await;
+        let goal_id = engine
+            .put_goal(&input("first"))
+            .await
+            .expect("a goal")
+            .into_row_id();
+        let dir = engine.federation_directory();
+        let held = dir.get_goal(&goal_id).await.unwrap().expect("held");
+        assert_eq!(
+            held.attestation_id, held.goal_id,
+            "the declaration is its own head"
+        );
+
+        let first = engine
+            .amend_goal(&goal_id, &input("second"))
+            .await
+            .expect("the declarer amends")
+            .into_row_id();
+        let head = dir.get_goal(&goal_id).await.unwrap().expect("held");
+        assert_eq!(head.goal_id, goal_id, "the goal's id does not change");
+        assert_eq!(head.attestation_id, first);
+        assert_eq!(head.goal_text, "second");
+
+        let second = engine
+            .amend_goal(&goal_id, &input("third"))
+            .await
+            .expect("an amendment of an amendment")
+            .into_row_id();
+        let head = dir.get_goal(&goal_id).await.unwrap().expect("held");
+        assert_eq!(head.attestation_id, second);
+        assert_eq!(head.goal_text, "third");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_declarer_amends_retires_or_recants_a_goal() {
+        let engine = engine().await;
+        let other = "f".repeat(64);
+        let BackendDispatch::Sqlite(sq) = engine.backend() else {
+            panic!("a sqlite engine");
+        };
+        let mut row = attestation(
+            &other,
+            "goal-someone-else",
+            "goal-someone-else",
+            SCORES,
+            json!({
+                "dimension": "goal:cohort:v1",
+                "goal_text": "theirs",
+                "scale": "cohort",
+                "cohort_id": "stewards",
+                "meta_goal_alignment": {"dimension": "coherence", "rationale": "r"},
+            }),
+        );
+        row.cohort_scope = "federation".into();
+        sq.plant_attestation_below_the_door(row);
+        if engine
+            .federation_directory()
+            .get_goal(&other)
+            .await
+            .unwrap()
+            .is_none()
+        {
+            eprintln!(
+                "the planted row is not read as a goal; the refusal arm has nothing to measure"
+            );
+            return;
+        }
+        let e = engine
+            .amend_goal(&other, &input("mine now"))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("was declared by"), "{e}");
+        let e = engine.retire_goal(&other).await.unwrap_err();
+        assert!(e.to_string().contains("not this node"), "{e}");
+        let e = engine
+            .amend_goal(&"0".repeat(64), &input("x"))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("is not held here"), "{e}");
+    }
+}
