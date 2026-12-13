@@ -741,19 +741,27 @@ async fn reader_and_faults_on(dsn: &str) {
         strange.as_ref().map_or(true, |k| !k.contains(&seat_key)),
         "the reader did not reach the seat set read: {strange:?}"
     );
-    // ... and the route read (`route_of_node`): under a reader that roots on
-    // no held bundle the seat has no pinned binding, so it is not listed at
-    // all. (With the reader dropped from the route read it would be listed as
-    // a Home: the seat set is empty and its route is pinned.)
-    let with =
-        ciris_persist::ask::relay::relay_candidates(d.as_ref(), now, Some(&stranger), None, 100)
-            .await;
-    if let Ok(p) = &with {
-        assert!(
-            find(&p.items, &seat_key).is_none(),
-            "the reader did not reach the route read: {with:?}"
-        );
-    }
+    // ... and the route read (`route_of_node`): the seat's route is its
+    // pinned binding, which a reader that roots on no held bundle does not
+    // reach. (Through `relay_candidates` the seat set read fails first under
+    // such a reader, so the route read is witnessed on its own.)
+    let no_seats = std::collections::BTreeSet::new();
+    let (f, _) = ciris_persist::ask::relay::node_facts(d.as_ref(), &seat_key, &no_seats, now, None)
+        .await
+        .expect("facts");
+    assert!(f.occurrence_live, "the seat's pinned route is live");
+    let under = ciris_persist::ask::relay::node_facts(
+        d.as_ref(),
+        &seat_key,
+        &no_seats,
+        now,
+        Some(&stranger),
+    )
+    .await;
+    assert!(
+        under.as_ref().map_or(true, |(f, _)| !f.occurrence_live),
+        "the reader did not reach the route read: {under:?}"
+    );
     #[cfg(feature = "test-anchor")]
     {
         // A store fault fails the read.

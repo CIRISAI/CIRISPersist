@@ -223,8 +223,13 @@ where
     }
 }
 
-/// What a node's rows say, as [`NodeFacts`], and its route in force.
-async fn facts_of<D>(
+/// What a node's rows say, as [`NodeFacts`], and its route in force. Not part
+/// of the API: public for the witness that mutates it.
+///
+/// # Errors
+/// [`RelayError`].
+#[doc(hidden)]
+pub async fn node_facts<D>(
     dir: &D,
     node: &Key,
     seats: &std::collections::BTreeSet<Key>,
@@ -341,7 +346,7 @@ where
             for node in nodes {
                 examined += 1;
                 after = Some(node.clone());
-                let (facts, held) = facts_of(dir, &node, &seats, at_ms, reader).await?;
+                let (facts, held) = node_facts(dir, &node, &seats, at_ms, reader).await?;
                 let kind = if facts.holds_serve_seat {
                     CandidateKind::ServeSeat
                 } else {
