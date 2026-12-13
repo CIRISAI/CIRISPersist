@@ -229,3 +229,73 @@ mod verdict_witnesses {
         assert!(peer_record_held_verdict(&p, Some("pk-b"), None).is_err());
     }
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod purge_put_witnesses {
+    use super::*;
+    use crate::federation::steward_purge::{
+        PurgeExecution, PurgePlane, PurgePutOutcome, PurgeTombstone,
+    };
+    use crate::store::test_backend::test_backend;
+
+    fn execution(notice: &str, records: u64) -> PurgeExecution {
+        let at: chrono::DateTime<chrono::Utc> = "2026-06-01T00:00:00Z".parse().unwrap();
+        PurgeExecution {
+            notice_id: notice.to_owned(),
+            selection_digest: notice.to_owned(),
+            claimant_key_id: "pp-claimant".into(),
+            legal_basis: "pp-basis".into(),
+            record_count: records,
+            notice_jcs: "{}".into(),
+            cosignatures_json: "[]".into(),
+            executed_by: "pp-node".into(),
+            origin: "local".into(),
+            executed_at: at,
+            admitted_at: at,
+            finalized_at: None,
+        }
+    }
+
+    fn tombstone(notice: &str, ordinal: u64) -> PurgeTombstone {
+        PurgeTombstone {
+            notice_id: notice.to_owned(),
+            ordinal,
+            plane: PurgePlane::Blob,
+            record_ref: hex::encode([ordinal as u8 + 1; 32]),
+            derived_from: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_execution_and_its_whole_tombstone_set_land_once() {
+        let b = test_backend();
+        let notice = "d".repeat(64);
+        let set = [tombstone(&notice, 0), tombstone(&notice, 1)];
+        let first = purge_put_execution_planned(&b, &execution(&notice, 2), &set)
+            .await
+            .expect("the whole set");
+        assert_eq!(
+            first,
+            PurgePutOutcome {
+                header_inserted: true,
+                tombstones_inserted: vec![true, true]
+            }
+        );
+        let again = purge_put_execution_planned(&b, &execution(&notice, 2), &set)
+            .await
+            .expect("the same set again");
+        assert_eq!(
+            again,
+            PurgePutOutcome {
+                header_inserted: false,
+                tombstones_inserted: vec![false, false]
+            }
+        );
+        let short =
+            purge_put_execution_planned(&b, &execution(&"e".repeat(64), 2), &set[..1]).await;
+        assert!(
+            short.is_err(),
+            "a declared count the set does not meet writes nothing"
+        );
+    }
+}

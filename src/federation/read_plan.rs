@@ -996,3 +996,85 @@ mod plan_witnesses {
         );
     }
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod stored_read_witnesses {
+    //! The two stored reads, over a sqlite store holding what they read.
+    use super::*;
+    use crate::store::test_backend::test_backend;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_registration_history_reads_each_replaced_record_in_order() {
+        let b = test_backend();
+        assert!(list_key_registration_history_planned(&b, "rh-key")
+            .await
+            .unwrap()
+            .is_empty());
+        {
+            let conn = b.conn_handle();
+            let conn = conn.lock();
+            for (hash, kind, replaced_by) in
+                [("aa", "rebind", "r1"), ("bb", "invalid_replaced", "r2")]
+            {
+                conn.execute(
+                    "INSERT INTO federation_key_registration_history (key_id, \
+                        registration_envelope, original_content_hash, scrub_signature_classical, \
+                        scrub_signature_pqc, scrub_key_id, scrub_timestamp, replaced_at, \
+                        replaced_by_hash, replaced_row_hash, replacement_kind) \
+                     VALUES ('rh-key', '{\"k\":1}', ?1, 'sig', NULL, 'rh-scrub', \
+                        '2026-06-01T00:00:00Z', '2026-06-02T00:00:00Z', ?2, 'row-hash', ?3)",
+                    rusqlite::params![hex::decode(hash.repeat(32)).unwrap(), replaced_by, kind],
+                )
+                .unwrap();
+            }
+        }
+        let rows = list_key_registration_history_planned(&b, "rh-key")
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].key_id, "rh-key");
+        assert_eq!(rows[0].original_content_hash, "aa".repeat(32));
+        assert_eq!(rows[0].replaced_by_hash, "r1");
+        assert_eq!(rows[0].registration_envelope, serde_json::json!({"k": 1}));
+        assert_eq!(rows[0].replacement, KeyReplacementKind::Rebind);
+        assert_eq!(rows[1].replacement, KeyReplacementKind::InvalidReplaced);
+        assert!(list_key_registration_history_planned(&b, "other")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_derived_renditions_of_an_original_are_its_own_and_its_hex_is_checked() {
+        let b = test_backend();
+        let original = [7u8; 32];
+        {
+            let conn = b.conn_handle();
+            let conn = conn.lock();
+            for (n, original) in [(1u8, original), (2u8, original), (3u8, [8u8; 32])] {
+                conn.execute(
+                    "INSERT INTO blob_renditions (rendition_sha256, original_sha256, format, \
+                        size, width, height, role, source_attestation_id, cohort_scope) \
+                     VALUES (?1, ?2, 'image/png', 10, 4, 3, 'thumbnail', 'src', 'federation')",
+                    rusqlite::params![vec![n; 32], original.to_vec()],
+                )
+                .unwrap();
+            }
+        }
+        let got = list_derived_hex_planned(&b, &hex::encode(original))
+            .await
+            .unwrap();
+        assert_eq!(
+            got.iter()
+                .map(|r| r.rendition_sha256_hex.clone())
+                .collect::<Vec<_>>(),
+            [hex::encode([1u8; 32]), hex::encode([2u8; 32])]
+        );
+        assert_eq!(got[0].format, "image/png");
+        assert!(list_derived_hex_planned(&b, &hex::encode([9u8; 32]))
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(list_derived_hex_planned(&b, "not-hex").await.is_err());
+    }
+}

@@ -1593,6 +1593,28 @@ mod group_row_witnesses {
         check_generic_row_dimension(DELEGATES_TO, "other:v1").expect("not a group plane dimension");
         check_generic_row_dimension(SCORES, "other:v1").expect("not a group plane dimension");
     }
+
+    #[test]
+    fn a_family_names_where_its_consensus_is_declared() {
+        assert_eq!(
+            consensus_source_for(GROUP_ROSTER_DIMENSION),
+            Some(ConsensusSource::Group)
+        );
+        assert_eq!(
+            consensus_source_for(MEMBERSHIP_WIDENING_DIMENSION),
+            Some(ConsensusSource::Group)
+        );
+        assert_eq!(
+            consensus_source_for(MEMBERSHIP_REMOVAL_DIMENSION),
+            Some(ConsensusSource::Group)
+        );
+        assert_eq!(
+            consensus_source_for(MEMBERSHIP_RESIGNATION_DIMENSION),
+            Some(ConsensusSource::Signer),
+            "a resignation is the leaving member's own act"
+        );
+        assert_eq!(consensus_source_for("other:v1"), None);
+    }
 }
 
 #[cfg(all(test, feature = "sqlite"))]

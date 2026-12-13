@@ -24,7 +24,7 @@
 # the content-grant and disclosure invariants, `gc7_fold_marks` and the trace
 # blob floor killed a mutant; the plans' own witnesses are the `*_witnesses`
 # modules named below.
-tests: test(/content_grants_invariants|disclosures_invariants|gc7_fold_marks|trace_blob_floor::tests|plan_witnesses|door_witnesses|verdict_witnesses|floor_witnesses|checkout_witnesses/)
+tests: test(/content_grants_invariants|disclosures_invariants|gc7_fold_marks|trace_blob_floor::tests|plan_witnesses|door_witnesses|verdict_witnesses|floor_witnesses|checkout_witnesses|file_plane_witnesses|stored_read_witnesses|purge_put_witnesses/)
 features: postgres,sqlite,server,cirisaudit
 
 src/federation/evidence_admit.rs

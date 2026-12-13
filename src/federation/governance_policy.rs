@@ -826,4 +826,104 @@ mod policy_witnesses {
         });
         assert_eq!(reason_of(missing.self_roster()), refusal::ROW_MISSING);
     }
+
+    #[test]
+    fn a_threshold_the_reader_does_not_read_is_unreadable() {
+        let t = vendored();
+        let door = DoorRule::SELF_ROSTER;
+        t.policy_of(t.row("community_invite").unwrap(), door)
+            .expect("the vendored row reads");
+        let read = |f: &dyn Fn(&mut serde_json::Value)| {
+            let t = edit_row("community_invite", |r| f(r));
+            reason_of(t.policy_of(t.row("community_invite").unwrap(), door))
+        };
+        assert_eq!(
+            read(&|r| r["enact"] = serde_json::json!({"num": 2, "den": 0})),
+            refusal::ROW_UNREADABLE,
+            "a zero denominator"
+        );
+        assert_eq!(
+            read(&|r| r["cancel"] = serde_json::json!({"num": 1, "den": 0})),
+            refusal::ROW_UNREADABLE
+        );
+        assert_eq!(
+            read(&|r| r["cancel"] = serde_json::json!("some other phrase")),
+            refusal::ROW_UNREADABLE,
+            "a phrase that is not the strict-majority one"
+        );
+        assert_eq!(
+            read(&|r| r["floor"] = serde_json::json!("some other phrase")),
+            refusal::ROW_UNREADABLE
+        );
+        assert_eq!(
+            read(&|r| r["enact"] = serde_json::json!("protocol")),
+            refusal::ROW_UNREADABLE
+        );
+        // The two phrases it does read.
+        let phrased = edit_row("community_invite", |r| {
+            r["cancel"] = serde_json::json!(CANCEL_STRICT_MAJORITY_OF_OTHERS);
+            r["cancel_over"] = serde_json::json!("others");
+            r["floor"] = serde_json::json!(FLOOR_ONE_VOTER);
+        });
+        let p = phrased
+            .policy_of(phrased.row("community_invite").unwrap(), door)
+            .expect("both phrases read");
+        assert_eq!(p.cancel, Some(Threshold::StrictMajority));
+        assert_eq!(
+            p.floor,
+            Some(Threshold::Fraction {
+                num: 0,
+                den: 1,
+                cmp: Cmp::AtLeast
+            })
+        );
+    }
+
+    #[test]
+    fn a_row_without_a_cancel_names_none_and_a_window_that_stays_open_is_read() {
+        use crate::federation::two_path::{AtWindow, CancelOver};
+        let door = DoorRule::SELF_ROSTER;
+        let t = edit_row("community_invite", |r| {
+            r["cancel"] = serde_json::Value::Null;
+            r["cancel_over"] = serde_json::json!("\u{2014}");
+            r["at_window"] = serde_json::json!("stay_open");
+        });
+        let p = t
+            .policy_of(t.row("community_invite").unwrap(), door)
+            .expect("a row with no cancel reads");
+        assert_eq!(p.cancel, None);
+        assert_eq!(p.cancel_over, CancelOver::Base);
+        assert_eq!(p.at_window, AtWindow::StayOpen);
+        let cancelled = vendored();
+        let p = cancelled
+            .policy_of(cancelled.row("community_invite").unwrap(), door)
+            .unwrap();
+        assert_eq!(p.at_window, AtWindow::Cancel);
+        assert_eq!(p.cancel_over, CancelOver::Base);
+        // A cancel the row has, over a denominator it does not name.
+        let bad = edit_row("community_invite", |r| {
+            r["cancel_over"] = serde_json::json!("neither");
+        });
+        assert_eq!(
+            reason_of(bad.policy_of(bad.row("community_invite").unwrap(), door)),
+            refusal::ROW_UNREADABLE
+        );
+        let others = edit_row("community_invite", |r| {
+            r["cancel_over"] = serde_json::json!("others");
+        });
+        assert_eq!(
+            others
+                .policy_of(others.row("community_invite").unwrap(), door)
+                .unwrap()
+                .cancel_over,
+            CancelOver::Others
+        );
+        let window = edit_row("community_invite", |r| {
+            r["at_window"] = serde_json::json!("lapsed");
+        });
+        assert_eq!(
+            reason_of(window.policy_of(window.row("community_invite").unwrap(), door)),
+            refusal::ROW_UNREADABLE
+        );
+    }
 }

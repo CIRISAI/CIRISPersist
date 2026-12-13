@@ -1428,3 +1428,330 @@ mod door_witnesses {
         );
     }
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod file_plane_witnesses {
+    //! A chunked file's chunk and manifest through the floor, over a sqlite
+    //! store.
+    use super::*;
+    use crate::federation::types::cohort_scope::CryptoTier;
+    use crate::store::test_backend::test_backend;
+    use sha2::{Digest, Sha256};
+
+    fn sha(bytes: &[u8]) -> [u8; 32] {
+        Sha256::digest(bytes).into()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_chunk_is_stored_at_its_position_and_a_different_one_there_is_refused() {
+        let b = test_backend();
+        let put = |seq: u64, bytes: &'static [u8]| {
+            put_file_chunk_planned(
+                &b,
+                "fp-stream",
+                seq,
+                bytes.to_vec(),
+                0,
+                bytes.len() as u64,
+                "federation",
+                CryptoTier::Plaintext,
+            )
+        };
+        let first = put(0, b"hello").await.expect("the first chunk");
+        assert_eq!(first, sha(b"hello"));
+        assert_eq!(
+            put(0, b"hello")
+                .await
+                .expect("the same chunk again is a repair"),
+            first
+        );
+        let second = put(1, b"world!").await.expect("the next position");
+        assert_eq!(second, sha(b"world!"));
+        assert_ne!(first, second);
+        assert!(
+            put(0, b"other").await.is_err(),
+            "a different chunk at a held position is a conflict"
+        );
+        assert_eq!(
+            b.read_stream_chunk_hashes("fp-stream").await.unwrap(),
+            [first, second]
+        );
+        assert!(b
+            .read_stream_chunk_hashes("fp-none")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_manifest_is_stored_under_its_own_content_hash() {
+        let b = test_backend();
+        let chunk = put_file_chunk_planned(
+            &b,
+            "fm-stream",
+            0,
+            b"hello".to_vec(),
+            0,
+            5,
+            "federation",
+            CryptoTier::Plaintext,
+        )
+        .await
+        .expect("a chunk");
+        let manifest = |total: u64| blobs::ChunkManifest {
+            v: blobs::CHUNK_MANIFEST_VERSION,
+            total_size: total,
+            chunks: vec![blobs::ChunkRef {
+                sha: chunk,
+                size: 5,
+                seq: None,
+                epoch: None,
+            }],
+            chunk_tier: None,
+            stream_id: None,
+        };
+        let m = manifest(5);
+        let want = blobs::prepare_manifest_row(&m, b.inline_bytes_cap())
+            .unwrap()
+            .sha256;
+        let got = put_file_manifest_planned(&b, &m, "fm-stream")
+            .await
+            .unwrap();
+        assert_eq!(got, want);
+        assert_ne!(got, [0u8; 32]);
+        assert_ne!(got, [1u8; 32]);
+        assert_ne!(got, chunk);
+        assert_eq!(
+            put_file_manifest_planned(&b, &m, "fm-stream")
+                .await
+                .unwrap(),
+            got,
+            "the same manifest again lands the same row"
+        );
+    }
+
+    fn plain() -> StorageFloor {
+        StorageFloor::resolved(CryptoTier::Plaintext)
+    }
+
+    fn associations(b: &crate::store::sqlite::SqliteBackend, sha: &[u8; 32]) -> i64 {
+        b.conn_handle()
+            .lock()
+            .query_row(
+                "SELECT count(*) FROM federation_blob_associations WHERE sha256 = ?1",
+                rusqlite::params![sha.to_vec()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plaintext_blob_is_associated_with_its_room_and_a_sealed_one_is_not() {
+        let b = test_backend();
+        let open = b"an open body".to_vec();
+        let open_sha = sha(&open);
+        store_blob_local_planned(
+            &b,
+            &open_sha,
+            super::super::BlobBody::Inline(open),
+            None,
+            "federation",
+            plain(),
+            Some("bw-author"),
+            None,
+            super::super::steward_purge::ReversedTakedowns::default(),
+        )
+        .await
+        .expect("a plaintext blob");
+        assert_eq!(associations(&b, &open_sha), 1);
+
+        let sealed = b"a sealed body".to_vec();
+        let sealed_sha = sha(&sealed);
+        store_blob_local_planned(
+            &b,
+            &sealed_sha,
+            super::super::BlobBody::Inline(sealed),
+            None,
+            "family",
+            StorageFloor::resolved(CryptoTier::InvisibleEncrypted),
+            Some("bw-author"),
+            None,
+            super::super::steward_purge::ReversedTakedowns::default(),
+        )
+        .await
+        .expect("a sealed blob");
+        assert_eq!(associations(&b, &sealed_sha), 0);
+
+        // The announce of that sealed row needs no binding at the
+        // invisible-encrypted tier and one at the community-DEK tier.
+        announce_held_blob_planned(
+            &b,
+            &sealed_sha,
+            "bw-announcer",
+            StorageFloor::resolved(CryptoTier::InvisibleEncrypted),
+        )
+        .await
+        .expect("a held sealed row announces");
+        let e = announce_held_blob_planned(
+            &b,
+            &sealed_sha,
+            "bw-announcer",
+            StorageFloor::resolved(CryptoTier::CommunityDek),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(e, BlobError::NotHeld { .. }), "{e:?}: not bound");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_blob_over_the_given_cap_is_refused_and_one_at_it_is_stored() {
+        let b = test_backend();
+        let body = vec![7u8; 16];
+        let at_cap = store_blob_local_planned_capped(
+            &b,
+            &sha(&body),
+            super::super::BlobBody::Inline(body.clone()),
+            None,
+            "federation",
+            plain(),
+            None,
+            None,
+            super::super::steward_purge::ReversedTakedowns::default(),
+            16,
+        )
+        .await;
+        assert!(at_cap.is_ok(), "{at_cap:?}");
+        let over = store_blob_local_planned_capped(
+            &b,
+            &sha(&body),
+            super::super::BlobBody::Inline(body),
+            None,
+            "federation",
+            plain(),
+            None,
+            None,
+            super::super::steward_purge::ReversedTakedowns::default(),
+            15,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(over, BlobError::InlineSizeExceeded { .. }),
+            "{over:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stream_dek_grant_counts_the_wraps_it_wrote() {
+        let b = test_backend();
+        let wrap = |who: &str| super::super::GrantWrap {
+            recipient_key_id: who.into(),
+            wrap_algorithm: "x25519_mlkem768_aes256_gcm_hkdf_sha256".into(),
+            wrapped_dek: "wrapped".into(),
+        };
+        let wraps = [wrap("gr-a"), wrap("gr-b")];
+        let wrote =
+            stream_dek_put_grants_planned(&b, "gr-stream", 0, "gr-sealer", "family", &wraps)
+                .await
+                .expect("two grants");
+        assert_eq!(wrote, 2);
+        let again =
+            stream_dek_put_grants_planned(&b, "gr-stream", 0, "gr-sealer", "family", &wraps)
+                .await
+                .expect("the same grants again");
+        assert_eq!(again, 0, "a held grant is not written twice");
+        let reserved = "ab".repeat(32);
+        assert!(
+            stream_dek_put_grants_planned(&b, &reserved, 0, "gr-sealer", "family", &wraps)
+                .await
+                .is_err(),
+            "a name shaped like a SHA-256 is reserved"
+        );
+    }
+
+    fn spec(body: &[u8], chunks: u64) -> blobs::ManifestRowSpec {
+        blobs::ManifestRowSpec {
+            sha256: sha(body),
+            body: body.to_vec(),
+            size_bytes: 5,
+            expected_chunk_count: chunks,
+            children: Vec::new(),
+            group_key_id: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_seal_names_the_chunks_it_was_built_over_and_the_cap_it_fits() {
+        let b = test_backend();
+        let body = br#"{"v":1}"#.to_vec();
+        let stale = seal_stream_planned(
+            &b,
+            "sl-stream",
+            spec(&body, 3),
+            None,
+            "federation",
+            plain(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            stale.to_string().contains("moved under the seal"),
+            "{stale}"
+        );
+
+        put_file_chunk_planned(
+            &b,
+            "sl-stream",
+            0,
+            b"hello".to_vec(),
+            0,
+            5,
+            "federation",
+            CryptoTier::Plaintext,
+        )
+        .await
+        .expect("a chunk");
+        seal_stream_planned(
+            &b,
+            "sl-stream",
+            spec(&body, 1),
+            None,
+            "federation",
+            plain(),
+            None,
+        )
+        .await
+        .expect("sealed over the one chunk it holds");
+
+        let cap = b.inline_bytes_cap();
+        let at_cap = vec![b'x'; cap];
+        let over = vec![b'x'; cap + 1];
+        let e = seal_stream_planned(
+            &b,
+            "sl-over",
+            spec(&over, 0),
+            None,
+            "federation",
+            plain(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(e, BlobError::InlineSizeExceeded { .. }), "{e:?}");
+        let e = seal_stream_planned(
+            &b,
+            "sl-at",
+            spec(&at_cap, 0),
+            None,
+            "federation",
+            plain(),
+            None,
+        )
+        .await;
+        assert!(
+            !matches!(e, Err(BlobError::InlineSizeExceeded { .. })),
+            "a body at the cap fits: {e:?}"
+        );
+    }
+}
