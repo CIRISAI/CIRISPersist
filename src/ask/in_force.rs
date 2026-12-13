@@ -27,16 +27,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ciris_verify_core::cde::Value;
 
-use super::root::{in_force, ReaderAcks, RootError};
 use super::rows::{self, RowSet};
 use super::seats::{self, AskError};
-use super::withdrawals::{withdrawals_naming, withdrawn_held};
-use crate::federation::admission::{DELEGATED_DUTY_SCOPES, SESSION_LEASE_MAX_SECS};
+use super::withdrawals::withdrawn_held;
+use crate::federation::admission::SESSION_LEASE_MAX_SECS;
 use crate::federation::edition2::emit::{family_of_dimension, DELEGATES_TO_FAMILY};
 use crate::federation::edition2::names::RowId;
 use crate::federation::session_claim::{resolve_claim, SessionClaim, SESSION_CLAIM_DIMENSION};
 use crate::federation::types::attestation_type;
 use crate::federation::FederationDirectory;
+use crate::present::k5::seat::Obj;
 use crate::present::PRow;
 
 fn text(r: &PRow, member: &str) -> Option<String> {
@@ -83,12 +83,34 @@ fn ms_instant(ms: u64) -> Option<chrono::DateTime<chrono::Utc>> {
 
 // ---------------------------------------------------------------- sessions
 
+/// The first row of `r`'s supersedes chain (the row with no `refs.target`),
+/// or the row the chain names and the set does not hold.
+fn chain_first<'a>(set: &'a RowSet, r: &'a PRow) -> Result<&'a PRow, RowId> {
+    let mut cur = r;
+    for _ in 0..=set.rows.len() {
+        match target_of(cur) {
+            None => return Ok(cur),
+            Some(t) => match set.rows.get(&t) {
+                Some(n) => cur = n,
+                None => return Err(t),
+            },
+        }
+    }
+    Ok(cur)
+}
+
 /// **THE CLAIM IN FORCE FOR A SESSION** among `occurrences`: each occurrence's
 /// own live claim rows of `(community, session)` (a self-report: author and
 /// `sub` the occurrence), a renewal replacing the claim it names, a withdrawn
 /// claim gone, a claim whose `valid_until` is at or before `now_ms` lapsed;
-/// then the earliest `claimed_at` wins, ties on the lowest key
-/// (`session_claim::resolve_claim`). `None`: nobody holds the session, and
+/// then the earliest place wins, ties on the lowest key
+/// (`session_claim::resolve_claim`). PROVISIONAL pending the Kernel's fold
+/// (the Constitution's ruling, to be written once the Kernel confirms): each
+/// row's lease (at most a day) runs from its OWN `claimed_at`, and a claim's
+/// place in the fold is the `claimed_at` of the FIRST row of its supersedes
+/// chain, so a renewal extends the lease and keeps the session's place. A
+/// reader that does not hold the chain's first row waits on it
+/// ([`AskError::Waiting`]). `None`: nobody holds the session, and
 /// nobody acts.
 ///
 /// # Errors
@@ -137,12 +159,24 @@ where
             if !lease_ok || now_ms >= until || ended(dir, r).await? {
                 continue;
             }
-            let Some(claimed_at) = ms_instant(claimed) else {
+            // The session's place in the fold is the `claimed_at` of the
+            // FIRST row of this row's supersedes chain; a reader not holding
+            // that row waits on it.
+            let first = match chain_first(&set, r) {
+                Ok(f) => f,
+                Err(lacks) => {
+                    return Err(AskError::Waiting {
+                        lacks: vec![lacks],
+                        not_presentable: Vec::new(),
+                    })
+                }
+            };
+            let Some(placed) = uint(first, "claimed_at").and_then(ms_instant) else {
                 continue;
             };
             claims.push(SessionClaim {
                 occurrence_key_id: occ.to_owned(),
-                claimed_at,
+                claimed_at: placed,
             });
         }
     }
@@ -283,174 +317,53 @@ where
     Ok(out)
 }
 
-// ------------------------------------------------------- duty conferrals
+// ------------------------------------------------------------ duty seats
 
-/// A duty conferral in force.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DutyInForce {
-    /// The conferral's row.
-    pub row: RowId,
-    /// The duties it confers.
-    pub duties: Vec<String>,
-    /// The term's end, ms, where stated.
-    pub valid_until_ms: Option<u64>,
-    /// The accord holders (at the head the row names) whose voice is on the
-    /// row.
-    pub holders_voiced: usize,
-    /// The accord holders at that head.
-    pub holders: usize,
-}
+/// The scopes of a community's duty seat (CC 2.7.5: "one seat with four
+/// scopes"), the duties a conferral names.
+pub const DUTY_SCOPES: [&str; 4] = ["moderate", "review", "slash", "takedown"];
 
-/// Is `voiced` of `holders` a strict majority (CC 4.2.1)?
-#[must_use]
-pub fn is_strict_majority(voiced: usize, holders: usize) -> bool {
-    holders > 0 && voiced * 2 > holders
-}
-
-/// The distinct holders among `r`'s proven voices, not counting `except`.
-fn holders_voicing(r: &PRow, holders: &BTreeSet<String>, except: &str) -> usize {
-    r.voices
-        .iter()
-        .map(|v| v.iss.as_str())
-        .filter(|i| *i != except && holders.contains(*i))
-        .collect::<BTreeSet<&str>>()
-        .len()
-}
-
-/// The accord holders at the bundle `head`, read as a node anchored at it,
-/// when `head` is that reading's bundle.
-async fn holders_at<D>(dir: &D, head: &RowId) -> Result<Option<BTreeSet<String>>, RootError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let reader = ReaderAcks {
-        anchor: Some(*head),
-        thumbs: None,
-        acks: Vec::new(),
-        after: None,
-    };
-    let at = in_force(dir, Some(&reader), None).await?;
-    Ok((at.bundle == Some(*head)).then_some(at.holders))
-}
-
-/// **THE DUTY CONFERRALS IN FORCE FOR A KEY** at `now_ms`: the counted
-/// `delegates_to` rows about `key` (no author; family `self:delegates_to`,
-/// `sub` the key) placed at `federation`, stating duties that are each one of
-/// `DELEGATED_DUTY_SCOPES`, naming in `refs.head` a bundle of the accord in
-/// force for `reader`, voiced by a strict majority of the holders AT THAT
-/// BUNDLE (CC 2.4.1.1 counts at the head the row names; distinct holders; a
-/// voice of a key that is no holder counts for nothing) and by the key itself
-/// (a duty seats only with the delegate's own statement, CC 2.7.5), not
-/// replaced by a counted `supersedes` of the same count, inside the stated
-/// term. A conferral is ended by a counted withdrawal: a strict majority of
-/// the holders OTHER than the key voice a `withdraws` naming it (CC 2.7.5);
-/// one holder's, or a non-holder's, ends nothing. A conferral placed at a
-/// room is counted at that room's roster, which this read does not do: it is
-/// not listed.
+/// **THE DUTY HOLDERS IN FORCE OVER A COMMUNITY** (CC 2.7.5, CC 4.5.4): for
+/// each of [`DUTY_SCOPES`], the keys that hold it over the community `room`
+/// (its group id), as the crate's seat law reads the room's concluded rows
+/// (`seat::Seats::holders`): the founding record's `duty_holders`, each seat
+/// a holder conferred by a strict majority of the duty holders (or by the
+/// lone holder, with the new holder's own statement), each seat withdrawn by
+/// a strict majority of the others, the holder concerned not counted, and a
+/// seat ended with its holder's stay on the roster. Persist counts nothing
+/// here.
 ///
 /// # Errors
-/// [`RootError`] for a failed read or an accord that cannot be read.
-pub async fn duty_conferrals_to<D>(
+/// [`AskError`]: the room is not held ([`AskError::NoRoom`]), its set is
+/// incomplete ([`AskError::Waiting`]), or a read failed.
+pub async fn duty_holders<D>(
     dir: &D,
-    reader: Option<&ReaderAcks>,
-    key: &str,
-    now_ms: u64,
-) -> Result<Vec<DutyInForce>, RootError>
+    room: &str,
+) -> Result<BTreeMap<String, BTreeSet<String>>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let gather = |e: rows::Error| RootError::Gather(Box::new(e));
-    let ids = rows::rows_about_in_family(dir, DELEGATES_TO_FAMILY, key)
-        .await
-        .map_err(gather)?;
-    let set = RowSet::gather(dir, &ids).await.map_err(gather)?;
-    let counted: Vec<&PRow> = set
-        .rows
-        .values()
-        .filter(|r| {
-            r.author.is_none()
-                && r.row_type == attestation_type::DELEGATES_TO
-                && r.family == DELEGATES_TO_FAMILY
-                && r.sub == key
-                && text(r, "cohort_scope").as_deref() == Some("federation")
-        })
-        .collect();
-    if counted.is_empty() {
-        return Ok(Vec::new());
-    }
-    let accord = in_force(dir, reader, None).await?;
-    let mut at_head: BTreeMap<RowId, Option<BTreeSet<String>>> = BTreeMap::new();
-    let mut out = Vec::new();
-    for r in counted {
-        let Some(head) = r.refs.iter().find(|n| n.role == "head").map(|n| n.row) else {
-            continue;
-        };
-        if !accord.heads.contains(&head) {
-            continue;
-        }
-        if let std::collections::btree_map::Entry::Vacant(v) = at_head.entry(head) {
-            v.insert(holders_at(dir, &head).await?);
-        }
-        let Some(Some(holders)) = at_head.get(&head) else {
-            continue;
-        };
-        let scope = scope_of(r);
-        let until = uint(r, "delegation_valid_until");
-        if scope.is_empty()
-            || !scope
-                .iter()
-                .all(|d| DELEGATED_DUTY_SCOPES.contains(&d.as_str()))
-            || until.is_some_and(|u| now_ms >= u)
-            || uint(r, "delegation_valid_from").is_some_and(|f| now_ms < f)
-            || !r.voices.iter().any(|v| v.iss == key)
-        {
-            continue;
-        }
-        let voiced = holders_voicing(r, holders, "");
-        if !is_strict_majority(voiced, holders.len()) {
-            continue;
-        }
-        // A counted `supersedes` of the same count replaces it.
-        let replaced = set.rows.values().any(|s| {
-            s.row_type == attestation_type::SUPERSEDES
-                && s.author.is_none()
-                && s.sub == key
-                && target_of(s) == Some(r.id)
-                && is_strict_majority(holders_voicing(s, holders, ""), holders.len())
-        });
-        if replaced || duty_ended(dir, r, holders, key).await.map_err(gather)? {
-            continue;
-        }
-        out.push(DutyInForce {
-            row: r.id,
-            duties: scope,
-            valid_until_ms: until,
-            holders_voiced: voiced,
-            holders: holders.len(),
-        });
-    }
-    Ok(out)
+    let gid = seats::group_id32(room).ok_or(AskError::NoRoom)?;
+    let cr = seats::concluded_room(dir, &gid).await?;
+    let obj: Obj<RowId, String> = Obj::Row(cr.room());
+    Ok(cr.read(|st, _| {
+        DUTY_SCOPES
+            .iter()
+            .map(|d| ((*d).to_owned(), st.holders(d, &obj, None)))
+            .collect()
+    }))
 }
 
-/// Is the counted conferral `r` ended: a held withdrawal naming it that a
-/// strict majority of the holders other than `key` voice.
-async fn duty_ended<D>(
-    dir: &D,
-    r: &PRow,
-    holders: &BTreeSet<String>,
-    key: &str,
-) -> Result<bool, rows::Error>
+/// Does `key` hold `duty` over the community `room`? ([`duty_holders`].)
+///
+/// # Errors
+/// As [`duty_holders`].
+pub async fn holds_duty<D>(dir: &D, room: &str, key: &str, duty: &str) -> Result<bool, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let others = holders.iter().filter(|h| h.as_str() != key).count();
-    for w in withdrawals_naming(dir, &r.id).await? {
-        if w.sub == r.sub
-            && w.family == r.family
-            && is_strict_majority(holders_voicing(&w, holders, key), others)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(duty_holders(dir, room)
+        .await?
+        .get(duty)
+        .is_some_and(|h| h.contains(key)))
 }

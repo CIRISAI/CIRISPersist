@@ -5092,8 +5092,9 @@ pub struct SessionClaimFacts<'a> {
     pub community_id: &'a str,
     /// The session (`session_id`).
     pub session_id: &'a str,
-    /// `claimed_at`, POSIX ms: the instant the claim is keyed by. A renewal
-    /// keeps the first claim's instant.
+    /// `claimed_at`, POSIX ms: this row's own instant. Its lease runs from
+    /// here; the session's place in the fold is the `claimed_at` of the first
+    /// row of the supersedes chain (provisional pending the Kernel's fold).
     pub claimed_at_ms: u64,
     /// `valid_until`, POSIX ms: the lease's end, after `claimed_at` and at
     /// most [`SESSION_LEASE_MAX_MS`] past it.
@@ -5130,8 +5131,11 @@ pub struct SessionClaimFacts<'a> {
 ///
 /// WAY BACK. A renewal is a `supersedes` ([`SessionClaimFacts::replaces`]);
 /// an end is [`claim_withdraw`], by the author or the subject (the same key).
-/// Which occurrence handles a session is the earliest live `claimed_at`, ties
-/// on the lowest key (`federation::session_claim::resolve_claim`).
+/// Which occurrence handles a session is the earliest place, ties on the
+/// lowest key (`federation::session_claim::resolve_claim`); a claim's place is
+/// the `claimed_at` of the first row of its supersedes chain, and each row's
+/// lease runs from its own `claimed_at` (provisional pending the Kernel's
+/// fold; `ask::in_force::session_holder`).
 ///
 /// # Errors
 /// `InvalidArgument` for an empty `session_id`, a `community_id` that is no
@@ -5323,66 +5327,68 @@ fn delegation_scope_check(what: &str, scope: &[&str]) -> Result<(), Error> {
 /// What a duty conferral states (the input of [`duty_conferral`]).
 #[derive(Clone, Copy, Debug)]
 pub struct DutyConferral<'a> {
-    /// The key the duty is conferred on (the row's `sub`).
+    /// The key the duty seat is conferred on (the row's `sub`).
     pub delegate: &'a str,
-    /// The duties conferred: a set of at least one, each one of
-    /// `federation::admission::DELEGATED_DUTY_SCOPES`.
-    pub duties: &'a [&'a str],
-    /// `delegation_valid_until`, POSIX ms: the term's end, after
+    /// The duty: one of `moderate`, `review`, `slash`, `takedown` (CC 2.7.5).
+    /// One duty to a row: the crate's seat view reads one scope token a row.
+    pub duty: &'a str,
+    /// `delegation_valid_until`, POSIX ms: the seat's own stated end, after
     /// `asserted_at`. `None` states none.
     pub valid_until_ms: Option<u64>,
-    /// Where the conferral is placed: the signing group's own scope.
-    pub at: BindingScope<'a>,
-    /// The version of the signing group the voices are counted at
-    /// (`refs.head`): the accord's bundle in force at `federation`, a room's
-    /// roster version otherwise.
+    /// The community the seat is over (`community_id`): its group id.
+    pub room: &'a str,
+    /// The roster head the duty holders are counted at (`refs.head`): a head
+    /// of the room (`ask::seats::roster_heads`).
     pub head: &'a Digest32,
     /// `asserted_at`, POSIX ms.
     pub asserted_at_ms: u64,
 }
 
-/// **A DUTY CONFERRAL** (v62.10.0; CC 4.5.5, CC 3.1.9): a group's delegation
-/// of a duty (`moderate`, `takedown`, `review`, `slash`, and the others of
-/// `DELEGATED_DUTY_SCOPES`) to a key, as `self:delegates_to` (row type
-/// `delegates_to`, `dimension` `self:delegates_to:v1`), `sub` the delegate.
+/// **A DUTY SEAT CONFERRAL** (v62.10.0; CC 2.7.5, CC 4.5.4 line (iv), CC
+/// 3.1.3, CC 4.4.3.34): a community's duty holders confer a duty (`moderate`,
+/// `review`, `slash` or `takedown`) on a key, as the `delegates_to` row of
+/// family `self:delegates_to` placed at the community (`cohort_scope`
+/// `community`, `community_id` the room), `sub` the new holder. It is not a
+/// root grant: the accord confers no duty, and no federation-wide duty seat
+/// exists (`trust:{job}` labels are not a `self:` family, CC 3.1.3).
 ///
-/// WHO SIGNS. A group, so a COUNTED row (`act=group`: count `cosigned_act`
-/// at the signer group; authorship `counted`): no `author`. Each statement is
-/// one holder's voice over the one payload, counted at the group's rule at
-/// `head`. This draft is the voice of `pen`; the others are [`further_voice`]
-/// drafts. A voice that is no holder of the group at `head` concludes
-/// nothing. It is NOT a `trust:confers` grant ([`pipeline_grant`]: that
-/// family's scope is a build pipeline's and refuses a duty) and NOT a
-/// `duty:{kind}` row (an obligation attached to a permission).
+/// WHO SIGNS. The room's duty holders, so a COUNTED row (no `author`; each
+/// statement is one holder's voice over this one payload, counted at the
+/// roster `head`): a strict majority of the duty holders, or the lone holder
+/// alone; where two or more hold the duty, a lone holder's voice concludes
+/// nothing (`duty_conferral_counted_required`). The NEW holder's own
+/// statement over the same payload is its acceptance ([`further_voice`]
+/// signed by the delegate): no one holds a duty they did not accept. This
+/// draft is the voice of `pen`, a holder; the others are [`further_voice`]
+/// drafts. The delegate must be on the room's roster for the seat to stand.
 ///
-/// Members: `dimension`, `asserted_at`, `scope` (the duties, a set),
-/// `cohort_scope` (and its id member), `refs.head`, and where stated
-/// `delegation_valid_until`. No re-delegation member is written: the family
-/// states none, so the delegate holds the duty and may not pass it on.
+/// Members: `dimension`, `asserted_at`, `scope` (the one duty), `cohort_scope`
+/// and `community_id`, `refs.head`, and where stated `delegation_valid_until`.
 ///
-/// WAY BACK. [`claim_withdraw`] on the conferral, counted as the conferral
-/// was.
+/// WAY BACK. [`counted_withdraw`] on the conferral: a strict majority of the
+/// other duty holders, the holder concerned not counted, neither of two
+/// holders taking fewer than two voices. Who holds a duty is read by
+/// `ask::in_force::duty_holders`.
 ///
 /// # Errors
-/// [`DELEGATION_SCOPE_OUT_OF_ROLE`] for a duty outside the substrate's
-/// delegable set; `InvalidArgument` for no delegate, an empty or repeated
-/// duty set, or a term that does not end after `asserted_at`;
-/// `edition2_payload_invalid` when persist's payload check refuses it.
+/// [`DELEGATION_SCOPE_OUT_OF_ROLE`] for a duty outside the four;
+/// `InvalidArgument` for no delegate, a `room` that is no group id, or a term
+/// that does not end after `asserted_at`; `edition2_payload_invalid` when
+/// persist's payload check refuses it.
 pub fn duty_conferral(pen: &Pen, d: &DutyConferral<'_>) -> Result<Draft, Error> {
     let bad = |m: &str| Error::InvalidArgument(format!("duty_conferral: {m}"));
     if d.delegate.is_empty() {
         return Err(bad("a conferral names the key it confers on"));
     }
-    if let Some(x) = d
-        .duties
-        .iter()
-        .find(|x| !crate::federation::admission::DELEGATED_DUTY_SCOPES.contains(x))
-    {
+    if !crate::ask::in_force::DUTY_SCOPES.contains(&d.duty) {
         return Err(Error::InvalidArgument(format!(
-            "duty_conferral: {DELEGATION_SCOPE_OUT_OF_ROLE}: {x:?} is no delegable duty \
-             ({:?})",
-            crate::federation::admission::DELEGATED_DUTY_SCOPES
+            "duty_conferral: {DELEGATION_SCOPE_OUT_OF_ROLE}: {:?} is no duty of a community seat ({:?})",
+            d.duty,
+            crate::ask::in_force::DUTY_SCOPES
         )));
+    }
+    if !crate::federation::edition2::group_id::is_group_ref(d.room) {
+        return Err(bad("`room` is the community's group id"));
     }
     if d.valid_until_ms.is_some_and(|u| u <= d.asserted_at_ms) {
         return Err(bad("`delegation_valid_until` is after `asserted_at`"));
@@ -5393,15 +5399,12 @@ pub fn duty_conferral(pen: &Pen, d: &DutyConferral<'_>) -> Result<Draft, Error> 
             t(crate::federation::self_at_login::DIMENSION_DELEGATES_TO),
         ),
         (t("asserted_at"), Value::Uint(d.asserted_at_ms)),
-        (t("scope"), text_set("scope", d.duties)?),
+        (t("scope"), text_set("scope", &[d.duty])?),
+        (t("cohort_scope"), t("community")),
+        (t("community_id"), t(d.room)),
     ];
     if let Some(u) = d.valid_until_ms {
         m.push((t("delegation_valid_until"), Value::Uint(u)));
-    }
-    let (cohort, id) = d.at.members();
-    m.push((t("cohort_scope"), t(cohort)));
-    if let Some((member, v)) = id {
-        m.push((t(member), t(v)));
     }
     m.push((
         t("refs"),

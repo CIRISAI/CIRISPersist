@@ -1,31 +1,26 @@
-//! v62.10.0 — the duty-conferral read over REAL accord holders (the
-//! `test-anchor` fixture genesis: three holders whose keys the test holds).
-//! A conferral stands only when a strict majority of the holders at the head
-//! it names, and the delegate itself, have voiced it; a withdrawal ends it
-//! only when a strict majority of the holders other than the delegate voice
-//! that. On sqlite, and on postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
-#![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
+//! v62.10.0 (CC 2.7.5, CC 4.5.4) — a community's duty seat: conferred by a
+//! strict majority of the duty holders (or the lone holder) with the new
+//! holder's own statement, withdrawn by a strict majority of the others, and
+//! read as the crate's seat law reads it (`ask::in_force::duty_holders`).
+//! Real holders: ordinary persons who found the room. On sqlite, and on
+//! postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::in_force::{duty_conferrals_to, DutyInForce};
+use ciris_persist::ask::in_force::{duty_holders, holds_duty};
 use ciris_persist::ask::produce::{
-    counted_withdraw, duty_conferral, further_voice, BindingScope, DutyConferral, Pen,
+    counted_withdraw, duty_conferral, found_room, further_voice, DutyConferral, Founder, Founding,
+    GroupKind, Pen, DELEGATION_SCOPE_OUT_OF_ROLE,
 };
-use ciris_persist::ask::root::RootError;
-use ciris_persist::ask::rows::decode_statement;
-use ciris_persist::federation::edition2::emit::{
-    draft_row, sorted_map, Draft, DELEGATES_TO_FAMILY,
-};
-use ciris_persist::federation::edition2::fixture_genesis::{identity_ref_of, kid_of, test_key};
+use ciris_persist::ask::seats::{group_id32, roster_heads};
+use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
-use ciris_persist::federation::edition2::produce::signer_identity;
-use ciris_persist::federation::FederationDirectory;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
-use ciris_verify_core::cde::Value;
 use ed25519_dalek::SigningKey;
 use std::sync::Arc;
 
@@ -37,241 +32,250 @@ macro_rules! must {
     };
 }
 
-fn signer(seed: u8) -> Arc<LocalSigner> {
-    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "server-writes-duty").unwrap();
-    Arc::new(LocalSigner::from_parts(
-        SigningKey::from_bytes(&[seed; 32]),
-        format!("server-writes-duty-{seed}"),
+fn fresh() -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b
+}
+
+struct Person {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+}
+
+async fn person(dsn: &str) -> Person {
+    let seed = fresh();
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "server-writes-duty").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&seed),
+        format!("server-writes-duty-{}", hex::encode(&seed[..4])),
         Some(Arc::new(mldsa)),
         Some("server-writes-duty".into()),
-    ))
-}
-
-fn holder_pen(seed: u8) -> Pen {
-    Pen {
-        kid: kid_of(seed),
-        iss: identity_ref_of(seed),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+    let key = composite_public_key(&signer).await.expect("key");
+    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Person {
+        engine,
+        pen: Pen { kid, iss },
+        record,
     }
-}
-
-fn holder_sign(seed: u8, d: &Draft) -> Vec<u8> {
-    d.assemble(test_key(seed).sign(&d.sig_structure).expect("holder signs"))
 }
 
 fn now_ms() -> u64 {
     u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap()
 }
 
-async fn put(e: &Engine, st: &[u8]) -> bool {
-    match e.put_edition2_statement(st, None).await {
-        Ok(_) => true,
-        Err(err) => {
-            println!("door: {err}");
-            false
-        }
+async fn sign(p: &Person, d: &Draft) -> Vec<u8> {
+    p.engine.sign_draft(d).await.expect("sign draft")
+}
+
+async fn put(e: &Engine, st: &[u8], what: &str) {
+    if let Err(err) = e.put_edition2_statement(st, None).await {
+        panic!("panicked-detail: the door refused {what}: {err}");
     }
 }
 
-async fn read(
-    dir: &dyn FederationDirectory,
-    key: &str,
-    t: u64,
-) -> Result<Vec<DutyInForce>, RootError> {
-    duty_conferrals_to(dir, None, key, t).await
+/// A community founded by every person in `ps` (all sign), the people at
+/// `holders` holding `moderate`. Returns the group id and the roster head.
+async fn room(ps: &[&Person], holders: &[usize]) -> (String, [u8; 32]) {
+    let e = &ps[0].engine;
+    for p in ps {
+        put(e, &p.record, "a key record").await;
+    }
+    let founders: Vec<Founder> = ps
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: None,
+        })
+        .collect();
+    let hs: Vec<&str> = holders.iter().map(|&i| ps[i].pen.iss.as_str()).collect();
+    let duties: [(&str, &[&str]); 1] = [("moderate", &hs)];
+    let founded = found_room(
+        &ps[0].pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "moderated",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &fresh(),
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found");
+    let first = sign(ps[0], &founded.draft).await;
+    put(e, &first, "the founding record").await;
+    for p in &ps[1..] {
+        let v = sign(p, &further_voice(&first, &p.pen).unwrap()).await;
+        put(e, &v, "a founder's voice").await;
+    }
+    let gid = group_id32(&founded.group).expect("group id");
+    let dir = e.federation_directory();
+    let heads = roster_heads(dir.as_ref(), &gid).await.expect("heads").heads;
+    must!(heads.len() == 1, "one roster head: {heads:?}");
+    (founded.group, heads[0].0)
+}
+
+async fn holds(e: &Engine, room: &str, who: &Person) -> bool {
+    let dir = e.federation_directory();
+    holds_duty(dir.as_ref(), room, &who.pen.iss, "moderate")
+        .await
+        .expect("duty read")
+}
+
+fn conferral(
+    by: &Person,
+    to: &Person,
+    room: &str,
+    head: &[u8; 32],
+    duty: &str,
+    at: u64,
+) -> Result<Draft, String> {
+    duty_conferral(
+        &by.pen,
+        &DutyConferral {
+            delegate: &to.pen.iss,
+            duty,
+            valid_until_ms: None,
+            room,
+            head,
+            asserted_at_ms: at,
+        },
+    )
+    .map_err(|e| e.to_string())
 }
 
 async fn run(dsn: &str) {
-    std::env::set_var("CIRIS_TESTING_MODE", "true");
-    ciris_persist::federation::edition2::genesis::add_test_attestation_root(
-        ciris_persist::federation::edition2::fixture_genesis::mock_attestation_root_der(),
-    );
-    let node = Engine::with_signer_test_genesis(signer(0xD2), dsn)
-        .await
-        .expect("node");
-    let key = node.local_derived_key_id().await.expect("node key");
-    node.register_self_federation_key("node", None, None)
-        .await
-        .expect("the node's key record");
-    let (kid, iss) = signer_identity(&signer(0xD2)).await.expect("identity");
-    let npen = Pen { kid, iss };
-    must!(
-        npen.iss == key,
-        "the node's identity is its key: {} / {key}",
-        npen.iss
-    );
-    let dir = node.federation_directory();
-    let bundle = ciris_persist::ask::root::in_force(dir.as_ref(), None, None)
-        .await
-        .expect("genesis in force")
-        .bundle
-        .expect("one bundle")
-        .0;
+    let a = person(dsn).await;
+    let b = person(dsn).await;
+    let k = person(dsn).await;
+    let l = person(dsn).await;
+    let e = &a.engine;
+    let dir = e.federation_directory();
+    let (room_id, head) = room(&[&a, &b, &k, &l], &[0, 1]).await;
     let at = now_ms();
-    let conf = |duties: &'static [&'static str], head: &[u8; 32], at: u64| {
-        duty_conferral(
-            &holder_pen(1),
-            &DutyConferral {
-                delegate: &key,
-                duties,
-                valid_until_ms: Some(at + 3_600_000),
-                at: BindingScope::Federation,
-                head,
-                asserted_at_ms: at,
-            },
-        )
-        .expect("conferral draft")
-    };
-    let delegate_voice = |st: Vec<u8>| {
-        let node = &node;
-        let npen = &npen;
-        async move {
-            node.sign_draft(&further_voice(&st, npen).expect("voice"))
-                .await
-                .expect("node signs")
-        }
-    };
 
-    // 1. One holder alone: not a majority.
-    let d1 = conf(&["slash", "moderate"], &bundle, at);
-    let g1 = holder_sign(1, &d1);
-    must!(put(&node, &g1).await, "the door takes holder 1's voice");
+    // 0. The founding record seats its two holders, equals; nobody else.
     must!(
-        read(dir.as_ref(), &key, at + 1).await.unwrap().is_empty(),
-        "one of three holders is no conferral"
+        holds(e, &room_id, &a).await && holds(e, &room_id, &b).await,
+        "founders hold"
+    );
+    must!(!holds(e, &room_id, &k).await, "a member who holds no duty");
+    let all = duty_holders(dir.as_ref(), &room_id).await.unwrap();
+    must!(
+        all["moderate"].len() == 2 && all["slash"].is_empty(),
+        "{all:?}"
     );
 
-    // 2. Two holders, no voice of the delegate: a duty seats only with the
-    //    delegate's own statement.
-    let g2 = holder_sign(2, &further_voice(&g1, &holder_pen(2)).unwrap());
-    must!(put(&node, &g2).await, "holder 2's voice");
-    must!(
-        read(dir.as_ref(), &key, at + 1).await.unwrap().is_empty(),
-        "a majority of holders without the delegate's own voice is not in force"
-    );
-
-    // 3. The delegate voices it: in force, counted 2 of 3.
-    let dv = delegate_voice(g1.clone()).await;
-    must!(put(&node, &dv).await, "the delegate's voice");
-    let live = read(dir.as_ref(), &key, at + 1).await.unwrap();
-    must!(live.len() == 1, "in force: {live:?}");
-    must!(
-        live[0].holders_voiced == 2 && live[0].holders == 3,
-        "counted 2 of 3: {live:?}"
-    );
-    must!(
-        live[0].duties.contains(&"slash".to_owned()),
-        "its duties are read"
-    );
-    must!(
-        read(dir.as_ref(), &key, at + 3_600_000)
-            .await
-            .unwrap()
-            .is_empty(),
-        "the term ended"
-    );
-
-    // 4. A non-holder voice counts for nothing: holder 1 and the delegate
-    //    alone on a second conferral are 1 of 3.
-    let d4 = conf(&["review"], &bundle, at + 10);
-    let h4 = holder_sign(1, &d4);
-    must!(put(&node, &h4).await, "second conferral, holder 1");
-    let v4 = delegate_voice(h4.clone()).await;
-    must!(put(&node, &v4).await, "second conferral, delegate");
-    must!(
-        read(dir.as_ref(), &key, at + 11).await.unwrap().len() == 1,
-        "the delegate's voice is no holder's: only the first conferral stands"
-    );
-
-    // 5. A row that states a scope outside the duties, voiced by all three
-    //    holders and the delegate, is no duty conferral.
-    let Value::Map(m) = decode_statement(&g1).unwrap().payload else {
-        panic!("map")
-    };
-    let m: Vec<(Value, Value)> = m
-        .into_iter()
-        .map(|(k, v)| {
-            if k.as_text() == Some("scope") {
-                (k, Value::Array(vec![Value::Text("infra:attest".into())]))
-            } else if k.as_text() == Some("asserted_at") {
-                (k, Value::Uint(at + 20))
-            } else {
-                (k, v)
-            }
-        })
-        .collect();
-    let d5 = draft_row(
-        &holder_pen(1).kid,
-        &holder_pen(1).iss,
-        &key,
-        "delegates_to",
-        DELEGATES_TO_FAMILY,
-        &sorted_map(m),
-    )
-    .expect("draft");
-    let f1 = holder_sign(1, &d5);
-    let f2 = holder_sign(2, &further_voice(&f1, &holder_pen(2)).unwrap());
-    let f3 = holder_sign(3, &further_voice(&f1, &holder_pen(3)).unwrap());
-    let fd = delegate_voice(f1.clone()).await;
-    for st in [&f1, &f2, &f3, &fd] {
-        let _ = put(&node, st).await;
+    // 1. The producer refuses what the seat does not carry.
+    for bad in ["consent_revocation", "license", "grant", "infra:attest", ""] {
+        let err = conferral(&a, &k, &room_id, &head, bad, at).unwrap_err();
+        must!(err.contains(DELEGATION_SCOPE_OUT_OF_ROLE), "{bad:?}: {err}");
     }
     must!(
-        read(dir.as_ref(), &key, at + 21).await.unwrap().len() == 1,
-        "a scope outside the delegable duties is not read as a duty"
+        conferral(&a, &k, "not-a-room", &head, "moderate", at).is_err(),
+        "a room that is no group id"
     );
 
-    // 6. A head that is not the accord's: voiced by holders and the
-    //    delegate, counted at nothing.
-    let bogus = [0x77u8; 32];
-    let d6 = conf(&["takedown"], &bogus, at + 30);
-    let k1 = holder_sign(1, &d6);
-    let k2 = holder_sign(2, &further_voice(&k1, &holder_pen(2)).unwrap());
-    let kd = delegate_voice(k1.clone()).await;
-    for st in [&k1, &k2, &kd] {
-        let _ = put(&node, st).await;
-    }
+    // 2. Two holders confer; without the new holder's own statement nobody
+    //    holds a duty they did not accept.
+    let d = conferral(&a, &k, &room_id, &head, "moderate", at).expect("draft");
+    let st = sign(&a, &d).await;
+    put(e, &st, "holder A's voice").await;
     must!(
-        read(dir.as_ref(), &key, at + 31).await.unwrap().len() == 1,
-        "a conferral naming a head that is not the accord's is not counted"
+        !holds(e, &room_id, &k).await,
+        "one of two holders confers nothing"
+    );
+    let vb = sign(&b, &further_voice(&st, &b.pen).unwrap()).await;
+    put(e, &vb, "holder B's voice").await;
+    must!(
+        !holds(e, &room_id, &k).await,
+        "a majority of holders without the delegate's own statement seats no one"
+    );
+    let vk = sign(&k, &further_voice(&st, &k.pen).unwrap()).await;
+    put(e, &vk, "the delegate's acceptance").await;
+    must!(
+        holds(e, &room_id, &k).await,
+        "conferred by both holders, accepted: K holds moderate"
     );
 
-    // 7. The way back is counted: holder 1's withdrawal alone ends nothing;
-    //    the delegate's voice on it counts for nothing; holder 2's makes a
-    //    majority of the other holders and ends the conferral.
-    let w = counted_withdraw(&holder_pen(1), &g1, Some(&bundle), at + 40).expect("withdraw");
-    let w1 = holder_sign(1, &w);
-    must!(put(&node, &w1).await, "holder 1's withdrawal lands");
+    // 3. A lone holder's conferral while two hold concludes nothing.
+    let d2 = conferral(&a, &l, &room_id, &head, "moderate", at + 1).expect("draft");
+    let st2 = sign(&a, &d2).await;
+    put(e, &st2, "A alone").await;
+    let vl = sign(&l, &further_voice(&st2, &l.pen).unwrap()).await;
+    put(e, &vl, "L's acceptance").await;
     must!(
-        read(dir.as_ref(), &key, at + 41).await.unwrap().len() == 1,
+        !holds(e, &room_id, &l).await,
+        "one holder's conferral, accepted, while two or more hold: no seat"
+    );
+
+    // 4. The way back is counted over the others: A alone does not withdraw
+    //    K's seat; K's own voice on it counts for nothing; B's makes the
+    //    strict majority of the other holders and ends it.
+    let w = counted_withdraw(&a.pen, &st, Some(&head), at + 10).expect("withdraw draft");
+    let wa = sign(&a, &w).await;
+    put(e, &wa, "A's withdrawal").await;
+    must!(
+        holds(e, &room_id, &k).await,
         "one holder's withdrawal ends nothing"
     );
-    let wd = delegate_voice(w1.clone()).await;
-    let _ = put(&node, &wd).await;
+    let wk = sign(&k, &further_voice(&wa, &k.pen).unwrap()).await;
+    put(e, &wk, "the delegate's voice on the withdrawal").await;
     must!(
-        read(dir.as_ref(), &key, at + 41).await.unwrap().len() == 1,
-        "the delegate's voice on a withdrawal is no holder's"
+        holds(e, &room_id, &k).await,
+        "the concerned holder's voice is not counted"
     );
-    let w2 = holder_sign(2, &further_voice(&w1, &holder_pen(2)).unwrap());
-    must!(put(&node, &w2).await, "holder 2's voice on the withdrawal");
-    let after = read(dir.as_ref(), &key, at + 41).await.unwrap();
+    let wb = sign(&b, &further_voice(&wa, &b.pen).unwrap()).await;
+    put(e, &wb, "B's voice on the withdrawal").await;
     must!(
-        after.is_empty()
-            || after
-                .iter()
-                .all(|r| r.row != RowId::of_statement(&g1).unwrap()),
-        "a majority of the other holders ended the first conferral: {after:?}"
+        !holds(e, &room_id, &k).await,
+        "a strict majority of the others withdrew the seat"
+    );
+    must!(
+        RowId::of_statement(&wa).is_some(),
+        "the withdrawal is a row"
+    );
+
+    // 5. A room of one duty holder: the lone holder confers alone, with the
+    //    new holder's acceptance.
+    let (solo, solo_head) = room(&[&a, &l], &[0]).await;
+    must!(
+        holds(e, &solo, &a).await && !holds(e, &solo, &l).await,
+        "the lone holder"
+    );
+    let d3 = conferral(&a, &l, &solo, &solo_head, "moderate", at + 20).expect("draft");
+    let s3 = sign(&a, &d3).await;
+    put(e, &s3, "the lone holder's conferral").await;
+    must!(!holds(e, &solo, &l).await, "no acceptance, no seat");
+    let v3 = sign(&l, &further_voice(&s3, &l.pen).unwrap()).await;
+    put(e, &v3, "the new holder's acceptance").await;
+    must!(
+        holds(e, &solo, &l).await,
+        "the lone holder confers alone with the acceptance"
     );
 }
 
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
-async fn sqlite_a_duty_conferral_is_counted_over_real_holders() {
+async fn sqlite_a_duty_seat_is_conferred_and_withdrawn_by_the_holders() {
     run("sqlite::memory:").await;
 }
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
-async fn postgres_a_duty_conferral_is_counted_over_real_holders() {
+async fn postgres_a_duty_seat_is_conferred_and_withdrawn_by_the_holders() {
     let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
         eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;

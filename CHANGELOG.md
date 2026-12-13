@@ -31,13 +31,16 @@ with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
   client key's voice is
   `further_voice`. The family has no member for a re-delegation budget, so a
   grant is a leaf. The revocation is `claim_withdraw`.
-- **`ask::produce::duty_conferral`** drafts a group's conferral of a duty
-  (`moderate`, `takedown`, `review`, `slash`, ...) as a counted
-  `self:delegates_to` row (`act=group`: no `author`, `refs.head` the group's
-  version, one `further_voice` per holder). It is not a `trust:confers` grant
-  (that family's scope is a build pipeline's) and not a `duty:{kind}` row.
-  Duties outside `DELEGATED_DUTY_SCOPES` are refused
-  (`DELEGATION_SCOPE_OUT_OF_ROLE`).
+- **`ask::produce::duty_conferral`** drafts a community's conferral of a duty
+  seat (CC 2.7.5, CC 4.5.4 line (iv)): `moderate`, `review`, `slash` or
+  `takedown`, one duty to a row, as the counted `self:delegates_to` row placed
+  at the community (`cohort_scope` `community`, `community_id` the room,
+  `refs.head` a roster head). A strict majority of the duty holders voices it
+  (or the lone holder alone), and the new holder's own statement over the
+  same payload is its acceptance (`further_voice`). It is not a root grant:
+  the accord confers no duty and no federation-wide duty seat exists (CC
+  3.1.3: `trust:{job}` labels are not a `self:` family; CC 4.4.3.34: the two
+  conferral planes). Its way back is `counted_withdraw`.
 - **Fixed: `claim_withdraw` states the placement id of its target.** A
   withdrawal of a row at a `community` or `family` placement now carries the
   target's `community_id` / `family_id` beside `cohort_scope`; without it the
@@ -53,29 +56,31 @@ with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
   verified voice's.
   - `session_holder` / `handler_for`: the session claim in force. A renewal
     replaces the claim it names, a withdrawn claim is gone, a lapsed
-    `valid_until` holds nothing at the caller's instant, the lease is bounded
-    in milliseconds, and the earliest `claimed_at` of competing occurrences
-    holds the session.
+    `valid_until` holds nothing at the caller's instant, and the lease is
+    bounded in milliseconds from each row's OWN `claimed_at`. The session's
+    place among competing occurrences is the `claimed_at` of the FIRST row of
+    the claim's supersedes chain (ties: the lowest key), so a renewal extends
+    the lease and keeps the place; a reader that does not hold the chain's
+    first row waits on it. PROVISIONAL pending the Kernel's fold.
   - `device_grants_to`: the grants in force to a client key. A scoped grant is
     read only with the owner's and the client's own statements (CC 2.6.1.9,
     CC 2.7.5); a grant replaced by a later row of its owner is gone; the
     window is honoured; a withdrawal the crate still waits on reads as
     ended. The grant states its client in `subject_key_ids`, so the client's
     own withdrawal ends it (CC 2.4.1.1 rule 2).
-  - `duty_conferrals_to`: the counted conferrals in force for a key. Placed at
-    `federation`, each duty one of `DELEGATED_DUTY_SCOPES`, `sub` the key,
-    naming a current bundle of the accord and counted over the holders AT
-    that bundle by a strict majority, voiced by the key itself, inside its
-    term. It ends on a COUNTED withdrawal: a strict majority of the holders
-    other than the key voicing a `withdraws` (CC 2.7.5; one holder's voice
-    ends nothing). The new `ask::produce::counted_withdraw` drafts that
-    withdrawal. A conferral placed at a room is counted at that room's
-    roster, which this read does not do.
+  - `duty_holders` / `holds_duty`: the keys that hold each duty over a
+    community, read as the crate's seat law reads the room's rows
+    (`Seats::holders`): the founding record's `duty_holders`, seats conferred
+    by a strict majority of the duty holders (or the lone holder) with the
+    new holder's own statement, seats withdrawn by a strict majority of the
+    others, the holder concerned not counted. Persist counts nothing here.
+    The new `ask::produce::counted_withdraw` drafts the counted withdrawal.
 - **Fixed: `claim_withdraw` copies a placement id only where the target's
   placement states one** (`community_id` at `community` / `affiliations`,
   `family_id` at `family`).
-- Witnessed by `tests/server_writes_62_10.rs` (sqlite and postgres) and, over
-  the fixture genesis's three real holders, `tests/server_writes_62_10_duty.rs`.
+- Witnessed by `tests/server_writes_62_10.rs` and, over a founded room's
+  real duty holders, `tests/server_writes_62_10_duty.rs` (sqlite and
+  postgres).
 
 ## [62.9.0] - unreleased
 

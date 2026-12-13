@@ -1,5 +1,5 @@
 //! v62.10.0 — the three rows Server 0.6.10 writes, each as a producer:
-//! `ask::produce::{session_claim, device_grant, duty_conferral}`. Each row is
+//! `ask::produce::{session_claim, device_grant}`. Each row is
 //! produced, signed by its key, passed by Verify's family check, landed
 //! through the statement door and read back by the read its consumer uses; a
 //! wrong signer is refused or concludes nothing. On sqlite, and on postgres
@@ -10,13 +10,11 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::in_force::{
-    device_grants_to, duty_conferrals_to, handler_for, is_strict_majority, session_holder,
-};
+use ciris_persist::ask::in_force::{device_grants_to, handler_for, session_holder};
 use ciris_persist::ask::produce::{
-    claim_withdraw, counted_withdraw, device_grant, duty_conferral, found_room, further_voice,
-    session_claim, BindingScope, DeviceGrant, DutyConferral, Founder, Founding, GroupKind, Pen,
-    RoomVoice, SessionClaimFacts, DELEGATION_SCOPE_OUT_OF_ROLE, SESSION_LEASE_MAX_MS,
+    claim_withdraw, counted_withdraw, device_grant, found_room, further_voice, session_claim,
+    BindingScope, DeviceGrant, Founder, Founding, GroupKind, Pen, RoomVoice, SessionClaimFacts,
+    DELEGATION_SCOPE_OUT_OF_ROLE, SESSION_LEASE_MAX_MS,
 };
 use ciris_persist::ask::rows::{decode_statement, load_row, rows_about_in_family, Loaded};
 use ciris_persist::ask::withdrawals::{withdrawals_naming, withdrawn_held};
@@ -559,6 +557,67 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
         Some(i64::try_from(lawful).unwrap()),
         "p holds session-2 by its lawful claim; the over-long one adds nothing"
     );
+
+    // 9. A renewal extends the lease past a day from the FIRST claim and keeps
+    //    the session's place (provisional pending the Kernel's fold): p claims
+    //    20 h ago, a rival claims 10 h ago, p renews now for a full day. At a
+    //    reader's instant 21 h after p's first claim p holds the session; the
+    //    renewal's own `claimed_at` (now) is no place.
+    const H: u64 = 3_600_000;
+    let t0 = now - 20 * H;
+    let mut first = facts(t0 + 24 * H);
+    first.session_id = "session-3";
+    first.claimed_at_ms = t0;
+    first.asserted_at_ms = t0;
+    let first_st = p
+        .engine
+        .sign_draft(&session_claim(&p.pen, &first).unwrap())
+        .await
+        .unwrap();
+    valid("first of the chain", &first_st, &kd, Act::Own);
+    land(e, &first_st).await;
+    let mut rival = facts(now - 10 * H + 24 * H);
+    rival.session_id = "session-3";
+    rival.claimed_at_ms = now - 10 * H;
+    rival.asserted_at_ms = now - 10 * H;
+    let rival_st = other
+        .engine
+        .sign_draft(&session_claim(&other.pen, &rival).unwrap())
+        .await
+        .unwrap();
+    land(e, &rival_st).await;
+    let mut renewal = facts(now + 24 * H);
+    renewal.session_id = "session-3";
+    renewal.claimed_at_ms = now;
+    renewal.asserted_at_ms = now;
+    renewal.replaces = Some(first_st.as_slice());
+    let renewal_st = p
+        .engine
+        .sign_draft(&session_claim(&p.pen, &renewal).unwrap())
+        .await
+        .unwrap();
+    valid("renewal 20 h on", &renewal_st, &kd, Act::Own);
+    land(e, &renewal_st).await;
+    let won = session_holder(dir.as_ref(), &both, &room, "session-3", now + H)
+        .await
+        .unwrap();
+    must_eq!(
+        won.as_ref().map(|c| c.occurrence_key_id.as_str()),
+        Some(p.pen.iss.as_str()),
+        "the renewal keeps the first claim's place against a rival claimed in between"
+    );
+    must_eq!(
+        won.map(|c| c.claimed_at.timestamp_millis()),
+        Some(i64::try_from(t0).unwrap()),
+        "its place is the chain's first claimed_at"
+    );
+    let at_25h = session_holder(dir.as_ref(), &only_p, &room, "session-3", t0 + 25 * H)
+        .await
+        .unwrap();
+    must!(
+        at_25h.is_some(),
+        "the renewal extends the lease past a day from the first claim"
+    );
 }
 
 // ----------------------------------------------------------- device grant
@@ -834,185 +893,13 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
     );
 }
 
-// ----------------------------------------------------------- duty conferral
+// ---------------------------------------------------- withdrawal placement
 
-async fn run_duty(dsn: &str, sd: [u8; 32]) {
+/// A withdrawal states the placement of its target and no id member the
+/// placement does not ask for; a counted withdrawal states no author.
+async fn run_withdraw_placement(dsn: &str, sd: [u8; 32]) {
     let holder = person(seed(0x30, 1, &sd), dsn).await;
-    let delegate = person(seed(0x30, 2, &sd), dsn).await;
-    let e = &holder.engine;
-    for r in [&holder, &delegate] {
-        e.put_edition2_statement(&r.record, None)
-            .await
-            .expect("key record kept");
-    }
-    let kd = directory(&[&holder, &delegate]);
-    let dir = e.federation_directory();
-    let head: Digest32 = [0x77; 32];
     let at = now_ms() - 1_000;
-    let conf = |duties: &'static [&'static str]| DutyConferral {
-        delegate: &delegate.pen.iss,
-        duties,
-        valid_until_ms: Some(at + 86_400_000),
-        at: BindingScope::Federation,
-        head: &head,
-        asserted_at_ms: at,
-    };
-
-    // 1. A duty outside the delegable set is refused (a build pipeline's scope
-    //    is no duty).
-    let e1 = duty_conferral(&holder.pen, &conf(&["infra:attest"]))
-        .unwrap_err()
-        .to_string();
-    must!(e1.contains(DELEGATION_SCOPE_OUT_OF_ROLE), "{e1}");
-    must!(duty_conferral(&holder.pen, &conf(&[])).is_err(), "no duty");
-    must!(
-        duty_conferral(&holder.pen, &conf(&["slash", "slash"])).is_err(),
-        "a repeated duty"
-    );
-
-    // 2. The conferral is a counted row: no author, the head named, the duties
-    //    a set; Verify takes it as a group's act.
-    let d = duty_conferral(&holder.pen, &conf(&["slash", "moderate"])).expect("draft");
-    let pl = payload_of(&d);
-    must!(
-        pl.get_text("author").is_none(),
-        "a counted row has no author"
-    );
-    must_eq!(text(&pl, "cohort_scope").as_deref(), Some("federation"));
-    must!(
-        pl.get_text("refs").is_some(),
-        "it names the head it is counted at"
-    );
-    let st = holder.engine.sign_draft(&d).await.unwrap();
-    let row = valid("duty conferral", &st, &kd, Act::Group);
-    let a = decode_statement(&st).unwrap();
-    must_eq!(a.row_type, "delegates_to");
-    must_eq!(a.family, DELEGATES_TO_FAMILY);
-    must_eq!(a.sub, delegate.pen.iss);
-
-    // 3. The door takes it and it reads back as a row about the delegate. It
-    //    concludes nothing until the group's count says so: a voice of no
-    //    holder is held, never counted.
-    let out = land(e, &st).await;
-    println!("the conferral at the door: {out:?}");
-    must_eq!(
-        rows_about_in_family(dir.as_ref(), DELEGATES_TO_FAMILY, &delegate.pen.iss)
-            .await
-            .unwrap(),
-        vec![RowId(row)]
-    );
-    let scope: Vec<String> = a
-        .payload
-        .get_text("scope")
-        .and_then(Value::as_array)
-        .expect("scope is a set")
-        .iter()
-        .filter_map(|v| v.as_text().map(str::to_owned))
-        .collect();
-    must!(
-        scope.contains(&"slash".to_owned()) && scope.contains(&"moderate".to_owned()),
-        "{scope:?}"
-    );
-
-    // 3b. In force only when the accord's holders voice it by a strict
-    //     majority: here no accord is held, and a voice of a non-holder counts
-    //     for nothing. (The count over real holders needs their keys, which a
-    //     test cannot plant; the rule is checked on its own below.)
-    must!(
-        duty_conferrals_to(dir.as_ref(), None, &delegate.pen.iss, now_ms())
-            .await
-            .unwrap()
-            .is_empty(),
-        "a conferral no holder voiced is not in force"
-    );
-    for (voiced, holders, want) in [
-        (2, 3, true),
-        (1, 3, false),
-        (1, 2, false),
-        (2, 2, true),
-        (3, 5, true),
-        (2, 5, false),
-        (0, 0, false),
-    ] {
-        must_eq!(
-            is_strict_majority(voiced, holders),
-            want,
-            "{voiced} of {holders}"
-        );
-    }
-
-    // 4. A further holder's voice is the same row.
-    let vd = further_voice(&st, &delegate.pen).expect("voice draft");
-    let voice = delegate.engine.sign_draft(&vd).await.unwrap();
-    must_eq!(row_of(&voice).0, row, "same payload, same row");
-
-    // 5. A wrong signer: the same members stated as an AUTHORED row (the
-    //    delegate conferring on itself) is not the group's act.
-    let authored = {
-        let Value::Map(mut m) = pl.clone() else {
-            panic!("payload is a map")
-        };
-        m.push((
-            Value::Text("author".into()),
-            Value::Text(delegate.pen.iss.clone()),
-        ));
-        draft_row(
-            &delegate.pen.kid,
-            &delegate.pen.iss,
-            &delegate.pen.iss,
-            "delegates_to",
-            DELEGATES_TO_FAMILY,
-            &sorted_map(m),
-        )
-        .expect("redraft")
-    };
-    let authored = delegate.engine.sign_draft(&authored).await.unwrap();
-    let v = check(&authored, &kd, Act::Group);
-    println!("a self-conferral as a group act: {v:?}");
-    must!(
-        !is_valid(&v),
-        "a key conferring a duty on itself is no group's act"
-    );
-
-    // 6. The way back: a withdrawal of the conferral names it.
-    let w = claim_withdraw(&holder.pen, &st, Some(&head), now_ms()).unwrap();
-    let w = holder.engine.sign_draft(&w).await.unwrap();
-    let wd = decode_statement(&w).unwrap();
-    must_eq!(wd.row_type, "withdraws");
-    must_eq!(wd.family, DELEGATES_TO_FAMILY);
-    must!(
-        text(
-            &payload_of(&claim_withdraw(&holder.pen, &st, None, now_ms()).unwrap()),
-            "author"
-        )
-        .is_some(),
-        "claim_withdraw is authored"
-    );
-
-    // 6b. The counted way back: a withdrawal with no author, landed through
-    //     the door; it names the conferral.
-    let cw = counted_withdraw(&holder.pen, &st, Some(&head), now_ms()).unwrap();
-    must!(
-        payload_of(&cw).get_text("author").is_none(),
-        "a counted withdrawal has no author"
-    );
-    must_eq!(
-        text(&payload_of(&cw), "cohort_scope").as_deref(),
-        Some("federation")
-    );
-    let cw = holder.engine.sign_draft(&cw).await.unwrap();
-    let cwo = e.put_edition2_statement(&cw, None).await;
-    must!(cwo.is_ok(), "the door takes a counted withdrawal: {cwo:?}");
-    must!(
-        dir.edition2_rows_naming(&RowId(row), "target")
-            .await
-            .unwrap()
-            .contains(&row_of(&cw)),
-        "the withdrawal is held and names the conferral"
-    );
-
-    // 7. A withdrawal states the placement of its target and no id member the
-    //    placement does not ask for.
     let placed = |cohort: &str, member: &str| {
         let m = vec![
             (
@@ -1037,21 +924,30 @@ async fn run_duty(dsn: &str, sd: [u8; 32]) {
         ("self", "community_id", "", "community_id"),
         ("self", "family_id", "", "family_id"),
     ] {
-        let Ok(d) = placed(cohort, member) else {
-            println!("target at {cohort} not draftable");
-            continue;
-        };
+        let d = placed(cohort, member).expect("target draft");
         let target = holder.engine.sign_draft(&d).await.unwrap();
-        let w = payload_of(&claim_withdraw(&holder.pen, &target, None, now_ms()).unwrap());
-        must_eq!(text(&w, "cohort_scope").as_deref(), Some(cohort));
-        must!(
-            kept.is_empty() || text(&w, kept).as_deref() == Some("an-id"),
-            "{cohort}: {kept} is copied"
-        );
-        must!(
-            text(&w, dropped).is_none(),
-            "{cohort}: {dropped} is not copied"
-        );
+        for counted in [false, true] {
+            let w = if counted {
+                counted_withdraw(&holder.pen, &target, None, now_ms())
+            } else {
+                claim_withdraw(&holder.pen, &target, None, now_ms())
+            };
+            let w = payload_of(&w.unwrap());
+            must_eq!(text(&w, "cohort_scope").as_deref(), Some(cohort));
+            must!(
+                kept.is_empty() || text(&w, kept).as_deref() == Some("an-id"),
+                "{cohort}: {kept} is copied"
+            );
+            must!(
+                text(&w, dropped).is_none(),
+                "{cohort}: {dropped} is not copied"
+            );
+            must_eq!(
+                w.get_text("author").is_some(),
+                !counted,
+                "{cohort}: author only on an authored withdrawal"
+            );
+        }
     }
 }
 
@@ -1071,8 +967,8 @@ async fn sqlite_a_device_grant_lands_reads_back_and_is_revoked() {
 
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
-async fn sqlite_a_duty_conferral_is_a_counted_row_the_door_holds() {
-    run_duty("sqlite::memory:", [0x5C; 32]).await;
+async fn sqlite_a_withdrawal_states_the_placement_of_its_target() {
+    run_withdraw_placement("sqlite::memory:", [0x5C; 32]).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -1105,6 +1001,6 @@ async fn postgres_a_device_grant_lands_reads_back_and_is_revoked() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
-async fn postgres_a_duty_conferral_is_a_counted_row_the_door_holds() {
-    on_pg(|dsn, s| async move { run_duty(&dsn, s).await }).await;
+async fn postgres_a_withdrawal_states_the_placement_of_its_target() {
+    on_pg(|dsn, s| async move { run_withdraw_placement(&dsn, s).await }).await;
 }
