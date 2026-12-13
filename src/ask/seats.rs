@@ -1337,6 +1337,15 @@ fn table_inputs(
                 .and_then(|t| done.get(t))
                 .is_some_and(|t| fam(t, P_DELEGATES));
         if of_duty_seat {
+            eprintln!(
+                "DIAG62 withdraw seat={:?} signer={:?} target_seat={:?}",
+                row.seat,
+                row.signer,
+                names_of(row, &[ROLE_TARGET])
+                    .first()
+                    .and_then(|t| done.get(t))
+                    .map(|t| t.seat.clone())
+            );
             return Ok(Some((policy, None)));
         }
         return Err(AskError::UndecidedAt {
