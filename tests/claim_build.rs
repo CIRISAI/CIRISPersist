@@ -730,7 +730,10 @@ async fn verdict(w: &World, o: &RowId) -> OccurrenceBuild {
     let dir = w.node.federation_directory();
     occurrence_counts(dir.as_ref(), o)
         .await
-        .unwrap_or_else(|e| panic!("assertion: the verdict reads: {e:?}"))
+        .unwrap_or_else(|e| {
+            println!("test DIAG verdict {o:?} {e:?} ... FAILED");
+            panic!("assertion: the verdict reads: {e:?}")
+        })
 }
 
 /// v62.8.0 -- an occurrence that cites its build is a condition judged once
