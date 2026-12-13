@@ -112,13 +112,12 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
     let r = e.put_edition2_statement(&forged_st, None).await;
     // The door may refuse it or keep it as a statement no one's voice; either
     // way the edge is not retired.
-    match &r {
-        Ok(StatementOutcome::Row { .. }) => panic!("OBS_ROW"),
-        Ok(StatementOutcome::Voice { .. }) => panic!("OBS_VOICE"),
-        Ok(StatementOutcome::Pending { .. }) => panic!("OBS_PENDING"),
-        Ok(_) => panic!("OBS_OTHER"),
-        Err(_) => {}
-    }
+    // Observed: the door keeps it as `Pending` (nothing in the typed table);
+    // it is no voice of the author, so the edge stands.
+    assert!(
+        matches!(r, Ok(StatementOutcome::Pending { .. })),
+        "forged withdraw: {r:?}"
+    );
     assert_eq!(acks(&p).await, 1, "a forged withdraw retires nothing");
 
     // 4. The author's withdraw lands and the root is no longer counted.
