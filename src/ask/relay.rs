@@ -222,8 +222,10 @@ where
 /// **The relay candidates**, a page at a time, in node-key order.
 ///
 /// `limit` is cut to [`MAX_PAGE`] (and to at least one). A call examines at
-/// most [`MAX_EXAMINED`] nodes: past that it returns what it has with a
-/// cursor, so a short page with `next` set is not the end. `now_ms` is the
+/// most [`MAX_EXAMINED`] (2,000) nodes: past that it returns what it has,
+/// possibly few or no candidates, WITH a cursor. A short page with `next`
+/// set is NOT the end of the set; only `next == None` is, so a full sync
+/// loops until the cursor is `None`. `now_ms` is the
 /// caller's instant for key lapse (the host clock is never read here).
 ///
 /// The delta is [`crate::ask::reads::node_routes_changed_since`]; Edge pairs

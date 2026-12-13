@@ -343,6 +343,205 @@ async fn a_route_that_changes_shows_in_node_routes_changed_since_sqlite() {
     delta_on("sqlite::memory:").await;
 }
 
+// ---- a node that opts out of relaying is still listed --------------------------
+
+mod raw {
+    use ciris_persist::ask::rows::decode_statement;
+    use ciris_persist::federation::edition2::names::RowId;
+    use ciris_persist::federation::FederationDirectory;
+    use ciris_verify_core::cde::Value;
+    use ciris_verify_core::edition2::{row_ref, sign_row_statement};
+
+    pub const IDENT: &str = "urn:ietf:params:oauth:ckt:sha-256:identity";
+    pub const OCC: &str = "identity:occurrence";
+
+    fn t(s: &str) -> Value {
+        Value::Text(s.to_owned())
+    }
+
+    fn map(v: Vec<(&str, Value)>) -> Value {
+        Value::Map(v.into_iter().map(|(k, v)| (t(k), v)).collect())
+    }
+
+    fn sign(seed: u8, iss: &str, sub: &str, row_type: &str, family: &str, p: &Value) -> Vec<u8> {
+        let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(
+            &[seed ^ 0x55; 32],
+            &[seed; 32],
+        );
+        sign_row_statement(&key, iss, sub, row_type, family, p, vec![]).expect("sign")
+    }
+
+    async fn put(d: &dyn FederationDirectory, bytes: &[u8]) -> RowId {
+        let a = decode_statement(bytes).expect("decode");
+        d.put_edition2_statement(&a).await.expect("put");
+        a.row_id
+    }
+
+    pub fn key_ref(seed: u8) -> String {
+        let bytes = sign(
+            seed,
+            IDENT,
+            IDENT,
+            "scores",
+            "device:label",
+            &map(vec![("asserted_at", Value::Uint(1))]),
+        );
+        ciris_verify_core::edition2::identity_ref(&decode_statement(&bytes).unwrap().kid)
+    }
+
+    /// A live node key (record valid far into the future) and one binding of
+    /// it to `[dest; 16]` whose SIGNED payload carries
+    /// `"onion_relay": {"opt_out": true}`, both voices.
+    pub async fn opted_out_node(d: &dyn FederationDirectory, seed: u8, dest: u8) -> String {
+        let node = key_ref(seed);
+        put(
+            d,
+            &sign(
+                seed,
+                &node,
+                &node,
+                "attests",
+                "key:record",
+                &map(vec![
+                    ("asserted_at", Value::Uint(1_000)),
+                    ("valid_until", Value::Uint(4_000_000_000_000)),
+                    (
+                        "identity_type",
+                        Value::Tag(258, Box::new(Value::Array(vec![t("node")]))),
+                    ),
+                ]),
+            ),
+        )
+        .await;
+        let head = put(
+            d,
+            &sign(
+                0x22,
+                IDENT,
+                &node,
+                "scores",
+                "device:label",
+                &map(vec![("asserted_at", Value::Uint(10)), ("author", t(IDENT))]),
+            ),
+        )
+        .await
+        .0;
+        let td = map(vec![
+            ("reticulum_x25519_pubkey", Value::Bytes(vec![dest; 32])),
+            ("reticulum_ed25519_pubkey", Value::Bytes(vec![dest; 32])),
+            ("app_name", t("ciris")),
+            ("aspects", Value::Array(vec![t("mesh")])),
+            ("destination_hash", Value::Bytes(vec![dest; 16])),
+        ]);
+        let p = map(vec![
+            ("asserted_at", Value::Uint(2_000)),
+            ("author", t(IDENT)),
+            ("identity_key_id", t(IDENT)),
+            ("occurrence_key_id", t(&node)),
+            ("device_class", t("laptop")),
+            ("transport_destination", td),
+            ("onion_relay", map(vec![("opt_out", Value::Bool(true))])),
+            ("refs", map(vec![("head", row_ref(&head))])),
+        ]);
+        let author = sign(0x11, IDENT, &node, "scores", OCC, &p);
+        let own = sign(seed, &node, &node, "scores", OCC, &p);
+        let id = put(d, &author).await;
+        assert_eq!(id, put(d, &own).await);
+        node
+    }
+}
+
+async fn opt_out_on(dsn: &str) {
+    // The rows are written at the store, below the door, by keys with no
+    // provable identity: they are read as stored.
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let hub = world_on(0x34, dsn).await.eng;
+        let d = hub.federation_directory();
+        let node = raw::opted_out_node(d.as_ref(), 0x71, 9).await;
+        let (c, _) = all(&hub, 100).await;
+        let n = find(&c, &node).expect("an opted-out node with a route in force is listed");
+        assert!(n.facts.opted_out, "the signed marker is presented");
+        assert!(n.routes[0].route.onion_relay_opt_out);
+        assert!(n.facts.owner.is_none());
+        assert_eq!(n.device_class, "laptop");
+        // The baked serve seat carries no marker: it is not opted out.
+        let seat = c
+            .iter()
+            .find(|c| c.kind == CandidateKind::ServeSeat)
+            .expect("seat");
+        assert!(!seat.facts.opted_out);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opted_out_node_is_listed_with_the_fact_sqlite() {
+    opt_out_on("sqlite::memory:").await;
+}
+
+// ---- the plan: the page read is an index search ----------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_read_is_an_index_search_on_sqlite() {
+    use ciris_persist::federation::edition2::store::SUBS_OF_FAMILY_SQLITE;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("plan.db");
+    let dsn = format!("sqlite:///{}", path.display());
+    let _e = world_on(0x35, &dsn).await;
+    let conn = rusqlite::Connection::open(&path).expect("open the file");
+    let mut st = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {SUBS_OF_FAMILY_SQLITE}"))
+        .expect("explain");
+    let plan: Vec<String> = st
+        .query_map(rusqlite::params!["identity:occurrence", "", 500], |r| {
+            r.get::<_, String>(3)
+        })
+        .expect("plan")
+        .map(Result::unwrap)
+        .collect();
+    println!("SQLITE PLAN {plan:?}");
+    assert!(
+        plan.iter().any(|d| d.contains("ceg_statements_family_sub")
+            && d.contains("family=?")
+            && d.contains("sub>?")),
+        "the (family, sub) index answers the page as a range search: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|d| d.starts_with("SCAN ceg_statements")),
+        "no table scan: {plan:?}"
+    );
+}
+
+#[cfg(feature = "postgres")]
+async fn pg_plan_on(dsn: &str) {
+    use ciris_persist::federation::edition2::store::SUBS_OF_FAMILY_POSTGRES;
+    let _e = world_on(0x36, dsn).await; // runs the migrations
+    let (client, conn) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
+        .await
+        .expect("connect");
+    tokio::spawn(conn);
+    // A table this small is seq-scanned whatever the indexes are; the question
+    // is whether the index CAN answer, so seq scans are off.
+    client
+        .batch_execute("SET enable_seqscan = off")
+        .await
+        .expect("set");
+    let sql = SUBS_OF_FAMILY_POSTGRES
+        .replace("$1", "'identity:occurrence'")
+        .replace("$2", "''")
+        .replace("$3", "500");
+    let rows = client
+        .query(&format!("EXPLAIN {sql}"), &[])
+        .await
+        .expect("explain");
+    let plan: Vec<String> = rows.iter().map(|r| r.get::<_, String>(0)).collect();
+    println!("PG PLAN {plan:?}");
+    assert!(
+        plan.iter().any(|l| l.contains("ceg_statements_family_sub")),
+        "the (family, sub) index answers the page: {plan:?}"
+    );
+}
+
 // ---- postgres -----------------------------------------------------------------------
 
 #[cfg(feature = "postgres")]
@@ -400,6 +599,13 @@ pg_twin!(
     paging_returns_each_node_once_in_key_order_postgres,
     paging_on
 );
+#[cfg(feature = "postgres")]
+pg_twin!(
+    an_opted_out_node_is_listed_with_the_fact_postgres,
+    opt_out_on
+);
+#[cfg(feature = "postgres")]
+pg_twin!(the_page_read_is_an_index_search_on_postgres, pg_plan_on);
 #[cfg(feature = "postgres")]
 pg_twin!(
     a_route_that_changes_shows_in_node_routes_changed_since_postgres,
