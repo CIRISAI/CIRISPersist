@@ -36,7 +36,7 @@ adds `file_tree_cache` on both backends.
   the tree check (`put_file_tree_bytes`) and lists it for eviction.
   `holders_of(tree_row)` stays `NotAFile`: a tree row has no custody receipt.
 
-## [62.10.0] - unreleased
+## [62.10.0] - 2026-12-13
 
 **Kernel 0.6.25 (CIRISKernel#121, #114).** `ciris-kernel` re-pinned to
 `kernel-v0.6.25` (CC pin unchanged, `v1.0-rc24-pre1`).
