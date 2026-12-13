@@ -314,6 +314,11 @@ pub struct SeatFacts {
     pub sub: bool,
     /// `head`.
     pub head: Vec<Id>,
+    /// `key_revocation` (Kernel 0.6.25, CC 2.4.1.1 "Who may revoke a key"):
+    /// the key a `key:revocation` row revokes (the key
+    /// `KeyEndRow::revocation`
+    /// gives), whoever signed it.
+    pub key_revocation: Option<Key>,
     /// `consensus_protocol`.
     pub consensus_protocol: Option<Word>,
     /// `cohort_subkind`.
@@ -430,6 +435,7 @@ impl Default for SeatFacts {
             subjects: Vec::new(),
             sub: false,
             head: Vec::new(),
+            key_revocation: None,
             consensus_protocol: None,
             cohort_subkind: None,
             group_kind: None,
@@ -776,6 +782,9 @@ fn by_family(
             KeyRecordRole::KeyLaneOnly => {}
         }
     } else if is_family(row, P_KEY_REVOCATION) {
+        // Kernel 0.6.25 (CC 2.4.1.1): the key it revokes, whoever signed it:
+        // the owner's revocation ends the binding it names in `refs.head`.
+        f.key_revocation = Some(row.sub.clone());
         // By the key itself only; another's revocation is the key lane's.
         if row.signer == row.sub {
             f.kind = SeatKind::Unseat;
@@ -1373,6 +1382,9 @@ impl super::k5::seat::SeatRow for PRow {
     }
     fn head(&self) -> &[Id] {
         &self.seat.head
+    }
+    fn key_revocation(&self) -> Option<&Key> {
+        self.seat.key_revocation.as_ref()
     }
     fn consensus_protocol(&self) -> Option<&Word> {
         self.seat.consensus_protocol.as_ref()

@@ -5,6 +5,30 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.10.0] - unreleased
+
+**Kernel 0.6.25 (CIRISKernel#121, #114).** `ciris-kernel` re-pinned to
+`kernel-v0.6.25` (CC pin unchanged, `v1.0-rc24-pre1`).
+
+- **The owner's revocation of an owned key ends its binding (CC 2.4.1.1 "Who
+  may revoke a key"; Kernel 0.6.25).** `SeatRow::key_revocation()` is
+  presented: on a `key:revocation` row it is the revoked key (the key
+  `KeyEndRow::revocation` gives), whoever signed it, and `refs.head` reaches
+  `SeatRow::head()`. A `key:revocation` of node key N naming an owner-binding
+  of N in `refs.head`, signed by the owner's key or a key of the owner's
+  person, ends that binding only: N stays live, `revoked_after` is not read,
+  a later first binding stands, and any other signer ends nothing. New
+  producer `ask::produce::revoke_owner_binding` (the same row as `revoke_key`
+  with `refs.head` naming the binding). Witnessed on both backends
+  (`tests/owner_revokes_binding.rs`).
+- **Kernel 0.6.24 (CIRISKernel#121): `seat::Refusal::AcceptanceWithdrawn`**
+  (`membership_acceptance_withdrawn`, terminal). Persist matches no
+  `seat::Refusal` exhaustively, so no arm was needed: a reply its key withdrew
+  is not read by the Kernel's admission and `proposal_state`.
+- The Kernel's expected-answer files `audience.json`, `key_person.json` and
+  `seat.json`/`seats.json` are byte-identical at 0.6.23 and 0.6.25; the
+  vendored copies in `tests/vectors/kernel_expected/` are unchanged.
+
 ## [62.9.0] - 2026-12-13
 
 **Kernel 0.6.23 and the rc24 build rows (CIRISKernel#122).**
