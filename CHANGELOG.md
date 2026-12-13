@@ -46,6 +46,9 @@ adds `file_tree_cache` on both backends.
   the tree check (`put_file_tree_bytes`) and lists it for eviction.
   `holders_of(tree_row)` stays `NotAFile`: a tree row has no custody receipt.
 
+- `accord_root::acceptances_signed` / `ever_accepted`: every acceptance edge an
+  author signed, live or withdrawn (for CIRISServer's owner root-acceptance
+  write). Witnessed on both backends (`tests/accept_root_withdraw.rs`).
 - The read proof of a voice proven late runs the same family checks as the
   door: a voice that fails them is not a voice of the row.
 

@@ -48,7 +48,7 @@ async fn edges_of<D>(dir: &D, author: &str) -> Result<(bool, BTreeSet<RowId>), R
 where
     D: FederationDirectory + ?Sized,
 {
-    let (any, acks, _) = edges_scan(dir, author).await?;
+    let (any, acks, _, _) = edges_scan(dir, author).await?;
     Ok((any, acks))
 }
 
@@ -78,14 +78,66 @@ where
     Ok(edges_scan(dir, author).await?.2)
 }
 
+/// One held `trust:accepts:v1` edge an author signed, live or withdrawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedAcceptance {
+    /// The edge's row id.
+    pub row_id: RowId,
+    /// The root it accepts: the edge's `sub`, the lineage name.
+    pub root: String,
+    /// Whether a held withdrawal by the author retires the edge.
+    pub withdrawn: bool,
+}
+
+/// v62.11.0 — **every acceptance** `author` signed: each held
+/// `trust:accepts:v1` edge, live or withdrawn. Read by the family index, in
+/// the same scan as [`live_acceptances`].
+///
+/// # Errors
+/// [`RootError::Waiting`] when an id the family index lists is not yet held
+/// and presentable: that is not "never accepted".
+pub async fn acceptances_signed<D>(
+    dir: &D,
+    author: &str,
+) -> Result<Vec<SignedAcceptance>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(edges_scan(dir, author).await?.3)
+}
+
+/// v62.11.0 — whether `author` ever signed an acceptance of `root`, live or
+/// withdrawn ([`acceptances_signed`]).
+///
+/// # Errors
+/// As [`acceptances_signed`].
+pub async fn ever_accepted<D>(dir: &D, author: &str, root: &str) -> Result<bool, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(acceptances_signed(dir, author)
+        .await?
+        .iter()
+        .any(|a| a.root == root))
+}
+
 async fn edges_scan<D>(
     dir: &D,
     author: &str,
-) -> Result<(bool, BTreeSet<RowId>, Vec<LiveAcceptance>), RootError>
+) -> Result<
+    (
+        bool,
+        BTreeSet<RowId>,
+        Vec<LiveAcceptance>,
+        Vec<SignedAcceptance>,
+    ),
+    RootError,
+>
 where
     D: FederationDirectory + ?Sized,
 {
     let mut live: Vec<LiveAcceptance> = Vec::new();
+    let mut signed: Vec<SignedAcceptance> = Vec::new();
     let family = family_of_dimension(ACCEPTS_DIMENSION).unwrap_or_else(|| GRANT_FAMILY.to_owned());
     // v62.7.0 (CIRISPersist#1330) — the family's rows by its index, kept to
     // the author's by their heads; no scan.
@@ -114,12 +166,19 @@ where
                 any |= is_edge;
                 // v62.9.0 — an edge its author withdrew
                 // (`produce::accept_root_withdraw`) attaches no root.
-                if is_edge
+                let withdrawn = is_edge
                     && matches!(
                         crate::ask::withdrawals::withdrawn_held(dir, &row).await?,
                         Ok(Some(_))
-                    )
-                {
+                    );
+                if is_edge {
+                    signed.push(SignedAcceptance {
+                        row_id: row.id,
+                        root: row.sub.clone(),
+                        withdrawn,
+                    });
+                }
+                if withdrawn {
                     continue;
                 }
                 if is_edge {
@@ -152,7 +211,7 @@ where
     if !lacks.is_empty() {
         return Err(RootError::Waiting { lacks });
     }
-    Ok((any, acks, live))
+    Ok((any, acks, live, signed))
 }
 
 /// The seat lane's owner reading of `node` (CC 3.2): its one live owner and
