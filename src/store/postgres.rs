@@ -26651,6 +26651,12 @@ mod ledger_witnesses {
         let b = PostgresBackend::connect(&dsn).await.unwrap();
         b.run_migrations().await.unwrap();
         let (credits, expertise) = ledger_rows(NODE);
+        let mut later = credits.clone();
+        later.attestation_id = "lg-credits-later".into();
+        later.asserted_at = "2026-07-01T00:00:00Z".parse().unwrap();
+        let mut earlier = credits.clone();
+        earlier.attestation_id = "lg-credits-earlier".into();
+        earlier.asserted_at = "2026-05-01T00:00:00Z".parse().unwrap();
         {
             let client = b.get_client().await.unwrap();
             let (pk, _) = crate::federation::tier_ingest::test_support::hybrid_pubkeys("lg-pg");
@@ -26694,14 +26700,13 @@ mod ledger_witnesses {
             assert!(r.divergence().is_none());
         }
         // A later row on the key replaces; an earlier one does not.
-        let mut later = credits.clone();
-        later.attestation_id = "lg-credits-later".into();
-        later.asserted_at = "2026-07-01T00:00:00Z".parse().unwrap();
+        {
+            let client = b.get_client().await.unwrap();
+            plant(&client, &later).await;
+            plant(&client, &earlier).await;
+        }
         project(&b, &later).await;
         assert_eq!(held(&b, Ledger::Credits).await, ["lg-credits-later"]);
-        let mut earlier = credits.clone();
-        earlier.attestation_id = "lg-credits-earlier".into();
-        earlier.asserted_at = "2026-05-01T00:00:00Z".parse().unwrap();
         project(&b, &earlier).await;
         assert_eq!(held(&b, Ledger::Credits).await, ["lg-credits-later"]);
     }

@@ -25361,6 +25361,15 @@ mod ledger_witnesses {
     fn the_ledger_holds_the_greater_of_two_rows_on_a_key_whatever_order_they_arrive() {
         let b = test_backend();
         let (credits, expertise) = ledger_rows(NODE);
+        let mut later = credits.clone();
+        later.attestation_id = "lg-credits-later".into();
+        later.asserted_at = "2026-07-01T00:00:00Z".parse().unwrap();
+        let mut earlier = credits.clone();
+        earlier.attestation_id = "lg-credits-earlier".into();
+        earlier.asserted_at = "2026-05-01T00:00:00Z".parse().unwrap();
+        for row in [&credits, &expertise, &later, &earlier] {
+            b.plant_attestation_below_the_door(row.clone());
+        }
         project(&b, &credits);
         assert_eq!(held(&b, Ledger::Credits).len(), 1);
         assert_eq!(held(&b, Ledger::Credits)[0].0, "lg-credits");
@@ -25369,15 +25378,9 @@ mod ledger_witnesses {
         assert_eq!(held(&b, Ledger::Expertise)[0].0, "lg-expertise");
 
         // A later row on the same key replaces; an earlier one does not.
-        let mut later = credits.clone();
-        later.attestation_id = "lg-credits-later".into();
-        later.asserted_at = "2026-07-01T00:00:00Z".parse().unwrap();
         project(&b, &later);
         assert_eq!(held(&b, Ledger::Credits).len(), 1);
         assert_eq!(held(&b, Ledger::Credits)[0].0, "lg-credits-later");
-        let mut earlier = credits.clone();
-        earlier.attestation_id = "lg-credits-earlier".into();
-        earlier.asserted_at = "2026-05-01T00:00:00Z".parse().unwrap();
         project(&b, &earlier);
         assert_eq!(held(&b, Ledger::Credits)[0].0, "lg-credits-later");
     }
