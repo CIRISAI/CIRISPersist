@@ -13,6 +13,7 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::accord_root::{live_acceptances, node_reader};
 use ciris_persist::ask::produce::{accept_root, accept_root_withdraw, BindingScope, Pen};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::ingest::StatementOutcome;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
@@ -111,7 +112,13 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
     let r = e.put_edition2_statement(&forged_st, None).await;
     // The door may refuse it or keep it as a statement no one's voice; either
     // way the edge is not retired.
-    assert!(r.is_err(), "OBSERVED {r:?}");
+    match &r {
+        Ok(StatementOutcome::Row { .. }) => panic!("OBS_ROW"),
+        Ok(StatementOutcome::Voice { .. }) => panic!("OBS_VOICE"),
+        Ok(StatementOutcome::Pending { .. }) => panic!("OBS_PENDING"),
+        Ok(_) => panic!("OBS_OTHER"),
+        Err(_) => {}
+    }
     assert_eq!(acks(&p).await, 1, "a forged withdraw retires nothing");
 
     // 4. The author's withdraw lands and the root is no longer counted.
