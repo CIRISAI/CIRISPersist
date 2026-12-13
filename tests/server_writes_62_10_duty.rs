@@ -15,7 +15,7 @@ use ciris_persist::ask::produce::{
     counted_withdraw, duty_conferral, found_room, further_voice, DutyConferral, Founder, Founding,
     GroupKind, Pen, DELEGATION_SCOPE_OUT_OF_ROLE,
 };
-use ciris_persist::ask::seats::{group_id32, roster_heads, AskError};
+use ciris_persist::ask::seats::{group_id32, roster_heads};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
@@ -227,21 +227,34 @@ async fn run(dsn: &str) {
         "one holder's conferral, accepted, while two or more hold: no seat"
     );
 
-    // 4. The way back is counted over the others (CC 4.5.4 line (iv)); the
-    //    withdrawal is a row the door holds. The crate does not decide a
-    //    counted unseat of a duty at v62: the wire states no `counted` body
-    //    to tell a recall from the duty holders' withdrawal
-    //    (`AskError::UndecidedAt`), so the room's duty read answers nothing
-    //    rather than a guess: the seat is neither held nor withdrawn here.
+    // 4. The way back is a counted `withdraws` of the seat's `delegates_to`
+    //    (CC 4.5.4 line (iv)). The crate evaluates its count itself, and the
+    //    Kernel release that reads it has not landed: until then the seat
+    //    reading leaves the row out, so it concludes nothing. K still holds
+    //    the seat after A's single voice, and after A's and B's voices (the
+    //    met count is read only once that release lands); A and B are
+    //    unchanged. This is the witness to flip then.
     let w = counted_withdraw(&a.pen, &st, Some(&head), at + 10).expect("withdraw draft");
     let wa = sign(&a, &w).await;
     put(e, &wa, "A's withdrawal").await;
+    must!(
+        holds(e, &room_id, &k).await,
+        "K still holds after A's single voice"
+    );
+    must!(
+        holds(e, &room_id, &a).await && holds(e, &room_id, &b).await,
+        "A and B are unchanged"
+    );
     let wb = sign(&b, &further_voice(&wa, &b.pen).unwrap()).await;
     put(e, &wb, "B's voice on the withdrawal").await;
-    match duty_holders(dir.as_ref(), &room_id).await {
-        Err(AskError::UndecidedAt { .. }) => {}
-        other => panic!("panicked-detail: a counted unseat of a duty is undecided: {other:?}"),
-    }
+    must!(
+        holds(e, &room_id, &k).await,
+        "with A's and B's voices K still holds it until the Kernel reads the count"
+    );
+    must!(
+        holds(e, &room_id, &a).await && holds(e, &room_id, &b).await,
+        "A and B are still unchanged"
+    );
 
     // 5. A room of one duty holder: the lone holder confers alone, with the
     //    new holder's acceptance.

@@ -5368,10 +5368,9 @@ pub struct DutyConferral<'a> {
 /// WAY BACK. [`counted_withdraw`] on the conferral: a strict majority of the
 /// other duty holders, the holder concerned not counted, neither of two
 /// holders taking fewer than two voices. Who holds a duty is read by
-/// `ask::in_force::duty_holders`. At this pin the crate does not decide a
-/// counted unseat of a duty (the wire states no `counted` body to tell a
-/// recall from the holders' withdrawal): a room holding one answers
-/// `AskError::UndecidedAt` rather than a guess.
+/// `ask::in_force::duty_holders`. A counted withdrawal of a duty seat
+/// concludes nothing until the Kernel reads its count; the seat reading
+/// leaves it out.
 ///
 /// # Errors
 /// [`DELEGATION_SCOPE_OUT_OF_ROLE`] for a duty outside the four;
