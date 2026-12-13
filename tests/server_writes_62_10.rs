@@ -17,6 +17,7 @@ use ciris_persist::ask::produce::{
     DELEGATION_SCOPE_OUT_OF_ROLE, SESSION_LEASE_MAX_MS,
 };
 use ciris_persist::ask::rows::{decode_statement, load_row, rows_about_in_family, Loaded};
+use ciris_persist::ask::seats::AskError;
 use ciris_persist::ask::withdrawals::{withdrawals_naming, withdrawn_held};
 use ciris_persist::federation::edition2::emit::{
     draft_row, family_of_dimension, key_record_draft, sorted_map, Draft, DELEGATES_TO_FAMILY,
@@ -618,6 +619,42 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
         at_25h.is_some(),
         "the renewal extends the lease past a day from the first claim"
     );
+
+    // 10. A reader that holds a renewal and not the first row of its chain
+    //     waits on that row (provisional pending the Kernel's fold): the
+    //     first claim is signed and never landed.
+    let mut f4 = facts(now + 3_600_000);
+    f4.session_id = "session-4";
+    f4.claimed_at_ms = now - 5_000;
+    f4.asserted_at_ms = now - 5_000;
+    let first4 = p
+        .engine
+        .sign_draft(&session_claim(&p.pen, &f4).unwrap())
+        .await
+        .unwrap();
+    let mut r4 = facts(now + 7_200_000);
+    r4.session_id = "session-4";
+    r4.claimed_at_ms = now - 1_000;
+    r4.asserted_at_ms = now - 1_000;
+    r4.replaces = Some(first4.as_slice());
+    let renew4 = p
+        .engine
+        .sign_draft(&session_claim(&p.pen, &r4).unwrap())
+        .await
+        .unwrap();
+    let landed = e.put_edition2_statement(&renew4, None).await;
+    println!("a renewal without its first row at the door: {landed:?}");
+    if landed.is_ok() {
+        match session_holder(dir.as_ref(), &only_p, &room, "session-4", now).await {
+            Err(AskError::Waiting { lacks, .. }) => {
+                must!(
+                    lacks.contains(&row_of(&first4)),
+                    "waits on the chain's first row: {lacks:?}"
+                );
+            }
+            other => panic!("panicked-detail: waits on the first row: {other:?}"),
+        }
+    }
 }
 
 // ----------------------------------------------------------- device grant
