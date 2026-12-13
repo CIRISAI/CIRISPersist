@@ -986,6 +986,15 @@ fn strip_build_cites(set: &mut RowSet, roots: &BTreeSet<RowId>) {
                     .filter(|m| m.role == ROLE_CITES && set.lacks.contains(&m.row))
                     .count()
                     == 1
+                // A held build cite accounts for the build: every unheld cite
+                // keeps waiting.
+                && !r.refs.iter().any(|m| {
+                    m.role == ROLE_CITES
+                        && set
+                            .rows
+                            .get(&m.row)
+                            .is_some_and(|b| rows::is_build_family(&b.family))
+                })
                 && set.rows.values().all(|o| {
                     !o.names.contains(&n.row)
                         || (o.family == occurrence_family

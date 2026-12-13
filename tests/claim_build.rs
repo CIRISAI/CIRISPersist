@@ -752,6 +752,21 @@ async fn run_gather(dsn: impl Fn() -> String) {
     seat_of(&w, &w.agent_pen.iss)
         .await
         .expect("a held build cite does not make the seat undecided");
+    // (d) a held build cite accounts for the build: an unheld row it also cites
+    // keeps waiting.
+    let w = world(&dsn()).await;
+    let (b1, h1) = build(&w, "3.0.2").await;
+    let other = RowId([0xCD; 32]);
+    let _o = occ(&w, Some(h1), &[b1, other], None).await;
+    match seat_of(&w, &w.agent_pen.iss).await {
+        Err(ciris_persist::ask::root::RootError::Waiting { lacks }) => {
+            assert!(
+                lacks.contains(&other),
+                "waits on the unheld cite: {lacks:?}"
+            )
+        }
+        other => panic!("an unheld cite beside a held build waits: {other:?}"),
+    }
     // (c) the build is still judged through its own path.
     assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Counts);
 }
