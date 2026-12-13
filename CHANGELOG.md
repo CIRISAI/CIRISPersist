@@ -29,6 +29,11 @@ Additive API; no rule changes.
   `outage` as `+1` / `0` / `-1`; any other word is refused), `latency_ms`,
   `confidence`, `evidence_refs`, `valid_until`. The host signs with
   `Engine::sign_draft` and lands with `Engine::put_edition2_statement`.
+- **`ask::produce::reachability_observation_withdraw`** drafts the `withdraws`
+  row CC gives the family as its way back, signed by the observation's own
+  signer (any other signer is refused). It retires the row from reads; it does
+  not delete its bytes. This is the retention pass's replacement for
+  `purge_attestation_v31`.
 - **A later observation of the same target sits beside the earlier one.**
   `ByPlacement` says which head a row names, not that one row per placement
   is live; the fold is `pick=union`. A row ends only by an explicit
