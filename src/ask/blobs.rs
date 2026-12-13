@@ -94,7 +94,7 @@ pub struct FileRow {
 
 /// v62.11.0 -- a held, valid, public file-tree manifest row read as the file
 /// row of its manifest blob: the blob at `manifest_hash`, `manifest_size`
-/// long, at `federation`. Only a row carrying a `build` descriptor is asked of
+/// long, at `federation`. Only a row carrying a `tree` descriptor is asked of
 /// Verify; any other non-file row is `None`.
 async fn tree_as_file_row<D>(
     dir: &D,
@@ -107,7 +107,7 @@ where
     let Some(payload) = p.payload.as_ref() else {
         return Ok(None);
     };
-    if payload.get_text("build").is_none()
+    if payload.get_text("tree").is_none()
         || payload.get_text("cohort_scope").and_then(Value::as_text) != Some("federation")
     {
         return Ok(None);

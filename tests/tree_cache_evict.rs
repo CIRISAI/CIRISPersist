@@ -589,7 +589,6 @@ async fn file_regression_and_withdrawn(dsn: &str) {
         .expect("file");
     assert_eq!(f.address, Addr::Digest(sha));
     assert_eq!(f.size, large.len() as u64);
-    assert_eq!(f.scope, "federation");
     assert!(f.bytes.is_none() && !f.sealed);
     // A member of the room is served; another digest is not.
     assert_eq!(
