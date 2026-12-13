@@ -193,7 +193,10 @@ async fn all(hub: &Engine, limit: usize) -> (Vec<RelayCandidate>, usize) {
         let page = hub
             .relay_candidates(cursor.clone(), limit)
             .await
-            .expect("relay_candidates");
+            .unwrap_or_else(|e| {
+                eprintln!("panicked-detail relay_candidates: {e:?}");
+                panic!("relay_candidates failed")
+            });
         assert!(page.items.len() <= limit);
         pages += 1;
         out.extend(page.items);
