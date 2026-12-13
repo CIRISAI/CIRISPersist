@@ -1,0 +1,422 @@
+//! v62.11.0 -- `Engine::evict_file_tree_cache`: the cached file-tree manifest
+//! blobs (kept by `put_file_tree_bytes`) are evicted least recently served
+//! first until the held bytes are within a budget; a blob whose tree row this
+//! node's own key authored, a blob being served now, and (by scope) every other
+//! blob kind are kept. On sqlite (a file shared by two nodes) and on postgres
+//! when `CIRIS_PERSIST_TEST_PG_URL` is set. One test per backend; a test clock
+//! moves the last-served minute.
+#![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
+#![allow(dead_code)]
+
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::blobs::TreePutOutcome;
+use ciris_persist::ask::produce::{further_voice, grant_acceptance, pipeline_grant, Pen};
+use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, sorted_map, Draft};
+use ciris_persist::federation::edition2::fixture_genesis::{identity_ref_of, kid_of, test_key};
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::host::clock::{install, uninstall, Clock};
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ciris_verify_core::cde::{self, Value};
+use ed25519_dalek::SigningKey;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+
+fn signer(seed: u8) -> Arc<LocalSigner> {
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "grant-standing").unwrap();
+    Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[seed; 32]),
+        format!("grant-standing-{seed}"),
+        Some(Arc::new(mldsa)),
+        Some("grant-standing".into()),
+    ))
+}
+
+struct Person {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+}
+
+async fn owner() -> Person {
+    let s = signer(0xB2);
+    let engine = Engine::with_signer_pre_genesis(s.clone(), "sqlite::memory:")
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&s).await.expect("identity");
+    let key = composite_public_key(&s).await.expect("key");
+    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Person {
+        engine,
+        pen: Pen { kid, iss },
+        record,
+    }
+}
+
+fn holder_pen(seed: u8) -> Pen {
+    Pen {
+        kid: kid_of(seed),
+        iss: identity_ref_of(seed),
+    }
+}
+
+fn holder_sign(seed: u8, d: &Draft) -> Vec<u8> {
+    d.assemble(test_key(seed).sign(&d.sig_structure).expect("holder signs"))
+}
+
+fn parts(statement: &[u8]) -> (Value, Value) {
+    let Value::Tag(18, inner) = cde::decode(statement).expect("cbor") else {
+        panic!("not a tag-18 statement");
+    };
+    let a = inner.as_array().expect("array");
+    (
+        cde::decode(a[0].as_bytes().expect("protected")).expect("protected cbor"),
+        cde::decode(a[2].as_bytes().expect("payload")).expect("payload cbor"),
+    )
+}
+
+/// `statement` re-drafted by `pen` about `sub`, its `author` the given one.
+fn redraft(statement: &[u8], pen: &Pen, sub: &str, author: &str) -> Draft {
+    let (protected, payload) = parts(statement);
+    let Value::Map(m) = payload else {
+        panic!("payload is a map")
+    };
+    let m: Vec<(Value, Value)> = m
+        .into_iter()
+        .map(|(k, v)| {
+            if k.as_text() == Some("author") {
+                (k, Value::Text(author.to_owned()))
+            } else {
+                (k, v)
+            }
+        })
+        .collect();
+    let text = |k: i64| {
+        protected
+            .get_int(k)
+            .and_then(Value::as_text)
+            .unwrap()
+            .to_owned()
+    };
+    draft_row(
+        &pen.kid,
+        &pen.iss,
+        sub,
+        &text(-70001),
+        &text(-70002),
+        &sorted_map(m),
+    )
+    .expect("redraft")
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Case {
+    OwnerAccepts,
+    SignedByGrantee,
+    AboutAnotherGrantee,
+    GranteeHasNoOwner,
+}
+
+struct World {
+    node: Engine,
+    grant_hex: String,
+    stored_answer: bool,
+    node_key: String,
+    bundle: [u8; 32],
+    answer: RowId,
+}
+
+/// One world: the grantee node, the grant, and the acceptance of `case`.
+async fn world(dsn: &str, case: Case) -> World {
+    // The fixture genesis's custody evidence chains to the MOCK attestation root.
+    std::env::set_var("CIRIS_TESTING_MODE", "true");
+    ciris_persist::federation::edition2::genesis::add_test_attestation_root(
+        ciris_persist::federation::edition2::fixture_genesis::mock_attestation_root_der(),
+    );
+    let node = Engine::with_signer_test_genesis(signer(0xD1), dsn)
+        .await
+        .expect("node");
+    let owner = owner().await;
+    let node_key = node.local_derived_key_id().await.expect("node key");
+    node.register_self_federation_key("node", None, None)
+        .await
+        .expect("the node's key record");
+    node.put_edition2_statement(&owner.record, None)
+        .await
+        .expect("the owner's key record");
+    let mut binding: [u8; 32] = [9u8; 32];
+    if case != Case::GranteeHasNoOwner {
+        let draft = node
+            .owner_binding_draft(
+                &node_key,
+                &["infra:attest".to_owned()],
+                &owner.pen.iss,
+                &hex::encode(owner.pen.kid),
+                &ciris_persist::ask::produce::BindingScope::Federation,
+                None,
+                now_ms() + 1_000,
+            )
+            .await
+            .expect("binding draft");
+        let signed = owner.engine.sign_draft(&draft).await.expect("owner signs");
+        let out = node
+            .submit_owner_binding(&signed)
+            .await
+            .expect("binding submitted");
+        assert!(out.is_seated(), "the owner binding seats: {out:?}");
+        binding = RowId::of_statement(&signed).expect("binding row").0;
+    }
+    // The grant: two of the three holders.
+    let dir = node.federation_directory();
+    let bundle = ciris_persist::ask::root::in_force(dir.as_ref(), None, None)
+        .await
+        .expect("the genesis in force")
+        .bundle
+        .expect("one bundle")
+        .0;
+    let g = pipeline_grant(
+        &holder_pen(1),
+        &node_key,
+        &["infra:attest"],
+        &["agent"],
+        &bundle,
+        now_ms(),
+    )
+    .expect("grant");
+    let g1 = holder_sign(1, &g);
+    let g2 = holder_sign(2, &further_voice(&g1, &holder_pen(2)).expect("voice"));
+    for st in [&g1, &g2] {
+        node.put_edition2_statement(st, None).await.expect("grant");
+    }
+    let grant = RowId::of_statement(&g1).expect("grant row");
+    // The answer.
+    let ok = grant_acceptance(&owner.pen, &node_key, &grant.0, &binding, now_ms() + 2_000)
+        .expect("acceptance");
+    let ok = owner.engine.sign_draft(&ok).await.expect("owner signs");
+    let answer = match case {
+        Case::OwnerAccepts | Case::GranteeHasNoOwner => ok,
+        Case::SignedByGrantee => {
+            let d = redraft(&ok, &node_pen().await, &node_key, &node_key);
+            node.sign_draft(&d).await.expect("grantee signs")
+        }
+        Case::AboutAnotherGrantee => {
+            let d = redraft(&ok, &owner.pen, &owner.pen.iss, &owner.pen.iss);
+            owner.engine.sign_draft(&d).await.expect("owner signs")
+        }
+    };
+    node.submit_voice(&answer)
+        .await
+        .unwrap_or_else(|e| panic!("{case:?}: the door admits the answer: {e}"));
+    let stored_answer = ciris_persist::ask::rows::rows_naming(dir.as_ref(), &grant)
+        .await
+        .expect("rows naming")
+        .contains(&RowId::of_statement(&answer).expect("answer row"));
+    World {
+        node,
+        grant_hex: hex::encode(grant.0),
+        stored_answer,
+        node_key,
+        bundle,
+        answer: RowId::of_statement(&answer).expect("answer row"),
+    }
+}
+
+async fn node_pen() -> Pen {
+    let (kid, iss) = signer_identity(&signer(0xD1)).await.expect("identity");
+    Pen { kid, iss }
+}
+
+/// v62.6.0 (CIRISPersist#1325; CIRISServer 0.7.0) — the pipeline's
+fn tree_blob(project: &str, version: &str, target: &str, paths: &[&str]) -> Vec<u8> {
+    let text = |s: &str| Value::Text(s.to_owned());
+    let files: Vec<Value> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            sorted_map(vec![
+                (text("path"), text(p)),
+                (text("size"), Value::Uint(100 + i as u64)),
+                (text("sha256"), Value::Bytes(vec![i as u8 + 1; 32])),
+            ])
+        })
+        .collect();
+    cde::encode(&sorted_map(vec![
+        (text("format"), text("ciris-file-manifest/1")),
+        (text("project"), text(project)),
+        (text("version"), text(version)),
+        (text("target"), text(target)),
+        (text("tool"), text("ciris-manifest-tool/23.6.0")),
+        (text("files"), Value::Array(files)),
+    ]))
+}
+
+/// The tree row's draft, as the pipeline signs it over `blob`.
+fn tree_draft(
+    pen: &Pen,
+    w: &World,
+    target: &str,
+    blob: &[u8],
+    acceptance: &RowId,
+    cites: &[[u8; 32]],
+) -> (Draft, [u8; 32]) {
+    use ciris_persist::ask::produce::{file_manifest, FileManifest};
+    use sha2::{Digest, Sha256};
+    let hash: [u8; 32] = Sha256::digest(blob).into();
+    let d = file_manifest(
+        pen,
+        &FileManifest {
+            target,
+            project: "agent",
+            version: "3.0.2",
+            manifest_hash: &hash,
+            manifest_size: u64::try_from(blob.len()).unwrap(),
+            head: &w.bundle,
+            stands_on: Some(&acceptance.0),
+            cites,
+            supersedes: None,
+            asserted_at_ms: now_ms() + 3_000,
+        },
+    )
+    .expect("tree row draft");
+    (d, hash)
+}
+
+/// A clock the test moves by whole minutes.
+struct Moving(AtomicI64);
+static MINUTES: AtomicI64 = AtomicI64::new(0);
+impl Clock for Moving {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc::now() + chrono::Duration::minutes(MINUTES.load(Ordering::SeqCst))
+    }
+    fn monotonic(&self) -> std::time::Duration {
+        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        ORIGIN.get_or_init(std::time::Instant::now).elapsed()
+    }
+}
+
+/// Submit a tree row for `target` and return its row, blob and digest.
+async fn tree(w: &World, target: &str, paths: &[&str]) -> (RowId, Vec<u8>, [u8; 32]) {
+    let blob = tree_blob("agent", "3.0.2", target, paths);
+    let (d, hash) = tree_draft(&node_pen().await, w, target, &blob, &w.answer, &[]);
+    let st = w.node.sign_draft(&d).await.expect("the pipeline signs");
+    w.node
+        .submit_voice(&st)
+        .await
+        .unwrap_or_else(|e| panic!("the door admits the tree row: {e}"));
+    (RowId::of_statement(&st).expect("tree row"), blob, hash)
+}
+
+async fn put(e: &Engine, row: &RowId, blob: &[u8], hash: [u8; 32]) {
+    let out = e.put_file_tree_bytes(row, blob).await.expect("put");
+    assert!(
+        matches!(out, TreePutOutcome::Stored(h) | TreePutOutcome::AlreadyHeld(h) if h == hash),
+        "{out:?}"
+    );
+}
+
+fn minute(n: i64) {
+    MINUTES.store(n, Ordering::SeqCst);
+}
+
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn run(dsn: &str, other_signer: u8) {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let w = world(dsn, Case::OwnerAccepts).await;
+    // The same store, held by a node whose key authored none of the trees.
+    let other = Engine::with_signer_pre_genesis(signer(other_signer), dsn)
+        .await
+        .expect("second node");
+    let (r_own, b_own, h_own) = tree(&w, "t-own", &["bin/own"]).await;
+    let (r_a, b_a, h_a) = tree(&w, "t-a", &["bin/a", "lib/a.so"]).await;
+    let (r_b, b_b, h_b) = tree(&w, "t-b", &["bin/b"]).await;
+    let (r_c, b_c, h_c) = tree(&w, "t-c", &["bin/c", "lib/c.so", "x/c"]).await;
+    install(Arc::new(Moving(AtomicI64::new(0))));
+    let sizes = |bs: &[&Vec<u8>]| bs.iter().map(|b| b.len() as u64).sum::<u64>();
+    // Keep: a at minute 100, b at 101, c at 102 (non-own, through the second
+    // node), the own tree at 100 (through the authoring node).
+    minute(100);
+    put(&w.node, &r_own, &b_own, h_own).await;
+    put(&other, &r_a, &b_a, h_a).await;
+    minute(101);
+    put(&other, &r_b, &b_b, h_b).await;
+    minute(102);
+    put(&other, &r_c, &b_c, h_c).await;
+    let all = sizes(&[&b_own, &b_a, &b_b, &b_c]);
+    assert_eq!(w.node.file_tree_cache_held_bytes().await.unwrap(), all);
+
+    // Serving a at minute 103 makes it the most recently served.
+    minute(103);
+    assert!(w.node.file_bytes(&h_a).await.unwrap().is_some());
+
+    // LRS first: b (101), then c (102); a (103) and the own tree stay.
+    let budget = all - sizes(&[&b_b]);
+    let ev = other.evict_file_tree_cache(budget).await.expect("evict");
+    assert_eq!(ev.evicted, vec![h_b]);
+    assert_eq!(ev.bytes_freed, sizes(&[&b_b]));
+    assert_eq!(ev.held_bytes, budget);
+    assert_eq!(other.file_tree_cache_held_bytes().await.unwrap(), budget);
+    assert!(other.file_bytes(&h_b).await.unwrap().is_none(), "not held");
+    assert!(other.file_bytes(&h_c).await.unwrap().is_some());
+
+    // An in-flight blob is skipped: c is guarded, so the pass takes a.
+    let guard = other.file_tree_serve_guard(&h_c);
+    let ev = other
+        .evict_file_tree_cache(sizes(&[&b_own]))
+        .await
+        .expect("evict");
+    assert_eq!(ev.evicted, vec![h_a], "c is being served, a goes");
+    assert!(other.file_bytes(&h_c).await.unwrap().is_some());
+    assert_eq!(ev.held_bytes, sizes(&[&b_own, &b_c]));
+    drop(guard);
+
+    // A budget of 0 evicts every blob not authored by this node's own key.
+    let ev = w.node.evict_file_tree_cache(0).await.expect("evict");
+    assert_eq!(ev.evicted, vec![h_c]);
+    assert_eq!(ev.held_bytes, sizes(&[&b_own]));
+    assert!(
+        w.node.file_bytes(&h_own).await.unwrap().is_some(),
+        "own kept"
+    );
+    assert!(w.node.file_bytes(&h_c).await.unwrap().is_none());
+
+    // Re-put keeps it again.
+    put(&other, &r_c, &b_c, h_c).await;
+    assert_eq!(
+        w.node.file_bytes(&h_c).await.unwrap().as_deref(),
+        Some(b_c.as_slice())
+    );
+    assert_eq!(
+        w.node.file_tree_cache_held_bytes().await.unwrap(),
+        sizes(&[&b_own, &b_c])
+    );
+    uninstall();
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_tree_cache_evicts_least_recently_served_and_keeps_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("sqlite:///{}", dir.path().join("tc.db").display());
+    run(&dsn, 0xE5).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_tree_cache_evicts_least_recently_served_and_keeps_its_own() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    run(&dsn, 0xE6).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}

@@ -5926,12 +5926,86 @@ impl Engine {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<Vec<u8>>, crate::ask::blobs::BlobPlaneError> {
-        match &self.backend {
+        // v62.11.0 -- while the read runs the blob is being served (eviction
+        // skips it), and a cached file-tree blob's last-served minute moves.
+        let _serving = crate::ask::tree_cache::TreeServeGuard::new(sha256);
+        let bytes = match &self.backend {
             #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await,
+            BackendDispatch::Sqlite(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await?,
             #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await,
+            BackendDispatch::Postgres(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await?,
+        };
+        if bytes.is_some() {
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    crate::ask::tree_cache::touch(b.as_ref(), sha256).await?;
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    crate::ask::tree_cache::touch(b.as_ref(), sha256).await?;
+                }
+            }
         }
+        Ok(bytes)
+    }
+
+    /// v62.11.0 -- **hold a blob as being served**: while the guard lives,
+    /// [`Self::evict_file_tree_cache`] skips the blob. [`Self::file_bytes`]
+    /// holds one for its own read; a caller that streams the bytes on holds one
+    /// for the stream.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    #[must_use]
+    pub fn file_tree_serve_guard(
+        &self,
+        sha256: &[u8; 32],
+    ) -> crate::ask::tree_cache::TreeServeGuard {
+        crate::ask::tree_cache::TreeServeGuard::new(sha256)
+    }
+
+    /// v62.11.0 -- **the cached file-tree bytes held**: the sum of the sizes of
+    /// the blobs [`Self::put_file_tree_bytes`] kept and this node still holds.
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn file_tree_cache_held_bytes(
+        &self,
+    ) -> Result<u64, crate::ask::blobs::BlobPlaneError> {
+        Ok(match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::ask::tree_cache::held_bytes(b.as_ref()).await?,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => crate::ask::tree_cache::held_bytes(b.as_ref()).await?,
+        })
+    }
+
+    /// v62.11.0 -- **evict cached file-tree blobs** until the cached bytes held
+    /// are within `budget_bytes`, least recently served first (last-served at
+    /// minute resolution; the caller tightens the budget under disk pressure,
+    /// persist reads none). Never taken: a blob whose tree row this node's own
+    /// key authored, a blob being served now (a live guard), a blob a custody
+    /// claim cites. After eviction [`Self::file_bytes`] answers `None` for the
+    /// digest and [`Self::put_file_tree_bytes`] keeps it again. Only blobs kept
+    /// by `put_file_tree_bytes` are in scope.
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn evict_file_tree_cache(
+        &self,
+        budget_bytes: u64,
+    ) -> Result<crate::ask::tree_cache::TreeCacheEviction, crate::ask::blobs::BlobPlaneError> {
+        Ok(match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::tree_cache::evict(b.as_ref(), budget_bytes).await?
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::tree_cache::evict(b.as_ref(), budget_bytes).await?
+            }
+        })
     }
 
     /// v62.6.0 (CIRISPersist#1325; CC 3.1.2.1) — keep a build manifest blob
@@ -5978,16 +6052,55 @@ impl Engine {
         row: &crate::federation::edition2::names::RowId,
         bytes: &[u8],
     ) -> Result<crate::ask::blobs::TreePutOutcome, crate::ask::blobs::BlobPlaneError> {
-        match &self.backend {
+        let out = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
-                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await
+                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await?
             }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
-                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await
+                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await?
+            }
+        };
+        // v62.11.0 -- list the blob for eviction, noting whether this node's
+        // own key authored the tree row (such a blob is never evicted).
+        if let crate::ask::blobs::TreePutOutcome::Stored(sha)
+        | crate::ask::blobs::TreePutOutcome::AlreadyHeld(sha) = &out
+        {
+            let own = self.tree_row_is_own(row).await;
+            let size = bytes.len() as u64;
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    crate::ask::tree_cache::note(b.as_ref(), sha, &row.hex(), own, size).await?;
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    crate::ask::tree_cache::note(b.as_ref(), sha, &row.hex(), own, size).await?;
+                }
             }
         }
+        Ok(out)
+    }
+
+    /// v62.11.0 -- did this node's own key author the held tree row `row`?
+    /// `false` where the node has no signer or the row is not held.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn tree_row_is_own(&self, row: &crate::federation::edition2::names::RowId) -> bool {
+        let Ok(pen) = self.own_pen("put_file_tree_bytes").await else {
+            return false;
+        };
+        let Ok(voices) = self.federation_directory().edition2_voices(row).await else {
+            return false;
+        };
+        voices.iter().any(|v| {
+            crate::ask::rows::decode_statement(v).is_ok_and(|a| {
+                a.payload
+                    .get_text("author")
+                    .and_then(ciris_verify_core::cde::Value::as_text)
+                    .map_or(a.iss == pen.iss, |au| au == pen.iss)
+            })
+        })
     }
 
     /// v62.8.0 (CIRISPersist#1325) — **does the `agent_files:build:{target}`
