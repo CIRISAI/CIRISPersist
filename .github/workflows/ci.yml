@@ -834,13 +834,15 @@ jobs:
     needs: [tree, ios-paths]
     # v62.12 — on a PR, only when the diff is Apple-relevant (`ios-paths`);
     # `ios-paths` is skipped on push/tag, so its empty output reads as "run".
-    # Main and every tag still run it (tree's skip_darwin only skips main when
-    # the PR run already built it green).
+    # Main and every tag still run it. Like `ios-build`, it does NOT read
+    # `tree`'s whole-run `skip`: a tree-equal merge of a PR whose run gated it
+    # out must still build it on main. `skip_darwin` skips main only when the
+    # PR run built it green.
     # v61.2.3 (CIRISPersist#1261) — NOT skipped by a tag receipt any more.
     # The receipt is a LOCAL certify, and certify runs on Linux only: it
     # cannot vouch for darwin. 61.2.1 skipped this job on v61.2.2's tag run
     # and the macOS file-backed open shipped broken.
-    if: ${{ !cancelled() && needs.tree.outputs.skip != 'true' && needs.tree.outputs.skip_darwin != 'true' && needs.ios-paths.outputs.darwin != 'false' }}
+    if: ${{ !cancelled() && needs.tree.outputs.skip_darwin != 'true' && needs.ios-paths.outputs.darwin != 'false' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
@@ -1334,10 +1336,11 @@ jobs:
     name: android ${{ matrix.abi }}
     needs: [tree, ios-paths]
     # v62.12 — on a PR, only when the diff is platform-relevant (`ios-paths`,
-    # which fails open). Main and every tag still build all three ABIs;
+    # which fails open). Like `ios-build`, not gated on `tree`'s whole-run
+    # `skip` (see darwin-aarch64-test). Main and every tag still build all three ABIs;
     # android-package and mobile-release need them, so a tag cannot ship
     # without them.
-    if: ${{ !cancelled() && needs.tree.outputs.skip != 'true' && needs.tree.outputs.skip_android != 'true' && needs.ios-paths.outputs.android != 'false' }}
+    if: ${{ !cancelled() && needs.tree.outputs.skip_android != 'true' && needs.ios-paths.outputs.android != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
