@@ -7,6 +7,9 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [62.11.0] - unreleased
 
+- `accord_root::acceptances_signed` / `ever_accepted`: every acceptance edge an
+  author signed, live or withdrawn (for CIRISServer's owner root-acceptance
+  write). Witnessed on both backends (`tests/accept_root_withdraw.rs`).
 - The read proof of a voice proven late runs the same family checks as the
   door: a voice that fails them is not a voice of the row.
 
