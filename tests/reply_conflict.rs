@@ -693,6 +693,57 @@ async fn duty_refuses_draft_and_cosign(dsn: &str, _b: &str) {
     f.done("the signer's duty");
 }
 
+// ---- 2b. Kernel 0.6.24 (CIRISKernel#121; CC 3.1.3.2) ------------------------------
+
+/// A widening that names an acceptance its key withdrew, no decline standing,
+/// is `membership_acceptance_withdrawn` (terminal); a proposal whose every
+/// reply by the invitee is withdrawn is unanswered again, and the invitee may
+/// answer it again.
+async fn a_withdrawn_acceptance_is_terminal_and_the_invitee_may_answer_again(dsn: &str, _b: &str) {
+    let mut f = Fails::default();
+    let w = world(dsn, None).await;
+    w.put(&w.prop_st).await;
+    let acc = w.acceptance(1_300).await;
+    let (wid, _) = w.widening(&acc).await;
+    w.put(&acc.st).await;
+    let wa = w
+        .withdraw(&w.rb.pen, &w.rb, &acc.st, &w.head_b, 1_360)
+        .await;
+    f.check(w.put(&wa).await, || {
+        "the acceptance's withdrawal is refused".into()
+    });
+    let d = w
+        .store
+        .widening_draft(&w.ra.pen, &w.change(), &acc.row, None, w.base + 1_400)
+        .await;
+    f.check(rule(&d) == Some("membership_acceptance_withdrawn"), || {
+        format!("draft over a withdrawn acceptance: {d:?}")
+    });
+    let c = w.store.widening_cosign(&w.ra.pen, &wid).await;
+    f.check(rule(&c) == Some("membership_acceptance_withdrawn"), || {
+        format!("cosign over a withdrawn acceptance: {c:?}")
+    });
+    // every reply withdrawn: unanswered again
+    let st = w.state().await;
+    f.check(st == ProposalState::Open, || {
+        format!("every reply withdrawn reads {st:?}, wanted Open")
+    });
+    // the invitee answers again: accepted, and a widening on the new
+    // acceptance is no refusal
+    let again = w.acceptance(1_500).await;
+    w.put(&again.st).await;
+    let st = w.state().await;
+    f.check(st == ProposalState::Accepted, || {
+        format!("answered again reads {st:?}, wanted Accepted")
+    });
+    let d = w
+        .store
+        .widening_draft(&w.ra.pen, &w.change(), &again.row, None, w.base + 1_600)
+        .await;
+    f.check(d.is_ok(), || format!("draft on the new acceptance: {d:?}"));
+    f.done("a withdrawn acceptance");
+}
+
 // ---- 3. the read ----------------------------------------------------------------
 
 async fn proposal_reads_five_answers(dsn: &str, _b: &str) {
@@ -1361,6 +1412,10 @@ macro_rules! both {
 both!(admitted, both_admitted_and_widening_seats);
 both!(duty, duty_refuses_draft_and_cosign);
 both!(reading, proposal_reads_five_answers);
+both!(
+    withdrawn_acceptance,
+    a_withdrawn_acceptance_is_terminal_and_the_invitee_may_answer_again
+);
 both!(seal, seal_is_owed_until_the_invitee_answers);
 both!(revoked_device, replies_stand_after_the_device_is_revoked);
 both!(stranger_voice, a_strangers_voice_does_not_hide_the_reply);

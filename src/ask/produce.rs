@@ -2237,6 +2237,31 @@ pub struct KeyRevocation<'a> {
 /// `sub` that is no identity reference; `edition2_payload_invalid` where the
 /// row fails the check.
 pub fn revoke_key(pen: &Pen, r: &KeyRevocation<'_>) -> Result<Draft, Error> {
+    revoke_key_naming(pen, r, None)
+}
+
+/// **THE OWNER'S REVOCATION OF A NODE KEY** (`key:revocation:v1`, CC 2.4.1.1
+/// "Who may revoke a key"; Kernel 0.6.25): the same row as [`revoke_key`] with
+/// `refs.head` naming the owner-binding `binding` it ends. Signed by the owner
+/// key or a key of the owner's person, it ends that binding and no other: the
+/// node key stays live and unowned, and a later first binding stands.
+/// `revoked_after` is not read.
+///
+/// # Errors
+/// As [`revoke_key`].
+pub fn revoke_owner_binding(
+    pen: &Pen,
+    r: &KeyRevocation<'_>,
+    binding: &Digest32,
+) -> Result<Draft, Error> {
+    revoke_key_naming(pen, r, Some(binding))
+}
+
+fn revoke_key_naming(
+    pen: &Pen,
+    r: &KeyRevocation<'_>,
+    binding: Option<&Digest32>,
+) -> Result<Draft, Error> {
     check_trusted_through("revoke_key", r.trusted_through)?;
     let mut m = vec![
         (t("author"), t(&pen.iss)),
@@ -2261,10 +2286,11 @@ pub fn revoke_key(pen: &Pen, r: &KeyRevocation<'_>) -> Result<Draft, Error> {
             m.push((t(room_member), t(id)));
         }
     }
-    if !r.trusted_through.is_empty() {
+    if !r.trusted_through.is_empty() || binding.is_some() {
         m.push((
             t("refs"),
             Refs {
+                head: binding,
                 trusted_through: r.trusted_through,
                 ..Refs::default()
             }

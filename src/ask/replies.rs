@@ -33,12 +33,15 @@ use crate::federation::edition2::emit::Draft;
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::{Key, PRow};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The CC's token: the invitee declined the proposal.
 pub const MEMBERSHIP_DECLINED: &str = "membership_declined";
 /// The CC's token: the invitee both accepted and declined the proposal.
 pub const MEMBERSHIP_REPLY_CONFLICT: &str = "membership_reply_conflict";
+/// The CC's token (3.1.3.2, Kernel 0.6.24): the acceptance the widening names
+/// is withdrawn by its key, and no decline stands. Terminal.
+pub const MEMBERSHIP_ACCEPTANCE_WITHDRAWN: &str = "membership_acceptance_withdrawn";
 
 const PROPOSAL: &str = "membership:proposal:v1";
 const ACCEPTANCE: &str = "membership:acceptance:v1";
@@ -500,11 +503,11 @@ pub async fn duty_over_cites<D>(dir: &D, cites: &[RowId]) -> Result<(), Widening
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut proposals = BTreeSet::new();
+    let mut proposals: BTreeMap<RowId, Vec<RowId>> = BTreeMap::new();
     for c in cites {
         match proposal_of_acceptance(dir, c).await {
             Ok(Some(p)) => {
-                proposals.insert(p);
+                proposals.entry(p).or_default().push(*c);
             }
             Ok(None) => {}
             // A cited acceptance this node does not hold names no proposal it
@@ -513,8 +516,20 @@ where
             Err(e) => return Err(e),
         }
     }
-    for p in &proposals {
+    for (p, cited) in &proposals {
         widening_duty(dir, p).await?;
+        // Kernel 0.6.24 (CC 3.1.3.2, #121): an acceptance its key withdrew is
+        // no acceptance. A widening that names it, with no decline standing
+        // (a standing decline is `membership_declined` above), is
+        // `membership_acceptance_withdrawn`, terminal: nothing arrives in a
+        // widening's own past.
+        let r = proposal_reading(dir, p).await?;
+        if cited.iter().any(|c| r.withdrawn_replies.contains(c)) {
+            return Err(WideningError::Refused {
+                rule: MEMBERSHIP_ACCEPTANCE_WITHDRAWN,
+                proposal: *p,
+            });
+        }
     }
     Ok(())
 }
