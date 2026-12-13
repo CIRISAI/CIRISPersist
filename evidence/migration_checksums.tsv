@@ -54,3 +54,5 @@ sqlite	309	ceg_statements_scan_columns	10389451748565595294
 postgres	309	ceg_statements_scan_columns	2223225854623459878
 sqlite	310	blob_key_grant_row	6222300755241317288
 postgres	310	blob_key_grant_row	17902264461127044207
+sqlite	312	ceg_statements_family_sub	2412362888312731105
+postgres	312	ceg_statements_family_sub	15815182749507073672
