@@ -1301,14 +1301,7 @@ fn table_inputs(
     row: &PRow,
 ) -> Result<Option<TableInputs>, AskError> {
     let get = |i: &RowId| done.get(i);
-    let dact = seat::act_of(law, &get, row);
-    if row.row_type == "withdraws" {
-        eprintln!(
-            "test DIAG62 entry act={dact:?} author={:?} ... FAILED",
-            row.author
-        );
-    }
-    let Some((act, sc, kind)) = dact else {
+    let Some((act, sc, kind)) = seat::act_of(law, &get, row) else {
         return Ok(Some((None, None)));
     };
     let Some((listed, choice)) = seat::policy_for(law, act, sc, kind) else {
@@ -1344,15 +1337,6 @@ fn table_inputs(
                 .and_then(|t| done.get(t))
                 .is_some_and(|t| fam(t, P_DELEGATES));
         if of_duty_seat {
-            eprintln!(
-                "test DIAG62 withdraw seat={:?} signer={:?} target_seat={:?} ... FAILED",
-                row.seat,
-                row.signer,
-                names_of(row, &[ROLE_TARGET])
-                    .first()
-                    .and_then(|t| done.get(t))
-                    .map(|t| t.seat.clone())
-            );
             return Ok(Some((policy, None)));
         }
         return Err(AskError::UndecidedAt {
