@@ -1236,3 +1236,107 @@ pub fn restatement_input(
     input.weight = row.weight;
     Ok(input)
 }
+
+#[cfg(test)]
+mod placement_witnesses {
+    use super::*;
+    use crate::federation::types::attestation_type::{SCORES, SUPERSEDES};
+    use crate::federation::witness_rows::attestation;
+    use serde_json::json;
+
+    fn composer(ty: &str, author: &str, scope: &str, env: serde_json::Value) -> Attestation {
+        let mut row = attestation("pl-row", author, "pl-subject", ty, env);
+        row.cohort_scope = scope.into();
+        row
+    }
+
+    #[test]
+    fn a_held_composer_is_the_same_placement_only_for_the_same_author_scope_and_audience() {
+        let held = composer(
+            SUPERSEDES,
+            "pl-a",
+            "community",
+            json!({"community_key_id": "pl-room"}),
+        );
+        let same = |offered: &Attestation| same_placement(&held, offered).unwrap();
+        assert!(same(&composer(
+            SUPERSEDES,
+            "pl-a",
+            "community",
+            json!({"community_key_id": "pl-room"})
+        )));
+        assert!(
+            same(&composer(
+                SUPERSEDES,
+                "pl-a",
+                "community",
+                json!({"community_id": "pl-room"})
+            )),
+            "the alias the target is named by does not matter"
+        );
+        assert!(
+            !same(&composer(
+                SUPERSEDES,
+                "pl-b",
+                "community",
+                json!({"community_key_id": "pl-room"})
+            )),
+            "another author"
+        );
+        assert!(
+            !same(&composer(
+                SUPERSEDES,
+                "pl-a",
+                "family",
+                json!({"community_key_id": "pl-room"})
+            )),
+            "another scope"
+        );
+        assert!(
+            !same(&composer(
+                SUPERSEDES,
+                "pl-a",
+                "community",
+                json!({"community_key_id": "pl-other"})
+            )),
+            "another room"
+        );
+        assert!(
+            !same(&composer(SUPERSEDES, "pl-a", "community", json!({}))),
+            "no target against one"
+        );
+
+        // The held row must itself be a supersedes.
+        let held_scores = composer(
+            SCORES,
+            "pl-a",
+            "community",
+            json!({"community_key_id": "pl-room"}),
+        );
+        let offered = composer(
+            SUPERSEDES,
+            "pl-a",
+            "community",
+            json!({"community_key_id": "pl-room"}),
+        );
+        assert!(!same_placement(&held_scores, &offered).unwrap());
+
+        // Two rows with no target are the same (unplaced) audience.
+        let bare_held = composer(SUPERSEDES, "pl-a", "community", json!({}));
+        assert!(same_placement(
+            &bare_held,
+            &composer(SUPERSEDES, "pl-a", "community", json!({}))
+        )
+        .unwrap());
+
+        // A split-brain target on either row refuses.
+        let split = composer(
+            SUPERSEDES,
+            "pl-a",
+            "community",
+            json!({"community_key_id": "x", "family_key_id": "y"}),
+        );
+        assert!(same_placement(&held, &split).is_err());
+        assert!(same_placement(&split, &held).is_err());
+    }
+}

@@ -1143,3 +1143,288 @@ mod gc7_fold_marks {
         .is_err());
     }
 }
+
+#[cfg(test)]
+mod plan_witnesses {
+    use super::*;
+    use crate::federation::types::cohort_scope::CryptoTier;
+
+    fn batch(cohort: &str, community: Option<&str>, owner: Option<&str>) -> PlannedChunkBatch {
+        PlannedChunkBatch {
+            stream_id: "pw-stream".into(),
+            epoch_i64: 0,
+            cohort_scope: cohort.into(),
+            tier: "plaintext".into(),
+            binding: None,
+            bind_as_declared: false,
+            claim: StreamClaim {
+                community_key_id: community.map(str::to_owned),
+                owner_key_id: owner.map(str::to_owned),
+                stream_key: None,
+            },
+            tombstones: TombstoneFloor::new(
+                false,
+                super::super::steward_purge::ReversedTakedowns::default(),
+            ),
+            rows: Vec::new(),
+        }
+    }
+
+    fn held(
+        cohort: &str,
+        community: Option<&str>,
+        owner: Option<&str>,
+        abandoned: bool,
+    ) -> HeldStream {
+        HeldStream {
+            cohort_scope: cohort.into(),
+            community_key_id: community.map(str::to_owned),
+            owner_key_id: owner.map(str::to_owned),
+            abandoned,
+        }
+    }
+
+    fn said(r: Result<(), BlobError>) -> String {
+        r.expect_err("a refusal").to_string()
+    }
+
+    #[test]
+    fn a_stream_belongs_to_its_first_append() {
+        let b = batch("community", Some("c1"), Some("me"));
+        refuse_held_stream(&b, &held("community", Some("c1"), Some("me"), false))
+            .expect("the same claim");
+        refuse_held_stream(&b, &held("community", Some("c1"), None, false))
+            .expect("an unowned stream");
+        assert!(said(refuse_held_stream(
+            &b,
+            &held("community", Some("c1"), Some("me"), true)
+        ))
+        .contains("stream_abandoned"));
+        assert!(
+            said(refuse_held_stream(
+                &b,
+                &held("self", Some("c1"), Some("me"), false)
+            ))
+            .contains("belongs to cohort"),
+            "another cohort"
+        );
+        assert!(
+            said(refuse_held_stream(
+                &b,
+                &held("community", Some("c2"), Some("me"), false)
+            ))
+            .contains("belongs to cohort"),
+            "another community"
+        );
+        assert!(
+            said(refuse_held_stream(
+                &b,
+                &held("community", None, Some("me"), false)
+            ))
+            .contains("belongs to cohort"),
+            "a community against none"
+        );
+        assert!(
+            said(refuse_held_stream(
+                &b,
+                &held("community", Some("c1"), Some("them"), false)
+            ))
+            .contains("another writer"),
+            "another owner"
+        );
+        let unattributed = batch("community", Some("c1"), None);
+        assert!(
+            said(refuse_held_stream(
+                &unattributed,
+                &held("community", Some("c1"), Some("me"), false)
+            ))
+            .contains("another writer"),
+            "an unattributed append to an owned stream"
+        );
+    }
+
+    #[test]
+    fn an_unowned_stream_is_adopted_by_a_named_owner_only() {
+        let named = batch("community", Some("c1"), Some("me"));
+        let anon = batch("community", Some("c1"), None);
+        let unowned = held("community", Some("c1"), None, false);
+        let owned = held("community", Some("c1"), Some("me"), false);
+        assert_eq!(
+            stream_claim_verdict(&named, &unowned).unwrap(),
+            StreamClaimWrite::Adopt
+        );
+        assert_eq!(
+            stream_claim_verdict(&anon, &unowned).unwrap(),
+            StreamClaimWrite::Proceed
+        );
+        assert_eq!(
+            stream_claim_verdict(&named, &owned).unwrap(),
+            StreamClaimWrite::Proceed
+        );
+        assert!(stream_claim_verdict(&named, &held("self", Some("c1"), None, false)).is_err());
+    }
+
+    #[test]
+    fn a_claim_declares_the_size_it_stores() {
+        check_claim_size(10, 10, "chunk").expect("equal");
+        let said = check_claim_size(10, 11, "chunk").unwrap_err().to_string();
+        assert!(
+            said.contains("declares size 10") && said.contains("chunk bytes are 11"),
+            "{said}"
+        );
+        assert!(check_claim_size(11, 10, "chunk").is_err());
+    }
+
+    #[test]
+    fn an_announce_is_of_sealed_content_only() {
+        refuse_plaintext_announce(StorageFloor::resolved(CryptoTier::Plaintext)).unwrap_err();
+        refuse_plaintext_announce(StorageFloor::resolved(CryptoTier::CommunityDek))
+            .expect("sealed");
+        refuse_plaintext_announce(StorageFloor::resolved(CryptoTier::InvisibleEncrypted))
+            .expect("sealed");
+    }
+
+    #[test]
+    fn a_held_chunk_must_be_a_plaintext_chunk_of_the_manifests_size() {
+        let sha = [9u8; 32];
+        let plain = || {
+            Some((
+                "inline".to_owned(),
+                CryptoTier::Plaintext.as_str().to_owned(),
+                5i64,
+            ))
+        };
+        held_dag_chunk_verdict(0, &sha, 5, plain()).expect("a plaintext chunk of that size");
+        assert!(matches!(
+            held_dag_chunk_verdict(0, &sha, 5, None),
+            Err(BlobError::NotHeld { .. })
+        ));
+        assert!(
+            held_dag_chunk_verdict(0, &sha, 6, plain()).is_err(),
+            "another size"
+        );
+        assert!(held_dag_chunk_verdict(
+            0,
+            &sha,
+            5,
+            Some(("chunk_dag".into(), "plaintext".into(), 5))
+        )
+        .is_err());
+        assert!(held_dag_chunk_verdict(
+            0,
+            &sha,
+            5,
+            Some(("inline".into(), "community_dek".into(), 5))
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn the_adopt_claim_names_the_author_and_the_provenances_community() {
+        let binding = EpochBinding {
+            community_key_id: "bound".into(),
+            minter_key_id: "m".into(),
+            epoch: 1,
+        };
+        let c = adopt_claim("author", Some(&binding), Some("declared"));
+        assert_eq!(c.owner_key_id.as_deref(), Some("author"));
+        assert_eq!(c.community_key_id.as_deref(), Some("declared"));
+        assert!(c.stream_key.is_none());
+        assert_eq!(
+            adopt_claim("author", Some(&binding), None)
+                .community_key_id
+                .as_deref(),
+            Some("bound")
+        );
+        assert_eq!(adopt_claim("author", None, None).community_key_id, None);
+    }
+
+    #[test]
+    fn a_batch_of_one_answers_with_its_one_result() {
+        assert_eq!(only(vec![Ok([7u8; 32])]).unwrap(), [7u8; 32]);
+        assert!(only(vec![Err(BlobError::InvalidArgument("x".into()))]).is_err());
+    }
+
+    #[test]
+    fn the_manifests_address_is_the_last_prepared_row() {
+        let row = |b: u8| blobs::PreparedBlobRow {
+            sha256: [b; 32],
+            storage_kind: "inline",
+            bytes_inline: None,
+            external_ref: None,
+            size_bytes: 0,
+        };
+        let dag = |rows| PlannedDag {
+            rows,
+            held_chunks: Vec::new(),
+            links: Vec::new(),
+            link_stream: "s".into(),
+            tombstones: TombstoneFloor::new(
+                false,
+                super::super::steward_purge::ReversedTakedowns::default(),
+            ),
+        };
+        assert_eq!(
+            dag(vec![row(1), row(2), row(3)]).manifest_sha(),
+            Some([3u8; 32])
+        );
+        assert_eq!(dag(vec![row(1)]).manifest_sha(), Some([1u8; 32]));
+        assert_eq!(dag(Vec::new()).manifest_sha(), None);
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod door_witnesses {
+    use super::*;
+    use crate::federation::types::cohort_scope::CryptoTier;
+    use crate::store::test_backend::test_backend;
+
+    fn receipt() -> super::super::stream_receipt::DeliveryReceipt {
+        super::super::stream_receipt::DeliveryReceipt {
+            stream_id: "dw-stream".into(),
+            subscriber_key_id: "dw-sub".into(),
+            epoch: 0,
+            k: 1,
+            chunk_root: [1u8; 32],
+            composite_signature: Vec::new(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_earlier_form_receipt_door_admits_nothing() {
+        let b = test_backend();
+        assert!(put_delivery_receipt_planned(&b, receipt()).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_receipt_for_an_unpublished_root_is_refused() {
+        let b = test_backend();
+        let said = store_receipt_checked(&b, receipt())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("no published STH"), "{said}");
+        assert!(put_delivery_receipt_edition2_planned(&b, receipt())
+            .await
+            .is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plaintext_floor_does_not_announce() {
+        let b = test_backend();
+        let floor = StorageFloor::resolved(CryptoTier::Plaintext);
+        let said = announce_held_blob_planned(&b, &[3u8; 32], "dw-author", floor)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("plaintext floor"), "{said}");
+        let sealed = StorageFloor::resolved(CryptoTier::InvisibleEncrypted);
+        let e = announce_held_blob_planned(&b, &[3u8; 32], "dw-author", sealed)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(e, BlobError::NotHeld { .. }),
+            "{e:?}: nothing held, nothing announced"
+        );
+    }
+}

@@ -697,3 +697,302 @@ pub(crate) async fn list_derived_hex_planned(
     let original = super::renditions::decode_sha256_hex(original_sha256_hex)?;
     dir.read_renditions(original).await
 }
+
+#[cfg(test)]
+mod plan_witnesses {
+    use super::*;
+    use crate::federation::witness_rows::attestation;
+    use chrono::{DateTime, Utc};
+
+    fn at(s: &str) -> DateTime<Utc> {
+        s.parse().unwrap()
+    }
+
+    fn text(e: Error) -> String {
+        e.to_string()
+    }
+
+    #[test]
+    fn a_page_is_between_one_and_the_bound() {
+        assert!(check_page_limit(1).is_ok());
+        assert!(check_page_limit(MAX_PAGE).is_ok());
+        assert!(check_page_limit(0).is_err());
+        assert!(check_page_limit(-1).is_err());
+        assert!(check_page_limit(MAX_PAGE + 1).is_err());
+        assert!(check_serve_limit("door", 1, 50).is_ok());
+        assert!(check_serve_limit("door", 50, 50).is_ok());
+        for bad in [0, -3, 51] {
+            let said = text(check_serve_limit("door", bad, 50).unwrap_err());
+            assert!(
+                said.starts_with(SERVE_LIMIT_OUT_OF_RANGE) && said.contains("door"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_v1_cursor_is_read() {
+        assert!(check_cursor_version(None).is_ok());
+        let v1 = AttestationCursor::from_trailing(at("2026-06-01T00:00:00Z"), "a".into());
+        assert!(check_cursor_version(Some(&v1)).is_ok());
+        let mut v2 = v1.clone();
+        v2.version = "v2".into();
+        assert!(text(check_cursor_version(Some(&v2)).unwrap_err()).contains("v2"));
+    }
+
+    #[test]
+    fn a_full_page_names_its_trailing_row_as_the_next_cursor() {
+        let rows = |n: usize| -> Vec<Attestation> {
+            (0..n)
+                .map(|i| {
+                    let mut r = attestation(
+                        &format!("tc-{i}"),
+                        "a",
+                        "s",
+                        "scores",
+                        serde_json::json!({}),
+                    );
+                    r.asserted_at =
+                        at("2026-06-01T00:00:00Z") + chrono::Duration::seconds(i as i64);
+                    r
+                })
+                .collect()
+        };
+        let three = rows(3);
+        let c = trailing_cursor(&three, 3).expect("a full page");
+        assert_eq!(c.last_attestation_id, "tc-2");
+        assert_eq!(c.last_asserted_at, three[2].asserted_at);
+        assert!(
+            trailing_cursor(&three, 4).is_none(),
+            "a short page is the last"
+        );
+        assert!(
+            trailing_cursor(&three, 2).is_none(),
+            "only an exactly full page names one"
+        );
+        assert!(trailing_cursor(&[], 0).is_none());
+    }
+
+    #[test]
+    fn the_one_past_cut_keeps_a_page_and_says_whether_more_existed() {
+        let mut rows = vec![1, 2, 3];
+        assert!(!cut_one_past(&mut rows, 3, "door").unwrap());
+        assert_eq!(rows, [1, 2, 3]);
+        let mut rows = vec![1, 2, 3, 4];
+        assert!(cut_one_past(&mut rows, 3, "door").unwrap());
+        assert_eq!(rows, [1, 2, 3], "the row past the page is cut");
+        let mut rows = vec![1, 2, 3, 4, 5];
+        let said = text(cut_one_past(&mut rows, 3, "door").unwrap_err());
+        assert!(
+            said.contains("door") && said.contains("5 rows for a page of 3"),
+            "{said}"
+        );
+        let mut none: Vec<u8> = Vec::new();
+        assert!(!cut_one_past(&mut none, 0, "door").unwrap());
+        assert!(
+            cut_one_past(&mut vec![1], -1, "door").is_err(),
+            "a negative page"
+        );
+    }
+
+    #[test]
+    fn the_serve_rule_has_a_tier_a_row_type_a_purge_and_an_unrooted_part() {
+        for d in [Dialect::Sqlite, Dialect::Postgres] {
+            let rooted = serve_rule_parts(d, "fa", d.schema_prefix(), true);
+            let unrooted = serve_rule_parts(d, "fa", d.schema_prefix(), false);
+            assert_eq!(
+                unrooted.len(),
+                rooted.len() + 1,
+                "only the unrooted node waits"
+            );
+            assert!(
+                rooted[0].starts_with("fa.tier = 'federation'"),
+                "{}",
+                rooted[0]
+            );
+            assert!(
+                rooted.iter().any(|p| p.contains("purge_tombstones")),
+                "the purge plane"
+            );
+            assert!(
+                rooted.iter().any(|p| p.contains("fa.attestation_type")),
+                "the row-type filter"
+            );
+            assert!(!rooted.iter().any(|p| p.contains("cohort_scope NOT IN")));
+            let wait = unrooted.last().unwrap();
+            assert!(wait.contains("fa.cohort_scope NOT IN"), "{wait}");
+            assert_eq!(wait, &served_while_unrooted_sql(d, "fa"));
+        }
+    }
+
+    #[test]
+    fn the_unrooted_wait_lets_commons_free_owner_binding_and_bootstrap_rows_through() {
+        let sql = served_while_unrooted_sql(Dialect::Sqlite, "t");
+        for scope in crate::federation::types::cohort_scope::commons() {
+            assert!(sql.contains(&format!("'{scope}'")), "{sql}");
+        }
+        for p in crate::federation::edition2::serve::BOOTSTRAP_DIMENSION_PREFIXES {
+            assert!(sql.contains(&format!("t.dimension LIKE '{p}%'")), "{sql}");
+        }
+        assert!(sql.contains(&owner_binding_marker_sql(Dialect::Sqlite, "t")));
+        assert!(sql.starts_with("(t.cohort_scope NOT IN ("));
+    }
+
+    #[test]
+    fn the_owner_binding_marker_reads_the_dimension_or_the_purpose() {
+        use crate::federation::types::owner_binding;
+        let sqlite = owner_binding_marker_sql(Dialect::Sqlite, "t");
+        assert_eq!(
+            sqlite,
+            format!(
+                "(t.dimension = '{}' OR json_extract(t.attestation_envelope, '$.delegation_purpose') = '{}')",
+                owner_binding::DIMENSION,
+                owner_binding::PURPOSE
+            )
+        );
+        let pg = owner_binding_marker_sql(Dialect::Postgres, "t");
+        assert!(
+            pg.contains("::jsonb ->> 'delegation_purpose'") && pg.contains(owner_binding::PURPOSE),
+            "{pg}"
+        );
+    }
+
+    #[test]
+    fn a_family_prefix_selects_a_scores_row_by_dimension_and_any_other_by_type() {
+        let mut binds = Vec::new();
+        assert_eq!(
+            family_prefix_sql(Dialect::Sqlite, "o", &[], &mut binds),
+            "1 = 0"
+        );
+        assert!(binds.is_empty());
+        let sql = family_prefix_sql(
+            Dialect::Sqlite,
+            "o",
+            &["goal:".into(), "key".into()],
+            &mut binds,
+        );
+        assert!(
+            sql.contains("o.attestation_type = 'scores' AND (")
+                && sql.contains("o.attestation_type <> 'scores' AND ("),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("o.dimension") && sql.contains("o.attestation_type"),
+            "{sql}"
+        );
+        assert_eq!(binds.len(), 8, "two bounds per prefix per arm");
+    }
+
+    #[test]
+    fn the_settled_watermark_lags_postgres_and_sqlite_has_none() {
+        let now = at("2026-06-01T00:10:00Z");
+        assert_eq!(serve_settled_before(Dialect::Sqlite, now), None);
+        assert_eq!(
+            serve_settled_before(Dialect::Postgres, now),
+            Some(at("2026-06-01T00:09:30Z"))
+        );
+    }
+
+    #[test]
+    fn the_head_is_clamped_below_the_settled_watermark() {
+        let w = at("2026-06-01T00:00:00Z");
+        let below = ServePosition::new(at("2026-05-31T23:59:00Z"), "h");
+        let equal = ServePosition::new(w, "h");
+        let above = ServePosition::new(at("2026-06-01T00:00:01Z"), "h");
+        assert_eq!(
+            commit_safe_head(Some(below.clone()), Some(w)),
+            Some(below.clone())
+        );
+        assert_eq!(
+            commit_safe_head(Some(equal), Some(w)),
+            Some(ServePosition::new(w, ""))
+        );
+        assert_eq!(
+            commit_safe_head(Some(above.clone()), Some(w)),
+            Some(ServePosition::new(w, ""))
+        );
+        assert_eq!(commit_safe_head(Some(above.clone()), None), Some(above));
+        assert_eq!(commit_safe_head(None, Some(w)), None);
+    }
+
+    #[test]
+    fn the_prefix_list_is_one_to_the_bound_and_none_empty() {
+        let one = vec!["goal:".to_owned()];
+        assert!(check_serve_prefixes(&one).is_ok());
+        assert!(check_serve_prefixes(&vec!["p".to_owned(); MAX_SERVE_PREFIXES]).is_ok());
+        for (bad, why) in [
+            (Vec::<String>::new(), "at least one"),
+            (vec!["p".to_owned(); MAX_SERVE_PREFIXES + 1], "at most"),
+            (vec!["p".to_owned(), String::new()], "empty prefix"),
+        ] {
+            let said = text(check_serve_prefixes(&bad).unwrap_err());
+            assert!(
+                said.starts_with(SERVE_PREFIXES_REFUSED) && said.contains(why),
+                "{said}"
+            );
+        }
+    }
+
+    fn served(id: &str, node: &str, secs: i64) -> ServedAttestation {
+        let mut row = attestation(id, "a", node, "delegates_to", serde_json::json!({}));
+        row.attested_key_id = node.to_owned();
+        ServedAttestation {
+            attestation: row,
+            admitted_at: at("2026-06-01T00:00:00Z") + chrono::Duration::seconds(secs),
+        }
+    }
+
+    #[tokio::test]
+    async fn each_node_a_page_touches_is_an_item_at_its_last_row_in_that_order() {
+        let rows = vec![
+            served("r0", "node-a", 0),
+            served("r1", "node-b", 1),
+            served("r2", "node-a", 2),
+            served("r3", "", 3),
+            served("r4", "node-c", 4),
+        ];
+        let items = owner_binding_items(&rows, |node| {
+            let node = node.to_owned();
+            async move {
+                if node == "node-c" {
+                    Err(Error::Backend("fold broke".into()))
+                } else {
+                    Ok(AnnouncedOwnerState::Announced {
+                        owner_key_id: format!("owner-of-{node}"),
+                    })
+                }
+            }
+        })
+        .await;
+        let seen: Vec<(&str, usize)> = items
+            .iter()
+            .map(|i| (i.node_key_id.as_str(), i.position.attestation_id.len()))
+            .collect();
+        assert_eq!(
+            seen.iter().map(|s| s.0).collect::<Vec<_>>(),
+            ["node-b", "node-a", "node-c"]
+        );
+        assert_eq!(items[0].position.attestation_id, "r1");
+        assert_eq!(
+            items[1].position.attestation_id, "r2",
+            "the node's last row"
+        );
+        assert_eq!(
+            items[1].state,
+            AnnouncedOwnerState::Announced {
+                owner_key_id: "owner-of-node-a".into()
+            }
+        );
+        match &items[2].state {
+            AnnouncedOwnerState::Unresolved { reason } => {
+                assert!(reason.contains("fold broke"), "{reason}")
+            }
+            other => panic!("a failed fold is that node's item: {other:?}"),
+        }
+        assert!(
+            owner_binding_items(&[], |_| async { Ok(AnnouncedOwnerState::NotAnnounced) })
+                .await
+                .is_empty()
+        );
+    }
+}

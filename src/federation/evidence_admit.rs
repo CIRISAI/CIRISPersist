@@ -234,3 +234,97 @@ pub(crate) async fn put_wholeness_witness_planned<D: EvidenceStore>(
     })
     .await
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod door_witnesses {
+    use super::*;
+    use crate::store::test_backend::test_backend;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_earlier_form_location_withdrawal_admits_nothing() {
+        let b = test_backend();
+        let proof: SignedLocationProof = serde_json::from_value(serde_json::json!({
+            "location_proof": {
+                "subject_key_id": "ev-subject",
+                "cell_id": "cell",
+                "cell_resolution": 7,
+                "asserted_at": "2026-06-01T00:00:00Z",
+                "persist_row_hash": "h",
+            },
+            "authority_key_id": "ev-subject",
+        }))
+        .expect("a proof");
+        assert!(withdraw_location_proof_planned(&b, proof).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_witness_that_does_not_verify_stores_nothing() {
+        let b = test_backend();
+        let witness = ciris_verify_core::substrate::WholenessWitness {
+            peer_id: "ev-peer".into(),
+            epoch_id: 1,
+            claim_namespaces: Vec::new(),
+            merkle_root: [0u8; 32],
+            leaf_count: 0,
+            observed_at_unix_ms: 1,
+            witness_version: 1,
+        };
+        let sig = crate::verify::sig19::Sig19(vec![0u8; 4]);
+        assert!(
+            put_wholeness_witness_planned(&b, &witness, &sig, "ev-pqc", "AAAA", None, None)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_local_touch_needs_a_target_and_a_kind_and_only_moves_forward() {
+        let b = test_backend();
+        let now = crate::host::clock::now();
+        let put =
+            |key: &'static str, kind: &'static str, at: DateTime<Utc>, scope: &'static str| {
+                let b = &b;
+                async move { put_touch_claim_local_planned(b, key, kind, at, scope).await }
+            };
+        assert!(matches!(
+            put("", "node", now, "federation").await,
+            Err(Error::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            put("k", "", now, "federation").await,
+            Err(Error::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            put("", "", now, "federation").await,
+            Err(Error::InvalidArgument(_))
+        ));
+        assert!(
+            put("k", "node", now, "no-such-scope").await.is_err(),
+            "a closed-set scope"
+        );
+        assert!(
+            put(
+                "k",
+                "node",
+                now + chrono::Duration::days(3650),
+                "federation"
+            )
+            .await
+            .is_err(),
+            "future skew"
+        );
+        let earlier = now - chrono::Duration::hours(2);
+        assert_eq!(
+            put("k", "node", earlier, "federation").await.unwrap(),
+            TouchApplyOutcome::Advanced
+        );
+        assert_eq!(
+            put("k", "node", earlier, "federation").await.unwrap(),
+            TouchApplyOutcome::NotFresher
+        );
+        assert_eq!(
+            put("k", "node", now, "federation").await.unwrap(),
+            TouchApplyOutcome::Advanced
+        );
+    }
+}

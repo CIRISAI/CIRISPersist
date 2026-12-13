@@ -40,7 +40,12 @@
 #   #1124 is a doc comment.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/./)
+# v62.8 (weekly repair): the witnesses this scope named (I1366 .. I1411 ...)
+# were deleted with the v62 refactor; these are in-lib witnesses of its
+# functions: the manifest rules (`blobs::manifest_witnesses`), the receipt's
+# signing bytes (`stream_receipt::signing_witnesses`) and the bytes-plane
+# tombstone read and locks on both backends (`tombstone_witnesses`).
+tests: test(/i1411|signing_bytes_layout|manifest_witnesses|signing_witnesses|tombstone_witnesses/)
 features: postgres,sqlite,server
 
 src/federation/blobs.rs refuse_positioned_plaintext_chunks check_plaintext_dag_manifest check_external_chunk_size

@@ -331,3 +331,351 @@ pub(crate) async fn put_identity_occurrence_edition2_planned<D: OccurrenceStore>
     after_edition2_occurrence(dir, applied, &pair.0, &pair.1, route.as_ref()).await?;
     Ok(applied)
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod projection_witnesses {
+    use super::*;
+    use crate::federation::directory_double::FaultInjectingDirectory;
+    use crate::federation::edition2::names::RowId;
+    use crate::federation::edition2::occurrence::OccurrenceBind;
+    use crate::federation::types::OccurrenceTransportBinding;
+    use crate::host::clock::{self, FixedClock};
+    use crate::store::sqlite::SqliteBackend;
+    use crate::store::test_backend::test_backend;
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    use chrono::{DateTime, Utc};
+    use std::sync::Arc;
+
+    /// The clock is process-wide: these witnesses serialize on it.
+    static CLOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    const NOW: &str = "2026-06-10T00:00:00Z";
+
+    fn at(s: &str) -> DateTime<Utc> {
+        s.parse().unwrap()
+    }
+
+    fn pin_clock() -> std::sync::MutexGuard<'static, ()> {
+        let guard = CLOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clock::install(Arc::new(FixedClock::new(at(NOW))));
+        guard
+    }
+
+    fn unpin_clock() {
+        clock::uninstall();
+    }
+
+    fn binding(tag: u8) -> OccurrenceTransportBinding {
+        OccurrenceTransportBinding {
+            reticulum_x25519_pubkey_base64: B64.encode([tag; 32]),
+            reticulum_ed25519_pubkey_base64: B64.encode([tag.wrapping_add(1); 32]),
+            destination_hash_base64: B64.encode([tag; 16]),
+            app_name: "ciris.federation".into(),
+            aspects: vec!["node".into()],
+        }
+    }
+
+    fn occurrence(
+        identity: &str,
+        occ: &str,
+        asserted_at: &str,
+        valid_until: Option<&str>,
+        bound: Option<u8>,
+    ) -> IdentityOccurrence {
+        IdentityOccurrence {
+            identity_key_id: identity.into(),
+            occurrence_key_id: occ.into(),
+            device_class: "server".into(),
+            hardware_attestation: None,
+            asserted_at: at(asserted_at),
+            valid_until: valid_until.map(at),
+            encryption_pubkeys: None,
+            transport_binding: bound.map(binding),
+            persist_row_hash: String::new(),
+        }
+    }
+
+    fn seat(b: &SqliteBackend, ids: &[&str]) {
+        for (i, id) in ids.iter().enumerate() {
+            let key = ed25519_dalek::SigningKey::from_bytes(&[40 + i as u8; 32]).verifying_key();
+            b.add_public_key(id, key);
+            // The fixture seats an `agent`; an agent's occurrence projects no route.
+            b.conn_handle()
+                .lock()
+                .execute(
+                    "UPDATE federation_keys SET identity_type = 'node' WHERE key_id = ?1",
+                    rusqlite::params![id],
+                )
+                .unwrap();
+        }
+    }
+
+    async fn routes(b: &SqliteBackend) -> Vec<String> {
+        let mut r: Vec<String> = b
+            .list_all_transport_destinations_unfolded()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| format!("{}={}", r.occurrence_key_id, r.destination))
+            .collect();
+        r.sort();
+        r
+    }
+
+    fn route_of(o: &IdentityOccurrence) -> ProjectedRoute {
+        o.transport_binding
+            .as_ref()
+            .unwrap()
+            .project_route(&o.occurrence_key_id, o.asserted_at)
+            .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_local_occurrence_is_held_and_projects_its_route_only_inside_its_window() {
+        let _g = pin_clock();
+        let b = test_backend();
+        seat(&b, &["oa-id", "oa-live", "oa-open", "oa-ended", "oa-edge"]);
+        for (occ, until) in [
+            ("oa-live", Some("2026-07-01T00:00:00Z")),
+            ("oa-open", None),
+            ("oa-ended", Some("2026-06-01T00:00:00Z")),
+            ("oa-edge", Some(NOW)),
+        ] {
+            let row = occurrence("oa-id", occ, "2026-05-01T00:00:00Z", until, Some(3));
+            put_identity_occurrence_local_planned(&b, row)
+                .await
+                .unwrap();
+        }
+        let held = b
+            .list_identity_occurrences_by_occurrence_key("oa-ended")
+            .await
+            .unwrap();
+        assert_eq!(held.len(), 1, "the occurrence is held even past its window");
+        let dest = hex::encode([3u8; 16]);
+        assert_eq!(
+            routes(&b).await,
+            [format!("oa-live={dest}"), format!("oa-open={dest}")],
+            "an ended or just-ending window projects no route"
+        );
+        unpin_clock();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_held_occurrence_projects_exactly_its_own_route() {
+        let _g = pin_clock();
+        let b = test_backend();
+        seat(
+            &b,
+            &[
+                "oh-id", "oh-other", "oh-occ", "oh-ended", "oh-edge", "oh-plain",
+            ],
+        );
+        let row = occurrence("oh-id", "oh-occ", "2026-05-01T00:00:00Z", None, Some(4));
+        let route = route_of(&row);
+        put_identity_occurrence_local_planned(&b, row.clone())
+            .await
+            .unwrap();
+        assert!(held_occurrence_projects(&b, "oh-id", "oh-occ", &route)
+            .await
+            .unwrap());
+        assert!(
+            !held_occurrence_projects(&b, "oh-other", "oh-occ", &route)
+                .await
+                .unwrap(),
+            "another identity's pair holds nothing"
+        );
+        let mut other_route = route.clone();
+        other_route.destination = "ff".into();
+        assert!(
+            !held_occurrence_projects(&b, "oh-id", "oh-occ", &other_route)
+                .await
+                .unwrap()
+        );
+        let mut newer_route = route.clone();
+        newer_route.asserted_at = at("2026-05-02T00:00:00Z");
+        assert!(
+            !held_occurrence_projects(&b, "oh-id", "oh-occ", &newer_route)
+                .await
+                .unwrap()
+        );
+
+        for (occ, until) in [("oh-ended", "2026-06-01T00:00:00Z"), ("oh-edge", NOW)] {
+            let ended = occurrence("oh-id", occ, "2026-05-01T00:00:00Z", Some(until), Some(5));
+            let r = route_of(&ended);
+            put_identity_occurrence_local_planned(&b, ended)
+                .await
+                .unwrap();
+            assert!(
+                !held_occurrence_projects(&b, "oh-id", occ, &r)
+                    .await
+                    .unwrap(),
+                "{occ}: past its window it projects nothing"
+            );
+        }
+        let plain = occurrence("oh-id", "oh-plain", "2026-05-01T00:00:00Z", None, None);
+        put_identity_occurrence_local_planned(&b, plain)
+            .await
+            .unwrap();
+        assert!(
+            !held_occurrence_projects(&b, "oh-id", "oh-plain", &route)
+                .await
+                .unwrap(),
+            "no binding, no route"
+        );
+        unpin_clock();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_follows_a_bind_projects_when_applied_or_when_the_held_row_does() {
+        let _g = pin_clock();
+        let b = test_backend();
+        seat(&b, &["of-id", "of-occ", "of-fresh"]);
+        let row = occurrence("of-id", "of-occ", "2026-05-01T00:00:00Z", None, Some(6));
+        let route = route_of(&row);
+        put_identity_occurrence_local_planned(&b, row)
+            .await
+            .unwrap();
+        let wipe = || async {
+            b.remove_transport_destination(
+                &route.occurrence_key_id,
+                &route.transport_kind,
+                &route.destination,
+            )
+            .await
+            .unwrap();
+        };
+
+        // Not applied, and the held row projects exactly this route: it comes back.
+        wipe().await;
+        assert!(routes(&b).await.is_empty());
+        after_edition2_occurrence(&b, false, "of-id", "of-occ", Some(&route))
+            .await
+            .unwrap();
+        assert_eq!(routes(&b).await.len(), 1);
+
+        // Not applied, and the held row projects another route: nothing.
+        wipe().await;
+        let mut stale = route.clone();
+        stale.asserted_at = at("2026-04-01T00:00:00Z");
+        after_edition2_occurrence(&b, false, "of-id", "of-occ", Some(&stale))
+            .await
+            .unwrap();
+        assert!(
+            routes(&b).await.is_empty(),
+            "a stale offer re-projects nothing"
+        );
+
+        // Applied: projected whether or not the pair is held.
+        let mut fresh = route.clone();
+        fresh.occurrence_key_id = "of-fresh".into();
+        after_edition2_occurrence(&b, true, "of-id", "of-fresh", Some(&fresh))
+            .await
+            .unwrap();
+        assert_eq!(
+            routes(&b).await,
+            [format!("of-fresh={}", fresh.destination)]
+        );
+
+        // No route, nothing projected.
+        after_edition2_occurrence(&b, true, "of-id", "of-occ", None)
+            .await
+            .unwrap();
+        assert_eq!(routes(&b).await.len(), 1);
+        unpin_clock();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_owners_epochs_are_re_wrapped_only_for_an_applied_bind_of_another_key() {
+        let b = Arc::new(test_backend());
+        let calls = |d: &FaultInjectingDirectory| d.calls_of("rewrap_own_epochs_for_device");
+        let dbl = FaultInjectingDirectory::new(b);
+        after_edition2_occurrence(&dbl, true, "rw-id", "rw-occ", None)
+            .await
+            .unwrap();
+        assert_eq!(calls(&dbl), 1, "applied, another key: re-wrapped");
+        after_edition2_occurrence(&dbl, false, "rw-id", "rw-occ", None)
+            .await
+            .unwrap();
+        assert_eq!(calls(&dbl), 1, "not applied: not re-wrapped");
+        after_edition2_occurrence(&dbl, true, "rw-id", "rw-id", None)
+            .await
+            .unwrap();
+        assert_eq!(calls(&dbl), 1, "a genesis seat's self pair has no re-wrap");
+        after_edition2_occurrence(&dbl, false, "rw-id", "rw-id", None)
+            .await
+            .unwrap();
+        assert_eq!(calls(&dbl), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_occurrence_projects_its_route_again_inside_its_window_only() {
+        let _g = pin_clock();
+        let b = test_backend();
+        seat(&b, &["rp-id", "rp-live", "rp-ended", "rp-edge", "rp-plain"]);
+        for (occ, until, bound) in [
+            ("rp-live", Some("2026-07-01T00:00:00Z"), Some(7)),
+            ("rp-ended", Some("2026-06-01T00:00:00Z"), Some(8)),
+            ("rp-edge", Some(NOW), Some(9)),
+            ("rp-plain", None, None),
+        ] {
+            let row = occurrence("rp-id", occ, "2026-05-01T00:00:00Z", until, bound);
+            put_identity_occurrence_local_planned(&b, row)
+                .await
+                .unwrap();
+        }
+        // Clear every projected route, then project again.
+        for r in b.list_all_transport_destinations_unfolded().await.unwrap() {
+            b.remove_transport_destination(&r.occurrence_key_id, &r.transport_kind, &r.destination)
+                .await
+                .unwrap();
+        }
+        assert!(routes(&b).await.is_empty());
+        for occ in ["rp-live", "rp-ended", "rp-edge", "rp-plain"] {
+            reproject_held_occurrence_routes(&b, occ).await.unwrap();
+        }
+        assert_eq!(
+            routes(&b).await,
+            [format!("rp-live={}", hex::encode([7u8; 16]))],
+            "only the live window with a binding projects"
+        );
+        unpin_clock();
+    }
+
+    fn bind(identity: &str, occ: &str, author: &str, asserted_at: &str, tag: u8) -> OccurrenceBind {
+        OccurrenceBind {
+            occurrence: occurrence(identity, occ, asserted_at, None, Some(tag)),
+            author_key_id: author.into(),
+            row_id: RowId([tag; 32]),
+            statements: Vec::new(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edition2_bind_reports_whether_it_applied_and_projects_after_it_lands() {
+        let _g = pin_clock();
+        let b = test_backend();
+        seat(&b, &["eb-id", "eb-occ"]);
+        let first = bind("eb-id", "eb-occ", "eb-id", "2026-05-01T00:00:00Z", 10);
+        assert!(put_identity_occurrence_edition2_planned(&b, first)
+            .await
+            .unwrap());
+        assert_eq!(
+            routes(&b).await,
+            [format!("eb-occ={}", hex::encode([10u8; 16]))],
+            "the landed bind projected its route"
+        );
+        // An older assertion does not apply.
+        let older = bind("eb-id", "eb-occ", "eb-id", "2026-04-01T00:00:00Z", 11);
+        assert!(!put_identity_occurrence_edition2_planned(&b, older)
+            .await
+            .unwrap());
+        assert_eq!(
+            routes(&b).await,
+            [format!("eb-occ={}", hex::encode([10u8; 16]))],
+            "and projects nothing else"
+        );
+        unpin_clock();
+    }
+}

@@ -131,3 +131,101 @@ pub(crate) fn peer_record_held_verdict(
         Some(_) => PeerMetaWrite::Keep,
     })
 }
+
+#[cfg(test)]
+mod verdict_witnesses {
+    use super::*;
+    use serde_json::json;
+
+    fn planned(pubkey: &str, transport: Option<&str>) -> PlannedPeerRecord {
+        let key: KeyRecord = serde_json::from_value(json!({
+            "key_id": "da-peer",
+            "pubkey_ed25519_base64": pubkey,
+            "algorithm": "hybrid",
+            "identity_type": "node",
+            "identity_ref": "da-peer",
+            "valid_from": "2026-01-01T00:00:00Z",
+            "registration_envelope": {},
+            "original_content_hash": "00",
+            "scrub_signature_classical": "sig",
+            "scrub_key_id": "da-peer",
+            "scrub_timestamp": "2026-01-01T00:00:00Z",
+            "persist_row_hash": "h",
+        }))
+        .expect("a key record");
+        let meta: PeerMetadataRow = serde_json::from_value(json!({
+            "key_id": "da-peer",
+            "trust": "trusted",
+            "transport_identity": transport,
+            "inserted_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "persist_row_hash": "h",
+        }))
+        .expect("a metadata row");
+        PlannedPeerRecord {
+            key,
+            original_content_hash: vec![0],
+            meta,
+        }
+    }
+
+    fn held(transport: Option<&str>, removed: bool) -> HeldPeerMeta {
+        HeldPeerMeta {
+            transport_identity: transport.map(str::to_owned),
+            removed,
+        }
+    }
+
+    #[test]
+    fn a_held_key_under_another_pubkey_refuses() {
+        let p = planned("pk-a", Some("t1"));
+        refuse_held_peer_conflict(&p, None, None).expect("nothing held");
+        refuse_held_peer_conflict(&p, Some("pk-a"), None).expect("the same key");
+        let e = refuse_held_peer_conflict(&p, Some("pk-b"), None).unwrap_err();
+        assert!(
+            matches!(e, Error::Conflict(_)) && e.to_string().contains("different pubkey"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_live_row_with_another_transport_refuses_but_a_removed_one_does_not() {
+        let p = planned("pk-a", Some("t1"));
+        refuse_held_peer_conflict(&p, Some("pk-a"), Some(&held(Some("t1"), false)))
+            .expect("the same transport");
+        let e = refuse_held_peer_conflict(&p, Some("pk-a"), Some(&held(Some("t2"), false)))
+            .unwrap_err();
+        assert!(
+            matches!(e, Error::Conflict(_)) && e.to_string().contains("transport_identity"),
+            "{e}"
+        );
+        assert!(
+            refuse_held_peer_conflict(&p, None, Some(&held(None, false))).is_err(),
+            "a live row with none"
+        );
+        refuse_held_peer_conflict(&p, Some("pk-a"), Some(&held(Some("t2"), true)))
+            .expect("a removed row");
+        // A pubkey conflict wins over a clean metadata row.
+        assert!(
+            refuse_held_peer_conflict(&p, Some("pk-b"), Some(&held(Some("t1"), false))).is_err()
+        );
+    }
+
+    #[test]
+    fn the_verdict_inserts_re_adds_or_keeps_the_metadata_row() {
+        let p = planned("pk-a", Some("t1"));
+        assert_eq!(
+            peer_record_held_verdict(&p, None, None).unwrap(),
+            PeerMetaWrite::Insert
+        );
+        assert_eq!(
+            peer_record_held_verdict(&p, Some("pk-a"), Some(&held(Some("t2"), true))).unwrap(),
+            PeerMetaWrite::ReAdd
+        );
+        assert_eq!(
+            peer_record_held_verdict(&p, Some("pk-a"), Some(&held(Some("t1"), false))).unwrap(),
+            PeerMetaWrite::Keep
+        );
+        assert!(peer_record_held_verdict(&p, Some("pk-b"), None).is_err());
+    }
+}

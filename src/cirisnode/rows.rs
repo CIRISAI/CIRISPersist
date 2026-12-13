@@ -1446,3 +1446,214 @@ mod tests {
         assert!(plan_contribution_row(&contribution(TAKEDOWN_NOTICE_SUBJECT_KIND)).is_err());
     }
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod cirisnode_door_witnesses {
+    //! The Engine doors over a sqlite engine, and the held-row check every
+    //! planner reads through.
+    use super::*;
+    use crate::federation::types::attestation_type::{DELEGATES_TO, SCORES};
+    use crate::federation::witness_rows::attestation;
+    use crate::store::test_backend::test_backend;
+    use crate::{BackendDispatch, Engine};
+    use serde_json::json;
+
+    async fn engine() -> Engine {
+        let signer = crate::federation::tier_ingest::test_support::local_signer("cn-door-witness");
+        Engine::with_signer(signer, "sqlite::memory:")
+            .await
+            .expect("sqlite engine")
+    }
+
+    fn is_row_id(s: &str) -> bool {
+        s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+    }
+
+    fn contribution(kind: &str) -> ContributionInput {
+        ContributionInput {
+            contribution_type: ContributionType::Proposal,
+            subject: Cell {
+                domain: "health".into(),
+                language: "en".into(),
+                subject: Some(kind.into()),
+            },
+            payload: json!({"q": 1}),
+            witness_set: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_row_is_on_a_family_only_as_a_scores_row_on_that_family() {
+        let b = test_backend();
+        let id = |c: char| c.to_string().repeat(64);
+        b.plant_attestation_below_the_door(attestation(
+            &id('a'),
+            "cn-author",
+            "cn-subject",
+            SCORES,
+            json!({"dimension": "contribution:arc_question:v1"}),
+        ));
+        b.plant_attestation_below_the_door(attestation(
+            &id('b'),
+            "cn-author",
+            "cn-subject",
+            SCORES,
+            json!({"dimension": "vote:other:v1"}),
+        ));
+        b.plant_attestation_below_the_door(attestation(
+            &id('c'),
+            "cn-author",
+            "cn-subject",
+            DELEGATES_TO,
+            json!({"dimension": "contribution:arc_question:v1"}),
+        ));
+        let held = held_on_family(&b, "contribution_id", &id('a'), CONTRIBUTION_PREFIX)
+            .await
+            .expect("a scores row on the family");
+        assert_eq!(held.attestation_id, id('a'));
+        for wrong in ['b', 'c'] {
+            let e = held_on_family(&b, "contribution_id", &id(wrong), CONTRIBUTION_PREFIX)
+                .await
+                .unwrap_err();
+            assert!(matches!(e, Error::InvalidArgument(_)), "{wrong}: {e:?}");
+            assert!(e.to_string().contains("is held but is not a"), "{e}");
+        }
+        let e = held_on_family(&b, "contribution_id", &id('d'), CONTRIBUTION_PREFIX)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+        let e = held_on_family(&b, "contribution_id", "a:b", CONTRIBUTION_PREFIX)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::InvalidArgument(_)), "{e:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_engine_signs_a_contribution_and_a_vote_on_it_as_rows() {
+        let engine = engine().await;
+        let signer = engine.cirisnode_signer_key_id().await.unwrap();
+        assert_eq!(signer, engine.local_derived_key_id().await.unwrap());
+        assert!(!signer.is_empty() && signer != "xyzzy");
+
+        let cid = engine
+            .cirisnode_put_contribution(&contribution("arc_question"))
+            .await
+            .expect("a contribution");
+        assert!(is_row_id(&cid), "{cid}");
+        let dir = engine.federation_directory();
+        let row = dir.get_attestation(&cid).await.unwrap().expect("held");
+        assert_eq!(row.attesting_key_id, signer);
+        assert_eq!(
+            row.attestation_envelope["dimension"],
+            "contribution:arc_question:v1"
+        );
+
+        let vid = engine
+            .cirisnode_cast_vote(&VoteInput {
+                contribution_id: cid.clone(),
+                score: 1.0,
+                detail: None,
+                rationale: Some("agreed".into()),
+            })
+            .await
+            .expect("a vote");
+        assert!(is_row_id(&vid), "{vid}");
+        assert_ne!(vid, cid);
+        let vote = dir.get_attestation(&vid).await.unwrap().expect("held");
+        assert_eq!(
+            vote.attestation_envelope["dimension"],
+            format!("vote:{cid}:v1")
+        );
+
+        let e = engine
+            .cirisnode_cast_vote(&VoteInput {
+                contribution_id: "f".repeat(64),
+                score: 1.0,
+                detail: None,
+                rationale: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_moderation_event_is_a_row_or_the_planes_refusal_never_a_made_up_id() {
+        let engine = engine().await;
+        let out = engine
+            .cirisnode_put_moderation_event(&ModerationInput {
+                target_contributor: "cn-accused".into(),
+                allegation_type: "rogue_vote".into(),
+                community_id: "cn-community".into(),
+                payload: json!({}),
+            })
+            .await;
+        match out {
+            Ok(id) => {
+                assert!(is_row_id(&id), "{id}");
+                let row = engine
+                    .federation_directory()
+                    .get_attestation(&id)
+                    .await
+                    .unwrap();
+                assert!(row.is_some(), "the id names a held row");
+            }
+            Err(e) => eprintln!("moderation refused by the plane: {e}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_slashing_from_a_key_without_the_duty_is_a_held_refusal_not_an_id() {
+        let engine = engine().await;
+        let moderation = "e".repeat(64);
+        let BackendDispatch::Sqlite(sq) = engine.backend() else {
+            panic!("a sqlite engine");
+        };
+        sq.plant_attestation_below_the_door(attestation(
+            &moderation,
+            "cn-moderator",
+            "cn-accused",
+            SCORES,
+            json!({
+                "dimension": "moderation:rogue_vote:v1",
+                "community_id": "cn-community",
+            }),
+        ));
+        let out = engine
+            .cirisnode_put_slashing_attestation(&SlashingInput {
+                moderation_id: moderation.clone(),
+                outcome: "confirmed".into(),
+                payload: json!({}),
+            })
+            .await;
+        match out {
+            Ok(id) => {
+                assert!(is_row_id(&id), "{id}");
+                assert!(engine
+                    .federation_directory()
+                    .get_attestation(&id)
+                    .await
+                    .unwrap()
+                    .is_some());
+            }
+            Err(e) => {
+                let kind = e.kind();
+                assert!(
+                    kind.contains("delegated_scope_unauthorized")
+                        || kind == "cirisnode_not_authorized",
+                    "a held slashing answers as a hold: {kind}: {e}"
+                );
+                assert!(!e.to_string().is_empty());
+            }
+        }
+        let e = engine
+            .cirisnode_put_slashing_attestation(&SlashingInput {
+                moderation_id: "f".repeat(64),
+                outcome: "confirmed".into(),
+                payload: json!({}),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+    }
+}

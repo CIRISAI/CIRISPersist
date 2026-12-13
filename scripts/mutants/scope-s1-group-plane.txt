@@ -16,6 +16,11 @@
 #   every roster door, witnessed by I176 and I1484–I1486 in the wider lane).
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/./)
+# v62.8 (weekly repair): the filter named witnesses the v62 refactor deleted
+# ("no tests to run"); with every lib test (slice-gate 49040303941) no test
+# killed a mutant in this file. Its in-lib witnesses are
+# `group_row_witnesses` (the kinds, families, objects and rebuild),
+# `dissolution_witnesses` and `rebuild_witnesses`.
+tests: test(/group_row_witnesses|dissolution_witnesses|rebuild_witnesses/)
 
 src/federation/group_plane.rs

@@ -1001,3 +1001,84 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod reader_witnesses {
+    use super::*;
+    use crate::federation::types::attestation_type::{DELEGATES_TO, SCORES, SUPERSEDES};
+    use crate::federation::witness_rows::attestation;
+    use serde_json::json;
+
+    fn alignment() -> serde_json::Value {
+        json!({"dimension": "plurality", "rationale": "keeps the cohort heterogeneous"})
+    }
+
+    #[test]
+    fn the_members_are_read_from_the_body_when_it_holds_them_else_the_envelope() {
+        let top = json!({"goal_text": "top", "meta_goal_alignment": alignment()});
+        assert_eq!(
+            goal_members(&top),
+            &top,
+            "a declaration states them at the top"
+        );
+
+        let amended = json!({"body": {"goal_text": "new"}, "goal_text": "old"});
+        assert_eq!(goal_members(&amended)["goal_text"], "new");
+
+        let alignment_only = json!({"body": {"meta_goal_alignment": alignment()}, "x": 1});
+        assert_eq!(goal_members(&alignment_only), &alignment_only["body"]);
+
+        let no_goal_member = json!({"body": {"other": 1}, "goal_text": "top"});
+        assert_eq!(
+            goal_members(&no_goal_member),
+            &no_goal_member,
+            "a body without them is not it"
+        );
+
+        let not_an_object = json!({"body": "text", "goal_text": "top"});
+        assert_eq!(goal_members(&not_an_object), &not_an_object);
+
+        let array_body = json!({"body": [{"goal_text": "x"}], "goal_text": "top"});
+        assert_eq!(goal_members(&array_body), &array_body);
+
+        let bare = json!({"score": 1.0});
+        assert_eq!(goal_members(&bare), &bare);
+    }
+
+    #[test]
+    fn only_the_goal_stem_names_the_goal_family() {
+        assert!(is_goal_dimension("goal:self:v1"));
+        assert!(is_goal_dimension("goal:"));
+        assert!(!is_goal_dimension("licensure:a:v1"));
+        assert!(!is_goal_dimension("a:goal:self:v1"));
+        assert!(!is_goal_dimension(""));
+    }
+
+    fn row(ty: &str, dimension: &str, goal_text: Option<&str>) -> Attestation {
+        let mut env =
+            json!({ "dimension": dimension, "score": 1.0, "meta_goal_alignment": alignment() });
+        if let Some(t) = goal_text {
+            env["goal_text"] = json!(t);
+        }
+        attestation("gr-row", "gr-author", "gr-subject", ty, env)
+    }
+
+    #[test]
+    fn a_goal_body_is_read_off_a_scores_or_supersedes_row_on_the_goal_family_only() {
+        for ty in [SCORES, SUPERSEDES] {
+            let body = goal_body_of(&row(ty, "goal:self:v1", Some("publish")))
+                .unwrap_or_else(|| panic!("{ty} carries a body"));
+            assert_eq!(body.goal_text, "publish");
+            assert_eq!(body.scope.scale(), "self");
+        }
+        assert!(goal_body_of(&row(DELEGATES_TO, "goal:self:v1", Some("publish"))).is_none());
+        assert!(goal_body_of(&row(SCORES, "licensure:a:v1", Some("publish"))).is_none());
+        assert!(
+            goal_body_of(&row(SCORES, "goal:self:v1", None)).is_none(),
+            "not well formed"
+        );
+        let mut no_dimension = row(SCORES, "goal:self:v1", Some("publish"));
+        no_dimension.attestation_envelope = json!({"goal_text": "publish"});
+        assert!(goal_body_of(&no_dimension).is_none());
+    }
+}

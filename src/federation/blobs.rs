@@ -4426,3 +4426,110 @@ pub trait ManifestBlobs: Send + Sync {
         sha256: &[u8; 32],
     ) -> Result<Option<Vec<u8>>, crate::federation::Error>;
 }
+
+#[cfg(all(test, any(feature = "postgres", feature = "sqlite")))]
+mod manifest_witnesses {
+    use super::*;
+
+    fn chunk(b: u8, size: u32) -> ChunkRef {
+        ChunkRef {
+            sha: [b; 32],
+            size,
+            seq: None,
+            epoch: None,
+        }
+    }
+
+    fn manifest(chunks: Vec<ChunkRef>, total: u64) -> ChunkManifest {
+        ChunkManifest {
+            v: CHUNK_MANIFEST_VERSION,
+            total_size: total,
+            chunks,
+            chunk_tier: None,
+            stream_id: None,
+        }
+    }
+
+    #[test]
+    fn a_plaintext_chunk_may_not_be_positioned() {
+        refuse_positioned_plaintext_chunks(&manifest(vec![chunk(1, 4), chunk(2, 4)], 8))
+            .expect("plain");
+        let mut with_seq = manifest(vec![chunk(1, 4), chunk(2, 4)], 8);
+        with_seq.chunks[1].seq = Some(1);
+        let said = refuse_positioned_plaintext_chunks(&with_seq)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            said.contains("chunk[1]") && said.contains("seq or an epoch"),
+            "{said}"
+        );
+        let mut with_epoch = manifest(vec![chunk(1, 4)], 4);
+        with_epoch.chunks[0].epoch = Some(0);
+        assert!(refuse_positioned_plaintext_chunks(&with_epoch)
+            .unwrap_err()
+            .to_string()
+            .contains("chunk[0]"));
+        // A sealed manifest positions its chunks: not this rule's.
+        let mut sealed = with_seq.clone();
+        sealed.v = CHUNK_MANIFEST_VERSION_SEALED;
+        refuse_positioned_plaintext_chunks(&sealed).expect("another version");
+    }
+
+    #[test]
+    fn a_plaintext_dag_manifest_is_version_one_unsealed_non_empty_and_summed() {
+        let ok = manifest(vec![chunk(1, 4), chunk(2, 4)], 8);
+        check_plaintext_dag_manifest(&ok).expect("a plaintext manifest");
+
+        let mut other_version = ok.clone();
+        other_version.v = CHUNK_MANIFEST_VERSION_SEALED;
+        assert!(check_plaintext_dag_manifest(&other_version)
+            .unwrap_err()
+            .to_string()
+            .contains("version"));
+
+        let mut tiered = ok.clone();
+        tiered.chunk_tier = Some(crate::federation::types::cohort_scope::CryptoTier::Plaintext);
+        assert!(check_plaintext_dag_manifest(&tiered).is_err());
+
+        let mut streamed = ok.clone();
+        streamed.stream_id = Some("s".into());
+        assert!(check_plaintext_dag_manifest(&streamed).is_err());
+
+        let said = check_plaintext_dag_manifest(&manifest(Vec::new(), 0))
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("names no chunks"), "{said}");
+
+        let mut positioned = ok.clone();
+        positioned.chunks[0].seq = Some(0);
+        assert!(check_plaintext_dag_manifest(&positioned)
+            .unwrap_err()
+            .to_string()
+            .contains("seq or an epoch"));
+
+        let said = check_plaintext_dag_manifest(&manifest(vec![chunk(1, 4)], 5))
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("total_size 5"), "{said}");
+    }
+
+    #[test]
+    fn an_external_chunk_declares_the_size_its_manifest_entry_does() {
+        let ext = |n: u64| ExternalRef {
+            uri: "https://example.invalid/c".into(),
+            size_bytes: n,
+            media_type: None,
+        };
+        check_external_chunk_size(0, &ext(4), &chunk(1, 4)).expect("equal");
+        let said = check_external_chunk_size(3, &ext(5), &chunk(1, 4))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            said.contains("chunk[3]")
+                && said.contains("external size is 5")
+                && said.contains("manifest size is 4"),
+            "{said}"
+        );
+        assert!(check_external_chunk_size(0, &ext(3), &chunk(1, 4)).is_err());
+    }
+}

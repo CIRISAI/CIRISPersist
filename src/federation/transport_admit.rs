@@ -159,3 +159,232 @@ pub(crate) async fn put_transport_destination_planned<D: TransportStore>(
     })
     .await
 }
+
+#[cfg(test)]
+mod verdict_witnesses {
+    use super::*;
+    use crate::federation::self_at_login::BindingProvenance;
+    use crate::federation::types::RetiredPairSignature;
+    use serde_json::json;
+
+    fn route(epoch: u64, asserted_at: &str) -> TransportDestination {
+        serde_json::from_value(json!({
+            "occurrence_key_id": "ta-key",
+            "transport_kind": "reticulum",
+            "destination": "dest-1",
+            "asserted_at": asserted_at,
+            "epoch": epoch,
+        }))
+        .unwrap()
+    }
+
+    fn signed(d: TransportDestination, envelope: serde_json::Value) -> SignedTransportDestination {
+        SignedTransportDestination {
+            transport_destination: d,
+            attesting_key_id: "ta-key".into(),
+            signed_envelope: envelope,
+            signature: RetiredPairSignature {
+                ed25519_signature_base64: "AAAA".into(),
+                mldsa65_signature_base64: None,
+            },
+        }
+    }
+
+    fn held(
+        d: TransportDestination,
+        is_signed: bool,
+        envelope: Option<serde_json::Value>,
+    ) -> HeldDestination {
+        HeldDestination {
+            destination: d,
+            signed: is_signed,
+            envelope: envelope.map(|e| e.to_string()),
+        }
+    }
+
+    const T1: &str = "2026-06-01T00:00:00.000Z";
+    const T2: &str = "2026-06-02T00:00:00.000Z";
+
+    #[test]
+    fn nothing_held_writes_fresh() {
+        let s = signed(route(1, T1), json!({}));
+        assert_eq!(
+            held_destination_verdict(&s, None),
+            DestinationVerdict::Write { fresh: true }
+        );
+    }
+
+    #[test]
+    fn the_same_signed_record_and_envelope_pair_is_unchanged() {
+        let env = json!({ "transit_kex_pubkeys": "k1" });
+        let s = signed(route(1, T1), env.clone());
+        assert_eq!(
+            held_destination_verdict(&s, Some(&held(route(1, T1), true, Some(env)))),
+            DestinationVerdict::Answer(Outcome::Unchanged)
+        );
+    }
+
+    #[test]
+    fn an_equal_clock_re_sign_that_changes_the_key_pair_is_refused() {
+        let s = signed(route(1, T1), json!({ "transit_kex_pubkeys": "k2" }));
+        let h = held(
+            route(1, T1),
+            true,
+            Some(json!({ "transit_kex_pubkeys": "k1" })),
+        );
+        assert!(matches!(
+            held_destination_verdict(&s, Some(&h)),
+            DestinationVerdict::Answer(Outcome::Refused { .. })
+        ));
+        // A held envelope that does not parse carries no pair: same-clock is refused too.
+        let mut unparsed = held(route(1, T1), true, None);
+        unparsed.envelope = Some("{not json".into());
+        assert!(matches!(
+            held_destination_verdict(&s, Some(&unparsed)),
+            DestinationVerdict::Answer(Outcome::Refused { .. })
+        ));
+    }
+
+    #[test]
+    fn the_held_unsigned_row_is_never_unchanged_and_a_signed_write_reclaims_it() {
+        let env = json!({});
+        let s = signed(route(1, T1), env.clone());
+        // Equal typed content, but the held row is not signed.
+        assert_eq!(
+            held_destination_verdict(&s, Some(&held(route(1, T1), false, Some(env.clone())))),
+            DestinationVerdict::Write { fresh: false }
+        );
+        // An older signed record still reclaims an unsigned row.
+        let older = signed(route(0, T1), env.clone());
+        assert_eq!(
+            held_destination_verdict(&older, Some(&held(route(1, T2), false, Some(env)))),
+            DestinationVerdict::Write { fresh: false }
+        );
+    }
+
+    #[test]
+    fn against_a_signed_row_only_a_strictly_later_clock_writes() {
+        let env = json!({});
+        let stored = held(route(2, T2), true, Some(env.clone()));
+        let refused = |d: TransportDestination| {
+            matches!(
+                held_destination_verdict(&signed(d, env.clone()), Some(&stored)),
+                DestinationVerdict::Answer(Outcome::Refused { .. })
+            )
+        };
+        assert!(
+            refused(route(1, "2026-07-01T00:00:00.000Z")),
+            "a lower epoch loses to a later instant"
+        );
+        assert!(
+            refused(route(2, T1)),
+            "an earlier instant at the same epoch"
+        );
+        let mut fork = route(2, T2);
+        fork.destination = "dest-2".into();
+        assert!(
+            refused(fork),
+            "the equal clock with other content is a fork"
+        );
+        assert!(
+            !refused(route(3, T1)),
+            "a higher epoch wins whatever the instant"
+        );
+        assert!(
+            !refused(route(2, "2026-06-03T00:00:00.000Z")),
+            "a later instant at the same epoch"
+        );
+    }
+
+    #[test]
+    fn a_stored_provenance_token_reads_back_and_an_unknown_one_refuses() {
+        assert_eq!(
+            stored_binding_provenance(None).unwrap(),
+            BindingProvenance::Rooted
+        );
+        assert_eq!(
+            stored_binding_provenance(Some("rooted")).unwrap(),
+            BindingProvenance::Rooted
+        );
+        assert_eq!(
+            stored_binding_provenance(Some("advisory")).unwrap(),
+            BindingProvenance::Advisory
+        );
+        assert!(stored_binding_provenance(Some("trusted")).is_err());
+    }
+
+    #[test]
+    fn an_epoch_is_stored_as_itself_and_one_past_the_stored_width_refuses() {
+        assert_eq!(stored_epoch(0).unwrap(), 0);
+        assert_eq!(stored_epoch(7).unwrap(), 7);
+        assert_eq!(stored_epoch(i64::MAX as u64).unwrap(), i64::MAX);
+        assert!(matches!(
+            stored_epoch(i64::MAX as u64 + 1),
+            Err(Error::InvalidArgument(_))
+        ));
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod put_witnesses {
+    use super::*;
+    use crate::store::test_backend::test_backend;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_put_stores_the_epoch_and_the_provenance_it_was_given() {
+        let b = test_backend();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[6u8; 32]).verifying_key();
+        b.add_public_key("tp-node", key);
+        b.conn_handle()
+            .lock()
+            .execute(
+                "UPDATE federation_keys SET identity_type = 'node' WHERE key_id = 'tp-node'",
+                [],
+            )
+            .unwrap();
+        let route: TransportDestination = serde_json::from_value(serde_json::json!({
+            "occurrence_key_id": "tp-node",
+            "transport_kind": "reticulum",
+            "destination": "d1",
+            "asserted_at": "2026-06-01T00:00:00.000Z",
+            "epoch": 5,
+            "binding_provenance": "advisory",
+        }))
+        .unwrap();
+        put_transport_destination_planned(&b, &route).await.unwrap();
+        let rows = b.list_all_transport_destinations_unfolded().await.unwrap();
+        assert_eq!(rows.len(), 1, "the put landed");
+        assert_eq!(rows[0].epoch, 5);
+        assert_eq!(
+            rows[0].binding_provenance,
+            crate::federation::self_at_login::BindingProvenance::Advisory
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_put_at_an_agent_key_stores_nothing() {
+        let b = test_backend();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]).verifying_key();
+        b.add_public_key("tp-agent", key);
+        b.conn_handle()
+            .lock()
+            .execute(
+                "UPDATE federation_keys SET identity_type = 'agent' WHERE key_id = 'tp-agent'",
+                [],
+            )
+            .unwrap();
+        let route: TransportDestination = serde_json::from_value(serde_json::json!({
+            "occurrence_key_id": "tp-agent",
+            "transport_kind": "reticulum",
+            "destination": "d1",
+            "asserted_at": "2026-06-01T00:00:00.000Z",
+        }))
+        .unwrap();
+        assert!(put_transport_destination_planned(&b, &route).await.is_err());
+        assert!(b
+            .list_all_transport_destinations_unfolded()
+            .await
+            .unwrap()
+            .is_empty());
+    }
+}

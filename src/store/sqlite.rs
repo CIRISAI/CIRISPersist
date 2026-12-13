@@ -25225,3 +25225,88 @@ pub(crate) mod chunk_floor_cost {
             .copied()
     }
 }
+
+#[cfg(test)]
+mod tombstone_witnesses {
+    use super::*;
+    use crate::federation::steward_purge::{ReversedTakedowns, TombstoneFloor};
+    use crate::federation::BlobError;
+    use crate::store::test_backend::test_backend;
+
+    const SHA: [u8; 32] = [0x5a; 32];
+
+    fn notice(n: char) -> String {
+        n.to_string().repeat(64)
+    }
+
+    fn seed(conn: &Connection, notices: &[char], sha: &[u8; 32]) {
+        for (i, n) in notices.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO purge_executions (notice_id, selection_digest, claimant_key_id, \
+                    record_count, notice_jcs, cosignatures_json, executed_by, origin, executed_at, \
+                    legal_basis) \
+                 VALUES (?1, ?1, 'tw-claimant', 1, '{}', '[]', 'tw-node', 'local', \
+                    '2026-06-01T00:00:00Z', 'tw-basis')",
+                rusqlite::params![notice(*n)],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO purge_tombstones (notice_id, plane, record_ref, ordinal) \
+                 VALUES (?1, 'blob', ?2, ?3)",
+                rusqlite::params![notice(*n), hex::encode(sha), i as i64],
+            )
+            .unwrap();
+        }
+    }
+
+    fn floor(plane: bool, reversed: &[char]) -> TombstoneFloor {
+        TombstoneFloor::new(
+            plane,
+            ReversedTakedowns::of(reversed.iter().map(|c| notice(*c))),
+        )
+    }
+
+    #[test]
+    fn the_notices_naming_an_address_are_read_sorted_and_only_where_the_plane_exists() {
+        let b = test_backend();
+        let conn = b.conn_handle();
+        let conn = conn.lock();
+        seed(&conn, &['b', 'a'], &SHA);
+        seed(&conn, &['c'], &[0x11; 32]);
+        assert_eq!(
+            sqlite_tombstone_at_write(&conn, &SHA, &floor(true, &[])).unwrap(),
+            [notice('a'), notice('b')]
+        );
+        assert!(sqlite_tombstone_at_write(&conn, &SHA, &floor(false, &[]))
+            .unwrap()
+            .is_empty());
+        assert!(
+            sqlite_tombstone_at_write(&conn, &[0x22; 32], &floor(true, &[]))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_standing_tombstone_refuses_the_write_as_a_purged_answer() {
+        let b = test_backend();
+        let conn = b.conn_handle();
+        let conn = conn.lock();
+        sqlite_refuse_tombstoned_at_write(&conn, &SHA, &floor(true, &[])).expect("none held");
+        seed(&conn, &['a'], &SHA);
+        let e = sqlite_refuse_tombstoned_at_write(&conn, &SHA, &floor(true, &[])).unwrap_err();
+        match sqlite_purged_at_write(&e) {
+            Some(BlobError::Purged {
+                sha256_hex,
+                notice_id,
+            }) => {
+                assert_eq!(sha256_hex, hex::encode(SHA));
+                assert_eq!(notice_id, notice('a'));
+            }
+            other => panic!("a purged answer: {other:?}"),
+        }
+        sqlite_refuse_tombstoned_at_write(&conn, &SHA, &floor(true, &['a'])).expect("reversed");
+        sqlite_refuse_tombstoned_at_write(&conn, &SHA, &floor(false, &[])).expect("no plane");
+        assert!(sqlite_purged_at_write(&rusqlite::Error::QueryReturnedNoRows).is_none());
+    }
+}

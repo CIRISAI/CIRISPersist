@@ -107,3 +107,101 @@ fn is_amendment_of(decl: &Attestation, c: &Attestation) -> bool {
         && c.attesting_key_id == decl.attesting_key_id
         && goal_body_of(c).is_some()
 }
+
+#[cfg(test)]
+mod projection_witnesses {
+    use super::*;
+    use crate::federation::types::attestation_type::{DELEGATES_TO, SCORES, SUPERSEDES, WITHDRAWS};
+    use crate::federation::witness_rows::attestation;
+    use serde_json::json;
+
+    fn body(deliberation: bool) -> GoalBody {
+        let mut alignment = json!({"dimension": "plurality", "rationale": "r"});
+        if deliberation {
+            alignment["deliberation_ref"] = json!({"artifact_type": "memo", "artifact_id": "m-1"});
+        }
+        let dimension = "goal:self:v1";
+        let env = json!({"score": 0.5, "goal_text": "  keep   the\tlights on ", "meta_goal_alignment": alignment});
+        super::super::goal::parse_goal_body(dimension, &env).expect("a well-formed body")
+    }
+
+    fn projection(deliberation: bool) -> GoalProjection {
+        GoalProjection {
+            goal_id: "g-1".into(),
+            declared_by_key_id: "author".into(),
+            declared_at: "2026-06-01T00:00:00Z".parse().unwrap(),
+            body: body(deliberation),
+            retired_at: None,
+            attestation_id: "g-1".into(),
+            persist_row_hash: "h".into(),
+        }
+    }
+
+    #[test]
+    fn the_columns_are_the_canonical_text_and_the_deliberation_as_json() {
+        let p = projection(true);
+        assert_eq!(p.goal_text_canonical(), "keep the lights on");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&p.meta_deliberation().expect("a ref"))
+                .unwrap(),
+            json!({"artifact_type": "memo", "artifact_id": "m-1"})
+        );
+        assert_eq!(projection(false).meta_deliberation(), None);
+    }
+
+    fn row(id: &str, author: &str, ty: &str, text: Option<&str>) -> Attestation {
+        let mut env = json!({
+            "dimension": "goal:self:v1",
+            "score": 1.0,
+            "meta_goal_alignment": {"dimension": "plurality", "rationale": "r"},
+        });
+        if let Some(t) = text {
+            env["goal_text"] = json!(t);
+        }
+        attestation(id, author, "subject", ty, env)
+    }
+
+    #[test]
+    fn a_declaration_is_a_scores_row_with_a_goal_body() {
+        assert!(is_goal_declaration(&row("d", "a", SCORES, Some("t"))));
+        assert!(
+            !is_goal_declaration(&row("d", "a", SUPERSEDES, Some("t"))),
+            "not a scores row"
+        );
+        assert!(
+            !is_goal_declaration(&row("d", "a", SCORES, None)),
+            "no goal body"
+        );
+        assert!(!is_goal_declaration(&row(
+            "d",
+            "a",
+            DELEGATES_TO,
+            Some("t")
+        )));
+    }
+
+    #[test]
+    fn an_amendment_is_its_declarers_supersedes_with_a_goal_body() {
+        let decl = row("d", "author", SCORES, Some("t"));
+        assert!(is_amendment_of(
+            &decl,
+            &row("c", "author", SUPERSEDES, Some("t2"))
+        ));
+        assert!(
+            !is_amendment_of(&decl, &row("c", "author", SCORES, Some("t2"))),
+            "not a supersedes"
+        );
+        assert!(
+            !is_amendment_of(&decl, &row("c", "someone", SUPERSEDES, Some("t2"))),
+            "not the declarer"
+        );
+        assert!(
+            !is_amendment_of(&decl, &row("c", "author", SUPERSEDES, None)),
+            "no goal body"
+        );
+        assert!(!is_amendment_of(
+            &decl,
+            &row("c", "author", WITHDRAWS, Some("t2"))
+        ));
+    }
+}

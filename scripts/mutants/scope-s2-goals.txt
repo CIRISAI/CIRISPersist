@@ -18,7 +18,11 @@
 #   (tests/python/test_goal_rows_surface.py drives them).
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/./)
+# v62.8 (weekly repair): run with every lib test (slice-gate 49040289324) the
+# goal-reader mutants were killed by `federation::goal::tests` alone; the rest
+# had no witness: `goal::reader_witnesses` and
+# `goal_projection::projection_witnesses` are theirs.
+tests: test(/federation::goal::tests|reader_witnesses|projection_witnesses/)
 
 src/federation/goal.rs
 src/federation/goal_projection.rs

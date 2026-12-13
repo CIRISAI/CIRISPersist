@@ -370,3 +370,48 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod signing_witnesses {
+    use super::*;
+
+    #[test]
+    fn a_length_prefix_is_the_little_endian_u32_and_refuses_what_does_not_fit() {
+        assert_eq!(length_prefix("f", 0).unwrap(), [0, 0, 0, 0]);
+        assert_eq!(length_prefix("f", 258).unwrap(), [2, 1, 0, 0]);
+        assert_eq!(
+            length_prefix("f", u32::MAX as usize).unwrap(),
+            [255, 255, 255, 255]
+        );
+        #[cfg(target_pointer_width = "64")]
+        {
+            let said = length_prefix("stream_id", u32::MAX as usize + 1)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                said.contains("stream_id") && said.contains("MUST fit u32"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_signing_bytes_are_the_domain_then_each_field_prefixed_then_the_scalars() {
+        let root = [7u8; 32];
+        let bytes = try_receipt_signing_bytes("sub", "stream-1", 3, &root, 9).unwrap();
+        let mut want = Vec::new();
+        want.extend_from_slice(RECEIPT_SIGNING_DOMAIN);
+        want.extend_from_slice(&3u32.to_le_bytes());
+        want.extend_from_slice(b"sub");
+        want.extend_from_slice(&8u32.to_le_bytes());
+        want.extend_from_slice(b"stream-1");
+        want.extend_from_slice(&3u64.to_le_bytes());
+        want.extend_from_slice(&root);
+        want.extend_from_slice(&9u64.to_le_bytes());
+        assert_eq!(bytes, want);
+        let other = try_receipt_signing_bytes("sub", "stream-1", 3, &root, 10).unwrap();
+        assert_ne!(bytes, other, "k is signed");
+        let swapped = try_receipt_signing_bytes("stream-1", "sub", 3, &root, 9).unwrap();
+        assert_ne!(bytes, swapped, "the two ids are not interchangeable");
+    }
+}

@@ -20,7 +20,11 @@
 #   I1570 and the #1166 gate.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/./)
+# v62.8 (weekly repair): run with every lib test (slice-gate 49040267793) only
+# the content-grant and disclosure invariants, `gc7_fold_marks` and the trace
+# blob floor killed a mutant; the plans' own witnesses are the `*_witnesses`
+# modules named below.
+tests: test(/content_grants_invariants|disclosures_invariants|gc7_fold_marks|trace_blob_floor::tests|plan_witnesses|door_witnesses|verdict_witnesses|floor_witnesses|checkout_witnesses/)
 features: postgres,sqlite,server,cirisaudit
 
 src/federation/evidence_admit.rs
