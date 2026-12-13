@@ -23,6 +23,7 @@
 //! answer a page.
 
 use crate::ask::reads::{self, HeldRoute, RouteAnswer};
+use crate::ask::route::NodeRoute;
 use crate::ask::route_read::{route_of_node, ReaderAcks, RouteReadError};
 use crate::ask::rows;
 use crate::federation::edition2::occurrence::OCCURRENCE_FAMILY;
@@ -223,6 +224,57 @@ where
     }
 }
 
+/// The route in force from the route read's answer. Only a route IN FORCE or
+/// PINNED is one; `None`, a contested binding, an undecided one, and an answer
+/// that waits on rows or that this lane cannot read (`Waiting`, `Undecided`)
+/// are no route in force. Any other failure fails the read. Not part of the
+/// API: public for the witness that mutates it.
+///
+/// # Errors
+/// [`RelayError`] for a failure that is not one of the above.
+#[doc(hidden)]
+pub fn live_route(
+    answer: Result<RouteAnswer, RouteReadError>,
+) -> Result<Option<(crate::federation::edition2::names::RowId, Box<NodeRoute>)>, RelayError> {
+    match answer {
+        Ok(RouteAnswer::InForce(row, r) | RouteAnswer::Pinned(row, r)) => Ok(Some((row, r))),
+        Ok(RouteAnswer::None | RouteAnswer::Contested(_) | RouteAnswer::Undecided(_))
+        | Err(RouteReadError::Waiting { .. } | RouteReadError::Undecided { .. }) => Ok(None),
+        Err(e) => Err(read_err(e)),
+    }
+}
+
+/// The facts a node's rows say, from its owner, whether it holds a serve seat,
+/// and the route in force (if any). Not part of the API: public for the
+/// witness that mutates it.
+#[doc(hidden)]
+#[must_use]
+pub fn route_facts(
+    owner: Option<Key>,
+    holds_serve_seat: bool,
+    live: Option<&NodeRoute>,
+) -> NodeFacts {
+    NodeFacts {
+        owner,
+        occurrence_live: live.is_some(),
+        transport_destination: live.is_some(),
+        opted_out: live.is_some_and(|r| r.onion_relay_opt_out),
+        device_class: live.map(|r| r.device_class.clone()),
+        holds_serve_seat,
+    }
+}
+
+/// A candidate's label: a serve seat of the bundle in force, or a home.
+#[doc(hidden)]
+#[must_use]
+pub fn kind_of(f: &NodeFacts) -> CandidateKind {
+    if f.holds_serve_seat {
+        CandidateKind::ServeSeat
+    } else {
+        CandidateKind::Home
+    }
+}
+
 /// What a node's rows say, as [`NodeFacts`], and its route in force. Not part
 /// of the API: public for the witness that mutates it.
 ///
@@ -240,25 +292,14 @@ where
     D: FederationDirectory + ?Sized,
 {
     let owner = owner_read(crate::ask::audience::live_owner_of(dir, node).await)?;
-    let live = match route_of_node(dir, node, at_ms, reader).await {
-        Ok(RouteAnswer::InForce(row, r) | RouteAnswer::Pinned(row, r)) => Some((row, r)),
-        Ok(_) | Err(RouteReadError::Waiting { .. } | RouteReadError::Undecided { .. }) => None,
-        Err(e) => return Err(read_err(e)),
-    };
+    let live = live_route(route_of_node(dir, node, at_ms, reader).await)?;
     let mut held = None;
-    let mut facts = NodeFacts {
+    let facts = route_facts(
         owner,
-        occurrence_live: false,
-        transport_destination: false,
-        opted_out: false,
-        device_class: None,
-        holds_serve_seat: seats.contains(node),
-    };
+        seats.contains(node),
+        live.as_ref().map(|(_, r)| r.as_ref()),
+    );
     if let Some((row, route)) = live {
-        facts.occurrence_live = true;
-        facts.transport_destination = true;
-        facts.opted_out = route.onion_relay_opt_out;
-        facts.device_class = Some(route.device_class.clone());
         let routes = reads::node_routes(dir, node).await.map_err(read_err)?;
         held = Some(
             routes
@@ -347,11 +388,7 @@ where
                 examined += 1;
                 after = Some(node.clone());
                 let (facts, held) = node_facts(dir, &node, &seats, at_ms, reader).await?;
-                let kind = if facts.holds_serve_seat {
-                    CandidateKind::ServeSeat
-                } else {
-                    CandidateKind::Home
-                };
+                let kind = kind_of(&facts);
                 if let (true, Some(held)) = (eligible_for_relay_referral(&facts), held) {
                     items.push(RelayCandidate {
                         node_kid: node.clone(),

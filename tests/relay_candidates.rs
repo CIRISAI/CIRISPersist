@@ -610,6 +610,109 @@ fn every_other_owner_failure_fails_the_read() {
     }
 }
 
+// ---- the route answer decides who is listed, and the label ----------------------
+
+fn some_route() -> ciris_persist::ask::route::NodeRoute {
+    ciris_persist::ask::route::NodeRoute {
+        node_key: "n".into(),
+        identity: "i".into(),
+        device_class: "phone".into(),
+        reticulum_x25519_pubkey: [1; 32],
+        reticulum_ed25519_pubkey: [2; 32],
+        destination_hash: [3; 16],
+        app_name: "ciris".into(),
+        aspects: vec!["mesh".into()],
+        transit_xwing_pubkey: None,
+        onion_hop_xwing_pubkey: None,
+        onion_relay_opt_out: false,
+        hop_key_ignored_under_opt_out: false,
+        onion_relay_malformed: false,
+        dial_hints: None,
+        dial_hints_malformed: false,
+        head: RowId([4; 32]),
+        row_id: RowId([5; 32]),
+        statements: Vec::new(),
+        asserted_at_ms: 1,
+        valid_until_ms: None,
+    }
+}
+
+#[test]
+fn only_a_route_in_force_or_pinned_is_listed_and_a_seat_is_labelled() {
+    use ciris_persist::ask::reads::RouteAnswer as A;
+    use ciris_persist::ask::relay::{
+        eligible_for_relay_referral, kind_of, live_route, route_facts,
+    };
+    use ciris_persist::ask::route_read::RouteReadError as E;
+    use std::collections::BTreeSet;
+    let row = RowId([5; 32]);
+    let arms: Vec<(&str, Result<A, E>, bool)> = vec![
+        ("InForce", Ok(A::InForce(row, Box::new(some_route()))), true),
+        ("Pinned", Ok(A::Pinned(row, Box::new(some_route()))), true),
+        ("None", Ok(A::None), false),
+        ("Contested", Ok(A::Contested(BTreeSet::from([row]))), false),
+        ("Undecided", Ok(A::Undecided(row)), false),
+        ("Waiting", Err(E::Waiting { lacks: vec![row] }), false),
+        (
+            "Undecided error",
+            Err(E::Undecided {
+                what: "x".into(),
+                row: None,
+            }),
+            false,
+        ),
+    ];
+    for (name, answer, listed) in arms {
+        for seat in [false, true] {
+            let live = live_route(answer_clone(&answer)).expect("an arm that is not a failure");
+            let f = route_facts(None, seat, live.as_ref().map(|(_, r)| r.as_ref()));
+            assert_eq!(
+                eligible_for_relay_referral(&f),
+                listed,
+                "{name} seat={seat}"
+            );
+            if listed {
+                assert_eq!(f.device_class.as_deref(), Some("phone"), "{name}");
+                assert_eq!(
+                    kind_of(&f),
+                    if seat {
+                        CandidateKind::ServeSeat
+                    } else {
+                        CandidateKind::Home
+                    },
+                    "{name} seat={seat}"
+                );
+            }
+        }
+    }
+    // Any other failure fails the read.
+    let failed = live_route(Err(E::Read(
+        ciris_persist::ask::reads::ReadError::Directory(backend()),
+    )));
+    assert!(failed.is_err());
+}
+
+fn answer_clone(
+    a: &Result<
+        ciris_persist::ask::reads::RouteAnswer,
+        ciris_persist::ask::route_read::RouteReadError,
+    >,
+) -> Result<ciris_persist::ask::reads::RouteAnswer, ciris_persist::ask::route_read::RouteReadError>
+{
+    use ciris_persist::ask::route_read::RouteReadError as E;
+    match a {
+        Ok(x) => Ok(x.clone()),
+        Err(E::Waiting { lacks }) => Err(E::Waiting {
+            lacks: lacks.clone(),
+        }),
+        Err(E::Undecided { what, row }) => Err(E::Undecided {
+            what: what.clone(),
+            row: *row,
+        }),
+        Err(_) => unreachable!("the table holds only these"),
+    }
+}
+
 // ---- raw nodes: byte order, the examine bound, ineligible nodes between ------------
 
 async fn raw_paging_on(dsn: &str) {
