@@ -147,6 +147,9 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
+      # v62.12 — one leg per feature set (more than 5); at most 5 at once so
+      # the Monday report does not take the org's runner cap. Every leg runs.
+      max-parallel: 5
       matrix:
         leg: ${{ fromJSON(needs.coverage-legs.outputs.legs) }}
     services:

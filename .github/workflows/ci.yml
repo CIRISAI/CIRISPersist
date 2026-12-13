@@ -115,6 +115,10 @@ jobs:
       # main only: skip the whole run (#1021) / iOS too (#1019). Never set on a tag.
       skip: ${{ steps.cmp.outputs.skip }}
       skip_ios: ${{ steps.cmp.outputs.skip_ios }}
+      # main only, same rule as skip_ios, for the other two jobs a PR run
+      # gates on `ios-paths` (v62.12): darwin-aarch64 and the android builds.
+      skip_darwin: ${{ steps.cmp.outputs.skip_darwin }}
+      skip_android: ${{ steps.cmp.outputs.skip_android }}
       # tag only (v61.2.1): the PR run is this tag's receipt for its test legs.
       receipt: ${{ steps.cmp.outputs.receipt }}
       # JSON `strategy.matrix.exclude` for `linux-x86_64-test`: every row but
@@ -146,7 +150,7 @@ jobs:
           REPO: ${{ github.repository }}
           WORKFLOW: ${{ github.workflow }}
         run: |
-          skip=false; skip_ios=false
+          skip=false; skip_ios=false; skip_darwin=false; skip_android=false
           if head2="$(git rev-parse -q --verify 'HEAD^2' 2>/dev/null)"; then
             t_head="$(git rev-parse 'HEAD^{tree}')"
             t_pr="$(git rev-parse 'HEAD^2^{tree}' 2>/dev/null || echo none)"
@@ -162,6 +166,17 @@ jobs:
                        --jq '.jobs[] | select(.name | startswith("ios PyO3 abi3")) | .conclusion' 2>/dev/null || true)"
                 echo "that run's iOS build jobs: $(echo "$ios" | tr '\n' ' ')"
                 if [ -n "$ios" ] && ! grep -qv '^success$' <<<"$ios"; then skip_ios=true; fi
+                # v62.12: darwin-aarch64 and android are gated on a PR like
+                # iOS, so the same rule: main skips them only if the PR run
+                # built them and every job succeeded. A gated-out PR run
+                # leaves them `skipped`, and main builds them at merge.
+                dw="$(gh api "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" --paginate \
+                       --jq '.jobs[] | select(.name | startswith("darwin-aarch64 (no postgres)")) | .conclusion' 2>/dev/null || true)"
+                if [ -n "$dw" ] && ! grep -qv '^success$' <<<"$dw"; then skip_darwin=true; fi
+                an="$(gh api "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" --paginate \
+                       --jq '.jobs[] | select(.name | startswith("android ")) | .conclusion' 2>/dev/null || true)"
+                if [ -n "$an" ] && ! grep -qv '^success$' <<<"$an"; then skip_android=true; fi
+                echo "that run's darwin jobs: $(echo "$dw" | tr '\n' ' '); android jobs: $(echo "$an" | tr '\n' ' ')"
               fi
             fi
           else
@@ -183,15 +198,18 @@ jobs:
                   echo "could not derive the matrix exclude — the tag runs every leg"; linux_exclude='[]'
                 fi
               fi
-              skip=false; skip_ios=false ;;
+              skip=false; skip_ios=false; skip_darwin=false; skip_android=false ;;
           esac
-          echo "skip=$skip skip_ios=$skip_ios receipt=$receipt linux_exclude=$linux_exclude"
-          { echo "skip=$skip"; echo "skip_ios=$skip_ios"; echo "receipt=$receipt"; echo "linux_exclude=$linux_exclude"; } >> "$GITHUB_OUTPUT"
+          echo "skip=$skip skip_ios=$skip_ios skip_darwin=$skip_darwin skip_android=$skip_android receipt=$receipt linux_exclude=$linux_exclude"
+          { echo "skip=$skip"; echo "skip_ios=$skip_ios"; echo "skip_darwin=$skip_darwin"; echo "skip_android=$skip_android"; echo "receipt=$receipt"; echo "linux_exclude=$linux_exclude"; } >> "$GITHUB_OUTPUT"
           if [ "$skip" = true ]; then
             echo "::notice title=main run skipped::merge tree equals PR head $head2, whose CI run passed. Nothing new to test."
           fi
           if [ "$skip" = true ] && [ "$skip_ios" != true ]; then
             echo "::notice title=iOS runs on main::the PR run did not build iOS (paths filter), so main builds it."
+          fi
+          if [ "$skip" = true ] && { [ "$skip_darwin" != true ] || [ "$skip_android" != true ]; }; then
+            echo "::notice title=darwin/android run on main::the PR run did not build one of them (paths filter), so main builds it."
           fi
           if [ "$receipt" = true ]; then
             echo "::notice title=tag run takes the PR run as its test receipt::tree equals PR head $head2, whose CI run passed. core-1 (the cache save), every build, lint, license-audit, sign and attest still run here."
@@ -213,6 +231,20 @@ jobs:
   # patch touches a `target_os`/`target_vendor`/`target_family`/`target_arch`/
   # `target_env` cfg, or that already carries one — platform-gated code is the
   # one thing a Linux leg cannot see. Fails OPEN: any error builds iOS.
+  #
+  # v62.12 — the SAME decision now also gates, on a PR only, the two other
+  # platform jobs that queued on every PR: `darwin-aarch64 (no postgres)` (a
+  # macos-15 runner; the macOS pool is ~5 runners for the whole org) and the
+  # three `android` builds (a platform break is what they exist to catch; a
+  # cfg/FFI/manifest/toolchain change is the only thing that moves it). The
+  # inputs are the same set above (platform cfg, Cargo manifest and lock beyond
+  # a version bump, `.cargo/`, `src/ffi/`, pyproject, this workflow, the cache
+  # action), so a PR with none of them skips all three.
+  # What still checks everything: push to main and every tag run all three
+  # (`tree`'s skip_darwin/skip_android mirror skip_ios: main skips them only
+  # when the PR run built them green), and the tag never takes a receipt for
+  # them. The Windows wheel already builds on tags only (see `pyo3-wheel`),
+  # so there is nothing to gate there.
   ios-paths:
     name: iOS-relevant paths (PRs only)
     if: github.event_name == 'pull_request'
@@ -222,6 +254,10 @@ jobs:
       pull-requests: read
     outputs:
       ios: ${{ steps.diff.outputs.ios }}
+      # One decision, three names, so a later split (a path only android cares
+      # about) edits this job and not the callers.
+      darwin: ${{ steps.diff.outputs.ios }}
+      android: ${{ steps.diff.outputs.ios }}
     steps:
       - uses: actions/checkout@v6
       - id: diff
@@ -795,12 +831,16 @@ jobs:
   # Mission alignment: macOS dev path (PLATFORM_ARCHITECTURE.md §1).
   darwin-aarch64-test:
     name: darwin-aarch64 (no postgres)
-    needs: tree
+    needs: [tree, ios-paths]
+    # v62.12 — on a PR, only when the diff is Apple-relevant (`ios-paths`);
+    # `ios-paths` is skipped on push/tag, so its empty output reads as "run".
+    # Main and every tag still run it (tree's skip_darwin only skips main when
+    # the PR run already built it green).
     # v61.2.3 (CIRISPersist#1261) — NOT skipped by a tag receipt any more.
     # The receipt is a LOCAL certify, and certify runs on Linux only: it
     # cannot vouch for darwin. 61.2.1 skipped this job on v61.2.2's tag run
     # and the macOS file-backed open shipped broken.
-    if: ${{ !cancelled() && needs.tree.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.tree.outputs.skip != 'true' && needs.tree.outputs.skip_darwin != 'true' && needs.ios-paths.outputs.darwin != 'false' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
@@ -1292,8 +1332,12 @@ jobs:
 
   android-ndk:
     name: android ${{ matrix.abi }}
-    needs: tree
-    if: ${{ !cancelled() && needs.tree.outputs.skip != 'true' }}
+    needs: [tree, ios-paths]
+    # v62.12 — on a PR, only when the diff is platform-relevant (`ios-paths`,
+    # which fails open). Main and every tag still build all three ABIs;
+    # android-package and mobile-release need them, so a tag cannot ship
+    # without them.
+    if: ${{ !cancelled() && needs.tree.outputs.skip != 'true' && needs.tree.outputs.skip_android != 'true' && needs.ios-paths.outputs.android != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

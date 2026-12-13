@@ -2,9 +2,22 @@ name: mutants and powerset
 
 on:
   schedule:
-    - cron: '17 6 * * *'      # nightly: the consent gate and the counters
-    - cron: '43 6 * * 0'      # Sunday: also scope-observe-sites and the powerset
+    # v62.12 — moved from 06:17 / 06:43 UTC to 03:17 / 03:43 UTC (the org's
+    # quiet hour). GitHub delays scheduled runs under load; the 06:xx pair
+    # landed ~15 h late at 21:45Z/22:11Z, peak time, and put 92 jobs on the
+    # shared 20-job runner cap. The gate below compares github.event.schedule
+    # with the NIGHTLY cron string, so keep the two in step.
+    - cron: '17 3 * * *'      # nightly: the consent gate and the counters
+    - cron: '43 3 * * 0'      # Sunday: also scope-observe-sites and the powerset
   workflow_dispatch:
+
+# v62.12 — one run at a time. A schedule that fires late must not stack a
+# second run on a first (two runs = ~180 jobs on a 20-job cap). The newer run
+# replaces the older: both test the same branch tip. workflow_dispatch keeps
+# working; a manual run cancels an in-flight scheduled one and vice versa.
+concurrency:
+  group: mutants-and-powerset
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -32,6 +45,10 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
+      # v62.12 — at most 4 of this matrix's ~90 jobs run at once, so the nightly
+      # and weekly runs take 4 of the org's 20 runner slots, not all of them.
+      # Nothing is dropped: every scope and shard still runs, later.
+      max-parallel: 4
       matrix:
         include:
           # scope-observe: 145 mutants (the 2026-12-11 nightly counted 73 and 72
@@ -181,7 +198,7 @@ jobs:
           WEEKLY: ${{ matrix.weekly }}
           SCHEDULE: ${{ github.event.schedule }}
         run: |
-          if [ "$WEEKLY" = true ] && [ "$SCHEDULE" = '17 6 * * *' ]; then
+          if [ "$WEEKLY" = true ] && [ "$SCHEDULE" = '17 3 * * *' ]; then
             echo run=false >> "$GITHUB_OUTPUT"; else echo run=true >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v6
         if: steps.gate.outputs.run == 'true'
@@ -233,7 +250,7 @@ jobs:
 
   powerset:
     name: powerset ${{ matrix.part }}/8
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '43 6 * * 0'
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '43 3 * * 0'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     # Blocking. Every feature implies its prerequisites, so sets such as `tls`
@@ -241,6 +258,7 @@ jobs:
     # (CIRISPersist#1030).
     strategy:
       fail-fast: false
+      max-parallel: 4   # v62.12 — see `mutants`: every part still runs, 4 at a time
       matrix:
         part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
