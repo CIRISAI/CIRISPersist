@@ -451,9 +451,25 @@ async fn serve_and_plan(dsn: &str, other_signer: u8) {
             .unwrap(),
         PutOutcome::NotTheAddress
     );
+    // Edge's held check reads `blob_len`; its chunk path is taken only for a
+    // `Stream` address (`chunked_row`), which a tree row never has.
+    assert_eq!(other.blob_len(&hash).await.unwrap(), None);
     assert_eq!(
         other.put_file_bytes(&row, &blob).await.unwrap(),
         PutOutcome::Stored(hash)
+    );
+    assert_eq!(
+        other.blob_len(&hash).await.unwrap(),
+        Some(blob.len() as u64)
+    );
+    let f = file_row_of(dir.as_ref(), &row)
+        .await
+        .unwrap()
+        .expect("file");
+    assert!(
+        matches!(f.address, FileAddress::Digest(_)),
+        "a tree row is never chunked: {:?}",
+        f.address
     );
     assert_eq!(
         other.file_tree_cache_held_bytes().await.unwrap(),
@@ -468,6 +484,12 @@ async fn serve_and_plan(dsn: &str, other_signer: u8) {
     let ev = other.evict_file_tree_cache(0).await.unwrap();
     assert_eq!(ev.evicted, vec![hash]);
     assert!(other.file_bytes(&hash).await.unwrap().is_none());
+    assert_eq!(other.blob_len(&hash).await.unwrap(), None, "blob_len: gone");
+    let f = file_row_of(dir.as_ref(), &row)
+        .await
+        .unwrap()
+        .expect("file");
+    assert!(matches!(f.address, FileAddress::Digest(_)));
     assert_eq!(
         other.put_file_bytes(&row, &blob).await.unwrap(),
         PutOutcome::Stored(hash)
