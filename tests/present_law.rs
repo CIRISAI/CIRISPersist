@@ -11,6 +11,7 @@
 //! v62.0.5: `seat.json` re-vendored at kernel-v0.6.22 (69bcd6a), sha256
 //! `5a27fece324d051dfde122bcad18418249abffffc8b5900230ee42e873a1667e`
 //! (CC pre17 drops the `election_open` act: 49 acts).
+//! kernel-v0.6.26: re-vendored, sha256 `508b5d8a8e1cedf828a9cb63a60985a25ce28fa0a59563c7f4d70fb50a05911b`.
 //! The sibling `key_person.json` (same tag) has sha256
 //! `fffb87cb2883b327e5896832530aa496fae271ee7bd7c2bd48e4cfc2c0f941ee` (93c6a81).
 

@@ -1327,11 +1327,9 @@ fn table_inputs(
         }
     };
     if act == Act::Recall {
-        // v62.10.0 — a COUNTED `withdraws` whose target is a duty seat's
-        // `delegates_to` is left out of the seat read: it concludes nothing
-        // until the Kernel reads its count (the wire states no body, and the
-        // crate evaluates both counts itself). Any other recall keeps the
-        // refusal.
+        // Kernel 0.6.26: a counted withdrawal of a duty seat (a `withdraws`
+        // whose target is a `self:delegates_to` row) states neither count; the
+        // Kernel judges both. The row is presented as it is.
         let of_duty_seat = row.row_type == "withdraws"
             && row.author.is_none()
             && names_of(row, &[ROLE_TARGET])
@@ -1339,7 +1337,7 @@ fn table_inputs(
                 .and_then(|t| done.get(t))
                 .is_some_and(|t| fam(t, P_DELEGATES));
         if of_duty_seat {
-            return Ok(None);
+            return Ok(Some((policy, None)));
         }
         return Err(AskError::UndecidedAt {
             what: WHAT_RECALL,

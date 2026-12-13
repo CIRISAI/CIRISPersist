@@ -159,6 +159,76 @@ fn conferral(
     .map_err(|e| e.to_string())
 }
 
+/// Confer `moderate` on `k` in a fresh room of `ps` (holders at 0 and 1);
+/// returns the room, the head and the conferral's first statement.
+async fn confer(ps: &[&Person], k: &Person, at: u64) -> (String, [u8; 32], Vec<u8>) {
+    let e = &ps[0].engine;
+    let (room_id, head) = room(ps, &[0, 1]).await;
+    let d = conferral(ps[0], k, &room_id, &head, "moderate", at).expect("draft");
+    let st = sign(ps[0], &d).await;
+    put(e, &st, "holder A's voice").await;
+    let vb = sign(ps[1], &further_voice(&st, &ps[1].pen).unwrap()).await;
+    put(e, &vb, "holder B's voice").await;
+    let vk = sign(k, &further_voice(&st, &k.pen).unwrap()).await;
+    put(e, &vk, "the delegate's acceptance").await;
+    must!(holds(e, &room_id, k).await, "K holds moderate");
+    (room_id, head, st)
+}
+
+/// Kernel 0.6.26: a counted withdrawal of a duty seat is judged under both
+/// counts. (b) the members' recall ends it; (c) the holder's own key is no
+/// voice; (d) a single voice that meets neither leaves the seat standing and
+/// the duty read decided.
+async fn run_counts(dsn: &str) {
+    let a = person(dsn).await;
+    let b = person(dsn).await;
+    let k = person(dsn).await;
+    let l = person(dsn).await;
+    let m = person(dsn).await;
+    let e = &a.engine;
+    let at = now_ms();
+    let (room_id, head, st) = confer(&[&a, &b, &k, &l, &m], &k, at).await;
+
+    // (d) one member's voice meets neither count.
+    let w = counted_withdraw(&l.pen, &st, Some(&head), at + 10).expect("draft");
+    let wl = sign(&l, &w).await;
+    put(e, &wl, "L's withdrawal").await;
+    must!(
+        holds(e, &room_id, &k).await,
+        "one voice leaves K's seat standing"
+    );
+    must!(
+        holds(e, &room_id, &a).await && holds(e, &room_id, &b).await,
+        "the duty read is decided: A and B hold"
+    );
+    // (c) the holder's own voice is no voice: K and L are not a majority of
+    // anything that counts.
+    let wk = sign(&k, &further_voice(&wl, &k.pen).unwrap()).await;
+    put(e, &wk, "K's own voice").await;
+    must!(
+        holds(e, &room_id, &k).await,
+        "the holder's own voice does not end its seat"
+    );
+    // (b) the members' recall: more than 2/3 of the roster less K (A, B, L,
+    // M: three of four), none of them a majority of the other holders alone.
+    let wm = sign(&m, &further_voice(&wl, &m.pen).unwrap()).await;
+    put(e, &wm, "M's voice").await;
+    must!(
+        holds(e, &room_id, &k).await,
+        "L, K and M: two voices that count of four: not yet"
+    );
+    let wa = sign(&a, &further_voice(&wl, &a.pen).unwrap()).await;
+    put(e, &wa, "A's voice").await;
+    must!(
+        !holds(e, &room_id, &k).await,
+        "the members' recall (L, M, A) ends K's seat"
+    );
+    must!(
+        holds(e, &room_id, &a).await && holds(e, &room_id, &b).await,
+        "A and B are unchanged"
+    );
+}
+
 async fn run(dsn: &str) {
     let a = person(dsn).await;
     let b = person(dsn).await;
@@ -228,12 +298,11 @@ async fn run(dsn: &str) {
     );
 
     // 4. The way back is a counted `withdraws` of the seat's `delegates_to`
-    //    (CC 4.5.4 line (iv)). The crate evaluates its count itself, and the
-    //    Kernel release that reads it has not landed: until then the seat
-    //    reading leaves the row out, so it concludes nothing. K still holds
-    //    the seat after A's single voice, and after A's and B's voices (the
-    //    met count is read only once that release lands); A and B are
-    //    unchanged. This is the witness to flip then.
+    //    (CC 4.5.4 line (iv), CC 4.5.13). Kernel 0.6.26 judges it under both
+    //    counts. The duty holders' count: a strict majority of the OTHER
+    //    holders (A and B; K holds too, and is the one concerned). A's single
+    //    voice ends nothing and leaves the duty read decided; A's and B's
+    //    voices end K's seat; A and B are unchanged.
     let w = counted_withdraw(&a.pen, &st, Some(&head), at + 10).expect("withdraw draft");
     let wa = sign(&a, &w).await;
     put(e, &wa, "A's withdrawal").await;
@@ -248,12 +317,12 @@ async fn run(dsn: &str) {
     let wb = sign(&b, &further_voice(&wa, &b.pen).unwrap()).await;
     put(e, &wb, "B's voice on the withdrawal").await;
     must!(
-        holds(e, &room_id, &k).await,
-        "with A's and B's voices K still holds it until the Kernel reads the count"
+        !holds(e, &room_id, &k).await,
+        "with A's and B's voices (a strict majority of the other holders) K's seat ends"
     );
     must!(
         holds(e, &room_id, &a).await && holds(e, &room_id, &b).await,
-        "A and B are still unchanged"
+        "A and B are unchanged"
     );
 
     // 5. A room of one duty holder: the lone holder confers alone, with the
@@ -289,5 +358,22 @@ async fn postgres_a_duty_seat_is_conferred_and_withdrawn_by_the_holders() {
         return;
     };
     run(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_duty_seat_is_ended_by_either_count() {
+    run_counts("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_duty_seat_is_ended_by_either_count() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    run_counts(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
 }

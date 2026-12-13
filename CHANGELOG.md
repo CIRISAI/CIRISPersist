@@ -5,6 +5,18 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.11.0] - unreleased
+
+**Kernel 0.6.26.** `ciris-kernel` re-pinned to `kernel-v0.6.26` (tables still
+`v1.0-rc24-pre1`).
+
+- Kernel 0.6.26: a counted withdrawal of a duty seat is judged under both
+  counts, the duty holders' and the members' recall (CC 4.5.13, CC 4.5.4). The
+  seat reading presents the row as it is. Witnessed on both backends: the seat
+  ends on a strict majority of the other holders, or on the members' recall; the
+  holder's own voice does not count; a single voice leaves the seat standing.
+- The vendored `tests/fixtures/kernel/seat.json` is re-vendored from the tag.
+
 ## [62.10.0] - 2026-12-13
 
 **Kernel 0.6.25 (CIRISKernel#121, #114).** `ciris-kernel` re-pinned to
