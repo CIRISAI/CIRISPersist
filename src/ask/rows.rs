@@ -720,6 +720,18 @@ impl Verdicts {
         g.1 = g.1.max(floor);
     }
 
+    /// v62.9.0 — no reader of a generation before `floor` may put a verdict:
+    /// raised at EVERY change, cleared or not. Raised only on a clear, an
+    /// empty cache took no floor, and a reader that began before a key-plane
+    /// change put back a verdict judged without it, kept for the process.
+    fn raise_floor(&self, floor: u64) {
+        let mut g = self
+            .map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.1 = g.1.max(floor);
+    }
+
     fn is_empty(&self) -> bool {
         self.map
             .lock()
@@ -1461,6 +1473,9 @@ impl Scan {
             // answer no more. The head was read BEFORE the rows are.
             base.rows.mark(&changed, head.seq);
             base.heads.mark(&changed, head.seq);
+            if !changed.is_empty() {
+                base.verdicts.raise_floor(head.seq);
+            }
             // v62.8.0 — a verdict stands until a row that can change it is
             // admitted: a build row, or a row that can change WHICH
             // STATEMENTS ARE PROVEN (a `key:record` or an `identity:occurrence`
