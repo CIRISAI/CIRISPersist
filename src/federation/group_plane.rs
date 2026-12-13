@@ -1094,6 +1094,24 @@ mod dissolution_witnesses {
         row
     }
 
+    /// The planting fixture stores no admission rule: a composer an older
+    /// build admitted under one gets it written back, as the door stamps it.
+    fn plant(b: &crate::store::sqlite::SqliteBackend, row: Attestation) {
+        let rule = row.withdraws_admission_rule;
+        let id = row.attestation_id.clone();
+        b.plant_attestation_below_the_door(row);
+        if let Some(rule) = rule {
+            b.conn_handle()
+                .lock()
+                .execute(
+                    "UPDATE federation_attestations SET withdraws_admission_rule = ?2 \
+                      WHERE attestation_id = ?1",
+                    rusqlite::params![id, i64::from(rule)],
+                )
+                .unwrap();
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_community_dissolves_at_the_earliest_rule_withdrawal_of_its_own_record() {
         let b = test_backend();
@@ -1108,53 +1126,62 @@ mod dissolution_witnesses {
 
         // The record row, and a record row targeted at the community that
         // carries another community's record.
-        b.plant_attestation_below_the_door(roster("gd-rec", "gd-c", "gd-c"));
-        b.plant_attestation_below_the_door(roster("gd-liar", "gd-c", "gd-other"));
+        plant(&b, roster("gd-rec", "gd-c", "gd-c"));
+        plant(&b, roster("gd-liar", "gd-c", "gd-other"));
         // Not dissolutions: a withdrawal without the rule, a supersede with one.
-        b.plant_attestation_below_the_door(composer(
-            "gd-w0",
-            WITHDRAWS,
-            "gd-rec",
-            "2026-02-01T00:00:00Z",
-            None,
-        ));
-        b.plant_attestation_below_the_door(composer(
-            "gd-s1",
-            SUPERSEDES,
-            "gd-rec",
-            "2026-02-02T00:00:00Z",
-            Some(1),
-        ));
+        plant(
+            &b,
+            composer("gd-w0", WITHDRAWS, "gd-rec", "2026-02-01T00:00:00Z", None),
+        );
+        plant(
+            &b,
+            composer(
+                "gd-s1",
+                SUPERSEDES,
+                "gd-rec",
+                "2026-02-02T00:00:00Z",
+                Some(1),
+            ),
+        );
         assert_eq!(community_dissolved_at(&b, "gd-c").await.unwrap(), None);
         refuse_if_community_dissolved(&b, "gd-c")
             .await
             .expect("still not dissolved");
 
         // The record that is another community's, withdrawn: not this one's.
-        b.plant_attestation_below_the_door(composer(
-            "gd-w-liar",
-            WITHDRAWS,
-            "gd-liar",
-            "2026-03-01T00:00:00Z",
-            Some(1),
-        ));
+        plant(
+            &b,
+            composer(
+                "gd-w-liar",
+                WITHDRAWS,
+                "gd-liar",
+                "2026-03-01T00:00:00Z",
+                Some(1),
+            ),
+        );
         assert_eq!(community_dissolved_at(&b, "gd-c").await.unwrap(), None);
 
         // Two dissolutions of its own record: the earliest.
-        b.plant_attestation_below_the_door(composer(
-            "gd-w2",
-            WITHDRAWS,
-            "gd-rec",
-            "2026-05-01T00:00:00Z",
-            Some(1),
-        ));
-        b.plant_attestation_below_the_door(composer(
-            "gd-w1",
-            WITHDRAWS,
-            "gd-rec",
-            "2026-04-01T00:00:00Z",
-            Some(1),
-        ));
+        plant(
+            &b,
+            composer(
+                "gd-w2",
+                WITHDRAWS,
+                "gd-rec",
+                "2026-05-01T00:00:00Z",
+                Some(1),
+            ),
+        );
+        plant(
+            &b,
+            composer(
+                "gd-w1",
+                WITHDRAWS,
+                "gd-rec",
+                "2026-04-01T00:00:00Z",
+                Some(1),
+            ),
+        );
         let at = community_dissolved_at(&b, "gd-c").await.unwrap();
         assert_eq!(at, Some("2026-04-01T00:00:00Z".parse().unwrap()));
         match refuse_if_community_dissolved(&b, "gd-c").await {
