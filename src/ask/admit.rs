@@ -962,6 +962,15 @@ where
             &VendoredFamilyModel,
             &ctx,
         ) {
+            // An undetermined authorship is not a refusal here, and the door
+            // does not count it as one: it holds the row. The read proof
+            // still reads such a voice Proven, by design. A counted floor
+            // family's group and seats are a count over other rows, judged
+            // downstream (N4), so the door leaves them unread and answers
+            // undetermined for good. A gap cell is undetermined by the text.
+            // The occurrence families decide from the signer's own key
+            // record, which the plain proof above already needs, so nothing
+            // reaches this arm with that record missing today.
             if !matches!(f, FamilyFault::AuthorshipUndetermined) {
                 return Ok(VoiceReading::Invalid(fault_label(&f).to_owned()));
             }
