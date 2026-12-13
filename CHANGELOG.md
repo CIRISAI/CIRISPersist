@@ -5,6 +5,27 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.9.0] - unreleased
+
+**A producer for the reachability observation (CIRISPersist#1340; CC 3.1.9.4).**
+Additive API; no rule changes.
+
+- **`ask::produce::reachability_observation`** drafts
+  `observation:reachability:v1`, a first-person `scores` row: `sub` =
+  attesting = attested = the pen's key, `witness_relation: self`, no
+  `subject_key_ids`. There is no subject parameter, so a row about another
+  key cannot be drafted. Members are CC's: `observed` (a label, never a
+  federation key), `endpoint`, `via`, `score` (`operational` / `degraded` /
+  `outage` as `+1` / `0` / `-1`; any other word is refused), `latency_ms`,
+  `confidence`, `evidence_refs`, `valid_until`. The host signs with
+  `Engine::sign_draft` and lands with `Engine::put_edition2_statement`.
+- **A later observation of the same target sits beside the earlier one.**
+  `ByPlacement` says which head a row names, not that one row per placement
+  is live; the fold is `pick=union`. A row ends only by an explicit
+  `withdraws` or `supersedes` naming it, so a host that wants one row per
+  target still retires the old one. Witnessed by
+  `tests/reachability_observation.rs`.
+
 ## [62.8.0] - 2026-12-11
 
 **The build a claim's signer ran, and the rows a read from a claim serves

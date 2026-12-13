@@ -4870,3 +4870,142 @@ mod blind_tests {
         assert_eq!(set.disclosures.len(), 1);
     }
 }
+
+/// What one reachability observation states (CC 3.1.9.4, the
+/// `observation:reachability:v1` family). The row is the signer's own: there
+/// is no subject parameter, so a row about, or on behalf of, another key
+/// cannot be drafted.
+///
+/// Mapping from the CIRISPersist#1340 sketch to the members CC registers:
+/// `status` is CC's `score` (`operational` / `degraded` / `outage`, stated as
+/// `+1` / `0` / `-1`); `expires_at_ms` is CC's `valid_until`; `observed` is a
+/// stable label (`service:us.billing`, `provider:groq`), not a federation key.
+#[derive(Clone, Copy, Debug)]
+pub struct ReachabilityObservation<'a> {
+    /// `observed`: the target's stable label. Never a federation key.
+    pub observed: &'a str,
+    /// `endpoint`: what was hit, where the probe has one.
+    pub endpoint: Option<&'a str>,
+    /// `via`: the vantage or path (`FSD/MULTI_VANTAGE.md`), where stated.
+    pub via: Option<&'a str>,
+    /// `score`: `operational`, `degraded` or `outage`.
+    pub score: &'a str,
+    /// `latency_ms`, where measured.
+    pub latency_ms: Option<u64>,
+    /// `confidence`, in `[0, 1]`, where stated.
+    pub confidence: Option<f64>,
+    /// `evidence_refs`: the probe results, as digests.
+    pub evidence_refs: &'a [Digest32],
+    /// `asserted_at`, POSIX ms: the instant of the observation.
+    pub asserted_at_ms: u64,
+    /// `valid_until`, POSIX ms: the freshness window's end.
+    pub valid_until_ms: Option<u64>,
+    /// Where the row is placed (`cohort_scope`). A status node publishes at
+    /// [`BindingScope::Federation`]; the family's `attest` widens by scope
+    /// (CC 8.11.9), so a host that places it wider than `self` states the
+    /// choice here.
+    pub at: BindingScope<'a>,
+}
+
+/// **A REACHABILITY OBSERVATION** (v62.9.0, CIRISPersist#1340; the producer
+/// the retired `Engine::emit_attestation_self` left a status node without):
+/// `observation:reachability:v1`, row type `scores`, first-person
+/// (CC 3.1.9.4): `attesting_key_id` = `attested_key_id` = `sub` =
+/// `pen.iss`, `witness_relation: self`, no `subject_key_ids`. The host signs
+/// the draft (`Engine::sign_draft`) and lands it
+/// (`Engine::put_edition2_statement`).
+///
+/// A LATER OBSERVATION OF THE SAME TARGET SITS BESIDE THE EARLIER ONE. The
+/// family is `ByPlacement` (CC 2.4.1.1): that names which roster or binding
+/// head a row cites, not one live row per placement; the fold is
+/// `key=attested_key_id; pick=union`, so every held observation of a signer
+/// is read. A row ends only by an explicit `withdraws` (self) or `supersedes`
+/// (its author) naming it under `refs.target`; a newer observation names
+/// nothing. A host that wants one row per target retires the old one itself
+/// (a retention pass is still needed). Witnessed by
+/// `tests/reachability_observation.rs`.
+///
+/// # Errors
+/// `InvalidArgument` for a `score` outside the three words, an empty
+/// `observed` or one that is a federation key id, a `confidence` outside
+/// `[0, 1]`, a `valid_until` not after `asserted_at`, or an empty
+/// `endpoint` / `via`; `edition2_payload_invalid` when persist's payload
+/// check refuses it.
+pub fn reachability_observation(
+    pen: &Pen,
+    o: &ReachabilityObservation<'_>,
+) -> Result<Draft, Error> {
+    const DIM: &str = "observation:reachability:v1";
+    let bad = |m: &str| Error::InvalidArgument(format!("reachability_observation: {m}"));
+    let score: i64 = match o.score {
+        "operational" => 1,
+        "degraded" => 0,
+        "outage" => -1,
+        _ => return Err(bad("`score` is operational, degraded or outage")),
+    };
+    if o.observed.is_empty() {
+        return Err(bad("`observed` names the target"));
+    }
+    if o.observed.starts_with("urn:ietf:params:oauth:ckt:") {
+        return Err(bad(
+            "`observed` is a label, not a federation key (CC 3.1.9.4)",
+        ));
+    }
+    for (name, v) in [("endpoint", o.endpoint), ("via", o.via)] {
+        if v.is_some_and(str::is_empty) {
+            return Err(bad(&format!("`{name}` is empty")));
+        }
+    }
+    if let Some(c) = o.confidence {
+        if !c.is_finite() || !(0.0..=1.0).contains(&c) {
+            return Err(bad("`confidence` is within [0, 1]"));
+        }
+    }
+    if o.valid_until_ms.is_some_and(|u| u <= o.asserted_at_ms) {
+        return Err(bad("`valid_until` is not after `asserted_at`"));
+    }
+    let fixed6 = |v: i64| {
+        if v >= 0 {
+            Value::Uint(v.unsigned_abs())
+        } else {
+            Value::Nint(v.unsigned_abs() - 1)
+        }
+    };
+    let family = stage_family(DIM)?;
+    let mut m: Vec<(Value, Value)> = vec![
+        (t("dimension"), t(DIM)),
+        (t("asserted_at"), Value::Uint(o.asserted_at_ms)),
+        (t("witness_relation"), t("self")),
+        (t("observed"), t(o.observed)),
+        (t("score"), fixed6(score * 1_000_000)),
+    ];
+    let (cohort, id) = o.at.members();
+    m.push((t("cohort_scope"), t(cohort)));
+    if let Some((member, v)) = id {
+        m.push((t(member), t(v)));
+    }
+    if crate::federation::edition2::emit::family_is_authored(&family, Some(DIM)) {
+        m.push((t("author"), t(&pen.iss)));
+    }
+    if let Some(e) = o.endpoint {
+        m.push((t("endpoint"), t(e)));
+    }
+    if let Some(v) = o.via {
+        m.push((t("via"), t(v)));
+    }
+    if let Some(l) = o.latency_ms {
+        m.push((t("latency_ms"), Value::Uint(l)));
+    }
+    if let Some(c) = o.confidence {
+        #[allow(clippy::cast_possible_truncation)]
+        let n = (c * 1_000_000.0).round() as i64;
+        m.push((t("confidence"), fixed6(n)));
+    }
+    if !o.evidence_refs.is_empty() {
+        m.push((t("evidence_refs"), set_of(o.evidence_refs)));
+    }
+    if let Some(u) = o.valid_until_ms {
+        m.push((t("valid_until"), Value::Uint(u)));
+    }
+    finish(pen, &pen.iss, attestation_type::SCORES, &family, m)
+}
