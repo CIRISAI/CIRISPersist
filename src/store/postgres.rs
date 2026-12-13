@@ -26653,6 +26653,20 @@ mod ledger_witnesses {
         let (credits, expertise) = ledger_rows(NODE);
         {
             let client = b.get_client().await.unwrap();
+            let (pk, _) = crate::federation::tier_ingest::test_support::hybrid_pubkeys("lg-pg");
+            client
+                .execute(
+                    "INSERT INTO cirislens.federation_keys (key_id, pubkey_ed25519_base64, \
+                       algorithm, identity_type, identity_ref, valid_from, registration_envelope, \
+                       original_content_hash, scrub_signature_classical, scrub_key_id, \
+                       scrub_timestamp, persist_row_hash, admitted_at) \
+                     VALUES ('lg-node', $1, 'hybrid', 'agent', 'lg-node', \
+                       '2026-01-01T00:00:00Z', '{}', '\\x00', 'sig', 'lg-node', \
+                       '2026-01-01T00:00:01Z', 'h', '2026-01-01T00:00:01Z')",
+                    &[&pk],
+                )
+                .await
+                .unwrap();
             plant(&client, &credits).await;
             plant(&client, &expertise).await;
         }
