@@ -184,6 +184,17 @@ async fn world(dsn: &str) -> (Person, Person, Person, Engine, RowId) {
     (o, n, s, store, binding)
 }
 
+/// `nodes_of` of the owner reading with the keys that hold no node left out:
+/// the reading lists every key its rows name or are signed by (a stranger's
+/// revocation names S, who holds none); what moves it is a node held.
+async fn held_nodes(e: &Engine, node: &str) -> String {
+    let dir = e.federation_directory();
+    let r = accord_owner_of(dir.as_ref(), node).await.expect("reads");
+    let held: std::collections::BTreeMap<_, _> =
+        r.nodes_of.iter().filter(|(_, v)| !v.is_empty()).collect();
+    format!("{held:?}")
+}
+
 /// The readings up to the keys met: the owner and the live bindings.
 fn core(r: &Readings) -> Vec<String> {
     r.iter()
@@ -197,7 +208,13 @@ async fn owner_revokes(dsn: &str) {
     let (o, n, s, store, binding) = world(dsn).await;
     // A stranger's revocation naming the binding: no reading moves.
     let before = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
+    let held_before = held_nodes(&store, &n.pen.iss).await;
     put(&store, &revoke(&s, &n, &binding, 800).await).await;
+    assert_eq!(
+        held_before,
+        held_nodes(&store, &n.pen.iss).await,
+        "a stranger's revocation changes no node an owner holds"
+    );
     let after = owner_readings(&store, &o.pen.iss, &n.pen.iss).await;
     // `nodes_of` lists every key the reading met (S, with no nodes): the
     // owner and the live bindings are what a revocation moves.

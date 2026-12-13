@@ -25,6 +25,13 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   (`membership_acceptance_withdrawn`, terminal). Persist matches no
   `seat::Refusal` exhaustively, so no arm was needed: a reply its key withdrew
   is not read by the Kernel's admission and `proposal_state`.
+- **A widening that names a withdrawn acceptance is refused by the signer's
+  duty (Kernel 0.6.24, CC 3.1.3.2).** `ask::replies::duty_over_cites` (the
+  draft, the cosign and `voice_held_row`) refuses `membership_acceptance_withdrawn`
+  (`replies::MEMBERSHIP_ACCEPTANCE_WITHDRAWN`) where a cited acceptance was
+  withdrawn by its key and no decline stands (a standing decline is still
+  `membership_declined`). A proposal whose every reply by the invitee is
+  withdrawn reads `Open` (unanswered again), as before.
 - The Kernel's expected-answer files `audience.json`, `key_person.json` and
   `seat.json`/`seats.json` are byte-identical at 0.6.23 and 0.6.25; the
   vendored copies in `tests/vectors/kernel_expected/` are unchanged.
