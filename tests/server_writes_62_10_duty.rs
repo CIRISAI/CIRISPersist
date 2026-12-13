@@ -10,10 +10,11 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::in_force::duty_conferrals_to;
+use ciris_persist::ask::in_force::{duty_conferrals_to, DutyInForce};
 use ciris_persist::ask::produce::{
     counted_withdraw, duty_conferral, further_voice, BindingScope, DutyConferral, Pen,
 };
+use ciris_persist::ask::root::RootError;
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::federation::edition2::emit::{
     draft_row, sorted_map, Draft, DELEGATES_TO_FAMILY,
@@ -21,6 +22,7 @@ use ciris_persist::federation::edition2::emit::{
 use ciris_persist::federation::edition2::fixture_genesis::{identity_ref_of, kid_of, test_key};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::signer_identity;
+use ciris_persist::federation::FederationDirectory;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::Value;
@@ -70,6 +72,14 @@ async fn put(e: &Engine, st: &[u8]) -> bool {
     }
 }
 
+async fn read(
+    dir: &dyn FederationDirectory,
+    key: &str,
+    t: u64,
+) -> Result<Vec<DutyInForce>, RootError> {
+    duty_conferrals_to(dir, None, key, t).await
+}
+
 async fn run(dsn: &str) {
     std::env::set_var("CIRIS_TESTING_MODE", "true");
     ciris_persist::federation::edition2::genesis::add_test_attestation_root(
@@ -111,7 +121,6 @@ async fn run(dsn: &str) {
         )
         .expect("conferral draft")
     };
-    let read = |t: u64| async move { duty_conferrals_to(dir.as_ref(), None, &key, t).await };
     let delegate_voice = |st: Vec<u8>| {
         let node = &node;
         let npen = &npen;
@@ -127,7 +136,7 @@ async fn run(dsn: &str) {
     let g1 = holder_sign(1, &d1);
     must!(put(&node, &g1).await, "the door takes holder 1's voice");
     must!(
-        read(at + 1).await.unwrap().is_empty(),
+        read(dir.as_ref(), &key, at + 1).await.unwrap().is_empty(),
         "one of three holders is no conferral"
     );
 
@@ -136,14 +145,14 @@ async fn run(dsn: &str) {
     let g2 = holder_sign(2, &further_voice(&g1, &holder_pen(2)).unwrap());
     must!(put(&node, &g2).await, "holder 2's voice");
     must!(
-        read(at + 1).await.unwrap().is_empty(),
+        read(dir.as_ref(), &key, at + 1).await.unwrap().is_empty(),
         "a majority of holders without the delegate's own voice is not in force"
     );
 
     // 3. The delegate voices it: in force, counted 2 of 3.
     let dv = delegate_voice(g1.clone()).await;
     must!(put(&node, &dv).await, "the delegate's voice");
-    let live = read(at + 1).await.unwrap();
+    let live = read(dir.as_ref(), &key, at + 1).await.unwrap();
     must!(live.len() == 1, "in force: {live:?}");
     must!(
         live[0].holders_voiced == 2 && live[0].holders == 3,
@@ -154,7 +163,10 @@ async fn run(dsn: &str) {
         "its duties are read"
     );
     must!(
-        read(at + 3_600_000).await.unwrap().is_empty(),
+        read(dir.as_ref(), &key, at + 3_600_000)
+            .await
+            .unwrap()
+            .is_empty(),
         "the term ended"
     );
 
@@ -166,7 +178,7 @@ async fn run(dsn: &str) {
     let v4 = delegate_voice(h4.clone()).await;
     must!(put(&node, &v4).await, "second conferral, delegate");
     must!(
-        read(at + 11).await.unwrap().len() == 1,
+        read(dir.as_ref(), &key, at + 11).await.unwrap().len() == 1,
         "the delegate's voice is no holder's: only the first conferral stands"
     );
 
@@ -204,7 +216,7 @@ async fn run(dsn: &str) {
         let _ = put(&node, st).await;
     }
     must!(
-        read(at + 21).await.unwrap().len() == 1,
+        read(dir.as_ref(), &key, at + 21).await.unwrap().len() == 1,
         "a scope outside the delegable duties is not read as a duty"
     );
 
@@ -219,7 +231,7 @@ async fn run(dsn: &str) {
         let _ = put(&node, st).await;
     }
     must!(
-        read(at + 31).await.unwrap().len() == 1,
+        read(dir.as_ref(), &key, at + 31).await.unwrap().len() == 1,
         "a conferral naming a head that is not the accord's is not counted"
     );
 
@@ -230,18 +242,18 @@ async fn run(dsn: &str) {
     let w1 = holder_sign(1, &w);
     must!(put(&node, &w1).await, "holder 1's withdrawal lands");
     must!(
-        read(at + 41).await.unwrap().len() == 1,
+        read(dir.as_ref(), &key, at + 41).await.unwrap().len() == 1,
         "one holder's withdrawal ends nothing"
     );
     let wd = delegate_voice(w1.clone()).await;
     let _ = put(&node, &wd).await;
     must!(
-        read(at + 41).await.unwrap().len() == 1,
+        read(dir.as_ref(), &key, at + 41).await.unwrap().len() == 1,
         "the delegate's voice on a withdrawal is no holder's"
     );
     let w2 = holder_sign(2, &further_voice(&w1, &holder_pen(2)).unwrap());
     must!(put(&node, &w2).await, "holder 2's voice on the withdrawal");
-    let after = read(at + 41).await.unwrap();
+    let after = read(dir.as_ref(), &key, at + 41).await.unwrap();
     must!(
         after.is_empty()
             || after
