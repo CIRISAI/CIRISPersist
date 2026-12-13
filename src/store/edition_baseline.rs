@@ -76,6 +76,9 @@ pub(crate) const EDITION_TWO_ADDITIONS: &[&str] = &[
     // tables edition 1 did not create.
     "ceg_generation",
     "ceg_changes",
+    // v62.11.0 (V311) — the cached file-tree blobs and their last-served
+    // minute, for `Engine::evict_file_tree_cache`.
+    "file_tree_cache",
 ];
 
 /// The functions edition 2 adds to persist's schemas, in `cirislens`: the
