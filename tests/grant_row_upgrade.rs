@@ -132,6 +132,23 @@ async fn v310_applies_over_held_slots_postgres() {
         .await
         .expect("forget V310");
     assert_eq!(gone, 1, "V310 was recorded as applied");
+    // A database that never ran V310 never ran V311 either.
+    client
+        .batch_execute(
+            "DROP TABLE cirislens.file_tree_cache; \
+             DELETE FROM ciris_persist_schema_history WHERE version = 311",
+        )
+        .await
+        .expect("undo V311");
+    let later: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM ciris_persist_schema_history WHERE version > 310",
+            &[],
+        )
+        .await
+        .expect("history")
+        .get(0);
+    assert_eq!(later, 0, "no migration after V310 is left applied");
 
     // The process has migrated this database; a restarted one would not know.
     first
