@@ -122,16 +122,20 @@ async fn room(ps: &[&Person], holders: &[usize]) -> (String, [u8; 32]) {
     }
     let gid = group_id32(&founded.group).expect("group id");
     let dir = e.federation_directory();
-    let heads = roster_heads(dir.as_ref(), &gid).await.expect("heads").heads;
+    let heads = match roster_heads(dir.as_ref(), &gid).await {
+        Ok(h) => h.heads,
+        Err(err) => panic!("panicked-detail: roster_heads: {err}"),
+    };
     must!(heads.len() == 1, "one roster head: {heads:?}");
     (founded.group, heads[0].0)
 }
 
 async fn holds(e: &Engine, room: &str, who: &Person) -> bool {
     let dir = e.federation_directory();
-    holds_duty(dir.as_ref(), room, &who.pen.iss, "moderate")
-        .await
-        .expect("duty read")
+    match holds_duty(dir.as_ref(), room, &who.pen.iss, "moderate").await {
+        Ok(h) => h,
+        Err(err) => panic!("panicked-detail: duty read: {err}"),
+    }
 }
 
 fn conferral(
@@ -172,7 +176,10 @@ async fn run(dsn: &str) {
         "founders hold"
     );
     must!(!holds(e, &room_id, &k).await, "a member who holds no duty");
-    let all = duty_holders(dir.as_ref(), &room_id).await.unwrap();
+    let all = match duty_holders(dir.as_ref(), &room_id).await {
+        Ok(h) => h,
+        Err(err) => panic!("panicked-detail: duty_holders: {err}"),
+    };
     must!(
         all["moderate"].len() == 2 && all["slash"].is_empty(),
         "{all:?}"
