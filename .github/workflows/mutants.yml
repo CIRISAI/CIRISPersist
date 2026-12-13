@@ -54,7 +54,6 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-        include:
           # scope-observe: 145 mutants (the 2026-12-11 nightly counted 73 and 72
           # in its two shards), four shards of <= 37
           # (600 s + 120 s x 37 = 5040 s each), nightly. Two shards of 73 need
@@ -162,7 +161,6 @@ jobs:
       # dropped: every shard still runs, later.
       max-parallel: 2
       matrix:
-        include:
         include:
           - {scope: scope-s1-cirisnode, shard: '0/5', id: s1-cirisnode-0-of-5, weekly: true}
           - {scope: scope-s1-cirisnode, shard: '1/5', id: s1-cirisnode-1-of-5, weekly: true}
