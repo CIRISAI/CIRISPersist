@@ -38,6 +38,47 @@ use ciris_verify_core::edition2::Digest32;
 use ed25519_dalek::SigningKey;
 use std::sync::Arc;
 
+// A failure's detail rides on one line containing "panicked", the line the
+// probe's log filter keeps.
+macro_rules! must {
+    ($c:expr) => {
+        if !($c) {
+            panic!("panicked-detail: assertion failed");
+        }
+    };
+    ($c:expr, $($a:tt)+) => {
+        if !($c) {
+            panic!("panicked-detail: {}", format!($($a)+).replace('\n', " "));
+        }
+    };
+}
+
+macro_rules! must_eq {
+    ($l:expr, $r:expr) => {{
+        match (&$l, &$r) {
+            (l, r) => {
+                if l != r {
+                    panic!("panicked-detail: left={:?} right={:?}", l, r);
+                }
+            }
+        }
+    }};
+    ($l:expr, $r:expr, $($a:tt)+) => {{
+        match (&$l, &$r) {
+            (l, r) => {
+                if l != r {
+                    panic!(
+                        "panicked-detail: left={:?} right={:?} {}",
+                        l,
+                        r,
+                        format!($($a)+).replace('\n', " ")
+                    );
+                }
+            }
+        }
+    }};
+}
+
 struct Person {
     engine: Engine,
     pen: Pen,
@@ -94,9 +135,17 @@ fn check(statement: &[u8], kd: &KeyRecordDirectory, act: Act) -> FamilyVerdict {
 fn valid(what: &str, statement: &[u8], kd: &KeyRecordDirectory, act: Act) -> Digest32 {
     match check(statement, kd, act) {
         FamilyVerdict::Valid { row, .. } => row.row_id,
-        FamilyVerdict::Waiting(m) => panic!("{what}: Verify says Waiting on {m:?}"),
-        FamilyVerdict::Invalid(i) => panic!("{what}: Verify says Invalid: {i:?}"),
-        FamilyVerdict::FamilyInvalid(f) => panic!("{what}: Verify says FamilyInvalid: {f:?}"),
+        FamilyVerdict::Waiting(m) => {
+            panic!("panicked-detail: {what}: Verify says Waiting on {m:?}")
+        }
+        FamilyVerdict::Invalid(i) => panic!(
+            "panicked-detail: {what}: Verify says Invalid: {}",
+            format!("{i:?}").replace('\n', " ")
+        ),
+        FamilyVerdict::FamilyInvalid(f) => panic!(
+            "panicked-detail: {what}: Verify says FamilyInvalid: {}",
+            format!("{f:?}").replace('\n', " ")
+        ),
     }
 }
 
@@ -195,46 +244,46 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
     // 1. A claim lands and reads back the way the handler read reads it.
     let d = session_claim(&p.pen, &facts(claimed + 120_000)).expect("draft");
     let pl = payload_of(&d);
-    assert!(text(&pl, "author").as_deref() == Some(p.pen.iss.as_str()));
-    assert_eq!(text(&pl, "cohort_scope").as_deref(), Some("self"));
+    must!(text(&pl, "author").as_deref() == Some(p.pen.iss.as_str()));
+    must_eq!(text(&pl, "cohort_scope").as_deref(), Some("self"));
     let st1 = e.sign_draft(&d).await.unwrap();
     let row1 = valid("session claim", &st1, &kd, Act::Own);
     let out = land(e, &st1).await;
-    assert!(
+    must!(
         matches!(out, StatementOutcome::Row { row_id, new: true } if row_id.0 == row1),
         "{out:?}"
     );
     let a = decode_statement(&st1).unwrap();
-    assert_eq!(a.row_type, "scores");
-    assert_eq!(a.iss, p.pen.iss);
-    assert_eq!(a.sub, p.pen.iss, "a claim is about the occurrence itself");
+    must_eq!(a.row_type, "scores");
+    must_eq!(a.iss, p.pen.iss);
+    must_eq!(a.sub, p.pen.iss, "a claim is about the occurrence itself");
     let held = claims_of(e, &p.pen.iss).await;
-    assert_eq!(held.len(), 1, "one claim read back");
-    assert_eq!(held[0].attesting_key_id, p.pen.iss);
-    assert_eq!(held[0].attested_key_id, p.pen.iss);
+    must_eq!(held.len(), 1, "one claim read back");
+    must_eq!(held[0].attesting_key_id, p.pen.iss);
+    must_eq!(held[0].attested_key_id, p.pen.iss);
     let (community, session, claim) =
         claim_from_envelope(&held[0].attestation_envelope, &p.pen.iss)
             .expect("the handler read takes it as a claim");
-    assert_eq!(
+    must_eq!(
         (community.as_str(), session.as_str()),
         ("community-a", "session-1")
     );
-    assert_eq!(
+    must_eq!(
         claim.claimed_at.timestamp_millis(),
         i64::try_from(claimed).unwrap()
     );
     let ttl = chrono::Duration::seconds(120);
-    assert!(row_is_live(
+    must!(row_is_live(
         &held[0].attestation_envelope,
         &claim,
         chrono::Utc::now(),
         ttl
     ));
-    assert_eq!(
+    must_eq!(
         resolve_claim(std::slice::from_ref(&claim)).map(|c| c.occurrence_key_id),
         Some(p.pen.iss.clone())
     );
-    assert_eq!(
+    must_eq!(
         rows_about_in_family(dir.as_ref(), &family, &p.pen.iss)
             .await
             .unwrap(),
@@ -242,8 +291,8 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
     );
 
     // 2. The producer refuses a claim the family would not take.
-    assert!(session_claim(&p.pen, &facts(claimed)).is_err(), "no lease");
-    assert!(
+    must!(session_claim(&p.pen, &facts(claimed)).is_err(), "no lease");
+    must!(
         session_claim(&p.pen, &facts(claimed + SESSION_LEASE_MAX_MS + 1)).is_err(),
         "a lease past a day"
     );
@@ -252,11 +301,11 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
         let mut f = facts(claimed + 1);
         f.community_id = c;
         f.session_id = s;
-        assert!(session_claim(&p.pen, &f).is_err());
+        must!(session_claim(&p.pen, &f).is_err());
     }
     let mut f = facts(claimed + 1);
     f.at = BindingScope::Community("community-b");
-    assert!(session_claim(&p.pen, &f).is_err(), "another community");
+    must!(session_claim(&p.pen, &f).is_err(), "another community");
 
     // 3. A renewal keeps `claimed_at`, extends `valid_until`, and names the
     //    claim it replaces; only the signer's own claim can be replaced.
@@ -267,7 +316,7 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
     let row2 = valid("renewal", &st2, &kd, Act::Own);
     land(e, &st2).await;
     assert_ne!(row1, row2);
-    assert!(dir
+    must!(dir
         .edition2_rows_naming(&RowId(row1), "target")
         .await
         .unwrap()
@@ -276,7 +325,7 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
     let theirs = other.engine.sign_draft(&theirs).await.unwrap();
     let mut f3 = facts(claimed + 240_000);
     f3.replaces = Some(theirs.as_slice());
-    assert!(
+    must!(
         session_claim(&p.pen, &f3).is_err(),
         "a claim replaces only its own signer's"
     );
@@ -289,14 +338,14 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
     let Loaded::Row(r2) = load_row(dir.as_ref(), &RowId(row2)).await.unwrap() else {
         panic!("the renewal is held")
     };
-    assert_eq!(
+    must_eq!(
         withdrawals_naming(dir.as_ref(), &RowId(row2))
             .await
             .unwrap()
             .len(),
         1
     );
-    assert!(
+    must!(
         matches!(withdrawn_held(dir.as_ref(), &r2).await, Ok(Ok(Some(_)))),
         "the author's withdrawal ends the claim"
     );
@@ -312,7 +361,7 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
         Err(err) => println!("a stranger's withdrawal refused at the door: {err}"),
         Ok(o) => {
             println!("a stranger's withdrawal held: {o:?}");
-            assert!(
+            must!(
                 matches!(withdrawn_held(dir.as_ref(), &r1).await, Ok(Ok(None))),
                 "a stranger's withdrawal ends nothing"
             );
@@ -348,23 +397,23 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
     };
 
     // 1. The producer refuses what the family would not take.
-    assert!(device_grant(&owner.pen, &grant(&[])).is_err(), "no scope");
+    must!(device_grant(&owner.pen, &grant(&[])).is_err(), "no scope");
     let e1 = device_grant(&owner.pen, &grant(&["infra:serve"]))
         .unwrap_err()
         .to_string();
-    assert!(e1.contains(DELEGATION_SCOPE_OUT_OF_ROLE), "{e1}");
+    must!(e1.contains(DELEGATION_SCOPE_OUT_OF_ROLE), "{e1}");
     let mut g = grant(&["act_on_behalf"]);
     g.delegate = &owner.pen.iss;
-    assert!(device_grant(&owner.pen, &g).is_err(), "self-delegation");
+    must!(device_grant(&owner.pen, &g).is_err(), "self-delegation");
     let mut g = grant(&["act_on_behalf"]);
     g.purpose = Some("owner_binding");
-    assert!(
+    must!(
         device_grant(&owner.pen, &g).is_err(),
         "owner_binding purpose"
     );
     let mut g = grant(&["act_on_behalf"]);
     g.valid_until_ms = at;
-    assert!(
+    must!(
         device_grant(&owner.pen, &g).is_err(),
         "a term that ends at once"
     );
@@ -373,12 +422,12 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
     //    reads back as the owner's inbound edge on the client.
     let d = device_grant(&owner.pen, &grant(&["act_on_behalf", "message_io"])).expect("draft");
     let pl = payload_of(&d);
-    assert_eq!(text(&pl, "author").as_deref(), Some(owner.pen.iss.as_str()));
-    assert_eq!(
+    must_eq!(text(&pl, "author").as_deref(), Some(owner.pen.iss.as_str()));
+    must_eq!(
         text(&pl, "delegation_purpose").as_deref(),
         Some("read the weather")
     );
-    assert_eq!(
+    must_eq!(
         pl.get_text("delegation_valid_until")
             .and_then(Value::as_u64),
         Some(until)
@@ -386,44 +435,44 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
     let st = e.sign_draft(&d).await.unwrap();
     let row = valid("device grant", &st, &kd, Act::Own);
     let out = land(e, &st).await;
-    assert!(
+    must!(
         matches!(out, StatementOutcome::Row { row_id, new: true } if row_id.0 == row),
         "{out:?}"
     );
     let vd: Draft = further_voice(&st, &client.pen).expect("the client's voice");
     let voice = client.engine.sign_draft(&vd).await.unwrap();
-    assert_eq!(row_of(&voice), row_of(&st), "same payload, same row");
+    must_eq!(row_of(&voice), row_of(&st), "same payload, same row");
     let vo = land(e, &voice).await;
     println!("the client's voice: {vo:?}");
 
     let a = decode_statement(&st).unwrap();
-    assert_eq!(a.row_type, "delegates_to");
-    assert_eq!(a.family, DELEGATES_TO_FAMILY);
-    assert_eq!(a.sub, client.pen.iss);
-    assert_eq!(
+    must_eq!(a.row_type, "delegates_to");
+    must_eq!(a.family, DELEGATES_TO_FAMILY);
+    must_eq!(a.sub, client.pen.iss);
+    must_eq!(
         rows_about_in_family(dir.as_ref(), DELEGATES_TO_FAMILY, &client.pen.iss)
             .await
             .unwrap(),
         vec![row_of(&st)]
     );
     let edges = dir.delegations_to(&client.pen.iss).await.unwrap();
-    assert_eq!(edges.len(), 1, "one inbound edge");
-    assert_eq!(edges[0].attesting_key_id, owner.pen.iss);
-    assert_eq!(edges[0].attested_key_id, client.pen.iss);
+    must_eq!(edges.len(), 1, "one inbound edge");
+    must_eq!(edges[0].attesting_key_id, owner.pen.iss);
+    must_eq!(edges[0].attested_key_id, client.pen.iss);
     let scope: Vec<&str> = edges[0].attestation_envelope["scope"]
         .as_array()
         .expect("scope is a set")
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
-    assert!(
+    must!(
         scope.contains(&"act_on_behalf") && scope.contains(&"message_io"),
         "{scope:?}"
     );
-    assert!(edges[0].attestation_envelope["delegation_valid_until"]
+    must!(edges[0].attestation_envelope["delegation_valid_until"]
         .as_str()
         .is_some_and(|s| s.parse::<chrono::DateTime<chrono::Utc>>().is_ok()));
-    assert_eq!(
+    must_eq!(
         edges[0].attestation_envelope["delegation_purpose"],
         "read the weather"
     );
@@ -434,7 +483,7 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
     let forged = stranger.engine.sign_draft(&forged).await.unwrap();
     let verdict = check(&forged, &kd, Act::Own);
     let door = e.put_edition2_statement(&forged, None).await;
-    assert!(
+    must!(
         !is_valid(&verdict) || door.is_err(),
         "a row authored as the owner but signed by a stranger is refused: {verdict:?} / {door:?}"
     );
@@ -444,7 +493,7 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
     let bad = claim_withdraw(&stranger.pen, &st, None, now_ms()).unwrap();
     let bad = stranger.engine.sign_draft(&bad).await.unwrap();
     if e.put_edition2_statement(&bad, None).await.is_ok() {
-        assert!(
+        must!(
             matches!(withdrawn_held(dir.as_ref(), &held).await, Ok(Ok(None))),
             "a stranger's withdrawal ends nothing"
         );
@@ -455,7 +504,7 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
     let w = e.sign_draft(&w).await.unwrap();
     valid("revocation", &w, &kd, Act::Own);
     land(e, &w).await;
-    assert!(
+    must!(
         matches!(withdrawn_held(dir.as_ref(), &held).await, Ok(Ok(Some(_)))),
         "the owner's withdrawal ends the grant"
     );
@@ -490,9 +539,9 @@ async fn run_duty(dsn: &str, sd: [u8; 32]) {
     let e1 = duty_conferral(&holder.pen, &conf(&["infra:attest"]))
         .unwrap_err()
         .to_string();
-    assert!(e1.contains(DELEGATION_SCOPE_OUT_OF_ROLE), "{e1}");
-    assert!(duty_conferral(&holder.pen, &conf(&[])).is_err(), "no duty");
-    assert!(
+    must!(e1.contains(DELEGATION_SCOPE_OUT_OF_ROLE), "{e1}");
+    must!(duty_conferral(&holder.pen, &conf(&[])).is_err(), "no duty");
+    must!(
         duty_conferral(&holder.pen, &conf(&["slash", "slash"])).is_err(),
         "a repeated duty"
     );
@@ -501,28 +550,28 @@ async fn run_duty(dsn: &str, sd: [u8; 32]) {
     //    a set; Verify takes it as a group's act.
     let d = duty_conferral(&holder.pen, &conf(&["slash", "moderate"])).expect("draft");
     let pl = payload_of(&d);
-    assert!(
+    must!(
         pl.get_text("author").is_none(),
         "a counted row has no author"
     );
-    assert_eq!(text(&pl, "cohort_scope").as_deref(), Some("federation"));
-    assert!(
+    must_eq!(text(&pl, "cohort_scope").as_deref(), Some("federation"));
+    must!(
         pl.get_text("refs").is_some(),
         "it names the head it is counted at"
     );
     let st = holder.engine.sign_draft(&d).await.unwrap();
     let row = valid("duty conferral", &st, &kd, Act::Group);
     let a = decode_statement(&st).unwrap();
-    assert_eq!(a.row_type, "delegates_to");
-    assert_eq!(a.family, DELEGATES_TO_FAMILY);
-    assert_eq!(a.sub, delegate.pen.iss);
+    must_eq!(a.row_type, "delegates_to");
+    must_eq!(a.family, DELEGATES_TO_FAMILY);
+    must_eq!(a.sub, delegate.pen.iss);
 
     // 3. The door takes it and it reads back as a row about the delegate. It
     //    concludes nothing until the group's count says so: a voice of no
     //    holder is held, never counted.
     let out = land(e, &st).await;
     println!("the conferral at the door: {out:?}");
-    assert_eq!(
+    must_eq!(
         rows_about_in_family(dir.as_ref(), DELEGATES_TO_FAMILY, &delegate.pen.iss)
             .await
             .unwrap(),
@@ -535,7 +584,7 @@ async fn run_duty(dsn: &str, sd: [u8; 32]) {
             .as_array()
             .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
             .unwrap_or_default();
-        assert!(
+        must!(
             scope.contains(&"slash") && scope.contains(&"moderate"),
             "{scope:?}"
         );
@@ -544,7 +593,7 @@ async fn run_duty(dsn: &str, sd: [u8; 32]) {
     // 4. A further holder's voice is the same row.
     let vd = further_voice(&st, &delegate.pen).expect("voice draft");
     let voice = delegate.engine.sign_draft(&vd).await.unwrap();
-    assert_eq!(row_of(&voice).0, row, "same payload, same row");
+    must_eq!(row_of(&voice).0, row, "same payload, same row");
 
     // 5. A wrong signer: the same members stated as an AUTHORED row (the
     //    delegate conferring on itself) is not the group's act.
@@ -569,7 +618,7 @@ async fn run_duty(dsn: &str, sd: [u8; 32]) {
     let authored = delegate.engine.sign_draft(&authored).await.unwrap();
     let v = check(&authored, &kd, Act::Group);
     println!("a self-conferral as a group act: {v:?}");
-    assert!(
+    must!(
         !is_valid(&v),
         "a key conferring a duty on itself is no group's act"
     );
@@ -578,8 +627,8 @@ async fn run_duty(dsn: &str, sd: [u8; 32]) {
     let w = claim_withdraw(&holder.pen, &st, Some(&head), now_ms()).unwrap();
     let w = holder.engine.sign_draft(&w).await.unwrap();
     let wd = decode_statement(&w).unwrap();
-    assert_eq!(wd.row_type, "withdraws");
-    assert_eq!(wd.family, DELEGATES_TO_FAMILY);
+    must_eq!(wd.row_type, "withdraws");
+    must_eq!(wd.family, DELEGATES_TO_FAMILY);
 }
 
 // ------------------------------------------------------------------- lanes
