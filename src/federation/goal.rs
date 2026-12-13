@@ -1089,10 +1089,7 @@ mod engine_goal_witnesses {
     //! retired by its declarer alone. The refusal is read before the write,
     //! so it is witnessed whatever the write door answers.
     use super::*;
-    use crate::federation::types::attestation_type::SCORES;
-    use crate::federation::witness_rows::attestation;
     use crate::{BackendDispatch, Engine};
-    use serde_json::json;
 
     async fn engine() -> Engine {
         let signer = crate::federation::tier_ingest::test_support::local_signer("goal-witness");
@@ -1115,21 +1112,22 @@ mod engine_goal_witnesses {
         }
     }
 
-    fn goal_row(id: &str, declarer: &str) -> crate::federation::Attestation {
-        attestation(
-            id,
-            declarer,
-            declarer,
-            SCORES,
-            json!({
-                "dimension": "goal:cohort:v1",
-                "goal_text": "held",
-                "scale": "cohort",
-                "cohort_id": "stewards",
-                "meta_goal_alignment": {"dimension": "coherence", "rationale": "r"},
-                "score": 1.0,
-            }),
+    /// Hold a goal in the projection, below every door (its keys and its
+    /// declaring row are not part of what the witness reads).
+    fn hold_goal(sq: &crate::store::sqlite::SqliteBackend, goal_id: &str, declarer: &str) {
+        let conn = sq.conn_handle();
+        let conn = conn.lock();
+        conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        conn.execute(
+            "INSERT INTO goals (goal_id, declared_by_key_id, declared_at, goal_text, \
+                goal_text_canonical, scale, scope_cohort_id, meta_dimension, meta_rationale, \
+                persist_row_hash, attestation_id, score) \
+             VALUES (?1, ?2, '2026-06-01T00:00:00Z', 'held', 'held', 'cohort', 'stewards', \
+                'coherence', 'r', 'h', ?1, 1.0)",
+            rusqlite::params![goal_id, declarer],
         )
+        .unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1141,8 +1139,8 @@ mod engine_goal_witnesses {
         let BackendDispatch::Sqlite(sq) = engine.backend() else {
             panic!("a sqlite engine");
         };
-        sq.plant_attestation_below_the_door(goal_row(&theirs, "goal-someone-else"));
-        sq.plant_attestation_below_the_door(goal_row(&mine, &me));
+        hold_goal(sq, &theirs, "goal-someone-else");
+        hold_goal(sq, &mine, &me);
         let dir = engine.federation_directory();
         assert!(
             dir.get_goal(&theirs).await.unwrap().is_some(),

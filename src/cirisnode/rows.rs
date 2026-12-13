@@ -1636,4 +1636,131 @@ mod cirisnode_door_witnesses {
             .unwrap_err();
         assert!(matches!(e, Error::NotFound(_)), "{e:?}");
     }
+
+    fn promotable(id: &str, ty: &str, dimension: &str, outcome: bool) -> Attestation {
+        let mut env = json!({ "dimension": dimension });
+        if outcome {
+            env[OUTCOME_MEMBER] = json!("upheld");
+        }
+        attestation(id, "cn-author", "cn-subject", ty, env)
+    }
+
+    #[test]
+    fn each_promotion_kind_targets_its_own_family() {
+        use crate::cirisnode::types::TargetRowKind as K;
+        assert_eq!(
+            promotion_target_family(K::Contribution),
+            CONTRIBUTION_PREFIX
+        );
+        assert_eq!(promotion_target_family(K::Vote), VOTE_PREFIX);
+        assert_eq!(
+            promotion_target_family(K::ModerationEvent),
+            MODERATION_PREFIX
+        );
+        assert_eq!(
+            promotion_target_family(K::SlashingAttestation),
+            SLASHING_PREFIX
+        );
+        assert_eq!(
+            promotion_target_family(K::ReconsiderationAttestation),
+            RECONSIDERATION_PREFIX
+        );
+        let all = [
+            K::Contribution,
+            K::Vote,
+            K::ModerationEvent,
+            K::SlashingAttestation,
+            K::ReconsiderationAttestation,
+        ];
+        let families: std::collections::BTreeSet<&str> =
+            all.iter().map(|k| promotion_target_family(*k)).collect();
+        assert_eq!(families.len(), 5);
+        assert!(families.iter().all(|f| !f.is_empty() && *f != "xyzzy"));
+    }
+
+    #[test]
+    fn a_row_is_a_promotion_target_only_on_the_kinds_family() {
+        use crate::cirisnode::types::TargetRowKind as K;
+        let contribution = promotable("a", SCORES, "contribution:arc_question:v1", false);
+        assert!(is_promotion_target(&contribution, K::Contribution));
+        assert!(!is_promotion_target(&contribution, K::Vote));
+        assert!(!is_promotion_target(&contribution, K::SlashingAttestation));
+        let vote = promotable("b", SCORES, "vote:abc:v1", false);
+        assert!(is_promotion_target(&vote, K::Vote));
+        assert!(!is_promotion_target(&vote, K::Contribution));
+        // Only a scores row is held on a family.
+        let other_type = promotable("c", DELEGATES_TO, "contribution:arc_question:v1", false);
+        assert!(!is_promotion_target(&other_type, K::Contribution));
+        let none = attestation("d", "a", "s", SCORES, json!({}));
+        assert!(!is_promotion_target(&none, K::Contribution));
+        // A reconsideration promotion names a RULING: a row carrying `outcome`.
+        let dim = format!("{RECONSIDERATION_PREFIX}grounds:v1");
+        let ruling = promotable("e", SCORES, &dim, true);
+        let filing = promotable("f", SCORES, &dim, false);
+        assert!(is_promotion_target(&ruling, K::ReconsiderationAttestation));
+        assert!(!is_promotion_target(&filing, K::ReconsiderationAttestation));
+        // `outcome` is no part of any other kind's rule.
+        let with_outcome = promotable("g", SCORES, "contribution:arc_question:v1", true);
+        assert!(is_promotion_target(&with_outcome, K::Contribution));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_promotion_record_names_only_rows_held_on_its_kinds_family() {
+        use crate::cirisnode::types::TargetRowKind as K;
+        let b = test_backend();
+        let ids: Vec<String> = ["a", "b"].iter().map(|c| c.repeat(64)).collect();
+        for id in &ids {
+            b.plant_attestation_below_the_door(promotable(id, SCORES, "contribution:x:v1", false));
+        }
+        let vote = "c".repeat(64);
+        b.plant_attestation_below_the_door(promotable(&vote, SCORES, "vote:y:v1", false));
+        check_promotion_targets(&b, K::Contribution, &ids)
+            .await
+            .expect("held on the family");
+        check_promotion_targets(&b, K::Contribution, &ids[..1])
+            .await
+            .expect("one");
+        let e = check_promotion_targets(&b, K::Contribution, &[])
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("must not be empty"), "{e}");
+        let missing = "f".repeat(64);
+        let e = check_promotion_targets(&b, K::Contribution, &[ids[0].clone(), missing.clone()])
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains(&missing), "{e}");
+        let e = check_promotion_targets(&b, K::Contribution, &[vote.clone()])
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("contribution:"), "{e}");
+        check_promotion_targets(&b, K::Vote, &[vote])
+            .await
+            .expect("a vote on its own kind");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_announcement_is_a_held_federation_announcement_contribution() {
+        let b = test_backend();
+        let want = format!(
+            "{CONTRIBUTION_PREFIX}{}:v1",
+            crate::cirisnode::federation_announcement::SUBJECT_KIND
+        );
+        let ok = "a".repeat(64);
+        b.plant_attestation_below_the_door(promotable(&ok, SCORES, &want, false));
+        check_announcement_held(&b, &ok).await.expect("held");
+        let other_dim = "b".repeat(64);
+        b.plant_attestation_below_the_door(promotable(
+            &other_dim,
+            SCORES,
+            "contribution:other:v1",
+            false,
+        ));
+        let other_type = "c".repeat(64);
+        b.plant_attestation_below_the_door(promotable(&other_type, DELEGATES_TO, &want, false));
+        for bad in [other_dim, other_type, "d".repeat(64)] {
+            let e = check_announcement_held(&b, &bad).await.unwrap_err();
+            assert!(matches!(e, Error::InvalidArgument(_)), "{e:?}");
+            assert!(e.to_string().contains(&want), "{e}");
+        }
+    }
 }

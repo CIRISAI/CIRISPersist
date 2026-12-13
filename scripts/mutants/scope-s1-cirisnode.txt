@@ -26,7 +26,7 @@
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
 # v62.8 (weekly repair): the original filter plus `cirisnode_door_witnesses`
 # (the Engine doors and the held-row check, which no lib witness ran).
-tests: test(/i1166|i1167|i1168|i1169|i1170|i1171|i1172|i84|i772|i786|i787|i789|i796|i798|legal_basis|the_basis_table|extract_takedown_notice_payload|cirisnode_door_witnesses/)
+tests: test(/i1166|i1167|i1168|i1169|i1170|i1171|i1172|i84|i772|i786|i787|i789|i796|i798|legal_basis|the_basis_table|extract_takedown_notice_payload|cirisnode_door_witnesses|subject_id_witnesses/)
 features: postgres,sqlite,server,cirisnode
 
 src/cirisnode/rows.rs
