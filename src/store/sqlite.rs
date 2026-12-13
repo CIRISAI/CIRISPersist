@@ -25310,3 +25310,116 @@ mod tombstone_witnesses {
         assert!(sqlite_purged_at_write(&rusqlite::Error::QueryReturnedNoRows).is_none());
     }
 }
+
+#[cfg(test)]
+mod ledger_witnesses {
+    use super::*;
+    use crate::federation::ledger_projection::{self as lp, Ledger};
+    use crate::federation::silo_projection::SiloProjection;
+    use crate::federation::witness_rows::ledger_rows;
+    use crate::store::test_backend::test_backend;
+
+    const NODE: &str = "lg-node";
+
+    fn project(b: &SqliteBackend, row: &crate::federation::Attestation) {
+        let h = b.conn_handle();
+        let mut conn = h.lock();
+        let tx = conn.transaction().unwrap();
+        let p = lp::project_ledger_row(row, Some(NODE)).expect("a ledger row");
+        sqlite_project_ledger(&tx, None, &p).unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn held(b: &SqliteBackend, ledger: Ledger) -> Vec<(String, String)> {
+        let table = sqlite_ledger_table(ledger, None);
+        let conn = b.conn_handle();
+        let conn = conn.lock();
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT attestation_id, last_updated_at FROM {table} ORDER BY attestation_id"
+            ))
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    fn rebuild(
+        b: &SqliteBackend,
+        p: SiloProjection,
+    ) -> crate::federation::silo_projection::ProjectionRebuild {
+        let h = b.conn_handle();
+        let mut conn = h.lock();
+        let tx = conn.transaction().unwrap();
+        let out = sqlite_ledger_projection_rebuild(&tx, p, Some(NODE)).unwrap();
+        drop(tx); // rolls the scratch table back
+        out
+    }
+
+    #[test]
+    fn the_ledger_holds_the_greater_of_two_rows_on_a_key_whatever_order_they_arrive() {
+        let b = test_backend();
+        let (credits, expertise) = ledger_rows(NODE);
+        project(&b, &credits);
+        assert_eq!(held(&b, Ledger::Credits).len(), 1);
+        assert_eq!(held(&b, Ledger::Credits)[0].0, "lg-credits");
+        assert!(held(&b, Ledger::Expertise).is_empty());
+        project(&b, &expertise);
+        assert_eq!(held(&b, Ledger::Expertise)[0].0, "lg-expertise");
+
+        // A later row on the same key replaces; an earlier one does not.
+        let mut later = credits.clone();
+        later.attestation_id = "lg-credits-later".into();
+        later.asserted_at = "2026-07-01T00:00:00Z".parse().unwrap();
+        project(&b, &later);
+        assert_eq!(held(&b, Ledger::Credits).len(), 1);
+        assert_eq!(held(&b, Ledger::Credits)[0].0, "lg-credits-later");
+        let mut earlier = credits.clone();
+        earlier.attestation_id = "lg-credits-earlier".into();
+        earlier.asserted_at = "2026-05-01T00:00:00Z".parse().unwrap();
+        project(&b, &earlier);
+        assert_eq!(held(&b, Ledger::Credits)[0].0, "lg-credits-later");
+    }
+
+    #[test]
+    fn the_rebuild_renders_the_live_table_and_the_rows_alike_when_they_agree() {
+        let b = test_backend();
+        let (credits, expertise) = ledger_rows(NODE);
+        b.plant_attestation_below_the_door(credits.clone());
+        b.plant_attestation_below_the_door(expertise.clone());
+        // Rows held, ledger empty: the rebuild has what the live table lacks.
+        for (p, want) in [
+            (SiloProjection::CreditsLedger, "lg-credits"),
+            (SiloProjection::ExpertiseLedger, "lg-expertise"),
+        ] {
+            let r = rebuild(&b, p);
+            assert!(r.live.is_empty(), "{p:?}: nothing projected yet");
+            assert_eq!(r.rebuilt.len(), 1, "{p:?}");
+            assert!(r.rebuilt[0].contains(want), "{p:?}: {}", r.rebuilt[0]);
+            assert!(r.divergence().is_some());
+        }
+        project(&b, &credits);
+        project(&b, &expertise);
+        for p in [
+            SiloProjection::CreditsLedger,
+            SiloProjection::ExpertiseLedger,
+        ] {
+            let r = rebuild(&b, p);
+            assert_eq!(r.live.len(), 1, "{p:?}");
+            assert_eq!(
+                r.live, r.rebuilt,
+                "{p:?}: the projection is its own rebuild"
+            );
+            assert!(r.divergence().is_none());
+        }
+        // A row another node signed is held but never projected.
+        let (other, _) = ledger_rows("someone-else");
+        let mut other = other;
+        other.attestation_id = "lg-other".into();
+        other.attested_key_id = "lg-other-contributor".into();
+        b.plant_attestation_below_the_door(other);
+        let r = rebuild(&b, SiloProjection::CreditsLedger);
+        assert_eq!(r.rebuilt.len(), 1);
+    }
+}

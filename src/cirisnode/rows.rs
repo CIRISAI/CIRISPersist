@@ -1763,4 +1763,282 @@ mod cirisnode_door_witnesses {
             assert!(e.to_string().contains(&want), "{e}");
         }
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_other_engine_verbs_answer_a_held_row_or_refuse_and_rehome_nothing_when_nothing_is_legacy(
+    ) {
+        let engine = engine().await;
+        let out = engine
+            .cirisnode_put_reconsideration_request(&ReconsiderationRequestInput {
+                slashing_id: "9".repeat(64),
+                grounds: "new_evidence".into(),
+                payload: json!({}),
+            })
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
+        let out = engine
+            .cirisnode_put_reconsideration_attestation(&ReconsiderationRulingInput {
+                request_id: "8".repeat(64),
+                outcome: "upheld".into(),
+                payload: json!({}),
+            })
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
+        let out = engine
+            .cirisnode_update_credits_ledger(&CreditsUpdate {
+                contributor_id: "cn-contributor".into(),
+                domain: "health".into(),
+                language: "en".into(),
+                subject: "topic".into(),
+                new_balance: "2.5".into(),
+                source_contribution: "cn-source".into(),
+            })
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
+        let out = engine
+            .cirisnode_update_expertise_ledger(&ExpertiseUpdate {
+                contributor_id: "cn-contributor".into(),
+                domain: "health".into(),
+                language: "en".into(),
+                new_expertise: "0.5".into(),
+                new_active_tier: true,
+                source_contribution: "cn-source".into(),
+            })
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
+        assert_eq!(engine.cirisnode_rehome_ledgers().await.unwrap(), 0);
+    }
+
+    fn authored(id: &str, dimension: &str, secs: i64, extra: serde_json::Value) -> Attestation {
+        let mut env = json!({ "dimension": dimension });
+        if let (Some(e), Some(x)) = (env.as_object_mut(), extra.as_object()) {
+            for (k, v) in x {
+                e.insert(k.clone(), v.clone());
+            }
+        }
+        let mut row = attestation(id, "cl-author", "cl-subject", SCORES, env);
+        row.asserted_at = chrono::DateTime::from_timestamp(1_780_000_000 + secs, 0).unwrap();
+        row
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_contribution_list_is_the_authors_newest_first_narrowed_by_each_filter() {
+        let b = test_backend();
+        let rows = [
+            ("l1", "contribution:arc:v1", 10, "proposal", "health", "en"),
+            ("l2", "contribution:arc:v1", 20, "proposal", "law", "en"),
+            (
+                "l3",
+                "contribution:other:v1",
+                30,
+                "proposal",
+                "health",
+                "fr",
+            ),
+            ("l4", "contribution:arc:v1", 40, "amendment", "health", "en"),
+        ];
+        for (id, dim, secs, ty, domain, lang) in rows {
+            b.plant_attestation_below_the_door(authored(
+                id,
+                dim,
+                secs,
+                json!({"contribution_type": ty, "domain": domain, "language": lang}),
+            ));
+        }
+        let ids = |p: RowPage| {
+            p.items
+                .iter()
+                .map(|r| r.attestation_id.clone())
+                .collect::<Vec<_>>()
+        };
+        let all = list_contributions(&b, "cl-author", &ContributionsFilter::default(), None, 50)
+            .await
+            .unwrap();
+        assert_eq!(ids(all), ["l4", "l3", "l2", "l1"], "newest first");
+        let of = |f: ContributionsFilter| {
+            let b = &b;
+            async move {
+                ids(list_contributions(b, "cl-author", &f, None, 50)
+                    .await
+                    .unwrap())
+            }
+        };
+        assert_eq!(
+            of(ContributionsFilter {
+                subject_kind: Some("arc".into()),
+                ..Default::default()
+            })
+            .await,
+            ["l4", "l2", "l1"]
+        );
+        assert_eq!(
+            of(ContributionsFilter {
+                domain: Some("health".into()),
+                ..Default::default()
+            })
+            .await,
+            ["l4", "l3", "l1"]
+        );
+        assert_eq!(
+            of(ContributionsFilter {
+                language: Some("fr".into()),
+                ..Default::default()
+            })
+            .await,
+            ["l3"]
+        );
+        assert_eq!(
+            of(ContributionsFilter {
+                contribution_type: Some(ContributionType::Proposal),
+                ..Default::default()
+            })
+            .await,
+            ["l3", "l2", "l1"]
+        );
+        assert_eq!(
+            of(ContributionsFilter {
+                contribution_type: Some(ContributionType::Proposal),
+                domain: Some("health".into()),
+                language: Some("en".into()),
+                subject_kind: Some("arc".into()),
+            })
+            .await,
+            ["l1"],
+            "every filter narrows together"
+        );
+        assert!(
+            list_contributions(&b, "nobody", &ContributionsFilter::default(), None, 50)
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_is_between_one_and_the_bound_and_holds_at_most_its_limit() {
+        let b = test_backend();
+        for (i, id) in ["p1", "p2", "p3"].iter().enumerate() {
+            b.plant_attestation_below_the_door(authored(
+                id,
+                "contribution:arc:v1",
+                i as i64,
+                json!({}),
+            ));
+        }
+        let f = ContributionsFilter::default();
+        let one = list_contributions(&b, "cl-author", &f, None, 1)
+            .await
+            .unwrap();
+        assert_eq!(one.items.len(), 1);
+        assert!(one.next_cursor.is_some(), "more follow");
+        let two = list_contributions(&b, "cl-author", &f, one.next_cursor, 2)
+            .await
+            .unwrap();
+        assert_eq!(two.items.len(), 2);
+        assert!(two.next_cursor.is_none(), "the end");
+        let max = crate::federation::attestation_query::MAX_PAGE;
+        assert!(list_contributions(&b, "cl-author", &f, None, max)
+            .await
+            .is_ok());
+        for bad in [0, max + 1] {
+            let e = list_contributions(&b, "cl-author", &f, None, bad)
+                .await
+                .unwrap_err();
+            assert!(matches!(e, Error::InvalidArgument(_)), "{bad}: {e:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_takedown_list_is_the_claimants_notices_inside_the_half_open_window() {
+        let b = test_backend();
+        let dim = format!(
+            "{}basis:v1",
+            crate::federation::takedown_tombstone::NOTICE_DIMENSION_PREFIX
+        );
+        for (id, secs, sha) in [("t1", 10, "aa"), ("t2", 20, "bb"), ("t3", 30, "aa")] {
+            b.plant_attestation_below_the_door(authored(
+                id,
+                &dim,
+                secs,
+                json!({"content_sha256": sha}),
+            ));
+        }
+        let at = |secs: i64| chrono::DateTime::from_timestamp(1_780_000_000 + secs, 0).unwrap();
+        let ids = |p: RowPage| {
+            p.items
+                .iter()
+                .map(|r| r.attestation_id.clone())
+                .collect::<Vec<_>>()
+        };
+        let list = |sha: Option<&'static str>, since, until| {
+            let b = &b;
+            async move {
+                ids(list_takedowns(b, "cl-author", sha, since, until, None, 50)
+                    .await
+                    .unwrap())
+            }
+        };
+        assert_eq!(list(None, None, None).await, ["t3", "t2", "t1"]);
+        assert_eq!(list(Some("aa"), None, None).await, ["t3", "t1"]);
+        assert_eq!(list(Some("zz"), None, None).await, Vec::<String>::new());
+        assert_eq!(
+            list(None, Some(at(20)), None).await,
+            ["t3", "t2"],
+            "since is inclusive"
+        );
+        assert_eq!(
+            list(None, None, Some(at(20))).await,
+            ["t1"],
+            "until is exclusive"
+        );
+        assert_eq!(list(None, Some(at(10)), Some(at(30))).await, ["t2", "t1"]);
+        assert_eq!(list(Some("aa"), Some(at(11)), None).await, ["t3"]);
+        assert_eq!(list(Some("aa"), None, Some(at(29))).await, ["t1"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ruling_is_planned_over_a_filing_held_here_with_an_outcome_from_the_closed_set() {
+        let b = test_backend();
+        let dim = format!("{RECONSIDERATION_PREFIX}new_evidence:v1");
+        let filing = "a".repeat(64);
+        let ruling = "b".repeat(64);
+        b.plant_attestation_below_the_door(authored(
+            &filing,
+            &dim,
+            1,
+            json!({"community_id": "rc-com"}),
+        ));
+        b.plant_attestation_below_the_door(authored(
+            &ruling,
+            &dim,
+            2,
+            json!({OUTCOME_MEMBER: "upheld"}),
+        ));
+        let plan = |request_id: &str, outcome: &str| {
+            let b = &b;
+            let r = ReconsiderationRulingInput {
+                request_id: request_id.to_owned(),
+                outcome: outcome.to_owned(),
+                payload: json!({}),
+            };
+            async move { plan_reconsideration_ruling_row(b, &r).await }
+        };
+        for outcome in ["reversed", "partial", "upheld"] {
+            let row = plan(&filing, outcome).await.expect(outcome);
+            assert_eq!(
+                row.attestation_envelope.dimension.as_deref(),
+                Some(dim.as_str())
+            );
+        }
+        let e = plan(&filing, "sustained").await.unwrap_err();
+        assert!(
+            e.to_string().contains("not reversed / partial / upheld"),
+            "{e}"
+        );
+        let e = plan(&ruling, "upheld").await.unwrap_err();
+        assert!(e.to_string().contains("is a ruling, not a filing"), "{e}");
+        let e = plan(&"f".repeat(64), "upheld").await.unwrap_err();
+        assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+    }
 }

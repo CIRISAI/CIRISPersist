@@ -26569,3 +26569,126 @@ mod tombstone_witnesses {
         );
     }
 }
+
+#[cfg(test)]
+mod ledger_witnesses {
+    use super::*;
+    use crate::federation::ledger_projection::{self as lp, Ledger};
+    use crate::federation::silo_projection::SiloProjection;
+    use crate::federation::witness_rows::ledger_rows;
+
+    const NODE: &str = "lg-node";
+
+    async fn plant(client: &deadpool_postgres::Object, row: &crate::federation::Attestation) {
+        let envelope = row.attestation_envelope.to_string();
+        client
+            .execute(
+                "INSERT INTO cirislens.federation_attestations (attestation_id, attesting_key_id, \
+                   attested_key_id, attestation_type, weight, asserted_at, expires_at, \
+                   attestation_envelope, original_content_hash, scrub_signature_classical, \
+                   scrub_signature_pqc, scrub_key_id, scrub_timestamp, pqc_completed_at, \
+                   persist_row_hash, subject_key_ids, withdraws_admission_rule, cohort_scope, \
+                   tier, promoted_at, additional_scrubs, admitted_at) \
+                 VALUES ($1, $2, $3, 'scores', NULL, $4, NULL, ($5::text)::jsonb, \
+                   decode($6, 'hex'), 'sig', NULL, $2, $4, NULL, $7, '[]', NULL, 'federation', \
+                   'federation', NULL, '[]', $4)",
+                &[
+                    &row.attestation_id,
+                    &row.attesting_key_id,
+                    &row.attested_key_id,
+                    &row.asserted_at,
+                    &envelope,
+                    &row.original_content_hash,
+                    &row.persist_row_hash,
+                ],
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn project(b: &PostgresBackend, row: &crate::federation::Attestation) {
+        let mut client = b.get_client().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        let p = lp::project_ledger_row(row, Some(NODE)).expect("a ledger row");
+        pg_project_ledger(&*tx, None, &p).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn held(b: &PostgresBackend, ledger: Ledger) -> Vec<String> {
+        let table = pg_ledger_table(ledger, None);
+        let client = b.get_client().await.unwrap();
+        client
+            .query(
+                &format!("SELECT attestation_id FROM {table} ORDER BY attestation_id"),
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| -> String {
+                r.safe_get_with(0, crate::federation::Error::Backend)
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    async fn rebuild(
+        b: &PostgresBackend,
+        p: SiloProjection,
+    ) -> crate::federation::silo_projection::ProjectionRebuild {
+        let mut client = b.get_client().await.unwrap();
+        pg_ledger_projection_rebuild(&mut client, p, Some(NODE))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_ledger_holds_the_greater_row_and_the_rebuild_renders_what_it_holds() {
+        let Some(dsn) = crate::test_pg::isolated_dsn() else {
+            eprintln!("skipping: no test postgres");
+            return;
+        };
+        let b = PostgresBackend::connect(&dsn).await.unwrap();
+        b.run_migrations().await.unwrap();
+        let (credits, expertise) = ledger_rows(NODE);
+        {
+            let client = b.get_client().await.unwrap();
+            plant(&client, &credits).await;
+            plant(&client, &expertise).await;
+        }
+        for (p, want) in [
+            (SiloProjection::CreditsLedger, "lg-credits"),
+            (SiloProjection::ExpertiseLedger, "lg-expertise"),
+        ] {
+            let r = rebuild(&b, p).await;
+            assert!(r.live.is_empty(), "{p:?}: nothing projected yet");
+            assert_eq!(r.rebuilt.len(), 1, "{p:?}");
+            assert!(r.rebuilt[0].contains(want), "{p:?}: {}", r.rebuilt[0]);
+            assert!(r.divergence().is_some());
+        }
+        project(&b, &credits).await;
+        project(&b, &expertise).await;
+        assert_eq!(held(&b, Ledger::Credits).await, ["lg-credits"]);
+        assert_eq!(held(&b, Ledger::Expertise).await, ["lg-expertise"]);
+        for p in [
+            SiloProjection::CreditsLedger,
+            SiloProjection::ExpertiseLedger,
+        ] {
+            let r = rebuild(&b, p).await;
+            assert_eq!(r.live.len(), 1, "{p:?}");
+            assert_eq!(r.live, r.rebuilt, "{p:?}");
+            assert!(r.divergence().is_none());
+        }
+        // A later row on the key replaces; an earlier one does not.
+        let mut later = credits.clone();
+        later.attestation_id = "lg-credits-later".into();
+        later.asserted_at = "2026-07-01T00:00:00Z".parse().unwrap();
+        project(&b, &later).await;
+        assert_eq!(held(&b, Ledger::Credits).await, ["lg-credits-later"]);
+        let mut earlier = credits.clone();
+        earlier.attestation_id = "lg-credits-earlier".into();
+        earlier.asserted_at = "2026-05-01T00:00:00Z".parse().unwrap();
+        project(&b, &earlier).await;
+        assert_eq!(held(&b, Ledger::Credits).await, ["lg-credits-later"]);
+    }
+}

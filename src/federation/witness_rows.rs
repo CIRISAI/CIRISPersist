@@ -142,3 +142,85 @@ mod subject_id_witnesses {
         assert!(said.contains("64 lowercase hex"), "{said}");
     }
 }
+
+#[cfg(test)]
+mod mirror_members_witnesses {
+    use super::attestation;
+    use crate::federation::admission::check_row_mirror_members_closed;
+    use crate::federation::envelope::row_paths;
+    use serde_json::json;
+
+    #[test]
+    fn the_signed_row_mirror_carries_only_its_seven_members() {
+        let row = attestation("mm-1", "a", "s", "scores", json!({}));
+        let mut ok = serde_json::Map::new();
+        for m in row_paths::ALL {
+            ok.insert(m.to_owned(), json!(null));
+        }
+        check_row_mirror_members_closed(&row, &serde_json::Value::Object(ok.clone()))
+            .expect("every member is one of the seven");
+        check_row_mirror_members_closed(&row, &json!({})).expect("no members");
+        check_row_mirror_members_closed(&row, &json!(null))
+            .expect("not an object: not this rule's");
+        let mut extra = ok;
+        extra.insert("bogus_member".into(), json!(1));
+        let e =
+            check_row_mirror_members_closed(&row, &serde_json::Value::Object(extra)).unwrap_err();
+        let said = e.to_string();
+        assert!(
+            said.contains("bogus_member") && said.contains("mm-1"),
+            "{said}"
+        );
+        assert!(
+            said.contains("envelope_row_member_unknown") || said.contains("mirror member"),
+            "{said}"
+        );
+    }
+}
+
+/// The two ledger leaves a node signs: a credits balance and an expertise
+/// score, as `scores` rows below every door.
+#[cfg(test)]
+pub(crate) fn ledger_rows(node: &str) -> (Attestation, Attestation) {
+    let credits = attestation(
+        "lg-credits",
+        node,
+        "lg-contributor",
+        "scores",
+        serde_json::json!({
+            "dimension": "credits:health:en:topic:v1",
+            "balance": 2.5,
+        }),
+    );
+    let expertise = attestation(
+        "lg-expertise",
+        node,
+        "lg-contributor",
+        "scores",
+        serde_json::json!({
+            "dimension": "expertise:health:en:v1",
+            "expertise": 0.5,
+            "is_active": true,
+        }),
+    );
+    (credits, expertise)
+}
+
+#[cfg(test)]
+mod ledger_value_witnesses {
+    use crate::federation::ledger_projection::decimal_in_unit;
+
+    fn n(s: &str) -> serde_json::Number {
+        serde_json::from_str(s).expect("a number")
+    }
+
+    #[test]
+    fn a_decimal_is_in_the_unit_interval_inclusive_and_exact() {
+        for yes in ["0", "1", "0.5", "1.0", "0.0", "0.999999999999999999"] {
+            assert!(decimal_in_unit(&n(yes)), "{yes}");
+        }
+        for no in ["-0.1", "2", "1.00000000000000001", "1.5", "-1"] {
+            assert!(!decimal_in_unit(&n(no)), "{no}");
+        }
+    }
+}

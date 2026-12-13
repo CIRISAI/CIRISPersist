@@ -1754,4 +1754,51 @@ mod file_plane_witnesses {
             "a body at the cap fits: {e:?}"
         );
     }
+
+    fn receipt(root: u8) -> super::super::stream_receipt::DeliveryReceipt {
+        super::super::stream_receipt::DeliveryReceipt {
+            stream_id: "rc-stream".into(),
+            subscriber_key_id: "rc-sub".into(),
+            epoch: 0,
+            k: 1,
+            chunk_root: [root; 32],
+            composite_signature: vec![1, 2, 3],
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_receipt_for_a_published_root_is_idempotent_and_a_second_root_is_equivocation() {
+        let b = test_backend();
+        {
+            let conn = b.conn_handle();
+            let conn = conn.lock();
+            conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            for root in [0xa1u8, 0xb2] {
+                conn.execute(
+                    "INSERT INTO federation_stream_sth (stream_id, tree_size, epoch, root_hash, \
+                        signed_at, producer_key_id, signature_blob) \
+                     VALUES ('rc-stream', ?2, 0, ?1, '2026-06-01T00:00:00Z', 'rc-producer', x'00')",
+                    rusqlite::params![vec![root; 32], i64::from(root)],
+                )
+                .unwrap();
+            }
+            conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        }
+        store_receipt_checked(&b, receipt(0xa1))
+            .await
+            .expect("a published root");
+        store_receipt_checked(&b, receipt(0xa1))
+            .await
+            .expect("the same receipt again is an idempotent re-put");
+        let said = store_receipt_checked(&b, receipt(0xb2))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("subscriber equivocation"), "{said}");
+        let said = store_receipt_checked(&b, receipt(0xc3))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("no published STH"), "{said}");
+    }
 }

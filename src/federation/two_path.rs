@@ -1100,3 +1100,99 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod corridor_witnesses {
+    use super::*;
+
+    fn policy(
+        enact: Threshold,
+        cancel: Option<Threshold>,
+        floor: Option<Threshold>,
+        floor_class: FloorClass,
+    ) -> TwoPathPolicy {
+        TwoPathPolicy {
+            base: Base::StandingRoster,
+            enact,
+            cancel,
+            cancel_over: CancelOver::Base,
+            floor,
+            floor_class,
+            reverse_path: true,
+            at_window: AtWindow::Cancel,
+            irreversible: false,
+            window_secs: 86_400,
+            silence: SilenceRule::EvictOnly,
+            one_open_per_proposer: false,
+            one_open_per_target: false,
+        }
+    }
+
+    fn frac(num: u32, den: u32, cmp: Cmp) -> Threshold {
+        Threshold::Fraction { num, den, cmp }
+    }
+
+    #[test]
+    fn a_lone_key_is_the_unilateral_case_and_the_four_poles_wait_for_a_second_voter() {
+        let lone = policy(
+            frac(2, 3, Cmp::MoreThan),
+            None,
+            None,
+            FloorClass::SameIdentity,
+        );
+        assert_eq!(
+            lone.check_corridor(1, 86_400),
+            Ok(()),
+            "one key decides alone"
+        );
+        let voters = policy(frac(2, 3, Cmp::MoreThan), None, None, FloorClass::Voters);
+        assert_eq!(
+            voters.check_corridor(1, 86_400),
+            Err(CorridorRefusal::FloorBelowTwoVoters),
+            "a count minimum of two is not met by one key"
+        );
+        // Over two keys the poles bind: one voter enacting is refused.
+        let one = policy(
+            frac(1, 3, Cmp::AtLeast),
+            None,
+            None,
+            FloorClass::SameIdentity,
+        );
+        assert_eq!(
+            one.check_corridor(2, 86_400),
+            Err(CorridorRefusal::EnactBySingleVoter)
+        );
+    }
+
+    #[test]
+    fn a_floor_equal_to_enact_is_inside_the_corridor_and_one_above_it_is_not() {
+        let equal = policy(
+            frac(2, 3, Cmp::MoreThan),
+            Some(frac(1, 3, Cmp::AtLeast)),
+            None,
+            FloorClass::Voters,
+        );
+        assert_eq!(
+            equal.check_corridor(6, 86_400),
+            Ok(()),
+            "floor defaults to enact"
+        );
+        let explicit = policy(
+            frac(2, 3, Cmp::MoreThan),
+            Some(frac(1, 3, Cmp::AtLeast)),
+            Some(frac(2, 3, Cmp::MoreThan)),
+            FloorClass::Voters,
+        );
+        assert_eq!(explicit.check_corridor(6, 86_400), Ok(()));
+        let above = policy(
+            frac(2, 3, Cmp::MoreThan),
+            Some(frac(1, 3, Cmp::AtLeast)),
+            Some(frac(6, 6, Cmp::AtLeast)),
+            FloorClass::Voters,
+        );
+        assert_eq!(
+            above.check_corridor(6, 86_400),
+            Err(CorridorRefusal::FloorAboveEnact)
+        );
+    }
+}
