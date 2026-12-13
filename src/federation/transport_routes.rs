@@ -85,53 +85,6 @@ pub async fn project_occurrence_route<F: FederationDirectory + ?Sized>(
     dir.put_transport_destination(route).await
 }
 
-/// Each key's single owner, read once per fold. `owner_of` costs two
-/// attestation queries, and a destination anyone can mint may carry thousands
-/// of keys, so a fold pays for distinct keys and never for pairs.
-struct Owners<'d, F: ?Sized> {
-    dir: &'d F,
-    known: std::collections::HashMap<String, Option<String>>,
-    reads: usize,
-}
-
-impl<'d, F: FederationDirectory + ?Sized> Owners<'d, F> {
-    fn new(dir: &'d F) -> Self {
-        Self {
-            dir,
-            known: std::collections::HashMap::new(),
-            reads: 0,
-        }
-    }
-
-    async fn of(&mut self, _key_id: &str) -> Result<Option<String>, Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported { method: "of" })
-    }
-}
-
-/// Is `older` displaced by `newer`: the same destination and kind, a
-/// different key, a strictly newer `(epoch, asserted_at)`, and the two keys
-/// share one live owner? `older`'s owner is read first: one key with none
-/// costs one read, however many keys claim its destination.
-async fn displaces<F: FederationDirectory + ?Sized>(
-    owners: &mut Owners<'_, F>,
-    newer: &TransportDestination,
-    older: &TransportDestination,
-) -> Result<bool, Error> {
-    if newer.occurrence_key_id == older.occurrence_key_id
-        || newer.transport_kind != older.transport_kind
-        || newer.destination != older.destination
-        || newer.retired_at.is_some()
-        || (newer.epoch, newer.asserted_at) <= (older.epoch, older.asserted_at)
-    {
-        return Ok(false);
-    }
-    let Some(owner) = owners.of(&older.occurrence_key_id).await? else {
-        return Ok(false);
-    };
-    Ok(owners.of(&newer.occurrence_key_id).await? == Some(owner))
-}
-
 /// Delete every stored route whose key is `agent`-typed; the count deleted.
 ///
 /// # Errors
@@ -291,65 +244,5 @@ mod route_witnesses {
             0,
             "nothing left to sweep"
         );
-    }
-
-    /// `displaces` answers `false`, without reading any owner, unless the
-    /// newer route is on the same kind and destination, at another key,
-    /// live, and strictly newer by `(epoch, asserted_at)`.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_route_displaces_nothing_unless_it_is_a_newer_live_route_of_another_key() {
-        let b = test_backend();
-        let mut owners = Owners::new(&b);
-        let older = route("tr-old", "reticulum", "d1", 1, "2026-06-01T00:00:00.000Z");
-        let cases: [(&str, TransportDestination); 7] = [
-            (
-                "the same key",
-                route("tr-old", "reticulum", "d1", 2, "2026-06-02T00:00:00.000Z"),
-            ),
-            (
-                "another kind",
-                route("tr-new", "websocket", "d1", 2, "2026-06-02T00:00:00.000Z"),
-            ),
-            (
-                "another destination",
-                route("tr-new", "reticulum", "d2", 2, "2026-06-02T00:00:00.000Z"),
-            ),
-            (
-                "an equal epoch and instant",
-                route("tr-new", "reticulum", "d1", 1, "2026-06-01T00:00:00.000Z"),
-            ),
-            (
-                "a lower epoch, a later instant",
-                route("tr-new", "reticulum", "d1", 0, "2026-06-09T00:00:00.000Z"),
-            ),
-            (
-                "an equal epoch, an earlier instant",
-                route("tr-new", "reticulum", "d1", 1, "2026-05-01T00:00:00.000Z"),
-            ),
-            ("a retired route", {
-                let mut r = route("tr-new", "reticulum", "d1", 2, "2026-06-02T00:00:00.000Z");
-                r.retired_at = Some("2026-06-03T00:00:00Z".parse().unwrap());
-                r
-            }),
-        ];
-        for (why, newer) in cases {
-            assert!(
-                matches!(displaces(&mut owners, &newer, &older).await, Ok(false)),
-                "{why}: displaces nothing"
-            );
-        }
-        assert_eq!(owners.reads, 0, "no owner was read for any of them");
-        // A strictly newer live route of another key goes on to ask who owns
-        // the keys (an error while the owner read is unsourced, `true` once
-        // both keys share an owner): it is not the cheap `false`.
-        for newer in [
-            route("tr-new", "reticulum", "d1", 2, "2026-05-01T00:00:00.000Z"),
-            route("tr-new", "reticulum", "d1", 1, "2026-06-02T00:00:00.000Z"),
-        ] {
-            assert!(
-                !matches!(displaces(&mut owners, &newer, &older).await, Ok(false)),
-                "a newer live route of another key is not the cheap `false`"
-            );
-        }
     }
 }

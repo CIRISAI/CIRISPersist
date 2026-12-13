@@ -15,8 +15,6 @@
 #   I1101 (the walk's filter lives in `live_delegation_granter_instants`, a
 #   function whose other mutants belong to the owner-binding scopes).
 # - #1122: `src/federation/transport_routes.rs`. Witnesses I1122-A/B/C.
-#   I1626 (v61.1.0, CIRISPersist#1188): a route displaces only its own kind,
-#   the three `||` -> `&&` in `displaces` the first run left missed.
 # - #1146: `self_registration_unchanged`. Witness I1146.
 # - #1156: the storage summary's column resolution and quoting.
 #
@@ -24,10 +22,7 @@
 # v62.8 (weekly repair): killers today (slice-gate 49040273025, every lib test)
 # are `self_at_login::tests` (the partnership shape) and `retention::tests`
 # (the storage summary); `transport_routes` had no witness, now
-# `transport_routes::route_witnesses`. NOT witnessable yet: `Owners::of` is an
-# `Unsupported` stub ("re-sourced on ask::*"), so `displaces` can never answer
-# `true`: its three `Owners::of` mutants and the owner-compare `==` stay
-# missed until the owner read is re-sourced (reported to the lead).
+# `transport_routes::route_witnesses`.
 tests: test(/self_at_login::tests|retention::tests|route_witnesses/)
 
 src/federation/transport_routes.rs

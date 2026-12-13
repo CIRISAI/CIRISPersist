@@ -24,5 +24,6 @@
 # `goal_projection::projection_witnesses` are theirs.
 tests: test(/federation::goal::tests|reader_witnesses|projection_witnesses|engine_goal_witnesses/)
 
-src/federation/goal.rs
+# dead on v62: writes via retired emit_attestation_self; removal at the next major (amend_goal left out)
+src/federation/goal.rs as_str from_wire_str try_from scale cohort_id default_score parse_goal_body goal_members is_goal_dimension goal_body_of goal_envelope row_input plan_goal_row plan_goal_amendment_row plan_goal_retraction_row decode_goal_input canonicalize_goal_text put_goal own_goal retire_goal recant_goal
 src/federation/goal_projection.rs
