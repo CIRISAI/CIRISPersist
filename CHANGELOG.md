@@ -20,6 +20,12 @@ Additive API; no rule changes.
   `NotRooted`; `ask::accord_root::node_reader` now skips an edge with a
   held withdrawal, so a withdrawn acceptance no longer counts as an
   acknowledged head.
+- **`ask::accord_root::live_acceptances(dir, author)`** lists the author's
+  held `trust:accepts:v1` edges that carry no held withdrawal, each as
+  `LiveAcceptance { row_id, root, statement }`, with the statement bytes ready
+  for `accept_root_withdraw`. It shares its scan and its withdrawn filter with
+  the reader, so the two cannot disagree. A withdraw forged under the author's
+  name by another key is kept as `Pending` and retires nothing.
 - **`ask::produce::reachability_observation`** drafts
   `observation:reachability:v1`, a first-person `scores` row: `sub` =
   attesting = attested = the pen's key, `witness_relation: self`, no
