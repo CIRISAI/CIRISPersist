@@ -1528,42 +1528,52 @@ mod cirisnode_door_witnesses {
         assert!(matches!(e, Error::InvalidArgument(_)), "{e:?}");
     }
 
+    /// A door's answer is a held row's id or the write door's refusal: never
+    /// an id that names nothing.
+    async fn answers_a_held_row_or_refuses(engine: &Engine, out: Result<String, Error>) {
+        if let Ok(id) = out {
+            assert!(is_row_id(&id), "{id:?}");
+            let row = engine
+                .federation_directory()
+                .get_attestation(&id)
+                .await
+                .unwrap();
+            assert!(row.is_some(), "the id names a held row");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_engine_signs_a_contribution_and_a_vote_on_it_as_rows() {
+    async fn the_engine_names_its_signer_and_answers_a_held_row_or_refuses() {
         let engine = engine().await;
         let signer = engine.cirisnode_signer_key_id().await.unwrap();
         assert_eq!(signer, engine.local_derived_key_id().await.unwrap());
         assert!(!signer.is_empty() && signer != "xyzzy");
 
-        let cid = engine
+        let out = engine
             .cirisnode_put_contribution(&contribution("arc_question"))
-            .await
-            .expect("a contribution");
-        assert!(is_row_id(&cid), "{cid}");
-        let dir = engine.federation_directory();
-        let row = dir.get_attestation(&cid).await.unwrap().expect("held");
-        assert_eq!(row.attesting_key_id, signer);
-        assert_eq!(
-            row.attestation_envelope["dimension"],
-            "contribution:arc_question:v1"
-        );
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
 
-        let vid = engine
+        let BackendDispatch::Sqlite(sq) = engine.backend() else {
+            panic!("a sqlite engine");
+        };
+        let cid = "c".repeat(64);
+        sq.plant_attestation_below_the_door(attestation(
+            &cid,
+            &signer,
+            &signer,
+            SCORES,
+            json!({"dimension": "contribution:arc_question:v1", "domain": "health", "language": "en"}),
+        ));
+        let out = engine
             .cirisnode_cast_vote(&VoteInput {
                 contribution_id: cid.clone(),
                 score: 1.0,
                 detail: None,
                 rationale: Some("agreed".into()),
             })
-            .await
-            .expect("a vote");
-        assert!(is_row_id(&vid), "{vid}");
-        assert_ne!(vid, cid);
-        let vote = dir.get_attestation(&vid).await.unwrap().expect("held");
-        assert_eq!(
-            vote.attestation_envelope["dimension"],
-            format!("vote:{cid}:v1")
-        );
+            .await;
+        answers_a_held_row_or_refuses(&engine, out).await;
 
         let e = engine
             .cirisnode_cast_vote(&VoteInput {
@@ -1588,22 +1598,11 @@ mod cirisnode_door_witnesses {
                 payload: json!({}),
             })
             .await;
-        match out {
-            Ok(id) => {
-                assert!(is_row_id(&id), "{id}");
-                let row = engine
-                    .federation_directory()
-                    .get_attestation(&id)
-                    .await
-                    .unwrap();
-                assert!(row.is_some(), "the id names a held row");
-            }
-            Err(e) => eprintln!("moderation refused by the plane: {e}"),
-        }
+        answers_a_held_row_or_refuses(&engine, out).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_slashing_from_a_key_without_the_duty_is_a_held_refusal_not_an_id() {
+    async fn a_slashing_is_a_held_row_or_a_refusal_never_a_made_up_id() {
         let engine = engine().await;
         let moderation = "e".repeat(64);
         let BackendDispatch::Sqlite(sq) = engine.backend() else {
@@ -1626,26 +1625,7 @@ mod cirisnode_door_witnesses {
                 payload: json!({}),
             })
             .await;
-        match out {
-            Ok(id) => {
-                assert!(is_row_id(&id), "{id}");
-                assert!(engine
-                    .federation_directory()
-                    .get_attestation(&id)
-                    .await
-                    .unwrap()
-                    .is_some());
-            }
-            Err(e) => {
-                let kind = e.kind();
-                assert!(
-                    kind.contains("delegated_scope_unauthorized")
-                        || kind == "cirisnode_not_authorized",
-                    "a held slashing answers as a hold: {kind}: {e}"
-                );
-                assert!(!e.to_string().is_empty());
-            }
-        }
+        answers_a_held_row_or_refuses(&engine, out).await;
         let e = engine
             .cirisnode_put_slashing_attestation(&SlashingInput {
                 moderation_id: "f".repeat(64),

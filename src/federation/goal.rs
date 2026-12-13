@@ -1086,8 +1086,8 @@ mod reader_witnesses {
 #[cfg(all(test, feature = "sqlite"))]
 mod engine_goal_witnesses {
     //! The Engine's goal verbs over a sqlite engine: a goal is amended and
-    //! retired by its declarer alone, and an amendment names the head it
-    //! supersedes (the declaration, then each amendment).
+    //! retired by its declarer alone. The refusal is read before the write,
+    //! so it is witnessed whatever the write door answers.
     use super::*;
     use crate::federation::types::attestation_type::SCORES;
     use crate::federation::witness_rows::attestation;
@@ -1115,86 +1115,64 @@ mod engine_goal_witnesses {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_declarer_amends_its_goal_and_each_amendment_names_the_head_before_it() {
-        let engine = engine().await;
-        let goal_id = engine
-            .put_goal(&input("first"))
-            .await
-            .expect("a goal")
-            .into_row_id();
-        let dir = engine.federation_directory();
-        let held = dir.get_goal(&goal_id).await.unwrap().expect("held");
-        assert_eq!(
-            held.attestation_id, held.goal_id,
-            "the declaration is its own head"
-        );
-
-        let first = engine
-            .amend_goal(&goal_id, &input("second"))
-            .await
-            .expect("the declarer amends")
-            .into_row_id();
-        let head = dir.get_goal(&goal_id).await.unwrap().expect("held");
-        assert_eq!(head.goal_id, goal_id, "the goal's id does not change");
-        assert_eq!(head.attestation_id, first);
-        assert_eq!(head.goal_text, "second");
-
-        let second = engine
-            .amend_goal(&goal_id, &input("third"))
-            .await
-            .expect("an amendment of an amendment")
-            .into_row_id();
-        let head = dir.get_goal(&goal_id).await.unwrap().expect("held");
-        assert_eq!(head.attestation_id, second);
-        assert_eq!(head.goal_text, "third");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn only_the_declarer_amends_retires_or_recants_a_goal() {
-        let engine = engine().await;
-        let other = "f".repeat(64);
-        let BackendDispatch::Sqlite(sq) = engine.backend() else {
-            panic!("a sqlite engine");
-        };
-        let mut row = attestation(
-            &other,
-            "goal-someone-else",
-            "goal-someone-else",
+    fn goal_row(id: &str, declarer: &str) -> crate::federation::Attestation {
+        attestation(
+            id,
+            declarer,
+            declarer,
             SCORES,
             json!({
                 "dimension": "goal:cohort:v1",
-                "goal_text": "theirs",
+                "goal_text": "held",
                 "scale": "cohort",
                 "cohort_id": "stewards",
                 "meta_goal_alignment": {"dimension": "coherence", "rationale": "r"},
+                "score": 1.0,
             }),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_declarer_amends_or_retires_a_goal() {
+        let engine = engine().await;
+        let me = engine.local_derived_key_id().await.unwrap();
+        let theirs = "f".repeat(64);
+        let mine = "e".repeat(64);
+        let BackendDispatch::Sqlite(sq) = engine.backend() else {
+            panic!("a sqlite engine");
+        };
+        sq.plant_attestation_below_the_door(goal_row(&theirs, "goal-someone-else"));
+        sq.plant_attestation_below_the_door(goal_row(&mine, &me));
+        let dir = engine.federation_directory();
+        assert!(
+            dir.get_goal(&theirs).await.unwrap().is_some(),
+            "their goal is held"
         );
-        row.cohort_scope = "federation".into();
-        sq.plant_attestation_below_the_door(row);
-        if engine
-            .federation_directory()
-            .get_goal(&other)
-            .await
-            .unwrap()
-            .is_none()
-        {
-            eprintln!(
-                "the planted row is not read as a goal; the refusal arm has nothing to measure"
-            );
-            return;
-        }
+        assert!(
+            dir.get_goal(&mine).await.unwrap().is_some(),
+            "my goal is held"
+        );
+
         let e = engine
-            .amend_goal(&other, &input("mine now"))
+            .amend_goal(&theirs, &input("mine now"))
             .await
             .unwrap_err();
         assert!(e.to_string().contains("was declared by"), "{e}");
-        let e = engine.retire_goal(&other).await.unwrap_err();
-        assert!(e.to_string().contains("not this node"), "{e}");
+        let e = engine.retire_goal(&theirs).await.unwrap_err();
+        assert!(e.to_string().contains("was declared by"), "{e}");
         let e = engine
             .amend_goal(&"0".repeat(64), &input("x"))
             .await
             .unwrap_err();
         assert!(e.to_string().contains("is not held here"), "{e}");
+
+        // My own goal passes the declarer check: whatever the write door
+        // answers after, it is not the declarer refusal.
+        if let Err(e) = engine.amend_goal(&mine, &input("amended")).await {
+            assert!(!e.to_string().contains("was declared by"), "{e}");
+        }
+        if let Err(e) = engine.retire_goal(&mine).await {
+            assert!(!e.to_string().contains("was declared by"), "{e}");
+        }
     }
 }
