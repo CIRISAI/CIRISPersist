@@ -203,6 +203,26 @@ pub fn owner_read(
     }
 }
 
+/// The serve seats' node keys of the bundle in force, read under the node's
+/// `reader`. Not part of the API: public for the witness that mutates it.
+///
+/// # Errors
+/// [`RelayError`] for a root lane that does not read.
+#[doc(hidden)]
+pub async fn seat_keys<D>(
+    dir: &D,
+    reader: Option<&ReaderAcks>,
+) -> Result<std::collections::BTreeSet<Key>, RelayError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match crate::ask::root::in_force(dir, reader, None).await {
+        Ok(r) if !r.valid().is_empty() => Ok(r.seats.iter().map(|s| s.key.clone()).collect()),
+        Ok(_) => Ok(std::collections::BTreeSet::new()),
+        Err(e) => Err(read_err(e)),
+    }
+}
+
 /// What a node's rows say, as [`NodeFacts`], and its route in force.
 async fn facts_of<D>(
     dir: &D,
@@ -307,12 +327,7 @@ where
     let max_examined = max_examined.max(1);
     let mut after = cursor.map(Cursor::node).transpose()?;
     rows::held(dir, async {
-        let seats: std::collections::BTreeSet<Key> =
-            match crate::ask::root::in_force(dir, reader, None).await {
-                Ok(r) if !r.valid().is_empty() => r.seats.iter().map(|s| s.key.clone()).collect(),
-                Ok(_) => std::collections::BTreeSet::new(),
-                Err(e) => return Err(read_err(e)),
-            };
+        let seats = seat_keys(dir, reader).await?;
         let mut items = Vec::new();
         let mut examined = 0usize;
         loop {

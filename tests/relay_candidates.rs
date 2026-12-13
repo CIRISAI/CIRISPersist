@@ -724,20 +724,36 @@ async fn reader_and_faults_on(dsn: &str) {
         acks: Vec::new(),
         after: None,
     };
+    let seat_key = none
+        .items
+        .iter()
+        .find(|c| c.kind == CandidateKind::ServeSeat)
+        .expect("seat")
+        .node_kid
+        .clone();
+    // The reader reaches the seat set read (`in_force`) ...
+    let baked = ciris_persist::ask::relay::seat_keys(d.as_ref(), None)
+        .await
+        .expect("seats");
+    assert!(baked.contains(&seat_key));
+    let strange = ciris_persist::ask::relay::seat_keys(d.as_ref(), Some(&stranger)).await;
+    assert!(
+        strange.as_ref().map_or(true, |k| !k.contains(&seat_key)),
+        "the reader did not reach the seat set read: {strange:?}"
+    );
+    // ... and the route read (`route_of_node`): under a reader that roots on
+    // no held bundle the seat has no pinned binding, so it is not listed at
+    // all. (With the reader dropped from the route read it would be listed as
+    // a Home: the seat set is empty and its route is pinned.)
     let with =
         ciris_persist::ask::relay::relay_candidates(d.as_ref(), now, Some(&stranger), None, 100)
             .await;
-    let seats_with = with.as_ref().map(|p| {
-        p.items
-            .iter()
-            .filter(|c| c.kind == CandidateKind::ServeSeat)
-            .count()
-    });
-    assert_ne!(
-        seats_with.ok(),
-        Some(1),
-        "the reader did not reach the seat read: {with:?}"
-    );
+    if let Ok(p) = &with {
+        assert!(
+            find(&p.items, &seat_key).is_none(),
+            "the reader did not reach the route read: {with:?}"
+        );
+    }
     #[cfg(feature = "test-anchor")]
     {
         // A store fault fails the read.
