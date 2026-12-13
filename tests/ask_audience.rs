@@ -34,7 +34,7 @@ const SEED_A: u8 = 0x61;
 const SEAT_ROUTE_ROW: &str = "4c247146dc05b1cc38f6f20f8096c2a045209a64e4307eff1587bc04fa368cdb";
 const BUNDLE_OID: &str = "cb9ada31fbce34103a8b01acecc67bbb8cb0e96c1210bb83e40c5f34d8e6deb5";
 const AUDIENCE_JSON_SHA256: &str =
-    "debd9fe0ea7b0cbf7e019fcc2bf473cbf5e3e84b34fdcadb27746f9d8f010059";
+    "efbca615256800a2add879bac0214e4284838b75d2b6d5f677310791f0e90bd9";
 
 async fn engine() -> Engine {
     engine_on("sqlite::memory:").await
@@ -752,8 +752,8 @@ fn enc(p: &Placed<Id, String>) -> serde_json::Value {
 /// Every family pattern in every scope of the crate's `audience.json`
 /// (`tests/audience.rs::every_family_in_every_scope`), through the persist
 /// presentation's `AudienceRow` and `audience::place`. The file is vendored
-/// UNCHANGED from the crate's `tests/fixtures/` at the pinned 0.5.2
-/// candidate.
+/// UNCHANGED from the crate's `tests/fixtures/` at the pinned
+/// `kernel-v0.6.23`.
 #[test]
 fn the_crates_generated_placements_replay_through_the_presentation() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
