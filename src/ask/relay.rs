@@ -100,7 +100,7 @@ pub enum CandidateKind {
 pub struct NodeFacts {
     /// The node key's one live owner (the seat lane's reading over the node's
     /// federation owner bindings); `None` when it has none, two, or its
-    /// bindings are not all held here.
+    /// bindings are not all held here, or that the seat lane cannot read.
     pub owner: Option<Key>,
     /// The node's `identity:occurrence` row in force (or pinned: a seat's) is
     /// held and read.
@@ -181,8 +181,14 @@ where
 {
     let owner = match crate::ask::audience::live_owner_of(dir, node).await {
         Ok(o) => o,
-        Err(crate::ask::audience::AudienceError::Waiting { .. }) => None,
-        Err(e) => return Err(read_err(e)),
+        // A store failure fails the read. Any other answer (waiting, or a
+        // seat lane that cannot read the node's owner rows) leaves the owner
+        // unknown: the owner is information here and narrows nothing, so a node
+        // whose owner cannot be read is still listed on its route.
+        Err(crate::ask::audience::AudienceError::Gather(crate::ask::rows::Error::Directory(d))) => {
+            return Err(RelayError::Directory(d))
+        }
+        Err(_) => None,
     };
     let live = match route_of_node(dir, node, at_ms, None).await {
         Ok(RouteAnswer::InForce(row, r) | RouteAnswer::Pinned(row, r)) => Some((row, r)),
