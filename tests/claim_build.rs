@@ -735,43 +735,73 @@ async fn seat_of(
     ciris_persist::ask::accord_root::owner_of(dir.as_ref(), key).await
 }
 
+/// CC 3.3.6 -- the build an occurrence names never gates its seat.
+async fn run_gather(dsn: impl Fn() -> String) {
+    // (a) the cited build row is NOT held: the owner reads, nothing waits.
+    let w = world(&dsn()).await;
+    let absent = RowId([0xAB; 32]);
+    let _o = occ(&w, Some([7; 32]), &[absent], None).await;
+    seat_of(&w, &w.agent_pen.iss)
+        .await
+        .expect("a build cite not held does not wait the seat");
+    // (b) the build row and its bundle are held: the owner reads, never
+    // Undecided (a signed object named).
+    let w = world(&dsn()).await;
+    let (b1, h1) = build(&w, "3.0.2").await;
+    let o = occ(&w, Some(h1), &[b1], None).await;
+    seat_of(&w, &w.agent_pen.iss)
+        .await
+        .expect("a held build cite does not make the seat undecided");
+    // (c) the build is still judged through its own path.
+    assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Counts);
+    // (d) a held build cite accounts for the build: an unheld row it also cites
+    // keeps waiting.
+    let w = world(&dsn()).await;
+    let (b1, h1) = build(&w, "3.0.2").await;
+    let other = RowId([0xCD; 32]);
+    let _o = occ(&w, Some(h1), &[b1, other], None).await;
+    match seat_of(&w, &w.agent_pen.iss).await {
+        Err(ciris_persist::ask::root::RootError::Waiting { lacks }) => {
+            assert!(
+                lacks.contains(&other),
+                "waits on the unheld cite: {lacks:?}"
+            )
+        }
+        other => panic!("an unheld cite beside a held build waits: {other:?}"),
+    }
+}
+
 async fn verdict(w: &World, o: &RowId) -> OccurrenceBuild {
     let dir = w.node.federation_directory();
     occurrence_counts(dir.as_ref(), o).await.expect("verdict")
 }
 
 /// v62.8.0 -- an occurrence that cites its build is a condition judged once
-/// over its own past, not part of the seat question.
-async fn run_seat(dsn: impl Fn() -> String) {
-    // COUNTS: the seat reading of the agent's key answers (it was Undecided:
-    // the gather followed the cite into the build row and its bundle); the
-    // verdict is walked once and a second lookup pays none.
+/// over its own past (CC 3.3.6): the build never gates a seat.
+async fn run_verdict(dsn: impl Fn() -> String) {
+    // COUNTS: the cited build stands within the occurrence's past and its
+    // manifest hash is the occurrence's.
     let w = world(&dsn()).await;
     let (b1, h1) = build(&w, "3.0.2").await;
     let o1 = occ(&w, Some(h1), &[b1], None).await;
-    let walks = ciris_persist::ask::counters().occurrence_verdicts;
-    seat_of(&w, &w.agent_pen.iss).await.expect("the seat reads");
-    let once = ciris_persist::ask::counters().occurrence_verdicts;
-    assert_eq!(once - walks, 1, "the verdict is walked once");
-    seat_of(&w, &w.agent_pen.iss).await.expect("the seat reads");
-    assert_eq!(
-        ciris_persist::ask::counters().occurrence_verdicts,
-        once,
-        "a second seat lookup walks nothing"
-    );
     assert_eq!(verdict(&w, &o1).await, OccurrenceBuild::Counts);
+
+    // CC 3.3.6: the occurrence cites the row of its build. One that names the
+    // manifest hash and cites no build row names no build it can count.
+    let w2 = world(&dsn()).await;
+    let (_b, h) = build(&w2, "3.0.2").await;
+    let o = occ(&w2, Some(h), &[], None).await;
+    assert_eq!(verdict(&w2, &o).await, OccurrenceBuild::Nothing);
 
     // A later end never unseats: the grant withdrawn after it counted.
     revoke_grant(&w).await;
     assert_eq!(verdict(&w, &o1).await, OccurrenceBuild::Counts);
-    seat_of(&w, &w.agent_pen.iss).await.expect("the seat reads");
 
-    // NOTHING: the hash is not the manifest's; the key's seat still reads.
+    // NOTHING: the hash is not the manifest's; .
     let w = world(&dsn()).await;
     let (b1, _) = build(&w, "3.0.2").await;
     let o = occ(&w, Some([9; 32]), &[b1], None).await;
     assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Nothing);
-    seat_of(&w, &w.agent_pen.iss).await.expect("the seat reads");
 
     // NOTHING: the grant was withdrawn before (in the occurrence's past).
     let w = world(&dsn()).await;
@@ -779,7 +809,6 @@ async fn run_seat(dsn: impl Fn() -> String) {
     let rev = revoke_grant(&w).await;
     let o = occ(&w, Some(h1), &[b1, rev], None).await;
     assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Nothing);
-    seat_of(&w, &w.agent_pen.iss).await.expect("the seat reads");
 
     // WAITS: the build row is held and its blob is not (the SEAM).
     let w = world(&dsn()).await;
@@ -789,15 +818,6 @@ async fn run_seat(dsn: impl Fn() -> String) {
         verdict(&w, &o).await,
         OccurrenceBuild::Waits { lacks: vec![b1] }
     );
-    match seat_of(&w, &w.agent_pen.iss).await {
-        Err(ciris_persist::ask::root::RootError::Waiting { lacks }) => {
-            assert!(
-                lacks.contains(&b1),
-                "waits lacking the build row: {lacks:?}"
-            )
-        }
-        other => panic!("a build waiting waits the seat: {other:?}"),
-    }
 
     // EQUIVOCATION: a second row of the slot with other content lands after
     // the occurrence counted: it concludes nothing from then.
@@ -805,12 +825,8 @@ async fn run_seat(dsn: impl Fn() -> String) {
     let (b1, h1) = build(&w, "3.0.2").await;
     let o = occ(&w, Some(h1), &[b1], None).await;
     assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Counts);
-    seat_of(&w, &w.agent_pen.iss).await.expect("counted");
     let (_peer, _) = build_ex(&w, "3.0.2", 2, None, true).await;
     assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Nothing);
-    seat_of(&w, &w.agent_pen.iss)
-        .await
-        .expect("left out, no fault: the seat still reads");
 
     // SUPERSEDE: inside the past it fails; outside it is a later end.
     let w = world(&dsn()).await;
@@ -833,15 +849,9 @@ async fn run_seat(dsn: impl Fn() -> String) {
     // build, then a superseding occurrence that cites it.
     let w = world(&dsn()).await;
     let o0 = occ_by(&w, true, None, &[], None).await;
-    seat_of(&w, &w.pen.iss)
-        .await
-        .expect("the pipeline's seat reads");
     let (b1, h1) = build(&w, "3.0.2").await;
     let o1 = occ_by(&w, true, Some(h1), &[b1], Some(&o0)).await;
     assert_eq!(verdict(&w, &o1).await, OccurrenceBuild::Counts);
-    seat_of(&w, &w.pen.iss)
-        .await
-        .expect("the pipeline's seat reads");
 
     // DEGENERATE: the pipeline's first and only occurrence cites a build it
     // signed. It terminates; the build stands on its own past, so it counts.
@@ -849,9 +859,6 @@ async fn run_seat(dsn: impl Fn() -> String) {
     let (b1, h1) = build(&w, "3.0.2").await;
     let o = occ_by(&w, true, Some(h1), &[b1], None).await;
     assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Counts);
-    seat_of(&w, &w.pen.iss)
-        .await
-        .expect("the pipeline's seat reads");
 
     // THE READ reports the slot: equivocated and superseded rows are never a
     // build that merely "stands".
@@ -905,10 +912,8 @@ fn sqlite_the_build_of_a_claim_and_its_read() {
                 .block_on(async {
                     let _g = SERIAL.lock().await;
                     run(|| "sqlite::memory:".to_owned()).await;
-                    ciris_persist::ask::seats::with_seat_cut(run_seat(|| {
-                        "sqlite::memory:".to_owned()
-                    }))
-                    .await;
+                    run_verdict(|| "sqlite::memory:".to_owned()).await;
+                    run_gather(|| "sqlite::memory:".to_owned()).await;
                 })
         })
         .unwrap()
@@ -941,10 +946,8 @@ fn postgres_the_build_of_a_claim_and_its_read() {
                     let _g = SERIAL.lock().await;
                     let dsns = std::sync::Mutex::new(dsns);
                     run(|| dsns.lock().unwrap().pop().expect("a database")).await;
-                    ciris_persist::ask::seats::with_seat_cut(run_seat(|| {
-                        dsns.lock().unwrap().pop().expect("a database")
-                    }))
-                    .await;
+                    run_verdict(|| dsns.lock().unwrap().pop().expect("a database")).await;
+                    run_gather(|| dsns.lock().unwrap().pop().expect("a database")).await;
                     for n in names {
                         fresh_pg::drop_pg(&base, &n).await;
                     }

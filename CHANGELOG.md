@@ -5,6 +5,99 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.9.0] - 2026-12-13
+
+**Kernel 0.6.23 and the rc24 build rows (CIRISKernel#122).**
+`ciris-kernel` re-pinned to `kernel-v0.6.23` (tables regenerated from
+Constitution `v1.0-rc24-pre1`); the vendored CC manifests were already at
+that tag (`scripts/check_vendored_cc.sh` passes: 15 files byte-identical).
+
+- **The door admits the file-tree manifest row.** `provenance:file_manifest:{target}`
+  was refused `family_unknown` by the Kernel's blind check; at 0.6.23 it is
+  admitted. The three `#[ignore]`d file-tree and approval witnesses
+  (`tests/grant_standing.rs`) now run, on sqlite and on postgres.
+- **Known, not changed here: the door does not apply the Kernel's family
+  placement table.** Kernel 0.6.23 places `age_self_declared:band:*` at
+  `self_collective` only (CC 3.4.11). Persist's door calls the Kernel's blind
+  check and applies the placement table at read time (`audience::place`), so
+  an age row placed elsewhere is still kept by the door. A door-side
+  placement check is new behaviour across every family, and is left for a
+  later release.
+- **Rules the Kernel does not carry (CIRISKernel#122), and where each is
+  enforced:** `cohort_scope` `federation` on build, file-manifest and
+  approval rows is Verify's standing reading
+  (`edition2_payload_invalid` naming `cohort_scope`), witnessed for a tree
+  row placed at `self`; an occurrence cites the row of its build (CC 3.3.6)
+  is `claim_build::occurrence_counts` (an occurrence naming a manifest hash
+  and citing no build row concludes nothing, now witnessed); the pipeline's
+  second signature is `approval_standing` over the grant's scope reaching
+  `infra:attest:agent_files:build`. The trace `refs` rule is not enforced:
+  CC's table (2.6.1.4, "A trace") makes `refs` required only where the agent
+  has an owner or an occurrence row, which is not the Kernel issue's wording.
+- **Removed: the dead seat cut.** `seats::SEAT_CUT`, `cut_built_occurrences`,
+  the `CUT_FORCED` seam, `seats::with_seat_cut` and `WHAT_BUILD_UNJUDGED` are
+  gone.
+- **Fixed: the build an occurrence names never gates its seat (CC 3.3.6).**
+  62.8.0's seat reading could refuse (`Undecided`, `WHAT_OBJECT_NAMED`) or
+  wait an owner reading where the node's occurrence cited its build. The seat
+  gather now reads an `identity:occurrence` as if it cited no build row: a
+  cite of a build row (held; or, where no held cite is a build row, the one cite not held of
+  an occurrence that names a `build_manifest_hash`; any other unheld cite
+  still waits) is dropped
+  from its names, and the build row and what only it reaches leave the set
+  (`seats::strip_build_cites`). The build is read apart, through
+  `claim_build::occurrence_counts` and `build_of_claim`, unchanged.
+
+**A producer for the reachability observation (CIRISPersist#1340; CC 3.1.9.4).**
+Additive API; no rule changes.
+
+- **`ask::produce::accept_root_withdraw`** drafts the `withdraws` that
+  retracts a held `trust:accepts:v1` acceptance, so a node (or its owner) can
+  un-trust a root. Signature: `(pen, acceptance_statement, asserted_at_ms)`.
+  `refs.target` is the edge's row id; the family, `sub` (the lineage) and
+  placement are the edge's; no `dimension`, no `refs.head`, no voice (an edge
+  has neither). Refused unless the target is a `trust:accepts:v1`
+  `delegates_to` and the pen is its author. CC 3.2 reads a withdrawn edge as
+  `NotRooted`; `ask::accord_root::node_reader` now skips an edge with a
+  held withdrawal, so a withdrawn acceptance no longer counts as an
+  acknowledged head.
+- **`ask::accord_root::live_acceptances(dir, author)`** lists the author's
+  held `trust:accepts:v1` edges that carry no held withdrawal, each as
+  `LiveAcceptance { row_id, root, statement }`, with the statement bytes ready
+  for `accept_root_withdraw`. It shares its scan and its withdrawn filter with
+  the reader, so the two cannot disagree. A withdraw forged under the author's
+  name by another key is kept as `Pending` and retires nothing.
+- **`ask::produce::reachability_observation`** drafts
+  `observation:reachability:v1`, a first-person `scores` row: `sub` =
+  attesting = attested = the pen's key, `witness_relation: self`, no
+  `subject_key_ids`. There is no subject parameter, so a row about another
+  key cannot be drafted. Members are CC's: `observed` (a label, never a
+  federation key), `endpoint`, `via`, `score` (`operational` / `degraded` /
+  `outage` as `+1` / `0` / `-1`; any other word is refused), `latency_ms`,
+  `confidence`, `evidence_refs`, `valid_until`. The host signs with
+  `Engine::sign_draft` and lands with `Engine::put_edition2_statement`.
+- **`ask::produce::reachability_observation_withdraw`** drafts the `withdraws`
+  row CC gives the family as its way back, signed by the observation's own
+  signer (any other signer is refused). It retires the row from reads; it does
+  not delete its bytes. This is the retention pass's replacement for
+  `purge_attestation_v31`.
+- **A later observation of the same target sits beside the earlier one.**
+  `ByPlacement` says which head a row names, not that one row per placement
+  is live; the fold is `pick=union`. A row ends only by an explicit
+  `withdraws` or `supersedes` naming it, so a host that wants one row per
+  target still retires the old one. Witnessed by
+  `tests/reachability_observation.rs`.
+
+**Fixed: an occurrence-build verdict is put only by a reader of the newest
+generation.** Seat readings judge an `identity:occurrence` that cites its
+build once and keep the verdict across generations, clearing it when a row
+that can change it lands. The floor that stops a reader of an older
+generation from putting a verdict back was raised only by that clear, and
+the clear ran only when a verdict was already kept: with none kept, a reader
+that began before a key-plane change could store a verdict judged without
+it, and it stood for the life of the process. The floor now rises at every
+store change (`ask::rows`).
+
 ## [62.8.0] - 2026-12-11
 
 **The build a claim's signer ran, and the rows a read from a claim serves
