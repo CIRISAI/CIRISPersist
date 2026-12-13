@@ -5,6 +5,41 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.10.0] - unreleased
+
+**Producers for the three rows Server 0.6.10 writes through the retired
+`put_attestation_authored` / `emit_attestation_self` (CC rc24).** Additive API;
+no rule changes. Each is `ask::produce::<producer>(pen, ...) -> Draft`, signed
+with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
+
+- **`ask::produce::session_claim`** drafts `session:claim:v1`, a self-report
+  `scores` row of family `session:{kind}` (CC 3.1.3.1): `author` = `sub` = the
+  occurrence key; members `community_id`, `session_id`, `claimed_at`,
+  `valid_until` (POSIX ms), `cohort_scope`. The lease runs forward and is at
+  most `SESSION_LEASE_MAX_MS` (one day). A renewal is a `supersedes` naming the
+  signer's own claim (`SessionClaimFacts::replaces`); the end is
+  `claim_withdraw`. Server's envelope members `score` and `expires_at` are not
+  members of the family and are not written.
+- **`ask::produce::device_grant`** drafts an owner's delegation to a client key
+  as `self:delegates_to` (CC 4.4.3.19, CC 2.6.1.9): authored by the owner,
+  `sub` the client key; members `scope` (a set, no `infra:*` token),
+  `delegation_valid_until`, optional `delegation_valid_from` and
+  `delegation_purpose` (Server's `goal`). The client key's voice is
+  `further_voice`. The family has no member for a re-delegation budget, so a
+  grant is a leaf. The revocation is `claim_withdraw`.
+- **`ask::produce::duty_conferral`** drafts a group's conferral of a duty
+  (`moderate`, `takedown`, `review`, `slash`, ...) as a counted
+  `self:delegates_to` row (`act=group`: no `author`, `refs.head` the group's
+  version, one `further_voice` per holder). It is not a `trust:confers` grant
+  (that family's scope is a build pipeline's) and not a `duty:{kind}` row.
+  Duties outside `DELEGATED_DUTY_SCOPES` are refused
+  (`DELEGATION_SCOPE_OUT_OF_ROLE`).
+- **A fix beside them: `claimed_at` is an instant member.** It is stated as
+  POSIX ms in the payload (CC 2.6.2) and now projects as RFC 3339 text like
+  `valid_until`, which is the form `session_claim::claim_from_envelope` reads.
+  Before this a claim stated as ms would have read as no claim.
+- Witnessed by `tests/server_writes_62_10.rs`, on sqlite and postgres.
+
 ## [62.9.0] - unreleased
 
 **A producer for the reachability observation (CIRISPersist#1340; CC 3.1.9.4).**

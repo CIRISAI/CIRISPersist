@@ -5009,3 +5009,355 @@ pub fn reachability_observation(
     }
     finish(pen, &pen.iss, attestation_type::SCORES, &family, m)
 }
+
+// ---------------------------------------------------------------------------
+// v62.10.0 — the three rows Server 0.6.10 writes through the retired
+// `put_attestation_authored` / `emit_attestation_self`: a device grant, a
+// session claim and a duty conferral. Each is a draft the host signs
+// (`Engine::sign_draft`) and lands (`Engine::put_edition2_statement`); the way
+// back of each is [`claim_withdraw`].
+// ---------------------------------------------------------------------------
+
+/// The longest lease a session claim may state (CC 3.1.3.1): one day, in
+/// milliseconds. `valid_until` minus `claimed_at` is at most this.
+pub const SESSION_LEASE_MAX_MS: u64 = 86_400_000;
+
+/// A `scope` word of a device grant or a duty conferral that no grant of its
+/// kind holds.
+pub const DELEGATION_SCOPE_OUT_OF_ROLE: &str = "delegation_scope_out_of_role";
+
+/// What a session claim states (the input of [`session_claim`]).
+#[derive(Clone, Copy, Debug)]
+pub struct SessionClaimFacts<'a> {
+    /// The community the session is in (`community_id`).
+    pub community_id: &'a str,
+    /// The session (`session_id`).
+    pub session_id: &'a str,
+    /// `claimed_at`, POSIX ms: the instant the claim is keyed by. A renewal
+    /// keeps the first claim's instant.
+    pub claimed_at_ms: u64,
+    /// `valid_until`, POSIX ms: the lease's end, after `claimed_at` and at
+    /// most [`SESSION_LEASE_MAX_MS`] past it.
+    pub valid_until_ms: u64,
+    /// Where the claim is placed. A claim is a self-report to the occurrence's
+    /// own self, so a host states [`BindingScope::SelfScope`]; a placement
+    /// that names a community must name `community_id`.
+    pub at: BindingScope<'a>,
+    /// The signer's earlier claim this one renews: a `supersedes` naming it
+    /// in `refs.target` (CC 3.1.3.1: "replace: by=same_attester"). `None` for
+    /// a first claim.
+    pub replaces: Option<&'a [u8]>,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+}
+
+/// **A SESSION CLAIM** (v62.10.0; the producer the retired
+/// `Engine::emit_attestation_self` left a node without): `session:claim:v1`,
+/// row type `scores`, family `session:{kind}` (CC 3.1.3.1, CC 3.4.5).
+///
+/// WHO SIGNS. The occurrence itself: a self-report, `author` = `sub` =
+/// `pen.iss`, the occurrence key that will act. There is no subject
+/// parameter, so a claim for another key cannot be drafted.
+///
+/// Members: `dimension`, `author`, `asserted_at`, `cohort_scope` (and its id
+/// member where the placement needs one), `community_id`, `session_id`,
+/// `claimed_at` and `valid_until` (POSIX ms). The lease runs forward from the
+/// claim for at most [`SESSION_LEASE_MAX_MS`]; the family refuses a claim
+/// that states neither. It names no head: the occurrence's own report.
+///
+/// WAY BACK. A renewal is a `supersedes` ([`SessionClaimFacts::replaces`]);
+/// an end is [`claim_withdraw`], by the author or the subject (the same key).
+/// Which occurrence handles a session is the earliest live `claimed_at`, ties
+/// on the lowest key (`federation::session_claim::resolve_claim`).
+///
+/// # Errors
+/// `InvalidArgument` for an empty `community_id` or `session_id`, a lease
+/// that does not run forward or runs past a day, a community placement that
+/// names another community, or a `replaces` that is not the signer's own
+/// claim; `edition2_payload_invalid` when persist's payload check refuses it.
+pub fn session_claim(pen: &Pen, c: &SessionClaimFacts<'_>) -> Result<Draft, Error> {
+    use crate::federation::session_claim::SESSION_CLAIM_DIMENSION as DIM;
+    let bad = |m: &str| Error::InvalidArgument(format!("session_claim: {m}"));
+    if c.community_id.is_empty() || c.session_id.is_empty() {
+        return Err(bad("a claim names its community and its session"));
+    }
+    if c.valid_until_ms <= c.claimed_at_ms {
+        return Err(bad(
+            "a lease runs forward: `valid_until` is after `claimed_at`",
+        ));
+    }
+    if c.valid_until_ms - c.claimed_at_ms > SESSION_LEASE_MAX_MS {
+        return Err(bad(
+            "a lease is at most a day (86400 s); renew by superseding",
+        ));
+    }
+    let (cohort, id) = c.at.members();
+    if let Some((member, v)) = id {
+        if member == "community_id" && v != c.community_id {
+            return Err(bad(
+                "a community placement names the community the session is in",
+            ));
+        }
+    }
+    let family = stage_family(DIM)?;
+    let mut m: Vec<(Value, Value)> = vec![
+        (t("dimension"), t(DIM)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(c.asserted_at_ms)),
+        (t("community_id"), t(c.community_id)),
+        (t("session_id"), t(c.session_id)),
+        (t("claimed_at"), Value::Uint(c.claimed_at_ms)),
+        (t("valid_until"), Value::Uint(c.valid_until_ms)),
+        (t("cohort_scope"), t(cohort)),
+    ];
+    if let Some((member, v)) = id {
+        if member != "community_id" {
+            m.push((t(member), t(v)));
+        }
+    }
+    let target = match c.replaces {
+        None => None,
+        Some(st) => Some(renewal_target(pen, &family, &pen.iss, DIM, st)?),
+    };
+    if let Some(target) = target.as_ref() {
+        m.push((
+            t("refs"),
+            Refs {
+                target: Some(target),
+                ..Refs::default()
+            }
+            .value(),
+        ));
+    }
+    let row_type = if target.is_some() {
+        attestation_type::SUPERSEDES
+    } else {
+        attestation_type::SCORES
+    };
+    finish(pen, &pen.iss, row_type, &family, m)
+}
+
+/// What a device-authorization grant states (the input of [`device_grant`]).
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceGrant<'a> {
+    /// The client key the owner delegates to (the row's `sub`).
+    pub delegate: &'a str,
+    /// The capability the grant confers: a set of scope tokens, at least one,
+    /// none an `infra:*` token (those are an owner binding's).
+    pub scope: &'a [&'a str],
+    /// `delegation_purpose`: what the grant is for (Server's `goal`). It is
+    /// never `owner_binding`, the ownership family's one purpose.
+    pub purpose: Option<&'a str>,
+    /// `delegation_valid_from`, POSIX ms; absent reads `asserted_at`.
+    pub valid_from_ms: Option<u64>,
+    /// `delegation_valid_until`, POSIX ms: the grant's expiry, after
+    /// `asserted_at` and after `valid_from`.
+    pub valid_until_ms: u64,
+    /// Where the grant is placed.
+    pub at: BindingScope<'a>,
+    /// The head the placement is read at (`refs.head`), where it has one.
+    pub head: Option<&'a Digest32>,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+}
+
+/// **A DEVICE-AUTHORIZATION GRANT** (v62.10.0; CC 4.4.3.19, CC 2.6.1.9): an
+/// owner's delegation to a client key, as `self:delegates_to` (row type
+/// `delegates_to`, `dimension` `self:delegates_to:v1`), `sub` the client key.
+///
+/// WHO SIGNS. The owner, authored (`author` = `pen.iss`): the family's signer
+/// is `self`, and the act is the owner's own. The client key's own statement
+/// over the same payload (`delegate`, by `sub`) and the voice of the owner of
+/// that key (`delegate_owner`) are [`further_voice`] drafts, which the family
+/// reads "when act=own". The grant confers nothing past what those voices
+/// and the crate's reading give it.
+///
+/// Members: `dimension`, `author`, `asserted_at`, `scope` (a set),
+/// `delegation_valid_until`, `cohort_scope` (and its id member), and where
+/// stated `delegation_valid_from`, `delegation_purpose` and `refs.head`. The
+/// family has no member for a re-delegation budget, so none is written: a
+/// grant is a leaf, and what Server called `constraints` is the `scope` set
+/// and the purpose.
+///
+/// WAY BACK. [`claim_withdraw`] names the grant, by the owner (its author) or
+/// the client (its subject).
+///
+/// # Errors
+/// [`DELEGATION_SCOPE_OUT_OF_ROLE`] for an `infra:*` scope token;
+/// `InvalidArgument` for no delegate, the owner delegating to itself, an
+/// empty or repeated scope, a purpose that is empty or `owner_binding`, or a
+/// term that does not run forward; `edition2_payload_invalid` when persist's
+/// payload check refuses it.
+pub fn device_grant(pen: &Pen, g: &DeviceGrant<'_>) -> Result<Draft, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("device_grant: {m}"));
+    if g.delegate.is_empty() || g.delegate == pen.iss {
+        return Err(bad("a grant names a client key other than the owner's"));
+    }
+    delegation_scope_check("device_grant", g.scope)?;
+    if let Some(p) = g.purpose {
+        if p.is_empty() || p == crate::federation::types::owner_binding::PURPOSE {
+            return Err(bad(
+                "`delegation_purpose` is non-empty and is never `owner_binding`",
+            ));
+        }
+    }
+    if g.valid_until_ms <= g.asserted_at_ms
+        || g.valid_from_ms.is_some_and(|f| f >= g.valid_until_ms)
+    {
+        return Err(bad(
+            "the term runs forward: `delegation_valid_until` is after `asserted_at` and the start",
+        ));
+    }
+    let mut m: Vec<(Value, Value)> = vec![
+        (
+            t("dimension"),
+            t(crate::federation::self_at_login::DIMENSION_DELEGATES_TO),
+        ),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(g.asserted_at_ms)),
+        (t("scope"), text_set("scope", g.scope)?),
+        (t("delegation_valid_until"), Value::Uint(g.valid_until_ms)),
+    ];
+    if let Some(f) = g.valid_from_ms {
+        m.push((t("delegation_valid_from"), Value::Uint(f)));
+    }
+    if let Some(p) = g.purpose {
+        m.push((t("delegation_purpose"), t(p)));
+    }
+    let (cohort, id) = g.at.members();
+    m.push((t("cohort_scope"), t(cohort)));
+    if let Some((member, v)) = id {
+        m.push((t(member), t(v)));
+    }
+    if let Some(h) = g.head {
+        m.push((
+            t("refs"),
+            Refs {
+                head: Some(h),
+                ..Refs::default()
+            }
+            .value(),
+        ));
+    }
+    finish(
+        pen,
+        g.delegate,
+        attestation_type::DELEGATES_TO,
+        crate::federation::edition2::emit::DELEGATES_TO_FAMILY,
+        m,
+    )
+}
+
+/// The scope set of a device grant: non-empty, no repeat, no empty token, no
+/// `infra:*` token.
+fn delegation_scope_check(what: &str, scope: &[&str]) -> Result<(), Error> {
+    if let Some(bad) = scope
+        .iter()
+        .find(|s| s.is_empty() || s.starts_with("infra:"))
+    {
+        return Err(Error::InvalidArgument(format!(
+            "{what}: {DELEGATION_SCOPE_OUT_OF_ROLE}: {bad:?} is no capability a grant of this kind confers"
+        )));
+    }
+    Ok(())
+}
+
+/// What a duty conferral states (the input of [`duty_conferral`]).
+#[derive(Clone, Copy, Debug)]
+pub struct DutyConferral<'a> {
+    /// The key the duty is conferred on (the row's `sub`).
+    pub delegate: &'a str,
+    /// The duties conferred: a set of at least one, each one of
+    /// `federation::admission::DELEGATED_DUTY_SCOPES`.
+    pub duties: &'a [&'a str],
+    /// `delegation_valid_until`, POSIX ms: the term's end, after
+    /// `asserted_at`. `None` states none.
+    pub valid_until_ms: Option<u64>,
+    /// Where the conferral is placed: the signing group's own scope.
+    pub at: BindingScope<'a>,
+    /// The version of the signing group the voices are counted at
+    /// (`refs.head`): the accord's bundle in force at `federation`, a room's
+    /// roster version otherwise.
+    pub head: &'a Digest32,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+}
+
+/// **A DUTY CONFERRAL** (v62.10.0; CC 4.5.5, CC 3.1.9): a group's delegation
+/// of a duty (`moderate`, `takedown`, `review`, `slash`, and the others of
+/// `DELEGATED_DUTY_SCOPES`) to a key, as `self:delegates_to` (row type
+/// `delegates_to`, `dimension` `self:delegates_to:v1`), `sub` the delegate.
+///
+/// WHO SIGNS. A group, so a COUNTED row (`act=group`: count `cosigned_act`
+/// at the signer group; authorship `counted`): no `author`. Each statement is
+/// one holder's voice over the one payload, counted at the group's rule at
+/// `head`. This draft is the voice of `pen`; the others are [`further_voice`]
+/// drafts. A voice that is no holder of the group at `head` concludes
+/// nothing. It is NOT a `trust:confers` grant ([`pipeline_grant`]: that
+/// family's scope is a build pipeline's and refuses a duty) and NOT a
+/// `duty:{kind}` row (an obligation attached to a permission).
+///
+/// Members: `dimension`, `asserted_at`, `scope` (the duties, a set),
+/// `cohort_scope` (and its id member), `refs.head`, and where stated
+/// `delegation_valid_until`. No re-delegation member is written: the family
+/// states none, so the delegate holds the duty and may not pass it on.
+///
+/// WAY BACK. [`claim_withdraw`] on the conferral, counted as the conferral
+/// was.
+///
+/// # Errors
+/// [`DELEGATION_SCOPE_OUT_OF_ROLE`] for a duty outside the substrate's
+/// delegable set; `InvalidArgument` for no delegate, an empty or repeated
+/// duty set, or a term that does not end after `asserted_at`;
+/// `edition2_payload_invalid` when persist's payload check refuses it.
+pub fn duty_conferral(pen: &Pen, d: &DutyConferral<'_>) -> Result<Draft, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("duty_conferral: {m}"));
+    if d.delegate.is_empty() {
+        return Err(bad("a conferral names the key it confers on"));
+    }
+    if let Some(x) = d
+        .duties
+        .iter()
+        .find(|x| !crate::federation::admission::DELEGATED_DUTY_SCOPES.contains(x))
+    {
+        return Err(Error::InvalidArgument(format!(
+            "duty_conferral: {DELEGATION_SCOPE_OUT_OF_ROLE}: {x:?} is no delegable duty \
+             ({:?})",
+            crate::federation::admission::DELEGATED_DUTY_SCOPES
+        )));
+    }
+    if d.valid_until_ms.is_some_and(|u| u <= d.asserted_at_ms) {
+        return Err(bad("`delegation_valid_until` is after `asserted_at`"));
+    }
+    let mut m: Vec<(Value, Value)> = vec![
+        (
+            t("dimension"),
+            t(crate::federation::self_at_login::DIMENSION_DELEGATES_TO),
+        ),
+        (t("asserted_at"), Value::Uint(d.asserted_at_ms)),
+        (t("scope"), text_set("scope", d.duties)?),
+    ];
+    if let Some(u) = d.valid_until_ms {
+        m.push((t("delegation_valid_until"), Value::Uint(u)));
+    }
+    let (cohort, id) = d.at.members();
+    m.push((t("cohort_scope"), t(cohort)));
+    if let Some((member, v)) = id {
+        m.push((t(member), t(v)));
+    }
+    m.push((
+        t("refs"),
+        Refs {
+            head: Some(d.head),
+            ..Refs::default()
+        }
+        .value(),
+    ));
+    finish(
+        pen,
+        d.delegate,
+        attestation_type::DELEGATES_TO,
+        crate::federation::edition2::emit::DELEGATES_TO_FAMILY,
+        m,
+    )
+}

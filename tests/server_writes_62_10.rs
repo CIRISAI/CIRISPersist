@@ -1,0 +1,637 @@
+//! v62.10.0 — the three rows Server 0.6.10 writes, each as a producer:
+//! `ask::produce::{session_claim, device_grant, duty_conferral}`. Each row is
+//! produced, signed by its key, passed by Verify's family check, landed
+//! through the statement door and read back by the read its consumer uses; a
+//! wrong signer is refused or concludes nothing. On sqlite, and on postgres
+//! when `CIRIS_PERSIST_TEST_PG_URL` is set.
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
+
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::produce::{
+    claim_withdraw, device_grant, duty_conferral, further_voice, session_claim, BindingScope,
+    DeviceGrant, DutyConferral, Pen, SessionClaimFacts, DELEGATION_SCOPE_OUT_OF_ROLE,
+    SESSION_LEASE_MAX_MS,
+};
+use ciris_persist::ask::rows::{decode_statement, load_row, rows_about_in_family, Loaded};
+use ciris_persist::ask::withdrawals::{withdrawals_naming, withdrawn_held};
+use ciris_persist::federation::attestation_query::{AttestationQuery, FOLD_PAGE};
+use ciris_persist::federation::edition2::emit::{
+    draft_row, family_of_dimension, key_record_draft, sorted_map, Draft, DELEGATES_TO_FAMILY,
+};
+use ciris_persist::federation::edition2::ingest::StatementOutcome;
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::federation::session_claim::{
+    claim_from_envelope, resolve_claim, row_is_live, SESSION_CLAIM_DIMENSION,
+};
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ciris_verify_core::cde::{self, Value};
+use ciris_verify_core::edition2::family::{
+    select::Act, verify_row_in_family_with, FamilyVerdict, SelectContext, VendoredFamilyModel,
+};
+use ciris_verify_core::edition2::keys::KeyRecordDirectory;
+use ciris_verify_core::edition2::Digest32;
+use ed25519_dalek::SigningKey;
+use std::sync::Arc;
+
+struct Person {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+}
+
+async fn person(seed: [u8; 32], dsn: &str) -> Person {
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "server-writes").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&seed),
+        format!("server-writes-{}", hex::encode(&seed[..4])),
+        Some(Arc::new(mldsa)),
+        Some("server-writes".into()),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+    let key = composite_public_key(&signer).await.expect("key");
+    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Person {
+        engine,
+        pen: Pen { kid, iss },
+        record,
+    }
+}
+
+/// A seed no other person of any test in this binary shares.
+fn seed(tag: u8, who: u8, dsn_distinct: &[u8; 32]) -> [u8; 32] {
+    let mut s = *dsn_distinct;
+    s[0] = tag;
+    s[1] = who;
+    s
+}
+
+fn directory(people: &[&Person]) -> KeyRecordDirectory {
+    let mut kd = KeyRecordDirectory::new();
+    for p in people {
+        kd.insert(p.record.clone()).expect("record filed");
+    }
+    kd
+}
+
+fn check(statement: &[u8], kd: &KeyRecordDirectory, act: Act) -> FamilyVerdict {
+    let ctx = SelectContext {
+        act: Some(act),
+        identity: Some(vec!["user".into()]),
+        ..SelectContext::default()
+    };
+    verify_row_in_family_with(statement, kd, &VendoredFamilyModel, &ctx)
+}
+
+fn valid(what: &str, statement: &[u8], kd: &KeyRecordDirectory, act: Act) -> Digest32 {
+    match check(statement, kd, act) {
+        FamilyVerdict::Valid { row, .. } => row.row_id,
+        FamilyVerdict::Waiting(m) => panic!("{what}: Verify says Waiting on {m:?}"),
+        FamilyVerdict::Invalid(i) => panic!("{what}: Verify says Invalid: {i:?}"),
+        FamilyVerdict::FamilyInvalid(f) => panic!("{what}: Verify says FamilyInvalid: {f:?}"),
+    }
+}
+
+fn is_valid(v: &FamilyVerdict) -> bool {
+    matches!(v, FamilyVerdict::Valid { .. })
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap()
+}
+
+fn payload_of(d: &Draft) -> Value {
+    cde::decode(&d.payload).expect("payload decodes")
+}
+
+fn text(p: &Value, m: &str) -> Option<String> {
+    p.get_text(m).and_then(Value::as_text).map(str::to_owned)
+}
+
+fn row_of(statement: &[u8]) -> RowId {
+    RowId::of_statement(statement).expect("a row statement")
+}
+
+async fn land(e: &Engine, statement: &[u8]) -> StatementOutcome {
+    e.put_edition2_statement(statement, None)
+        .await
+        .expect("landed")
+}
+
+/// A statement's payload re-drafted with `author` replaced, signed-for by
+/// `pen` about `sub`: a row whose stated author is not its signer.
+fn redraft_authored(statement: &[u8], pen: &Pen, sub: &str, author: &str) -> Draft {
+    let a = decode_statement(statement).expect("decodes");
+    let Value::Map(m) = a.payload else {
+        panic!("payload is a map")
+    };
+    let m: Vec<(Value, Value)> = m
+        .into_iter()
+        .map(|(k, v)| {
+            if k.as_text() == Some("author") {
+                (k, Value::Text(author.to_owned()))
+            } else {
+                (k, v)
+            }
+        })
+        .collect();
+    draft_row(
+        &pen.kid,
+        &pen.iss,
+        sub,
+        &a.row_type,
+        &a.family,
+        &sorted_map(m),
+    )
+    .expect("redraft")
+}
+
+// ---------------------------------------------------------------- session
+
+async fn claims_of(e: &Engine, iss: &str) -> Vec<ciris_persist::federation::Attestation> {
+    let dir = e.federation_directory();
+    let mut rows = Vec::new();
+    let mut pages = AttestationQuery::to(iss, FOLD_PAGE)
+        .authored_by(iss)
+        .dimension(SESSION_CLAIM_DIMENSION)
+        .pages();
+    while let Some(page) = pages.next(dir.as_ref()).await.expect("claims read") {
+        rows.extend(page);
+    }
+    rows
+}
+
+async fn run_session(dsn: &str, sd: [u8; 32]) {
+    let p = person(seed(0x10, 1, &sd), dsn).await;
+    let other = person(seed(0x10, 2, &sd), dsn).await;
+    let e = &p.engine;
+    for r in [&p, &other] {
+        e.put_edition2_statement(&r.record, None)
+            .await
+            .expect("key record kept");
+    }
+    let kd = directory(&[&p, &other]);
+    let dir = e.federation_directory();
+    let family = family_of_dimension(SESSION_CLAIM_DIMENSION).expect("session family");
+    let claimed = now_ms() - 30_000;
+    let facts = |valid_until: u64| SessionClaimFacts {
+        community_id: "community-a",
+        session_id: "session-1",
+        claimed_at_ms: claimed,
+        valid_until_ms: valid_until,
+        at: BindingScope::SelfScope,
+        replaces: None,
+        asserted_at_ms: claimed,
+    };
+
+    // 1. A claim lands and reads back the way the handler read reads it.
+    let d = session_claim(&p.pen, &facts(claimed + 120_000)).expect("draft");
+    let pl = payload_of(&d);
+    assert!(text(&pl, "author").as_deref() == Some(p.pen.iss.as_str()));
+    assert_eq!(text(&pl, "cohort_scope").as_deref(), Some("self"));
+    let st1 = e.sign_draft(&d).await.unwrap();
+    let row1 = valid("session claim", &st1, &kd, Act::Own);
+    let out = land(e, &st1).await;
+    assert!(
+        matches!(out, StatementOutcome::Row { row_id, new: true } if row_id.0 == row1),
+        "{out:?}"
+    );
+    let a = decode_statement(&st1).unwrap();
+    assert_eq!(a.row_type, "scores");
+    assert_eq!(a.iss, p.pen.iss);
+    assert_eq!(a.sub, p.pen.iss, "a claim is about the occurrence itself");
+    let held = claims_of(e, &p.pen.iss).await;
+    assert_eq!(held.len(), 1, "one claim read back");
+    assert_eq!(held[0].attesting_key_id, p.pen.iss);
+    assert_eq!(held[0].attested_key_id, p.pen.iss);
+    let (community, session, claim) =
+        claim_from_envelope(&held[0].attestation_envelope, &p.pen.iss)
+            .expect("the handler read takes it as a claim");
+    assert_eq!(
+        (community.as_str(), session.as_str()),
+        ("community-a", "session-1")
+    );
+    assert_eq!(
+        claim.claimed_at.timestamp_millis(),
+        i64::try_from(claimed).unwrap()
+    );
+    let ttl = chrono::Duration::seconds(120);
+    assert!(row_is_live(
+        &held[0].attestation_envelope,
+        &claim,
+        chrono::Utc::now(),
+        ttl
+    ));
+    assert_eq!(
+        resolve_claim(std::slice::from_ref(&claim)).map(|c| c.occurrence_key_id),
+        Some(p.pen.iss.clone())
+    );
+    assert_eq!(
+        rows_about_in_family(dir.as_ref(), &family, &p.pen.iss)
+            .await
+            .unwrap(),
+        vec![RowId(row1)]
+    );
+
+    // 2. The producer refuses a claim the family would not take.
+    assert!(session_claim(&p.pen, &facts(claimed)).is_err(), "no lease");
+    assert!(
+        session_claim(&p.pen, &facts(claimed + SESSION_LEASE_MAX_MS + 1)).is_err(),
+        "a lease past a day"
+    );
+    session_claim(&p.pen, &facts(claimed + SESSION_LEASE_MAX_MS)).expect("exactly a day");
+    for (c, s) in [("", "s"), ("c", "")] {
+        let mut f = facts(claimed + 1);
+        f.community_id = c;
+        f.session_id = s;
+        assert!(session_claim(&p.pen, &f).is_err());
+    }
+    let mut f = facts(claimed + 1);
+    f.at = BindingScope::Community("community-b");
+    assert!(session_claim(&p.pen, &f).is_err(), "another community");
+
+    // 3. A renewal keeps `claimed_at`, extends `valid_until`, and names the
+    //    claim it replaces; only the signer's own claim can be replaced.
+    let mut f2 = facts(claimed + 240_000);
+    f2.replaces = Some(st1.as_slice());
+    let d2 = session_claim(&p.pen, &f2).expect("renewal draft");
+    let st2 = e.sign_draft(&d2).await.unwrap();
+    let row2 = valid("renewal", &st2, &kd, Act::Own);
+    land(e, &st2).await;
+    assert_ne!(row1, row2);
+    assert!(dir
+        .edition2_rows_naming(&RowId(row1), "target")
+        .await
+        .unwrap()
+        .contains(&RowId(row2)));
+    let theirs = session_claim(&other.pen, &facts(claimed + 120_000)).unwrap();
+    let theirs = other.engine.sign_draft(&theirs).await.unwrap();
+    let mut f3 = facts(claimed + 240_000);
+    f3.replaces = Some(theirs.as_slice());
+    assert!(
+        session_claim(&p.pen, &f3).is_err(),
+        "a claim replaces only its own signer's"
+    );
+
+    // 4. The way back: the occurrence withdraws its claim.
+    let w = claim_withdraw(&p.pen, &st2, None, now_ms()).expect("withdraw draft");
+    let wst = e.sign_draft(&w).await.unwrap();
+    valid("withdrawal", &wst, &kd, Act::Own);
+    land(e, &wst).await;
+    let Loaded::Row(r2) = load_row(dir.as_ref(), &RowId(row2)).await.unwrap() else {
+        panic!("the renewal is held")
+    };
+    assert_eq!(
+        withdrawals_naming(dir.as_ref(), &RowId(row2))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        matches!(withdrawn_held(dir.as_ref(), &r2).await, Ok(Ok(Some(_)))),
+        "the author's withdrawal ends the claim"
+    );
+
+    // 5. A wrong signer cannot end it: another key's withdrawal is refused or
+    //    concludes nothing.
+    let Loaded::Row(r1) = load_row(dir.as_ref(), &RowId(row1)).await.unwrap() else {
+        panic!("the first claim is held")
+    };
+    let bad = claim_withdraw(&other.pen, &st1, None, now_ms()).unwrap();
+    let bst = other.engine.sign_draft(&bad).await.unwrap();
+    match e.put_edition2_statement(&bst, None).await {
+        Err(err) => println!("a stranger's withdrawal refused at the door: {err}"),
+        Ok(o) => {
+            println!("a stranger's withdrawal held: {o:?}");
+            assert!(
+                matches!(withdrawn_held(dir.as_ref(), &r1).await, Ok(Ok(None))),
+                "a stranger's withdrawal ends nothing"
+            );
+        }
+    }
+}
+
+// ----------------------------------------------------------- device grant
+
+async fn run_device(dsn: &str, sd: [u8; 32]) {
+    let owner = person(seed(0x20, 1, &sd), dsn).await;
+    let client = person(seed(0x20, 2, &sd), dsn).await;
+    let stranger = person(seed(0x20, 3, &sd), dsn).await;
+    let e = &owner.engine;
+    for r in [&owner, &client, &stranger] {
+        e.put_edition2_statement(&r.record, None)
+            .await
+            .expect("key record kept");
+    }
+    let kd = directory(&[&owner, &client, &stranger]);
+    let dir = e.federation_directory();
+    let at = now_ms() - 1_000;
+    let until = at + 3_600_000;
+    let grant = |scope: &'static [&'static str]| DeviceGrant {
+        delegate: &client.pen.iss,
+        scope,
+        purpose: Some("read the weather"),
+        valid_from_ms: None,
+        valid_until_ms: until,
+        at: BindingScope::SelfScope,
+        head: None,
+        asserted_at_ms: at,
+    };
+
+    // 1. The producer refuses what the family would not take.
+    assert!(device_grant(&owner.pen, &grant(&[])).is_err(), "no scope");
+    let e1 = device_grant(&owner.pen, &grant(&["infra:serve"]))
+        .unwrap_err()
+        .to_string();
+    assert!(e1.contains(DELEGATION_SCOPE_OUT_OF_ROLE), "{e1}");
+    let mut g = grant(&["act_on_behalf"]);
+    g.delegate = &owner.pen.iss;
+    assert!(device_grant(&owner.pen, &g).is_err(), "self-delegation");
+    let mut g = grant(&["act_on_behalf"]);
+    g.purpose = Some("owner_binding");
+    assert!(
+        device_grant(&owner.pen, &g).is_err(),
+        "owner_binding purpose"
+    );
+    let mut g = grant(&["act_on_behalf"]);
+    g.valid_until_ms = at;
+    assert!(
+        device_grant(&owner.pen, &g).is_err(),
+        "a term that ends at once"
+    );
+
+    // 2. The grant is the owner's row; the client key voices it; it lands and
+    //    reads back as the owner's inbound edge on the client.
+    let d = device_grant(&owner.pen, &grant(&["act_on_behalf", "message_io"])).expect("draft");
+    let pl = payload_of(&d);
+    assert_eq!(text(&pl, "author").as_deref(), Some(owner.pen.iss.as_str()));
+    assert_eq!(
+        text(&pl, "delegation_purpose").as_deref(),
+        Some("read the weather")
+    );
+    assert_eq!(
+        pl.get_text("delegation_valid_until")
+            .and_then(Value::as_u64),
+        Some(until)
+    );
+    let st = e.sign_draft(&d).await.unwrap();
+    let row = valid("device grant", &st, &kd, Act::Own);
+    let out = land(e, &st).await;
+    assert!(
+        matches!(out, StatementOutcome::Row { row_id, new: true } if row_id.0 == row),
+        "{out:?}"
+    );
+    let vd: Draft = further_voice(&st, &client.pen).expect("the client's voice");
+    let voice = client.engine.sign_draft(&vd).await.unwrap();
+    assert_eq!(row_of(&voice), row_of(&st), "same payload, same row");
+    let vo = land(e, &voice).await;
+    println!("the client's voice: {vo:?}");
+
+    let a = decode_statement(&st).unwrap();
+    assert_eq!(a.row_type, "delegates_to");
+    assert_eq!(a.family, DELEGATES_TO_FAMILY);
+    assert_eq!(a.sub, client.pen.iss);
+    assert_eq!(
+        rows_about_in_family(dir.as_ref(), DELEGATES_TO_FAMILY, &client.pen.iss)
+            .await
+            .unwrap(),
+        vec![row_of(&st)]
+    );
+    let edges = dir.delegations_to(&client.pen.iss).await.unwrap();
+    assert_eq!(edges.len(), 1, "one inbound edge");
+    assert_eq!(edges[0].attesting_key_id, owner.pen.iss);
+    assert_eq!(edges[0].attested_key_id, client.pen.iss);
+    let scope: Vec<&str> = edges[0].attestation_envelope["scope"]
+        .as_array()
+        .expect("scope is a set")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        scope.contains(&"act_on_behalf") && scope.contains(&"message_io"),
+        "{scope:?}"
+    );
+    assert!(edges[0].attestation_envelope["delegation_valid_until"]
+        .as_str()
+        .is_some_and(|s| s.parse::<chrono::DateTime<chrono::Utc>>().is_ok()));
+    assert_eq!(
+        edges[0].attestation_envelope["delegation_purpose"],
+        "read the weather"
+    );
+
+    // 3. A wrong signer: a row stating the owner as its author, signed by a
+    //    stranger, is no grant; and a stranger's withdrawal ends nothing.
+    let forged = redraft_authored(&st, &stranger.pen, &client.pen.iss, &owner.pen.iss);
+    let forged = stranger.engine.sign_draft(&forged).await.unwrap();
+    let verdict = check(&forged, &kd, Act::Own);
+    let door = e.put_edition2_statement(&forged, None).await;
+    assert!(
+        !is_valid(&verdict) || door.is_err(),
+        "a row authored as the owner but signed by a stranger is refused: {verdict:?} / {door:?}"
+    );
+    let Loaded::Row(held) = load_row(dir.as_ref(), &row_of(&st)).await.unwrap() else {
+        panic!("the grant is held")
+    };
+    let bad = claim_withdraw(&stranger.pen, &st, None, now_ms()).unwrap();
+    let bad = stranger.engine.sign_draft(&bad).await.unwrap();
+    if e.put_edition2_statement(&bad, None).await.is_ok() {
+        assert!(
+            matches!(withdrawn_held(dir.as_ref(), &held).await, Ok(Ok(None))),
+            "a stranger's withdrawal ends nothing"
+        );
+    }
+
+    // 4. The way back: the owner revokes. The grant is withdrawn.
+    let w = claim_withdraw(&owner.pen, &st, None, now_ms()).unwrap();
+    let w = e.sign_draft(&w).await.unwrap();
+    valid("revocation", &w, &kd, Act::Own);
+    land(e, &w).await;
+    assert!(
+        matches!(withdrawn_held(dir.as_ref(), &held).await, Ok(Ok(Some(_)))),
+        "the owner's withdrawal ends the grant"
+    );
+}
+
+// ----------------------------------------------------------- duty conferral
+
+async fn run_duty(dsn: &str, sd: [u8; 32]) {
+    let holder = person(seed(0x30, 1, &sd), dsn).await;
+    let delegate = person(seed(0x30, 2, &sd), dsn).await;
+    let e = &holder.engine;
+    for r in [&holder, &delegate] {
+        e.put_edition2_statement(&r.record, None)
+            .await
+            .expect("key record kept");
+    }
+    let kd = directory(&[&holder, &delegate]);
+    let dir = e.federation_directory();
+    let head: Digest32 = [0x77; 32];
+    let at = now_ms() - 1_000;
+    let conf = |duties: &'static [&'static str]| DutyConferral {
+        delegate: &delegate.pen.iss,
+        duties,
+        valid_until_ms: Some(at + 86_400_000),
+        at: BindingScope::Federation,
+        head: &head,
+        asserted_at_ms: at,
+    };
+
+    // 1. A duty outside the delegable set is refused (a build pipeline's scope
+    //    is no duty).
+    let e1 = duty_conferral(&holder.pen, &conf(&["infra:attest"]))
+        .unwrap_err()
+        .to_string();
+    assert!(e1.contains(DELEGATION_SCOPE_OUT_OF_ROLE), "{e1}");
+    assert!(duty_conferral(&holder.pen, &conf(&[])).is_err(), "no duty");
+    assert!(
+        duty_conferral(&holder.pen, &conf(&["slash", "slash"])).is_err(),
+        "a repeated duty"
+    );
+
+    // 2. The conferral is a counted row: no author, the head named, the duties
+    //    a set; Verify takes it as a group's act.
+    let d = duty_conferral(&holder.pen, &conf(&["slash", "moderate"])).expect("draft");
+    let pl = payload_of(&d);
+    assert!(
+        pl.get_text("author").is_none(),
+        "a counted row has no author"
+    );
+    assert_eq!(text(&pl, "cohort_scope").as_deref(), Some("federation"));
+    assert!(
+        pl.get_text("refs").is_some(),
+        "it names the head it is counted at"
+    );
+    let st = holder.engine.sign_draft(&d).await.unwrap();
+    let row = valid("duty conferral", &st, &kd, Act::Group);
+    let a = decode_statement(&st).unwrap();
+    assert_eq!(a.row_type, "delegates_to");
+    assert_eq!(a.family, DELEGATES_TO_FAMILY);
+    assert_eq!(a.sub, delegate.pen.iss);
+
+    // 3. The door takes it and it reads back as a row about the delegate. It
+    //    concludes nothing until the group's count says so: a voice of no
+    //    holder is held, never counted.
+    let out = land(e, &st).await;
+    println!("the conferral at the door: {out:?}");
+    assert_eq!(
+        rows_about_in_family(dir.as_ref(), DELEGATES_TO_FAMILY, &delegate.pen.iss)
+            .await
+            .unwrap(),
+        vec![RowId(row)]
+    );
+    let edges = dir.delegations_to(&delegate.pen.iss).await.unwrap();
+    println!("inbound edges read: {}", edges.len());
+    for ed in &edges {
+        let scope: Vec<&str> = ed.attestation_envelope["scope"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        assert!(
+            scope.contains(&"slash") && scope.contains(&"moderate"),
+            "{scope:?}"
+        );
+    }
+
+    // 4. A further holder's voice is the same row.
+    let vd = further_voice(&st, &delegate.pen).expect("voice draft");
+    let voice = delegate.engine.sign_draft(&vd).await.unwrap();
+    assert_eq!(row_of(&voice).0, row, "same payload, same row");
+
+    // 5. A wrong signer: the same members stated as an AUTHORED row (the
+    //    delegate conferring on itself) is not the group's act.
+    let authored = {
+        let Value::Map(mut m) = pl.clone() else {
+            panic!("payload is a map")
+        };
+        m.push((
+            Value::Text("author".into()),
+            Value::Text(delegate.pen.iss.clone()),
+        ));
+        draft_row(
+            &delegate.pen.kid,
+            &delegate.pen.iss,
+            &delegate.pen.iss,
+            "delegates_to",
+            DELEGATES_TO_FAMILY,
+            &sorted_map(m),
+        )
+        .expect("redraft")
+    };
+    let authored = delegate.engine.sign_draft(&authored).await.unwrap();
+    let v = check(&authored, &kd, Act::Group);
+    println!("a self-conferral as a group act: {v:?}");
+    assert!(
+        !is_valid(&v),
+        "a key conferring a duty on itself is no group's act"
+    );
+
+    // 6. The way back: a withdrawal of the conferral names it.
+    let w = claim_withdraw(&holder.pen, &st, Some(&head), now_ms()).unwrap();
+    let w = holder.engine.sign_draft(&w).await.unwrap();
+    let wd = decode_statement(&w).unwrap();
+    assert_eq!(wd.row_type, "withdraws");
+    assert_eq!(wd.family, DELEGATES_TO_FAMILY);
+}
+
+// ------------------------------------------------------------------- lanes
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_session_claim_lands_renews_and_ends() {
+    run_session("sqlite::memory:", [0x5A; 32]).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_device_grant_lands_reads_back_and_is_revoked() {
+    run_device("sqlite::memory:", [0x5B; 32]).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_duty_conferral_is_a_counted_row_the_door_holds() {
+    run_duty("sqlite::memory:", [0x5C; 32]).await;
+}
+
+#[cfg(feature = "postgres")]
+async fn on_pg<F, Fut>(f: F)
+where
+    F: FnOnce(String, [u8; 32]) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(&uuid::Uuid::new_v4().as_bytes().repeat(2));
+    f(dsn, seed).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_session_claim_lands_renews_and_ends() {
+    on_pg(|dsn, s| async move { run_session(&dsn, s).await }).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_device_grant_lands_reads_back_and_is_revoked() {
+    on_pg(|dsn, s| async move { run_device(&dsn, s).await }).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_duty_conferral_is_a_counted_row_the_door_holds() {
+    on_pg(|dsn, s| async move { run_duty(&dsn, s).await }).await;
+}
