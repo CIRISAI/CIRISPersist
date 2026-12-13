@@ -595,6 +595,26 @@ fn check_skew(statement: &[u8], now_ms: u64) -> Result<(), Error> {
     Ok(())
 }
 
+/// The context Verify's family check reads a statement under, at the door
+/// and at the read proof alike: [`door_context`] with `act` from the author
+/// column (as `door::door_context`).
+async fn family_context<D>(dir: &D, statement: &[u8]) -> Result<SelectContext, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut ctx = door_context(dir, statement).await?;
+    if ctx.act.is_none() {
+        ctx.act = statement_parts(statement).map(|(_, p)| {
+            if p.get_text("author").is_some() {
+                Act::Own
+            } else {
+                Act::Group
+            }
+        });
+    }
+    Ok(ctx)
+}
+
 /// The whole door; `store` false is the read-only form ([`recheck`], the
 /// identity scan): it writes nothing and reports `new: false`.
 async fn judge<D>(
@@ -657,17 +677,7 @@ where
     let gathered = gather_keys(dir, statement, None).await?;
     let truncated = gathered.truncated;
 
-    let mut ctx = door_context(dir, statement).await?;
-    // As `door::door_context`: `act` from the author column.
-    if ctx.act.is_none() {
-        ctx.act = statement_parts(statement).map(|(_, p)| {
-            if p.get_text("author").is_some() {
-                Act::Own
-            } else {
-                Act::Group
-            }
-        });
-    }
+    let ctx = family_context(dir, statement).await?;
 
     // Verify WITHOUT occurrences first; ask the trait only when that did not
     // read Valid (an occurrence only ever makes a key belong, so a Valid
@@ -943,6 +953,28 @@ where
     let keys = gathered.directory(&every);
     let plain = verify_row_statement(statement, &keys);
     if matches!(plain, Verdict::Valid(_)) {
+        // A voice proven late is read under the family checks the door ran
+        // (or would have run) at arrival: one that fails them is no voice.
+        let ctx = family_context(dir, statement).await?;
+        if let FamilyVerdict::FamilyInvalid(f) = verify_row_in_family_with(
+            statement,
+            &gathered.directory(&every),
+            &VendoredFamilyModel,
+            &ctx,
+        ) {
+            // An undetermined authorship is not a refusal here, and the door
+            // does not count it as one: it holds the row. The read proof
+            // still reads such a voice Proven, by design. A counted floor
+            // family's group and seats are a count over other rows, judged
+            // downstream (N4), so the door leaves them unread and answers
+            // undetermined for good. A gap cell is undetermined by the text.
+            // The occurrence families decide from the signer's own key
+            // record, which the plain proof above already needs, so nothing
+            // reaches this arm with that record missing today.
+            if !matches!(f, FamilyFault::AuthorshipUndetermined) {
+                return Ok(VoiceReading::Invalid(fault_label(&f).to_owned()));
+            }
+        }
         return Ok(VoiceReading::Proven);
     }
     // A key's own record, read as Verify reads it (its `own_records`): the
