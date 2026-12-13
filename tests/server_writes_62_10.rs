@@ -14,9 +14,9 @@ use ciris_persist::ask::in_force::{
     device_grants_to, duty_conferrals_to, handler_for, is_strict_majority, session_holder,
 };
 use ciris_persist::ask::produce::{
-    claim_withdraw, device_grant, duty_conferral, found_room, further_voice, session_claim,
-    BindingScope, DeviceGrant, DutyConferral, Founder, Founding, GroupKind, Pen, RoomVoice,
-    SessionClaimFacts, DELEGATION_SCOPE_OUT_OF_ROLE, SESSION_LEASE_MAX_MS,
+    claim_withdraw, counted_withdraw, device_grant, duty_conferral, found_room, further_voice,
+    session_claim, BindingScope, DeviceGrant, DutyConferral, Founder, Founding, GroupKind, Pen,
+    RoomVoice, SessionClaimFacts, DELEGATION_SCOPE_OUT_OF_ROLE, SESSION_LEASE_MAX_MS,
 };
 use ciris_persist::ask::rows::{decode_statement, load_row, rows_about_in_family, Loaded};
 use ciris_persist::ask::withdrawals::{withdrawals_naming, withdrawn_held};
@@ -192,6 +192,31 @@ fn redraft_authored(statement: &[u8], pen: &Pen, sub: &str, author: &str) -> Dra
             }
         })
         .collect();
+    draft_row(
+        &pen.kid,
+        &pen.iss,
+        sub,
+        &a.row_type,
+        &a.family,
+        &sorted_map(m),
+    )
+    .expect("redraft")
+}
+
+/// A statement's payload re-drafted with the members of `set` replaced,
+/// signed-for by `pen` about `sub`.
+fn redraft_with(statement: &[u8], pen: &Pen, sub: &str, set: &[(&str, Value)]) -> Draft {
+    let a = decode_statement(statement).expect("decodes");
+    let Value::Map(m) = a.payload else {
+        panic!("payload is a map")
+    };
+    let mut m: Vec<(Value, Value)> = m
+        .into_iter()
+        .filter(|(k, _)| !set.iter().any(|(n, _)| k.as_text() == Some(*n)))
+        .collect();
+    for (n, v) in set {
+        m.push((Value::Text((*n).to_owned()), v.clone()));
+    }
     draft_row(
         &pen.kid,
         &pen.iss,
@@ -471,6 +496,69 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
             );
         }
     }
+
+    // 7. Competing occurrences: two occurrences claim one session; the
+    //    EARLIEST `claimed_at` holds it, whichever was written first.
+    let now = now_ms();
+    let mut late = facts(now + 3_600_000);
+    late.session_id = "session-2";
+    late.claimed_at_ms = now - 1_000;
+    late.asserted_at_ms = now - 1_000;
+    let late_st = e
+        .sign_draft(&session_claim(&p.pen, &late).unwrap())
+        .await
+        .unwrap();
+    valid("late claim", &late_st, &kd, Act::Own);
+    land(e, &late_st).await;
+    let mut early = facts(now + 3_600_000);
+    early.session_id = "session-2";
+    early.claimed_at_ms = now - 9_000;
+    early.asserted_at_ms = now - 9_000;
+    let early_st = other
+        .engine
+        .sign_draft(&session_claim(&other.pen, &early).unwrap())
+        .await
+        .unwrap();
+    valid("early claim", &early_st, &kd, Act::Own);
+    land(e, &early_st).await;
+    let both = [p.pen.iss.as_str(), other.pen.iss.as_str()];
+    let won = session_holder(dir.as_ref(), &both, &room, "session-2", now)
+        .await
+        .unwrap();
+    must_eq!(
+        won.map(|c| c.occurrence_key_id),
+        Some(other.pen.iss.clone()),
+        "the earliest claim holds the session"
+    );
+
+    // 8. A lease read in MILLISECONDS: a claim stated a few hundred ms past a
+    //    day is no claim (the producer refuses it; plant it as a row).
+    let lawful = now - 1_000;
+    let early_start = now - 50_000;
+    let long = redraft_with(
+        &late_st,
+        &p.pen,
+        &p.pen.iss,
+        &[
+            ("claimed_at", Value::Uint(early_start)),
+            (
+                "valid_until",
+                Value::Uint(early_start + SESSION_LEASE_MAX_MS + 500),
+            ),
+        ],
+    );
+    let long = p.engine.sign_draft(&long).await.unwrap();
+    let planted = e.put_edition2_statement(&long, None).await;
+    println!("an over-long lease at the door: {planted:?}");
+    let only_p = [p.pen.iss.as_str()];
+    let held_p = session_holder(dir.as_ref(), &only_p, &room, "session-2", now)
+        .await
+        .unwrap();
+    must_eq!(
+        held_p.map(|c| c.claimed_at.timestamp_millis()),
+        Some(i64::try_from(lawful).unwrap()),
+        "p holds session-2 by its lawful claim; the over-long one adds nothing"
+    );
 }
 
 // ----------------------------------------------------------- device grant
@@ -547,10 +635,9 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
     let before = device_grants_to(dir.as_ref(), &client.pen.iss, now)
         .await
         .unwrap();
-    must_eq!(before.len(), 1, "the grant is in force at once");
     must!(
-        !before[0].voiced_by_client,
-        "the client has not voiced it yet"
+        before.is_empty(),
+        "a scoped grant the client has not voiced is not in force"
     );
     let vd: Draft = further_voice(&st, &client.pen).expect("the client's voice");
     let voice = client.engine.sign_draft(&vd).await.unwrap();
@@ -608,7 +695,6 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
     must_eq!(live[0].owner, owner.pen.iss);
     must_eq!(live[0].purpose.as_deref(), Some("read the weather"));
     must_eq!(live[0].valid_until_ms, Some(until));
-    must!(live[0].voiced_by_client, "the client's voice is on the row");
     must!(
         device_grants_to(dir.as_ref(), &client.pen.iss, until)
             .await
@@ -676,6 +762,75 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
             .unwrap()
             .is_empty(),
         "a withdrawn grant is no longer in force"
+    );
+
+    // 5. The client may withdraw the grant it holds: its statement is the
+    //    subject's (`subject_key_ids`), not only the `sub`.
+    let mut g2 = grant(&["message_io"]);
+    g2.asserted_at_ms = at + 10;
+    let st2 = e
+        .sign_draft(&device_grant(&owner.pen, &g2).unwrap())
+        .await
+        .unwrap();
+    valid("second grant", &st2, &kd, Act::Own);
+    land(e, &st2).await;
+    let v2 = client
+        .engine
+        .sign_draft(&further_voice(&st2, &client.pen).unwrap())
+        .await
+        .unwrap();
+    land(e, &v2).await;
+    must_eq!(
+        device_grants_to(dir.as_ref(), &client.pen.iss, now_ms())
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the second grant is in force"
+    );
+    let cw = claim_withdraw(&client.pen, &st2, None, now_ms()).unwrap();
+    let cw = client.engine.sign_draft(&cw).await.unwrap();
+    valid("client withdrawal", &cw, &kd, Act::Own);
+    land(e, &cw).await;
+    must!(
+        device_grants_to(dir.as_ref(), &client.pen.iss, now_ms())
+            .await
+            .unwrap()
+            .is_empty(),
+        "the client's own withdrawal ends the grant"
+    );
+
+    // 6. `delegation_valid_from` in the future: voiced by both, not yet in
+    //    force; in force inside its term.
+    let mut g3 = grant(&["act_on_behalf"]);
+    g3.asserted_at_ms = at + 20;
+    g3.valid_from_ms = Some(at + 1_800_000);
+    let st3 = e
+        .sign_draft(&device_grant(&owner.pen, &g3).unwrap())
+        .await
+        .unwrap();
+    valid("future grant", &st3, &kd, Act::Own);
+    land(e, &st3).await;
+    let v3 = client
+        .engine
+        .sign_draft(&further_voice(&st3, &client.pen).unwrap())
+        .await
+        .unwrap();
+    land(e, &v3).await;
+    must!(
+        device_grants_to(dir.as_ref(), &client.pen.iss, now_ms())
+            .await
+            .unwrap()
+            .is_empty(),
+        "a grant whose start is ahead is not in force"
+    );
+    must_eq!(
+        device_grants_to(dir.as_ref(), &client.pen.iss, at + 1_800_000)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "and is in force from its start"
     );
 }
 
@@ -825,6 +980,79 @@ async fn run_duty(dsn: &str, sd: [u8; 32]) {
     let wd = decode_statement(&w).unwrap();
     must_eq!(wd.row_type, "withdraws");
     must_eq!(wd.family, DELEGATES_TO_FAMILY);
+    must!(
+        text(
+            &payload_of(&claim_withdraw(&holder.pen, &st, None, now_ms()).unwrap()),
+            "author"
+        )
+        .is_some(),
+        "claim_withdraw is authored"
+    );
+
+    // 6b. The counted way back: a withdrawal with no author, landed through
+    //     the door; it names the conferral.
+    let cw = counted_withdraw(&holder.pen, &st, Some(&head), now_ms()).unwrap();
+    must!(
+        payload_of(&cw).get_text("author").is_none(),
+        "a counted withdrawal has no author"
+    );
+    must_eq!(
+        text(&payload_of(&cw), "cohort_scope").as_deref(),
+        Some("federation")
+    );
+    let cw = holder.engine.sign_draft(&cw).await.unwrap();
+    let cwo = e.put_edition2_statement(&cw, None).await;
+    must!(cwo.is_ok(), "the door takes a counted withdrawal: {cwo:?}");
+    must!(
+        dir.edition2_rows_naming(&RowId(row), "target")
+            .await
+            .unwrap()
+            .contains(&row_of(&cw)),
+        "the withdrawal is held and names the conferral"
+    );
+
+    // 7. A withdrawal states the placement of its target and no id member the
+    //    placement does not ask for.
+    let placed = |cohort: &str, member: &str| {
+        let m = vec![
+            (
+                Value::Text("cohort_scope".into()),
+                Value::Text(cohort.into()),
+            ),
+            (Value::Text(member.into()), Value::Text("an-id".into())),
+            (Value::Text("asserted_at".into()), Value::Uint(at)),
+        ];
+        draft_row(
+            &holder.pen.kid,
+            &holder.pen.iss,
+            &holder.pen.iss,
+            "delegates_to",
+            DELEGATES_TO_FAMILY,
+            &sorted_map(m),
+        )
+    };
+    for (cohort, member, kept, dropped) in [
+        ("family", "family_id", "family_id", "community_id"),
+        ("community", "community_id", "community_id", "family_id"),
+        ("self", "community_id", "", "community_id"),
+        ("self", "family_id", "", "family_id"),
+    ] {
+        let Ok(d) = placed(cohort, member) else {
+            println!("target at {cohort} not draftable");
+            continue;
+        };
+        let target = holder.engine.sign_draft(&d).await.unwrap();
+        let w = payload_of(&claim_withdraw(&holder.pen, &target, None, now_ms()).unwrap());
+        must_eq!(text(&w, "cohort_scope").as_deref(), Some(cohort));
+        must!(
+            kept.is_empty() || text(&w, kept).as_deref() == Some("an-id"),
+            "{cohort}: {kept} is copied"
+        );
+        must!(
+            text(&w, dropped).is_none(),
+            "{cohort}: {dropped} is not copied"
+        );
+    }
 }
 
 // ------------------------------------------------------------------- lanes

@@ -9,21 +9,29 @@
 //! signer replaced (a `supersedes` naming it) and what a withdrawal ended
 //! (`withdrawals::withdrawn_held`, the one withdrawn filter), and keeps the
 //! window the row states, judged at the caller's instant. The caller's
-//! instant is an argument: no read takes the clock.
+//! instant is an argument: no read takes the clock itself (the withdrawal
+//! reading, `withdrawals::withdrawn_held`, reads it for the door's recheck of
+//! a withdrawal's key).
+//!
+//! A row is read only from its PROVEN statements: `rows::load_row` presents a
+//! row from the statements whose signer is proven a key of its `iss` and
+//! leaves the rest out (`Loaded::Unproven`), so `author`, `sub` and a voice's
+//! `iss` read here are a verified voice's, never a claim by whoever wrote the
+//! bytes.
 //!
 //! [`produce::session_claim`]: crate::ask::produce::session_claim
 //! [`produce::device_grant`]: crate::ask::produce::device_grant
 //! [`produce::duty_conferral`]: crate::ask::produce::duty_conferral
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ciris_verify_core::cde::Value;
 
 use super::root::{in_force, ReaderAcks, RootError};
 use super::rows::{self, RowSet};
 use super::seats::{self, AskError};
-use super::withdrawals::withdrawn_held;
-use crate::federation::admission::SESSION_LEASE_MAX_SECS;
+use super::withdrawals::{withdrawals_naming, withdrawn_held};
+use crate::federation::admission::{DELEGATED_DUTY_SCOPES, SESSION_LEASE_MAX_SECS};
 use crate::federation::edition2::emit::{family_of_dimension, DELEGATES_TO_FAMILY};
 use crate::federation::edition2::names::RowId;
 use crate::federation::session_claim::{resolve_claim, SessionClaim, SESSION_CLAIM_DIMENSION};
@@ -57,12 +65,14 @@ fn replaced_by(rows: &RowSet, by: &str) -> BTreeSet<RowId> {
         .collect()
 }
 
-/// Is the held row ended by a withdrawal the crate counts?
+/// Is the held row out of force for a withdrawal? A withdrawal the crate
+/// counts ends it; a withdrawal the crate still WAITS on (`Err(Wait)`) reads
+/// as ended too: a row is in force only where nothing leaves it open.
 async fn ended<D>(dir: &D, r: &PRow) -> Result<bool, rows::Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(matches!(withdrawn_held(dir, r).await?, Ok(Some(_))))
+    Ok(!matches!(withdrawn_held(dir, r).await?, Ok(None)))
 }
 
 fn ms_instant(ms: u64) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -120,7 +130,10 @@ where
                 continue;
             };
             let lease_ok = until > claimed
-                && (until - claimed) / 1000 <= u64::try_from(SESSION_LEASE_MAX_SECS).unwrap_or(0);
+                && (until - claimed)
+                    <= u64::try_from(SESSION_LEASE_MAX_SECS)
+                        .unwrap_or(0)
+                        .saturating_mul(1000);
             if !lease_ok || now_ms >= until || ended(dir, r).await? {
                 continue;
             }
@@ -178,9 +191,18 @@ pub struct GrantInForce {
     pub valid_from_ms: u64,
     /// The term's end, ms, where stated.
     pub valid_until_ms: Option<u64>,
-    /// Whether the client key has voiced the row (a statement over the same
-    /// payload with its own `iss`): the family's `delegate` second signer.
-    pub voiced_by_client: bool,
+}
+
+/// Did a later row of the SAME attester replace `r` (`supersedes` naming it,
+/// authored by `r`'s author)?
+fn superseded_authored(set: &RowSet, r: &PRow) -> bool {
+    r.author.is_some()
+        && set.rows.values().any(|s| {
+            s.row_type == attestation_type::SUPERSEDES
+                && s.author == r.author
+                && s.sub == r.sub
+                && target_of(s) == Some(r.id)
+        })
 }
 
 fn scope_of(r: &PRow) -> Vec<String> {
@@ -198,11 +220,15 @@ fn scope_of(r: &PRow) -> Vec<String> {
 
 /// **THE DEVICE GRANTS IN FORCE TO A CLIENT KEY** at `now_ms`: the authored
 /// `delegates_to` rows about `client` (an owner's grant; a counted row is a
-/// duty conferral, [`duty_conferrals_to`]), none withdrawn, whose stated term
-/// holds (`valid_from <= now < valid_until`). An owner binding (purpose
+/// duty conferral, [`duty_conferrals_to`]), voiced by the OWNER and by the
+/// CLIENT key itself (a scoped grant seats only with the delegate's own
+/// statement, CC 2.6.1.9, CC 2.7.5), not replaced by a later row of the
+/// owner (`supersedes`), none withdrawn, whose stated term holds
+/// (`valid_from <= now < valid_until`). An owner binding (purpose
 /// `owner_binding`) and an `infra:*` scope are no device grant and are left
-/// out. Whether the client key has voiced a grant is stated on it
-/// ([`GrantInForce::voiced_by_client`]), not decided here.
+/// out. The delegate's `membership:acceptance` is the family's other way to
+/// seat a scoped delegation; no device client answers one, so this read asks
+/// for the client's statement only.
 ///
 /// # Errors
 /// [`AskError`] for a failed read.
@@ -235,7 +261,14 @@ where
         let from = uint(r, "delegation_valid_from")
             .unwrap_or(u64::try_from(r.asserted_at_ms).unwrap_or(0));
         let until = uint(r, "delegation_valid_until");
-        if now_ms < from || until.is_some_and(|u| now_ms >= u) || ended(dir, r).await? {
+        let voiced_by = |who: &str| r.voices.iter().any(|v| v.iss == who);
+        if !voiced_by(client)
+            || !voiced_by(&owner)
+            || superseded_authored(&set, r)
+            || now_ms < from
+            || until.is_some_and(|u| now_ms >= u)
+            || ended(dir, r).await?
+        {
             continue;
         }
         out.push(GrantInForce {
@@ -245,7 +278,6 @@ where
             purpose,
             valid_from_ms: from,
             valid_until_ms: until,
-            voiced_by_client: r.voices.iter().any(|v| v.iss == client),
         });
     }
     Ok(out)
@@ -262,9 +294,10 @@ pub struct DutyInForce {
     pub duties: Vec<String>,
     /// The term's end, ms, where stated.
     pub valid_until_ms: Option<u64>,
-    /// The accord holders in force whose voice is on the row.
+    /// The accord holders (at the head the row names) whose voice is on the
+    /// row.
     pub holders_voiced: usize,
-    /// The accord holders in force.
+    /// The accord holders at that head.
     pub holders: usize,
 }
 
@@ -274,13 +307,46 @@ pub fn is_strict_majority(voiced: usize, holders: usize) -> bool {
     holders > 0 && voiced * 2 > holders
 }
 
+/// The distinct holders among `r`'s proven voices, not counting `except`.
+fn holders_voicing(r: &PRow, holders: &BTreeSet<String>, except: &str) -> usize {
+    r.voices
+        .iter()
+        .map(|v| v.iss.as_str())
+        .filter(|i| *i != except && holders.contains(*i))
+        .collect::<BTreeSet<&str>>()
+        .len()
+}
+
+/// The accord holders at the bundle `head`, read as a node anchored at it,
+/// when `head` is that reading's bundle.
+async fn holders_at<D>(dir: &D, head: &RowId) -> Result<Option<BTreeSet<String>>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let reader = ReaderAcks {
+        anchor: Some(*head),
+        thumbs: None,
+        acks: Vec::new(),
+        after: None,
+    };
+    let at = in_force(dir, Some(&reader), None).await?;
+    Ok((at.bundle == Some(*head)).then_some(at.holders))
+}
+
 /// **THE DUTY CONFERRALS IN FORCE FOR A KEY** at `now_ms`: the counted
-/// `delegates_to` rows about `key` (no author) placed at `federation`, naming
-/// in `refs.head` a bundle of the accord in force for `reader`, voiced by a
-/// strict majority of that accord's holders in force (distinct holders; a
-/// voice of a key that is no holder counts for nothing), none withdrawn,
-/// inside the stated term. A conferral placed at a room is counted at that
-/// room's roster, which this read does not do: it is not listed.
+/// `delegates_to` rows about `key` (no author; family `self:delegates_to`,
+/// `sub` the key) placed at `federation`, stating duties that are each one of
+/// `DELEGATED_DUTY_SCOPES`, naming in `refs.head` a bundle of the accord in
+/// force for `reader`, voiced by a strict majority of the holders AT THAT
+/// BUNDLE (CC 2.4.1.1 counts at the head the row names; distinct holders; a
+/// voice of a key that is no holder counts for nothing) and by the key itself
+/// (a duty seats only with the delegate's own statement, CC 2.7.5), not
+/// replaced by a counted `supersedes` of the same count, inside the stated
+/// term. A conferral is ended by a counted withdrawal: a strict majority of
+/// the holders OTHER than the key voice a `withdraws` naming it (CC 2.7.5);
+/// one holder's, or a non-holder's, ends nothing. A conferral placed at a
+/// room is counted at that room's roster, which this read does not do: it is
+/// not listed.
 ///
 /// # Errors
 /// [`RootError`] for a failed read or an accord that cannot be read.
@@ -297,54 +363,94 @@ where
     let ids = rows::rows_about_in_family(dir, DELEGATES_TO_FAMILY, key)
         .await
         .map_err(gather)?;
-    let counted: Vec<RowId> = {
-        let set = RowSet::gather(dir, &ids).await.map_err(gather)?;
-        set.rows
-            .values()
-            .filter(|r| r.author.is_none() && r.row_type == attestation_type::DELEGATES_TO)
-            .map(|r| r.id)
-            .collect()
-    };
+    let set = RowSet::gather(dir, &ids).await.map_err(gather)?;
+    let counted: Vec<&PRow> = set
+        .rows
+        .values()
+        .filter(|r| {
+            r.author.is_none()
+                && r.row_type == attestation_type::DELEGATES_TO
+                && r.family == DELEGATES_TO_FAMILY
+                && r.sub == key
+                && text(r, "cohort_scope").as_deref() == Some("federation")
+        })
+        .collect();
     if counted.is_empty() {
         return Ok(Vec::new());
     }
     let accord = in_force(dir, reader, None).await?;
-    let set = RowSet::gather(dir, &counted).await.map_err(gather)?;
+    let mut at_head: BTreeMap<RowId, Option<BTreeSet<String>>> = BTreeMap::new();
     let mut out = Vec::new();
-    for r in set.rows.values() {
-        let at_federation = text(r, "cohort_scope").as_deref() == Some("federation");
-        let head_ok = r
-            .refs
-            .iter()
-            .any(|n| n.role == "head" && accord.heads.contains(&n.row));
+    for r in counted {
+        let Some(head) = r.refs.iter().find(|n| n.role == "head").map(|n| n.row) else {
+            continue;
+        };
+        if !accord.heads.contains(&head) {
+            continue;
+        }
+        if let std::collections::btree_map::Entry::Vacant(v) = at_head.entry(head) {
+            v.insert(holders_at(dir, &head).await?);
+        }
+        let Some(Some(holders)) = at_head.get(&head) else {
+            continue;
+        };
         let scope = scope_of(r);
         let until = uint(r, "delegation_valid_until");
-        if !at_federation
-            || !head_ok
-            || scope.is_empty()
+        if scope.is_empty()
+            || !scope
+                .iter()
+                .all(|d| DELEGATED_DUTY_SCOPES.contains(&d.as_str()))
             || until.is_some_and(|u| now_ms >= u)
             || uint(r, "delegation_valid_from").is_some_and(|f| now_ms < f)
+            || !r.voices.iter().any(|v| v.iss == key)
         {
             continue;
         }
-        let voiced: BTreeSet<&str> = r
-            .voices
-            .iter()
-            .map(|v| v.iss.as_str())
-            .filter(|i| accord.holders.contains(*i))
-            .collect();
-        if !is_strict_majority(voiced.len(), accord.holders.len())
-            || ended(dir, r).await.map_err(gather)?
-        {
+        let voiced = holders_voicing(r, holders, "");
+        if !is_strict_majority(voiced, holders.len()) {
+            continue;
+        }
+        // A counted `supersedes` of the same count replaces it.
+        let replaced = set.rows.values().any(|s| {
+            s.row_type == attestation_type::SUPERSEDES
+                && s.author.is_none()
+                && s.sub == key
+                && target_of(s) == Some(r.id)
+                && is_strict_majority(holders_voicing(s, holders, ""), holders.len())
+        });
+        if replaced || duty_ended(dir, r, holders, key).await.map_err(gather)? {
             continue;
         }
         out.push(DutyInForce {
             row: r.id,
             duties: scope,
             valid_until_ms: until,
-            holders_voiced: voiced.len(),
-            holders: accord.holders.len(),
+            holders_voiced: voiced,
+            holders: holders.len(),
         });
     }
     Ok(out)
+}
+
+/// Is the counted conferral `r` ended: a held withdrawal naming it that a
+/// strict majority of the holders other than `key` voice.
+async fn duty_ended<D>(
+    dir: &D,
+    r: &PRow,
+    holders: &BTreeSet<String>,
+    key: &str,
+) -> Result<bool, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let others = holders.iter().filter(|h| h.as_str() != key).count();
+    for w in withdrawals_naming(dir, &r.id).await? {
+        if w.sub == r.sub
+            && w.family == r.family
+            && is_strict_majority(holders_voicing(&w, holders, key), others)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

@@ -1459,7 +1459,19 @@ fn retract(pen: &Pen, row_type: &str, r: &Retraction<'_>) -> Result<Draft, Error
         (t("author"), t(&pen.iss)),
         (t("asserted_at"), Value::Uint(r.asserted_at_ms)),
     ];
-    for member in ["cohort_scope", "community_id", "family_id"] {
+    // The placement is copied whole and no wider: an id member is stated only
+    // at the scope that asks for it (`community_id` at a community or an
+    // affiliations placement, `family_id` at a family one).
+    let scope = target.text("cohort_scope");
+    if let Some(v) = &scope {
+        m.push((t("cohort_scope"), t(v)));
+    }
+    let id_member = match scope.as_deref() {
+        Some("community" | "affiliations") => Some("community_id"),
+        Some("family") => Some("family_id"),
+        _ => None,
+    };
+    if let Some(member) = id_member {
         if let Some(v) = target.text(member) {
             m.push((t(member), t(&v)));
         }
@@ -4333,12 +4345,52 @@ pub fn claim_withdraw(
     head: Option<&Digest32>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
+    withdraw_of(pen, target_statement, head, asserted_at_ms, true)
+}
+
+/// **WITHDRAW A COUNTED ROW** (v62.10.0; CC 2.7.5): [`claim_withdraw`] with
+/// no `author`, the voice of one holder of a group's counted withdrawal. A
+/// duty conferral is counted, so its way back is counted: each holder's
+/// statement over this one payload ([`further_voice`] for the others) is a
+/// voice, and the conferral ends when a strict majority of the holders other
+/// than its delegate have voiced it. One holder's alone ends nothing.
+///
+/// # Errors
+/// As [`claim_withdraw`].
+pub fn counted_withdraw(
+    pen: &Pen,
+    target_statement: &[u8],
+    head: Option<&Digest32>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    withdraw_of(pen, target_statement, head, asserted_at_ms, false)
+}
+
+fn withdraw_of(
+    pen: &Pen,
+    target_statement: &[u8],
+    head: Option<&Digest32>,
+    asserted_at_ms: u64,
+    authored: bool,
+) -> Result<Draft, Error> {
     let target = TargetRow::read(target_statement)?;
-    let mut m = vec![
-        (t("author"), t(&pen.iss)),
-        (t("asserted_at"), Value::Uint(asserted_at_ms)),
-    ];
-    for member in ["cohort_scope", "community_id", "family_id"] {
+    let mut m = vec![(t("asserted_at"), Value::Uint(asserted_at_ms))];
+    if authored {
+        m.push((t("author"), t(&pen.iss)));
+    }
+    // The placement is copied whole and no wider: an id member is stated only
+    // at the scope that asks for it (`community_id` at a community or an
+    // affiliations placement, `family_id` at a family one).
+    let scope = target.text("cohort_scope");
+    if let Some(v) = &scope {
+        m.push((t("cohort_scope"), t(v)));
+    }
+    let id_member = match scope.as_deref() {
+        Some("community" | "affiliations") => Some("community_id"),
+        Some("family") => Some("family_id"),
+        _ => None,
+    };
+    if let Some(member) = id_member {
         if let Some(v) = target.text(member) {
             m.push((t(member), t(&v)));
         }
@@ -5177,7 +5229,8 @@ pub struct DeviceGrant<'a> {
 /// and the crate's reading give it.
 ///
 /// Members: `dimension`, `author`, `asserted_at`, `scope` (a set),
-/// `delegation_valid_until`, `cohort_scope` (and its id member), and where
+/// `subject_key_ids` (the client: the key the crate's withdrawal reading
+/// lets withdraw it, CC 2.4.1.1 rule 2), `delegation_valid_until`, `cohort_scope` (and its id member), and where
 /// stated `delegation_valid_from`, `delegation_purpose` and `refs.head`. The
 /// family has no member for a re-delegation budget, so none is written: a
 /// grant is a leaf, and what Server called `constraints` is the `scope` set
@@ -5220,6 +5273,7 @@ pub fn device_grant(pen: &Pen, g: &DeviceGrant<'_>) -> Result<Draft, Error> {
         (t("author"), t(&pen.iss)),
         (t("asserted_at"), Value::Uint(g.asserted_at_ms)),
         (t("scope"), text_set("scope", g.scope)?),
+        (t("subject_key_ids"), Value::Array(vec![t(g.delegate)])),
         (t("delegation_valid_until"), Value::Uint(g.valid_until_ms)),
     ];
     if let Some(f) = g.valid_from_ms {

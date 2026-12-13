@@ -26,8 +26,9 @@ with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
 - **`ask::produce::device_grant`** drafts an owner's delegation to a client key
   as `self:delegates_to` (CC 4.4.3.19, CC 2.6.1.9): authored by the owner,
   `sub` the client key; members `scope` (a set, no `infra:*` token),
-  `delegation_valid_until`, optional `delegation_valid_from` and
-  `delegation_purpose` (Server's `goal`). The client key's voice is
+  `subject_key_ids` (the client), `delegation_valid_until`, optional
+  `delegation_valid_from` and `delegation_purpose` (Server's `goal`). The
+  client key's voice is
   `further_voice`. The family has no member for a re-delegation budget, so a
   grant is a leaf. The revocation is `claim_withdraw`.
 - **`ask::produce::duty_conferral`** drafts a group's conferral of a duty
@@ -46,18 +47,35 @@ with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
   `session_claim::handler_for`, `delegations_to` and `reachable_under_scope`
   read the typed attestation table, which an edition-2 row never reaches, so
   a claim, grant or conferral written by the producers above could not be
-  read back. `session_holder` / `handler_for` answer the session claim in
-  force (a renewal replaces the claim it names, a withdrawn claim is gone, a
-  lapsed `valid_until` holds nothing at the caller's instant);
-  `device_grants_to` the grants in force to a client key (window honoured,
-  withdrawn gone, whether the client has voiced each stated);
-  `duty_conferrals_to` the counted conferrals in force for a key (placed at
-  `federation`, naming a bundle of the accord in force, voiced by a strict
-  majority of its holders). All three share `withdrawals::withdrawn_held`.
-  A conferral placed at a room is counted at that room's roster, which
-  `duty_conferrals_to` does not do. The majority rule is witnessed on its
-  own; the count over real holders needs holder keys a test cannot plant.
-- Witnessed by `tests/server_writes_62_10.rs`, on sqlite and postgres.
+  read back. Each read takes its rows from their PROVEN statements only
+  (`rows::load_row` leaves a statement whose signer is not proven a key of
+  its `iss` out of the row), so `author`, `sub` and a voice's `iss` are a
+  verified voice's.
+  - `session_holder` / `handler_for`: the session claim in force. A renewal
+    replaces the claim it names, a withdrawn claim is gone, a lapsed
+    `valid_until` holds nothing at the caller's instant, the lease is bounded
+    in milliseconds, and the earliest `claimed_at` of competing occurrences
+    holds the session.
+  - `device_grants_to`: the grants in force to a client key. A scoped grant is
+    read only with the owner's and the client's own statements (CC 2.6.1.9,
+    CC 2.7.5); a grant replaced by a later row of its owner is gone; the
+    window is honoured; a withdrawal the crate still waits on reads as
+    ended. The grant states its client in `subject_key_ids`, so the client's
+    own withdrawal ends it (CC 2.4.1.1 rule 2).
+  - `duty_conferrals_to`: the counted conferrals in force for a key. Placed at
+    `federation`, each duty one of `DELEGATED_DUTY_SCOPES`, `sub` the key,
+    naming a current bundle of the accord and counted over the holders AT
+    that bundle by a strict majority, voiced by the key itself, inside its
+    term. It ends on a COUNTED withdrawal: a strict majority of the holders
+    other than the key voicing a `withdraws` (CC 2.7.5; one holder's voice
+    ends nothing). The new `ask::produce::counted_withdraw` drafts that
+    withdrawal. A conferral placed at a room is counted at that room's
+    roster, which this read does not do.
+- **Fixed: `claim_withdraw` copies a placement id only where the target's
+  placement states one** (`community_id` at `community` / `affiliations`,
+  `family_id` at `family`).
+- Witnessed by `tests/server_writes_62_10.rs` (sqlite and postgres) and, over
+  the fixture genesis's three real holders, `tests/server_writes_62_10_duty.rs`.
 
 ## [62.9.0] - unreleased
 
