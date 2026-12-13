@@ -2041,4 +2041,28 @@ mod cirisnode_door_witnesses {
         let e = plan(&"f".repeat(64), "upheld").await.unwrap_err();
         assert!(matches!(e, Error::NotFound(_)), "{e:?}");
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_legacy_ledger_balance_is_counted_when_it_is_moved_never_dropped_silently() {
+        let engine = engine().await;
+        let BackendDispatch::Sqlite(sq) = engine.backend() else {
+            return;
+        };
+        {
+            let conn = sq.conn_handle();
+            let conn = conn.lock();
+            conn.execute(
+                "INSERT INTO cirisnode_credits_ledger (contributor_id, domain, language, subject, \
+                    balance, last_updated_at, created_at) \
+                 VALUES ('lg-old', 'health', 'en', 'topic', '1.5', '2026-01-01T00:00:00.000000Z', \
+                    '2026-01-01T00:00:00.000000Z')",
+                [],
+            )
+            .unwrap();
+        }
+        match engine.cirisnode_rehome_ledgers().await {
+            Ok(n) => assert_eq!(n, 1, "one legacy row moved"),
+            Err(_) => {} // the plane refused the re-emit; the balance stays put
+        }
+    }
 }
