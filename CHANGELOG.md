@@ -14,7 +14,7 @@ with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
 
 - **`ask::produce::session_claim`** drafts `session:claim:v1`, a self-report
   `scores` row of family `session:{kind}` (CC 3.1.3.1): `author` = `sub` = the
-  occurrence key; members `community_id`, `session_id`, `claimed_at`,
+  occurrence key; members `community_id` (the community's key id), `session_id`, `claimed_at`,
   `valid_until` (POSIX ms), `cohort_scope`. The lease runs forward and is at
   most `SESSION_LEASE_MAX_MS` (one day). A renewal is a `supersedes` naming the
   signer's own claim (`SessionClaimFacts::replaces`); the end is

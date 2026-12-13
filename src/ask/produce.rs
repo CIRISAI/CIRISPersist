@@ -5029,7 +5029,8 @@ pub const DELEGATION_SCOPE_OUT_OF_ROLE: &str = "delegation_scope_out_of_role";
 /// What a session claim states (the input of [`session_claim`]).
 #[derive(Clone, Copy, Debug)]
 pub struct SessionClaimFacts<'a> {
-    /// The community the session is in (`community_id`).
+    /// The community the session is in (`community_id`): its key id, an
+    /// identity reference.
     pub community_id: &'a str,
     /// The session (`session_id`).
     pub session_id: &'a str,
@@ -5071,7 +5072,8 @@ pub struct SessionClaimFacts<'a> {
 /// on the lowest key (`federation::session_claim::resolve_claim`).
 ///
 /// # Errors
-/// `InvalidArgument` for an empty `community_id` or `session_id`, a lease
+/// `InvalidArgument` for an empty `session_id`, a `community_id` that is no
+/// identity reference, a lease
 /// that does not run forward or runs past a day, a community placement that
 /// names another community, or a `replaces` that is not the signer's own
 /// claim; `edition2_payload_invalid` when persist's payload check refuses it.
@@ -5080,6 +5082,11 @@ pub fn session_claim(pen: &Pen, c: &SessionClaimFacts<'_>) -> Result<Draft, Erro
     let bad = |m: &str| Error::InvalidArgument(format!("session_claim: {m}"));
     if c.community_id.is_empty() || c.session_id.is_empty() {
         return Err(bad("a claim names its community and its session"));
+    }
+    if !ciris_verify_core::edition2::is_identity_ref(c.community_id) {
+        return Err(bad(
+            "`community_id` is the community's key id, an identity reference (CC 3.1.3.1)",
+        ));
     }
     if c.valid_until_ms <= c.claimed_at_ms {
         return Err(bad(

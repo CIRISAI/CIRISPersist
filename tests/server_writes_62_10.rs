@@ -203,6 +203,23 @@ fn redraft_authored(statement: &[u8], pen: &Pen, sub: &str, author: &str) -> Dra
     .expect("redraft")
 }
 
+/// What the store holds about `key`, on one line, for a failing assertion.
+async fn diag(e: &Engine, key: &str, row: &RowId) -> String {
+    let dir = e.federation_directory();
+    let by_id = dir.get_attestation(&row.hex()).await.map(|a| a.is_some());
+    let mut all = Vec::new();
+    let mut pages = AttestationQuery::to(key, FOLD_PAGE).pages();
+    while let Ok(Some(page)) = pages.next(dir.as_ref()).await {
+        all.extend(page);
+    }
+    let types: Vec<String> = all
+        .iter()
+        .map(|a| format!("{}:{}", a.attestation_type, a.attesting_key_id.len()))
+        .collect();
+    let stmts = dir.edition2_voices(row).await.map(|v| v.len());
+    format!("get_attestation={by_id:?} to(key)={types:?} voices={stmts:?}")
+}
+
 // ---------------------------------------------------------------- session
 
 async fn claims_of(e: &Engine, iss: &str) -> Vec<ciris_persist::federation::Attestation> {
@@ -230,9 +247,11 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
     let kd = directory(&[&p, &other]);
     let dir = e.federation_directory();
     let family = family_of_dimension(SESSION_CLAIM_DIMENSION).expect("session family");
+    // `community_id` is the community's key id (CC 3.1.3.1: a key-id).
+    let community = other.pen.iss.clone();
     let claimed = now_ms() - 30_000;
     let facts = |valid_until: u64| SessionClaimFacts {
-        community_id: "community-a",
+        community_id: &community,
         session_id: "session-1",
         claimed_at_ms: claimed,
         valid_until_ms: valid_until,
@@ -258,7 +277,12 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
     must_eq!(a.iss, p.pen.iss);
     must_eq!(a.sub, p.pen.iss, "a claim is about the occurrence itself");
     let held = claims_of(e, &p.pen.iss).await;
-    must_eq!(held.len(), 1, "one claim read back");
+    must_eq!(
+        held.len(),
+        1,
+        "one claim read back: {}",
+        diag(e, &p.pen.iss, &RowId(row1)).await
+    );
     must_eq!(held[0].attesting_key_id, p.pen.iss);
     must_eq!(held[0].attested_key_id, p.pen.iss);
     let (community, session, claim) =
@@ -266,7 +290,7 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
             .expect("the handler read takes it as a claim");
     must_eq!(
         (community.as_str(), session.as_str()),
-        ("community-a", "session-1")
+        (community.as_str(), "session-1")
     );
     must_eq!(
         claim.claimed_at.timestamp_millis(),
@@ -297,14 +321,14 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
         "a lease past a day"
     );
     session_claim(&p.pen, &facts(claimed + SESSION_LEASE_MAX_MS)).expect("exactly a day");
-    for (c, s) in [("", "s"), ("c", "")] {
+    for (c, s) in [("", "s"), (community.as_str(), ""), ("not-a-key", "s")] {
         let mut f = facts(claimed + 1);
         f.community_id = c;
         f.session_id = s;
         must!(session_claim(&p.pen, &f).is_err());
     }
     let mut f = facts(claimed + 1);
-    f.at = BindingScope::Community("community-b");
+    f.at = BindingScope::Community(&other.pen.iss);
     must!(session_claim(&p.pen, &f).is_err(), "another community");
 
     // 3. A renewal keeps `claimed_at`, extends `valid_until`, and names the
@@ -456,7 +480,12 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
         vec![row_of(&st)]
     );
     let edges = dir.delegations_to(&client.pen.iss).await.unwrap();
-    must_eq!(edges.len(), 1, "one inbound edge");
+    must_eq!(
+        edges.len(),
+        1,
+        "one inbound edge: {}",
+        diag(e, &client.pen.iss, &row_of(&st)).await
+    );
     must_eq!(edges[0].attesting_key_id, owner.pen.iss);
     must_eq!(edges[0].attested_key_id, client.pen.iss);
     let scope: Vec<&str> = edges[0].attestation_envelope["scope"]
