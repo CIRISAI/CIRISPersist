@@ -21,7 +21,14 @@
 # - #1156: the storage summary's column resolution and quoting.
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/./)
+# v62.8 (weekly repair): killers today (slice-gate 49040273025, every lib test)
+# are `self_at_login::tests` (the partnership shape) and `retention::tests`
+# (the storage summary); `transport_routes` had no witness, now
+# `transport_routes::route_witnesses`. NOT witnessable yet: `Owners::of` is an
+# `Unsupported` stub ("re-sourced on ask::*"), so `displaces` can never answer
+# `true`: its three `Owners::of` mutants and the owner-compare `==` stay
+# missed until the owner read is re-sourced (reported to the lead).
+tests: test(/self_at_login::tests|retention::tests|route_witnesses/)
 
 src/federation/transport_routes.rs
 src/federation/self_at_login.rs check_partnership_shape partnership_envelope

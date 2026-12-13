@@ -1043,3 +1043,32 @@ pub const DEVICE_DERIVED_ROSTER_KEY_PREFIX: &str = "device-";
 pub fn is_device_derived_roster_key_id(key_id: &str) -> bool {
     key_id.starts_with(DEVICE_DERIVED_ROSTER_KEY_PREFIX)
 }
+
+#[cfg(test)]
+mod freshness_witnesses {
+    use super::{outside_past_freshness_window, PAST_FRESHNESS_W_SECS};
+    use chrono::{DateTime, Duration, Utc};
+
+    #[test]
+    fn a_row_is_stale_only_past_the_window() {
+        let now: DateTime<Utc> = "2026-06-10T00:00:00Z".parse().unwrap();
+        let w = Duration::seconds(PAST_FRESHNESS_W_SECS);
+        assert!(outside_past_freshness_window(
+            now - w - Duration::seconds(1),
+            now
+        ));
+        assert!(
+            !outside_past_freshness_window(now - w, now),
+            "exactly W behind is inside"
+        );
+        assert!(!outside_past_freshness_window(
+            now - w + Duration::seconds(1),
+            now
+        ));
+        assert!(!outside_past_freshness_window(now, now));
+        assert!(
+            !outside_past_freshness_window(now + w, now),
+            "the future is not stale"
+        );
+    }
+}

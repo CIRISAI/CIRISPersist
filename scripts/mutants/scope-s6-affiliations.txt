@@ -33,7 +33,12 @@
 #   (W's boundary).
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
-tests: test(/./)
+# v62.8 (weekly repair): the v62 refactor deleted the witnesses this scope named
+# (I1233, the *_invariants modules, I972, I313 ...); run with every lib test
+# (slice-gate 49040278570) NO test killed a mutant. The witnesses are
+# `operational::partner_witnesses` (the licence payload's set rule, its reader
+# and the pure checks) and `self_roster::freshness_witnesses` (the window W).
+tests: test(/partner_witnesses|freshness_witnesses/)
 
 src/federation/operational.rs sets canonicalize_sets jcs_string_order check_partner_record_sets partner_record_of check_licence_payload
 src/federation/self_roster.rs outside_past_freshness_window

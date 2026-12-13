@@ -153,3 +153,203 @@ pub async fn sweep_agent_routes<F: FederationDirectory + ?Sized>(dir: &F) -> Res
     }
     Ok(removed)
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+mod route_witnesses {
+    use super::*;
+    use crate::store::sqlite::SqliteBackend;
+    use crate::store::test_backend::test_backend;
+
+    fn seat(b: &SqliteBackend, key_id: &str, identity_type: &str) {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]).verifying_key();
+        b.add_public_key(key_id, key);
+        retype(b, key_id, identity_type);
+    }
+
+    fn retype(b: &SqliteBackend, key_id: &str, identity_type: &str) {
+        b.conn_handle()
+            .lock()
+            .execute(
+                "UPDATE federation_keys SET identity_type = ?2 WHERE key_id = ?1",
+                rusqlite::params![key_id, identity_type],
+            )
+            .expect("set the identity type");
+    }
+
+    fn route(
+        key: &str,
+        kind: &str,
+        destination: &str,
+        epoch: u64,
+        at: &str,
+    ) -> TransportDestination {
+        serde_json::from_value(serde_json::json!({
+            "occurrence_key_id": key,
+            "transport_kind": kind,
+            "destination": destination,
+            "asserted_at": at,
+            "epoch": epoch,
+        }))
+        .expect("a route")
+    }
+
+    async fn stored_keys(b: &SqliteBackend) -> Vec<String> {
+        let mut keys: Vec<String> = b
+            .list_all_transport_destinations_unfolded()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.occurrence_key_id)
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_held_agent_typed_key_is_an_agent_key() {
+        let b = test_backend();
+        seat(&b, "tr-agent", "agent");
+        seat(&b, "tr-node", "node");
+        seat(&b, "tr-both", "node,agent");
+        assert!(is_agent_key(&b, "tr-agent").await.unwrap());
+        assert!(
+            is_agent_key(&b, "tr-both").await.unwrap(),
+            "a set holding agent"
+        );
+        assert!(!is_agent_key(&b, "tr-node").await.unwrap());
+        assert!(
+            !is_agent_key(&b, "tr-unheld").await.unwrap(),
+            "a key not held cannot be typed"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_route_at_an_agent_key_is_refused_and_any_other_passes() {
+        let b = test_backend();
+        seat(&b, "tr-agent", "agent");
+        seat(&b, "tr-node", "node");
+        let e = check_route_key_not_agent(
+            &b,
+            &route("tr-agent", "reticulum", "d1", 0, "2026-06-01T00:00:00.000Z"),
+        )
+        .await
+        .expect_err("an agent does not announce a route");
+        assert!(matches!(e, Error::InvalidArgument(_)));
+        assert!(e.to_string().contains(TRANSPORT_DESTINATION_AGENT_KEY));
+        for k in ["tr-node", "tr-unheld"] {
+            check_route_key_not_agent(
+                &b,
+                &route(k, "reticulum", "d1", 0, "2026-06-01T00:00:00.000Z"),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{k} passes: {e}"));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_occurrence_projects_its_route_unless_its_key_is_an_agent() {
+        let b = test_backend();
+        seat(&b, "tr-agent", "agent");
+        seat(&b, "tr-node", "node");
+        project_occurrence_route(
+            &b,
+            &route("tr-node", "reticulum", "d1", 0, "2026-06-01T00:00:00.000Z"),
+        )
+        .await
+        .unwrap();
+        project_occurrence_route(
+            &b,
+            &route("tr-agent", "reticulum", "d2", 0, "2026-06-01T00:00:00.000Z"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stored_keys(&b).await,
+            ["tr-node"],
+            "the agent's occurrence projects no route"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_sweep_deletes_exactly_the_agent_keys_routes() {
+        let b = test_backend();
+        for k in ["tr-a1", "tr-a2", "tr-n1"] {
+            seat(&b, k, "node");
+        }
+        for (k, d) in [("tr-a1", "d1"), ("tr-a2", "d2"), ("tr-n1", "d3")] {
+            b.put_transport_destination(&route(k, "reticulum", d, 0, "2026-06-01T00:00:00.000Z"))
+                .await
+                .unwrap();
+        }
+        // An agent key that published a route before the door refused it.
+        retype(&b, "tr-a1", "agent");
+        retype(&b, "tr-a2", "agent");
+        assert_eq!(sweep_agent_routes(&b).await.unwrap(), 2);
+        assert_eq!(stored_keys(&b).await, ["tr-n1"]);
+        assert_eq!(
+            sweep_agent_routes(&b).await.unwrap(),
+            0,
+            "nothing left to sweep"
+        );
+    }
+
+    /// `displaces` answers `false`, without reading any owner, unless the
+    /// newer route is on the same kind and destination, at another key,
+    /// live, and strictly newer by `(epoch, asserted_at)`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_route_displaces_nothing_unless_it_is_a_newer_live_route_of_another_key() {
+        let b = test_backend();
+        let mut owners = Owners::new(&b);
+        let older = route("tr-old", "reticulum", "d1", 1, "2026-06-01T00:00:00.000Z");
+        let cases: [(&str, TransportDestination); 7] = [
+            (
+                "the same key",
+                route("tr-old", "reticulum", "d1", 2, "2026-06-02T00:00:00.000Z"),
+            ),
+            (
+                "another kind",
+                route("tr-new", "websocket", "d1", 2, "2026-06-02T00:00:00.000Z"),
+            ),
+            (
+                "another destination",
+                route("tr-new", "reticulum", "d2", 2, "2026-06-02T00:00:00.000Z"),
+            ),
+            (
+                "an equal epoch and instant",
+                route("tr-new", "reticulum", "d1", 1, "2026-06-01T00:00:00.000Z"),
+            ),
+            (
+                "a lower epoch, a later instant",
+                route("tr-new", "reticulum", "d1", 0, "2026-06-09T00:00:00.000Z"),
+            ),
+            (
+                "an equal epoch, an earlier instant",
+                route("tr-new", "reticulum", "d1", 1, "2026-05-01T00:00:00.000Z"),
+            ),
+            ("a retired route", {
+                let mut r = route("tr-new", "reticulum", "d1", 2, "2026-06-02T00:00:00.000Z");
+                r.retired_at = Some("2026-06-03T00:00:00Z".parse().unwrap());
+                r
+            }),
+        ];
+        for (why, newer) in cases {
+            assert!(
+                matches!(displaces(&mut owners, &newer, &older).await, Ok(false)),
+                "{why}: displaces nothing"
+            );
+        }
+        assert_eq!(owners.reads, 0, "no owner was read for any of them");
+        // A strictly newer live route of another key goes on to ask who owns
+        // the keys (an error while the owner read is unsourced, `true` once
+        // both keys share an owner): it is not the cheap `false`.
+        for newer in [
+            route("tr-new", "reticulum", "d1", 2, "2026-05-01T00:00:00.000Z"),
+            route("tr-new", "reticulum", "d1", 1, "2026-06-02T00:00:00.000Z"),
+        ] {
+            assert!(
+                !matches!(displaces(&mut owners, &newer, &older).await, Ok(false)),
+                "a newer live route of another key is not the cheap `false`"
+            );
+        }
+    }
+}

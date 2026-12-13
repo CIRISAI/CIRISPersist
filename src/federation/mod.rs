@@ -101,6 +101,8 @@ pub(crate) mod sweep_plan;
 /// once, with the per-backend `TransportStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod transport_admit;
+#[cfg(test)]
+pub(crate) mod witness_rows;
 // v56.0.0 (CIRISPersist#1001) — the typed bounded attestation read.
 pub mod attestation_query;
 pub mod blackhole;
