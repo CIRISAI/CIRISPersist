@@ -395,7 +395,13 @@ mod raw {
     /// A live node key (record valid far into the future) and one binding of
     /// it to `[dest; 16]` whose SIGNED payload carries
     /// `"onion_relay": {"opt_out": true}`, both voices.
-    pub async fn opted_out_node(d: &dyn FederationDirectory, seed: u8, dest: u8) -> String {
+    pub async fn node(
+        d: &dyn FederationDirectory,
+        seed: u8,
+        dest: u8,
+        announce: bool,
+        opt_out: bool,
+    ) -> String {
         let node = key_ref(seed);
         put(
             d,
@@ -436,16 +442,21 @@ mod raw {
             ("aspects", Value::Array(vec![t("mesh")])),
             ("destination_hash", Value::Bytes(vec![dest; 16])),
         ]);
-        let p = map(vec![
+        let mut m = vec![
             ("asserted_at", Value::Uint(2_000)),
             ("author", t(IDENT)),
             ("identity_key_id", t(IDENT)),
             ("occurrence_key_id", t(&node)),
             ("device_class", t("laptop")),
-            ("transport_destination", td),
-            ("onion_relay", map(vec![("opt_out", Value::Bool(true))])),
             ("refs", map(vec![("head", row_ref(&head))])),
-        ]);
+        ];
+        if announce {
+            m.push(("transport_destination", td));
+        }
+        if opt_out {
+            m.push(("onion_relay", map(vec![("opt_out", Value::Bool(true))])));
+        }
+        let p = map(m);
         let author = sign(0x11, IDENT, &node, "scores", OCC, &p);
         let own = sign(seed, &node, &node, "scores", OCC, &p);
         let id = put(d, &author).await;
@@ -460,7 +471,7 @@ async fn opt_out_on(dsn: &str) {
     ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
         let hub = world_on(0x34, dsn).await.eng;
         let d = hub.federation_directory();
-        let node = raw::opted_out_node(d.as_ref(), 0x71, 9).await;
+        let node = raw::node(d.as_ref(), 0x71, 9, true, true).await;
         let (c, _) = all(&hub, 100).await;
         let n = find(&c, &node).expect("an opted-out node with a route in force is listed");
         assert!(n.facts.opted_out, "the signed marker is presented");
@@ -545,6 +556,208 @@ async fn pg_plan_on(dsn: &str) {
     );
 }
 
+// ---- the owner is information; a failure is never "unowned" -----------------------
+
+fn backend() -> Box<ciris_persist::federation::Error> {
+    Box::new(ciris_persist::federation::Error::Backend("down".into()))
+}
+
+#[test]
+fn the_owner_is_unknown_only_for_waiting_and_a_missing_founding() {
+    use ciris_persist::ask::audience::AudienceError as A;
+    use ciris_persist::ask::relay::owner_read;
+    use ciris_persist::ask::seats::{AskError, PresentFault};
+    use ciris_persist::present::seat::SeatPresentError;
+    assert_eq!(owner_read(Ok(Some("o".into()))).unwrap(), Some("o".into()));
+    assert_eq!(owner_read(Err(A::Waiting { lacks: vec![] })).unwrap(), None);
+    let founding = AskError::Present {
+        row: RowId([0; 32]),
+        error: PresentFault::Seat(SeatPresentError::NoSelfRosterFounding),
+    };
+    assert_eq!(owner_read(Err(A::Seats(Box::new(founding)))).unwrap(), None);
+}
+
+#[test]
+fn every_other_owner_failure_fails_the_read() {
+    use ciris_persist::ask::audience::AudienceError as A;
+    use ciris_persist::ask::relay::owner_read;
+    use ciris_persist::ask::rows::Error as R;
+    use ciris_persist::ask::seats::AskError;
+    let cases: Vec<A> = vec![
+        A::Gather(R::Directory(backend())),
+        A::Gather(R::Undecodable {
+            row: RowId([1; 32]),
+            why: "x",
+        }),
+        A::Seats(Box::new(AskError::Directory(backend()))),
+        A::Seats(Box::new(AskError::Gather(R::Directory(backend())))),
+        A::Seats(Box::new(AskError::Gather(R::Undecodable {
+            row: RowId([2; 32]),
+            why: "x",
+        }))),
+        A::Seats(Box::new(AskError::Undecided { what: "x" })),
+        A::Bundles(Box::new(
+            ciris_persist::ask::accord::AccordError::Directory(backend()),
+        )),
+        A::SignedObject(RowId([3; 32])),
+    ];
+    for c in cases {
+        let shown = format!("{c:?}");
+        assert!(
+            owner_read(Err(c)).is_err(),
+            "{shown} read as an unowned node"
+        );
+    }
+}
+
+// ---- raw nodes: byte order, the examine bound, ineligible nodes between ------------
+
+async fn raw_paging_on(dsn: &str) {
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let hub = world_on(0x37, dsn).await.eng;
+        let d = hub.federation_directory();
+        let mut announced = Vec::new();
+        let mut silent = Vec::new();
+        for (i, seed) in (0x80u8..0x8E).enumerate() {
+            // Every third node states an occurrence with no transport: it is
+            // enumerated and examined, and is not a candidate.
+            let announce = i % 3 != 2;
+            let k = raw::node(d.as_ref(), seed, seed, announce, false).await;
+            if announce {
+                announced.push(k);
+            } else {
+                silent.push(k);
+            }
+        }
+        let mut seat_and_all: Vec<String> = announced.clone();
+        let (whole, _) = all(&hub, 500).await;
+        let seat = whole
+            .iter()
+            .find(|c| c.kind == CandidateKind::ServeSeat)
+            .expect("seat")
+            .node_kid
+            .clone();
+        seat_and_all.push(seat);
+        seat_and_all.sort();
+        // The keys are base64url: byte order is not case-insensitive order, so
+        // a store that sorts by locale would disagree with this expectation.
+        let mut folded = seat_and_all.clone();
+        folded.sort_by_key(|k| k.to_lowercase());
+        assert_ne!(
+            folded, seat_and_all,
+            "the fixture keys do not tell byte order from locale order"
+        );
+        let got: Vec<String> = whole.iter().map(|c| c.node_kid.clone()).collect();
+        assert_eq!(got, seat_and_all, "byte order, the silent nodes left out");
+        for k in &silent {
+            assert!(find(&whole, k).is_none(), "a node with no route is listed");
+        }
+        // Small pages: each node once.
+        let (paged, pages) = all(&hub, 3).await;
+        let got: Vec<String> = paged.iter().map(|c| c.node_kid.clone()).collect();
+        assert!(pages >= 3, "{pages} pages");
+        assert_eq!(got, seat_and_all);
+        // The examine bound: three nodes a call, any limit; the cursor walks on.
+        let dirs = hub.federation_directory();
+        let mut cursor: Option<Cursor> = None;
+        let mut got = Vec::new();
+        let mut calls = 0;
+        let mut short_with_cursor = false;
+        loop {
+            let page = ciris_persist::ask::relay::relay_candidates_bounded(
+                dirs.as_ref(),
+                chrono::Utc::now().timestamp_millis(),
+                None,
+                cursor.as_ref(),
+                500,
+                3,
+            )
+            .await
+            .expect("bounded");
+            calls += 1;
+            assert!(page.items.len() <= 3);
+            short_with_cursor |= page.next.is_some() && page.items.len() < 3;
+            got.extend(page.items.iter().map(|c| c.node_kid.clone()));
+            match page.next {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+            assert!(calls < 60);
+        }
+        assert_eq!(
+            got, seat_and_all,
+            "the bound loses nothing and repeats nothing"
+        );
+        assert!(calls >= 5, "{calls} calls");
+        assert!(
+            short_with_cursor,
+            "a short page with a cursor was never seen"
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn byte_order_the_examine_bound_and_silent_nodes_sqlite() {
+    raw_paging_on("sqlite::memory:").await;
+}
+
+// ---- the reader reaches the seat read; a store fault fails the read ---------------
+
+async fn reader_and_faults_on(dsn: &str) {
+    use ciris_persist::ask::root::ReaderAcks;
+    let hub = world_on(0x38, dsn).await.eng;
+    let d = hub.federation_directory();
+    let now = chrono::Utc::now().timestamp_millis();
+    let none = ciris_persist::ask::relay::relay_candidates(d.as_ref(), now, None, None, 100)
+        .await
+        .expect("no reader");
+    assert!(none
+        .items
+        .iter()
+        .any(|c| c.kind == CandidateKind::ServeSeat));
+    // A reader anchored at a bundle that is not held: the bundle in force is
+    // not the baked one. The reader MUST reach the seat read.
+    let stranger = ReaderAcks {
+        anchor: Some(RowId([0xAB; 32])),
+        thumbs: None,
+        acks: Vec::new(),
+        after: None,
+    };
+    let with =
+        ciris_persist::ask::relay::relay_candidates(d.as_ref(), now, Some(&stranger), None, 100)
+            .await;
+    let seats_with = with.as_ref().map(|p| {
+        p.items
+            .iter()
+            .filter(|c| c.kind == CandidateKind::ServeSeat)
+            .count()
+    });
+    assert_ne!(
+        seats_with.ok(),
+        Some(1),
+        "the reader did not reach the seat read: {with:?}"
+    );
+    #[cfg(feature = "test-anchor")]
+    {
+        // A store fault fails the read.
+        let faulted = ciris_persist::federation::directory_double::FaultInjectingDirectory::new(
+            hub.federation_directory(),
+        )
+        .erroring("edition2_subs_of_family");
+        assert!(
+            ciris_persist::ask::relay::relay_candidates(&faulted, now, None, None, 100)
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reader_reaches_the_seat_read_and_a_fault_fails_sqlite() {
+    reader_and_faults_on("sqlite::memory:").await;
+}
+
 // ---- postgres -----------------------------------------------------------------------
 
 #[cfg(feature = "postgres")]
@@ -609,6 +822,16 @@ pg_twin!(
 );
 #[cfg(feature = "postgres")]
 pg_twin!(the_page_read_is_an_index_search_on_postgres, pg_plan_on);
+#[cfg(feature = "postgres")]
+pg_twin!(
+    byte_order_the_examine_bound_and_silent_nodes_postgres,
+    raw_paging_on
+);
+#[cfg(feature = "postgres")]
+pg_twin!(
+    the_reader_reaches_the_seat_read_and_a_fault_fails_postgres,
+    reader_and_faults_on
+);
 #[cfg(feature = "postgres")]
 pg_twin!(
     a_route_that_changes_shows_in_node_routes_changed_since_postgres,

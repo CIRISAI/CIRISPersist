@@ -23,7 +23,7 @@
 //! answer a page.
 
 use crate::ask::reads::{self, HeldRoute, RouteAnswer};
-use crate::ask::route_read::{route_of_node, RouteReadError};
+use crate::ask::route_read::{route_of_node, ReaderAcks, RouteReadError};
 use crate::ask::rows;
 use crate::federation::edition2::occurrence::OCCURRENCE_FAMILY;
 use crate::federation::FederationDirectory;
@@ -169,28 +169,53 @@ fn read_err(e: impl std::fmt::Display) -> RelayError {
     RelayError::Read(e.to_string())
 }
 
+/// The owner fact from the seat lane's answer. The owner is information and
+/// narrows nothing, so an answer that says only "the owner is not known" is
+/// `None`: waiting on rows, or a node whose rows the seat lane cannot present
+/// because no self-roster founding is held (`NoSelfRosterFounding`). EVERY
+/// other failure (a store fault, an undecodable held row, an unreadable
+/// bundle, the seat lane's own directory or gather failure) fails the read:
+/// it must never read as an unowned node.
+#[doc(hidden)]
+/// Not part of the API: public for the witness that mutates it.
+pub fn owner_read(
+    r: Result<Option<Key>, crate::ask::audience::AudienceError>,
+) -> Result<Option<Key>, RelayError> {
+    use crate::ask::audience::AudienceError as A;
+    use crate::ask::seats::{AskError, PresentFault};
+    use crate::present::seat::SeatPresentError;
+    match r {
+        Ok(o) => Ok(o),
+        Err(A::Waiting { .. }) => Ok(None),
+        Err(A::Gather(crate::ask::rows::Error::Directory(d))) => Err(RelayError::Directory(d)),
+        Err(A::Seats(e)) => match *e {
+            AskError::Present {
+                error: PresentFault::Seat(SeatPresentError::NoSelfRosterFounding),
+                ..
+            } => Ok(None),
+            AskError::Directory(d) => Err(RelayError::Directory(d)),
+            AskError::Gather(crate::ask::rows::Error::Directory(d)) => {
+                Err(RelayError::Directory(d))
+            }
+            other => Err(read_err(other)),
+        },
+        Err(e) => Err(read_err(e)),
+    }
+}
+
 /// What a node's rows say, as [`NodeFacts`], and its route in force.
 async fn facts_of<D>(
     dir: &D,
     node: &Key,
     seats: &std::collections::BTreeSet<Key>,
     at_ms: i64,
+    reader: Option<&ReaderAcks>,
 ) -> Result<(NodeFacts, Option<HeldRoute>), RelayError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let owner = match crate::ask::audience::live_owner_of(dir, node).await {
-        Ok(o) => o,
-        // A store failure fails the read. Any other answer (waiting, or a
-        // seat lane that cannot read the node's owner rows) leaves the owner
-        // unknown: the owner is information here and narrows nothing, so a node
-        // whose owner cannot be read is still listed on its route.
-        Err(crate::ask::audience::AudienceError::Gather(crate::ask::rows::Error::Directory(d))) => {
-            return Err(RelayError::Directory(d))
-        }
-        Err(_) => None,
-    };
-    let live = match route_of_node(dir, node, at_ms, None).await {
+    let owner = owner_read(crate::ask::audience::live_owner_of(dir, node).await)?;
+    let live = match route_of_node(dir, node, at_ms, reader).await {
         Ok(RouteAnswer::InForce(row, r) | RouteAnswer::Pinned(row, r)) => Some((row, r)),
         Ok(_) | Err(RouteReadError::Waiting { .. } | RouteReadError::Undecided { .. }) => None,
         Err(e) => return Err(read_err(e)),
@@ -231,8 +256,16 @@ where
 /// most [`MAX_EXAMINED`] (2,000) nodes: past that it returns what it has,
 /// possibly few or no candidates, WITH a cursor. A short page with `next`
 /// set is NOT the end of the set; only `next == None` is, so a full sync
-/// loops until the cursor is `None`. `now_ms` is the
-/// caller's instant for key lapse (the host clock is never read here).
+/// loops until the cursor is `None`. `now_ms` is the caller's instant for key
+/// lapse (the host clock is never read here). `reader` is the node's
+/// acknowledgements ([`crate::ask::root::ReaderAcks`]; the Engine passes its
+/// own), needed to read the bundle in force when several are held.
+///
+/// A node whose route answer is Waiting or Undecided (a row it waits on is
+/// not held, or a row this lane cannot read) is passed over, and the cursor
+/// moves past it. If what it waits on is not one of its own route rows,
+/// [`crate::ask::reads::node_routes_changed_since`] does not bring it back
+/// when the row lands: only a full re-sync does.
 ///
 /// The delta is [`crate::ask::reads::node_routes_changed_since`]; Edge pairs
 /// the two (see the module doc).
@@ -243,17 +276,39 @@ where
 pub async fn relay_candidates<D>(
     dir: &D,
     at_ms: i64,
+    reader: Option<&ReaderAcks>,
     cursor: Option<&Cursor>,
     limit: usize,
 ) -> Result<Page<RelayCandidate>, RelayError>
 where
     D: FederationDirectory + ?Sized,
 {
+    relay_candidates_bounded(dir, at_ms, reader, cursor, limit, MAX_EXAMINED).await
+}
+
+/// [`relay_candidates`] with the examine bound named, for a witness that
+/// drives the bound with a few nodes. Not part of the API.
+///
+/// # Errors
+/// As [`relay_candidates`].
+#[doc(hidden)]
+pub async fn relay_candidates_bounded<D>(
+    dir: &D,
+    at_ms: i64,
+    reader: Option<&ReaderAcks>,
+    cursor: Option<&Cursor>,
+    limit: usize,
+    max_examined: usize,
+) -> Result<Page<RelayCandidate>, RelayError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let limit = limit.clamp(1, MAX_PAGE);
+    let max_examined = max_examined.max(1);
     let mut after = cursor.map(Cursor::node).transpose()?;
     rows::held(dir, async {
         let seats: std::collections::BTreeSet<Key> =
-            match crate::ask::root::in_force(dir, None, None).await {
+            match crate::ask::root::in_force(dir, reader, None).await {
                 Ok(r) if !r.valid().is_empty() => r.seats.iter().map(|s| s.key.clone()).collect(),
                 Ok(_) => std::collections::BTreeSet::new(),
                 Err(e) => return Err(read_err(e)),
@@ -261,8 +316,9 @@ where
         let mut items = Vec::new();
         let mut examined = 0usize;
         loop {
+            let batch = (max_examined - examined).min(MAX_PAGE);
             let nodes = dir
-                .edition2_subs_of_family(OCCURRENCE_FAMILY, after.as_deref(), limit)
+                .edition2_subs_of_family(OCCURRENCE_FAMILY, after.as_deref(), batch)
                 .await?;
             if nodes.is_empty() {
                 return Ok(Page { items, next: None });
@@ -270,7 +326,7 @@ where
             for node in nodes {
                 examined += 1;
                 after = Some(node.clone());
-                let (facts, held) = facts_of(dir, &node, &seats, at_ms).await?;
+                let (facts, held) = facts_of(dir, &node, &seats, at_ms, reader).await?;
                 let kind = if facts.holds_serve_seat {
                     CandidateKind::ServeSeat
                 } else {
@@ -285,7 +341,7 @@ where
                         facts,
                     });
                 }
-                if items.len() >= limit || examined >= MAX_EXAMINED {
+                if items.len() >= limit || examined >= max_examined {
                     let next = after.as_deref().map(Cursor::after);
                     return Ok(Page { items, next });
                 }

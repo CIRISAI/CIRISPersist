@@ -1114,9 +1114,16 @@ impl Engine {
     > {
         let dir = self.federation_directory();
         let at_ms = crate::host::clock::now().timestamp_millis();
+        // The node's own acknowledgements: with several bundles held, the
+        // bundle in force is unreadable without them.
+        let reader = self
+            .node_root_reader()
+            .await
+            .map_err(|e| crate::ask::relay::RelayError::Read(e.to_string()))?;
         Box::pin(crate::ask::relay::relay_candidates(
             dir.as_ref(),
             at_ms,
+            reader.as_ref(),
             cursor.as_ref(),
             limit,
         ))
