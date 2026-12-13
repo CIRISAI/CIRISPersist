@@ -147,10 +147,6 @@ where
 /// `delegation_valid_until` are ms-time) — a delegation's term members are
 /// instants too: the payload states them as POSIX ms, the projection as the
 /// RFC 3339 text the term readers parse. APPENDED.
-///
-/// v62.10.0 (CC 3.1.3.1) — `claimed_at`, the instant a session claim is keyed
-/// by, is an instant of CC 2.6.2: stated as POSIX ms, projected as text, which
-/// is the form `session_claim::claim_from_envelope` reads. APPENDED.
 pub const INSTANT_MEMBERS: &[&str] = &[
     "asserted_at",
     "valid_from",
@@ -159,7 +155,6 @@ pub const INSTANT_MEMBERS: &[&str] = &[
     "revoked_after",
     "delegation_valid_from",
     "delegation_valid_until",
-    "claimed_at",
 ];
 
 /// The payload's fixed-scale members (CC 2.6.1.5), projected as reals.

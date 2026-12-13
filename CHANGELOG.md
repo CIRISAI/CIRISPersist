@@ -41,10 +41,6 @@ with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
   of a row at a `community` or `family` placement now carries the target's
   `community_id` / `family_id` beside `cohort_scope`; without it the
   withdrawal of a room-placed claim was malformed.
-- **A fix beside them: `claimed_at` is an instant member.** It is stated as
-  POSIX ms in the payload (CC 2.6.2) and now projects as RFC 3339 text like
-  `valid_until`, which is the form `session_claim::claim_from_envelope` reads.
-  Before this a claim stated as ms would have read as no claim.
 - Witnessed by `tests/server_writes_62_10.rs`, on sqlite and postgres.
 
 ## [62.9.0] - unreleased

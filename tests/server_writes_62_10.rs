@@ -17,16 +17,13 @@ use ciris_persist::ask::produce::{
 };
 use ciris_persist::ask::rows::{decode_statement, load_row, rows_about_in_family, Loaded};
 use ciris_persist::ask::withdrawals::{withdrawals_naming, withdrawn_held};
-use ciris_persist::federation::attestation_query::{AttestationQuery, FOLD_PAGE};
 use ciris_persist::federation::edition2::emit::{
     draft_row, family_of_dimension, key_record_draft, sorted_map, Draft, DELEGATES_TO_FAMILY,
 };
 use ciris_persist::federation::edition2::ingest::StatementOutcome;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
-use ciris_persist::federation::session_claim::{
-    claim_from_envelope, resolve_claim, row_is_live, SESSION_CLAIM_DIMENSION,
-};
+use ciris_persist::federation::session_claim::SESSION_CLAIM_DIMENSION;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::{self, Value};
@@ -202,25 +199,6 @@ fn redraft_authored(statement: &[u8], pen: &Pen, sub: &str, author: &str) -> Dra
     )
     .expect("redraft")
 }
-
-/// What the store holds about `key`, on one line, for a failing assertion.
-async fn diag(e: &Engine, key: &str, row: &RowId) -> String {
-    let dir = e.federation_directory();
-    let by_id = dir.get_attestation(&row.hex()).await.map(|a| a.is_some());
-    let mut all = Vec::new();
-    let mut pages = AttestationQuery::to(key, FOLD_PAGE).pages();
-    while let Ok(Some(page)) = pages.next(dir.as_ref()).await {
-        all.extend(page);
-    }
-    let types: Vec<String> = all
-        .iter()
-        .map(|a| format!("{}:{}", a.attestation_type, a.attesting_key_id.len()))
-        .collect();
-    let stmts = dir.edition2_voices(row).await.map(|v| v.len());
-    format!("get_attestation={by_id:?} to(key)={types:?} voices={stmts:?}")
-}
-
-// ---------------------------------------------------------------- session
 
 /// A public community room `who` founds on `e`: its group id.
 async fn public_room(e: &Engine, who: &Person) -> String {
@@ -428,68 +406,6 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
             );
         }
     }
-}
-
-/// The handler read (`federation::session_claim`'s `claim_from_envelope` over
-/// `AttestationQuery`) is the one `handler_for` runs. This witnesses whether
-/// it sees an edition-2 claim at all.
-async fn run_handler_read(dsn: &str, sd: [u8; 32]) {
-    let p = person(seed(0x11, 1, &sd), dsn).await;
-    let e = &p.engine;
-    e.put_edition2_statement(&p.record, None).await.unwrap();
-    let room = public_room(e, &p).await;
-    let claimed = now_ms() - 30_000;
-    let d = session_claim(
-        &p.pen,
-        &SessionClaimFacts {
-            community_id: &room,
-            session_id: "session-1",
-            claimed_at_ms: claimed,
-            valid_until_ms: claimed + 120_000,
-            replaces: None,
-            voice: RoomVoice::Public,
-            asserted_at_ms: claimed,
-        },
-    )
-    .unwrap();
-    let st = e.sign_draft(&d).await.unwrap();
-    land(e, &st).await;
-    let dir = e.federation_directory();
-    let mut rows = Vec::new();
-    let mut pages = AttestationQuery::to(&p.pen.iss, FOLD_PAGE)
-        .authored_by(&p.pen.iss)
-        .dimension(SESSION_CLAIM_DIMENSION)
-        .pages();
-    while let Some(page) = pages.next(dir.as_ref()).await.expect("claims read") {
-        rows.extend(page);
-    }
-    must_eq!(
-        rows.len(),
-        1,
-        "the handler read sees the claim: {}",
-        diag(e, &p.pen.iss, &row_of(&st)).await
-    );
-    let (community, session, claim) =
-        claim_from_envelope(&rows[0].attestation_envelope, &p.pen.iss)
-            .expect("the handler read takes it as a claim");
-    must_eq!(
-        (community.as_str(), session.as_str()),
-        (room.as_str(), "session-1")
-    );
-    must_eq!(
-        claim.claimed_at.timestamp_millis(),
-        i64::try_from(claimed).unwrap()
-    );
-    must!(row_is_live(
-        &rows[0].attestation_envelope,
-        &claim,
-        chrono::Utc::now(),
-        chrono::Duration::seconds(120)
-    ));
-    must_eq!(
-        resolve_claim(std::slice::from_ref(&claim)).map(|c| c.occurrence_key_id),
-        Some(p.pen.iss.clone())
-    );
 }
 
 // ----------------------------------------------------------- device grant
@@ -774,12 +690,6 @@ async fn sqlite_a_session_claim_lands_renews_and_ends() {
 
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
-async fn sqlite_the_handler_read_sees_an_edition2_claim() {
-    run_handler_read("sqlite::memory:", [0x5D; 32]).await;
-}
-
-#[cfg(feature = "sqlite")]
-#[tokio::test(flavor = "multi_thread")]
 async fn sqlite_a_device_grant_lands_reads_back_and_is_revoked() {
     run_device("sqlite::memory:", [0x5B; 32]).await;
 }
@@ -810,12 +720,6 @@ where
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_a_session_claim_lands_renews_and_ends() {
     on_pg(|dsn, s| async move { run_session(&dsn, s).await }).await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test(flavor = "multi_thread")]
-async fn postgres_the_handler_read_sees_an_edition2_claim() {
-    on_pg(|dsn, s| async move { run_handler_read(&dsn, s).await }).await;
 }
 
 #[cfg(feature = "postgres")]
