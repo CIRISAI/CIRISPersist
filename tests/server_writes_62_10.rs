@@ -643,17 +643,18 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
         .await
         .unwrap();
     let landed = e.put_edition2_statement(&renew4, None).await;
-    println!("a renewal without its first row at the door: {landed:?}");
-    if landed.is_ok() {
-        match session_holder(dir.as_ref(), &only_p, &room, "session-4", now).await {
-            Err(AskError::Waiting { lacks, .. }) => {
-                must!(
-                    lacks.contains(&row_of(&first4)),
-                    "waits on the chain's first row: {lacks:?}"
-                );
-            }
-            other => panic!("panicked-detail: waits on the first row: {other:?}"),
+    must!(
+        matches!(landed, Ok(StatementOutcome::Row { .. })),
+        "the door's outcome for a renewal without its first row: {landed:?}"
+    );
+    match session_holder(dir.as_ref(), &only_p, &room, "session-4", now).await {
+        Err(AskError::Waiting { lacks, .. }) => {
+            must!(
+                lacks.contains(&row_of(&first4)),
+                "waits on the chain's first row: {lacks:?}"
+            );
         }
+        other => panic!("panicked-detail: waits on the first row: {other:?}"),
     }
 }
 
@@ -976,21 +977,20 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
         .expect("supersedes draft")
     };
     let sup = e.sign_draft(&supersede).await.unwrap();
-    match e.put_edition2_statement(&sup, None).await {
-        Err(err) => println!("the door refuses a superseding grant: {err}"),
-        Ok(o) => {
-            println!("a superseding grant: {o:?}");
-            let now_ids: Vec<RowId> =
-                match device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await {
-                    Ok(v) => v.iter().map(|g| g.row).collect(),
-                    Err(err) => panic!("panicked-detail: read after supersede: {err}"),
-                };
-            must!(
-                !now_ids.contains(&target),
-                "the replaced grant is no longer in force: {now_ids:?} (before {ids_before:?})"
-            );
-        }
-    }
+    let landed_sup = e.put_edition2_statement(&sup, None).await;
+    must!(
+        matches!(landed_sup, Ok(StatementOutcome::Row { .. })),
+        "the door's outcome for the superseding grant: {landed_sup:?}"
+    );
+    let now_ids: Vec<RowId> = match device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await
+    {
+        Ok(v) => v.iter().map(|g| g.row).collect(),
+        Err(err) => panic!("panicked-detail: read after supersede: {err}"),
+    };
+    must!(
+        !now_ids.contains(&target),
+        "the replaced grant is no longer in force: {now_ids:?} (before {ids_before:?})"
+    );
     // 9. A withdrawal naming a head this node does not hold: the owner's own
     //    withdrawal needs no past (rule 1), so it is no wait state; it ends the
     //    grant. (A state the crate WAITS on, one whose rule reads an unheld
