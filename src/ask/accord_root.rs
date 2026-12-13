@@ -48,6 +48,44 @@ async fn edges_of<D>(dir: &D, author: &str) -> Result<(bool, BTreeSet<RowId>), R
 where
     D: FederationDirectory + ?Sized,
 {
+    let (any, acks, _) = edges_scan(dir, author).await?;
+    Ok((any, acks))
+}
+
+/// One held, unwithdrawn `trust:accepts:v1` edge an author signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveAcceptance {
+    /// The edge's row id.
+    pub row_id: RowId,
+    /// The root it accepts: the edge's `sub`, the lineage name.
+    pub root: String,
+    /// The held statement bytes of the edge, ready for
+    /// `produce::accept_root_withdraw`.
+    pub statement: Vec<u8>,
+}
+
+/// v62.9.0 — **the live acceptances** `author` signed: its held
+/// `trust:accepts:v1` edges that no held withdrawal retires, the same set
+/// the node's reader counts ([`node_reader`]), whether or not an edge names an
+/// attached head. Read by the family index, no scan.
+///
+/// # Errors
+/// [`RootError`].
+pub async fn live_acceptances<D>(dir: &D, author: &str) -> Result<Vec<LiveAcceptance>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(edges_scan(dir, author).await?.2)
+}
+
+async fn edges_scan<D>(
+    dir: &D,
+    author: &str,
+) -> Result<(bool, BTreeSet<RowId>, Vec<LiveAcceptance>), RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut live: Vec<LiveAcceptance> = Vec::new();
     let family = family_of_dimension(ACCEPTS_DIMENSION).unwrap_or_else(|| GRANT_FAMILY.to_owned());
     // v62.7.0 (CIRISPersist#1330) — the family's rows by its index, kept to
     // the author's by their heads; no scan.
@@ -84,6 +122,17 @@ where
                 {
                     continue;
                 }
+                if is_edge {
+                    if let Some(v) = row.voices.first() {
+                        if let Some(statement) = dir.edition2_statement(&v.statement_id).await? {
+                            live.push(LiveAcceptance {
+                                row_id: row.id,
+                                root: row.sub.clone(),
+                                statement,
+                            });
+                        }
+                    }
+                }
                 // the edge's attached head as the crate reads it
                 // (`RootGrant::attached_head`), not a refs entry: where the
                 // digest is already among the row's names, `PGrant::edge`
@@ -103,7 +152,7 @@ where
     if !lacks.is_empty() {
         return Err(RootError::Waiting { lacks });
     }
-    Ok((any, acks))
+    Ok((any, acks, live))
 }
 
 /// The seat lane's owner reading of `node` (CC 3.2): its one live owner and

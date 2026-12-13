@@ -10,7 +10,7 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::accord_root::node_reader;
+use ciris_persist::ask::accord_root::{live_acceptances, node_reader};
 use ciris_persist::ask::produce::{accept_root, accept_root_withdraw, BindingScope, Pen};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -87,6 +87,11 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
         .await
         .expect("acceptance lands");
     assert_eq!(acks(&p).await, 1, "the accepted root is counted");
+    let dir = e.federation_directory();
+    let live = live_acceptances(dir.as_ref(), &p.pen.iss).await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].root, "root-family-key");
+    assert_eq!(live[0].statement, acc_st, "the held statement bytes");
 
     // 2. Another key's withdraw is refused by the producer.
     let err = accept_root_withdraw(&other.pen, &acc_st, at + 30_000)
@@ -106,16 +111,22 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
     let r = e.put_edition2_statement(&forged_st, None).await;
     // The door may refuse it or keep it as a statement no one's voice; either
     // way the edge is not retired.
-    eprintln!("forged withdraw at the door: {r:?}");
+    assert!(r.is_err(), "OBSERVED {r:?}");
     assert_eq!(acks(&p).await, 1, "a forged withdraw retires nothing");
 
     // 4. The author's withdraw lands and the root is no longer counted.
-    let wd = accept_root_withdraw(&p.pen, &acc_st, at + 60_000).expect("withdraw draft");
+    // The held statement a route would read feeds the producer.
+    let live = live_acceptances(dir.as_ref(), &p.pen.iss).await.unwrap();
+    let wd = accept_root_withdraw(&p.pen, &live[0].statement, at + 60_000).expect("withdraw draft");
     let wd_st = e.sign_draft(&wd).await.unwrap();
     e.put_edition2_statement(&wd_st, None)
         .await
         .expect("withdraw lands");
     assert_eq!(acks(&p).await, 0, "a withdrawn acceptance is not counted");
+    assert!(live_acceptances(dir.as_ref(), &p.pen.iss)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[cfg(feature = "sqlite")]
