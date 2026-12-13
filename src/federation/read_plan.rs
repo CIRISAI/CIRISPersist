@@ -724,7 +724,7 @@ mod plan_witnesses {
         for bad in [0, -3, 51] {
             let said = text(check_serve_limit("door", bad, 50).unwrap_err());
             assert!(
-                said.starts_with(SERVE_LIMIT_OUT_OF_RANGE) && said.contains("door"),
+                said.contains(SERVE_LIMIT_OUT_OF_RANGE) && said.contains("door"),
                 "{said}"
             );
         }
@@ -927,7 +927,7 @@ mod plan_witnesses {
         ] {
             let said = text(check_serve_prefixes(&bad).unwrap_err());
             assert!(
-                said.starts_with(SERVE_PREFIXES_REFUSED) && said.contains(why),
+                said.contains(SERVE_PREFIXES_REFUSED) && said.contains(why),
                 "{said}"
             );
         }

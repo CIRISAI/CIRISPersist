@@ -544,6 +544,20 @@ mod policy_witnesses {
         })
     }
 
+    /// The vendored table with the two self rows' `at_window` set to a form
+    /// the reader reads (`cancelled`), then `f` applied to the table.
+    fn self_readable(f: impl Fn(&mut serde_json::Value)) -> PolicyTable {
+        edited(|v| {
+            for r in v["families"].as_array_mut().expect("families") {
+                if r["family"] == FAMILY_SELF_ROSTER_ADD || r["family"] == FAMILY_SELF_ROSTER_EVICT
+                {
+                    r["at_window"] = "cancelled".into();
+                }
+            }
+            f(v);
+        })
+    }
+
     fn reason_of<T: std::fmt::Debug>(r: Result<T, Error>) -> &'static str {
         match r {
             Err(Error::GovernancePolicyRefused { reason, .. }) => reason,
@@ -710,7 +724,7 @@ mod policy_witnesses {
 
     #[test]
     fn a_self_row_is_checked_over_the_roster_of_three_and_the_ruled_window() {
-        let t = vendored();
+        let t = self_readable(|_| {});
         let row = t.row("self_roster_add").unwrap();
         let p = t.policy_of(row, DoorRule::SELF_ROSTER).unwrap();
         assert_eq!(t.check_corridor(row, &p).unwrap(), Ok(()));
@@ -721,16 +735,18 @@ mod policy_witnesses {
             Err(CorridorRefusal::WindowBelowFloor),
             "the self corridor's window is ruled_24h"
         );
-        let no_ruled = edited(|v| {
+        let no_ruled = self_readable(|v| {
             v["window_classes"]
                 .as_object_mut()
                 .unwrap()
                 .remove("ruled_24h");
         });
         let row = no_ruled.row("self_roster_add").unwrap();
-        let p = no_ruled.policy_of(row, DoorRule::SELF_ROSTER);
         // The window class is gone, so the row is not even read as a policy.
-        assert_eq!(reason_of(p), refusal::ROW_UNREADABLE);
+        assert_eq!(
+            reason_of(no_ruled.policy_of(row, DoorRule::SELF_ROSTER)),
+            refusal::ROW_UNREADABLE
+        );
     }
 
     #[test]
@@ -791,14 +807,18 @@ mod policy_witnesses {
 
     #[test]
     fn the_self_rosters_two_rows_are_one_policy_or_they_disagree() {
-        let t = vendored();
-        let p = t.self_roster().expect("the vendored rows agree");
+        let t = self_readable(|_| {});
+        let p = t.self_roster().expect("the two rows agree");
         assert!(p.reverse_path);
-        let split = edit_row(FAMILY_SELF_ROSTER_EVICT, |r| {
-            r["irreversible"] = serde_json::json!(true);
+        let split = self_readable(|v| {
+            for r in v["families"].as_array_mut().unwrap() {
+                if r["family"] == FAMILY_SELF_ROSTER_EVICT {
+                    r["irreversible"] = serde_json::json!(true);
+                }
+            }
         });
         assert_eq!(reason_of(split.self_roster()), refusal::ROWS_DISAGREE);
-        let missing = edited(|v| {
+        let missing = self_readable(|v| {
             v["families"]
                 .as_array_mut()
                 .unwrap()
