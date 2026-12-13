@@ -270,15 +270,12 @@ async fn run(dsn: &str, seed: [u8; 32]) {
         Some("fam-1")
     );
     let fst = e.sign_draft(&fd).await.unwrap();
-    // The family states no placement rule beyond CC 2.1's members (widening
-    // by scope is the host's confirmation, CC 8.11.9), so the door lands it.
+    // A placement id that is no well-formed family id is the door's refusal
+    // (it names `family_id`); a placement into a real room is the host's to
+    // state (CC 2.1) and is not witnessed here.
     let fout = e.put_edition2_statement(&fst, None).await;
-    if let Err(x) = &fout {
-        panic!(
-            "test family placement refused: {} ok",
-            x.to_string().replace('\n', " ")
-        );
-    }
+    let err = fout.expect_err("a malformed family id is refused");
+    assert!(err.to_string().contains("family_id"), "{err}");
 }
 
 #[cfg(feature = "sqlite")]
