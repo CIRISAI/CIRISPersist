@@ -11,9 +11,9 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
-    claim_withdraw, device_grant, duty_conferral, further_voice, session_claim, BindingScope,
-    DeviceGrant, DutyConferral, Pen, SessionClaimFacts, DELEGATION_SCOPE_OUT_OF_ROLE,
-    SESSION_LEASE_MAX_MS,
+    claim_withdraw, device_grant, duty_conferral, found_room, further_voice, session_claim,
+    BindingScope, DeviceGrant, DutyConferral, Founder, Founding, GroupKind, Pen, RoomVoice,
+    SessionClaimFacts, DELEGATION_SCOPE_OUT_OF_ROLE, SESSION_LEASE_MAX_MS,
 };
 use ciris_persist::ask::rows::{decode_statement, load_row, rows_about_in_family, Loaded};
 use ciris_persist::ask::withdrawals::{withdrawals_naming, withdrawn_held};
@@ -222,17 +222,73 @@ async fn diag(e: &Engine, key: &str, row: &RowId) -> String {
 
 // ---------------------------------------------------------------- session
 
-async fn claims_of(e: &Engine, iss: &str) -> Vec<ciris_persist::federation::Attestation> {
+/// A public community room `who` founds on `e`: its group id.
+async fn public_room(e: &Engine, who: &Person) -> String {
+    let nonce: [u8; 32] = {
+        let mut b = [0u8; 32];
+        b[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        b[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        b
+    };
+    let founders = [Founder {
+        key: who.pen.iss.clone(),
+        role: Some("founder".into()),
+    }];
+    let holders: [&str; 1] = [who.pen.iss.as_str()];
+    let duties: [(&str, &[&str]); 1] = [("founding", &holders)];
+    let f = found_room(
+        &who.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "sessions",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1_000,
+            nonce: &nonce,
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("room draft");
+    let st = who.engine.sign_draft(&f.draft).await.expect("sign");
+    e.put_edition2_statement(&st, None)
+        .await
+        .expect("room founded");
+    f.group
+}
+
+/// The claims `iss` holds, read from the held rows: `(row, community,
+/// session, claimed_at_ms, valid_until_ms)`.
+async fn held_claims(e: &Engine, iss: &str) -> Vec<(RowId, String, String, u64, u64)> {
     let dir = e.federation_directory();
-    let mut rows = Vec::new();
-    let mut pages = AttestationQuery::to(iss, FOLD_PAGE)
-        .authored_by(iss)
-        .dimension(SESSION_CLAIM_DIMENSION)
-        .pages();
-    while let Some(page) = pages.next(dir.as_ref()).await.expect("claims read") {
-        rows.extend(page);
+    let family = family_of_dimension(SESSION_CLAIM_DIMENSION).expect("session family");
+    let mut out = Vec::new();
+    for row in rows_about_in_family(dir.as_ref(), &family, iss)
+        .await
+        .unwrap()
+    {
+        let st = dir.edition2_voices(&row).await.unwrap().remove(0);
+        let a = decode_statement(&st).unwrap();
+        if a.row_type != "scores" {
+            continue;
+        }
+        out.push((
+            row,
+            text(&a.payload, "community_id").unwrap(),
+            text(&a.payload, "session_id").unwrap(),
+            a.payload
+                .get_text("claimed_at")
+                .and_then(Value::as_u64)
+                .unwrap(),
+            a.payload
+                .get_text("valid_until")
+                .and_then(Value::as_u64)
+                .unwrap(),
+        ));
     }
-    rows
+    out
 }
 
 async fn run_session(dsn: &str, sd: [u8; 32]) {
@@ -247,24 +303,24 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
     let kd = directory(&[&p, &other]);
     let dir = e.federation_directory();
     let family = family_of_dimension(SESSION_CLAIM_DIMENSION).expect("session family");
-    // `community_id` is the community's key id (CC 3.1.3.1: a key-id).
-    let community = other.pen.iss.clone();
+    let room = public_room(e, &p).await;
     let claimed = now_ms() - 30_000;
     let facts = |valid_until: u64| SessionClaimFacts {
-        community_id: &community,
+        community_id: &room,
         session_id: "session-1",
         claimed_at_ms: claimed,
         valid_until_ms: valid_until,
-        at: BindingScope::SelfScope,
         replaces: None,
+        voice: RoomVoice::Public,
         asserted_at_ms: claimed,
     };
 
-    // 1. A claim lands and reads back the way the handler read reads it.
+    // 1. A claim is the occurrence's self-report, placed in the room it keys.
     let d = session_claim(&p.pen, &facts(claimed + 120_000)).expect("draft");
     let pl = payload_of(&d);
-    must!(text(&pl, "author").as_deref() == Some(p.pen.iss.as_str()));
-    must_eq!(text(&pl, "cohort_scope").as_deref(), Some("self"));
+    must_eq!(text(&pl, "author").as_deref(), Some(p.pen.iss.as_str()));
+    must_eq!(text(&pl, "cohort_scope").as_deref(), Some("community"));
+    must_eq!(text(&pl, "community_id").as_deref(), Some(room.as_str()));
     let st1 = e.sign_draft(&d).await.unwrap();
     let row1 = valid("session claim", &st1, &kd, Act::Own);
     let out = land(e, &st1).await;
@@ -276,36 +332,13 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
     must_eq!(a.row_type, "scores");
     must_eq!(a.iss, p.pen.iss);
     must_eq!(a.sub, p.pen.iss, "a claim is about the occurrence itself");
-    let held = claims_of(e, &p.pen.iss).await;
+
+    // 2. It reads back: the room, the session, the instants.
+    let held = held_claims(e, &p.pen.iss).await;
+    must_eq!(held.len(), 1, "one claim read back");
     must_eq!(
-        held.len(),
-        1,
-        "one claim read back: {}",
-        diag(e, &p.pen.iss, &RowId(row1)).await
-    );
-    must_eq!(held[0].attesting_key_id, p.pen.iss);
-    must_eq!(held[0].attested_key_id, p.pen.iss);
-    let (community, session, claim) =
-        claim_from_envelope(&held[0].attestation_envelope, &p.pen.iss)
-            .expect("the handler read takes it as a claim");
-    must_eq!(
-        (community.as_str(), session.as_str()),
-        (community.as_str(), "session-1")
-    );
-    must_eq!(
-        claim.claimed_at.timestamp_millis(),
-        i64::try_from(claimed).unwrap()
-    );
-    let ttl = chrono::Duration::seconds(120);
-    must!(row_is_live(
-        &held[0].attestation_envelope,
-        &claim,
-        chrono::Utc::now(),
-        ttl
-    ));
-    must_eq!(
-        resolve_claim(std::slice::from_ref(&claim)).map(|c| c.occurrence_key_id),
-        Some(p.pen.iss.clone())
+        (held[0].1.as_str(), held[0].2.as_str(), held[0].3, held[0].4),
+        (room.as_str(), "session-1", claimed, claimed + 120_000)
     );
     must_eq!(
         rows_about_in_family(dir.as_ref(), &family, &p.pen.iss)
@@ -314,24 +347,23 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
         vec![RowId(row1)]
     );
 
-    // 2. The producer refuses a claim the family would not take.
+    // 3. The producer refuses a claim the family would not take.
     must!(session_claim(&p.pen, &facts(claimed)).is_err(), "no lease");
     must!(
         session_claim(&p.pen, &facts(claimed + SESSION_LEASE_MAX_MS + 1)).is_err(),
         "a lease past a day"
     );
     session_claim(&p.pen, &facts(claimed + SESSION_LEASE_MAX_MS)).expect("exactly a day");
-    for (c, s) in [("", "s"), (community.as_str(), ""), ("not-a-key", "s")] {
-        let mut f = facts(claimed + 1);
-        f.community_id = c;
-        f.session_id = s;
-        must!(session_claim(&p.pen, &f).is_err());
-    }
     let mut f = facts(claimed + 1);
-    f.at = BindingScope::Community(&other.pen.iss);
-    must!(session_claim(&p.pen, &f).is_err(), "another community");
+    f.session_id = "";
+    must!(session_claim(&p.pen, &f).is_err(), "no session");
+    for bad in ["", "not-a-room", other.pen.iss.as_str()] {
+        let mut f = facts(claimed + 1);
+        f.community_id = bad;
+        must!(session_claim(&p.pen, &f).is_err(), "community {bad:?}");
+    }
 
-    // 3. A renewal keeps `claimed_at`, extends `valid_until`, and names the
+    // 4. A renewal keeps `claimed_at`, extends `valid_until`, and names the
     //    claim it replaces; only the signer's own claim can be replaced.
     let mut f2 = facts(claimed + 240_000);
     f2.replaces = Some(st1.as_slice());
@@ -339,7 +371,7 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
     let st2 = e.sign_draft(&d2).await.unwrap();
     let row2 = valid("renewal", &st2, &kd, Act::Own);
     land(e, &st2).await;
-    assert_ne!(row1, row2);
+    must!(row1 != row2);
     must!(dir
         .edition2_rows_naming(&RowId(row1), "target")
         .await
@@ -354,8 +386,13 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
         "a claim replaces only its own signer's"
     );
 
-    // 4. The way back: the occurrence withdraws its claim.
+    // 5. The way back: the occurrence withdraws its claim.
     let w = claim_withdraw(&p.pen, &st2, None, now_ms()).expect("withdraw draft");
+    must_eq!(
+        text(&payload_of(&w), "community_id").as_deref(),
+        Some(room.as_str()),
+        "a withdrawal is placed as the claim it ends"
+    );
     let wst = e.sign_draft(&w).await.unwrap();
     valid("withdrawal", &wst, &kd, Act::Own);
     land(e, &wst).await;
@@ -374,7 +411,7 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
         "the author's withdrawal ends the claim"
     );
 
-    // 5. A wrong signer cannot end it: another key's withdrawal is refused or
+    // 6. A wrong signer cannot end it: another key's withdrawal is refused or
     //    concludes nothing.
     let Loaded::Row(r1) = load_row(dir.as_ref(), &RowId(row1)).await.unwrap() else {
         panic!("the first claim is held")
@@ -391,6 +428,68 @@ async fn run_session(dsn: &str, sd: [u8; 32]) {
             );
         }
     }
+}
+
+/// The handler read (`federation::session_claim`'s `claim_from_envelope` over
+/// `AttestationQuery`) is the one `handler_for` runs. This witnesses whether
+/// it sees an edition-2 claim at all.
+async fn run_handler_read(dsn: &str, sd: [u8; 32]) {
+    let p = person(seed(0x11, 1, &sd), dsn).await;
+    let e = &p.engine;
+    e.put_edition2_statement(&p.record, None).await.unwrap();
+    let room = public_room(e, &p).await;
+    let claimed = now_ms() - 30_000;
+    let d = session_claim(
+        &p.pen,
+        &SessionClaimFacts {
+            community_id: &room,
+            session_id: "session-1",
+            claimed_at_ms: claimed,
+            valid_until_ms: claimed + 120_000,
+            replaces: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: claimed,
+        },
+    )
+    .unwrap();
+    let st = e.sign_draft(&d).await.unwrap();
+    land(e, &st).await;
+    let dir = e.federation_directory();
+    let mut rows = Vec::new();
+    let mut pages = AttestationQuery::to(&p.pen.iss, FOLD_PAGE)
+        .authored_by(&p.pen.iss)
+        .dimension(SESSION_CLAIM_DIMENSION)
+        .pages();
+    while let Some(page) = pages.next(dir.as_ref()).await.expect("claims read") {
+        rows.extend(page);
+    }
+    must_eq!(
+        rows.len(),
+        1,
+        "the handler read sees the claim: {}",
+        diag(e, &p.pen.iss, &row_of(&st)).await
+    );
+    let (community, session, claim) =
+        claim_from_envelope(&rows[0].attestation_envelope, &p.pen.iss)
+            .expect("the handler read takes it as a claim");
+    must_eq!(
+        (community.as_str(), session.as_str()),
+        (room.as_str(), "session-1")
+    );
+    must_eq!(
+        claim.claimed_at.timestamp_millis(),
+        i64::try_from(claimed).unwrap()
+    );
+    must!(row_is_live(
+        &rows[0].attestation_envelope,
+        &claim,
+        chrono::Utc::now(),
+        chrono::Duration::seconds(120)
+    ));
+    must_eq!(
+        resolve_claim(std::slice::from_ref(&claim)).map(|c| c.occurrence_key_id),
+        Some(p.pen.iss.clone())
+    );
 }
 
 // ----------------------------------------------------------- device grant
@@ -479,31 +578,36 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
             .unwrap(),
         vec![row_of(&st)]
     );
-    let edges = dir.delegations_to(&client.pen.iss).await.unwrap();
     must_eq!(
-        edges.len(),
-        1,
-        "one inbound edge: {}",
-        diag(e, &client.pen.iss, &row_of(&st)).await
+        dir.edition2_voices(&row_of(&st)).await.unwrap().len(),
+        2,
+        "the owner's statement and the client's voice are one row"
     );
-    must_eq!(edges[0].attesting_key_id, owner.pen.iss);
-    must_eq!(edges[0].attested_key_id, client.pen.iss);
-    let scope: Vec<&str> = edges[0].attestation_envelope["scope"]
-        .as_array()
+    let scope: Vec<String> = a
+        .payload
+        .get_text("scope")
+        .and_then(Value::as_array)
         .expect("scope is a set")
         .iter()
-        .filter_map(|v| v.as_str())
+        .filter_map(|v| v.as_text().map(str::to_owned))
         .collect();
-    must!(
-        scope.contains(&"act_on_behalf") && scope.contains(&"message_io"),
-        "{scope:?}"
-    );
-    must!(edges[0].attestation_envelope["delegation_valid_until"]
-        .as_str()
-        .is_some_and(|s| s.parse::<chrono::DateTime<chrono::Utc>>().is_ok()));
     must_eq!(
-        edges[0].attestation_envelope["delegation_purpose"],
-        "read the weather"
+        scope,
+        vec!["message_io".to_owned(), "act_on_behalf".to_owned()]
+    );
+    must_eq!(
+        text(&a.payload, "delegation_purpose").as_deref(),
+        Some("read the weather")
+    );
+    must_eq!(
+        a.payload
+            .get_text("delegation_valid_until")
+            .and_then(Value::as_u64),
+        Some(until)
+    );
+    must_eq!(
+        text(&a.payload, "author").as_deref(),
+        Some(owner.pen.iss.as_str())
     );
 
     // 3. A wrong signer: a row stating the owner as its author, signed by a
@@ -606,18 +710,18 @@ async fn run_duty(dsn: &str, sd: [u8; 32]) {
             .unwrap(),
         vec![RowId(row)]
     );
-    let edges = dir.delegations_to(&delegate.pen.iss).await.unwrap();
-    println!("inbound edges read: {}", edges.len());
-    for ed in &edges {
-        let scope: Vec<&str> = ed.attestation_envelope["scope"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-            .unwrap_or_default();
-        must!(
-            scope.contains(&"slash") && scope.contains(&"moderate"),
-            "{scope:?}"
-        );
-    }
+    let scope: Vec<String> = a
+        .payload
+        .get_text("scope")
+        .and_then(Value::as_array)
+        .expect("scope is a set")
+        .iter()
+        .filter_map(|v| v.as_text().map(str::to_owned))
+        .collect();
+    must!(
+        scope.contains(&"slash".to_owned()) && scope.contains(&"moderate".to_owned()),
+        "{scope:?}"
+    );
 
     // 4. A further holder's voice is the same row.
     let vd = further_voice(&st, &delegate.pen).expect("voice draft");
@@ -670,6 +774,12 @@ async fn sqlite_a_session_claim_lands_renews_and_ends() {
 
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_handler_read_sees_an_edition2_claim() {
+    run_handler_read("sqlite::memory:", [0x5D; 32]).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
 async fn sqlite_a_device_grant_lands_reads_back_and_is_revoked() {
     run_device("sqlite::memory:", [0x5B; 32]).await;
 }
@@ -700,6 +810,12 @@ where
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_a_session_claim_lands_renews_and_ends() {
     on_pg(|dsn, s| async move { run_session(&dsn, s).await }).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_handler_read_sees_an_edition2_claim() {
+    on_pg(|dsn, s| async move { run_handler_read(&dsn, s).await }).await;
 }
 
 #[cfg(feature = "postgres")]

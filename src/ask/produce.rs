@@ -4310,9 +4310,12 @@ pub fn config_set(pen: &Pen, c: &ConfigSet<'_>) -> Result<Draft, Error> {
     finish(pen, c.node, row_type, &family, m)
 }
 
-/// **WITHDRAW A CLAIM ROW** (a config row, a consent grant or a consent row):
+/// **WITHDRAW A CLAIM ROW** (a config row, a consent grant or a consent row,
+/// and from v62.10.0 a session claim, a device grant or a duty conferral):
 /// a `withdraws` naming the target (`refs.target`), its family, `sub` and
-/// `cohort_scope` copied from the target statement; `author` is the signer.
+/// placement (`cohort_scope`, and the `community_id` or `family_id` a room
+/// placement states) copied from the target statement; `author` is the
+/// signer.
 /// Who may withdraw is the crate's reading (for a grant,
 /// `consent::may_withdraw`: the grant's signer as a person, the peer, the
 /// node it is for, the signer's owner); this draft does not decide it.
@@ -4335,8 +4338,10 @@ pub fn claim_withdraw(
         (t("author"), t(&pen.iss)),
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
     ];
-    if let Some(v) = target.text("cohort_scope") {
-        m.push((t("cohort_scope"), t(&v)));
+    for member in ["cohort_scope", "community_id", "family_id"] {
+        if let Some(v) = target.text(member) {
+            m.push((t(member), t(&v)));
+        }
     }
     m.push((
         t("refs"),
@@ -5029,8 +5034,9 @@ pub const DELEGATION_SCOPE_OUT_OF_ROLE: &str = "delegation_scope_out_of_role";
 /// What a session claim states (the input of [`session_claim`]).
 #[derive(Clone, Copy, Debug)]
 pub struct SessionClaimFacts<'a> {
-    /// The community the session is in (`community_id`): its key id, an
-    /// identity reference.
+    /// The room the session is in (`community_id`): the group id of its
+    /// founding row. The claim is placed there (`cohort_scope` `community`),
+    /// so the room's members read which occurrence handles the session.
     pub community_id: &'a str,
     /// The session (`session_id`).
     pub session_id: &'a str,
@@ -5040,14 +5046,12 @@ pub struct SessionClaimFacts<'a> {
     /// `valid_until`, POSIX ms: the lease's end, after `claimed_at` and at
     /// most [`SESSION_LEASE_MAX_MS`] past it.
     pub valid_until_ms: u64,
-    /// Where the claim is placed. A claim is a self-report to the occurrence's
-    /// own self, so a host states [`BindingScope::SelfScope`]; a placement
-    /// that names a community must name `community_id`.
-    pub at: BindingScope<'a>,
     /// The signer's earlier claim this one renews: a `supersedes` naming it
     /// in `refs.target` (CC 3.1.3.1: "replace: by=same_attester"). `None` for
     /// a first claim.
     pub replaces: Option<&'a [u8]>,
+    /// The room's privacy and, in a private room, the signer's voice head.
+    pub voice: RoomVoice<'a>,
     /// `asserted_at`, POSIX ms.
     pub asserted_at_ms: u64,
 }
@@ -5060,11 +5064,17 @@ pub struct SessionClaimFacts<'a> {
 /// `pen.iss`, the occurrence key that will act. There is no subject
 /// parameter, so a claim for another key cannot be drafted.
 ///
-/// Members: `dimension`, `author`, `asserted_at`, `cohort_scope` (and its id
-/// member where the placement needs one), `community_id`, `session_id`,
-/// `claimed_at` and `valid_until` (POSIX ms). The lease runs forward from the
-/// claim for at most [`SESSION_LEASE_MAX_MS`]; the family refuses a claim
-/// that states neither. It names no head: the occurrence's own report.
+/// PLACEMENT. In the room it keys: `cohort_scope` `community` and
+/// `community_id` the room's group id, which is also the member the claim is
+/// keyed by (a placement id is stated only at a `community` placement, so a
+/// claim at `self` would carry no `community_id` and be no claim). The room
+/// reads who handles each of its sessions.
+///
+/// Members: `dimension`, `author`, `asserted_at`, `cohort_scope`,
+/// `community_id`, `session_id`, `claimed_at` and `valid_until` (POSIX ms),
+/// and in a private room `refs.voice`. The lease runs forward from the claim
+/// for at most [`SESSION_LEASE_MAX_MS`]; the family refuses a claim that
+/// states neither. It names no head: the occurrence's own report.
 ///
 /// WAY BACK. A renewal is a `supersedes` ([`SessionClaimFacts::replaces`]);
 /// an end is [`claim_withdraw`], by the author or the subject (the same key).
@@ -5073,19 +5083,18 @@ pub struct SessionClaimFacts<'a> {
 ///
 /// # Errors
 /// `InvalidArgument` for an empty `session_id`, a `community_id` that is no
-/// identity reference, a lease
-/// that does not run forward or runs past a day, a community placement that
-/// names another community, or a `replaces` that is not the signer's own
-/// claim; `edition2_payload_invalid` when persist's payload check refuses it.
+/// group id, a lease that does not run forward or runs past a day, or a
+/// `replaces` that is not the signer's own claim; `edition2_payload_invalid`
+/// when persist's payload check refuses it.
 pub fn session_claim(pen: &Pen, c: &SessionClaimFacts<'_>) -> Result<Draft, Error> {
     use crate::federation::session_claim::SESSION_CLAIM_DIMENSION as DIM;
     let bad = |m: &str| Error::InvalidArgument(format!("session_claim: {m}"));
-    if c.community_id.is_empty() || c.session_id.is_empty() {
-        return Err(bad("a claim names its community and its session"));
+    if c.session_id.is_empty() {
+        return Err(bad("a claim names its session"));
     }
-    if !ciris_verify_core::edition2::is_identity_ref(c.community_id) {
+    if !crate::federation::edition2::group_id::is_group_ref(c.community_id) {
         return Err(bad(
-            "`community_id` is the community's key id, an identity reference (CC 3.1.3.1)",
+            "`community_id` is the room's group id (CC 3.1.3.1, CC 2.1)",
         ));
     }
     if c.valid_until_ms <= c.claimed_at_ms {
@@ -5098,39 +5107,27 @@ pub fn session_claim(pen: &Pen, c: &SessionClaimFacts<'_>) -> Result<Draft, Erro
             "a lease is at most a day (86400 s); renew by superseding",
         ));
     }
-    let (cohort, id) = c.at.members();
-    if let Some((member, v)) = id {
-        if member == "community_id" && v != c.community_id {
-            return Err(bad(
-                "a community placement names the community the session is in",
-            ));
-        }
-    }
     let family = stage_family(DIM)?;
     let mut m: Vec<(Value, Value)> = vec![
         (t("dimension"), t(DIM)),
         (t("author"), t(&pen.iss)),
         (t("asserted_at"), Value::Uint(c.asserted_at_ms)),
+        (t("cohort_scope"), t("community")),
         (t("community_id"), t(c.community_id)),
         (t("session_id"), t(c.session_id)),
         (t("claimed_at"), Value::Uint(c.claimed_at_ms)),
         (t("valid_until"), Value::Uint(c.valid_until_ms)),
-        (t("cohort_scope"), t(cohort)),
     ];
-    if let Some((member, v)) = id {
-        if member != "community_id" {
-            m.push((t(member), t(v)));
-        }
-    }
     let target = match c.replaces {
         None => None,
         Some(st) => Some(renewal_target(pen, &family, &pen.iss, DIM, st)?),
     };
-    if let Some(target) = target.as_ref() {
+    if target.is_some() || c.voice.value().is_some() {
         m.push((
             t("refs"),
             Refs {
-                target: Some(target),
+                target: target.as_ref(),
+                voice: c.voice.value(),
                 ..Refs::default()
             }
             .value(),

@@ -14,9 +14,12 @@ with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
 
 - **`ask::produce::session_claim`** drafts `session:claim:v1`, a self-report
   `scores` row of family `session:{kind}` (CC 3.1.3.1): `author` = `sub` = the
-  occurrence key; members `community_id` (the community's key id), `session_id`, `claimed_at`,
-  `valid_until` (POSIX ms), `cohort_scope`. The lease runs forward and is at
-  most `SESSION_LEASE_MAX_MS` (one day). A renewal is a `supersedes` naming the
+  occurrence key; members `session_id`, `claimed_at`, `valid_until` (POSIX ms)
+  and the room it keys, `community_id` (the room's group id), at
+  `cohort_scope` `community`. A placement id is stated only at a `community`
+  placement, so a claim "at `self`" has no `community_id` and is no claim; the
+  claim is placed in the room it keys. The lease runs forward and is at most
+  `SESSION_LEASE_MAX_MS` (one day). A renewal is a `supersedes` naming the
   signer's own claim (`SessionClaimFacts::replaces`); the end is
   `claim_withdraw`. Server's envelope members `score` and `expires_at` are not
   members of the family and are not written.
@@ -34,6 +37,10 @@ with `Engine::sign_draft` and landed with `Engine::put_edition2_statement`.
   (that family's scope is a build pipeline's) and not a `duty:{kind}` row.
   Duties outside `DELEGATED_DUTY_SCOPES` are refused
   (`DELEGATION_SCOPE_OUT_OF_ROLE`).
+- **`claim_withdraw` states the placement id of its target.** A withdrawal
+  of a row at a `community` or `family` placement now carries the target's
+  `community_id` / `family_id` beside `cohort_scope`; without it the
+  withdrawal of a room-placed claim was malformed.
 - **A fix beside them: `claimed_at` is an instant member.** It is stated as
   POSIX ms in the payload (CC 2.6.2) and now projects as RFC 3339 text like
   `valid_until`, which is the form `session_claim::claim_from_envelope` reads.
