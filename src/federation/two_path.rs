@@ -812,17 +812,6 @@ mod tests {
 
     const W: i64 = 86_400;
 
-    /// The self roster's policy: the CC table's rows (v60.0.0 S6v; the v59
-    /// constructor is gone), whose window is `W`.
-    fn policy() -> TwoPathPolicy {
-        let p = crate::federation::governance_policy::table()
-            .expect("the vendored table")
-            .self_roster()
-            .expect("the self rows are in their corridor");
-        assert_eq!(p.window_secs, W);
-        p
-    }
-
     fn keys(n: usize) -> Vec<String> {
         (1..=n).map(|i| format!("d{i}")).collect()
     }
@@ -852,10 +841,6 @@ mod tests {
             objectors: set(objectors),
             target_acts: target_acts.iter().map(|s| t(*s)).collect(),
         }
-    }
-
-    fn decide1(r: &BTreeSet<String>, p: &Proposal, a: &Answers, now: i64) -> TwoPathDecision {
-        decide(r, p, a, OpenAhead::default(), t(now), &policy())
     }
 
     fn more(num: u32, den: u32) -> Threshold {
@@ -942,162 +927,6 @@ mod tests {
         // Reversible, the same full quorum lands at once.
         let reversible = community(AtWindow::Cancel);
         assert!(decide(&r, &prop1, &all, OpenAhead::default(), t(0), &reversible).lands());
-    }
-
-    // ─────────────────────────────────────────────────────────────────────
-    //  The six CC traces (`tests/fixtures/self_roster`), replayed as doors.
-    // ─────────────────────────────────────────────────────────────────────
-
-    mod trace_replay {
-        use super::*;
-
-        /// Half a window: the model's `Window = 2` ticks is `W_self`.
-        const TICK: i64 = W / 2;
-
-        fn load(name: &str) -> serde_json::Value {
-            let text = match name {
-                "unilateral3_stolen" => {
-                    include_str!("../../tests/fixtures/self_roster/unilateral3_stolen.json")
-                }
-                "combined1_stolen" => {
-                    include_str!("../../tests/fixtures/self_roster/combined1_stolen.json")
-                }
-                "combined2_stolen" => {
-                    include_str!("../../tests/fixtures/self_roster/combined2_stolen.json")
-                }
-                "combined3_stolen" => {
-                    include_str!("../../tests/fixtures/self_roster/combined3_stolen.json")
-                }
-                "combined3_lost" => {
-                    include_str!("../../tests/fixtures/self_roster/combined3_lost.json")
-                }
-                "combined4_mixed" => {
-                    include_str!("../../tests/fixtures/self_roster/combined4_mixed.json")
-                }
-                other => panic!("no trace {other}"),
-            };
-            serde_json::from_str(text).expect("trace json")
-        }
-
-        fn strs(v: &serde_json::Value) -> BTreeSet<String> {
-            v.as_array()
-                .expect("array")
-                .iter()
-                .map(|x| x.as_str().expect("string").to_owned())
-                .collect()
-        }
-
-        /// One replayed state: the roster, the clock, and every open proposal
-        /// as the door reads it.
-        struct Replayed {
-            step: String,
-            member: BTreeSet<String>,
-            now: DateTime<Utc>,
-            open: Vec<(Proposal, Answers)>,
-        }
-
-        /// Walk a trace's states, keeping a node clock (`Tick` advances it by
-        /// half a window) and each proposal's arrival instant; a proposal's
-        /// answers are its `approvers` / `objectors`, and `spoke` is one act by
-        /// the target at its arrival.
-        fn replay(name: &str) -> (serde_json::Value, Vec<Replayed>) {
-            let trace = load(name);
-            let mut clock = 0;
-            let mut arrived: std::collections::BTreeMap<(String, String, String), i64> =
-                std::collections::BTreeMap::new();
-            let mut out = Vec::new();
-            for s in trace["states"].as_array().expect("states") {
-                let step = s["step"].as_str().expect("step").to_owned();
-                if step == "Tick" {
-                    clock += TICK;
-                }
-                let mut open = Vec::new();
-                for p in s["pending"].as_array().expect("pending") {
-                    let kind = match p["kind"].as_str().expect("kind") {
-                        "add" => ProposalKind::Add,
-                        _ => ProposalKind::Evict,
-                    };
-                    let by = p["by"].as_str().expect("by").to_owned();
-                    let target = p["target"].as_str().expect("target").to_owned();
-                    let at = *arrived
-                        .entry((kind.as_str().to_owned(), by.clone(), target.clone()))
-                        .or_insert(clock);
-                    let proposal = Proposal {
-                        id: format!("{}-{by}-{target}", kind.as_str()),
-                        kind,
-                        proposer: by,
-                        target,
-                        asserted_at: t(at),
-                        received_at: t(at),
-                    };
-                    let answers = Answers {
-                        approvers: strs(&p["approvers"]),
-                        objectors: strs(&p["objectors"]),
-                        target_acts: if p["spoke"].as_bool().expect("spoke") {
-                            vec![t(at)]
-                        } else {
-                            Vec::new()
-                        },
-                    };
-                    open.push((proposal, answers));
-                }
-                out.push(Replayed {
-                    step,
-                    member: strs(&s["member"]),
-                    now: t(clock),
-                    open,
-                });
-            }
-            (trace, out)
-        }
-
-        fn decisions(r: &Replayed) -> Vec<(Proposal, TwoPathDecision)> {
-            let refs: Vec<(&Proposal, &Answers)> = r.open.iter().map(|(p, a)| (p, a)).collect();
-            decide_all(&r.member, &refs, r.now, &policy())
-                .into_iter()
-                .map(|(p, d)| (p.clone(), d))
-                .collect()
-        }
-
-        /// Every `Execute(kind target)` step, decided over the state BEFORE it
-        /// at that state's clock, with the executed proposal's decision.
-        fn executions(states: &[Replayed]) -> Vec<(String, TwoPathDecision)> {
-            let mut out = Vec::new();
-            for w in states.windows(2) {
-                let (before, after) = (&w[0], &w[1]);
-                let Some(rest) = after.step.strip_prefix("Execute(") else {
-                    continue;
-                };
-                let rest = rest.trim_end_matches(')');
-                let (kind, target) = rest.split_once(' ').expect("Execute(kind target)");
-                let kind = if kind == "add" {
-                    ProposalKind::Add
-                } else {
-                    ProposalKind::Evict
-                };
-                let ds = decisions(before);
-                let (_, d) = ds
-                    .iter()
-                    .find(|(p, _)| p.kind == kind && p.target == target)
-                    .unwrap_or_else(|| panic!("{}: no open proposal for it", after.step));
-                out.push((after.step.clone(), *d));
-            }
-            out
-        }
-
-        fn assert_every_execute_lands(name: &str, paths: &[LandingPath]) {
-            let (trace, states) = replay(name);
-            assert_eq!(trace["kind"], "land");
-            let ex = executions(&states);
-            assert_eq!(ex.len(), paths.len(), "{name}: {ex:?}");
-            for ((step, d), path) in ex.iter().zip(paths) {
-                assert_eq!(
-                    *d,
-                    TwoPathDecision::Lands { path: *path },
-                    "{name}: {step} must land by {path:?}"
-                );
-            }
-        }
     }
 }
 
