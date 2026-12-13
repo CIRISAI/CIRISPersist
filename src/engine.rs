@@ -5793,16 +5793,36 @@ impl Engine {
         row: &crate::federation::edition2::names::RowId,
         bytes: &[u8],
     ) -> Result<crate::ask::blobs::PutOutcome, crate::ask::blobs::BlobPlaneError> {
-        match &self.backend {
+        let out = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
-                crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await
+                crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await?
             }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
-                crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await
+                crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await?
+            }
+        };
+        // v62.11.0 -- a file-tree manifest row's blob (adopted by a pull) is
+        // listed for eviction as `put_file_tree_bytes` lists it.
+        if let crate::ask::blobs::PutOutcome::Stored(sha)
+        | crate::ask::blobs::PutOutcome::AlreadyHeld(sha) = &out
+        {
+            let tree = match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    crate::ask::blobs::is_tree_row(b.as_ref(), row).await?
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    crate::ask::blobs::is_tree_row(b.as_ref(), row).await?
+                }
+            };
+            if tree {
+                self.note_tree_cache(row, sha, bytes.len() as u64).await?;
             }
         }
+        Ok(out)
     }
 
     /// v62.0.3 (CC 4.5.3 step 2, CC 4.5.5; restored from v55–v61) — **take
@@ -6062,25 +6082,37 @@ impl Engine {
                 crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await?
             }
         };
-        // v62.11.0 -- list the blob for eviction, noting whether this node's
-        // own key authored the tree row (such a blob is never evicted).
+        // v62.11.0 -- list the blob for eviction.
         if let crate::ask::blobs::TreePutOutcome::Stored(sha)
         | crate::ask::blobs::TreePutOutcome::AlreadyHeld(sha) = &out
         {
-            let own = self.tree_row_is_own(row).await;
-            let size = bytes.len() as u64;
-            match &self.backend {
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(b) => {
-                    crate::ask::tree_cache::note(b.as_ref(), sha, &row.hex(), own, size).await?;
-                }
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(b) => {
-                    crate::ask::tree_cache::note(b.as_ref(), sha, &row.hex(), own, size).await?;
-                }
-            }
+            self.note_tree_cache(row, sha, bytes.len() as u64).await?;
         }
         Ok(out)
+    }
+
+    /// v62.11.0 -- list a kept tree blob in the cache table, noting whether
+    /// this node's own key authored the tree row (such a blob is never
+    /// evicted).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn note_tree_cache(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+        sha: &[u8; 32],
+        size: u64,
+    ) -> Result<(), crate::ask::blobs::BlobPlaneError> {
+        let own = self.tree_row_is_own(row).await;
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::tree_cache::note(b.as_ref(), sha, &row.hex(), own, size).await?;
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::tree_cache::note(b.as_ref(), sha, &row.hex(), own, size).await?;
+            }
+        }
+        Ok(())
     }
 
     /// v62.11.0 -- did this node's own key author the held tree row `row`?

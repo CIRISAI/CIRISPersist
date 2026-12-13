@@ -402,6 +402,72 @@ async fn run(dsn: &str, other_signer: u8) {
     uninstall();
 }
 
+/// v62.11.0 -- a held, public tree row is served to any peer (`may_serve`
+/// Yes: the row is held, public and not withdrawn; whether the bytes are held
+/// is `file_bytes`, as for a file row), is presented as a file row at its
+/// manifest digest (what Edge's `blob_plan` reads), and a pulled blob lands
+/// through the tree check and is listed for eviction.
+async fn serve_and_plan(dsn: &str, other_signer: u8) {
+    use ciris_persist::ask::blobs::{file_row_of, may_serve, FileAddress, MayServe, PutOutcome};
+    let _one = ONE_AT_A_TIME.lock().await;
+    let w = world(dsn, Case::OwnerAccepts).await;
+    let other = Engine::with_signer_pre_genesis(signer(other_signer), dsn)
+        .await
+        .expect("second node");
+    let (row, blob, hash) = tree(&w, "t-serve", &["bin/s", "lib/s.so"]).await;
+    let dir = other.federation_directory();
+    let peer = "peer-key-not-in-any-room".to_owned();
+
+    // The plan: the row is a file row at the manifest digest and size.
+    let f = file_row_of(dir.as_ref(), &row)
+        .await
+        .unwrap()
+        .expect("a file row");
+    assert_eq!(f.address, FileAddress::Digest(hash));
+    assert_eq!(f.size, blob.len() as u64);
+    assert!(f.bytes.is_none() && !f.sealed);
+    // Served: Yes before the bytes are held (the caller reads `file_bytes`).
+    let ans = may_serve(dir.as_ref(), &peer, &row, &hash).await.unwrap();
+    assert_eq!(ans, MayServe::Yes);
+    assert!(other.file_bytes(&hash).await.unwrap().is_none());
+    // Another digest of the row is not served.
+    assert_eq!(
+        may_serve(dir.as_ref(), &peer, &row, &[7u8; 32])
+            .await
+            .unwrap(),
+        MayServe::No
+    );
+    // A pulled blob: other bytes refused, the manifest lands and is listed.
+    assert_eq!(
+        other
+            .put_file_bytes(&row, b"not the manifest")
+            .await
+            .unwrap(),
+        PutOutcome::NotTheAddress
+    );
+    assert_eq!(
+        other.put_file_bytes(&row, &blob).await.unwrap(),
+        PutOutcome::Stored(hash)
+    );
+    assert_eq!(
+        other.file_tree_cache_held_bytes().await.unwrap(),
+        blob.len() as u64
+    );
+    assert_eq!(
+        may_serve(dir.as_ref(), &peer, &row, &hash).await.unwrap(),
+        MayServe::Yes
+    );
+    // Evicted: not held; still the row's blob, so the answer is Yes and the
+    // caller's `file_bytes` read says not held; a later pull lands it again.
+    let ev = other.evict_file_tree_cache(0).await.unwrap();
+    assert_eq!(ev.evicted, vec![hash]);
+    assert!(other.file_bytes(&hash).await.unwrap().is_none());
+    assert_eq!(
+        other.put_file_bytes(&row, &blob).await.unwrap(),
+        PutOutcome::Stored(hash)
+    );
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_the_tree_cache_evicts_least_recently_served_and_keeps_its_own() {
@@ -418,5 +484,24 @@ async fn postgres_the_tree_cache_evicts_least_recently_served_and_keeps_its_own(
         return;
     };
     run(&dsn, 0xE6).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_held_tree_row_is_planned_served_and_adopted() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("sqlite:///{}", dir.path().join("ts.db").display());
+    serve_and_plan(&dsn, 0xE7).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_held_tree_row_is_planned_served_and_adopted() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    serve_and_plan(&dsn, 0xE8).await;
     fresh_pg::drop_pg(&base, &name).await;
 }

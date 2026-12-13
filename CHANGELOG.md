@@ -24,6 +24,17 @@ adds `file_tree_cache` on both backends.
   writes the minute only when it has changed. Blobs kept before this release
   are listed the next time `put_file_tree_bytes` sees them (`AlreadyHeld`).
 
+- **A held tree-manifest row is served and planned like a file row.**
+  `ask::blobs::file_row_of` presents a held, valid, `federation`-placed
+  file-tree row (Verify's reading) as a file row at its `manifest_hash` and
+  `manifest_size`, so Edge's `blob_plan` answers for it. `ask::blobs::may_serve`
+  answers `Yes` for it, to any peer, when the row is held, not withdrawn and
+  no takedown withholds the blob (a different digest is `No`); whether the
+  bytes are held is the caller's read, as for a file row (Edge answers
+  `blob_not_held` then). `put_file_bytes` on a tree row lands the blob through
+  the tree check (`put_file_tree_bytes`) and lists it for eviction.
+  `holders_of(tree_row)` stays `NotAFile`: a tree row has no custody receipt.
+
 ## [62.10.0] - unreleased
 
 **Kernel 0.6.25 (CIRISKernel#121, #114).** `ciris-kernel` re-pinned to
