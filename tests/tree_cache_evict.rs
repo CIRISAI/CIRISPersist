@@ -632,27 +632,20 @@ async fn file_regression_and_withdrawn(dsn: &str) {
             asserted_at_ms: now_ms() + 10_000,
         },
     );
-    let wd = match wd {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("TREE WITHDRAW: the producer refuses to draft it: {e}");
-            return;
-        }
-    };
+    let wd = wd.expect("the producer drafts a tree row's withdraw");
     let wst = w.node.sign_draft(&wd).await.expect("signs");
-    match w.node.put_edition2_statement(&wst, None).await {
-        Ok(out) => {
-            eprintln!("TREE WITHDRAW: the door took it: {out:?}");
-            assert_eq!(
-                may_serve(dir.as_ref(), &a.pen.iss, &row, &hash)
-                    .await
-                    .unwrap(),
-                MayServe::No,
-                "a withdrawn tree row is served to nobody"
-            );
-        }
-        Err(e) => eprintln!("TREE WITHDRAW: the door refuses it: {e}"),
-    }
+    // CC gives the family the withdraw verb: the author's withdraw must land.
+    w.node
+        .put_edition2_statement(&wst, None)
+        .await
+        .expect("the door takes the author's withdraw of a tree row");
+    assert_eq!(
+        may_serve(dir.as_ref(), &a.pen.iss, &row, &hash)
+            .await
+            .unwrap(),
+        MayServe::No,
+        "a withdrawn tree row is served to nobody"
+    );
 }
 
 #[cfg(feature = "sqlite")]
