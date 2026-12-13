@@ -586,6 +586,12 @@ pub enum MayServe {
     Undecided(&'static str),
 }
 
+/// v62.11.0 -- for a held, public file-tree manifest row (presented as a file
+/// row by [`file_row_of`]) `Yes` is the AUDIENCE answer, as for a file row: the
+/// row names `sha256`, is not withdrawn, no takedown withholds it, and every
+/// peer may receive it. It does not say the bytes are held; the caller reads
+/// that (`Engine::file_bytes`, `held_len`), and Edge answers `blob_not_held`.
+///
 /// May `peer` (a node key) be served blob `sha256` in the context of file row
 /// `row`? Yes only when the row names exactly this blob, no held row
 /// withdraws or recants it, and the crate places the row for the peer. Asked

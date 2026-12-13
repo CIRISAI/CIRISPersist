@@ -30,8 +30,9 @@ adds `file_tree_cache` on both backends.
   `manifest_size`, so Edge's `blob_plan` answers for it. `ask::blobs::may_serve`
   answers `Yes` for it, to any peer, when the row is held, not withdrawn and
   no takedown withholds the blob (a different digest is `No`); whether the
-  bytes are held is the caller's read, as for a file row (Edge answers
-  `blob_not_held` then). `put_file_bytes` on a tree row lands the blob through
+  bytes are held is the caller's read, as for a file row: `Yes` is the
+  audience answer, and Edge's own contract defines it as "row cites id and
+  peer may receive row" (Edge answers `blob_not_held` then). `put_file_bytes` on a tree row lands the blob through
   the tree check (`put_file_tree_bytes`) and lists it for eviction.
   `holders_of(tree_row)` stays `NotAFile`: a tree row has no custody receipt.
 

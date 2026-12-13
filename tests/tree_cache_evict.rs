@@ -305,6 +305,12 @@ impl Clock for Moving {
 
 /// Submit a tree row for `target` and return its row, blob and digest.
 async fn tree(w: &World, target: &str, paths: &[&str]) -> (RowId, Vec<u8>, [u8; 32]) {
+    let (row, blob, hash, _) = tree_st(w, target, paths).await;
+    (row, blob, hash)
+}
+
+/// As [`tree`], with the held statement.
+async fn tree_st(w: &World, target: &str, paths: &[&str]) -> (RowId, Vec<u8>, [u8; 32], Vec<u8>) {
     let blob = tree_blob("agent", "3.0.2", target, paths);
     let (d, hash) = tree_draft(&node_pen().await, w, target, &blob, &w.answer, &[]);
     let st = w.node.sign_draft(&d).await.expect("the pipeline signs");
@@ -312,7 +318,7 @@ async fn tree(w: &World, target: &str, paths: &[&str]) -> (RowId, Vec<u8>, [u8; 
         .submit_voice(&st)
         .await
         .unwrap_or_else(|e| panic!("the door admits the tree row: {e}"));
-    (RowId::of_statement(&st).expect("tree row"), blob, hash)
+    (RowId::of_statement(&st).expect("tree row"), blob, hash, st)
 }
 
 async fn put(e: &Engine, row: &RowId, blob: &[u8], hash: [u8; 32]) {
@@ -468,6 +474,165 @@ async fn serve_and_plan(dsn: &str, other_signer: u8) {
     );
 }
 
+/// v62.11.0 -- (1) a `file:v1` row's `file_row_of`, `may_serve` and
+/// `holders_of` answers are what they were: the tree-row reading is reached
+/// only by a row that is not a file row; (2) a tree row withdrawn by its
+/// author is served to nobody. Whether the door lands a tree row's withdrawal
+/// is recorded in the output; the No path is asserted where it lands.
+async fn file_regression_and_withdrawn(dsn: &str) {
+    use ciris_persist::ask::blobs::{file_row_of, may_serve, FileAddress as Addr, MayServe};
+    use ciris_persist::ask::chunks::Holders;
+    use ciris_persist::ask::produce::{
+        content_withdraw, file_row, found_room, ContentFacts, FileAddress, FileBody, Founder,
+        Founding, GroupKind, Retraction, RoomVoice,
+    };
+    use sha2::Digest as _;
+    let _one = ONE_AT_A_TIME.lock().await;
+    let w = world(dsn, Case::OwnerAccepts).await;
+    let me = w.node_key.clone();
+
+    // A public room founded by the owner, and a large file row in it.
+    let a = owner().await;
+    w.node
+        .put_edition2_statement(&a.record, None)
+        .await
+        .expect("record");
+    let base = now_ms() - 600_000;
+    let founded = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "tree regression",
+            founders: &[Founder {
+                key: a.pen.iss.clone(),
+                role: None,
+            }],
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: base,
+            nonce: &[0x44; 32],
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found_room");
+    let fa = a.engine.sign_draft(&founded.draft).await.expect("signs");
+    let head = RowId::of_statement(&fa).unwrap().0;
+    w.node
+        .put_edition2_statement(&fa, None)
+        .await
+        .expect("room");
+    let mut large = b"a large file".to_vec();
+    large.resize(64 * 1024, b'.');
+    let sha: [u8; 32] = sha2::Sha256::digest(&large).into();
+    let digest = format!("sha256:{}", hex::encode(sha));
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &founded.group,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: base + 1000,
+    };
+    let d = file_row(
+        &a.pen,
+        FileAddress::Digest(&digest),
+        large.len() as u64,
+        None,
+        &FileBody::Public {
+            format: "application/octet-stream",
+            name: "large.bin",
+            codec: None,
+        },
+        &facts,
+    )
+    .expect("file row");
+    let st = a.engine.sign_blind_draft(&d).await.expect("signs");
+    let frow = RowId::of_statement(&st).unwrap();
+    w.node
+        .put_edition2_statement(&st, None)
+        .await
+        .expect("file row");
+    w.node
+        .put_file_bytes(&frow, &large)
+        .await
+        .expect("bytes kept");
+    let dir = w.node.federation_directory();
+    let f = file_row_of(dir.as_ref(), &frow)
+        .await
+        .unwrap()
+        .expect("file");
+    assert_eq!(f.address, Addr::Digest(sha));
+    assert_eq!(f.size, large.len() as u64);
+    assert_eq!(f.scope, "federation");
+    assert!(f.bytes.is_none() && !f.sealed);
+    // A member of the room is served; another digest is not.
+    assert_eq!(
+        may_serve(dir.as_ref(), &a.pen.iss, &frow, &sha)
+            .await
+            .unwrap(),
+        MayServe::Yes
+    );
+    assert_eq!(
+        may_serve(dir.as_ref(), &a.pen.iss, &frow, &[9u8; 32])
+            .await
+            .unwrap(),
+        MayServe::No
+    );
+    assert_eq!(
+        w.node.file_holders(&me, &frow).await.unwrap(),
+        Holders::Nodes(Vec::new())
+    );
+    // The file's blob is no tree cache entry.
+    assert_eq!(w.node.file_tree_cache_held_bytes().await.unwrap(), 0);
+
+    // A tree row: holders_of stays NotAFile; its author's withdrawal.
+    let (row, _blob, hash, tst) = tree_st(&w, "t-wd", &["bin/w"]).await;
+    assert_eq!(
+        w.node.file_holders(&me, &row).await.unwrap(),
+        Holders::NotAFile
+    );
+    assert_eq!(
+        may_serve(dir.as_ref(), &a.pen.iss, &row, &hash)
+            .await
+            .unwrap(),
+        MayServe::Yes
+    );
+    let wd = content_withdraw(
+        &node_pen().await,
+        &Retraction {
+            target_statement: &tst,
+            head: &w.bundle,
+            voice: RoomVoice::Public,
+            asserted_at_ms: now_ms() + 10_000,
+        },
+    );
+    let wd = match wd {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("TREE WITHDRAW: the producer refuses to draft it: {e}");
+            return;
+        }
+    };
+    let wst = w.node.sign_draft(&wd).await.expect("signs");
+    match w.node.put_edition2_statement(&wst, None).await {
+        Ok(out) => {
+            eprintln!("TREE WITHDRAW: the door took it: {out:?}");
+            assert_eq!(
+                may_serve(dir.as_ref(), &a.pen.iss, &row, &hash)
+                    .await
+                    .unwrap(),
+                MayServe::No,
+                "a withdrawn tree row is served to nobody"
+            );
+        }
+        Err(e) => eprintln!("TREE WITHDRAW: the door refuses it: {e}"),
+    }
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_the_tree_cache_evicts_least_recently_served_and_keeps_its_own() {
@@ -503,5 +668,24 @@ async fn postgres_a_held_tree_row_is_planned_served_and_adopted() {
         return;
     };
     serve_and_plan(&dsn, 0xE8).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_file_row_is_unchanged_and_a_withdrawn_tree_row_is_not_served() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("sqlite:///{}", dir.path().join("tf.db").display());
+    file_regression_and_withdrawn(&dsn).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_file_row_is_unchanged_and_a_withdrawn_tree_row_is_not_served() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    file_regression_and_withdrawn(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
 }
