@@ -274,6 +274,19 @@ async fn stray_cosigner_on(dsn: &str) {
     let cosign = s.eng.sign_draft(&draft).await.expect("S signs");
     let put = hub.put_edition2_statement(&cosign, None).await;
     println!("the stray cosigner's voice: {put:?}");
+    if let Err(e) = &put {
+        // TEMPORARY: the probe prints a panic's thread name and not its message.
+        let name: String = format!("DOOR {e:?}")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(400)
+            .collect();
+        let _ = std::thread::Builder::new()
+            .name(name)
+            .spawn(|| panic!("door"))
+            .expect("spawn")
+            .join();
+    }
     assert!(
         put.is_ok(),
         "assert: the door refused the cosigner's voice: {put:?}"
