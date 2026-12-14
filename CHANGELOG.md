@@ -519,6 +519,12 @@ a clean break, no aliases.
 
 ### Changed (breaking)
 
+
+- **CIRISVerify 24.0.0.** All seven CIRISVerify dependency lines (`ciris-keyring`,
+  `ciris-verify-core`, `ciris-host-abi`, `ciris-crypto`, and the three
+  target-specific entries) move from tag `v23.16.0` / `"23"` to tag `v24.0.0` (commit
+  8756b8d) / `"24"`, and `pyproject.toml` requires `ciris-verify>=24.0.0,<25`.
+  `ecdsa` locks at 0.17.1.
 - **The edition-2 trust-root body is served at `GET /v1/trust-root/statements`
   by the host, not by Persist.** The body is
   `{"statements": ["<lowercase hex>", ...]}`, built by
