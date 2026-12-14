@@ -350,8 +350,8 @@ pub mod identity_type {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ConferralMode {
         /// Hardware attestation ([`ACCORD_HOLDER`]) — the strongest root; the
-        /// key must prove secure-element custody. Gated by
-        /// `hardware_attestation_policy().check`.
+        /// key must prove secure-element custody. (The policy that judged
+        /// it was deleted in v63.0.0.)
         HardwareAttested,
         /// Pinned-anchor scrub ([`CANONICAL`]) — signed by a key in the pinned
         /// HUMANITY_ACCORD anchor set. Gated by
@@ -1440,13 +1440,12 @@ pub struct KeyRecord {
     /// v2.5.0 (CIRISPersist#102 Ask 8) — Hardware-attestation evidence
     /// captured at key-binding time. REQUIRED for `identity_type =
     /// 'accord_holder'` rows (FSD-002 §7.3 + FEDERATION_ANNOUNCEMENT
-    /// §4.5.2); the V048 schema CHECK + the
-    /// [`HardwareAttestationPolicy`](super::HardwareAttestationPolicy)
-    /// admission hook both enforce this.
+    /// §4.5.2); the V048 schema trigger enforces this. v63.0.0: the
+    /// hardware-attestation policy module that judged its content is gone;
+    /// the column is stored and read, not judged.
     ///
-    /// Shape is `{platform_attestation: <PlatformAttestation JSON>,
-    /// nonce_captured_at: "<RFC3339>"}` — see
-    /// [`super::hardware_attestation::AttestationEvidence`].
+    /// Shape was `{platform_attestation: <PlatformAttestation JSON>,
+    /// nonce_captured_at: "<RFC3339>"}`.
     ///
     /// `None` for non-accord-holder rows. Backward-compatible default
     /// — pre-V048 reads return `None` and the field is

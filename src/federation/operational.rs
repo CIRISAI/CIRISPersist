@@ -546,11 +546,9 @@ pub mod test_support {
             pqc_completed_at: None,
             persist_row_hash: String::new(),
             capability_roles: Vec::new(),
-            // v47.3.0 (#901, FSD §3.6) — every synthetic identity is hardware-attested.
-            attestation_evidence: Some(
-                crate::federation::hardware_attestation::test_support::fresh_accord_holder_evidence(
-                ),
-            ),
+            // The V048 trigger requires non-null evidence on an `accord_holder`
+            // row; nothing here reads it (the hardware policy module is gone).
+            attestation_evidence: Some(strongbox_evidence(pinned)),
             consent_role: None,
             additional_scrubs: Vec::new(),
         };

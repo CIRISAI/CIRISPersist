@@ -77,8 +77,6 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 3.1.7	CLM-version-segment-suffix	CIRISPersist	src/federation/admission.rs#check_dimension_case_rule	ciris-persist@62.11.0	8826221c5579ca5ce64a7c170d05683627a948a53f4dc01d5814d0aca9e43d2a
 3.4.1	CLM-reserved-leaves-closed	CIRISPersist	src/federation/namespace/matcher.rs#match_family	ciris-persist@62.11.0	92f18ae140ce98bbe8b8c77c75d452cd05c9e657862546452661651199661d36
 3.4.1	CLM-reserved-leaves-closed	CIRISPersist	src/federation/admission.rs#check_namespace_family_registered	ciris-persist@62.11.0	d7b50b3693bba5ead5ec9ee64f03451258267ee75003245dba7a5ee2b7a9541d
-3.1.2	CLM-hardware-custody-vocabulary	CIRISPersist	src/federation/hardware_attestation.rs#HardwareTypePlatform	ciris-persist@62.11.0	b7966a853ab6f15a8233b25d0b239db851b6942f92d2921804e0046cd6da0320
-3.1.2	CLM-hardware-custody-vocabulary	CIRISPersist	src/federation/hardware_attestation.rs#hardware_class_multiplier	ciris-persist@62.11.0	570b74404a51e8cabca21a2d1d6c5ef1ada3233879384abb12d26219beacca08
 3.4.12	CLM-capacity-companion-rows	CIRISPersist	src/federation/capacity.rs#parse_companion	ciris-persist@62.11.0	051a3a8bc2f8bbad5b63639dbef3e2b43b8573cbe236257c86e7ceeba96bd459
 3.4.12	CLM-capacity-companion-rows	CIRISPersist	src/federation/admission.rs#check_namespace_family_registered	ciris-persist@62.11.0	d7b50b3693bba5ead5ec9ee64f03451258267ee75003245dba7a5ee2b7a9541d
 3.1.7	CLM-match-full-semantics	CIRISPersist	src/federation/namespace/matcher.rs#compile	ciris-persist@62.11.0	9cdacb32eba6571075bba4b611ef36b74e4a8c3b848f48a612990590077e1326
@@ -98,8 +96,6 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 3.4.7.3	CLM-common-human	CIRISPersist	src/federation/admission.rs#may_act_through	ciris-persist@62.11.0	685345b468fd3ab04c8a502cdba6dda0fc0838c58b44696c28c563d0fbb1aec3
 3.4.7.3	CLM-common-human	CIRISPersist	src/federation/admission.rs#owner_of	ciris-persist@62.11.0	8fe9ea5320032052351aab1ed79f35f63adfe77c078434da73c70e03924aef56
 3.4.7.3	CLM-common-human	CIRISPersist	src/federation/admission.rs#steward_bindings_of	ciris-persist@62.11.0	732143650a6f1e802d70cd33a2311759b65d97add7808f967d08ec72578a51e7
-4.2.2.1	CLM-nsproc-attestation-evidence	CIRISPersist	src/federation/hardware_attestation.rs#HardwareAttestationPolicy::admit_key_record	ciris-persist@62.11.0	7a4ec143c80c2bb363c9870bce5e9c6edfeb3b6caad91e6dc44bd4d645d10c9f
-4.2.2.1	CLM-nsproc-attestation-evidence	CIRISPersist	src/federation/hardware_attestation.rs#HardwareAttestationPolicy::check_structure	ciris-persist@62.11.0	16849fcce71460b0cd1ac86ec3e21a96c9a92414b80b1aa90e12a492b8cd7566
 4.5.5	CLM-scope-attenuation	CIRISPersist	src/federation/admission.rs#scope_covers	ciris-persist@62.11.0	c0d29b5f4d6f022fd3aa2561315851556a11dbb23aa7904826b322e5ee092c37
 4.5.5	CLM-scope-attenuation	CIRISPersist	src/federation/admission.rs#delegation_scope_grants	ciris-persist@62.11.0	9d19ea7e0dbf24f2404f3515c122113faa76449f5b5de10538d06f8644c6c062
 3.2	CLM-attach-freshness	CIRISPersist	src/federation/envelope.rs#ATTACH_WINDOW_SECS	ciris-persist@62.11.0	587421cb5cbd49923981c219ca7e16e079a9be47c8c275219aca41bcc0ed96c7

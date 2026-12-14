@@ -9305,7 +9305,7 @@ pub async fn check_privileged_identity_type_admission_over_roster(
         // The others are not ungated — they are gated by a DIFFERENT, stronger
         // or differently-shaped ceremony at this same chokepoint:
         //
-        // - HardwareAttested (`accord_holder`) → hardware_attestation_policy
+        // - HardwareAttested (`accord_holder`) → (the hardware policy is gone, v63.0.0)
         // - AnchorScrubbed  (`canonical`)      → check_canonical_role_admission
         // - DerivedFromVerifiedState (`steward`/`partner`/`wise_authority`)
         //   → the claim is DESCRIPTIVE; use sites re-derive the authority

@@ -14744,22 +14744,6 @@
     "manifest_round": "backfill-1052"
    },
    {
-    "decimal_id": "3.1.2",
-    "claim_id": "CLM-hardware-custody-vocabulary",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/hardware_attestation.rs#HardwareTypePlatform",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.1.2",
-    "claim_id": "CLM-hardware-custody-vocabulary",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/hardware_attestation.rs#hardware_class_multiplier",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
     "decimal_id": "3.4.12",
     "claim_id": "CLM-capacity-companion-rows",
     "repo": "CIRISPersist",
@@ -14910,22 +14894,6 @@
     "claim_id": "CLM-common-human",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/admission.rs#steward_bindings_of",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "4.2.2.1",
-    "claim_id": "CLM-nsproc-attestation-evidence",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/hardware_attestation.rs#HardwareAttestationPolicy::admit_key_record",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "4.2.2.1",
-    "claim_id": "CLM-nsproc-attestation-evidence",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/hardware_attestation.rs#HardwareAttestationPolicy::check_structure",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },

@@ -121,7 +121,7 @@ pub(crate) enum Class {
 ///   it as a gate would flag a backend that re-derives the stored row's hash
 ///   for a conflict check where another SELECTs it as a divergence it is not.
 /// - `check` is **Gate**, and is the receiver-qualified form —
-///   `hardware_attestation_policy.check`, `DimensionAdmissionPolicy::default().check`.
+///   `DimensionAdmissionPolicy::default().check`.
 ///   A policy object refusing is a gate whatever the method is called.
 /// - `parse_stream_id` is **Gate** despite its name, because it validates
 ///   caller-supplied shape before anything is stored. Classified by what they do, not what they are called.
@@ -667,7 +667,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("blob_admission_gate", Class::Plumbing),
     // v47.3.0 (#901) — the one key-admission door predicate (structure for
     // every evidence-carrying row, + freshness for an accord_holder).
-    ("admit_key_record", Class::Gate),
     ("admit_witness", Class::Gate),
     ("aggregation_record_from_row", Class::Delegates),
     ("all_kind_hash_keys", Class::Plumbing),
@@ -2835,7 +2834,7 @@ mod tests {
             match classify(&call.name) {
                 Some(Class::Gate) => {
                     // Short generic names carry their receiver, so
-                    // `hardware_attestation_policy.check` is not just `check`.
+                    // `dimension_policy.check` is not just `check`.
                     let tok = match (&call.receiver, call.name.as_str()) {
                         (Some(r), "check") => {
                             format!("{}.{}", strip_substrate_suffix(r), call.name)
@@ -3190,17 +3189,6 @@ mod tests {
     /// moves from one instant to the other (#1049) moves a row here, and the CC
     /// register can point at the row.
     const PLAN_INSTANTS: &[(&str, &str, Reads)] = &[
-        // v60.0.0 (CIRISPersist#934 step 3) — the key-record doors: the
-        // hardware gate's freshness is judged at receipt, as each backend's
-        // copy did with its own clock; the hybrid completion stamps the
-        // receipt instant into the record.
-        ("plan_key_put", "admit_key_record", Reads::ReceivedAt),
-        (
-            "plan_key_scrub_upgrade",
-            "admit_key_record",
-            Reads::ReceivedAt,
-        ),
-        ("plan_key_supersede", "admit_key_record", Reads::ReceivedAt),
         // Receipt bounds (CC 2.6.7 W; the future-skew sanity bound).
         (
             "plan_put_attestation",

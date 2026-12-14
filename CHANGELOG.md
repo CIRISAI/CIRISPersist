@@ -65,6 +65,22 @@ a clean break, no aliases.
   withdrawals before it consults them. Nothing writes or reads the tables
   `accord_proposal`, `accord_participation`, `accord_decision` and
   `accord_proposal_nonce_claim` any more; they are not dropped in this release.
+- **The hardware-attestation policy module** (`federation::hardware_attestation`
+  and the I185 Android custody witnesses), with:
+  - `HardwareAttestationPolicy`, `AttestationEvidence`, `GenerationCustody*`,
+    `HardwareType` helpers, `hardware_class_multiplier` and the rest of the
+    module's items, and `tests/accord_holder_real_custody.rs`;
+  - the `FederationDirectory::hardware_attestation_policy` method, the sqlite
+    and postgres policy fields and their setters, and the capsule op and result
+    `HardwareAttestationPolicy` (the same `DIRECTORY_ABI_VERSION` 15 as above);
+  - the `Error` variants `AccordHolderRequiresAttestationEvidence`,
+    `HardwareTypeNotAccepted`, `AttestationEvidenceIncomplete` and
+    `AttestationEvidenceStale`;
+  - four CC evidence rows that pointed into the module (`CLM-hardware-custody-vocabulary`,
+    `CLM-nsproc-attestation-evidence`) and the `admit_key_record` rows in
+    `store/parity.rs`.
+  `federation_keys.attestation_evidence` (and its V048 accord-holder trigger)
+  stays: it is stored and read, no longer judged. Server needs none of the types.
 - **The earlier-form accord family roster read in `duty_holders_for_federation`.**
   It sat behind `earlier_form_doors_shut()`, a constant `true`, and could not
   run: a node holding no genesis bundle is refused as before. The accord-group
@@ -82,6 +98,10 @@ a clean break, no aliases.
   `put_genesis_bundle` verifies them). The v3 `bundle` and `stewards` shapes
   are still accepted, so the tag job does not go red in the window before the
   registry changes what it serves.
+- **`JcsCanonicalizer` calls `serde_jcs::to_vec` directly.** It called
+  CIRISVerify's `jcs::canonicalize`, which Verify 24.0.0 deletes. The byte
+  equality against the in-tree RFC 8785 reference is retargeted to
+  `serde_jcs`; the same swap is made in the `purge_digest_v2` invariants test.
 - **`JcsCanonicalizer` calls `serde_jcs::to_vec` directly.** It called
   CIRISVerify's `jcs::canonicalize`, which Verify 24.0.0 deletes. The byte
   equality against the in-tree RFC 8785 reference is retargeted to

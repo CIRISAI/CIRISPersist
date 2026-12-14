@@ -146,8 +146,7 @@ fn instant(ms: u64) -> Result<DateTime<Utc>, Error> {
 /// v62.0.0 (wave W1b; CC 4.2.2.1) — the key record's custody evidence as the
 /// read model carries it: an object with only the members the record states
 /// (`hardware_class` and `pq_custody` as text; `chain` as hex DER, leaf
-/// first, only when non-empty), in the shape the hardware policy parses
-/// (`hardware_attestation::AttestationEvidence::Edition2Custody`). An absent
+/// first, only when non-empty), in the shape the deleted hardware policy parsed. An absent
 /// member is ABSENT, never `null`; a record with no `attestation_evidence`
 /// projects `null` (no evidence).
 #[must_use]

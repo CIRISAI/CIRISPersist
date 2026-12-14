@@ -132,7 +132,6 @@ RATCHET: dict[tuple[str, str, str], tuple[int, str]] = {
     ('founder', 'src/federation/mod.rs', 'founder_candidates'): (1, 'role founder compared; duty uses go with DC-fix2d-2, room authority / T7 stay (ruled)'),
     ('label', 'src/federation/admission.rs', 'is_conformant_infrastructure_record'): (1, 'reads a reserved role off identity_type; CC rc20 3.4.7 (CLEAN S9 triage)'),
     ('label', 'src/federation/edition2/occurrence.rs', 'is_person'): (1, 'reads a reserved role off identity_type; CC rc20 3.4.7 (CLEAN S9 triage)'),
-    ('label', 'src/federation/hardware_attestation.rs', 'admit_key_record'): (1, 'reads a reserved role off identity_type; CC rc20 3.4.7 (CLEAN S9 triage)'),
     ('label', 'src/ffi/directory_capsule.rs', 'list_keys_by_identity_type'): (1, 'reads a reserved role off identity_type; CC rc20 3.4.7 (CLEAN S9 triage)'),
     ('present', 'src/federation/membership_acceptance.rs', 'check_proposer_under_founder_only'): (2, 'decision reads the roster at the host clock; -> standing::roster(G, act instant) (CLEAN S4)'),
     ('protocol', 'src/federation/admission.rs', 'infrastructure_quorum'): (1, 'parses quorum:M/N; -> standing::parse_protocol (CLEAN S2)'),

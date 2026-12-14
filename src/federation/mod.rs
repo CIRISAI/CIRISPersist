@@ -210,11 +210,6 @@ pub mod scope_classifier_invariants;
 pub mod self_collective;
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod self_collective_invariants;
-// v49.0.0 (CIRISPersist#915) — I185, Android generation custody. v62.0.3: the
-// chain walker is the `host` tier (Verify's device_attestation); a node build
-// refuses Android evidence by name, so these witnesses run where the walker is.
-#[cfg(test)]
-mod android_custody_invariants;
 // v50.0.0 (CIRISPersist#920) — I187, the MLS-state root follows the content
 // master, through `Engine::open_mls_state` on every backend that has the row.
 #[cfg(all(test, feature = "encrypted-kv"))]
@@ -241,7 +236,6 @@ pub(crate) mod group_amendment;
 // v61 (CIRISPersist#991 planes 2 and 3; CC 3.1.3, 3.1.3.2) — the group
 // records and the membership planes as rows.
 pub mod group_plane;
-pub mod hardware_attestation;
 pub mod identity_aggregate;
 pub mod identity_amendment;
 // CIRISPersist#784 — a key named by the SHA-256 of its raw Ed25519 pubkey.
@@ -645,7 +639,6 @@ pub use mesh_config::{
     MeshConfigSetting, MeshConfigUnit, RootValue,
 };
 // v25.1.0 (CIRISPersist#570 ask 4) — the time-bounded de-admission fold.
-pub use hardware_attestation::{HardwareAttestationPolicy, DEFAULT_MAX_NONCE_AGE};
 pub use identity_aggregate::{
     ContentKemIdentity, LocalIdentityAggregate, LOCAL_IDENTITY_AGGREGATE_VERSION,
 };
@@ -2790,25 +2783,6 @@ pub trait FederationDirectory: Send + Sync {
     /// — which run [`register::check_key_id_fingerprint`] first.
     async fn put_public_key(&self, record: SignedKeyRecord) -> Result<(), Error>;
 
-    /// v23.1.0 (CIRISPersist#554) — the hardware-attestation policy THIS
-    /// directory admits `accord_holder` rows under.
-    ///
-    /// Exists so a validator other than the put path can run the *same*
-    /// predicate: `genesis::verify_bundle_quorum` checks holder-evidence
-    /// admissibility through this, so **a bundle that verifies is a bundle
-    /// that installs**. #554 was the two of them disagreeing about the same
-    /// bytes — the verifier passed the production bundle while
-    /// [`Self::put_public_key`] refused every holder it carried.
-    ///
-    /// Reaching the configured policy (rather than `default()`) is the point:
-    /// a deployment that tightened its accepted set must have the verifier
-    /// tighten with it, or the disagreement simply returns in another form.
-    /// The default body is the default policy — a directory impl that has no
-    /// configuration surface needs no override.
-    fn hardware_attestation_policy(&self) -> std::sync::Arc<HardwareAttestationPolicy> {
-        std::sync::Arc::new(HardwareAttestationPolicy::default())
-    }
-
     /// v30.2.0 (CIRISPersist#607) — **this node's own federation key id**, when
     /// the host has told the directory who it is.
     ///
@@ -2821,7 +2795,7 @@ pub trait FederationDirectory: Send + Sync {
     /// `None` is the honest default for a directory nobody configured, and
     /// callers MUST treat it as *cannot verify* — which for an
     /// authority-bearing row means REFUSE, never admit. Injected exactly like
-    /// [`hardware_attestation_policy`](Self::hardware_attestation_policy): the
+    /// the removed hardware-attestation policy (v63.0.0): the
     /// host sets it, the trait exposes it, and no gate reaches past the host to
     /// invent one.
     fn node_key_id(&self) -> Option<String> {
@@ -9167,81 +9141,6 @@ pub enum Error {
         violations: Vec<String>,
     },
 
-    /// v2.5.0 (CIRISPersist#102 Ask 8). The submitted
-    /// `federation_keys` row has `identity_type = 'accord_holder'`
-    /// but no `attestation_evidence` field, or the field is null /
-    /// fails to deserialize. Per FSD-002 §7.3, accord-holder keys
-    /// MUST live on hardware substrate; the admission hook reads
-    /// `attestation_evidence` to confirm. Defense-in-depth:
-    /// V048 CHECK constraint catches the same shape if a row
-    /// bypasses the admission hook (e.g., direct SQL).
-    #[error(
-        "accord_holder row requires non-null attestation_evidence \
-         (key_id={key_id:?}): {detail}"
-    )]
-    AccordHolderRequiresAttestationEvidence {
-        /// The `key_id` of the rejected row.
-        key_id: String,
-        /// Detail: "missing", "null", "malformed: <serde err>", etc.
-        detail: String,
-    },
-
-    /// v2.5.0 (CIRISPersist#102 Ask 8). The submitted
-    /// `attestation_evidence` carries a `hardware_type` that
-    /// [`HardwareAttestationPolicy`] does not accept for accord-
-    /// holder identity. The default policy refuses
-    /// `HardwareType::SoftwareOnly` — Verify's one structural floor
-    /// (`supports_professional_license() == false`); operator
-    /// policies may tighten further.
-    #[error(
-        "accord_holder hardware_type {got:?} not accepted by policy \
-         (accepted={accepted:?})"
-    )]
-    HardwareTypeNotAccepted {
-        /// The submitted hardware_type variant name (e.g.
-        /// `"SoftwareOnly"`, `"AndroidStrongbox"`).
-        got: String,
-        /// The policy's accepted set, serialized for the error
-        /// message. Sorted for deterministic output.
-        accepted: Vec<String>,
-    },
-
-    /// v2.5.0 (CIRISPersist#102 Ask 8). The submitted
-    /// `PlatformAttestation` variant matches the
-    /// [`HardwareAttestationPolicy`] but is structurally
-    /// incomplete — missing one of the variant's required fields
-    /// (e.g. Android without `key_attestation_chain`; TPM without
-    /// `pcr_values`). Persist does NOT do active chain validation
-    /// here (that's CIRISVerify#32 Ask 5); only structural
-    /// field-presence checks locally.
-    #[error(
-        "accord_holder attestation_evidence incomplete \
-         (hardware_type={hardware_type:?}, missing={missing_fields:?})"
-    )]
-    AttestationEvidenceIncomplete {
-        /// The hardware type variant from the submitted evidence.
-        hardware_type: String,
-        /// The list of required-but-missing field names. Stable
-        /// vocabulary; tests pin specific names.
-        missing_fields: Vec<String>,
-    },
-
-    /// v2.5.0 (CIRISPersist#102 Ask 8). The submitted
-    /// `attestation_evidence` carries a `nonce_captured_at`
-    /// timestamp older than [`HardwareAttestationPolicy::max_nonce_age`].
-    /// Defeats replay of an old attestation against a new key-
-    /// binding event.
-    #[error(
-        "accord_holder attestation_evidence stale \
-         (captured_at={captured_at}, max_age={max_age_secs}s)"
-    )]
-    AttestationEvidenceStale {
-        /// RFC3339 timestamp of the captured nonce.
-        captured_at: chrono::DateTime<chrono::Utc>,
-        /// Max age in seconds (`HardwareAttestationPolicy::max_nonce_age`).
-        max_age_secs: u64,
-    },
-
     /// v3.1.0 (CIRISPersist#117). The peer-mutation surface was
     /// called with a `key_id` that has no row in
     /// `federation_peer_metadata`. Distinct from
@@ -11132,14 +11031,6 @@ impl Error {
             Error::AttestationTypeUnregistered { .. } => "federation_attestation_type_unregistered",
             Error::CarrierRowMalformed { .. } => "federation_carrier_row_malformed",
             Error::EnvelopeSchemaViolation { .. } => "federation_envelope_schema_violation",
-            Error::AccordHolderRequiresAttestationEvidence { .. } => {
-                "federation_accord_holder_requires_attestation_evidence"
-            }
-            Error::HardwareTypeNotAccepted { .. } => "federation_hardware_type_not_accepted",
-            Error::AttestationEvidenceIncomplete { .. } => {
-                "federation_attestation_evidence_incomplete"
-            }
-            Error::AttestationEvidenceStale { .. } => "federation_attestation_evidence_stale",
             Error::PeerNotFound { .. } => "federation_peer_not_found",
             Error::HardRemoveWithActiveAttestations { .. } => {
                 "federation_hard_remove_with_active_attestations"

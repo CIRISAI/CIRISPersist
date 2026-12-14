@@ -339,7 +339,9 @@ pub enum RetiredHybridPolicy {
 /// (they refused `Unsupported` since v62.0.0) are REMOVED, and so are
 /// `GetAccordProposal`, `ListAccordProposalsByAnchor`, `ListAccordParticipations`,
 /// `GetAccordDecision`, `ListSignedAccordQuorumEvidenceSince` and
-/// `ApplyReplicatedAccordEvidence` with their results. A consumer built
+/// `ApplyReplicatedAccordEvidence` with their results. The op
+/// `HardwareAttestationPolicy` and its result are REMOVED with the
+/// hardware-attestation policy module. A consumer built
 /// against 14 that still emits one gets a deserialize error, which is still a
 /// refusal.
 ///
@@ -1404,11 +1406,6 @@ pub enum DirectoryOp {
     /// configured depth, not the trait default. Result rides `U64`.
     /// APPEND-ONLY (Growth).
     WithdrawsDelegationDepth {},
-    /// v61.4.0 (CIRISPersist#1244 round 2, a fail-open trust read) —
-    /// [`FederationDirectory::hardware_attestation_policy`]: the host's
-    /// installed policy, not the default. Result rides
-    /// `HardwareAttestationPolicy`. APPEND-ONLY (Growth).
-    HardwareAttestationPolicy {},
     /// v62.0.0 (JSON-cut slice D, CC 2.6.1, 2.6.1.12) — **the edition-2
     /// statement door**, [`crate::federation::edition2::ingest::put_statement`]
     /// at tier `federation`, run inside persist's `.so` over persist's own
@@ -2214,8 +2211,6 @@ pub enum DirectoryOpResult {
     CosignAlias(Option<(String, String)>),
     /// v61.4.0 (CIRISPersist#1244 round 2) — `purge_tombstoned`, `key_grant_held_owner`, `node_key_id`. APPEND-ONLY (Growth).
     OptionalString(Option<String>),
-    /// v61.4.0 (CIRISPersist#1244 round 2) — `hardware_attestation_policy`. APPEND-ONLY (Growth).
-    HardwareAttestationPolicy(crate::federation::HardwareAttestationPolicy),
     /// v62.0.0 (JSON-cut slice D) — what `PutEdition2Statement` did.
     /// APPEND-ONLY (Growth).
     Edition2StatementOutcome(Edition2StatementOutcome),
@@ -3022,20 +3017,6 @@ pub const NO_EDGE_DETECTION_SURFACE: &str =
 /// host's: a key id no row names, so an audience check refuses rather than
 /// being skipped (`None` means "no audience check").
 pub const NODE_KEY_ID_UNAVAILABLE: &str = "ciris-persist:directory-proxy:node-key-id-unavailable";
-
-/// v61.4.0 (CIRISPersist#1244 round 2) — what the proxy's
-/// [`FederationDirectory::hardware_attestation_policy`] answers when it
-/// cannot fetch the host's: a policy that accepts no evidence, so holder
-/// evidence is refused rather than judged against the default.
-pub fn refuse_all_hardware_attestation_policy() -> crate::federation::HardwareAttestationPolicy {
-    crate::federation::HardwareAttestationPolicy {
-        accepted_hardware_types: std::collections::HashSet::new(),
-        max_nonce_age: std::time::Duration::ZERO,
-        accepted_custody_tiers: std::collections::HashSet::new(),
-        yubico_root_der: std::borrow::Cow::Borrowed(&[]),
-        android_root_ders: Vec::new(),
-    }
-}
 
 /// How long a sync proxy read waits for the host before answering its
 /// fail-closed value.
@@ -4050,13 +4031,6 @@ impl FederationDirectory for OpsDirectory {
                 ))
             }
             _ => 0,
-        }
-    }
-
-    fn hardware_attestation_policy(&self) -> Arc<crate::federation::HardwareAttestationPolicy> {
-        match self.run_op_blocking(&DirectoryOp::HardwareAttestationPolicy {}) {
-            Ok(DirectoryOpResult::HardwareAttestationPolicy(p)) => Arc::new(p),
-            _ => Arc::new(refuse_all_hardware_attestation_policy()),
         }
     }
 

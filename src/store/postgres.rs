@@ -4089,12 +4089,6 @@ pub struct PostgresBackend {
     /// don't break). Override via
     /// [`PostgresBackend::with_schema_resolver`].
     schema_resolver: std::sync::RwLock<std::sync::Arc<dyn crate::federation::SchemaResolver>>,
-    /// v2.5.0 (CIRISPersist#102 Ask 8) — hardware-attestation policy
-    /// for accord-holder `put_public_key` admission. Defaults to
-    /// [`crate::federation::HardwareAttestationPolicy::default`].
-    /// Override via [`PostgresBackend::with_hardware_attestation_policy`].
-    hardware_attestation_policy:
-        std::sync::RwLock<std::sync::Arc<crate::federation::HardwareAttestationPolicy>>,
     /// v30.2.0 (CIRISPersist#607) — this node's own federation key id, set by
     /// the host via `set_node_key_id`. `None` until told, and gates that need
     /// it MUST fail secure rather than invent one.
@@ -4871,9 +4865,6 @@ impl PostgresBackend {
             schema_resolver: std::sync::RwLock::new(std::sync::Arc::new(
                 crate::federation::NoOpSchemaResolver,
             )),
-            hardware_attestation_policy: std::sync::RwLock::new(std::sync::Arc::new(
-                crate::federation::HardwareAttestationPolicy::default(),
-            )),
             node_key_id: std::sync::RwLock::new(None),
             withdraws_delegation_depth: std::sync::atomic::AtomicUsize::new(
                 crate::federation::topology::DEFAULT_DELEGATION_DEPTH,
@@ -4930,9 +4921,6 @@ impl PostgresBackend {
             ),
             schema_resolver: std::sync::RwLock::new(std::sync::Arc::new(
                 crate::federation::NoOpSchemaResolver,
-            )),
-            hardware_attestation_policy: std::sync::RwLock::new(std::sync::Arc::new(
-                crate::federation::HardwareAttestationPolicy::default(),
             )),
             node_key_id: std::sync::RwLock::new(None),
             withdraws_delegation_depth: std::sync::atomic::AtomicUsize::new(
@@ -5042,19 +5030,6 @@ impl PostgresBackend {
             .clone()
     }
 
-    /// v2.5.0 (CIRISPersist#102 Ask 8) — install a custom
-    /// hardware-attestation policy. Defaults to
-    /// [`crate::federation::HardwareAttestationPolicy::default`].
-    pub fn set_hardware_attestation_policy(
-        &self,
-        policy: std::sync::Arc<crate::federation::HardwareAttestationPolicy>,
-    ) {
-        *self
-            .hardware_attestation_policy
-            .write()
-            .unwrap_or_else(|p| p.into_inner()) = policy;
-    }
-
     /// v50.0.0 (CIRISPersist#928, review H2) — the host's explicit opt-in to
     /// a deeper `withdraws` proxy walk (CC 4.1.1 "configurable"), clamped at
     /// the 16 ceiling. The depth is recorded with every `withdraws` admitted
@@ -5124,16 +5099,6 @@ impl PostgresBackend {
     pub fn minter_sentinel_resolved(&self) -> bool {
         self.minter_sentinel_resolved
             .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Snapshot the currently-installed hardware-attestation policy.
-    pub fn hardware_attestation_policy(
-        &self,
-    ) -> std::sync::Arc<crate::federation::HardwareAttestationPolicy> {
-        self.hardware_attestation_policy
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
     }
 
     /// Install the Merkle-hook signer for v1.5.0 audit-service
@@ -8888,17 +8853,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     ) -> Option<&dyn crate::federation::steward_purge::BytesEvictor> {
         Some(self)
     }
-    // v23.1.0 (CIRISPersist#554) — surface THIS backend's configured policy on
-    // the trait so `genesis::verify_bundle_quorum` gates holder evidence with
-    // the same predicate `put_public_key` uses. Delegates to the inherent
-    // method (the single source of truth); a tightened deployment tightens
-    // both validators at once.
-    fn hardware_attestation_policy(
-        &self,
-    ) -> std::sync::Arc<crate::federation::HardwareAttestationPolicy> {
-        PostgresBackend::hardware_attestation_policy(self)
-    }
-
     // v13.0.1 (CIRISPersist#375) — expose the #371 upgrade-aware apply on
     // the trait so `Arc<dyn FederationDirectory>` holders (CIRISEdge's
     // anti-entropy bridge) reach the real path, not `put_public_key`'s

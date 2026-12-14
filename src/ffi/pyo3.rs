@@ -24766,14 +24766,9 @@ fn federation_err_typed_to_py(e: crate::federation::Error) -> PyErr {
         | crate::federation::Error::ConsensusProtocolMalformed { .. } => {
             PyValueError::new_err(kind)
         }
-        // v2.5.0 (CIRISPersist#102 Ask 4 + Ask 8) — all the new
-        // admission-hook rejections are caller-fault malformed-
-        // content; ValueError (4xx).
-        crate::federation::Error::EnvelopeSchemaViolation { .. }
-        | crate::federation::Error::AccordHolderRequiresAttestationEvidence { .. }
-        | crate::federation::Error::HardwareTypeNotAccepted { .. }
-        | crate::federation::Error::AttestationEvidenceIncomplete { .. }
-        | crate::federation::Error::AttestationEvidenceStale { .. } => PyValueError::new_err(kind),
+        // v2.5.0 (CIRISPersist#102 Ask 4) — the admission-hook rejection is
+        // caller-fault malformed content; ValueError (4xx).
+        crate::federation::Error::EnvelopeSchemaViolation { .. } => PyValueError::new_err(kind),
         // v3.1.0 (CIRISPersist#117) — peer-mutation surface typed
         // errors. PeerNotFound is caller-addresses-unknown-key (4xx
         // shape); HardRemoveWithActiveAttestations is caller-asked-
