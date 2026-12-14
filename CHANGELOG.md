@@ -39,6 +39,40 @@ a clean break, no aliases.
 
 ### Removed
 
+- **Public items with no caller in Persist or any host, deleted** (namespace,
+  replication, genesis, store, pipeline, ingest, scope, cache and detection
+  modules): `ABSENCE_CLAIM_STATUSES`, `absence_falsifier`,
+  `accord_manifest_v2_preimage`, `admits_local_tier`,
+  `admits_membership_proposal`, `as_scope`, `assemble_corpus_want_wire`,
+  `buckets_for_window`, `check_federation`, `CI_AXES`, `ci_axes_for_field`,
+  `CompositeSignatureBlock`, `default_inbound_pipeline`,
+  `DEFAULT_LOCK_TIMEOUT_SECONDS`, `default_mmap_bytes`,
+  `default_outbound_pipeline`, `default_speak_pipeline`, `DeleteSummary`,
+  `detection_envelope`, `distinct_real_processors`, `evict_expired`,
+  `FieldConformance`, `founder_key`, `freshness_floor_spec`,
+  `gated_uncatalogued_families`, `GENESIS_2_SHA256`,
+  `identity_template_preimage`, `ImportedOffer`, `ImportedSeat`,
+  `invalidate_members`, `invalidate_occurrence`, `is_family_registered`,
+  `is_literal_family_prefix`, `is_noop`, `is_unassigned`,
+  `KNOWN_UNASSIGNED_FIELDS`, `LOAD_BEARING_PREDICATE_KINDS`,
+  `load_bearing_trigger_families`, `may_advertise`, `MIN_DOMINANCE_RATIO`,
+  `minimal_pipeline`, `not_admitted_axis_reading`, `payload_path`,
+  `persist_owns`, `persist_placement_fields`, `PipelineEnvelope`,
+  `project_detection_row_under`, `projection_plane`, `RecipientVerdict`,
+  `refuses_boot`, `refuse_unsigned_trace_crossing`,
+  `remember_cohort_affinity`, `RootedTrustRoot`, `SCHEMA_VERSION_V1`,
+  `SCRUB_FIELDS`, `scrub_with_ner`, `seed_registry_source`, `set_score`,
+  `shares_cohort_with`, `SIG19_EARLIER_FORM`, `sweep_expired`, `total_seen`,
+  `TRACE_AGENT_SIGNER_AMBIGUOUS`, `TRACE_AGENT_SIGNER_NOT_HELD`,
+  `TRACE_BLOB_NOT_HELD`, `TRACE_DEK_NOT_HELD`, `trace_signer_is_agent`,
+  `TRACE_SIGNER_NOT_AGENT`, `TRACE_UNSIGNED_LOCAL_ONLY`,
+  `VENDORED_CONSTITUTION_REV`, `VENDORED_SEED_REGISTRY_SHA256`,
+  `verify_accord_manifest_v2_with_key`, `version_segment_required`,
+  `visibility_for`, `was_stored`, `watermark_bytes`, `with_executor`.   Also
+  the `scripts/gen_real_custody_fixture.py` fixture generator and its
+  output, the one-off `v62_read_inventory.py`, `v62_readsites.sh` and
+  `kernel_diff_counts.py` tools, and the `v62-lane.yml` workflow.
+
 - **`ReconsiderDosGuard` and the locale Merkle surface.** The wheel's
   `ReconsiderDosGuard` class, `Engine.locale_leaf_hash_hex`,
   `Engine.verify_locale_inclusion_json` and `Engine.locale_merkle_root_hex`

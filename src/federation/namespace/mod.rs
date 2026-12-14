@@ -1429,34 +1429,6 @@ pub enum RecipientBasis {
     NotRosterKeyed,
 }
 
-/// v37.1.0 (CIRISPersist#744) — the typed verdict of
-/// [`resolve_projection_recipients`]. Deliberately the shape of
-/// [`RelayVerdict`](crate::federation::trust_root::RelayVerdict) — edge named
-/// [`resolve_transit_eligibility`](crate::federation::trust_root::resolve_transit_eligibility)
-/// as the model and the two verbs answer sibling questions, so a reader
-/// comparing them should not have to learn a second idiom.
-///
-/// **The distinction that must never collapse.** `set_resolvable: false` means
-/// *"I cannot judge"*; `set_resolvable: true, peer_in_set: false` means
-/// *"I judged, and this peer is not seated"*. Both refuse — but an operator
-/// debugging a withheld advertisement needs to know which, and a substrate
-/// that reports the second when it means the first is claiming knowledge it
-/// does not have. [`RelayVerdict`](crate::federation::trust_root::RelayVerdict)
-/// carries the same distinction for the same reason (`roster_resolvable`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RecipientVerdict {
-    /// The recipient set for this `(plane, scope, group)` was resolvable at
-    /// all. `false` means *"I cannot judge"* — NOT *"the peer is not in the
-    /// set"*. See [`RecipientBasis`] for which cause fired.
-    pub set_resolvable: bool,
-    /// The peer is in the resolved recipient set. Meaningless unless
-    /// `set_resolvable`; a caller must go through
-    /// [`may_advertise`](Self::may_advertise) rather than read this alone.
-    pub peer_in_set: bool,
-    /// How the set was arrived at, or why it could not be.
-    pub basis: RecipientBasis,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
