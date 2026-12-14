@@ -91,6 +91,7 @@ impl MaintenanceService for PostgresMaintenanceBackend {
             elapsed_ms,
             vacuumed: true,
             optimized: false,
+            statistics: "vacuum_analyze".to_owned(),
         })
     }
 

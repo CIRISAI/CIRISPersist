@@ -79,20 +79,8 @@ impl SqliteMaintenanceBackend {
     async fn optimize_or_vacuum(&self, force_vacuum: bool) -> Result<VacuumReport, Error> {
         let conn = self.conn.clone();
         let started = crate::host::clock::monotonic_now();
-        let vacuumed = (move || -> Result<bool, Error> {
+        let (vacuumed, statistics) = (move || -> Result<(bool, &'static str), Error> {
             let guard = conn.lock();
-            // `optimize=0x10002` is "analyze, and consider ALL tables"
-            // (0x10000 all tables, 0x02 run the ANALYZE). Plain
-            // `PRAGMA optimize` looks only at the tables THIS connection's
-            // planner has used, and this is the writer: the tables the
-            // reader pool queries would never be re-analyzed, and the full
-            // ANALYZE now runs only with a VACUUM, so their statistics would
-            // go stale. A SQLite older than 3.46 (the non-Android builds
-            // link the system libsqlite3) ignores the 0x10000 bit and falls
-            // back to the plain behaviour.
-            guard
-                .execute_batch("PRAGMA optimize=0x10002;")
-                .map_err(|e| map_sqlite_error(e, "PRAGMA optimize"))?;
             let free: i64 = guard
                 .query_row("PRAGMA freelist_count", [], |r| r.get(0))
                 .map_err(|e| map_sqlite_error(e, "freelist_count"))?;
@@ -100,22 +88,86 @@ impl SqliteMaintenanceBackend {
                 .query_row("PRAGMA page_count", [], |r| r.get(0))
                 .map_err(|e| map_sqlite_error(e, "page_count"))?;
             let over = pages > 0 && (free as f64) / (pages as f64) > VACUUM_FREELIST_THRESHOLD;
-            if force_vacuum || over {
+            let vacuum = force_vacuum || over;
+            let version: String = guard
+                .query_row("SELECT sqlite_version()", [], |r| r.get(0))
+                .map_err(|e| map_sqlite_error(e, "sqlite_version"))?;
+            let statistics = match (statistics_plan(&version), vacuum) {
+                (StatisticsPlan::OptimizeAllTables, _) => {
+                    // `optimize=0x10002` is "analyze, and consider ALL
+                    // tables" (0x10000 all tables, 0x02 run the ANALYZE).
+                    // Plain `PRAGMA optimize` looks only at the tables THIS
+                    // connection's planner has used, and this is the
+                    // writer: the tables the reader pool queries would
+                    // never be re-analyzed, and the full ANALYZE now runs
+                    // only with a VACUUM, so their statistics would go
+                    // stale.
+                    guard
+                        .execute_batch("PRAGMA optimize=0x10002;")
+                        .map_err(|e| map_sqlite_error(e, "PRAGMA optimize"))?;
+                    "optimize_all"
+                }
+                // The VACUUM arm's ANALYZE below is the full one.
+                (StatisticsPlan::BoundedAnalyze, true) => "vacuum_analyze",
+                (StatisticsPlan::BoundedAnalyze, false) => {
+                    // A SQLite below 3.46 (macOS ships 3.43; the non-Android
+                    // builds link the system libsqlite3) ignores the
+                    // all-tables bit, so analyze every table, bounded:
+                    // `analysis_limit` (3.32) caps the rows each index scan
+                    // reads. The caller's limit is put back afterwards.
+                    let held: i64 = guard
+                        .query_row("PRAGMA analysis_limit", [], |r| r.get(0))
+                        .map_err(|e| map_sqlite_error(e, "analysis_limit"))?;
+                    let ran = guard
+                        .execute_batch("PRAGMA analysis_limit=400; ANALYZE;")
+                        .map_err(|e| map_sqlite_error(e, "ANALYZE"));
+                    guard
+                        .execute_batch(&format!("PRAGMA analysis_limit={held};"))
+                        .map_err(|e| map_sqlite_error(e, "analysis_limit restore"))?;
+                    ran?;
+                    "analyze_bounded"
+                }
+            };
+            if vacuum {
                 guard
                     .execute_batch("VACUUM; ANALYZE;")
                     .map_err(|e| map_sqlite_error(e, "VACUUM"))?;
-                Ok(true)
-            } else {
-                Ok(false)
             }
+            Ok((vacuum, statistics))
         })()?;
         let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
         Ok(VacuumReport {
             dialect: "sqlite".to_owned(),
             elapsed_ms,
             vacuumed,
-            optimized: true,
+            optimized: statistics == "optimize_all",
+            statistics: statistics.to_owned(),
         })
+    }
+}
+
+/// How `maintain()` refreshes planner statistics on this SQLite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatisticsPlan {
+    /// 3.46.0 and above: `PRAGMA optimize=0x10002` (all tables).
+    OptimizeAllTables,
+    /// Below 3.46.0 (or an unreadable version): `PRAGMA analysis_limit=400;
+    /// ANALYZE;`, a bounded analyze of every table.
+    BoundedAnalyze,
+}
+
+/// The plan for a `sqlite_version()` string such as `"3.43.2"`: a pure
+/// function of the version, so both arms are tested whichever SQLite CI
+/// links. A version that does not parse takes the bounded analyze, which
+/// every SQLite since 3.32 runs.
+#[must_use]
+pub fn statistics_plan(version: &str) -> StatisticsPlan {
+    let mut parts = version.trim().split('.').map(|p| p.parse::<u32>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) if (major, minor) >= (3, 46) => {
+            StatisticsPlan::OptimizeAllTables
+        }
+        _ => StatisticsPlan::BoundedAnalyze,
     }
 }
 
@@ -149,6 +201,7 @@ impl MaintenanceService for SqliteMaintenanceBackend {
             elapsed_ms,
             vacuumed: true,
             optimized: false,
+            statistics: "vacuum_analyze".to_owned(),
         })
     }
 

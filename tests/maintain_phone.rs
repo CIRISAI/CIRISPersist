@@ -9,13 +9,42 @@
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
 
-use ciris_persist::maintenance::sqlite::SqliteMaintenanceBackend;
+use ciris_persist::maintenance::sqlite::{
+    statistics_plan, SqliteMaintenanceBackend, StatisticsPlan,
+};
 use ciris_persist::maintenance::MaintenanceService;
 use ciris_persist::store::sqlite_conn_model::{
     mmap_bytes_for, readers_for, resolve_tuning, ANDROID_MMAP_BYTES, ANDROID_READERS,
 };
 use ciris_persist::store::{Backend, SqliteBackend};
 use parking_lot::Mutex;
+
+fn linked_version(conn: &Mutex<rusqlite::Connection>) -> String {
+    conn.lock()
+        .query_row("SELECT sqlite_version()", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// The version branch, as a pure function of the version string: CI links one
+/// SQLite, so the old-version arm is only reachable this way.
+#[test]
+fn the_statistics_plan_follows_the_sqlite_version() {
+    use StatisticsPlan::{BoundedAnalyze as Old, OptimizeAllTables as New};
+    for (v, want) in [
+        ("3.43.2", Old),
+        ("3.45.3", Old),
+        ("3.46.0", New),
+        ("3.46.1", New),
+        ("3.50.4", New),
+        ("3.9.9", Old),
+        ("4.0.0", New),
+        ("", Old),
+        ("garbage", Old),
+        ("3", Old),
+    ] {
+        assert_eq!(statistics_plan(v), want, "{v:?}");
+    }
+}
 
 fn freelist(conn: &Mutex<rusqlite::Connection>) -> i64 {
     conn.lock()
@@ -39,7 +68,30 @@ async fn sqlite_maintain_vacuums_only_past_the_threshold_or_forced() {
     svc.maintain_with(true).await.unwrap();
 
     let fresh = svc.maintain_with(false).await.unwrap();
-    assert!(fresh.vacuum.optimized, "optimize runs on every call");
+    assert_eq!(
+        fresh.vacuum.statistics,
+        match statistics_plan(&linked_version(&conn)) {
+            StatisticsPlan::OptimizeAllTables => "optimize_all",
+            StatisticsPlan::BoundedAnalyze => "analyze_bounded",
+        },
+        "the statistics arm that ran is the one this SQLite's version names"
+    );
+    assert_eq!(
+        fresh.vacuum.optimized,
+        fresh.vacuum.statistics == "optimize_all"
+    );
+    conn.lock()
+        .execute_batch("PRAGMA analysis_limit=777;")
+        .unwrap();
+    svc.maintain_with(false).await.unwrap();
+    let held: i64 = conn
+        .lock()
+        .query_row("PRAGMA analysis_limit", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, 777, "the caller's analysis_limit is put back");
+    conn.lock()
+        .execute_batch("PRAGMA analysis_limit=0;")
+        .unwrap();
     assert!(!fresh.vacuum.vacuumed, "a fresh db must not VACUUM");
 
     {
@@ -54,9 +106,10 @@ async fn sqlite_maintain_vacuums_only_past_the_threshold_or_forced() {
     }
     assert!(freelist(&conn) > 100, "setup leaves a large freelist");
     let over = svc.maintain_with(false).await.unwrap();
+    assert!(over.vacuum.vacuumed, "past 25% VACUUMs");
     assert!(
-        over.vacuum.optimized && over.vacuum.vacuumed,
-        "past 25% VACUUMs"
+        !over.vacuum.statistics.is_empty(),
+        "the report says which ran"
     );
     assert_eq!(freelist(&conn), 0, "the VACUUM reclaimed the freelist");
 
@@ -157,5 +210,6 @@ async fn postgres_maintain_is_unchanged_and_says_so() {
     let r = svc.maintain().await.unwrap();
     assert!(r.vacuum.vacuumed, "postgres still runs VACUUM ANALYZE");
     assert!(!r.vacuum.optimized, "postgres has no PRAGMA optimize");
+    assert_eq!(r.vacuum.statistics, "vacuum_analyze");
     fresh_pg::drop_pg(&base, &name).await;
 }
