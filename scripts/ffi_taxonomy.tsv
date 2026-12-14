@@ -330,7 +330,6 @@ MODULE	engine_teardowns_in_flight	structural
 MODULE	install_panic_logger	structural	
 MODULE	jcs_canonicalize	procedural	
 MODULE	key_grant_refusal_is_retryable	procedural	
-MODULE	earlier_form_doors_shut	procedural	
 MODULE	namespace_manifest_version	axiomatic	
 MODULE	panic_count	structural	
 MODULE	reset_engine	structural	

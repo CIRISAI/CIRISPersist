@@ -1,16 +1,17 @@
 # scripts/earlier_form_doors.tsv — every write door that takes an object, and
-# how it refuses the earlier form (v62.0.0, JSON-cut slice F). Read and gated
+# how it is verified, sealed or exempt (v62.0.0, JSON-cut slice F; v63.0.0 shrank
+# it with the doors). Read and gated
 # by scripts/earlier_form_doors.py; its docstring is the grammar.
 # surface	door	verdict	route	note
-trait	apply_replicated_key_record	retired	-	-
-trait	put_attestation	retired	-	-
-trait	put_public_key	retired	-	-
-trait	put_revocation	retired	-	-
-trait	put_signed_transport_destination	retired	-	-
-trait	put_touch_claim	refuses	federation/evidence_admit.rs::put_touch_claim_planned	-
+trait	apply_replicated_key_record	exempt	-	a retired stub (answers Unsupported / Refused, writes nothing); stays only as the key plane's replicated-apply entry that the edition-2 key door still names; goes when that door is re-sourced
+trait	put_attestation	exempt	-	a retired stub (always `Unsupported`, writes nothing); stays only because the edition-2 attestation-backed families (`edition2/typed.rs::put_attestation_row`) still call it; goes with their re-source
+trait	put_public_key	exempt	-	a retired stub (always `Unsupported`, writes nothing); stays only for `apply_replicated_key_record`'s default body and the operational seed helpers; goes with them
+trait	put_revocation	exempt	-	a retired stub (always `Unsupported`, writes nothing); stays only because the edition-2 revocation family (`edition2/typed.rs`) still calls it; goes with its re-source
+trait	put_signed_transport_destination	exempt	-	a retired stub (always `Unsupported`, writes nothing): no object is verified or written
+trait	put_touch_claim	exempt	-	a node-local touch claim: the door refuses the earlier form by name (`refuse_earlier_form("touch_claim")`) and writes only the node's own unsigned struct
 trait	put_wholeness_witness	composite	federation/evidence_admit.rs::put_wholeness_witness_planned > witness/admit.rs::admit_witness	CC 6.1 object: ONE composite over its 6.1 preimage (Sig19); a lone half / the bound-hybrid pair refused by name
 trait	widen_audience	exempt	-	the widening of a row this node holds: it reads the prior and ends in a named Unsupported (the authored put is deleted at v63.0.0); no object is verified or written
-trait	withdraw_location_proof	refuses	federation/evidence_admit.rs::withdraw_location_proof_planned	-
+trait	withdraw_location_proof	exempt	-	a node-local location-proof withdrawal: the door refuses the earlier form by name (`refuse_earlier_form("location_proof")`)
 pyo3	audit_record_entry	composite	audit/sqlite.rs::record_entry > audit/verify.rs::verify_entry_signature | audit/postgres.rs::record_entry > audit/verify.rs::verify_entry_signature	F0-cp8: ONE composite over the entry's binary preimage under the signer's identity-ref (CC 6.1.3); a lone Ed25519 is refused verify_component_signature
 pyo3	ceremony_record	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	cirisgraph_upsert_edge	exempt	-	agent-local store of an unsigned record; no signed object is admitted

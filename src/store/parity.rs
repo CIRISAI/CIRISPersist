@@ -142,7 +142,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v62.0.0 (JSON-cut slices A and F) — the one shared earlier-form
     // refusal: it refuses the caller's object by its form, before any parse.
     ("refuse_earlier_form", Class::Gate),
-    ("refuse_earlier_form_row", Class::Gate),
     // v62.0.0 (E8-fix4) — the lineage-head cosign store's one gate (the
     // earlier-form refusal), decided once for both backends (#934).
     // v62.0.0 (E8-fix4) — P8's crossing: an edition-2 row's statements
@@ -1498,9 +1497,8 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v55.0.0 (CIRISPersist#989) — sqlite: the holding claim's INSERT inside
     // the caller's transaction. Storage, as `insert_holding_claim_tx`.
     // v62.0.0 (red round 3, X1) — the v62 waves' propagated calls.
-    // The earlier-form switch (`edition2::door`, slice F's flip):
-    // `refuse_earlier_form` / `refuse_earlier_form_row` are classified once,
-    // at the head of this table (v62 BF15: the merged duplicate removed).
+    // `refuse_earlier_form` is classified once, at the head of this table
+    // (v62 BF15: the merged duplicate removed).
     // Wave O1 / P1 (CC 3.3.6 rc21): an occurrence never binds a machine key
     // to a person, refused by name.
     ("check_identity_set_exclusion", Class::Gate),

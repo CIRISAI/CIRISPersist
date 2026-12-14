@@ -190,7 +190,7 @@ src/federation/edition2/composite.rs	58	39	9	106
 src/federation/edition2/composite_verify.rs	178	70	10	258
 src/federation/edition2/contact.rs	566	240	38	844
 src/federation/edition2/contact_invariants.rs	368	41	30	439
-src/federation/edition2/door.rs	710	441	41	1192
+src/federation/edition2/door.rs	692	422	38	1152
 src/federation/edition2/emit.rs	712	302	44	1058
 src/federation/edition2/fixture_genesis.rs	1149	337	91	1577
 src/federation/edition2/fixture_genesis_custody.rs	776	30	12	818
@@ -284,11 +284,11 @@ src/federation/membership_acceptance.rs	773	275	51	1099
 src/federation/mesh_config.rs	775	888	82	1745
 src/federation/migration.rs	372	585	42	999
 src/federation/mls_state_root_invariants.rs	338	39	34	411
-src/federation/mod.rs	4123	4743	413	9279
+src/federation/mod.rs	4095	4738	412	9245
 src/federation/namespace/cc_manifests.rs	327	139	24	490
 src/federation/namespace/conformance.rs	1	33	1	35
 src/federation/namespace/family_table.rs	299	98	26	423
-src/federation/namespace/key_segment.rs	292	134	23	449
+src/federation/namespace/key_segment.rs	284	131	23	438
 src/federation/namespace/matcher.rs	942	274	63	1279
 src/federation/namespace/mod.rs	1612	1358	89	3059
 src/federation/namespace/registry.rs	1581	713	89	2383
@@ -359,7 +359,7 @@ src/feedback_mappings/sqlite.rs	475	55	34	564
 src/feedback_mappings/types.rs	65	41	9	115
 src/ffi/mod.rs	9	25	5	39
 src/ffi/native_host.rs	31	18	5	54
-src/ffi/pyo3.rs	9338	4168	464	13970
+src/ffi/pyo3.rs	9333	4160	463	13956
 src/ffi/pyo3/node_seat_view_tests.rs	135	23	13	171
 src/ffi/teardown.rs	192	203	24	419
 src/ffi/wheel_hybrid_kex.rs	288	272	60	620
@@ -532,7 +532,7 @@ src/store/migration_immutability.rs	270	61	17	348
 src/store/migration_runner.rs	856	133	52	1041
 src/store/migration_timing.rs	100	83	9	192
 src/store/mod.rs	155	181	19	355
-src/store/parity.rs	2148	1154	63	3365
+src/store/parity.rs	2147	1153	63	3363
 src/store/pool_checkout_gate.rs	195	42	9	246
 src/store/postgres.rs	21745	3273	978	25996
 src/store/postgres_runtime_connect.rs	279	97	25	401
@@ -591,4 +591,4 @@ src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	42829	6169	1817	50815
-TOTAL	277096	112727	19833	409656
+TOTAL	277036	112691	19828	409555

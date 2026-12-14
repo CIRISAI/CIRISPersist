@@ -185,11 +185,8 @@ pub fn only_the_key_pattern_refuses(dimension: &str) -> bool {
 ///
 /// - a segment shaped like a key segment (43 base64url characters) with
 ///   non-zero trailing bits, which is a second spelling of a key;
-/// - once the earlier-form doors are shut
-///   ([`EARLIER_FORM_DOORS_SHUT`](crate::federation::edition2::door::EARLIER_FORM_DOORS_SHUT)),
-///   ANY segment that is not a key segment (a b64url of the wrong length, an
-///   earlier-form key id). Until then, an earlier-form key id is still a key
-///   id.
+/// - ANY segment that is not a key segment (a b64url of the wrong length, an
+///   earlier-form key id).
 ///
 /// A `dimension` is in a key-bearing position only when it RESOLVES to a
 /// [`KEY_BEARING_FAMILIES`] family ([`bound_key_param`]). CC rc21: an
@@ -213,13 +210,7 @@ pub fn check_dimension_key_segments(envelope: &serde_json::Value) -> Result<(), 
         .and_then(serde_json::Value::as_str)
     {
         if let Some((family, param)) = bound_key_param(dimension) {
-            check_key_param(
-                "dimension",
-                dimension,
-                family,
-                &param,
-                crate::federation::edition2::door::EARLIER_FORM_DOORS_SHUT,
-            )?;
+            check_key_param("dimension", dimension, family, &param, true)?;
         }
     }
     // A `delegates_to`'s `scope`: a bare token or an array of tokens.
@@ -360,7 +351,7 @@ pub(crate) mod tests {
     /// **I2962** — the key-segment gate, on `dimension` and on `scope`
     /// tokens: a bare segment admits; a key-shaped segment with trailing bits
     /// in a key-bearing position is a malformed row; an earlier-form id there
-    /// follows `EARLIER_FORM_DOORS_SHUT`. CC rc21: a URN written where the key
+    /// is refused. CC rc21: a URN written where the key
     /// goes matches NO family, binds no key, and is not this gate's refusal.
     /// In a scope caveat only trailing bits are refused; a URN or other
     /// non-segment there matches nothing, before and after CP2.
@@ -408,12 +399,10 @@ pub(crate) mod tests {
             check_dimension_key_segments(&dim(format!("licensure:{bits}:v1"))),
             "trailing bits",
         );
-        let earlier = check_dimension_key_segments(&dim("licensure:acme:v1".to_owned()));
-        if crate::federation::edition2::door::EARLIER_FORM_DOORS_SHUT {
-            malformed(earlier, "an earlier-form id once the doors are shut");
-        } else {
-            earlier.expect("an earlier-form id while the doors are open");
-        }
+        malformed(
+            check_dimension_key_segments(&dim("licensure:acme:v1".to_owned())),
+            "an earlier-form id",
+        );
         check_dimension_key_segments(&dim("credits:rust:en:alice:v1".to_owned())).unwrap();
 
         // Scope tokens: the key caveat names its key by the bare segment.

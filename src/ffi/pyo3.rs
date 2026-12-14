@@ -13718,18 +13718,6 @@ fn accord_threshold_for(roster_size: usize) -> usize {
 /// refusal's stable token (the segment after the kind in the `ValueError`
 /// text). Persist's own answer, so a bridge keeps no table of its own.
 /// Raises `ValueError` for a token outside the set — never a guess.
-/// v62.0.0 (JSON-cut slice D; CC 2.6.1.12) — are the earlier-form doors shut
-/// on this build? `False` until slice F flips
-/// `edition2::door::EARLIER_FORM_DOORS_SHUT`; then every earlier-form door
-/// (the JSON `put_*` / `apply_replicated_*` methods) raises
-/// `ValueError(federation_malformed_row: <plane>: earlier_form_object)`
-/// before it decodes its object. A host reads it to know which form its
-/// peers' doors take; a Python witness of the refusal gates on it.
-#[pyfunction]
-fn earlier_form_doors_shut() -> bool {
-    crate::federation::edition2::door::earlier_form_doors_shut()
-}
-
 #[pyfunction]
 fn key_grant_refusal_is_retryable(reason: &str) -> PyResult<bool> {
     crate::federation::key_grant::KeyGrantRefusalReason::from_token(reason)
@@ -13933,8 +13921,6 @@ pub fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(pyo3::wrap_pyfunction!(jcs_canonicalize, m)?)?;
     // v60.1.0 (CIRISPersist#1064) — persist's own retryability answers.
     m.add_function(pyo3::wrap_pyfunction!(key_grant_refusal_is_retryable, m)?)?;
-    // v62.0.0 (JSON-cut slice D) — the earlier-form switch, read-only.
-    m.add_function(pyo3::wrap_pyfunction!(earlier_form_doors_shut, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(dimension_rejection_is_retryable, m)?)?;
     // v61.3.0 (CIRISPersist#1252) — the one ref rule.
     // v0.5.4 (CIRISPersist#29) — feature-gated panic injector for the

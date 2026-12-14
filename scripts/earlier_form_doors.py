@@ -1,27 +1,21 @@
 #!/usr/bin/env python3
-"""earlier_form_doors.py — no write door admits an object of the earlier
-form (v62.0.0, JSON-cut slice F; CC 2.6.1.12 "nothing carries", CC 8.11).
+"""earlier_form_doors.py — no write door takes a Signed*/JSON object that
+is not verified or sealed (v62.0.0, JSON-cut slice F; CC 2.6.1.12 "nothing
+carries", CC 8.11; shrunk at v63.0.0 when the earlier-form doors were deleted).
 
     scripts/earlier_form_doors.py check        the gate; exit 1 on any red
     scripts/earlier_form_doors.py list         every door found, with its row
     scripts/earlier_form_doors.py --self-test  the gate's own witnesses
-    scripts/earlier_form_doors.py unignore     CP2 only: delete every CP2 ignore
-                                               (refused while the switch is off)
-    scripts/earlier_form_doors.py release-check  red while any
-                                               `v62-CP2 rewrite pending` test,
-                                               `pending` door row or
-                                               LONE_VERIFY_PENDING entry
-                                               remains (release.sh stage 2)
 
-A GATE, FROM DISK, NO CARGO. Slice F shuts the earlier-form doors with one
-switch (`edition2::door::EARLIER_FORM_DOORS_SHUT`) read by one shared
-refusal (`refuse_earlier_form` / `refuse_earlier_form_row`). The switch
-shuts only the doors WIRED to the refusal. This gate holds the wiring: a new
-write door that takes a signed object and forgets the refusal turns it red.
-It gates the PROPERTY ("every door that takes an object refuses the earlier
-form or is the edition-2 door"), not the doors that exist today.
+A GATE, FROM DISK, NO CARGO. It gates the PROPERTY, not the doors that exist
+today: every write door that takes a signed object or a JSON value either
+reaches the one verifier its plane uses, is the edition-2 door, is sealed
+behind it, or carries a written exemption. A new door that takes an object
+and does none of these turns it red. (The v62 switch, the refusal verdicts,
+the CP2 un-ignore, the release-check mode and the capsule surface are gone:
+the doors they gated were deleted at v63.0.0.)
 
-THE INVENTORY (found, not listed). Four surfaces:
+THE INVENTORY (found, not listed). Three surfaces:
 
   trait    every method of a door trait in TRAITS (`FederationDirectory`,
            src/federation/mod.rs; `BlobStorage`, src/federation/blobs.rs) whose
@@ -33,8 +27,6 @@ THE INVENTORY (found, not listed). Four surfaces:
            src/ffi/pyo3/*.rs whose body calls an inventoried trait door by
            name (`.put_family(`), or names an OBJECT type, or whose own name
            is a write verb ending in `_json`.
-  capsule  every `DirectoryOp` variant (src/ffi/directory_capsule.rs) whose
-           fields name an OBJECT type; its body is its arm in the dispatch.
   http     every non-GET route handler registered in src/server/*.rs.
 
 Every inventoried door must have exactly one row in
@@ -43,37 +35,35 @@ found (a stale row is red: a deleted door's row is deleted with it).
 
 THE ROWS. `surface<TAB>door<TAB>verdict<TAB>route<TAB>note`:
 
-  refuses   the door refuses the earlier form. `route` is the call chain
-            from the door's body to the refusal, hops joined by `>`:
-              `path/in/src.rs::fn` or `path.rs::Owner::fn`   a function
-              `trait:<door>`   a trait door this gate itself verifies
-            Each hop must be CALLED from the previous body (`name(`, or
-            `name::<..>(`, comments and literals blanked, test code
-            removed). The last function hop must call `refuse_earlier_form(`
-            or `refuse_earlier_form_row(` UNCONDITIONALLY: at the top level
-            of its body, not inside an `if`, `match`, closure or block. An
-            empty route means the door's own body calls it.
-  edition2  the door is the edition-2 entry: the chain's last function hop
-            (or, with an empty route, the door's own body) calls one of
-            EDITION2_ENTRIES (`put_statement`,
-            `apply_replicated_statement`, `admit_row`,
-            `require_statement_form`), each of which refuses a non-statement
-            by name (I1902).
-  retired   the door refuses every input with a named retirement
-            (`EnvelopeKindRetired`, or `Unsupported` naming the retired
-            method) and reads nothing: no decode, no verifier, no trait door.
-  exempt    the door takes no earlier-form CEG object. `note` must say why
-            (a node-local write of an unsigned struct; a plane CC has not
-            ruled; a request-auth signature, not a row). An exemption is a
-            reviewed one-line diff, not a silence.
+  edition2   the door is the edition-2 entry: the chain's last function hop
+             (or, with an empty route, the door's own body) calls one of
+             EDITION2_ENTRIES (`put_statement`, `apply_replicated_statement`,
+             `admit_row`, `require_statement_form`), each of which refuses a
+             non-statement by name (I1902).
+  composite  the chain ends in a body that calls the plane's composite
+             verifier (COMPOSITE_ENTRIES) and no earlier-form verifier.
+  node_local the chain ends in a body that calls `require_node_local_producer(`
+             unconditionally (another node's object is refused by name).
+  sealed     a STORAGE-ONLY write behind the edition-2 door (`DoorToken`).
+  exempt     the door takes no earlier-form CEG object. `note` must say why
+             (a node-local write of an unsigned struct; a plane CC has not
+             ruled; a request-auth signature, not a row; a stub whose
+             deletion waits on a named caller). An exemption is a reviewed
+             one-line diff, not a silence.
+
+`route` is the call chain from the door's body to its terminal, hops joined
+by `>`: `path/in/src.rs::fn` or `path.rs::Owner::fn` (a function), or
+`trait:<door>` (a trait door this gate itself verifies). Each hop must be
+CALLED from the previous body (`name(`, or `name::<..>(`, comments and
+literals blanked, test code removed); a federation or store hop at the top
+level of its body, a host-dispatch hop (src/engine.rs, src/ffi/) anywhere.
 
 A trait door is checked on EVERY backend: in each of
 `impl FederationDirectory for SqliteBackend` (store/sqlite.rs) and `... for
 PostgresBackend` (store/postgres.rs) its override's body, or the trait's
-default body where a backend does not override, must call the first hop.
-The generated double (directory_double.rs) and the capsule's OpsDirectory
-proxy delegate to a real backend, which is where the refusal runs; they are
-not doors of their own.
+default body where a backend does not override, must call the first hop. The
+generated double (directory_double.rs) delegates to a real backend, which is
+where the rule runs; it is not a door of its own.
 
 TEST CODE is removed before any body is read: an item under `#[cfg(test)]`,
 `#[cfg(all(test, ..))]`, `#[test]` or `#[tokio::test..]`, and every file
@@ -81,17 +71,6 @@ whose `mod` is declared under one of those. Any other spelling of a
 test-only cfg on an item in a file the gate reads (`cfg(any(test))`, a
 split attribute) is refused: the gate must know every test gating form it
 skips.
-
-THE CP2 IGNORES. A test that can only pass with the doors shut is parked as
-`#[ignore = "v62-CP2: needs EARLIER_FORM_DOORS_SHUT"]` until the switch flips.
-The gate reads the switch from `edition2/door.rs` (production code): while it
-is `false` the markers are allowed; once it is `true`, ANY `#[ignore = "v62-CP2…"]`
-attribute left in src/ or tests/ is red: a parked witness that never
-un-parks is a check that cannot fail. A marker in a comment is not an
-attribute. A spelling that starts `v62-CP2` but is not the exact string is
-red whatever the switch, so no marker escapes `unignore` by a typo.
-`unignore` deletes each marker line (the attribute alone on its line) and
-refuses while the switch is off.
 
 Exit 0 green, 1 red, 2 usage or a broken tree.
 """
@@ -120,18 +99,8 @@ BACKENDS = (
     ("src/store/postgres.rs", "PostgresBackend"),
 )
 PYO3_FILES_GLOB = ("src/ffi/pyo3.rs", "src/ffi/pyo3/*.rs")
-CAPSULE_FILE = "src/ffi/directory_capsule.rs"
-CAPSULE_ENUM = "DirectoryOp"
-CAPSULE_DISPATCH = "dispatch_directory_op"
 SERVER_GLOB = "src/server/*.rs"
 
-REFUSALS = ("refuse_earlier_form", "refuse_earlier_form_row")
-SWITCH_FILE = "src/federation/edition2/door.rs"
-CP2_IGNORE = '#[ignore = "v62-CP2: needs EARLIER_FORM_DOORS_SHUT"]'
-CP2_ANY = re.compile(r'#\s*\[\s*ignore\s*=\s*"v62-CP2[^"]*"\s*\]')
-# The lead's bridge for a held test whose owner is rewriting it on edition 2:
-# allowed in development, a release blocker (`release-check`).
-CP2_REWRITE = re.compile(r'#\[ignore = "v62-CP2 rewrite pending: \S[^"]*"\]')
 # The dispatch layers: a body here matches on the backend
 # (`BackendDispatch::Sqlite(b) => ..`) or wraps its work in a closure
 # (`catch_panic(|| ..)`, `py.detach(move || ..)`), so a hop FROM one of these
@@ -205,9 +174,6 @@ COMPOSITE_ENTRIES = (
     # a transparency head's composite under its producer's key (CC 2.6.1.7)
     "verify_sth_signature",
 )
-# v62.0.0 (F0-cp6c) — `pending`: a KNOWN earlier-form door routed to an owner
-# for migration. `check` allows it (the note must name the owner);
-# `release-check` is red while any remains, like a rewrite-pending test.
 # v62.0.0 (F0-cp6d) — a NODE-LOCAL door (fountain coding: not a CC object):
 # its chain ends in a body that calls the node-local rule unconditionally, so
 # another node's object is refused by name.
@@ -225,9 +191,8 @@ NODE_LOCAL_ENTRIES = ("require_node_local_producer",)
 # no production call of the method and no `DoorToken::new(` may exist at all.
 SEALED_TOKEN = "DoorToken"
 SEALED_EXEMPT_FILES = ("src/federation/directory_double.rs",)
-VERDICTS = ("refuses", "edition2", "retired", "exempt", "composite", "pending", "node_local",
-            "sealed")
-SURFACES = ("trait", "pyo3", "capsule", "http")
+VERDICTS = ("edition2", "exempt", "composite", "node_local", "sealed")
+SURFACES = ("trait", "pyo3", "http")
 
 
 def root() -> Path:
@@ -802,116 +767,6 @@ def pyo3_doors(tree: Tree, trait: dict[str, Door]) -> dict[str, Door]:
     return doors
 
 
-_ONE_PAT = r"\b" + CAPSULE_ENUM + r"\s*::\s*[A-Z]\w*\s*(?:\{[^{}]*\}|\([^()]*\))?"
-ARM_RE = re.compile(rf"((?:{_ONE_PAT}\s*\|\s*)*{_ONE_PAT})\s*=>")
-
-
-def capsule_dispatch_arms(code: str, errors: list[str]) -> list[tuple[str, set[str], str]]:
-    """Every arm of the match in `fn CAPSULE_DISPATCH` (the op's door: other
-    matches over the enum — a classifier, a proxy's constructor — are not),
-    as (where, the variants its patterns name, its body)."""
-    m = re.search(rf"\bfn\s+{CAPSULE_DISPATCH}\b", code)
-    span = block_body(code, m.start()) if m else None
-    if not span:
-        errors.append(f"{CAPSULE_FILE}: no `fn {CAPSULE_DISPATCH}`")
-        return []
-    start, end = span
-    out = []
-    arms = list(ARM_RE.finditer(code, start, end))
-    for i, am in enumerate(arms):
-        pats = set(re.findall(rf"\b{CAPSULE_ENUM}\s*::\s*([A-Z]\w*)", am.group(1)))
-        k = am.end()
-        while k < end and code[k].isspace():
-            k += 1
-        if k < end and code[k] == "{":
-            body = code[k + 1:brace_pairs_cached(code).get(k, end)]
-        else:
-            body = code[k:arms[i + 1].start() if i + 1 < len(arms) else end]
-        names = "|".join(sorted(pats))
-        out.append((f"{CAPSULE_FILE}::{CAPSULE_DISPATCH} arm {names}", pats, body))
-    return out
-
-
-_RUNS_OP = re.compile(
-    rf"from_(?:slice|str|reader|value)\s*::\s*<\s*(?:'\w+\s*,\s*)?{CAPSULE_ENUM}\s*>")
-
-
-def capsule_runners(tree: Tree) -> list[str]:
-    """Every production fn in src/ that RUNS a capsule op: takes a
-    `CAPSULE_ENUM` parameter, answers its `...Result` and branches on the
-    op's variants; or decodes bytes into the enum. A fn that only serializes
-    an op and sends it (the proxy's `run_op`) is not, nor a classifier that
-    answers something else."""
-    out = []
-    for rel in tree.glob("src/**/*.rs"):
-        code = tree.code(rel) or ""
-        if CAPSULE_ENUM not in code:
-            continue
-        for fm in FN_RE.finditer(code):
-            params = params_of(code, fm.start())
-            k = fm.start() + code[fm.start():].index("(") + len(params) + 2
-            brace = code.find("{", k)
-            semi = code.find(";", k)
-            ret = code[k:brace if brace != -1 and (semi == -1 or brace < semi) else semi]
-            body = block_body(code, fm.start())
-            text = code[body[0]:body[1]] if body else ""
-            if (re.search(rf"\b{CAPSULE_ENUM}\b", params)
-                    and re.search(rf"\b{CAPSULE_ENUM}Result\b", ret)
-                    and ARM_RE.search(text)) or _RUNS_OP.search(text):
-                out.append(f"{rel}::{fm.group(1)}")
-    return sorted(set(out))
-
-
-def capsule_doors(tree: Tree, errors: list[str]) -> dict[str, Door]:
-    code = tree.code(CAPSULE_FILE)
-    if code is None:
-        return {}
-    span = find_block(code, re.compile(rf"\benum\s+{CAPSULE_ENUM}\b[^{{]*\{{"))
-    if not span:
-        errors.append(f"{CAPSULE_FILE}: no `enum {CAPSULE_ENUM}`")
-        return {}
-    body = code[span[0]:span[1]]
-    variants: dict[str, str] = {}
-    depth, cur, start = 0, None, 0
-    for m in re.finditer(r"[{}()\[\]]|\b([A-Z][A-Za-z0-9_]*)\b", body):
-        t = m.group(0)
-        if t in "{([":
-            depth += 1
-        elif t in "})]":
-            depth -= 1
-        elif depth == 0 and m.group(1):
-            if cur:
-                variants[cur] = body[start:m.start()]
-            cur, start = m.group(1), m.end()
-    if cur:
-        variants[cur] = body[start:]
-    # v62.0.4 — the v62 delete lane removed the capsule's PRODUCER side
-    # (`build_persist_directory`, `persist_directory_build_op`,
-    # `fn CAPSULE_DISPATCH`): persist now only SENDS ops (the OpsDirectory
-    # proxy) and runs none, so no op is a door here. That holds only while
-    # nothing in src/ runs an op: a fn that takes a `DirectoryOp` and answers
-    # a `DirectoryOpResult`, or decodes bytes into a `DirectoryOp`. Any such
-    # fn under another name is the dispatch moved, and is red.
-    if not re.search(rf"\bfn\s+{CAPSULE_DISPATCH}\b", code):
-        runners = capsule_runners(tree)
-        if runners:
-            errors.append(
-                f"{CAPSULE_FILE}: no `fn {CAPSULE_DISPATCH}`, but {', '.join(runners)} "
-                f"runs a `{CAPSULE_ENUM}`: point CAPSULE_DISPATCH at the dispatch")
-        return {}
-    dispatch_arms = capsule_dispatch_arms(code, errors)
-    doors = {}
-    for v, fields in variants.items():
-        if not OBJECT_TYPES.search(fields):
-            continue
-        arms = []
-        for where, pats, body_text in dispatch_arms:
-            if v in pats:
-                arms.append((where, body_text))
-        doors[v] = Door("capsule", v, arms)
-    return doors
-
-
 def http_doors(tree: Tree) -> dict[str, Door]:
     doors = {}
     files = tree.glob(SERVER_GLOB)
@@ -935,7 +790,6 @@ def inventory(tree: Tree, errors: list[str]) -> dict[tuple[str, str], Door]:
     trait = trait_doors(tree, errors)
     inv = {("trait", k): v for k, v in trait.items()}
     inv.update({("pyo3", k): v for k, v in pyo3_doors(tree, trait).items()})
-    inv.update({("capsule", k): v for k, v in capsule_doors(tree, errors).items()})
     inv.update({("http", k): v for k, v in http_doors(tree).items()})
     return inv
 
@@ -967,13 +821,9 @@ def read_rows(base: Path, errors: list[str]) -> dict[tuple[str, str], tuple[str,
             errors.append(f"{TSV}:{n}: an empty chain in route {route!r}")
         if verdict == "exempt" and (hops or not note or note == "-"):
             errors.append(f"{TSV}:{n}: an exemption has no route and must say why in `note`")
-        if verdict == "retired" and hops:
-            errors.append(f"{TSV}:{n}: a retired door has no route")
         if verdict == "sealed" and any(len(c) != 1 for c in hops):
             errors.append(f"{TSV}:{n}: a sealed door's route names its callers, one hop each, "
                           f"`a.rs::f | b.rs::g`, or `-` for none")
-        if verdict == "pending" and (hops or not re.search(r"\bowner:\s*\S", note)):
-            errors.append(f"{TSV}:{n}: a pending door has no route and its note names `owner: <who>`")
         if (surface, door) in rows:
             errors.append(f"{TSV}:{n}: a second row for {surface} {door}")
         rows[(surface, door)] = (verdict, hops, note)
@@ -987,11 +837,10 @@ def trait_doors_called(body: str, trait_names: set[str]) -> set[str]:
 def check_chain(tree: Tree, where: str, body: str, verdict: str, hops: list[str],
                 verified: dict[str, bool], trait_names: set[str], errors: list[str],
                 label: str, relax_first: bool = False) -> bool:
-    """`relax_first`: a host surface (PyO3, capsule) wraps its dispatch in a
+    """`relax_first`: a host surface (PyO3) wraps its dispatch in a
     closure or a per-backend `match`, so its OWN body's first call may sit
     anywhere in it; every later hop is held to the top-level rule."""
-    terminals = REFUSALS if verdict == "refuses" \
-        else COMPOSITE_ENTRIES if verdict == "composite" \
+    terminals = COMPOSITE_ENTRIES if verdict == "composite" \
         else NODE_LOCAL_ENTRIES if verdict == "node_local" else EDITION2_ENTRIES
     cur_where, cur_bodies = where, [body]
 
@@ -1040,16 +889,14 @@ def check_chain(tree: Tree, where: str, body: str, verdict: str, hops: list[str]
             return False
         cur_where, cur_bodies = f"{rel}::{fn}", nxt
     for b in cur_bodies:
-        if verdict in ("refuses", "node_local"):
-            # the refusal itself is never relaxed: a host door that refuses in
-            # its own body refuses before its closure, not inside a branch
+        if verdict == "node_local":
+            # the rule itself is never relaxed: a host door that applies it in
+            # its own body applies it before its closure, not inside a branch
             ok = calls_at_top_level(b, terminals)
         else:
             ok = any(calls(b, t) for t in terminals)
         if not ok:
-            what = "call `refuse_earlier_form(_row)(` unconditionally (at its body's top level)" \
-                if verdict == "refuses" \
-                else "call `require_node_local_producer(` unconditionally (at its body's top level)" \
+            what = "call `require_node_local_producer(` unconditionally (at its body's top level)" \
                 if verdict == "node_local" else f"call one of {', '.join(terminals)}"
             errors.append(f"{label}: {cur_where} does not {what}")
             return False
@@ -1059,23 +906,6 @@ def check_chain(tree: Tree, where: str, body: str, verdict: str, hops: list[str]
                 errors.append(f"{label}: {cur_where} is `composite` but still calls an earlier-form "
                               f"verifier ({', '.join(earlier)})")
                 return False
-    return True
-
-
-def check_retired(where: str, body: str, trait_names: set[str], errors: list[str], label: str) -> bool:
-    """A retired door refuses every input with a named retirement
-    (`EnvelopeKindRetired`, or `Unsupported` naming the retired method), and
-    reads nothing: it parses no object, calls
-    no verifier and no trait door."""
-    if not re.search(r"\bEnvelopeKindRetired\b|\bUnsupported\s*\{", body):
-        errors.append(f"{label}: {where} does not refuse with `EnvelopeKindRetired` / `Unsupported`")
-        return False
-    reads = [n for n in ("from_str", "from_value", "from_slice") if calls(body, n)]
-    reads += [m.group(0) for m in EARLIER_FORM_VERIFIERS.finditer(body)]
-    reads += [d for d in trait_names if re.search(rf"\.\s*{re.escape(d)}\s*\(", body)]
-    if reads:
-        errors.append(f"{label}: {where} is `retired` but still reads its object ({', '.join(sorted(set(reads)))})")
-        return False
     return True
 
 
@@ -1118,180 +948,6 @@ def check_sealed(tree: Tree, name: str, callers: list[list[str]], errors: list[s
                       f"sealed callers ({', '.join(c[0] for c in callers)})")
         ok = False
     return ok, allowed_tokens, total_tokens
-
-
-def switch_is_shut(base: Path) -> bool | None:
-    """The production value of `EARLIER_FORM_DOORS_SHUT`, or None."""
-    p = base / SWITCH_FILE
-    if not p.is_file():
-        return None
-    code, _ = strip_tests(strip(p.read_text(encoding="utf-8", errors="replace")), SWITCH_FILE)
-    m = re.search(r"\bconst\s+EARLIER_FORM_DOORS_SHUT\s*:\s*bool\s*=\s*(true|false)\s*;", code)
-    return None if not m else m.group(1) == "true"
-
-
-def cp2_markers(base: Path) -> list[tuple[str, int, str]]:
-    """Every `#[ignore = "v62-CP2…"]` ATTRIBUTE (not a comment) in src/ and
-    tests/: (path, line, the attribute text)."""
-    out = []
-    for top in ("src", "tests"):
-        for p in sorted((base / top).rglob("*.rs")):
-            raw = p.read_text(encoding="utf-8", errors="replace")
-            if "v62-CP2" not in raw:
-                continue
-            code = strip(raw)
-            rel = p.relative_to(base).as_posix()
-            for m in CP2_ANY.finditer(raw):
-                # a comment is blanked whole; a live attribute keeps `#[ignore`
-                if re.match(r"#\s*\[\s*ignore", code[m.start():m.end()]):
-                    out.append((rel, raw.count("\n", 0, m.start()) + 1, m.group(0)))
-    return out
-
-
-def cp2_errors(base: Path) -> list[str]:
-    errors = []
-    shut = switch_is_shut(base)
-    if shut is None:
-        return [f"{SWITCH_FILE}: no `const EARLIER_FORM_DOORS_SHUT: bool = true|false;` to read"]
-    for rel, line, text in cp2_markers(base):
-        if CP2_REWRITE.fullmatch(text):
-            continue  # the bridge; `release-check` refuses it
-        if text != CP2_IGNORE:
-            errors.append(f"{rel}:{line}: a CP2 ignore not spelled exactly {CP2_IGNORE} "
-                          f'nor `#[ignore = "v62-CP2 rewrite pending: <owner> …"]`: {text}')
-        elif shut:
-            errors.append(f"{rel}:{line}: {CP2_IGNORE} remains with the doors shut: "
-                          f"run `earlier_form_doors.py unignore`")
-    if shut:
-        errors += earlier_form_wrapper_errors(base)
-    return errors
-
-
-EF_CALL = re.compile(r"\bwith_earlier_form(_async|_doors_shut)?\s*\(")
-EF_TAG = re.compile(r"//\s*CP2 (skeleton|held):")
-
-
-def earlier_form_wrapper_errors(base: Path) -> list[str]:
-    """With the switch on, every fixture call that turns the earlier form back
-    on must say why it is still there: `// CP2 skeleton: ...` (an unsigned
-    shape re-signed as edition 2 before any door) or `// CP2 held: ...` (in a
-    test ignored `#[ignore = "v62: ..."]`), in the comment block right above
-    the call. `with_earlier_form_doors_shut` is gone with the open state it
-    forced shut; a call to it is red."""
-    errors = []
-    for top in ("src", "tests"):
-        for p in sorted((base / top).rglob("*.rs")):
-            rel = p.relative_to(base).as_posix()
-            if rel.endswith("edition2/fixture_switch.rs"):
-                continue
-            raw = p.read_text(encoding="utf-8", errors="replace")
-            if "with_earlier_form" not in raw:
-                continue
-            code = strip(raw)
-            lines = raw.split("\n")
-            for m in EF_CALL.finditer(code):
-                if re.search(r"\bfn\s*$", code[max(0, m.start() - 10):m.start()]):
-                    continue  # a definition, not a call
-                ln = code.count("\n", 0, m.start()) + 1
-                if m.group(1) == "_doors_shut":
-                    errors.append(f"{rel}:{ln}: `with_earlier_form_doors_shut` is gone with the flip; "
-                                  f"the switch is on, so call the door directly")
-                    continue
-                k = ln - 2
-                tag = None
-                block = []
-                while k >= 0 and lines[k].strip().startswith("//"):
-                    block.append(lines[k])
-                    t = EF_TAG.search(lines[k])
-                    tag = t.group(1) if t else tag
-                    k -= 1
-                if tag is None:
-                    errors.append(f"{rel}:{ln}: an earlier-form fixture scope with the doors shut: "
-                                  f"delete the witness, or tag it `// CP2 skeleton:` / `// CP2 held:`")
-                    continue
-                if tag != "held":
-                    continue
-                named = HELD_RUNNERS.search(" ".join(reversed(block)))
-                if named:
-                    # A shared body held by its runners in another file: every
-                    # runner named must be an ignored test somewhere.
-                    for fn in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", named.group(1)):
-                        if fn not in ignored_fns(base):
-                            errors.append(f"{rel}:{ln}: `// CP2 held:` names runner `{fn}`, "
-                                          f'which is not a test ignored `#[ignore = "v62: ..."]`')
-                elif not IGNORE_V62.search(raw):
-                    errors.append(f"{rel}:{ln}: `// CP2 held:` in a file with no "
-                                  f'`#[ignore = "v62: ..."]` test (or name its runners: `runners: a, b`)')
-    return errors
-
-
-HELD_RUNNERS = re.compile(r"\brunners:\s*([A-Za-z0-9_,\s]+?)\s*(?:\.|//|$)")
-IGNORE_V62 = re.compile(r'#\s*\[\s*ignore\s*=\s*"v62(: |-CP2 rewrite pending: )')
-_IGNORED: dict = {}
-
-
-def ignored_fns(base: Path) -> set:
-    """Every fn under src/ and tests/ whose attribute run carries a v62 ignore."""
-    key = str(base)
-    if key not in _IGNORED:
-        found = set()
-        for top in ("src", "tests"):
-            for p in sorted((base / top).rglob("*.rs")):
-                raw = p.read_text(encoding="utf-8", errors="replace")
-                if "v62" not in raw:
-                    continue
-                for m in re.finditer(r"((?:^[ \t]*#\[[^\n]*\]\s*\n)+)[ \t]*(?:pub(?:\([^)]*\))?\s+)?"
-                                     r"(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)", raw, re.M):
-                    if IGNORE_V62.search(m.group(1)):
-                        found.add(m.group(2))
-        _IGNORED[key] = found
-    return _IGNORED[key]
-
-
-def release_check(base: Path) -> int:
-    """The release gate: v62.0 cannot tag with a held owner rewrite. Every
-    `#[ignore = "v62-CP2 rewrite pending: <owner> …"]` left in src/ or tests/
-    is red here (and only here: `check` allows the bridge)."""
-    left = [(r, n, t) for r, n, t in cp2_markers(base) if CP2_REWRITE.fullmatch(t)]
-    for rel, line, text in left:
-        print(f"RED  {rel}:{line}: {text}: the owner's edition-2 rewrite has not landed")
-    # v62.0.0 (F0-cp6c) — a `pending` door row is a known earlier-form door
-    # awaiting its owner's migration: no release with one left.
-    pending = [(k, v) for k, v in read_rows(base, []).items() if v[0] == "pending"]
-    for (surface, door), (_, _, note) in pending:
-        print(f"RED  {TSV}: {surface} `{door}` is pending its migration ({note})")
-    # v62.0.0 (BH-fix1) — a known separate-pair verify awaiting its owner.
-    lone = lone_verify_pending(base)
-    for e in lone:
-        print(f"RED  {e}")
-    n = len(left) + len(pending) + len(lone)
-    print("GREEN: no v62-CP2 rewrite or door pending" if not n else f"RED: {n} pending")
-    return 0 if not n else 1
-
-
-def unignore(base: Path) -> int:
-    if switch_is_shut(base) is not True:
-        print(f"refused: {SWITCH_FILE} does not set EARLIER_FORM_DOORS_SHUT = true; "
-              f"the CP2 ignores stay until the switch flips")
-        return 1
-    removed = 0
-    by_file: dict[str, list[int]] = {}
-    for rel, line, text in cp2_markers(base):
-        if text == CP2_IGNORE:
-            by_file.setdefault(rel, []).append(line)
-    for rel, lines in by_file.items():
-        p = base / rel
-        L = p.read_text(encoding="utf-8").split("\n")
-        for n in sorted(lines, reverse=True):
-            if L[n - 1].strip() != CP2_IGNORE:
-                print(f"refused: {rel}:{n} holds more than the attribute; remove it by hand")
-                return 1
-            del L[n - 1]
-            removed += 1
-        p.write_text("\n".join(L), encoding="utf-8")
-        print(f"{rel}: removed {len(lines)}")
-    print(f"unignore: {removed} CP2 ignore(s) removed")
-    return 0
 
 
 # v62.0.0 (F0-cp7; RULINGS "composite signatures only, no standalone
@@ -1350,8 +1006,7 @@ LONE_VERIFY_ALLOWED = {
         "identity's component",
 }
 # v62.0.0 (BH-fix1) — a separate-pair verify that is KNOWN and owned, keyed by
-# (file, the matched name): `check` passes it, `release-check` is red while
-# any remains (as a `pending` door row is), and an entry whose file no longer
+# (file, the matched name): `check` passes it, and an entry whose file no longer
 # holds that name is red (stale). Keyed by name, not by file, so a NEW pair
 # verify in the same file is still red.
 LONE_VERIFY_PENDING: dict[tuple[str, str], str] = {
@@ -1407,17 +1062,6 @@ def lone_verify_errors(tree: "Tree") -> list[str]:
     return errors
 
 
-def lone_verify_pending(base: Path) -> list[str]:
-    """`release-check`'s view: every LONE_VERIFY_PENDING entry still matched."""
-    atree = Tree(base, anchored=True)
-    left = []
-    for (rel, name), why in sorted(LONE_VERIFY_PENDING.items()):
-        code = atree.code(rel)
-        if code and any(_lone_name(m.group(0)) == name for m in LONE_VERIFY.finditer(code)):
-            left.append(f"{rel}: `{name}` is a pending separate-pair verify ({why})")
-    return left
-
-
 def check(base: Path) -> tuple[list[str], dict]:
     try:
         return _check(base)
@@ -1428,19 +1072,19 @@ def check(base: Path) -> tuple[list[str], dict]:
 
 
 def _check(base: Path) -> tuple[list[str], dict]:
-    errors: list[str] = cp2_errors(base)
+    errors: list[str] = []
     tree = Tree(base)
     errors += lone_verify_errors(tree)
     inv = inventory(tree, errors)
     rows = read_rows(base, errors)
     for key in sorted(set(inv) - set(rows)):
         errors.append(f"UNCLASSIFIED {key[0]} door `{key[1]}`: add a row to {TSV} "
-                      f"(refuses with its route, edition2, or exempt with why)")
+                      f"(a verified route, or exempt with why)")
     for key in sorted(set(rows) - set(inv)):
         errors.append(f"STALE row {key[0]} `{key[1]}`: the inventory finds no such door")
     verified: dict[str, bool] = {}
     sealed_tokens = [0, 0]  # DoorToken::new( calls in sealed callers / in all production code
-    # trait doors first: pyo3 / capsule rows may route through them, and a
+    # trait doors first: pyo3 rows may route through them, and a
     # trait door may route through another (`trait:put_attestation_with_origin`)
     order = sorted(inv, key=lambda k: (SURFACES.index(k[0]), k[1]))
     trait_names = {k[1] for k in inv if k[0] == "trait"}
@@ -1460,22 +1104,18 @@ def _check(base: Path) -> tuple[list[str], dict]:
                 continue
             pending.remove(key)
             progressed = True
-            ok = verdict in ("exempt", "pending")
+            ok = verdict == "exempt"
             trait_names = {k[1] for k in inv if k[0] == "trait"}
-            if verdict == "retired":
-                ok = bool(inv[key].bodies) and all(
-                    check_retired(w, b, trait_names, errors, f"trait `{key[1]}`") for w, b in inv[key].bodies)
-            elif verdict == "sealed":
+            if verdict == "sealed":
                 ok, a_tok, t_tok = check_sealed(tree, key[1], hops, errors)
                 sealed_tokens[0] += a_tok
                 sealed_tokens[1] = t_tok
-            elif verdict not in ("exempt", "pending"):
+            elif verdict != "exempt":
                 door = inv[key]
                 ok = bool(door.bodies) and all(
                     check_chain(tree, w, b, verdict, chain, verified, trait_names, errors, f"trait `{key[1]}`")
                     for w, b in door.bodies for chain in (hops or [[]]))
-            verified[key[1]] = ok and verdict in ("refuses", "edition2", "retired", "composite",
-                                                  "node_local", "sealed")
+            verified[key[1]] = ok and verdict in ("edition2", "composite", "node_local", "sealed")
         if not progressed:
             break
     for key in pending:
@@ -1487,7 +1127,7 @@ def _check(base: Path) -> tuple[list[str], dict]:
         if key[0] == "trait" or key not in rows:
             continue
         verdict, hops, _ = rows[key]
-        if verdict in ("exempt", "pending"):
+        if verdict == "exempt":
             continue
         door = inv[key]
         if not door.bodies:
@@ -1496,12 +1136,9 @@ def _check(base: Path) -> tuple[list[str], dict]:
         trait_names = {k[1] for k in inv if k[0] == "trait"}
         label = f"{key[0]} `{key[1]}`"
         for w, b in door.bodies:
-            if verdict == "retired":
-                check_retired(w, b, trait_names, errors, label)
-                continue
             for chain in hops or [[]]:
                 check_chain(tree, w, b, verdict, chain, verified, trait_names, errors, label,
-                            relax_first=key[0] in ("pyo3", "capsule"))
+                            relax_first=key[0] == "pyo3")
             # whatever its route, a host door that reaches a trait door
             # reaches it as the door's caller: every trait door it calls must
             # itself refuse (an exempt row is the only way past this)
@@ -1515,10 +1152,6 @@ def _check(base: Path) -> tuple[list[str], dict]:
 def main(argv: list[str]) -> int:
     if argv == ["--self-test"]:
         return self_test()
-    if argv == ["unignore"]:
-        return unignore(root())
-    if argv == ["release-check"]:
-        return release_check(root())
     if argv not in (["check"], ["list"]):
         print(__doc__.split("\n\n")[1])
         return 2
@@ -1557,12 +1190,12 @@ pub trait FederationDirectory: Send + Sync {
 """
 FIX_DOOR = """\
 pub(crate) async fn plan_family(f: SignedFamily) -> Result<(), Error> {
-    super::edition2::door::refuse_earlier_form("family")?;
+    super::fountain::require_node_local_producer("family")?;
     let _ = verify(f)?;
     Ok(())
 }
 pub(crate) async fn put_attestation_planned(a: SignedAttestation) -> Result<(), Error> {
-    super::edition2::door::refuse_earlier_form_row("attestation", &a.attestation)?;
+    super::fountain::require_node_local_producer("attestation")?;
     Ok(())
 }
 pub(crate) async fn statement_entry(b: &[u8]) -> Result<(), Error> {
@@ -1571,7 +1204,7 @@ pub(crate) async fn statement_entry(b: &[u8]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     // a test fn of the same name that refuses must not make the door green
-    fn plan_other() { refuse_earlier_form("x"); }
+    fn plan_other() { require_node_local_producer("x"); }
 }
 """
 FIX_SQLITE = """\
@@ -1602,26 +1235,6 @@ impl PyEngine {
     fn get_thing(&self) -> PyResult<()> { Ok(()) }
 }
 """
-FIX_CAPSULE = """\
-pub enum DirectoryOp {
-    PutFamily { family: SignedFamily },
-    ApplyReplicatedKeyRecord { record: SignedKeyRecord },
-    ListFamilies,
-}
-async fn dispatch_directory_op(dir: &dyn FederationDirectory, op: DirectoryOp) -> DirectoryOpResult {
-    match op {
-        DirectoryOp::PutFamily { family } => match dir.put_family(family).await {
-            Ok(()) => DirectoryOpResult::Unit,
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::ApplyReplicatedKeyRecord { record } => {
-            let _ = record;
-            DirectoryOpResult::Err(Error::EnvelopeKindRetired { kind: EnvelopeKind::Key }.to_string())
-        }
-        DirectoryOp::ListFamilies => DirectoryOpResult::Unit,
-    }
-}
-"""
 FIX_SERVER = """\
 pub fn router() -> Router {
     Router::new()
@@ -1637,26 +1250,13 @@ async fn post_local(body: Bytes) -> Response {
     store(body)
 }
 """
-FIX_SWITCH = "pub const EARLIER_FORM_DOORS_SHUT: bool = {};\n"
-FIX_PARKED = """\
-#[cfg(test)]
-mod tests {{
-    #[tokio::test]
-    {marker}
-    async fn needs_the_doors_shut() {{}}
-    // {CP2} in a comment is not an attribute
-}}
-"""
-CP2 = '#[ignore = "v62-CP2: needs EARLIER_FORM_DOORS_SHUT"]'
 FIX_TSV = """\
 # surface\tdoor\tverdict\troute\tnote
-trait\tput_family\trefuses\tfederation/door_x.rs::plan_family\t-
-trait\tput_attestation\trefuses\ttrait:put_attestation_with_origin\t-
-trait\tput_attestation_with_origin\trefuses\tfederation/door_x.rs::put_attestation_planned\t-
+trait\tput_family\tnode_local\tfederation/door_x.rs::plan_family\t-
+trait\tput_attestation\tnode_local\ttrait:put_attestation_with_origin\t-
+trait\tput_attestation_with_origin\tnode_local\tfederation/door_x.rs::put_attestation_planned\t-
 trait\tput_statement_bytes\tedition2\tfederation/door_x.rs::statement_entry\t-
-pyo3\tput_family_json\trefuses\ttrait:put_family\t-
-capsule\tPutFamily\trefuses\ttrait:put_family\t-
-capsule\tApplyReplicatedKeyRecord\tretired\t-\t-
+pyo3\tput_family_json\tnode_local\ttrait:put_family\t-
 http\tpost_ingest\texempt\t-\trequest auth, not a CEG row
 http\tpost_signed\tcomposite\t-\t-
 http\tpost_local\tnode_local\t-\t-
@@ -1671,9 +1271,7 @@ def _write_fixture(d: Path, overrides: dict[str, str] | None = None) -> None:
         "src/store/sqlite.rs": FIX_SQLITE,
         "src/store/postgres.rs": FIX_SQLITE.replace("SqliteBackend", "PostgresBackend"),
         "src/ffi/pyo3.rs": FIX_PYO3,
-        "src/ffi/directory_capsule.rs": FIX_CAPSULE,
         "src/server/mod.rs": FIX_SERVER,
-        SWITCH_FILE: FIX_SWITCH.format("false"),
         TSV: FIX_TSV,
     }
     files.update(overrides or {})
@@ -1712,45 +1310,45 @@ def _self_test() -> int:
          "UNCLASSIFIED trait door `put_thing`"),
         ("the refusal removed from the planned door is red",
          {"src/federation/door_x.rs": FIX_DOOR.replace(
-             '    super::edition2::door::refuse_earlier_form("family")?;\n', "")},
-         "door_x.rs::plan_family does not call `refuse_earlier_form(_row)(` unconditionally"),
+             '    super::fountain::require_node_local_producer("family")?;\n', "")},
+         "door_x.rs::plan_family does not call `require_node_local_producer(` unconditionally"),
         ("the refusal in a comment is red",
          {"src/federation/door_x.rs": FIX_DOOR.replace(
-             '    super::edition2::door::refuse_earlier_form("family")?;',
-             '    // super::edition2::door::refuse_earlier_form("family")?;')},
-         "plan_family does not call `refuse_earlier_form"),
+             '    super::fountain::require_node_local_producer("family")?;',
+             '    // super::fountain::require_node_local_producer("family")?;')},
+         "plan_family does not call `require_node_local_producer"),
         ("the refusal in a string is red",
          {"src/federation/door_x.rs": FIX_DOOR.replace(
-             '    super::edition2::door::refuse_earlier_form("family")?;',
-             '    let _ = "refuse_earlier_form(";')},
-         "plan_family does not call `refuse_earlier_form"),
+             '    super::fountain::require_node_local_producer("family")?;',
+             '    let _ = "require_node_local_producer(";')},
+         "plan_family does not call `require_node_local_producer"),
         ("the refusal under an `if` is red",
          {"src/federation/door_x.rs": FIX_DOOR.replace(
-             '    super::edition2::door::refuse_earlier_form("family")?;',
-             '    if f.is_json() { super::edition2::door::refuse_earlier_form("family")?; }')},
-         "plan_family does not call `refuse_earlier_form"),
+             '    super::fountain::require_node_local_producer("family")?;',
+             '    if f.is_json() { super::fountain::require_node_local_producer("family")?; }')},
+         "plan_family does not call `require_node_local_producer"),
         ("the refusal behind `&&` is red",
          {"src/federation/door_x.rs": FIX_DOOR.replace(
-             '    super::edition2::door::refuse_earlier_form("family")?;',
-             '    let _ = f.is_json() && super::edition2::door::refuse_earlier_form("family").is_err();')},
-         "plan_family does not call `refuse_earlier_form"),
+             '    super::fountain::require_node_local_producer("family")?;',
+             '    let _ = f.is_json() && super::edition2::door::require_node_local_producer("family").is_err();')},
+         "plan_family does not call `require_node_local_producer"),
         ("the refusal inside a closure is red",
          {"src/federation/door_x.rs": FIX_DOOR.replace(
-             '    super::edition2::door::refuse_earlier_form("family")?;',
-             '    let r = || super::edition2::door::refuse_earlier_form("family");')},
-         "plan_family does not call `refuse_earlier_form"),
+             '    super::fountain::require_node_local_producer("family")?;',
+             '    let r = || super::edition2::door::require_node_local_producer("family");')},
+         "plan_family does not call `require_node_local_producer"),
         ("a host door whose `trait:*` reaches an exempt trait door is red",
-         {TSV: FIX_TSV.replace("pyo3\tput_family_json\trefuses\ttrait:put_family", "pyo3\tput_family_json\trefuses\ttrait:*")
-                      .replace("trait\tput_family\trefuses\tfederation/door_x.rs::plan_family\t-", "trait\tput_family\texempt\t-\tno")},
+         {TSV: FIX_TSV.replace("pyo3\tput_family_json\tnode_local\ttrait:put_family", "pyo3\tput_family_json\tnode_local\ttrait:*")
+                      .replace("trait\tput_family\tnode_local\tfederation/door_x.rs::plan_family\t-", "trait\tput_family\texempt\t-\tno")},
          "calls trait door(s) put_family, which this gate does not verify"),
         ("every `|` chain must hold",
-         {TSV: FIX_TSV.replace("pyo3\tput_family_json\trefuses\ttrait:put_family",
-                               "pyo3\tput_family_json\trefuses\ttrait:put_family | trait:put_attestation")},
+         {TSV: FIX_TSV.replace("pyo3\tput_family_json\tnode_local\ttrait:put_family",
+                               "pyo3\tput_family_json\tnode_local\ttrait:put_family | trait:put_attestation")},
          "pyo3 `put_family_json`: src/ffi/pyo3.rs::put_family_json does not call `put_attestation(`"),
         ("a refusal only in a #[cfg(test)] fn of the routed name is red",
          {"src/federation/door_x.rs": FIX_DOOR.replace(
              "pub(crate) async fn plan_family", "pub(crate) async fn plan_family_old").replace(
-             "mod tests {", "mod tests {\n    fn plan_family() { refuse_earlier_form(\"family\"); }")},
+             "mod tests {", "mod tests {\n    fn plan_family() { require_node_local_producer(\"family\"); }")},
          "no production `fn plan_family`"),
         ("a refusal only in a #[cfg(all(test, ..))] fn is red",
          {"src/federation/door_x.rs": FIX_DOOR.replace(
@@ -1796,7 +1394,7 @@ def _self_test() -> int:
          {TSV: FIX_TSV + "trait\tlist_families\texempt\t-\ta read\n"},
          "STALE row trait `list_families`"),
         ("a stale row is red",
-         {TSV: FIX_TSV + "trait\tput_gone\trefuses\t-\t-\n"},
+         {TSV: FIX_TSV + "trait\tput_gone\tnode_local\t-\t-\n"},
          "STALE row trait `put_gone`"),
         ("an exemption without a reason is red",
          {TSV: FIX_TSV.replace("exempt\t-\trequest auth, not a CEG row", "exempt\t-\t-")},
@@ -1805,24 +1403,9 @@ def _self_test() -> int:
          {"src/ffi/pyo3.rs": FIX_PYO3.replace("self.dir.put_family(f)", "store_json(f)")},
          "pyo3 `put_family_json`: src/ffi/pyo3.rs::put_family_json does not call `put_family(`"),
         ("a pyo3 door routed through an exempt trait door is red",
-         {TSV: FIX_TSV.replace("trait\tput_family\trefuses\tfederation/door_x.rs::plan_family\t-",
+         {TSV: FIX_TSV.replace("trait\tput_family\tnode_local\tfederation/door_x.rs::plan_family\t-",
                                "trait\tput_family\texempt\t-\tno")},
          "which this gate does not verify as refusing"),
-        ("a new capsule op carrying an object, unclassified, is red",
-         {"src/ffi/directory_capsule.rs": FIX_CAPSULE.replace(
-             "    ListFamilies,", "    ListFamilies,\n    PutRevocation { revocation: SignedRevocation },")},
-         "UNCLASSIFIED capsule door `PutRevocation`"),
-        ("a retired arm that starts reading its object again is red",
-         {"src/ffi/directory_capsule.rs": FIX_CAPSULE.replace(
-             "            let _ = record;", "            let _ = dir.put_family(record);")},
-         "is `retired` but still reads its object (put_family)"),
-        ("a retired arm that stops naming its retirement is red",
-         {"src/ffi/directory_capsule.rs": FIX_CAPSULE.replace(
-             "Error::EnvelopeKindRetired { kind: EnvelopeKind::Key }", "Error::Backend")},
-         "does not refuse with `EnvelopeKindRetired`"),
-        ("a classifier's arm over the same op is not its door",
-         {"src/ffi/directory_capsule.rs": FIX_CAPSULE + "fn plane(op: &DirectoryOp) -> Option<&str> { match op { DirectoryOp::PutFamily { .. } | DirectoryOp::ListFamilies => Some(\"family\"), _ => None } }\n"},
-         None),
         # v62.0.4 — a sealed door whose callers were all deleted (route `-`).
         ("a sealed door with no callers and no call is green",
          {"src/federation/mod.rs": FIX_MOD.replace("    async fn put_local_note", "    async fn put_bind_e2(&self, b: Bind, door: DoorToken) -> Result<(), Error> { Ok(()) }\n    async fn put_local_note"), TSV: FIX_TSV + "trait\tput_bind_e2\tsealed\t-\tno caller left\n"},
@@ -1837,33 +1420,6 @@ def _self_test() -> int:
            TSV: FIX_TSV + "trait\tput_bind_e2\tsealed\t-\tno caller left\n",
            "src/federation/door_x.rs": FIX_DOOR + "pub(crate) fn later() { let t = DoorToken::new(); }\n"},
          "outside a sealed door's named callers"),
-        # v62.0.4 — persist runs no capsule op once the producer side is gone.
-        ("a dispatch renamed is red, not a capsule with no doors",
-         {"src/ffi/directory_capsule.rs": FIX_CAPSULE.replace(
-             "fn dispatch_directory_op(", "fn run_directory_op(")},
-         "but src/ffi/directory_capsule.rs::run_directory_op runs a `DirectoryOp`"),
-        ("an op decoded from bytes outside the dispatch is red",
-         {"src/ffi/directory_capsule.rs": FIX_CAPSULE.replace(
-             "fn dispatch_directory_op(", "fn run_directory_op(")
-          + "fn take(b: &[u8]) { let op = serde_json::from_slice::<DirectoryOp>(b); }\n"},
-         "src/ffi/directory_capsule.rs::take"),
-        ("no producer at all leaves the capsule's rows stale",
-         {"src/ffi/directory_capsule.rs": FIX_CAPSULE.split("async fn dispatch_directory_op")[0]
-          + "async fn run_op(&self, op: &DirectoryOp) -> Result<DirectoryOpResult, Error> { send(op) }\n"},
-         "STALE row capsule `PutFamily`"),
-        ("an op with no dispatch arm is red",
-         {"src/ffi/directory_capsule.rs": FIX_CAPSULE.replace(
-             "        DirectoryOp::PutFamily { family } => match", "        DirectoryOp::Other { family } => match")},
-         "capsule `PutFamily`: no body found"),
-        ("an arm under a `|` pattern is the door of each op it names",
-         {"src/ffi/directory_capsule.rs": FIX_CAPSULE.replace(
-             "        DirectoryOp::ApplyReplicatedKeyRecord { record } => {",
-             "        DirectoryOp::ListFamilies | DirectoryOp::ApplyReplicatedKeyRecord { record } => {").replace(
-             "        DirectoryOp::ListFamilies => DirectoryOpResult::Unit,\n", "")},
-         None),
-        ("a proxy constructing an op is not an arm",
-         {"src/ffi/directory_capsule.rs": FIX_CAPSULE + "fn proxy(a: SignedFamily) { let o = match w { WriteOrigin::Wire => DirectoryOp::PutFamily { family }, }; run_op(&DirectoryOp::PutFamily { family }); }\n"},
-         None),
         ("a new POST route, unclassified, is red",
          {"src/server/mod.rs": FIX_SERVER.replace(
              '.route("/h"', '.route("/b", post(post_bundle::<F>))\n        .route("/h"')},
@@ -1884,18 +1440,6 @@ def _self_test() -> int:
           "src/store/sqlite.rs": FIX_SQLITE + FIX_BLOBS_IMPL,
           "src/store/postgres.rs": (FIX_SQLITE + FIX_BLOBS_IMPL).replace("SqliteBackend", "PostgresBackend")},
          "UNCLASSIFIED trait door `put_claim`"),
-        ("a pending door row passes `check` when it names its owner",
-         {"src/federation/blobs.rs": FIX_BLOBS,
-          "src/store/sqlite.rs": FIX_SQLITE + FIX_BLOBS_IMPL,
-          "src/store/postgres.rs": (FIX_SQLITE + FIX_BLOBS_IMPL).replace("SqliteBackend", "PostgresBackend"),
-          TSV: FIX_TSV + "trait\tput_claim\tpending\t-\tthe earlier claim; owner: T2\n"},
-         None),
-        ("a pending door row with no owner is red",
-         {"src/federation/blobs.rs": FIX_BLOBS,
-          "src/store/sqlite.rs": FIX_SQLITE + FIX_BLOBS_IMPL,
-          "src/store/postgres.rs": (FIX_SQLITE + FIX_BLOBS_IMPL).replace("SqliteBackend", "PostgresBackend"),
-          TSV: FIX_TSV + "trait\tput_claim\tpending\t-\tthe earlier claim\n"},
-         "its note names `owner: <who>`"),
         ("a node-local door without the producer rule is red",
          {"src/server/mod.rs": FIX_SERVER.replace(
              "    fountain::require_node_local_producer(&m, me)?;\n", "")},
@@ -1968,139 +1512,11 @@ def _self_test() -> int:
          {"src/ffi/fixture_pending.rs": "fn f() {}\n"},
          "in LONE_VERIFY_PENDING but no longer matched"),
         ("a door's whole test-gated module file is not production",
-         {"src/federation/some_invariants.rs": "pub fn plan_family() { refuse_earlier_form(\"x\"); }\n",
+         {"src/federation/some_invariants.rs": "pub fn plan_family() { require_node_local_producer(\"x\"); }\n",
           TSV: FIX_TSV.replace("federation/door_x.rs::plan_family", "federation/some_invariants.rs::plan_family")},
          "no production `fn plan_family` in src/federation/some_invariants.rs"),
     ]
-    parked = FIX_PARKED.format(marker=CP2, CP2=CP2)
-    cases += [
-        ("a CP2 ignore with the switch off is allowed",
-         {"tests/parked.rs": parked}, None),
-        ("a CP2 ignore with the switch on is red",
-         {"tests/parked.rs": parked, SWITCH_FILE: FIX_SWITCH.format("true")},
-         "tests/parked.rs:4: " + CP2 + " remains with the doors shut"),
-        ("a CP2 ignore only in a comment is not red",
-         {"tests/parked.rs": parked.replace("    " + CP2 + "\n", ""), SWITCH_FILE: FIX_SWITCH.format("true")},
-         None),
-        ("a CP2 ignore spelled otherwise is red even with the switch off",
-         {"tests/parked.rs": FIX_PARKED.format(marker='#[ignore = "v62-CP2 needs the switch"]', CP2=CP2)},
-         "a CP2 ignore not spelled exactly"),
-        ("with the switch on, an untagged earlier-form fixture scope is red",
-         {SWITCH_FILE: FIX_SWITCH.format("true"),
-          "src/federation/w.rs": "fn t() { let r = e2::with_earlier_form(|| build()); }\n"},
-         "an earlier-form fixture scope with the doors shut"),
-        ("with the switch on, a `CP2 skeleton` scope is allowed",
-         {SWITCH_FILE: FIX_SWITCH.format("true"),
-          "src/federation/w.rs": "fn t() {\n    // CP2 skeleton: re-signed as edition 2\n    // before any door.\n    let r = e2::with_earlier_form(|| build());\n}\n"},
-         None),
-        ("with the switch on, `CP2 held` without an ignored test is red",
-         {SWITCH_FILE: FIX_SWITCH.format("true"),
-          "src/federation/w.rs": "async fn t() {\n    // CP2 held: owner rewrite\n    e2::with_earlier_form_async(async {}).await;\n}\n"},
-         "`// CP2 held:` in a file with no"),
-        ("with the switch on, `CP2 held` beside an ignored test is allowed",
-         {SWITCH_FILE: FIX_SWITCH.format("true"),
-          "src/federation/w.rs": '#[tokio::test]\n#[ignore = "v62: x card pending (CC next edition)"]\nasync fn t() {\n    // CP2 held: x\n    e2::with_earlier_form_async(async {}).await;\n}\n'},
-         None),
-        ("with the switch on, the forcing scope is red",
-         {SWITCH_FILE: FIX_SWITCH.format("true"),
-          "src/federation/w.rs": "async fn t() { door::with_earlier_form_doors_shut(f()).await; }\n"},
-         "`with_earlier_form_doors_shut` is gone with the flip"),
-        ("with the switch off, an untagged scope is allowed",
-         {"src/federation/w.rs": "fn t() { let r = e2::with_earlier_form(|| build()); }\n"},
-         None),
-        ("a mention in a comment is not a call",
-         {SWITCH_FILE: FIX_SWITCH.format("true"),
-          "src/federation/w.rs": "// once wrapped in with_earlier_form(|| x)\nfn t() {}\n"},
-         None),
-        ("a `v62-CP2 rewrite pending` bridge passes `check` with the switch on",
-         {SWITCH_FILE: FIX_SWITCH.format("true"),
-          "src/federation/w.rs": '#[tokio::test]\n#[ignore = "v62-CP2 rewrite pending: P8 (I1)"]\nasync fn t() {\n    // CP2 held: owner rewrite\n    e2::with_earlier_form_async(async {}).await;\n}\n'},
-         None),
-        ("a `CP2 held` body may name its ignored runners in another file",
-         {SWITCH_FILE: FIX_SWITCH.format("true"),
-          "src/federation/w.rs": "pub async fn body() {\n    // CP2 held: runners: run_a, run_b.\n    e2::with_earlier_form_async(async {}).await;\n}\n",
-          "src/store/r.rs": '#[tokio::test]\n#[ignore = "v62-CP2 rewrite pending: E0 (x)"]\nasync fn run_a() { body().await }\n#[tokio::test]\n#[ignore = "v62: x card pending (CC next edition)"]\nasync fn run_b() { body().await }\n'},
-         None),
-        ("a `CP2 held` body naming a runner that is not ignored is red",
-         {SWITCH_FILE: FIX_SWITCH.format("true"),
-          "src/federation/w.rs": "pub async fn body() {\n    // CP2 held: runners: run_a, run_b.\n    e2::with_earlier_form_async(async {}).await;\n}\n",
-          "src/store/r.rs": '#[tokio::test]\n#[ignore = "v62-CP2 rewrite pending: E0 (x)"]\nasync fn run_a() { body().await }\n#[tokio::test]\nasync fn run_b() { body().await }\n'},
-         "names runner `run_b`"),
-        ("a bridge with no owner is red",
-         {"tests/parked.rs": FIX_PARKED.format(marker='#[ignore = "v62-CP2 rewrite pending: "]', CP2=CP2)},
-         "a CP2 ignore not spelled exactly"),
-        ("a missing switch is red",
-         {SWITCH_FILE: "pub const OTHER: bool = true;\n"},
-         "no `const EARLIER_FORM_DOORS_SHUT"),
-        ("a switch set only in test code does not count",
-         {"tests/parked.rs": parked,
-          SWITCH_FILE: "#[cfg(test)]\npub const EARLIER_FORM_DOORS_SHUT: bool = true;\n"},
-         "no `const EARLIER_FORM_DOORS_SHUT"),
-    ]
     failed = 0
-    # release-check: red on a bridge, green without one; unignore leaves it
-    for marker, want_rc in (('#[ignore = "v62-CP2 rewrite pending: P8 (I1)"]', 1), (None, 0)):
-        d = Path(tempfile.mkdtemp(prefix="efd-"))
-        try:
-            files = {SWITCH_FILE: FIX_SWITCH.format("true")}
-            if marker:
-                files["tests/parked.rs"] = FIX_PARKED.format(marker=marker, CP2=CP2)
-            _write_fixture(d, files)
-            import contextlib, io
-            with contextlib.redirect_stdout(io.StringIO()):
-                rc = release_check(d)
-                unignore(d)
-            ok = rc == want_rc and (not marker or marker in (d / "tests/parked.rs").read_text())
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
-        print(f"{'PASS' if ok else 'FAIL'} release-check {'with' if marker else 'without'} a bridge")
-        failed += 0 if ok else 1
-    # release-check: red on a pending door row (F0-cp6c)
-    d = Path(tempfile.mkdtemp(prefix="efd-"))
-    try:
-        _write_fixture(d, {SWITCH_FILE: FIX_SWITCH.format("true"),
-                           TSV: FIX_TSV + "http\tpost_other\tpending\t-\towner: T2\n"})
-        import contextlib, io
-        with contextlib.redirect_stdout(io.StringIO()):
-            rc = release_check(d)
-        ok = rc == 1
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
-    print(f"{'PASS' if ok else 'FAIL'} release-check with a pending door")
-    failed += 0 if ok else 1
-    # release-check: red on a pending separate-pair verify (BH-fix1)
-    d = Path(tempfile.mkdtemp(prefix="efd-"))
-    try:
-        _write_fixture(d, {SWITCH_FILE: FIX_SWITCH.format("true"),
-                           "src/ffi/fixture_pending.rs":
-                               "pub fn v(m: &[u8], k: &K) { let _ = verify_skill_import_manifest(m, k); }\n"})
-        import contextlib, io
-        with contextlib.redirect_stdout(io.StringIO()):
-            rc = release_check(d)
-        ok = rc == 1
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
-    print(f"{'PASS' if ok else 'FAIL'} release-check with a pending separate-pair verify")
-    failed += 0 if ok else 1
-    # unignore: refused while off, removes the attribute (not the comment) once on
-    for shut, want_rc, want_left in (("false", 1, 1), ("true", 0, 0)):
-        d = Path(tempfile.mkdtemp(prefix="efd-"))
-        try:
-            _write_fixture(d, {"tests/parked.rs": FIX_PARKED.format(marker=CP2, CP2=CP2),
-                               SWITCH_FILE: FIX_SWITCH.format(shut)})
-            import contextlib, io
-            with contextlib.redirect_stdout(io.StringIO()):
-                rc = unignore(d)
-            left = len(cp2_markers(d))
-            text = (d / "tests/parked.rs").read_text()
-            ok = rc == want_rc and left == want_left and ("// " + CP2) in text
-            if shut == "true":
-                errors, _ = check(d)
-                ok = ok and not errors
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
-        print(f"{'PASS' if ok else 'FAIL'} unignore with the switch {shut}")
-        failed += 0 if ok else 1
     for name, overrides, want in cases:
         d = Path(tempfile.mkdtemp(prefix="efd-"))
         try:
@@ -2117,7 +1533,7 @@ def _self_test() -> int:
             failed += 1
             for e in errors or ["(green)"]:
                 print(f"     got: {e}")
-    print(f"self-test: {len(cases) + 6 - failed}/{len(cases) + 6}")
+    print(f"self-test: {len(cases) - failed}/{len(cases)}")
     return 0 if not failed else 1
 
 

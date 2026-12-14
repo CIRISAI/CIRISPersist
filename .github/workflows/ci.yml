@@ -1830,13 +1830,13 @@ jobs:
           set -euo pipefail
           python3 scripts/evidence_pointers_test.py
           python3 scripts/evidence_pointers.py check
-      # v62.0.0 (JSON-cut slice F; CC 2.6.1.12) — no write door admits an
-      # object of the earlier form: every trait / PyO3 / capsule / HTTP write
-      # door that takes a signed object reaches the one shared refusal, is the
-      # edition-2 entry, is retired, or carries a written exemption
+      # v62.0.0 (JSON-cut slice F; CC 2.6.1.12; shrunk at v63.0.0) — no write
+      # door takes a Signed*/JSON object unverified: every trait / PyO3 / HTTP
+      # write door that takes one reaches its plane's composite verifier, is
+      # the edition-2 entry, is sealed, or carries a written exemption
       # (scripts/earlier_form_doors.tsv). From disk, no cargo; its witnesses
       # (fixture trees, each negative named) run first.
-      - name: earlier-form doors are shut or exempt (from disk)
+      - name: no write door takes an unverified signed object (from disk)
         run: |
           set -euo pipefail
           python3 scripts/earlier_form_doors.py --self-test

@@ -2090,12 +2090,6 @@ def set_caller_scope(label: str | None = None) -> str | None:
 def dimension_rejection_is_retryable(reason: str) -> bool:
     """(derived) procedural — v60.1.0 (CIRISPersist#1064, CIRISEdge) — may a later re-offer of the row a federation_dimension_rejected refusal named succeed? reason is the refus..."""
 
-def earlier_form_doors_shut() -> bool:
-    """v62.0.0 (CC 2.6.1.12) — are the earlier-form doors shut on this build?
-    False until the switch flips; then every earlier-form JSON door raises
-    ``ValueError("federation_malformed_row: <plane>: earlier_form_object ...")``
-    before it decodes its object."""
-
 def jcs_canonicalize(doc: "str | bytes") -> bytes:
     """v63.0.0 — canonicalize one JSON document to its RFC 8785 (JCS) bytes.
 

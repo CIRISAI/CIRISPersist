@@ -846,15 +846,12 @@ impl<'a> RosterRules<'a> {
 }
 
 /// v62.0.0 (wave O1; E7) — the earliest agreement of `occurrence` to
-/// `identity` in either form: its own edition-2 voice over a bind
+/// `identity`: its own edition-2 voice over a bind
 /// ([`edition2::occurrence::own_voice_agreed_from`]; not read when
 /// `excluded`: a person's key under a machine identity, the identity-set
-/// exclusion), and, while the earlier-form doors are
-/// open ([`edition2::door::earlier_form_doors_shut`]), an earlier-form
-/// assertion it signed as attester ([`agreed_from_in`]).
+/// exclusion).
 async fn agreed_from_either<F>(
     directory: &F,
-    history: &[types::OccurrenceAssertion],
     identity: &str,
     occurrence: &str,
     excluded: bool,
@@ -862,38 +859,11 @@ async fn agreed_from_either<F>(
 where
     F: FederationDirectory + ?Sized,
 {
-    let earlier = if edition2::door::earlier_form_doors_shut() {
-        None
+    if excluded {
+        Ok(None)
     } else {
-        agreed_from_in(history, identity, occurrence)
-    };
-    let e2 = if excluded {
-        None
-    } else {
-        edition2::occurrence::own_voice_agreed_from(directory, identity, occurrence).await?
-    };
-    Ok(match (earlier, e2) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    })
-}
-
-/// The earliest instant `occurrence` itself signed an assertion binding it to
-/// `identity`, in `history`.
-fn agreed_from_in(
-    history: &[types::OccurrenceAssertion],
-    identity: &str,
-    occurrence: &str,
-) -> Option<chrono::DateTime<chrono::Utc>> {
-    history
-        .iter()
-        .filter(|a| {
-            a.identity_key_id == identity
-                && a.occurrence_key_id == occurrence
-                && a.attesting_key_id.as_deref() == Some(occurrence)
-        })
-        .map(|a| a.asserted_at)
-        .min()
+        edition2::occurrence::own_voice_agreed_from(directory, identity, occurrence).await
+    }
 }
 
 /// v52.0.0 (CIRISPersist#930) — the instant `occurrence` itself first agreed
@@ -913,15 +883,11 @@ where
     // is signed by the OWNER over the key, so it is the identity's own claim
     // again; it could only fire for a pre-gate fused identity, where it would
     // be unilateral exactly as H1's row is.
-    let history = directory
-        .list_identity_occurrence_history_by_occurrence(occurrence)
-        .await?;
-    // v62.0.0 (wave O1; E7) — either form's agreement (the edition-2 own
-    // voice; the earlier form behind the switch), with the identity-set
-    // exclusion.
+    // v62.0.0 (wave O1; E7) — the edition-2 own voice's agreement, with the
+    // identity-set exclusion.
     let excluded = edition2::occurrence::is_person_key(directory, occurrence).await?
         && edition2::occurrence::is_machine_key(directory, identity).await?;
-    agreed_from_either(directory, &history, identity, occurrence, excluded).await
+    agreed_from_either(directory, identity, occurrence, excluded).await
 }
 
 /// v50.0.0 (CIRISPersist#925 review H1) — did `occurrence` itself ever agree

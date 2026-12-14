@@ -22,8 +22,6 @@ the store on sqlite and postgres; this file asks what a host sees through
 - I2514: ``bundles_in_force_json()`` is a JSON list, one entry per tip:
   ``{object_id, version, prev, asserted_at, family_key_id, holders,
   serve_nodes, counted}``; it takes no pin.
-- I2515: once ``earlier_form_doors_shut()`` (slice F), every earlier-form
-  JSON door still on the Engine refuses by name, as a ``ValueError``.
 
 The engine is a process singleton, so the two nodes of I2512 run one after the
 other: A's statements are carried to B as the bytes a replication bridge would
@@ -49,7 +47,6 @@ CURSOR = re.compile(r"^-?[0-9]+:[0-9a-f]{64}$")
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
-
 def _goal(text: str) -> str:
     """A self-scale goal body (CC 3.1.9.7) that meets the M-1 gate."""
     return json.dumps(
@@ -60,21 +57,15 @@ def _goal(text: str) -> str:
         }
     )
 
-
 # ── I2510 ────────────────────────────────────────────────────────────────
-
 
 # ── I2511 ────────────────────────────────────────────────────────────────
 
-
 # ── I2512 ────────────────────────────────────────────────────────────────
-
 
 # ── I2513 ────────────────────────────────────────────────────────────────
 
-
 # ── I2514 ────────────────────────────────────────────────────────────────
-
 
 def test_bundles_in_force_json_shape_i2514(engine_factory) -> None:
     """I2514 — the bundles in force, as a host reads them: one entry per tip
@@ -117,31 +108,3 @@ def test_bundles_in_force_json_shape_i2514(engine_factory) -> None:
             eng.bundles_in_force_json("ab" * 32)
     finally:
         eng.close(force=True)
-
-
-# ── I2515 ────────────────────────────────────────────────────────────────
-
-#: The earlier-form JSON doors that take one JSON string (D1.api.md's table).
-#: Slice F may delete a door outright; an absent door is closed too.
-EARLIER_FORM_DOORS = (
-    "put_public_key",
-    "register_federation_key",
-    "put_attestation",
-    "apply_replicated_attestation",
-    "put_revocation",
-    "apply_replicated_key_grant",
-    "put_identity_occurrence_json",
-    "put_family_json",
-    "put_community_json",
-    "put_lineage_head_cosign_json",
-    "apply_replicated_purge_json",
-)
-
-
-def _doors_shut() -> bool:
-    return bool(ciris_persist.earlier_form_doors_shut())
-
-
-def test_earlier_form_doors_shut_is_reachable_from_the_package_i2515() -> None:
-    """I2515 (reachability) — the switch a host reads is on the package."""
-    assert isinstance(ciris_persist.earlier_form_doors_shut(), bool)

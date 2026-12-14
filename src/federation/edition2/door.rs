@@ -643,33 +643,13 @@ pub fn raw_payload(bytes: &[u8]) -> Option<Vec<u8>> {
     inner.as_array()?.get(2)?.as_bytes().map(<[u8]>::to_vec)
 }
 
-/// v62.0.0 (JSON-cut slice A; CC 2.6.1.12, rc20 "nothing carries, clean
-/// mesh") — **THE switch that shuts the earlier-form doors.** Slice F
-/// flipped it to `true`, in this one place: every door wired to
-/// [`refuse_earlier_form`] refuses an earlier-form object by name
-/// ([`token::EARLIER_FORM_OBJECT`]), before any parse or verify
-/// (I2870–I2873). `scripts/earlier_form_doors.py` holds the wiring from
-/// disk: a write door that takes an object and does not reach the refusal
-/// is red.
-pub const EARLIER_FORM_DOORS_SHUT: bool = true;
-
-/// Is the earlier form shut at this node's doors? v62.0.0 (slice F): always,
-/// in this edition. The test-only scope that forced it on before the flip
-/// (`with_earlier_form_doors_shut`) is deleted with the open state it
-/// overrode.
-#[must_use]
-pub fn earlier_form_doors_shut() -> bool {
-    EARLIER_FORM_DOORS_SHUT
-}
-
 /// v62.0.0 (F0-cp7; RULINGS "composite signatures only, no standalone
 /// component signers") — **the refusal of an earlier-form, bound-hybrid
 /// signature** (an Ed25519 half plus an ML-DSA-65 half over `msg ‖
 /// ed25519_sig`, verified against a key's registered component halves). The
 /// bound-hybrid verify family (`verify_hybrid`, `verify_hybrid_via_directory`,
 /// `verify_hybrid_with_policy`) is DELETED; a door that still receives such a
-/// signature answers this, by name (`earlier_form_object`), whatever the
-/// switch says. A signature is ONE composite under a LIVE edition-2 key
+/// signature answers this, by name (`earlier_form_object`), always. A signature is ONE composite under a LIVE edition-2 key
 /// (`composite_verify`), or a CC 6.1 composite over its own preimage
 /// (`verify::sig19`).
 #[must_use]
@@ -686,19 +666,19 @@ pub fn earlier_form_signature(plane: &'static str) -> Error {
     )
 }
 
-/// **The one shared refusal every earlier-form door calls** (v62.0.0,
-/// JSON-cut slice A). `plane` names the door. It is inert until
-/// [`EARLIER_FORM_DOORS_SHUT`] is `true`; then it refuses
-/// [`token::EARLIER_FORM_OBJECT`] (`federation_malformed_row`, Python
-/// `ValueError`), before any parse or verify of the object.
+/// **The refusal of an earlier-form object** (v62.0.0, JSON-cut slice A;
+/// the switch that gated it is deleted at v63.0.0: the doors are shut, always).
+/// `plane` names the door. It refuses [`token::EARLIER_FORM_OBJECT`]
+/// (`federation_malformed_row`, Python `ValueError`), before any parse or
+/// verify of the object, except under an edition-2 door's vouch.
 ///
 /// # Errors
-/// [`token::EARLIER_FORM_OBJECT`] once the doors are shut.
+/// [`token::EARLIER_FORM_OBJECT`].
 pub fn refuse_earlier_form(plane: &'static str) -> Result<(), Error> {
     // v62.0.0 (wave T1) — a group statement's typed record running the typed
     // door under the edition-2 door's vouch is no earlier-form object: its
     // proof is its statements (`edition2::group`).
-    if earlier_form_doors_shut() && !super::group::vouched() {
+    if !super::group::vouched() {
         return Err(Error::malformed_row(
             plane,
             token::EARLIER_FORM_OBJECT,
@@ -710,26 +690,6 @@ pub fn refuse_earlier_form(plane: &'static str) -> Result<(), Error> {
         ));
     }
     Ok(())
-}
-
-/// [`refuse_earlier_form`] for a row at the attestation plane: a row that
-/// carries its edition-2 statement (`ceg_statement`) is the edition-2 door's
-/// mapping, never an earlier-form object, and passes.
-///
-/// # Errors
-/// As [`refuse_earlier_form`].
-pub fn refuse_earlier_form_row(
-    plane: &'static str,
-    row: &crate::federation::types::Attestation,
-) -> Result<(), Error> {
-    if row
-        .attestation_envelope
-        .get(super::ingest::STATEMENT_MEMBER)
-        .is_some()
-    {
-        return Ok(());
-    }
-    refuse_earlier_form(plane)
 }
 
 /// v62.0.0 (K2-fix4, K2-fix6; CC 2.6.1.9 (P2:1147): "The second consent of a

@@ -47,7 +47,6 @@ from .ciris_persist import (
     __version__,
     accord_threshold_for,
     dimension_rejection_is_retryable,
-    earlier_form_doors_shut,
     engine_teardown_wait,
     engine_teardowns_in_flight,
     jcs_canonicalize,
@@ -108,7 +107,6 @@ __all__ = [
     "dimension_rejection_is_retryable",
     "key_grant_refusal_is_retryable",
     # v62.0.0 (JSON-cut slice D) — the earlier-form switch, read-only.
-    "earlier_form_doors_shut",
     # v61.1.0 (CIRISPersist#1235) — read attribution: the caller label this
     # thread's reads are credited to, and its context manager.
     "set_caller_scope",
