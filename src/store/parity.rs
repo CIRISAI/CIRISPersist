@@ -682,7 +682,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v62.0.0 (P4) — the dimension policy for a row carrying an edition-2
     // statement (`DimensionAdmissionPolicy::check_conferred`): a refusal of
     // the caller's row, so a Gate like `check`.
-    ("check_admissible", Class::Gate),
     ("check_admission", Class::Gate),
     ("check_attested_subject_admission", Class::Gate),
     ("check_blob", Class::Gate),
@@ -831,7 +830,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("check_instant_binding", Class::Gate),
     ("check_no_moderator_federate_apply", Class::Gate),
     ("check_node_agency_admission", Class::Gate),
-    ("check_observed_region", Class::Gate),
     ("check_peer_deadmission", Class::Gate),
     ("check_peer_record_admission", Class::Gate),
     // v38.2.0 PR #759 review — the standing comparison RESOLVES occurrence →
@@ -847,14 +845,12 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // The tier vocabulary is a closed set, and an unknown tier is
     // signature-exempt.
     ("check_purge_admission", Class::Gate),
-    ("check_reseal_seal_admission", Class::Gate),
     ("check_reserved_prefix_admission", Class::Gate),
     // v61.1.0 (CIRISPersist#1174 item 3, as ruled) — the CC 3.4.3 substrate
     // self-report attester, asked beside the reserved-prefix gate with its
     // door: a refusal at the local door, reported at a peer's.
     ("check_revocation_authority", Class::Gate),
     ("check_revocation_bound", Class::Gate),
-    ("check_revocation_envelope_binding", Class::Gate),
     ("check_row_column_binding", Class::Gate),
     // v38.5.0 (CIRISPersist#771) — refuses a DIFFERENT row under an occupied
     // `attestation_id`. A Gate, not Plumbing: identical bytes are an
@@ -1370,7 +1366,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // (malformed input), not authority: classifying it Gate was the parity
     // table reporting the trust doors as gated while they were open. The
     // authority gates are the two below.
-    ("check_trust_grant_authority", Class::Gate),
     ("verify_community_admission", Class::Gate),
     (
         "verify_community_membership_revocation_admission",

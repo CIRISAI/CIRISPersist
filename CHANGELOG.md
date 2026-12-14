@@ -525,6 +525,12 @@ a clean break, no aliases.
 ### Changed (breaking)
 
 
+- **Third sweep: thirteen items named only by registry rows and prose.**
+  `RECOGNIZED`, `AUTHORIZED_REVIEW`, `is_recognized` and `check_admissible`
+  (`consent_role`), `check_trust_grant_authority`, `check_reseal_seal_admission`,
+  `check_observed_region`, `check_revocation_envelope_binding`, `brief_json`,
+  `record_mesh_config_row`, `may_release_copy`, `anti_entropy_satisfied` and
+  `VENDORED_FAMILY_PREFIXES`.
 - **`ciris-kernel` 0.7.0.** The kernel pin moves from tag `kernel-v0.6.28` /
   `"0.6"` to `kernel-v0.7.0` / `"0.7"` (commit 9d6ca5cc). The release adds one
   export, `key_end::first_key`, and changes no trait or reading.

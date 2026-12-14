@@ -433,7 +433,6 @@ pub const RULES_NOT_ON_THE_ROW: &[PersistFamilyRule] = &[
                processor is refused; emergency relief carries a mandatory TTL of at most 72 h and \
                is not renewable back-to-back by the same holder",
         enforced_at: &[
-            "federation::mesh_config::record_mesh_config_row",
             "federation::mesh_config::fold_mesh_config",
         ],
         gap: RowRuleGap::NoRuleOnTheRow,

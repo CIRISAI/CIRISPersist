@@ -1214,46 +1214,6 @@ impl MeshConfigFold {
 //  The admission door
 // ─────────────────────────────────────────────────────────────────────────
 
-/// **The config door.** Admit and store one mesh-config row.
-///
-/// Verify-before-mutation (AV-9): every gate below runs BEFORE any row is
-/// written, and a refusal writes nothing.
-///
-/// v62.0.0 (WD-fix6) — a HOLD is not a refusal: when the final put's
-/// statement door HOLDS the row (a fold condition not yet met; WD-fix4 routes
-/// a statement-carrying row through the statement funnel), the answer is the
-/// gate's error, as before, but the statement is KEPT and concludes when what
-/// it waits for arrives. Told apart structurally by
-/// [`kept_waiting`](super::attestation_admit::kept_waiting) (the fold's held
-/// state, `fold::why_held`), never by the error's text; a re-offer is a no-op
-/// on the statement id.
-///
-/// `node_key_id` is the node whose subscription and consent are being judged —
-/// its live trust edges decide [`RootNotTrusted`](MeshConfigRefusalReason::RootNotTrusted),
-/// and its `baseline` decides
-/// [`ExpandsBeyondConsent`](MeshConfigRefusalReason::ExpandsBeyondConsent).
-///
-/// A row that clears every gate is stored through the ordinary
-/// `put_attestation` path, which re-runs the shared namespace/reserved-prefix
-/// admission. A row that arrives on the **replication plane** instead never
-/// reaches this door at all — which is exactly why [`fold_mesh_config`] clamps
-/// unconditionally rather than trusting that this ran.
-pub async fn record_mesh_config_row<F>(
-    _directory: &F,
-    _node_key_id: &str,
-    _baseline: &MeshConfigBaseline,
-    _row: &Attestation,
-    _now: DateTime<Utc>,
-) -> Result<MeshConfigOutcome, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    // v62: re-sourced on ask::* (was deleted code)
-    Err(crate::federation::Error::Unsupported {
-        method: "record_mesh_config_row",
-    })
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 //  The read-time answer
 // ─────────────────────────────────────────────────────────────────────────

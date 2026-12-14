@@ -358,11 +358,6 @@ pub mod consent_role {
     /// Base consent role mirroring [`super::TrustType::Anonymous`].
     /// Detection applies.
     pub const ANONYMOUS: &str = "anonymous";
-    /// OQ-3 strict post-window role (`ConsentGate.lean` `AuthorizedReview`).
-    /// An `authorized_review` key is **signal-eligible immediately** at
-    /// `t > window_end` — no grace period. **Consumer-applied**: persist
-    /// carries the role; the consumer enforces the strict window.
-    pub const AUTHORIZED_REVIEW: &str = "authorized_review";
     /// OQ-2 blanket-suppression role (`ConsentGate.lean` `Peer`). A node
     /// holding `peer` **escapes Counter-RII detection at any `trust_mode`**
     /// — a sovereign peer may probe other peers without raising the
@@ -372,24 +367,6 @@ pub mod consent_role {
     /// carries the role; edge's `ProbePatternObserver` reads it and
     /// suppresses.
     pub const PEER: &str = "peer";
-
-    /// The six ratified tokens (identical to the V020 PG CHECK set), in
-    /// the V020 declaration order. Any other token is rejected at
-    /// admission on BOTH backends (Rust-level; the PG CHECK is defense in
-    /// depth).
-    pub const RECOGNIZED: [&str; 6] = [
-        UNREGISTERED,
-        TEMPORARY,
-        PARTNERED,
-        ANONYMOUS,
-        AUTHORIZED_REVIEW,
-        PEER,
-    ];
-
-    /// Is `role` one of the six ratified V020/CC 3.4.7.2 tokens?
-    pub fn is_recognized(role: &str) -> bool {
-        RECOGNIZED.contains(&role)
-    }
 
     /// Storage → wire: the stored `'unregistered'` default (and empty
     /// string, defensively) map to wire `None`; any other token is
@@ -408,24 +385,6 @@ pub mod consent_role {
         match wire {
             Some(role) => role,
             None => UNREGISTERED,
-        }
-    }
-
-    /// Admission gate for a wire-shape consent_role: `None` and the six
-    /// recognized tokens pass; anything else is
-    /// [`Error::InvalidArgument`](crate::federation::Error::InvalidArgument).
-    /// Applied in `put_public_key` + `set_consent_role` on EVERY backend
-    /// so PG (schema CHECK) and SQLite (no CHECK — SQLite's V020 ALTER
-    /// could not add one) behave identically.
-    pub fn check_admissible(wire: Option<&str>) -> Result<(), crate::federation::Error> {
-        match wire {
-            None => Ok(()),
-            Some(role) if is_recognized(role) => Ok(()),
-            Some(role) => Err(crate::federation::Error::InvalidArgument(format!(
-                "consent_role '{role}' is not a recognized CC 3.4.7.2 token \
-                 (expected one of: {})",
-                RECOGNIZED.join(", ")
-            ))),
         }
     }
 }
