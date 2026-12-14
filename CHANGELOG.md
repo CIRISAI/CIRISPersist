@@ -10,6 +10,19 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 The earlier-form code that CIRISVerify 24.0.0 deletes is removed from Persist:
 a clean break, no aliases.
 
+### Added
+
+- **`ciris_persist::federation::key_id::{derive_key_id, sanitize_label,
+  KEY_ID_FINGERPRINT_LEN}`.** The federation `key_id` rule
+  (`"<label>-<fingerprint>"`), Persist's own copy of
+  `ciris_verify_core::fedcode::derive_key_id`, which Verify 24.0.0 deletes and
+  handed over unchanged. Hosts call it from here. Every Persist caller (the
+  local signer's `derived_key_id`, `federation_key_id_of`, `key_digest`) uses
+  it. `tests/fixtures/derive_key_id_kat.json` pins nine known answers
+  (including `Zoë's phone` and `İstanbul`); the test also checks them against
+  Verify 23.16.0's function until the re-pin drops it. The doc links into
+  Verify's `accord_genesis` are plain text.
+
 ### Removed
 
 - **`ReconsiderDosGuard` and the locale Merkle surface.** The wheel's

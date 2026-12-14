@@ -22,7 +22,7 @@
 //! roster the first eviction shrank to three, which a roster frozen at the
 //! proposal's instant (four) would refuse. A vote from a key no longer on that
 //! roster is void (`LiveVotes`). Every threshold is
-//! [`strict_majority`](ciris_verify_core::accord_genesis::strict_majority);
+//! `strict_majority`;
 //! nothing here spells a number.
 //!
 //! **Pure and backend-free.** [`decide`] and [`decide_all`] read no clock, no
@@ -97,7 +97,7 @@ pub enum Cmp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Threshold {
     /// A strict majority: verify-core's
-    /// [`strict_majority`](ciris_verify_core::accord_genesis::strict_majority).
+    /// `strict_majority`.
     StrictMajority,
     /// `num/den` of the base, compared as `cmp` says.
     Fraction {

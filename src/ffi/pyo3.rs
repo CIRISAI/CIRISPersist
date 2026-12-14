@@ -3812,7 +3812,7 @@ impl PyEngine {
     /// recurring "stamp the bare alias → `verify_unknown_key`" footgun
     /// (CIRISEdge#203 / CIRISServer#93 / CIRISServer#118): every consumer was
     /// re-implementing `derive_key_id` (decode the b64 pubkey, call
-    /// `ciris_verify_core::fedcode::derive_key_id`) to recover the id persist
+    /// `ciris_persist::federation::key_id::derive_key_id`) to recover the id persist
     /// already computes internally. Now it's one call, zero re-derivation.
     ///
     /// Drives the same `Engine::local_derived_key_id` the Rust surface uses

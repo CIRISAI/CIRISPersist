@@ -199,7 +199,7 @@ pub mod identity_type {
     /// **set** ([`set_contains`]) **IFF** the record is
     /// **anchor-scrub-signed** — `scrub_key_id != key_id` AND
     /// `scrub_key_id`'s Ed25519 pubkey ∈ the pinned HUMANITY_ACCORD anchor
-    /// ([`ciris_verify_core::accord_genesis::accord_holder_bootstrap_anchor`],
+    /// (`accord_genesis::accord_holder_bootstrap_anchor`,
     /// the SAME terminus `root_binding` (deleted v62.0.0) and
     /// [`super::super::register::verify_key_registration`] /
     /// `adopt_scrub_upgrade` verify). A **self-signed** record

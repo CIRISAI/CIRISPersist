@@ -535,7 +535,7 @@ impl LocalSigner {
 
     /// v9.3.0 (CIRISPersist#247) — 32-byte raw Ed25519 public key.
     ///
-    /// The input to `ciris_verify_core::fedcode::derive_key_id(label,
+    /// The input to `ciris_persist::federation::key_id::derive_key_id(label,
     /// ed25519_pubkey)`: a registered federation key_id is
     /// `derive_key_id(<keystore alias>, <this pubkey>)`. The public,
     /// synchronous sibling of the `pub(crate)`
@@ -562,7 +562,7 @@ impl LocalSigner {
     /// federation-tier write) MUST use this, not [`Self::key_id`]
     /// (CIRISPersist#247).
     pub fn derived_key_id(&self) -> String {
-        ciris_verify_core::fedcode::derive_key_id(&self.key_id, &self.ed25519_public_key_bytes())
+        crate::federation::key_id::derive_key_id(&self.key_id, &self.ed25519_public_key_bytes())
     }
 
     /// v62.0.0 (JSON-cut slice B) — **the id this signer states rows under**:
@@ -803,7 +803,7 @@ pub async fn federation_key_id_of(
             ),
         )));
     }
-    Ok(ciris_verify_core::fedcode::derive_key_id(
+    Ok(crate::federation::key_id::derive_key_id(
         signer.current_alias(),
         &pubkey,
     ))

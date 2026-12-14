@@ -267,6 +267,7 @@ src/federation/invariant.rs	49	193	8	250
 src/federation/key_digest.rs	110	42	14	166
 src/federation/key_grant.rs	1428	530	87	2045
 src/federation/key_grant_invariants.rs	172	80	12	264
+src/federation/key_id.rs	89	27	10	126
 src/federation/key_id_fingerprint_invariants.rs	0	9	0	9
 src/federation/key_person.rs	281	81	38	400
 src/federation/key_plane.rs	952	383	77	1412
@@ -285,7 +286,7 @@ src/federation/membership_acceptance.rs	773	275	51	1099
 src/federation/mesh_config.rs	775	888	82	1745
 src/federation/migration.rs	372	585	42	999
 src/federation/mls_state_root_invariants.rs	338	39	34	411
-src/federation/mod.rs	5011	5731	497	11239
+src/federation/mod.rs	5012	5731	497	11240
 src/federation/namespace/cc_manifests.rs	327	139	24	490
 src/federation/namespace/conformance.rs	143	65	6	214
 src/federation/namespace/family_table.rs	299	98	26	423
@@ -599,4 +600,4 @@ src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	43018	6221	1837	51076
-TOTAL	299648	124064	20970	444682
+TOTAL	299738	124091	20980	444809

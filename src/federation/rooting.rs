@@ -80,7 +80,7 @@ pub const MAX_PROVENANCE_DEPTH: usize = 64;
 /// **This identity check is only a coarse sanity gate.** The load-bearing
 /// trust decision is `root_binding` (deleted v62.0.0)'s **anchor-membership** check: the
 /// terminus's Ed25519 pubkey MUST be one of the pinned accord-holder anchor
-/// keys ([`ciris_verify_core::accord_genesis::accord_holder_bootstrap_anchor`]).
+/// keys (`accord_genesis::accord_holder_bootstrap_anchor`).
 /// A self-signed `steward`/`accord_holder` row that a peer merely *asserts*
 /// (pubkey not in the anchor) is rejected with
 /// [`RootingRejection::TerminusNotInAnchor`] — closing the spoof-a-steward

@@ -240,6 +240,7 @@ pub mod identity_aggregate;
 pub mod identity_amendment;
 // CIRISPersist#784 — a key named by the SHA-256 of its raw Ed25519 pubkey.
 pub mod key_digest;
+pub mod key_id;
 // CIRISPersist#848 (BLOB_REPLICATION.md Part II) — key transport:
 // the CC 3 `key_grant` on the sixteenth replicated kind; per-minter epochs.
 pub mod key_grant;
@@ -6486,7 +6487,7 @@ pub trait FederationDirectory: Send + Sync {
 
     /// #249 Cut G3.5 (§5) — build the canonical membership-change payload for a
     /// roster change on `group_key_id`, via CIRISVerify v6.9.0's
-    /// [`build_membership_change`](ciris_verify_core::accord_genesis::build_membership_change).
+    /// `build_membership_change`.
     /// The prior roster cosigns this envelope's JCS bytes; submit it + the
     /// cosignatures to [`Self::supersede_family_with_quorum`] /
     /// [`Self::supersede_community_with_quorum`]. Defined once in verify so the
@@ -9592,7 +9593,7 @@ pub enum Error {
     /// never self-claimed: a row may carry it **iff** the record is
     /// anchor-scrub-signed (`scrub_key_id != key_id` AND `scrub_key_id`'s
     /// Ed25519 pubkey ∈ the pinned HUMANITY_ACCORD anchor —
-    /// [`ciris_verify_core::accord_genesis::accord_holder_bootstrap_anchor`]).
+    /// `accord_genesis::accord_holder_bootstrap_anchor`).
     /// A **self-signed** record carrying `canonical`, or one scrubbed by a
     /// **non-anchor** key, is refused here (fail-closed) — the row is NOT
     /// stored (verify-before-mutation, AV-9). This closes the "a node
