@@ -81,8 +81,17 @@ impl SqliteMaintenanceBackend {
         let started = crate::host::clock::monotonic_now();
         let vacuumed = (move || -> Result<bool, Error> {
             let guard = conn.lock();
+            // `optimize=0x10002` is "analyze, and consider ALL tables"
+            // (0x10000 all tables, 0x02 run the ANALYZE). Plain
+            // `PRAGMA optimize` looks only at the tables THIS connection's
+            // planner has used, and this is the writer: the tables the
+            // reader pool queries would never be re-analyzed, and the full
+            // ANALYZE now runs only with a VACUUM, so their statistics would
+            // go stale. A SQLite older than 3.46 (the non-Android builds
+            // link the system libsqlite3) ignores the 0x10000 bit and falls
+            // back to the plain behaviour.
             guard
-                .execute_batch("PRAGMA optimize;")
+                .execute_batch("PRAGMA optimize=0x10002;")
                 .map_err(|e| map_sqlite_error(e, "PRAGMA optimize"))?;
             let free: i64 = guard
                 .query_row("PRAGMA freelist_count", [], |r| r.get(0))

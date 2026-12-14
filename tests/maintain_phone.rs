@@ -69,6 +69,65 @@ async fn sqlite_maintain_vacuums_only_past_the_threshold_or_forced() {
     );
 }
 
+/// A table only a READER connection ever used, grown well past its analyzed
+/// size, is re-analyzed by a non-VACUUM `maintain()` on the writer. Plain
+/// `PRAGMA optimize` would skip it (the writer's planner never used it), and
+/// its `sqlite_stat1` would stay stale because the full ANALYZE now runs
+/// only with a VACUUM.
+#[tokio::test(flavor = "multi_thread")]
+async fn maintain_reanalyzes_a_table_only_a_reader_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.db").display().to_string();
+    let backend = SqliteBackend::open(path.clone()).await.unwrap();
+    backend.run_migrations().await.unwrap();
+    let svc = SqliteMaintenanceBackend::new(backend.conn_handle());
+    svc.maintain_with(true).await.unwrap();
+
+    // Another connection (standing in for the reader pool) owns the table.
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    reader
+        .execute_batch(
+            "CREATE TABLE reader_only (a INTEGER, b INTEGER); \
+             CREATE INDEX reader_only_a ON reader_only (a); \
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10) \
+               INSERT INTO reader_only SELECT i, i FROM n; \
+             ANALYZE reader_only;",
+        )
+        .unwrap();
+    let stat = |c: &rusqlite::Connection| -> i64 {
+        let s: String = c
+            .query_row(
+                "SELECT stat FROM sqlite_stat1 WHERE tbl = 'reader_only' AND idx = 'reader_only_a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        s.split(' ').next().unwrap().parse().unwrap()
+    };
+    assert_eq!(stat(&reader), 10, "analyzed at ten rows");
+    reader
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000) \
+               INSERT INTO reader_only SELECT i % 50, i FROM n;",
+        )
+        .unwrap();
+    // The reader queries it, as the pool does.
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM reader_only WHERE a = 3", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stat(&reader), 10, "stale before maintain");
+
+    let r = svc.maintain_with(false).await.unwrap();
+    assert!(!r.vacuum.vacuumed, "the non-VACUUM arm");
+    assert!(
+        stat(&reader) > 1000,
+        "the non-VACUUM maintain re-analyzed a table only the reader used: {}",
+        stat(&reader)
+    );
+}
+
 #[test]
 fn android_defaults_are_small_and_env_still_wins() {
     assert_eq!(ANDROID_MMAP_BYTES, 64 << 20);
