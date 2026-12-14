@@ -121,7 +121,7 @@ fn the_agent_engine_survives_the_node_taking_the_seat(dsn: &str, who: &str) {
 
         // 4: one more ordinary call through the agent Engine.
         agent
-            .cache_usage_bytes(py)
+            .local_derived_key_id(py)
             .unwrap_or_else(|e| panic!("{who} 4: an ordinary call was refused: {e}"));
     });
 
