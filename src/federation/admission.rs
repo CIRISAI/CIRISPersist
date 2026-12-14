@@ -4518,7 +4518,7 @@ pub async fn reachable_under_scope(
 ///
 /// `Serialize`/`Deserialize` (CIRISPersist#320) so the verdict rides
 /// back across the ABI-stable directory dispatch capsule
-/// ([`crate::ffi::directory_capsule`]) as the
+/// (`crate::ffi::directory_capsule`) as the
 /// `DirectoryOpResult::Reachability` payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]

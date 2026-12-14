@@ -120,7 +120,6 @@ RATCHET: dict[tuple[str, str, str], tuple[int, str]] = {
     ('bundle', 'src/ffi/pyo3.rs', 'report_genesis_at_boot'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/ffi/pyo3.rs', 'reset_engine'): (1, "not a bundle: the Python runtime's holder count"),
     ('label', 'src/federation/edition2/occurrence.rs', 'is_person'): (1, 'reads a reserved role off identity_type; CC rc20 3.4.7 (CLEAN S9 triage)'),
-    ('label', 'src/ffi/directory_capsule.rs', 'list_keys_by_identity_type'): (1, 'reads a reserved role off identity_type; CC rc20 3.4.7 (CLEAN S9 triage)'),
 }
 
 

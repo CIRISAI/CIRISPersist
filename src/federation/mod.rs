@@ -9439,14 +9439,10 @@ pub enum Error {
         waited: std::time::Duration,
     },
 
-    /// v11.8.1 (CIRISPersist#329). The consumer-side
-    /// [`crate::ffi::directory_capsule::build_ops_directory`] proxy was
-    /// asked for a `FederationDirectory` method that has no corresponding
-    /// [`crate::ffi::directory_capsule::DirectoryOp`] variant, so it
-    /// cannot be routed across the ABI. The remedy is on the persist side:
-    /// add the missing op (and its dispatch arm) so the proxy can carry
-    /// the call. This is a static contract gap, never a runtime data
-    /// condition.
+    /// v11.8.1 (CIRISPersist#329). A `FederationDirectory` method was asked
+    /// of a directory that cannot carry it (the retired capsule proxy named
+    /// its missing op here; v63.0.0 deletes the capsule FFI). This is a
+    /// static contract gap, never a runtime data condition.
     #[error(
         "directory ops proxy: method {method} has no DirectoryOp — \
          the consumer needs it; add the op in persist (CIRISPersist#329)"
@@ -9535,7 +9531,7 @@ pub enum Error {
     },
 
     /// v62.0.0 — **an error relayed across the directory capsule.** The host
-    /// side of [`crate::ffi::directory_capsule`] answers a failed op with the
+    /// side of `crate::ffi::directory_capsule` answers a failed op with the
     /// error's stable `kind()` token, its [`Error::is_wait`] reading and its
     /// text; the consumer's proxy rebuilds it as this variant, so the kind
     /// and the wait survive the C-ABI (before v62 every failure crossing it
@@ -10334,7 +10330,7 @@ impl Error {
     /// delegation edge) is not held on this node yet, nothing was stored, and
     /// the same row re-offered after it lands can be admitted. Every surface
     /// reads it, never its own list: the directory capsule carries it across
-    /// the C-ABI ([`crate::ffi::directory_capsule::CapsuleError`]), the
+    /// the C-ABI (`crate::ffi::directory_capsule::CapsuleError`), the
     /// edition-2 HTTP door answers `424` with `retryable: true` for it, and
     /// the Python mapper raises `ciris_persist.Waiting` (a `ValueError`
     /// subclass) with `retryable = True` and `kind` attributes.

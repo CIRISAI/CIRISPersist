@@ -169,7 +169,6 @@ Engine	audit_record_entry	testimonial	self_audit
 Engine	audit_verify_all_chains	testimonial	self_audit
 Engine	audit_verify_chain	testimonial	self_audit
 Engine	cache_stats	empirical	
-Engine	blob_storage_capsule	structural	
 Engine	bundles_in_force_json	deontic	
 # v62.0.0 (ceremony gap 4) — `put_genesis_bundle` is DEONTIC: it roots the
 # node's trust (the accord's roster, the canonical seats). A wrong entry
@@ -217,8 +216,6 @@ Engine	publish_self_occurrence	deontic
 Engine	enter_mesh	deontic	
 Engine	evict_actor_json	deontic	
 Engine	evict_fountain_content_hard_delete	testimonial	erasure_effect
-Engine	executor_capsule	structural	
-Engine	federation_directory_capsule	structural	
 Engine	federation_grant_trust	deontic	
 Engine	federation_revoke_trust	deontic	
 Engine	fetch_trace_events_page	empirical	
@@ -267,8 +264,6 @@ Engine	lookup_public_key	ontological
 Engine	maintain	procedural	
 Engine	maintenance_prune_audit_chain	testimonial	self_audit
 Engine	node_state_json	epistemic	
-Engine	outbound_queue_capsule	structural	
-Engine	outbound_queue_ops_capsule	structural	
 Engine	owner_of_json	empirical	
 Engine	promote_consented_backlog	procedural	
 Engine	public_key_b64	ontological	
@@ -291,7 +286,6 @@ Engine	remove_peer_record	deontic
 Engine	resolve_scores	axiotic	
 Engine	revocations_for	empirical	
 Engine	run_legacy_graph_migration	procedural	
-Engine	runtime_handle_capsule	structural	
 Engine	secrets_decapsulate	deontic	
 Engine	secrets_decrypt	deontic	
 Engine	secrets_encrypt	pragmatic	
@@ -319,7 +313,6 @@ Engine	sign_composite	ontological
 Engine	accord_manifest_v2_message	nomological	
 Engine	identity_template_v1_message	nomological	
 Engine	audit_seal_entry	procedural	
-Engine	signer_ops_capsule	structural	
 Engine	steward_binding_chain_json	empirical	
 Engine	steward_bindings_of_json	empirical	
 Engine	subscribe	structural	
@@ -341,7 +334,6 @@ Engine	ticket_get	empirical
 Engine	ticket_list	empirical	
 Engine	ticket_update_status	empirical	
 Engine	ticket_upsert	empirical	
-Engine	trust_scoring_capsule	structural	
 Engine	tsdb_consolidate_audit	procedural	
 Engine	tsdb_consolidate_conversations	procedural	
 Engine	tsdb_consolidate_tasks	procedural	

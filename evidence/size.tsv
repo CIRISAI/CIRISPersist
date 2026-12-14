@@ -253,7 +253,7 @@ src/federation/key_id.rs	89	27	10	126
 src/federation/key_id_fingerprint_invariants.rs	0	9	0	9
 src/federation/key_person.rs	235	71	32	338
 src/federation/key_plane.rs	797	315	62	1174
-src/federation/key_plane_retired_invariants.rs	67	51	2	120
+src/federation/key_plane_retired_invariants.rs	66	51	2	119
 src/federation/ledger_projection.rs	325	104	19	448
 src/federation/ledger_projection/decimal.rs	347	71	28	446
 src/federation/licensure.rs	72	68	9	149
@@ -268,7 +268,7 @@ src/federation/membership_acceptance.rs	280	112	23	415
 src/federation/mesh_config.rs	502	701	56	1259
 src/federation/migration.rs	251	508	36	795
 src/federation/mls_state_root_invariants.rs	338	39	34	411
-src/federation/mod.rs	4477	5470	456	10403
+src/federation/mod.rs	4477	5466	456	10399
 src/federation/namespace/cc_manifests.rs	327	139	24	490
 src/federation/namespace/conformance.rs	1	33	1	35
 src/federation/namespace/family_table.rs	299	98	26	423
@@ -336,16 +336,10 @@ src/federation/types.rs	1808	2962	234	5004
 src/federation/verify_coord.rs	138	209	24	371
 src/federation/verify_v23_vectors.rs	127	57	7	191
 src/federation/withdrawn_content.rs	172	163	24	359
-src/ffi/capsule_names.rs	197	100	19	316
-src/ffi/directory_capsule.rs	3981	2138	182	6301
-src/ffi/executor_capsule.rs	201	308	36	545
-src/ffi/mod.rs	18	82	11	111
+src/ffi/mod.rs	11	25	6	42
 src/ffi/native_host.rs	31	18	5	54
-src/ffi/outbound_queue_capsule.rs	332	377	25	734
-src/ffi/pyo3.rs	10542	4968	497	16007
-src/ffi/pyo3/capsule_names_1242_tests.rs	113	21	6	140
+src/ffi/pyo3.rs	10387	4604	487	15478
 src/ffi/pyo3/node_seat_view_tests.rs	135	23	13	171
-src/ffi/signer_capsule.rs	390	361	49	800
 src/ffi/teardown.rs	192	203	24	419
 src/ffi/wheel_hybrid_kex.rs	288	272	60	620
 src/ffi/wheel_key_grant.rs	223	104	21	348
@@ -524,9 +518,9 @@ src/trace_summary_contract.rs	730	198	27	955
 src/verify/canonical.rs	639	459	64	1162
 src/verify/canonical_validation.rs	406	212	48	666
 src/verify/ed25519.rs	531	262	29	822
-src/verify/hybrid.rs	10	36	3	49
+src/verify/hybrid.rs	9	29	2	40
 src/verify/jcs_canonicalize.rs	178	53	17	248
-src/verify/mod.rs	50	51	11	112
+src/verify/mod.rs	50	50	11	111
 src/verify/named_key.rs	66	24	6	96
 src/verify/sig19.rs	87	49	9	145
 src/verify/utc.rs	61	49	9	119
@@ -541,4 +535,4 @@ src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	42768	6126	1827	50721
-TOTAL	260103	109676	18317	388096
+TOTAL	254725	105938	17984	378647

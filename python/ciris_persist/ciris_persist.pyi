@@ -281,24 +281,6 @@ class Engine:
         :class:`EngineUsedAcrossFork`.
         """
 
-    def blob_storage_capsule(self) -> Any:
-        """v2.11.0 (CIRISPersist#115) — the shared blob-storage substrate as a
-        ``PyCapsule``.
-
-        **Not a Python object.** The capsule is an opaque C-ABI handle whose
-        only legal consumer is another CIRIS cdylib in THIS process. Passing it
-        anywhere else, or holding it past :meth:`close`, is undefined behaviour
-        at the C level — CIRISPersist#320 was exactly this class (a raw
-        ``Arc<dyn>`` vtable whose order the compiler does not guarantee, which
-        hung the process rather than erroring).
-
-        Named ``ciris_persist::blob_storage@<version>`` (v61.2.0, CIRISPersist#1242):
-        the payload is a raw Rust layout, sound only between identical
-        persist builds, so the consumer unwraps it with
-        ``ffi::capsule_names::checked_pointer``, which refuses another
-        build's capsule before any dereference.
-        """
-
     def close(self, force: bool = False) -> None:
         """v1.6.8 (CIRISPersist#77) — deterministic teardown.
 
@@ -315,70 +297,10 @@ class Engine:
         regardless — for a hard process shutdown.
         """
 
-    def executor_capsule(self) -> Any:
-        """v3.13.0 (CIRISPersist#157) — the ABI-stable async-executor handle.
-
-        **Not a Python object.** The capsule is an opaque C-ABI handle whose
-        only legal consumer is another CIRIS cdylib in THIS process. Passing it
-        anywhere else, or holding it past :meth:`close`, is undefined behaviour
-        at the C level — CIRISPersist#320 was exactly this class (a raw
-        ``Arc<dyn>`` vtable whose order the compiler does not guarantee, which
-        hung the process rather than erroring).
-        """
-
-    def federation_directory_capsule(self) -> Any:
-        """v2.7.0 (CIRISPersist#109) — the shared ``Arc<dyn FederationDirectory>``
-        as a ``PyCapsule``, so an in-process adapter reads the SAME directory
-        this engine writes rather than opening a second one.
-
-        **Not a Python object.** The capsule is an opaque C-ABI handle whose
-        only legal consumer is another CIRIS cdylib in THIS process. Passing it
-        anywhere else, or holding it past :meth:`close`, is undefined behaviour
-        at the C level — CIRISPersist#320 was exactly this class (a raw
-        ``Arc<dyn>`` vtable whose order the compiler does not guarantee, which
-        hung the process rather than erroring).
-
-        Named ``ciris_persist::federation_directory@<version>`` (v61.2.0, CIRISPersist#1242):
-        the payload is a raw Rust layout, sound only between identical
-        persist builds, so the consumer unwraps it with
-        ``ffi::capsule_names::checked_pointer``, which refuses another
-        build's capsule before any dereference.
-        """
-
     @property
     def is_closed(self) -> bool:
         """v1.6.8 — ``True`` once :meth:`close` has run on this
         engine (or any handle sharing its singleton cell)."""
-
-    def outbound_queue_capsule(self) -> Any:
-        """v2.7.0 (CIRISPersist#109) — the shared outbound-queue substrate as a
-        ``PyCapsule``.
-
-        **Not a Python object.** The capsule is an opaque C-ABI handle whose
-        only legal consumer is another CIRIS cdylib in THIS process. Passing it
-        anywhere else, or holding it past :meth:`close`, is undefined behaviour
-        at the C level — CIRISPersist#320 was exactly this class (a raw
-        ``Arc<dyn>`` vtable whose order the compiler does not guarantee, which
-        hung the process rather than erroring).
-
-        Named ``ciris_persist::outbound_queue@<version>`` (v61.2.0, CIRISPersist#1242):
-        the payload is a raw Rust layout, sound only between identical
-        persist builds, so the consumer unwraps it with
-        ``ffi::capsule_names::checked_pointer``, which refuses another
-        build's capsule before any dereference.
-        """
-
-    def outbound_queue_ops_capsule(self) -> Any:
-        """v11.7.0 (CIRISPersist#320) — the ABI-STABLE successor to
-        :meth:`outbound_queue_capsule`. Prefer this one.
-
-        **Not a Python object.** The capsule is an opaque C-ABI handle whose
-        only legal consumer is another CIRIS cdylib in THIS process. Passing it
-        anywhere else, or holding it past :meth:`close`, is undefined behaviour
-        at the C level — CIRISPersist#320 was exactly this class (a raw
-        ``Arc<dyn>`` vtable whose order the compiler does not guarantee, which
-        hung the process rather than erroring).
-        """
 
     def register_consumer(
         self, name: str, substrates: list[str] | None = None
@@ -403,42 +325,6 @@ class Engine:
         on a closed engine raises ``EngineClosed``.
         """
 
-    def runtime_handle_capsule(self) -> Any:
-        """v2.8.0 (CIRISPersist#111) — a clone of the engine's own
-        ``tokio::runtime::Handle``, so a cohabiting cdylib schedules onto the
-        one runtime this process has instead of building a second.
-
-        **Not a Python object.** The capsule is an opaque C-ABI handle whose
-        only legal consumer is another CIRIS cdylib in THIS process. Passing it
-        anywhere else, or holding it past :meth:`close`, is undefined behaviour
-        at the C level — CIRISPersist#320 was exactly this class (a raw
-        ``Arc<dyn>`` vtable whose order the compiler does not guarantee, which
-        hung the process rather than erroring).
-
-        Named ``ciris_persist::runtime_handle@<version>`` (v61.2.0, CIRISPersist#1242):
-        the payload is a raw Rust layout, sound only between identical
-        persist builds, so the consumer unwraps it with
-        ``ffi::capsule_names::checked_pointer``, which refuses another
-        build's capsule before any dereference.
-        """
-
-    def signer_ops_capsule(self) -> Any:
-        """v11.7.0 (CIRISPersist#320) — the **SECURITY-CRITICAL** ABI-stable
-        signer capsule. This hands another cdylib the ability to SIGN AS THIS
-        NODE — with the composite (ML-DSA-65 + Ed25519) signature ONLY (v62.0.5:
-        the ``Sign`` and ``PqcSign`` ops, which signed with one half alone, and
-        ``keyring_signer_capsule`` / ``local_signer_capsule``, which handed out
-        a raw classical signer, are removed). Hand it to nothing that is not
-        part of the same process's CIRIS stack.
-
-        **Not a Python object.** The capsule is an opaque C-ABI handle whose
-        only legal consumer is another CIRIS cdylib in THIS process. Passing it
-        anywhere else, or holding it past :meth:`close`, is undefined behaviour
-        at the C level — CIRISPersist#320 was exactly this class (a raw
-        ``Arc<dyn>`` vtable whose order the compiler does not guarantee, which
-        hung the process rather than erroring).
-        """
-
     def subscribe(
         self, substrate: str, callback: Callable[[str, str], object]
     ) -> int:
@@ -459,24 +345,6 @@ class Engine:
         does. Cooperative, advisory check — persist does not hard-
         reject foreign writes under the singleton engine. If multiple
         consumers declared it, the lexicographically-first name wins.
-        """
-
-    def trust_scoring_capsule(self) -> Any:
-        """v3.5.1 (CIRISPersist#129) — the ``Arc<dyn TrustScoring>`` from the
-        currently-installed admission gate.
-
-        **Not a Python object.** The capsule is an opaque C-ABI handle whose
-        only legal consumer is another CIRIS cdylib in THIS process. Passing it
-        anywhere else, or holding it past :meth:`close`, is undefined behaviour
-        at the C level — CIRISPersist#320 was exactly this class (a raw
-        ``Arc<dyn>`` vtable whose order the compiler does not guarantee, which
-        hung the process rather than erroring).
-
-        Named ``ciris_persist::trust_scoring@<version>`` (v61.2.0, CIRISPersist#1242):
-        the payload is a raw Rust layout, sound only between identical
-        persist builds, so the consumer unwraps it with
-        ``ffi::capsule_names::checked_pointer``, which refuses another
-        build's capsule before any dereference.
         """
 
     def unsubscribe(self, subscription_id: int) -> bool:
