@@ -9098,7 +9098,7 @@ impl PyEngine {
     }
 
     /// v50.0.0 (CIRISPersist#926) — the CC 5.3.4 body (`GET
-    /// /v1/trust-root/bundle`), as JSON `{"statements": [hex, …]}`: the held
+    /// /v1/trust-root/statements`), as JSON `{"statements": [hex, …]}`: the held
     /// named rows and voices of each `ceg-genesis-bundle/2` in force, in
     /// lineage order — the same body the HTTP route serves. A node that holds
     /// no genesis answers `{"statements": []}`.

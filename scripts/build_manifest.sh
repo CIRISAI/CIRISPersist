@@ -345,8 +345,14 @@ preflight)
   # so a guard that quietly stopped refusing reds instead of passing.
   python3 scripts/preflight_trust_root.py --self-test
   echo "Registry trust-root snapshot for $REGISTRY_URL:"
-  curl -sf "$REGISTRY_URL/v1/steward-key" | tee "$OUT/steward-key.json" | python3 -m json.tool
-  python3 scripts/preflight_trust_root.py "$OUT/steward-key.json" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+  # v63.0.0: the edition-2 body is at /v1/trust-root/statements (the earlier
+  # /v1/steward-key keeps the frozen v4 body). A 404 there is "not yet served"
+  # (until Server 0.7.0): the gate passes with a notice. Any other status is
+  # judged by the script.
+  CODE=$(curl -s -o "$OUT/trust-root-statements.json" -w '%{http_code}' \
+    "$REGISTRY_URL/v1/trust-root/statements") || CODE=000
+  echo "HTTP $CODE"; cat "$OUT/trust-root-statements.json"; echo
+  python3 scripts/preflight_trust_root.py "$OUT/trust-root-statements.json" "$CODE" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
   ;;
 
 register)

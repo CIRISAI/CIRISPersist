@@ -3,7 +3,8 @@
 
 CIRISPersist#809, restored as a GATE in v50.0.0 (CIRISPersist#926 ruling (b)).
 
-The registry's GET /v1/steward-key serves the portable trust root — the accord
+The registry's GET /v1/trust-root/statements (v63.0.0; it was /v1/steward-key,
+where hosts keep the frozen v4 body for old Verify clients) serves the portable trust root — the accord
 GenesisBundle (CIRISRegistry v3.0.0+). Until v50.0.0 this check REPORTED the
 bundle's quorum and gated nothing on it ("a check that cannot fail is a
 report"): for the length of the trust-root transition it could not catch a
@@ -21,7 +22,7 @@ asserts:
     rule, which Edge kept beside its byte-for-byte copy of this script
     (CIRISEdge#575), so the two pre-flights converge.
   * EDITION-2 `statements` shape (v63.0.0; CC 5.3.4 -- the body Persist itself
-    serves at /v1/trust-root/bundle and its /v1/steward-key alias:
+    serves at /v1/trust-root/statements:
     `{"statements": [hex, ...]}`, every named row then every voice of the
     genesis bundles in force, as received) -> GATED on structure: a non-empty
     list of non-empty lowercase hex strings with an even digit count. An empty
@@ -40,8 +41,13 @@ consumer runs). `served_by.accepts_this_root` stays a warning. A
 not gated: the registry's route does not serve it yet, and a gate on it would
 red every tag run on somebody else's deploy window.
 
+HTTP status (v63.0.0): the new path is served by the registry only from Server
+0.7.0. Until then it answers 404, which this gate takes as "not yet served":
+it passes with a ::notice:: rather than redding the tag job on somebody else's
+deploy window. 200 is judged by body; 409 and every other status refuse.
+
 Usage:
-  preflight_trust_root.py <steward-key.json>   # the live check
+  preflight_trust_root.py <body.json> <http-status>   # the live check
   preflight_trust_root.py --self-test          # the fault-injection fixtures
 """
 
@@ -67,9 +73,9 @@ def parse_quorum(protocol):
 
 
 def check(d):
-    """Judge one /v1/steward-key body. Returns report lines; raises Refused."""
+    """Judge one /v1/trust-root/statements body. Returns report lines; raises Refused."""
     if not isinstance(d, dict):
-        raise Refused(f"registry /v1/steward-key is {type(d).__name__}, expected object")
+        raise Refused(f"registry /v1/trust-root/statements is {type(d).__name__}, expected object")
 
     if isinstance(d.get("bundle"), dict):
         b = d["bundle"]
@@ -167,10 +173,40 @@ def check(d):
         ]
 
     raise Refused(
-        "registry /v1/steward-key matched no known shape "
+        "registry /v1/trust-root/statements matched no known shape "
         f"(top-level keys: {sorted(d)}). Expected an edition-2 `statements` list, "
         "a v3.0.0 `bundle` or a pre-v3.0.0 `stewards` list."
     )
+
+
+def judge_response(status, body_text):
+    """Judge one HTTP answer. Returns report lines; raises Refused.
+
+    404 is "not yet served" (a notice, a pass); 200 is judged by body; 409
+    and anything else refuse.
+    """
+    if status == 404:
+        return [
+            "::notice::registry does not serve /v1/trust-root/statements yet "
+            "(404; expected until Server 0.7.0): trust-root gate skipped"
+        ]
+    if status != 200:
+        raise Refused(f"registry /v1/trust-root/statements answered HTTP {status}")
+    try:
+        d = json.loads(body_text)
+    except ValueError as exc:
+        raise Refused(f"registry /v1/trust-root/statements body is not JSON: {exc}")
+    return check(d)
+
+
+RESPONSE_FIXTURES = [
+    ("200 with statements", 200, '{"statements": ["a1b2", "00ff00"]}', True),
+    ("200 with an empty array", 200, '{"statements": []}', False),
+    ("200 not JSON", 200, "<html>", False),
+    ("409", 409, '{"detail": "conflict"}', False),
+    ("404 (not yet served)", 404, "", True),
+    ("500", 500, "", False),
+]
 
 
 def _bundle(auth_ids, proto="quorum:2/3", charter="humanity-accord"):
@@ -232,28 +268,37 @@ def self_test():
             passed = False
         if passed != must_pass:
             failures.append(f"{name}: expected {'pass' if must_pass else 'REFUSE'}")
+    for name, status, body, must_pass in RESPONSE_FIXTURES:
+        try:
+            judge_response(status, body)
+            passed = True
+        except Refused:
+            passed = False
+        if passed != must_pass:
+            failures.append(f"{name}: expected {'pass' if must_pass else 'REFUSE'}")
     if failures:
         for f in failures:
             print(f"::error::preflight self-test: {f}", file=sys.stderr)
         return 1
-    print(f"preflight self-test: {len(FIXTURES)} fixtures, every verdict as expected")
+    print(f"preflight self-test: {len(FIXTURES) + len(RESPONSE_FIXTURES)} fixtures, every verdict as expected")
     return 0
 
 
 def main(argv):
     if argv[1:] == ["--self-test"]:
         return self_test()
-    if len(argv) != 2:
+    if len(argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2
     try:
         with open(argv[1]) as fh:
-            d = json.load(fh)
+            body = fh.read()
+        status = int(argv[2])
     except Exception as exc:  # noqa: BLE001 — any unreadable body fails closed
-        print(f"::error::registry /v1/steward-key unreadable or not JSON: {exc}", file=sys.stderr)
+        print(f"::error::registry /v1/trust-root/statements unreadable: {exc}", file=sys.stderr)
         return 1
     try:
-        for line in check(d):
+        for line in judge_response(status, body):
             print(line)
     except Refused as why:
         print(f"::error::{why}", file=sys.stderr)

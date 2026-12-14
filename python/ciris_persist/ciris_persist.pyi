@@ -2987,7 +2987,7 @@ class Engine:
         """(derived) empirical — v62.0.5 (CSD-067 §2 `accord:holders`) — who the accord is on this node, as JSON: held, family_key_id, tips, forked, holders, seats, threshold {m, n}. Only what the bundle in force SIGNS is served (no holder names, no key bytes); nothing held answers held: false, never an error..."""
 
     def trust_root_bundle_response_json(self) -> str:
-        """(derived) empirical — v50.0.0 (CIRISPersist#926) — the CC 5.3.4 body (GET /v1/trust-root/bundle), as JSON {"statements": [hex, …]}: the held named rows and voices of eac..."""
+        """(derived) empirical — v50.0.0 (CIRISPersist#926) — the CC 5.3.4 body (GET /v1/trust-root/statements), as JSON {"statements": [hex, …]}: the held named rows and voices of eac..."""
 
     def tsdb_count_edges_by_relationship_in_window(
         self,

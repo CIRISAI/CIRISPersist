@@ -14,10 +14,12 @@
 //! Endpoints (TRACE_WIRE_FORMAT.md §1):
 //!   - `POST /api/v1/accord/events` — submit a batch envelope.
 //!   - `GET /health` — liveness + queue depth + journal pending count.
-//!   - `GET /v1/trust-root/bundle` (alias `GET /v1/steward-key`) — the CC 5.3.4
-//!     GenesisBundle with the `ciris-canonical` community row beside it
-//!     (v50.0.0, CIRISPersist#926). Once the earlier-form doors are shut
-//!     (v62.0.0), the edition-2 body: the held voices of the bundles in force.
+//!   - `GET /v1/trust-root/statements` ([`trust_root_router`]) — the CC 5.3.4
+//!     edition-2 body `{"statements": [hex, …]}`: the held voices of the
+//!     bundles in force. v63.0.0: moved from `/v1/trust-root/bundle` and
+//!     `/v1/steward-key`, which are not served (404): old Verify clients
+//!     parse the v4 body at those paths and must never be answered with
+//!     edition 2.
 //!   - [`edition2::router`] / [`edition2::serve_router`] (v62.0.0, opt-in) —
 //!     edition-2 statement ingest, the serve listing, the bundles in force.
 //!
@@ -104,10 +106,24 @@ where
 /// this is defense-in-depth at the crate level.
 pub const MAX_INGEST_BODY_BYTES: usize = 8 * 1024 * 1024;
 
-/// CC 5.3.4 — the GenesisBundle route.
-pub const TRUST_ROOT_BUNDLE_PATH: &str = "/v1/trust-root/bundle";
-/// CC 5.3.4 — the kept alias of [`TRUST_ROOT_BUNDLE_PATH`]; same body.
-pub const STEWARD_KEY_ALIAS_PATH: &str = "/v1/steward-key";
+/// CC 5.3.4 — the trust-root route (v63.0.0: moved from
+/// `/v1/trust-root/bundle`; no alias).
+pub const TRUST_ROOT_STATEMENTS_PATH: &str = "/v1/trust-root/statements";
+
+/// The trust-root router: `GET` [`TRUST_ROOT_STATEMENTS_PATH`] and nothing else.
+/// v63.0.0: the earlier paths (`/v1/trust-root/bundle`, `/v1/steward-key`) are
+/// not routes, so they answer 404.
+pub fn trust_root_router<F>(directory: Arc<F>) -> axum::Router
+where
+    F: FederationDirectory + 'static,
+{
+    axum::Router::new()
+        .route(
+            TRUST_ROOT_STATEMENTS_PATH,
+            axum::routing::get(get_trust_root_statements::<F>),
+        )
+        .with_state(directory)
+}
 
 /// CC 5.3.4 — the trust-root route: the edition-2 body
 /// ([`edition2::TrustRootStatements`]), the held named rows and voices of each
@@ -118,11 +134,11 @@ pub const STEWARD_KEY_ALIAS_PATH: &str = "/v1/steward-key";
 /// v4 GenesisBundle with the `ciris-canonical` row beside it) is deleted with
 /// the baked genesis, so this route no longer depends on the earlier-form
 /// switch.
-async fn get_trust_root_bundle<F>(State(state): State<AppState<F>>) -> Response
+async fn get_trust_root_statements<F>(State(directory): State<Arc<F>>) -> Response
 where
-    F: FederationDirectory + Backend + 'static,
+    F: FederationDirectory + 'static,
 {
-    match edition2::trust_root_statements(&*state.directory).await {
+    match edition2::trust_root_statements(&*directory).await {
         Ok(body) => (StatusCode::OK, Json(body)).into_response(),
         Err(e) => {
             // The detail is logged, not served: an unauthenticated read gets a
@@ -131,7 +147,7 @@ where
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(TrustRootErrorResponse {
-                    detail: "trust-root bundle unavailable",
+                    detail: "trust-root statements unavailable",
                 }),
             )
                 .into_response()
@@ -139,7 +155,7 @@ where
     }
 }
 
-/// The typed failure body of [`get_trust_root_bundle`].
+/// The typed failure body of [`get_trust_root_statements`].
 #[derive(Debug, Clone, Serialize)]
 struct TrustRootErrorResponse {
     detail: &'static str,
@@ -257,4 +273,42 @@ struct ErrorResponse {
     detail: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_after_seconds: Option<u32>,
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod trust_root_route_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::Service;
+
+    async fn get(path: &str) -> (StatusCode, Vec<u8>) {
+        let dir = Arc::new(crate::store::test_backend::test_backend());
+        let mut router = trust_root_router(dir);
+        let req = Request::builder()
+            .uri(path)
+            .body(Body::empty())
+            .expect("request");
+        let resp = router.call(req).await.expect("infallible");
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.expect("body").to_bytes();
+        (status, bytes.to_vec())
+    }
+
+    /// v63.0.0: the new path serves the edition-2 body; the two earlier paths
+    /// are not routes (404), so an old Verify client is never answered with
+    /// edition 2.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_statements_path_serves_and_both_earlier_paths_are_404() {
+        let (status, body) = get(TRUST_ROOT_STATEMENTS_PATH).await;
+        assert_eq!(status, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(v, serde_json::json!({ "statements": [] }));
+        assert_eq!(TRUST_ROOT_STATEMENTS_PATH, "/v1/trust-root/statements");
+        for old in ["/v1/trust-root/bundle", "/v1/steward-key"] {
+            let (status, _) = get(old).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{old} must 404");
+        }
+    }
 }
