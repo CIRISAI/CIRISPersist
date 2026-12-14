@@ -741,6 +741,7 @@ mod tests {
     /// time, not run time. A stage that declares a dependency on a
     /// stage that wasn't added earlier fails [`PipelineBuilder::build`]
     /// with `MissingDependency`.
+    #[cfg(any(feature = "classify", feature = "scrub"))]
     #[test]
     fn pipeline_builder_rejects_missing_dependency() {
         struct DependsOnClassify;
