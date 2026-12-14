@@ -81,7 +81,14 @@ pub struct SqliteTuning {
 /// v62.12.0: under `target_os = "android"` the ceiling is
 /// [`ANDROID_MMAP_BYTES`] instead (see there).
 pub fn default_mmap_bytes(limit: Option<u64>) -> u64 {
-    mmap_bytes_for(limit, cfg!(target_os = "android"))
+    mmap_bytes_for(limit, is_android())
+}
+
+/// Is this build for Android? The one place the SQLite memory profile reads
+/// the target (v62.12.0): the two Android defaults below take it as a
+/// parameter so they are witnessed on every host.
+fn is_android() -> bool {
+    cfg!(target_os = "android")
 }
 
 /// The Android mmap default: 64 MiB. A Samsung SM-G998U measured 9 maps
@@ -212,7 +219,7 @@ pub fn default_reader_count() -> usize {
         std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(2),
-        cfg!(target_os = "android"),
+        is_android(),
     )
 }
 

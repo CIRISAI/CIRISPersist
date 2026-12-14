@@ -155,6 +155,15 @@ const VETTED: &[(&str, &str, usize, &str)] = &[
     ),
     (
         "store/sqlite_conn_model.rs",
+        "cfg!(target_",
+        1,
+        "v62.12.0: the Android SQLite defaults (64 MiB mmap, 4 readers; a phone held 797 MB \
+         resident under the 1 GiB default). One helper, `is_android`, read by the two \
+         defaults; the pure functions take the platform as a parameter. Joins the SQLite \
+         memory profile that becomes a host capability",
+    ),
+    (
+        "store/sqlite_conn_model.rs",
         "cfg(not(target_os",
         1,
         "the cgroup read's no-cgroup arm (same slice)",
