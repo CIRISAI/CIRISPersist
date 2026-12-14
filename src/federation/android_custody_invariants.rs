@@ -295,5 +295,7 @@ fn i185_the_body_states_generation_only_and_nothing_else() {
 // shape at the door and walked where a holder is judged; its restatement is
 // W1's I3255 (the shape where a record lands) and I3256 (a holder reports the
 // measured class and a walked chain), `v62_coverage_invariants`. The pure
-// policy legs above stay: they witness the live `AndroidGenerationCustody`
-// arm of `check_structure`.
+// policy legs above stay: they witness the `AndroidGenerationCustody` arm of
+// `check_structure`. That arm has no production caller in Persist (v63.0.0): the
+// earlier-form key door that reached it is deleted, so these legs witness the
+// policy function itself and not a live door.

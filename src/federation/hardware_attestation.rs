@@ -449,6 +449,10 @@ pub struct HardwareCustodyEvidence {
     pub nonce_captured_at: DateTime<Utc>,
 }
 
+/// The relay-envelope schema tag a generation-custody attestation carries.
+/// Persist's own spelling since v63.0.0 (it was `ciris_verify_core::ceg_outbox::SCHEMA`).
+pub const CEG_SCHEMA: &str = "ciris.ceg.signed-object.v1";
+
 /// v23.1.0 (CIRISPersist#554) — the attestation-at-generation arm's body: the
 /// signed CEG object a custody ceremony emits — CIRISVerify's
 /// `accord_custody_attestation` (implemented and released; the custody
@@ -470,7 +474,7 @@ pub struct HardwareCustodyEvidence {
 /// consciously, not absorb silently).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GenerationCustodyAttestation {
-    /// Relay-envelope schema tag — [`ciris_verify_core::ceg_outbox::SCHEMA`].
+    /// Relay-envelope schema tag — [`CEG_SCHEMA`].
     pub schema: String,
     /// The CEG object kind; must be
     /// [`ACCORD_CUSTODY_ATTESTATION_KIND`].
@@ -1024,8 +1028,6 @@ impl HardwareAttestationPolicy {
         key_id: &str,
         att: &GenerationCustodyAttestation,
     ) -> Result<(), Error> {
-        use ciris_verify_core::ceg_outbox::SCHEMA as CEG_SCHEMA;
-
         // Every refusal below is TYPED and names the failing check. A custody
         // decision that reads as "malformed" teaches an operator nothing — the
         // #545 lesson, which is what let #554 hide for a whole ceremony.
@@ -1990,7 +1992,7 @@ mod tests {
         let leaf = [0x30u8, 0x82, 0x01, 0x00];
         let chain = [0x30u8, 0x82, 0x02, 0x00];
         serde_json::json!({
-            "schema": ciris_verify_core::ceg_outbox::SCHEMA,
+            "schema": CEG_SCHEMA,
             "kind": super::ACCORD_CUSTODY_ATTESTATION_KIND,
             "key_id": holder,
             "created_at": "2026-06-23T03:16:34Z",

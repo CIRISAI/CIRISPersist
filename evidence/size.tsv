@@ -144,7 +144,7 @@ src/federation/admission.rs	5268	6534	490	12292
 src/federation/adopt_cascade.rs	158	85	10	253
 src/federation/affiliation_config.rs	434	239	35	708
 src/federation/age.rs	390	311	29	730
-src/federation/android_custody_invariants.rs	232	44	23	299
+src/federation/android_custody_invariants.rs	232	46	23	301
 src/federation/at_rest_cascade.rs	1015	626	95	1736
 src/federation/attestation_admit.rs	388	355	44	787
 src/federation/attestation_apply.rs	118	264	16	398
@@ -260,7 +260,7 @@ src/federation/group_amendment.rs	272	153	24	449
 src/federation/group_plane.rs	687	281	69	1037
 src/federation/group_supersede_admit.rs	68	65	11	144
 src/federation/hard_case.rs	819	565	70	1454
-src/federation/hardware_attestation.rs	1332	754	100	2186
+src/federation/hardware_attestation.rs	1332	756	100	2188
 src/federation/holder_claim_index_invariants.rs	0	18	0	18
 src/federation/holding_claim.rs	150	76	12	238
 src/federation/identity_aggregate.rs	298	146	29	473
@@ -603,4 +603,4 @@ src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	43504	6303	1863	51670
-TOTAL	303263	126404	21227	450894
+TOTAL	303263	126408	21227	450898

@@ -35,6 +35,15 @@ a clean break, no aliases.
   `Identity::member` no longer returns a Verify `ThresholdMember` (it returns a
   local two-key struct) and `founder_member` is gone.
 
+### Changed
+
+- **`ciris_verify_core::ceg_outbox::SCHEMA`** is no longer used: the
+  generation-custody attestation's schema tag is Persist's own
+  `hardware_attestation::CEG_SCHEMA` (`"ciris.ceg.signed-object.v1"`, the same
+  bytes). The hardware-attestation module stays (Server imports its types).
+  The comment in `android_custody_invariants.rs` that called the Android arm
+  "live" is corrected: `check_structure` has no production caller in Persist.
+
 ## [62.12.0] - unreleased
 
 62.11.0 was not released on its own: its changes are listed in this section.
