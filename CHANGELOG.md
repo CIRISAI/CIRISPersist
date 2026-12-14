@@ -52,9 +52,26 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
     projections are written the same way, and `edition_of_key_record` reads the
     new member. The pubkey base64 columns are kept; `original_content_hash`
     stays the hash of the envelope the statement derives. No Python reads the
-    two columns. V313 does not VACUUM: the first `maintain()` after the
+    two columns. See "Changed (breaking)" below for the contract change.
+    V313 does not VACUUM: the first `maintain()` after the
     upgrade reclaims the space once the freelist passes the 25% threshold
     above (or run it with `force_vacuum`). `PUBLIC_SCHEMA_CONTRACT.md` says so.
+
+**Changed (breaking) -- edition-2 key rows.** v63.0.0 is a major, and V313 breaks
+the documented key-record invariant `original_content_hash =
+sha256(JCS(registration_envelope))` for `edition = 2` rows. On those rows
+`registration_envelope` is `{"ceg_statement_row": "<row id hex>"}`,
+`scrub_signature_classical` is `''`, and `original_content_hash` is the hash of
+the derived envelope before slimming: it is not recomputable from the stored
+row. The `key:record` bytes (and their composite signature) are read from the
+statement row. The surfaces whose edition-2 rows changed shape are
+`provenance_chain` (its `ProvenanceLink.registration_envelope` /
+`scrub_signature_classical` / `original_content_hash`), `lookup_public_key`
+and `list_federation_keys` (the `KeyRecord`s). Edition-1 rows and the pubkey
+columns are unchanged. `PUBLIC_SCHEMA_CONTRACT.md` and `rooting.rs` say so.
+- `maintain()` now runs `PRAGMA optimize=0x10002` (all tables) rather than plain
+  `optimize`, so tables only the reader pool queries are re-analyzed on the
+  non-VACUUM path.
 
 **Kernel 0.6.26.** `ciris-kernel` re-pinned to `kernel-v0.6.26` (tables still
 `v1.0-rc24-pre1`).

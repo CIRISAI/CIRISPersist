@@ -78,11 +78,16 @@ pub struct KeyProjection {
     /// The greatest end among them; `None` when one states no end.
     pub valid_until: Option<DateTime<Utc>>,
     /// The projected record's payload projection plus its statement (the
-    /// mapping [`attestation_of`] gives a row).
+    /// mapping [`attestation_of`] gives a row). **Not what is stored:** the
+    /// row is written slim ([`slim_key_envelope`]), so this derived envelope
+    /// is the in-memory form only.
     pub registration_envelope: serde_json::Value,
-    /// SHA-256 of the envelope's JCS image, hex.
+    /// SHA-256 of the DERIVED envelope's JCS image, hex. Stored as is, so on
+    /// the row it is not the hash of the stored (slim) envelope and is not
+    /// recomputable from it.
     pub original_content_hash: String,
-    /// The record statement's composite signature, standard base64.
+    /// The record statement's composite signature, standard base64. Not
+    /// stored: the row's column is `''` (the statement row holds it).
     pub scrub_signature_classical: String,
     /// The record's signer (its `iss`).
     pub scrub_key_id: String,
