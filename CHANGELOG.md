@@ -12,6 +12,11 @@ a clean break, no aliases.
 
 ### Added
 
+- **`ask::scoring::capacity_rows_all(dir, valid_at_ms)`.** Every held capacity
+  row, any subject and any attester, newest first, from the family index
+  (`edition2_rows_of_family`), with an optional expiry cut. The edition-2
+  successor of `list_scores` for the public roster read; linear in the held
+  capacity rows, unpaged.
 - **`ciris_persist::federation::key_id::{derive_key_id, sanitize_label,
   KEY_ID_FINGERPRINT_LEN}`.** The federation `key_id` rule
   (`"<label>-<fingerprint>"`), Persist's own copy of

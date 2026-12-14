@@ -40,7 +40,7 @@ src/ask/root.rs	687	180	33	900
 src/ask/route.rs	343	165	22	530
 src/ask/route_read.rs	335	129	22	486
 src/ask/rows.rs	1905	670	149	2724
-src/ask/scoring.rs	1027	342	65	1434
+src/ask/scoring.rs	1048	354	66	1468
 src/ask/seats.rs	2927	1041	170	4138
 src/ask/steward.rs	376	119	19	514
 src/ask/takedown.rs	727	231	39	997
@@ -113,7 +113,7 @@ src/deferral_reports/sqlite.rs	528	47	38	613
 src/deferral_reports/types.rs	69	39	8	116
 src/derived/calibration_admit.rs	12	16	3	31
 src/derived/detection_row.rs	405	155	28	588
-src/derived/mod.rs	64	135	20	219
+src/derived/mod.rs	67	135	20	222
 src/derived/types.rs	114	172	12	298
 src/encrypted_kv.rs	1349	427	106	1882
 src/engine.rs	5115	3109	315	8539
@@ -268,7 +268,7 @@ src/federation/membership_acceptance.rs	280	112	23	415
 src/federation/mesh_config.rs	502	701	56	1259
 src/federation/migration.rs	251	508	36	795
 src/federation/mls_state_root_invariants.rs	338	39	34	411
-src/federation/mod.rs	4434	5457	454	10345
+src/federation/mod.rs	4456	5457	453	10366
 src/federation/namespace/cc_manifests.rs	327	139	24	490
 src/federation/namespace/conformance.rs	1	33	1	35
 src/federation/namespace/family_table.rs	299	98	26	423
@@ -338,7 +338,7 @@ src/federation/verify_v23_vectors.rs	127	57	7	191
 src/federation/withdrawn_content.rs	124	145	22	291
 src/ffi/mod.rs	11	25	6	42
 src/ffi/native_host.rs	31	18	5	54
-src/ffi/pyo3.rs	10387	4604	487	15478
+src/ffi/pyo3.rs	10385	4604	486	15475
 src/ffi/pyo3/node_seat_view_tests.rs	135	23	13	171
 src/ffi/teardown.rs	192	203	24	419
 src/ffi/wheel_hybrid_kex.rs	288	272	60	620
@@ -348,7 +348,7 @@ src/fountain/admit.rs	149	76	21	246
 src/fountain/aggregation.rs	416	343	33	792
 src/fountain/decay.rs	208	123	22	353
 src/fountain/eviction.rs	122	69	12	203
-src/fountain/mod.rs	19	41	2	62
+src/fountain/mod.rs	30	41	2	73
 src/fountain/retention.rs	82	51	12	145
 src/fountain/storage_contention.rs	338	169	30	537
 src/fountain/types.rs	206	136	19	361
@@ -370,7 +370,7 @@ src/incident/sqlite.rs	903	79	52	1034
 src/incident/types.rs	336	98	31	465
 src/ingest.rs	1267	983	80	2330
 src/ingest/trace_anchor.rs	108	70	9	187
-src/ledgers/mod.rs	2	14	2	18
+src/ledgers/mod.rs	6	14	2	22
 src/ledgers/standard.rs	916	267	85	1268
 src/legacy_migration/mod.rs	65	137	11	213
 src/legacy_migration/postgres.rs	966	178	83	1227
@@ -409,7 +409,7 @@ src/pipeline/scrub/walker.rs	326	61	29	416
 src/pipeline/scrub/xlm_r_loader.rs	179	46	25	250
 src/pipeline/types.rs	58	40	12	110
 src/pipeline/wire_envelope.rs	236	168	20	424
-src/prelude.rs	44	82	15	141
+src/prelude.rs	46	82	15	143
 src/present/audience.rs	350	125	22	497
 src/present/blind.rs	58	21	8	87
 src/present/blob.rs	86	32	7	125
@@ -474,7 +474,7 @@ src/store/manifest_blobs.rs	33	3	3	39
 src/store/migration_immutability.rs	270	61	17	348
 src/store/migration_runner.rs	856	133	52	1041
 src/store/migration_timing.rs	100	83	9	192
-src/store/mod.rs	151	181	19	351
+src/store/mod.rs	155	181	19	355
 src/store/parity.rs	2189	1154	63	3406
 src/store/pool_checkout_gate.rs	195	42	9	246
 src/store/postgres.rs	21666	3235	981	25882
@@ -532,7 +532,7 @@ src/wa_cert/types.rs	216	74	19	309
 src/wire_vocabulary.rs	67	82	11	160
 src/witness/admit.rs	216	86	24	326
 src/witness/compare.rs	156	100	17	273
-src/witness/mod.rs	9	39	2	50
+src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	42768	6126	1827	50721
-TOTAL	253131	104681	17843	375655
+TOTAL	253203	104693	17842	375738
