@@ -72,8 +72,6 @@ VERIFY_CALL = re.compile(
 ALLOWED = {
     ("src/federation/admission.rs", "strict_majority"):
         "THE count (the seam to Verify's edition2::strict_majority)",
-    ("src/federation/admission.rs", "is_strict_majority"):
-        "THE predicate (the seam to Verify's edition2::is_strict_majority)",
 }
 
 
@@ -251,10 +249,8 @@ def scan(base: Path, more_ratchet=None) -> list[str]:
 
 
 SEAMS = ("pub const fn strict_majority(n: usize) -> usize { n / 2 + 1 }\n"
-         "pub const fn is_strict_majority(y: usize, n: usize) -> bool { y > n / 2 }\n"
          "pub const fn accord_threshold(n: usize) -> usize { strict_majority(n) }\n")
-SEAMS_AT_REPIN = ("pub const fn strict_majority(n: usize) -> usize { ciris_verify_core::edition2::strict_majority(n) }\n"
-                  "pub const fn is_strict_majority(y: usize, n: usize) -> bool { ciris_verify_core::edition2::is_strict_majority(y, n) }\n")
+SEAMS_AT_REPIN = ("pub const fn strict_majority(n: usize) -> usize { ciris_verify_core::edition2::strict_majority(n) }\n")
 
 
 def tree(extra: dict[str, str], admission: str = SEAMS) -> dict[str, str]:
@@ -296,7 +292,7 @@ def self_test() -> int:
         ("a fixed threshold call is red; one over n is not",
          tree({"src/federation/other.rs": "fn g() -> usize { accord_threshold(3) }\nfn h() -> Q { QuorumPolicy::new(2, 3) }\nfn k(n: usize) -> usize { accord_threshold(n) }\n"}), 2),
         ("a stale ALLOWED entry is red",
-         tree({}, "pub const fn strict_majority(n: usize) -> usize { n / 2 + 1 }\n"), 1),
+         tree({}, "\n"), 1),
     ]
     bad = 0
     sd = {("fraction", "src/federation/other.rs", "v"): (1, "fixture")}

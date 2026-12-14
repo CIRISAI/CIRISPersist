@@ -591,16 +591,13 @@ pub(crate) mod serde_bytes_b64 {
 }
 
 pub use admission::{
-    accord_threshold, accord_threshold_now, check_accord_role_admission_over_roster,
-    check_co_steward_role_admission, check_co_steward_role_admission_over_roster,
-    check_cohort_scope, check_device_class, check_encryption_pubkeys, check_observed_region,
-    check_row_column_binding, has_accord_conferred_role, has_accord_conferred_role_over_roster,
-    is_canonical, is_canonical_effective, is_infra_attest, is_infra_attest_effective,
-    verify_signed_touch_claim, verify_signed_transport_destination, verify_touch_claim_admission,
+    accord_threshold, accord_threshold_now, check_cohort_scope, check_device_class,
+    check_encryption_pubkeys, check_observed_region, check_row_column_binding,
+    has_accord_conferred_role, has_accord_conferred_role_over_roster, is_canonical,
+    is_canonical_effective, verify_signed_touch_claim, verify_touch_claim_admission,
     AccordThreshold, CanonicalWithdrawal, DimensionAdmissionPolicy, DimensionRejectionReason,
     NamespaceConformanceReason, ReachabilityVerdict, ReservedPrefixRule, RoleWithdrawal,
     ATTESTATION_LADDER_MECHANISMS, DEFAULT_MAX_TOUCH_SKEW, MINTED_NAMESPACE_FAMILIES,
-    UNREGISTERED_GATED_FAMILIES,
 };
 pub use blackhole::{BlackholeRecord, BlackholeRules, RETICULUM_IDENTITY_HASH_LEN};
 pub use blobs::{
@@ -740,108 +737,6 @@ pub fn sort_occurrence_history(rows: &mut [OccurrenceAssertion]) {
     });
 }
 
-/// v9.3.0 (CIRISPersist#249 Cut B) — the **roster-minus-effective-
-/// revocations** fold, shared by every "currently-active membership"
-/// reader. `removed_key_ids_at` collapses a revocation list to the set of
-/// member key_ids whose `effective_at <= as_of`; callers then retain only
-/// the roster members NOT in that set.
-///
-/// This is the ONE place the "a revocation with `effective_at <= now`
-/// drops its subject" rule lives. The community-DEK cascade
-/// ([`community_dek::orchestrate`]'s `resolve_community_members`) and the
-/// new `active_*_members` group-roster readers both compose it, so the
-/// forward-secrecy subtraction is never forked. A FUTURE-dated revocation
-/// (`effective_at > as_of`) is intentionally NOT in the removed set — the
-/// member is still active until its effective time arrives.
-///
-/// `revs` yields `(removed_identity_key_id, effective_at)` pairs (the
-/// shape both [`FamilyMembershipRevocation`] and
-/// [`CommunityMembershipRevocation`] project to).
-pub fn removed_key_ids_at<'a, I>(
-    revs: I,
-    as_of: chrono::DateTime<chrono::Utc>,
-) -> std::collections::HashSet<&'a str>
-where
-    I: IntoIterator<Item = (&'a str, chrono::DateTime<chrono::Utc>)>,
-{
-    revs.into_iter()
-        .filter(|(_, effective_at)| *effective_at <= as_of)
-        .map(|(key_id, _)| key_id)
-        .collect()
-}
-
-/// v48.0.0 (CIRISPersist#860, FSD `ROOM_ROSTER_PLANES.md` §3.4) — **the
-/// unsigned roster fold.** v49.0.0 (#908): it does not judge who signed an
-/// event; every directory read uses [`authorized_community_roster_at`], which
-/// replays in this same order and applies only events whose signer has
-/// standing. For every key id that appears on the record, in a widening
-/// or in a revocation, the latest event with `effective_at <= as_of` decides:
-/// a record membership or a widening is an add, a revocation is a remove.
-/// A record membership counts FROM THE RECORD, not from its signer-chosen
-/// `joined_at`: the founding roster was never instant-gated before v48 and
-/// a `joined_at` stamped later than a set's `asserted_at` (a peer seeding
-/// the room from a skewed clock) must not refuse a legitimate mint — so it
-/// sorts before every dated event and any revocation of that member wins.
-/// A widening is dated: it adds at its `effective_at`. At the same instant
-/// a revocation wins (removal is the safer read). Every door admits every
-/// well-formed row regardless of arrival order; this is where order is
-/// imposed.
-#[must_use]
-pub fn active_roster_at(
-    record_members: &[types::CommunityMember],
-    widenings: &[types::CommunityMembershipWidening],
-    revocations: &[types::CommunityMembershipRevocation],
-    as_of: chrono::DateTime<chrono::Utc>,
-) -> Vec<types::CommunityMember> {
-    // (instant, is_add, member) — sorted so that at equal instants the
-    // removal sorts LAST and therefore decides.
-    let mut events: Vec<(chrono::DateTime<chrono::Utc>, bool, types::CommunityMember)> = Vec::new();
-    for m in record_members {
-        events.push((chrono::DateTime::<chrono::Utc>::MIN_UTC, true, m.clone()));
-    }
-    for w in widenings {
-        events.push((w.effective_at, true, w.member()));
-    }
-    for r in revocations {
-        events.push((
-            r.effective_at,
-            false,
-            types::CommunityMember {
-                key_id: r.removed_identity_key_id.clone(),
-                joined_at: r.effective_at,
-                role: None,
-            },
-        ));
-    }
-    events.retain(|(at, _, _)| *at <= as_of);
-    events.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-    let mut latest: std::collections::BTreeMap<String, (bool, types::CommunityMember)> =
-        std::collections::BTreeMap::new();
-    for (_, is_add, member) in events {
-        latest.insert(member.key_id.clone(), (is_add, member));
-    }
-    // Record order first (the roster as founded), then widened members by
-    // key id — a stable, deterministic projection.
-    let mut out: Vec<types::CommunityMember> = Vec::new();
-    for m in record_members {
-        if let Some((true, member)) = latest.get(&m.key_id) {
-            out.push(member.clone());
-        }
-    }
-    for (key_id, (is_add, member)) in &latest {
-        if *is_add && !record_members.iter().any(|m| &m.key_id == key_id) {
-            out.push(member.clone());
-        }
-    }
-    out
-}
-
-/// v49.0.0 (CIRISPersist#908) — the RETRYABLE [`Error::RosterAuthorityUnauthorized`]
-/// rule: the protocol is not met and at least one signer has no event in the
-/// room yet. Rows arrive out of order; the event that makes the signer a member
-/// may not be here yet, and persist holds no deferral queue — the caller
-/// re-submits.
-pub const ROSTER_AUTHORITY_RULE_NOT_ESTABLISHED: &str = "roster_authority_not_established";
 /// v49.0.0 (CIRISPersist#908) — substantive: every signer is known to the room
 /// and the room's `consensus_protocol` is not met by them.
 pub const ROSTER_CONSENSUS_INSUFFICIENT: &str = "roster_consensus_insufficient";
@@ -861,44 +756,6 @@ pub const ROSTER_LAST_FOUNDER: &str = "roster_last_founder";
 /// peer's clock is no witness to when the voices signed.
 pub const ROSTER_REMOVAL_OUTSIDE_WINDOW: &str = "roster_removal_outside_window";
 
-/// v50.0.0 (CIRISPersist#916, FSD `SECOND_DEVICE.md` §3) — the device carries
-/// no live owner-binding here: nobody is responsible for it, so no member's
-/// history can be handed to it. RETRYABLE: the out-of-order case — the owner's
-/// binding may not have replicated to this node yet.
-pub const DEVICE_REKEY_RULE_UNBOUND: &str = "device_rekey_unbound";
-/// v50.0.0 (CIRISPersist#916) — the device's live owner-binding names someone
-/// other than the member: another person's machine.
-pub const DEVICE_REKEY_RULE_OWNER_MISMATCH: &str = "device_rekey_owner_mismatch";
-/// v50.0.0 (CIRISPersist#916) — the offered authority is not the device's
-/// owner: the binding speaks for the human, and only the human adds a device.
-pub const DEVICE_REKEY_RULE_AUTHORITY_NOT_OWNER: &str = "device_rekey_authority_not_owner";
-/// v50.0.0 (CIRISPersist#916 review) — the device is not an ACTIVE identity
-/// occurrence of the member: a node the member owns but does not speak through
-/// (infrastructure operated for others) is not their device and receives none
-/// of their history. RETRYABLE: the occurrence may not have replicated yet.
-/// v62.0.0 (v62 P5c) — the earlier form's rule, read only while its doors are
-/// open: once they are shut a node the member OWNS is their device (the
-/// `(person, node)` occurrence is forbidden, CC rc21 3.3.6), so this rule no
-/// longer refuses a node the owner-binding rules already admitted.
-pub const DEVICE_REKEY_RULE_NOT_AN_OCCURRENCE: &str = "device_rekey_not_an_occurrence";
-/// v50.0.0 (CIRISPersist#916 review, N1) — the backend does not know this
-/// node's own key (`node_key_id()` unset: a host that never told it), so it
-/// cannot tell its own epochs from a peer's. Refused rather than misreported;
-/// RETRYABLE once the host sets the key (every `Engine` constructor and
-/// PyEngine's init do).
-pub const DEVICE_REKEY_RULE_NODE_KEY_UNKNOWN: &str = "device_rekey_node_key_unknown";
-/// v50.0.0 (CIRISPersist#916) — the member is not on the room's authorized
-/// roster at the call's instant: a removed member's new device gets nothing.
-pub const DEVICE_REKEY_RULE_MEMBER_NOT_ACTIVE: &str = "device_rekey_member_not_active";
-/// v50.0.0 (CIRISPersist#916) — the device has no valid content-KEM
-/// `encryption_pubkeys`: there is nothing to wrap to, and there is no
-/// plaintext fallback (§10.1.4).
-pub const DEVICE_REKEY_RULE_NO_ENCRYPTION_PUBKEYS: &str = "device_rekey_no_encryption_pubkeys";
-/// v53.0.0 (CIRISPersist#963, CC 3.3.7) — the member's per-node allow list
-/// (or, absent one, the device's class) keeps this room off the device: a
-/// node that may not receive a cohort's content gets no key for it.
-pub const DEVICE_REKEY_RULE_NOT_IN_AUDIENCE: &str = "device_rekey_not_in_audience";
-
 /// v49.0.0 (CIRISPersist#908, FSD `ROOM_ROSTER_AUTHORITY.md` §3) — the room
 /// state a standing question is asked against: each key that has appeared, and
 /// whether its latest applied event left it active.
@@ -917,7 +774,7 @@ pub struct RosterRules<'a> {
     pub policy_blob: Option<&'a serde_json::Value>,
     /// v50.0.0 (CIRISPersist#925, CC 3.2 "Infrastructure does not vote") — the
     /// group's `node`-bearing keys WITH the instants they bear `node`,
-    /// resolved from the roster reads by [`community_node_bearing_seats`]. The
+    /// resolved from the roster reads by `community_node_bearing_seats`. The
     /// fold asks [`NodeBearingSeats::at`] at each event's `effective_at`; it
     /// never re-reads the directory itself.
     pub node_bearing: &'a NodeBearingSeats,
@@ -973,18 +830,6 @@ pub static NO_NODE_BEARING_SEATS: NodeBearingSeats = NodeBearingSeats {
 };
 
 impl<'a> RosterRules<'a> {
-    /// The rules a stored community declares, with its `node`-bearing seats
-    /// ([`community_node_bearing_seats`]).
-    pub fn of_community(c: &'a Community, node_bearing: &'a NodeBearingSeats) -> Self {
-        Self {
-            protocol: &c.consensus_protocol,
-            subkind: community_subkind(c),
-            policy_blob: c.policy_blob.as_ref(),
-            node_bearing,
-            persons: &key_person::NO_KEY_SELVES,
-        }
-    }
-
     /// v49.0.0 (CIRISPersist#910) — the rules a stored family declares: its
     /// `consensus_protocol`, and nothing else (a family has no
     /// `cohort_subkind` and no `policy_blob`, so a `weighted:` / `custom:`
@@ -998,174 +843,6 @@ impl<'a> RosterRules<'a> {
             persons: &key_person::NO_KEY_SELVES,
         }
     }
-
-    /// CIRISPersist#1198 — these rules, counting persons by `persons`
-    /// ([`community_key_selves`], [`family_key_selves`]). Unset, a tally
-    /// counts keys.
-    #[must_use]
-    pub fn with_persons(self, persons: &'a key_person::KeySelves) -> Self {
-        Self { persons, ..self }
-    }
-
-    /// The per-key reading of these rules: what a roster event held from
-    /// before CIRISPersist#1198 was admitted under.
-    #[must_use]
-    fn counting_keys(self) -> Self {
-        self.with_persons(&key_person::NO_KEY_SELVES)
-    }
-}
-
-/// A community's `policy_blob.cohort_subkind`, if any.
-#[must_use]
-pub fn community_subkind(c: &Community) -> Option<&str> {
-    c.policy_blob
-        .as_ref()
-        .and_then(|b| b.get("cohort_subkind"))
-        .and_then(|v| v.as_str())
-}
-
-/// v50.0.0 (CIRISPersist#925, CC 3.2 "Infrastructure does not vote") — is
-/// `key_id` a `node`-bearing key NOW? [`is_node_bearing_key_at`] at the
-/// current instant: the admission doors judge a record being put now.
-pub async fn is_node_bearing_key<F>(directory: &F, key_id: &str) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    is_node_bearing_key_at(directory, key_id, crate::host::clock::now()).await
-}
-
-/// v50.0.0 (CIRISPersist#925, review item 5) — is `key_id` `node`-bearing at
-/// `t`? See [`NodeBearingSeats`] for the two sources and why the occurrence
-/// half is judged at an instant.
-pub async fn is_node_bearing_key_at<F>(
-    directory: &F,
-    key_id: &str,
-    t: chrono::DateTime<chrono::Utc>,
-) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    Ok(node_bearing_at_with_next(directory, key_id, t).await?.0)
-}
-
-/// v50.0.0 (CIRISPersist#926 round 9) — [`is_node_bearing_key_at`] plus the
-/// earliest interval edge STRICTLY after `t` (an `asserted_at`, a `valid_until`
-/// or a revocation `effective_at`): the instant at which the answer at `t`
-/// may next change. A verdict cached from `t` holds only until then.
-pub async fn node_bearing_at_with_next<F>(
-    directory: &F,
-    key_id: &str,
-    t: chrono::DateTime<chrono::Utc>,
-) -> Result<(bool, Option<chrono::DateTime<chrono::Utc>>), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let (own, intervals) = node_bearing_of(directory, key_id).await?;
-    let bearing = own
-        || intervals
-            .iter()
-            .any(|(start, end)| *start <= t && end.is_none_or(|e| t < e));
-    let next = intervals
-        .iter()
-        .flat_map(|(start, end)| std::iter::once(*start).chain(*end))
-        .filter(|edge| *edge > t)
-        .min();
-    Ok((bearing, next))
-}
-
-/// v50.0.0 (CIRISPersist#925, review H1 + item 5) — `key_id`'s own `node`
-/// bearing and the intervals it is an agreed occurrence of a `node` identity.
-///
-/// # Agreement (review H1; an instant since v52.0.0, #930)
-///
-/// An occurrence row is admitted when its signer is the IDENTITY itself
-/// (`check_signer_acts_for`), so the occurrence never has to consent: any
-/// registered `node` key N could sign `{identity: N, occurrence: H}` for a
-/// human founder H and strip H's vote. So a binding counts only from the
-/// instant the occurrence itself first signed an assertion of it
-/// ([`occurrence_agreed_from`]). A trusted-local (unsigned) row carries no
-/// agreement.
-///
-/// # The intervals (review item 5; every assertion since v52.0.0, #930)
-///
-/// Every admitted assertion of `key_id` under a `node` identity it agreed to
-/// (the V161 history, [`FederationDirectory::list_identity_occurrence_history_by_occurrence`])
-/// contributes `[max(asserted_at, agreed_from), end)`, `end` the earliest of
-/// its `valid_until` and the `effective_at` of any revocation of it in force
-/// against that assertion (`effective_at >= asserted_at`, the #421
-/// re-establishment rule). The intervals union. Before V161 the plane kept only
-/// the latest assertion, so a renewal moved the start forward and an identity
-/// re-signing erased the occurrence's agreement, changing earlier verdicts
-/// after the fact (FSD `SECOND_DEVICE.md` §8.5).
-pub async fn node_bearing_of<F>(
-    directory: &F,
-    key_id: &str,
-) -> Result<(bool, Vec<InstantInterval>), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let has_node = |rec: &KeyRecord| {
-        types::identity_type::set_contains(&rec.identity_type, types::identity_type::NODE)
-    };
-    if directory
-        .lookup_public_key(key_id)
-        .await?
-        .is_some_and(|rec| has_node(&rec))
-    {
-        return Ok((true, Vec::new()));
-    }
-    let history = directory
-        .list_identity_occurrence_history_by_occurrence(key_id)
-        .await?;
-    // v62.0.0 (wave O1; E7) — the identity-set exclusion: in edition 2 a
-    // person's key is never an occurrence of a node (RULINGS; CC 3.3.6,
-    // rc21), so its edition-2 agreement is not read. The earlier form's
-    // reading stays behind the earlier-form switch.
-    let person = edition2::occurrence::is_person_key(directory, key_id).await?;
-    let identities: std::collections::BTreeSet<&str> = history
-        .iter()
-        .map(|a| a.identity_key_id.as_str())
-        .filter(|i| *i != key_id)
-        .collect();
-    let mut intervals = Vec::new();
-    for identity in identities {
-        let node_identity = directory
-            .lookup_public_key(identity)
-            .await?
-            .is_some_and(|rec| has_node(&rec));
-        if !node_identity {
-            continue;
-        }
-        let Some(agreed_from) =
-            agreed_from_either(directory, &history, identity, key_id, person).await?
-        else {
-            continue;
-        };
-        let revocations: Vec<chrono::DateTime<chrono::Utc>> = directory
-            .list_identity_occurrence_revocations_for(identity)
-            .await?
-            .into_iter()
-            .filter(|r| r.occurrence_key_id == key_id)
-            .map(|r| r.effective_at)
-            .collect();
-        for a in history.iter().filter(|a| a.identity_key_id == identity) {
-            let revoked = revocations
-                .iter()
-                .filter(|e| **e >= a.asserted_at)
-                .min()
-                .copied();
-            let end = match (revoked, a.valid_until) {
-                (Some(x), Some(y)) => Some(x.min(y)),
-                (x, y) => x.or(y),
-            };
-            let start = a.asserted_at.max(agreed_from);
-            if end.is_some_and(|e| e <= start) {
-                continue;
-            }
-            intervals.push((start, end));
-        }
-    }
-    Ok((false, intervals))
 }
 
 /// v62.0.0 (wave O1; E7) — the earliest agreement of `occurrence` to
@@ -1262,63 +939,6 @@ where
         .is_some())
 }
 
-/// v50.0.0 (CIRISPersist#925) — the `node`-bearing keys among every key that
-/// is ever a member of `community` (the record's members and every widened
-/// member), for [`RosterRules::node_bearing`]. Empty — and no read is made —
-/// unless the community is `infrastructure`: the rule is CC 3.2's, scoped to
-/// that subkind.
-pub async fn community_node_bearing_seats<F>(
-    directory: &F,
-    community: &Community,
-) -> Result<NodeBearingSeats, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let mut out = NodeBearingSeats::default();
-    if community_subkind(community) != Some(admission::COHORT_SUBKIND_INFRASTRUCTURE) {
-        return Ok(out);
-    }
-    let mut keys: std::collections::BTreeSet<String> =
-        community.members.iter().map(|m| m.key_id.clone()).collect();
-    for w in directory
-        .list_community_membership_widenings_for(&community.community_key_id)
-        .await?
-    {
-        keys.insert(w.member_key_id);
-    }
-    for k in keys {
-        let (own, intervals) = node_bearing_of(directory, &k).await?;
-        if own {
-            out.own.insert(k);
-        } else if !intervals.is_empty() {
-            out.occurrence.insert(k, intervals);
-        }
-    }
-    Ok(out)
-}
-
-/// v49.0.0 (CIRISPersist#910) — a family roster entry in the fold's member
-/// shape. The two groups' members carry the same three fields; the fold is
-/// written once over [`types::CommunityMember`].
-#[must_use]
-pub fn family_member_as_roster_member(m: &types::FamilyMember) -> types::CommunityMember {
-    types::CommunityMember {
-        key_id: m.key_id.clone(),
-        joined_at: m.joined_at,
-        role: m.role.clone(),
-    }
-}
-
-/// The inverse of [`family_member_as_roster_member`].
-#[must_use]
-pub fn roster_member_as_family_member(m: types::CommunityMember) -> types::FamilyMember {
-    types::FamilyMember {
-        key_id: m.key_id,
-        joined_at: m.joined_at,
-        role: m.role,
-    }
-}
-
 /// v49.0.0 (CIRISPersist#908, FSD §3) — one dated roster event, prepared for
 /// the pure fold: who it adds or removes, every key whose signature over it
 /// verified (empty for a legacy row admitted before signers were stored), the
@@ -1342,326 +962,12 @@ pub struct RosterEvent {
     pub reversed: bool,
 }
 
-/// v61.3.0 (CIRISPersist#1252; CC 3.3.4 step 2) — **the standing verdict,
-/// split.** [`roster_event_standing`]'s one answer, with the consensus
-/// shortfall told apart STRUCTURALLY from every other refusal, so a door can
-/// hold a short event for its cosignatures without reading an error's text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StandingVerdict {
-    /// The event has standing.
-    Admit,
-}
-
-fn sort_roster_events(events: &mut [RosterEvent]) {
-    events.sort_by(|a, b| {
-        a.effective_at
-            .cmp(&b.effective_at)
-            .then_with(|| b.is_add.cmp(&a.is_add))
-            .then_with(|| a.member.key_id.cmp(&b.member.key_id))
-    });
-}
-
-/// v49.0.0 (CIRISPersist#912, v49 ruling 2026-09-25, CC 2 opt-in) — when each ACTIVE
-/// member's current membership span began: `None` for a record member never
-/// removed (the fold counts record members from the record, never from their
-/// `joined_at`, so their span is open to the beginning of time), else the
-/// `effective_at` of the applied widening that last (re)admitted them. A
-/// widening of a member who is already active (a role change) does NOT restart
-/// the span — they never left. A removed member has no entry. The same replay
-/// as [`authorized_roster_state_at`] (one loop, so the two cannot disagree).
-pub type RosterSpans = std::collections::BTreeMap<String, Option<chrono::DateTime<chrono::Utc>>>;
-
 /// The active members of a fold state.
 fn active_count(state: &RosterState) -> usize {
     state.values().filter(|(active, _)| *active).count()
 }
 
-/// Every key that is ever a founder of the room: the record's founders and any
-/// member widened in as one. The candidate roots of a moderation chain; the
-/// fold honours a root only while it is an active founder.
-fn founder_candidates(
-    community: &Community,
-    widenings: &[CommunityMembershipWidening],
-) -> std::collections::BTreeSet<String> {
-    let founder = Some(admission::MEMBER_ROLE_FOUNDER);
-    community
-        .members
-        .iter()
-        .filter(|m| m.role.as_deref() == founder)
-        .map(|m| m.key_id.clone())
-        .chain(
-            widenings
-                .iter()
-                .filter(|w| w.role.as_deref() == founder)
-                .map(|w| w.member_key_id.clone()),
-        )
-        .collect()
-}
-
-/// Which of `roots` reach any of `signers` by a `moderate` chain scoped to the
-/// room and live at `at` (CC 4.5.4; judged at the change's instant, CC 4.2).
-/// The instants each candidate root held authority (was an active founder),
-/// as half-open `[start, end)` intervals.
-type RootAuthorityIntervals = std::collections::BTreeMap<
-    String,
-    Vec<(
-        chrono::DateTime<chrono::Utc>,
-        Option<chrono::DateTime<chrono::Utc>>,
-    )>,
->;
-
-/// `ivs` minus every interval in `cut` (all half-open `[start, end)`).
-fn subtract_intervals(ivs: &[InstantInterval], cut: &[InstantInterval]) -> Vec<InstantInterval> {
-    let mut out: Vec<InstantInterval> = ivs.to_vec();
-    for &(cs, ce) in cut {
-        let mut next = Vec::with_capacity(out.len() + 1);
-        for (s, e) in out {
-            // The part before the cut.
-            if s < cs {
-                let end = match e {
-                    Some(e) if e <= cs => Some(e),
-                    _ => Some(cs),
-                };
-                next.push((s, end));
-            }
-            // The part after the cut.
-            if let Some(ce) = ce {
-                if e.is_none_or(|e| e > ce) {
-                    next.push((s.max(ce), e));
-                }
-            }
-        }
-        out = next
-            .into_iter()
-            .filter(|(s, e)| e.is_none_or(|e| *s < e))
-            .collect();
-    }
-    out
-}
-
-fn signer_set(e: &types::RosterEventSigner) -> std::collections::BTreeSet<String> {
-    e.authority_key_id
-        .iter()
-        .cloned()
-        .chain(e.cosigner_key_ids.iter().cloned())
-        .collect()
-}
-
-/// v49.0.0 (CIRISPersist#910) — one stored roster row of either group, before
-/// its signers are attached: what [`prepare_roster_events`] turns into a
-/// [`RosterEvent`].
-struct StoredRosterEvent {
-    is_add: bool,
-    member: types::CommunityMember,
-    effective_at: chrono::DateTime<chrono::Utc>,
-    row_hash: String,
-}
-
-/// CIRISPersist#1198 (CC 4.5.13) — the persons behind `community`'s keys, for
-/// [`RosterRules::persons`]: every key ever seated or signing. Under
-/// `open:self_admit` only a change's signers and subject are read, since that
-/// protocol has no denominator, and a joiner's own signature is one voice
-/// whoever they are; a public room's roster is not read key by key.
-pub async fn community_key_selves<F>(
-    directory: &F,
-    community: &Community,
-) -> Result<key_person::KeySelves, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let id = &community.community_key_id;
-    let signers = directory.community_roster_signers(id).await?;
-    let open = community.consensus_protocol == types::consensus_protocol::OPEN_SELF_ADMIT;
-    let mut keys = std::collections::BTreeSet::new();
-    if !open {
-        keys.extend(community.members.iter().map(|m| m.key_id.clone()));
-        keys.extend(
-            directory
-                .list_community_membership_widenings_for(id)
-                .await?
-                .into_iter()
-                .map(|w| w.member_key_id),
-        );
-    }
-    collect_event_keys(&signers, open, &mut keys);
-    key_person::KeySelves::read(directory, keys.into_iter().collect()).await
-}
-
-/// CIRISPersist#1198 — the family twin of [`community_key_selves`].
-pub async fn family_key_selves<F>(
-    directory: &F,
-    family: &Family,
-) -> Result<key_person::KeySelves, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let id = &family.family_key_id;
-    let signers = directory.family_roster_signers(id).await?;
-    let mut keys: std::collections::BTreeSet<String> =
-        family.members.iter().map(|m| m.key_id.clone()).collect();
-    keys.extend(
-        directory
-            .list_family_membership_widenings_for(id)
-            .await?
-            .into_iter()
-            .map(|w| w.member_key_id),
-    );
-    collect_event_keys(&signers, false, &mut keys);
-    key_person::KeySelves::read(directory, keys.into_iter().collect()).await
-}
-
-/// The keys roster events name. `self_admit_skips`: a lone signer of a
-/// widening is the joiner, a voice with nothing to fold.
-fn collect_event_keys(
-    signers: &CommunityRosterSigners,
-    self_admit_skips: bool,
-    keys: &mut std::collections::BTreeSet<String>,
-) {
-    let widenings = signers
-        .widening_signers
-        .iter()
-        .filter(|s| !self_admit_skips || signer_set(s).len() > 1);
-    for s in widenings.chain(signers.revocation_signers.iter()) {
-        keys.extend(signer_set(s));
-        keys.insert(s.member_key_id.clone());
-    }
-}
-
-/// v61.4.0 — the directory reads [`authorized_community_roster_at`] folds:
-/// everything it reads, nothing that depends on the instant. The fold itself
-/// ([`authorized_roster_at`]) is pure over these and `as_of`.
-#[derive(Debug)]
-pub(crate) struct CommunityRosterReads {
-    dissolved_at: Option<chrono::DateTime<chrono::Utc>>,
-    nodes: NodeBearingSeats,
-    persons: key_person::KeySelves,
-    events: Vec<RosterEvent>,
-}
-
-/// v61.4.0 — **one key-grant emission's roster reads, read once.** While a
-/// memo is in scope ([`with_roster_read_memo`]), [`authorized_community_roster_at`]
-/// reads a STORED record's roster state (keyed by the record's id and row
-/// hash) once and folds every later call from those reads at the call's own
-/// `as_of`: the instant every gate asks at is unchanged, only the directory
-/// reads are shared. Scoped to one task by its caller, the key-grant emitter
-/// ([`key_grant`]'s `emit_planned`), whose own puts (key-grant rows) change
-/// no roster state. A record with no row hash (one in flight, not stored) is
-/// never memoized.
-type RosterReadMemo = std::sync::Arc<
-    std::sync::Mutex<
-        std::collections::HashMap<(String, String), std::sync::Arc<CommunityRosterReads>>,
-    >,
->;
-
-tokio::task_local! {
-    static ROSTER_READ_MEMO: RosterReadMemo;
-}
-
-/// Run `f` with a fresh roster-read memo in scope (see [`RosterReadMemo`]).
-pub(crate) async fn with_roster_read_memo<T>(f: impl std::future::Future<Output = T>) -> T {
-    ROSTER_READ_MEMO.scope(RosterReadMemo::default(), f).await
-}
-
-fn roster_read_memo_key(community: &Community) -> Option<(String, String)> {
-    (!community.persist_row_hash.is_empty()).then(|| {
-        (
-            community.community_key_id.clone(),
-            community.persist_row_hash.clone(),
-        )
-    })
-}
-
-fn roster_read_memo_get(community: &Community) -> Option<std::sync::Arc<CommunityRosterReads>> {
-    let key = roster_read_memo_key(community)?;
-    ROSTER_READ_MEMO
-        .try_with(|m| {
-            m.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&key)
-                .cloned()
-        })
-        .ok()
-        .flatten()
-}
-
-fn roster_read_memo_put(community: &Community, reads: &std::sync::Arc<CommunityRosterReads>) {
-    let Some(key) = roster_read_memo_key(community) else {
-        return;
-    };
-    let _ = ROSTER_READ_MEMO.try_with(|m| {
-        m.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, reads.clone());
-    });
-}
-
-/// v61.3.0 (CIRISPersist#1252) — what a roster door's standing check found
-/// when it did not refuse.
-#[derive(Debug)]
-pub enum RosterAuthority {
-    /// The event has standing.
-    Admitted,
-    /// Its ONLY refusal is the consensus shortfall
-    /// ([`StandingVerdict::ConsensusShort`]), and the member's acceptance of a
-    /// growth is met. Carries the refusal the door returns when it does not
-    /// hold the event ([`Error::RosterAuthorityUnauthorized`],
-    /// `roster_consensus_insufficient`: the pre-#1252 error, unchanged).
-    ConsensusShort(Error),
-}
-
-impl RosterAuthority {
-    /// The pre-#1252 answer: the shortfall is a refusal.
-    ///
-    /// # Errors
-    ///
-    /// The carried shortfall refusal.
-    ///
-    /// v62.0.0 (wave GC7; CC 2.7.3) — under a fold attempt the shortfall
-    /// HOLDS the row (`count_short`); outside one it is the refusal it was.
-    pub fn into_result(self) -> Result<(), Error> {
-        match self {
-            Self::Admitted => Ok(()),
-            Self::ConsensusShort(e) => {
-                Err(edition2::fold::hold(edition2::fold::reason::COUNT_SHORT, e))
-            }
-        }
-    }
-
-    /// The carried shortfall refusal, if the verdict was short.
-    #[must_use]
-    pub fn into_short(self) -> Option<Error> {
-        match self {
-            Self::Admitted => None,
-            Self::ConsensusShort(e) => Some(e),
-        }
-    }
-}
-
-/// v62.0.0 (wave GC7; CC 2.7.3) — mark the running fold attempt held with
-/// the refusal's OWN rule token, for the typed refusals that read other rows
-/// and carry one (`RosterAuthorityUnauthorized`, `MembershipAcceptanceRefused`;
-/// `group_dissolved` for [`Error::GroupDissolved`]). Any other error (a
-/// storage failure, a bytes refusal) is returned unmarked. Returns `err`
-/// unchanged either way (a plain refusal outside an attempt).
-pub(crate) fn hold_by_own_rule(err: Error) -> Error {
-    let reason = match &err {
-        Error::GroupDissolved { .. } => edition2::fold::reason::GROUP_DISSOLVED,
-        _ => return err,
-    };
-    edition2::fold::hold(reason, err)
-}
-
-/// v49.0.0 (CIRISPersist#910) — the signer set of a roster row: the primary
-/// and every co-signer (the co-signatures have already verified at the door).
-#[must_use]
-pub fn roster_row_signer_set(
-    primary: &str,
-    cosignatures: &[types::RosterCosignature],
-) -> std::collections::BTreeSet<String> {
-    std::iter::once(primary.to_owned())
-        .chain(cosignatures.iter().map(|c| c.authority_key_id.clone()))
-        .collect()
-}
+tokio::task_local! {}
 
 /// v48.0.0 (CIRISPersist#860) — the roster a READ-TIME gate judges: the one
 /// fold when the room is stored, the record's own members when it is not
@@ -1728,53 +1034,6 @@ where
         .await?
         .iter()
         .any(|m| m.key_id == key_id))
-}
-
-/// #249 Cut G3.5 — the verify-A-store-B guard for quorum-gated supersede: the
-/// roster/protocol being persisted MUST be exactly the one the quorum
-/// authorized in `change_envelope` (`group_key_id` + member `key_id` set +
-/// `consensus_protocol` all match). Defends against verifying one membership
-/// change and storing another.
-pub(crate) fn assert_change_envelope_matches(
-    group_key_id: &str,
-    new_member_key_ids: &std::collections::BTreeSet<&str>,
-    new_consensus_protocol: &str,
-    change_envelope: &serde_json::Value,
-) -> Result<(), Error> {
-    let env_key = change_envelope
-        .get("family_key_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    if env_key != group_key_id {
-        return Err(Error::InvalidArgument(format!(
-            "supersede: change_envelope family_key_id {env_key:?} != group {group_key_id:?}"
-        )));
-    }
-    let env_cp = change_envelope
-        .get("consensus_protocol")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    if env_cp != new_consensus_protocol {
-        return Err(Error::InvalidArgument(format!(
-            "supersede: change_envelope consensus_protocol {env_cp:?} != superseding row \
-             {new_consensus_protocol:?}"
-        )));
-    }
-    let env_members: std::collections::BTreeSet<&str> = change_envelope
-        .get("members")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|m| m.get("key_id").and_then(|v| v.as_str()))
-                .collect()
-        })
-        .unwrap_or_default();
-    if &env_members != new_member_key_ids {
-        return Err(Error::InvalidArgument(
-            "supersede: change_envelope roster does not match the superseding roster".to_string(),
-        ));
-    }
-    Ok(())
 }
 
 /// CIRISPersist#293 (CC 2.6.3 / CEG §0.6) — reject any `subject_key_ids[]`
@@ -1974,21 +1233,6 @@ pub enum AttestationOutcome {
     AlreadyHeld,
 }
 
-/// v38.4.0 (PR #769 review) — how many candidate pages one reap sweep will
-/// walk past refusals before giving up. Bounds a store whose expired set is
-/// entirely unpurgeable, so the sweep terminates rather than scanning it all.
-const MAX_REAP_PAGES: usize = 16;
-
-/// v53.1.6 — the envelope's first `evidence_refs` element, as V180 indexes it.
-#[must_use]
-pub fn first_evidence_ref(envelope: &serde_json::Value) -> Option<&str> {
-    envelope
-        .get("evidence_refs")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(serde_json::Value::as_str)
-}
-
 /// v53.1.6 — V150's `cohort_target` as the memory backend and the default
 /// bodies compute it: the first present of `community_id`,
 /// `community_key_id`, `cohort_key_id`, `family_key_id` (the generated
@@ -2003,18 +1247,6 @@ pub fn cohort_target_of_envelope(envelope: &serde_json::Value) -> Option<&str> {
     ]
     .iter()
     .find_map(|k| envelope.get(*k).and_then(serde_json::Value::as_str))
-}
-
-/// v62.0.0 (kernel pass 2, K1) — the prior a locally built
-/// `supersede_proof` names: the version the record's own `prev_head_digest`
-/// names, or (a record naming none) the held head. A proof and its record
-/// name one prior (`group_amendment::check_proof_names_versions_prior`).
-fn proof_prior(record_prev_head_digest: &str, held_head: String) -> String {
-    if record_prev_head_digest.is_empty() {
-        held_head
-    } else {
-        record_prev_head_digest.to_owned()
-    }
 }
 
 /// Federation directory trait — the registry/lens/agent's read+write
@@ -4018,7 +3250,7 @@ pub trait FederationDirectory: Send + Sync {
     /// Returns an empty vector when no establishing attestation is
     /// locally held (the fail-secure case: an undetermined `subject_of`
     /// means the subject-self admission clause FAILS — see
-    /// [`super::admission::subject_of_content`]).
+    /// `super::admission::subject_of_content`).
     ///
     /// # Why a separate method (not [`Self::lookup_trusted_publisher_chain`])
     ///
@@ -4035,7 +3267,7 @@ pub trait FederationDirectory: Send + Sync {
     /// No default — the trait has no "all attestations" enumerator, so
     /// each backend supplies the indexed / `json_extract` query directly.
     /// The hex shape is validated by the caller
-    /// ([`super::admission::subject_of_content`]); backends MAY assume a
+    /// (`super::admission::subject_of_content`); backends MAY assume a
     /// well-formed lowercase hex-64 `content_sha256`.
     async fn attestations_binding_content(
         &self,
@@ -5981,7 +5213,7 @@ pub trait FederationDirectory: Send + Sync {
     // answer "which groups is this member in?"): these answer "who are the
     // currently-active members of THIS group?" — a group's roster MINUS its
     // effective membership revocations. Both share the
-    // [`removed_key_ids_at`] fold so the revocation-subtraction logic is
+    // `removed_key_ids_at` fold so the revocation-subtraction logic is
     // never forked (the community-DEK cascade composes the same fold).
 
     /// #249 Cut B — the **active member roster** of `family_key_id`.
@@ -6205,7 +5437,7 @@ pub trait FederationDirectory: Send + Sync {
     /// #249 Cut B — the **active member roster** of `community_key_id`.
     /// Structural mirror of [`Self::active_family_members`]; the forward
     /// fold the community-DEK cascade's wrap fan-out resolves over (same
-    /// roster-minus-effective-revocations rule, via [`removed_key_ids_at`]).
+    /// roster-minus-effective-revocations rule, via `removed_key_ids_at`).
     /// [`Error::InvalidArgument`] if the community is unknown.
     async fn active_community_members(
         &self,
@@ -6739,9 +5971,9 @@ pub trait FederationDirectory: Send + Sync {
     ///
     /// v38.0.0 (CIRISPersist#721) — takes a [`SignedTrustRevocation`]: the
     /// revoker proves it is `revoked_by`
-    /// ([`admission::check_trust_revocation_authority`]) and must BE the
+    /// (`admission::check_trust_revocation_authority`) and must BE the
     /// stored row's `trusted_by` — only the granter withdraws its own grant
-    /// (the protective-1 side; see [`admission::TRUST_PLANE_OPS`]). The old
+    /// (the protective-1 side; see `admission::TRUST_PLANE_OPS`). The old
     /// door validated `revoked_by` non-empty and then DISCARDED it.
     async fn revoke_trust(&self, revocation: SignedTrustRevocation) -> Result<(), Error> {
         let _ = revocation;
@@ -7072,7 +6304,7 @@ pub trait FederationDirectory: Send + Sync {
 
     /// v17.0.0 (CIRISPersist#443) — the **authenticated replication apply**
     /// for the route plane: verify the
-    /// [`verify_signed_transport_destination`](admission::verify_signed_transport_destination)
+    /// `verify_signed_transport_destination`
     /// gate (hybrid 1-of-1 over `JCS(signed_envelope)` against the PINNED
     /// federation pubkeys of `attesting_key_id`, typed-projection ≡ envelope,
     /// `signer_acts_for`) BEFORE any write, then apply under the same
@@ -8407,7 +7639,7 @@ pub enum Error {
     /// v62 each case was an untyped [`Self::Conflict`] with only a message to
     /// tell them apart; in particular a re-registration of the SAME key (same
     /// pubkeys, a different record) and a pubkey swap read alike. Treated as a
-    /// conflict everywhere `Conflict` is ([`Self::is_duplicate_key`], the
+    /// conflict everywhere `Conflict` is (`Self::is_duplicate_key`, the
     /// replication plane's `StoreConflict`), same Python type (ValueError).
     /// Stable `kind()` token per reason:
     /// `federation_key_record_conflict_{reason}` (see
@@ -8860,15 +8092,15 @@ pub enum Error {
     /// granted. Authority is the member's owner-binding over the device, never
     /// roster governance. Stable `kind()` token `federation_device_rekey_refused`.
     ///
-    /// `rule` is one of [`DEVICE_REKEY_RULE_NODE_KEY_UNKNOWN`] (RETRYABLE: the
-    /// host has not told the backend its key), [`DEVICE_REKEY_RULE_UNBOUND`] (RETRYABLE: the
+    /// `rule` is one of `DEVICE_REKEY_RULE_NODE_KEY_UNKNOWN` (RETRYABLE: the
+    /// host has not told the backend its key), `DEVICE_REKEY_RULE_UNBOUND` (RETRYABLE: the
     /// owner-binding may not have replicated yet),
-    /// [`DEVICE_REKEY_RULE_OWNER_MISMATCH`],
-    /// [`DEVICE_REKEY_RULE_AUTHORITY_NOT_OWNER`],
-    /// [`DEVICE_REKEY_RULE_NOT_AN_OCCURRENCE`] (RETRYABLE: the occurrence may
+    /// `DEVICE_REKEY_RULE_OWNER_MISMATCH`,
+    /// `DEVICE_REKEY_RULE_AUTHORITY_NOT_OWNER`,
+    /// `DEVICE_REKEY_RULE_NOT_AN_OCCURRENCE` (RETRYABLE: the occurrence may
     /// not have replicated yet),
-    /// [`DEVICE_REKEY_RULE_MEMBER_NOT_ACTIVE`] or
-    /// [`DEVICE_REKEY_RULE_NO_ENCRYPTION_PUBKEYS`] (substantive until the
+    /// `DEVICE_REKEY_RULE_MEMBER_NOT_ACTIVE` or
+    /// `DEVICE_REKEY_RULE_NO_ENCRYPTION_PUBKEYS` (substantive until the
     /// device registers keys). The rule rides the message across the FFI as
     /// `"<kind>: <rule>"`.
     #[error(
@@ -9271,7 +8503,7 @@ pub enum Error {
     /// floor's message says *"not strictly later than existing …"*, and
     /// reporting a ceiling through it would tell an operator the one thing
     /// that is not true — there is no existing revocation at that instant.
-    /// See [`admission::check_revocation_scrub_skew`].
+    /// See `admission::check_revocation_scrub_skew`.
     #[error(
         "anti-rollback ceiling: revocation for subject {revoked_key_sha256_ed25519_raw} scrub_timestamp \
          {submitted_signed_timestamp} is {ahead_seconds}s ahead of this node's clock, beyond \
@@ -9705,7 +8937,7 @@ pub enum Error {
     /// co-steward roles (`registry`/`verify`) and every future
     /// accord-conferred role. Fail-closed (verify-before-mutation, AV-9 — the
     /// row is NOT stored). Stable `kind()` token `role_not_accord_conferred`.
-    /// See [`admission::check_accord_role_admission_over_roster`].
+    /// See `admission::check_accord_role_admission_over_roster`.
     #[error(
         "federation_keys row {key_id:?} claims the accord-conferred role {role:?} but is not \
          accord-conferred (scrub_key_id={scrub_key_id:?}, reason: {reason}); accord-conferred \
@@ -9728,7 +8960,7 @@ pub enum Error {
     /// because it would confer `role` on a `key_id` the accord quorum has
     /// WITHDRAWN (a durable V104 tombstone whose `superseded_by` does not name
     /// this key). The role-generic revocation-wins consult — the #377 rule
-    /// carried by [`admission::check_accord_role_admission_over_roster`].
+    /// carried by `admission::check_accord_role_admission_over_roster`.
     /// Stable `kind()` token `role_withdrawn`. See
     /// `admission::withdraw_accord_role`.
     #[error(
@@ -9861,9 +9093,9 @@ pub enum Error {
     /// `infrastructure` community record (or its supersede, or a widening
     /// that promotes a founder) is non-conformant:
     /// `hard_case:community_consensus_protocol_violation`. `rule` is
-    /// [`admission::INFRA_RULE_NODE_BEARING_FOUNDER`] (a `node`-bearing key
+    /// `admission::INFRA_RULE_NODE_BEARING_FOUNDER` (a `node`-bearing key
     /// listed as founder — infrastructure does not vote) or
-    /// [`admission::INFRA_RULE_PROTOCOL_NOT_QUORUM`] (the protocol is not
+    /// `admission::INFRA_RULE_PROTOCOL_NOT_QUORUM` (the protocol is not
     /// `quorum:M/N`). Nothing is stored. Stable `kind()` token
     /// `federation_community_consensus_protocol_violation`.
     #[error(
@@ -10312,7 +9544,7 @@ pub enum Error {
     /// became [`Error::Backend`], a retryable ordering gap indistinguishable
     /// from a database outage). A relayed `federation_backend` is rebuilt as
     /// [`Error::Backend`] itself, so every predicate that reads that arm
-    /// ([`Error::is_duplicate_key`]) reads it as before. [`Error::kind`]
+    /// (`Error::is_duplicate_key`) reads it as before. [`Error::kind`]
     /// answers `kind`; [`Error::is_wait`] answers `wait`.
     #[error("{message}")]
     Relayed {
@@ -11169,68 +10401,5 @@ impl Error {
             plane,
             detail: detail.into(),
         }
-    }
-
-    /// v31.1.0 (CIRISPersist#665) — **did this write lose a primary-key race?**
-    ///
-    /// The one predicate for *"the row is already there, written by somebody
-    /// else"*, so that every caller which must treat a duplicate as SUCCESS
-    /// asks the same question in the same words.
-    ///
-    /// v36.0.0 (CIRISPersist#624) — also the store-step arm of
-    /// [`FederationDirectory::apply_replicated_attestation`], which maps a
-    /// duplicate the pre-write plan did not see to the typed
-    /// `Refused { StoreConflict }` outcome. The semantic classification #624
-    /// asked for lives THERE (decided pre-write, above the backends); this
-    /// predicate stays the single spelling of the raw storage fact.
-    ///
-    /// # Why a string predicate and not a typed variant
-    ///
-    /// A duplicate `attestation_id` does **not** surface as [`Error::Conflict`]
-    /// on any backend. All three funnel it into [`Error::Backend`]:
-    ///
-    /// - **memory** — the AV-79 uniqueness emulation returns
-    ///   `Backend("insert attestation: UNIQUE constraint failed: …")`,
-    ///   deliberately byte-identical to sqlite's;
-    /// - **sqlite** — `map`s every non-FK `rusqlite` insert failure through
-    ///   `Backend(format!("insert attestation: {msg}"))`, and `msg` for a PK
-    ///   collision is `UNIQUE constraint failed: …`;
-    /// - **postgres** — `map_attestation_pg_err` classifies only SQLSTATE 23503
-    ///   (FK) specially; a 23505 unique violation falls through to
-    ///   `Backend(pg_error_detail(..))`, which renders as
-    ///   `SQLSTATE 23505: duplicate key value violates unique constraint …`.
-    ///
-    /// The *right* fix would be a typed `Error::Conflict` from all three, or an
-    /// `INSERT … ON CONFLICT DO NOTHING` insert-if-absent primitive. Neither is
-    /// available to this cut: no backend offers an atomic insert-if-absent on
-    /// `put_attestation` (all three do a plain `INSERT` behind the full
-    /// admission stack), and re-typing the refusal would move
-    /// `error_kind` — which `assert_parity` hard-asserts equal across backends,
-    /// and which the memory backend's uniqueness emulation was written
-    /// specifically to match. That is a public-contract change, not a fix to
-    /// this finding.
-    ///
-    /// So the predicate stays a string test, and the point of putting it HERE
-    /// is that there is exactly one of it. It was previously transcribed inline
-    /// in `exercise_genesis_seed_installs` and NOT in
-    /// `seed_delegation_plane` (deleted in v62.0.0 with the baked genesis) —
-    /// a second copy would have been the two-lists-that-disagree class, which is
-    /// how the seed path came to treat a lost race as "still absent" and stop
-    /// seeding half-way.
-    ///
-    /// Both the SQLSTATE token and the human phrase are matched for postgres:
-    /// the code is the machine fact, the phrase survives a locale or
-    /// driver-rendering change of the other.
-    #[must_use]
-    pub fn is_duplicate_key(&self) -> bool {
-        if matches!(self, Error::Conflict(_) | Error::KeyRecordConflict { .. }) {
-            return true;
-        }
-        let Error::Backend(msg) = self else {
-            return false;
-        };
-        msg.contains("UNIQUE constraint")
-            || msg.contains("duplicate key")
-            || msg.contains("SQLSTATE 23505")
     }
 }
