@@ -3,7 +3,7 @@
 //! the statement layer.
 //!
 //! 1. **Capacity scores** ([`capacity_score`], [`capacity_rows_about`],
-//!    [`capacity_rows_by`]): a `capacity:{factor}`, `capacity:composite` or
+//!    [`capacity_rows_all`], [`capacity_rows_by`]): a `capacity:{factor}`, `capacity:composite` or
 //!    `capacity:relay_delivery` row (row type `scores`), as the 0.5 scorer
 //!    emitted through `emit_attestation_self`, and the read 0.5's
 //!    `GET /v1/my-data/capacity` served.
@@ -720,6 +720,40 @@ where
     for fam in capacity_family_ids() {
         for id in rows_about_in_family(dir, &fam, subject).await? {
             if let Some(row) = capacity_row_of(dir, &id).await? {
+                out.push(row);
+            }
+        }
+    }
+    newest_first(&mut out);
+    Ok(out)
+}
+
+/// **Every current capacity row, any subject, any attester**, newest first.
+/// The edition-2 successor of the deleted `list_scores` for the roster read
+/// (v63.0.0). It is served by the family index (`edition2_rows_of_family`,
+/// the `(family, row_id)` read) for each of the three capacity families,
+/// never a scan. A row a later row withdraws, recants or supersedes is
+/// returned with that row named in `named_by`, as [`capacity_rows_about`]
+/// returns it: neither read drops it. With `valid_at_ms` set, a row whose
+/// `expires_at_ms` is at or before that instant is dropped. The cost is
+/// linear in the held capacity rows, and the read is not paged.
+///
+/// # Errors
+/// [`rows::Error`].
+pub async fn capacity_rows_all<D>(
+    dir: &D,
+    valid_at_ms: Option<u64>,
+) -> Result<Vec<CapacityRow>, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    for fam in capacity_family_ids() {
+        for id in dir.edition2_rows_of_family(&fam).await? {
+            if let Some(row) = capacity_row_of(dir, &id).await? {
+                if valid_at_ms.is_some_and(|t| row.expires_at_ms.is_some_and(|e| e <= t)) {
+                    continue;
+                }
                 out.push(row);
             }
         }
