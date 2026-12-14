@@ -177,9 +177,6 @@ pub fn is_protected_domain(d: &str) -> bool {
 /// `valid_until`). All are read at admission by
 /// [`super::admission::check_adult_incapacity_binding`].
 pub mod binding_field {
-    /// `binding_legitimacy_source` — MANDATORY. One of
-    /// [`legitimacy_source`]. NEVER the steward's own signature alone.
-    pub const LEGITIMACY_SOURCE: &str = "binding_legitimacy_source";
     /// `binding_tier` — OPTIONAL. Present as [`tier::T1_EMERGENCY_NECESSITY`]
     /// for the acute no-proxy path that admits a `reversible_pending`
     /// companion in lieu of `reversible_excluded`.
@@ -288,65 +285,6 @@ pub fn parse_capacity_token(attestation_type: &str) -> Option<CapacityToken<'_>>
         domain,
         band,
     })
-}
-
-/// Is `attestation_type` a live-relevant `capacity_assurance:*` verdict for
-/// domain `d`? (Ignoring liveness — that is the caller's `expires_at` check.)
-fn token_is_for_domain(attestation_type: &str, d: &str) -> Option<&'static str> {
-    let t = parse_capacity_token(attestation_type)?;
-    if t.domain == d {
-        // Return a `'static` band discriminant.
-        match t.band {
-            capacity_band::CAPACITATED => Some(capacity_band::CAPACITATED),
-            capacity_band::INCAPACITATED => Some(capacity_band::INCAPACITATED),
-            _ => None,
-        }
-    } else {
-        None
-    }
-}
-
-/// v11.9.0 (CIRISPersist#309, CC 3.4.12) — resolve the [`CapacityState`] of
-/// key `k` for decision-`domain` `d`, from `k`'s INCOMING capacity
-/// attestations (`attested_key_id == k`). The **presumption of capacity**:
-/// absence resolves to [`CapacityState::Unknown`] (consumer-treated as
-/// capacitated). The band of the **most-recent live** witness
-/// `capacity_assurance:*:{d}:*` row wins (`list_attestations_for` is
-/// `asserted_at DESC`), with `expires_at`/`valid_until` freshness — a lapsed
-/// attestation confers nothing (fail-to-liberty).
-pub async fn capacity_state(
-    directory: &dyn FederationDirectory,
-    k: &str,
-    d: &str,
-) -> Result<CapacityState, Error> {
-    let now = crate::host::clock::now();
-    // Every row about `k`, newest first, walked in pages: a claim token
-    // rides either the `scores` dimension or the legacy type slot
-    // (`row_type::claim_token`), so no one narrowing holds both shapes.
-    let mut rows = Vec::new();
-    let mut pages = AttestationQuery::to(k, FOLD_PAGE).pages();
-    while let Some(page) = pages.next(directory).await? {
-        rows.extend(page);
-    }
-    for r in rows {
-        if let Some(exp) = r.expires_at {
-            if exp <= now {
-                continue; // lapsed — confers nothing.
-            }
-        }
-        // v53.0.0 (CIRISPersist#975, CC 2.4) — both shapes (`scores` +
-        // `dimension`, and the legacy type slot); see `row_type::claim_token`.
-        let Some(at) = super::row_type::claim_token(&r) else {
-            continue;
-        };
-        if let Some(band) = token_is_for_domain(at, d) {
-            return Ok(match band {
-                capacity_band::INCAPACITATED => CapacityState::Incapacitated,
-                _ => CapacityState::Capacitated,
-            });
-        }
-    }
-    Ok(CapacityState::Unknown)
 }
 
 #[cfg(test)]

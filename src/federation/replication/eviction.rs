@@ -173,14 +173,6 @@ impl EvictionSweeper {
     }
 }
 
-/// Cadence cap so an operator-tunable [`ReplicationConfig::sweep_interval`]
-/// of zero doesn't tightloop on a misconfiguration.
-pub const MIN_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Default batch size for one sweep cycle — bounded so the sweeper
-/// runs in predictable transaction size against any deployment.
-pub const DEFAULT_SWEEP_BATCH: i64 = 1000;
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -822,69 +822,6 @@ async fn key_record_load_bearing(
 //    anything but [`ClosureCompleteness::Complete`].
 // ─────────────────────────────────────────────────────────────────────────
 
-/// One member of a [`LoadBearingClosure`]: what it is, what the per-object
-/// predicate said about it, and how the walk got there.
-///
-/// The verdict is carried rather than collapsed to a bool for the same reason
-/// [`LoadBearing`] is never a bare bool: a consumer deciding what to do with
-/// the complement of this set must be able to read WHY each member is in it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClosureMember {
-    /// The object.
-    pub object: ObjectRef,
-    /// The per-object verdict at the time of the walk.
-    pub verdict: LoadBearing,
-    /// Hops from the nearest root. `0` for a root itself.
-    pub depth: usize,
-    /// The object this one was reached FROM (`None` for a root), as
-    /// `"{class}:{id}"` — a derivation trace, not an index key.
-    pub reached_from: Option<String>,
-}
-
-/// Whether the walk saw the whole graph. **Not a detail** — see the module
-/// note: a caller that purges the complement of a TRUNCATED closure deletes
-/// live data, so this is returned rather than logged.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClosureCompleteness {
-    /// The frontier emptied. Every object reachable from the roots was
-    /// expanded, so the complement of the member set is genuinely unreachable.
-    Complete,
-    /// The budget ran out with work still queued. The member set is a SUBSET
-    /// of the true closure, so its complement is a SUPERSET of the true
-    /// unreachable set and **must not be treated as a purge candidate list**.
-    Truncated {
-        /// The budget that was hit.
-        budget: usize,
-        /// How many objects were still queued when it was hit.
-        frontier_remaining: usize,
-    },
-}
-
-/// The transitive closure of load-bearing objects reachable from a set of
-/// roots — `is_load_bearing` lifted from one object to a graph.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LoadBearingClosure {
-    /// Where the walk started.
-    pub roots: Vec<ObjectRef>,
-    /// Every object in the closure, in discovery (breadth-first) order.
-    pub members: Vec<ClosureMember>,
-    /// The `attestation_id`s of the [`ObjectRef::Attestation`] members — the
-    /// projection #650's migration keys its KEEP set on, precomputed so a
-    /// caller does not re-derive it (and get the `Unknown` polarity wrong).
-    pub attestation_ids: std::collections::BTreeSet<String>,
-    /// The `key_id`s of the [`ObjectRef::KeyRecord`] members.
-    pub key_ids: std::collections::BTreeSet<String>,
-    /// Objects that were reached again after being expanded — the cycles and
-    /// diamonds. Reported so "the graph had cycles and we handled them" is an
-    /// observation rather than a claim.
-    pub revisits: usize,
-    /// Objects that resolved [`LoadBearing::No`] and were therefore NOT added.
-    pub excluded_proven_not_load_bearing: usize,
-    /// Whether the walk saw the whole graph.
-    pub completeness: ClosureCompleteness,
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 // CIRISPersist#564 stage 2 — `may_release_copy`, and the ANTI-ENTROPY
 // CONJUNCT that is the whole point of it.

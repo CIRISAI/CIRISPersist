@@ -936,9 +936,6 @@ pub mod delegation_scope {
 /// `asserted_at`, …) instead of a free `dimension`. See
 /// `crate::federation::admission::check_consent_record_admission`.
 pub mod consent_record {
-    /// The envelope `subject_kind` discriminator that marks a `scores`
-    /// row as a `consent_record` ceremony Contribution (§5.6.8.7).
-    pub const SUBJECT_KIND: &str = "consent_record";
 
     /// The closed-set `stance` values (§5.6.8.7).
     pub mod stance {
@@ -2346,26 +2343,6 @@ pub mod consent_state {
 pub mod consensus_protocol {
     /// Original founders are the sole admission authority.
     pub const FOUNDER_ONLY: &str = "founder_only";
-
-    /// v61 (CIRISPersist#1123; CC 4.4.3.2, 4.4.3.4.2, 4.5.13) — **open
-    /// admission**, the one protocol of a `public` group: the group's side of a
-    /// widening that seats one new key is that key's OWN signature (the joiner
-    /// still accepts the founder's standing proposal, CC 3.1.3.2), and a
-    /// removal runs under the CC 4.5.13 floor, never one vote
-    /// ([`crate::federation::consensus::OPEN_SELF_ADMIT_REMOVAL_FLOOR`]).
-    /// Admissible only on a `public` community; a family or a private room
-    /// that names it is refused.
-    pub const OPEN_SELF_ADMIT: &str = "open:self_admit";
-
-    /// v61 (CIRISPersist#1123) — do the group's FOUNDERS alone hold its
-    /// authority (sign on its behalf, propose, appoint)? Under `founder_only`
-    /// by definition; under [`OPEN_SELF_ADMIT`] because joining confers
-    /// membership, never authority: a room anyone may join must not hand
-    /// everyone who joins its voice.
-    #[must_use]
-    pub fn founders_hold_authority(s: &str) -> bool {
-        matches!(s, FOUNDER_ONLY | OPEN_SELF_ADMIT)
-    }
 }
 
 /// `federation_identity_occurrences` row — the §5.6.8.8 wire-format
@@ -3787,12 +3764,6 @@ impl ServedAttestation {
     pub fn resume_pair(&self) -> (chrono::DateTime<chrono::Utc>, String) {
         (self.admitted_at, self.attestation.attestation_id.clone())
     }
-
-    /// The row's [`ServePosition`].
-    #[must_use]
-    pub fn serve_position(&self) -> ServePosition {
-        ServePosition::new(self.admitted_at, self.attestation.attestation_id.clone())
-    }
 }
 
 /// v61.1.0 (CIRISPersist#1190, #1163) — **a position on the attestation
@@ -3830,21 +3801,6 @@ impl ServePosition {
     #[must_use]
     pub fn origin() -> Self {
         Self::new(DateTime::<Utc>::UNIX_EPOCH, String::new())
-    }
-
-    /// Whether this is [`Self::origin`].
-    #[must_use]
-    pub fn is_origin(&self) -> bool {
-        *self == Self::origin()
-    }
-
-    /// The cursor a read binds for "strictly after this position": `None`
-    /// for [`Self::origin`] (read from the start), the pair otherwise.
-    #[must_use]
-    pub fn resume_after(since: Option<&Self>) -> Option<(DateTime<Utc>, String)> {
-        since
-            .filter(|p| !p.is_origin())
-            .map(|p| (p.admitted_at, p.attestation_id.clone()))
     }
 }
 

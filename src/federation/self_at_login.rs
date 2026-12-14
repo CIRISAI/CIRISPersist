@@ -40,22 +40,9 @@ use serde::{Deserialize, Serialize};
 pub const SCOPE_ACT_ON_BEHALF: &str = "act_on_behalf";
 /// "send/receive messages as the user" — message I/O authority.
 pub const SCOPE_MESSAGE_IO: &str = "message_io";
-/// "be present on the network as the user" — the reachability /
-/// presence authority that the [`TransportDestination`] rows realize.
-pub const SCOPE_NETWORK_PRESENCE: &str = "network_presence";
 /// "delegate onward" — the agent may itself issue bounded
 /// sub-delegations (FSD-002 §2.2.1 transitive depth).
 pub const SCOPE_SUB_DELEGATION: &str = "sub_delegation";
-
-/// The full §8.1.12.7 user→agent delegation scope **set**, in canonical
-/// (sorted) order. This is what [`delegates_to_agent_envelope`] stamps
-/// when the caller does not narrow it.
-pub const SELF_AT_LOGIN_DELEGATION_SCOPE: [&str; 4] = [
-    SCOPE_ACT_ON_BEHALF,
-    SCOPE_MESSAGE_IO,
-    SCOPE_NETWORK_PRESENCE,
-    SCOPE_SUB_DELEGATION,
-];
 
 // ─── dimension axes ────────────────────────────────────────────────
 

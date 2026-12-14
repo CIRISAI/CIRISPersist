@@ -220,26 +220,6 @@ pub struct FountainDecayCandidate {
     pub admitted_at: DateTime<Utc>,
 }
 
-/// What one [`sweep_consent_decay_once`](crate::Engine::sweep_consent_decay_once)
-/// pass did. `symbols_evicted` is the total symbol rows the decay clock
-/// removed this pass (0 on an idempotent re-run of an already-decayed
-/// corpus); the FFI surfaces this scalar to mirror `sweep_evictions_once`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ConsentDecaySweepReport {
-    /// Content units examined (had a manifest this pass).
-    pub content_scanned: u64,
-    /// Content units that declare a decay class (were clock-evaluated).
-    pub content_with_decay_class: u64,
-    /// Content units this pass actually evicted at least one symbol from.
-    pub content_decayed: u64,
-    /// Total symbol rows the decay clock evicted this pass.
-    pub symbols_evicted: u64,
-    /// v62.0.0 (WD-fix3 rev 2) — withdrawn rows whose unfinished descent this
-    /// pass finished (`Engine::descend_withdrawn_content_pending`).
-    #[serde(default)]
-    pub withdrawals_descended: u64,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

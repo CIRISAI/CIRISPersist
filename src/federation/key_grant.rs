@@ -895,18 +895,6 @@ pub struct KeyGrantEmission {
     pub misbuilt: Option<String>,
 }
 
-/// One mis-built axis's state in this process: when it may be planned
-/// again, and how often it has been planned and skipped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MisbuiltAxisState {
-    /// The earliest instant the dirty loop plans it again.
-    pub next_retry: crate::host::clock::Instant,
-    /// Passes that planned it and found it mis-built (one log line each).
-    pub planned: u64,
-    /// Passes that skipped it inside the retry interval.
-    pub skipped: u64,
-}
-
 /// #851 (§20.3) — **publish this node's own occurrence under
 /// `identity_key_id`**, carrying this node's content-KEM pubkeys and no
 /// transport destination (the node's transport identity lives on its own

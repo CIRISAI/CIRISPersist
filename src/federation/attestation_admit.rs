@@ -175,28 +175,6 @@ fn row_id_of_hex(id: &str) -> Option<super::edition2::names::RowId> {
         .map(super::edition2::names::RowId)
 }
 
-/// v62.0.0 (PIN-fix2, KR-fix17) — **the wait of a composer whose target this
-/// node does not hold**: the target's row is declared as a read, and the row
-/// is held `link_unheld` with `WithdrawsTargetUnheld` (re-folded when the
-/// target arrives). ONE construction, for the dimension gate
-/// ([`composer_gate_dimension`]) and the placement gate
-/// (`membership_acceptance::composer_placement`).
-pub(crate) fn withdraws_target_unheld(
-    attestation_id: &str,
-    target: &str,
-) -> crate::federation::Error {
-    if let Some(dep) = crate::federation::edition2::fold::Dep::row_hex(target) {
-        crate::federation::edition2::fold::reads(dep);
-    }
-    crate::federation::edition2::fold::hold(
-        crate::federation::edition2::fold::reason::LINK_UNHELD,
-        crate::federation::Error::WithdrawsTargetUnheld {
-            attestation_id: attestation_id.to_owned(),
-            target_attestation_id: target.to_owned(),
-        },
-    )
-}
-
 /// An admitted local-tier row, exactly as the executor stores it.
 pub(crate) struct PlannedLocalAttestation {
     /// The row: stamped mirror and instants, computed `persist_row_hash`.

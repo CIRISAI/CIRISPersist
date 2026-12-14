@@ -72,17 +72,6 @@ pub fn chunk_aad(caller_aad: Option<&[u8]>, stream_id: &str, seq: u64) -> Vec<u8
     out
 }
 
-/// v52.0.0 (CIRISPersist#954) — what `Engine::abandon_stream` did.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
-pub struct AbandonReport {
-    /// The stream was already abandoned; nothing was done (idempotent).
-    pub already: bool,
-    /// Index rows deleted.
-    pub chunks_dropped: u64,
-    /// Stored bytes of the sealed chunk rows evicted.
-    pub bytes_evicted: u64,
-}
-
 /// What `put_blob_chunk_scoped` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PutChunkScopedResult {

@@ -126,34 +126,6 @@ impl LineageCosignRefusal {
     }
 }
 
-/// The door's typed outcome.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "outcome")]
-pub enum LineageCosignOutcome {
-    /// Stored.
-    Inserted,
-    /// The identical cosign was already held.
-    Unchanged,
-    /// Stored, but this node holds no version of the lineage with that head:
-    /// held as evidence, effective once the head arrives (FSD §2.1 (5)).
-    HeldForUnknownHead,
-    /// Refused, with the rule.
-    Refused {
-        /// The rule.
-        reason: LineageCosignRefusal,
-    },
-    /// v62.0.0 (wave GC3; CC 2.7, rc21 item 15) — STORED, and it does not
-    /// count toward the head's quorum: the rule it fails reads OTHER rows
-    /// (the held versions, their founders, the roster), so the cosign is
-    /// kept, and the witnessed-head fold ([`effective_cosigns`],
-    /// [`witnesses_of`]) leaves it out by the same rule. A lagging head's
-    /// cosign therefore goes stale through the T4a freshness gate.
-    KeptNotCounted {
-        /// The rule it fails.
-        reason: LineageCosignRefusal,
-    },
-}
-
 /// Every key's person (see [`witness_standing_at`]); a key whose fold errors is
 /// its own person.
 pub async fn principals_of<F>(

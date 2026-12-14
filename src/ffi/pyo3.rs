@@ -12110,9 +12110,6 @@ fn fountain_store_err_to_py(e: crate::store::Error) -> PyErr {
     }
 }
 
-use crate::fountain::descend_aggregated_sources_on_backend as descend_sources;
-use crate::fountain::evict_aggregated_tier_on_backend as evict_agg_tier;
-
 /// v0.8.0 — Bridge `graph::Error` → `PyErr` at the FFI boundary.
 /// InvalidArgument / NotAuthorized / Conflict / NotFound → ValueError
 /// (caller-fault 4xx-shape). Backend / NotImplemented / Internal →

@@ -371,19 +371,6 @@ pub fn storage_budget_preimage(payload_json: &str) -> Result<Vec<u8>, StorageCon
     Ok(v.signing_preimage())
 }
 
-/// Parse + structurally-validate a `CorpusWantPayload`, returning its preimage.
-///
-/// # Errors
-/// [`StorageContentionError::MalformedJson`] / [`StorageContentionError::Invalid`].
-pub fn corpus_want_preimage(payload_json: &str) -> Result<Vec<u8>, StorageContentionError> {
-    let payload: CorpusWantPayload = serde_json::from_str(payload_json)
-        .map_err(|e| StorageContentionError::MalformedJson(e.to_string()))?;
-    let v = payload.to_verify();
-    v.validate()
-        .map_err(|e| StorageContentionError::Invalid(e.to_string()))?;
-    Ok(v.signing_preimage())
-}
-
 /// Assemble a signed wire JSON from a payload + its base64 CC 2.6.1.7
 /// composite signature over the preimage. Re-validates before assembling
 /// (never emit a malformed shape). v62.0.0: the composite only.
@@ -404,23 +391,6 @@ pub fn assemble_storage_budget_wire(
     )
 }
 
-/// v62.0.0 — sign a payload with the node's [`LocalSigner`](crate::signing::LocalSigner)
-/// (the composite) and assemble the wire.
-///
-/// # Errors
-/// [`StorageContentionError`] on parse / validation failure or a signer
-/// fault ([`StorageContentionError::Signer`]).
-pub async fn sign_storage_budget_wire(
-    signer: &crate::signing::LocalSigner,
-    payload_json: &str,
-) -> Result<String, StorageContentionError> {
-    let preimage = storage_budget_preimage(payload_json)?;
-    let sig = crate::verify::sig19::sign_sig19(signer, &preimage)
-        .await
-        .map_err(|e| StorageContentionError::Signer(e.to_string()))?;
-    assemble_storage_budget_wire_with(payload_json, WireSignature::of(&sig))
-}
-
 fn assemble_storage_budget_wire_with(
     payload_json: &str,
     sig: WireSignature,
@@ -437,47 +407,6 @@ fn assemble_storage_budget_wire_with(
         revision: payload.revision,
         scopes: payload.scopes,
         pinned_class: payload.pinned_class,
-        signature_ed25519_base64: sig.ed25519,
-        signature_ml_dsa_65_base64: sig.ml_dsa_65,
-        signature_composite_base64: sig.composite,
-    };
-    serde_json::to_string(&wire).map_err(|e| StorageContentionError::MalformedJson(e.to_string()))
-}
-
-/// v62.0.0 — sign a payload with the node's [`LocalSigner`](crate::signing::LocalSigner)
-/// (the composite) and assemble the wire.
-///
-/// # Errors
-/// [`StorageContentionError`] on parse / validation failure or a signer
-/// fault ([`StorageContentionError::Signer`]).
-pub async fn sign_corpus_want_wire(
-    signer: &crate::signing::LocalSigner,
-    payload_json: &str,
-) -> Result<String, StorageContentionError> {
-    let preimage = corpus_want_preimage(payload_json)?;
-    let sig = crate::verify::sig19::sign_sig19(signer, &preimage)
-        .await
-        .map_err(|e| StorageContentionError::Signer(e.to_string()))?;
-    assemble_corpus_want_wire_with(payload_json, WireSignature::of(&sig))
-}
-
-fn assemble_corpus_want_wire_with(
-    payload_json: &str,
-    sig: WireSignature,
-) -> Result<String, StorageContentionError> {
-    let payload: CorpusWantPayload = serde_json::from_str(payload_json)
-        .map_err(|e| StorageContentionError::MalformedJson(e.to_string()))?;
-    payload
-        .to_verify()
-        .validate()
-        .map_err(|e| StorageContentionError::Invalid(e.to_string()))?;
-    let wire = CorpusWantWire {
-        node_id: payload.node_id,
-        epoch_id: payload.epoch_id,
-        cohort_scope: payload.cohort_scope,
-        size_cap_bytes: payload.size_cap_bytes,
-        remaining_budget_bytes: payload.remaining_budget_bytes,
-        want: payload.want,
         signature_ed25519_base64: sig.ed25519,
         signature_ml_dsa_65_base64: sig.ml_dsa_65,
         signature_composite_base64: sig.composite,
@@ -520,73 +449,6 @@ pub fn verify_storage_budget_wire(
             Err(StorageContentionError::SignatureFailed)
         }
     }
-}
-
-/// Verify a signed [`CorpusWantWire`] JSON at ingest.
-///
-/// # Errors
-/// [`StorageContentionError`] on malformed input, structural invalidity, or a
-/// failed signature.
-pub fn verify_corpus_want_wire(
-    wire_json: &str,
-    ed25519_pubkey_base64: &str,
-    ml_dsa_65_pubkey_base64: &str,
-) -> Result<(), StorageContentionError> {
-    let wire: CorpusWantWire = serde_json::from_str(wire_json)
-        .map_err(|e| StorageContentionError::MalformedJson(e.to_string()))?;
-    let (ed_pub, mldsa_pub) = decode_pubkeys(ed25519_pubkey_base64, ml_dsa_65_pubkey_base64)?;
-    let shape = wire.to_verify();
-    // v62.0.0 — the composite only (CC 2.6.1.7); the earlier pair is
-    // refused by name.
-    let sig = wire_signature(
-        &wire.signature_ed25519_base64,
-        &wire.signature_ml_dsa_65_base64,
-        &wire.signature_composite_base64,
-    )?;
-    match verify_corpus_want_v1(
-        &shape,
-        &sig.0,
-        &crate::verify::sig19::composite_pubkey(&ed_pub, &mldsa_pub),
-    ) {
-        StorageContentionVerification::Verified => Ok(()),
-        StorageContentionVerification::Invalid(e) => {
-            Err(StorageContentionError::Invalid(e.to_string()))
-        }
-        StorageContentionVerification::SignatureFailed => {
-            Err(StorageContentionError::SignatureFailed)
-        }
-    }
-}
-
-/// Anti-rollback check between two signed budget wires (JSON): does `candidate`
-/// supersede `existing`?
-///
-/// # Errors
-/// [`StorageContentionError::MalformedJson`] if either does not parse.
-pub fn storage_budget_supersedes(
-    candidate_json: &str,
-    existing_json: &str,
-) -> Result<bool, StorageContentionError> {
-    let candidate: StorageBudgetWire = serde_json::from_str(candidate_json)
-        .map_err(|e| StorageContentionError::MalformedJson(e.to_string()))?;
-    let existing: StorageBudgetWire = serde_json::from_str(existing_json)
-        .map_err(|e| StorageContentionError::MalformedJson(e.to_string()))?;
-    Ok(candidate.supersedes(&existing))
-}
-
-/// B4 admission check: may a producer push `content_id` of `object_bytes`
-/// against this signed want (JSON)?
-///
-/// # Errors
-/// [`StorageContentionError::MalformedJson`] if the wire does not parse.
-pub fn corpus_want_admits(
-    wire_json: &str,
-    content_id: &str,
-    object_bytes: u64,
-) -> Result<bool, StorageContentionError> {
-    let wire: CorpusWantWire = serde_json::from_str(wire_json)
-        .map_err(|e| StorageContentionError::MalformedJson(e.to_string()))?;
-    Ok(wire.admits(content_id, object_bytes))
 }
 
 fn b64_decode(s: &str, what: &'static str) -> Result<Vec<u8>, StorageContentionError> {

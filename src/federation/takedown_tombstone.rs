@@ -44,12 +44,6 @@ pub const COUNTER_NOTICE_BASES: &[(&str, i64)] = &[
 /// family stem: a notice is a `scores` row on it.
 pub const NOTICE_DIMENSION_PREFIX: &str = "takedown_notice:";
 
-/// The notice row's dimension for `basis`.
-#[must_use]
-pub fn notice_dimension(basis: &str) -> String {
-    format!("{NOTICE_DIMENSION_PREFIX}{basis}:v1")
-}
-
 /// The age-gate basis: an age-assurance gate, not a removal.
 pub const AGE_GATE_BASIS: &str = "avmsd_age_inappropriate";
 

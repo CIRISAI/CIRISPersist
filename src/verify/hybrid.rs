@@ -16,25 +16,3 @@
 //! `scripts/earlier_form_doors.py` fails if a bound-hybrid verifier returns.
 
 use std::time::Duration;
-
-/// Outcome of a successful `verify_hybrid` call. Distinguishes
-/// hybrid-verified (both signatures passed) from Ed25519-only
-/// (PQC absent, accepted by policy).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum VerifyOutcome {
-    /// Both Ed25519 and ML-DSA-65 signatures verified.
-    HybridVerified,
-    /// Only Ed25519 verified — `ml_dsa_65_sig` was `None` and policy
-    /// is `SoftFreshness` with `row_age < window`. The `row_age` is
-    /// echoed back so the caller can log/audit which window matched.
-    Ed25519VerifiedHybridPending {
-        /// Age of the row at the time of verification, as passed by
-        /// the caller. `None` if the caller didn't supply row_age.
-        row_age: Option<Duration>,
-    },
-    /// Only Ed25519 verified — `ml_dsa_65_sig` was `None` and policy
-    /// is `Ed25519Fallback`. Distinct from
-    /// `Ed25519VerifiedHybridPending` so audit logs can tell whether
-    /// the acceptance was bounded-soft or always-soft.
-    Ed25519VerifiedFallback,
-}

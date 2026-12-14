@@ -18,5 +18,5 @@ pub mod standard;
 pub use standard::{
     conservation_fold, derive_ledger_id, detect_double_head, entry_content_hash,
     fold_canonical_bytes, verify_chain_from_checkpoint, verify_chain_from_genesis,
-    ConservationFold, ForkEvidence, LedgerEntry, LedgerEntryKind, LEDGER_STANDARD_VERSION,
+    ConservationFold, ForkEvidence, LedgerEntry, LedgerEntryKind,
 };

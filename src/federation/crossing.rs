@@ -684,35 +684,6 @@ pub fn same_placement(held: &Attestation, offered: &Attestation) -> Result<bool,
     )
 }
 
-/// Position in the closed widening order [`cohort_scope::ALL`] — THE ordering
-/// over cohort scopes, ratified by CC 4.4.3.3.1 and used by
-/// [`check_strictly_wider`].
-///
-/// `pub(crate)` since v42.0.0 so `admission::check_duty_admission` compares
-/// reach against the SAME ladder rather than deriving a second one. Two
-/// orderings over one vocabulary is the two-lists class.
-pub(crate) fn scope_rank(s: &str) -> Option<usize> {
-    cohort_scope::ALL.iter().position(|v| *v == s)
-}
-
-/// `requested` must be strictly wider than the prior's `cohort_scope` in the
-/// closed widening order ([`cohort_scope::ALL`]); else
-/// [`Error::AudienceNotWider`]. Pure and free, so callers ask it before they
-/// sign anything. "Wider" here is a LINEAR ladder, not containment: the Live
-/// read hides a restated prior by audience CONTAINMENT
-/// (`attestation_query::lifecycle_predicate`, P8-fix14), so e.g. a family row
-/// restated into a community leaves both live, each served to its own audience.
-pub fn check_strictly_wider(prior: &Attestation, requested: &str) -> Result<(), Error> {
-    match (scope_rank(&prior.cohort_scope), scope_rank(requested)) {
-        (Some(from), Some(to)) if to > from => Ok(()),
-        _ => Err(Error::AudienceNotWider {
-            prior_attestation_id: prior.attestation_id.clone(),
-            prior: prior.cohort_scope.clone(),
-            requested: requested.to_owned(),
-        }),
-    }
-}
-
 /// Build the widening's `supersedes` input from the prior: the prior's payload
 /// with `strip` applied, plus `references_attestation_id`, `differs_in`, and
 /// the new placement's cohort target. The instants and the row mirror are

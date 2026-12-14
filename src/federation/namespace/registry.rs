@@ -1229,48 +1229,6 @@ pub const VENDORED_FAMILY_PREFIXES: &[&str] = &[
     "stream:head",
 ];
 
-/// Families CC has **deliberately retired** — present in an earlier vendored cut,
-/// intentionally absent from this one. The first real retirement landed with
-/// the v50.0.0 (rc5 @ 4b624513) vendor; every earlier disappearance was a
-/// generator accident.
-///
-/// The escape hatch for [`VENDORED_FAMILY_PREFIXES`]: moving a line here is how
-/// a reviewer says "this removal is intended", in a diff someone must read.
-pub const RETIRED_FAMILIES: &[&str] = &[
-    // CIRISConstitution#113 review (rc5 @ 4b624513): the two-segment arity no
-    // producer emitted, re-registered at the wire's arity as
-    // `age_self_declared:band:{band}:{version}` (CC 3.1.2). CC's own
-    // generator lists it in its `RETIRED_FAMILIES`.
-    "age_self_declared:{band}:{version}",
-    // rc7 (CIRISConstitution#141, CC 2.4 + CC 3.1.9.1): the `holds_bytes`
-    // carrier is retired; the holder directory is the `custody:ack:v1` holding
-    // claim at the content's scope (CC 3.1.3.3). v55 slice A (CIRISPersist#989)
-    // moved persist's emitters onto it; a carrier row of the type is refused at
-    // every door (`RETIRED_CARRIER_STEMS`); the dimension row is gone.
-    "holds_bytes:sha256:{prefix}",
-    // rc20 (CIRISConstitution v1.0-rc20 @ d4bd2a6b; v62.0.0): ten literal
-    // leaves folded into a closed-vocabulary row of the same stem, so every
-    // dimension they matched still matches, and binds the leaf as the
-    // segment: `accord:lifecycle:{kind}` ∈ active | confirmed (CC 3.1.1),
-    // `capacity:{factor}` (CC 3.1.8.1) and `detection:{detector}` ∈
-    // cross_agent_divergence | temporal_drift | conscience_override_rate
-    // (CC 3.1.8.2).
-    "accord:lifecycle:active",
-    "accord:lifecycle:confirmed",
-    "capacity:core_identity",
-    "capacity:incompleteness_awareness",
-    "capacity:integrity",
-    "capacity:resilience",
-    "capacity:sustained_coherence",
-    "detection:conscience_override_rate",
-    "detection:cross_agent_divergence",
-    "detection:temporal_drift",
-    // rc20: the `substrate_building` subject is no longer its own row; a
-    // `credits:{domain}:{language}:substrate_building:v1` dimension is the
-    // open `{subject}` of `credits:{domain}:{language}:{subject}`.
-    "credits:{domain}:{language}:substrate_building",
-];
-
 #[cfg(test)]
 mod tests {
 

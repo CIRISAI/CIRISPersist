@@ -79,8 +79,7 @@ pub use crate::ceg::{
 // writes detection events; RATCHET writes calibration bundles; both
 // flow through Engine.put_* (PyO3) or DerivedSchema impls (rlib).
 pub use crate::derived::{
-    CalibrationBundle, CohortCentroid, ConformityVariant, DetectionEvent, DetectionSeverity,
-    EventFilter, ProjectionMetadata, Standardization,
+    CalibrationBundle, ConformityVariant, DetectionEvent, DetectionSeverity, EventFilter,
 };
 
 // Local signing surface (v0.4.2, CIRISPersist#17). Federation

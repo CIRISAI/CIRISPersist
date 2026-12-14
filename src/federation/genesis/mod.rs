@@ -26,10 +26,7 @@
 
 /// The genesis posture (C1: re-derived from the bundles in force).
 pub mod posture;
-pub use posture::{
-    constitutional_seat, genesis_posture, require_constitutional_root, GenesisFault, GenesisLeg,
-    GenesisPosture, ROOT_REQUIRING_GATES,
-};
+pub use posture::{genesis_posture, GenesisFault, GenesisLeg, GenesisPosture};
 
 /// v17.1.0 (CIRISPersist#449) — is the test-anchor override LIVE (feature
 /// compiled in AND runtime-armed AND a decodable `CIRIS_TEST_TRUST_ROOT`)?

@@ -82,12 +82,6 @@ pub const ROLE_TERM_CEILING_SECONDS: i64 = ROLE_TERM_CEILING_DAYS as i64 * 86_40
 /// carries no countersign from a key outside that seat.
 pub const AFFILIATION_COUNTERSIGN_MISSING: &str = "affiliation_countersign_missing";
 
-/// v62.0.0 (SL-fix3c; CC 4.4.3.12) — the voice role a designated official
-/// fills on a counted act against a member in a one-seat affiliation
-/// (`edition2::second_signer_voice::held_rows_for`'s `role`): its
-/// countersign. Not a family's second-signer role: the families name none.
-pub const AFFILIATION_COUNTERSIGN_ROLE: &str = "affiliation_countersign";
-
 /// v62.0.0 (SL-fix3a) — **an act against a member** that CC 4.4.3.12's
 /// one-seat floor reaches at the edition-2 door, by the input that names the
 /// room it is taken in. `membership:removal` is decided by the roster door

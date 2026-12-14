@@ -761,16 +761,6 @@ pub fn revocation_of_row(row: &Attestation) -> Option<super::types::Revocation> 
     Some(revocation)
 }
 
-/// Is `row` a `key:revocation:v1` row — the family that is never withdrawn
-/// (CC 2.4.1.1 rule 0: "a `key:revocation:v1` row is withdrawn by nobody")?
-#[must_use]
-pub fn is_never_withdrawn(row: &Attestation) -> bool {
-    KeyPlaneFamily::of_row(row) == Some(KeyPlaneFamily::KeyRevocation)
-        // v59.0.0 (CIRISPersist#1104, CC 3.1.5) — nor is an occurrence
-        // revocation's carrier.
-        || super::occurrence_revocation_carrier::is_carrier_row(row)
-}
-
 /// The rebuild gate's rendering of one `federation_revocations` projection
 /// row: the revocation (`persist_row_hash` included) and the
 /// `attestation_id` it names. The admission position is local.

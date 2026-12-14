@@ -56,16 +56,6 @@ impl HostSeams {
         }
     }
 
-    /// The single-thread profile: the system clock, tokio on whatever runtime
-    /// polls the caller, blocking work inline (FSD §5.1).
-    #[must_use]
-    pub fn single_thread() -> Self {
-        Self {
-            clock: Arc::new(SystemClock),
-            executor: Arc::new(TokioExecutor::single_thread()),
-        }
-    }
-
     /// These seams with `clock` in place of theirs.
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {

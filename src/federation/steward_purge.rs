@@ -1850,17 +1850,6 @@ pub(crate) fn bytes_tombstone_lock_key(sha256_hex: &str) -> String {
     format!("ciris-persist:bytes-tombstone:{sha256_hex}")
 }
 
-/// **Is a key with this `identity_type` a person?** Its comma-separated
-/// roles name `user`. THE predicate the interim no-human-subject rule asks,
-/// in Rust ([`human_subject_records`], the arrival gates) and, rendered from
-/// the same constant, in SQL ([`person_identity_sql`]).
-#[must_use]
-pub fn identity_type_is_person(identity_type: &str) -> bool {
-    identity_type
-        .split(',')
-        .any(|t| t.trim() == super::types::identity_type::USER)
-}
-
 /// [`identity_type_is_person`] as a SQL predicate over the text column
 /// `column` (SQLite and Postgres): the comma list with spaces removed, fenced
 /// by commas, contains `,user,`. Rendered from the constant, never retyped.

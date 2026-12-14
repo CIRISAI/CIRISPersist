@@ -30,30 +30,6 @@ use super::admission::InstantFormViolation;
 use super::types::{attestation_type, Attestation};
 use super::Error;
 
-/// What one pass did, counted from the rows it read.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct InstantFormPass {
-    /// Rows read.
-    pub scanned: u64,
-    /// Rows whose signed instants are not in the canonical form.
-    pub violations: u64,
-    /// Own rows re-signed this pass as a canonical `supersedes`.
-    pub healed: u64,
-    /// Own rows a `supersedes` by this node already re-states.
-    pub already_healed: u64,
-    /// Own rows the emit door refused to re-state (counted, logged, retried
-    /// next open).
-    pub heal_refused: u64,
-    /// Own rows this node cannot re-state as an ordinary `supersedes`: a
-    /// structural composer, a cosigned row, a local-tier row, an expired row.
-    /// They stay where they are.
-    pub own_left: u64,
-    /// Rows another producer signed that take something away, kept in force.
-    pub kept_in_force: u64,
-    /// Rows another producer signed, removed and recorded in the V211 ledger.
-    pub set_aside: u64,
-}
-
 /// The disposition of one row that fails the form, decided from the row
 /// alone (the "already healed" question needs the store and is asked by the
 /// pass).

@@ -347,19 +347,6 @@ pub mod load_bearing;
 // answer. A gauge, never a gate; see the module doc.
 pub mod node_state;
 
-/// v20.1.0 (CIRISPersist#478) — the trace-attestation backfill report:
-/// what minted (incl. idempotent already-present no-ops — the funnels'
-/// conflict-ignore makes a re-run indistinguishable from a first run) and
-/// what SKIPPED with its typed reason (honest accounting, e.g. an
-/// unregistered pre-18.0 producer key).
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct TraceBackfillReport {
-    /// Traces whose attestation now exists (minted or already present).
-    pub minted: usize,
-    /// `(trace_id, error kind)` for traces the funnels refused.
-    pub skipped: Vec<(String, String)>,
-}
-
 /// One [`crate::Engine::promote_consented_backlog`] sweep's tally — the
 /// "payload follows the consent edge" motion (v21.2.0, CIRISPersist#509),
 /// re-cut in v39.0.0 over the two crossing verbs. Every count is a row;
@@ -418,24 +405,6 @@ pub struct ConsentSweepReport {
     /// stranded.
     #[serde(default)]
     pub unmatched_dimension_examples: Vec<String>,
-}
-
-impl ConsentSweepReport {
-    /// The cap on [`Self::unmatched_dimension_examples`].
-    pub const UNMATCHED_EXAMPLES: usize = 8;
-
-    /// Count a row a grant's prefix covers but the grammar refuses.
-    pub fn note_unmatched_dimension(&mut self, dimension: &str) {
-        self.skipped_unmatched_dimension += 1;
-        if self.unmatched_dimension_examples.len() < Self::UNMATCHED_EXAMPLES
-            && !self
-                .unmatched_dimension_examples
-                .iter()
-                .any(|d| d == dimension)
-        {
-            self.unmatched_dimension_examples.push(dimension.to_owned());
-        }
-    }
 }
 
 /// v53.0.0 (CC 4.2.6) — I450e–I450h, the accord's roster change.
@@ -596,8 +565,8 @@ pub use admission::{
     has_accord_conferred_role, has_accord_conferred_role_over_roster, is_canonical,
     is_canonical_effective, verify_signed_touch_claim, verify_touch_claim_admission,
     AccordThreshold, CanonicalWithdrawal, DimensionAdmissionPolicy, DimensionRejectionReason,
-    NamespaceConformanceReason, ReachabilityVerdict, ReservedPrefixRule, RoleWithdrawal,
-    ATTESTATION_LADDER_MECHANISMS, DEFAULT_MAX_TOUCH_SKEW, MINTED_NAMESPACE_FAMILIES,
+    NamespaceConformanceReason, ReservedPrefixRule, RoleWithdrawal, ATTESTATION_LADDER_MECHANISMS,
+    DEFAULT_MAX_TOUCH_SKEW, MINTED_NAMESPACE_FAMILIES,
 };
 pub use blackhole::{BlackholeRecord, BlackholeRules, RETICULUM_IDENTITY_HASH_LEN};
 pub use blobs::{
@@ -611,7 +580,6 @@ pub use blobs::{
     CHUNK_MANIFEST_VERSION_STREAM, DEFAULT_INLINE_BYTES_CAP,
 };
 pub use cohort::{Cohort, GroupRef, GroupVersion, RevokeSpec, RosterMember};
-pub use consent::consent_role_of;
 pub use crossing::{
     Audience, ContentRef, ContextualIntegrity, CrossingBasis, Custody, DataSubject, DeliveryMode,
     Lifecycle, MeshCrossing, MeshCrossingOutcome, Replicates, RevocationAuthority,
@@ -652,7 +620,7 @@ pub use replication::{
     DiskPressureMonitorHandle, DiskPressureSnapshot, EvictionCandidate, EvictionDecay,
     EvictionSweeper, FamilyPredicate, FreeBytesSource, MemoryTrustScoring, PressureAction,
     PressureTier, ReplicationConfig, StubFreeBytes, SweepReport, TrustScoring, TrustScoringError,
-    TrustTier, DEFAULT_SWEEP_BATCH, MIN_POLL_INTERVAL, MIN_SWEEP_INTERVAL,
+    TrustTier, MIN_POLL_INTERVAL,
 };
 // v24.3.0 (CIRISPersist#575) — re-exported at `federation::` because
 // `Error::RateLimited` carries it: a public error variant must not force every
@@ -680,7 +648,7 @@ pub use schema_resolver::{
 };
 pub use self_at_login::{
     delegates_to_envelope, owner_binding_delegates_to_envelope, SignedTransportDestination,
-    TransportDestination, TransportDestinationApplyOutcome, SELF_AT_LOGIN_DELEGATION_SCOPE,
+    TransportDestination, TransportDestinationApplyOutcome,
 };
 pub use shared_instance::{SharedInstanceLease, DEFAULT_STALE_AFTER};
 #[cfg(feature = "sqlite")]
@@ -690,9 +658,8 @@ pub use stream_sth::{
 };
 pub use tier_ingest::{verify_federation_tier_ingest, verify_row_hybrid_signature};
 pub use topology::{
-    build_delegation_graph, build_trust_topology, effective_delegation_depth, AuditChainEntry,
-    AuditChainProof, DelegationDepthOutcome, DelegationEdge, DelegationGraph, EdgeType,
-    FederationDirectoryFilter, TrustEdge, TrustNode, TrustTopology, WithdrawalEntry,
+    build_delegation_graph, effective_delegation_depth, AuditChainEntry, AuditChainProof,
+    DelegationDepthOutcome, DelegationEdge, DelegationGraph, EdgeType, WithdrawalEntry,
     DEFAULT_DELEGATION_DEPTH, MAX_DELEGATION_DEPTH,
 };
 pub use types::OccurrenceAssertion;

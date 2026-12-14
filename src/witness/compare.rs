@@ -111,30 +111,6 @@ pub fn accept_if_monotonic(last_accepted_epoch: Option<u64>, candidate_epoch: u6
     }
 }
 
-/// The JSON verdict shape the PyO3 projection returns (CIRISPersist#431):
-/// `"consistent"` | `"divergent"` |
-/// `{"equivocation": [{peer_id, epoch_id, claim_namespaces, root_a,
-/// root_b}, ...]}`. Roots are lowercase hex (the corpus column shape).
-#[must_use]
-pub fn verdict_json(action: &WitnessReconcileAction) -> serde_json::Value {
-    match action {
-        WitnessReconcileAction::NoAction => serde_json::json!("consistent"),
-        WitnessReconcileAction::TriggerQuorumMerge => serde_json::json!("divergent"),
-        WitnessReconcileAction::Equivocation(proofs) => serde_json::json!({
-            "equivocation": proofs
-                .iter()
-                .map(|p| serde_json::json!({
-                    "peer_id": p.peer_id,
-                    "epoch_id": p.epoch_id,
-                    "claim_namespaces": p.claim_namespaces,
-                    "root_a": super::types::encode_root_hex(&p.roots.0),
-                    "root_b": super::types::encode_root_hex(&p.roots.1),
-                }))
-                .collect::<Vec<_>>(),
-        }),
-    }
-}
-
 /// The N4 read-back record for one non-repudiable equivocation
 /// (CIRISPersist#431 item 4): the proof scalars, BOTH conflicting
 /// [`StoredWitness`] rows (retained, never reconciled), and the
