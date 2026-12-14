@@ -86,7 +86,7 @@ pub use trust_scoring::{
 /// `trust_threshold = 0.0` (admission gate is a no-op until an operator
 /// raises the bar); `storage_budget_bytes = u64::MAX` (sweeper is a
 /// no-op until a budget is set). Sovereign deployments override one or
-/// both via [`crate::Engine::with_replication_config`].
+/// both via `Engine::with_replication_config`.
 #[derive(Debug, Clone)]
 pub struct ReplicationConfig {
     /// Aggregate trust score below which the

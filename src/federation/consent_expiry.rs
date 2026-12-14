@@ -45,7 +45,7 @@
 //!
 //! It does not delete anything, does not touch the grant, and does not run on
 //! its own — a maintenance loop calls
-//! [`crate::Engine::run_consent_expiry_sweep`] (PyO3
+//! `Engine::run_consent_expiry_sweep` (PyO3
 //! `run_consent_expiry_sweep_json`), exactly like the deletion-window watch.
 
 use chrono::{DateTime, Utc};
@@ -63,7 +63,7 @@ pub const CONSENT_EXPIRY_SCAN_CAP: u32 = 10_000;
 /// Pages per pass; beyond this the report says `scan_truncated`.
 pub const MAX_SCAN_PAGES: usize = 128;
 
-/// Outcome of one [`run_consent_expiry_sweep`] pass. Counts are conditions
+/// Outcome of one `run_consent_expiry_sweep` pass. Counts are conditions
 /// observed; `emitted` is the only count that wrote a row.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsentExpirySweepReport {

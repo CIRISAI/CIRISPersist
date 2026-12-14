@@ -824,7 +824,7 @@ async fn key_record_load_bearing(
 //    predicate.
 // 2. **It terminates, and a cycle drops nothing.** The graph has cycles (A
 //    attests B, B attests A; a delegation chain that loops). Membership is a
-//    SET and [`is_load_bearing`] is a pure function of (object, corpus) — not
+//    SET and `is_load_bearing` is a pure function of (object, corpus) — not
 //    of the path taken to reach it — so expanding each object at most once
 //    loses no information. Re-encountering a visited object is counted, never
 //    an error, and never a dropped subtree.
@@ -897,7 +897,7 @@ impl ClosureCompleteness {
 }
 
 /// The transitive closure of load-bearing objects reachable from a set of
-/// roots — [`is_load_bearing`] lifted from one object to a graph.
+/// roots — `is_load_bearing` lifted from one object to a graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoadBearingClosure {
     /// Where the walk started.
@@ -1028,7 +1028,7 @@ impl AntiEntropy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MayRelease {
-    /// BOTH conjuncts proven. Constructible only via [`may_release_copy`], and
+    /// BOTH conjuncts proven. Constructible only via `may_release_copy`, and
     /// only when nothing depends on the object AND it verifiably lives
     /// elsewhere.
     Yes,

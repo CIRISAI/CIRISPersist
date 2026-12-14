@@ -132,7 +132,7 @@ src/derived/detection_row.rs	441	169	31	641
 src/derived/mod.rs	67	135	20	222
 src/derived/types.rs	133	214	15	362
 src/encrypted_kv.rs	1349	427	106	1882
-src/engine.rs	6009	3657	366	10032
+src/engine.rs	5133	3137	317	8587
 src/engine/chunk_doors.rs	134	128	20	282
 src/engine/claim_doors.rs	22	14	3	39
 src/engine/mls_doors.rs	153	107	16	276
@@ -365,7 +365,7 @@ src/ffi/executor_capsule.rs	201	308	36	545
 src/ffi/mod.rs	18	82	11	111
 src/ffi/native_host.rs	31	18	5	54
 src/ffi/outbound_queue_capsule.rs	332	377	25	734
-src/ffi/pyo3.rs	10842	5147	516	16505
+src/ffi/pyo3.rs	10789	5086	515	16390
 src/ffi/pyo3/capsule_names_1242_tests.rs	113	21	6	140
 src/ffi/pyo3/node_seat_view_tests.rs	135	23	13	171
 src/ffi/signer_capsule.rs	390	361	49	800
@@ -601,4 +601,4 @@ src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	42977	6203	1835	51015
-TOTAL	291394	122667	20772	434833
+TOTAL	290465	122086	20722	433273
