@@ -9,6 +9,15 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 62.11.0 was not released on its own: its changes are listed in this section.
 
+- **The non-node pipeline, witnessed on this side.** Server's recipe for a build
+  pipeline whose key no engine of the reading store holds, on both backends
+  (`tests/pipeline_non_node.rs`): its key record as `node` with no
+  `valid_until`; `owner_binding_draft` and `submit_owner_binding` answer
+  `Waiting(waits_on_node_voice)`; the pipeline's `further_voice` through
+  `submit_voice` answers `Seated`; a `pipeline_grant` of `infra:attest` for
+  one project voiced by two holders confers nothing until the owner's
+  `grant_acceptance_draft`, then reads in force by its row and by the key.
+  A witness only; no behaviour changes.
 - **`Engine::list_canonical_servers` answers from the serve seats in force.** It
   read every node key record with a `LIKE` scan (over 20 s on canonical-1, on
   postgres) and kept the seated ones; it now reads the seats of the genesis
