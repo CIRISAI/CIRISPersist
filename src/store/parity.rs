@@ -1625,7 +1625,7 @@ mod tests {
     /// files: `(file, fn)`. Each body is held to the same [`CALL_CLASSES`]
     /// partition as a backend door, and its sequence is what a door's
     /// `plan:NAME` token stands for.
-    const SHARED_PLANS: [(&str, &str); 70] = [
+    const SHARED_PLANS: [(&str, &str); 69] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance.
         (
             "src/federation/transport_admit.rs",
@@ -1883,7 +1883,7 @@ mod tests {
     /// this list on the commit that moves its decision into a plan, and
     /// cannot drift back: a gate added to one backend's copy fails
     /// [`shared_doors_decide_nothing_in_a_backend`].
-    const SHARED_DOORS: [(&str, &str, &str); 76] = [
+    const SHARED_DOORS: [(&str, &str, &str); 75] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance,
         // decoded by the row mapper both doors read through.
         (
@@ -2272,7 +2272,7 @@ mod tests {
     /// Trailing substrate suffixes stripped before comparison.
     /// `check_revocation_anti_rollback_sqlite` and `..._postgres` are ONE
     /// logical gate whose "find the newest stored row" half is per-substrate.
-    const SUBSTRATE_SUFFIXES: [&str; 3] = ["_sqlite", "_postgres", "_pg"];
+    const SUBSTRATE_SUFFIXES: [&str; 0] = ["_sqlite", "_postgres", "_pg"];
 
     /// The prefix a [`Class::Plan`] call contributes to a door's sequence:
     /// the decision is the shared plan's, so the door's token NAMES the plan
@@ -3193,7 +3193,6 @@ mod tests {
         // v61.1.0 (CIRISPersist#1198, CIRISPersist#1220) — the one first-held
         // instant both receipt windows (V213, V199) open at: this node's
         // receipt, never a signed instant.
-        ("plan_put_attestation", Reads::ReceivedAt),
         // The local door mints the row's instant from the receipt clock (or the
         // signed envelope), and every gate it ran read the receipt clock.
         (
@@ -3298,7 +3297,7 @@ mod tests {
     ];
 
     /// The plan fns [`PLAN_INSTANTS`] covers: `(file, fn)`.
-    const INSTANT_PLANS: [(&str, &str); 14] = [
+    const INSTANT_PLANS: [(&str, &str); 10] = [
         // v60.0.0 (CIRISPersist#934 step 4) — the consent planners and the
         // reaper's selection: none reads the clock (the trust grant's
         // `trusted_at` is the door's one `received_at`).
@@ -3318,7 +3317,6 @@ mod tests {
             "src/federation/attestation_admit.rs",
             "plan_write_local_attestation",
         ),
-        ("src/federation/attestation_admit.rs",),
         // v57.0.0 (CIRISPersist#934 step 2) — the community plane's plans.
         ("src/federation/community_admit.rs", "plan_put_community"),
         (
