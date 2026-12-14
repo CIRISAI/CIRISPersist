@@ -164,12 +164,6 @@ pub struct RetractionFold {
 }
 
 impl RetractionFold {
-    /// Is `attestation_id` retracted in the current folded state?
-    #[must_use]
-    pub fn is_retracted(&self, attestation_id: &str) -> bool {
-        self.retracted.contains_key(attestation_id)
-    }
-
     /// The composer that retracted `attestation_id`, if any.
     #[must_use]
     pub fn retracted_by(&self, attestation_id: &str) -> Option<&str> {
@@ -180,12 +174,6 @@ impl RetractionFold {
     #[must_use]
     pub fn is_composer(&self, attestation_id: &str) -> bool {
         self.composers.contains(attestation_id)
-    }
-
-    /// How many rows the fold retracts.
-    #[must_use]
-    pub fn retracted_count(&self) -> usize {
-        self.retracted.len()
     }
 }
 
@@ -240,60 +228,6 @@ impl RowShape {
     }
 }
 
-/// Classify a stored row against the v31 gates — both bindings AND the #647
-/// at-rest invariant.
-///
-/// Asks the REAL gates ([`super::admission::check_row_column_binding`] and
-/// [`super::admission::check_instant_binding`]) rather than probing for the
-/// envelope keys, so "conformant" here means exactly "admissible at a peer's
-/// put door" and cannot drift from it. `now` is threaded so the skew arm is
-/// deterministic in a witness.
-#[must_use]
-pub fn classify_shape(row: &Attestation, now: chrono::DateTime<chrono::Utc>) -> RowShape {
-    // v31.0.0 (CIRISPersist#650) — **EVALUATED AT THE ROW'S OWN INSTANT, NOT
-    // AT THE WALL CLOCK.**
-    //
-    // `check_instant_binding` has four arms, and only three are about SHAPE
-    // (the signed twins are present, they parse, they equal their columns, they
-    // are at substrate resolution). The fourth is a FRESHNESS bound: reject
-    // `asserted_at > now + max_skew`. Mapping that arm to `Legacy` made this
-    // routine read a CLOCK PROBLEM as a shape problem — and the disposition of
-    // a legacy peer row is `purge_unauthorable_legacy`.
-    //
-    // So on a node whose clock is an hour behind (a VM snapshot restore, a
-    // container booting before NTP), a correctly-sealed peer corpus classified
-    // as legacy and was DELETED, at boot, silently. Our own rows survived by
-    // accident: the reseal door re-checks skew against the real clock and
-    // errors out, which is recorded as a per-row error rather than a purge.
-    //
-    // Passing the row's own `asserted_at` as `now` makes the skew term
-    // identically zero, so what remains is exactly the binding. Freshness is a
-    // real property and is still enforced where it belongs — at the put doors,
-    // at promotion, and in `check_reseal_admission`, all against the true
-    // clock. It is not evidence about an envelope's shape.
-    if let Err(e) = super::admission::check_instant_binding(
-        row,
-        row.asserted_at,
-        super::admission::DEFAULT_MAX_TOUCH_SKEW,
-    ) {
-        return RowShape::Legacy { why: e.to_string() };
-    }
-    let _ = now;
-    if let Err(e) = super::admission::check_row_column_binding(row) {
-        return RowShape::Legacy { why: e.to_string() };
-    }
-    // v31.0.0 (CIRISPersist#647) — the at-rest form is part of "v31-shaped".
-    // A row whose stored column does not sha256 to its `original_content_hash`
-    // is one the substrate's own audit predicate rejects, so calling it
-    // conformant would let the idempotence arm skip a row that still needs
-    // work. It also makes the short-circuit in `run_v31_migration` honest: a
-    // corpus it calls finished is one every at-rest check passes.
-    if let Err(e) = super::canonical_at_rest::check_canonical_at_rest(&row.attestation_envelope) {
-        return RowShape::Legacy { why: e.to_string() };
-    }
-    RowShape::V31Conformant
-}
-
 /// Can THIS node produce valid v31 bytes for this row?
 ///
 /// The whole migration turns on this question, and it is NOT "is the row ours
@@ -330,26 +264,6 @@ impl Authorship {
     #[must_use]
     pub const fn can_reauthor(&self) -> bool {
         matches!(self, Self::UnsealedLocal | Self::OwnKey)
-    }
-}
-
-/// Resolve [`Authorship`] for `row` given this node's derived key id.
-///
-/// `self_key_id = None` (a node with no resolvable identity) makes every
-/// signed row [`Authorship::Foreign`], which is the fail-secure reading: a node
-/// that cannot say who it is must not claim authorship of anything.
-#[must_use]
-pub fn classify_authorship(row: &Attestation, self_key_id: Option<&str>) -> Authorship {
-    if row.tier == attestation_tier::LOCAL && row.scrub_signature_classical.is_empty() {
-        return Authorship::UnsealedLocal;
-    }
-    if let Some(me) = self_key_id {
-        if row.attesting_key_id == me {
-            return Authorship::OwnKey;
-        }
-    }
-    Authorship::Foreign {
-        attesting_key_id: row.attesting_key_id.clone(),
     }
 }
 
@@ -695,12 +609,6 @@ impl Disposition {
             Self::Purge(PurgeReason::UnauthorableLegacy { .. }) => "purge_unauthorable_legacy",
         }
     }
-
-    /// `true` for any purging arm.
-    #[must_use]
-    pub const fn is_purge(&self) -> bool {
-        matches!(self, Self::Purge(_))
-    }
 }
 
 /// **The decision, as ONE pure function.** Everything above it is evidence
@@ -881,118 +789,6 @@ pub fn classify(
 // ─────────────────────────────────────────────────────────────────────────
 // The re-seal door's gate stack — ONE definition, three backends.
 // ─────────────────────────────────────────────────────────────────────────
-
-/// The gate stack every backend's
-/// [`reseal_attestation_v31`](FederationDirectory::reseal_attestation_v31) runs
-/// before it mutates anything (verify-before-mutation, AV-9).
-///
-/// Written once and called three times rather than transcribed per backend:
-/// three copies of a gate stack is how the backends drift, and this crate has a
-/// recorded defect class for exactly that (#596 item 2 — three axes silently
-/// ignored by one backend).
-///
-/// Two halves, in this order:
-///
-/// 1. **IMMUTABILITY.** A re-seal changes the SEAL, never the row's meaning.
-///    Every field the #643 mirror binds, plus `tier`, must equal the stored
-///    row's. A "re-seal" that could move a row between tiers or cohort scopes
-///    would be a third placement door with none of the gates the other two run.
-/// 2. **THE v31 BINDINGS**, over the row as it will be stored — so a caller
-///    that hands over a row it forgot to stamp is REFUSED here rather than
-///    silently writing a row no peer will take. That is CIRISPersist#649's
-///    rule, applied to the door #650 adds.
-/// 3. **THE #647 AT-REST INVARIANT.** This is the fourth writer of
-///    `attestation_envelope`; the other three canonicalize on the way in. A row
-///    whose stored column does not `sha256sum` to its `original_content_hash`
-///    is one the substrate's own audit predicate rejects, so it is refused here
-///    rather than written.
-pub fn check_reseal_admission(
-    stored: &Attestation,
-    resealed: &Attestation,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<(), Error> {
-    let immutable = |what: &str, a: String, b: String| {
-        Error::InvalidArgument(format!(
-            "reseal of attestation {}: `{what}` {a} diverges from the stored {b} — a v31 re-seal \
-             changes the SEAL, never the row's meaning or its placement (CIRISPersist#650)",
-            stored.attestation_id,
-        ))
-    };
-    if resealed.attestation_id != stored.attestation_id {
-        return Err(immutable(
-            "attestation_id",
-            format!("{:?}", resealed.attestation_id),
-            format!("{:?}", stored.attestation_id),
-        ));
-    }
-    if resealed.attesting_key_id != stored.attesting_key_id {
-        return Err(immutable(
-            "attesting_key_id",
-            format!("{:?}", resealed.attesting_key_id),
-            format!("{:?}", stored.attesting_key_id),
-        ));
-    }
-    if resealed.attested_key_id != stored.attested_key_id {
-        return Err(immutable(
-            "attested_key_id",
-            format!("{:?}", resealed.attested_key_id),
-            format!("{:?}", stored.attested_key_id),
-        ));
-    }
-    if resealed.attestation_type != stored.attestation_type {
-        return Err(immutable(
-            "attestation_type",
-            format!("{:?}", resealed.attestation_type),
-            format!("{:?}", stored.attestation_type),
-        ));
-    }
-    if resealed.subject_key_ids != stored.subject_key_ids {
-        return Err(immutable(
-            "subject_key_ids",
-            format!("{:?}", resealed.subject_key_ids),
-            format!("{:?}", stored.subject_key_ids),
-        ));
-    }
-    if resealed.cohort_scope != stored.cohort_scope {
-        return Err(immutable(
-            "cohort_scope",
-            format!("{:?}", resealed.cohort_scope),
-            format!("{:?}", stored.cohort_scope),
-        ));
-    }
-    if resealed.tier != stored.tier {
-        return Err(immutable(
-            "tier",
-            format!("{:?}", resealed.tier),
-            format!("{:?}", stored.tier),
-        ));
-    }
-    if resealed.weight != stored.weight {
-        return Err(immutable(
-            "weight",
-            format!("{:?}", resealed.weight),
-            format!("{:?}", stored.weight),
-        ));
-    }
-    super::admission::check_instant_binding(
-        resealed,
-        now,
-        super::admission::DEFAULT_MAX_TOUCH_SKEW,
-    )?;
-    super::admission::check_row_column_binding(resealed)?;
-    // v31.0.0 (CIRISPersist#647) — THE AT-REST INVARIANT, at the door.
-    //
-    // #647's promise is that `sha256sum` over the stored `attestation_envelope`
-    // column equals `original_content_hash`, so the artifact is decipherable by
-    // hand. The three ingest doors keep it by canonicalizing on the way in;
-    // this door is a FOURTH writer of that column, so it has to ask. Gating
-    // rather than silently canonicalizing here is deliberate: the caller
-    // computed a hash and a signature over some bytes, and a door that quietly
-    // rewrote those bytes afterwards would recreate the #649 defect — the
-    // stored envelope and the signature covering it drifting apart.
-    super::canonical_at_rest::check_canonical_at_rest(&resealed.attestation_envelope)?;
-    Ok(())
-}
 
 // ─────────────────────────────────────────────────────────────────────────
 // Roots, signer, driver.

@@ -325,23 +325,6 @@ fn prepare_chunk_item(
     })
 }
 
-/// The adopt doors' claim (#846 §6.2, I50): the AUTHOR is the claimed owner,
-/// so the adopter can never append to the stream as its own (I41 carried
-/// across nodes); the provenance's community, bound or not (#977).
-fn adopt_claim(
-    author_key_id: &str,
-    binding: Option<&EpochBinding>,
-    community_key_id: Option<&str>,
-) -> StreamClaim {
-    StreamClaim {
-        community_key_id: community_key_id
-            .map(str::to_owned)
-            .or_else(|| binding.map(|b| b.community_key_id.clone())),
-        owner_key_id: Some(author_key_id.to_owned()),
-        stream_key: None,
-    }
-}
-
 /// The one answer of a batch of one.
 fn only(mut out: Vec<Result<[u8; 32], BlobError>>) -> Result<[u8; 32], BlobError> {
     out.pop().expect("a batch of one answers with one result")
@@ -844,19 +827,6 @@ fn plan_blob_body(
     let size = i64::try_from(body.size_bytes())
         .map_err(|_| BlobError::InvalidArgument("size_bytes exceeds i64".into()))?;
     Ok((body.storage_kind().to_owned(), inline, external, size))
-}
-
-/// AV-89 (v45.0.0, #871) — the claim's declared size is the length of the
-/// bytes this door stores.
-fn check_claim_size(declared: u64, stored: u64, what: &str) -> Result<(), BlobError> {
-    if declared == stored {
-        Ok(())
-    } else {
-        Err(BlobError::InvalidArgument(format!(
-            "holding claim declares size {declared} but the {what} bytes are {stored} \
-             (CC 5.3.2.5 / AV-89: a holder announces exactly what it holds)"
-        )))
-    }
 }
 
 /// v62.0.0 (E8-fix2) — an announce is of SEALED content a cascade already

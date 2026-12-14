@@ -138,7 +138,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v62.0.0 (PIN-fix2) — the dimension gate's input for a `withdraws` /
     // `recants`: the held target's dimension; a target not held HOLDS the
     // caller's row (`link_unheld`): a statement about the caller's input.
-    ("composer_gate_dimension", Class::Gate),
     // v62.0.0 (JSON-cut slices A and F) — the one shared earlier-form
     // refusal: it refuses the caller's object by its form, before any parse.
     ("refuse_earlier_form", Class::Gate),
@@ -186,7 +185,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("store_planned_supersede", Class::Plumbing),
     // v62.0.0 (kernel pass 2, K1) — the offered signed version encoded for a
     // held tip's row: an encode failure, no question about the caller.
-    ("signed_json", Class::Plumbing),
     // v61 (CIRISPersist#934, S4b) — the family doors.
     ("put_family_planned", Class::Plan),
     ("put_family_local_planned", Class::Plan),
@@ -233,7 +231,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("tombstone_floor", Class::Delegates),
     // A single-row body's refusals (over the cap, a hash that is not its address, a ChunkDag body), and the stored-size claim and seal-body checks.
     ("plan_blob_body", Class::Gate),
-    ("check_claim_size", Class::Gate),
     ("fits", Class::Gate),
     // The byte executors (storage only; compared across backends as the `BlobWriteStore` trait).
     ("store_planned_blob", Class::Plumbing),
@@ -284,22 +281,16 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("list_attestations_since_by_prefixes_planned", Class::Plan),
     ("list_owner_bindings_since_planned", Class::Plan),
     // Caller input: no prefix, an empty prefix, too many prefixes.
-    ("check_serve_prefixes", Class::Gate),
     // v61.1.0 (review D19) — caller input: a page size outside the serve
     // read's bound (10_000 for the family read, 500 for the owner feed).
-    ("check_serve_limit", Class::Gate),
     // The page cut: fails only when the executor dropped its LIMIT.
-    ("cut_serve_page", Class::Plumbing),
     // v61.1.0 (review D6) — the one-past cut the #1225 subject read and the
     // serve cut share: fails only when the executor dropped its LIMIT.
-    ("cut_one_past", Class::Plumbing),
     ("list_key_registration_history_planned", Class::Plan),
     ("list_derived_hex_planned", Class::Plan),
     // The erasure doors' shared planner (same-file helper of both plans): the attester gate and the erasure plan.
     ("plan_trace_erasure", Class::Delegates),
     // The paged reads' bound and cursor-version refusals (caller input).
-    ("check_page_limit", Class::Gate),
-    ("check_cursor_version", Class::Gate),
     // The fountain columns' width check: a u64 length that does not fit the stored i64 column, the substrate's terms (it was `try_from`, Plumbing, on postgres).
     ("plan_fountain_content", Class::Plumbing),
     // The executors (storage only; compared across backends as the `BackendStore` / `ReadPlanStore` traits): the SQL for a typed read or write the plan already decided.
@@ -355,13 +346,10 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("plan_key_replace", Class::Delegates),
     // Gates: the stored-column shapes (hex content hash, hybrid algorithm),
     // the consent-role token.
-    ("check_key_record_columns", Class::Gate),
     // v61 (CC 2.6.2) — a signed instant not `.sssZ` is refused.
     // v61 (CIRISPersist#1126) — a bare-`scores` partnership half is refused.
-    ("check_partnership_shape", Class::Gate),
     // v61 (CIRISPersist#1122) — an agent key's route is refused.
     ("check_route_key_not_agent", Class::Gate),
-    ("admit_consent_role", Class::Gate),
     // The replicated apply's classification and its first-sight PoP gate
     // are refusals; the verify-error mapping re-raises anything that is not
     // a verify refusal, unchanged (Plumbing).
@@ -418,8 +406,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("key_grant_pending_delete", Class::Plumbing),
     ("project_if_key_grant_row", Class::Plan),
     // Same-file helpers of those plans.
-    ("plan_set_consent_role", Class::Delegates),
-    ("plan_grant_trust", Class::Delegates),
     ("consent_peers_planned", Class::Delegates),
     ("plan_key_plane_holdings", Class::Delegates),
     // The #1105 family gate: a dimension outside the key plane is refused,
@@ -442,7 +428,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("store_planned_key_record", Class::Plumbing),
     ("sqlite_key_columns", Class::Plumbing),
     ("pg_key_columns", Class::Plumbing),
-    ("insert_held", Class::Plumbing),
     ("raced", Class::Plumbing),
     ("revocation_row", Class::Plumbing),
     ("apply_key_plane_row", Class::Delegates),
@@ -468,7 +453,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("pg_sync_occurrence_row", Class::Plumbing),
     ("pg_drop_key_record_rows", Class::Plumbing),
     ("index_plane_row", Class::Plumbing),
-    ("is_held_revocation", Class::Plumbing),
     ("sqlite_key_plane_present", Class::Plumbing),
     ("pg_key_plane_present", Class::Plumbing),
     ("sqlite_insert_plane_row", Class::Plumbing),
@@ -491,7 +475,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("pg_record_hard_case_in_tx", Class::Delegates),
     // An observation through the `record_hard_case` door (another door):
     // Delegates, so the door's plan is what the scan compares.
-    ("record_observation", Class::Delegates),
     // Storage: the local-row INSERT, the projection writers, row mapping, the
     // projection render, the scratch-table DDL. Plumbing: each fails only on
     // the substrate's own terms (SQL, serialization); every refusal is the
@@ -588,15 +571,12 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // plan, the occupied-id clause (a refusal: a Gate) and the executor.
     ("write_local_attestation_planned", Class::Plan),
     ("plan_write_local_attestation", Class::Delegates),
-    ("local_occupied_id_verdict", Class::Gate),
     ("store_planned_local_attestation", Class::Plumbing),
     // Door 4, the re-seal: the shared door, its plan, the executor, and the
     // shared re-ask the executor makes inside its write step (a Plan: the
     // shape gate on the row it holds).
     ("reseal_attestation_planned", Class::Plan),
-    ("plan_reseal_attestation", Class::Delegates),
     ("store_planned_reseal", Class::Plumbing),
-    ("sealed_over", Class::Plan),
     // Doors 5 and 6, the two purges: shared doors over one executor delete.
     ("purge_attestation_planned", Class::Plan),
     ("delete_attestation", Class::Plumbing),
@@ -629,15 +609,12 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // encoding or storage.
     ("sync_group_row_offered", Class::Plumbing),
     // The group-table arm of a projection rebuild: a lookup, no refusal.
-    ("of_projection", Class::Plumbing),
     // The row as inserted: the hash and the wire-index locator, derived.
-    ("community_insert", Class::Plumbing),
     // The `cfg(test)` rival write, reached through the executor trait; never
     // armed outside a test.
     // The replicated door's typed verdict: a refusal of the caller's record
     // (a #758 conflict, a degrading supersede) becomes the typed `Refused`
     // outcome a cursor records. It decides the door's answer: a Gate.
-    ("replicated_community_outcome", Class::Gate),
     // ...and the local plan's own gates, seen for the first time with it:
     // the local-tier eligibility rule, the caller-signed transit verify, the
     // signed-instant read (refuses a malformed instant) and the local stamp
@@ -759,7 +736,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("refuse_reserved_stream_id", Class::Gate),
     // v59.0.0 (sealed-transport floor) — refuses a peer's advertisement of a
     // retired framed kind.
-    ("refuse_retired_framed", Class::Gate),
     // v59.0.0 (CIRISPersist#1106) — refuses a seated serve node's unilateral
     // transit-pair rotation before a quorum re-bind.
     // v62.0.0 (wave GC4; CC rc21 item 12) — the same rule on THIS node's own
@@ -837,14 +813,12 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v45.0.0 (#871) — the media Source struct grammar gate: a malformed
     // descriptor is refused by member. (The holder claim's size gate retired
     // with `holds_bytes` in v55.0.0; the custody parse requires it.)
-    ("check_media_source", Class::Gate),
     // v62 (CC rc21, CC 3.1) — a key in a family name is its bare thumbprint
     // segment (`namespace::key_segment`).
     ("check_dimension_key_segments", Class::Gate),
     // v45.0.0 (#871, FSD §5) — the placement rule: a rendition whose
     // original THIS node holds must name the original's `cohort_scope`.
     // One name at the six write doors on every backend.
-    ("check_rendition_placement", Class::Gate),
     // v62.0.0 (wave P1c) — a row carrying an edition-2 statement is exactly
     // its projection, checked first in the shared plan (pure).
     ("check_carried_projection", Class::Gate),
@@ -873,7 +847,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // The tier vocabulary is a closed set, and an unknown tier is
     // signature-exempt.
     ("check_purge_admission", Class::Gate),
-    ("check_reseal_admission", Class::Gate),
     ("check_reseal_seal_admission", Class::Gate),
     ("check_reserved_prefix_admission", Class::Gate),
     // v61.1.0 (CIRISPersist#1174 item 3, as ruled) — the CC 3.4.3 substrate
@@ -887,11 +860,9 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // `attestation_id`. A Gate, not Plumbing: identical bytes are an
     // idempotent no-op and only a genuine disagreement refuses, which is a
     // policy question about the caller's input rather than a substrate one.
-    ("attestation_reput_verdict", Class::Gate),
     // v53.0.0 (CIRISPersist#975, CC 2.4) — the closed row-type slot: a fact
     // about the caller's row (its type, a carrier's shape), immediately after
     // the binding on all three backends.
-    ("admit_row_type", Class::Gate),
     // CIRISPersist#1098 F4/F5 (CC 2.6.1.1.1, rc12) — a fact about the caller's
     // envelope (an explicit-null member, `witnesses[]` out of set order).
     ("check_envelope_member_shapes", Class::Gate),
@@ -910,7 +881,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("check_delegation_term_admission", Class::Gate),
     // v60.0.0 (CIRISPersist#1036, #1062) — the licence payload, revision,
     // audience and the owner-binding affiliation gates.
-    ("check_licence_payload", Class::Gate),
     ("check_partner_record_revision", Class::Gate),
     ("check_licence_audience", Class::Gate),
     ("check_owner_binding_affiliation_admission", Class::Gate),
@@ -1140,7 +1110,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // as stale. v62.0.0 (kernel pass 2, K1): the proof must name the
     // version's own prior (the held head for a successor, another for a tip);
     // a proof contradicting its version is refused. Gate.
-    ("check_proof_names_versions_prior", Class::Gate),
     // v53.0.0 (CC 3.2 T6) — inside every backend's supersede transaction: a
     // version whose signed `prev_head_digest` is not the head this node holds
     // is refused. v62.0.0 (kernel pass 2, K1): held as a tip instead (CC
@@ -1187,7 +1156,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("ok_or_else", Class::Plumbing),
     ("optional", Class::Plumbing),
     ("parse_from_rfc3339", Class::Plumbing),
-    ("parse_stream_id", Class::Gate),
     ("parse_ts", Class::Plumbing),
     ("pg_envelope_text", Class::Delegates),
     ("pg_envelope_value", Class::Delegates),
@@ -1246,7 +1214,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("pg_row_to_stored_proposal", Class::Delegates),
     ("pg_upsert_wire_index", Class::Delegates),
     ("prepare", Class::Plumbing),
-    ("prepare_chunk_rows", Class::Plumbing),
     // v44.7.0 (#864) — the rebind store steps' shared pre-check: same pubkeys,
     // self-signed, claim byte-equal; refuses the write with `Conflict`.
     ("prepare_rebind", Class::Gate),
@@ -1397,14 +1364,12 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // `contains`, and can never be paged, because every first page asks
     // `content_hash > ''`.
     ("validate_content_hash", Class::Gate),
-    ("validate_envelope_against_schema", Class::Gate),
     ("validate_grant_admission", Class::Gate),
     ("validate_registration_pubkey", Class::Gate),
     // v38.0.0 (CIRISPersist#721) — validate_trust_grant is SHAPE validation
     // (malformed input), not authority: classifying it Gate was the parity
     // table reporting the trust doors as gated while they were open. The
     // authority gates are the two below.
-    ("validate_trust_grant", Class::Plumbing),
     ("check_trust_grant_authority", Class::Gate),
     ("verify_community_admission", Class::Gate),
     (
@@ -1427,7 +1392,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v62.0.0 (wave GC2) — the attestation door's same-file helper over the
     // cosign target gate (it declares the target as a fold read first).
     ("check_cosign_withdraws_target", Class::Delegates),
-    ("check_community_record_window", Class::Gate),
     ("hold_if_short", Class::Gate),
     ("read_group_object", Class::Plumbing),
     ("reload_record_hashed", Class::Plumbing),
@@ -1443,7 +1407,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("verify_family_membership_revocation_admission", Class::Gate),
     ("verify_federation_tier_ingest", Class::Gate),
     ("verify_for_admission", Class::Gate),
-    ("verify_revocation_admission", Class::Gate),
     ("verify_signed_identity_occurrence", Class::Gate),
     ("verify_signed_touch_claim", Class::Gate),
     ("verify_stream_sth_signature", Class::Gate),
@@ -1633,7 +1596,7 @@ mod tests {
     /// files: `(file, fn)`. Each body is held to the same [`CALL_CLASSES`]
     /// partition as a backend door, and its sequence is what a door's
     /// `plan:NAME` token stands for.
-    const SHARED_PLANS: [(&str, &str); 70] = [
+    const SHARED_PLANS: [(&str, &str); 69] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance.
         (
             "src/federation/transport_admit.rs",
@@ -1825,7 +1788,6 @@ mod tests {
             "src/federation/attestation_admit.rs",
             "reseal_attestation_planned",
         ),
-        ("src/federation/attestation_admit.rs", "sealed_over"),
         (
             "src/federation/attestation_admit.rs",
             "purge_attestation_planned",
@@ -1892,7 +1854,7 @@ mod tests {
     /// this list on the commit that moves its decision into a plan, and
     /// cannot drift back: a gate added to one backend's copy fails
     /// [`shared_doors_decide_nothing_in_a_backend`].
-    const SHARED_DOORS: [(&str, &str, &str); 76] = [
+    const SHARED_DOORS: [(&str, &str, &str); 75] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance,
         // decoded by the row mapper both doors read through.
         (
@@ -2231,7 +2193,6 @@ mod tests {
             "reseal_attestation_planned",
         ),
         // The executor's re-ask inside its write step.
-        ("AttestationStore", "store_planned_reseal", "sealed_over"),
         (
             "FederationDirectory",
             "purge_attestation_v31",
@@ -3203,11 +3164,6 @@ mod tests {
         // v61.1.0 (CIRISPersist#1198, CIRISPersist#1220) — the one first-held
         // instant both receipt windows (V213, V199) open at: this node's
         // receipt, never a signed instant.
-        (
-            "plan_put_attestation",
-            "first_held_instant",
-            Reads::ReceivedAt,
-        ),
         // The local door mints the row's instant from the receipt clock (or the
         // signed envelope), and every gate it ran read the receipt clock.
         (
@@ -3226,12 +3182,6 @@ mod tests {
             Reads::ReceivedAt,
         ),
         // The re-seal's shape gate read the receipt clock (its skew bound).
-        (
-            "plan_reseal_attestation",
-            "check_reseal_admission",
-            Reads::ReceivedAt,
-        ),
-        ("sealed_over", "check_reseal_admission", Reads::ReceivedAt),
         // v57.0.0 (CIRISPersist#988 items 2, 3) — a hard_case or detection row
         // judges no other row. Its signed instant is `fold_at` (the receipt
         // clock at a live door, the silo row's own instant on a rehome); the
@@ -3308,12 +3258,10 @@ mod tests {
     ];
 
     /// The plan fns [`PLAN_INSTANTS`] covers: `(file, fn)`.
-    const INSTANT_PLANS: [(&str, &str); 14] = [
+    const INSTANT_PLANS: [(&str, &str); 10] = [
         // v60.0.0 (CIRISPersist#934 step 4) — the consent planners and the
         // reaper's selection: none reads the clock (the trust grant's
         // `trusted_at` is the door's one `received_at`).
-        ("src/federation/consent_admit.rs", "plan_set_consent_role"),
-        ("src/federation/consent_admit.rs", "plan_grant_trust"),
         ("src/federation/sweep_plan.rs", "plan_expired"),
         // v60.0.0 (CIRISPersist#934 step 3) — the key-record write planners
         // that read an instant.
@@ -3330,11 +3278,6 @@ mod tests {
             "src/federation/attestation_admit.rs",
             "plan_write_local_attestation",
         ),
-        (
-            "src/federation/attestation_admit.rs",
-            "plan_reseal_attestation",
-        ),
-        ("src/federation/attestation_admit.rs", "sealed_over"),
         // v57.0.0 (CIRISPersist#934 step 2) — the community plane's plans.
         ("src/federation/community_admit.rs", "plan_put_community"),
         (

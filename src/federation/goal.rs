@@ -66,12 +66,8 @@ use super::{EmitAttestationInput, Error};
 pub const GOAL_DIMENSION_PREFIX: &str = "goal:";
 /// The registry family a goal leaf resolves to.
 pub const GOAL_FAMILY: &str = "goal:{scale}";
-/// The scale of a goal about its declarer alone (v59 `single_declarer`).
-pub const SCALE_SELF: &str = "self";
 /// The scale of a goal pursued by a named cohort.
 pub const SCALE_COHORT: &str = "cohort";
-/// The scale of a goal claimed for the whole federation.
-pub const SCALE_FEDERATION: &str = "federation";
 /// The envelope member carrying the goal statement.
 pub const GOAL_TEXT_MEMBER: &str = "goal_text";
 /// The envelope member carrying the cohort id (scale `cohort` only).
@@ -393,28 +389,6 @@ pub fn goal_members(envelope: &serde_json::Value) -> &serde_json::Value {
     }
 }
 
-/// Does `dimension` name the goal family (by stem)?
-#[must_use]
-pub fn is_goal_dimension(dimension: &str) -> bool {
-    dimension.starts_with(GOAL_DIMENSION_PREFIX)
-}
-
-/// The row's goal body, when it is a `scores` or `supersedes` row on the goal
-/// family carrying a well-formed one.
-#[must_use]
-pub fn goal_body_of(row: &Attestation) -> Option<GoalBody> {
-    if row.attestation_type != attestation_type::SCORES
-        && row.attestation_type != attestation_type::SUPERSEDES
-    {
-        return None;
-    }
-    let d = super::admission::envelope_dimension(&row.attestation_envelope)?;
-    if !is_goal_dimension(d) {
-        return None;
-    }
-    parse_goal_body(d, &row.attestation_envelope).ok()
-}
-
 // ─── the admission gate ─────────────────────────────────────────────
 
 // ─── the planners ───────────────────────────────────────────────────
@@ -598,28 +572,6 @@ pub struct GoalsFilter {
     pub include_retired: bool,
 }
 
-/// Canonicalize `goal_text` for byte-stable comparison (the
-/// `goal_text_canonical` column): trim, collapse ASCII whitespace runs.
-pub fn canonicalize_goal_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last_was_space = true;
-    for ch in text.chars() {
-        if ch.is_ascii_whitespace() {
-            if !last_was_space {
-                out.push(' ');
-                last_was_space = true;
-            }
-        } else {
-            out.push(ch);
-            last_was_space = false;
-        }
-    }
-    if out.ends_with(' ') {
-        out.pop();
-    }
-    out
-}
-
 // ─── the Engine doors ───────────────────────────────────────────────
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -741,114 +693,6 @@ mod tests {
             e[k] = v.clone();
         }
         (format!("goal:{scale}:v1"), e)
-    }
-
-    /// I1174 (unit) — the three v59 scopes are three scales of the open
-    /// vocabulary; `cohort` names its cohort and no other scale does; an
-    /// empty or non-vocabulary scale is refused.
-    #[test]
-    fn i1174_the_scales_admit_and_a_bad_scale_refuses() {
-        use crate::federation::malformed_row::GOAL_BODY;
-        for (scale, extra) in [
-            (SCALE_SELF, serde_json::json!({})),
-            (SCALE_FEDERATION, serde_json::json!({})),
-            (SCALE_COHORT, serde_json::json!({"cohort_id": "stewards"})),
-            ("community", serde_json::json!({})),
-        ] {
-            let (d, e) = env(scale, extra);
-            let body = parse_goal_body(&d, &e).unwrap_or_else(|x| panic!("{scale}: {x:?}"));
-            assert_eq!(body.scope.scale(), scale);
-        }
-        let (d, e) = env(SCALE_COHORT, serde_json::json!({"cohort_id": "stewards"}));
-        assert_eq!(
-            parse_goal_body(&d, &e).unwrap().scope.cohort_id(),
-            Some("stewards")
-        );
-        for (d, extra) in [
-            ("goal::v1", serde_json::json!({})),
-            ("goal:v1", serde_json::json!({})),
-            ("goal:Self:v1", serde_json::json!({})),
-            ("goal:self", serde_json::json!({})),
-            ("goal:cohort:v1", serde_json::json!({})),
-            ("goal:cohort:v1", serde_json::json!({"cohort_id": " "})),
-            ("goal:cohort:v1", serde_json::json!({"cohort_id": 7})),
-            ("goal:self:v1", serde_json::json!({"cohort_id": "stewards"})),
-        ] {
-            let (_, e) = env("self", extra.clone());
-            let (reason, _) = parse_goal_body(d, &e).expect_err(d);
-            assert_eq!(reason, GOAL_BODY, "{d} {extra}");
-        }
-        assert!(GoalScope::new("", None).is_err());
-        assert!(GoalScope::new("self", None).is_ok());
-    }
-
-    /// I1175 (unit) — M-1 is required and well-formed: missing, an unknown
-    /// dimension, an empty rationale, an unknown member, an empty
-    /// deliberation pointer each refuse with the M-1 token; the body's other
-    /// defects with the body token.
-    #[test]
-    fn i1175_m1_is_required_and_well_formed() {
-        use crate::federation::malformed_row::{GOAL_BODY, GOAL_META_ALIGNMENT};
-        let (d, ok) = env(SCALE_SELF, serde_json::json!({}));
-        parse_goal_body(&d, &ok).expect("a well-formed body");
-        let mut with_ref = ok.clone();
-        with_ref["meta_goal_alignment"]["deliberation_ref"] =
-            serde_json::json!({"artifact_type": "pdma", "artifact_id": "p-1"});
-        assert_eq!(
-            parse_goal_body(&d, &with_ref)
-                .unwrap()
-                .meta_goal_alignment
-                .deliberation_ref
-                .unwrap()
-                .artifact_id,
-            "p-1"
-        );
-        let mut missing = ok.clone();
-        missing
-            .as_object_mut()
-            .unwrap()
-            .remove("meta_goal_alignment");
-        let bad_align = [
-            serde_json::json!({"dimension": "greed", "rationale": "r"}),
-            serde_json::json!({"dimension": "justice", "rationale": "  "}),
-            serde_json::json!({"dimension": "justice"}),
-            serde_json::json!({"dimension": "justice", "rationale": "r", "extra": 1}),
-            serde_json::json!({"dimension": "justice", "rationale": "r",
-                "deliberation_ref": {"artifact_type": "", "artifact_id": "x"}}),
-            serde_json::json!({"dimension": "justice", "rationale": "r",
-                "deliberation_ref": {"artifact_type": "pdma", "artifact_id": " "}}),
-            serde_json::json!("plurality"),
-        ];
-        let mut cases = vec![missing];
-        for a in bad_align {
-            let mut e = ok.clone();
-            e["meta_goal_alignment"] = a;
-            cases.push(e);
-        }
-        for e in cases {
-            let (reason, detail) = parse_goal_body(&d, &e).expect_err("refused");
-            assert_eq!(reason, GOAL_META_ALIGNMENT, "{e}: {detail}");
-        }
-        for (k, v) in [
-            ("goal_text", serde_json::json!("   ")),
-            ("goal_text", serde_json::json!(5)),
-            ("score", serde_json::json!(1.5)),
-            ("score", serde_json::json!(-1.01)),
-            ("score", serde_json::json!("1")),
-        ] {
-            let mut e = ok.clone();
-            e[k] = v.clone();
-            assert_eq!(parse_goal_body(&d, &e).unwrap_err().0, GOAL_BODY, "{k}={v}");
-        }
-        let mut no_text = ok.clone();
-        no_text.as_object_mut().unwrap().remove("goal_text");
-        assert_eq!(parse_goal_body(&d, &no_text).unwrap_err().0, GOAL_BODY);
-        // The signed polarity: a negative stance is a declaration.
-        for s in [-1.0, -0.5, 0.0, 1.0] {
-            let mut e = ok.clone();
-            e["score"] = serde_json::json!(s);
-            assert_eq!(parse_goal_body(&d, &e).unwrap().score, s);
-        }
     }
 
     fn input() -> GoalInput {
@@ -988,16 +832,5 @@ mod tests {
         let mut bad = serde_json::to_value(&goal).unwrap();
         bad.as_object_mut().unwrap().remove("cohort_id");
         assert!(serde_json::from_value::<Goal>(bad).is_err());
-    }
-
-    #[test]
-    fn canonicalize_collapses_whitespace_and_trims() {
-        assert_eq!(canonicalize_goal_text("  hello   world  "), "hello world");
-        assert_eq!(canonicalize_goal_text(""), "");
-        assert_eq!(canonicalize_goal_text("only"), "only");
-        assert_eq!(
-            canonicalize_goal_text("multi\nline\t  text"),
-            "multi line text"
-        );
     }
 }

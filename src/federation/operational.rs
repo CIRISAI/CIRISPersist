@@ -201,21 +201,6 @@ impl PartnerRecord {
             (PARTNER_RECORD_SET_FIELDS[3], &self.geographic_restrictions),
         ]
     }
-
-    /// The producer's half of the set rule: sort each set by JCS string form
-    /// and drop repeats. A producer calls this before signing; the door
-    /// ([`check_partner_record_sets`]) refuses what it would have changed.
-    pub fn canonicalize_sets(&mut self) {
-        for v in [
-            &mut self.allowed_identity_templates,
-            &mut self.capabilities_denied,
-            &mut self.capabilities_granted,
-            &mut self.geographic_restrictions,
-        ] {
-            v.sort_by(|a, b| jcs_string_order(a, b));
-            v.dedup();
-        }
-    }
 }
 
 /// CC 2.6.1.1.1 rule 1: strings order by their UTF-16 code units, the order
@@ -255,61 +240,6 @@ pub fn check_partner_record_sets(rec: &PartnerRecord) -> Result<(), Error> {
         }
     }
     Ok(())
-}
-
-/// The typed licence payload a row carries, if it carries one: a `scores`
-/// row on a `licensure:` dimension with a [`PARTNER_RECORD_MEMBER`] member.
-/// `Ok(None)` for every other row.
-///
-/// # Errors
-/// [`Error::MalformedRow`] (`envelope_member_invalid`) when the member is
-/// present and does not parse as [`PartnerRecord`].
-pub fn partner_record_of(row: &super::Attestation) -> Result<Option<PartnerRecord>, Error> {
-    if row.attestation_type != super::types::attestation_type::SCORES {
-        return Ok(None);
-    }
-    let Some(dimension) = super::admission::envelope_dimension(&row.attestation_envelope) else {
-        return Ok(None);
-    };
-    if !dimension.starts_with(super::licensure::LICENSURE_DIMENSION_PREFIX) {
-        return Ok(None);
-    }
-    let Some(member) = row.attestation_envelope.get(PARTNER_RECORD_MEMBER) else {
-        return Ok(None);
-    };
-    serde_json::from_value::<PartnerRecord>(member.clone())
-        .map(Some)
-        .map_err(|e| {
-            Error::malformed_row(
-                "attestation",
-                super::malformed_row::ENVELOPE_MEMBER_INVALID,
-                format!(
-                    "{}: {PARTNER_RECORD_MEMBER} on {dimension:?} is not the typed licence \
-                     payload (CC 3.3.9): {e}",
-                    row.attestation_id
-                ),
-            )
-        })
-}
-
-/// v60.0.0 (CIRISPersist#1036 item 4) — **the licence payload's pure
-/// admission checks**: the payload parses ([`partner_record_of`]), its sets
-/// are sorted and unique ([`check_partner_record_sets`]), and the row's whole
-/// signed envelope carries no payment-processor identifier
-/// ([`reject_payment_processor_identifiers`]). A no-op for a row without the
-/// payload. Pure: the attestation door runs it in its pure tier, every
-/// backend alike. The `revision` anti-rollback reads held state and runs at
-/// the licensure door (`admission::check_partner_record_revision`).
-///
-/// # Errors
-/// [`Error::MalformedRow`], [`Error::SetSemanticsUnsorted`],
-/// [`Error::PaymentProcessorIdentifier`].
-pub fn check_licence_payload(row: &super::Attestation) -> Result<(), Error> {
-    let Some(rec) = partner_record_of(row)? else {
-        return Ok(());
-    };
-    check_partner_record_sets(&rec)?;
-    reject_payment_processor_identifiers(&row.attestation_envelope)
 }
 
 /// Test-support builders shared by the backend test modules (hybrid-signing

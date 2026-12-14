@@ -602,25 +602,24 @@ pub use admission::{
 pub use blackhole::{BlackholeRecord, BlackholeRules, RETICULUM_IDENTITY_HASH_LEN};
 pub use blobs::{
     AbandonFloorReport, BlobBody, BlobEpochBinding, BlobError, BlobHead, BlobProvenanceRow,
-    BlobRange, BlobStorage, ChunkKeyRef, ChunkManifest, ChunkRef, ChunkSlice, DekKeyState,
-    EpochBinding, EvictActorReport, EvictBlobReport, ExternalRef, GrantWrap, GroupDekRef,
-    ManifestChildRef, ManifestChildRow, ManifestRowSpec, MemberGrant, NestedManifest,
-    ParsedManifest, PutBlobScopedResult, RosterPartition, ScopeBlobSymbol, StorageFloor,
-    StreamChunkRef, StreamChunks, StreamClaim, StreamDekRecord, StreamHead, StreamKeySlot,
-    StreamKeyState, CHUNK_KEYS_STREAM_EPOCH, CHUNK_MANIFEST_VERSION, CHUNK_MANIFEST_VERSION_NESTED,
-    CHUNK_MANIFEST_VERSION_SEALED, CHUNK_MANIFEST_VERSION_STREAM, DEFAULT_INLINE_BYTES_CAP,
+    BlobRange, BlobStorage, ChunkKeyRef, ChunkManifest, ChunkRef, DekKeyState, EpochBinding,
+    EvictActorReport, ExternalRef, GrantWrap, GroupDekRef, ManifestChildRef, ManifestChildRow,
+    ManifestRowSpec, MemberGrant, NestedManifest, ParsedManifest, PutBlobScopedResult,
+    RosterPartition, ScopeBlobSymbol, StorageFloor, StreamChunkRef, StreamChunks, StreamClaim,
+    StreamDekRecord, StreamHead, StreamKeySlot, StreamKeyState, CHUNK_KEYS_STREAM_EPOCH,
+    CHUNK_MANIFEST_VERSION, CHUNK_MANIFEST_VERSION_NESTED, CHUNK_MANIFEST_VERSION_SEALED,
+    CHUNK_MANIFEST_VERSION_STREAM, DEFAULT_INLINE_BYTES_CAP,
 };
 pub use cohort::{Cohort, GroupRef, GroupVersion, RevokeSpec, RosterMember};
 pub use consent::consent_role_of;
 pub use crossing::{
     Audience, ContentRef, ContextualIntegrity, CrossingBasis, Custody, DataSubject, DeliveryMode,
-    EnterPlan, Lifecycle, MeshCrossing, MeshCrossingOutcome, Replicates, RevocationAuthority,
+    Lifecycle, MeshCrossing, MeshCrossingOutcome, Replicates, RevocationAuthority,
     TierPromotionCustody,
 };
 pub use freshness::{coalesce_touch_ts, TouchApplyOutcome};
 pub use goal::{
-    canonicalize_goal_text, DeliberationRef, Goal, GoalInput, GoalScope, GoalsFilter, M1Dimension,
-    MetaGoalAlignment,
+    DeliberationRef, Goal, GoalInput, GoalScope, GoalsFilter, M1Dimension, MetaGoalAlignment,
 };
 pub use hard_case::{
     check_admin_action_attribution, AdminActionRefusal, ConsentPromotionOverdueRow, ConsentState,
@@ -632,8 +631,8 @@ pub use holding_claim::{holding_claim_row, ClaimScope};
 // v28.3.0 (CIRISPersist#570 ask 1) — the mesh-config plane. Same export
 // discipline: downstream keys on the `as_str` tokens, which are append-only.
 pub use mesh_config::{
-    fold_mesh_config, record_mesh_config_row, FlowPolarity, MeshConfigBaseline, MeshConfigFold,
-    MeshConfigForm, MeshConfigKey, MeshConfigKeySpec, MeshConfigOutcome, MeshConfigRefusalReason,
+    record_mesh_config_row, FlowPolarity, MeshConfigBaseline, MeshConfigFold, MeshConfigForm,
+    MeshConfigKey, MeshConfigKeySpec, MeshConfigOutcome, MeshConfigRefusalReason,
     MeshConfigSetting, MeshConfigUnit, RootValue,
 };
 // v25.1.0 (CIRISPersist#570 ask 4) — the time-bounded de-admission fold.
@@ -664,13 +663,13 @@ pub use replication::admission::{PeerQuotaRefusal, PeerQuotaRefused};
 // #846 (BLOB_REPLICATION.md §4/§6) — the provenance a consumer declares to the
 // adopt doors and the breadth answer it reads; named here so a Rust consumer
 // does not have to path into `replication::hold`.
-pub use adopt_cascade::{AdoptChunkItem, AdoptDisposition, AdoptOutcome};
+pub use adopt_cascade::AdoptOutcome;
 pub use replication::hold::{is_proxy_content, BlobProvenance, HoldBreadth, HoldContext};
 // v25.1.0 (CIRISPersist#569) — same rationale as `PeerQuotaRefusal` above:
 // `Error::ConsentGateRefused` carries these, so a consumer must not have to
 // name a path into `admission` to match on the error it was handed.
 pub use admission::{ConsentGateRefused, ConsentGatedClaim, ConsentGatedFamily};
-pub use group_amendment::{CommunityDoor, ReplicatedCommunityOutcome, ReplicatedCommunityRefusal};
+pub use group_amendment::{ReplicatedCommunityOutcome, ReplicatedCommunityRefusal};
 pub use rooting::{
     provenance_chain, ProvenanceChain, ProvenanceLink, RootingRejection, MAX_PROVENANCE_DEPTH,
 };
@@ -680,21 +679,16 @@ pub use schema_resolver::{
     axis_from_dimension, AxisSchema, NoOpSchemaResolver, SchemaResolver, SchemaResolverError,
 };
 pub use self_at_login::{
-    delegates_to_agent_envelope, delegates_to_envelope, owner_binding_delegates_to_envelope,
-    partnership_accept_envelope, partnership_grant_envelope, SignedTransportDestination,
+    delegates_to_envelope, owner_binding_delegates_to_envelope, SignedTransportDestination,
     TransportDestination, TransportDestinationApplyOutcome, SELF_AT_LOGIN_DELEGATION_SCOPE,
 };
 pub use shared_instance::{SharedInstanceLease, DEFAULT_STALE_AFTER};
 #[cfg(feature = "sqlite")]
 pub use sqlite_open::FederationDirectorySqlite;
 pub use stream_sth::{
-    log_id_for_stream, parse_stream_id, recompute_and_assert_root, StreamChunkLeaf,
-    STREAM_LOG_ID_PREFIX,
+    log_id_for_stream, recompute_and_assert_root, StreamChunkLeaf, STREAM_LOG_ID_PREFIX,
 };
-pub(crate) use tier_ingest::community_reput_verdict;
-pub use tier_ingest::{
-    verify_federation_tier_ingest, verify_revocation_admission, verify_row_hybrid_signature,
-};
+pub use tier_ingest::{verify_federation_tier_ingest, verify_row_hybrid_signature};
 pub use topology::{
     build_delegation_graph, build_trust_topology, effective_delegation_depth, AuditChainEntry,
     AuditChainProof, DelegationDepthOutcome, DelegationEdge, DelegationGraph, EdgeType,

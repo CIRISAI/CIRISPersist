@@ -50,18 +50,11 @@
 //!
 //! `store::parity`'s `PLAN_INSTANTS` pins this table from the plan bodies.
 
-use super::group_amendment::OccupiedCommunity;
 use super::hard_case::HardCaseEvent;
 use super::types::{
     SignedCommunity, SignedCommunityMembershipRevocation, SignedCommunityMembershipWidening,
 };
 use super::{Error, FederationDirectory};
-
-/// A community record the plan admitted, before the occupied-id route ran.
-pub(crate) struct PlannedCommunity {
-    community: SignedCommunity,
-    occupied: OccupiedCommunity,
-}
 
 /// A community record to insert, exactly as the executor stores it.
 pub(crate) struct CommunityInsert {
@@ -130,12 +123,4 @@ pub(crate) trait CommunityStore:
         &self,
         planned: PlannedCommunityWidening,
     ) -> Result<(), Error>;
-}
-
-/// The row as inserted: its hash stamped. v61 (CIRISPersist#991): no
-/// framed wire-index locator; the record rides as its `group:roster:v1` row.
-fn community_insert(mut community: SignedCommunity) -> Result<CommunityInsert, Error> {
-    community.community.persist_row_hash =
-        super::types::compute_persist_row_hash(&community.community)?;
-    Ok(CommunityInsert { community })
 }

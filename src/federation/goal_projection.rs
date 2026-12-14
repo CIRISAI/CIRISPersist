@@ -33,12 +33,8 @@
 //! whole decision. The backends' executors only read the declaration and the
 //! rows naming each link, and write what [`fold_goal`] returns.
 
-use super::goal::{canonicalize_goal_text, goal_body_of, GoalBody};
+use super::goal::GoalBody;
 use super::types::{attestation_type, Attestation};
-
-/// The longest amendment chain the fold follows (a bound on the reads one
-/// refold makes; a chain past it projects the link reached).
-pub const MAX_GOAL_CHAIN: usize = 256;
 
 /// One `goals` row, as the fold writes it.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,12 +56,6 @@ pub struct GoalProjection {
 }
 
 impl GoalProjection {
-    /// `goal_text_canonical`.
-    #[must_use]
-    pub fn goal_text_canonical(&self) -> String {
-        canonicalize_goal_text(&self.body.goal_text)
-    }
-
     /// `meta_deliberation`, as the column stores it (JSON text).
     #[must_use]
     pub fn meta_deliberation(&self) -> Option<String> {
@@ -75,35 +65,4 @@ impl GoalProjection {
             .as_ref()
             .map(|d| serde_json::json!(d).to_string())
     }
-
-    /// The read type.
-    #[must_use]
-    pub fn to_goal(&self) -> super::goal::Goal {
-        super::goal::Goal {
-            goal_id: self.goal_id.clone(),
-            declared_by_key_id: self.declared_by_key_id.clone(),
-            declared_at: self.declared_at,
-            goal_text: self.body.goal_text.clone(),
-            scope: self.body.scope.clone(),
-            meta_goal_alignment: self.body.meta_goal_alignment.clone(),
-            score: self.body.score,
-            retired_at: self.retired_at,
-            attestation_id: self.attestation_id.clone(),
-        }
-    }
-}
-
-/// Is `row` a goal declaration (a `scores` row on the goal family with a
-/// well-formed body)?
-#[must_use]
-pub fn is_goal_declaration(row: &Attestation) -> bool {
-    row.attestation_type == attestation_type::SCORES && goal_body_of(row).is_some()
-}
-
-/// Is `c` an amendment of `decl`'s goal: its declarer's `supersedes`
-/// carrying a well-formed goal body?
-fn is_amendment_of(decl: &Attestation, c: &Attestation) -> bool {
-    c.attestation_type == attestation_type::SUPERSEDES
-        && c.attesting_key_id == decl.attesting_key_id
-        && goal_body_of(c).is_some()
 }

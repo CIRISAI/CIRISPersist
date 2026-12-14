@@ -24,6 +24,5 @@
 tests: test(/instant_form|trust_doors_refuse_the_unproven_721|happy_path_full_pipeline|i1494|revocation_binding|revocation_instants|subject_binding|bound_tests|i978|trust_grant|trust_revocation|i659|i1146|i1122|i1626|i1101|node_seat|partnership|1126|1156|storage_summary|scrub_signature/)
 
 src/federation/transport_routes.rs
-src/federation/self_at_login.rs check_partnership_shape partnership_envelope
 src/retention/mod.rs ts_column_for_sqlite
 src/retention/sqlite.rs table_usage_sqlite quote_ident

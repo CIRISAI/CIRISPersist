@@ -38,54 +38,6 @@ pub fn for_key_id_of(envelope: &serde_json::Value) -> Option<&str> {
         .or_else(|| envelope.get("payload")?.get(FOR_KEY_ID)?.as_str())
 }
 
-/// `{k} ∪ steward_bindings_of(k)`, sorted and deduped.
-///
-/// `k` itself is in the set on purpose, for two different reasons by role.
-/// An AGENT has agency and consents for itself within it — it accepts a
-/// partnership, it answers a shutdown request — so its own rows are its own
-/// consent, not a fallback. A NODE has no agency; its own rows are the legacy
-/// machine-authored grants that keep counting until superseded, the state
-/// every split-key home is in today. What neither may do is consent on a
-/// human's behalf or for another machine (`check_consent_for_key_admission`).
-/// A HUMAN key is the identity case (clause 1 of the steward fold), so a
-/// caller keyed on either axis gets one answer. An empty steward set is NOT
-/// widened to a human: a machine has no human standing behind it until one
-/// stands there.
-pub async fn consent_principals_of(
-    directory: &dyn FederationDirectory,
-    k: &str,
-) -> Result<Vec<String>, Error> {
-    let mut out = super::admission::steward_bindings_of(directory, k).await?;
-    out.push(k.to_owned());
-    out.sort();
-    out.dedup();
-    Ok(out)
-}
-
-/// **The combine rule** — one function, both doors, spelled once (I98).
-///
-/// Over the per-principal stances: any `Revoked` → `Revoked`; else any
-/// `Granted` → `Granted`; else any `Expired` → `Expired`; else
-/// `Unspecified`. A **reverse quorum on the stop** under the accord-ops
-/// invariant: any one human standing behind a machine can withdraw its
-/// consent for it, and no human's grant overrides another's revocation. A
-/// grant beside a silent principal still grants (silence is not refusal); a
-/// grant beside an expired one still grants (expiry is lapse, not
-/// withdrawal). Within one principal the fold's latest-wins and scope
-/// asymmetry are untouched — this composes stances, it does not derive them.
-#[must_use]
-pub fn combine_principal_stances(stances: &[ConsentState]) -> ConsentState {
-    if stances.contains(&ConsentState::Revoked) {
-        ConsentState::Revoked
-    } else if stances.contains(&ConsentState::Granted) {
-        ConsentState::Granted
-    } else if stances.contains(&ConsentState::Expired) {
-        ConsentState::Expired
-    } else {
-        ConsentState::Unspecified
-    }
-}
-
 /// `k`'s own stance (the existing fold, unchanged) and, for each steward `p`,
 /// the fold over `p`'s rows that name `k` — combined by
 /// [`combine_principal_stances`]. A steward's row naming another key, or
@@ -203,73 +155,9 @@ struct PrincipalFold {
     governing: Option<String>,
 }
 
-/// Combine per-principal stances: the state by [`combine_principal_stances`],
-/// `retain_until` the TIGHTEST window any principal signed, and the principal
-/// whose window that is (the subject wins a tie: it is folded first and
-/// `min_by_key` keeps the first minimum).
-fn combine_per_principal(
-    folded: &[PrincipalFold],
-) -> (super::consent::ScopedStance, Option<String>) {
-    let stances: Vec<ConsentState> = folded.iter().map(|f| f.stance.state).collect();
-    let governing = folded
-        .iter()
-        .filter_map(|f| f.stance.retain_until.map(|u| (&f.principal, u)))
-        .min_by_key(|(_, u)| *u);
-    (
-        super::consent::ScopedStance {
-            state: combine_principal_stances(&stances),
-            retain_until: governing.map(|(_, u)| u),
-        },
-        governing.map(|(p, _)| p.clone()),
-    )
-}
-
-/// v54.0.0 (CIRISPersist#1015) — what bounds how long `holder` may retain
-/// what it holds about `subject`: the `retain` stance by principals and the
-/// principal whose window governs.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct RetainBound {
-    /// The `retain` stance by principals; `retain_until` is the tightest live
-    /// window any principal signed for this machine.
-    pub stance: super::consent::ScopedStance,
-    /// The principal whose `retain:<window>` is `stance.retain_until`: the
-    /// subject itself, or a steward on a row naming the subject in
-    /// [`FOR_KEY_ID`]. `None` when no window bounds the retention.
-    pub governed_by: Option<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn i95_combine_rule_is_a_reverse_quorum_on_the_stop() {
-        use ConsentState::*;
-        assert_eq!(combine_principal_stances(&[]), Unspecified);
-        assert_eq!(combine_principal_stances(&[Unspecified]), Unspecified);
-        assert_eq!(combine_principal_stances(&[Granted]), Granted);
-        assert_eq!(
-            combine_principal_stances(&[Granted, Unspecified]),
-            Granted,
-            "silence is not refusal"
-        );
-        assert_eq!(
-            combine_principal_stances(&[Granted, Expired]),
-            Granted,
-            "expiry is lapse, not withdrawal"
-        );
-        assert_eq!(
-            combine_principal_stances(&[Granted, Revoked]),
-            Revoked,
-            "any one human can stop"
-        );
-        assert_eq!(
-            combine_principal_stances(&[Revoked, Granted, Granted]),
-            Revoked
-        );
-        assert_eq!(combine_principal_stances(&[Expired, Unspecified]), Expired);
-        assert_eq!(combine_principal_stances(&[Expired, Revoked]), Revoked);
-    }
 
     #[test]
     fn for_key_id_is_read_from_either_placement() {

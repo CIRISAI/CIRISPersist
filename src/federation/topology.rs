@@ -609,13 +609,6 @@ pub enum DelegateStanding {
     Expired,
 }
 
-impl DelegateStanding {
-    /// True iff the standing confers authority.
-    pub fn is_live(self) -> bool {
-        matches!(self, DelegateStanding::Live)
-    }
-}
-
 /// Has a `delegates_to` envelope's CC 3.4.12 adult-incapacity `valid_until`
 /// lapsed as of `now`?
 ///
@@ -777,52 +770,5 @@ mod tests {
         assert_eq!(envelope_field_str(&v, "missing"), None);
         let v2 = serde_json::json!({"scope": 42});
         assert_eq!(envelope_field_str(&v2, "scope"), None);
-    }
-
-    /// v6.7.1 (CIRISPersist#219) — the scope reader must accept BOTH a bare
-    /// string and an array of tokens; the self-at-login `delegates_to`
-    /// envelope emits an array, which the old string-only reader dropped to
-    /// empty (every self-at-login delegation edge came out scope-less).
-    #[test]
-    fn envelope_field_str_or_set_handles_string_and_array() {
-        // Bare string passes through unchanged.
-        let s = serde_json::json!({"scope": "consent_revocation"});
-        assert_eq!(
-            envelope_field_str_or_set(&s, "scope"),
-            Some("consent_revocation".into())
-        );
-        // Array is comma-joined (set-as-string), preserving order.
-        let a = serde_json::json!({"scope": ["act_on_behalf", "message_io"]});
-        assert_eq!(
-            envelope_field_str_or_set(&a, "scope"),
-            Some("act_on_behalf,message_io".into())
-        );
-        // The canonical #219 repro: the real self-at-login envelope.
-        let env = crate::federation::self_at_login::delegates_to_agent_envelope(
-            "agent-occ",
-            "pair-1",
-            &crate::federation::self_at_login::SELF_AT_LOGIN_DELEGATION_SCOPE,
-        );
-        let scope = envelope_field_str_or_set(&env, "scope").expect("array scope is read");
-        assert!(
-            !scope.is_empty(),
-            "#219: self-at-login scope must not be empty"
-        );
-        for tok in crate::federation::self_at_login::SELF_AT_LOGIN_DELEGATION_SCOPE {
-            assert!(
-                scope.split(',').any(|t| t == tok),
-                "scope set must contain {tok}"
-            );
-        }
-        // Absent / non-string-array → None, so the `dimension` fallback fires.
-        assert_eq!(envelope_field_str_or_set(&s, "missing"), None);
-        assert_eq!(
-            envelope_field_str_or_set(&serde_json::json!({"scope": []}), "scope"),
-            None
-        );
-        assert_eq!(
-            envelope_field_str_or_set(&serde_json::json!({"scope": [1, 2]}), "scope"),
-            None
-        );
     }
 }

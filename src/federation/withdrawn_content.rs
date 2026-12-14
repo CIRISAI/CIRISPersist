@@ -49,13 +49,6 @@ use super::{Error, FederationDirectory};
 /// recovery ceremony) does not.
 pub const DESCENDING_RULES: &[u8] = &[1, 2, 3, 4];
 
-/// Does a withdrawal admitted under `rule` make its target descend
-/// ([`DESCENDING_RULES`])?
-#[must_use]
-pub fn rule_descends(rule: u8) -> bool {
-    DESCENDING_RULES.contains(&rule)
-}
-
 /// [`DESCENDING_RULES`] as a SQL list (`1, 2, 3, 4`), for the delete
 /// doors' twin of the lift (`steward_purge::withdrawal_descent_sql`).
 #[must_use]
@@ -118,53 +111,6 @@ pub enum Descent {
         /// voices).
         statements_deleted: u64,
     },
-}
-
-/// The blob shas `row` binds: each sha its `evidence_refs` (either form) or
-/// a typed pointer member names, confirmed by the ONE binding predicate the
-/// bytes plane asks
-/// ([`envelope_binds_content`](super::admission::envelope_binds_content):
-/// a custody report binds nothing).
-fn bound_shas(row: &Attestation) -> Vec<[u8; 32]> {
-    let env = &row.attestation_envelope;
-    let mut candidates: Vec<String> = env
-        .get("evidence_refs")
-        .and_then(serde_json::Value::as_array)
-        .map(|refs| {
-            refs.iter()
-                .filter_map(super::admission::evidence_ref_hex)
-                .map(str::to_ascii_lowercase)
-                .collect()
-        })
-        .unwrap_or_default();
-    candidates.extend(super::blob_pointer::pointed_shas(env));
-    let mut out: Vec<[u8; 32]> = Vec::new();
-    for h in candidates {
-        let mut sha = [0u8; 32];
-        if hex::decode_to_slice(&h, &mut sha).is_ok()
-            && !out.contains(&sha)
-            && super::admission::envelope_binds_content(env, &h)
-        {
-            out.push(sha);
-        }
-    }
-    out
-}
-
-/// v62.0.0 (WD-fix1) — the row id of `statement` when it is a `withdraws` /
-/// `recants` row statement, read from its own protected header (the row type,
-/// `-70001`) and bytes. `None` for anything else. Nothing a peer states about
-/// the row is read.
-#[must_use]
-pub fn withdrawal_row_id_of_statement(statement: &[u8]) -> Option<String> {
-    let (protected, _) = super::edition2::liveness::statement_parts(statement)?;
-    let row_type = protected
-        .get_int(-70001)
-        .and_then(ciris_verify_core::cde::Value::as_text)?;
-    if !super::edition2::emit::carries_no_dimension(row_type) {
-        return None;
-    }
-    Some(super::edition2::names::RowId::of_statement(statement)?.hex())
 }
 
 /// v62.0.0 (WD-fix1) — **the sweep's in-memory cursor** over this node's
@@ -236,9 +182,6 @@ pub struct SweepTick {
     pub exhausted: bool,
 }
 
-/// The most withdrawals one tick reads.
-pub const MAX_SWEEP_PAGE: u32 = 1000;
-
 tokio::task_local! {
     /// v62.0.0 (WD-fix3 rev 2) — the bytes plane a door's caller supplies
     /// for the descent the door runs in its own admission
@@ -259,62 +202,6 @@ where
 }
 
 // ── the accountability trail's reach (Constitution 11-21, via the lead) ──
-
-/// v62.0.0 (WD-fix1) — **the admitted accountability record that NAMES
-/// `target`**, if any: descent must not be the way an author destroys what
-/// a report already cites. A held row whose family is on the one
-/// accountability list
-/// ([`ACCOUNTABILITY_RECORD_PREFIXES`](super::migration::ACCOUNTABILITY_RECORD_PREFIXES):
-/// `moderation:*` reports, `hard_case:*` (a `hard_case:legal_hold` among
-/// them), `slashing:*` verdicts, `revocation:*`) that names the target by
-/// any of the three ways a row names another:
-///
-/// - its `references_attestation_id` (a composer or filing naming the row);
-/// - its `attested_key_id` (what a hard case is against);
-/// - the target's bytes, through the bytes plane's own binding read (a
-///   report citing the content by `content_sha256` / `evidence_refs`).
-///
-/// Asked of THIS node's store: a peer holding the report keeps the row too.
-///
-/// # Errors
-/// Directory reads.
-pub async fn accountability_citation<F>(
-    dir: &F,
-    target: &Attestation,
-) -> Result<Option<String>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let cites = |r: &Attestation| {
-        r.attestation_id != target.attestation_id && sp::accountability_record_of(r).is_some()
-    };
-    for r in dir
-        .list_attestations_referencing(&target.attestation_id)
-        .await?
-    {
-        if cites(&r) {
-            return Ok(Some(r.attestation_id));
-        }
-    }
-    let mut pages = super::attestation_query::AttestationQuery::to(
-        &target.attestation_id,
-        super::attestation_query::FOLD_PAGE,
-    )
-    .pages();
-    while let Some(page) = pages.next(dir).await? {
-        if let Some(r) = page.iter().find(|r| cites(r)) {
-            return Ok(Some(r.attestation_id.clone()));
-        }
-    }
-    for sha in bound_shas(target) {
-        for r in dir.attestations_binding_content(&hex::encode(sha)).await? {
-            if cites(&r) {
-                return Ok(Some(r.attestation_id));
-            }
-        }
-    }
-    Ok(None)
-}
 
 // ── the one switch: does the content descend on THIS node ──────────────
 
@@ -341,35 +228,6 @@ pub fn shape_of(row: &Attestation) -> Option<FamilyShape> {
     let st = super::edition2::emit::carried_statement(row)?;
     let (family, _) = super::edition2::emit::family_of_statement(&st)?;
     shape_of_family_id(&family)
-}
-
-/// v62.0.0 (WD-fix1; FS-step1) — **the ONE family → descends decision**
-/// (beside [`rule_descends`]), read from the family table's
-/// `descends_on_withdrawal` (CC 6.1.5): a claim descends as its row
-/// (`row`), content as its words and the bytes it bound (`bytes_and_words`,
-/// when no live row still binds them); structure (consent, door,
-/// consent+door) and a shapeless family are kept and read retracted
-/// (`nothing`), since acts taken under them are judged as of their own
-/// instant against them. A family the table does not name does not descend.
-///
-/// The mixed case (a structural row carrying free words, `body.note`) keeps
-/// the structure whole: persist's producer blinds no member, so no held
-/// statement can drop its words and still verify (see the .md).
-#[must_use]
-pub fn family_descends(family_id: &str) -> bool {
-    use crate::federation::namespace::family_table::{table, WithdrawalDescent};
-    table()
-        .by_family_id(family_id)
-        .is_some_and(|r| r.descends_on_withdrawal != WithdrawalDescent::Nothing)
-}
-
-/// [`family_descends`] for a held row (its edition-2 statement's family);
-/// `false` for a row carrying no statement.
-#[must_use]
-pub fn row_descends(row: &Attestation) -> bool {
-    super::edition2::emit::carried_statement(row)
-        .and_then(|st| super::edition2::emit::family_of_statement(&st))
-        .is_some_and(|(family, _)| family_descends(&family))
 }
 
 /// v62.0.0 (WD-fix1) — this node's relation to a withdrawn row.

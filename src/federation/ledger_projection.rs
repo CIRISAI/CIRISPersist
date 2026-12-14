@@ -149,15 +149,6 @@ impl LedgerProjection {
     }
 }
 
-/// v62.0.0 (P1-fix7, P1-fix8) — is the EXACT decimal `n` (its source text,
-/// under `arbitrary_precision`) within `[0, 1]`? Read through the one
-/// body-number reader ([`Decimal::of_number`]). A value it cannot state
-/// exactly is not in range.
-#[must_use]
-pub fn decimal_in_unit(n: &serde_json::Number) -> bool {
-    Decimal::of_number(n).is_some_and(|d| d.in_unit())
-}
-
 /// `(domain, language, subject?)` of a ledger dimension, or `None` for a
 /// dimension that is not a ledger leaf: `credits:{domain}:{language}:{subject}:v1`
 /// or `expertise:{domain}:{language}:v1` (CC 3.1.7's trailing version

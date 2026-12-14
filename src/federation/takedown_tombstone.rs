@@ -50,14 +50,6 @@ pub fn notice_dimension(basis: &str) -> String {
     format!("{NOTICE_DIMENSION_PREFIX}{basis}:v1")
 }
 
-/// The `{basis}` of a `takedown_notice:{basis}:v1` dimension, or `None`.
-#[must_use]
-pub fn notice_basis_of_dimension(dimension: &str) -> Option<&str> {
-    let rest = dimension.strip_prefix(NOTICE_DIMENSION_PREFIX)?;
-    let basis = rest.strip_suffix(":v1")?;
-    (!basis.is_empty() && !basis.contains(':')).then_some(basis)
-}
-
 /// The age-gate basis: an age-assurance gate, not a removal.
 pub const AGE_GATE_BASIS: &str = "avmsd_age_inappropriate";
 
@@ -97,27 +89,4 @@ pub fn basis_disposition(legal_basis: &str) -> Option<TakedownDisposition> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// I1170 (unit) — the notice dimension's `{basis}` is one non-empty
-    /// segment between the stem and `:v1`.
-    #[test]
-    fn i1170_the_notice_dimension_names_one_basis() {
-        assert_eq!(
-            notice_basis_of_dimension("takedown_notice:dmca512:v1"),
-            Some("dmca512")
-        );
-        for d in [
-            "takedown_notice::v1",
-            "takedown_notice:a:b:v1",
-            "takedown_notice:dmca512",
-            "takedown_notice:dmca512:v2",
-            "moderation:dmca512:v1",
-        ] {
-            assert_eq!(notice_basis_of_dimension(d), None, "{d}");
-        }
-        assert_eq!(
-            notice_dimension("ncmec_csam"),
-            "takedown_notice:ncmec_csam:v1"
-        );
-    }
 }

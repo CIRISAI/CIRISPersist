@@ -547,31 +547,6 @@ pub fn validate_grant_admission(envelope: &serde_json::Value) -> Result<(), Stri
     parse_grant_payload(envelope).map(|_| ())
 }
 
-/// Read `envelope["payload"]["attestation_prefixes"]` as the JCS-sorted
-/// array of namespace-prefix strings a `consent:replication:v1` grant
-/// authorizes for promotion (e.g. `["trace:"]`). A trailing colon is
-/// significant — `covers` matches by plain `str::starts_with`, so
-/// `"trace"` (no colon) would ALSO match `"trace_summary:v1"`, which
-/// `"trace:"` correctly excludes.
-///
-/// v21.3.0 (CIRISPersist#510 P1) — a thin wrapper over
-/// [`parse_grant_payload`] (ONE parser): on a successful strict parse,
-/// returns the parsed `attestation_prefixes`; on ANY parse failure
-/// (missing `grants`, an empty-string prefix, an unrecognized field —
-/// the closed grammar's fail-closed reject), returns the empty vec. This
-/// preserves the #509 floor's own fail-closed doctrine — "every
-/// malformed shape resolves to this grant covers nothing" — just now at
-/// WHOLE-GRANT granularity (the #510 posture) instead of per-entry
-/// leniency (the #509 floor's original posture). `Engine::
-/// promote_consented_backlog` no longer calls this function at all (it
-/// parses through `parse_grant_payload` directly for the full policy);
-/// this wrapper remains for API stability and its own unit tests.
-pub fn grant_attestation_prefixes(envelope: &serde_json::Value) -> Vec<String> {
-    parse_grant_payload(envelope)
-        .map(|policy| policy.attestation_prefixes)
-        .unwrap_or_default()
-}
-
 /// True iff the grant covers `dimension`: the dimension resolves under the CC
 /// 3.1.7 R3 grammar WITHOUT a refusal, and one of `prefixes` is a
 /// `str::starts_with` prefix of it.
@@ -623,50 +598,6 @@ pub fn strip_field(envelope: &mut serde_json::Value, path: &str) {
     ) {
         *envelope = result;
     }
-}
-
-/// Map a covering grant's `restrictions` to the transform-carrying ops the
-/// promotion pipeline executes (CIRISPersist#519 item 2a-ii — the
-/// application half: `Engine::promote_attestation_with_transforms`
-/// generalizes promotion from a bespoke strip-only loop to a full
-/// [`crate::federation::transform::TransformPipeline`], built EXCLUSIVELY
-/// through this function).
-///
-/// v21.7.0 chose the MINIMAL variant of this cut: [`RestrictionOp`] grows
-/// no new variants (still exactly `StripField` + `RecipientCapability` —
-/// the wire grammar and [`CONSENT_GRAMMAR_HASH`] are UNCHANGED). Instead,
-/// the one restriction that already carries a promotion-time transform
-/// (`StripField`) is routed through the transform algebra by name rather
-/// than by a bespoke loop:
-///
-/// - [`RestrictionOp::StripField`] maps 1:1, order-preserving, to
-///   [`crate::federation::transform::TransformOp::StripField`] — the ONLY
-///   place a `strip_field` restriction becomes a pipeline stage (single-
-///   sourced, mirroring [`strip_field`]'s own "one strip implementation"
-///   discipline one level up: one implementation, one place it is turned
-///   into an op).
-/// - [`RestrictionOp::RecipientCapability`] carries no promotion-time
-///   transform (serve-layer enforcement, a P3 follow-up) and is skipped —
-///   the returned `Vec` may be shorter than `restrictions`.
-///
-/// An empty or all-`RecipientCapability` `restrictions` slice yields an
-/// empty pipeline, whose [`crate::federation::transform::TransformPipeline::apply_all`]
-/// is the identity — callers use emptiness as the "no transform needed,
-/// take the byte-identical fast path" signal (see
-/// `Engine::promote_consented_backlog`).
-#[must_use]
-pub fn to_transform_ops(
-    restrictions: &[RestrictionOp],
-) -> Vec<crate::federation::transform::TransformOp> {
-    restrictions
-        .iter()
-        .filter_map(|r| match r {
-            RestrictionOp::StripField { path } => {
-                Some(crate::federation::transform::TransformOp::StripField { path: path.clone() })
-            }
-            RestrictionOp::RecipientCapability { .. } => None,
-        })
-        .collect()
 }
 
 // ───────────────────────── #510 P1: manifest + pinned hash ──────────
@@ -808,90 +739,6 @@ mod tests {
     #[test]
     fn grant_dimension_is_the_consent_peer_set_dimension() {
         assert_eq!(GRANT_DIMENSION, consent_peer_set::DIMENSION);
-    }
-
-    #[test]
-    fn happy_path_extracts_prefixes() {
-        let envelope = serde_json::json!({
-            "dimension": GRANT_DIMENSION,
-            "payload": {
-                "grants": "replication",
-                "attestation_prefixes": ["trace:", "capacity:sustained_coherence:v1"],
-            },
-        });
-        assert_eq!(
-            grant_attestation_prefixes(&envelope),
-            vec![
-                "trace:".to_string(),
-                "capacity:sustained_coherence:v1".to_string()
-            ]
-        );
-    }
-
-    #[test]
-    fn missing_payload_yields_empty() {
-        let envelope = serde_json::json!({"dimension": GRANT_DIMENSION});
-        assert!(grant_attestation_prefixes(&envelope).is_empty());
-    }
-
-    #[test]
-    fn non_array_attestation_prefixes_yields_empty() {
-        let envelope = serde_json::json!({"payload": {"attestation_prefixes": "trace:"}});
-        assert!(grant_attestation_prefixes(&envelope).is_empty());
-
-        let envelope_missing_payload_object = serde_json::json!({"payload": "not-an-object"});
-        assert!(grant_attestation_prefixes(&envelope_missing_payload_object).is_empty());
-    }
-
-    /// v21.3.0 (CIRISPersist#510 P1) — SUPERSEDES the #509 floor's
-    /// `non_string_entries_are_skipped_not_fatal`: the floor's raw reader
-    /// skipped non-string array entries and kept the rest; the closed
-    /// #510 grammar types `attestation_prefixes` as `Vec<String>` (via
-    /// `parse_grant_payload`), so a non-string entry is now a STRUCTURAL
-    /// parse failure that rejects the WHOLE grant (fail-closed at
-    /// whole-grant granularity, same outcome — zero prefixes — reached a
-    /// different way). This envelope also omits the now-required
-    /// `grants` token, which alone would reject it.
-    #[test]
-    fn non_string_entries_reject_whole_grant_510() {
-        let envelope = serde_json::json!({
-            "payload": {"attestation_prefixes": ["trace:", 42, null, {"x": 1}, "capacity:"]},
-        });
-        assert!(
-            grant_attestation_prefixes(&envelope).is_empty(),
-            "a non-string attestation_prefixes entry rejects the whole grant (#510), \
-             yielding zero prefixes rather than the #509 floor's skip-only-that-entry list"
-        );
-        assert!(parse_grant_payload(&envelope).is_err());
-    }
-
-    /// v21.3.0 (CIRISPersist#510 P1) — SUPERSEDES the #509 floor's
-    /// `empty_string_prefix_is_skipped_never_a_total_grant`: an
-    /// empty-string prefix now rejects the WHOLE grant (semantic
-    /// validation in `parse_grant_payload`) rather than being filtered
-    /// out while the rest of the array survives. Still fail-closed —
-    /// `grant_attestation_prefixes` still yields `[]`, never "covers
-    /// everything" — just at whole-grant granularity.
-    #[test]
-    fn empty_string_prefix_rejects_whole_grant_510() {
-        let envelope = serde_json::json!({
-            "payload": {
-                "grants": "replication",
-                "attestation_prefixes": ["", "trace:"],
-            },
-        });
-        assert!(
-            grant_attestation_prefixes(&envelope).is_empty(),
-            "an empty-string prefix rejects the whole grant (#510), not just that one entry"
-        );
-
-        // An all-empty-string array still covers nothing (fail-closed).
-        let all_empty = serde_json::json!({
-            "payload": {"grants": "replication", "attestation_prefixes": [""]},
-        });
-        let prefixes = grant_attestation_prefixes(&all_empty);
-        assert!(prefixes.is_empty());
-        assert!(!covers(&prefixes, "trace:complete:v1"));
     }
 
     #[test]
@@ -1220,65 +1067,4 @@ mod tests {
     // ── v21.7.0 (CIRISPersist#519 item 2a-ii, promotion application) —
     //    to_transform_ops: the single-sourced RestrictionOp → TransformOp
     //    mapping (minimal variant: no new RestrictionOp variants).
-
-    #[test]
-    fn to_transform_ops_maps_strip_field_1_to_1() {
-        use crate::federation::transform::TransformOp;
-
-        let restrictions = vec![RestrictionOp::StripField {
-            path: "/trace/prompt".to_string(),
-        }];
-        assert_eq!(
-            to_transform_ops(&restrictions),
-            vec![TransformOp::StripField {
-                path: "/trace/prompt".to_string(),
-            }]
-        );
-    }
-
-    #[test]
-    fn to_transform_ops_skips_recipient_capability() {
-        let restrictions = vec![RestrictionOp::RecipientCapability {
-            capability: "moderator".to_string(),
-        }];
-        assert!(
-            to_transform_ops(&restrictions).is_empty(),
-            "recipient_capability carries no promotion-time transform"
-        );
-    }
-
-    #[test]
-    fn to_transform_ops_preserves_order_and_filters_mixed_restrictions() {
-        use crate::federation::transform::TransformOp;
-
-        let restrictions = vec![
-            RestrictionOp::StripField {
-                path: "/a".to_string(),
-            },
-            RestrictionOp::RecipientCapability {
-                capability: "moderator".to_string(),
-            },
-            RestrictionOp::StripField {
-                path: "/b".to_string(),
-            },
-        ];
-        assert_eq!(
-            to_transform_ops(&restrictions),
-            vec![
-                TransformOp::StripField {
-                    path: "/a".to_string()
-                },
-                TransformOp::StripField {
-                    path: "/b".to_string()
-                },
-            ],
-            "recipient_capability is filtered out; the two strip_field ops keep their \
-             relative order"
-        );
-    }
-
-    #[test]
-    fn to_transform_ops_empty_input_yields_empty_pipeline() {
-        assert!(to_transform_ops(&[]).is_empty());
-    }
 }

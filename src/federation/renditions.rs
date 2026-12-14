@@ -52,17 +52,6 @@ pub struct Rendition {
     pub cohort_scope: String,
 }
 
-/// v45.0.0 (#871, FSD §4) — one holder's `here` claim with the byte length
-/// the holder SIGNED. The puller's budget for a `ContentFetch`. v55.0.0
-/// (CIRISPersist#989) — the claim is the one holding claim, `custody:ack:v1`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HolderClaim {
-    /// The holder (`attesting_key_id` of the claim).
-    pub key_id: String,
-    /// The byte length the claim declares (`envelope.size`).
-    pub size: u64,
-}
-
 /// The closed rendition roles (FSD §5). A struct `name` that is exactly one
 /// of these IS that role; anything else, including no name, is `other`.
 pub const ROLES: [&str; 4] = ["thumbnail", "poster", "transcode", "caption_track"];
@@ -182,72 +171,6 @@ pub trait HeldBlobScope {
     fn own_holder_key_id(&self) -> Option<String> {
         None
     }
-}
-
-/// The `derived_from` digest a row's struct names, when it names one.
-/// Reads only that member: a row reaching the placement check has already
-/// passed `check_media_source`, so the spelling is 64 hex by then.
-#[must_use]
-pub fn derived_from_of(envelope: &serde_json::Value) -> Option<&str> {
-    envelope
-        .get("media")?
-        .as_object()?
-        .get("derived_from")?
-        .as_str()
-}
-
-/// **The placement rule, pure.** CC 3.3.13: a rendition inherits the
-/// original's `cohort_scope` and audience and is placed in the same
-/// crossing. Given the scope a row names and the scope this node holds the
-/// original under, refuse a mismatch by the member that made the row a
-/// rendition (`derived_from`), naming both scopes.
-pub fn check_placement_against(row_scope: &str, original_scope: &str) -> Result<(), Error> {
-    if row_scope == original_scope {
-        return Ok(());
-    }
-    Err(super::media_source::MediaSourceError {
-        member: "derived_from".to_owned(),
-        reason: format!(
-            "this node holds the original at cohort_scope `{original_scope}`; a rendition is \
-             placed in the same crossing as its original (CC 3.3.13, FSD/MEDIA_SOURCE.md §5), \
-             not `{row_scope}`"
-        ),
-    }
-    .into())
-}
-
-/// **The placement gate at the six attestation write doors** (three ingest
-/// doors, three local writers; FSD §5–§6). A row whose struct names a
-/// `derived_from` this node holds is refused unless it names the original's
-/// own `cohort_scope`. A row with no `derived_from`, or whose original this
-/// node does not hold, passes: the rule is then the node's, not persist's.
-///
-/// AV-76 TIER 4 — it reads the blob store, so it runs after the crypto and
-/// beside the other state-reading gates, never ahead of them.
-pub async fn check_rendition_placement<B: HeldBlobScope + ?Sized>(
-    backend: &B,
-    envelope: &serde_json::Value,
-    cohort_scope: &str,
-) -> Result<(), Error> {
-    let Some(derived_from) = derived_from_of(envelope) else {
-        return Ok(());
-    };
-    let sha = decode_sha256_hex(derived_from)?;
-    // v62.0.0 (wave GC3; CC 2.7.3) — the original's placement is ANOTHER
-    // row's (the held blob's cohort): declared for the fold under the
-    // original's digest, and a mismatch HOLDS the rendition inside a fold
-    // attempt (`rendition_placement_mismatch`). The digest's spelling above
-    // is the row's own bytes and stays a refusal.
-    super::edition2::fold::reads(super::edition2::fold::Dep::key(derived_from));
-    let Some(held) = backend.held_blob_cohort_scope(&sha).await? else {
-        return Ok(());
-    };
-    check_placement_against(cohort_scope, &held).map_err(|e| {
-        super::edition2::fold::hold(
-            super::edition2::fold::reason::RENDITION_PLACEMENT_MISMATCH,
-            e,
-        )
-    })
 }
 
 #[cfg(test)]

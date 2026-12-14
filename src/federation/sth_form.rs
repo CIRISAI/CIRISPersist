@@ -219,12 +219,6 @@ pub fn count_valid_witnesses(sth: &SignedTreeHead, trusted: &[PinnedWitness]) ->
     counted.len()
 }
 
-/// Whether `quorum` distinct trusted witnesses validly cosigned `sth`.
-#[must_use]
-pub fn witness_quorum_met(sth: &SignedTreeHead, trusted: &[PinnedWitness], quorum: usize) -> bool {
-    count_valid_witnesses(sth, trusted) >= quorum
-}
-
 /// Why a head's JSON was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum SthJsonError {
@@ -240,29 +234,6 @@ fn carries_an_object_signature(value: &serde_json::Value) -> bool {
     value
         .get("signature")
         .is_some_and(serde_json::Value::is_object)
-}
-
-/// Parse a [`SignedTreeHead`] from JSON. A head carrying its signature (or a
-/// witness's) as the v22 `HybridSignature` OBJECT is the earlier form and is
-/// refused by name rather than as a serde type error.
-///
-/// # Errors
-/// [`SthJsonError`].
-pub fn sth_from_json(value: serde_json::Value) -> Result<SignedTreeHead, SthJsonError> {
-    let earlier = carries_an_object_signature(&value)
-        || value
-            .get("witness_signatures")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|ws| ws.iter().any(carries_an_object_signature));
-    if earlier {
-        return Err(SthJsonError::Form(SthFormRefusal::EarlierForm));
-    }
-    let sth: SignedTreeHead = serde_json::from_value(value).map_err(SthJsonError::Json)?;
-    classify(&sth.signature)?;
-    for ws in &sth.witness_signatures {
-        classify(&ws.signature)?;
-    }
-    Ok(sth)
 }
 
 /// Parse a stored witness list. A pre-v62 row (each signature the

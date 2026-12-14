@@ -106,25 +106,14 @@ pub const DIMENSION_PENDING: &str = "cosign:pending:v1";
 pub const DIMENSION_SIGNATURE: &str = "cosign:signature:v1";
 /// The envelope member a pending row carries its object under.
 pub const PENDING_MEMBER: &str = "cosign_pending";
-/// The envelope member a signature row carries its object under.
-pub const SIGNATURE_MEMBER: &str = "cosign_signature";
 /// The quorum key's id domain.
 pub const PENDING_ID_DOMAIN: &[u8] = b"ciris-persist/cosign-pending/v1";
-/// A signature row's id domain.
-pub const SIGNATURE_ID_DOMAIN: &[u8] = b"ciris-persist/cosign-signature/v1";
 /// The window's floor and the class default (CC 4.5.13 `standing_72h`).
 pub const WINDOW_FLOOR_SECS: i64 = 259_200;
 /// The community record's `policy_blob` member that sets its window.
 pub const POLICY_BLOB_WINDOW: &str = "cosign_window_secs";
 /// The governance reason a window under the floor is refused with.
 pub const WINDOW_BELOW_FLOOR: &str = "cosign_window_below_floor";
-/// The refusal token of a re-offer of a settled hold.
-pub const COSIGN_PENDING_SETTLED: &str = "cosign_pending_settled";
-/// The refusal token of a pending row this node would BEGIN to hold whose
-/// event was signed more than one hold window before this node's receipt
-/// (CC 3.3.4, rc18): stateless, beside [`COSIGN_PENDING_SETTLED`], so no node
-/// holds a change later than two windows after its signed instant.
-pub const COSIGN_PENDING_TOO_OLD: &str = "cosign_pending_too_old";
 /// The refusal token of a second open pending event by one proposer.
 pub const COSIGN_OPEN_PENDING_EXISTS: &str = "cosign_open_pending_exists";
 /// The refusal token of a `withdraws` naming a signature row.
@@ -161,20 +150,6 @@ pub struct CosignReceipt {
     pub outcome: Option<String>,
 }
 
-/// What the attestation executor writes beside a pending row, in its
-/// transaction.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReceiptSeed {
-    /// `family` / `community`.
-    pub(crate) group_kind: &'static str,
-    /// The group.
-    pub(crate) group_key_id: String,
-    /// The primary signer.
-    pub(crate) proposer_key_id: String,
-    /// The first-held instant.
-    pub(crate) received_at: DateTime<Utc>,
-}
-
 const PENDING_FAMILY: MintedFamily = MintedFamily {
     dimension: DIMENSION_PENDING,
     member: PENDING_MEMBER,
@@ -182,25 +157,10 @@ const PENDING_FAMILY: MintedFamily = MintedFamily {
     id_domain: PENDING_ID_DOMAIN,
 };
 
-const SIGNATURE_FAMILY: MintedFamily = MintedFamily {
-    dimension: DIMENSION_SIGNATURE,
-    member: SIGNATURE_MEMBER,
-    score: 1,
-    id_domain: SIGNATURE_ID_DOMAIN,
-};
-
 /// The members of a cosign row's object.
 pub mod field {
-    /// The assembled row's family dimension (`membership:widening:v1`, …).
-    pub const EVENT_FAMILY: &str = "event_family";
-    /// `family` / `community`.
-    pub const GROUP_KIND: &str = "group_kind";
     /// The event with no signature in it.
     pub const EVENT: &str = "event";
-    /// A signature row's quorum key.
-    pub const QUORUM_KEY: &str = "quorum_key";
-    /// A signature row's signer.
-    pub const SIGNER_KEY_ID: &str = "signer_key_id";
 }
 
 /// The signed object's signature members, removed to name the act.
@@ -250,22 +210,6 @@ pub fn quorum_key_of(signed: &GroupSigned) -> Result<String, Error> {
     super::key_plane::minted_attestation_id(PENDING_ID_DOMAIN, &unsigned_event(signed)?)
 }
 
-/// A signature row's id: `sha256("ciris-persist/cosign-signature/v1" ‖
-/// quorum key ‖ signer)`, first 16 bytes as a UUID. One signer, one row: a
-/// second (randomised) signature from the same signer is the same row.
-#[must_use]
-pub fn signature_row_id(quorum_key: &str, signer_key_id: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(SIGNATURE_ID_DOMAIN);
-    h.update(quorum_key.as_bytes());
-    h.update(signer_key_id.as_bytes());
-    let digest = h.finalize();
-    let mut b = [0u8; 16];
-    b.copy_from_slice(&digest[..16]);
-    uuid::Uuid::from_bytes(b).to_string()
-}
-
 fn malformed(row: &Attestation, what: &str) -> Error {
     Error::malformed_row(
         "cosign",
@@ -275,57 +219,6 @@ fn malformed(row: &Attestation, what: &str) -> Error {
             row.attestation_id
         ),
     )
-}
-
-fn hybrid_of(
-    by: &str,
-    classical: &str,
-    pqc: Option<&str>,
-    at: DateTime<Utc>,
-) -> Result<PlaneSignature, Error> {
-    let Some(pqc) = pqc else {
-        return Err(Error::SignatureInvalid(format!(
-            "cosign: {by}'s signature is Ed25519-only — a cosign row's signature is hybrid (CC 2.4)"
-        )));
-    };
-    Ok(PlaneSignature {
-        scrub_key_id: by.to_owned(),
-        classical: classical.to_owned(),
-        pqc: Some(pqc.to_owned()),
-        scrub_timestamp: at,
-        pqc_completed_at: Some(at),
-    })
-}
-
-fn object_of(signed: &GroupSigned) -> Result<serde_json::Map<String, serde_json::Value>, Error> {
-    let mut o = serde_json::Map::new();
-    o.insert(
-        field::EVENT_FAMILY.to_owned(),
-        signed.family().dimension().into(),
-    );
-    o.insert(field::GROUP_KIND.to_owned(), signed.kind().as_str().into());
-    o.insert(field::EVENT.to_owned(), unsigned_event(signed)?);
-    Ok(o)
-}
-
-fn subject_of(signed: &GroupSigned) -> Result<&str, Error> {
-    signed
-        .member_key_id()
-        .ok_or_else(|| Error::InvalidArgument("cosign: a group record is not held".into()))
-}
-
-fn primary_signature(signed: &GroupSigned) -> (String, Option<String>) {
-    let v = signed.object().unwrap_or_default();
-    let classical = v
-        .get("scrub_signature_classical")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let pqc = v
-        .get("scrub_signature_pqc")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    (classical, pqc)
 }
 
 /// Which cosign row, by its signed dimension.
@@ -350,66 +243,15 @@ pub fn cosign_row_kind(row: &Attestation) -> Option<CosignRow> {
     }
 }
 
-/// Is `row` a cosign row?
-#[must_use]
-pub fn is_cosign_row(row: &Attestation) -> bool {
-    cosign_row_kind(row).is_some()
-}
-
-/// A cosign row read back: the event (for a pending row, carrying the
-/// primary's signature from the row's scrub; for a signature row, with no
-/// signature at all) and, for a signature row, the cosignature.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CosignRowRead {
-    /// Which row.
-    pub kind: CosignRow,
-    /// The event.
-    pub event: GroupSigned,
-    /// The quorum key.
-    pub quorum_key: String,
-    /// A signature row's cosignature.
-    pub cosignature: Option<RosterCosignature>,
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 //  Membership at the event's instant
 // ─────────────────────────────────────────────────────────────────────────
-
-fn settled_refusal(quorum_key: &str, outcome: &str) -> Error {
-    Error::InvalidArgument(format!(
-        "{COSIGN_PENDING_SETTLED}: the hold {quorum_key} was settled `{outcome}` on this node — a \
-         settled hold is not held again (CIRISPersist#1252)"
-    ))
-}
-
-/// What the attestation door does with a cosign row ahead of its generic plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CosignAdmit {
-    /// This node holds the row's id already (a re-offer, or the same signer's
-    /// other randomised signature): nothing is written.
-    Held,
-    /// The row passes the hold's gates; the generic plan stores it.
-    Store,
-}
 
 // ─────────────────────────────────────────────────────────────────────────
 //  The hold, at the typed doors
 // ─────────────────────────────────────────────────────────────────────────
 
-tokio::task_local! {
-    /// Set while [`execute_for`] offers a merged event through its typed
-    /// door: the door neither holds it again nor reads a fresh receipt, and a
-    /// window gate that bounds the local door on receipt reads the hold's
-    /// first-held instant instead of the clock.
-    static EXECUTING: DateTime<Utc>;
-}
-
-/// The first-held instant of the hold the current task executes, if it is
-/// executing one (`open:self_admit`'s removal window is evaluated against it).
-#[must_use]
-pub(crate) fn executing_received_at() -> Option<DateTime<Utc>> {
-    EXECUTING.try_with(|t| *t).ok()
-}
+tokio::task_local! {}
 
 /// The window of a group's holds, in seconds (CC 3.3.4, 4.5.13).
 ///
@@ -460,29 +302,6 @@ pub fn check_window_value(v: &serde_json::Value) -> Result<i64, Error> {
     }
 }
 
-/// The community-record door's half of the window policy: a record whose
-/// `policy_blob` sets `cosign_window_secs` under the floor is refused.
-///
-/// # Errors
-///
-/// [`check_window_value`]'s refusal.
-pub fn check_community_record_window(row: &super::types::Community) -> Result<(), Error> {
-    if let Some(v) = row
-        .policy_blob
-        .as_ref()
-        .and_then(|b| b.get(POLICY_BLOB_WINDOW))
-    {
-        check_window_value(v)?;
-    }
-    Ok(())
-}
-
-/// A door's later check refused under a short verdict: the short event keeps
-/// the shortfall refusal it met first before the split (`e` otherwise).
-pub(crate) fn keep_shortfall(short: &mut Option<Error>, e: Error) -> Error {
-    short.take().unwrap_or(e)
-}
-
 /// The door's step after its plan: with no shortfall, the event goes on to
 /// the write (`Ok(signed)`); with one, the shortfall refusal unchanged (the
 /// edition-2 door reads it, `edition2::group::note_short`). v62.0.0
@@ -524,18 +343,6 @@ where
 //  The executor
 // ─────────────────────────────────────────────────────────────────────────
 
-/// Does this node hold the act `event` names as its assembled row?
-async fn assembled_held<D>(dir: &D, event: &GroupSigned) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    match dir.read_group_plane_object(&event.link()).await {
-        Ok(Some((held, _))) => same_act(&held, event),
-        Ok(None) => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
 /// Do `a` and `b` name the same act (the same event with no signature, every
 /// instant at the substrate's microsecond resolution)?
 ///
@@ -549,34 +356,6 @@ pub fn same_act(a: &GroupSigned, b: &GroupSigned) -> Result<bool, Error> {
         Ok(v)
     };
     Ok(a.family() == b.family() && at_substrate(a)? == at_substrate(b)?)
-}
-
-/// v61.3.0 (CIRISPersist#1252) — **does this node hold `offered`'s act under
-/// another row?** The projection row the event lands in holds the same act
-/// (the same event with no signature) and points at a row other than
-/// `offered_row`: the held row's `attestation_id`. `None` otherwise (nothing
-/// held, a different act under the same key, or the very row offered).
-///
-/// # Errors
-///
-/// The read's.
-pub(crate) async fn held_equivalent<D>(
-    dir: &D,
-    offered: &GroupSigned,
-    offered_row: &Attestation,
-) -> Result<Option<String>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let held = match dir.read_group_plane_object(&offered.link()).await {
-        Ok(Some((held, Some(id)))) => (held, id),
-        Ok(_) => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    if held.1 == offered_row.attestation_id || !same_act(&held.0, offered)? {
-        return Ok(None);
-    }
-    Ok(Some(held.1))
 }
 
 /// What [`execute_for`] did with one hold.
@@ -806,15 +585,6 @@ where
         }
     }
     Ok(out)
-}
-
-/// v62.0.0 (slice E2a; CC 3.1.3 `cosign:{state}`, CC 2.6.1.9) — **the
-/// edition-2 name of a counted act**: the event's row id, the same for every
-/// voice (signatures are outside it, CC 2.6.1.3). The pending hold of an
-/// edition-2 event is named by this, never by a quorum key.
-#[must_use]
-pub fn event_row_id(event: &super::edition2::door::AdmittedRow) -> super::edition2::names::RowId {
-    event.row_id
 }
 
 /// v62.0.0 (slice E2a; CC 3.1.3, CC 4.5.13) — **the fold of a held edition-2
