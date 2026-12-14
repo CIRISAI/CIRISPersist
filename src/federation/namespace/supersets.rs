@@ -79,67 +79,6 @@ const SUPERSETS_JSON: &str = include_str!("namespace_supersets.json");
 /// when re-vendoring a new walk.
 pub const VENDORED_MANIFEST_VERSION: &str = "0.3.0";
 
-/// The constitution revision the walk was grounded in (`_meta.sources.constitution_rev`).
-pub const VENDORED_CONSTITUTION_REV: &str = "d192341";
-
-/// The `namespace_registry.json` `source_sha256` the supersets walk was seeded
-/// from. **This is a statement of fact about the walk, not a target** — it says
-/// which registry cut the 0.3.0 walk actually saw (CC 1.0-rc2, 95 families) and
-/// must never be edited to match a newer registry the walk never read.
-pub const VENDORED_SEED_REGISTRY_SHA256: &str =
-    "ade64edccce493e99f2617d236b1dffd6b99e2dfae91a9a4c012c9f4dfd6c64b";
-
-/// **The declared lag** (CIRISPersist#590). Until the #590 re-vendor the
-/// supersets seed and [`super::registry::VENDORED_SOURCE_SHA256`] were asserted
-/// EQUAL. They no longer are, and the honest reason is asymmetric cadence: CC
-/// regenerates `namespace_registry.json` and persist re-vendors it, while the
-/// 0.3.0 supersets walk is a hand-produced research artifact with no generator
-/// to re-run against rc3.
-///
-/// Blocking the CC 3.1.7 R2 re-vendor on re-running that walk would have been
-/// the wrong trade — the registry re-vendor is what closes R2's split truth, and
-/// the walk's *content* is not invalidated by the registry advancing; only its
-/// seed pin is stale. So the divergence is DECLARED rather than reconciled
-/// away, and [`tests::vendored_supersets_manifest_is_pinned`] now asserts the
-/// substantive property instead of the proxy.
-///
-/// Re-vendoring the walk against rc3 rides #519 (the manifest-as-Registry-of-
-/// Record program), not this cut.
-pub const SEED_LAGS_REGISTRY_TRACKED_BY: &str = "CIRISPersist#519 (supersets walk re-vendor)";
-
-/// Families the 0.3.0 walk's `registry_coverage_gap` reported as live-but-
-/// rowless that the CURRENT registry **still** does not register.
-///
-/// Seven of the nine landed in CC 1.0-rc3 (`consent:` / `trace:` /
-/// `trace_summary:` / `trust:` / `ownership:` / `config:` /
-/// `capacity_assurance:`) — the addendum's central ask, granted. Two did not,
-/// for different and non-accidental reasons:
-///
-/// - **`trace_manifest:`** — a persist-internal envelope shape, not a scored
-///   dimension family; the walk swept it in with its `trace:` siblings.
-/// - **`scores:`** — not a family at all. `scores` is an `attestation_type`
-///   (CC 2.1), the wire-shape token every dimension-carrying row uses; a
-///   registry row for it would be a category error.
-///
-/// A family REMOVED from this list is a family that acquired a row — good, and
-/// the gate makes deleting the line mandatory rather than optional.
-pub const STILL_UNREGISTERED_COVERAGE_GAP: &[&str] = &["trace_manifest:*", "scores:*"];
-
-/// The placement fields the vendored manifest (v0.3.0) records as `UNASSIGNED`.
-/// Pinned so a REGRESSION (a NEW unassigned field) fails the completeness gate,
-/// while the declared gap stays visible-not-silent.
-///
-/// NOTE (v21.9.0, #519 c1): `deletion_window` was hoisted to a typed
-/// `EnvelopeCore` field AND given a persist-owned lifecycle processor
-/// ([`crate::federation::deletion_window`]) — so it is no longer a real gap in
-/// CODE. It stays listed here only because the vendored manifest's
-/// `field_processor_matrix` still records the row as `UNASSIGNED`; the row
-/// graduates to persist-owned at the next manifest RE-VENDOR (tracked #520,
-/// bundled with the CC#43 re-vendor). Removing it from this list before the
-/// re-vendor would fail `unassigned_fields_match_the_known_tracked_gap_set`
-/// (the manifest and the const would disagree).
-pub const KNOWN_UNASSIGNED_FIELDS: &[&str] = &["deletion_window"];
-
 #[derive(Debug, Deserialize)]
 struct Meta {
     manifest_version: String,
@@ -198,50 +137,6 @@ pub struct FieldProcessorRow {
     /// with a rationale" the fusion gate demands — CIRISPersist#532 gate 1).
     #[serde(default)]
     pub asymmetry_note: String,
-}
-
-impl FieldProcessorRow {
-    /// True iff `persist` is among this field's owning components.
-    pub fn persist_owns(&self) -> bool {
-        self.owner_component.split('/').any(|c| c == "persist")
-    }
-    /// True iff this row has no processor assigned anywhere.
-    pub fn is_unassigned(&self) -> bool {
-        self.owner_component == "UNASSIGNED" || self.processor == "UNASSIGNED"
-    }
-    /// v21.13.0 (CIRISPersist#532) — the distinct LIVE processors touching this
-    /// field. Un-de-dupes [`Self::processors_all`] (the raw list carries repo-
-    /// prefixed and annotated variants of the same symbol), drops `proposed:` /
-    /// `NOT LANDED` design notes and `UNASSIGNED`, normalizes a leading
-    /// `CIRISPersist/` path prefix, and returns the distinct set. `>1` here is
-    /// the multi-processor signal the pre-#532 `processors_all` accessor hid by
-    /// collapsing to the single primary [`Self::processor`].
-    pub fn distinct_real_processors(&self) -> Vec<String> {
-        let mut all: Vec<String> = if self.processors_all.is_empty() {
-            vec![self.processor.clone()]
-        } else {
-            self.processors_all.clone()
-        };
-        all.retain(|p| {
-            let p = p.trim();
-            !p.is_empty()
-                && p != "UNASSIGNED"
-                && !p.starts_with("proposed:")
-                && !p.contains("NOT LANDED")
-        });
-        let mut norm: Vec<String> = all
-            .iter()
-            .map(|p| {
-                p.trim()
-                    .strip_prefix("CIRISPersist/")
-                    .unwrap_or(p.trim())
-                    .to_string()
-            })
-            .collect();
-        norm.sort();
-        norm.dedup();
-        norm
-    }
 }
 
 /// v21.6.0 (CIRISPersist#519 item 2a-iii) — the manifest's
@@ -318,42 +213,10 @@ pub fn constitution_rev() -> &'static str {
     &parsed().meta.sources.constitution_rev
 }
 
-/// The free-text provenance of the `namespace_registry` cut the supersets walk
-/// was seeded from (`_meta.sources.namespace_registry`).
-pub fn seed_registry_source() -> &'static str {
-    &parsed().meta.sources.namespace_registry
-}
-
 /// The full `field_processor_matrix` — every placement field × owning
 /// component × processor.
 pub fn field_processor_matrix() -> &'static [FieldProcessorRow] {
     &parsed().field_processor_matrix
-}
-
-/// v21.6.0 (CIRISPersist#519 item 2a-iii) — the manifest's `freshness_floor`
-/// governance record (`_meta` sibling `freshness_floor`), the ONE additive
-/// accessor this cut adds to the vendored-manifest surface. Lets the
-/// [`crate::federation::freshness`] / [`crate::federation::types::SignerForm`]
-/// / [`crate::federation::admission::verify_touch_claim_admission`]
-/// implementation cross-check itself against the governance source of
-/// truth (see [`tests::freshness_floor_implementation_matches_manifest`])
-/// instead of drifting from it silently.
-pub fn freshness_floor_spec() -> &'static FreshnessFloorSpec {
-    &parsed().freshness_floor
-}
-
-/// The distinct placement fields persist owns a processor for — the universe a
-/// persist placement-touching primitive is measured "complete" against
-/// ([`tests::promotion_primitive_carries_every_typed_persist_placement_field`]).
-pub fn persist_placement_fields() -> Vec<&'static str> {
-    let mut v: Vec<&str> = field_processor_matrix()
-        .iter()
-        .filter(|r| r.persist_owns() && !r.is_unassigned())
-        .map(|r| r.field.as_str())
-        .collect();
-    v.sort_unstable();
-    v.dedup();
-    v
 }
 
 /// v21.6.0 (CIRISPersist#519 item 2a-ii) — the `field_transforms`
@@ -401,24 +264,6 @@ pub fn invariant_registry() -> &'static serde_json::Value {
 // in exactly one place; a copied `ci_axis` column would drift) and the gate
 // tests below make cross-axis reuse a build-visible, classified fact.
 // ─────────────────────────────────────────────────────────────────────────
-
-/// The closed CI rubric axis set. `sender` / `data_subject` / `recipient_see`
-/// / `recipient_revoke` / `recipient_receive` / `information_type` /
-/// `transmission_principle` / `temporal_lifecycle` are Nissenbaum's contextual-
-/// integrity axes as the manifest's `ci_axes` keys them; `content` is the
-/// non-CI payload catch-all (a field that serves no CI axis). The vocabulary is
-/// gated closed by [`tests::ci_axis_vocabulary_is_closed`].
-pub const CI_AXES: &[&str] = &[
-    "sender",
-    "data_subject",
-    "recipient_see",
-    "recipient_revoke",
-    "recipient_receive",
-    "information_type",
-    "transmission_principle",
-    "temporal_lifecycle",
-    "content",
-];
 
 /// The closed fusion-classification vocabulary (`asymmetry_kind`).
 /// `logical_defect` — a real overload a processor gets wrong (must split or be
@@ -522,99 +367,6 @@ pub const PERSIST_AUTHORED_AXIS_CLASSIFICATIONS: &[(&str, &str, &str, &str)] = &
      "under composition the pointer is the TEMPORAL PRIOR — the row this one replaces. It serves temporal_lifecycle alone, so in this operation it is not cross-axis at all (CC 4.5.1.1: `n/a` under composition)"),
 ];
 
-/// CIRISPersist#579 (CC 4.5.1.1, rc3) — **readings a processor MUST NOT
-/// take.** `(field, axis, rationale)`.
-///
-/// A row here says: *no admitted operation reads `field` as `axis`* — which is
-/// why it carries no `op` column. The forbidden reading is not "wrong under one
-/// discriminator"; there is no discriminator that licenses it, and per rc3
-/// *"removing that reading removes the third axis, and with it the
-/// pointer-decides-authority shape."*
-///
-/// The table exists because the vendored walk still MAKES the claim being
-/// refused: four families
-/// (`locality:decision:{scale}`, `need:{domain}:{kind}`,
-/// `ratchet:flag:expertise_attestation_anomaly`, `transparency_log:inclusion`)
-/// list `references_attestation_id` under `ci_axes.data_subject.wire_fields`,
-/// so [`ci_axes_for_field`] still derives `data_subject` for the pointer. Until
-/// the re-vendor drops those entries (the standing CC ask), THIS is where the
-/// removal is recorded, and
-/// [`tests::not_admitted_axis_readings_refuse_a_claim_the_record_still_makes`]
-/// is the tripwire in both directions: a row whose axis the record no longer
-/// derives is stale and must go.
-///
-/// Behaviour, not prose: the claim that persist takes no such reading is
-/// witnessed on all three backends by
-/// [`crate::federation::precedence::test_support::exercise_pointer_confers_no_subject_authority`],
-/// and the rc3 revision condition (*"a processor found reading the pointer
-/// without the discriminator flips the ruling to a field split"*) is checked
-/// mechanically by
-/// [`tests::every_pointer_read_is_discriminator_guarded`].
-pub const PERSIST_NOT_ADMITTED_AXIS_READINGS: &[(&str, &str, &str)] = &[(
-    "references_attestation_id",
-    "data_subject",
-    "CC 4.5.1.1 (rc3): a processor MUST NOT establish `data_subject` from the pointer — subject \
-     authority rides `subject_key_ids` and nothing else (CC 2.3.1 / CC 4.5.2.1). The pointer \
-     resolves a TARGET ROW; that row's subjects are its own, and they do not propagate to the \
-     row pointing at it. persist's withdraws gate reads the TARGET's subject_key_ids (never the \
-     pointer's holder's), the consent peer-set projection reads the GRANT's subject_key_ids, and \
-     no read surface resolves a subject through a reference",
-)];
-
-/// v23.0.0 (CIRISPersist#551 item 2) — the manifest rows for the `trust:*`
-/// dimension family: the three envelope dimensions that NAME which job a
-/// `delegates_to` row does (charter / conferral / trust edge).
-///
-/// **The family registration LANDED** (CIRISPersist#590): CC 1.0-rc3 catalogues
-/// `trust:{job}:{version}` at CC 3.1.1, and the #590 re-vendor carries it. That
-/// closes the half #551 filed — persist never hand-added the family, because
-/// `namespace_registry.json` is GENERATED by the Constitution's tooling (see
-/// [`super::registry`]) and hand-adding a row would forge a constitutional
-/// record. The tripwire that watched for it firing is now inverted: the family
-/// must STAY registered.
-///
-/// What this table still carries, and CC's row does not, is **which job each of
-/// persist's three concrete dimensions does and which predicate reads it**. CC
-/// registers the family and its `{job}` slot as open vocabulary; the binding
-/// from `trust:charter:v1` to `trust_root_valid#root_self_declares` is persist's
-/// own fact about persist's own code, so it stays here — same discipline
-/// [`PERSIST_AUTHORED_AXIS_CLASSIFICATIONS`] follows.
-///
-/// `(dimension, direction, read_by, rationale)`. `direction` is the row shape
-/// the dimension asserts, in `attesting → attested` terms — the thing that
-/// used to be the ONLY discriminator and is now cross-checkable against the
-/// label. [`tests::persist_authored_trust_dimensions_match_the_constants`]
-/// binds every row to the live constant, so this table cannot drift from the
-/// predicates that read it.
-pub const PERSIST_AUTHORED_TRUST_JOB_DIMENSIONS: &[(&str, &str, &str, &str)] = &[
-    (
-        "trust:charter:v1",
-        "R → R",
-        "federation::trust_root::trust_root_valid#root_self_declares",
-        "the root's self-declaration: a self-loop delegates_to carrying BOTH infra:serve and \
-         infra:attest plus a pre-rotation commitment. The self-loop IS what makes a root a root, \
-         so this row's direction and its authority are the same fact — which is exactly why an \
-         unlabeled one was mistakable for the conferral pointing the other way",
-    ),
-    (
-        "trust:confers:v1",
-        "R → subject",
-        "federation::trust_root::capability_roots_to_trusted_root_over_roster",
-        "the capability grant: a scoped delegates_to from a root ONTO a subject. Points the \
-         OPPOSITE way from the trust edge and is otherwise identical in shape — the pair #551 \
-         reports as the costliest confusion (it produced the false claim that the canonical must \
-         self-charter, made while reading the source)",
-    ),
-    (
-        "trust:accepts:v1",
-        "node → R",
-        "federation::trust_root::trust_root_valid#edge_exists",
-        "the user's own consensual trust edge — and the operator's un-trust lever: delete this \
-         one row and the verdict collapses. A lever nobody can name is a lever nobody can find, \
-         which is how #548's first proposed remedy came to delete it",
-    ),
-];
-
 // ─────────────────────────────────────────────────────────────────────────
 // v24.2.0 (CIRISPersist#564 stage 1) — the LOAD-BEARING PREDICATE axis.
 //
@@ -631,23 +383,6 @@ pub const PERSIST_AUTHORED_TRUST_JOB_DIMENSIONS: &[(&str, &str, &str, &str)] = &
 // `Unknown`; `may_release_copy` and compaction are later stages (#564 items
 // 2-4) and are deliberately absent.
 // ─────────────────────────────────────────────────────────────────────────
-
-/// The closed load-bearing-predicate vocabulary.
-///
-/// - `retained_replication` — the object AUTHORIZES our holding of replicated
-///   data; load-bearing iff we still hold data admitted under it.
-/// - `always` — DECLARED always load-bearing, never inferred. `trust:*` is the
-///   canonical case: `trust:accepts:v1` is the un-trust lever, and a lever that
-///   can be reference-counted away is a lever that can go missing.
-/// - `undeclared` — persist cannot answer this family's dependency check with
-///   reads that exist today, so it resolves
-///   [`Unknown`](crate::federation::load_bearing::LoadBearing::Unknown) at
-///   runtime and the object is never released. **This is a declaration, not an
-///   omission**: the reason is recorded, the gate counts it as covered, and
-///   fail-secure holds either way.
-///
-/// Gated closed by [`tests::load_bearing_predicate_vocabulary_is_closed`].
-pub const LOAD_BEARING_PREDICATE_KINDS: &[&str] = &["retained_replication", "always", "undeclared"];
 
 /// v24.2.0 (CIRISPersist#564 stage 1) — the per-family **load-bearing
 /// predicate** declarations.
@@ -818,56 +553,6 @@ pub const PERSIST_AUTHORED_LOAD_BEARING_PREDICATES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// v24.2.0 (CIRISPersist#564 stage 1) — the families whose CI axis implies
-/// **routing / storage / consent / trust**, and which therefore MUST declare a
-/// load-bearing predicate.
-///
-/// Derived IN CODE from two facts the vendored manifest already carries (rule
-/// #9 — the truth lives in one place; a copied trigger column would drift):
-///
-/// - `affects_routing == true` — the manifest's own routing flag. Exactly
-///   `consent:*` / `trace:*` / `trust:*`, which is also the storage/trust
-///   surface: what we route is what we retain, and `trust:*` is the trust
-///   plane itself.
-/// - `round2.ci_axes.transmission_principle.usage == "family_specific"` — the
-///   CI axis that IS the consent norm. A family that defines its own
-///   transmission principle is a family whose objects authorize a flow.
-///
-/// **This bounds the GATE's discipline, not the safety property.** At runtime
-/// every family with no declared predicate — inside this set or outside it —
-/// resolves
-/// [`Unknown`](crate::federation::load_bearing::LoadBearing::Unknown) and is
-/// never released. So a trigger set that is too narrow costs coverage
-/// pressure, never a wrong release; there is no reading of it that collects a
-/// live object.
-pub fn load_bearing_trigger_families() -> Vec<&'static str> {
-    let mut out: Vec<&'static str> = Vec::new();
-    let Some(obj) = families().as_object() else {
-        return out;
-    };
-    for (prefix, fam) in obj {
-        let routing = fam
-            .get("affects_routing")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        let consent = fam
-            .get("round2")
-            .and_then(|r| r.get("ci_axes"))
-            .and_then(|a| a.get("transmission_principle"))
-            .and_then(|t| t.get("usage"))
-            .and_then(serde_json::Value::as_str)
-            == Some("family_specific");
-        if routing || consent {
-            // The manifest is `'static` behind a `OnceLock`, so the key
-            // borrows for the program's life.
-            out.push(prefix.as_str());
-        }
-    }
-    out.sort_unstable();
-    out.dedup();
-    out
-}
-
 /// The declared load-bearing predicate for `family_prefix` — `(kind,
 /// rationale)` — or `None` for a family with no declaration at all.
 ///
@@ -953,75 +638,6 @@ fn families() -> &'static serde_json::Value {
         .expect("namespace_supersets.json carries a top-level families section")
 }
 
-/// The bare wire-field name from an annotated `wire_fields` entry, e.g.
-/// `"cohort_scope (Global/federation-wide only)"` → `"cohort_scope"`,
-/// `"ThresholdSignature[]{member_id,...}"` → `"ThresholdSignature"`. Returns
-/// `""` for an entry that does not start with an identifier.
-fn bare_wire_field(s: &str) -> &str {
-    let s = s.trim_start();
-    let end = s
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(s.len());
-    &s[..end]
-}
-
-/// v21.13.0 (CIRISPersist#532) — the DERIVED join: `field name → the set of CI
-/// axes it serves`, read out of every family's
-/// `round2.ci_axes.<axis>.wire_fields`. A field mapping to more than one axis
-/// is the fusion signal the gate classifies. Built once; the map borrows
-/// `'static` axis names from [`CI_AXES`] so callers get cheap `&'static str`s.
-fn field_ci_axes_map(
-) -> &'static std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>> {
-    static MAP: OnceLock<
-        std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>>,
-    > = OnceLock::new();
-    MAP.get_or_init(|| {
-        let mut map: std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>> =
-            std::collections::BTreeMap::new();
-        let fams = families();
-        let Some(obj) = fams.as_object() else {
-            return map;
-        };
-        for fam in obj.values() {
-            let Some(ci_axes) = fam.get("round2").and_then(|r| r.get("ci_axes")) else {
-                continue;
-            };
-            let Some(axes_obj) = ci_axes.as_object() else {
-                continue;
-            };
-            for (axis_key, entry) in axes_obj {
-                // Resolve the axis key to its `'static` spelling in CI_AXES so
-                // the returned sets carry no owned strings.
-                let Some(&axis) = CI_AXES.iter().find(|a| **a == axis_key.as_str()) else {
-                    // An unknown axis key is caught by
-                    // `ci_axis_vocabulary_is_closed`; skip it here.
-                    continue;
-                };
-                let Some(wfs) = entry.get("wire_fields").and_then(|w| w.as_array()) else {
-                    continue;
-                };
-                for wf in wfs {
-                    let Some(wf) = wf.as_str() else { continue };
-                    let name = bare_wire_field(wf);
-                    if name.is_empty() {
-                        continue;
-                    }
-                    map.entry(name.to_string()).or_default().insert(axis);
-                }
-            }
-        }
-        map
-    })
-}
-
-/// The set of CI axes a placement `field` serves, derived from the manifest's
-/// per-family `ci_axes.wire_fields` (CIRISPersist#532). Empty for a field that
-/// names no CI axis (pure `content` payload). More than one axis is the
-/// fusion signal [`tests::every_multi_axis_field_is_classified`] gates.
-pub fn ci_axes_for_field(field: &str) -> std::collections::BTreeSet<&'static str> {
-    field_ci_axes_map().get(field).cloned().unwrap_or_default()
-}
-
 /// The fusion classification for the `(field, op)` pair — the classification
 /// unit CC 4.5.1.1 (rc3) ratifies. `op` is the emitting operation's signed
 /// discriminator (the row's `attestation_type`).
@@ -1059,19 +675,6 @@ pub fn fusion_classification(field: &str, op: &str) -> Option<(&'static str, &'s
         .iter()
         .find(|(f, o, _, _)| *f == field && (*o == op || *o == AXIS_OP_EVERY))
         .map(|(_, _, kind, note)| (*kind, *note))
-}
-
-/// Is a processor permitted to read `field` as CI axis `axis` at all?
-///
-/// `false` iff [`PERSIST_NOT_ADMITTED_AXIS_READINGS`] forbids the pair — the
-/// rc3 ruling that `references_attestation_id` never establishes
-/// `data_subject`. Returns the refusal rationale alongside, so a caller that
-/// hits the wall can quote the ruling rather than restate it.
-pub fn not_admitted_axis_reading(field: &str, axis: &str) -> Option<&'static str> {
-    PERSIST_NOT_ADMITTED_AXIS_READINGS
-        .iter()
-        .find(|(f, a, _)| *f == field && *a == axis)
-        .map(|(_, _, why)| *why)
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1161,235 +764,6 @@ pub struct AbsenceClaim {
     pub missing_dual: String,
 }
 
-/// The closed status vocabulary for a declared absence claim.
-///
-/// - `holds` — no declared falsifier resolves in persist's sources. The claim
-///   is still true as far as this repo can see.
-/// - `falsified` — at least one does. **The manifest is wrong on `main`**, and
-///   the entry is the correction owed at the next re-vendor — the same
-///   discipline `tests::DELETED_PENDING_REVENDOR` runs for a deleted citation.
-///
-/// Gated closed by [`tests::absence_claim_status_vocabulary_is_closed`].
-pub const ABSENCE_CLAIM_STATUSES: &[&str] = &["holds", "falsified"];
-
-/// CIRISPersist#586 — per derived [`AbsenceClaim`], the symbols whose presence
-/// in persist's own `src/` **contradicts** the claim.
-///
-/// `(claim_key, status, falsified_by, note)`. Recorded here rather than edited
-/// into `namespace_supersets.json` for the reason every `PERSIST_AUTHORED_*`
-/// table above is: the manifest is a vendored Registry-of-Record produced by a
-/// constitution-grounded walk with no generator to re-run, and hand-editing its
-/// findings would forge a research artifact exactly as hand-adding a registry
-/// row would forge a constitutional one (CIRISPersist#590's reasoning, applied
-/// to the sibling artifact).
-///
-/// # What each half of the gate is worth
-///
-/// **Coverage is the load-bearing half.** The table must cover EXACTLY the
-/// derived claim set ([`tests::every_absence_claim_declares_a_falsifier`]), so
-/// a re-vendor that adds a tenth gap fails the build until somebody states what
-/// would disprove it. That property cannot rot, because it is derived.
-///
-/// **A `falsified` entry is a proof.** Its symbol must really be there, or the
-/// entry is wrong in the other direction and the gate says so.
-///
-/// **A `holds` entry is a TRIPWIRE, not a proof.** It says: while this claim is
-/// recorded as true, none of these names may appear. It cannot prove the gap is
-/// still open — an implementer who picks a different name walks past it. Module
-/// names are preferred where closing the gap would earn its own module, because
-/// those are the names that stay predictable (`ownership_reclaim` is exactly
-/// what v21.8.0 called it, four minor versions before anyone noticed the
-/// manifest still said it did not exist).
-pub const PERSIST_AUTHORED_ABSENCE_FALSIFIERS: &[(&str, &str, &[&str], &str)] = &[
-    // ── FALSIFIED: the manifest is wrong on `main` today ──────────────────
-    (
-        "ownership:*|ownership bind",
-        "falsified",
-        &[
-            "ownership_reclaim",
-            "build_reclaim_withdraws_envelope",
-            "check_ownership_reclaim_admission",
-        ],
-        "THE ISSUE'S FLAGSHIP. The claim reads \"CIRISPersist v21.4.0 contains zero \
-         seizure/reclaim/ownerless handling\" — false since v21.8.0, which shipped the \
-         `federation::ownership_reclaim` module and started stamping withdraws-admission rule 5, \
-         and doubly false after CIRISPersist#578 re-pointed the authority at a CC 4.3 WA quorum \
-         re-derived from the pinned body's own charter, added the wa_adjudication:{state} family, \
-         and shipped V117 widening the withdraws_admission_rule CHECK to 1..=5 on sqlite and \
-         postgres — rule 5 had never actually been STORABLE. Note also that the road the \
-         manifest's minimal_fix proposed (seed the WA key_id into subject_key_ids so the existing \
-         rule-2 path admits it) was NOT taken: #578 built a distinct rule-5 ceremony and \
-         deliberately keeps the finding out of ownership:*, because CC 3.4 reserves that prefix \
-         to the live owner. Correction owed at the re-vendor.",
-    ),
-    (
-        "trust:*|trust charter genesis",
-        "falsified",
-        &["check_family_charter_admission"],
-        "The claim reads \"genesis requires nothing but the root's own signature\" while recovery \
-         requires an m-of-n pre-committed ceremony. CIRISPersist#557 closed that asymmetry for the \
-         shape it matters on: a trust:charter:v1 naming a constitutional family is refused at the \
-         write chokepoint unless its scrub set reaches that family's own threshold, re-derived \
-         from this node's stored roster and consensus_protocol — an external witness at genesis, \
-         which is precisely the dual the walk called missing. It is NOT closed for a single-key \
-         self-charter, which still needs only its own signature plus a pre-rotation commitment; \
-         the production trust root is quorum-rooted, so the case the manifest calls high-severity \
-         is the case that is now gated. Partial closure recorded as falsification because the \
-         claim as WRITTEN — genesis requires nothing but the root's own signature — is no longer \
-         true of any charter this substrate would accept as a root.",
-    ),
-    // ── HOLDS: still true, each with the tripwire that would end it ───────
-    (
-        "config:*|config set",
-        "holds",
-        &[
-            "delete_config",
-            "config_tombstone",
-            "check_config_delete_admission",
-        ],
-        "CC registers config:{scope} and persist gates it — since v38.7.0 (#778) through \
-         `check_config_self_or_owner_admission`, CC 3.4.5's self-or-owner emitter rule, NOT \
-         through a reserved-prefix rule (this line used to say 'reserved dimension prefix', which \
-         was wrong in both halves: there is no ReservedPrefixRule for `config:` — the rule is not \
-         identity-type-shaped — and until #778 there was no gate of any kind). What is unchanged \
-         is the CLAIM this row is about: persist still has no config WRITE API — the \
-         ConfigValue::Null tombstone the claim calls the invisible default path lives in a \
-         consumer repo. So the dual can be neither built nor falsified here; the tripwire fires \
-         the moment persist grows a config delete, which is the moment the question becomes \
-         persist's.",
-    ),
-    (
-        "trace:* / consent:*|consent grant promotion (local->federation, cohort_scope stamped)",
-        "holds",
-        &[
-            "narrow_stranded_scope_backlog",
-            "check_promoted_scope_narrowing",
-            "revoke_promoted_cohort_scope",
-        ],
-        "Still true, and the nearest shipping symbol says why: v39.0.0's `widen_audience` is \
-         WIDEN-ONLY by construction (`crossing::check_strictly_wider`; a narrowing is a withdraw), \
-         so it cannot be the cessation dual however close it looks. WEAK TRIPWIRE — the names here are persist's guess \
-         at what the narrowing counterpart would be called, and an implementer who spells it \
-         differently walks past this line.",
-    ),
-    (
-        "capacity_assurance:*|capacity_assurance valid_until admission bound",
-        "holds",
-        &[
-            "run_capacity_lapse_watch",
-            "run_capacity_assurance_lapse_sweep",
-            "capacity_lapse_event",
-        ],
-        "Still true. Admission refuses an over-long window and `capacity_state` consults liveness \
-         at READ time, which is exactly the \"depends on someone looking\" the claim names; the \
-         two reconcile loops persist does own (`run_deletion_window_watch`, \
-         `run_consent_sla_watch`) are the retention and SLA planes and neither flips a lapsed \
-         capacity binding non-live. WEAK TRIPWIRE, as above: guessed names for an unwritten sweep.",
-    ),
-    (
-        "scores:*|attestation_prefixes accept",
-        "holds",
-        &["check_grant_prefix_matchable", "reject_unmatchable_prefix"],
-        "Half-closed, and the half that closed is not this one. CIRISPersist#510's \
-         `parse_grant_payload` made the grant payload a closed grammar — unknown field, \
-         unconsentable kind, non-cohort_scope audience and empty-string prefix are all hard \
-         rejects — but a prefix that is well-formed and can never match any dimension (the claim's \
-         example is the wire-primitive name `scores:`) still parses, still signs, and still \
-         evaluates as a no-op in `covers`. The enforcement point the claim names is a consumer \
-         repo's; persist's own half is unbuilt.",
-    ),
-    (
-        "trace_summary:*|trace_summary derive",
-        "holds",
-        &[
-            "put_trace_summary",
-            "promote_trace_summary",
-            "invalidate_trace_summary",
-        ],
-        "Still true, by an accident that is worth naming: persist DERIVES a trace summary at read \
-         time (`get_trace_summary` projects trace_events) and never promotes one, so there is no \
-         standing row to leave behind when the source is tombstoned. The claim is about a \
-         promotable projection, and persist does not promote — the gap is unreachable rather than \
-         closed, and the tripwire is keyed on persist acquiring the write half.",
-    ),
-    (
-        "trace_manifest:*|trace_manifest content commitment",
-        "holds",
-        &["fetch_trace_manifest_content", "trace_manifest_retrieval"],
-        "Still true and verifiable in one place: `Ingest`'s oversize-trace path hashes the \
-         canonical bytes, records content_hash/byte_len/component_count, and DROPS the content. \
-         The fountain/blob plane persist owns stores content it was handed; nothing hands it \
-         these. CC 3.1.8.4's F-3 detector therefore still degrades to a bare existence hash for \
-         the longest reasoning runs, exactly as written.",
-    ),
-    (
-        "consent:*|consent:replication producer-side constraint enforcement",
-        "holds",
-        &[
-            "reject_non_self_replication_grant",
-            "reject_non_federation_scoped_replication_grant",
-        ],
-        "Still true, and this is the STRONGEST tripwire in the table because the names are not \
-         guessed: the manifest's own field_processor_matrix proposes both of them by name, at \
-         src/federation/admission.rs, with the parenthetical \"no existing admission check found; \
-         today enforced only by CIRISServer's producer-side emission discipline\". Whoever closes \
-         the gap is most likely implementing that proposal. Persist's own grant admission \
-         (`validate_grant_admission`) checks the payload GRAMMAR, never the witness_relation==self \
-         / cohort_scope==federation relationship the CC 3.4.7 three-actor pattern asks the \
-         substrate to re-derive.",
-    ),
-];
-
-/// v35.0.0 (CIRISPersist#713) — manifest citation PARENTHETICALS that describe
-/// a cited symbol's SEMANTICS which have since MOVED. Same governance as every
-/// `PERSIST_AUTHORED_*` table above: the vendored manifest is a
-/// Registry-of-Record produced by a walk with no generator to re-run, so the
-/// correction lands OUTSIDE it and GATED — hand-editing the walk's prose would
-/// forge the research artifact, while shipping a semantic change and leaving
-/// the manifest asserting the old rule with no on-record correction would be a
-/// lying record. This table is the third option: the manifest keeps saying
-/// what the walk saw, and persist keeps ON RECORD, build-gated, what is true
-/// now.
-///
-/// `(cited_symbol, stale_parenthetical, correction)`. The gate
-/// (`tests::stale_citation_semantics_are_declared_and_really_stale`) holds
-/// both directions: the stale text must still be IN the manifest (else the
-/// re-vendor landed and the entry must be deleted), and the shipping code must
-/// really contradict it (a correction entry is a PROOF, exactly like a
-/// `falsified` entry in [`PERSIST_AUTHORED_ABSENCE_FALSIFIERS`]).
-pub const STALE_CITATION_SEMANTICS_PENDING_REVENDOR: &[(&str, &str, &str)] = &[
-    (
-        "projection_for",
-        "(Cohort ceiling for ProducerSteward; tombstone -> Global)",
-        "Since v35.0.0 (CIRISPersist#713) `projection_for` is PER-PLANE — and since v36.0.0 \
-         per DIMENSION FAMILY on the Attestation plane: \
-         `projection_for(plane: Plane, cohort_scope, authority, is_tombstone)`, where \
-         `Plane::Attestation` carries the envelope `dimension`. `tombstone -> Global` is no \
-         longer unconditional: a tombstone projects at `tombstone_ceiling(plane, authority)` \
-         (Global unconditionally only for KeyRecord and the consent:* attestation family; \
-         trust-root-only for TransportDestination / FountainContent; infra-role-only for \
-         HardCaseEvent; Capability(infra:serve) for trace:*, Subject for scores:*, and Cohort \
-         for undecided attestation families — this walk's own ratchet:* included). \
-         Anti-rollback holds within the record's maximal disclosure set — beyond it there is no \
-         copy to roll back — and widening a tombstone past that set would disclose more than the \
-         original fact. The walk's separate 'no observed live call site' flag on this symbol \
-         remains TRUE in-crate: the consumers are CIRISEdge/CIRISServer at their #713 re-pin. \
-         Correction owed at the next manifest re-vendor (tracked CIRISPersist#520).",
-    ),
-    (
-        "projection_for|ratchet:flag:out_of_distribution_voting tombstone asymmetry",
-        "a tombstone always projects Global though the live flag was capped at Cohort",
-        "FALSE since v36.0.0 (CIRISPersist#713 second half): the Attestation plane's tombstone \
-         ceiling is per dimension family, and ratchet:* has no decided row, so it takes the \
-         conservative default's row-max — a ratchet flag's retraction now projects Cohort, \
-         exactly as wide as any live copy could ever have traveled, for every authority. The \
-         walk's WA-quorum-slashing consumer note ('its retraction always gossips \
-         federation-wide') inherits the same staleness: the quorum must sit inside the flag's \
-         cohort for the LIVE row and now for the retraction too. Same re-vendor owed \
-         (CIRISPersist#520).",
-    ),
-];
-
 /// Recursively collect every **structured absence claim** in `value`.
 ///
 /// The marker is `asymmetry_kind == "logical_defect"` **and** a non-empty
@@ -1455,18 +829,6 @@ pub fn manifest_absence_claims() -> Vec<AbsenceClaim> {
     out
 }
 
-/// The declared falsifier record for an [`AbsenceClaim::key`] —
-/// `(status, falsified_by, note)` — or `None` for an undeclared claim (a build
-/// failure under [`tests::every_absence_claim_declares_a_falsifier`]).
-pub fn absence_falsifier(
-    key: &str,
-) -> Option<(&'static str, &'static [&'static str], &'static str)> {
-    PERSIST_AUTHORED_ABSENCE_FALSIFIERS
-        .iter()
-        .find(|(k, _, _, _)| *k == key)
-        .map(|(_, status, syms, note)| (*status, *syms, *note))
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 // CIRISPersist#586 item 3 — GATED HERE, UNCATALOGUED THERE, DELIBERATELY
 // ADMITTING.
@@ -1485,72 +847,3 @@ pub fn absence_falsifier(
 // needs is not a correction but a representation that fails when it stops
 // being true.
 // ─────────────────────────────────────────────────────────────────────────
-
-/// CIRISPersist#586 item 3 — the manifest-surface record for the families
-/// persist GATES that CC has never CATALOGUED, and admits anyway.
-///
-/// `(family_stem, source_of_record, why_admitted, tracked_by)`.
-///
-/// The set is not restated here: it is
-/// [`UNREGISTERED_GATED_FAMILIES`](crate::federation::admission::UNREGISTERED_GATED_FAMILIES),
-/// and [`tests::gated_uncatalogued_families_cover_the_admission_exception_list`]
-/// asserts this table covers it EXACTLY, so a fourth exception cannot be added
-/// to the admission gate without stating its provenance and its ask here. What
-/// this table adds is the three facts the exception list has nowhere to put:
-/// which document DOES define the family, why admitting it is a decision rather
-/// than a hole, and who owes the row.
-///
-/// # This state is already ending, and that is the point
-///
-/// CIRISConstitution ruled **#77** on the `rc3` line ("CEG 0.3 catalogue rows,
-/// 112 of record"): the generated registry upstream now carries
-/// `content_class:{class}`, `content_rating:{scheme}:{rating}` and
-/// `cw_class:{class}`. Persist still vendors the **109**-family cut
-/// CIRISPersist#590 took, so on THIS tree all three are genuinely uncatalogued
-/// and the exception list is still doing real work.
-///
-/// The next registry re-vendor ends that, and
-/// [`tests::gated_uncatalogued_families_are_still_gated_and_still_uncatalogued`]
-/// makes the ending mandatory rather than optional: it fails the moment the
-/// vendored registry registers any of these stems, forcing the line's removal
-/// here AND from the R2 exception list instead of letting a stale excuse
-/// outlive its reason. **That is the whole of CIRISPersist#586 in one test** —
-/// "CC has no row for this" was an absence claim, it decayed between the
-/// issue's filing and this cut, and nothing but this would have re-asked.
-///
-/// # EMPTY as of the rc3 re-vendor (CIRISPersist#571) — the ending this table predicted
-///
-/// It carried the three CEG-0.3 media families. CIRISConstitution#77 landed all
-/// three, the re-vendor brought them in, and
-/// [`tests::gated_uncatalogued_families_are_still_gated_and_still_uncatalogued`]
-/// failed by name on `content_rating:`. The lines were deleted, not the gate
-/// suppressed — "that is the whole of CIRISPersist#586 in one test", executed.
-///
-/// The re-vendor did NOT rubber-stamp the arrival, and the caution above about
-/// vocabulary turned out to understate it. Reading the rows CC actually landed:
-/// CC 3.1.9.2 defers all three to CC 3.3.12, and CC 3.3.12's table opens *"All
-/// four families are open vocabulary"*, reserving only `age_assurance:`. CC did
-/// not ratify the CEG-0.3 emitter rules — it declined them. So the three did not
-/// merely stop being *exceptions*, they stopped being *governed*: persist
-/// removed the gates (see
-/// [`MEDIA_PLANE_FAMILIES_CC_LEAVES_OPEN`](crate::federation::admission::MEDIA_PLANE_FAMILIES_CC_LEAVES_OPEN)),
-/// which is also what unblocked the CC 3.4.14 R1 marking an `agent`-typed key
-/// was being refused for.
-///
-/// Kept rather than deleted because the mechanism is the point: a fourth
-/// exception cannot be slipped into the R2 gate as a bare stem without stating
-/// its provenance and its ask here.
-pub const PERSIST_AUTHORED_GATED_UNCATALOGUED_FAMILIES: &[(&str, &str, &str, &str)] = &[
-    // EMPTY again as of the rc6 re-vendor: `membership:` (CIRISPersist#955) was
-    // the one entry, CIRISConstitution#133 registered `membership:{stage}`, and
-    // `tests::gated_uncatalogued_families_are_still_gated_and_still_uncatalogued`
-    // failed by name until the line was deleted.
-];
-
-/// The family stems persist gates that CC has never catalogued, with their
-/// provenance and tracking ask — see
-/// [`PERSIST_AUTHORED_GATED_UNCATALOGUED_FAMILIES`].
-pub fn gated_uncatalogued_families(
-) -> &'static [(&'static str, &'static str, &'static str, &'static str)] {
-    PERSIST_AUTHORED_GATED_UNCATALOGUED_FAMILIES
-}

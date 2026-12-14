@@ -118,21 +118,6 @@ pub fn member_commitment(
     })
 }
 
-/// §19.7.1.2 (CIRISVerify#167 / CIRISPersist#357) — the CC 6.1.2 noise-floor
-/// dominance floor persist enforces at admission: a composite's **effective**
-/// source count (`n_eff`) must be at least this fraction of its raw
-/// `source_count`, else one source supplies too much of the mass and the
-/// "aggregate" leaks a recoverable dominant source (the 900/1000 case →
-/// `n_eff ≈ 1`). `0.5` = effective N must be ≥ half of raw N.
-///
-/// **Fail-closed:** [`passes_dominance_gate`] is `false` for a version-1 tier
-/// (no *signed* `n_eff`), so a v1 tier is rejected — this is the intended
-/// §19.7.1.2 posture (a dominated aggregator cannot bypass the floor by
-/// declaring the pre-#167 schema). Pinned here; twins with CIRISConstitution#6.
-/// v62.0.0: CIRISVerify 23 fixes the floor inside `passes_dominance_gate`
-/// (`2·n_eff ≥ source_count`, integer); this constant names the same half.
-pub const MIN_DOMINANCE_RATIO: f64 = 0.5;
-
 /// §19.7.1.3 (CIRISVerify#191 / CIRISPersist#435, CC 6.1.2.1.2 R9) — the
 /// **content-similarity multiplicity floor** persist enforces at admission,
 /// alongside [`MIN_DOMINANCE_RATIO`]. A tier passes iff its signed largest

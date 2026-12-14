@@ -63,28 +63,6 @@ fn bucket_ms(bucket: Duration) -> i64 {
     ms.clamp(1, i64::MAX as u128) as i64
 }
 
-/// The set of buckets a `[start_unix_ms, end_unix_ms]` window overlaps,
-/// inclusive on both ends.
-///
-/// This is the §7.3 / #160-comment-2 correctness core: a window
-/// `[t-7d, t]` overlaps every bucket from `bucket_of(t-7d)` through
-/// `bucket_of(t)`. A write anywhere in that closed range invalidates
-/// the entry. Returned as a sorted, contiguous, deduplicated `Vec`.
-///
-/// If `end < start` (degenerate) the range is normalized so the
-/// smaller bound leads; an empty window is impossible — a single
-/// instant `[t, t]` overlaps exactly one bucket.
-pub fn buckets_for_window(start_unix_ms: i64, end_unix_ms: i64, bucket: Duration) -> Vec<Bucket> {
-    let (lo, hi) = if start_unix_ms <= end_unix_ms {
-        (start_unix_ms, end_unix_ms)
-    } else {
-        (end_unix_ms, start_unix_ms)
-    };
-    let first = bucket_of(lo, bucket);
-    let last = bucket_of(hi, bucket);
-    (first..=last).collect()
-}
-
 /// Opaque, content-addressed cache key (FSD §7.2).
 ///
 /// Equality / hashing is over the 32-byte digest of
@@ -292,32 +270,6 @@ mod tests {
         assert_eq!(bucket_of(3_599_999, HOUR), 0);
         assert_eq!(bucket_of(3_600_000, HOUR), 1);
         assert_eq!(bucket_of(7_200_001, HOUR), 2);
-    }
-
-    #[test]
-    fn single_instant_window_is_one_bucket() {
-        let b = buckets_for_window(3_600_000, 3_600_000, HOUR);
-        assert_eq!(b, vec![1]);
-    }
-
-    #[test]
-    fn seven_day_window_spans_168_hour_buckets() {
-        let end = 1000 * 3600 * 1000; // arbitrary, bucket-aligned-ish
-        let start = end - 7 * DAY_MS;
-        let b = buckets_for_window(start, end, HOUR);
-        // inclusive range -> 168 + 1 boundary buckets depending on
-        // alignment; assert it is the contiguous run.
-        assert_eq!(*b.first().unwrap(), bucket_of(start, HOUR));
-        assert_eq!(*b.last().unwrap(), bucket_of(end, HOUR));
-        assert_eq!(b.len() as i64, b.last().unwrap() - b.first().unwrap() + 1);
-        assert!(b.len() >= 168);
-    }
-
-    #[test]
-    fn reversed_window_is_normalized() {
-        let a = buckets_for_window(10, 7_200_000, HOUR);
-        let b = buckets_for_window(7_200_000, 10, HOUR);
-        assert_eq!(a, b);
     }
 
     #[test]

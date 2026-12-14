@@ -341,18 +341,6 @@ impl<T> Cache<T> {
         self.refresh_residency(&inner);
         n
     }
-
-    /// Drop every entry whose TTL has fired (§7.4). Opportunistic — TTL
-    /// is also enforced lazily on read. Returns the count dropped.
-    pub fn sweep_expired(&self) -> u64 {
-        let now = monotonic_now();
-        let mut inner = self.inner.lock().expect("cache mutex poisoned");
-        let drained = inner.lru.evict_expired(self.config.ttl, now);
-        let n = drained.len() as u64;
-        self.stats.record_eviction_ttl(n);
-        self.refresh_residency(&inner);
-        n
-    }
 }
 
 impl<T> Default for Cache<T> {
@@ -613,20 +601,6 @@ mod tests {
         // k0 was capacity-evicted, so a write in bucket 0 invalidates
         // nothing — the scan only sees resident keys.
         assert_eq!(cache.invalidate_write(HOUR_MS / 4), 0);
-    }
-
-    #[test]
-    fn ttl_sweep_drops_expired_and_counts() {
-        let mut c = cfg();
-        c.ttl = Duration::from_millis(1);
-        let cache: Cache<i64> = Cache::with_config(c);
-        let key = windowed_key("agg", 0, HOUR_MS - 1);
-        cache.get_or_compute::<(), _>(key, || Ok((1, 8))).unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-        let n = cache.sweep_expired();
-        assert_eq!(n, 1);
-        assert_eq!(cache.stats().entries_resident, 0);
-        assert_eq!(cache.stats().evictions_ttl, 1);
     }
 
     #[test]

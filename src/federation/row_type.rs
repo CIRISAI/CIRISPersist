@@ -33,7 +33,7 @@
 //! - **The dimension gate on the four composers (CC 2.4 ask 3) — REPORTED**
 //!   under the same switch ([`DimensionAdmissionPolicy::check`]).
 //! - **Held rows of an unregistered type** are reported by
-//!   [`row_type_report`]; never deleted. Under `Enforce` the two serve reads
+//!   `row_type_report`; never deleted. Under `Enforce` the two serve reads
 //!   (`list_attestations_since`, `list_attestation_log`) leave them out
 //!   ([`serve_filter_sql`]).
 //! - **A RETIRED carrier is refused and never served — ENFORCED, whatever

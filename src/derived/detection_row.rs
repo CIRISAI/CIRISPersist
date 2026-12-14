@@ -201,23 +201,6 @@ impl DetectionProjection {
     }
 }
 
-/// The signed envelope of a detection row: `{dimension, detection: <body>}`.
-pub fn detection_envelope(
-    body: &DetectionProjection,
-) -> Result<serde_json::Value, serde_json::Error> {
-    let mut envelope = serde_json::json!({
-        "dimension": detection_dimension(&body.detector),
-        BODY_MEMBER: serde_json::to_value(body)?,
-    });
-    // The trace a detection scored is its EVIDENCE: a purge of the trace
-    // derives the detection row (the purge door's "scores over purged
-    // evidence follow it"), so the Art. 17 path needs no second mechanism.
-    if let Some(trace_id) = &body.trace_id {
-        envelope["evidence_refs"] = serde_json::json!([trace_id]);
-    }
-    Ok(envelope)
-}
-
 /// The shape V008's CHECKs hold a detection to, as the refusal message, or
 /// `None` when it fits. A live body carries all three linkage columns; a
 /// tombstone carries none and an `erased_at`.
@@ -549,28 +532,6 @@ pub fn draft_detection(
         .map_err(|e| crate::federation::edition2::emit::produce_error("detection", e))
 }
 
-/// v57.0.0 (CIRISPersist#988 item 3; lead ruling 5) — **the projection of a
-/// row the purge door tombstoned.** A signed row is immutable bytes; its
-/// erasure goes through the one tombstone mechanism, the purge door
-/// (`steward_purge`): the door tombstones the row (it is no longer served,
-/// and a replica's copy is refused) and later hard-deletes it at
-/// `purge_finalize`. While the tombstone stands, the row's projection is the
-/// V080 tombstone ([`DetectionProjection::tombstoned`]) at the instant the
-/// earliest-admitted execution naming the row executed; once the row is gone
-/// its projection row goes with it (`ON DELETE CASCADE`). `tombstoned_at` is
-/// that instant, or `None` for a row no tombstone names.
-#[must_use]
-pub fn project_detection_row_under(
-    row: &Attestation,
-    tombstoned_at: Option<DateTime<Utc>>,
-) -> Option<DetectionProjection> {
-    let body = project_detection_row(row)?;
-    Some(match tombstoned_at {
-        Some(at) if body.erased_at.is_none() => body.tombstoned(at),
-        _ => body,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,20 +554,6 @@ mod tests {
             signing_key_id: "lens-key".into(),
             ts: "2026-10-14T10:00:00Z".parse().unwrap(),
         }
-    }
-
-    #[test]
-    fn the_body_round_trips_through_the_envelope() {
-        let e = event();
-        let p = DetectionProjection::from(&e);
-        let env = detection_envelope(&p).unwrap();
-        let back: DetectionProjection = serde_json::from_value(env[BODY_MEMBER].clone()).unwrap();
-        assert_eq!(back, p);
-        assert_eq!(back.to_event().unwrap(), e);
-        assert_eq!(
-            env["dimension"],
-            "detection:cohort_declared_inferred_mismatch:v1"
-        );
     }
 
     #[test]

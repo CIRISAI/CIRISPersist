@@ -6,7 +6,7 @@
 # broken at the unit level.
 #
 # v53.2.0 (CIRISPersist#1010) — ONE FINGERPRINT. This hook used to run
-# `cargo test --features postgres,pyo3,server --lib` with no RUSTFLAGS: a
+# `cargo test --features postgres,pyo3 --lib` with no RUSTFLAGS: a
 # feature set matching no certify leg, under flags weaker than CI's, so
 # nothing it compiled was ever reused. It now builds certify's `core` leg
 # exactly — RUSTFLAGS derived from ci.yml, the feature set derived by

@@ -2238,52 +2238,6 @@ impl SqliteBackend {
         })
     }
 
-    /// v1.5.8 (CIRISPersist#57) — SQLite parity for `read_features`.
-    /// Read typed [`Features`] for a `(trace_id, thought_id)` pair from
-    /// `trace_events.extracted_features` (V023 column).
-    ///
-    /// Returns `Ok(None)` when:
-    /// - The trace/thought pair has no rows, OR
-    /// - The pipeline hasn't yet run on those rows
-    ///   (`extracted_features IS NULL` — pre-V023 or pipeline-skipped
-    ///   ingest paths).
-    ///
-    /// Wire format mirrors PG V009 / SQLite V023: the TEXT column
-    /// stores the serde-encoded `Features` shape. Additive wire-shape
-    /// changes only within v1.5.x.
-    #[cfg(feature = "extract")]
-    pub async fn read_features(
-        &self,
-        trace_id: &str,
-        thought_id: &str,
-    ) -> Result<Option<crate::pipeline::extract::Features>, Error> {
-        let trace_id = trace_id.to_owned();
-        let thought_id = thought_id.to_owned();
-        let row_opt = self
-            .read(move |conn| -> Result<Option<String>, rusqlite::Error> {
-                conn.query_row(
-                    "SELECT extracted_features \
-                     FROM trace_events \
-                     WHERE trace_id = ?1 AND thought_id = ?2 \
-                       AND extracted_features IS NOT NULL \
-                     LIMIT 1",
-                    rusqlite::params![trace_id, thought_id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-            })
-            .await
-            .map_err(|e| Error::Backend(format!("read_features: {e}")))?;
-        match row_opt {
-            None => Ok(None),
-            Some(text) => {
-                let features: crate::pipeline::extract::Features = serde_json::from_str(&text)
-                    .map_err(|e| Error::Backend(format!("extracted_features TEXT decode: {e}")))?;
-                Ok(Some(features))
-            }
-        }
-    }
-
     /// v1.5.8 (CIRISPersist#57) — SQLite parity for
     /// `read_classifications`. Read per-component classification matches
     /// for a `(trace_id, thought_id)` pair from
@@ -2327,40 +2281,6 @@ impl SqliteBackend {
                 Ok(parsed)
             }
         }
-    }
-
-    /// v1.5.8 (CIRISPersist#57) — write the V023 `extracted_features`
-    /// column for a `(trace_id, thought_id)` pair. Public write path
-    /// for the agent's AdaptiveFilter output → persist round-trip.
-    ///
-    /// Caller contract: "set this if the row exists." If no
-    /// `trace_events` row matches `(trace_id, thought_id)`, the UPDATE
-    /// affects 0 rows and we return `Ok(())` (matches the canonical
-    /// pipeline classify-stage UPDATE semantics on PG — the row must
-    /// already be in the table; this method does not insert).
-    #[cfg(feature = "extract")]
-    pub async fn write_features(
-        &self,
-        trace_id: &str,
-        thought_id: &str,
-        features: &crate::pipeline::extract::Features,
-    ) -> Result<(), Error> {
-        let features_json = serde_json::to_string(features)
-            .map_err(|e| Error::Backend(format!("write_features encode: {e}")))?;
-        let trace_id = trace_id.to_owned();
-        let thought_id = thought_id.to_owned();
-        self.write(move |conn| -> Result<(), rusqlite::Error> {
-            conn.execute(
-                "UPDATE trace_events \
-                 SET extracted_features = ?1 \
-                 WHERE trace_id = ?2 AND thought_id = ?3",
-                rusqlite::params![features_json, trace_id, thought_id],
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(|e| Error::Backend(format!("write_features: {e}")))?;
-        Ok(())
     }
 
     /// v1.5.8 (CIRISPersist#57) — write the V023 `classifications`
@@ -21582,7 +21502,7 @@ impl crate::derived::DerivedSchema for SqliteBackend {
     // `edge_detection_events` (V020). Stable ORDER BY
     // `(tenant_id ASC, observed_at ASC, detection_id ASC)` — the
     // change-feed polling cursor in
-    // [`crate::Engine::subscribe_detection_events`] depends on
+    // `Engine::subscribe_detection_events` depends on
     // monotone ASC ordering to advance without re-yielding rows.
     async fn get_edge_detection_events(
         &self,

@@ -962,25 +962,6 @@ pub fn registered_family_stems() -> &'static [&'static str] {
     })
 }
 
-/// **CC 3.1.7 R2 registration predicate** — does `dimension` resolve to a
-/// family row? Answered by the ONE matcher
-/// ([`match_family`](super::matcher::match_family)): a row claims it, and the
-/// claim is not an unlisted leaf under a closed reserved family
-/// (`namespace_family_unregistered`).
-///
-/// v50.0.0 (CIRISPersist#924) — this used to be stem-granular (the first `:`),
-/// so `accord:invoke:anything:v1` read as registered because SOME `accord:`
-/// row existed, while CC closes `accord:*` to its six named leaves. A dimension
-/// that is well-registered but otherwise malformed (missing version, a closed
-/// vocabulary value) still answers `true` here — registration is R2's
-/// question; the grammar's other refusals are the case and version gates'.
-/// Asking about a STEM (`"regime:"`) is [`is_stem_registered`].
-#[must_use]
-pub fn is_family_registered(dimension: &str) -> bool {
-    let m = super::matcher::match_family(dimension);
-    m.family.is_some() && m.refusal != Some(super::matcher::Refusal::FamilyUnregistered)
-}
-
 /// Does ANY vendored row sit on `stem` (`"regime:"`, or a bare `"scores"`)? A
 /// set-membership question over the manifest's rows, not a dimension match —
 /// the R2(a) build gates ask it of the stems persist governs.
@@ -1758,45 +1739,6 @@ mod tests {
             family_stem("detection:distributive:access:x:v1"),
             "detection:"
         );
-    }
-
-    /// R2's registration predicate over the real manifest — including the three
-    /// families persist itself minted, which is the whole reason #590 exists.
-    ///
-    /// v50.0.0 (CIRISPersist#924): answered by the one matcher, so it is no
-    /// longer first-colon-stem granular. A leaf CC does not name under the
-    /// CLOSED `accord:*`, or an unclaimed leaf under a stem CC 3.4 reserves as
-    /// a whole, is NOT registered (CC 3.1.7 R2(b)/R3) — the two lines that
-    /// used to assert the opposite now sit in the negative list.
-    #[test]
-    fn is_family_registered_answers_from_the_manifest() {
-        for dim in [
-            "objection:raised:v1",
-            "quarantine:withheld:v1",
-            "wa_adjudication:petition:v1",
-            "accord:lifecycle:v1",
-            "accord:invoke:notify:n42:v1",
-            "capacity:core_identity:v1",
-            // open vocabulary WITHIN a registered family stays registered —
-            // this is the traffic R2 explicitly preserves (and a missing
-            // version is the T3 gate's refusal, not R2's).
-            "credits:rust:en:someone",
-            "credits:rust:en:someone:v1",
-        ] {
-            assert!(is_family_registered(dim), "{dim} must be registered");
-        }
-        for dim in [
-            "totally:made:up:v1",
-            "",
-            "scores",
-            "accord:invoke:halt",
-            "detection:emergent_pattern:novel_signal:v1",
-        ] {
-            assert!(!is_family_registered(dim), "{dim} must NOT be registered");
-        }
-        assert!(is_stem_registered("objection:"));
-        assert!(!is_stem_registered("scores:"));
-        assert!(!is_stem_registered(""));
     }
 
     /// **The redundancy `RawFamily` bets on.** Its comment says the manifest's

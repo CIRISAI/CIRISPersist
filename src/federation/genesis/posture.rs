@@ -158,16 +158,6 @@ impl GenesisFault {
         }
     }
 
-    /// **Must this fault stop the node from booting?**
-    ///
-    /// Only [`Self::Divergent`] does. That is the whole delta of #648: a node
-    /// that never had a root boots and refuses; a node whose root was ALTERED
-    /// still does not boot.
-    #[must_use]
-    pub const fn refuses_boot(&self) -> bool {
-        matches!(self, Self::Divergent { .. })
-    }
-
     /// The finding text.
     #[must_use]
     pub fn detail(&self) -> &str {

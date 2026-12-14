@@ -317,19 +317,6 @@ impl From<crate::schema::Error> for Error {
 }
 
 impl Error {
-    /// v57.0.0 (CIRISPersist#988 item 2) — a refusal of
-    /// [`crate::federation::attestation_admit::hard_case_attester`] on an
-    /// erasure door: the typed arm for the attester refusal, `Backend` for
-    /// anything else (a substrate failure reading the node's key).
-    pub(crate) fn from_hard_case_attester(e: crate::federation::Error) -> Self {
-        match e {
-            e @ crate::federation::Error::HardCaseAttesterUnavailable { .. } => {
-                Error::HardCaseAttesterUnavailable(Box::new(e))
-            }
-            other => Error::Backend(format!("hard_case attester: {other}")),
-        }
-    }
-
     /// v59.1.2 — a store error crossing into a federation door: a starved
     /// pool stays typed ([`crate::federation::Error::PoolExhausted`]); every
     /// other error is the federation `Backend` arm with this error's text, as

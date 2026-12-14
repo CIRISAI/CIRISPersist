@@ -13,7 +13,7 @@
 //! `CorpusWantV1` remains **verified-at-ingest, not stored** (CC 6.1.3
 //! store-path): a consumer builds one to advertise / verifies one it received.
 //! `StorageBudgetV1` gained a pin-INSTALL surface in #370 (v13.0.0):
-//! [`Engine::install_storage_budget_v1`](crate::Engine::install_storage_budget_v1)
+//! `Engine::install_storage_budget_v1`
 //! verifies the bound-hybrid signature (PQC-mandatory — verify at the gate,
 //! BEFORE persistence) and upserts an [`InstalledStorageBudget`] row (V093,
 //! both backends) under the §Q B3 anti-rollback rule (a lower/equal
@@ -214,7 +214,7 @@ impl StorageBudgetWire {
 
 /// #370 (§Q B2/B3/B5) — an **installed** `StorageBudgetV1`: the durable pin
 /// STATE row the pin-INSTALL surface
-/// ([`Engine::install_storage_budget_v1`](crate::Engine::install_storage_budget_v1))
+/// (`Engine::install_storage_budget_v1`)
 /// writes after the bound-hybrid signature verified, and the B5 capacity
 /// sweep reads back. One row per owner `node_id`; `wire_json` carries the
 /// signed wire VERBATIM so the installed budget stays re-verifiable
@@ -442,26 +442,6 @@ fn assemble_storage_budget_wire_with(
         signature_composite_base64: sig.composite,
     };
     serde_json::to_string(&wire).map_err(|e| StorageContentionError::MalformedJson(e.to_string()))
-}
-
-/// Assemble a signed wire JSON from a payload + its base64 CC 2.6.1.7
-/// composite signature over the preimage. Re-validates before assembling
-/// (never emit a malformed shape). v62.0.0: the composite only.
-///
-/// # Errors
-/// [`StorageContentionError`] on parse / validation failure.
-pub fn assemble_corpus_want_wire(
-    payload_json: &str,
-    sig_composite_base64: String,
-) -> Result<String, StorageContentionError> {
-    assemble_corpus_want_wire_with(
-        payload_json,
-        WireSignature {
-            ed25519: String::new(),
-            ml_dsa_65: String::new(),
-            composite: sig_composite_base64,
-        },
-    )
 }
 
 /// v62.0.0 — sign a payload with the node's [`LocalSigner`](crate::signing::LocalSigner)
@@ -692,146 +672,4 @@ mod tests {
         "scopes":[{"cohort_scope":"affiliations","budget_bytes":1000,"pin_reserve_bytes":200},
                   {"cohort_scope":"community","budget_bytes":2000,"pin_reserve_bytes":0}],
         "pinned_class":["av_chunk","trace"]}"#;
-    const WANT_PAYLOAD: &str = r#"{"node_id":"n1","epoch_id":"e1","cohort_scope":"community",
-        "size_cap_bytes":4096,"remaining_budget_bytes":1800,"want":["cid-a","cid-b"]}"#;
-
-    fn build_budget(id: &Id, payload: &str) -> String {
-        assemble_storage_budget_wire(
-            payload,
-            sign(id, &storage_budget_preimage(payload).unwrap()),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn budget_build_verify_round_trip_and_tamper() {
-        let id = id();
-        let (ed_pub, pqc_pub) = pubs(&id);
-        let wire = build_budget(&id, BUDGET_PAYLOAD);
-        assert!(verify_storage_budget_wire(&wire, &ed_pub, &pqc_pub).is_ok());
-
-        // Tamper the revision → preimage diverges → signature fails.
-        let mut w: serde_json::Value = serde_json::from_str(&wire).unwrap();
-        w["revision"] = serde_json::json!(99);
-        assert!(matches!(
-            verify_storage_budget_wire(&w.to_string(), &ed_pub, &pqc_pub),
-            Err(StorageContentionError::SignatureFailed)
-        ));
-    }
-
-    /// v62.0.0 — the earlier (bound-hybrid) pair is refused by name, and a
-    /// wire with no composite is malformed.
-    #[test]
-    fn budget_earlier_form_refused_and_composite_mandatory() {
-        let id = id();
-        let (ed_pub, pqc_pub) = pubs(&id);
-        let wire = build_budget(&id, BUDGET_PAYLOAD);
-        let mut w: serde_json::Value = serde_json::from_str(&wire).unwrap();
-        w["signature_ed25519_base64"] = serde_json::json!("AAAA");
-        w["signature_ml_dsa_65_base64"] = serde_json::json!("AAAA");
-        assert!(matches!(
-            verify_storage_budget_wire(&w.to_string(), &ed_pub, &pqc_pub),
-            Err(StorageContentionError::EarlierForm)
-        ));
-        let mut w: serde_json::Value = serde_json::from_str(&wire).unwrap();
-        w["signature_composite_base64"] = serde_json::json!("");
-        assert!(verify_storage_budget_wire(&w.to_string(), &ed_pub, &pqc_pub).is_err());
-    }
-
-    #[test]
-    fn budget_suppressed_scope_and_reserve_rejected_at_preimage() {
-        let bad_scope = r#"{"node_id":"n1","epoch_id":"e1","revision":1,
-            "scopes":[{"cohort_scope":"self","budget_bytes":1,"pin_reserve_bytes":0}],"pinned_class":[]}"#;
-        assert!(matches!(
-            storage_budget_preimage(bad_scope),
-            Err(StorageContentionError::Invalid(_))
-        ));
-        let bad_reserve = r#"{"node_id":"n1","epoch_id":"e1","revision":1,
-            "scopes":[{"cohort_scope":"community","budget_bytes":10,"pin_reserve_bytes":11}],"pinned_class":[]}"#;
-        assert!(matches!(
-            storage_budget_preimage(bad_reserve),
-            Err(StorageContentionError::Invalid(_))
-        ));
-    }
-
-    #[test]
-    fn budget_anti_rollback_supersedes() {
-        let id = id();
-        let lo = build_budget(&id, BUDGET_PAYLOAD); // revision 3
-        let mut p: serde_json::Value = serde_json::from_str(BUDGET_PAYLOAD).unwrap();
-        p["revision"] = serde_json::json!(5);
-        let hi = build_budget(&id, &p.to_string());
-        assert!(storage_budget_supersedes(&hi, &lo).unwrap());
-        assert!(!storage_budget_supersedes(&lo, &hi).unwrap());
-    }
-
-    #[test]
-    fn want_build_verify_and_admits() {
-        let id = id();
-        let (ed_pub, pqc_pub) = pubs(&id);
-        let wire = assemble_corpus_want_wire(
-            WANT_PAYLOAD,
-            sign(&id, &corpus_want_preimage(WANT_PAYLOAD).unwrap()),
-        )
-        .unwrap();
-        assert!(verify_corpus_want_wire(&wire, &ed_pub, &pqc_pub).is_ok());
-        assert!(corpus_want_admits(&wire, "cid-a", 4096).unwrap());
-        assert!(!corpus_want_admits(&wire, "cid-a", 4097).unwrap()); // over cap
-        assert!(!corpus_want_admits(&wire, "cid-z", 1).unwrap()); // not wanted
-    }
-
-    #[test]
-    fn malformed_json_raises_not_false() {
-        assert!(matches!(
-            verify_storage_budget_wire("{not json", "", ""),
-            Err(StorageContentionError::MalformedJson(_))
-        ));
-    }
-
-    /// #370 — `InstalledStorageBudget::from_wire_json` denormalizes the
-    /// wire, keeps the signed JSON verbatim, and re-runs the structural
-    /// validation (defense in depth).
-    #[test]
-    fn installed_budget_from_wire_json() {
-        let id = id();
-        let wire = build_budget(&id, BUDGET_PAYLOAD); // revision 3
-        let now = chrono::Utc::now();
-        let installed = InstalledStorageBudget::from_wire_json(&wire, now).unwrap();
-        assert_eq!(installed.node_id, "n1");
-        assert_eq!(installed.revision, 3);
-        assert_eq!(installed.epoch_id, "e1");
-        assert_eq!(installed.pinned_class, vec!["av_chunk", "trace"]);
-        assert_eq!(
-            installed.pin_reserve_total(),
-            200,
-            "summed pin_reserve_bytes over scopes"
-        );
-        assert_eq!(installed.wire_json, wire, "signed wire kept verbatim");
-        assert_eq!(installed.installed_at, now);
-
-        // Structural invalidity is refused even when signatures aren't
-        // checked here (a suppressed `self` scope).
-        let bad = r#"{"node_id":"n1","epoch_id":"e1","revision":1,
-            "scopes":[{"cohort_scope":"self","budget_bytes":1,"pin_reserve_bytes":0}],
-            "pinned_class":[],
-            "signature_ed25519_base64":"","signature_ml_dsa_65_base64":""}"#;
-        assert!(matches!(
-            InstalledStorageBudget::from_wire_json(bad, now),
-            Err(StorageContentionError::Invalid(_))
-        ));
-    }
-
-    /// #370 — the anti-rollback error carries a stable telemetry token.
-    #[test]
-    fn revision_rollback_kind_token() {
-        let e = StorageContentionError::RevisionRollback {
-            node_id: "n1".into(),
-            installed: 5,
-            candidate: 3,
-        };
-        assert_eq!(e.kind(), "storage_contention_revision_rollback");
-        let msg = e.to_string();
-        assert!(msg.contains("candidate revision 3"));
-        assert!(msg.contains("installed revision 5"));
-    }
 }

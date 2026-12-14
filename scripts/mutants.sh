@@ -66,7 +66,7 @@ BUDGET="${MUTANTS_BUDGET_SECS:-7200}"
 # v60.0.0 — a scope may name its own features (`features:`); MUTANTS_FEATURES
 # still wins.
 scope_features="$(python3 scripts/mutants_matrix.py features "$scope")" || exit 2
-FEATURES="${MUTANTS_FEATURES:-${scope_features:-postgres,sqlite,server}}"
+FEATURES="${MUTANTS_FEATURES:-${scope_features:-postgres,sqlite}}"
 JOBS="${MUTANTS_JOBS:-1}"
 SHARD="${MUTANTS_SHARD:-}"
 ALLOW="${MUTANTS_ALLOW:-scripts/mutants/allowed_survivors.txt}"

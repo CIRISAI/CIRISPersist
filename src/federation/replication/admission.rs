@@ -127,25 +127,6 @@ impl AdmissionGate {
             }),
         }
     }
-
-    /// Run the gate and translate its outcome into a
-    /// [`crate::federation::Error`] result. The attestation /
-    /// revocation write paths call this; rejection becomes
-    /// [`crate::federation::Error::TrustBelowThreshold`].
-    pub async fn check_federation(&self, key_id: &str) -> Result<(), crate::federation::Error> {
-        let outcome = self
-            .check(key_id)
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("trust_scoring: {e}")))?;
-        match outcome {
-            Ok(_) => Ok(()),
-            Err(rej) => Err(crate::federation::Error::TrustBelowThreshold {
-                key_id: rej.key_id,
-                score: rej.score,
-                threshold: rej.threshold,
-            }),
-        }
-    }
 }
 
 // ─────────────────────── QUOTA CONSTANTS — BEGIN ───────────────────────
@@ -587,53 +568,6 @@ pub enum WriteOrigin {
         /// The identity the TRANSPORT authenticated — never the row's claim.
         peer_key_id: String,
     },
-}
-
-/// v41.0.0 (CIRISPersist#804) — does this node share a family or community
-/// with `peer`, according to persist's OWN rosters?
-///
-/// The un-forgeable half of the privileged-sync door. The caller vouches only
-/// for WHICH identity its transport authenticated; whether that identity is a
-/// cohort-mate is persist's own question, answered from state it already
-/// holds. A caller cannot widen its own budget by asserting a relationship.
-///
-/// `affiliations` is deliberately not consulted: it has no per-member roster
-/// to intersect, so there is nothing here that could be checked rather than
-/// believed.
-pub async fn shares_cohort_with<D>(
-    dir: &D,
-    us: &str,
-    peer: &str,
-) -> Result<bool, crate::federation::Error>
-where
-    D: crate::federation::FederationDirectory + ?Sized,
-{
-    if us.is_empty() || peer.is_empty() || us == peer {
-        return Ok(false);
-    }
-    let ours: std::collections::BTreeSet<String> = dir
-        .list_families_for_member_active(us)
-        .await?
-        .into_iter()
-        .map(|f| f.family_key_id)
-        .collect();
-    if !ours.is_empty() {
-        let theirs = dir.list_families_for_member_active(peer).await?;
-        if theirs.iter().any(|f| ours.contains(&f.family_key_id)) {
-            return Ok(true);
-        }
-    }
-    let ours: std::collections::BTreeSet<String> = dir
-        .list_communities_for_member_active(us)
-        .await?
-        .into_iter()
-        .map(|c| c.community_key_id)
-        .collect();
-    if ours.is_empty() {
-        return Ok(false);
-    }
-    let theirs = dir.list_communities_for_member_active(peer).await?;
-    Ok(theirs.iter().any(|c| ours.contains(&c.community_key_id)))
 }
 
 /// v41.0.0 (CIRISPersist#804) — how long a resolved cohort answer is reused
@@ -2030,21 +1964,6 @@ impl PeerWriteQuota {
         let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let (shares, at) = st.cohort_affinity.get(peer_key_id).copied()?;
         (at.elapsed() < COHORT_AFFINITY_TTL).then_some(shares)
-    }
-
-    /// Record a freshly resolved answer for [`Self::cohort_affinity`].
-    pub fn remember_cohort_affinity(&self, peer_key_id: &str, shares: bool) {
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        // Bounded like every other map here: a sync partner set that grows
-        // without limit would be a memory hole reachable from the wire.
-        if st.cohort_affinity.len() >= PER_PEER_QUOTA_TRACKED_PEERS_CAP {
-            st.cohort_affinity
-                .retain(|_, (_, at)| at.elapsed() < COHORT_AFFINITY_TTL);
-        }
-        if st.cohort_affinity.len() < PER_PEER_QUOTA_TRACKED_PEERS_CAP {
-            st.cohort_affinity
-                .insert(peer_key_id.to_owned(), (shares, monotonic_now()));
-        }
     }
 
     /// v41.0.0 (CIRISPersist#804) — charge a row THIS NODE AUTHORED.

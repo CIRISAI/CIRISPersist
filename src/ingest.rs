@@ -991,63 +991,6 @@ where
             .await
             .map_err(IngestError::Store)?;
 
-        // 6. v0.7.4 (CIRISPersist#19) — post-insert: run the extract
-        //    stage and batch-UPDATE the V009 `extracted_features`
-        //    column for every (trace_id, thought_id) pair we just
-        //    inserted. Feature-gated on `extract`; backends that
-        //    don't have V009 (memory, sqlite) silently no-op via the
-        //    Backend trait default impl. Failures here log + skip
-        //    the UPDATE rather than failing the whole ingest: the
-        //    canonical row already landed, and stale features are
-        //    less bad than dropping verified testimony on the floor.
-        //    (Pre-v0.7.4 production rows had this column NULL too,
-        //    so the consumer contract handles None gracefully.)
-        #[cfg(feature = "extract")]
-        if !env.events.is_empty() {
-            let mut updates: Vec<(String, String, crate::pipeline::extract::Features)> =
-                Vec::with_capacity(env.events.len());
-            for event in &env.events {
-                match event {
-                    BatchEvent::CompleteTrace { trace, .. } => {
-                        let declared = trace
-                            .deployment_profile
-                            .as_ref()
-                            .map(|p| crate::pipeline::extract::DeclaredCohortAxes {
-                                agent_role: Some(p.agent_role.clone()),
-                                agent_template: Some(p.agent_template.clone()),
-                                deployment_domain: Some(p.deployment_domain.clone()),
-                                deployment_type: Some(p.deployment_type.clone()),
-                                deployment_region: p.deployment_region.clone(),
-                                deployment_trust_mode: Some(p.deployment_trust_mode.clone()),
-                            })
-                            .unwrap_or_default();
-                        // Non-fatal: serialize never realistically fails
-                        // for a verified CompleteTrace, but if it does,
-                        // skip extract for THIS trace rather than failing
-                        // the whole batch (the row already landed).
-                        let trace_json = match serde_json::to_value(trace) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                tracing::warn!(error = %e, trace_id = %trace.trace_id,
-                                    "trace serialize for extract failed; skipping");
-                                continue;
-                            }
-                        };
-                        let features =
-                            crate::pipeline::extract::extract_features(&trace_json, declared);
-                        updates.push((trace.trace_id.clone(), trace.thought_id.clone(), features));
-                    }
-                }
-            }
-            // Non-fatal: log + continue on error. The trace_events row
-            // already landed; an extract miss leaves the column NULL,
-            // matching the pre-v0.7.4 production state.
-            if let Err(e) = self.backend.update_features_batch(&updates).await {
-                tracing::warn!(error = %e, count = updates.len(),
-                    "pipeline extract UPDATE failed; rows landed with extracted_features=NULL");
-            }
-        }
-
         Ok(BatchSummary {
             envelopes_processed: env.events.len(),
             trace_events_inserted: event_report.inserted,
@@ -1590,42 +1533,6 @@ pub const TRACE_STATEMENT_CONTENT_MISMATCH: &str = "trace_statement_content_mism
 /// signature.
 pub const TRACE_BLOB_CARRIES_SIGNATURE: &str = "trace_blob_carries_signature";
 
-/// v62.0.0 (P7-fix6; CC 3.1.5, `signer_kind.tsv` `trace:{form}:{version}` =
-/// agent / agent_own, key_roles R4: the agent key signs agent-only uses and
-/// nothing else signs them) — refusal: a `trace:complete:v1` row whose
-/// signer's live key is not an agent's (its `identity_type` set lacks
-/// `agent`, or names a person). A fault in the row and its signer's key
-/// plane, so a refusal by name, never a hold.
-pub const TRACE_SIGNER_NOT_AGENT: &str = "trace_signer_not_agent";
-
-/// v62.0.0 (P7-fix6) — refusal at the PRODUCER: `Engine::seal_trace` found no
-/// agent-kind signer among the keys it holds (or the named one is not one of
-/// them, or is not an agent's). Never a silent fallback to the host's key.
-pub const TRACE_AGENT_SIGNER_NOT_HELD: &str = "trace_agent_signer_not_held";
-
-/// v62.0.0 (P7-fix6) — refusal at the PRODUCER: the Engine holds MORE than
-/// one agent-kind signer and the caller named none (`Engine::seal_trace_as`).
-pub const TRACE_AGENT_SIGNER_AMBIGUOUS: &str = "trace_agent_signer_ambiguous";
-
-/// v62.0.0 (P7-fix6; CC ruling (a)) — **the trace family's signer kind**:
-/// the signer's comma-joined `identity_type` names `agent` and no person
-/// (`user`). The producer's signer selection (`Engine::seal_trace`) reads it;
-/// the DOOR's rule is Verify's (`trace_signer_not_agent`, v62.0.5 M3b).
-#[must_use]
-pub fn trace_signer_is_agent(identity_type: &str) -> bool {
-    use crate::federation::types::identity_type::AGENT;
-    identity_type.split(',').any(|t| t.trim() == AGENT)
-        && !crate::federation::steward_purge::identity_type_is_person(identity_type)
-}
-
-/// v62.0.0 (CC ruling, the lead's relay) — refusal: a `trace:*` row with no
-/// edition-2 statement (an unsigned or earlier-form trace kept local-tier by
-/// `VerifyMode::TrustPreVerified` ingest) offered to the mesh. Such a trace
-/// stays local: CC lets a trace keep its own form only while nothing on the
-/// mesh verifies it. Only a trace with its `trace:complete:v1` statement
-/// crosses.
-pub const TRACE_UNSIGNED_LOCAL_ONLY: &str = "trace_unsigned_local_only";
-
 fn trace_statement_refused(kind: &'static str, detail: String) -> IngestError {
     IngestError::TraceRefused { kind, detail }
 }
@@ -1710,17 +1617,6 @@ pub fn parse_trace_blob(blob: &[u8]) -> Result<serde_json::Value, IngestError> {
 /// disagree. A `self` / `family` trace blob is SEALED (an at-rest envelope,
 /// `Engine::seal_trace`), and any other trace blob is plaintext JSON.
 pub const TRACE_BLOB_SEAL_MISMATCH: &str = "trace_blob_seal_mismatch";
-
-/// v62.0.0 (wave P7; G0's fold) — HELD reason: a trace row whose blob this
-/// node does not hold yet concludes nothing (no `trace_events`); it re-folds
-/// when the blob lands (`fold::blob_slot`).
-pub const TRACE_BLOB_NOT_HELD: &str = "trace_blob_not_held";
-
-/// v62.0.0 (wave P7; G0's fold) — HELD reason: a SEALED trace blob this node
-/// holds but cannot open (no at-rest grant for it: no DEK). The binding and
-/// the projection wait; the row re-folds when a grant for the blob lands
-/// (`put_at_rest_grant(s)`) or the blob is re-stored.
-pub const TRACE_DEK_NOT_HELD: &str = "trace_dek_not_held";
 
 /// Is `blob` a sealed at-rest envelope (its magic prefix)?
 #[must_use]
@@ -2072,45 +1968,6 @@ pub fn check_trace_statement_binding(
     let (iss, payload) = check_trace_row_shape(statement, blob)?;
     check_trace_row_members(&payload, trace)?;
     Ok(iss)
-}
-
-/// v62.0.0 (CC ruling: unsigned ⇒ local, never served) — **the crossing gate
-/// for traces**: a `trace:*` / `trace_summary:*` row that carries no edition-2
-/// statement never enters the mesh. `crossing::plan_enter_mesh` asks it
-/// before anything else, so `Engine::enter_mesh` and every backend's
-/// `enter_mesh` refuse such a row by name. A trace crosses only as its
-/// `trace:complete:v1` statement, which is federation-tier from its door.
-///
-/// # Errors
-/// [`TRACE_UNSIGNED_LOCAL_ONLY`] (`federation_malformed_row`, plane `trace`).
-pub fn refuse_unsigned_trace_crossing(
-    row: &crate::federation::types::Attestation,
-) -> Result<(), crate::federation::Error> {
-    let is_trace = row
-        .attestation_envelope
-        .get("dimension")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|d| {
-            d.starts_with(crate::federation::admission::TRACE_DIMENSION_PREFIX)
-                || d.starts_with("trace_summary:")
-        });
-    let carries_statement = row
-        .attestation_envelope
-        .get(crate::federation::edition2::ingest::STATEMENT_MEMBER)
-        .is_some();
-    if is_trace && !carries_statement {
-        return Err(crate::federation::Error::malformed_row(
-            TRACE_PLANE,
-            TRACE_UNSIGNED_LOCAL_ONLY,
-            format!(
-                "row {} is a trace with no trace:complete:v1 statement: it was kept local \
-                 (an unsigned trace stays local while nothing on the mesh verifies it) and \
-                 never crosses; offer the agent-signed statement instead",
-                row.attestation_id
-            ),
-        ));
-    }
-    Ok(())
 }
 
 /// v62.0.0 (wave P7; CC 3.1.5) — **the payload of a trace's
@@ -2478,118 +2335,6 @@ pub fn with_owner_heads(
     m.push((text("refs"), Value::Map(refs)));
     m.sort_by_key(|(k, _)| encode(k));
     Value::Map(m)
-}
-
-/// v62.0.0 (wave P7) — the inline bytes of the blob `sha256` if this node
-/// holds it (a trace blob is stored inline), `None` otherwise.
-///
-/// # Errors
-/// A blob-plane read failure, as `federation_backend`.
-pub(crate) async fn held_inline_blob<T>(
-    store: &T,
-    sha256: &[u8; 32],
-) -> Result<Option<Vec<u8>>, crate::federation::Error>
-where
-    T: crate::federation::BlobStorage + Sync,
-{
-    match store
-        .get_blob(sha256)
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("trace blob read: {e}")))?
-    {
-        Some(crate::federation::BlobBody::Inline(bytes)) => Ok(Some(bytes)),
-        _ => Ok(None),
-    }
-}
-
-/// v62.0.0 (wave P7) — what this node can read of a trace blob.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TraceBlobOpen {
-    /// Not held here (yet).
-    NotHeld,
-    /// Held; `stored` is the bytes as held (hashed by the row), `plaintext`
-    /// the trace JSON (equal to `stored` for a plaintext blob).
-    Open {
-        /// The bytes as stored and served.
-        stored: Vec<u8>,
-        /// The trace JSON.
-        plaintext: Vec<u8>,
-    },
-    /// Held, sealed, and this node holds no grant to open it.
-    NoDek(String),
-}
-
-/// The blob digest a stored trace row names (`evidence_refs[0]`, in the
-/// payload's `[-16, hex]` form or as 64 hex).
-fn trace_row_digest(envelope: &serde_json::Value) -> Option<[u8; 32]> {
-    let first = envelope.get("evidence_refs")?.as_array()?.first()?;
-    let text = match first {
-        serde_json::Value::String(s) => s.as_str(),
-        serde_json::Value::Array(a) if a.len() == 2 && a[0].as_i64() == Some(-16) => {
-            a[1].as_str()?
-        }
-        _ => return None,
-    };
-    <[u8; 32]>::try_from(hex::decode(text).ok()?.as_slice()).ok()
-}
-
-/// v62.0.0 (wave P7) — **a trace row's `trace_events`, from its blob**, pure:
-/// the row half of the binding over `stored` (the bytes the row names), the
-/// opened `plaintext` parsed (no signature members), the trace half against
-/// it, the signer set to the row's attester, then the SAME
-/// [`crate::store::decompose::decompose`] the ingest path runs.
-///
-/// # Errors
-/// The binding's refusal as a named `federation_malformed_row` on plane
-/// `trace`.
-fn trace_projection_of(
-    statement: &[u8],
-    stored: &[u8],
-    plaintext: &[u8],
-    signer: &str,
-    federation_row: Option<&str>,
-) -> Result<crate::store::decompose::Decomposed, crate::federation::Error> {
-    let named = |e: IngestError| match e {
-        IngestError::TraceRefused { kind, detail } => {
-            crate::federation::Error::malformed_row(TRACE_PLANE, kind, detail)
-        }
-        other => crate::federation::Error::malformed_row(
-            TRACE_PLANE,
-            TRACE_STATEMENT_INVALID,
-            other.to_string(),
-        ),
-    };
-    let (_, payload) = check_trace_row_shape(statement, stored).map_err(named)?;
-    let raw = parse_trace_blob(plaintext).map_err(named)?;
-    let mut trace: CompleteTrace = serde_json::from_value(raw).map_err(|e| {
-        crate::federation::Error::malformed_row(
-            TRACE_PLANE,
-            TRACE_STATEMENT_INVALID,
-            format!("the trace blob is no CompleteTrace: {e}"),
-        )
-    })?;
-    // v62.0.0 (P7-fix9; the lead's ruling, defense in depth) — with the
-    // trace's SIGNED bytes in hand, a federation-tier row whose trace signs a
-    // mock anywhere is refused `trace_run_kind_mock`, the same token as the
-    // manifest gate (`steward_purge::refuse_mock_trace_attestation`), BEFORE
-    // the member check: an older encoder's row (no `manifest.run_kind`, a
-    // component-only mock) is refused as the mock it is.
-    if let Some(attestation_id) = federation_row {
-        if trace.signs_mock_run() {
-            return Err(crate::federation::steward_purge::mock_trace_refusal(
-                attestation_id,
-            ));
-        }
-    }
-    check_trace_row_members(&payload, &trace).map_err(named)?;
-    trace.signature_key_id = signer.to_owned();
-    crate::store::decompose::decompose(&trace).map_err(|e| {
-        crate::federation::Error::malformed_row(
-            TRACE_PLANE,
-            TRACE_STATEMENT_INVALID,
-            format!("the trace blob does not decompose: {e}"),
-        )
-    })
 }
 
 /// v62.0.0 (wave P7) — the batch with each statement-carrying trace's

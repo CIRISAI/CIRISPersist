@@ -205,24 +205,6 @@ impl<T> LruCache<T> {
         }
     }
 
-    /// Drain every expired entry, returning the keys removed so the
-    /// owning cache can deregister them from its reverse index and
-    /// count the TTL evictions. Called opportunistically (e.g. before a
-    /// write-invalidation sweep) — TTL is also enforced lazily on
-    /// `get`.
-    pub fn evict_expired(&mut self, ttl: Duration, now: Instant) -> Vec<CacheKey> {
-        let expired: Vec<CacheKey> = self
-            .map
-            .iter()
-            .filter(|(_, slot)| slot.entry.is_expired(ttl, now))
-            .map(|(k, _)| k.clone())
-            .collect();
-        for k in &expired {
-            self.remove_internal(k);
-        }
-        expired
-    }
-
     /// True iff the key is resident (regardless of TTL). Test/diagnostic
     /// helper — does not bump recency and does not drop expired entries.
     pub fn contains_resident(&self, key: &CacheKey) -> bool {
@@ -319,19 +301,6 @@ mod tests {
         assert!(got.hit.is_none()); // never serve stale
         assert_eq!(got.evicted_ttl, 1);
         assert!(!c.contains_resident(&key(1))); // dropped
-    }
-
-    #[test]
-    fn evict_expired_drains_aged_entries() {
-        let now = crate::host::clock::monotonic_now();
-        let mut c = LruCache::new(10, 1_000_000);
-        c.insert(key(1), entry(10, now));
-        c.insert(key(2), entry(10, now + Duration::from_secs(40)));
-        let later = now + Duration::from_secs(31);
-        let drained = c.evict_expired(TTL, later);
-        assert_eq!(drained.len(), 1);
-        assert!(drained.contains(&key(1)));
-        assert!(c.contains_resident(&key(2))); // inserted later, still live
     }
 
     #[test]

@@ -21,7 +21,7 @@ default = []
 #
 # `default` and the backend features (`sqlite` alone) are the NODE: they pull
 # no tokio `rt-multi-thread` / `signal`, no mio / socket2, no reqwest, no
-# hickory, no fs4, no redb and no wasm-bindgen / JS backend, so the same
+# hickory, no fs4 and no wasm-bindgen / JS backend, so the same
 # feature set builds for `wasm32-unknown-unknown` (scripts/wasm_node_gate.sh).
 # Everything that needs an OS lives behind `host`:
 #
@@ -33,7 +33,7 @@ default = []
 #   chain walk) and the keyring's file-backed / platform signers (`fs`,
 #   `keyring-storage`, `tpm-plugin`).
 #
-# `postgres`, `server`, `queue`, `secrets-client` and the PyO3 shapes imply
+# `postgres` and the PyO3 shapes imply
 # `host`. A native consumer that builds on `sqlite` alone and wants v61's
 # native surface adds `host` (CHANGELOG 62.0.0, adoption notes).
 host = [
@@ -43,9 +43,6 @@ host = [
     "ciris-verify-core/host",
     "ciris-keyring/default",
 ]
-# The persister (`queue::spawn_persister`) and its redb journal: the lens
-# server's ingest path, file-backed, never the Engine's. Off the node.
-queue = ["host", "dep:redb"]
 # v62.0.0 (P4/P12) — the `ciris:node` host ABI. A NODE build (the top-level
 # module crate) turns this on to give persist the ABI-backed seams
 # (`host::abi::{AbiClock, AbiFreeBytes}`). It does NOT enable
@@ -66,7 +63,6 @@ test-anchor = ["ciris-verify-core/test-anchor"]
 
 # Phase 1 features.
 postgres = ["host", "dep:tokio-postgres", "dep:deadpool-postgres", "dep:postgres-types", "dep:siphasher"]
-server   = ["host", "queue", "dep:axum", "dep:tower", "dep:http-body-util"]
 # pyo3 implies postgres — the lens FastAPI integration shape (FSD §3.5)
 # needs the Postgres backend to be available. This is the published-wheel
 # shape (both backends) — UNCHANGED by #328.
@@ -87,7 +83,7 @@ pyo3-sqlite = ["_pyffi", "sqlite"]
 # BOTH public pyo3 shapes via `feature = "_pyffi"`. Not meant to be enabled
 # directly (it would give a PyEngine with no backend). Enabling `dep:pyo3`
 # lives here so both `pyo3` and `pyo3-sqlite` inherit it.
-_pyffi   = ["dep:pyo3", "host", "queue", "dep:libc"]
+_pyffi   = ["dep:pyo3", "host", "dep:libc"]
 # v1.13.0 (CIRISPersist#92) — `extension-module` is its OWN feature,
 # enabled by maturin (see `pyproject.toml [tool.maturin] features`),
 # NOT folded into `pyo3`.
@@ -110,8 +106,6 @@ extension-module = ["pyo3?/extension-module"]
 sqlite         = ["dep:rusqlite", "dep:siphasher"]
 
 # Phase 2 features (declared now; impls land later — MISSION.md §2 / FSD §4).
-c-abi          = []
-peer-replicate = []
 
 # v0.5.4 (CIRISPersist#29) — test-only PyO3 hook that injects a Rust
 # panic at a controlled call site. Used by the Python regression test
@@ -140,39 +134,27 @@ test-panic = []
 # `federation_no_constitutional_root_yet` until a ceremony completes.
 
 # v0.6.0 (CIRISPersist#19) — post-ingest filter pipeline features.
-# Match FSD §2.4 shape. Lens-side scrub + extract code lift in
-# progress; light (regex-only) modules land first, NER/ORT gated
-# behind heavy ML deps for production deployments that need them.
+# Match FSD §2.4 shape. Light (regex-only) modules first; NER gated behind
+# heavy ML deps for production deployments that need them.
 #
 # - classify:   ContentClass / DetectionMethod / Sensitivity / Action
 #               taxonomy + light typed matchers (regex / length /
 #               count / freq). No external deps beyond `regex`.
 # - scrub:      regex-based scrubber + JSON walker + depth-limited
 #               recursion + year-residue check. Depends on classify.
-# - extract:    typed Features struct + static walker for the 16-CRC
-#               projection inputs. Depends on scrub (shares walker).
 # - scrub-ner:  multilingual NER pipeline (Candle / Tokenizers / HF
 #               Hub). +500MB build. Only for production lens / edge
 #               deployments at full_traces level.
-# - scrub-ort:  ORT INT8 backend for NER. Faster inference; same NER
-#               coverage as Candle.
 classify       = []
 scrub          = ["classify"]
-extract        = ["scrub"]
 
 # v0.6.0-α4 — NER backends. `scrub-ner` activates the Candle XLM-R +
-# DistilBERT backends; `scrub-ort` adds the ORT INT8 fast path
-# (~3-4× faster on CPU vs Candle). Both backends compile in when
-# `scrub-ort` is on; runtime picks via `CIRISLENS_NER_BACKBONE` env.
+# DistilBERT backends; runtime picks via `CIRISLENS_NER_BACKBONE` env.
 # The transitive `number_prefix` + `paste` unmaintained advisories
 # are ignored in deny.toml (both unmaintained-track only, not
 # exploitable).
 scrub-ner      = ["scrub", "dep:anyhow", "dep:log", "dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers", "dep:hf-hub"]
-scrub-ort      = ["scrub-ner", "dep:ort", "dep:ndarray"]
 
-# Bundle features for common deployment shapes.
-default-pipeline-ml     = ["scrub-ner", "extract"]
-default-sovereign-light = ["scrub", "extract"]
 
 # v0.6.1 (CIRISPersist#19) — federated SecretsService features per
 # FSD POST_INGEST_FILTER_PIPELINE.md §2.4 + §7.
@@ -185,8 +167,6 @@ default-sovereign-light = ["scrub", "extract"]
 #                    crypto-through-ciris-crypto invariant
 #                    (FSD §7.5a) is enforced by `src/secrets/crypto.rs`
 #                    being the sole import site of `ciris_crypto::*`.
-# - secrets-server:  HTTP API (axum) for federated secrets CRUD per
-#                    FSD §8. Requires the `server` feature too.
 #
 # The hardware-key migration path (FSD §3.1 #18 —
 # `migrate_to_hardware_key`) is ACTIVE as of v1.10.0 (CIRISPersist#87).
@@ -196,16 +176,6 @@ default-sovereign-light = ["scrub", "extract"]
 # `ciris-keyring` hardware backends are enabled via the `[target.*]`
 # tables below (`tpm` on Linux, `ios`/`android` on mobile).
 secrets        = [ "classify", "ciris-crypto/aes-gcm", "ciris-crypto/kdf", "ciris-crypto/hmac", "ciris-crypto/random"]
-secrets-server = ["secrets", "server"]
-
-# v1.1.0 (CIRISPersist#33 part 4b) — federated HTTP client for the
-# secrets API. Optional, additive on top of `secrets`. Only consumers
-# that need the federated variant (sovereign Reticulum agents,
-# lens-core in-process callers prefer direct backend; this is for the
-# HTTP-over-network path) pull this in. reqwest is configured with
-# `rustls-tls` (not native-tls) to match the rest of the federation
-# transport-layer security posture.
-secrets-client = ["secrets", "host", "dep:reqwest", "dep:url"]
 
 # v9.2.0 (CIRISPersist#243 part 3) — `EncryptedKVStore`: an app-layer
 # XChaCha20-Poly1305 AEAD key/value store over the bundled rusqlite, for
@@ -221,17 +191,6 @@ secrets-client = ["secrets", "host", "dep:reqwest", "dep:url"]
 # standalone like a local secret box) — NOT a FederationDirectory
 # backend, so there is no pg/sqlite parity obligation.
 encrypted-kv = ["sqlite", "ciris-crypto/kdf", "ciris-crypto/hmac", "ciris-crypto/xchacha", "ciris-crypto/random"]
-
-# v0.7.0 (CIRISPersist#19 sibling track; FSD CIRIS_PERSIST.md Appendix A) —
-# federation-consensus substrate for CIRISNodeCore. Adds V011 migration
-# with the `cirisnode` schema (7 tables) + the typed-write surface
-# (put_contribution, cast_vote, etc.) + read primitives (routing
-# eligibility, vote weighting, bulk-list).
-#
-# Distinct track from v0.6.x (lens/agent/bridge substrate). CIRISNodeCore
-# v0.1.0 pins ^0.7.0; deployments that don't need the federation-
-# consensus surface skip the migration + the feature.
-cirisnode      = []
 
 # v0.8.0 (CIRISPersist#34) — graph services absorption track. Powers
 # the agent's MemoryService + ConfigService migration off
@@ -260,20 +219,6 @@ cirisaudit     = []
 # in cirisgraph.consolidation_locks. Depends on cirisgraph for the
 # summary-node write path. Threat model AV-52 / AV-53 / AV-54.
 telemetry      = ["cirisgraph"]  # no `postgres` or `sqlite` requirement — pairs with either via cirisgraph
-
-# v3.12.x (CIRISPersist#156) — diagnostic harness for cohabitation
-# races. Mirrors CIRISEdge's `debug-tools` feature gate shape:
-# release wheels ship with this OFF and carry zero diagnostic surface
-# (panic-hook code is not compiled in; `CIRIS_PERSIST_PANIC_LOG` is
-# never read; `panic_count`/`install_panic_logger` pyfunctions don't
-# exist on the module). See `tools/README.md` for the two-layer
-# opt-in (feature gate + env var) and security posture.
-#
-# Build:
-#   maturin build --profile panic-debug \
-#     --features "pyo3 extension-module debug-tools" \
-#     --skip-auditwheel --strip false --include-debuginfo
-debug-tools    = ["dep:backtrace", "dep:libc"]
 
 # v0.8.3 (CIRISPersist#37) — incident records. Absorbs the agent's
 # IncidentManagementService: correlation-keyed deduplication on
@@ -310,19 +255,6 @@ cirislens_thoughts = []
 # JSONB request/response/tags + TIMESTAMPTZ; SQLite: TEXT JSON.
 # Threat model AV-15.
 cirislens_correlations = []
-
-# v1.5.12 (CIRISPersist#59 #4) — agent scheduled_tasks substrate.
-# Fourth of 11 substrate absorptions. Absorbs the scheduler's
-# deferred / cron-driven follow-up work table. UPSERT on id,
-# `list_due_scheduled_tasks` hot-path for the scheduler tick
-# (next_trigger_at <= now AND status IN (PENDING, ACTIVE)),
-# `update_after_trigger` for post-fire bookkeeping. 15 columns.
-# Status vocabulary is UPPERCASE (`PENDING/ACTIVE/COMPLETE/FAILED`)
-# — distinct from tasks/thoughts lowercase. FK to
-# `cirislens.thoughts(thought_id)` (PG: DEFERRABLE; SQLite:
-# immediate). PG: JSONB deferral_history + TIMESTAMPTZ; SQLite:
-# TEXT JSON. Threat model AV-15.
-cirislens_scheduled_tasks = []
 
 # v1.5.13 (CIRISPersist#59 #5) — agent tickets substrate. Fifth of
 # 11 substrate absorptions. Absorbs the agent's `tickets` table —
@@ -391,55 +323,6 @@ cirislens_maintenance_locks = []
 # CHECK over 5-value vocabulary. Threat model AV-15.
 cirislens_creation_ceremonies = []
 
-# v1.5.17 (CIRISPersist#59 #9) — agent continuity_awareness
-# substrate. Ninth of 11 substrate absorptions. Absorbs the agent's
-# `continuity_awareness` table — per-shutdown record giving the
-# next boot a "where did I leave off" surface. 14 columns matching
-# agent verbatim. First substrate in the absorption queue with a
-# CROSS-SUBSTRATE FK: (preservation_node_id, preservation_scope)
-# references the v0.8.0 cirisgraph substrate's nodes table
-# (composite PK (node_id, scope)). On PG the FK is DEFERRABLE
-# INITIALLY DEFERRED so a shutdown ceremony that writes both the
-# graph-node + continuity row in one tx can run with either
-# ordering. On SQLite the FK is immediate (PRAGMA foreign_keys=ON
-# is set by the store layer). The transitive `cirisgraph` feature
-# requirement is load-bearing — the migration won't apply without
-# the cirisgraph_nodes table present.
-#
-# Trait: record_shutdown (INSERT...ON CONFLICT (id) DO NOTHING →
-# readback, ClaimResult), get_latest_shutdown (newest non-pruned
-# for an agent), record_reactivation (UPDATE
-# reactivation_count += 1 on the most-recent non-terminal row).
-# PG: JSONB unfinished_tasks/deferred_goals + TIMESTAMPTZ +
-# BOOLEAN is_terminal; SQLite: TEXT JSON + INTEGER 0/1.
-# preservation_scope CHECK matches cirisgraph's 4-value vocabulary
-# (LOCAL/IDENTITY/ENVIRONMENT/COMMUNITY). reactivation_count CHECK
-# (>= 0). Threat model AV-15.
-cirislens_continuity_awareness = ["cirisgraph"]
-
-# v1.5.18 (CIRISPersist#59 #10) — agent feedback_mappings substrate.
-# Tenth of 11 substrate absorptions. Absorbs the agent's
-# `feedback_mappings` table — the link between an inbound feedback
-# wire-message (typically a Discord message id) and the thought the
-# agent resolved against it. 5 columns matching agent verbatim.
-# target_thought_id is nullable; FK to cirislens.thoughts(thought_id)
-# / cirislens_thoughts(thought_id) fires only for non-NULL values
-# (both PG and SQLite handle nullable FKs natively).
-#
-# Design call: shipped as a dedicated substrate rather than folded
-# into cirisgraph_edges. feedback rides on a typed-substrate FK
-# (thoughts), NOT a graph_nodes FK; cirisgraph_edges expects
-# (source_node_id, target_node_id) both pointing at graph_nodes,
-# which doesn't fit the agent's table semantics.
-#
-# Trait: record_feedback (INSERT...ON CONFLICT (feedback_id) DO
-# NOTHING → readback, ClaimResult), list_feedback_for_thought
-# (DESC by created_at), list_feedback (filter by source_message_id,
-# feedback_type, time window). No JSON columns; created_at on PG is
-# TIMESTAMPTZ with NOW() default, on SQLite is TEXT with
-# datetime('now', 'subsec') default. Threat model AV-15.
-cirislens_feedback_mappings = ["cirislens_thoughts"]
-
 # v1.5.19 (CIRISPersist#59 #11, FINAL) — agent wa_cert substrate.
 # ELEVENTH and FINAL substrate absorption ending CIRISAgent's direct
 # libsqlite access to `ciris_engine.db`. With this feature on, all 11
@@ -483,35 +366,6 @@ cirislens_wa_cert = []
 # AV-15.
 cirislens_service_token_revocation = []
 
-# v1.7.1 (CIRISPersist#83) — atomic per-identity monotonic sequence
-# primitive for the CIRIS 3.0 in-process cohabitation model. A CIRIS
-# runtime holds one Ed25519 identity; every in-process consumer
-# (agent, NodeCore, LensCore) and every agent occurrence signs with
-# it. Anything emitting ordered signed output (NodeCore
-# network-message sequence numbers) needs a counter atomic across
-# all of them, else the signed stream forks. One row per
-# (identity, stream); next_sequence is a single-statement
-# INSERT ... ON CONFLICT DO UPDATE ... RETURNING. Trait:
-# next_sequence (atomic bump-and-return, first call → 1),
-# peek_sequence (read last-issued without bumping, 0 on cold pair).
-# No FKs, no JSONB. Threat model AV-15.
-cirislens_sequence = []
-
-# v1.7.3 (CIRISPersist#81) — first-class occurrence registration +
-# liveness heartbeat. CIRISAgent previously inferred live occurrences
-# by scanning recent task-row activity and dedup'ing
-# agent_occurrence_id — an inference, not a registration, with no TTL
-# and no clean-shutdown vs crash signal. Under the one-key model
-# (PoB §3.2) all occurrences of an agent share one Ed25519 identity,
-# so occurrence churn is endpoint liveness under a stable identity.
-# One row per live occurrence in cirislens.occurrence_registry;
-# expires_at is TTL-based so a crashed occurrence ages out.
-# Trait: register_occurrence (idempotent upsert), heartbeat_occurrence
-# (bump TTL), deregister_occurrence (clean shutdown removal),
-# list_live_occurrences (read-only, expires_at > now). JSONB metadata,
-# no FKs. Threat model AV-15.
-cirislens_occurrence = []
-
 # v1.6.4 (CIRISPersist#70) — A0a legacy-graph migration absorption.
 # LAST raw-SQL gap in CIRISAgent 2.9.0. Absorbs the agent-side
 # `tools/ops/migrate_to_persist.py` reader so the agent can drop
@@ -525,48 +379,6 @@ cirislens_occurrence = []
 # expected_version / PK semantics). Requires `cirisgraph` for the
 # downstream upsert path. Threat model AV-15.
 cirislens_legacy_migration = ["cirisgraph"]
-
-# v37.2.0 (CIRISPersist#754) — the `ledgers` consumer-table family:
-# the working index for CC 3.3.10.1 in-grammar ledgers
-# (CIRISConstitution#92, rc4.3). Four tables — ledger_heads (the L1
-# triple binding + current head + witness anchor), ledger_checkpoints
-# (L5 co-witnessed balance snapshots, immutable once written),
-# ledger_entry_ranges (which evidence_refs blob holds entries
-# [from_seq, to_seq]), ledger_fork_evidence (L8 records for the
-# adjudication plane; deliberately NO FK — evidence about a ledger
-# this node never registered must not be droppable). Eleven
-# LedgerService methods plus the pure `standard` module: the pinned
-# derive_ledger_id / entry hashing / chain validity / the L7
-# byte-equal conservation fold / L8 fork detection. Deliberately NOT
-# `cirislens_`-prefixed: nothing here is a CIRISLens absorption — it
-# is a constitutional-standard family staged on CIRISConstitution#92.
-# The name gates the Rust module only; the V132 migration is
-# unconditional like every other (#680). Threat model AV-15.
-ledgers = []
-
-# v38.0.0 (CIRISPersist#752, decided on #751) — the `registry_key_escrows`
-# consumer-table family: the CIRISRegistry -> CIRISServer fold's one
-# storage ask. One table (key_escrows: the CC 4.4.3.2.8 archive_custody
-# WORKING INDEX — custody metadata, never key material, never a claims
-# plane; CC 1.7's lockdown closes the envelope-kind branch), five
-# KeyEscrowService methods folding registry's three PortalService escrow
-# RPCs. Escrow lifecycle: born active, one door (set_escrow_status),
-# terminal states pin. The V133 migration is unconditional like every
-# other (#680). Threat model AV-15.
-registry_key_escrows = []
-
-# v0.1.3 — optional TLS for the Postgres connection pool. Defaults
-# to no-TLS (deployments where the lens process and Postgres are
-# on the same host or a private network). Enable when the DB is
-# remote — sovereign-mode deployments with Postgres-over-WAN, or
-# any deployment where TLS at the lens-API edge doesn't also
-# cover the lens→DB hop. THREAT_MODEL.md AV-18.
-#
-# v54.0.0 (CIRISPersist#1030) — `tls` IMPLIES `postgres`. Every line of TLS
-# code is the Postgres pool's transport (`src/store/postgres.rs`); there is no
-# backend-agnostic TLS to make, and `tokio-postgres-rustls` does not build
-# against a `tokio-postgres` the `postgres` feature did not configure.
-tls = ["postgres", "dep:tokio-postgres-rustls", "dep:rustls", "dep:rustls-native-certs"]
 
 # Always-on (no_std-cleanness for schema/verify is enforced separately
 # by `cargo build --no-default-features --features no_std` per
@@ -728,15 +540,6 @@ async-trait   = "0.1"
 # to 0.x because the API is stable but pre-1.0.
 fs4           = { version = "0.13", optional = true }
 libc          = { version = "0.2", optional = true }
-# v3.12.x (CIRISPersist#156) — opt-in raw-IP unwinder for the
-# `debug-tools` diagnostic panic hook. Captures backtraces WITHOUT
-# invoking the symbol resolver at panic time (the resolver aborts
-# under concurrent cohabitation panics — see src/debug/mod.rs for the
-# rationale). Symbols resolve post-mortem via
-# `addr2line --exe <wheel>/ciris_persist.abi3.so <offset>` on the
-# panic-debug profile build. `optional = true` so release wheels do
-# not link the crate.
-backtrace     = { version = "0.3", optional = true }
 serde         = { version = "1", features = ["derive"] }
 # v0.1.20 — `arbitrary_precision` preserves the agent's wire number
 # tokens verbatim through deserialize → serialize. Closes
@@ -822,29 +625,12 @@ postgres-types    = { version = "0.2.14", optional = true }
 # in the graph at 1.0.3 (refinery-core's own).
 siphasher         = { version = "1", optional = true }
 
-# v0.1.3 — TLS for tokio-postgres connection pool (THREAT_MODEL.md AV-18).
-tokio-postgres-rustls = { version = "0.13", optional = true }
-rustls                = { version = "0.23", optional = true }
-rustls-native-certs   = { version = "0.8", optional = true }
 # v12.3.0 (CIRISPersist#355) — the vendored `openssl` dep was removed. It
 # was a DEAD LEAF: gated behind `postgres` but with ZERO code references
 # (`cargo tree -i openssl` → only ciris-persist; the pool uses `NoTls`,
 # TLS is the separate rustls path). Dropping it (base + the android/ios
 # target entries below) kills the OpenSSL-from-C build-dep — the slowest,
 # flakiest step in the wheel matrix.
-
-# Phase 1 — server feature
-axum  = { version = "0.8", optional = true }
-tower = { version = "0.5", optional = true }
-http-body-util = { version = "0.1", optional = true }
-
-# v1.1.0 (CIRISPersist#33 part 4b) — secrets-client feature deps.
-# reqwest with `rustls-tls` (NOT native-tls) so the federated client's
-# TLS stack matches the rest of the persist transport-layer posture
-# (rustls is already in Cargo.lock via tokio-postgres-rustls + verify).
-# `json` for serde request/response, `gzip` for response compression.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"], optional = true }
-url     = { version = "2.5", optional = true }
 
 # Phase 1 — pyo3 feature
 # v1.13.0 (CIRISPersist#92): `extension-module` is NOT enabled here —
@@ -854,8 +640,8 @@ url     = { version = "2.5", optional = true }
 pyo3 = { version = "0.29", features = ["abi3-py310"], optional = true }
 
 # v0.6.0 (CIRISPersist#19) — post-ingest filter pipeline deps.
-# Light deps (regex) gate `scrub` + `extract`; heavy ML deps below
-# gate `scrub-ner` + `scrub-ort`. The ML deps' transitive
+# Light deps (regex) gate `scrub`; heavy ML deps below
+# gate `scrub-ner`. The ML deps' transitive
 # `number_prefix` + `paste` unmaintained-track advisories are
 # ignored in deny.toml per α4. Pinned versions match CIRISLens
 # cirislens-core (source-of-truth for the lifted scrub/NER code).
@@ -879,8 +665,6 @@ candle-nn            = { version = "0.10", optional = true }
 candle-transformers  = { version = "0.10", optional = true }
 tokenizers           = { version = "0.20", default-features = false, features = ["onig"], optional = true }
 hf-hub               = { version = "0.4", optional = true }
-ort                  = { version = "=2.0.0-rc.10", optional = true, default-features = false, features = ["std", "ndarray", "load-dynamic"] }
-ndarray              = { version = "0.16", optional = true }
 
 # v0.1.21 — sqlite backend (Phase 1 parity).
 # v0.1.9 — pinned to match ciris-verify-core's transitive
@@ -911,9 +695,6 @@ ndarray              = { version = "0.16", optional = true }
 # wasm32-unknown-unknown rusqlite's `chrono` feature turns on chrono's
 # `wasmbind` (wasm-bindgen + js-sys), which a node module may not import.
 rusqlite = { version = "0.41", features = ["backup", "serde_json", "functions"], optional = true }
-
-# Phase 1 robustness — local journal for outage tolerance (FSD §3.4)
-redb = { version = "4", optional = true }
 
 # Async runtime — phase 1+
 tokio = { version = "1", features = ["rt", "sync", "macros", "time"] }
@@ -1126,25 +907,9 @@ harness = false
 name = "dedup_key"
 harness = false
 
-[[bench]]
-name = "queue"
-harness = false
-# v62.0.0 (slice D): the persister rides `queue`.
-required-features = ["sqlite", "queue"]
-
 # v1.10.x bench-coverage cut — benches for the v1.7.x–v1.10.1 surface
 # that shipped with zero coverage. SQLite in-memory backed where a DB
 # is needed, so they need no service in `bench.yml`.
-
-# Atomic sequence-counter contention sweep (sequence/). The optional
-# Postgres path inside the bench is itself gated on the `postgres`
-# feature + `CIRIS_PERSIST_TEST_PG_URL`; the SQLite path needs only
-# `sqlite`, but `cirislens_sequence` gates the migration that creates
-# `cirislens_identity_sequences`.
-[[bench]]
-name = "sequence_contention"
-harness = false
-required-features = ["sqlite", "cirislens_sequence"]
 
 # Full V001–V0xx migration-chain cold-start cost on `:memory:`.
 [[bench]]
@@ -1186,20 +951,6 @@ required-features = ["sqlite"]
 name = "secrets_crypto"
 harness = false
 required-features = ["secrets"]
-
-# Occurrence-registry substrate latency (occurrence/). `cirislens_occurrence`
-# gates the migration that creates `cirislens_occurrence_registry`.
-[[bench]]
-name = "occurrence_registry"
-harness = false
-required-features = ["sqlite", "cirislens_occurrence"]
-
-# Decomposes the SQLite-backend async-wrapper tax (block_on +
-# spawn_blocking) from the storage cost — see benches/storage_floor.rs.
-[[bench]]
-name = "storage_floor"
-harness = false
-required-features = ["sqlite", "cirislens_sequence"]
 
 # v9.2.0 (CIRISPersist#243 part 3) — EncryptedKVStore cold-boot open +
 # per-op overhead vs a plaintext rusqlite baseline.
@@ -1287,14 +1038,6 @@ opt-level = 3
 # release-stripped and ships symbols that release wheels deliberately
 # drop. Build invocation in tools/README.md.
 #
-# The profile alone does NOT enable the `debug-tools` code surface —
-# that requires explicitly passing `--features debug-tools` to
-# maturin or cargo. The two-layer opt-in (profile + feature) is
-# intentional: you can build a panic-debug-profile wheel WITHOUT the
-# panic-hook scaffolding (useful for `rust-gdb attach` without the
-# in-process instrumentation), and you can build a release-profile
-# wheel WITH the panic hook (the hook works without DWARF, just with
-# less-useful backtraces).
 [profile.panic-debug]
 inherits = "release"
 debug = "full"

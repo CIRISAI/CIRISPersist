@@ -67,7 +67,7 @@
 //!
 //! # Why the fold clamps as well as the door refusing
 //!
-//! [`record_mesh_config_row`] refuses an expanding value at the door
+//! `record_mesh_config_row` refuses an expanding value at the door
 //! ([`MeshConfigRefusalReason::ExpandsBeyondConsent`]) — and
 //! [`fold_mesh_config`] clamps it anyway, unconditionally, at read time. That
 //! is not belt-and-braces for its own sake:
