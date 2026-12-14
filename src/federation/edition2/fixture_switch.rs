@@ -1499,15 +1499,6 @@ pub fn held_keys(records: &[(&str, &[&str])]) -> HeldKeys {
     keys
 }
 
-/// The `key:record` statement a [`key_row`] carries.
-#[must_use]
-pub fn key_statement_of(rec: &KeyRecord) -> Option<Vec<u8>> {
-    rec.registration_envelope
-        .get(STATEMENT_MEMBER)
-        .and_then(serde_json::Value::as_str)
-        .and_then(|h| hex::decode(h).ok())
-}
-
 // ---------------------------------------------------------------------------
 // The typed planes' statements (their struct builders are not flipped)
 // ---------------------------------------------------------------------------

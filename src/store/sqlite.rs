@@ -14466,8 +14466,13 @@ fn sqlite_upsert_edition2_key(
             key.key_id
         )));
     }
-    let envelope = serde_json::to_string(&key.registration_envelope)
-        .map_err(|e| Error::Backend(format!("envelope serialize: {e}")))?;
+    // v62.12.0 (V313) — the row is slim: the envelope names the statement
+    // row, the composite signature is left to that row (the column is NOT
+    // NULL, so it is the empty string).
+    let envelope = serde_json::to_string(
+        &crate::federation::edition2::projection::slim_key_envelope(&key.record_row_id),
+    )
+    .map_err(|e| Error::Backend(format!("envelope serialize: {e}")))?;
     let evidence = serde_json::to_string(&key.attestation_evidence)
         .map_err(|e| Error::Backend(format!("evidence serialize: {e}")))?;
     let hash = hex::decode(&key.original_content_hash)
@@ -14482,7 +14487,7 @@ fn sqlite_upsert_edition2_key(
         key.valid_until.map(|t| t.to_rfc3339()),
         envelope,
         hash,
-        key.scrub_signature_classical,
+        "",
         key.scrub_key_id,
         key.scrub_timestamp.to_rfc3339(),
         key.persist_row_hash,

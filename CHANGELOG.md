@@ -57,6 +57,51 @@ tables from CC `v1.0-rc24-pre2`).
   index and read name the byte-order collation) and
   `FederationDirectory::edition2_subs_of_family`, the indexed page of the node
   keys of a family. Witnessed on both backends (`tests/relay_candidates.rs`).
+- **The phone fixes** (measured by an Agent on a Samsung SM-G998U; `tests/maintain_phone.rs`,
+  `tests/federation_keys_slim.rs`, both backends).
+  - **`maintain()` no longer VACUUMs on every call.** It was a full
+    `VACUUM; ANALYZE;` each time: 3.5 s and 300 MB per call. SQLite now runs
+    `PRAGMA optimize` on every call and the full VACUUM only when
+    `freelist_count / page_count` exceeds 25% or the caller forces it
+    (`SqliteMaintenanceBackend::maintain_with(force_vacuum)`; PyO3
+    `maintain(force_vacuum=False)`). `VacuumReport` gains `vacuumed` and
+    `optimized` (additive; an older payload decodes as vacuumed). Postgres is
+    unchanged and reports `vacuumed: true, optimized: false`.
+  - **Android defaults.** Under `target_os = "android"` the SQLite mmap
+    default is 64 MiB (was 1 GiB) and the reader pool is 4 (was
+    `available_parallelism().clamp(2, 8)`): nine mappings held 797 MB
+    resident for a 317 MB database file. `CIRIS_PERSIST_SQLITE_MMAP_BYTES` and
+    `CIRIS_PERSIST_SQLITE_READERS` still win.
+  - **V313, edition-2 `federation_keys` rows slim** (data only, no DDL, both
+    backends, idempotent). Each key row doubled its statement, about 16 KB per
+    key: `registration_envelope` held the payload hex JSON plus the whole
+    statement hex, and `scrub_signature_classical` the composite signature in
+    base64. For `edition = 2` rows the envelope is now
+    `{"ceg_statement_row": "<record row id, hex>"}` (the `ceg_statements`
+    row holds the statement) and `scrub_signature_classical` is `''`; new
+    projections are written the same way, and `edition_of_key_record` reads the
+    new member. The pubkey base64 columns are kept; `original_content_hash`
+    stays the hash of the envelope the statement derives. No Python reads the
+    two columns. See "Changed (breaking)" below for the contract change.
+    V313 does not VACUUM: the first `maintain()` after the
+    upgrade reclaims the space once the freelist passes the 25% threshold
+    above (or run it with `force_vacuum`). `PUBLIC_SCHEMA_CONTRACT.md` says so.
+
+**Changed (breaking) -- edition-2 key rows.** this release is a major, and V313 breaks
+the documented key-record invariant `original_content_hash =
+sha256(JCS(registration_envelope))` for `edition = 2` rows. On those rows
+`registration_envelope` is `{"ceg_statement_row": "<row id hex>"}`,
+`scrub_signature_classical` is `''`, and `original_content_hash` is the hash of
+the derived envelope before slimming: it is not recomputable from the stored
+row. The `key:record` bytes (and their composite signature) are read from the
+statement row. The surfaces whose edition-2 rows changed shape are
+`provenance_chain` (its `ProvenanceLink.registration_envelope` /
+`scrub_signature_classical` / `original_content_hash`), `lookup_public_key`
+and `list_federation_keys` (the `KeyRecord`s). Edition-1 rows and the pubkey
+columns are unchanged. `PUBLIC_SCHEMA_CONTRACT.md` and `rooting.rs` say so.
+- `maintain()` now runs `PRAGMA optimize=0x10002` (all tables) rather than plain
+  `optimize`, so tables only the reader pool queries are re-analyzed on the
+  non-VACUUM path.
 
 **Kernel 0.6.26.** `ciris-kernel` re-pinned to `kernel-v0.6.26` (tables still
 `v1.0-rc24-pre1`).

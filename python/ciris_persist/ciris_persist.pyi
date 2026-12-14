@@ -3305,7 +3305,7 @@ class Engine:
         observability.
         """
 
-    def maintain(self) -> str:
+    def maintain(self, force_vacuum: bool = False) -> str:
         """(derived) procedural — v1.2.0 (CIRISPersist#48) — Run the maintenance umbrella: vacuum → archive_expired(SubstrateDefault). Returns a JSON-encoded MaintenanceReport. Prun..."""
 
     def maintenance_vacuum(self) -> str:

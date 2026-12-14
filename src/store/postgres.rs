@@ -20510,7 +20510,14 @@ where
             key.key_id
         )));
     }
-    let envelope = pg_envelope_text(&key.registration_envelope, "registration_envelope")?;
+    // v62.12.0 (V313) — the row is slim: the envelope names the statement
+    // row, the composite signature is left to that row (the column is NOT
+    // NULL, so it is the empty string).
+    let envelope = pg_envelope_text(
+        &crate::federation::edition2::projection::slim_key_envelope(&key.record_row_id),
+        "registration_envelope",
+    )?;
+    let no_signature = String::new();
     let hash = hex::decode(&key.original_content_hash)
         .map_err(|e| Error::Backend(format!("original_content_hash hex: {e}")))?;
     let record_row_id = key.record_row_id.to_vec();
@@ -20524,7 +20531,7 @@ where
         &key.valid_until,
         &envelope,
         &hash,
-        &key.scrub_signature_classical,
+        &no_signature,
         &key.scrub_key_id,
         &key.scrub_timestamp,
         &key.persist_row_hash,
