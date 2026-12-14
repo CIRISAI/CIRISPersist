@@ -44,10 +44,69 @@ pub struct SqliteMaintenanceBackend {
     conn: Arc<Mutex<Connection>>,
 }
 
+/// v62.12.0 — the freelist share of the file above which `maintain()`
+/// runs a full `VACUUM` (a quarter of the pages are reclaimable).
+pub const VACUUM_FREELIST_THRESHOLD: f64 = 0.25;
+
 impl SqliteMaintenanceBackend {
     /// Construct from a shared connection handle.
     pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
         Self { conn }
+    }
+
+    /// v62.12.0 — the umbrella with a caller knob. Every call runs
+    /// `PRAGMA optimize`; the full `VACUUM; ANALYZE;` runs only when
+    /// `force_vacuum` is set or `freelist_count / page_count` exceeds
+    /// [`VACUUM_FREELIST_THRESHOLD`]. A Samsung SM-G998U measured the
+    /// old always-VACUUM at 3.5 s and 300 MB per call. The report's
+    /// `vacuum.vacuumed` / `vacuum.optimized` say which ran.
+    pub async fn maintain_with(&self, force_vacuum: bool) -> Result<MaintenanceReport, Error> {
+        let started_at = crate::host::clock::now();
+        let started = crate::host::clock::monotonic_now();
+        let vacuum = self.optimize_or_vacuum(force_vacuum).await?;
+        let archive = self
+            .archive_expired(ArchiveWindow::SubstrateDefault)
+            .await?;
+        let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        Ok(MaintenanceReport {
+            vacuum,
+            archive,
+            started_at,
+            elapsed_ms,
+        })
+    }
+
+    async fn optimize_or_vacuum(&self, force_vacuum: bool) -> Result<VacuumReport, Error> {
+        let conn = self.conn.clone();
+        let started = crate::host::clock::monotonic_now();
+        let vacuumed = (move || -> Result<bool, Error> {
+            let guard = conn.lock();
+            guard
+                .execute_batch("PRAGMA optimize;")
+                .map_err(|e| map_sqlite_error(e, "PRAGMA optimize"))?;
+            let free: i64 = guard
+                .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+                .map_err(|e| map_sqlite_error(e, "freelist_count"))?;
+            let pages: i64 = guard
+                .query_row("PRAGMA page_count", [], |r| r.get(0))
+                .map_err(|e| map_sqlite_error(e, "page_count"))?;
+            let over = pages > 0 && (free as f64) / (pages as f64) > VACUUM_FREELIST_THRESHOLD;
+            if force_vacuum || over {
+                guard
+                    .execute_batch("VACUUM; ANALYZE;")
+                    .map_err(|e| map_sqlite_error(e, "VACUUM"))?;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })()?;
+        let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        Ok(VacuumReport {
+            dialect: "sqlite".to_owned(),
+            elapsed_ms,
+            vacuumed,
+            optimized: true,
+        })
     }
 }
 
@@ -79,6 +138,8 @@ impl MaintenanceService for SqliteMaintenanceBackend {
         Ok(VacuumReport {
             dialect: "sqlite".to_owned(),
             elapsed_ms,
+            vacuumed: true,
+            optimized: false,
         })
     }
 
@@ -194,19 +255,7 @@ impl MaintenanceService for SqliteMaintenanceBackend {
     }
 
     async fn maintain(&self) -> Result<MaintenanceReport, Error> {
-        let started_at = crate::host::clock::now();
-        let started = crate::host::clock::monotonic_now();
-        let vacuum = self.vacuum_substrate().await?;
-        let archive = self
-            .archive_expired(ArchiveWindow::SubstrateDefault)
-            .await?;
-        let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-        Ok(MaintenanceReport {
-            vacuum,
-            archive,
-            started_at,
-            elapsed_ms,
-        })
+        self.maintain_with(false).await
     }
 
     // ── Retention (CIRISPersist#209) ───────────────────────────────
@@ -391,6 +440,57 @@ mod tests {
         // modern hardware; assert it ran (non-panic) rather than a
         // strict time floor. CI runners can clock 0ms.
         let _ = report.elapsed_ms;
+    }
+
+    /// v62.12.0 — maintain(): a fresh db optimizes and does not VACUUM;
+    /// past the freelist threshold it VACUUMs; forced always VACUUMs.
+    #[tokio::test]
+    async fn maintain_vacuums_only_past_the_freelist_threshold_or_forced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE junk (id INTEGER PRIMARY KEY, b BLOB);")
+            .unwrap();
+        let svc = SqliteMaintenanceBackend::new(Arc::new(Mutex::new(conn)));
+
+        let fresh = svc.maintain_with(false).await.unwrap();
+        assert!(fresh.vacuum.optimized, "optimize runs every call");
+        assert!(!fresh.vacuum.vacuumed, "a fresh db must not VACUUM");
+
+        {
+            let g = svc.conn.lock();
+            let mut stmt = g
+                .prepare("INSERT INTO junk (b) VALUES (zeroblob(4096))")
+                .unwrap();
+            for _ in 0..200 {
+                stmt.execute([]).unwrap();
+            }
+            drop(stmt);
+            g.execute("DELETE FROM junk", []).unwrap();
+            let free: i64 = g
+                .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+                .unwrap();
+            assert!(free > 100, "setup must leave a large freelist, got {free}");
+        }
+        let over = svc.maintain_with(false).await.unwrap();
+        assert!(
+            over.vacuum.optimized && over.vacuum.vacuumed,
+            "past threshold VACUUMs"
+        );
+        let free: i64 = svc
+            .conn
+            .lock()
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(free, 0, "VACUUM reclaimed the freelist");
+
+        let forced = svc.maintain_with(true).await.unwrap();
+        assert!(forced.vacuum.vacuumed, "forced always VACUUMs");
+        let via_trait = svc.maintain().await.unwrap();
+        assert!(
+            !via_trait.vacuum.vacuumed,
+            "trait maintain() is the gated one"
+        );
     }
 
     /// CIRISPersist#209 — retention CRUD + the pressure-gated sweep: flat

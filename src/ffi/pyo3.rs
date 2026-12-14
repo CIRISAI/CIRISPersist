@@ -22824,10 +22824,15 @@ impl PyEngine {
 
     /// v1.2.0 (CIRISPersist#48) — Run the maintenance umbrella:
     /// vacuum → archive_expired(SubstrateDefault). Returns a
-    /// JSON-encoded `MaintenanceReport`. Prune is intentionally not
+    /// JSON-encoded `MaintenanceReport`. v62.12.0: SQLite runs `PRAGMA
+    /// optimize` every call and a full VACUUM only past 25% freelist or
+    /// with `force_vacuum=True` (Postgres ignores the flag). Prune is intentionally not
     /// part of the umbrella — callers run it on a tenant-scoped
     /// schedule separately.
-    fn maintain(&self, py: Python<'_>) -> PyResult<String> {
+    #[pyo3(signature = (force_vacuum=false))]
+    fn maintain(&self, py: Python<'_>, force_vacuum: bool) -> PyResult<String> {
+        // Postgres ignores the knob (its VACUUM ANALYZE is unchanged).
+        let _ = force_vacuum;
         self.ensure_usable()?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
@@ -22852,9 +22857,8 @@ impl PyEngine {
                     let svc =
                         crate::maintenance::sqlite::SqliteMaintenanceBackend::new(sq.conn_handle());
                     runtime.block_on(async move {
-                        use crate::maintenance::MaintenanceService;
                         let report = svc
-                            .maintain()
+                            .maintain_with(force_vacuum)
                             .await
                             .map_err(|e| translate_error_kind(e.kind(), e.to_string()))?;
                         serde_json::to_string(&report).map_err(|e| {
