@@ -8832,7 +8832,7 @@ pub enum Error {
 
     /// v31.0.0 (CIRISPersist#648) — **the constitutional family id is
     /// reserved.** A `federation_families` write named
-    /// [`HUMANITY_ACCORD_FAMILY_KEY_ID`](ciris_verify_core::accord_genesis::HUMANITY_ACCORD_FAMILY_KEY_ID)
+    /// `HUMANITY_ACCORD_FAMILY_KEY_ID` (`"humanity-accord"`)
     /// through an ordinary admission door.
     ///
     /// Before #648 this was defended by an accident of ordering: the seed was

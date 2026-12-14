@@ -140,7 +140,7 @@ src/engine/person_doors.rs	93	65	11	169
 src/federation/accord_carriage.rs	309	544	24	877
 src/federation/accord_quorum.rs	197	122	24	343
 src/federation/accord_roster_invariants.rs	0	37	0	37
-src/federation/admission.rs	5268	6534	490	12292
+src/federation/admission.rs	5256	6527	490	12273
 src/federation/adopt_cascade.rs	158	85	10	253
 src/federation/affiliation_config.rs	434	239	35	708
 src/federation/age.rs	390	311	29	730
@@ -204,7 +204,7 @@ src/federation/edition2/fixture_switch.rs	1161	453	111	1725
 src/federation/edition2/fixture_trust_root.rs	86	38	10	134
 src/federation/edition2/fold.rs	2030	977	133	3140
 src/federation/edition2/genesis.rs	2050	859	133	3042
-src/federation/edition2/group.rs	1223	469	84	1776
+src/federation/edition2/group.rs	1224	471	85	1780
 src/federation/edition2/group_fixtures.rs	53	40	8	101
 src/federation/edition2/group_id.rs	230	67	19	316
 src/federation/edition2/group_serve.rs	132	90	11	233
@@ -603,4 +603,4 @@ src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	43504	6303	1863	51670
-TOTAL	303263	126408	21227	450898
+TOTAL	303252	126403	21228	450883

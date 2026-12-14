@@ -11453,16 +11453,9 @@ pub async fn subject_of_content(
 /// STRICTLY STRONGER than the steward-bound heuristic. Asking the constitutional
 /// root to prove it has a root is a category error.
 ///
-/// # The LIVE roster, not the pinned anchor
-///
-/// Read through [`FederationDirectory::active_family_members`], so the set is
-/// revocation-folded: a holder removed from the accord stops being a duty-holder
-/// immediately. Same reasoning `family_quorum_over` documents for charter
-/// quorum — a roster that once reached a threshold must stop reaching it.
-///
 /// # An unresolvable roster is a REFUSAL, not an empty set
 ///
-/// If the accord family cannot be resolved this returns
+/// If no genesis bundle is held this returns
 /// [`Error::InvalidArgument`], never `Ok(empty)`. Empty-set-as-refusal is the
 /// exact shape that let `tier_4_deadmit` pass for years while reading absence of
 /// evidence as evidence of authority — the bypass v30.8.0 closed. A node that
@@ -11491,26 +11484,14 @@ pub async fn duty_holders_for_federation(
         }
         return Ok(holders);
     }
-    // The earlier form's accord family roster, only while its doors are
-    // open (CC 2.6.1.12: nothing carries).
-    if super::edition2::door::earlier_form_doors_shut() {
-        return Err(Error::InvalidArgument(
-            "federation-scope duty-holders are the holders of the genesis bundle in force, and \
-             this node holds no genesis bundle. Returning an empty holder set here would read \
-             as \"nobody may act\" (CIRISPersist#632)."
-                .into(),
-        ));
-    }
-    let family = ciris_verify_core::accord_genesis::HUMANITY_ACCORD_FAMILY_KEY_ID;
-    fold_reads_key(family);
-    let members = directory.active_family_members(family).await.map_err(|e| {
-        Error::InvalidArgument(format!(
-            "federation-scope duty-holders are the live accord roster, and this node cannot \
-                 resolve family {family:?}: {e}. Returning an empty holder set here would read \
-                 as \"nobody may act\" — the absent-⇒-admit shape inverted (CIRISPersist#632)."
-        ))
-    })?;
-    Ok(members.into_iter().map(|m| m.key_id).collect())
+    // No bundle held: refused, never an empty set. The earlier form's accord
+    // family roster is gone (v63.0.0).
+    Err(Error::InvalidArgument(
+        "federation-scope duty-holders are the holders of the genesis bundle in force, and \
+         this node holds no genesis bundle. Returning an empty holder set here would read \
+         as \"nobody may act\" (CIRISPersist#632)."
+            .into(),
+    ))
 }
 
 /// v54.0.0 (CIRISPersist#1033) — the refusal token of

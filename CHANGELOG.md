@@ -35,6 +35,13 @@ a clean break, no aliases.
   `Identity::member` no longer returns a Verify `ThresholdMember` (it returns a
   local two-key struct) and `founder_member` is gone.
 
+- **The earlier-form accord family roster read in `duty_holders_for_federation`.**
+  It sat behind `earlier_form_doors_shut()`, a constant `true`, and could not
+  run: a node holding no genesis bundle is refused as before. The accord-group
+  statement refusal now names `"humanity-accord"` as its own constant
+  (`edition2::group::HUMANITY_ACCORD`) instead of Verify's
+  `HUMANITY_ACCORD_FAMILY_KEY_ID`.
+
 ### Changed
 
 - **`ciris_verify_core::ceg_outbox::SCHEMA`** is no longer used: the
