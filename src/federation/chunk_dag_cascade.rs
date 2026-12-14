@@ -72,31 +72,6 @@ pub fn chunk_aad(caller_aad: Option<&[u8]>, stream_id: &str, seq: u64) -> Vec<u8
     out
 }
 
-/// v52.0.0 (CIRISPersist#954) — the domain-separation label of a nested
-/// manifest CHILD's AAD. Distinct from [`CHUNK_AAD_DOMAIN`], so a child never
-/// opens as a chunk and a chunk never opens as a child.
-pub const MANIFEST_CHILD_AAD_DOMAIN: &[u8] = b"ciris-persist:manifest-child:v1";
-
-/// v52.0.0 (#954) — **a v3 child's associated data is its index in its
-/// stream's root**: the construction of [`chunk_aad`] under
-/// [`MANIFEST_CHILD_AAD_DOMAIN`], with the child's index where a chunk has
-/// its `seq`. A child moved to another index, lifted into another stream's
-/// DAG, or presented as a chunk fails to open.
-#[must_use]
-pub fn manifest_child_aad(caller_aad: Option<&[u8]>, stream_id: &str, index: u64) -> Vec<u8> {
-    let caller = caller_aad.unwrap_or(&[]);
-    let mut out = Vec::with_capacity(
-        MANIFEST_CHILD_AAD_DOMAIN.len() + 8 + caller.len() + 8 + stream_id.len() + 8,
-    );
-    out.extend_from_slice(MANIFEST_CHILD_AAD_DOMAIN);
-    out.extend_from_slice(&(caller.len() as u64).to_be_bytes());
-    out.extend_from_slice(caller);
-    out.extend_from_slice(&(stream_id.len() as u64).to_be_bytes());
-    out.extend_from_slice(stream_id.as_bytes());
-    out.extend_from_slice(&index.to_be_bytes());
-    out
-}
-
 /// v52.0.0 (CIRISPersist#954) — what `Engine::abandon_stream` did.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
 pub struct AbandonReport {
@@ -136,31 +111,6 @@ impl PutChunkScopedResult {
     pub fn readable_by_nobody(&self) -> bool {
         self.tier != CryptoTier::Plaintext && self.roster.readable_by_nobody()
     }
-}
-
-/// v55.0.0 (CIRISPersist#981) — what `register_stream_epoch_dek` did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegisteredStreamEpoch {
-    /// The stream.
-    pub stream_id: String,
-    /// The epoch whose DEK the caller supplied.
-    pub epoch: u64,
-    /// The tier the stream's chunks are recorded at.
-    pub tier: CryptoTier,
-    /// Occurrences granted a wrap of the DEK.
-    pub granted: Vec<String>,
-    /// Occurrences fail-secure excluded (no valid `encryption_pubkeys`).
-    pub excluded: Vec<String>,
-    /// The same fan-out by roster MEMBER.
-    pub roster: RosterPartition,
-    /// The stream-axis rows the caller emits (`None` when no new wrap was
-    /// written).
-    pub key_grant_emission: Option<crate::federation::key_grant::KeyGrantAxis>,
-    /// v60.1.0 (CIRISPersist#1069) — `true` when `(stream_id, epoch)`
-    /// already held THIS DEK: an idempotent re-supply. Nothing was written
-    /// (no terminator, no DEK row, no wrap), `granted` / `excluded` /
-    /// `roster` are empty and `key_grant_emission` is `None`.
-    pub already_registered: bool,
 }
 
 /// What `seal_stream_scoped` did.
@@ -208,11 +158,6 @@ impl SealStreamScopedResult {
     }
 }
 
-/// v55.0.0 — an epoch terminator's storage seq, for adopters that seal or
-/// open a terminator themselves (`stream_seal::seal_stream_chunk` /
-/// `open_stream_chunk`).
-pub use orchestrate::{terminator_seq, TERMINATOR_SEQ_BASE};
-
 /// The doors and the reads. Free functions over any backend that is both a
 /// `FederationDirectory` and a `BlobStorage`, so the Engine and PyO3 share
 /// one body.
@@ -235,298 +180,9 @@ pub mod orchestrate {
 
     // ── the stream-epoch DEK (v53.0.0, CIRISPersist#969) ────────────────
 
-    /// v54.0.0 (#992) — the append door's seal: the PUBLIC
-    /// [`seal_stream_chunk`](crate::federation::stream_seal::seal_stream_chunk),
-    /// so a stored chunk and a producer-sealed one are one construction (the
-    /// STREAM nonce at `slot`, the AAD `chunk_aad(caller_aad, stream_id,
-    /// storage_seq)` built inside it).
-    fn seal_stored_stream_chunk(
-        dek: &[u8; 32],
-        stream_id: &str,
-        epoch: u64,
-        slot: crate::federation::StreamKeySlot,
-        caller_aad: Option<&[u8]>,
-        storage_seq: u64,
-        plaintext: &[u8],
-    ) -> Result<AtRestEnvelope, BlobError> {
-        crate::federation::stream_seal::seal_stream_chunk(
-            dek,
-            stream_id,
-            epoch,
-            slot.counter,
-            slot.last,
-            caller_aad,
-            storage_seq,
-            plaintext,
-        )
-        .map_err(|e| BlobError::Backend(e.to_string()))
-    }
-
-    /// v53.0.0 (#969, CC 5.3.3.1), v54.0.0 (#992) — the read door's open of a
-    /// stream-keyed chunk: the PUBLIC
-    /// [`open_stream_chunk`](crate::federation::stream_seal::open_stream_chunk)
-    /// (the stored nonce must BE the stream epoch's STREAM nonce — a prefix
-    /// that does not belong to this DEK, stream and epoch fails closed before
-    /// the open — then the open under the position-bound AAD), with its
-    /// refusals named by the chunk. Returns the plaintext and the slot, for
-    /// the caller's per-epoch structure check.
-    pub(crate) fn open_stream_keyed_chunk(
-        dek: &[u8; 32],
-        stream_id: &str,
-        epoch: u64,
-        chunk_sha: &[u8; 32],
-        envelope: &AtRestEnvelope,
-        caller_aad: Option<&[u8]>,
-        storage_seq: u64,
-    ) -> Result<(Vec<u8>, crate::federation::StreamKeySlot), BlobError> {
-        use crate::federation::stream_seal::StreamSealError;
-        let refuse = |why: &str| {
-            BlobError::Backend(format!(
-                "stream chunk {} {why} (CC 5.3.3.1; CIRISPersist#969)",
-                hex::encode(chunk_sha)
-            ))
-        };
-        crate::federation::stream_seal::open_stream_chunk(
-            dek,
-            stream_id,
-            epoch,
-            caller_aad,
-            storage_seq,
-            envelope,
-        )
-        .map_err(|e| match e {
-            StreamSealError::NotAStreamNonce => {
-                refuse("carries a nonce whose flag byte is not a STREAM flag")
-            }
-            StreamSealError::NotThisStreamsNonce => {
-                refuse("carries a nonce that is not the STREAM nonce of its stream, epoch and DEK")
-            }
-            // #842 — the authorized viewer's open failing under the data
-            // presented is the typed crypto-class refusal, as on every other
-            // sealed row.
-            StreamSealError::DidNotOpen(e) => {
-                crate::federation::at_rest_cascade::open_err(chunk_sha, |e| {
-                    BlobError::Backend(format!("stream chunk did not open ({e})"))
-                })(e)
-            }
-            StreamSealError::Seal(e) => BlobError::Backend(e.to_string()),
-        })
-    }
-
-    /// v53.0.0 (#969) — the first `seq` persist reserves for epoch
-    /// terminators. A terminator's position is persist's own act — the roll
-    /// is — so it is allocated by persist, not taken from the producer:
-    /// epoch E's terminator sits at `TERMINATOR_SEQ_BASE + E`. It sorts after
-    /// every data chunk (a producer's seq is refused at or above the base),
-    /// so in seq order each epoch's terminator is its final chunk, and a
-    /// manifest's positions stay strictly increasing. `2^62` keeps every
-    /// position inside the index's signed 64-bit column.
-    ///
-    /// v55.0.0 (public for adopters) — use [`terminator_seq`] for an epoch's
-    /// terminator position; do not hand-copy 2^62.
-    pub const TERMINATOR_SEQ_BASE: u64 = 1 << 62;
-
-    /// The storage seq of epoch `epoch`'s terminator: the `storage_seq`
-    /// argument to [`seal_stream_chunk`](crate::federation::stream_seal::seal_stream_chunk)
-    /// / [`open_stream_chunk`](crate::federation::stream_seal::open_stream_chunk)
-    /// for a terminator. Do not hand-copy 2^62.
-    ///
-    /// # Errors
-    ///
-    /// `InvalidArgument` for an epoch past the terminator range.
-    pub fn terminator_seq(epoch: u64) -> Result<u64, BlobError> {
-        TERMINATOR_SEQ_BASE
-            .checked_add(epoch)
-            .filter(|s| i64::try_from(*s).is_ok())
-            .ok_or_else(|| {
-                BlobError::InvalidArgument(format!(
-                    "stream epoch {epoch} is past the terminator range (CIRISPersist#969)"
-                ))
-            })
-    }
-
     // ── the seal door ────────────────────────────────────────────────────
 
     // ── the sealed-DAG adopt (v51.3.0, CIRISPersist#947) ─────────────────
-
-    /// One chunk of an opened sealed manifest, as the puller needs it: the
-    /// CIPHERTEXT address to fetch by, the plaintext size, the position to
-    /// adopt it at.
-    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-    pub struct SealedManifestChunk {
-        /// The chunk's content address (over its CIPHERTEXT): fetch by this.
-        pub sha256_hex: String,
-        /// The chunk's PLAINTEXT size — `plaintext_size` at the adopt.
-        pub size: u32,
-        /// The chunk's position in the stream — adopt it at `(stream_id, seq)`.
-        pub seq: u64,
-        /// v53.0.0 (#969) — the epoch to adopt it at: `Some` for a v4
-        /// (stream-keyed) manifest, whose reader opens the chunk under the
-        /// stream grant of this epoch; `None` for a v2 one.
-        pub epoch: Option<u64>,
-    }
-
-    /// `Engine::open_sealed_manifest_as` — a sealed DAG's manifest, opened for
-    /// an authorized viewer: the chunk list to fetch and adopt, the stream to
-    /// adopt it under, and the three bounds the puller checks BEFORE it
-    /// fetches (per-chunk inline cap, whole-read cap, chunk-count cap).
-    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-    pub struct SealedManifestView {
-        /// The manifest's address (the DAG's address).
-        pub sha256_hex: String,
-        /// `inline` for a manifest adopted and not yet promoted; `chunk_dag`
-        /// once promoted, or at the origin.
-        pub storage_kind: String,
-        /// The row's recorded crypto tier (`invisible_encrypted` / `community_dek`).
-        pub tier: String,
-        /// The stream the chunks belong to — the `stream_id` to adopt them under.
-        pub stream_id: String,
-        /// The file's plaintext size (the sum of the chunks' sizes).
-        pub total_size: u64,
-        /// The manifest's schema version: `2` (every chunk listed here) or
-        /// `3` (a nested root: `chunks` is EMPTY and the chunks are in
-        /// `children`, each opened with `open_sealed_manifest_page_as`).
-        pub version: u32,
-        /// The chunks, in stream order (v2). Empty for a v3 root.
-        pub chunks: Vec<SealedManifestChunk>,
-        /// v52.0.0 (#954) — a v3 root's children, in order. Empty for v2.
-        pub children: Vec<SealedManifestChildRef>,
-        /// This node's inline cap: a chunk envelope above it is refused at the adopt.
-        pub inline_bytes_cap: u64,
-        /// The whole-read cap: a file above it is read by range only.
-        pub whole_read_cap_bytes: u64,
-        /// The chunk-count cap.
-        pub max_chunks: u64,
-    }
-
-    /// v52.0.0 (#954) — one child of a v3 root, as the puller needs it: the
-    /// child row's address to fetch by and adopt with
-    /// `adopt_sealed_manifest_child`, and the run of chunks it lists.
-    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-    pub struct SealedManifestChildRef {
-        /// The child's index in the root.
-        pub index: u64,
-        /// The child row's content address (over its sealed envelope).
-        pub sha256_hex: String,
-        /// The first chunk's `seq`.
-        pub first_seq: u64,
-        /// The last chunk's `seq`.
-        pub last_seq: u64,
-        /// How many chunks the child lists.
-        pub chunk_count: u64,
-        /// The child's plaintext total.
-        pub size: u64,
-    }
-
-    /// `Engine::promote_adopted_manifest_to_dag`'s answer.
-    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-    pub struct DagPromotion {
-        /// The manifest's address (the DAG's address).
-        pub sha256_hex: String,
-        /// `false` when the row was already a `chunk_dag` (idempotent).
-        pub promoted: bool,
-        /// The chunks the manifest names, all held.
-        pub chunk_count: u64,
-        /// The file's plaintext size.
-        pub total_size: u64,
-        /// v55.0.0 (CIRISPersist#951) — `true` when THIS call emitted the
-        /// DAG's holding claim (`AdoptDisposition::Announce`, every chunk
-        /// held). Always `false` under `LocalOnly`.
-        pub announced: bool,
-    }
-
-    /// v54.0.0 (CIRISPersist#994) — what one
-    /// [`backfill_dag_chunk_links`] pass did. Counts are manifests.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-    pub struct DagLinkBackfillReport {
-        /// `chunk_dag` manifests with no V176 relation that the pass examined.
-        pub scanned: u64,
-        /// Manifests that gained exactly their chunks.
-        pub linked: u64,
-        /// Manifests this node cannot open: not granted to it, or sealed under
-        /// associated data only a viewer holds (an edge file pointer's
-        /// `content_aad`). They stay link-less (Edge keeps its fallback) until
-        /// a viewer promotes them again.
-        pub skipped_no_key: u64,
-        /// Manifests whose stream no longer holds exactly their chunks (an
-        /// evicted or re-used stream), or that are not a positioned manifest:
-        /// never mis-linked.
-        pub skipped_stream_mismatch: u64,
-        /// The pass stopped at its manifest cap with more to scan.
-        pub truncated: bool,
-    }
-
-    /// v53.0.0 (CIRISPersist#969) — one key a viewer lacks, as
-    /// [`sealed_dag_readiness_for_viewer`] names it.
-    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-    #[serde(tag = "axis", rename_all = "snake_case")]
-    pub enum MissingChunkKey {
-        /// A legacy chunk's own content grant.
-        Content {
-            /// The chunk's position.
-            seq: u64,
-            /// The chunk's content address, hex.
-            chunk_sha256: String,
-        },
-        /// A stream epoch's grant, covering the chunks `seq_from ..= seq_to`
-        /// of the DAG at that epoch.
-        Stream {
-            /// The stream.
-            stream_id: String,
-            /// The epoch.
-            epoch: u64,
-            /// The first chunk of the DAG at this epoch.
-            seq_from: u64,
-            /// The last chunk of the DAG at this epoch.
-            seq_to: u64,
-        },
-        /// A v3 root's child manifest the viewer holds no grant on.
-        Child {
-            /// The child's index in the root.
-            index: u64,
-            /// The child row's content address, hex.
-            child_sha256: String,
-        },
-    }
-
-    /// v53.0.0 (CIRISPersist#969) — **can `viewer` read this sealed DAG on
-    /// this node now, and if not, what is missing** — answered from the
-    /// index and grant rows, without opening any chunk.
-    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-    pub struct SealedDagReadiness {
-        /// The DAG's address.
-        pub sha256_hex: String,
-        /// `stream_epoch` (v4) or `content` (per-chunk keys, legacy).
-        pub chunk_keys: &'static str,
-        /// Every chunk (and v3 child) the manifest names is held here.
-        pub held: bool,
-        /// `held` and nothing `missing`: a whole read would open every chunk.
-        pub readable: bool,
-        /// The keys the viewer lacks: per EPOCH for a stream-keyed DAG
-        /// (O(epochs)), per chunk for a legacy one.
-        pub missing: Vec<MissingChunkKey>,
-        /// The chunks (`seq`) not held here, so a host knows what to fetch.
-        pub not_held: Vec<u64>,
-    }
-
-    /// v53.0.0 (CIRISPersist#963 / #942, CC 3.1.3.3) — what a held row is,
-    /// as a custody `here` must know it.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum DagHolding {
-        /// The row is a whole blob (or no row is held): its row is the copy.
-        NotADag,
-        /// A chunk DAG whose every chunk (and v3 child) is held here.
-        Complete,
-        /// A chunk DAG this node holds only part of: `not_held` names the
-        /// chunks (`seq`) missing here.
-        Incomplete {
-            /// The chunks not held here.
-            not_held: Vec<u64>,
-        },
-        /// A row recorded `chunk_dag` whose manifest `holder_key_id` cannot
-        /// open, so whether every chunk is held cannot be asked.
-        Unverifiable,
-    }
 
     // ── the reads ────────────────────────────────────────────────────────
 
@@ -565,17 +221,6 @@ pub mod orchestrate {
         /// still be arriving), never the stranger's `NotGranted`.
         pub dag_authorized: bool,
     }
-
-    /// What one sealed read remembers across its chunks: the community epochs
-    /// already authorized (I38), the stream-epoch DEKs already recovered
-    /// (#969 — one recovery per epoch, not per chunk), and the STREAM slots
-    /// opened, in order, for the whole read's structure check.
-    #[derive(Default)]
-    pub(crate) struct ChunkReadMemo {
-        community_epochs: std::collections::HashSet<(String, String, u64)>,
-        stream_deks: std::collections::HashMap<(String, u64), [u8; 32]>,
-        stream_slots: Vec<(u64, u64, crate::federation::StreamKeySlot)>,
-    }
 }
 
 /// v53.0.0 (CIRISPersist#969) — **test-only: write a legacy (manifest v2,
@@ -595,17 +240,6 @@ pub mod test_support {
     use crate::federation::blobs::{BlobBody, BlobError, BlobStorage};
     use crate::federation::types::cohort_scope::CryptoTier;
     use crate::federation::{FederationDirectory, StorageFloor, StreamClaim};
-
-    /// What [`write_legacy_v2_dag`] wrote: the identifiers a consumer pulls by.
-    #[derive(Debug, Clone)]
-    pub struct LegacyV2Dag {
-        /// The DAG's content address: the sealed v2 manifest's sha256.
-        pub manifest_sha256: [u8; 32],
-        /// Each chunk's content address (of its ciphertext), in `seq` order.
-        pub chunk_sha256: Vec<[u8; 32]>,
-        /// The file's plaintext: the chunks concatenated.
-        pub plaintext: Vec<u8>,
-    }
 }
 
 /// §12.7 — the falsifiable invariants, one `exercise_*` body per row,

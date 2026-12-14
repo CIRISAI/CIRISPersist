@@ -54,12 +54,6 @@
 use crate::federation::at_rest_cascade::{AtRestEnvelope, AtRestError};
 use crate::federation::StreamKeySlot;
 
-/// Length of the derived nonce prefix, in bytes (CC 5.3.3.1).
-pub const PREFIX_LEN: usize = ciris_crypto::stream_seal::STREAM_NONCE_PREFIX_LEN;
-/// Length of the big-endian chunk counter, in bytes.
-pub const COUNTER_LEN: usize = 4;
-/// Length of the last-chunk flag, in bytes.
-pub const FLAG_LEN: usize = 1;
 /// AES-GCM nonce length (12 bytes = `PREFIX_LEN + COUNTER_LEN + FLAG_LEN`).
 pub const NONCE_LEN: usize = ciris_crypto::stream_seal::STREAM_NONCE_LEN;
 /// Epoch-DEK length (AES-256 key).
@@ -184,19 +178,6 @@ mod tests {
     }
 
     #[test]
-    fn nonce_is_deterministic() {
-        let a = stream_nonce(&DEK_A, "s", 3, 7, true);
-        let b = stream_nonce(&DEK_A, "s", 3, 7, true);
-        assert_eq!(a, b);
-        // layout: counter_be in bytes 7..11, flag in byte 11.
-        assert_eq!(
-            &a[PREFIX_LEN..PREFIX_LEN + COUNTER_LEN],
-            &7u32.to_be_bytes()
-        );
-        assert_eq!(a[NONCE_LEN - 1], 0x01);
-    }
-
-    #[test]
     fn nonces_differ_across_counters() {
         let n0 = stream_nonce(&DEK_A, "s", 0, 0, false);
         let n1 = stream_nonce(&DEK_A, "s", 0, 1, false);
@@ -217,13 +198,6 @@ mod tests {
         let e0 = stream_nonce(&DEK_A, "s", 0, 0, false);
         let e1 = stream_nonce(&DEK_A, "s", 1, 0, false);
         assert_ne!(e0, e1, "epoch must change the derived prefix");
-    }
-
-    #[test]
-    fn different_stream_id_changes_the_prefix() {
-        let a = stream_nonce(&DEK_A, "stream-a", 0, 0, false);
-        let b = stream_nonce(&DEK_A, "stream-b", 0, 0, false);
-        assert_ne!(a[..PREFIX_LEN], b[..PREFIX_LEN]);
     }
 
     #[test]

@@ -502,56 +502,6 @@ impl ChunkManifest {
         self.chunk_tier.is_some()
     }
 
-    /// v53.0.0 (#969) — `true` iff the chunks are sealed under the stream's
-    /// `(stream_id, epoch)` DEKs (a v4 manifest, `chunk_keys:
-    /// "stream_epoch"`); `false` means per-chunk DEKs (legacy).
-    #[must_use]
-    pub fn is_stream_keyed(&self) -> bool {
-        self.v == CHUNK_MANIFEST_VERSION_STREAM
-    }
-
-    /// #832 (§12.4) — the chunk slices covering the inclusive PLAINTEXT
-    /// range `[start, end]` (already clamped to `[0, total_size - 1]`):
-    /// for each covering chunk, its index in `chunks` and the chunk-local
-    /// inclusive byte window. Pure prefix-sum arithmetic — the one place a
-    /// range becomes a chunk set, shared by the plaintext assembler and the
-    /// decrypting reader so both cut at the same boundaries.
-    #[must_use]
-    pub fn slices_for_range(&self, start: u64, end: u64) -> Vec<ChunkSlice> {
-        let mut out = Vec::new();
-        if start > end {
-            return out;
-        }
-        let mut chunk_start: u64 = 0;
-        for (index, cref) in self.chunks.iter().enumerate() {
-            let chunk_len = u64::from(cref.size);
-            if chunk_len == 0 {
-                continue;
-            }
-            let chunk_end = chunk_start + chunk_len - 1; // inclusive
-            if chunk_end < start {
-                chunk_start = chunk_end + 1;
-                continue;
-            }
-            if chunk_start > end {
-                break;
-            }
-            let local_start = start.saturating_sub(chunk_start);
-            let local_end_inclusive = if end >= chunk_end {
-                chunk_len - 1
-            } else {
-                end - chunk_start
-            };
-            out.push(ChunkSlice {
-                index,
-                local_start,
-                local_end_inclusive,
-            });
-            chunk_start = chunk_end + 1;
-        }
-        out
-    }
-
     /// Validate internal consistency: `total_size` MUST equal the sum
     /// of the chunk sizes (computed in u64 to avoid u32 overflow).
     /// Returns [`BlobError::InvalidArgument`] on mismatch.
@@ -955,88 +905,6 @@ impl NestedManifest {
         m.validate()?;
         Ok(m)
     }
-
-    /// Check an OPENED child against its entry in this root: a v2 manifest
-    /// of this root's stream and tier, listing exactly `chunk_count` chunks
-    /// from `first_seq` to `last_seq`, whose sizes sum to `size`. A child
-    /// that is itself v3 is refused (depth ≤ 2).
-    pub fn check_child(&self, index: usize, child: &ChunkManifest) -> Result<(), BlobError> {
-        let Some(entry) = self.children.get(index) else {
-            return Err(BlobError::InvalidArgument(format!(
-                "child index {index} is outside the root's {} children",
-                self.children.len()
-            )));
-        };
-        let bad = |why: String| {
-            Err(BlobError::Backend(format!(
-                "chunk_dag manifest v3 child [{index}] {why}"
-            )))
-        };
-        // v53.0.0 (#969) — a child is v2 (per-chunk keys) or v4 (stream
-        // keys); the member rides the child, which is what the reader opens.
-        if child.v != CHUNK_MANIFEST_VERSION_SEALED && child.v != CHUNK_MANIFEST_VERSION_STREAM {
-            return bad(format!(
-                "is v{}, not a v2 / v4 manifest (depth is 2)",
-                child.v
-            ));
-        }
-        if child.chunk_tier != Some(self.chunk_tier)
-            || child.stream_id.as_deref() != Some(self.stream_id.as_str())
-        {
-            return bad("names another stream or tier than its root".into());
-        }
-        if child.chunks.len() as u64 != entry.chunk_count {
-            return bad(format!(
-                "lists {} chunks but the root says {}",
-                child.chunks.len(),
-                entry.chunk_count
-            ));
-        }
-        let first = child.chunks.first().and_then(|c| c.seq);
-        let last = child.chunks.last().and_then(|c| c.seq);
-        if first != Some(entry.first_seq) || last != Some(entry.last_seq) {
-            return bad(format!(
-                "covers seq {first:?}..={last:?} but the root says {}..={}",
-                entry.first_seq, entry.last_seq
-            ));
-        }
-        if child.total_size != entry.size {
-            return bad(format!(
-                "totals {} but the root says {}",
-                child.total_size, entry.size
-            ));
-        }
-        child.validate_total_size()
-    }
-
-    /// The children covering the inclusive PLAINTEXT range `[start, end]`
-    /// (already clamped): `(child index, the child-local inclusive range)`.
-    /// Prefix sum over the children's sizes — the child set is chosen before
-    /// any child is opened.
-    #[must_use]
-    pub fn children_for_range(&self, start: u64, end: u64) -> Vec<(usize, u64, u64)> {
-        let mut out = Vec::new();
-        if start > end {
-            return out;
-        }
-        let mut child_start: u64 = 0;
-        for (i, c) in self.children.iter().enumerate() {
-            if c.size == 0 {
-                continue;
-            }
-            let child_end = child_start + c.size - 1;
-            if child_end >= start && child_start <= end {
-                let ls = start.saturating_sub(child_start);
-                let le = end.min(child_end) - child_start;
-                out.push((i, ls, le));
-            }
-            if child_start > end {
-                break;
-            }
-            child_start = child_end + 1;
-        }
-        out
-    }
 }
 
 /// v52.0.0 (#954) — a manifest as the opener finds it: a flat v1/v2 manifest
@@ -1239,18 +1107,6 @@ pub struct ManifestChildRow {
     pub sha256: [u8; 32],
     /// The sealed envelope.
     pub body: Vec<u8>,
-}
-
-/// #832 (§12.4) — one covering chunk of a plaintext range: which chunk,
-/// and the chunk-local inclusive byte window to keep.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChunkSlice {
-    /// Index into [`ChunkManifest::chunks`].
-    pub index: usize,
-    /// First byte of the chunk's plaintext to keep.
-    pub local_start: u64,
-    /// Last byte (inclusive) of the chunk's plaintext to keep.
-    pub local_end_inclusive: u64,
 }
 
 /// #832 (§12.4) — a blob row's HEAD: the facts a read door dispatches on
@@ -1471,34 +1327,6 @@ pub fn stream_epoch_closed_refusal(stream_id: &str, epoch: u64) -> BlobError {
         "{STREAM_EPOCH_CLOSED}: (stream_id={stream_id}, epoch={epoch}) is closed or terminated, \
          or holds no stream DEK; a chunk after an epoch's last is refused (CC 5.3.3.1 append \
          resistance)"
-    ))
-}
-
-/// v62.0.0 (KR-fix31; CC 5.2 "a write its own author cannot open is
-/// refused") — the token a community sealer answers a write with when its
-/// AUTHOR holds no wrap target in the fan-out it is about to seal for: no
-/// current occurrence of the author, and no node the author owns by a live
-/// two-voice binding (CC 3.2), carries usable content-KEM keys and a grant.
-/// `InvalidArgument`, prefixed by the token (the [`STREAM_COUNTER_MOVED`]
-/// convention). The sealer's own local decision: no receiving door repeats
-/// it, and it is no verdict about any row.
-pub const WRITE_AUTHOR_HAS_NO_WRAP_TARGET: &str = "write_author_has_no_wrap_target";
-
-/// v62.0.0 (KR-fix31) — the one spelling of [`WRITE_AUTHOR_HAS_NO_WRAP_TARGET`].
-/// Names the caller's own inputs (the community it named, the author key it
-/// writes as), never a roster member.
-#[must_use]
-pub fn write_author_has_no_wrap_target_refusal(
-    group_key_id: &str,
-    author_key_id: &str,
-) -> BlobError {
-    // v62.0.0 (KR-fix31c) — every seal path's one spelling: `group_key_id` is
-    // the community, family or self owner the write is sealed for.
-    BlobError::InvalidArgument(format!(
-        "{WRITE_AUTHOR_HAS_NO_WRAP_TARGET}: the author {author_key_id:?} holds no wrap target \
-         among the recipients of {group_key_id:?}: no current occurrence of the author and no \
-         node it owns is granted a wrap; nothing was sealed or stored — publish the node's self \
-         pair with its keys and have the node voice its owner binding (CC 5.2, CC 3.2)"
     ))
 }
 
@@ -3197,19 +3025,6 @@ pub trait BlobStorage: Send + Sync {
     ) -> impl Future<Output = Result<u64, BlobError>> + Send;
 }
 
-/// v47.2.0 (CIRISPersist#862) — what [`Engine::evict_blob`](crate::Engine::evict_blob) did for one sha.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EvictBlobReport {
-    /// This node's holding claims retracted (a `withdraws` each).
-    pub withdraws_emitted: usize,
-    /// Whether a blob row was deleted (false: nothing was held).
-    pub blob_deleted: bool,
-    /// v53.1.0 (CIRISPersist#979) — chunks of a withdrawn sealed manifest
-    /// evicted with it (each one whose every manifest is withdrawn).
-    #[serde(default)]
-    pub dag_chunks_evicted: usize,
-}
-
 /// v3.5.0 (CIRISPersist#125) — outcome of
 /// [`BlobStorage::evict_actor`].
 ///
@@ -4166,141 +3981,6 @@ pub(crate) fn prepare_sealed_manifest_row(
     Ok((manifest, row))
 }
 
-/// v4.1 (CIRISPersist#142, Cut B) — validate a `put_blob_chunks`
-/// request and produce the ordered list of rows to insert in one txn
-/// (the N chunk rows followed by the manifest row last).
-///
-/// Validation order: nested-DAG reject → total_size → chunk alignment →
-/// per-Inline-chunk SHA + size → i64 range. Returns the prepared rows
-/// (chunks first, manifest last) plus the manifest's `content_sha256`.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) fn prepare_chunk_rows(
-    manifest: &ChunkManifest,
-    chunks: &[([u8; 32], BlobBody)],
-    inline_bytes_cap: usize,
-) -> Result<Vec<PreparedBlobRow>, BlobError> {
-    // 1. total_size == sum(chunk sizes).
-    manifest.validate_total_size()?;
-    // v60.1.0 (CIRISPersist#1072) — a plaintext manifest stored here must
-    // parse back.
-    refuse_positioned_plaintext_chunks(manifest)?;
-
-    // 2. The chunks argument lines up 1:1 (by SHA, same order) with the
-    //    manifest's chunk list.
-    if chunks.len() != manifest.chunks.len() {
-        return Err(BlobError::InvalidArgument(format!(
-            "put_blob_chunks: {} chunk bodies supplied but manifest names {} chunks",
-            chunks.len(),
-            manifest.chunks.len()
-        )));
-    }
-
-    let mut rows: Vec<PreparedBlobRow> = Vec::with_capacity(chunks.len() + 1);
-    for (idx, ((chunk_sha, body), mref)) in chunks.iter().zip(manifest.chunks.iter()).enumerate() {
-        if chunk_sha != &mref.sha {
-            return Err(BlobError::InvalidArgument(format!(
-                "put_blob_chunks: chunk[{idx}] sha {} does not match manifest entry {}",
-                hex::encode(chunk_sha),
-                hex::encode(mref.sha)
-            )));
-        }
-        rows.push(prepare_dag_chunk_row(idx, body, mref, inline_bytes_cap)?);
-    }
-
-    // The manifest row last (so a covering chunk always exists before
-    // the manifest references it within the same txn — not strictly
-    // required for correctness given the single txn, but it keeps the
-    // insert order intuitive).
-    rows.push(prepare_manifest_row(manifest, inline_bytes_cap)?);
-
-    Ok(rows)
-}
-
-/// One chunk of a plaintext DAG, checked against its manifest entry `mref`
-/// (`idx` names it in a refusal): an `Inline` body must hash to the entry's
-/// sha ([`BlobError::HashMismatch`]) and be exactly the entry's size, within
-/// the inline cap; an `External` body is trusted (persist has no bytes to
-/// hash); a nested `ChunkDag` is refused (one-level DAG only). Shared by the
-/// one-shot door ([`prepare_chunk_rows`]) and the incremental one
-/// (`Engine::put_plaintext_dag_chunk`, CIRISPersist#952), so the two admit
-/// exactly the same chunk.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) fn prepare_dag_chunk_row(
-    idx: usize,
-    body: &BlobBody,
-    mref: &ChunkRef,
-    inline_bytes_cap: usize,
-) -> Result<PreparedBlobRow, BlobError> {
-    use sha2::{Digest, Sha256};
-    let (storage_kind, bytes_inline, external_ref, size) = match body {
-        BlobBody::Inline(bytes) => {
-            if bytes.len() > inline_bytes_cap {
-                return Err(BlobError::InlineSizeExceeded {
-                    size: bytes.len(),
-                    cap: inline_bytes_cap,
-                });
-            }
-            // Verify the chunk bytes hash to the manifest entry SHA.
-            let computed = Sha256::digest(bytes);
-            if computed.as_slice() != mref.sha.as_slice() {
-                return Err(BlobError::HashMismatch {
-                    expected_hex: hex::encode(mref.sha),
-                    got_hex: hex::encode(computed),
-                });
-            }
-            // And the chunk length matches the manifest size.
-            if bytes.len() as u64 != u64::from(mref.size) {
-                return Err(BlobError::InvalidArgument(format!(
-                    "put_blob_chunks: chunk[{idx}] is {} bytes but manifest size is {}",
-                    bytes.len(),
-                    mref.size
-                )));
-            }
-            ("inline", Some(bytes.clone()), None, u64::from(mref.size))
-        }
-        BlobBody::External(e) => {
-            check_external_chunk_size(idx, e, mref)?;
-            let kind = body.storage_kind();
-            (kind, None, Some(e.uri.clone()), e.size_bytes)
-        }
-        BlobBody::ChunkDag(_) => {
-            return Err(BlobError::InvalidArgument(format!(
-                "put_blob_chunks: chunk[{idx}] is itself a ChunkDag — \
-                 one-level DAG only (no nesting)"
-            )));
-        }
-    };
-    let size_bytes = i64::try_from(size).map_err(|_| {
-        BlobError::InvalidArgument("put_blob_chunks: chunk size_bytes exceeds i64".into())
-    })?;
-    Ok(PreparedBlobRow {
-        sha256: mref.sha,
-        storage_kind,
-        bytes_inline,
-        external_ref,
-        size_bytes,
-    })
-}
-
-/// v60.1.0 (CIRISPersist#1072, Codex r4 on #1065) — an `External` chunk's
-/// declared size is its manifest entry's, as the inline arm checks for its
-/// bytes: a mismatch stored here is refused at finalize, and storage is
-/// first-write-wins by SHA, so no corrected retry could repair it.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-fn check_external_chunk_size(
-    idx: usize,
-    e: &ExternalRef,
-    mref: &ChunkRef,
-) -> Result<(), BlobError> {
-    if e.size_bytes != u64::from(mref.size) {
-        return Err(BlobError::InvalidArgument(format!(
-            "put_blob_chunks: chunk[{idx}] external size is {} bytes but manifest size is {}",
-            e.size_bytes, mref.size
-        )));
-    }
-    Ok(())
-}
-
 /// The `chunk_dag` manifest row of `manifest`: its JCS bytes inline, its
 /// address the SHA-256 of those bytes, `size_bytes` its `total_size`.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -4353,60 +4033,6 @@ pub(crate) fn check_held_dag_chunk(
             "finalize_blob_chunks_signing: chunk[{idx}] {} is held as a {kind} row at tier \
              {tier} of {held_size} bytes, not a plaintext chunk of {size} bytes",
             hex::encode(chunk_sha)
-        )));
-    }
-    Ok(())
-}
-
-/// v55.0.0 (CIRISPersist#952) — the manifest a PLAINTEXT chunk DAG may be
-/// finalized under: version [`CHUNK_MANIFEST_VERSION`], no `chunk_tier`, no
-/// `stream_id` (both are the sealed DAG's), at least one chunk, and
-/// `total_size` the sum of the chunk sizes. The incremental door's finalize
-/// asks this before it reads a single chunk row.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) fn check_plaintext_dag_manifest(manifest: &ChunkManifest) -> Result<(), BlobError> {
-    if manifest.v != CHUNK_MANIFEST_VERSION
-        || manifest.chunk_tier.is_some()
-        || manifest.stream_id.is_some()
-    {
-        return Err(BlobError::InvalidArgument(format!(
-            "finalize_blob_chunks_signing: a plaintext chunk DAG's manifest is version {} with no \
-             chunk_tier and no stream_id (got version {}); a sealed DAG is adopted and promoted",
-            CHUNK_MANIFEST_VERSION, manifest.v
-        )));
-    }
-    if manifest.chunks.is_empty() {
-        return Err(BlobError::InvalidArgument(
-            "finalize_blob_chunks_signing: the manifest names no chunks".into(),
-        ));
-    }
-    refuse_positioned_plaintext_chunks(manifest)?;
-    manifest.validate_total_size()
-}
-
-/// v60.1.0 (CIRISPersist#1072, Codex r4 on #1065) — a version-1 (plaintext)
-/// manifest's chunks carry no `seq` and no `epoch`: both are the sealed DAG's
-/// position. [`ChunkManifest::from_manifest_bytes`] refuses them on a
-/// plaintext manifest, so a door that stored and announced one would publish
-/// a DAG no read can open. Both plaintext DAG doors ask this before anything
-/// is written.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) fn refuse_positioned_plaintext_chunks(
-    manifest: &ChunkManifest,
-) -> Result<(), BlobError> {
-    if manifest.v != CHUNK_MANIFEST_VERSION {
-        return Ok(());
-    }
-    if let Some((idx, c)) = manifest
-        .chunks
-        .iter()
-        .enumerate()
-        .find(|(_, c)| c.seq.is_some() || c.epoch.is_some())
-    {
-        return Err(BlobError::InvalidArgument(format!(
-            "put_blob_chunks: chunk[{idx}] {} of a plaintext (version {CHUNK_MANIFEST_VERSION}) \
-             manifest carries a seq or an epoch; those position a sealed DAG's chunks",
-            hex::encode(c.sha)
         )));
     }
     Ok(())

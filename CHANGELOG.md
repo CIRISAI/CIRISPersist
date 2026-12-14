@@ -39,6 +39,255 @@ a clean break, no aliases.
 
 ### Removed
 
+- **Earlier-mesh helpers under `federation::*` that no host and no kept
+  module calls.** Each is deleted with its unit tests, its `store/parity.rs`
+  rows and the registry rows that named it. Per module:
+
+  - `adopt_cascade`: `AdoptChunkItem`, `AdoptDisposition`, `adopt_group`,
+    `check_envelope_shape`, `refuse_community_epoch_on_a_stream_keyed_chunk`,
+    `release_if_held`, `resolve_adopt`, `resolve_provenance`.
+  - `affiliation_config`: `designated_official_keys`, `hold_cohort_mismatch`,
+    `standing_voices`.
+  - `age`: `DutyEdgeStanding`, `RETRACTED_ADULT_PROOF_LIFTS_VOID`,
+    `is_duty_edge`, `parse_age_band_token`, `void_over_rows_with`.
+  - `at_rest_cascade`: `BodySealState`, `DeviceRekeyResult`, `EpochMiss`,
+    `MinterRewrapReport`, `RecipientWrap`, `SEALED_DESCRIPTOR_DOMAIN`,
+    `SEALED_DESCRIPTOR_PLAINTEXT_MAX`, `body_is_sealed`,
+    `check_body_sealed_for_cohort`, `hardware_content_master_cached`,
+    `map_dir_err`, `refuse_aad_at_plaintext`, `sealed_descriptor_aad`.
+  - `attestation_admit`: `AttestationPlan`, `LocalIdVerdict`, `LocalPlan`,
+    `PlannedAttestation`, `ROW_HELD_NOT_LANDED`, `StoredAttestation`,
+    `TRUST_GRAPH_KEY`, `VOICE_KEPT_AWAITING_OTHERS`,
+    `composer_gate_dimension`, `first_held_instant`, `kept_waiting`,
+    `local_occupied_id_verdict`, `plan_reseal_attestation`, `rechecking`,
+    `sealed_over`, `trust_graph_deps`.
+  - `attestation_apply`: `envelope_content_hash`, `is_local_decline`,
+    `of_self_roster_decision`, `plan_replicated_attestation_apply`.
+  - `attestation_emit`: `ProducedRow`.
+  - `attestation_query`: `dimension_any_of`, `excluding_dimensions`,
+    `fa_columns`, `is_narrowed`, `is_served`, `schema_prefix`.
+  - `blob_admit`: `adopt_claim`, `check_claim_size`.
+  - `blob_custody`: `BlobCustody`, `CustodyAccess`, `CustodyHolder`,
+    `group_by_person`.
+  - `blob_pointer`: `pointed_shas`.
+  - `blob_tombstone`: `BindingState`.
+  - `blobs`: `ChunkSlice`, `EvictBlobReport`,
+    `WRITE_AUTHOR_HAS_NO_WRAP_TARGET`, `check_child`,
+    `check_external_chunk_size`, `check_plaintext_dag_manifest`,
+    `children_for_range`, `is_stream_keyed`, `prepare_chunk_rows`,
+    `prepare_dag_chunk_row`, `refuse_positioned_plaintext_chunks`,
+    `slices_for_range`, `write_author_has_no_wrap_target_refusal`.
+  - `canonical_at_rest`: `check_canonical_at_rest`.
+  - `capacity`: `DIGITAL_IDENTITY`, `IncapacityFacts`, `PETITIONER_KEY_ID`,
+    `RESIDENCE`, `T1_EMERGENCY_NECESSITY`, `T2_REVIEW_CADENCE_DAYS`,
+    `incapacity_facts`.
+  - `chunk_dag_cascade`: `ChunkReadMemo`, `DagHolding`,
+    `DagLinkBackfillReport`, `DagPromotion`, `LegacyV2Dag`,
+    `MANIFEST_CHILD_AAD_DOMAIN`, `MissingChunkKey`, `RegisteredStreamEpoch`,
+    `SealedDagReadiness`, `SealedManifestChildRef`, `SealedManifestChunk`,
+    `SealedManifestView`, `TERMINATOR_SEQ_BASE`, `manifest_child_aad`,
+    `open_stream_keyed_chunk`, `seal_stored_stream_chunk`, `terminator_seq`.
+  - `cohort`: `GroupTip`, `SELF_REMOVAL_COSIGNATURES_REFUSED`.
+  - `community_admit`: `PlannedCommunity`, `community_insert`.
+  - `community_trust_consent`: `ATTESTER_NOT_OWNER`, `COMMUNITY_TRUST_PREFIX`,
+    `SUBJECTS_INCOMPLETE`.
+  - `consent`: `causal_fold_ordering_key`, `causal_rank`, `covering_token`,
+    `envelope_names_scope`, `fold_ordering_key`, `matches_scoped_query`,
+    `restriction_rank`, `scoped_fold_rows`,
+    `substrate_expiry_bound_to_subject`.
+  - `consent_admit`: `no_key_row`, `plan_grant_trust`,
+    `plan_set_consent_role`, `validate_trust_grant`.
+  - `consent_by_humans`: `RetainBound`, `combine_per_principal`,
+    `combine_principal_stances`, `consent_principals_of`.
+  - `consent_grammar`: `grant_attestation_prefixes`, `to_transform_ops`.
+  - `consent_peer_set`: `is_consent_replication_grant`.
+  - `content_class`: `ContentClassFlag`, `FAMILY_STEM`, `WITHDRAWN_FIELD`,
+    `is_withdrawal`.
+  - `cosign`: `COSIGN_PENDING_SETTLED`, `COSIGN_PENDING_TOO_OLD`,
+    `CosignAdmit`, `CosignRowRead`, `EVENT_FAMILY`, `EXECUTING`, `GROUP_KIND`,
+    `QUORUM_KEY`, `ReceiptSeed`, `SIGNATURE_FAMILY`, `SIGNATURE_ID_DOMAIN`,
+    `SIGNATURE_MEMBER`, `SIGNER_KEY_ID`, `assembled_held`,
+    `check_community_record_window`, `event_row_id`, `executing_received_at`,
+    `held_equivalent`, `hybrid_of`, `is_cosign_row`, `keep_shortfall`,
+    `object_of`, `primary_signature`, `settled_refusal`, `signature_row_id`,
+    `subject_of`.
+  - `crossing`: `EnterPlan`, `Restatement`, `WIDENING_PROTECTED_MEMBERS`,
+    `check_restated_widening`, `crossing_at`, `differs_in_covers`,
+    `pointer_segments`, `restate_at_audience`, `restatement_input`,
+    `restatement_target_member`, `strip_cbor`.
+  - `durability`: `ContentAudience`, `DEFAULT_FEASIBILITY_FLOOR`,
+    `DEFAULT_K_REPAIR`, `DEFAULT_N_SOURCE`, `DeficitAudience`,
+    `DurabilityDeficit`, `union_audience`.
+  - `epoch_minter`: `for_seal`.
+  - `family_dissolution`: `DISSOLVED_AT_MEMBER`,
+    `check_dissolution_matches_envelope`, `check_dissolve_is_terminal_only`,
+    `check_founding_not_dissolved`, `refuse_if_dissolved`,
+    `refuse_if_held_family_dissolved`, `self_leave_member`,
+    `verify_self_leave_signature`.
+  - `family_rules`: `NOT_A_FAMILY_RULE`, `registry_states_a_rule_for`.
+  - `freshness`: `NOFM_MIN_COSIGNERS`, `TOUCH_COSIGNATURES_FIELD`.
+  - `goal`: `SCALE_FEDERATION`, `SCALE_SELF`, `canonicalize_goal_text`,
+    `goal_body_of`, `is_goal_dimension`.
+  - `goal_projection`: `MAX_GOAL_CHAIN`, `goal_text_canonical`,
+    `is_amendment_of`, `is_goal_declaration`, `to_goal`.
+  - `group_amendment`: `CommunityDoor`, `CommunityWrite`, `OccupiedCommunity`,
+    `OccupiedRoute`, `check_family_entrenchment`, `check_family_founding`,
+    `check_proof_names_prior`, `check_proof_names_versions_prior`,
+    `community_insert_lost_to`, `group_reput_refusal`, `lost_race`,
+    `replicated_community_outcome`, `stale_proof`, `written_as`.
+  - `group_plane`: `CHARTER_DIGEST_MEMBER`, `ConsensusSource`,
+    `GroupPlaneApplied`, `GroupRowDoor`, `GroupRowSync`,
+    `PREV_HEAD_DIGEST_MEMBER`, `REPLICATED_GROUP_ROW`,
+    `applying_replicated_group_row`, `as_replicated_group_row`,
+    `check_canonical_group_row`, `check_generic_row_dimension`,
+    `community_dissolved_at`, `consensus_source_for`, `cosignature_scrub`,
+    `is_group_plane_row`, `of_projection`, `plane_signing_envelope`,
+    `refuse_if_community_dissolved`, `same_object_at_substrate`,
+    `target_member`, `unknown_group`, `with_cosignatures`.
+  - `group_supersede_admit`: `HeadVerdict`, `PlannedSupersede`,
+    `SupersedeWritten`, `signed_json`, `unheld_group`.
+  - `hard_case`: `COMMUNITY_LIVENESS_RESTORED`, `COMMUNITY_LIVENESS_STALLED`,
+    `COMMUNITY_MEMBERSHIP_CHANGE`, `FAMILY_MEMBERSHIP_CHANGE`,
+    `FAST_PATH_TAKEDOWN`, `LINEAGE_EQUIVOCATION`, `ONE_KEY`,
+    `RECIPIENT_EXCLUDED`, `admin_action_event`, `admin_action_event_id`,
+    `foreign_occupant_fallbacks_total`, `hard_case_ids_for`, `held_record_of`,
+    `membership_change_event_id`, `membership_removed_event`,
+    `membership_removed_event_id`, `recipient_excluded_event_id`,
+    `record_observation`, `trace_erasure_names_its_subject`.
+  - `holding_claim`: `is_directory`.
+  - `identity_amendment`: `ABOUT_ANOTHER_AGENT`, `DIGESTS_DIFFER`,
+    `NOT_APPROVED`, `NOT_A_SEATED_WA`, `RESPONSE_DIGEST_ILL_SHAPED`,
+    `RESPONSE_NAMES_NO_TEXT`, `RESPONSE_NOT_HELD`, `RESPONSE_WITHDRAWN`,
+    `approved_digest_standing`, `is_in_force`, `person_of_occurrence`.
+  - `instant_form`: `PAGE_SIZE`, `TAKE_AWAY_DIMENSION_PREFIXES`,
+    `changed_anything`, `heal_input`.
+  - `invariant`: `ADMISSION_ENFORCEABLE_KEYWORDS`, `FamilyInvariant`,
+    `admission_enforceable`, `enforce_admission_invariants`, `invariants_for`.
+  - `key_grant`: `DirtyEmissionReport`, `KeyGrantAdmission`,
+    `KeyGrantEmissionPlan`, `KeyGrantProjection`, `MISBUILT_AXIS_RETRY`,
+    `SignedKeyGrantRow`, `build_content_set`, `build_epoch_set`,
+    `build_set_for_axis`, `build_stream_set`, `check_wrap_algorithm`,
+    `dirty_axes`, `emission_outcome`, `emit_dirty_axes`, `emit_input`,
+    `held_recipients`, `is_active_member_at`, `judged_by_emission_fold`,
+    `key_grant_dimension_of`, `key_grant_row_held`, `mark_emitted`,
+    `misbuilt_axes`, `misbuilt_axis_key`, `misbuilt_axis_state`,
+    `publish_signed_content_only_occurrence`, `stream_grant_row_instants`,
+    `throttle_tick`, `watermark_for_axis`.
+  - `key_person`: `each_key`, `held_with`, `roster_with_devices`,
+    `speaks_for_a_seat`.
+  - `key_plane`: `HeldSigner`, `KeyPlaneApplied`, `KeyRecordPlan`,
+    `KeyRecordRowStep`, `KeyRecordWrite`, `KeyRecordWritten`,
+    `PlannedRevocation`, `admit_consent_role`, `check_key_record_columns`,
+    `held_signer_of`, `insert_held`, `is_held_revocation`, `is_key_plane_row`,
+    `key_records_on_the_plane`, `rival_key_record`.
+  - `ledger_projection`: `decimal_in_unit`.
+  - `licensure`: `licensure_stem_of`.
+  - `lineage_witness`: `WitnessStanding`, `declared_witness_quorum`,
+    `witness_standing_at`.
+  - `load_bearing`: `DEFAULT_CLOSURE_BUDGET`, `complement_is_trustworthy`,
+    `contains_attestation`, `treated_as_load_bearing`, `visit_key`.
+  - `media_source`: `check_media_source`, `cited_digests`.
+  - `membership_acceptance`: `COMPOSER_PLACED_APART_FROM_TARGET`,
+    `ComposerPlacement`, `MEMBERSHIP_PROPOSAL_MAX_TTL_SECS`,
+    `ROOT_GRANT_GROUP`, `RULE_ACCEPTANCE_MISMATCH`, `RULE_DECLINED`,
+    `RULE_MINOR_PUBLIC_ROSTER_ENTRY`, `RULE_OPEN_PROPOSAL_NOT_OPEN`,
+    `RULE_PROPOSAL_EXPIRED`, `RULE_REPLY_CONFLICT`, `acceptance_withdrawn_by`,
+    `answered_proposal_of`, `as_proposal`, `check_membership_row_shape`,
+    `check_officer_reply`, `check_proposer_under_founder_only`,
+    `composer_placement`, `env_role`, `group_is_held`, `hold_unless_storage`,
+    `is_root_grant_reply`, `is_standing_proposal`, `membership_group_of`,
+    `officer_accepted_at`, `opposite_reply_stands`, `replies_of`,
+    `replies_to`, `reply_matches`, `reply_withdrawn`, `row_dep`,
+    `same_membership_plane`, `standing_proposal_input`,
+    `withdrawal_envelope_of`.
+  - `mesh_config`: `AuthorAuthority`, `EMERGENCY_MAX_TTL_HOURS`, `GROUNDS`,
+    `NAMESPACE_FAMILY`, `ParsedRow`, `RATIFIES`, `ROOT_REF`,
+    `back_to_back_reliefs`, `clamp_to_consent`, `env_i64`, `env_nonempty`,
+    `env_time`, `expands_beyond`, `fold_mesh_config`, `from_dimension`,
+    `in_domain`, `is_mesh_config_dimension`, `kept_reason`,
+    `mesh_config_envelope`, `more_restrictive_of`, `owner_defaults`,
+    `parse_row`.
+  - `migration`: `check_reseal_admission`, `classify_authorship`,
+    `classify_shape`, `is_purge`, `is_retracted`, `retracted_count`.
+  - `node_state`: `CLOCK_DEPENDENT_FIELDS`, `OVERDUE_SAMPLE_CAP`,
+    `PEER_QUOTA_NOTE`, `TARGETED_SIGNALS`, `needs_attention`,
+    `peer_quota_band`, `resolve_consent_sla_signal`, `resolve_genesis_signal`,
+    `resolve_peer_quota_signal`, `targeted_signals`.
+  - `occurrence_admit`: `reproject_held_occurrence_routes`.
+  - `operational`: `canonicalize_sets`, `check_licence_payload`,
+    `partner_record_of`.
+  - `optional_capability`: `OPTIONAL_CAPABILITY_SITES`, `unsupported_is_none`.
+  - `read_plan`: `MAX_OWNER_FEED_PAGE`, `MAX_SERVE_PAGE`,
+    `MAX_SERVE_PREFIXES`, `PG_SERVE_COMMIT_LAG_SECS`, `POSTGRES_SERVE`,
+    `SERVE_LIMIT_OUT_OF_RANGE`, `SERVE_PREFIXES_REFUSED`, `SQLITE_SERVE`,
+    `ServeNarrowing`, `ServeSpelling`, `ServedRows`, `check_cursor_version`,
+    `check_page_limit`, `check_serve_limit`, `check_serve_prefixes`,
+    `commit_safe_head`, `cut_one_past`, `cut_serve_page`, `family_prefix_sql`,
+    `owner_binding_items`, `serve_settled_before`, `serve_spelling`,
+    `serve_stream_head_statement`, `serve_stream_statement`,
+    `trailing_cursor`.
+  - `regime`: `REGIME_DIMENSIONS`, `REGIME_FAMILY_STEM`.
+  - `renditions`: `HolderClaim`, `check_placement_against`,
+    `check_rendition_placement`, `derived_from_of`.
+  - `replication_policy`: `ALREADY_HELD`, `RETIRED_FRAMED`, `SETTLE_EXEMPT`,
+    `already_held_count`, `kind_index`, `refuse_retired_framed`,
+    `replication_policy_manifest`, `replication_policy_sha256`.
+  - `roster_head`: `RosterLag`, `answered_after`.
+  - `row_type`: `admit_row_type`, `claim_token_under`,
+    `served_under_enforcement`.
+  - `schema_resolver`: `validate_envelope_against_schema`.
+  - `scores`: `WITNESS_DIVERSITY_PREFIX`, `classify_for_audit`,
+    `resolve_policy`, `value_of`.
+  - `scores_read_audit`: `DeclaredRange`,
+    `FEDERATION_READ_PREDICATE_REDACTED`, `PINNING_FAMILIES`, `RetainedCell`,
+    `SCORES_READ_LOG_TARGET`, `band_token`, `feasible_bands`,
+    `log_scores_read`, `odometer`, `range_for_polarity`.
+  - `self_at_login`: `DIMENSION_DELEGATES_TO_AGENT`,
+    `DIMENSION_PARTNERSHIP_ACCEPT`, `DIMENSION_PARTNERSHIP_GRANT`,
+    `ENVELOPE_KEY_MEMBERS`, `XWING_X25519_LEN`, `check_partnership_shape`,
+    `check_transit_kex_pair`, `delegates_to_agent_envelope`, `from_xwing`,
+    `other_keys_of`, `owner_is_a_person`, `partnership_accept_envelope`,
+    `partnership_envelope`, `partnership_grant_envelope`,
+    `same_envelope_key_members`.
+  - `self_collective`: `speaks_for`.
+  - `self_roster`: `CARRIER`, `DEVICE_DERIVED_ROSTER_KEY_PREFIX`,
+    `EDITION2_EVICTION`, `EDITION2_OCCURRENCE`, `IDENTITY_KEY_ID`,
+    `IDENTITY_OCCURRENCE`, `PROPOSAL_MEMBER`, `REASON_ROSTER_HEAD_SUPERSEDED`,
+    `RosterLoad`, `TARGET_KEY_ID`, `VOID_OUTCOME`, `carried_of_row`,
+    `current_head`, `genesis_evicted_since_edition2`,
+    `is_device_derived_roster_key_id`, `is_proposal_row`, `landed_outcome`,
+    `load_roster_graph`, `open_edition2_receipts`,
+    `outside_past_freshness_window`, `proposal_of`, `record_landed`,
+    `roster_step`, `void_for_reader`, `with_proposer`.
+  - `steward_purge`: `ApplyPurgeOutcome`, `AuthorisedNotice`, `HumanSubject`,
+    `INDEPENDENT_ATTESTATION_ID_TABLES`, `NoticeTerms`,
+    `PURGE_TOMBSTONE_SUBJECT_PLANE`, `PurgeDryRun`, `PurgeReport`,
+    `PurgeState`, `PurgeStatus`, `SAMPLE_LEN`, `authorise_at`,
+    `blob_binding_subjects`, `bundle_head_of_statement`, `check_counts`,
+    `check_notice_window`, `draft_notice`, `edition2_statements_of`,
+    `lineage_of_statement`, `mock_llm_traces`, `notice_terms_of_statement`,
+    `person_subject_of`, `record_inadmissible`, `trace_attestation_run_kind`.
+  - `sth_form`: `sth_from_json`, `witness_quorum_met`.
+  - `stream_receipt`: `RECEIPT_SIGNING_DOMAIN`, `length_prefix`,
+    `receipt_signing_bytes`, `receipt_signing_bytes_of`,
+    `try_receipt_signing_bytes`.
+  - `stream_seal`: `COUNTER_LEN`, `FLAG_LEN`, `PREFIX_LEN`.
+  - `stream_sth`: `inline_blob_stream_id`, `parse_stream_id`.
+  - `takedown_tombstone`: `notice_basis_of_dimension`.
+  - `tier_ingest`: `LOCATION_AUTHORITY_RULE_NOT_SUBJECT`,
+    `attestation_reput_verdict`, `community_reput_verdict`,
+    `verify_revocation_admission`.
+  - `topology`: `is_live`.
+  - `transform`: `declares_no_transform`, `is_total`,
+    `validate_family_transform_rows`.
+  - `transport_admit`: `DestinationVerdict`, `HeldDestination`,
+    `PlannedSignedDestination`, `held_destination_verdict`.
+  - `two_path`: `decide_all`.
+  - `withdrawn_content`: `MAX_SWEEP_PAGE`, `accountability_citation`,
+    `bound_shas`, `family_descends`, `row_descends`, `rule_descends`,
+    `withdrawal_row_id_of_statement`.
+
+
 - **`ReconsiderDosGuard` and the locale Merkle surface.** The wheel's
   `ReconsiderDosGuard` class, `Engine.locale_leaf_hash_hex`,
   `Engine.verify_locale_inclusion_json` and `Engine.locale_merkle_root_hex`

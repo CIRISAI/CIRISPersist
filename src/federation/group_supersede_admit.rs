@@ -70,75 +70,9 @@ impl PlannedHead {
     }
 }
 
-/// A supersede the plan admitted, for the executor's transaction.
-#[derive(Debug, Clone)]
-pub(crate) struct PlannedSupersede {
-    /// The version-history discriminator (`cohort.as_str()`): `affiliations`
-    /// keeps its own chain while sharing the community live row (CC
-    /// 4.4.3.2.8 / #308).
-    pub(crate) cohort_str: &'static str,
-    /// The new head.
-    pub(crate) head: PlannedHead,
-    /// The membership-change justification recorded on the superseded prior.
-    pub(crate) authorization: Option<serde_json::Value>,
-}
-
-/// v62.0.0 (kernel pass 2, I2811) — **what the held-head verdict decided**
-/// for an offered version of a held group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeadVerdict {
-    /// The version names the held head (or is an accord birth recorded as
-    /// replacing exactly the held row): it becomes the head.
-    Extends,
-    /// The version names another version, or none: held as a tip beside
-    /// the head, which does not move (CC 2.7.8, "Two versions of one head
-    /// wait as tips").
-    Tip,
-}
-
-/// What the executor wrote for a supersede.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SupersedeWritten {
-    /// The head's version after the write: the new version for
-    /// [`HeadVerdict::Extends`], the held head's unchanged version for
-    /// [`HeadVerdict::Tip`].
-    pub(crate) version: u32,
-    /// What the verdict decided.
-    pub(crate) verdict: HeadVerdict,
-}
-
-/// v62.0.0 (CC 2.7) — the supersede names a group this node does not hold
-/// (yet, or no longer: a plan/commit race on postgres): a link not held, the
-/// WAIT [`Error::LinkNotHeld`] under the cohort as its plane, never a
-/// terminal refusal or a substrate error. Before v62 the verdict answered
-/// `federation_invalid_argument`, and postgres's executor carried a
-/// `federation_backend` arm for the row vanishing under the write. Both
-/// backends answer this one value: the verdict and both executors call it.
-pub(crate) fn unheld_group(planned: &PlannedSupersede) -> Error {
-    Error::link_not_held(
-        planned.cohort_str,
-        format!(
-            "supersede: {} group {:?} is unheld here (nothing to supersede yet)",
-            planned.cohort_str,
-            planned.head.group_key_id()
-        ),
-    )
-}
-
 /// The supersede executor. Storage only.
 #[async_trait::async_trait]
 pub(crate) trait GroupSupersedeStore:
     FederationDirectory + group_plane::GroupPlaneStore + super::community_admit::CommunityStore + Sized
 {
-}
-
-impl PlannedHead {
-    /// v62.0.0 (kernel pass 2, K1) — the signed wrapper as JSON, for the tip row.
-    pub(crate) fn signed_json(&self) -> Result<serde_json::Value, Error> {
-        match self {
-            Self::Family(f) => serde_json::to_value(f),
-            Self::Community(c) => serde_json::to_value(c),
-        }
-        .map_err(|e| Error::Backend(format!("tip snapshot serialize: {e}")))
-    }
 }

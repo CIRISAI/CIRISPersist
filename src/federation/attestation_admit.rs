@@ -86,100 +86,6 @@ pub(crate) struct PlanInstants {
     pub(crate) received_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// v61.1.0 (CIRISPersist#1198, CIRISPersist#1220) — the instant this node
-/// first held a row, for the windows that start there (V213 vote windows,
-/// V199 self-roster receipts): the plan's `received_at` at microseconds, the
-/// precision every backend stores (`TIMESTAMPTZ`; sqlite's fixed-width text),
-/// so a window reads back as it was written. One spelling for both, so the two
-/// windows a node opens on one receipt open at one instant.
-pub(crate) fn first_held_instant(
-    received_at: chrono::DateTime<chrono::Utc>,
-) -> chrono::DateTime<chrono::Utc> {
-    chrono::SubsecRound::trunc_subsecs(received_at, 6)
-}
-
-/// What [`plan_put_attestation`] decided.
-pub(crate) enum AttestationPlan {
-    /// A byte-identical federation-tier re-offer this node already holds
-    /// (CIRISPersist#672): settled ahead of the quota and every verify.
-    AlreadyHeld,
-    /// A CEG §6.1 structural-composer replay: the `(references_attestation_id,
-    /// attestation_type, attesting_key_id)` triple is already held. Nothing is
-    /// stored; a held `withdraws` whose admission depth is missing gets it
-    /// recorded (`(attestation_id, depth)`, v50.0.0 review H2).
-    ComposerReplay {
-        /// The depth repair to run, for a `withdraws` replay.
-        repair_withdraws_depth: Option<(String, usize)>,
-    },
-    /// Admitted: store it.
-    Insert(Box<PlannedAttestation>),
-}
-
-/// An admitted row, exactly as the executor stores it.
-pub(crate) struct PlannedAttestation {
-    /// The row: canonical envelope (#647), stamped
-    /// `withdraws_admission_rule`, computed `persist_row_hash`.
-    pub(crate) row: Attestation,
-    /// The delegation depth a `withdraws` was admitted under (V157), written
-    /// in the same transaction as the row; `None` for every other type.
-    pub(crate) withdraws_depth: Option<usize>,
-    /// The inbound `trace:*` projection (#501), decomposed from the envelope.
-    pub(crate) projected_trace: Option<crate::store::decompose::Decomposed>,
-    /// v57.0.0 (CIRISPersist#988 item 3) — the `detection_events` row a
-    /// `detection:*` row carrying a detection body projects to, written in the
-    /// row's transaction.
-    pub(crate) projected_detection: Option<crate::derived::detection_row::DetectionProjection>,
-    /// v60.0.0 (CIRISConstitution#170 closed) — the `hard_case_events` row a
-    /// `hard_case:*` row carrying a readable event projects to, written in the
-    /// row's transaction: a peer's replicated row is in this node's table as
-    /// its rebuild has it, the detection precedent.
-    pub(crate) projected_hard_case: Option<super::hard_case::HardCaseEvent>,
-    /// v60.0.0 (CIRISPersist#988 item 1) — the `credits_ledger` /
-    /// `expertise_ledger` row a ledger row signed by this node projects to,
-    /// written in the row's transaction when it supersedes the held one
-    /// ([`super::ledger_projection::supersedes`]).
-    pub(crate) projected_ledger: Option<super::ledger_projection::LedgerProjection>,
-    /// v60.0.0 (CIRISPersist#988 item 4) — the goal declaration this row
-    /// touches ([`super::goal_projection::goal_to_refold`]): the executor
-    /// refolds its `goals` row in the row's transaction, after the insert.
-    pub(crate) projected_goal: Option<String>,
-    /// CIRISPersist#1198 (V213) — the action a cohort objection names and this
-    /// door's receipt instant ([`first_held_instant`]): the vote window's
-    /// start, written first-held-wins
-    /// in the row's transaction, so no objection is ever held without one and
-    /// a later row can never set a later start.
-    pub(crate) vote_window: Option<(String, chrono::DateTime<chrono::Utc>)>,
-    /// v61.1.0 (CIRISPersist#1220, V199) — a self-roster proposal row's self
-    /// and this node's receipt instant, the same [`first_held_instant`] as
-    /// [`Self::vote_window`]: the window's start, written first-seen-wins in
-    /// the row's transaction, so a failed receipt fails the
-    /// row and no proposal is ever held without its window (the #1198 shape
-    /// for vote windows).
-    pub(crate) self_roster_receipt: Option<(String, chrono::DateTime<chrono::Utc>)>,
-    /// v61.3.0 (CIRISPersist#1252, V214) — a `cosign:pending:v1` row's
-    /// receipt: written first-seen-wins in the row's transaction, so no hold
-    /// is held without its window.
-    pub(crate) cosign_receipt: Option<super::cosign::ReceiptSeed>,
-    /// v61.3.0 (CIRISPersist#1252, V214) — a `cosign:signature:v1` row's
-    /// `(quorum key, signer)`, recorded in the row's transaction.
-    pub(crate) cosign_signature: Option<(String, String)>,
-    /// The signed-wire-index locator (#507b), federation tier only; the hash
-    /// comes from the stored row (#646).
-    pub(crate) wire_index_key: Option<String>,
-}
-
-/// What the executor's store step found.
-pub(crate) enum StoredAttestation {
-    /// The row landed, with its projections, depth, trace rows and index.
-    Inserted,
-    /// The id was already occupied; nothing was written. Carries the STORED
-    /// row's `persist_row_hash` (`None`: it vanished before the re-read).
-    Occupied {
-        /// The stored row's hash, for the #771 verdict.
-        stored_persist_row_hash: Option<String>,
-    },
-}
-
 /// The attestation-plane executor: what a backend does for the shared plan.
 /// Storage only — every refusal is [`plan_put_attestation`]'s.
 #[async_trait::async_trait]
@@ -261,139 +167,12 @@ tokio::task_local! {
     static RECHECK: ();
 }
 
-/// Is the plan running as the fold's re-check ([`recheck_planned`])?
-fn rechecking() -> bool {
-    RECHECK.try_with(|_| ()).is_ok()
-}
-
-/// v62.0.0 (WD-fix4; CC 2.7.3, CC 6.1.5 N5) — **the JSON attestation door
-/// routed into the statement door.** A row that carries its edition-2
-/// statement (`ceg_statement`) is that statement's mapping, so it is
-/// admitted through [`put_statement_with_origin`](super::edition2::ingest::put_statement_with_origin)
-/// under the call's write origin, at the row's tier: the statement's own
-/// verdict, the fold (a held row is kept, not refused), and the descent step
-/// every admission runs. The JSON row's other fields are not read: the
-/// statement is the row. `None` (the plan runs, as before) for a row that
-/// carries no statement, and for the funnel's own tail for this same row
-/// (`fold::arriving_for`: the attestation gates the statement door runs).
-///
-/// The answer in this door's terms (WD-fix4 rev 2): a statement whose row
-/// landed (or a further voice, a key-plane statement) is `Inserted` when new
-/// here, `AlreadyHeld` when not; a row the door HOLDS answers the gate's own
-/// error, exactly as before the routing, while its statement is now kept and
-/// concludes when what it waits for arrives.
-///
-/// # Errors
-/// A `ceg_statement` member that is not hex; the statement door's refusals.
-/// v62.0.0 (VD-step1e) — **the JSON door's answer for a row its statement
-/// door KEPT but did not land**: an [`Error::InvalidArgument`] (kind
-/// `federation_invalid_argument`) whose message starts with this prefix.
-/// A HELD row (`Pending`) with no gate error of its own answers
-/// `"<prefix>: <reason>: <detail>"` (with one, that error); a statement kept
-/// as a VOICE awaiting others answers `"<prefix>: voice_kept_awaiting_others"`
-/// ([`VOICE_KEPT_AWAITING_OTHERS`]). The statement is kept: do not re-submit
-/// it; it concludes when what it waits for arrives.
-pub const ROW_HELD_NOT_LANDED: &str = "the row is held, not landed";
-
-/// v62.0.0 (VD-step1e) — the reason [`ROW_HELD_NOT_LANDED`] names for a
-/// statement kept as a voice of a row that has not concluded (a lone second
-/// signer's voice, a cosign voice).
-pub const VOICE_KEPT_AWAITING_OTHERS: &str = "voice_kept_awaiting_others";
-
-/// v62.0.0 (WD-fix6) — **is `row` KEPT and WAITING here?** The structural
-/// test that tells a HOLD (the statement kept, folded, concluding when what
-/// it waits for arrives) from a REFUSAL (nothing kept) after the JSON door
-/// answered an error: the row carries its statement, no attestation row is
-/// stored under its id, and the fold holds it (`fold::why_held`, the fold's
-/// own held state). Never the error's text.
-///
-/// # Errors
-/// Directory reads.
-pub(crate) async fn kept_waiting<D>(dir: &D, row: &super::Attestation) -> Result<bool, Error>
-where
-    D: super::FederationDirectory + ?Sized,
-{
-    let Some(row_id) = super::edition2::voices::carried_row_id(row) else {
-        return Ok(false);
-    };
-    if dir.get_attestation(&row.attestation_id).await?.is_some() {
-        return Ok(false);
-    }
-    Ok(super::edition2::fold::why_held(dir, &row_id)
-        .await?
-        .is_some())
-}
-
 /// An edition-2 row id from its hex spelling (`None` for an earlier-form id).
 fn row_id_of_hex(id: &str) -> Option<super::edition2::names::RowId> {
     let b = hex::decode(id).ok()?;
     <[u8; 32]>::try_from(b.as_slice())
         .ok()
         .map(super::edition2::names::RowId)
-}
-
-/// v62.0.0 (wave GC2) — the read key every change to this node's trust
-/// graph touches: the v1.3 trust plane's grant and revoke doors
-/// ([`super::consent_admit`]).
-pub(crate) const TRUST_GRAPH_KEY: &str = "trust:graph";
-
-/// v62.0.0 (wave GC2) — what the trust-threshold gate reads for `signer`:
-/// grants naming it (`key:<signer>`: a v1.3 grant door touches it, and an
-/// edition-2 trust edge about the signer touches it as its `sub`) and the
-/// whole graph its score walks ([`TRUST_GRAPH_KEY`], touched by the v1.3
-/// grant and revoke doors). (G0 v4: no `family:` read keys.)
-pub(crate) fn trust_graph_deps(signer: &str) -> [super::edition2::fold::Dep; 2] {
-    use super::edition2::fold::Dep;
-    [Dep::key(signer), Dep::key(TRUST_GRAPH_KEY)]
-}
-
-/// Store a planned row; an occupied id is decided by the #771 verdict.
-/// v62.0.0 (PIN-fix2) — **the dimension the dimension gate asks of a
-/// `withdraws` / `recants`**: its held target's (the composer carries none,
-/// CIRISVerify 23.4.1). `None` for every other row (the gate reads the row's
-/// own dimension), for a row that carries no edition-2 statement, and for a
-/// target whose family scores no dimension.
-///
-/// # Errors
-/// The held `link_unheld` wait (`WithdrawsTargetUnheld`) when the composer
-/// names a target this node does not hold; directory reads.
-pub(crate) async fn composer_gate_dimension(
-    dir: &dyn crate::federation::FederationDirectory,
-    row: &crate::federation::Attestation,
-) -> Result<Option<String>, crate::federation::Error> {
-    if !crate::federation::edition2::emit::carries_no_dimension(&row.attestation_type) {
-        return Ok(None);
-    }
-    let Some(statement) = crate::federation::edition2::emit::carried_statement(row) else {
-        return Ok(None);
-    };
-    match crate::federation::edition2::typed::held_target_row(dir, &statement).await? {
-        Some(t) => Ok(t
-            .payload
-            .get_text("dimension")
-            .and_then(ciris_verify_core::cde::Value::as_text)
-            .map(str::to_owned)),
-        None => {
-            let named = row
-                .attestation_envelope
-                .get(crate::federation::envelope::paths::REFERENCES_ATTESTATION_ID)
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-            let Some(target) = named else {
-                // A composer naming no target: Verify's reader refuses it.
-                return Ok(None);
-            };
-            // A target held as a mapped row only (no edition-2 statement of
-            // it, e.g. one stored before edition 2): its own dimension.
-            if let Some(t) = dir.get_attestation(&target).await? {
-                return Ok(crate::federation::admission::envelope_dimension(
-                    &t.attestation_envelope,
-                )
-                .map(str::to_owned));
-            }
-            Err(withdraws_target_unheld(&row.attestation_id, &target))
-        }
-    }
 }
 
 /// v62.0.0 (PIN-fix2, KR-fix17) — **the wait of a composer whose target this
@@ -418,17 +197,6 @@ pub(crate) fn withdraws_target_unheld(
     )
 }
 
-/// v56.0.0 (CIRISPersist#934 step 1, door 2) — what the local door's plan
-/// decided.
-pub(crate) enum LocalPlan {
-    /// An insert (`attestation_insert_local`) whose id is already held: the
-    /// held row stands and nothing is written (the #473 replay idempotence of
-    /// a deterministic trace-ingest id).
-    Held(String),
-    /// Write it.
-    Write(Box<PlannedLocalAttestation>),
-}
-
 /// An admitted local-tier row, exactly as the executor stores it.
 pub(crate) struct PlannedLocalAttestation {
     /// The row: stamped mirror and instants, computed `persist_row_hash`.
@@ -439,54 +207,6 @@ pub(crate) struct PlannedLocalAttestation {
     pub(crate) replace: bool,
     /// The delegation depth a local `withdraws` is recorded at (V157).
     pub(crate) withdraws_depth: Option<usize>,
-}
-
-/// What a caller-chosen `attestation_id` that is already held means.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum LocalIdVerdict {
-    /// Nothing holds the id.
-    Free,
-    /// An upsert, and the held row is one it replaces: the local row of the
-    /// same `(attester, dimension)`.
-    Replaces,
-    /// An insert: the held row stands, nothing is written.
-    Held,
-}
-
-/// v56.0.0 (CIRISPersist#934 step 1, door 2; lead ruling on I951) — **the
-/// occupied-id clause, once.** Before #934 the three backends disagreed (I951):
-/// memory returned before the upsert's replace; sqlite and postgres replaced,
-/// and on a held row of ANOTHER dimension deleted the upsert's own row and
-/// stored nothing. The ruling: an upsert REPLACES its own `(attester,
-/// dimension)` local row, whatever id that row holds; an id held by any other
-/// row is [`Error::LocalAttestationIdOccupied`], with nothing written and
-/// nothing deleted. An insert of a held id writes nothing (unchanged).
-pub(crate) fn local_occupied_id_verdict(
-    held: Option<&Attestation>,
-    row: &Attestation,
-    dimension: &str,
-    replace: bool,
-) -> Result<LocalIdVerdict, Error> {
-    let Some(held) = held else {
-        return Ok(LocalIdVerdict::Free);
-    };
-    if !replace {
-        return Ok(LocalIdVerdict::Held);
-    }
-    let held_dimension =
-        crate::federation::admission::envelope_dimension(&held.attestation_envelope);
-    if held.tier == crate::federation::types::attestation_tier::LOCAL
-        && held.attesting_key_id == row.attesting_key_id
-        && held_dimension == Some(dimension)
-    {
-        return Ok(LocalIdVerdict::Replaces);
-    }
-    Err(Error::LocalAttestationIdOccupied {
-        attestation_id: row.attestation_id.clone(),
-        held_attesting_key_id: held.attesting_key_id.clone(),
-        held_dimension: held_dimension.map(str::to_owned),
-        held_tier: held.tier.clone(),
-    })
 }
 
 /// v56.0.0 (CIRISPersist#934 step 1, door 4) — an admitted re-seal
@@ -501,54 +221,6 @@ impl PlannedReseal {
     pub(crate) fn attestation_id(&self) -> &str {
         &self.resealed.attestation_id
     }
-
-    /// **The re-seal against the row the executor holds** in its write step:
-    /// the shape gate (`migration::check_reseal_admission`) asked again on
-    /// `found`, then `found` with the re-seal's seal fields and its new row
-    /// hash. Before v56.0.0 sqlite and postgres judged the row they read
-    /// before their transaction and overwrote whatever was there by then
-    /// (I953); memory alone re-asked under its lock.
-    pub(crate) fn sealed_over(&self, found: &Attestation) -> Result<Attestation, Error> {
-        let resealed = &self.resealed;
-        crate::federation::migration::check_reseal_admission(found, resealed, self.received_at)?;
-        let mut row = found.clone();
-        row.attestation_envelope = resealed.attestation_envelope.clone();
-        row.original_content_hash = resealed.original_content_hash.clone();
-        row.scrub_signature_classical = resealed.scrub_signature_classical.clone();
-        row.scrub_signature_pqc = resealed.scrub_signature_pqc.clone();
-        row.scrub_key_id = resealed.scrub_key_id.clone();
-        row.scrub_timestamp = resealed.scrub_timestamp;
-        row.additional_scrubs = resealed.additional_scrubs.clone();
-        row.asserted_at = resealed.asserted_at;
-        row.expires_at = resealed.expires_at;
-        row.pqc_completed_at = resealed
-            .scrub_signature_pqc
-            .as_ref()
-            .map(|_| resealed.scrub_timestamp);
-        row.persist_row_hash = String::new();
-        row.persist_row_hash = crate::federation::types::compute_persist_row_hash(&row)?;
-        Ok(row)
-    }
-}
-
-/// v56.0.0 (CIRISPersist#934 step 1, door 4) — **the re-seal decision**, once
-/// for all three backends: the shape gate (AV-76 tier order: the pure gate
-/// leads) and the seal gate (#656), over the row as read.
-pub(crate) async fn plan_reseal_attestation<D>(
-    dir: &D,
-    stored: &Attestation,
-    resealed: &Attestation,
-    received_at: chrono::DateTime<chrono::Utc>,
-) -> Result<PlannedReseal, Error>
-where
-    D: AttestationStore,
-{
-    crate::federation::migration::check_reseal_admission(stored, resealed, received_at)?;
-    crate::federation::admission::check_reseal_seal_admission(dir, stored, resealed).await?;
-    Ok(PlannedReseal {
-        resealed: resealed.clone(),
-        received_at,
-    })
 }
 
 // ─────────────────────────────────────────────────────────────────────────

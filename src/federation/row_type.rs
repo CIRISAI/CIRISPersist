@@ -265,20 +265,6 @@ pub fn check_row_type(row: &Attestation) -> Result<RowTypeClass, Error> {
     Ok(class)
 }
 
-/// The row-type gate at a door that ADMITS a row (the three
-/// `put_attestation`s): [`check_row_type`], and an unregistered type admitted
-/// under `Report` is counted and logged.
-///
-/// # Errors
-///
-/// As [`check_row_type`].
-pub fn admit_row_type(row: &Attestation) -> Result<(), Error> {
-    if check_row_type(row)? == RowTypeClass::Unregistered {
-        record_unregistered_admission(&row.attestation_type, &row.attestation_id);
-    }
-    Ok(())
-}
-
 /// The row-type gate at the local-tier write doors, which hold a type and not
 /// yet a row. The carrier shape is asked of the row at the promotion door, the
 /// only way a local row reaches the federation plane.
@@ -469,14 +455,6 @@ pub fn claim_token_of<'a>(
     }
 }
 
-/// v61.1.0 (CIRISPersist#1174) — the row's [`claim_token`] when it lies under
-/// `prefix` (a literal, trailing-colon-significant stem such as
-/// `"hard_case:"`), in either form; `None` otherwise.
-#[must_use]
-pub fn claim_token_under<'r>(row: &'r Attestation, prefix: &str) -> Option<&'r str> {
-    claim_token(row).filter(|t| t.starts_with(prefix))
-}
-
 // ── the serve filter ─────────────────────────────────────────────────
 
 /// The SQL dialect a predicate is rendered for.
@@ -618,15 +596,6 @@ pub fn serve_filter_sql(column: &str, dialect: SqlDialect) -> Option<String> {
         RowTypeEnforcement::Enforce => registered_row_type_sql(column, dialect),
         RowTypeEnforcement::Report => not_retired_carrier_sql(column),
     })
-}
-
-/// The memory backend's serve filter: does `row` survive it?
-#[must_use]
-pub fn served_under_enforcement(row: &Attestation) -> bool {
-    match enforcement() {
-        RowTypeEnforcement::Enforce => is_registered(&row.attestation_type),
-        RowTypeEnforcement::Report => retired_carrier(&row.attestation_type).is_none(),
-    }
 }
 
 // ── the report door ──────────────────────────────────────────────────

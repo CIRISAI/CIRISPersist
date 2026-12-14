@@ -166,31 +166,6 @@ where
     Ok(rebound)
 }
 
-/// **The seal side of the same question** (`FSD/EPOCH_MINTER.md` §2/§4).
-/// The minter of an epoch this node is minting is the key that will sign
-/// the `key_grant` set: the caller's named key, else this node's own key.
-/// The adopt resolves the SAME property from the other end
-/// ([`resolve`]); both go through this module so the two halves of
-/// `(community, minter, epoch)` cannot be computed two ways.
-pub fn for_seal<B>(backend: &B, named: Option<&str>) -> Result<String, BlobError>
-where
-    B: FederationDirectory + ?Sized,
-{
-    if let Some(a) = named {
-        if !a.trim().is_empty() {
-            return Ok(a.to_owned());
-        }
-    }
-    backend.node_key_id().ok_or_else(|| {
-        BlobError::InvalidArgument(
-            "community DEK cascade: no minter — the write named no author and the backend \
-             knows no node key. An epoch belongs to its minter (BLOB_REPLICATION.md §11); \
-             pass the author's derived key id"
-                .into(),
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

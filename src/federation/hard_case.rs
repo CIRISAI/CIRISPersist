@@ -34,30 +34,6 @@ pub mod kind {
     /// §10.1.3 — a subject-side revocation stayed local-tier (unpromoted
     /// to federation tier) past the operator-configured window.
     pub const CONSENT_REVOCATION_PROMOTION_OVERDUE: &str = "consent_revocation_promotion_overdue";
-    /// §11.7.1 / §10.1.4 (CIRISPersist#161 Ask 2/4, v6.1.0) — a family
-    /// roster delta was observed and the at-rest re-key walk ran: a member
-    /// was admitted (newcomer joins the cohort-visibility set) or removed
-    /// (future cascade writes drop them; forward secrecy is automatic via
-    /// the per-write fresh DEK). The observability primitive over a
-    /// membership ceremony, NOT the ceremony itself. `target_key_id` =
-    /// `family_key_id`; `detail` carries the granted / excluded split.
-    pub const FAMILY_MEMBERSHIP_CHANGE: &str = "family_membership_change";
-    /// §7.8 (CIRISPersist#161 Ask 5, v6.7.0 / CEG 1.0-RC5) — the community
-    /// analog of [`FAMILY_MEMBERSHIP_CHANGE`]: a community roster delta
-    /// (`change_kind: "added"` on a member-add, `"removed"` on a
-    /// membership-revocation). Same payload shape as the family prefix
-    /// (`change_kind` / `subject_key_id` / `cohort_key_id` / `effective_at`);
-    /// `target_key_id` = `community_key_id`. Substrate-emitted only (§7.8
-    /// emitter rule: `identity_type="substrate_persist"`).
-    pub const COMMUNITY_MEMBERSHIP_CHANGE: &str = "community_membership_change";
-    /// §10.1.4 (CIRISPersist#161 Ask 4, v6.1.0) — during a membership-change
-    /// re-key, a newcomer was **fail-secure excluded** from a blob's grant
-    /// set because their occurrence carried no valid `encryption_pubkeys`.
-    /// They receive NO grant (never a plaintext fallback) and stay
-    /// unreachable until they register keys + the walk re-runs.
-    /// `subject_key_id` = the excluded occurrence; `detail` carries the
-    /// scope + the count of blobs they were excluded from.
-    pub const RECIPIENT_EXCLUDED: &str = "recipient_excluded";
     /// GDPR Art. 17 / DSAR (CIRISPersist#222, v7.0.0) — persist erased an
     /// agent's full trace corpus via
     /// [`Engine::delete_traces_for_agent_id_hash`](crate::Engine::delete_traces_for_agent_id_hash):
@@ -102,27 +78,6 @@ pub mod kind {
     /// bare token; the suffix only tells a reader *which* op without forcing
     /// them to parse `detail`.
     pub const ADMIN_ACTION_PREFIX: &str = "admin_action:";
-    /// v51.0.0 (CIRISPersist#938, CC 3.2 T6 rc6) — two witnessed heads for one
-    /// conferring lineage: `hard_case:lineage_equivocation:{lineage_key_id}`.
-    /// The substrate emits it (CC 3.4.2, `identity_type = substrate_persist`);
-    /// the payload carries both head digests, their instants and cosign sets —
-    /// the evidence object for adjudication. The lineage is frozen at their
-    /// last common ancestor until then.
-    pub const LINEAGE_EQUIVOCATION: &str = "lineage_equivocation";
-    /// v51.0.0 (CIRISPersist#939, CC 3.2 T7 rc6) — a trust-root-grade community
-    /// whose active founder set fell to ≤ M: valid but non-admitting, declared
-    /// at the transition (`hard_case:community_liveness_stalled:{community_key_id}`).
-    pub const COMMUNITY_LIVENESS_STALLED: &str = "community_liveness_stalled";
-    /// v51.0.0 (CIRISPersist#939) — the reverse transition.
-    pub const COMMUNITY_LIVENESS_RESTORED: &str = "community_liveness_restored";
-    /// v55.0.0 (CIRISPersist#1007, CC 4.5.3 step 4) — a takedown under an
-    /// immediate-removal basis was executed (or applied from a peer) on this
-    /// node: every fast-path takedown enters the audit trail for downstream
-    /// review, where a `reconsideration:procedural_error` may contest a
-    /// misclassified basis. `target_key_id` = the notice id; `detail` carries
-    /// `content_sha256`, `legal_basis`, `signer`, `origin`. One per notice per
-    /// node (`event_id` derived from the notice id).
-    pub const FAST_PATH_TAKEDOWN: &str = "fast_path_takedown";
     /// v62.0.3 (CIRISServer#915, Server 0.6 REV16) — two rows of one signer
     /// about one subject, under one dimension, at one signed instant, neither
     /// in the other's past (CC 6.1.1 N4; `ask::scoring::equivocations`).
@@ -373,53 +328,6 @@ pub fn admin_action_kind(op: &str) -> String {
     format!("{}{op}", kind::ADMIN_ACTION_PREFIX)
 }
 
-/// Deterministic `event_id` for an [`kind::ADMIN_ACTION`] emission — keyed on
-/// `(op, target, whole-second instant)`, matching [`watch_event_id`]'s
-/// idempotency window. Re-recording the same act at the same logical instant
-/// is a no-op; a genuinely later act is a distinct event.
-#[must_use]
-pub fn admin_action_event_id(op: &str, target_key_id: &str, at: DateTime<Utc>) -> String {
-    format!(
-        "{}{op}:{target_key_id}:{}",
-        kind::ADMIN_ACTION_PREFIX,
-        at.timestamp()
-    )
-}
-
-/// Build the attributed admin-action event a substrate op records beside its
-/// write (CIRISPersist#570 ask 3). One source of truth so all three backends
-/// produce a byte-identical row, exactly as
-/// [`membership_removed_event`] does for the roster planes.
-///
-/// The returned event always clears [`check_admin_action_attribution`] when
-/// `delegation_id` and `reason` are non-empty — the builder cannot *stop* a
-/// caller passing empties, and deliberately does not try: the gate at the
-/// write door is the one that has to hold, because a replicated or
-/// hand-assembled event never passes through here.
-#[must_use]
-pub fn admin_action_event(
-    op: &str,
-    target_key_id: &str,
-    subject_key_id: Option<&str>,
-    delegation_id: &str,
-    reason: &str,
-    at: DateTime<Utc>,
-) -> HardCaseEvent {
-    HardCaseEvent {
-        event_id: admin_action_event_id(op, target_key_id, at),
-        kind: admin_action_kind(op),
-        target_key_id: Some(target_key_id.to_owned()),
-        subject_key_id: subject_key_id.map(str::to_owned),
-        detail: serde_json::json!({
-            admin_field::OP: op,
-            admin_field::DELEGATION_ID: delegation_id,
-            admin_field::REASON: reason,
-        }),
-        emitted_at: at,
-        emitter_key_id: String::new(),
-    }
-}
-
 /// Filter for [`list_hard_case_events`](crate::federation::FederationDirectory::list_hard_case_events)
 /// — LensCore consumes by kind + recency.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -517,26 +425,6 @@ pub fn watch_event_id(kind: &str, target_key_id: &str, revocation_at: DateTime<U
     format!("{kind}:{target_key_id}:{}", revocation_at.timestamp())
 }
 
-/// Deterministic `event_id` for a [`kind::FAMILY_MEMBERSHIP_CHANGE`]
-/// emission (CIRISPersist#161 Ask 2/4, v6.1.0) — keyed on `(family,
-/// roster-delta member, observed-at)` so a re-run of the re-key walk over
-/// the *same* observed delta is idempotent. `observed_at` is the walk's
-/// `now`, truncated to whole seconds (matching [`watch_event_id`]) so a
-/// re-scan at the same logical instant collides; a genuinely later
-/// re-observation (a new ceremony second) is a distinct event.
-#[must_use]
-pub fn membership_change_event_id(
-    family_key_id: &str,
-    member_identity_key_id: &str,
-    observed_at: DateTime<Utc>,
-) -> String {
-    format!(
-        "{}:{family_key_id}:{member_identity_key_id}:{}",
-        kind::FAMILY_MEMBERSHIP_CHANGE,
-        observed_at.timestamp()
-    )
-}
-
 /// CEG §7.7 `change_kind` payload values for the membership-change
 /// prefixes ([`kind::FAMILY_MEMBERSHIP_CHANGE`] /
 /// [`kind::COMMUNITY_MEMBERSHIP_CHANGE`]). RC5 normalizes the prefix to
@@ -552,64 +440,6 @@ pub mod change_kind {
     /// content (§8.1.12.5 / §8.1.13.4 Option-A) — the forward-secrecy
     /// re-key keys on it.
     pub const REMOVED: &str = "removed";
-}
-
-/// Deterministic `event_id` for the **removal** arm of a membership-change
-/// emission (CIRISPersist#161 Ask 5, CEG §7.7 / §7.8) — keyed on
-/// `(prefix-kind, cohort, removed-member, effective_at)`. Per §7.7 the
-/// forward-secrecy re-key keys on `effective_at`, so the idempotency key
-/// does too: re-recording the *same* removal (same effective epoch) is a
-/// no-op, while a distinct removal ceremony (a later `effective_at`) is a
-/// distinct event. `kind` is [`kind::FAMILY_MEMBERSHIP_CHANGE`] or
-/// [`kind::COMMUNITY_MEMBERSHIP_CHANGE`].
-#[must_use]
-pub fn membership_removed_event_id(
-    kind: &str,
-    cohort_key_id: &str,
-    removed_identity_key_id: &str,
-    effective_at: DateTime<Utc>,
-) -> String {
-    format!(
-        "{kind}:removed:{cohort_key_id}:{removed_identity_key_id}:{}",
-        effective_at.timestamp()
-    )
-}
-
-/// Build the `change_kind: "removed"` membership-change event a backend's
-/// `put_family_membership_revocation` / `put_community_membership_revocation`
-/// path emits (CIRISPersist#161 Ask 5, CEG §7.7 / §7.8). One source of
-/// truth so all three backends produce a byte-identical event. `kind` is
-/// [`kind::FAMILY_MEMBERSHIP_CHANGE`] (family) or
-/// [`kind::COMMUNITY_MEMBERSHIP_CHANGE`] (community); `cohort_key_id` is the
-/// family/community key, `effective_at` the §7.7 re-key epoch boundary.
-/// `emitted_at` is set to `effective_at` so the row's recorded instant
-/// matches the idempotency window.
-#[must_use]
-pub fn membership_removed_event(
-    kind: &str,
-    cohort_key_id: &str,
-    removed_identity_key_id: &str,
-    effective_at: DateTime<Utc>,
-) -> HardCaseEvent {
-    HardCaseEvent {
-        event_id: membership_removed_event_id(
-            kind,
-            cohort_key_id,
-            removed_identity_key_id,
-            effective_at,
-        ),
-        kind: kind.to_string(),
-        target_key_id: Some(cohort_key_id.to_string()),
-        subject_key_id: Some(removed_identity_key_id.to_string()),
-        detail: serde_json::json!({
-            "change_kind": change_kind::REMOVED,
-            "subject_key_id": removed_identity_key_id,
-            "cohort_key_id": cohort_key_id,
-            "effective_at": crate::federation::admission::render_signed_instant(effective_at),
-        }),
-        emitted_at: effective_at,
-        emitter_key_id: String::new(),
-    }
 }
 
 /// v58.0.0 (CIRISPersist#1094 item 2, CC 4.5.3) — what a DSAR erasure
@@ -650,8 +480,6 @@ pub struct TraceErasureCounts {
 pub mod trace_erasure_op {
     /// `delete_traces_for_agent_id_hash` (all signing keys).
     pub const FULL: &str = "delete_traces_for_agent_id_hash";
-    /// `delete_traces_for_agent` (one signing key).
-    pub const ONE_KEY: &str = "delete_traces_for_agent";
 }
 
 /// v58.0.0 (CIRISPersist#1094 item 2, CC 4.5.3) — the DSAR erasure's
@@ -669,39 +497,6 @@ pub fn trace_erasure_event(counts: &TraceErasureCounts, erased_at: DateTime<Utc>
         emitted_at: erased_at,
         emitter_key_id: String::new(),
     }
-}
-
-/// v58.0.0 (CIRISPersist#1094 item 2) — does a `hard_case:trace_erasure`
-/// event name its subject (the v57.0.0 shape: `agent_id_hash` /
-/// `signing_key_id` in the detail, the agent in `target_key_id`)? V196
-/// deletes the v57-shaped rows this answers `true` for; a v58 event never
-/// does.
-#[must_use]
-pub fn trace_erasure_names_its_subject(event: &HardCaseEvent) -> bool {
-    event.kind == kind::TRACE_ERASURE
-        && (event.target_key_id.is_some()
-            || event.subject_key_id.is_some()
-            || event.detail.get("agent_id_hash").is_some()
-            || event.detail.get("signing_key_id").is_some())
-}
-
-/// Deterministic `event_id` for a [`kind::RECIPIENT_EXCLUDED`] emission
-/// (CIRISPersist#161 Ask 4, v6.1.0) — keyed on `(cohort_scope, excluded
-/// occurrence, observed-at)`. Idempotent on the same walk-instant so a
-/// re-run that re-excludes the same keyless newcomer writes no duplicate
-/// row; once the newcomer registers keys (and the next walk grants them)
-/// the condition stops firing.
-#[must_use]
-pub fn recipient_excluded_event_id(
-    cohort_scope: &str,
-    excluded_key_id: &str,
-    observed_at: DateTime<Utc>,
-) -> String {
-    format!(
-        "{}:{cohort_scope}:{excluded_key_id}:{}",
-        kind::RECIPIENT_EXCLUDED,
-        observed_at.timestamp()
-    )
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -803,42 +598,6 @@ pub fn hard_case_attestation_id_for_emitter(emitter_key_id: &str, event_id: &str
     uuid::Uuid::from_bytes(b).to_string()
 }
 
-/// v61.1.0 (H3, as ruled) — the ids `emitter_key_id`'s record of `event_id`
-/// can be held under, in the order a reader asks them: the v1 id, then the
-/// emitter-bound fallback.
-#[must_use]
-pub fn hard_case_ids_for(emitter_key_id: &str, event_id: &str) -> [String; 2] {
-    [
-        hard_case_attestation_id(event_id),
-        hard_case_attestation_id_for_emitter(emitter_key_id, event_id),
-    ]
-}
-
-/// v61.1.0 (H3, as ruled) — `emitter_key_id`'s held record of `event_id`, by
-/// the symmetric lookup: the v1 id when the row there is this emitter's, else
-/// the emitter-bound fallback. `None` when neither holds one.
-///
-/// # Errors
-///
-/// The directory's.
-pub async fn held_record_of<D>(
-    dir: &D,
-    emitter_key_id: &str,
-    event_id: &str,
-) -> Result<Option<super::types::Attestation>, super::Error>
-where
-    D: super::FederationDirectory + ?Sized,
-{
-    for id in hard_case_ids_for(emitter_key_id, event_id) {
-        if let Some(row) = dir.get_attestation(&id).await? {
-            if row.attesting_key_id == emitter_key_id {
-                return Ok(Some(row));
-            }
-        }
-    }
-    Ok(None)
-}
-
 /// v61.1.0 (H3, as ruled) — what a hard_case writer does once its v1 insert
 /// found the id held: nothing (`AlreadyHeld`) when the held row is this
 /// attester's or has vanished, write the emitter-bound fallback
@@ -884,12 +643,6 @@ pub fn record_foreign_occupant_fallback(
         "{HARD_CASE_ID_HELD_BY_FOREIGN_ROW}: this node's hard_case record was written under its \
          emitter-bound id; the row at the v1 id is another key's and is left for an operator"
     );
-}
-
-/// `persist_hard_case_foreign_occupant_fallback_total` since process start.
-#[must_use]
-pub fn foreign_occupant_fallbacks_total() -> u64 {
-    FOREIGN_OCCUPANT_FALLBACKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// v61.1.0 (H3, as ruled) — which of two rows projecting the same `event_id`
@@ -1073,34 +826,6 @@ fn edition2_body_instants(mut body: serde_json::Value) -> serde_json::Value {
     body
 }
 
-/// v57.0.0 (CIRISPersist#988 item 2) — record an OBSERVATION riding on
-/// another row's admission or on a cascade (a membership change, a liveness
-/// transition, a recipient excluded, a takedown applied): through
-/// [`record_hard_case`](crate::federation::FederationDirectory::record_hard_case),
-/// except that a node with no attester for the row (no declared node key, or
-/// one it does not hold) records nothing and proceeds. Refusing the act would
-/// leave a removed member keyed or a takedown unapplied for want of an audit
-/// row nobody could sign. Every other refusal stands. Acts this node performs
-/// (an erasure, a peer removal, an admin action) and the watchers a host runs
-/// call `record_hard_case` itself, which refuses.
-pub async fn record_observation<D>(dir: &D, event: HardCaseEvent) -> Result<(), super::Error>
-where
-    D: super::FederationDirectory + ?Sized,
-{
-    let event_id = event.event_id.clone();
-    match dir.record_hard_case(event).await {
-        Err(e @ super::Error::HardCaseAttesterUnavailable { .. }) => {
-            tracing::warn!(
-                event_id,
-                refusal = e.kind(),
-                "hard_case observation not recorded: this node has no attester ({e})"
-            );
-            Ok(())
-        }
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1203,67 +928,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn membership_change_event_id_is_deterministic_and_sub_second_idempotent() {
-        let t0: DateTime<Utc> = "2026-06-12T10:00:00.100Z".parse().unwrap();
-        let t0b: DateTime<Utc> = "2026-06-12T10:00:00.900Z".parse().unwrap();
-        let t1: DateTime<Utc> = "2026-06-12T10:00:01.000Z".parse().unwrap();
-        let a = membership_change_event_id("fam", "carol", t0);
-        // Same whole-second instant ⇒ same id (sub-second re-scan = no-op).
-        assert_eq!(a, membership_change_event_id("fam", "carol", t0b));
-        // A later whole second ⇒ distinct id.
-        assert_ne!(a, membership_change_event_id("fam", "carol", t1));
-        // Member/target are part of the key.
-        assert_ne!(a, membership_change_event_id("fam", "dave", t0));
-        assert_ne!(a, membership_change_event_id("other", "carol", t0));
-        assert!(a.starts_with(kind::FAMILY_MEMBERSHIP_CHANGE));
-    }
-
-    #[test]
-    fn membership_removed_event_id_keys_on_effective_at_and_cohort() {
-        let e0: DateTime<Utc> = "2026-06-12T10:00:00.100Z".parse().unwrap();
-        let e0b: DateTime<Utc> = "2026-06-12T10:00:00.900Z".parse().unwrap();
-        let e1: DateTime<Utc> = "2026-06-12T10:00:01.000Z".parse().unwrap();
-        let a = membership_removed_event_id(kind::FAMILY_MEMBERSHIP_CHANGE, "fam", "carol", e0);
-        // Same re-key epoch second ⇒ same id (re-recording the same removal
-        // is a no-op; the forward-secrecy re-key keys on effective_at).
-        assert_eq!(
-            a,
-            membership_removed_event_id(kind::FAMILY_MEMBERSHIP_CHANGE, "fam", "carol", e0b)
-        );
-        // A later effective_at second ⇒ distinct removal event.
-        assert_ne!(
-            a,
-            membership_removed_event_id(kind::FAMILY_MEMBERSHIP_CHANGE, "fam", "carol", e1)
-        );
-        // Cohort + removed member are part of the key.
-        assert_ne!(
-            a,
-            membership_removed_event_id(kind::FAMILY_MEMBERSHIP_CHANGE, "fam", "dave", e0)
-        );
-        assert_ne!(
-            a,
-            membership_removed_event_id(kind::FAMILY_MEMBERSHIP_CHANGE, "other", "carol", e0)
-        );
-        // The community analog carries its own prefix.
-        assert_ne!(
-            a,
-            membership_removed_event_id(kind::COMMUNITY_MEMBERSHIP_CHANGE, "fam", "carol", e0)
-        );
-        assert!(a.starts_with(kind::FAMILY_MEMBERSHIP_CHANGE));
-        assert!(a.contains(":removed:"));
-    }
-
-    #[test]
-    fn recipient_excluded_event_id_scopes_and_idempotent() {
-        let t0: DateTime<Utc> = "2026-06-12T10:00:00Z".parse().unwrap();
-        let a = recipient_excluded_event_id("self", "occ-bare", t0);
-        assert_eq!(a, recipient_excluded_event_id("self", "occ-bare", t0));
-        // Scope separates a self-add exclusion from a family-add exclusion.
-        assert_ne!(a, recipient_excluded_event_id("family", "occ-bare", t0));
-        assert!(a.starts_with(kind::RECIPIENT_EXCLUDED));
-    }
-
     // ── #570 ask 3 — the attribution gate ────────────────────────────
 
     fn ev(kind: &str, detail: serde_json::Value) -> HardCaseEvent {
@@ -1297,25 +961,6 @@ mod tests {
         tokens.sort_unstable();
         tokens.dedup();
         assert_eq!(tokens.len(), n, "tokens must be distinct");
-    }
-
-    #[test]
-    fn a_non_admin_kind_is_not_touched_by_the_attribution_gate() {
-        // Every pre-existing kind carries whatever detail its emitter chose;
-        // #570 ask 3 must not retroactively require attribution of an
-        // OBSERVED CONDITION. That distinction is the whole taxonomy.
-        for k in [
-            kind::CONSENT_SLA_BREACH,
-            kind::FAMILY_MEMBERSHIP_CHANGE,
-            kind::RECIPIENT_EXCLUDED,
-            kind::TRACE_ERASURE,
-        ] {
-            assert!(!is_admin_action(k));
-            check_admin_action_attribution(&ev(k, serde_json::json!({})))
-                .expect("an observed condition needs no delegation");
-        }
-        // …and a kind that merely CONTAINS the token is not one either.
-        assert!(!is_admin_action("not_an_admin_action"));
     }
 
     #[test]
@@ -1408,47 +1053,5 @@ mod tests {
             Some(admin_field::REASON)
         );
         assert_eq!(AdminActionRefusal::DetailNotAnObject.field(), None);
-    }
-
-    #[test]
-    fn the_builder_produces_an_event_that_clears_its_own_gate() {
-        let at: DateTime<Utc> = "2026-08-02T10:00:00Z".parse().unwrap();
-        let e = admin_action_event(
-            admin_op::QUARANTINE,
-            "k-bad",
-            Some("k-admin"),
-            "att-delegation-1",
-            "sustained spam",
-            at,
-        );
-        check_admin_action_attribution(&e).expect("the builder's own shape admits");
-        assert_eq!(e.kind, "admin_action:quarantine");
-        assert_eq!(e.target_key_id.as_deref(), Some("k-bad"));
-        assert_eq!(e.subject_key_id.as_deref(), Some("k-admin"));
-        assert_eq!(
-            e.detail[admin_field::DELEGATION_ID].as_str(),
-            Some("att-delegation-1")
-        );
-        // Idempotent on the whole-second instant; distinct per op + target.
-        assert_eq!(
-            e.event_id,
-            admin_action_event_id(admin_op::QUARANTINE, "k-bad", at)
-        );
-        assert_ne!(
-            e.event_id,
-            admin_action_event_id(admin_op::DE_ADMISSION, "k-bad", at)
-        );
-        assert_ne!(
-            e.event_id,
-            admin_action_event_id(admin_op::QUARANTINE, "k-other", at)
-        );
-        assert_ne!(
-            e.event_id,
-            admin_action_event_id(
-                admin_op::QUARANTINE,
-                "k-bad",
-                at + chrono::Duration::seconds(1)
-            )
-        );
     }
 }

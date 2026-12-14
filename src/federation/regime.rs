@@ -202,24 +202,3 @@
 //! object signatures that never enter the graph at all. A gate written against
 //! a spec that is not merged is a gate written against a fixture — it certifies
 //! nothing and it refuses real traffic the moment the spec moves.
-
-/// The four leaves CIRISAgent's regime campaign emits (FSD
-/// `RESEARCH_PROMPT_OVERRIDES.md` §13), spelled exactly as #571 asked for them.
-///
-/// Exported so a consumer composing the `consent:replication:v1` grant that
-/// carries them, or a reviewer filtering a corpus for them, has ONE spelling to
-/// key on rather than four string literals per repo. Persist attaches **no**
-/// admission meaning to membership in this list — that is the whole finding
-/// above, and [`tests::the_four_leaves_all_sit_on_one_family_stem`] pins that
-/// the list is a naming aid and not a second, local registry.
-pub const REGIME_DIMENSIONS: [&str; 4] = [
-    "regime:manifest:v1",
-    "regime:composition:v1",
-    "regime:gate:v1",
-    "regime:onwire:v1",
-];
-
-/// The family stem the four [`REGIME_DIMENSIONS`] share — the granularity CC
-/// 3.1.7 R2 speaks at, and the string a `consent:replication:v1` grant names to
-/// cover all four at once.
-pub const REGIME_FAMILY_STEM: &str = "regime:";
