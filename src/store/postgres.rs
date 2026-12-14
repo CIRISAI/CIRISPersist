@@ -7310,47 +7310,6 @@ impl PostgresBackend {
             .map(|_| ())
             .map_err(|e| crate::federation::Error::Backend(e.to_string()))
     }
-
-    /// v13.0.0 (CIRISPersist#372) — enumerate the **canonical / founding
-    /// bootstrap servers**, stable-sorted by `key_id`.
-    ///
-    /// v62.0.0 (CC rc20 4.2.1 / 3.4.7.1, CIRISPersist#1274) — a server is
-    /// canonical by the accord's conferral, never by `identity_type`: the SQL
-    /// reads the node-bearing candidates (the earlier-form `canonical,node` and
-    /// the forward-form {`node`} alike), and each is kept only when its stored
-    /// record holds the conferral
-    /// ([`holds_canonical_conferral`](crate::federation::admission::holds_canonical_conferral):
-    /// it presents one and its stored co-scrub verifies). A `canonical` label
-    /// alone is inert. Inherent on the backend (dispatched by
-    /// `Engine::list_canonical_servers`); the same rule on both backends.
-    pub async fn list_canonical_servers(
-        &self,
-    ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT key_id FROM cirislens.federation_keys \
-                 WHERE identity_type LIKE '%canonical%' OR identity_type LIKE '%node%' \
-                 ORDER BY key_id",
-                &[],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_canonical_servers: {e}"))
-            })?;
-        drop(client);
-        let ids: Vec<String> = rows
-            .iter()
-            .map(|r| r.safe_get::<String, _>("key_id"))
-            .collect::<Result<_, _>>()
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_canonical_servers: {e}"))
-            })?;
-        crate::federation::admission::canonical_servers_among(self, ids).await
-    }
 }
 
 /// v54.1.0 (CIRISPersist#1046) — the V187 header columns, spelled once.

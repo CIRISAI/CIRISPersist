@@ -39,6 +39,43 @@ tables from CC `v1.0-rc24-pre2`).
 - The vendored `tests/fixtures/kernel/seat.json` is re-vendored from the tag
   (its rows state their payload `author`).
 
+- **A row waiting on one voice's key names it, the same on every backend.**
+  `verdict::row_state` rechecked one statement of a row, whichever voice the
+  store listed first, so a row whose waiting voice was not that one answered
+  `Waiting` with an EMPTY reason on one backend and `waits_on_key` on the
+  other. It now orders a row's voices by statement id and, for a row not yet
+  concluded, rechecks every voice for the key it waits on. Witnessed on both
+  backends (`tests/pipeline_non_node.rs`).
+- **The non-node pipeline, witnessed on this side.** Server's recipe for a build
+  pipeline whose key no engine of the reading store holds, on both backends
+  (`tests/pipeline_non_node.rs`): its key record as `node` with no
+  `valid_until`; `owner_binding_draft` and `submit_owner_binding` answer
+  `Waiting(waits_on_node_voice)`; the pipeline's `further_voice` through
+  `submit_voice` answers `Seated`; a `pipeline_grant` of `infra:attest` for
+  one project voiced by two holders confers nothing until the owner's
+  `grant_acceptance_draft`, then reads in force by its row and by the key.
+  A witness only; no behaviour changes.
+- **`Engine::list_canonical_servers` answers from the serve seats in force.** It
+  read every node key record with a `LIKE` scan (over 20 s on canonical-1, on
+  postgres) and kept the seated ones; it now reads the seats of the genesis
+  bundle in force, each with its stored key record, stable-sorted by key, on
+  both backends. The return type is unchanged. Removed: the backends' own
+  `list_canonical_servers` and `admission::canonical_servers_among`. No
+  behaviour differs: Verify's placement refuses a seat whose record is not
+  `identity_type == ["node"]` (`SeatNotNode`).
+  Witnessed on both backends (`tests/list_canonical_servers.rs`).
+- **`counted_withdraw` with no `head` derives it from the target.** A counted
+  withdrawal states the counted head it stands on; with `head` `None` it is now
+  the target's own row id (for a duty conferral not yet changed, the newest
+  counted change over the object), so a None-head withdrawal of a duty seat
+  concludes under the same counts as the explicit head. An explicit `head` is
+  written as before. Witnessed on both backends
+  (`tests/server_writes_62_10_duty.rs`).
+- **`ask::in_force::device_grants_by(dir, owner, at_ms)` (for Server).** The mirror of
+  `device_grants_to`: the device grants an owner made (proven author, same
+  filters), as `OwnerGrant { client, grant, voiced_by_client }`; a grant its
+  client has not voiced yet is listed with `voiced_by_client: false`. Witnessed
+  on both backends (`tests/server_writes_62_10.rs`).
 - **`Engine::relay_candidates` (CIRISEdge#1108; CC rc24 relay rules).** The
   full sync of the nodes an Edge seat may refer a peer to as a relay, a page
   at a time in node-key order (`ask::relay`: `relay_candidates`, `Page`,

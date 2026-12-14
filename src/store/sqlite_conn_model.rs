@@ -756,7 +756,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_targeted_by_dimension_prefix", ConnClass::Read),
     ("list_attestations_for_migration", ConnClass::Read),
     ("list_attestations_since", ConnClass::Read),
-    ("list_canonical_servers", ConnClass::Read),
     ("list_canonical_withdrawals", ConnClass::Read),
     ("list_communities_for_member", ConnClass::Read),
     ("list_community_membership_revocations_for", ConnClass::Read),

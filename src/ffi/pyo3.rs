@@ -6104,9 +6104,8 @@ impl PyEngine {
 
     /// v13.0.0 (CIRISPersist#372, CC 3.4.7.1) — enumerate the **canonical /
     /// founding bootstrap servers** as a JSON array of `KeyRecord`s
-    /// (`federation_keys` rows whose `identity_type` set contains `canonical`,
-    /// stable-sorted by `key_id`). Every returned row is anchor-scrub-conferred
-    /// (the admission gate refuses a self-claimed `canonical`).
+    /// (the serve seats of the genesis bundle in force, each with its stored
+    /// record, stable-sorted by `key_id`; `Engine::list_canonical_servers`).
     fn list_canonical_servers(&self, py: Python<'_>) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
@@ -6116,12 +6115,18 @@ impl PyEngine {
                     #[cfg(feature = "postgres")]
                     BackendDispatch::Postgres(pg) => {
                         let backend = pg.clone();
-                        runtime.block_on(async move { backend.list_canonical_servers().await })
+                        runtime.block_on(async move {
+                            crate::federation::admission::canonical_servers_by_seats(&*backend)
+                                .await
+                        })
                     }
                     #[cfg(feature = "sqlite")]
                     BackendDispatch::Sqlite(sq) => {
                         let backend = sq.clone();
-                        runtime.block_on(async move { backend.list_canonical_servers().await })
+                        runtime.block_on(async move {
+                            crate::federation::admission::canonical_servers_by_seats(&*backend)
+                                .await
+                        })
                     }
                 })
                 .map_err(federation_err_to_py)?;

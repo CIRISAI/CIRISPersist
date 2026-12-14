@@ -486,3 +486,57 @@ async fn postgres_the_holder_concerned_is_its_person() {
     run_person(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
 }
+
+/// A counted withdrawal with no `head` derives it from the target: the
+/// conferral's own row id. It then concludes under the same counts as the
+/// explicit head (A and B, a strict majority of the other holders).
+async fn run_none_head(dsn: &str) {
+    let a = person(dsn).await;
+    let b = person(dsn).await;
+    let k = person(dsn).await;
+    let l = person(dsn).await;
+    let e = &a.engine;
+    let at = now_ms();
+    let (room_id, _head, st) = confer(&[&a, &b, &k, &l], &k, at).await;
+    let implicit = counted_withdraw(&a.pen, &st, None, at + 10).expect("draft");
+    let explicit =
+        counted_withdraw(&a.pen, &st, Some(&conferral_row(&st)), at + 10).expect("draft");
+    let wa = sign(&a, &implicit).await;
+    assert_eq!(
+        conferral_row(&wa),
+        conferral_row(&sign(&a, &explicit).await),
+        "a None head is the explicit head: one payload, one row id"
+    );
+    put(e, &wa, "A's withdrawal, no head").await;
+    must!(
+        holds(e, &room_id, &k).await,
+        "one voice leaves K's seat standing"
+    );
+    let wb = sign(&b, &further_voice(&wa, &b.pen).unwrap()).await;
+    put(e, &wb, "B's voice").await;
+    must!(
+        !holds(e, &room_id, &k).await,
+        "A's and B's voices end K's seat, with no head given"
+    );
+    must!(
+        holds(e, &room_id, &a).await && holds(e, &room_id, &b).await,
+        "A and B are unchanged"
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_none_head_withdrawal_of_a_duty_seat_concludes() {
+    run_none_head("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_none_head_withdrawal_of_a_duty_seat_concludes() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    run_none_head(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
