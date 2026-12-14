@@ -144,6 +144,73 @@ a clean break, no aliases.
 
 62.11.0 was not released on its own: its changes are listed in this section.
 
+**Kernel 0.6.28 (v63.0.0).** `ciris-kernel` re-pinned from `kernel-v0.6.26` to
+`kernel-v0.6.28` (0.6.27 changes the adapter traits; 0.6.28 regenerates the
+tables from CC `v1.0-rc24-pre2`).
+
+- The adapter states what kernel 0.6.27 requires: `SeatRow::author()` (on an
+  owner binding, the payload's `author`; `None` on any other row) and
+  `RouteRow::self_scoped()` (a binding's stated `cohort_scope` is `self`; a
+  row that states none is read at `federation`, as the door reads it).
+- **`Engine::key_ever_bound(key)` and `Engine::key_linked_bound(key)`** over
+  the kernel's `route::ever_bound` and `route::linked_bound` (CC 5.4.6 item 1:
+  an identity is anonymous "from its first run or never"; a key is announced
+  by a binding of its own or by a link to a key that was). The links are
+  `seat::linked_keys`: its owners by an owner binding (live or ended), the
+  keys of a self roster it is or was seated in, the keys of its person. The
+  kernel's rule is to ask both at a key's first entry and only
+  `key_ever_bound` after. A key that only cosigned a statement is no link.
+  Persist adds no rule. A read that follows more than 1,000 keys is refused
+  (`BoundError::TooWide`). Witnessed on both backends
+  (`tests/kernel_bound_63.rs`).
+- **The Constitution is re-vendored from `v1.0-rc24-pre2`** (`a6405c2c`, from
+  `v1.0-rc24-pre1` `ac10449b`): `family_model.json` (the `key:revocation`
+  signer rule is a table row, its signers the key itself or the owner of the
+  subject; a `session:*` renewal's `held_since`), `csd4_chain.json` (two
+  claims added, `CLM-revocation-two-sources` and `CLM-key-grant-sealer-forward`)
+  and `namespace_registry.json` (`_meta.source_sha256` only; the grammar is
+  unchanged, 195 families). The pins move with them and
+  `scripts/check_vendored_cc.sh` passes at the recorded tag.
+- The vendored `tests/fixtures/kernel/seat.json` is re-vendored from the tag
+  (its rows state their payload `author`).
+
+- **A row waiting on one voice's key names it, the same on every backend.**
+  `verdict::row_state` rechecked one statement of a row, whichever voice the
+  store listed first, so a row whose waiting voice was not that one answered
+  `Waiting` with an EMPTY reason on one backend and `waits_on_key` on the
+  other. It now orders a row's voices by statement id and, for a row not yet
+  concluded, rechecks every voice for the key it waits on. Witnessed on both
+  backends (`tests/pipeline_non_node.rs`).
+- **The non-node pipeline, witnessed on this side.** Server's recipe for a build
+  pipeline whose key no engine of the reading store holds, on both backends
+  (`tests/pipeline_non_node.rs`): its key record as `node` with no
+  `valid_until`; `owner_binding_draft` and `submit_owner_binding` answer
+  `Waiting(waits_on_node_voice)`; the pipeline's `further_voice` through
+  `submit_voice` answers `Seated`; a `pipeline_grant` of `infra:attest` for
+  one project voiced by two holders confers nothing until the owner's
+  `grant_acceptance_draft`, then reads in force by its row and by the key.
+  A witness only; no behaviour changes.
+- **`Engine::list_canonical_servers` answers from the serve seats in force.** It
+  read every node key record with a `LIKE` scan (over 20 s on canonical-1, on
+  postgres) and kept the seated ones; it now reads the seats of the genesis
+  bundle in force, each with its stored key record, stable-sorted by key, on
+  both backends. The return type is unchanged. Removed: the backends' own
+  `list_canonical_servers` and `admission::canonical_servers_among`. No
+  behaviour differs: Verify's placement refuses a seat whose record is not
+  `identity_type == ["node"]` (`SeatNotNode`).
+  Witnessed on both backends (`tests/list_canonical_servers.rs`).
+- **`counted_withdraw` with no `head` derives it from the target.** A counted
+  withdrawal states the counted head it stands on; with `head` `None` it is now
+  the target's own row id (for a duty conferral not yet changed, the newest
+  counted change over the object), so a None-head withdrawal of a duty seat
+  concludes under the same counts as the explicit head. An explicit `head` is
+  written as before. Witnessed on both backends
+  (`tests/server_writes_62_10_duty.rs`).
+- **`ask::in_force::device_grants_by(dir, owner, at_ms)` (for Server).** The mirror of
+  `device_grants_to`: the device grants an owner made (proven author, same
+  filters), as `OwnerGrant { client, grant, voiced_by_client }`; a grant its
+  client has not voiced yet is listed with `voiced_by_client: false`. Witnessed
+  on both backends (`tests/server_writes_62_10.rs`).
 - **`Engine::relay_candidates` (CIRISEdge#1108; CC rc24 relay rules).** The
   full sync of the nodes an Edge seat may refer a peer to as a relay, a page
   at a time in node-key order (`ask::relay`: `relay_candidates`, `Page`,
@@ -162,6 +229,51 @@ a clean break, no aliases.
   index and read name the byte-order collation) and
   `FederationDirectory::edition2_subs_of_family`, the indexed page of the node
   keys of a family. Witnessed on both backends (`tests/relay_candidates.rs`).
+- **The phone fixes** (measured by an Agent on a Samsung SM-G998U; `tests/maintain_phone.rs`,
+  `tests/federation_keys_slim.rs`, both backends).
+  - **`maintain()` no longer VACUUMs on every call.** It was a full
+    `VACUUM; ANALYZE;` each time: 3.5 s and 300 MB per call. SQLite now runs
+    `PRAGMA optimize` on every call and the full VACUUM only when
+    `freelist_count / page_count` exceeds 25% or the caller forces it
+    (`SqliteMaintenanceBackend::maintain_with(force_vacuum)`; PyO3
+    `maintain(force_vacuum=False)`). `VacuumReport` gains `vacuumed` and
+    `optimized` (additive; an older payload decodes as vacuumed). Postgres is
+    unchanged and reports `vacuumed: true, optimized: false`.
+  - **Android defaults.** Under `target_os = "android"` the SQLite mmap
+    default is 64 MiB (was 1 GiB) and the reader pool is 4 (was
+    `available_parallelism().clamp(2, 8)`): nine mappings held 797 MB
+    resident for a 317 MB database file. `CIRIS_PERSIST_SQLITE_MMAP_BYTES` and
+    `CIRIS_PERSIST_SQLITE_READERS` still win.
+  - **V313, edition-2 `federation_keys` rows slim** (data only, no DDL, both
+    backends, idempotent). Each key row doubled its statement, about 16 KB per
+    key: `registration_envelope` held the payload hex JSON plus the whole
+    statement hex, and `scrub_signature_classical` the composite signature in
+    base64. For `edition = 2` rows the envelope is now
+    `{"ceg_statement_row": "<record row id, hex>"}` (the `ceg_statements`
+    row holds the statement) and `scrub_signature_classical` is `''`; new
+    projections are written the same way, and `edition_of_key_record` reads the
+    new member. The pubkey base64 columns are kept; `original_content_hash`
+    stays the hash of the envelope the statement derives. No Python reads the
+    two columns. See "Changed (breaking)" below for the contract change.
+    V313 does not VACUUM: the first `maintain()` after the
+    upgrade reclaims the space once the freelist passes the 25% threshold
+    above (or run it with `force_vacuum`). `PUBLIC_SCHEMA_CONTRACT.md` says so.
+
+**Changed (breaking) -- edition-2 key rows.** this release is a major, and V313 breaks
+the documented key-record invariant `original_content_hash =
+sha256(JCS(registration_envelope))` for `edition = 2` rows. On those rows
+`registration_envelope` is `{"ceg_statement_row": "<row id hex>"}`,
+`scrub_signature_classical` is `''`, and `original_content_hash` is the hash of
+the derived envelope before slimming: it is not recomputable from the stored
+row. The `key:record` bytes (and their composite signature) are read from the
+statement row. The surfaces whose edition-2 rows changed shape are
+`provenance_chain` (its `ProvenanceLink.registration_envelope` /
+`scrub_signature_classical` / `original_content_hash`), `lookup_public_key`
+and `list_federation_keys` (the `KeyRecord`s). Edition-1 rows and the pubkey
+columns are unchanged. `PUBLIC_SCHEMA_CONTRACT.md` and `rooting.rs` say so.
+- `maintain()` now runs `PRAGMA optimize=0x10002` (all tables) rather than plain
+  `optimize`, so tables only the reader pool queries are re-analyzed on the
+  non-VACUUM path.
 
 **Kernel 0.6.26.** `ciris-kernel` re-pinned to `kernel-v0.6.26` (tables still
 `v1.0-rc24-pre1`).

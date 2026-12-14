@@ -9652,25 +9652,30 @@ pub async fn is_canonical_over_roster(
     Ok(false)
 }
 
-/// v62.0.0 (#1274) — the canonical servers among the candidate `key_ids`
-/// (each backend's `list_canonical_servers` SQL), in the order given: each
-/// stored record kept only when it holds the conferral over the effective
-/// accord roster. The one filter both backends share.
+/// v62.12.0 — the canonical servers: the serve seats of the genesis bundle in
+/// force (the kernel's answer, [`is_canonical_by_bundle`](super::edition2::genesis::is_canonical_by_bundle)'s
+/// own), each with its stored key record, stable-sorted by `key_id`. A seat
+/// with no stored record is not listed. The one filter both backends share;
+/// no candidate scan of `federation_keys`. The earlier candidate filter
+/// (`identity_type` naming `node` or `canonical`) is not needed: Verify's
+/// placement refuses a seat whose record is not `identity_type == ["node"]`
+/// (`SeatNotNode`), so every seat is a node.
 ///
 /// # Errors
 ///
 /// Directory read failures.
-pub async fn canonical_servers_among(
+pub async fn canonical_servers_by_seats(
     directory: &dyn super::FederationDirectory,
-    key_ids: Vec<String>,
 ) -> Result<Vec<super::KeyRecord>, Error> {
-    let roster = accord_holder_roster(directory).await?;
+    let r = crate::ask::root::in_force(directory, None, None)
+        .await
+        .map_err(|e| Error::Backend(format!("list_canonical_servers: {e}")))?;
+    let mut ids: Vec<String> = r.seats.iter().map(|s| s.key.clone()).collect();
+    ids.sort();
+    ids.dedup();
     let mut out = Vec::new();
-    for id in key_ids {
-        let Some(record) = directory.lookup_public_key(&id).await? else {
-            continue;
-        };
-        if holds_canonical_conferral(directory, &record, &roster).await? {
+    for id in ids {
+        if let Some(record) = directory.lookup_public_key(&id).await? {
             out.push(record);
         }
     }

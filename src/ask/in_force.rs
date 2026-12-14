@@ -325,6 +325,83 @@ where
     Ok(out)
 }
 
+/// One grant an owner made, as [`device_grants_by`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerGrant {
+    /// The client key the grant is to (the row's `sub`).
+    pub client: String,
+    /// The grant, in force by the owner's side.
+    pub grant: GrantInForce,
+    /// The client has voiced the row too: only then is it in force TO the
+    /// client ([`device_grants_to`] lists exactly these). A grant not yet
+    /// voiced is listed with `false`, so the owner can see the offer pending.
+    pub voiced_by_client: bool,
+}
+
+/// **THE DEVICE GRANTS AN OWNER HAS MADE** at `now_ms`, the mirror of
+/// [`device_grants_to`]: the authored `delegates_to` rows whose proven author
+/// is `owner` (voiced by the owner), not replaced by a later row of the owner,
+/// none withdrawn, whose stated term holds, with the same exclusions (an owner
+/// binding and an `infra:*` scope are no device grant). Unlike
+/// [`device_grants_to`], a row the client has not voiced is listed, with
+/// [`OwnerGrant::voiced_by_client`] false. Ordered by row id.
+///
+/// # Errors
+/// [`AskError`] for a failed read.
+pub async fn device_grants_by<D>(
+    dir: &D,
+    owner: &str,
+    now_ms: u64,
+) -> Result<Vec<OwnerGrant>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let ids = dir
+        .edition2_rows_authored_in_family(DELEGATES_TO_FAMILY, owner)
+        .await
+        .map_err(|e| AskError::Directory(Box::new(e)))?;
+    let set = RowSet::gather(dir, &ids).await?;
+    let mut out = Vec::new();
+    for r in set.rows.values() {
+        let scope = scope_of(r);
+        let purpose = text(r, "delegation_purpose");
+        if r.author.as_deref() != Some(owner)
+            || r.family != DELEGATES_TO_FAMILY
+            || r.row_type != attestation_type::DELEGATES_TO
+            || scope.is_empty()
+            || scope.iter().any(|s| s.starts_with("infra:"))
+            || purpose.as_deref() == Some(crate::federation::types::owner_binding::PURPOSE)
+        {
+            continue;
+        }
+        let from = uint(r, "delegation_valid_from")
+            .unwrap_or(u64::try_from(r.asserted_at_ms).unwrap_or(0));
+        let until = uint(r, "delegation_valid_until");
+        let voiced_by = |who: &str| r.voices.iter().any(|v| v.iss == who);
+        if !voiced_by(owner)
+            || superseded_authored(&set, r)
+            || now_ms < from
+            || until.is_some_and(|u| now_ms >= u)
+            || ended(dir, r).await?
+        {
+            continue;
+        }
+        out.push(OwnerGrant {
+            client: r.sub.clone(),
+            voiced_by_client: voiced_by(&r.sub),
+            grant: GrantInForce {
+                row: r.id,
+                owner: owner.to_owned(),
+                scope,
+                purpose,
+                valid_from_ms: from,
+                valid_until_ms: until,
+            },
+        });
+    }
+    Ok(out)
+}
+
 // ------------------------------------------------------------ duty seats
 
 /// The scopes of a community's duty seat (CC 2.7.5: "one seat with four

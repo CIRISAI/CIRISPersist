@@ -2683,38 +2683,6 @@ impl SqliteBackend {
         .map(|_| ())
         .map_err(|e| crate::federation::Error::Backend(e.to_string()))
     }
-
-    /// v13.0.0 (CIRISPersist#372) — enumerate the **canonical / founding
-    /// bootstrap servers**, stable-sorted by `key_id`.
-    ///
-    /// v62.0.0 (CC rc20 4.2.1 / 3.4.7.1, CIRISPersist#1274) — a server is
-    /// canonical by the accord's conferral, never by `identity_type`: the SQL
-    /// reads the node-bearing candidates (the earlier-form `canonical,node` and
-    /// the forward-form {`node`} alike), and each is kept only when its stored
-    /// record holds the conferral
-    /// ([`holds_canonical_conferral`](crate::federation::admission::holds_canonical_conferral):
-    /// it presents one and its stored co-scrub verifies). A `canonical` label
-    /// alone is inert. Inherent on the backend (dispatched by
-    /// `Engine::list_canonical_servers`); the same rule on both backends.
-    pub async fn list_canonical_servers(
-        &self,
-    ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
-        let ids: Vec<String> = self
-            .read(move |conn| -> Result<Vec<String>, rusqlite::Error> {
-                let mut stmt = conn.prepare(
-                    "SELECT key_id FROM federation_keys \
-                     WHERE identity_type LIKE '%canonical%' OR identity_type LIKE '%node%' \
-                     ORDER BY key_id",
-                )?;
-                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-                rows.collect()
-            })
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_canonical_servers: {e}"))
-            })?;
-        crate::federation::admission::canonical_servers_among(self, ids).await
-    }
 }
 
 #[async_trait::async_trait]
@@ -14216,8 +14184,13 @@ fn sqlite_upsert_edition2_key(
             key.key_id
         )));
     }
-    let envelope = serde_json::to_string(&key.registration_envelope)
-        .map_err(|e| Error::Backend(format!("envelope serialize: {e}")))?;
+    // v62.12.0 (V313) — the row is slim: the envelope names the statement
+    // row, the composite signature is left to that row (the column is NOT
+    // NULL, so it is the empty string).
+    let envelope = serde_json::to_string(
+        &crate::federation::edition2::projection::slim_key_envelope(&key.record_row_id),
+    )
+    .map_err(|e| Error::Backend(format!("envelope serialize: {e}")))?;
     let evidence = serde_json::to_string(&key.attestation_evidence)
         .map_err(|e| Error::Backend(format!("evidence serialize: {e}")))?;
     let hash = hex::decode(&key.original_content_hash)
@@ -14232,7 +14205,7 @@ fn sqlite_upsert_edition2_key(
         key.valid_until.map(|t| t.to_rfc3339()),
         envelope,
         hash,
-        key.scrub_signature_classical,
+        "",
         key.scrub_key_id,
         key.scrub_timestamp.to_rfc3339(),
         key.persist_row_hash,

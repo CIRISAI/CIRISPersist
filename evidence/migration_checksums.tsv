@@ -58,3 +58,5 @@ sqlite	311	file_tree_cache	17293945368652428440
 postgres	311	file_tree_cache	9913328374679272736
 sqlite	312	ceg_statements_family_sub	2412362888312731105
 postgres	312	ceg_statements_family_sub	15815182749507073672
+sqlite	313	federation_keys_slim_edition2	2423205233379475928
+postgres	313	federation_keys_slim_edition2	9790669902328687994

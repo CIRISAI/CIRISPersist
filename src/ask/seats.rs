@@ -2684,6 +2684,39 @@ where
     Ok(p.read(|sc, spec| seat::person_keys(sc, law, spec, person)))
 }
 
+/// `seat::linked_keys`: the keys one step from `key` over the concluded rows
+/// held (kernel 0.6.27; CC 5.4.6 item 1): its owners by an owner binding, live
+/// or ended; every key of a self roster it is or was seated in; the keys of its
+/// person. No end and no instant is read: a link once made stays. The step
+/// [`crate::ask::reads::key_linked_bound`] follows to its end.
+///
+/// # Errors
+/// As [`person_keys`]; a held binding of the key that does not present is the
+/// error naming it.
+pub async fn linked_keys_of<D>(dir: &D, key: &Key) -> Result<BTreeSet<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut bindings: Vec<RowId> = Vec::new();
+    for id in rows::rows_about_in_family(dir, &family_id(P_OWNERSHIP), key).await? {
+        // as `owner_reading_seeded`: a binding no statement of which is proven is no voice
+        if !matches!(
+            rows::load_row(dir, &id).await?,
+            rows::Loaded::Unproven { .. }
+        ) {
+            bindings.push(id);
+        }
+    }
+    let seed = Seed {
+        rows: bindings,
+        keys: vec![key.clone()],
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    let law = p.law;
+    Ok(p.read(|sc, spec| seat::linked_keys(sc, law, spec, key)))
+}
+
 /// One end of a key, as the crate's `key_end::key_ends` reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyEnd {

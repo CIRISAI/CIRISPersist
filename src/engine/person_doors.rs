@@ -166,4 +166,28 @@ impl Engine {
             crate::ask::reads::may_show_route(b, &ctx, me, peer).await
         })
     }
+
+    /// **Was `key` ever bound?** (kernel 0.6.27 `route::ever_bound`;
+    /// CC 5.4.6 item 1.) True where a held binding of the key states a scope
+    /// other than `self`, whatever has since ended or replaced it; the key's own
+    /// state is not read. Persist adds no rule. The check at a key's first
+    /// entry asks this and [`Self::key_linked_bound`]; after, only this.
+    ///
+    /// # Errors
+    /// [`crate::ask::reads::ReadError`].
+    pub async fn key_ever_bound(&self, key: &Key) -> Result<bool, crate::ask::reads::ReadError> {
+        on_backend!(self, b => crate::ask::reads::key_ever_bound(b, key).await)
+    }
+
+    /// **Is `key` linked to a key that was ever bound?** (kernel 0.6.27
+    /// `route::linked_bound` over `seat::linked_keys`.) The links are
+    /// its owners by an owner binding (live or ended), the keys of a self
+    /// roster it is or was seated in, and the keys of its person, followed to
+    /// their end. A key that only cosigned a statement is no link.
+    ///
+    /// # Errors
+    /// [`crate::ask::reads::BoundError`].
+    pub async fn key_linked_bound(&self, key: &Key) -> Result<bool, crate::ask::reads::BoundError> {
+        on_backend!(self, b => crate::ask::reads::key_linked_bound(b, key).await)
+    }
 }

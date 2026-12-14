@@ -6104,9 +6104,8 @@ impl PyEngine {
 
     /// v13.0.0 (CIRISPersist#372, CC 3.4.7.1) — enumerate the **canonical /
     /// founding bootstrap servers** as a JSON array of `KeyRecord`s
-    /// (`federation_keys` rows whose `identity_type` set contains `canonical`,
-    /// stable-sorted by `key_id`). Every returned row is anchor-scrub-conferred
-    /// (the admission gate refuses a self-claimed `canonical`).
+    /// (the serve seats of the genesis bundle in force, each with its stored
+    /// record, stable-sorted by `key_id`; `Engine::list_canonical_servers`).
     fn list_canonical_servers(&self, py: Python<'_>) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
@@ -6116,12 +6115,18 @@ impl PyEngine {
                     #[cfg(feature = "postgres")]
                     BackendDispatch::Postgres(pg) => {
                         let backend = pg.clone();
-                        runtime.block_on(async move { backend.list_canonical_servers().await })
+                        runtime.block_on(async move {
+                            crate::federation::admission::canonical_servers_by_seats(&*backend)
+                                .await
+                        })
                     }
                     #[cfg(feature = "sqlite")]
                     BackendDispatch::Sqlite(sq) => {
                         let backend = sq.clone();
-                        runtime.block_on(async move { backend.list_canonical_servers().await })
+                        runtime.block_on(async move {
+                            crate::federation::admission::canonical_servers_by_seats(&*backend)
+                                .await
+                        })
                     }
                 })
                 .map_err(federation_err_to_py)?;
@@ -22552,10 +22557,15 @@ impl PyEngine {
 
     /// v1.2.0 (CIRISPersist#48) — Run the maintenance umbrella:
     /// vacuum → archive_expired(SubstrateDefault). Returns a
-    /// JSON-encoded `MaintenanceReport`. Prune is intentionally not
+    /// JSON-encoded `MaintenanceReport`. v62.12.0: SQLite runs `PRAGMA
+    /// optimize` every call and a full VACUUM only past 25% freelist or
+    /// with `force_vacuum=True` (Postgres ignores the flag). Prune is intentionally not
     /// part of the umbrella — callers run it on a tenant-scoped
     /// schedule separately.
-    fn maintain(&self, py: Python<'_>) -> PyResult<String> {
+    #[pyo3(signature = (force_vacuum=false))]
+    fn maintain(&self, py: Python<'_>, force_vacuum: bool) -> PyResult<String> {
+        // Postgres ignores the knob (its VACUUM ANALYZE is unchanged).
+        let _ = force_vacuum;
         self.ensure_usable()?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
@@ -22580,9 +22590,8 @@ impl PyEngine {
                     let svc =
                         crate::maintenance::sqlite::SqliteMaintenanceBackend::new(sq.conn_handle());
                     runtime.block_on(async move {
-                        use crate::maintenance::MaintenanceService;
                         let report = svc
-                            .maintain()
+                            .maintain_with(force_vacuum)
                             .await
                             .map_err(|e| translate_error_kind(e.kind(), e.to_string()))?;
                         serde_json::to_string(&report).map_err(|e| {

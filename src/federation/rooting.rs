@@ -23,7 +23,13 @@
 //! four-tuple (`docs/FEDERATION_DIRECTORY.md` §"Schema sketch"):
 //!
 //!  * `original_content_hash` — `sha256(canonical(registration_envelope))`,
-//!    the bytes the scrub-signature was computed over.
+//!    the bytes the scrub-signature was computed over. **Edition-2 rows are
+//!    the exception** (V313): their stored envelope is the slim
+//!    `{"ceg_statement_row": "<row id hex>"}`, `scrub_signature_classical`
+//!    is `''`, and `original_content_hash` is the hash of the derived
+//!    envelope before slimming, so it is not recomputable from the stored
+//!    row. The `key:record` bytes (and their composite signature) are read
+//!    from the statement row.
 //!  * `scrub_signature_classical` (+ `scrub_signature_pqc`) — the
 //!    Ed25519 (and, once the cold-path PQC sign completes, ML-DSA-65)
 //!    signature over `original_content_hash`.
@@ -140,6 +146,9 @@ pub struct ProvenanceLink {
     /// Four-tuple #1 — `sha256(canonical(registration_envelope))`,
     /// hex-encoded. Cross-checked against the recomputed canonical hash;
     /// NOT itself the signed bytes (see [`Self::registration_envelope`]).
+    /// **Not so for an edition-2 row (V313):** the hash is of the derived
+    /// envelope before slimming and the stored envelope is only the
+    /// statement-row reference, so it is not recomputable from the row.
     pub original_content_hash: String,
     /// The row's `registration_envelope` — the object the scrub-signature
     /// actually covers (via its JCS canonicalization). CIRISPersist#344:
@@ -152,7 +161,9 @@ pub struct ProvenanceLink {
     #[serde(default)]
     pub registration_envelope: serde_json::Value,
     /// Four-tuple #2a — Ed25519 scrub-signature over
-    /// `canonical(registration_envelope)`, base64 standard. Always present.
+    /// `canonical(registration_envelope)`, base64 standard. Always present,
+    /// except on an edition-2 row (V313), where it is `''`: the composite
+    /// signature is in the statement row.
     pub scrub_signature_classical: String,
     /// Four-tuple #2b — ML-DSA-65 scrub-signature over
     /// `canonical || classical_sig` (bound signature), base64 standard.

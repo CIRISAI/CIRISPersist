@@ -176,6 +176,113 @@ where
     presented(dir, id).await.map(Some)
 }
 
+/// Why [`key_linked_bound`] could not answer.
+#[derive(Debug, thiserror::Error)]
+pub enum BoundError {
+    /// A route row read failed ([`ReadError`]).
+    #[error("{0}")]
+    Read(#[from] ReadError),
+    /// A seat read of a key's links failed.
+    #[error("links: {0}")]
+    Links(#[from] crate::ask::seats::AskError),
+    /// The links of the key lead to more keys than one read follows.
+    #[error("the links of the key reach more than {0} keys")]
+    TooWide(usize),
+}
+
+/// The most keys one [`key_linked_bound`] read follows.
+pub const LINKED_BOUND_LIMIT: usize = 1_000;
+
+/// The binding rows of `key` as the route rule reads them: every held, proven
+/// occurrence-family row about the key, presented with no instant read (the
+/// `ever_bound` rule reads none) and no conclusion.
+async fn binding_rows<D>(dir: &D, key: &str) -> Result<Vec<PRoute>, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    for id in rows::rows_about_in_family(dir, OCCURRENCE_FAMILY, key).await? {
+        let Some(row) = presented_if_proven(dir, &id).await? else {
+            continue;
+        };
+        out.push(PRoute::new(row, 0, false).map_err(|e| ReadError::Route(id, e))?);
+    }
+    Ok(out)
+}
+
+/// **Was `key` ever bound?** (kernel 0.6.27 `route::ever_bound`; CC 5.4.6 item
+/// 1: an identity is anonymous "from its first run or never ... no later act
+/// unlearns them".) True where a held binding of the key states a scope other
+/// than `self`, whatever has since ended, replaced or withdrawn it, and
+/// whatever the key's own state. Persist adds no rule: the kernel reads it.
+///
+/// # Errors
+/// [`ReadError`]: a held row that is not presentable, or whose route does not
+/// read, is an error naming the row.
+pub async fn key_ever_bound<D>(dir: &D, key: &str) -> Result<bool, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held(dir, Box::pin(ever_bound_read(dir, key))).await
+}
+
+async fn ever_bound_read<D>(dir: &D, key: &str) -> Result<bool, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let rows = binding_rows(dir, key).await?;
+    let refs: Vec<&PRoute> = rows.iter().collect();
+    Ok(ciris_kernel5::route::ever_bound(&refs, &key.to_owned()))
+}
+
+/// **Is `key` linked to a key that was ever bound?** (kernel 0.6.27
+/// `route::linked_bound` over `seat::linked_keys`; CC 5.4.6 item 1: "a fresh
+/// user key and node key with no self roster shared with, and no row linking it
+/// to, any announced identity of the person".) The kernel's rule is to ask
+/// both at a key's first entry, and only [`key_ever_bound`] after. A key that
+/// only cosigned a statement is no link.
+///
+/// # Errors
+/// [`BoundError`].
+pub async fn key_linked_bound<D>(dir: &D, key: &str) -> Result<bool, BoundError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held(dir, Box::pin(linked_bound_read(dir, key))).await
+}
+
+async fn linked_bound_read<D>(dir: &D, key: &str) -> Result<bool, BoundError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let key: Key = key.to_owned();
+    // The links, read key by key (an async read each), then the kernel's
+    // own walk over them.
+    let mut links: BTreeMap<Key, BTreeSet<Key>> = BTreeMap::new();
+    let mut routes: Vec<PRoute> = Vec::new();
+    let mut todo = vec![key.clone()];
+    let mut seen: BTreeSet<Key> = BTreeSet::from([key.clone()]);
+    while let Some(k) = todo.pop() {
+        let l = crate::ask::seats::linked_keys_of(dir, &k).await?;
+        for n in &l {
+            if seen.insert(n.clone()) {
+                if seen.len() > LINKED_BOUND_LIMIT {
+                    return Err(BoundError::TooWide(LINKED_BOUND_LIMIT));
+                }
+                routes.extend(binding_rows(dir, n).await?);
+                todo.push(n.clone());
+            }
+        }
+        links.insert(k, l);
+    }
+    let refs: Vec<&PRoute> = routes.iter().collect();
+    Ok(ciris_kernel5::route::linked_bound(
+        &refs,
+        &key,
+        &|k: &Key| links.get(k).cloned().unwrap_or_default(),
+    ))
+}
+
 /// The held rows naming `route`'s row as `refs.target`, split by what
 /// [`route_change`] reads them as.
 async fn changes_naming<D>(dir: &D, row: &RowId) -> Result<(Vec<RowId>, Vec<RowId>), ReadError>

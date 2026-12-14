@@ -8381,20 +8381,22 @@ impl Engine {
 
     /// v13.0.0 (CIRISPersist#372) — enumerate the **canonical / founding
     /// bootstrap servers**, stable-sorted by `key_id`. v62.0.0 (CC rc20 4.2.1,
-    /// #1274): a server is canonical by the accord's verified co-scrub
-    /// conferral, never by a `canonical` label in `identity_type`
-    /// ([`is_canonical`](crate::federation::is_canonical)). Dispatches to the
-    /// backend's inherent enumerator.
+    /// #1274): a server is canonical by the accord's verified conferral, never
+    /// by a `canonical` label in `identity_type`
+    /// ([`is_canonical`](crate::federation::is_canonical)). v62.12.0: the
+    /// answer is the serve seats of the genesis bundle in force, each paired
+    /// with its stored key record (a seat with no stored record is not
+    /// listed), on both backends. It no longer scans every node key record
+    /// (a LIKE scan of `federation_keys`, over 20 s on canonical-1).
+    ///
+    /// # Errors
+    /// Directory read failures.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn list_canonical_servers(
         &self,
     ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => b.list_canonical_servers().await,
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => b.list_canonical_servers().await,
-        }
+        let dir = self.federation_directory();
+        crate::federation::admission::canonical_servers_by_seats(dir.as_ref()).await
     }
 
     /// v62.0.0 (CE-fix3; Eric's ruling: trust-root dial hints go SIGNED in
