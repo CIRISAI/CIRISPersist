@@ -39,16 +39,6 @@ const PORTED: &[(&str, &str, &[&str])] = &[
         "held_head_verdict",
         &["store_planned_supersede"],
     ),
-    (
-        "scores-read-log",
-        "log_scores_read",
-        &[
-            "list_scores",
-            "resolve_scores",
-            "list_scores_planned",
-            "resolve_scores_planned",
-        ],
-    ),
 ];
 
 /// v54.1.0 — the absence guards ported as rules that expect 0 (whole-tree

@@ -3831,21 +3831,6 @@ impl ServePosition {
     pub fn origin() -> Self {
         Self::new(DateTime::<Utc>::UNIX_EPOCH, String::new())
     }
-
-    /// Whether this is [`Self::origin`].
-    #[must_use]
-    pub fn is_origin(&self) -> bool {
-        *self == Self::origin()
-    }
-
-    /// The cursor a read binds for "strictly after this position": `None`
-    /// for [`Self::origin`] (read from the start), the pair otherwise.
-    #[must_use]
-    pub fn resume_after(since: Option<&Self>) -> Option<(DateTime<Utc>, String)> {
-        since
-            .filter(|p| !p.is_origin())
-            .map(|p| (p.admitted_at, p.attestation_id.clone()))
-    }
 }
 
 /// v61.1.0 (CIRISPersist#1190, #1163) — **one page of a serve-stream read**:

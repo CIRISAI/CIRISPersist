@@ -662,8 +662,7 @@ pub fn polarity_classes() -> Option<&'static PolarityClasses> {
 }
 
 /// Every family's catalogue `polarity` label, by prefix. The one parse of the
-/// column (`scores_read_audit::vendored_family_polarities` reads its pairs
-/// from here).
+/// column.
 #[must_use]
 pub fn family_polarities() -> &'static std::collections::BTreeMap<String, String> {
     static F: OnceLock<std::collections::BTreeMap<String, String>> = OnceLock::new();
@@ -2028,7 +2027,7 @@ mod tests {
                 "polarity",
                 "registry::family_polarities -> family_polarity_class (the CC 3.1.7 R4 \
                  admission gate, admission::check_score_within_declared_polarity) + \
-                 scores_read_audit.rs#vendored_family_polarities + the #724 agreement gate",
+                 the #724 agreement gate (`supersets::polarity_agreement_tests`)",
             ),
             // v50.0.0 (CIRISPersist#924, CC 3.1.7 R2(b)/R3) — a reserved
             // wildcard family's published leaves and whether they are closed.

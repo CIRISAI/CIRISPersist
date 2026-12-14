@@ -235,7 +235,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     // v61.1.0 (CIRISPersist#1163) — the owner-binding feed: a page of
     // candidate rows, one fold per node they touch.
     ("list_purge_executions_since", Bound::Paged),
-    ("list_scores", Bound::Paged),
     ("list_signed_communities_since", Bound::Paged),
     ("list_signed_community_membership_revocations_since", Bound::Paged),
     ("list_signed_community_membership_widenings_since", Bound::Paged),

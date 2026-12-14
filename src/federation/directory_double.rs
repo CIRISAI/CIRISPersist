@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 185 delegations, generated. Every one: fault first, then delegate.
+// 183 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -1153,20 +1153,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.list_purge_executions_since(since, limit).await
     }
-    async fn list_scores(
-        &self,
-        caller_occurrence_key_id: &str,
-        filter: crate::read::AttestationFilter,
-        cursor: Option<crate::read::AttestationCursor>,
-        limit: i64,
-    ) -> Result<crate::read::ScoresPage, Error> {
-        if let Some(e) = self.faulted("list_scores") {
-            return Err(e);
-        }
-        self.inner
-            .list_scores(caller_occurrence_key_id, filter, cursor, limit)
-            .await
-    }
     async fn list_settled_edition2_roster_proposals(
         &self,
         identity_key_id: &str,
@@ -1851,20 +1837,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner
             .remove_transport_destination(occurrence_key_id, transport_kind, destination)
-            .await
-    }
-    async fn resolve_scores(
-        &self,
-        caller_occurrence_key_id: &str,
-        filter: crate::read::AttestationFilter,
-        policy: String,
-        trace: bool,
-    ) -> Result<crate::read::ComposedVerdict, Error> {
-        if let Some(e) = self.faulted("resolve_scores") {
-            return Err(e);
-        }
-        self.inner
-            .resolve_scores(caller_occurrence_key_id, filter, policy, trace)
             .await
     }
     async fn retract_projected_trust(

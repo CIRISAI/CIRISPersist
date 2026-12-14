@@ -1046,16 +1046,6 @@ pub(crate) const POSTGRES_FA_COLUMNS: &str = "fa.attestation_id::text AS attesta
      fa.promoted_at, fa.additional_scrubs";
 
 impl Dialect {
-    /// The `fa`-aliased attestation column list ([`SQLITE_FA_COLUMNS`] /
-    /// [`POSTGRES_FA_COLUMNS`]).
-    #[must_use]
-    pub(crate) const fn fa_columns(self) -> &'static str {
-        match self {
-            Dialect::Sqlite => SQLITE_FA_COLUMNS,
-            Dialect::Postgres => POSTGRES_FA_COLUMNS,
-        }
-    }
-
     /// The collation suffix a byte-ordered text comparison needs: none on
     /// sqlite (BINARY is its default), `COLLATE "C"` on postgres.
     #[must_use]
@@ -1063,16 +1053,6 @@ impl Dialect {
         match self {
             Dialect::Sqlite => "",
             Dialect::Postgres => " COLLATE \"C\"",
-        }
-    }
-
-    /// The schema prefix of the lens tables: none on sqlite, `cirislens.`
-    /// on postgres.
-    #[must_use]
-    pub(crate) const fn schema_prefix(self) -> &'static str {
-        match self {
-            Dialect::Sqlite => "",
-            Dialect::Postgres => "cirislens.",
         }
     }
 

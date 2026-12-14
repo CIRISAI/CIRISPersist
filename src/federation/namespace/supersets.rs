@@ -570,7 +570,7 @@ pub fn load_bearing_predicate(family_prefix: &str) -> Option<(&'static str, &'st
 
 /// v38.0.0 (CIRISPersist#724) — every family's `polarity` prose, read by a
 /// TEST only (the cross-manifest agreement gate in
-/// `scores_read_audit::tests`), never by a runtime predicate — the same
+/// `polarity_agreement_tests`), never by a runtime predicate — the same
 /// read-by-a-test discipline as [`family_emit_authorities`]. This closes
 /// the second address of the #724 class: the supersets walk carries its own
 /// per-family `polarity` with a WIDER vocabulary than the registry's, and
@@ -847,3 +847,105 @@ pub fn manifest_absence_claims() -> Vec<AbsenceClaim> {
 // needs is not a correction but a representation that fails when it stops
 // being true.
 // ─────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod polarity_agreement_tests {
+    /// v38.0.0 (CIRISPersist#724) — **the two vendored manifests must agree
+    /// on polarity where both declare a family**, modulo a written
+    /// divergence row. The registry (CC-generated at the pinned cut) and the
+    /// supersets walk (a frozen hand-driven research artifact with no
+    /// generator) each carry a per-family `polarity`; nothing ever
+    /// cross-checked them, and `range_for_polarity` reads only the registry's
+    /// answer — so a family the other manifest ranges NARROWER could make
+    /// the marginal-pinning census under-report with no test able to see it.
+    ///
+    /// Subtractive-manifest discipline (the `KNOWN_AXIS_FUSIONS` shape, both
+    /// directions): a NEW divergence reds until a human writes the row; a
+    /// RESOLVED divergence reds until its row is deleted. Stems where either
+    /// side declares multiple distinct leaf polarities are per-leaf by
+    /// design and outside this gate's single-value comparison.
+    ///
+    /// Registry is the authority in every seeded row: it is the
+    /// CC-generated artifact at the pinned cut, while the supersets walk
+    /// predates the rc3 polarity column and recorded the CEG-0.3 reading —
+    /// and its file may not be hand-edited (editing a generatorless walk
+    /// forges a research artifact), so these rows resolve only via a new
+    /// sanctioned walk.
+    const KNOWN_POLARITY_DIVERGENCES: &[(&str, &str, &str)] = &[
+        // (family stem, registry says, supersets walk says). Two hard value
+        // conflicts with DIFFERENT numeric ranges under range_for_polarity —
+        // the census reads the registry's answer, and these rows are why
+        // that choice is now a checked fact instead of an accident:
+        ("capacity_assurance:", "signed", "enumerated"),
+        ("config:", "signed", "boolean-via-score"),
+        // (`consent:` — "per-leaf (CC 3.3.1)" vs the walk's "per-leaf
+        // (enumerated | signed | positive-only)" — left this gate at the v50.0.0
+        // rc5 re-vendor (CIRISPersist#924): the registry now carries eight
+        // `consent:*` rows with their own polarities, so the stem is no longer
+        // single-valued on the registry side and falls outside the
+        // single-value comparison, as a per-leaf family should.)
+        // The walk marked these n/a before the rc3 registry landed real
+        // labels — the CEG-0.3 vintage showing through:
+        ("ownership:", "boolean-via-score", "n/a"),
+        ("trace:", "signed", "n/a"),
+        ("trace_summary:", "signed", "n/a"),
+        ("trust:", "positive-only", "n/a"),
+    ];
+
+    #[test]
+    fn the_two_vendored_manifests_agree_on_polarity_where_both_declare_724() {
+        use crate::federation::namespace::registry::family_stem;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let mut registry: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (prefix, polarity) in crate::federation::namespace::registry::family_polarities()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+        {
+            registry
+                .entry(family_stem(&prefix).to_owned())
+                .or_default()
+                .insert(polarity);
+        }
+        let mut walk: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (prefix, polarity) in crate::federation::namespace::supersets::family_polarities() {
+            walk.entry(family_stem(prefix).to_owned())
+                .or_default()
+                .insert(polarity);
+        }
+
+        let mut found: Vec<(String, String, String)> = Vec::new();
+        for (stem, reg_vals) in &registry {
+            let Some(walk_vals) = walk.get(stem) else {
+                continue; // declared by one manifest only — not a divergence
+            };
+            if reg_vals.len() != 1 || walk_vals.len() != 1 {
+                continue; // per-leaf polarity — outside the single-value gate
+            }
+            let (r, w) = (reg_vals.first().unwrap(), walk_vals.first().unwrap());
+            if r != w {
+                found.push((stem.clone(), r.clone(), w.clone()));
+            }
+        }
+
+        let known: BTreeSet<(String, String, String)> = KNOWN_POLARITY_DIVERGENCES
+            .iter()
+            .map(|(s, r, w)| ((*s).to_owned(), (*r).to_owned(), (*w).to_owned()))
+            .collect();
+        let found: BTreeSet<_> = found.into_iter().collect();
+        let new: Vec<_> = found.difference(&known).collect();
+        let stale: Vec<_> = known.difference(&found).collect();
+        assert!(
+            new.is_empty(),
+            "NEW cross-manifest polarity divergence(s) — write the row or fix the source:\n{new:#?}"
+        );
+        assert!(
+            stale.is_empty(),
+            "RESOLVED divergence(s) still pinned — delete the row(s):\n{stale:#?}"
+        );
+        assert!(
+            !registry.is_empty() && !walk.is_empty(),
+            "vacuous gate — one side read nothing"
+        );
+    }
+}

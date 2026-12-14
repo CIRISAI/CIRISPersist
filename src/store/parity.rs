@@ -187,7 +187,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // held tip's row: an encode failure, no question about the caller.
     ("signed_json", Class::Plumbing),
     // v61 (CIRISPersist#934, S4b) — the family doors.
-    ("put_family_planned", Class::Plan),
     ("put_family_local_planned", Class::Plan),
     ("put_family_membership_revocation_planned", Class::Plan),
     ("put_family_membership_widening_planned", Class::Plan),
@@ -275,8 +274,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("delete_traces_for_agent_id_hash_planned", Class::Plan),
     ("put_fountain_content_planned", Class::Plan),
     ("put_aggregated_tier_planned", Class::Plan),
-    ("list_scores_planned", Class::Plan),
-    ("resolve_scores_planned", Class::Plan),
     ("list_attestation_log_planned", Class::Plan),
     ("list_attestations_naming_by_dimension_planned", Class::Plan),
     // v61.1.0 (CIRISPersist#1190, #1163) — the narrowed serve reads.
@@ -380,7 +377,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // and the gated reads are SHARED_PLANS, the read folds and sweep
     // selections (which decide membership and never refuse) SHARED_SELECTIONS.
     ("set_consent_role_planned", Class::Plan),
-    ("grant_trust_planned", Class::Plan),
     ("list_consent_peers_planned", Class::Plan),
     ("list_consent_peers_for_planned", Class::Plan),
     ("live_consent_grants_planned", Class::Plan),
@@ -1630,7 +1626,7 @@ mod tests {
     /// files: `(file, fn)`. Each body is held to the same [`CALL_CLASSES`]
     /// partition as a backend door, and its sequence is what a door's
     /// `plan:NAME` token stands for.
-    const SHARED_PLANS: [(&str, &str); 70] = [
+    const SHARED_PLANS: [(&str, &str); 66] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance.
         (
             "src/federation/transport_admit.rs",
@@ -1646,7 +1642,6 @@ mod tests {
             "held_head_verdict",
         ),
         // v61 (CIRISPersist#934, S4b) — the family doors.
-        ("src/federation/family_admit.rs", "put_family_planned"),
         ("src/federation/family_admit.rs", "put_family_local_planned"),
         (
             "src/federation/family_admit.rs",
@@ -1738,8 +1733,6 @@ mod tests {
         ),
         ("src/store/backend_plan.rs", "put_fountain_content_planned"),
         ("src/store/backend_plan.rs", "put_aggregated_tier_planned"),
-        ("src/federation/read_plan.rs", "list_scores_planned"),
-        ("src/federation/read_plan.rs", "resolve_scores_planned"),
         (
             "src/federation/read_plan.rs",
             "list_attestation_log_planned",
@@ -1789,7 +1782,6 @@ mod tests {
             "src/federation/consent_admit.rs",
             "set_consent_role_planned",
         ),
-        ("src/federation/consent_admit.rs", "grant_trust_planned"),
         (
             "src/federation/key_plane.rs",
             "list_key_plane_wire_hashes_planned",
@@ -1889,7 +1881,7 @@ mod tests {
     /// this list on the commit that moves its decision into a plan, and
     /// cannot drift back: a gate added to one backend's copy fails
     /// [`shared_doors_decide_nothing_in_a_backend`].
-    const SHARED_DOORS: [(&str, &str, &str); 55] = [
+    const SHARED_DOORS: [(&str, &str, &str); 53] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance,
         // decoded by the row mapper both doors read through.
         (
@@ -2024,12 +2016,6 @@ mod tests {
             "Backend",
             "put_aggregated_tier",
             "put_aggregated_tier_planned",
-        ),
-        ("FederationDirectory", "list_scores", "list_scores_planned"),
-        (
-            "FederationDirectory",
-            "resolve_scores",
-            "resolve_scores_planned",
         ),
         (
             "FederationDirectory",
