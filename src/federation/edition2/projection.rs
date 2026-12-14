@@ -45,6 +45,23 @@ pub const EDITION_TWO: i16 = 2;
 /// The `federation_keys.edition` of an earlier-form key.
 pub const EDITION_ONE: i16 = 1;
 
+/// v62.12.0 (V313) — the envelope member a slim edition-2 key row carries
+/// in place of the statement: the record statement's row id, 64 lowercase
+/// hex. The statement itself is the `ceg_statements` row of that id. A
+/// Samsung SM-G998U measured the fat form at about 16 KB per key (the
+/// payload hex JSON, the whole statement hex, and the composite signature in
+/// base64, each a copy of bytes the statement row already holds).
+pub const STATEMENT_ROW_MEMBER: &str = "ceg_statement_row";
+
+/// The slim `registration_envelope` of an edition-2 key row (v62.12.0):
+/// `{"ceg_statement_row": "<record row id, hex>"}`. Serialized compact it is
+/// byte-identical to what the V313 migration writes, so a re-projection of an
+/// already-slim row changes nothing.
+#[must_use]
+pub fn slim_key_envelope(record_row_id: &[u8; 32]) -> serde_json::Value {
+    serde_json::json!({ STATEMENT_ROW_MEMBER: hex::encode(record_row_id) })
+}
+
 /// The projection of an edition-2 key into `federation_keys`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyProjection {
@@ -401,17 +418,21 @@ where
 
 /// The edition a held `federation_keys` row records, read off the row itself:
 /// 2 for an edition-2 projection (its id an identity-ref, its envelope
-/// carrying the record statement), 1 otherwise. What
+/// naming the record statement's row, [`STATEMENT_ROW_MEMBER`], or, on a
+/// row not yet slimmed, carrying the statement itself), 1 otherwise. What
 /// [`FederationDirectory::key_edition`] answers on a directory with no
 /// `edition` column; the backends read the column, and I2001 witnesses the two
 /// agree.
 #[must_use]
 pub fn edition_of_key_record(record: &crate::federation::KeyRecord) -> i16 {
-    if is_identity_ref(&record.key_id)
-        && record
+    let names_statement = |member: &str| {
+        record
             .registration_envelope
-            .get(STATEMENT_MEMBER)
+            .get(member)
             .is_some_and(serde_json::Value::is_string)
+    };
+    if is_identity_ref(&record.key_id)
+        && (names_statement(STATEMENT_ROW_MEMBER) || names_statement(STATEMENT_MEMBER))
     {
         EDITION_TWO
     } else {

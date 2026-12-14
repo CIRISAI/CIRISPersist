@@ -69,6 +69,8 @@ async fn v310_applies_over_held_slots_sqlite() {
              DELETE FROM refinery_schema_history WHERE version = 312;",
         )
         .expect("undo V312");
+        sql.execute_batch("DELETE FROM refinery_schema_history WHERE version = 313;")
+            .expect("undo V313");
         let later: i64 = sql
             .query_row(
                 "SELECT COUNT(*) FROM refinery_schema_history WHERE version > 310",
@@ -152,6 +154,10 @@ async fn v310_applies_over_held_slots_postgres() {
         )
         .await
         .expect("undo V312");
+    client
+        .batch_execute("DELETE FROM ciris_persist_schema_history WHERE version = 313")
+        .await
+        .expect("undo V313");
     let later: i64 = client
         .query_one(
             "SELECT COUNT(*) FROM ciris_persist_schema_history WHERE version > 310",
