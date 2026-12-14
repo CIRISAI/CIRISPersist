@@ -9,6 +9,36 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 62.11.0 was not released on its own: its changes are listed in this section.
 
+**Kernel 0.6.28 (v63.0.0).** `ciris-kernel` re-pinned from `kernel-v0.6.26` to
+`kernel-v0.6.28` (0.6.27 changes the adapter traits; 0.6.28 regenerates the
+tables from CC `v1.0-rc24-pre2`).
+
+- The adapter states what kernel 0.6.27 requires: `SeatRow::author()` (on an
+  owner binding, the payload's `author`; `None` on any other row) and
+  `RouteRow::self_scoped()` (a binding's stated `cohort_scope` is `self`; a
+  row that states none is read at `federation`, as the door reads it).
+- **`Engine::key_ever_bound(key)` and `Engine::key_linked_bound(key)`** over
+  the kernel's `route::ever_bound` and `route::linked_bound` (CC 5.4.6 item 1:
+  an identity is anonymous "from its first run or never"; a key is announced
+  by a binding of its own or by a link to a key that was). The links are
+  `seat::linked_keys`: its owners by an owner binding (live or ended), the
+  keys of a self roster it is or was seated in, the keys of its person. The
+  kernel's rule is to ask both at a key's first entry and only
+  `key_ever_bound` after. A key that only cosigned a statement is no link.
+  Persist adds no rule. A read that follows more than 1,000 keys is refused
+  (`BoundError::TooWide`). Witnessed on both backends
+  (`tests/kernel_bound_63.rs`).
+- **The Constitution is re-vendored from `v1.0-rc24-pre2`** (`a6405c2c`, from
+  `v1.0-rc24-pre1` `ac10449b`): `family_model.json` (the `key:revocation`
+  signer rule is a table row, its signers the key itself or the owner of the
+  subject; a `session:*` renewal's `held_since`), `csd4_chain.json` (two
+  claims added, `CLM-revocation-two-sources` and `CLM-key-grant-sealer-forward`)
+  and `namespace_registry.json` (`_meta.source_sha256` only; the grammar is
+  unchanged, 195 families). The pins move with them and
+  `scripts/check_vendored_cc.sh` passes at the recorded tag.
+- The vendored `tests/fixtures/kernel/seat.json` is re-vendored from the tag
+  (its rows state their payload `author`).
+
 - **`Engine::relay_candidates` (CIRISEdge#1108; CC rc24 relay rules).** The
   full sync of the nodes an Edge seat may refer a peer to as a relay, a page
   at a time in node-key order (`ask::relay`: `relay_candidates`, `Page`,
