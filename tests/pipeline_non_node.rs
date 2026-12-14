@@ -243,3 +243,66 @@ async fn postgres_a_non_node_pipeline_is_seated_granted_and_accepted() {
     recipe(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
 }
+
+/// The pipeline's voice on its owner binding, the pipeline's `node` key record
+/// asserted at `record_at_ms` with no `valid_until`: the answer `submit_voice`
+/// gives. One question, one answer on every backend.
+async fn voice_with_record_at(dsn: &str, record_at_ms: u64) -> VoiceOutcome {
+    std::env::set_var("CIRIS_TESTING_MODE", "true");
+    ciris_persist::federation::edition2::genesis::add_test_attestation_root(
+        ciris_persist::federation::edition2::fixture_genesis::mock_attestation_root_der(),
+    );
+    let hub = Engine::with_signer_test_genesis(signer(0xD1), dsn)
+        .await
+        .expect("hub");
+    let owner = owner().await;
+    let pipeline = keyed(0xE7, &["node"], record_at_ms).await;
+    for r in [&pipeline.record, &owner.record] {
+        hub.put_edition2_statement(r, None).await.expect("kept");
+    }
+    let draft = hub
+        .owner_binding_draft(
+            &pipeline.pen.iss,
+            &["infra:attest".to_owned()],
+            &owner.pen.iss,
+            &hex::encode(owner.pen.kid),
+            &BindingScope::Federation,
+            None,
+            now_ms(),
+        )
+        .await
+        .expect("binding draft");
+    let binding = owner.engine.sign_draft(&draft).await.expect("owner signs");
+    hub.submit_owner_binding(&binding).await.expect("submitted");
+    let voice = pipeline
+        .engine
+        .sign_draft(&further_voice(&binding, &pipeline.pen).expect("voice draft"))
+        .await
+        .expect("the pipeline signs");
+    hub.submit_voice(&voice).await.expect("voice submitted")
+}
+
+fn must_wait_on_key(label: &str, out: &VoiceOutcome) {
+    match out {
+        VoiceOutcome::Waiting { reason, detail, .. }
+            if reason == "waits_on_key" && detail.contains("CoveringRecord") => {}
+        other => panic!("panicked-detail: {label}: the voice answers {other:?}"),
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_node_record_asserted_at_zero_does_not_cover_now() {
+    must_wait_on_key("sqlite", &voice_with_record_at("sqlite::memory:", 0).await);
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_node_record_asserted_at_zero_does_not_cover_now() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        panic!("CIRIS_PERSIST_TEST_PG_URL unset, the postgres leg did not run");
+    };
+    let out = voice_with_record_at(&dsn, 0).await;
+    fresh_pg::drop_pg(&base, &name).await;
+    must_wait_on_key("postgres", &out);
+}
