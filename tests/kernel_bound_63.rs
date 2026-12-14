@@ -274,7 +274,10 @@ async fn stray_cosigner_on(dsn: &str) {
     let cosign = s.eng.sign_draft(&draft).await.expect("S signs");
     let put = hub.put_edition2_statement(&cosign, None).await;
     println!("the stray cosigner's voice: {put:?}");
-    put.expect("the door keeps the cosigner's voice");
+    assert!(
+        put.is_ok(),
+        "the door refused the cosigner's voice: {put:?}"
+    );
     assert!(
         hub.key_ever_bound(&s.iref).await.expect("read"),
         "S announced"
