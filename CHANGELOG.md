@@ -115,6 +115,20 @@ a clean break, no aliases.
   (`edition2::group::HUMANITY_ACCORD`) instead of Verify's
   `HUMANITY_ACCORD_FAMILY_KEY_ID`.
 
+### Changed (breaking)
+
+- **The edition-2 trust-root body moves to `GET /v1/trust-root/statements`**
+  (`{"statements": ["<lowercase hex>", ...]}`, the same `TrustRootStatements`
+  body and handler). `/v1/trust-root/bundle` and its alias `/v1/steward-key`
+  are not served by Persist (404): old Verify clients (20.x-23.x) parse the v4
+  body at those paths and must never be answered with edition 2. The constant
+  `TRUST_ROOT_BUNDLE_PATH` is renamed `TRUST_ROOT_STATEMENTS_PATH`;
+  `STEWARD_KEY_ALIAS_PATH` is deleted; `server::trust_root_router` mounts the
+  one route. The release pre-flight (`scripts/preflight_trust_root.py`,
+  `build_manifest.sh preflight`) reads the new path: a 404 there is "not yet
+  served" (until Server 0.7.0) and passes with a notice; 409 and other
+  statuses refuse.
+
 ### Changed
 
 - **The release pre-flight (`scripts/preflight_trust_root.py`) accepts the

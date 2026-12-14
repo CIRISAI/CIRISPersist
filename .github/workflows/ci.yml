@@ -2674,7 +2674,7 @@ jobs:
           path: |
             dist/persist-extras-*.json
             dist/manifest-*.json
-            dist/steward-key.json
+            dist/trust-root-statements.json
             dist/round-trip-*.json
             dist/signed-binary-targets.txt
 
