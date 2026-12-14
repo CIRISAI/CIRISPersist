@@ -57,7 +57,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
     upgrade reclaims the space once the freelist passes the 25% threshold
     above (or run it with `force_vacuum`). `PUBLIC_SCHEMA_CONTRACT.md` says so.
 
-**Changed (breaking) -- edition-2 key rows.** v63.0.0 is a major, and V313 breaks
+**Changed (breaking) -- edition-2 key rows.** this release is a major, and V313 breaks
 the documented key-record invariant `original_content_hash =
 sha256(JCS(registration_envelope))` for `edition = 2` rows. On those rows
 `registration_envelope` is `{"ceg_statement_row": "<row id hex>"}`,
