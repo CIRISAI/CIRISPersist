@@ -89,7 +89,7 @@ use serde::{Deserialize, Serialize};
 /// v21.10.0 (CIRISPersist#519 b2) — the touch envelope's `extra` key carrying
 /// the co-signature set for a [`crate::federation::types::SignerForm::NOfMCosigned`]
 /// touch: a JCS array of
-/// [`ciris_verify_core::threshold::ThresholdSignature`], each
+/// `ThresholdSignature` (CIRISVerify's `threshold` module), each
 /// over the SAME `JCS(signed_envelope)` the primary attester signed. Rides in
 /// `extra` — CEG-native, not a universal envelope path — so `SelfTouch` /
 /// `WitnessTouch` touches are byte-unchanged.

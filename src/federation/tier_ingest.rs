@@ -525,7 +525,7 @@ pub mod test_support {
         }
     }
 
-    /// #249 Cut G3 — produce a [`ThresholdSignature`](ciris_verify_core::threshold::ThresholdSignature)
+    /// #249 Cut G3 — produce a `ThresholdSignature` (CIRISVerify's `threshold` module)
     /// for `key_id` over `bytes` using `key_id`'s deterministic hybrid keypair
     /// (the same pair [`hybrid_pubkeys`] registers). The ML-DSA-65 half signs
     /// the bound message `bytes ‖ ed25519_sig` (the stripping-attack guard the
