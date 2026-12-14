@@ -22,10 +22,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   read every node key record with a `LIKE` scan (over 20 s on canonical-1, on
   postgres) and kept the seated ones; it now reads the seats of the genesis
   bundle in force, each with its stored key record, stable-sorted by key, on
-  both backends. The return type is unchanged. The one difference: a seat whose
-  stored record names neither `node` nor `canonical` in `identity_type` is now
-  listed (a bundle seat is a node, so none is expected). The backends' own
-  `list_canonical_servers` and `admission::canonical_servers_among` are removed.
+  both backends. The return type is unchanged. Removed: the backends' own
+  `list_canonical_servers` and `admission::canonical_servers_among`. No
+  behaviour differs: Verify's placement refuses a seat whose record is not
+  `identity_type == ["node"]` (`SeatNotNode`).
   Witnessed on both backends (`tests/list_canonical_servers.rs`).
 - **`counted_withdraw` with no `head` derives it from the target.** A counted
   withdrawal states the counted head it stands on; with `head` `None` it is now

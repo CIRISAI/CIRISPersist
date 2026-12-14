@@ -10363,7 +10363,10 @@ pub async fn is_canonical_over_roster(
 /// force (the kernel's answer, [`is_canonical_by_bundle`](super::edition2::genesis::is_canonical_by_bundle)'s
 /// own), each with its stored key record, stable-sorted by `key_id`. A seat
 /// with no stored record is not listed. The one filter both backends share;
-/// no candidate scan of `federation_keys`.
+/// no candidate scan of `federation_keys`. The earlier candidate filter
+/// (`identity_type` naming `node` or `canonical`) is not needed: Verify's
+/// placement refuses a seat whose record is not `identity_type == ["node"]`
+/// (`SeatNotNode`), so every seat is a node.
 ///
 /// # Errors
 ///
