@@ -276,7 +276,7 @@ async fn stray_cosigner_on(dsn: &str) {
     println!("the stray cosigner's voice: {put:?}");
     assert!(
         put.is_ok(),
-        "the door refused the cosigner's voice: {put:?}"
+        "assert: the door refused the cosigner's voice: {put:?}"
     );
     assert!(
         hub.key_ever_bound(&s.iref).await.expect("read"),
