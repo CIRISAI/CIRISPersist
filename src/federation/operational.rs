@@ -621,22 +621,6 @@ pub mod test_support {
         {
             return record;
         }
-        // v31.0.0 (CIRISPersist#659) — the SECOND producer of co-scrubbed
-        // records, and therefore the second place the subject has to be bound.
-        // It runs through the same `bind_subject_into_envelope` the gate checks
-        // with, off the record's OWN key_id, identity_type and pubkeys, so a
-        // fixture cannot hand the accord family a preimage that names somebody
-        // else — nor, since 13.1.0, one that names a DIFFERENT STANDING for the
-        // same key, which is the conferral this helper exists to simulate.
-        crate::federation::admission::bind_subject_into_envelope(
-            &mut record.registration_envelope,
-            &record.key_id,
-            &record.identity_type,
-            &record.pubkey_ed25519_base64,
-            record.pubkey_ml_dsa_65_base64.as_deref(),
-            None,
-        )
-        .expect("bind the #659 subject into the registration envelope");
         let bytes =
             crate::verify::canonical::ceg_produce_canonicalize(&record.registration_envelope)
                 .expect("canonicalize registration_envelope");

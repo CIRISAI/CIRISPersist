@@ -140,7 +140,7 @@ src/engine/person_doors.rs	93	65	11	169
 src/federation/accord_carriage.rs	309	544	24	877
 src/federation/accord_quorum.rs	197	122	24	343
 src/federation/accord_roster_invariants.rs	0	37	0	37
-src/federation/admission.rs	5385	6763	494	12642
+src/federation/admission.rs	5268	6534	490	12292
 src/federation/adopt_cascade.rs	158	85	10	253
 src/federation/affiliation_config.rs	434	239	35	708
 src/federation/age.rs	390	311	29	730
@@ -303,7 +303,7 @@ src/federation/occurrence_admit.rs	184	134	15	333
 src/federation/occurrence_principal_invariants.rs	2	14	1	17
 src/federation/occurrence_revocation_carrier.rs	268	154	20	442
 src/federation/occurrence_revocation_carrier_invariants.rs	0	11	0	11
-src/federation/operational.rs	627	364	59	1050
+src/federation/operational.rs	618	357	59	1034
 src/federation/optional_capability.rs	35	24	3	62
 src/federation/perceptual_hash.rs	150	115	23	288
 src/federation/purge_digest_v2_invariants.rs	58	15	4	77
@@ -603,4 +603,4 @@ src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	43504	6303	1863	51670
-TOTAL	303418	126649	21231	451298
+TOTAL	303292	126413	21227	450932

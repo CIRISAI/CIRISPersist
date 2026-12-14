@@ -21,6 +21,12 @@ a clean break, no aliases.
   called them (the Agent deleted its copies in 2.9.7). Neither kept state in a
   table.
 
+- **`subject_binding`, `bind_subject_into_envelope` and
+  `verify_envelope_binds_subject`** (`federation::admission`), the earlier
+  bound-envelope form of a key record's subject. An edition-2 key record is a
+  `key:record` statement and binds its subject in its own bytes. The
+  `test_support` conferral fixture no longer binds a subject into its envelope.
+
 ## [62.12.0] - unreleased
 
 62.11.0 was not released on its own: its changes are listed in this section.
