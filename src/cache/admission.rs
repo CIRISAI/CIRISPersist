@@ -221,80 +221,6 @@ impl AdmissionCache {
         self.refresh_residency(&inner);
         Ok(admission)
     }
-
-    /// Chain-write invalidation for `put_identity_occurrence(io)` —
-    /// invalidate the cached admission for `io.occurrence_key_id`
-    /// (§7.5). Returns true if an entry was evicted.
-    pub fn invalidate_occurrence(&self, occurrence_key_id: &str) -> bool {
-        let mut inner = self.inner.lock().expect("admission cache poisoned");
-        let evicted = inner.map.contains_key(occurrence_key_id);
-        if evicted {
-            inner.deregister(occurrence_key_id);
-            self.stats
-                .invalidations_chain_write
-                .fetch_add(1, Ordering::Relaxed);
-            self.refresh_residency(&inner);
-        }
-        evicted
-    }
-
-    /// Chain-write invalidation for `put_family(f)` / `put_community(c)`
-    /// — invalidate every cached admission whose resolved
-    /// `identity_key_id` is in the changed member set (§7.5). The
-    /// `identity_key_id → set<OccurrenceKeyId>` reverse index makes this
-    /// O(|members|). Returns the number of entries evicted.
-    pub fn invalidate_members<I, S>(&self, member_identity_key_ids: I) -> u64
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        let mut inner = self.inner.lock().expect("admission cache poisoned");
-        // Collect victims first (can't mutate while iterating the index).
-        let mut victims: HashSet<OccurrenceKeyId> = HashSet::new();
-        for identity in member_identity_key_ids {
-            if let Some(set) = inner.by_identity.get(identity.as_ref()) {
-                for occ in set {
-                    victims.insert(occ.clone());
-                }
-            }
-        }
-        let mut n = 0u64;
-        for occ in &victims {
-            if inner.map.contains_key(occ) {
-                inner.deregister(occ);
-                n += 1;
-            }
-        }
-        if n > 0 {
-            self.stats
-                .invalidations_chain_write
-                .fetch_add(n, Ordering::Relaxed);
-            self.refresh_residency(&inner);
-        }
-        n
-    }
-
-    /// Drop every entry whose TTL has fired (§7.5). Opportunistic — TTL
-    /// is also enforced lazily on read. Returns the count dropped.
-    pub fn sweep_expired(&self) -> u64 {
-        let now = monotonic_now();
-        let mut inner = self.inner.lock().expect("admission cache poisoned");
-        let expired: Vec<OccurrenceKeyId> = inner
-            .map
-            .iter()
-            .filter(|(_, slot)| slot.is_expired(self.ttl, now))
-            .map(|(k, _)| k.clone())
-            .collect();
-        for k in &expired {
-            inner.deregister(k);
-        }
-        let n = expired.len() as u64;
-        if n > 0 {
-            self.stats.evictions_ttl.fetch_add(n, Ordering::Relaxed);
-            self.refresh_residency(&inner);
-        }
-        n
-    }
 }
 
 impl Default for AdmissionCache {
@@ -347,39 +273,6 @@ mod tests {
             cache.get_or_resolve("occ1", || Err("backend down"));
         assert_eq!(e.unwrap_err(), "backend down");
         assert_eq!(cache.stats().entries_resident, 0);
-    }
-
-    #[test]
-    fn invalidate_occurrence_drops_entry() {
-        let cache = AdmissionCache::new();
-        cache
-            .get_or_resolve::<(), _>("occ1", || Ok(admission("occ1", "id1")))
-            .unwrap();
-        assert!(cache.invalidate_occurrence("occ1"));
-        assert!(!cache.invalidate_occurrence("occ1")); // gone
-        assert_eq!(cache.stats().invalidations_chain_write, 1);
-        assert_eq!(cache.stats().entries_resident, 0);
-    }
-
-    #[test]
-    fn invalidate_members_uses_reverse_index() {
-        let cache = AdmissionCache::new();
-        // Two occurrences of identity id1, one of id2.
-        cache
-            .get_or_resolve::<(), _>("occA", || Ok(admission("occA", "id1")))
-            .unwrap();
-        cache
-            .get_or_resolve::<(), _>("occB", || Ok(admission("occB", "id1")))
-            .unwrap();
-        cache
-            .get_or_resolve::<(), _>("occC", || Ok(admission("occC", "id2")))
-            .unwrap();
-
-        // A put_family touching member id1 invalidates occA + occB only.
-        let n = cache.invalidate_members(["id1"]);
-        assert_eq!(n, 2);
-        assert_eq!(cache.stats().entries_resident, 1); // occC remains
-        assert_eq!(cache.stats().invalidations_chain_write, 2);
     }
 
     #[test]

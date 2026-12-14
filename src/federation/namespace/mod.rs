@@ -150,17 +150,6 @@ pub enum CapabilityToken {
     InfraServe,
 }
 
-impl CapabilityToken {
-    /// The delegation-scope token this capability audience is gated on — BY
-    /// CONST, never respelled.
-    #[must_use]
-    pub const fn as_scope(self) -> &'static str {
-        match self {
-            CapabilityToken::InfraServe => crate::federation::types::delegation_scope::INFRA_SERVE,
-        }
-    }
-}
-
 /// **Who may emit under a namespace** — the authority class a `dimension`'s
 /// reserved-prefix rule (CC 3.4) demands. Resolved from the vendored CC-3.1
 /// registry by [`registry::authority_for`]; the four classes the whole
@@ -1318,37 +1307,6 @@ impl ReplicatedKind {
         }
     }
 
-    /// The [`ObjectClass`] plane this replicated kind projects under — the
-    /// explicit #713 mapping from the fetch-kind enum onto the five-plane
-    /// projection registry. The two enums are NOT 1:1: this enum has no
-    /// `FountainContent` / `HardCaseEvent` fetch kinds, and the projection
-    /// registry has no occurrence planes — so the bridge is spelled here,
-    /// once, instead of being re-derived per consumer. For
-    /// [`ObjectClass::Attestation`] the projection call additionally needs
-    /// the envelope `dimension` the consumer already holds
-    /// ([`Plane::Attestation`]) — the v36.0.0 decomposition's
-    /// information-type axis.
-    ///
-    /// The occurrence kinds ride the KeyRecord row DELIBERATELY: an identity
-    /// occurrence is the same structurally-invisible identity plane as the
-    /// key record (the #257 `key_selector` / #305 `occurrence_selector`
-    /// [`Projection::SelfOwn`] already documents as ONE projection), and the
-    /// KeyRecord row is exactly the pre-#713 behavior — so this mapping is
-    /// behavior-preserving for the two kinds #713's thread did not
-    /// re-decide. An [`IdentityOccurrenceRevocation`](ReplicatedKind::IdentityOccurrenceRevocation)
-    /// under KeyRecord's ceiling keeps today's unconditional-Global
-    /// anti-rollback.
-    #[must_use]
-    pub const fn projection_plane(self) -> ObjectClass {
-        match self {
-            ReplicatedKind::KeyRecord
-            | ReplicatedKind::IdentityOccurrence
-            | ReplicatedKind::IdentityOccurrenceRevocation => ObjectClass::KeyRecord,
-            ReplicatedKind::TransportDestination => ObjectClass::TransportDestination,
-            ReplicatedKind::Attestation => ObjectClass::Attestation,
-        }
-    }
-
     /// Every replicated kind, for an engine that sweeps a subject across all of
     /// them.
     pub fn all() -> &'static [ReplicatedKind] {
@@ -1373,20 +1331,6 @@ pub struct SignedReplicatedRecord {
     pub kind: ReplicatedKind,
     /// The record serialized to its canonical JSON form.
     pub canonical_json: serde_json::Value,
-}
-
-/// **The at-rest visibility resolver** — a re-export of the substrate's existing
-/// [`crypto_tier`](crate::federation::types::cohort_scope::crypto_tier)
-/// dispatch, named for the replication contract. `self`/`family` →
-/// `InvisibleEncrypted` (structurally invisible), `community`/`affiliations` →
-/// `CommunityDek` (per-community DEK + cleartext provenance), commons /
-/// infrastructure / unknown → `Plaintext` (inspectable). Orthogonal to
-/// [`projection_for`]: VISIBILITY is decryptability, PROJECTION is reach.
-pub fn visibility_for(
-    cohort_scope: &str,
-    cohort_subkind: Option<&str>,
-) -> cohort_scope::CryptoTier {
-    cohort_scope::crypto_tier(cohort_scope, cohort_subkind)
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1511,18 +1455,6 @@ pub struct RecipientVerdict {
     pub peer_in_set: bool,
     /// How the set was arrived at, or why it could not be.
     pub basis: RecipientBasis,
-}
-
-impl RecipientVerdict {
-    /// **May this record's holding be advertised to this peer?** Only when the
-    /// set resolved AND the peer is in it. Fail-closed in every other
-    /// combination, including both *"cannot judge"* cases — a directory read
-    /// that failed tells us nothing about the peer, and nothing is not a
-    /// reason to disclose what we hold.
-    #[must_use]
-    pub fn may_advertise(self) -> bool {
-        self.set_resolvable && self.peer_in_set
-    }
 }
 
 #[cfg(test)]
@@ -2848,33 +2780,6 @@ mod tests {
         }
     }
 
-    /// The explicit fetch-kind → projection-plane bridge: LITERAL cells. The
-    /// occurrence kinds ride the KeyRecord row (behavior-preserving; the
-    /// thread did not re-decide them).
-    #[test]
-    fn replicated_kind_maps_onto_the_projection_planes() {
-        assert_eq!(
-            ReplicatedKind::KeyRecord.projection_plane(),
-            ObjectClass::KeyRecord
-        );
-        assert_eq!(
-            ReplicatedKind::IdentityOccurrence.projection_plane(),
-            ObjectClass::KeyRecord
-        );
-        assert_eq!(
-            ReplicatedKind::IdentityOccurrenceRevocation.projection_plane(),
-            ObjectClass::KeyRecord
-        );
-        assert_eq!(
-            ReplicatedKind::TransportDestination.projection_plane(),
-            ObjectClass::TransportDestination
-        );
-        assert_eq!(
-            ReplicatedKind::Attestation.projection_plane(),
-            ObjectClass::Attestation
-        );
-    }
-
     #[test]
     fn unknown_scope_is_conservative_relay_never_global() {
         // On EVERY plane, even for a trust root, an unrecognized scope
@@ -2926,19 +2831,6 @@ mod tests {
             };
             assert_eq!(plane.class(), class);
         }
-    }
-
-    /// The capability token is the EXISTING delegation-scope constant — by
-    /// value here (the literal, per witness discipline) and by const identity
-    /// (no second spelling minted anywhere between the variant and the
-    /// token).
-    #[test]
-    fn capability_token_is_the_existing_delegation_scope_constant() {
-        assert_eq!(CapabilityToken::InfraServe.as_scope(), "infra:serve");
-        assert_eq!(
-            CapabilityToken::InfraServe.as_scope(),
-            crate::federation::types::delegation_scope::INFRA_SERVE
-        );
     }
 
     /// The wire form of the new audience kinds pins the SAME spelling — a

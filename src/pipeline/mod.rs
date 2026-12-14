@@ -809,25 +809,6 @@ impl<S: crate::secrets::SecretsService + Send + Sync + 'static, E: WireEnvelope>
 
 // ─── v0.7.5: default pipeline factories ─────────────────────────────
 
-/// Minimal pipeline factory — wires the stages persist has concrete
-/// implementations for in v0.7.5. Currently: `extract` only.
-///
-/// The full FSD §5.2 inbound factory wiring Classify → Scrub →
-/// EncryptAndStore → Extract is in [`default_inbound_pipeline`]
-/// when all four features are enabled. The SPEAK-side scan/swap
-/// factory is [`default_outbound_pipeline`] (Classify + Scrub only
-/// — see its doc for the asymmetric stage set).
-///
-/// Use `minimal_pipeline` for unit tests + sovereign-mode embedded
-/// contexts where only extract is needed.
-#[cfg(feature = "extract")]
-pub fn minimal_pipeline() -> Pipeline<BatchEnvelope> {
-    PipelineBuilder::<BatchEnvelope>::new()
-        .add_stage(ExtractStage::new())
-        .build()
-        .expect("minimal_pipeline: ExtractStage has no dependencies, build must succeed")
-}
-
 /// FSD §5.2 default pipeline — Classify → Scrub → EncryptAndStore →
 /// Extract. Closes CIRISPersist#33 parts 1-2 for v1.0.0.
 ///
@@ -858,102 +839,6 @@ pub fn minimal_pipeline() -> Pipeline<BatchEnvelope> {
     feature = "extract",
     feature = "secrets"
 ))]
-pub fn default_inbound_pipeline<S>(
-    secrets: std::sync::Arc<S>,
-    actor_id: impl Into<String>,
-) -> Pipeline<BatchEnvelope>
-where
-    S: crate::secrets::SecretsService + Send + Sync + 'static,
-{
-    PipelineBuilder::<BatchEnvelope>::new()
-        .add_stage(ClassifyStage::new())
-        .add_stage(ScrubStage::new())
-        .add_stage(EncryptAndStoreStage::<S, BatchEnvelope>::new(
-            secrets, actor_id,
-        ))
-        .add_stage(ExtractStage::new())
-        .build()
-        .expect(
-            "default_inbound_pipeline: Classify → Scrub → EncryptAndStore → Extract \
-             dependency chain is valid",
-        )
-}
-
-/// Outbound SPEAK-side scan/swap pipeline factory (CIRISAgent#756
-/// concern #1, FSD §5.2 bidirectional).
-///
-/// Runs Classify + Scrub only — the asymmetric set versus
-/// [`default_inbound_pipeline`]:
-///
-/// - **No EncryptAndStore.** Outbound envelopes are emitted to the
-///   network; storing secrets the agent is *speaking* would be
-///   contradictory (the recipient would still see the cleartext on
-///   the wire if we encrypted-and-substituted, and storing the
-///   secret locally invites later leakage). Outbound policy is
-///   detect-and-scrub-or-block; never detect-and-store.
-/// - **No Extract.** Features are stored alongside inbound traces
-///   for corpus + drift detection. Outbound envelopes aren't corpus
-///   rows; the agent's own VisibilityService handles outbound
-///   observability separately.
-///
-/// What runs:
-///
-/// - `ClassifyStage` populates `state.classifications` with detected
-///   spans so the agent's policy layer (AdaptiveFilterService policy
-///   side) can decide whether to send / block / redact / defer.
-/// - `ScrubStage` redacts payload spans in-place (`fields_modified`
-///   counted, `pii_scrubbed` flag set). On a successful run the
-///   envelope is safe to emit; the agent reads the sidecar to
-///   decide whether to gate the send.
-///
-/// Requires the `classify` + `scrub` features (not `secrets` or
-/// `extract`). Use this on the SPEAK path BEFORE handing the
-/// envelope to the outbound adapter.
-#[cfg(all(feature = "classify", feature = "scrub"))]
-pub fn default_outbound_pipeline<E: WireEnvelope + 'static>() -> Pipeline<E> {
-    PipelineBuilder::<E>::new()
-        .add_stage(ClassifyStage::new())
-        .add_stage(ScrubStage::new())
-        .build()
-        .expect("default_outbound_pipeline: Classify → Scrub dependency chain is valid")
-}
-
-/// v1.1.0 (CIRISPersist#33): SPEAK / LLM-prompt outbound factory —
-/// Classify + Scrub + EncryptAndStore over an
-/// [`InlineTextEnvelope`].
-///
-/// # Why this stage set?
-///
-/// Agent SPEAK responses (CIRISAgent#756 concern #1) and LLM prompts
-/// CAN contain secrets the agent needs to encrypt-and-store BEFORE
-/// they leave the agent boundary. Unlike outbound trace envelopes
-/// (which never store — see [`default_outbound_pipeline`]),
-/// inline-text outbound CAN substitute cleartext with
-/// `{SECRET:uuid:description}` placeholders pre-emit and stash the
-/// recoverable cleartext via the [`SecretsService`](crate::secrets::SecretsService).
-///
-/// No Extract — outbound inline text isn't a corpus row.
-#[cfg(all(feature = "classify", feature = "scrub", feature = "secrets"))]
-pub fn default_speak_pipeline<S>(
-    secrets: std::sync::Arc<S>,
-    actor_id: impl Into<String>,
-) -> Pipeline<InlineTextEnvelope>
-where
-    S: crate::secrets::SecretsService + Send + Sync + 'static,
-{
-    PipelineBuilder::<InlineTextEnvelope>::new()
-        .add_stage(ClassifyStage::new())
-        .add_stage(ScrubStage::new())
-        .add_stage(EncryptAndStoreStage::<S, InlineTextEnvelope>::new(
-            secrets, actor_id,
-        ))
-        .build()
-        .expect(
-            "default_speak_pipeline: Classify → Scrub → EncryptAndStore dependency \
-             chain is valid",
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1048,30 +933,6 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(p.stage_names(), vec!["extract"]);
-    }
-
-    /// v0.7.5: minimal_pipeline factory wires ExtractStage. Caller
-    /// runs against an empty BatchEnvelope and asserts the stage
-    /// records its name in stages_executed without populating
-    /// features (no traces to extract from).
-    #[cfg(feature = "extract")]
-    #[tokio::test]
-    async fn minimal_pipeline_runs_extract_on_empty_batch() {
-        let p = minimal_pipeline();
-        assert_eq!(p.stage_names(), vec!["extract"]);
-
-        let mut env = BatchEnvelope {
-            events: Vec::new(),
-            batch_timestamp: chrono::Utc::now(),
-            consent_timestamp: chrono::Utc::now(),
-            trace_level: crate::schema::TraceLevel::Generic,
-            trace_schema_version: crate::schema::SchemaVersion::parse("2.7.9").unwrap(),
-            correlation_metadata: None,
-        };
-        let mut state = PipelineState::default();
-        p.run(&mut env, &mut state).await.unwrap();
-        assert_eq!(state.stages_executed, vec!["extract".to_string()]);
-        assert!(state.features.is_none(), "empty batch has no features");
     }
 
     // ── v1.0.0 (CIRISPersist#33): test helpers for the new stages ──
@@ -1338,63 +1199,6 @@ mod tests {
         feature = "extract",
         feature = "secrets"
     ))]
-    #[tokio::test]
-    async fn default_inbound_pipeline_runs_all_four_stages() {
-        let secrets = std::sync::Arc::new(MockSecrets);
-        let p = default_inbound_pipeline(secrets, "pipeline:test");
-        assert_eq!(
-            p.stage_names(),
-            vec!["classify", "scrub", "encrypt_and_store", "extract"]
-        );
-
-        let mut env = fixture_envelope_with_pii(crate::schema::TraceLevel::Detailed);
-        let mut state = PipelineState::default();
-        p.run(&mut env, &mut state).await.unwrap();
-
-        assert_eq!(
-            state.stages_executed,
-            vec![
-                "classify".to_string(),
-                "scrub".to_string(),
-                "encrypt_and_store".to_string(),
-                "extract".to_string()
-            ]
-        );
-        // v1.0.0 stub: no encrypted secrets land.
-        assert!(state.encrypted_secrets.is_empty());
-        // Scrub + extract are real — should have produced output.
-        assert!(state.pii_scrubbed);
-        assert!(state.features.is_some());
-    }
-
-    /// v1.0.0: default_outbound_pipeline wires Classify + Scrub only
-    /// — the asymmetric SPEAK-side stage set per CIRISAgent#756
-    /// concern #1. No EncryptAndStore (outbound never stores
-    /// secrets) and no Extract (outbound isn't a corpus row).
-    #[cfg(all(feature = "classify", feature = "scrub"))]
-    #[tokio::test]
-    async fn default_outbound_pipeline_runs_classify_then_scrub_only() {
-        let p = default_outbound_pipeline::<BatchEnvelope>();
-        assert_eq!(p.stage_names(), vec!["classify", "scrub"]);
-
-        let mut env = fixture_envelope_with_pii(crate::schema::TraceLevel::Detailed);
-        let mut state = PipelineState::default();
-        p.run(&mut env, &mut state).await.unwrap();
-
-        assert_eq!(
-            state.stages_executed,
-            vec!["classify".to_string(), "scrub".to_string()]
-        );
-        // Scrub is live — should have redacted.
-        assert!(state.pii_scrubbed);
-        // No extract ran — features stays None.
-        #[cfg(feature = "extract")]
-        assert!(state.features.is_none());
-        // No encrypt_and_store ran — encrypted_secrets stays empty.
-        #[cfg(feature = "secrets")]
-        assert!(state.encrypted_secrets.is_empty());
-    }
-
     // ── v1.1.0 (CIRISPersist#33): InlineTextEnvelope + speak path ──
 
     /// v1.1.0: ClassifyStage runs over an `InlineTextEnvelope`,
@@ -1438,50 +1242,5 @@ mod tests {
         assert!(!env.text.contains("alice@example.com"));
         assert!(!env.text.contains("1989"));
         assert!(env.text.contains("[EMAIL]") || env.text.contains("[YEAR]"));
-    }
-
-    /// v1.1.0: `default_outbound_pipeline` is generic — can be
-    /// instantiated for `InlineTextEnvelope` (SPEAK scan-only path,
-    /// no EncryptAndStore).
-    #[cfg(all(feature = "classify", feature = "scrub"))]
-    #[tokio::test]
-    async fn default_outbound_pipeline_inline_text_runs_classify_scrub() {
-        let p = default_outbound_pipeline::<InlineTextEnvelope>();
-        assert_eq!(p.stage_names(), vec!["classify", "scrub"]);
-        let mut env = InlineTextEnvelope::new("Reach me at alice@example.com.");
-        let mut state = PipelineState::default();
-        p.run(&mut env, &mut state).await.unwrap();
-        assert!(state.pii_scrubbed);
-        assert!(env.text.contains("[EMAIL]"));
-    }
-
-    /// v1.1.0: `default_speak_pipeline` factory wires Classify +
-    /// Scrub + EncryptAndStore over `InlineTextEnvelope`. The
-    /// EncryptAndStoreStage stub records itself but doesn't write
-    /// any secrets (matcher catalog stubbed).
-    #[cfg(all(feature = "classify", feature = "scrub", feature = "secrets"))]
-    #[tokio::test]
-    async fn default_speak_pipeline_runs_all_three_stages() {
-        let secrets = std::sync::Arc::new(MockSecrets);
-        let p = default_speak_pipeline(secrets, "pipeline:speak");
-        assert_eq!(
-            p.stage_names(),
-            vec!["classify", "scrub", "encrypt_and_store"]
-        );
-        let mut env = InlineTextEnvelope::new("My email is alice@example.com.");
-        let mut state = PipelineState::default();
-        p.run(&mut env, &mut state).await.unwrap();
-        assert_eq!(
-            state.stages_executed,
-            vec![
-                "classify".to_string(),
-                "scrub".to_string(),
-                "encrypt_and_store".to_string(),
-            ]
-        );
-        assert!(state.pii_scrubbed);
-        // No real encrypt path — encrypted_secrets stays empty.
-        assert!(state.encrypted_secrets.is_empty());
-        assert!(env.text.contains("[EMAIL]"));
     }
 }

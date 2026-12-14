@@ -93,13 +93,6 @@ pub struct PipelineEnvelope {
     pub edge_key_id: String,
 }
 
-impl PipelineEnvelope {
-    /// Current pipeline wire-schema version. Bumped when
-    /// [`PipelineSidecar`] or [`PipelineMetadata`] shapes change in
-    /// non-additive ways.
-    pub const SCHEMA_VERSION_V1: &'static str = "1.0";
-}
-
 /// Typed pipeline outputs sidecar. One per [`PipelineEnvelope`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PipelineSidecar {
@@ -176,11 +169,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn schema_version_constant_locked() {
-        assert_eq!(PipelineEnvelope::SCHEMA_VERSION_V1, "1.0");
-    }
-
-    #[test]
     fn metadata_new_is_zeroed() {
         let m = PipelineMetadata::new("edge-test-build");
         assert!(m.stages_executed.is_empty());
@@ -189,17 +177,6 @@ mod tests {
         assert_eq!(m.secrets_encrypted, 0);
         assert_eq!(m.pipeline_duration_ms, 0);
         assert_eq!(m.edge_build_id, "edge-test-build");
-    }
-
-    #[test]
-    fn composite_signature_block_serde_round_trip() {
-        let sig = CompositeSignatureBlock {
-            composite: "AAAA".to_string(),
-            signed_at: chrono::Utc::now(),
-        };
-        let s = serde_json::to_string(&sig).unwrap();
-        let back: CompositeSignatureBlock = serde_json::from_str(&s).unwrap();
-        assert_eq!(sig, back);
     }
 
     #[test]

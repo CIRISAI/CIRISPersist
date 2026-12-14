@@ -71,7 +71,7 @@ pub mod sqlite;
 pub mod types;
 
 pub use service::MaintenanceLockService;
-pub use types::{MaintenanceLock, DEFAULT_LOCK_TIMEOUT_SECONDS};
+pub use types::MaintenanceLock;
 
 /// maintenance_locks-layer errors.
 ///

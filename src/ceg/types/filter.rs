@@ -126,22 +126,6 @@ pub enum DeviationMetric {
     ConscienceOverrideRate,
 }
 
-impl DeviationMetric {
-    /// JSONB path on `trace_events.payload` for this metric, where
-    /// applicable. Returns `None` for metrics computed at the
-    /// trace-row level (override rate is a count over rows, not a
-    /// payload extraction).
-    pub fn payload_path(&self) -> Option<&'static str> {
-        match self {
-            DeviationMetric::CsdmaPlausibility => Some("$.csdma_plausibility_score"),
-            DeviationMetric::DsdmaDomainAlignment => Some("$.dsdma_domain_alignment"),
-            DeviationMetric::IdmaKEff => Some("$.idma_k_eff"),
-            DeviationMetric::IdmaCorrelationRisk => Some("$.idma_correlation_risk"),
-            DeviationMetric::ConscienceOverrideRate => None,
-        }
-    }
-}
-
 /// Filter primitives — the composable shape substrate read primitives
 /// accept (FSD §5.1).
 ///
