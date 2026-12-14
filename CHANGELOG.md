@@ -39,6 +39,12 @@ a clean break, no aliases.
 
 ### Removed
 
+- **Mutation scopes `scope-s1-retire` and `scope-601-fixes`.** Their targets
+  and witnesses went with the earlier-mesh helpers; their `mutants.yml` rows,
+  the `allowed_survivors.txt` entry for `community_dissolved_at` and the
+  `one_standing.py` rows for `check_proposer_under_founder_only` go too.
+
+
 - **`edition2::liveness::{RevokerStanding, SelfOnly}`,
   `HeldKeys::with_standing` and `edition2::occurrence::OccurrenceSeats::admits`.**
   `HeldKeys` held the owner / roster revoker answer and never read it; only

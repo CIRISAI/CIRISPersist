@@ -83,7 +83,6 @@ jobs:
           # The S1 retirements (KeyGrant, the member listing, the group
           # record's withdraws): 10 mutants, one shard
           # (600 s + 168 s x 10 = 2280 s), nightly.
-          - {scope: scope-s1-retire, shard: '', id: s1-retire, weekly: false}
     services:
       postgres:
         image: ghcr.io/cirisai/postgres:16
@@ -193,10 +192,6 @@ jobs:
           # 97 mutants, four shards of <= 25 at the measured 168 s
           # per mutant (600 s + 168 s x 25 = 4800 s), weekly. Three shards
           # would hold 33.
-          - {scope: scope-601-fixes, shard: '0/4', id: 601-fixes-0-of-4, weekly: true}
-          - {scope: scope-601-fixes, shard: '1/4', id: 601-fixes-1-of-4, weekly: true}
-          - {scope: scope-601-fixes, shard: '2/4', id: 601-fixes-2-of-4, weekly: true}
-          - {scope: scope-601-fixes, shard: '3/4', id: 601-fixes-3-of-4, weekly: true}
           # The consumer asks (CIRISPersist#1117, #1064, #1120, #1113).
           # 110 mutants, four shards of <= 28
           # (600 s + 168 s x 28 = 5304 s each at the CI rate), weekly.
