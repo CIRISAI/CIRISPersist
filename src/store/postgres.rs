@@ -37,7 +37,6 @@
 
 use deadpool_postgres::{Config, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use postgres_types::ToSql;
-#[cfg(not(feature = "tls"))]
 use tokio_postgres::NoTls;
 
 use super::backend::{Backend, InsertReport};
@@ -4789,8 +4788,6 @@ impl PostgresBackend {
         max_size: Option<usize>,
         wait: std::time::Duration,
     ) -> Result<Self, Error> {
-        #[cfg(feature = "tls")]
-        ensure_rustls_provider();
         let pg_config: tokio_postgres::Config = dsn
             .parse()
             .map_err(|e: tokio_postgres::Error| Error::Backend(format!("dsn parse: {e}")))?;
@@ -4819,38 +4816,6 @@ impl PostgresBackend {
         // timeouts wedged 1-vCPU nodes for good (see `pool_config`).
         cfg.pool = Some(pool_config(max_size, available_cpus()));
 
-        // THREAT_MODEL.md AV-18: TLS for the Postgres connection
-        // pool, gated on the `tls` feature. Sovereign-mode
-        // deployments with remote DBs (Postgres-over-WAN) MUST
-        // enable this; co-located DBs can leave it off.
-        #[cfg(feature = "tls")]
-        let pool = {
-            use rustls::ClientConfig;
-            use tokio_postgres_rustls::MakeRustlsConnect;
-            let mut roots = rustls::RootCertStore::empty();
-            // rustls-native-certs 0.8 returns CertificateResult with
-            // .certs Vec and .errors Vec; non-fatal individual
-            // failures don't kill the load.
-            let cert_result = rustls_native_certs::load_native_certs();
-            for cert in cert_result.certs {
-                roots
-                    .add(cert)
-                    .map_err(|e| Error::Backend(format!("native-cert add: {e}")))?;
-            }
-            if !cert_result.errors.is_empty() {
-                tracing::warn!(
-                    errors = ?cert_result.errors,
-                    "some native certs failed to load (non-fatal)"
-                );
-            }
-            let tls_config = ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            let connector = MakeRustlsConnect::new(tls_config);
-            persist_runtime_pool(&cfg, connector)
-                .map_err(|e| Error::Backend(format!("pool create (tls): {e}")))?
-        };
-        #[cfg(not(feature = "tls"))]
         let pool = persist_runtime_pool(&cfg, NoTls)
             .map_err(|e| Error::Backend(format!("pool create: {e}")))?;
 
@@ -5394,7 +5359,6 @@ impl PostgresBackend {
 /// A one-shot, non-pooled connection to `dsn` (see
 /// [`PostgresBackend::dedicated_connect`]); also the genesis scratch's admin
 /// connection (CIRISPersist#1002).
-#[cfg(not(feature = "tls"))]
 pub(crate) async fn dedicated_connect_to(dsn: &str) -> Result<tokio_postgres::Client, Error> {
     let (client, connection) =
         tokio_postgres::connect(dsn, NoTls)
@@ -5412,65 +5376,9 @@ pub(crate) async fn dedicated_connect_to(dsn: &str) -> Result<tokio_postgres::Cl
     Ok(client)
 }
 
-#[cfg(feature = "tls")]
-pub(crate) async fn dedicated_connect_to(dsn: &str) -> Result<tokio_postgres::Client, Error> {
-    use rustls::ClientConfig;
-    use tokio_postgres_rustls::MakeRustlsConnect;
-    ensure_rustls_provider();
-    let mut roots = rustls::RootCertStore::empty();
-    let cert_result = rustls_native_certs::load_native_certs();
-    for cert in cert_result.certs {
-        roots.add(cert).map_err(|e| Error::Migration {
-            sqlstate: None,
-            detail: format!("native-cert add: {e}"),
-        })?;
-    }
-    if !cert_result.errors.is_empty() {
-        tracing::warn!(
-            errors = ?cert_result.errors,
-            "some native certs failed to load (non-fatal)"
-        );
-    }
-    let tls_config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let connector = MakeRustlsConnect::new(tls_config);
-    let (client, connection) =
-        tokio_postgres::connect(dsn, connector)
-            .await
-            .map_err(|e| Error::Migration {
-                sqlstate: extract_sqlstate(&e),
-                detail: format!("dedicated connect (tls): {e}"),
-            })?;
-    // Detached: the connection task ends when the client drops.
-    drop(crate::host::rt::spawn(async move {
-        if let Err(e) = connection.await {
-            tracing::warn!(error = %e, "migration-lock connection terminated");
-        }
-    }));
-    Ok(client)
-}
-
 // v62.0.0 (json-cut C5): the PostgreSQL genesis scratch (the throwaway
 // database a bundle/1 ceremony replay ran on, its reaper and its DSN rewrite)
 // is deleted with the ceremony.
-
-/// AV-18 `tls` feature — idempotently install the process-level rustls
-/// [`CryptoProvider`](rustls::crypto::CryptoProvider) before building a
-/// `ClientConfig`. The dependency graph compiles BOTH providers — `ring`
-/// (via the verify/reqwest stack) and `aws-lc-rs` (rustls' own default) —
-/// so rustls 0.23 cannot infer a process default and
-/// `ClientConfig::builder()` PANICS unless one was installed. We install
-/// `aws-lc-rs` (rustls' preferred provider; with `prefer-post-quantum` in
-/// the graph it negotiates the X25519MLKEM768 hybrid, matching the
-/// federation's PQC posture). `Err(_)` from `install_default` means a
-/// provider is already installed — ours from an earlier connect, or the
-/// host application's — and first-install-wins is exactly the rustls
-/// contract, so it is deliberately ignored.
-#[cfg(feature = "tls")]
-fn ensure_rustls_provider() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-}
 
 /// Walk the std::error::Error source chain; if a tokio-postgres
 /// error is found, return its SQLSTATE class+code as a stable string.

@@ -37,8 +37,6 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-#[cfg(feature = "queue")]
-use std::time::Duration;
 use std::time::Instant;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -752,78 +750,6 @@ async fn earlier_form_trace_is_refused_under_every_verify_mode_postgres() {
         earlier_form_trace_is_refused_under_every_verify_mode_on::<
             ciris_persist::store::PostgresBackend,
         >,
-    )
-    .await;
-}
-
-// ─── Scenario F: graceful shutdown drain under load ────────────────
-
-/// AV-19: spawn_persister processes a steady stream, then we drop the
-/// producer mid-stream. PersisterHandle.shutdown() drains the queue
-/// without losing rows.
-#[cfg(feature = "queue")]
-async fn av19_graceful_shutdown_under_load_on<B: QaBackend>(backend: Arc<B>) {
-    use ciris_persist::{spawn_persister, Journal, DEFAULT_QUEUE_DEPTH};
-    let dir = tempfile::tempdir().unwrap();
-    let journal = Arc::new(Journal::open(dir.path().join("j.redb")).unwrap());
-    let agent = register_agent(&*backend, 0xC0).await;
-
-    let (handle, persister) = spawn_persister(
-        DEFAULT_QUEUE_DEPTH,
-        backend.clone(),
-        Arc::new(PythonJsonDumpsCanonicalizer),
-        Arc::new(NullScrubber),
-        journal,
-        "qa-harness-signer".to_owned(),
-    );
-
-    // Submit a stream of batches. Don't await between submits — let
-    // the persister catch up async.
-    const N: usize = 64;
-    for i in 0..N {
-        let bytes = row_batch(
-            &agent,
-            "hash-shut",
-            &format!("trace-{i:04}"),
-            &format!("th-{i:04}"),
-            4,
-        )
-        .await;
-        // Must allow a brief yield — queue is size DEFAULT_QUEUE_DEPTH
-        // so this should never block; sanity on the API.
-        let _ = handle
-            .submit_with_timeout(bytes, Duration::from_secs(2))
-            .await;
-    }
-
-    // Drop handle → queue close → persister drains.
-    drop(handle);
-    persister
-        .shutdown_with_timeout(Duration::from_secs(15))
-        .await
-        .unwrap();
-
-    let expected = N * 4;
-    assert_eq!(
-        events(&*backend).await.len(),
-        expected,
-        "all submitted rows landed despite mid-load shutdown"
-    );
-    println!("scenario F: {N} batches submitted under load, all {expected} rows drained on graceful shutdown");
-}
-
-#[cfg(all(feature = "sqlite", feature = "queue"))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn av19_graceful_shutdown_under_load() {
-    av19_graceful_shutdown_under_load_on(sqlite()).await;
-}
-
-#[cfg(all(feature = "postgres", feature = "queue"))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn av19_graceful_shutdown_under_load_postgres() {
-    on_fresh_pg(
-        "f",
-        av19_graceful_shutdown_under_load_on::<ciris_persist::store::PostgresBackend>,
     )
     .await;
 }

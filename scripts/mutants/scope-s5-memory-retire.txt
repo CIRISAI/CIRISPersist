@@ -35,7 +35,7 @@
 # opts in and hides the rest.
 
 tests: test(/i1321|i1323|i1813|i1814|the_clone_is_migrated|silo_read_witnesses/)
-features: postgres,sqlite,server
+features: postgres,sqlite
 
 src/federation/attestation_query.rs lifecycle_predicate
 src/ceg/list/federation.rs hiding_composers

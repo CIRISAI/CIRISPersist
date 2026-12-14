@@ -886,10 +886,9 @@ jobs:
           which cargo
           cargo --version
       - name: cargo test (no postgres feature)
-        run: cargo test --features server
-      # v61.2.3 (CIRISPersist#1261) — `server` does not include `sqlite`, so
-      # until now no darwin job compiled SQLite at all, and macOS's SYSTEM
-      # SQLite (no `bundled` off Android) was never exercised. These open
+        run: cargo test --features sqlite
+      # v61.2.3 (CIRISPersist#1261) — macOS's SYSTEM
+      # SQLite (no `bundled` off Android) is exercised here. These open
       # file-backed stores with the read pool: I1723-I1725 and the #829
       # connection-model witnesses.
       - name: cargo test sqlite file-backed opens (system SQLite)
@@ -999,12 +998,11 @@ jobs:
           fi
           rustup default 1.97.0
           cargo --version
-      # Warm the release substrate the server wheel builds against. `server`
-      # features mirror the deepest common substrate compile (verify + persist
-      # deps + persist crate) without pulling PyO3/postgres the server wheel
-      # doesn't share on this leg.
+      # Warm the release substrate the wheel builds against: the deepest
+      # common substrate compile (verify + persist deps + persist crate)
+      # without PyO3/postgres.
       - name: cargo build (warm release substrate)
-        run: cargo build --release --features server
+        run: cargo build --release --features sqlite
       # Save under the macos-x86_64 key + alias the rolling phead (push-once +
       # retag, #458). continue-on-error: a flaky/queued Intel runner is non-fatal.
       # This crate's own outputs go first (#1022); see the core-1 save.

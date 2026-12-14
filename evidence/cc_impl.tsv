@@ -47,7 +47,7 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 5.3.2.4	CLM-nsproc-cohort-scope-trace	CIRISPersist	src/engine.rs#Engine::promote_consented_backlog	ciris-persist@62.11.0	397e5ae948153abe5e735a3a9f1aaac8fd0cc15b77156392448bc8e0e1fb258f
 5.3.2.4	CLM-nsproc-dimension-trace	CIRISPersist	src/federation/admission.rs#check_trace_dimension_admission	ciris-persist@62.11.0	a2ad4e518385b3ddc0eb9f89a66d114a7baad0d8f4059151d070e028217cd6a6
 5.3.2.4	CLM-nsproc-subject-key-ids-trace	CIRISPersist	src/federation/admission.rs#check_trace_dimension_admission	ciris-persist@62.11.0	a2ad4e518385b3ddc0eb9f89a66d114a7baad0d8f4059151d070e028217cd6a6
-5.3.4	CLM-bundle-seeds-transit-pairs	CIRISPersist	src/server/edition2.rs#trust_root_statements	ciris-persist@62.11.0	3c6ea43f59f024635ed8d91fe9c8b82f9a4138f9b801a0e5cb0d76ee5d685cd5
+5.3.4	CLM-bundle-seeds-transit-pairs	CIRISPersist	src/federation/edition2/genesis.rs#genesis_statements	ciris-persist@62.11.0	aa4f5f7ed0fe2b9666dec2d41283f68c13b4df8c76d7fe394120e67329ba75ff
 3.4.7	CLM-key-refusal-names-its-branch	CIRISPersist	src/federation/register.rs#KeyRefusalReason	ciris-persist@62.11.0	c3f42ebd67ae0439310a9c91fc072e3a01b298941dcc7c49813e0b61e26e1e2e
 6.1.5.2	CLM-quota-refusal-names-its-budget	CIRISPersist	src/federation/replication/admission.rs#PeerQuotaRefusal	ciris-persist@62.11.0	85a679d213d8da46b1d2cd92ccad91cc894422405eaf3e72c442870c50c93540
 6.1.5	CLM-load-bearing-reachability	CIRISPersist	src/federation/load_bearing.rs#is_load_bearing	ciris-persist@62.11.0	bd71350ef0a090c78f0df60adfe00914df189ab6be6f57ad8d971aafd7d38d81

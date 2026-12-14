@@ -397,7 +397,6 @@ src/incident/sqlite.rs	903	79	52	1034
 src/incident/types.rs	336	98	31	465
 src/ingest.rs	1317	1015	82	2414
 src/ingest/trace_anchor.rs	108	70	9	187
-src/journal.rs	216	50	21	287
 src/ledgers/mod.rs	93	88	15	196
 src/ledgers/postgres.rs	866	66	33	965
 src/ledgers/service.rs	129	54	14	197
@@ -409,7 +408,7 @@ src/legacy_migration/postgres.rs	966	178	83	1227
 src/legacy_migration/service.rs	9	29	3	41
 src/legacy_migration/sqlite.rs	694	88	67	849
 src/legacy_migration/types.rs	142	49	20	211
-src/lib.rs	168	179	16	363
+src/lib.rs	158	176	16	350
 src/maintenance/mod.rs	47	53	8	108
 src/maintenance/postgres.rs	473	93	36	602
 src/maintenance/service.rs	35	69	12	116
@@ -451,7 +450,7 @@ src/pipeline/scrub/walker.rs	326	61	29	416
 src/pipeline/scrub/xlm_r_loader.rs	179	46	25	250
 src/pipeline/types.rs	70	53	16	139
 src/pipeline/wire_envelope.rs	236	168	20	424
-src/prelude.rs	49	85	16	150
+src/prelude.rs	47	82	15	144
 src/present/audience.rs	350	125	22	497
 src/present/blind.rs	58	21	8	87
 src/present/blob.rs	86	32	7	125
@@ -470,7 +469,6 @@ src/present/selectors.rs	100	25	7	132
 src/present/standing.rs	340	73	19	432
 src/present/tables.rs	280	51	27	358
 src/present/window.rs	90	26	8	124
-src/queue.rs	283	184	32	499
 src/read/mod.rs	1	16	1	18
 src/registry_key_escrows/mod.rs	50	56	10	116
 src/registry_key_escrows/postgres.rs	303	13	15	331
@@ -497,25 +495,19 @@ src/scope/caller.rs	97	89	11	197
 src/scope/mod.rs	58	112	12	182
 src/scope/sql.rs	485	182	32	699
 src/scrub/mod.rs	268	172	29	469
-src/secrets/client.rs	796	184	58	1038
 src/secrets/crypto.rs	181	58	24	263
 src/secrets/hardware.rs	333	187	33	553
 src/secrets/key_cache.rs	23	32	7	62
-src/secrets/mod.rs	104	99	25	228
+src/secrets/mod.rs	98	99	22	219
 src/secrets/postgres.rs	1700	292	113	2105
 src/secrets/service.rs	193	198	33	424
 src/secrets/sqlite.rs	2189	278	147	2614
 src/secrets/types.rs	234	199	38	471
-src/secrets/wire.rs	224	193	45	462
 src/sequence/mod.rs	65	60	13	138
 src/sequence/postgres.rs	276	19	20	315
 src/sequence/service.rs	14	17	4	35
 src/sequence/sqlite.rs	180	40	20	240
 src/sequence/types.rs	1	9	1	11
-src/server/edition2.rs	423	161	38	622
-src/server/mod.rs	144	115	17	276
-src/server/pipeline.rs	147	144	21	312
-src/server/secrets.rs	833	209	40	1082
 src/service_token_revocation/mod.rs	59	63	10	132
 src/service_token_revocation/postgres.rs	278	20	27	325
 src/service_token_revocation/service.rs	16	19	5	40
@@ -532,7 +524,7 @@ src/store/edition_upgrade.rs	1086	142	52	1280
 src/store/edition_upgrade_invariants.rs	791	79	39	909
 src/store/foreign_runtime_1231_invariants.rs	447	76	24	547
 src/store/fountain_read.rs	76	13	5	94
-src/store/host_seams_gate.rs	539	62	17	618
+src/store/host_seams_gate.rs	535	61	17	613
 src/store/link_not_held_invariants.rs	123	31	11	165
 src/store/manifest_blobs.rs	33	3	3	39
 src/store/migration_immutability.rs	270	61	17	348
@@ -541,7 +533,7 @@ src/store/migration_timing.rs	100	83	9	192
 src/store/mod.rs	155	181	19	355
 src/store/parity.rs	2281	1158	63	3502
 src/store/pool_checkout_gate.rs	195	42	9	246
-src/store/postgres.rs	21819	3290	987	26096
+src/store/postgres.rs	21749	3270	985	26004
 src/store/postgres_runtime_connect.rs	279	97	25	401
 src/store/record_locks.rs	24	19	5	48
 src/store/restatement_key_gate.rs	186	47	11	244
@@ -598,5 +590,5 @@ src/witness/admit.rs	222	91	25	338
 src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
-BACKENDS	42977	6203	1835	51015
-TOTAL	288396	121133	20556	430085
+BACKENDS	42907	6183	1833	50923
+TOTAL	285238	119866	20278	425382

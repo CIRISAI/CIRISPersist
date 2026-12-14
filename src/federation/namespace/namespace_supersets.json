@@ -14507,7 +14507,7 @@
     "decimal_id": "5.3.4",
     "claim_id": "CLM-bundle-seeds-transit-pairs",
     "repo": "CIRISPersist",
-    "path#symbol": "src/server/edition2.rs#trust_root_statements",
+    "path#symbol": "src/federation/edition2/genesis.rs#genesis_statements",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },

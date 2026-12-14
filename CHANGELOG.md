@@ -39,6 +39,19 @@ a clean break, no aliases.
 
 ### Removed
 
+- **The `server`, `secrets-server`, `secrets-client`, `tls` and `queue`
+  features, with their modules and dependencies.** Deleted: `src/server` (the
+  axum router, `TrustRootStatements`, `trust_root_router`,
+  `TRUST_ROOT_STATEMENTS_PATH`), `secrets::client` (`FederatedSecretsClient`),
+  `secrets::wire`, `queue` (`spawn_persister`, `IngestHandle`,
+  `PersisterHandle`, `QueueError`, `DEFAULT_QUEUE_DEPTH`) and `journal`
+  (`Journal`, `JournalError`, the redb file journal). The Postgres pool connects
+  without TLS (`NoTls`); a remote database needs a host-side tunnel. Dependencies
+  dropped: `axum`, `tower`, `http-body-util`, `reqwest`, `url`,
+  `tokio-postgres-rustls`, `rustls`, `rustls-native-certs`, `redb`. `_pyffi`
+  no longer implies `queue`. `tests/trust_root_route.rs`, `benches/queue.rs` and
+  the queue scenario of `tests/qa_harness.rs` go with them.
+
 - **Public items with no caller in Persist or any host, deleted** (namespace,
   replication, genesis, store, pipeline, ingest, scope, cache and detection
   modules): `ABSENCE_CLAIM_STATUSES`, `absence_falsifier`,
@@ -154,14 +167,16 @@ a clean break, no aliases.
 
 ### Changed (breaking)
 
-- **The edition-2 trust-root body moves to `GET /v1/trust-root/statements`**
-  (`{"statements": ["<lowercase hex>", ...]}`, the same `TrustRootStatements`
-  body and handler). `/v1/trust-root/bundle` and its alias `/v1/steward-key`
-  are not served by Persist (404): old Verify clients (20.x-23.x) parse the v4
-  body at those paths and must never be answered with edition 2. The constant
-  `TRUST_ROOT_BUNDLE_PATH` is renamed `TRUST_ROOT_STATEMENTS_PATH`;
-  `STEWARD_KEY_ALIAS_PATH` is deleted; `server::trust_root_router` mounts the
-  one route. The release pre-flight (`scripts/preflight_trust_root.py`,
+- **The edition-2 trust-root body is served at `GET /v1/trust-root/statements`
+  by the host, not by Persist.** The body is
+  `{"statements": ["<lowercase hex>", ...]}`, built by
+  `Engine.trust_root_statements_response_json` from
+  `federation::edition2::genesis::genesis_statements`. Persist serves no HTTP
+  route (the `server` feature and `trust_root_router` are deleted, see
+  Removed); Server mounts the route. `/v1/trust-root/bundle` and its alias
+  `/v1/steward-key` must stay unserved (404): old Verify clients (20.x-23.x)
+  parse the v4 body at those paths and must never be answered with edition 2.
+  The release pre-flight (`scripts/preflight_trust_root.py`,
   `build_manifest.sh preflight`) reads the new path: a 404 there is "not yet
   served" (until Server 0.7.0) and passes with a notice; 409 and other
   statuses refuse.
@@ -172,8 +187,8 @@ a clean break, no aliases.
 ### Changed
 
 - **The release pre-flight (`scripts/preflight_trust_root.py`) accepts the
-  edition-2 trust-root body** `{"statements":[hex, ...]}` that Persist itself
-  serves at `/v1/trust-root/bundle`. The gate stays a gate: it refuses an empty
+  edition-2 trust-root body** `{"statements":[hex, ...]}` that the host
+  serves at `/v1/trust-root/statements`. The gate stays a gate: it refuses an empty
   list, a non-list, and any statement that is not non-empty lowercase hex of
   even length. It checks structure only (the statements are CBOR; Persist's
   `put_genesis_bundle` verifies them). The v3 `bundle` and `stewards` shapes

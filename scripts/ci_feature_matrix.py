@@ -68,7 +68,7 @@ NEXTEST_TOML = REPO / ".config" / "nextest.toml"
 #: Carried by every test leg: both backends + the HTTP surface + the FFI. The
 #: substrate axes below are `cfg`-independent of each other, so one leg per
 #: axis parallelizes instead of summing (see ci.yml's matrix comment).
-BASE = ("postgres", "server", "pyo3", "sqlite")
+BASE = ("postgres", "pyo3", "sqlite")
 
 #: One leg per substrate axis, each = BASE + itself. These exist for
 #: wall-clock, not for coverage — `rest` would cover them too.
@@ -114,22 +114,19 @@ NOT_TESTED: dict[str, str] = {
     "extension-module": "tells PyO3 not to link libpython — correct for the cdylib wheel, but it strips libpython from the test binary too, which then fails to link with `undefined symbol: _Py_DecRef`. See the Cargo.toml note. Compile-covered by clippy (metadata-only, never links).",
     "test-panic": "its entire surface is one `#[pyfunction]` (`_test_inject_panic`) reachable only from Python. It IS exercised — by the pytest catch_panic regression the `core` leg runs after `maturin develop --features test-panic,pyo3` — just not by a Rust leg, which would compile it and call it zero times.",
     "scrub-ner": "+500MB of Candle/Tokenizers/HF-Hub codegen, AND it turns an existing test into a network call: `ner::tests::stub_returns_not_configured_without_setup` reaches `is_configured()`, which under this feature is `BACKEND.get_or_init(init)` — a lazy XLM-R/DistilBERT load from `CIRISLENS_NER_MODEL_DIR` or, failing that, HF Hub. Compile-covered by the `--all-features` clippy pass, which is check-only and pays none of the codegen.",
-    "scrub-ort": "pulls `scrub-ner`, so it inherits that reason; additionally `ort` is built `load-dynamic`, so the ORT arm (reached when `CIRISLENS_NER_BACKBONE=ort`) wants a host libonnxruntime the runners do not carry.",
-    "default-pipeline-ml": "a bundle whose only content is `scrub-ner` + `extract`; held out for the same reason as `scrub-ner`.",
     "_pyffi": "internal shared gate, not meant to be enabled directly (it would give a PyEngine with no backend). Every leg gets it transitively via `pyo3`.",
 }
 
 
 #: v54.0.0 (CIRISPersist#1030) — features a consumer enables ON THEIR OWN,
 #: each with the sibling feature its code cannot compile without. The
-#: #1025 powerset found both failing alone: `tls` is the Postgres pool's
-#: transport and built `tokio-postgres-rustls` against an unconfigured
-#: `tokio-postgres`; `pyo3-sqlite` (the mobile, postgres-free Python surface)
+#: #1025 powerset found both failing alone (`tls`, since removed, and
+#: `pyo3-sqlite`); the second
+#: (the mobile, postgres-free Python surface)
 #: had no backend at all. Each now IMPLIES its prerequisite in Cargo.toml.
 #: `check` fails if an implication is dropped, and ci.yml's lint job compiles
 #: each one alone (`ci_feature_matrix.py alone`).
 ALONE_COMPILE: dict[str, str] = {
-    "tls": "postgres",
     "pyo3-sqlite": "sqlite",
 }
 
@@ -188,7 +185,14 @@ def legs() -> dict[str, list[str]]:
         | set(NOT_TESTED)
         | {f for _host, fs in RIDERS.values() for f in fs}
     )
-    plan["rest"] = [*BASE, *(f for f in declared_features() if f not in spoken)]
+    # `secrets` rides `rest` too: the `secrets_crypto` bench needs it, and the
+    # `secrets-server` / `secrets-client` features that used to carry it into
+    # `rest` are gone.
+    plan["rest"] = [
+        *BASE,
+        "secrets",
+        *(f for f in declared_features() if f not in spoken),
+    ]
     return plan
 
 

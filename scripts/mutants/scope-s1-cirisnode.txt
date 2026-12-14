@@ -25,7 +25,7 @@
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
 tests: test(/i1166|i1167|i1168|i1169|i1170|i1171|i1172|i84|i772|i786|i787|i789|i796|i798|legal_basis|the_basis_table|extract_takedown_notice_payload/)
-features: postgres,sqlite,server,cirisnode
+features: postgres,sqlite,cirisnode
 
 src/cirisnode/rows.rs
 src/cirisnode/takedown_handler.rs

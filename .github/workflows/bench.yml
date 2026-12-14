@@ -189,7 +189,7 @@ jobs:
           # included — is one cargo fingerprint and therefore one release
           # build. Running calibration on default features while the rest ran
           # on five other sets made it a seventh distinct build.
-          BENCH_FEATURES="postgres,sqlite,secrets,cirislens_sequence,cirislens_occurrence,queue"
+          BENCH_FEATURES="postgres,sqlite,secrets,cirislens_sequence,cirislens_occurrence"
           echo "::group::build all benches once (features: ${BENCH_FEATURES})"
           cargo bench --features "$BENCH_FEATURES" --no-run
           echo "::endgroup::"
@@ -299,7 +299,6 @@ jobs:
           run_bench canonicalize
           run_bench sign
           run_bench dedup_key
-          run_bench queue
           run_bench sequence_contention
           run_bench engine_cold_start
           run_bench read_engine_analytics
