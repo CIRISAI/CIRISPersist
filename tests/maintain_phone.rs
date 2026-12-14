@@ -1,0 +1,94 @@
+//! v62.12.0 -- the phone fixes, task 1 and 2.
+//!
+//! maintain(): PRAGMA optimize every call; a full VACUUM only past 25%
+//! freelist or when forced. Postgres keeps its always-VACUUM ANALYZE and the
+//! report says so. Android defaults: 64 MiB mmap, 4 readers.
+#![cfg(feature = "sqlite")]
+
+#[cfg(all(feature = "postgres", feature = "test-anchor"))]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
+use ciris_persist::maintenance::sqlite::SqliteMaintenanceBackend;
+use ciris_persist::maintenance::MaintenanceService;
+use ciris_persist::store::sqlite_conn_model::{
+    mmap_bytes_for, readers_for, resolve_tuning, ANDROID_MMAP_BYTES, ANDROID_READERS,
+};
+use parking_lot::Mutex;
+use std::sync::Arc;
+
+fn freelist(conn: &Mutex<rusqlite::Connection>) -> i64 {
+    conn.lock()
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_maintain_vacuums_only_past_the_threshold_or_forced() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = rusqlite::Connection::open(dir.path().join("m.db")).unwrap();
+    conn.execute_batch("CREATE TABLE junk (id INTEGER PRIMARY KEY, b BLOB);")
+        .unwrap();
+    let conn = Arc::new(Mutex::new(conn));
+    let svc = SqliteMaintenanceBackend::new(conn.clone());
+
+    let fresh = svc.maintain_with(false).await.unwrap();
+    assert!(fresh.vacuum.optimized, "optimize runs on every call");
+    assert!(!fresh.vacuum.vacuumed, "a fresh db must not VACUUM");
+
+    {
+        let g = conn.lock();
+        for _ in 0..200 {
+            g.execute("INSERT INTO junk (b) VALUES (zeroblob(4096))", [])
+                .unwrap();
+        }
+        g.execute("DELETE FROM junk", []).unwrap();
+    }
+    assert!(freelist(&conn) > 100, "setup leaves a large freelist");
+    let over = svc.maintain_with(false).await.unwrap();
+    assert!(
+        over.vacuum.optimized && over.vacuum.vacuumed,
+        "past 25% VACUUMs"
+    );
+    assert_eq!(freelist(&conn), 0, "the VACUUM reclaimed the freelist");
+
+    let forced = svc.maintain_with(true).await.unwrap();
+    assert!(forced.vacuum.vacuumed, "forced always VACUUMs");
+    let gated = svc.maintain().await.unwrap();
+    assert!(
+        !gated.vacuum.vacuumed,
+        "the trait maintain() is the gated one"
+    );
+}
+
+#[test]
+fn android_defaults_are_small_and_env_still_wins() {
+    assert_eq!(ANDROID_MMAP_BYTES, 64 << 20);
+    assert_eq!(ANDROID_READERS, 4);
+    assert_eq!(mmap_bytes_for(None, true), 64 << 20);
+    assert_eq!(mmap_bytes_for(None, false), 1 << 30);
+    assert_eq!(mmap_bytes_for(Some(100 << 20), true), 25 << 20);
+    assert_eq!(readers_for(8, true), 4);
+    assert_eq!(readers_for(8, false), 8);
+    assert_eq!(readers_for(1, false), 2);
+    assert_eq!(resolve_tuning(Some("0"), None, None).unwrap().mmap_bytes, 0);
+}
+
+#[cfg(all(feature = "postgres", feature = "test-anchor"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_maintain_is_unchanged_and_says_so() {
+    use ciris_persist::maintenance::postgres::PostgresMaintenanceBackend;
+    use ciris_persist::store::Backend;
+    use ciris_persist::store::PostgresBackend;
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let backend = PostgresBackend::connect(&dsn).await.unwrap();
+    backend.run_migrations().await.unwrap();
+    let svc = PostgresMaintenanceBackend::new(Arc::new(backend));
+    let r = svc.maintain().await.unwrap();
+    assert!(r.vacuum.vacuumed, "postgres still runs VACUUM ANALYZE");
+    assert!(!r.vacuum.optimized, "postgres has no PRAGMA optimize");
+    fresh_pg::drop_pg(&base, &name).await;
+}

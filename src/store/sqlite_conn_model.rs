@@ -77,10 +77,43 @@ pub struct SqliteTuning {
 /// container is charged for either way; the quarter keeps a small container
 /// (canonical-1 runs in 2 GiB: 512 MiB) from holding most of its limit in
 /// mapped pages it has to reclaim from.
+///
+/// v62.12.0: under `target_os = "android"` the ceiling is
+/// [`ANDROID_MMAP_BYTES`] instead (see there).
 pub fn default_mmap_bytes(limit: Option<u64>) -> u64 {
+    mmap_bytes_for(limit, cfg!(target_os = "android"))
+}
+
+/// The Android mmap default: 64 MiB. A Samsung SM-G998U measured 9 maps
+/// holding 797 MB resident for a 317 MB database file under the 1 GiB
+/// default; mapped pages are charged to the app and the phone reclaims
+/// them under pressure. [`MMAP_BYTES_ENV`] still wins.
+pub const ANDROID_MMAP_BYTES: u64 = 64 << 20;
+
+/// The Android reader-pool default: 4 (the same phone, 797 MB resident,
+/// came partly from one mapping per reader). [`READERS_ENV`] still wins.
+pub const ANDROID_READERS: usize = 4;
+
+/// [`default_mmap_bytes`] with the platform made a parameter, so the
+/// Android rule is witnessed on every host.
+pub fn mmap_bytes_for(limit: Option<u64>, android: bool) -> u64 {
+    let ceiling = if android {
+        ANDROID_MMAP_BYTES
+    } else {
+        DEFAULT_MMAP_BYTES
+    };
     match limit {
-        Some(l) => DEFAULT_MMAP_BYTES.min(l / 4),
-        None => DEFAULT_MMAP_BYTES,
+        Some(l) => ceiling.min(l / 4),
+        None => ceiling,
+    }
+}
+
+/// [`default_reader_count`] without the env var, platform as a parameter.
+pub fn readers_for(parallelism: usize, android: bool) -> usize {
+    if android {
+        ANDROID_READERS
+    } else {
+        parallelism.clamp(2, 8)
     }
 }
 
@@ -166,7 +199,8 @@ pub fn apply_tuning(conn: &Connection, t: &SqliteTuning) -> Result<(), rusqlite:
     ))
 }
 
-/// FSD §3.2 — `available_parallelism().clamp(2, 8)`, or [`READERS_ENV`].
+/// FSD §3.2 — `available_parallelism().clamp(2, 8)`, or [`READERS_ENV`];
+/// v62.12.0: [`ANDROID_READERS`] under `target_os = "android"`.
 pub fn default_reader_count() -> usize {
     if let Some(n) = std::env::var(READERS_ENV)
         .ok()
@@ -174,10 +208,12 @@ pub fn default_reader_count() -> usize {
     {
         return n;
     }
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(2)
-        .clamp(2, 8)
+    readers_for(
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2),
+        cfg!(target_os = "android"),
+    )
 }
 
 /// `N` read-only connections to one SQLite file, handed out one at a time.
@@ -2361,6 +2397,22 @@ mod witnesses {
                 );
             }
         }
+    }
+
+    /// v62.12.0 — the Android defaults (64 MiB mmap, 4 readers), witnessed
+    /// on every host through the platform parameter.
+    #[test]
+    fn android_defaults_are_small_and_the_rest_unchanged() {
+        assert_eq!(super::mmap_bytes_for(None, true), 64 << 20);
+        assert_eq!(super::mmap_bytes_for(None, false), 1 << 30);
+        // a tighter limit still wins on Android
+        assert_eq!(super::mmap_bytes_for(Some(100 << 20), true), 25 << 20);
+        assert_eq!(super::readers_for(8, true), 4);
+        assert_eq!(super::readers_for(8, false), 8);
+        assert_eq!(super::readers_for(1, false), 2);
+        // an explicit env value still beats the platform default
+        let t = super::resolve_tuning(Some("0"), None, None).unwrap();
+        assert_eq!(t.mmap_bytes, 0);
     }
 
     /// FSD §3.2 — the default is `available_parallelism().clamp(2, 8)` unless
