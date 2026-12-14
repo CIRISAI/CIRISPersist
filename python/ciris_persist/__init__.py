@@ -40,7 +40,6 @@ from .ciris_persist import (
     Permanent,
     PersistError,
     PoolExhausted,
-    ReconsiderDosGuard,
     SUPPORTED_SCHEMA_VERSIONS,
     ScoringFactorStream,
     Transient,
@@ -91,13 +90,12 @@ __all__ = [
     "engine_teardown_wait",
     "engine_teardowns_in_flight",
     # CIRISPersist#595 — the rest of what the `#[pymodule]` actually
-    # registers. `ReconsiderDosGuard` and `ScoringFactorStream` are
+    # registers. `ScoringFactorStream` is
     # `m.add_class`ed and the three cross-harness functions are
     # `m.add_function`ed, but none reached this package, so every consumer
     # had to write `from ciris_persist.ciris_persist import ...` — the same
     # private-path-becomes-contract failure #581 fixed for the teardown
     # surface, still open for these six.
-    "ReconsiderDosGuard",
     "ScoringFactorStream",
     "namespace_manifest_version",
     "transform_algebra_hash",

@@ -1563,9 +1563,6 @@ class Engine:
         are purged after a retention window passes.
         """
 
-    def verify_locale_inclusion_json(self, leaf_json: str, proof_json: str, expected_root_hex: str) -> str:
-        """(derived) testimonial — v3.8.0 — verify a LocaleInclusionProof against the expected per-target Merkle root. Returns JSON {"valid": true, ...} on success; raises with the s..."""
-
 
     # ==============================================================
     # ONTOLOGICAL  (descriptive)
@@ -3643,12 +3640,6 @@ class Engine:
         "identity", "kind", "recorded_at_ms"}]``.
         """
 
-    def locale_leaf_hash_hex(self, leaf_json: str) -> str:
-        """(derived) pragmatic — v3.8.0 — compute the per-locale leaf hash for a LocaleLeaf JSON envelope. Returns the 32-byte SHA-256 as hex."""
-
-    def locale_merkle_root_hex(self, leaves_json: str) -> str:
-        """(derived) pragmatic — v3.8.0 — compute the RFC 6962-style Merkle root over a list of LocaleLeaf JSON envelopes. Returns root as hex."""
-
     def remove_dial_hints(self, node: str) -> bool:
         """v62.0.0 (RL-fix2) — remove a contact's dial hint (call it when the
         contact is removed). ``False`` when none was held.
@@ -3701,43 +3692,6 @@ class ScoringFactorStream:
 
     def summary(self) -> str:
         """(derived) epistemic — The terminal StreamSummary JSON (emitted/skipped/aborted/ cache_hit/evaluated_at_unix_ms). Read after the loop completes."""
-
-
-class ReconsiderDosGuard:
-
-    # ==============================================================
-    # STRUCTURAL  (BINDING)
-    # Varying one of these breaks the process, the handle, or dispatch — the machine stops working.
-    # ==============================================================
-
-    def __init__(self) -> None:
-        """Construct a guard with the CIRISVerify defaults: 10 concurrent
-        reconsiderations per moderation event, 30 filings per actor per 7 days,
-        harassment-cluster threshold 2.0 distinct events per
-        ``(requester, target)`` pair in the window.
-
-        State lives in THIS object, in process memory. Two guards do not share
-        budgets, so constructing a fresh one per request silently disables
-        every limit — hold one for the process.
-        """
-
-    def __repr__(self) -> str:
-        """A constant ``"ReconsiderDosGuard()"``. Deliberately reports NOTHING
-        about the guard's state: it never takes the lock, so it cannot deadlock
-        when called from inside a panic, and it cannot leak filing contents.
-        Do not parse it for occupancy — there is none to read."""
-
-
-    # ==============================================================
-    # DEONTIC  (BINDING)
-    # Varying one of these changes what the mesh permits — a wrong entry here is a security finding.
-    # ==============================================================
-
-    def admit_filing(self, event_id: str, requester_id: str, target_id: str, now_ms: int) -> str:
-        """(derived) deontic — Run the composed admit-time check (harassment cluster → actor budget → per-event rate limit)."""
-
-    def record_outcome(self, event_id: str, requester_id: str, outcome: str) -> None:
-        """(derived) deontic — Record the outcome of a previously-admitted filing."""
 
 
 # ====================================================================

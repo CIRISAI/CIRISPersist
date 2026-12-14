@@ -436,8 +436,6 @@ Engine	local_pqc_key_id	ontological
 Engine	local_pqc_public_key_b64	ontological	
 Engine	local_public_key_b64	ontological	
 Engine	seal_trace_statement	ontological	
-Engine	locale_leaf_hash_hex	pragmatic	
-Engine	locale_merkle_root_hex	pragmatic	
 Engine	lock_get	procedural	
 Engine	lock_release	procedural	
 Engine	lock_try_acquire	procedural	
@@ -602,7 +600,6 @@ Engine	verify_coord_check_observed_region	deontic
 Engine	verify_coord_compare_for_merge	axiotic	
 Engine	verify_coord_constants_json	nomological	
 Engine	verify_corpus_want_v1	deontic	
-Engine	verify_locale_inclusion_json	testimonial	log_commitment
 Engine	verify_skill_import_manifest_b64	deontic	
 Engine	verify_storage_budget_v1	deontic	
 Engine	verify_trace	epistemic	
@@ -633,10 +630,6 @@ MODULE	panic_count	structural
 MODULE	reset_engine	structural	
 MODULE	set_caller_scope	empirical	
 MODULE	transform_algebra_hash	axiomatic	
-ReconsiderDosGuard	__init__	structural	
-ReconsiderDosGuard	__repr__	structural	
-ReconsiderDosGuard	admit_filing	deontic	
-ReconsiderDosGuard	record_outcome	deontic	
 ScoringFactorStream	__aiter__	structural	
 ScoringFactorStream	__anext__	structural	
 ScoringFactorStream	__iter__	structural	

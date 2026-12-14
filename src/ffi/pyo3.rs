@@ -23691,36 +23691,6 @@ impl PyEngine {
         )
     }
 
-    // ── locale_merkle (RFC 6962-shape, CIRISVerify v4.7.0) ──
-
-    /// v3.8.0 — compute the per-locale leaf hash for a `LocaleLeaf`
-    /// JSON envelope. Returns the 32-byte SHA-256 as hex.
-    fn locale_leaf_hash_hex(&self, leaf_json: &str) -> PyResult<String> {
-        crate::ffi::wheel_locale_merkle::locale_leaf_hash_hex(leaf_json)
-    }
-
-    /// v3.8.0 — verify a `LocaleInclusionProof` against the expected
-    /// per-target Merkle root. Returns JSON `{"valid": true, ...}` on
-    /// success; raises with the structured reason on failure.
-    fn verify_locale_inclusion_json(
-        &self,
-        leaf_json: &str,
-        proof_json: &str,
-        expected_root_hex: &str,
-    ) -> PyResult<String> {
-        crate::ffi::wheel_locale_merkle::verify_locale_inclusion_json(
-            leaf_json,
-            proof_json,
-            expected_root_hex,
-        )
-    }
-
-    /// v3.8.0 — compute the RFC 6962-style Merkle root over a list
-    /// of `LocaleLeaf` JSON envelopes. Returns root as hex.
-    fn locale_merkle_root_hex(&self, leaves_json: &str) -> PyResult<String> {
-        crate::ffi::wheel_locale_merkle::locale_merkle_root_hex(leaves_json)
-    }
-
     // ── skill_import (consumer-side manifest verification) ──
 
     /// v3.8.0 — verify a `SkillImportManifest`; v62.0.0 (BH-fix2) — it
@@ -27534,11 +27504,6 @@ async fn boot_audit_self_verify(backend: &BackendDispatch) -> Result<BootAuditSu
 pub fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyEngine>()?;
     m.add_class::<ScoringFactorStream>()?;
-    // v3.8.0 (CIRISPersist#151) — register the stateful
-    // ReconsiderDosGuard wrapper (CIRISVerify v4.7.0 #50 F-AV-RECONSIDER-DOS).
-    // Stateless wheel surfaces (key_grant, hybrid_kex, locale_merkle,
-    // skill_import) are exposed as PyEngine methods further down.
-    m.add_class::<crate::ffi::wheel_reconsider_dos::PyReconsiderDosGuard>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add(
         "SUPPORTED_SCHEMA_VERSIONS",

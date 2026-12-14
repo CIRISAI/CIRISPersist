@@ -22,8 +22,8 @@
 # CC asked for this file because 53 testimonial rows living only in a gated TSV
 # is itself a testimonial-class state: the class should not exemplify its own wrong.
 #
-# Counts at this revision: empirical=174 deontic=98 procedural=40 structural=37 testimonial=36 ontological=28 epistemic=24 axiotic=20 nomological=18 pragmatic=8 axiomatic=2
-# Counts at this revision: empirical=174 deontic=98 procedural=40 structural=37 testimonial=36 ontological=28 epistemic=24 axiotic=20 nomological=18 pragmatic=8 axiomatic=2
+# Counts at this revision: empirical=174 deontic=96 procedural=40 structural=35 testimonial=35 ontological=28 epistemic=24 axiotic=20 nomological=18 pragmatic=6 axiomatic=2
+# Counts at this revision: empirical=174 deontic=96 procedural=40 structural=35 testimonial=35 ontological=28 epistemic=24 axiotic=20 nomological=18 pragmatic=6 axiomatic=2
 #
 class	binding	class_count	owner	symbol	frame
 axiomatic	binding	2	MODULE	namespace_manifest_version	
@@ -48,104 +48,102 @@ axiotic	descriptive	20	Engine	list_scores
 axiotic	descriptive	20	Engine	put_aggregated_tier	
 axiotic	descriptive	20	Engine	resolve_scores	
 axiotic	descriptive	20	Engine	verify_coord_compare_for_merge	
-deontic	binding	98	Engine	abandon_stream_json	
-deontic	binding	98	Engine	accord_threshold	
-deontic	binding	98	Engine	add_peer_record_json	
-deontic	binding	98	Engine	apply_replicated_accord_evidence	
-deontic	binding	98	Engine	apply_replicated_attestation	
-deontic	binding	98	Engine	apply_replicated_key_record	
-deontic	binding	98	Engine	apply_replicated_statement	
-deontic	binding	98	Engine	apply_replicated_statement_at_feed	
-deontic	binding	98	Engine	blackhole_prune_expired_iso	
-deontic	binding	98	Engine	blackhole_record_hit	
-deontic	binding	98	Engine	blackhole_remove	
-deontic	binding	98	Engine	blackhole_upsert	
-deontic	binding	98	Engine	build_corpus_want_v1	
-deontic	binding	98	Engine	build_storage_budget_v1	
-deontic	binding	98	Engine	bundles_in_force_json	
-deontic	binding	98	Engine	cirisnode_cast_vote	
-deontic	binding	98	Engine	cirisnode_put_moderation_event	
-deontic	binding	98	Engine	cirisnode_put_reconsideration_attestation	
-deontic	binding	98	Engine	cirisnode_put_reconsideration_request	
-deontic	binding	98	Engine	cirisnode_put_slashing_attestation	
-deontic	binding	98	Engine	clear_active_halt	
-deontic	binding	98	Engine	community_dek_set_retain_past_epochs	
-deontic	binding	98	Engine	community_trust_consent_json	
-deontic	binding	98	Engine	consent_peers_by_principals	
-deontic	binding	98	Engine	corpus_want_admits	
-deontic	binding	98	Engine	deregister_federation_key	
-deontic	binding	98	Engine	emit_attestation_self	
-deontic	binding	98	Engine	enter_mesh	
-deontic	binding	98	Engine	escrow_create	
-deontic	binding	98	Engine	escrow_set_status	
-deontic	binding	98	Engine	evict_actor_json	
-deontic	binding	98	Engine	execute_self_roster_due	
-deontic	binding	98	Engine	federation_grant_trust	
-deontic	binding	98	Engine	federation_revoke_trust	
-deontic	binding	98	Engine	get_blob_for_viewer	
-deontic	binding	98	Engine	has_accord_conferred_role	
-deontic	binding	98	Engine	install_storage_budget_v1	
-deontic	binding	98	Engine	is_load_bearing_json	
-deontic	binding	98	Engine	ledger_advance_head	
-deontic	binding	98	Engine	ledger_register	
-deontic	binding	98	Engine	may_release_copy_json	
-deontic	binding	98	Engine	publish_self_occurrence	
-deontic	binding	98	Engine	put_attestation	
-deontic	binding	98	Engine	put_blob_scoped	
-deontic	binding	98	Engine	put_community_json	
-deontic	binding	98	Engine	put_edge_detection_event	
-deontic	binding	98	Engine	put_edition2_statement	
-deontic	binding	98	Engine	put_family_json	
-deontic	binding	98	Engine	put_fountain_content	
-deontic	binding	98	Engine	put_genesis_bundle	
-deontic	binding	98	Engine	put_identity_occurrence_json	
-deontic	binding	98	Engine	put_public_key	
-deontic	binding	98	Engine	put_revocation	
-deontic	binding	98	Engine	put_scope_blob	
-deontic	binding	98	Engine	reachable_under_scope	
-deontic	binding	98	Engine	rebind_held_for_json	
-deontic	binding	98	Engine	register_federation_key	
-deontic	binding	98	Engine	register_public_key	
-deontic	binding	98	Engine	rekey_family_member_add_json	
-deontic	binding	98	Engine	rekey_self_occurrence_add_json	
-deontic	binding	98	Engine	rematerialize_role_withdrawals	
-deontic	binding	98	Engine	remove_peer_record	
-deontic	binding	98	Engine	resolve_scoped_consent_by_principals	
-deontic	binding	98	Engine	seat_community_member_json	
-deontic	binding	98	Engine	secrets_decapsulate	
-deontic	binding	98	Engine	secrets_decrypt	
-deontic	binding	98	Engine	secrets_forget_secret	
-deontic	binding	98	Engine	secrets_migrate_to_hardware_key	
-deontic	binding	98	Engine	secrets_process_incoming_text	
-deontic	binding	98	Engine	secrets_recall_secret	
-deontic	binding	98	Engine	secrets_reencrypt_all	
-deontic	binding	98	Engine	secrets_retrieve_secret	
-deontic	binding	98	Engine	secrets_rotate_master_key	
-deontic	binding	98	Engine	secrets_store_detected_secret	
-deontic	binding	98	Engine	secrets_store_secret	
-deontic	binding	98	Engine	secrets_update_filter_config	
-deontic	binding	98	Engine	self_roster_standing	
-deontic	binding	98	Engine	service_token_revocation_check	
-deontic	binding	98	Engine	service_token_revocation_record	
-deontic	binding	98	Engine	set_active_halt	
-deontic	binding	98	Engine	set_retention	
-deontic	binding	98	Engine	set_trust_threshold	
-deontic	binding	98	Engine	sign_stream_sth_json	
-deontic	binding	98	Engine	storage_budget_supersedes	
-deontic	binding	98	Engine	unwrap_dek_v2_b64	
-deontic	binding	98	Engine	update_peer_policy	
-deontic	binding	98	Engine	update_peer_trust	
-deontic	binding	98	Engine	verify_coord_check_observed_region	
-deontic	binding	98	Engine	verify_corpus_want_v1	
-deontic	binding	98	Engine	verify_skill_import_manifest_b64	
-deontic	binding	98	Engine	verify_storage_budget_v1	
-deontic	binding	98	Engine	wa_cert_set_active	
-deontic	binding	98	Engine	wa_cert_upsert	
-deontic	binding	98	Engine	widen_audience	
-deontic	binding	98	Engine	wrap_dek_for_recipient_v2_b64	
-deontic	binding	98	MODULE	accord_threshold_for	
-deontic	binding	98	ReconsiderDosGuard	admit_filing	
-deontic	binding	98	ReconsiderDosGuard	record_outcome	
+deontic	binding	96	Engine	abandon_stream_json	
+deontic	binding	96	Engine	accord_threshold	
+deontic	binding	96	Engine	add_peer_record_json	
+deontic	binding	96	Engine	apply_replicated_accord_evidence	
+deontic	binding	96	Engine	apply_replicated_attestation	
+deontic	binding	96	Engine	apply_replicated_key_record	
+deontic	binding	96	Engine	apply_replicated_statement	
+deontic	binding	96	Engine	apply_replicated_statement_at_feed	
+deontic	binding	96	Engine	blackhole_prune_expired_iso	
+deontic	binding	96	Engine	blackhole_record_hit	
+deontic	binding	96	Engine	blackhole_remove	
+deontic	binding	96	Engine	blackhole_upsert	
+deontic	binding	96	Engine	build_corpus_want_v1	
+deontic	binding	96	Engine	build_storage_budget_v1	
+deontic	binding	96	Engine	bundles_in_force_json	
+deontic	binding	96	Engine	cirisnode_cast_vote	
+deontic	binding	96	Engine	cirisnode_put_moderation_event	
+deontic	binding	96	Engine	cirisnode_put_reconsideration_attestation	
+deontic	binding	96	Engine	cirisnode_put_reconsideration_request	
+deontic	binding	96	Engine	cirisnode_put_slashing_attestation	
+deontic	binding	96	Engine	clear_active_halt	
+deontic	binding	96	Engine	community_dek_set_retain_past_epochs	
+deontic	binding	96	Engine	community_trust_consent_json	
+deontic	binding	96	Engine	consent_peers_by_principals	
+deontic	binding	96	Engine	corpus_want_admits	
+deontic	binding	96	Engine	deregister_federation_key	
+deontic	binding	96	Engine	emit_attestation_self	
+deontic	binding	96	Engine	enter_mesh	
+deontic	binding	96	Engine	escrow_create	
+deontic	binding	96	Engine	escrow_set_status	
+deontic	binding	96	Engine	evict_actor_json	
+deontic	binding	96	Engine	execute_self_roster_due	
+deontic	binding	96	Engine	federation_grant_trust	
+deontic	binding	96	Engine	federation_revoke_trust	
+deontic	binding	96	Engine	get_blob_for_viewer	
+deontic	binding	96	Engine	has_accord_conferred_role	
+deontic	binding	96	Engine	install_storage_budget_v1	
+deontic	binding	96	Engine	is_load_bearing_json	
+deontic	binding	96	Engine	ledger_advance_head	
+deontic	binding	96	Engine	ledger_register	
+deontic	binding	96	Engine	may_release_copy_json	
+deontic	binding	96	Engine	publish_self_occurrence	
+deontic	binding	96	Engine	put_attestation	
+deontic	binding	96	Engine	put_blob_scoped	
+deontic	binding	96	Engine	put_community_json	
+deontic	binding	96	Engine	put_edge_detection_event	
+deontic	binding	96	Engine	put_edition2_statement	
+deontic	binding	96	Engine	put_family_json	
+deontic	binding	96	Engine	put_fountain_content	
+deontic	binding	96	Engine	put_genesis_bundle	
+deontic	binding	96	Engine	put_identity_occurrence_json	
+deontic	binding	96	Engine	put_public_key	
+deontic	binding	96	Engine	put_revocation	
+deontic	binding	96	Engine	put_scope_blob	
+deontic	binding	96	Engine	reachable_under_scope	
+deontic	binding	96	Engine	rebind_held_for_json	
+deontic	binding	96	Engine	register_federation_key	
+deontic	binding	96	Engine	register_public_key	
+deontic	binding	96	Engine	rekey_family_member_add_json	
+deontic	binding	96	Engine	rekey_self_occurrence_add_json	
+deontic	binding	96	Engine	rematerialize_role_withdrawals	
+deontic	binding	96	Engine	remove_peer_record	
+deontic	binding	96	Engine	resolve_scoped_consent_by_principals	
+deontic	binding	96	Engine	seat_community_member_json	
+deontic	binding	96	Engine	secrets_decapsulate	
+deontic	binding	96	Engine	secrets_decrypt	
+deontic	binding	96	Engine	secrets_forget_secret	
+deontic	binding	96	Engine	secrets_migrate_to_hardware_key	
+deontic	binding	96	Engine	secrets_process_incoming_text	
+deontic	binding	96	Engine	secrets_recall_secret	
+deontic	binding	96	Engine	secrets_reencrypt_all	
+deontic	binding	96	Engine	secrets_retrieve_secret	
+deontic	binding	96	Engine	secrets_rotate_master_key	
+deontic	binding	96	Engine	secrets_store_detected_secret	
+deontic	binding	96	Engine	secrets_store_secret	
+deontic	binding	96	Engine	secrets_update_filter_config	
+deontic	binding	96	Engine	self_roster_standing	
+deontic	binding	96	Engine	service_token_revocation_check	
+deontic	binding	96	Engine	service_token_revocation_record	
+deontic	binding	96	Engine	set_active_halt	
+deontic	binding	96	Engine	set_retention	
+deontic	binding	96	Engine	set_trust_threshold	
+deontic	binding	96	Engine	sign_stream_sth_json	
+deontic	binding	96	Engine	storage_budget_supersedes	
+deontic	binding	96	Engine	unwrap_dek_v2_b64	
+deontic	binding	96	Engine	update_peer_policy	
+deontic	binding	96	Engine	update_peer_trust	
+deontic	binding	96	Engine	verify_coord_check_observed_region	
+deontic	binding	96	Engine	verify_corpus_want_v1	
+deontic	binding	96	Engine	verify_skill_import_manifest_b64	
+deontic	binding	96	Engine	verify_storage_budget_v1	
+deontic	binding	96	Engine	wa_cert_set_active	
+deontic	binding	96	Engine	wa_cert_upsert	
+deontic	binding	96	Engine	widen_audience	
+deontic	binding	96	Engine	wrap_dek_for_recipient_v2_b64	
+deontic	binding	96	MODULE	accord_threshold_for	
 empirical	descriptive	174	Engine	accord_roster_json	
 empirical	descriptive	174	Engine	active_community_members_json	
 empirical	descriptive	174	Engine	active_family_members_json	
@@ -390,14 +388,12 @@ ontological	descriptive	28	Engine	self_enc_pubkeys
 ontological	descriptive	28	Engine	self_key_id	
 ontological	descriptive	28	Engine	set_self_key_id	
 ontological	descriptive	28	Engine	sign_composite	
-pragmatic	descriptive	8	Engine	body_sha256	
-pragmatic	descriptive	8	Engine	dial_hints_for_json	
-pragmatic	descriptive	8	Engine	list_dial_hints_json	
-pragmatic	descriptive	8	Engine	locale_leaf_hash_hex	
-pragmatic	descriptive	8	Engine	locale_merkle_root_hex	
-pragmatic	descriptive	8	Engine	remove_dial_hints	
-pragmatic	descriptive	8	Engine	secrets_encrypt	
-pragmatic	descriptive	8	Engine	wholeness_witness_root_hex	
+pragmatic	descriptive	6	Engine	body_sha256	
+pragmatic	descriptive	6	Engine	dial_hints_for_json	
+pragmatic	descriptive	6	Engine	list_dial_hints_json	
+pragmatic	descriptive	6	Engine	remove_dial_hints	
+pragmatic	descriptive	6	Engine	secrets_encrypt	
+pragmatic	descriptive	6	Engine	wholeness_witness_root_hex	
 procedural	descriptive	40	Engine	accord_rescan_needed_json	
 procedural	descriptive	40	Engine	ack_accord_rescan	
 procedural	descriptive	40	Engine	audit_seal_entry	
@@ -438,76 +434,73 @@ procedural	descriptive	40	Engine	voice_draft
 procedural	descriptive	40	MODULE	dimension_rejection_is_retryable	
 procedural	descriptive	40	MODULE	earlier_form_doors_shut	
 procedural	descriptive	40	MODULE	key_grant_refusal_is_retryable	
-structural	binding	37	Engine	__init__	
-structural	binding	37	Engine	blob_storage_capsule	
-structural	binding	37	Engine	close	
-structural	binding	37	Engine	close_blocking	
-structural	binding	37	Engine	consumer_count	
-structural	binding	37	Engine	deregister_consumer	
-structural	binding	37	Engine	engine_handle	
-structural	binding	37	Engine	executor_capsule	
-structural	binding	37	Engine	federation_directory_capsule	
-structural	binding	37	Engine	is_closed	
-structural	binding	37	Engine	list_consumers	
-structural	binding	37	Engine	list_subscriptions	
-structural	binding	37	Engine	outbound_queue_capsule	
-structural	binding	37	Engine	outbound_queue_ops_capsule	
-structural	binding	37	Engine	publish_change	
-structural	binding	37	Engine	register_consumer	
-structural	binding	37	Engine	runtime_handle_capsule	
-structural	binding	37	Engine	set_perceptual_hash_matcher	
-structural	binding	37	Engine	signer_ops_capsule	
-structural	binding	37	Engine	subscribe	
-structural	binding	37	Engine	subscription_count	
-structural	binding	37	Engine	substrate_owner	
-structural	binding	37	Engine	trust_scoring_capsule	
-structural	binding	37	Engine	unsubscribe	
-structural	binding	37	MODULE	_test_inject_panic	
-structural	binding	37	MODULE	engine_teardown_wait	
-structural	binding	37	MODULE	engine_teardowns_in_flight	
-structural	binding	37	MODULE	install_panic_logger	
-structural	binding	37	MODULE	panic_count	
-structural	binding	37	MODULE	reset_engine	
-structural	binding	37	ReconsiderDosGuard	__init__	
-structural	binding	37	ReconsiderDosGuard	__repr__	
-structural	binding	37	ScoringFactorStream	__aiter__	
-structural	binding	37	ScoringFactorStream	__anext__	
-structural	binding	37	ScoringFactorStream	__iter__	
-structural	binding	37	ScoringFactorStream	__len__	
-structural	binding	37	ScoringFactorStream	__next__	
-testimonial	binding	36	Engine	audit_chain_proof	self_audit
-testimonial	binding	36	Engine	audit_list_entries	self_audit
-testimonial	binding	36	Engine	audit_next_chain_position	self_audit
-testimonial	binding	36	Engine	audit_record_entry	self_audit
-testimonial	binding	36	Engine	audit_verify_all_chains	self_audit
-testimonial	binding	36	Engine	audit_verify_chain	self_audit
-testimonial	binding	36	Engine	compare_wholeness_witnesses_json	equivocation_evidence
-testimonial	binding	36	Engine	current_sth	log_commitment
-testimonial	binding	36	Engine	delete_traces_for_agent_id_hash	erasure_effect
-testimonial	binding	36	Engine	descend_aggregated_sources	erasure_effect
-testimonial	binding	36	Engine	evict_fountain_content_hard_delete	erasure_effect
-testimonial	binding	36	Engine	hash_chain_gaps	self_audit
-testimonial	binding	36	Engine	latest_stream_sth	log_commitment
-testimonial	binding	36	Engine	ledger_list_fork_evidence	equivocation_evidence
-testimonial	binding	36	Engine	ledger_put_checkpoint	log_commitment
-testimonial	binding	36	Engine	ledger_record_fork_evidence	equivocation_evidence
-testimonial	binding	36	Engine	list_delivery_receipts_for	delivery_event
-testimonial	binding	36	Engine	list_witness_equivocations_json	equivocation_evidence
-testimonial	binding	36	Engine	lookup_signed_record_by_content_hash	upstream_attestation
-testimonial	binding	36	Engine	maintenance_archive_expired	erasure_effect
-testimonial	binding	36	Engine	maintenance_prune_audit_chain	self_audit
-testimonial	binding	36	Engine	next_sequence	self_audit
-testimonial	binding	36	Engine	peek_sequence	self_audit
-testimonial	binding	36	Engine	provenance_chain	self_audit
-testimonial	binding	36	Engine	put_delivery_receipt	delivery_event
-testimonial	binding	36	Engine	put_wholeness_witness_json	equivocation_evidence
-testimonial	binding	36	Engine	rebuild_signed_wire_index	upstream_attestation
-testimonial	binding	36	Engine	receive_and_persist	upstream_attestation
-testimonial	binding	36	Engine	run_retention	erasure_effect
-testimonial	binding	36	Engine	seal_stream	log_commitment
-testimonial	binding	36	Engine	stream_chunks_json	log_commitment
-testimonial	binding	36	Engine	stream_consistency_proof	log_commitment
-testimonial	binding	36	Engine	stream_inclusion_proof	log_commitment
-testimonial	binding	36	Engine	sweep_ttl_expired	erasure_effect
-testimonial	binding	36	Engine	tsdb_prune_summaries	erasure_effect
-testimonial	binding	36	Engine	verify_locale_inclusion_json	log_commitment
+structural	binding	35	Engine	__init__	
+structural	binding	35	Engine	blob_storage_capsule	
+structural	binding	35	Engine	close	
+structural	binding	35	Engine	close_blocking	
+structural	binding	35	Engine	consumer_count	
+structural	binding	35	Engine	deregister_consumer	
+structural	binding	35	Engine	engine_handle	
+structural	binding	35	Engine	executor_capsule	
+structural	binding	35	Engine	federation_directory_capsule	
+structural	binding	35	Engine	is_closed	
+structural	binding	35	Engine	list_consumers	
+structural	binding	35	Engine	list_subscriptions	
+structural	binding	35	Engine	outbound_queue_capsule	
+structural	binding	35	Engine	outbound_queue_ops_capsule	
+structural	binding	35	Engine	publish_change	
+structural	binding	35	Engine	register_consumer	
+structural	binding	35	Engine	runtime_handle_capsule	
+structural	binding	35	Engine	set_perceptual_hash_matcher	
+structural	binding	35	Engine	signer_ops_capsule	
+structural	binding	35	Engine	subscribe	
+structural	binding	35	Engine	subscription_count	
+structural	binding	35	Engine	substrate_owner	
+structural	binding	35	Engine	trust_scoring_capsule	
+structural	binding	35	Engine	unsubscribe	
+structural	binding	35	MODULE	_test_inject_panic	
+structural	binding	35	MODULE	engine_teardown_wait	
+structural	binding	35	MODULE	engine_teardowns_in_flight	
+structural	binding	35	MODULE	install_panic_logger	
+structural	binding	35	MODULE	panic_count	
+structural	binding	35	MODULE	reset_engine	
+structural	binding	35	ScoringFactorStream	__aiter__	
+structural	binding	35	ScoringFactorStream	__anext__	
+structural	binding	35	ScoringFactorStream	__iter__	
+structural	binding	35	ScoringFactorStream	__len__	
+structural	binding	35	ScoringFactorStream	__next__	
+testimonial	binding	35	Engine	audit_chain_proof	self_audit
+testimonial	binding	35	Engine	audit_list_entries	self_audit
+testimonial	binding	35	Engine	audit_next_chain_position	self_audit
+testimonial	binding	35	Engine	audit_record_entry	self_audit
+testimonial	binding	35	Engine	audit_verify_all_chains	self_audit
+testimonial	binding	35	Engine	audit_verify_chain	self_audit
+testimonial	binding	35	Engine	compare_wholeness_witnesses_json	equivocation_evidence
+testimonial	binding	35	Engine	current_sth	log_commitment
+testimonial	binding	35	Engine	delete_traces_for_agent_id_hash	erasure_effect
+testimonial	binding	35	Engine	descend_aggregated_sources	erasure_effect
+testimonial	binding	35	Engine	evict_fountain_content_hard_delete	erasure_effect
+testimonial	binding	35	Engine	hash_chain_gaps	self_audit
+testimonial	binding	35	Engine	latest_stream_sth	log_commitment
+testimonial	binding	35	Engine	ledger_list_fork_evidence	equivocation_evidence
+testimonial	binding	35	Engine	ledger_put_checkpoint	log_commitment
+testimonial	binding	35	Engine	ledger_record_fork_evidence	equivocation_evidence
+testimonial	binding	35	Engine	list_delivery_receipts_for	delivery_event
+testimonial	binding	35	Engine	list_witness_equivocations_json	equivocation_evidence
+testimonial	binding	35	Engine	lookup_signed_record_by_content_hash	upstream_attestation
+testimonial	binding	35	Engine	maintenance_archive_expired	erasure_effect
+testimonial	binding	35	Engine	maintenance_prune_audit_chain	self_audit
+testimonial	binding	35	Engine	next_sequence	self_audit
+testimonial	binding	35	Engine	peek_sequence	self_audit
+testimonial	binding	35	Engine	provenance_chain	self_audit
+testimonial	binding	35	Engine	put_delivery_receipt	delivery_event
+testimonial	binding	35	Engine	put_wholeness_witness_json	equivocation_evidence
+testimonial	binding	35	Engine	rebuild_signed_wire_index	upstream_attestation
+testimonial	binding	35	Engine	receive_and_persist	upstream_attestation
+testimonial	binding	35	Engine	run_retention	erasure_effect
+testimonial	binding	35	Engine	seal_stream	log_commitment
+testimonial	binding	35	Engine	stream_chunks_json	log_commitment
+testimonial	binding	35	Engine	stream_consistency_proof	log_commitment
+testimonial	binding	35	Engine	stream_inclusion_proof	log_commitment
+testimonial	binding	35	Engine	sweep_ttl_expired	erasure_effect
+testimonial	binding	35	Engine	tsdb_prune_summaries	erasure_effect

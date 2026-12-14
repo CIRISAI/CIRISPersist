@@ -108,10 +108,4 @@ pub mod wheel_hybrid_kex;
 pub mod wheel_key_grant;
 
 #[cfg(feature = "_pyffi")]
-pub mod wheel_locale_merkle;
-
-#[cfg(feature = "_pyffi")]
-pub mod wheel_reconsider_dos;
-
-#[cfg(feature = "_pyffi")]
 pub mod wheel_skill_import;

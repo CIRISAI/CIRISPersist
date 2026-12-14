@@ -5,6 +5,22 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.0.0] - unreleased
+
+The earlier-form code that CIRISVerify 24.0.0 deletes is removed from Persist:
+a clean break, no aliases.
+
+### Removed
+
+- **`ReconsiderDosGuard` and the locale Merkle surface.** The wheel's
+  `ReconsiderDosGuard` class, `Engine.locale_leaf_hash_hex`,
+  `Engine.verify_locale_inclusion_json` and `Engine.locale_merkle_root_hex`
+  are gone with `src/ffi/wheel_reconsider_dos.rs` and
+  `src/ffi/wheel_locale_merkle.rs`, their `.pyi` stubs, the
+  `ciris_persist.ReconsiderDosGuard` export and their taxonomy rows. No host
+  called them (the Agent deleted its copies in 2.9.7). Neither kept state in a
+  table.
+
 ## [62.12.0] - unreleased
 
 62.11.0 was not released on its own: its changes are listed in this section.
