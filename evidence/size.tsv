@@ -40,7 +40,7 @@ src/ask/root.rs	687	180	33	900
 src/ask/route.rs	343	165	22	530
 src/ask/route_read.rs	335	129	22	486
 src/ask/rows.rs	1905	670	149	2724
-src/ask/scoring.rs	1027	342	65	1434
+src/ask/scoring.rs	1048	354	66	1468
 src/ask/seats.rs	2927	1041	170	4138
 src/ask/steward.rs	376	119	19	514
 src/ask/takedown.rs	727	231	39	997
@@ -122,7 +122,7 @@ src/engine/claim_doors.rs	22	14	3	39
 src/engine/mls_doors.rs	153	107	16	276
 src/engine/person_doors.rs	99	81	13	193
 src/federation/accord_roster_invariants.rs	0	37	0	37
-src/federation/admission.rs	2321	3615	251	6187
+src/federation/admission.rs	2184	3442	240	5866
 src/federation/adopt_cascade.rs	10	27	2	39
 src/federation/affiliation_config.rs	386	213	31	630
 src/federation/age.rs	322	254	24	600
@@ -228,7 +228,7 @@ src/federation/erasable.rs	521	123	38	682
 src/federation/evidence_admit.rs	151	73	12	236
 src/federation/family_admit.rs	28	31	6	65
 src/federation/family_dissolution.rs	3	24	1	28
-src/federation/family_rules.rs	623	344	21	988
+src/federation/family_rules.rs	622	344	21	987
 src/federation/freshness.rs	53	149	8	210
 src/federation/genesis/mod.rs	191	79	14	284
 src/federation/genesis/posture.rs	229	212	23	464
@@ -259,13 +259,13 @@ src/federation/ledger_projection/decimal.rs	347	71	28	446
 src/federation/licensure.rs	72	68	9	149
 src/federation/lineage_head_invariants.rs	2	42	1	45
 src/federation/lineage_witness.rs	150	74	15	239
-src/federation/load_bearing.rs	805	462	47	1314
+src/federation/load_bearing.rs	773	442	45	1260
 src/federation/location.rs	151	66	19	236
 src/federation/malformed_reasons_1114_invariants.rs	52	26	4	82
 src/federation/media_source.rs	973	186	51	1210
 src/federation/media_source_invariants.rs	0	6	0	6
 src/federation/membership_acceptance.rs	280	112	23	415
-src/federation/mesh_config.rs	502	701	56	1259
+src/federation/mesh_config.rs	488	676	55	1219
 src/federation/migration.rs	251	508	36	795
 src/federation/mls_state_root_invariants.rs	338	39	34	411
 src/federation/mod.rs	4043	4702	407	9152
@@ -275,7 +275,7 @@ src/federation/namespace/family_table.rs	299	98	26	423
 src/federation/namespace/key_segment.rs	255	113	21	389
 src/federation/namespace/matcher.rs	942	274	63	1279
 src/federation/namespace/mod.rs	1601	1295	88	2984
-src/federation/namespace/registry.rs	1566	686	88	2340
+src/federation/namespace/registry.rs	1374	620	87	2081
 src/federation/namespace/supersets.rs	456	458	37	951
 src/federation/node_state.rs	184	299	22	505
 src/federation/occurrence_admit.rs	165	119	14	298
@@ -287,7 +287,7 @@ src/federation/optional_capability.rs	1	17	1	19
 src/federation/perceptual_hash.rs	150	115	23	288
 src/federation/purge_digest_v2_invariants.rs	56	15	4	75
 src/federation/rc14_vendor_invariants.rs	128	42	8	178
-src/federation/read_plan.rs	127	64	10	201
+src/federation/read_plan.rs	72	38	7	117
 src/federation/read_probe.rs	89	51	11	151
 src/federation/regime.rs	0	204	0	204
 src/federation/register.rs	129	177	10	316
@@ -304,7 +304,7 @@ src/federation/replication_policy.rs	281	275	17	573
 src/federation/reseal_race_invariants.rs	0	7	0	7
 src/federation/rooting.rs	193	294	26	513
 src/federation/roster_head.rs	113	47	10	170
-src/federation/row_type.rs	330	153	34	517
+src/federation/row_type.rs	223	133	29	385
 src/federation/schema_resolver.rs	257	218	33	508
 src/federation/scope_classifier_invariants.rs	47	18	3	68
 src/federation/scores.rs	119	84	9	212
@@ -331,7 +331,7 @@ src/federation/transform.rs	1129	422	95	1646
 src/federation/transport_admit.rs	34	30	6	70
 src/federation/transport_routes.rs	71	53	9	133
 src/federation/two_path.rs	675	274	62	1011
-src/federation/types.rs	1788	2943	229	4960
+src/federation/types.rs	1765	2928	226	4919
 src/federation/verify_coord.rs	138	209	24	371
 src/federation/verify_v23_vectors.rs	127	57	7	191
 src/federation/withdrawn_content.rs	124	145	22	291
@@ -473,7 +473,7 @@ src/store/migration_immutability.rs	270	61	17	348
 src/store/migration_runner.rs	856	133	52	1041
 src/store/migration_timing.rs	100	83	9	192
 src/store/mod.rs	155	181	19	355
-src/store/parity.rs	2076	1153	63	3292
+src/store/parity.rs	2071	1153	63	3287
 src/store/pool_checkout_gate.rs	195	42	9	246
 src/store/postgres.rs	21292	3193	964	25449
 src/store/postgres_runtime_connect.rs	279	97	25	401
@@ -532,4 +532,4 @@ src/witness/compare.rs	156	100	17	273
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	41984	6019	1793	49796
-TOTAL	249561	102385	17651	369597
+TOTAL	249016	102052	17626	368694

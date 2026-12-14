@@ -12,6 +12,11 @@ a clean break, no aliases.
 
 ### Added
 
+- **`ask::scoring::capacity_rows_all(dir, valid_at_ms)`.** Every held capacity
+  row, any subject and any attester, newest first, from the family index
+  (`edition2_rows_of_family`), with an optional expiry cut. The edition-2
+  successor of `list_scores` for the public roster read; linear in the held
+  capacity rows, unpaged.
 - **`ciris_persist::federation::key_id::{derive_key_id, sanitize_label,
   KEY_ID_FINGERPRINT_LEN}`.** The federation `key_id` rule
   (`"<label>-<fingerprint>"`), Persist's own copy of
@@ -528,6 +533,15 @@ a clean break, no aliases.
 ### Changed (breaking)
 
 
+- **Third sweep: thirteen items named only by registry rows and prose.**
+  `RECOGNIZED`, `AUTHORIZED_REVIEW`, `is_recognized` and `check_admissible`
+  (`consent_role`), `check_trust_grant_authority`, `check_reseal_seal_admission`,
+  `check_observed_region`, `check_revocation_envelope_binding`, `brief_json`,
+  `record_mesh_config_row`, `may_release_copy`, `anti_entropy_satisfied` and
+  `VENDORED_FAMILY_PREFIXES`.
+- **`ciris-kernel` 0.7.0.** The kernel pin moves from tag `kernel-v0.6.28` /
+  `"0.6"` to `kernel-v0.7.0` / `"0.7"` (commit 9d6ca5cc). The release adds one
+  export, `key_end::first_key`, and changes no trait or reading.
 - **CIRISVerify 24.0.0.** All seven CIRISVerify dependency lines (`ciris-keyring`,
   `ciris-verify-core`, `ciris-host-abi`, `ciris-crypto`, and the three
   target-specific entries) move from tag `v23.16.0` / `"23"` to tag `v24.0.0` (commit

@@ -927,60 +927,6 @@ impl MayRelease {
     }
 }
 
-/// CIRISPersist#564 stage 2 — **may this node release its copy of
-/// `object`?**
-///
-/// `is_load_bearing(X) == No ∧ anti_entropy_satisfied(X)`. Evaluates both
-/// halves and reports both, always — a `No` that named only the half that
-/// happened to be checked first would send a caller to fix the wrong thing.
-///
-/// **This releases nothing.** It is a read, like everything else in this
-/// module; stage 3 is the release, and it does not exist. Given
-/// [`anti_entropy_satisfied`] cannot return [`AntiEntropy::Satisfied`] on this
-/// substrate, the honest present-day answer is that **`Yes` is unreachable** —
-/// which is the correct fail-secure posture and is asserted by
-/// [`tests::may_release_is_unreachable_without_an_acknowledgment_plane`].
-pub async fn may_release_copy(
-    directory: &dyn FederationDirectory,
-    object: ObjectRef,
-) -> Result<MayRelease, Error> {
-    let load_bearing = is_load_bearing(directory, object.clone()).await?;
-    let anti_entropy = anti_entropy_satisfied(directory, &object).await?;
-    if matches!(load_bearing, LoadBearing::No) && anti_entropy.is_satisfied() {
-        return Ok(MayRelease::Yes);
-    }
-    Ok(MayRelease::No {
-        load_bearing,
-        anti_entropy,
-    })
-}
-
-/// CIRISPersist#564 stage 2 — the second conjunct: does `object`
-/// verifiably reside where it is relative to?
-///
-/// Returns [`AntiEntropy::Unverifiable`] for every object, naming the missing
-/// plane. See [`AntiEntropy`] for why that is structural rather than a stub.
-/// `directory` is taken so the signature does not change when an
-/// acknowledgment plane lands — the reads it will need are directory reads.
-#[allow(clippy::unused_async)] // the signature is the contract; see the doc.
-pub async fn anti_entropy_satisfied(
-    directory: &dyn FederationDirectory,
-    object: &ObjectRef,
-) -> Result<AntiEntropy, Error> {
-    let _ = directory;
-    Ok(AntiEntropy::Unverifiable {
-        reason: format!(
-            "persist cannot verify that {} {} resides anywhere else: it has no peer transport, \
-             its replication surface is inbound-apply plus outbound-pull (a pull never learns \
-             who kept what), and no table records a peer acknowledging a holding. Closing this \
-             needs an acknowledgment plane written by the layer that talks to peers; until then \
-             residence is unproven, and unproven blocks release",
-            object.class().as_str(),
-            object.id()
-        ),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

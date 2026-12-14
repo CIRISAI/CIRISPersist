@@ -560,12 +560,12 @@ pub(crate) mod serde_bytes_b64 {
 
 pub use admission::{
     accord_threshold, accord_threshold_now, check_cohort_scope, check_device_class,
-    check_encryption_pubkeys, check_observed_region, check_row_column_binding,
-    has_accord_conferred_role, has_accord_conferred_role_over_roster, is_canonical,
-    is_canonical_effective, verify_signed_touch_claim, verify_touch_claim_admission,
-    AccordThreshold, CanonicalWithdrawal, DimensionAdmissionPolicy, DimensionRejectionReason,
-    NamespaceConformanceReason, ReservedPrefixRule, RoleWithdrawal, ATTESTATION_LADDER_MECHANISMS,
-    DEFAULT_MAX_TOUCH_SKEW, MINTED_NAMESPACE_FAMILIES,
+    check_encryption_pubkeys, check_row_column_binding, has_accord_conferred_role,
+    has_accord_conferred_role_over_roster, is_canonical, is_canonical_effective,
+    verify_signed_touch_claim, verify_touch_claim_admission, AccordThreshold, CanonicalWithdrawal,
+    DimensionAdmissionPolicy, DimensionRejectionReason, NamespaceConformanceReason,
+    ReservedPrefixRule, RoleWithdrawal, ATTESTATION_LADDER_MECHANISMS, DEFAULT_MAX_TOUCH_SKEW,
+    MINTED_NAMESPACE_FAMILIES,
 };
 pub use blackhole::{BlackholeRecord, BlackholeRules, RETICULUM_IDENTITY_HASH_LEN};
 pub use blobs::{
@@ -598,9 +598,9 @@ pub use holding_claim::{holding_claim_row, ClaimScope};
 // v28.3.0 (CIRISPersist#570 ask 1) — the mesh-config plane. Same export
 // discipline: downstream keys on the `as_str` tokens, which are append-only.
 pub use mesh_config::{
-    record_mesh_config_row, FlowPolarity, MeshConfigBaseline, MeshConfigFold, MeshConfigForm,
-    MeshConfigKey, MeshConfigKeySpec, MeshConfigOutcome, MeshConfigRefusalReason,
-    MeshConfigSetting, MeshConfigUnit, RootValue,
+    FlowPolarity, MeshConfigBaseline, MeshConfigFold, MeshConfigForm, MeshConfigKey,
+    MeshConfigKeySpec, MeshConfigOutcome, MeshConfigRefusalReason, MeshConfigSetting,
+    MeshConfigUnit, RootValue,
 };
 // v25.1.0 (CIRISPersist#570 ask 4) — the time-bounded de-admission fold.
 pub use identity_aggregate::{
