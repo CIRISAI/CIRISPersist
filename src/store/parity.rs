@@ -2272,7 +2272,7 @@ mod tests {
     /// Trailing substrate suffixes stripped before comparison.
     /// `check_revocation_anti_rollback_sqlite` and `..._postgres` are ONE
     /// logical gate whose "find the newest stored row" half is per-substrate.
-    const SUBSTRATE_SUFFIXES: [&str; 0] = ["_sqlite", "_postgres", "_pg"];
+    const SUBSTRATE_SUFFIXES: [&str; 3] = ["_sqlite", "_postgres", "_pg"];
 
     /// The prefix a [`Class::Plan`] call contributes to a door's sequence:
     /// the decision is the shared plan's, so the door's token NAMES the plan
