@@ -27,6 +27,14 @@ a clean break, no aliases.
   `key:record` statement and binds its subject in its own bytes. The
   `test_support` conferral fixture no longer binds a subject into its envelope.
 
+- **The retired accord directory-capsule ops** `PutAccordDecision`,
+  `PutAccordParticipation` and `PutAccordProposal` (`DirectoryOp`). They have
+  refused `Unsupported` and read nothing since v62.0.0. **`DIRECTORY_ABI_VERSION`
+  14 to 15**: a consumer built against 14 that still sends one gets a
+  deserialize error, which is still a refusal. The `test_support`
+  `Identity::member` no longer returns a Verify `ThresholdMember` (it returns a
+  local two-key struct) and `founder_member` is gone.
+
 ## [62.12.0] - unreleased
 
 62.11.0 was not released on its own: its changes are listed in this section.

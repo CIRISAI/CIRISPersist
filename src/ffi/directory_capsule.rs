@@ -334,6 +334,12 @@ pub enum RetiredHybridPolicy {
 /// of the same signer). A consumer built against 12 fails to decode it on the
 /// hot path (the v6 / v8 / v10 payload-type form).
 ///
+/// v15 (v63.0.0) — a BREAK: the retired ops `PutAccordDecision`,
+/// `PutAccordParticipation` and `PutAccordProposal` are REMOVED (they refused
+/// `Unsupported` and read nothing since v62.0.0; the accord live-quorum records
+/// are gone). A consumer built against 14 that still emits one gets a
+/// deserialize error, which is still a refusal.
+///
 /// v14 (v62.0.0, CC 2.7) — the result wire gains
 /// [`DirectoryOpResult::TypedErr`] ([`CapsuleError`]: the error's kind, its
 /// [`Error::is_wait`] and its text), and every op whose method answers a
@@ -353,7 +359,7 @@ pub enum RetiredHybridPolicy {
 ///     "persist directory_capsule ABI version mismatch — pin floor too low"
 /// );
 /// ```
-pub const DIRECTORY_ABI_VERSION: u32 = 14;
+pub const DIRECTORY_ABI_VERSION: u32 = 15;
 
 /// A `FederationDirectory` operation, serialized by the consumer and
 /// dispatched inside persist's `.so`.
@@ -1593,31 +1599,6 @@ pub enum DirectoryOp {
     LookupKeysForIdentity {
         /// `identity_ref`.
         identity_ref: String,
-    },
-    /// v61.4.2 (the capsule stub sweep) — the former `FederationDirectory::put_accord_decision`.
-    /// v62.0.0 (CC rc20): RETIRED with the accord live-quorum records; the
-    /// arm refuses `Unsupported` and reads nothing. APPEND-ONLY (Growth).
-    PutAccordDecision {
-        /// `decision`.
-        decision: accord_quorum::AccordDecision,
-    },
-    /// v61.4.2 (the capsule stub sweep) — the former `FederationDirectory::put_accord_participation`.
-    /// v62.0.0 (CC rc20): RETIRED with the accord live-quorum records; the
-    /// arm refuses `Unsupported` and reads nothing. APPEND-ONLY (Growth).
-    PutAccordParticipation {
-        /// `participation`.
-        participation: accord_quorum::AccordParticipation,
-        /// `standing_roster`.
-        standing_roster: Vec<ciris_verify_core::threshold::ThresholdMember>,
-    },
-    /// v61.4.2 (the capsule stub sweep) — the former `FederationDirectory::put_accord_proposal`.
-    /// v62.0.0 (CC rc20): RETIRED with the accord live-quorum records; the
-    /// arm refuses `Unsupported` and reads nothing. APPEND-ONLY (Growth).
-    PutAccordProposal {
-        /// `proposal`.
-        proposal: accord_quorum::AccordProposal,
-        /// `authority_signature`.
-        authority_signature: Option<serde_json::Value>,
     },
     /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::put_community_membership_revocation`]; the proxy answered
     /// `Unsupported`. Result rides `Unit`. APPEND-ONLY (Growth).
@@ -6426,26 +6407,8 @@ mod proxy_gate {
             "retired at v62.0.0 (F0-cp5): kept so an old consumer's op is answered with \
              `Unsupported`, never issued by a current proxy",
         ),
-        // v62.0.0 (round 6) — the accord proposal / participation / decision
-        // trait doors are deleted (JSON-cut slice F; a roster change is a later
-        // genesis bundle); their append-only ops stay as refusing arms.
         // v62.0.0 (PX-fix3, 4g merge) — PX-fix3's `PutLineageHeadCosign` row is
         // the one 4f-regen already carries (below); one row per op.
-        (
-            "PutAccordDecision",
-            "retired at v62.0.0 (slice F): its trait door is deleted; the op stays so an \
-             old consumer's call is refused by name, never issued by a current proxy",
-        ),
-        (
-            "PutAccordParticipation",
-            "retired at v62.0.0 (slice F): its trait door is deleted; the op stays so an \
-             old consumer's call is refused by name, never issued by a current proxy",
-        ),
-        (
-            "PutAccordProposal",
-            "retired at v62.0.0 (slice F): its trait door is deleted; the op stays so an \
-             old consumer's call is refused by name, never issued by a current proxy",
-        ),
         (
             "VerifyCompositeViaDirectory",
             "the verify runs inside persist's .so against its own vtable, by design: a \

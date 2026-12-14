@@ -336,6 +336,14 @@ pub mod test_support {
         base64::engine::general_purpose::STANDARD
     }
 
+    /// A holder's two public keys, base64 ([`Identity::member`]).
+    pub struct HolderKeys {
+        /// The classical leg.
+        pub ed25519_public_key_base64: String,
+        /// The PQC leg.
+        pub mldsa65_public_key_base64: Option<String>,
+    }
+
     /// A signing identity: a key_id plus its hybrid keypair.
     pub struct Identity {
         /// The identity's `key_id`.
@@ -410,22 +418,13 @@ pub mod test_support {
             )
         }
 
-        /// This identity as a plain (non-founder) directory member.
-        pub fn member(&self) -> ciris_verify_core::threshold::ThresholdMember {
-            ciris_verify_core::threshold::ThresholdMember {
-                member_id: self.key_id.clone(),
+        /// This identity's two public keys, base64 — the columns a key row
+        /// carries.
+        pub fn member(&self) -> HolderKeys {
+            HolderKeys {
                 ed25519_public_key_base64: b64().encode(self.ed.public_key().unwrap()),
                 mldsa65_public_key_base64: Some(b64().encode(self.mldsa.public_key().unwrap())),
-                role: None,
             }
-        }
-
-        /// This identity as a `Founder`-role roster member (partner_record
-        /// quorum counts only Founders).
-        pub fn founder_member(&self) -> ciris_verify_core::threshold::ThresholdMember {
-            let mut m = self.member();
-            m.role = Some(ciris_verify_core::threshold::Role::Founder);
-            m
         }
 
         /// Hybrid-sign `bytes` → (ed_sig_b64, mldsa_sig_b64) bound payload.

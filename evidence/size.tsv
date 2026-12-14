@@ -303,7 +303,7 @@ src/federation/occurrence_admit.rs	184	134	15	333
 src/federation/occurrence_principal_invariants.rs	2	14	1	17
 src/federation/occurrence_revocation_carrier.rs	268	154	20	442
 src/federation/occurrence_revocation_carrier_invariants.rs	0	11	0	11
-src/federation/operational.rs	618	357	59	1034
+src/federation/operational.rs	615	359	59	1033
 src/federation/optional_capability.rs	35	24	3	62
 src/federation/perceptual_hash.rs	150	115	23	288
 src/federation/purge_digest_v2_invariants.rs	58	15	4	77
@@ -363,7 +363,7 @@ src/feedback_mappings/service.rs	20	25	5	50
 src/feedback_mappings/sqlite.rs	475	55	34	564
 src/feedback_mappings/types.rs	65	41	9	115
 src/ffi/capsule_names.rs	197	100	19	316
-src/ffi/directory_capsule.rs	4181	2230	186	6597
+src/ffi/directory_capsule.rs	4155	2219	186	6560
 src/ffi/executor_capsule.rs	201	308	36	545
 src/ffi/mod.rs	18	82	11	111
 src/ffi/native_host.rs	31	18	5	54
@@ -603,4 +603,4 @@ src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	43504	6303	1863	51670
-TOTAL	303292	126413	21227	450932
+TOTAL	303263	126404	21227	450894
