@@ -752,7 +752,7 @@ impl ciris_keyring::HardwareSigner for LocalSignerHardwareAdapter {
 /// The parts the `signer_ops_capsule` dispatches over (CIRISPersist#320).
 ///
 /// v62.0.5 — **no field is public**: the handle is built inside persist and
-/// read only by [`crate::ffi::signer_capsule`], whose only SIGNING op is the
+/// read only by `crate::ffi::signer_capsule`, whose only SIGNING op is the
 /// composite. Until v62.0.5 the fields were `pub` and `PyEngine::keyring_signer()`
 /// handed them to a co-resident extension, which could sign classical-only
 /// with `signer`; that door is closed.

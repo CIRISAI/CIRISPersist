@@ -10,21 +10,12 @@
 //! its own preimage (`verify::sig19`). A door that still receives the earlier
 //! pair refuses it by name (`federation::edition2::door::earlier_form_signature`).
 //!
-//! What remains is the one data type the retired capsule result
-//! (`DirectoryOpResult::HybridVerify`) still names in its append-only wire
-//! shape, [`VerifyOutcome`]. Nothing verifies with it. The earlier
-//! `HybridPolicy` type is deleted (v62.0.0, CL-fix1); the name below is only
-//! an alias of the capsule's wire-only stand-in, so the retired op's `policy`
-//! member keeps its exact ABI-14 shape.
+//! What remains is the one data type [`VerifyOutcome`]. Nothing verifies with
+//! it. The earlier `HybridPolicy` type is deleted (v62.0.0, CL-fix1), and
+//! v63.0.0 deletes the capsule FFI whose wire shape its alias kept.
 //! `scripts/earlier_form_doors.py` fails if a bound-hybrid verifier returns.
 
 use std::time::Duration;
-
-/// v62.0.0 (CL-fix1) — wire shape of a retired op; never evaluated. An alias
-/// of [`crate::ffi::directory_capsule::RetiredHybridPolicy`], kept at this
-/// path so `DirectoryOp::VerifyHybridViaDirectory`'s pinned field text is
-/// unchanged. No verify reads it.
-pub use crate::ffi::directory_capsule::RetiredHybridPolicy as HybridPolicy;
 
 /// Outcome of a successful `verify_hybrid` call. Distinguishes
 /// hybrid-verified (both signatures passed) from Ed25519-only

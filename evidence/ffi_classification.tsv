@@ -22,8 +22,8 @@
 # CC asked for this file because 53 testimonial rows living only in a gated TSV
 # is itself a testimonial-class state: the class should not exemplify its own wrong.
 #
-# Counts at this revision: empirical=75 deontic=49 structural=26 procedural=19 ontological=15 testimonial=13 epistemic=7 nomological=5 pragmatic=4 axiomatic=2 axiotic=2
-# Counts at this revision: empirical=75 deontic=49 structural=26 procedural=19 ontological=15 testimonial=13 epistemic=7 nomological=5 pragmatic=4 axiomatic=2 axiotic=2
+# Counts at this revision: empirical=75 deontic=49 procedural=19 structural=18 ontological=15 testimonial=13 epistemic=7 nomological=5 pragmatic=4 axiomatic=2 axiotic=2
+# Counts at this revision: empirical=75 deontic=49 procedural=19 structural=18 ontological=15 testimonial=13 epistemic=7 nomological=5 pragmatic=4 axiomatic=2 axiotic=2
 #
 class	binding	class_count	owner	symbol	frame
 axiomatic	binding	2	MODULE	namespace_manifest_version	
@@ -204,32 +204,24 @@ procedural	descriptive	19	MODULE	dimension_rejection_is_retryable
 procedural	descriptive	19	MODULE	earlier_form_doors_shut	
 procedural	descriptive	19	MODULE	jcs_canonicalize	
 procedural	descriptive	19	MODULE	key_grant_refusal_is_retryable	
-structural	binding	26	Engine	__init__	
-structural	binding	26	Engine	blob_storage_capsule	
-structural	binding	26	Engine	close	
-structural	binding	26	Engine	executor_capsule	
-structural	binding	26	Engine	federation_directory_capsule	
-structural	binding	26	Engine	is_closed	
-structural	binding	26	Engine	outbound_queue_capsule	
-structural	binding	26	Engine	outbound_queue_ops_capsule	
-structural	binding	26	Engine	register_consumer	
-structural	binding	26	Engine	runtime_handle_capsule	
-structural	binding	26	Engine	signer_ops_capsule	
-structural	binding	26	Engine	subscribe	
-structural	binding	26	Engine	substrate_owner	
-structural	binding	26	Engine	trust_scoring_capsule	
-structural	binding	26	Engine	unsubscribe	
-structural	binding	26	MODULE	_test_inject_panic	
-structural	binding	26	MODULE	engine_teardown_wait	
-structural	binding	26	MODULE	engine_teardowns_in_flight	
-structural	binding	26	MODULE	install_panic_logger	
-structural	binding	26	MODULE	panic_count	
-structural	binding	26	MODULE	reset_engine	
-structural	binding	26	ScoringFactorStream	__aiter__	
-structural	binding	26	ScoringFactorStream	__anext__	
-structural	binding	26	ScoringFactorStream	__iter__	
-structural	binding	26	ScoringFactorStream	__len__	
-structural	binding	26	ScoringFactorStream	__next__	
+structural	binding	18	Engine	__init__	
+structural	binding	18	Engine	close	
+structural	binding	18	Engine	is_closed	
+structural	binding	18	Engine	register_consumer	
+structural	binding	18	Engine	subscribe	
+structural	binding	18	Engine	substrate_owner	
+structural	binding	18	Engine	unsubscribe	
+structural	binding	18	MODULE	_test_inject_panic	
+structural	binding	18	MODULE	engine_teardown_wait	
+structural	binding	18	MODULE	engine_teardowns_in_flight	
+structural	binding	18	MODULE	install_panic_logger	
+structural	binding	18	MODULE	panic_count	
+structural	binding	18	MODULE	reset_engine	
+structural	binding	18	ScoringFactorStream	__aiter__	
+structural	binding	18	ScoringFactorStream	__anext__	
+structural	binding	18	ScoringFactorStream	__iter__	
+structural	binding	18	ScoringFactorStream	__len__	
+structural	binding	18	ScoringFactorStream	__next__	
 testimonial	binding	13	Engine	audit_list_entries	self_audit
 testimonial	binding	13	Engine	audit_next_chain_position	self_audit
 testimonial	binding	13	Engine	audit_record_entry	self_audit

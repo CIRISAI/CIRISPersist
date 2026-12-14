@@ -353,7 +353,7 @@ impl SqliteBackend {
     /// unlock, and vice versa — a permanent hang. Only code inside persist's
     /// own binary may hold this handle; a cross-binary consumer reaches the
     /// store through the ops capsules
-    /// ([`crate::ffi::directory_capsule::build_ops_directory_proxy`]).
+    /// (`crate::ffi::directory_capsule::build_ops_directory_proxy`).
     pub fn conn_handle(&self) -> std::sync::Arc<parking_lot::Mutex<Connection>> {
         self.conn.clone()
     }
@@ -590,7 +590,7 @@ impl SqliteBackend {
     /// unlock, and vice versa — a permanent hang. Only code inside persist's
     /// own binary may hold this handle; a cross-binary consumer reaches the
     /// store through the ops capsules
-    /// ([`crate::ffi::directory_capsule::build_ops_directory_proxy`]).
+    /// (`crate::ffi::directory_capsule::build_ops_directory_proxy`).
     pub fn from_conn_handle(conn: std::sync::Arc<parking_lot::Mutex<Connection>>) -> Self {
         Self::from_handles(conn, crate::store::sqlite_conn_model::ReadPool::empty())
     }

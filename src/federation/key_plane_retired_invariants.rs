@@ -60,7 +60,6 @@ mod run {
             "src/federation/mod.rs",
             "src/store/sqlite.rs",
             "src/store/postgres.rs",
-            "src/ffi/directory_capsule.rs",
             "src/ffi/pyo3.rs",
             "src/federation/directory_double.rs",
             "python/ciris_persist/ciris_persist.pyi",
