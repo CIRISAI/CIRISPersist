@@ -9,6 +9,13 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 62.11.0 was not released on its own: its changes are listed in this section.
 
+- **`counted_withdraw` with no `head` derives it from the target.** A counted
+  withdrawal states the counted head it stands on; with `head` `None` it is now
+  the target's own row id (for a duty conferral not yet changed, the newest
+  counted change over the object), so a None-head withdrawal of a duty seat
+  concludes under the same counts as the explicit head. An explicit `head` is
+  written as before. Witnessed on both backends
+  (`tests/server_writes_62_10_duty.rs`).
 - **`ask::in_force::device_grants_by(dir, owner, at_ms)` (for Server).** The mirror of
   `device_grants_to`: the device grants an owner made (proven author, same
   filters), as `OwnerGrant { client, grant, voiced_by_client }`; a grant its

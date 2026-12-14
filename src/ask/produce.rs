@@ -4435,10 +4435,13 @@ pub fn claim_withdraw(
 /// voice, and the conferral ends when a strict majority of the holders other
 /// than its delegate have voiced it. One holder's alone ends nothing.
 ///
-/// `head` must name the newest counted change over the object that is in the
+/// `head` names the newest counted change over the object that is in the
 /// withdrawal's own past: for a duty conferral not yet withdrawn, the
-/// conferral's own row id. A withdrawal whose `head` is the room's roster
-/// head, or `None`, concludes nothing, whatever its voices.
+/// conferral's own row id. With `head` `None` it is derived from the target:
+/// the target's own row id, which is that row for a conferral not yet changed.
+/// (A target already changed by a later counted row needs that row's id given
+/// explicitly.) An explicit `head` is written as given; a withdrawal whose
+/// `head` is the room's roster head concludes nothing, whatever its voices.
 ///
 /// # Errors
 /// As [`claim_withdraw`].
@@ -4459,6 +4462,10 @@ fn withdraw_of(
     authored: bool,
 ) -> Result<Draft, Error> {
     let target = TargetRow::read(target_statement)?;
+    // A counted withdrawal states the counted head it stands on; unstated, it
+    // is the target itself (the newest change over a row not yet changed).
+    let derived: Option<Digest32> = (!authored && head.is_none()).then_some(target.id);
+    let head = head.or(derived.as_ref());
     let mut m = vec![(t("asserted_at"), Value::Uint(asserted_at_ms))];
     if authored {
         m.push((t("author"), t(&pen.iss)));
