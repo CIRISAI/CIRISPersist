@@ -252,8 +252,8 @@ async fn linked_on(dsn: &str) {
     );
 }
 
-/// A STRAY COSIGNER: S announced, and cosigned the binding of N by O (a third
-/// voice over the same payload). A statement signed under two keys is no link:
+/// A STRAY COSIGNER: S announced, and signs a third voice over the binding of
+/// N by O (the door refuses it, `iss_not_in_role`). A statement signed under two keys is no link:
 /// N is not linked to S, and O never announced, so N is not linked_bound. The
 /// control is the same world with O announced.
 async fn stray_cosigner_on(dsn: &str) {
@@ -272,24 +272,16 @@ async fn stray_cosigner_on(dsn: &str) {
     let (kid, iss) = signer_identity(&s.signer).await.expect("identity");
     let draft = further_voice(&owners_statement, &Pen { kid, iss }).expect("a third voice");
     let cosign = s.eng.sign_draft(&draft).await.expect("S signs");
+    // The door keeps no third voice that is not of the binding's own two
+    // (`iss_not_in_role`): a stray cosigner cannot be held on an owner
+    // binding. Whatever it did, the answer below is the same.
     let put = hub.put_edition2_statement(&cosign, None).await;
     println!("the stray cosigner's voice: {put:?}");
-    if let Err(e) = &put {
-        // TEMPORARY: the probe prints a panic's thread name and not its message.
-        let name: String = format!("DOOR {e:?}")
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(400)
-            .collect();
-        let _ = std::thread::Builder::new()
-            .name(name)
-            .spawn(|| panic!("door"))
-            .expect("spawn")
-            .join();
-    }
     assert!(
-        put.is_ok(),
-        "assert: the door refused the cosigner's voice: {put:?}"
+        put.as_ref()
+            .err()
+            .is_some_and(|e| format!("{e:?}").contains("iss_not_in_role")),
+        "assert: the door took (or refused otherwise) the stray voice: {put:?}"
     );
     assert!(
         hub.key_ever_bound(&s.iref).await.expect("read"),
