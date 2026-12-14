@@ -14,8 +14,8 @@ use ciris_persist::maintenance::MaintenanceService;
 use ciris_persist::store::sqlite_conn_model::{
     mmap_bytes_for, readers_for, resolve_tuning, ANDROID_MMAP_BYTES, ANDROID_READERS,
 };
+use ciris_persist::store::{Backend, SqliteBackend};
 use parking_lot::Mutex;
-use std::sync::Arc;
 
 fn freelist(conn: &Mutex<rusqlite::Connection>) -> i64 {
     conn.lock()
@@ -26,11 +26,17 @@ fn freelist(conn: &Mutex<rusqlite::Connection>) -> i64 {
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_maintain_vacuums_only_past_the_threshold_or_forced() {
     let dir = tempfile::tempdir().unwrap();
-    let conn = rusqlite::Connection::open(dir.path().join("m.db")).unwrap();
-    conn.execute_batch("CREATE TABLE junk (id INTEGER PRIMARY KEY, b BLOB);")
+    let backend = SqliteBackend::open(dir.path().join("m.db").display().to_string())
+        .await
         .unwrap();
-    let conn = Arc::new(Mutex::new(conn));
+    backend.run_migrations().await.unwrap();
+    let conn = backend.conn_handle();
+    conn.lock()
+        .execute_batch("CREATE TABLE junk (id INTEGER PRIMARY KEY, b BLOB);")
+        .unwrap();
     let svc = SqliteMaintenanceBackend::new(conn.clone());
+    // Settle the migrated file: a forced VACUUM leaves no freelist.
+    svc.maintain_with(true).await.unwrap();
 
     let fresh = svc.maintain_with(false).await.unwrap();
     assert!(fresh.vacuum.optimized, "optimize runs on every call");
@@ -38,10 +44,12 @@ async fn sqlite_maintain_vacuums_only_past_the_threshold_or_forced() {
 
     {
         let g = conn.lock();
-        for _ in 0..200 {
+        g.execute_batch("BEGIN").unwrap();
+        for _ in 0..3000 {
             g.execute("INSERT INTO junk (b) VALUES (zeroblob(4096))", [])
                 .unwrap();
         }
+        g.execute_batch("COMMIT").unwrap();
         g.execute("DELETE FROM junk", []).unwrap();
     }
     assert!(freelist(&conn) > 100, "setup leaves a large freelist");
@@ -86,7 +94,7 @@ async fn postgres_maintain_is_unchanged_and_says_so() {
     };
     let backend = PostgresBackend::connect(&dsn).await.unwrap();
     backend.run_migrations().await.unwrap();
-    let svc = PostgresMaintenanceBackend::new(Arc::new(backend));
+    let svc = PostgresMaintenanceBackend::new(std::sync::Arc::new(backend));
     let r = svc.maintain().await.unwrap();
     assert!(r.vacuum.vacuumed, "postgres still runs VACUUM ANALYZE");
     assert!(!r.vacuum.optimized, "postgres has no PRAGMA optimize");

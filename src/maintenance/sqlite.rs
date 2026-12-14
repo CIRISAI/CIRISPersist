@@ -442,57 +442,6 @@ mod tests {
         let _ = report.elapsed_ms;
     }
 
-    /// v62.12.0 — maintain(): a fresh db optimizes and does not VACUUM;
-    /// past the freelist threshold it VACUUMs; forced always VACUUMs.
-    #[tokio::test]
-    async fn maintain_vacuums_only_past_the_freelist_threshold_or_forced() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("m.db");
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch("CREATE TABLE junk (id INTEGER PRIMARY KEY, b BLOB);")
-            .unwrap();
-        let svc = SqliteMaintenanceBackend::new(Arc::new(Mutex::new(conn)));
-
-        let fresh = svc.maintain_with(false).await.unwrap();
-        assert!(fresh.vacuum.optimized, "optimize runs every call");
-        assert!(!fresh.vacuum.vacuumed, "a fresh db must not VACUUM");
-
-        {
-            let g = svc.conn.lock();
-            let mut stmt = g
-                .prepare("INSERT INTO junk (b) VALUES (zeroblob(4096))")
-                .unwrap();
-            for _ in 0..200 {
-                stmt.execute([]).unwrap();
-            }
-            drop(stmt);
-            g.execute("DELETE FROM junk", []).unwrap();
-            let free: i64 = g
-                .query_row("PRAGMA freelist_count", [], |r| r.get(0))
-                .unwrap();
-            assert!(free > 100, "setup must leave a large freelist, got {free}");
-        }
-        let over = svc.maintain_with(false).await.unwrap();
-        assert!(
-            over.vacuum.optimized && over.vacuum.vacuumed,
-            "past threshold VACUUMs"
-        );
-        let free: i64 = svc
-            .conn
-            .lock()
-            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(free, 0, "VACUUM reclaimed the freelist");
-
-        let forced = svc.maintain_with(true).await.unwrap();
-        assert!(forced.vacuum.vacuumed, "forced always VACUUMs");
-        let via_trait = svc.maintain().await.unwrap();
-        assert!(
-            !via_trait.vacuum.vacuumed,
-            "trait maintain() is the gated one"
-        );
-    }
-
     /// CIRISPersist#209 — retention CRUD + the pressure-gated sweep: flat
     /// drop deletes rows past `min_keep`; pressure-gated below the trigger
     /// is a total no-op; an injection-shaped table name is rejected.
