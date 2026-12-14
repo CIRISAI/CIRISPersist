@@ -616,6 +616,7 @@ MODULE	dimension_rejection_is_retryable	procedural
 MODULE	engine_teardown_wait	structural	
 MODULE	engine_teardowns_in_flight	structural	
 MODULE	install_panic_logger	structural	
+MODULE	jcs_canonicalize	procedural	
 MODULE	key_grant_refusal_is_retryable	procedural	
 MODULE	earlier_form_doors_shut	procedural	
 MODULE	namespace_manifest_version	axiomatic	

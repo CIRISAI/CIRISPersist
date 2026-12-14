@@ -23,6 +23,20 @@ a clean break, no aliases.
   Verify 23.16.0's function until the re-pin drops it. The doc links into
   Verify's `accord_genesis` are plain text.
 
+- **`ciris_persist.jcs_canonicalize(doc) -> bytes`** (module-level, registered
+  in `ffi::pyo3::register`, so the standalone wheel and any host that calls
+  `register` expose it). One JSON document, as `str` or UTF-8 `bytes`, to its
+  RFC 8785 bytes: serde_json parse, then `serde_jcs::to_vec`. No engine,
+  runtime or store; no cfg-gated dependency. `ValueError` for bytes that are
+  not UTF-8, text that is not one JSON document (`NaN`, `Infinity`, a BOM,
+  trailing text, nesting past 128) and a canonicalization failure; `TypeError`
+  for another type. Duplicate keys: the last wins. Numbers render as
+  ECMAScript does. The Rust helper is `verify::jcs_canonicalize`; its tests
+  pin the edge values against Verify 23.16.0's `jcs::canonicalize` (and as
+  literals, which stay after the re-pin) and run a proptest over arbitrary
+  values. It replaces the `ciris_verify_jcs_canonicalize` export Verify 24.0.0
+  deletes.
+
 ### Removed
 
 - **`ReconsiderDosGuard` and the locale Merkle surface.** The wheel's

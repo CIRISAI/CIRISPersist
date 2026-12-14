@@ -3817,6 +3817,37 @@ def earlier_form_doors_shut() -> bool:
     ``ValueError("federation_malformed_row: <plane>: earlier_form_object ...")``
     before it decodes its object."""
 
+def jcs_canonicalize(doc: "str | bytes") -> bytes:
+    """v63.0.0 — canonicalize one JSON document to its RFC 8785 (JCS) bytes.
+
+    No engine, runtime, store or global state; thread-safe; the GIL is not
+    released. Replaces the ``ciris_verify_jcs_canonicalize`` export CIRISVerify
+    24.0.0 deletes.
+
+    Input: ``str``, or ``bytes`` holding UTF-8, of ONE JSON document (any
+    value). It is parsed with serde_json and serialized with
+    ``serde_jcs::to_vec``; the signing-epoch gate ``ceg_produce_canonicalize``
+    applies is NOT consulted, so the output is always JCS.
+
+    Output: ``bytes``. Members are sorted by UTF-16 code units, there is no
+    whitespace, and non-ASCII is literal UTF-8: a literal character and its
+    ``\\uXXXX`` escape in the input give the same bytes.
+
+    Raises ``ValueError`` (message starts ``jcs_canonicalize:``) for bytes that
+    are not UTF-8, for text that is not one JSON document (``NaN``,
+    ``Infinity``, ``-Infinity``, a BOM, trailing text, a lone surrogate escape,
+    nesting past 128 levels), and for a canonicalization failure. Raises
+    ``TypeError`` for any other input type. A Rust panic is raised, never
+    propagated.
+
+    Edge cases, pinned by tests: duplicate object keys, the LAST wins
+    (``{"a":1,"a":2}`` gives ``{"a":2}``). Numbers render as ECMAScript does
+    (RFC 8785 section 3.2.2.3): ``1.0`` gives ``1``, ``-0.0`` gives ``0``,
+    ``1e21`` gives ``1e+21``, and an integer past 2**53 is rendered through its
+    f64 value (``9007199254740993`` gives ``9007199254740992``,
+    ``18446744073709551615`` gives ``18446744073709552000``).
+    """
+
 def key_grant_refusal_is_retryable(reason: str) -> bool:
     """(derived) procedural"""
 

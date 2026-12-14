@@ -22,8 +22,8 @@
 # CC asked for this file because 53 testimonial rows living only in a gated TSV
 # is itself a testimonial-class state: the class should not exemplify its own wrong.
 #
-# Counts at this revision: empirical=170 deontic=94 procedural=40 structural=35 testimonial=35 ontological=28 epistemic=23 axiotic=20 nomological=17 pragmatic=6 axiomatic=2
-# Counts at this revision: empirical=170 deontic=94 procedural=40 structural=35 testimonial=35 ontological=28 epistemic=23 axiotic=20 nomological=17 pragmatic=6 axiomatic=2
+# Counts at this revision: empirical=170 deontic=94 procedural=41 structural=35 testimonial=35 ontological=28 epistemic=23 axiotic=20 nomological=17 pragmatic=6 axiomatic=2
+# Counts at this revision: empirical=170 deontic=94 procedural=41 structural=35 testimonial=35 ontological=28 epistemic=23 axiotic=20 nomological=17 pragmatic=6 axiomatic=2
 #
 class	binding	class_count	owner	symbol	frame
 axiomatic	binding	2	MODULE	namespace_manifest_version	
@@ -386,46 +386,47 @@ pragmatic	descriptive	6	Engine	list_dial_hints_json
 pragmatic	descriptive	6	Engine	remove_dial_hints	
 pragmatic	descriptive	6	Engine	secrets_encrypt	
 pragmatic	descriptive	6	Engine	wholeness_witness_root_hex	
-procedural	descriptive	40	Engine	accord_rescan_needed_json	
-procedural	descriptive	40	Engine	ack_accord_rescan	
-procedural	descriptive	40	Engine	audit_seal_entry	
-procedural	descriptive	40	Engine	backfill_trace_attestations	
-procedural	descriptive	40	Engine	cancel_outbound	
-procedural	descriptive	40	Engine	claim_pending_outbound	
-procedural	descriptive	40	Engine	detection_draft	
-procedural	descriptive	40	Engine	enqueue_outbound	
-procedural	descriptive	40	Engine	evict_aggregated_tier	
-procedural	descriptive	40	Engine	evict_fountain_content_to_tier	
-procedural	descriptive	40	Engine	lock_get	
-procedural	descriptive	40	Engine	lock_release	
-procedural	descriptive	40	Engine	lock_try_acquire	
-procedural	descriptive	40	Engine	maintain	
-procedural	descriptive	40	Engine	maintenance_vacuum	
-procedural	descriptive	40	Engine	mark_ack_received	
-procedural	descriptive	40	Engine	mark_replay_resolved	
-procedural	descriptive	40	Engine	mark_transport_delivered	
-procedural	descriptive	40	Engine	mark_transport_failed	
-procedural	descriptive	40	Engine	match_ack_to_outbound	
-procedural	descriptive	40	Engine	promote_consented_backlog	
-procedural	descriptive	40	Engine	replay_abandoned	
-procedural	descriptive	40	Engine	run_consent_expiry_sweep_json	
-procedural	descriptive	40	Engine	run_legacy_graph_migration	
-procedural	descriptive	40	Engine	scheduled_task_list_due	
-procedural	descriptive	40	Engine	scheduled_task_update_after_trigger	
-procedural	descriptive	40	Engine	scheduled_task_upsert	
-procedural	descriptive	40	Engine	sign_draft	
-procedural	descriptive	40	Engine	sweep_ack_timeouts	
-procedural	descriptive	40	Engine	sweep_expired_claims	
-procedural	descriptive	40	Engine	task_try_claim_shared	
-procedural	descriptive	40	Engine	telemetry_consolidate_period	
-procedural	descriptive	40	Engine	tsdb_consolidate_audit	
-procedural	descriptive	40	Engine	tsdb_consolidate_conversations	
-procedural	descriptive	40	Engine	tsdb_consolidate_tasks	
-procedural	descriptive	40	Engine	tsdb_consolidate_traces	
-procedural	descriptive	40	Engine	voice_draft	
-procedural	descriptive	40	MODULE	dimension_rejection_is_retryable	
-procedural	descriptive	40	MODULE	earlier_form_doors_shut	
-procedural	descriptive	40	MODULE	key_grant_refusal_is_retryable	
+procedural	descriptive	41	Engine	accord_rescan_needed_json	
+procedural	descriptive	41	Engine	ack_accord_rescan	
+procedural	descriptive	41	Engine	audit_seal_entry	
+procedural	descriptive	41	Engine	backfill_trace_attestations	
+procedural	descriptive	41	Engine	cancel_outbound	
+procedural	descriptive	41	Engine	claim_pending_outbound	
+procedural	descriptive	41	Engine	detection_draft	
+procedural	descriptive	41	Engine	enqueue_outbound	
+procedural	descriptive	41	Engine	evict_aggregated_tier	
+procedural	descriptive	41	Engine	evict_fountain_content_to_tier	
+procedural	descriptive	41	Engine	lock_get	
+procedural	descriptive	41	Engine	lock_release	
+procedural	descriptive	41	Engine	lock_try_acquire	
+procedural	descriptive	41	Engine	maintain	
+procedural	descriptive	41	Engine	maintenance_vacuum	
+procedural	descriptive	41	Engine	mark_ack_received	
+procedural	descriptive	41	Engine	mark_replay_resolved	
+procedural	descriptive	41	Engine	mark_transport_delivered	
+procedural	descriptive	41	Engine	mark_transport_failed	
+procedural	descriptive	41	Engine	match_ack_to_outbound	
+procedural	descriptive	41	Engine	promote_consented_backlog	
+procedural	descriptive	41	Engine	replay_abandoned	
+procedural	descriptive	41	Engine	run_consent_expiry_sweep_json	
+procedural	descriptive	41	Engine	run_legacy_graph_migration	
+procedural	descriptive	41	Engine	scheduled_task_list_due	
+procedural	descriptive	41	Engine	scheduled_task_update_after_trigger	
+procedural	descriptive	41	Engine	scheduled_task_upsert	
+procedural	descriptive	41	Engine	sign_draft	
+procedural	descriptive	41	Engine	sweep_ack_timeouts	
+procedural	descriptive	41	Engine	sweep_expired_claims	
+procedural	descriptive	41	Engine	task_try_claim_shared	
+procedural	descriptive	41	Engine	telemetry_consolidate_period	
+procedural	descriptive	41	Engine	tsdb_consolidate_audit	
+procedural	descriptive	41	Engine	tsdb_consolidate_conversations	
+procedural	descriptive	41	Engine	tsdb_consolidate_tasks	
+procedural	descriptive	41	Engine	tsdb_consolidate_traces	
+procedural	descriptive	41	Engine	voice_draft	
+procedural	descriptive	41	MODULE	dimension_rejection_is_retryable	
+procedural	descriptive	41	MODULE	earlier_form_doors_shut	
+procedural	descriptive	41	MODULE	jcs_canonicalize	
+procedural	descriptive	41	MODULE	key_grant_refusal_is_retryable	
 structural	binding	35	Engine	__init__	
 structural	binding	35	Engine	blob_storage_capsule	
 structural	binding	35	Engine	close	

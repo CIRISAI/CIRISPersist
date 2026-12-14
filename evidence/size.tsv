@@ -365,7 +365,7 @@ src/ffi/executor_capsule.rs	201	308	36	545
 src/ffi/mod.rs	18	82	11	111
 src/ffi/native_host.rs	31	18	5	54
 src/ffi/outbound_queue_capsule.rs	332	377	25	734
-src/ffi/pyo3.rs	19718	6814	772	27304
+src/ffi/pyo3.rs	19742	6841	773	27356
 src/ffi/pyo3/capsule_names_1242_tests.rs	113	21	6	140
 src/ffi/pyo3/node_seat_view_tests.rs	135	23	13	171
 src/ffi/signer_capsule.rs	390	361	49	800
@@ -585,7 +585,8 @@ src/verify/canonical.rs	639	459	64	1162
 src/verify/canonical_validation.rs	406	212	48	666
 src/verify/ed25519.rs	531	262	29	822
 src/verify/hybrid.rs	10	36	3	49
-src/verify/mod.rs	49	51	11	111
+src/verify/jcs_canonicalize.rs	237	63	21	321
+src/verify/mod.rs	50	51	11	112
 src/verify/named_key.rs	66	24	6	96
 src/verify/sig19.rs	88	50	10	148
 src/verify/utc.rs	61	49	9	119
@@ -600,4 +601,4 @@ src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	43018	6221	1837	51076
-TOTAL	299738	124091	20980	444809
+TOTAL	300000	124181	21002	445183

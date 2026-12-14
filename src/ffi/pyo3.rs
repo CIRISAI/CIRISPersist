@@ -27035,6 +27035,56 @@ fn transform_algebra_hash() -> &'static str {
     crate::federation::transform::TRANSFORM_ALGEBRA_HASH
 }
 
+/// v63.0.0 — canonicalize one JSON document to its RFC 8785 (JCS) bytes.
+///
+/// `jcs_canonicalize(doc) -> bytes`. No engine, runtime, store or global state;
+/// thread-safe; the GIL is not released (the work is microseconds). It
+/// replaces the `ciris_verify_jcs_canonicalize` export CIRISVerify 24.0.0
+/// deletes.
+///
+/// **Input**: `str`, or `bytes` holding UTF-8, of ONE JSON document (any
+/// value). Parsed with serde_json, then serialized with `serde_jcs::to_vec`;
+/// the signing-epoch gate `ceg_produce_canonicalize` applies is NOT consulted,
+/// the output is always JCS. **Output**: `bytes` — members sorted by UTF-16
+/// code units, no whitespace, non-ASCII as literal UTF-8. A literal character
+/// and its `\uXXXX` escape in the input give the same bytes.
+///
+/// **Errors** (`ValueError`, message starting `jcs_canonicalize:`): bytes that
+/// are not UTF-8; text that is not one JSON document (`NaN`, `Infinity`,
+/// `-Infinity`, a BOM, trailing text, a lone surrogate escape, nesting past
+/// 128 levels); a canonicalization failure. `TypeError` for any other input
+/// type. A Rust panic is caught and raised, never propagated.
+///
+/// **Edge cases** (pinned by tests): duplicate object keys — the last wins
+/// (`{"a":1,"a":2}` gives `{"a":2}`); numbers render as ECMAScript does
+/// (RFC 8785 §3.2.2.3), so `1.0` gives `1`, `-0.0` gives `0`, `1e21` gives
+/// `1e+21`, and an integer past 2^53 is rendered through its f64 value
+/// (`9007199254740993` gives `9007199254740992`, `18446744073709551615` gives
+/// `18446744073709552000`).
+#[pyfunction]
+fn jcs_canonicalize<'py>(
+    py: Python<'py>,
+    doc: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    use pyo3::types::PyString;
+    catch_panic(|| {
+        let out = if let Ok(s) = doc.cast::<PyString>() {
+            let text = s.to_str().map_err(|e| {
+                PyValueError::new_err(format!("jcs_canonicalize: input is not valid UTF-8: {e}"))
+            })?;
+            crate::verify::jcs_canonicalize::jcs_canonicalize_bytes(text.as_bytes())
+        } else if let Ok(b) = doc.cast::<PyBytes>() {
+            crate::verify::jcs_canonicalize::jcs_canonicalize_bytes(b.as_bytes())
+        } else {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                "jcs_canonicalize: expected str or bytes",
+            ));
+        }
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(PyBytes::new(py, &out))
+    })
+}
+
 /// v60.1.0 (CIRISPersist#1117; CC 4.2.6) — the accord threshold over a
 /// standing roster of `roster_size` holders: the strict majority
 /// `roster_size // 2 + 1`. The one spelling of the rule, for a consumer that
@@ -27265,6 +27315,8 @@ pub fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(pyo3::wrap_pyfunction!(transform_algebra_hash, m)?)?;
     // v60.1.0 (CIRISPersist#1117) — the accord strict-majority rule.
     m.add_function(pyo3::wrap_pyfunction!(accord_threshold_for, m)?)?;
+    // v63.0.0 — one JSON document to its RFC 8785 bytes; no engine, no state.
+    m.add_function(pyo3::wrap_pyfunction!(jcs_canonicalize, m)?)?;
     // v60.1.0 (CIRISPersist#1064) — persist's own retryability answers.
     m.add_function(pyo3::wrap_pyfunction!(key_grant_refusal_is_retryable, m)?)?;
     // v62.0.0 (JSON-cut slice D) — the earlier-form switch, read-only.

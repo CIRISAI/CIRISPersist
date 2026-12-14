@@ -50,6 +50,7 @@ from .ciris_persist import (
     earlier_form_doors_shut,
     engine_teardown_wait,
     engine_teardowns_in_flight,
+    jcs_canonicalize,
     key_grant_refusal_is_retryable,
     namespace_manifest_version,
     reset_engine,
@@ -103,6 +104,7 @@ __all__ = [
     # persist's own retryability answers, on the package, not only the native
     # module.
     "accord_threshold_for",
+    "jcs_canonicalize",
     "dimension_rejection_is_retryable",
     "key_grant_refusal_is_retryable",
     # v62.0.0 (JSON-cut slice D) — the earlier-form switch, read-only.
