@@ -266,7 +266,6 @@ Engine	local_public_key_b64	ontological
 Engine	lookup_public_key	ontological	
 Engine	maintain	procedural	
 Engine	maintenance_prune_audit_chain	testimonial	self_audit
-Engine	next_sequence	testimonial	self_audit
 Engine	node_state_json	epistemic	
 Engine	outbound_queue_capsule	structural	
 Engine	outbound_queue_ops_capsule	structural	
@@ -369,12 +368,10 @@ MODULE	accord_threshold_for	deontic
 MODULE	dimension_rejection_is_retryable	procedural	
 MODULE	engine_teardown_wait	structural	
 MODULE	engine_teardowns_in_flight	structural	
-MODULE	install_panic_logger	structural	
 MODULE	jcs_canonicalize	procedural	
 MODULE	key_grant_refusal_is_retryable	procedural	
 MODULE	earlier_form_doors_shut	procedural	
 MODULE	namespace_manifest_version	axiomatic	
-MODULE	panic_count	structural	
 MODULE	reset_engine	structural	
 MODULE	set_caller_scope	empirical	
 MODULE	transform_algebra_hash	axiomatic	

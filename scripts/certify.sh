@@ -170,7 +170,7 @@ esac
 LOG_DIR="${CERTIFY_LOG_DIR:-target/certify-logs}"
 CORES="$(nproc)"
 
-LEGS="core cirisaudit secrets cirisnode cirisgraph telemetry rest test-anchor"
+LEGS="core cirisaudit secrets cirisgraph telemetry rest test-anchor"
 
 # v32.0.0 (CIRISPersist#694) — the axis sweep's key list is DERIVED, not typed
 # out a second time.
@@ -186,7 +186,7 @@ LEGS="core cirisaudit secrets cirisnode cirisgraph telemetry rest test-anchor"
 # an ungated generated instrument drifts). They were installed here and left
 # unread. Deriving the list from the same variable the launcher loops over is
 # what stops that from recurring — a second hand-written list is how it started.
-AXES="cirisaudit secrets cirisnode cirisgraph telemetry"
+AXES="cirisaudit secrets cirisgraph telemetry"
 AXIS_KEYS=""
 for _a in $AXES; do
     AXIS_KEYS="$AXIS_KEYS axis-${_a}-none axis-${_a}-sqlite axis-${_a}-pg"
@@ -643,7 +643,7 @@ run_bg wheelfeat  python3 scripts/wheel_features.py check
 # on a binding whose use was unguarded; every leg here that compiles that module
 # enables `pyo3`, so it was invisible locally and broke CIRISEdge's mobile
 # cross-compiles. Cheap `cargo check`, kept in the FAST tier on purpose.
-run_bg pyo3sqlite cargo check --no-default-features --features "pyo3-sqlite sqlite secrets cirisnode cirisgraph cirisaudit telemetry cirisincident classify scrub extract"
+run_bg pyo3sqlite cargo check --no-default-features --features "pyo3-sqlite sqlite secrets cirisgraph cirisaudit telemetry cirisincident classify scrub"
 
 # v31.3.0 (CIRISPersist#678) — THE AXIS x BACKEND COMPILE SWEEP.
 #

@@ -132,32 +132,3 @@ def caller_scope(label: str | None) -> Iterator[None]:
         yield
     finally:
         set_caller_scope(previous)
-
-# v3.12.2 (CIRISPersist#156) — diagnostic harness surface. Re-exported
-# only when the underlying Rust wheel was built with `--features
-# debug-tools`; release wheels (default) don't have these symbols on
-# the native module, so the import falls through silently.
-#
-# Harnesses test with `if hasattr(ciris_persist, "panic_count"):`
-# before invoking. The full opt-in chain remains:
-#   1. wheel built with `--features debug-tools`  (compile-time)
-#   2. CIRIS_PERSIST_PANIC_LOG exported            (runtime)
-#   3. caller invokes panic_count() / install_panic_logger()
-#
-# CIRISPersist#595: the stub now DECLARES both, because a `.pyi` structurally
-# cannot express `#[cfg(feature = ...)]` presence — a build-conditional symbol
-# is either always described or never, and "never" is the failure mode #581
-# created. The `try`/`except ImportError` below remains the runtime truth, and
-# there is deliberately no `# type: ignore` here: with the symbols described,
-# one would be an unused-ignore error under `--strict`.
-try:
-    from .ciris_persist import (
-        install_panic_logger,
-        panic_count,
-    )
-
-    __all__.extend(["install_panic_logger", "panic_count"])
-except ImportError:
-    # Release wheel — no debug-tools feature. The diagnostic surface
-    # is genuinely absent, and that's the intended security posture.
-    pass

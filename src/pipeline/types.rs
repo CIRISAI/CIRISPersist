@@ -28,8 +28,6 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "classify")]
 use crate::pipeline::classify::ContentClassMatch;
-#[cfg(feature = "extract")]
-use crate::pipeline::extract::Features;
 use crate::schema::BatchEnvelope;
 #[cfg(feature = "secrets")]
 use crate::secrets::types::EncryptedSecretRecord;
@@ -43,11 +41,6 @@ pub struct PipelineSidecar {
     /// Empty if the `classify` stage didn't run.
     #[cfg(feature = "classify")]
     pub classifications: Vec<Vec<ContentClassMatch>>,
-
-    /// Typed features. `None` if the `extract` stage didn't run
-    /// (e.g. edge built without the `extract` feature).
-    #[cfg(feature = "extract")]
-    pub features: Option<Features>,
 
     /// Encrypted secret records produced by the `encrypt_and_store`
     /// stage. Edge writes these to persist via the secrets API as

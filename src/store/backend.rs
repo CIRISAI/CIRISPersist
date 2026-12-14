@@ -97,35 +97,6 @@ pub trait Backend: Send + Sync {
         async { Ok(()) }
     }
 
-    /// ## Projection-pinned (v20.1.0, CIRISPersist#477 — recorded decision)
-    ///
-    /// This surface reads the `trace_events` PROJECTION by design, not the
-    /// envelope-native attestation (the canonical home since v18.0.0). The
-    /// #477 disposition: the projection is a SUPERSET projection (all
-    /// per-event scalars + payload + enrichment columns), maintained at
-    /// ingest in the same flow as the attestation mint — physical-row
-    /// reads stay HERE permanently; corpus unification would force
-    /// envelope reassembly on every hot read for no consumer benefit.
-    /// Mutable enrichment (`extracted_features`/`classifications`) is
-    /// projection-LOCAL by design: a projection column, not envelope
-    /// content — the signed envelope is never retro-mutated.
-    /// v0.7.4 (CIRISPersist#19) — batch-UPDATE the V009
-    /// `extracted_features` column for `(trace_id, thought_id)` pairs.
-    /// Called from `IngestPipeline::receive_and_persist` post-insert
-    /// when the `extract` pipeline stage runs.
-    ///
-    /// Default impl returns 0 (no-op) — memory + sqlite backends
-    /// don't have the V009 column. Postgres backend overrides with
-    /// the real UNNEST'd UPDATE.
-    #[cfg(feature = "extract")]
-    fn update_features_batch(
-        &self,
-        updates: &[(String, String, crate::pipeline::extract::Features)],
-    ) -> impl Future<Output = Result<u64, Error>> + Send {
-        let _ = updates;
-        async { Ok(0) }
-    }
-
     /// Run pending migrations against the backend's schema. Phase 1
     /// migrations live in `migrations/postgres/lens/` and
     /// `migrations/sqlite/lens/`; the runner is `refinery`.

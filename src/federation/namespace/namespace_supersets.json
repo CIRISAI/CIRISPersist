@@ -15341,7 +15341,7 @@
     "decimal_id": "3.3.2",
     "claim_id": "CLM-subject_kind",
     "repo": "CIRISPersist",
-    "path#symbol": "src/cirisnode/media_sharing.rs#TakedownNoticePayload",
+    "path#symbol": "src/federation/edition2/payloads.rs#LEGAL_BASES",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc8-1091"
    },
@@ -15677,15 +15677,6 @@
     "manifest_round": "v62.0.3",
     "witness": "tests/takedown_v62.rs (sqlite, postgres)"
   },
-   {
-    "decimal_id": "3.1.1",
-    "claim_id": "CLM-takedown-notice-row",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/cirisnode/rows.rs#plan_takedown_notice_row",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s1",
-    "witness": "I1170 (sqlite and postgres engines)"
-   },
    {
     "decimal_id": "2.4.2",
     "claim_id": "CLM-silo-projection-rebuildable",

@@ -979,7 +979,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("put_scope_blob", ConnClass::Write),
     ("read", ConnClass::Door),
     ("read_classifications", ConnClass::Read),
-    ("read_features", ConnClass::Read),
     ("read_measured", ConnClass::Read),
     ("read_pool_handle", ConnClass::Door),
     ("rebuild_signed_wire_index", ConnClass::Write),
@@ -1142,7 +1141,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // (`store::sqlite_erasure_floor`).
     ("write_erasing", ConnClass::Write),
     ("write_classifications", ConnClass::Write),
-    ("write_features", ConnClass::Write),
 ];
 
 #[cfg(test)]

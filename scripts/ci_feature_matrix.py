@@ -72,7 +72,7 @@ BASE = ("postgres", "pyo3", "sqlite")
 
 #: One leg per substrate axis, each = BASE + itself. These exist for
 #: wall-clock, not for coverage — `rest` would cover them too.
-AXIS_LEGS = ("cirisaudit", "secrets", "cirisnode", "cirisgraph", "telemetry")
+AXIS_LEGS = ("cirisaudit", "secrets", "cirisgraph", "telemetry")
 
 #: The narrow set the `lint` job's FIRST clippy pass uses. It is NOT redundant
 #: with `--all-features`: `dead_code` / `unused_imports` fire only when a

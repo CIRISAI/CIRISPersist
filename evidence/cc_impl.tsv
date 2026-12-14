@@ -150,7 +150,7 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 2.6.6.1	CLM-location	CIRISPersist	src/federation/location.rs#validate_location_cell	ciris-persist@62.11.0	73a20b32a116677d7a5a1b873cebc3381880247c8b96d1c264befa1cafd75de7
 2.6.6.2	CLM-cell	CIRISPersist	src/federation/location.rs#h3_cell_contained	ciris-persist@62.11.0	8ef807a74926050f2b2d87e8d7600a0cc2547f805cd957163ed6ccc5d89038b6
 3.1.9.1	CLM-contributions	CIRISPersist	src/federation/holding_claim.rs#holding_claim_row	ciris-persist@62.11.0	ec312a2a44e329e6cd533c11af540105d570e1542e72ad14253a59166b3b8f8b
-3.3.2	CLM-subject_kind	CIRISPersist	src/cirisnode/media_sharing.rs#TakedownNoticePayload	ciris-persist@62.11.0	31f43d6a94a3e06f9357a10743a8a61ce7946d7c52e1aa531630ef1016e78882
+3.3.2	CLM-subject_kind	CIRISPersist	src/federation/edition2/payloads.rs#LEGAL_BASES	ciris-persist@62.11.0	957e0cdd092a96ca33c802179cf447ba6ae275f415575dd2946ac1c0d242c12d
 3.3.3	CLM-subject_kind-subject	CIRISPersist	src/federation/location.rs#validate_location_cell	ciris-persist@62.11.0	73a20b32a116677d7a5a1b873cebc3381880247c8b96d1c264befa1cafd75de7
 3.3.4	CLM-family-subject	CIRISPersist	src/federation/admission.rs#validate_family_members	ciris-persist@62.11.0	95acab7c0bcbce82693a2cd5c158e874230128fe2c0230d8cfdfe5675e075f31
 3.3.5	CLM-consent-subject	CIRISPersist	src/federation/admission.rs#check_consent_record_admission	ciris-persist@62.11.0	bf1f3d39de1de1682e03f4b68c87c031f5ced447462ddb1bfe2296259403c298
@@ -192,7 +192,6 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 3.1.5	CLM-canonical-rebind	CIRISPersist	src/federation/edition2/transport_rebind.rs#put_rebind_voice	ciris-persist@62.11.0	1198355aefbefacb303f258722d36caa439f0ca2d5b431b61e76d2aeb40fdb35
 3.1.5	CLM-canonical-rebind	CIRISPersist	src/federation/edition2/transport_rebind.rs#seat_transit_key	ciris-persist@62.11.0	9532999f487eadb3e24ce21507b62d39ed69b7fc01d04830d3040e7da470fe9f
 3.1.1	CLM-takedown-notice-row	CIRISPersist	src/ask/produce.rs#takedown_notice	ciris-persist@62.11.0	0765fc53ccaf8404cf52201589e7f9b8bcc179fe9c1c834d9ec4be3231857d2d
-3.1.1	CLM-takedown-notice-row	CIRISPersist	src/cirisnode/rows.rs#plan_takedown_notice_row	ciris-persist@62.11.0	e49e34cac00e949c84e3e2bfd6d6f52c987a9d6f69b16a28a4182a105f09103e
 2.4.2	CLM-silo-projection-rebuildable	CIRISPersist	src/federation/ledger_projection.rs#project_ledger_row	ciris-persist@62.11.0	0d61a666eb85d937e15732ed289e39d4115b70e314ed1cbd6bfaff519405ff5e
 # v60.0.0 (S6v, CC v1.0-rc9 at the tag) — the CC governance policy table is a runtime
 # manifest; a two-path door reads its policy from it and runs the corridor at admission.

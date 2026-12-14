@@ -39,6 +39,30 @@ a clean break, no aliases.
 
 ### Removed
 
+- **Eleven features no host enables, with their modules and dependencies.**
+  `cirislens_scheduled_tasks`, `cirislens_continuity_awareness`,
+  `cirislens_feedback_mappings`, `cirislens_sequence` and
+  `cirislens_occurrence` (the agent-local tables), `registry_key_escrows`,
+  `cirisnode` (`src/cirisnode`, `Engine::node_core_service`,
+  `NodeCoreDispatch`, `PyEngine.node_core_service`, the `cirisnode_*` wheel
+  surface and `PerceptualHashMatcher` glue), `extract` (`pipeline::extract`,
+  `ExtractStage`, `PipelineState::features`, `PipelineSidecar::features`,
+  `read_features` / `write_features` / `update_features_batch`, the post-insert
+  extract step of ingest), `scrub-ort` (`ort_loader`, the ORT NER backend),
+  `debug-tools` (`ciris_persist::debug`, `panic_count`,
+  `install_panic_logger`) and the `ledgers` service (`LedgerService` and its
+  backends; `ledgers::standard` stays, because admission uses it). Also the
+  empty flags `c-abi`, `peer-replicate`, `default-pipeline-ml` and
+  `default-sovereign-light`. `Engine.next_sequence` leaves the wheel. Their
+  migrations stay (shipped migrations are immutable). Dependencies dropped:
+  `backtrace`, `ort`, `ndarray`. `pyproject.toml`'s maturin feature list, the
+  feature matrix, the mobile and iOS feature lists, and the mutation scope
+  `scope-s1-cirisnode` follow. Benches `sequence_contention`,
+  `occurrence_registry` and `storage_floor` go with the services they measured.
+  Two `evidence/cc_impl.tsv` rows are repointed (`CLM-subject_kind` to
+  `LEGAL_BASES`; the cirisnode row of `CLM-takedown-notice-row` is dropped,
+  its `ask::produce::takedown_notice` row stays).
+
 - **The `server`, `secrets-server`, `secrets-client`, `tls` and `queue`
   features, with their modules and dependencies.** Deleted: `src/server` (the
   axum router, `TrustRootStatements`, `trust_root_router`,

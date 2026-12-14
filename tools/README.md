@@ -67,7 +67,7 @@ strings ciris_persist.abi3.so | grep -c CIRIS_PERSIST_MIGRATION_TIMING_LOG  # â†
 #    is meant to preserve under panic-debug. The `debug-tools` feature
 #    enables the in-process panic hook + dladdr resolution.
 maturin build --profile panic-debug \
-  --features "pyo3 extension-module sqlite postgres cirisaudit debug-tools" \
+  --features "pyo3 extension-module sqlite postgres cirisaudit" \
   --skip-auditwheel \
   --strip false \
   --include-debuginfo

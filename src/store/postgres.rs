@@ -5876,53 +5876,6 @@ impl Backend for PostgresBackend {
         Ok(inserted as usize)
     }
 
-    /// v0.7.4 (CIRISPersist#19) — batch-UPDATE the V009
-    /// `extracted_features` column for `(trace_id, thought_id)` pairs
-    /// the post-ingest pipeline ran extract on. Called from
-    /// `IngestPipeline::receive_and_persist` after the row INSERT.
-    ///
-    /// Bulk path uses `UNNEST` of three arrays — single round-trip
-    /// regardless of batch size. Returns the affected-row count;
-    /// caller uses for diagnostic / metrics purposes (count drift
-    /// signals INSERT/UPDATE skew, not a hard failure).
-    ///
-    /// Idempotent: re-running with the same inputs replaces the JSONB
-    /// value (UPDATE-by-equality, no Conflict surface).
-    #[cfg(feature = "extract")]
-    async fn update_features_batch(
-        &self,
-        updates: &[(String, String, crate::pipeline::extract::Features)],
-    ) -> Result<u64, Error> {
-        if updates.is_empty() {
-            return Ok(0);
-        }
-        let trace_ids: Vec<&str> = updates.iter().map(|(t, _, _)| t.as_str()).collect();
-        let thought_ids: Vec<&str> = updates.iter().map(|(_, th, _)| th.as_str()).collect();
-        let features_json: Vec<serde_json::Value> = updates
-            .iter()
-            .map(|(_, _, f)| serde_json::to_value(f))
-            .collect::<Result<_, _>>()
-            .map_err(|e| Error::Backend(format!("features serialize: {e}")))?;
-
-        let client = self.get_client().await?;
-        let n = client
-            .execute(
-                "UPDATE cirislens.trace_events AS t \
-                 SET extracted_features = u.features \
-                 FROM (\
-                     SELECT \
-                         UNNEST($1::text[]) AS trace_id, \
-                         UNNEST($2::text[]) AS thought_id, \
-                         UNNEST($3::jsonb[]) AS features\
-                 ) AS u \
-                 WHERE t.trace_id = u.trace_id AND t.thought_id = u.thought_id",
-                &[&trace_ids, &thought_ids, &features_json],
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("update_features_batch: {e}")))?;
-        Ok(n)
-    }
-
     async fn run_migrations(&self) -> Result<(), Error> {
         // v24.1.0 (CIRISPersist#559) — THE DDL RUNS ONCE PER PROCESS, PER
         // DATABASE. `Engine(...)` re-enters this on every construction, and
@@ -6850,50 +6803,6 @@ impl PostgresBackend {
         })
     }
 
-    /// v0.6.0-α5 (CIRISPersist#19) — read typed [`Features`] for a
-    /// `(trace_id, thought_id)` pair from
-    /// `cirislens.trace_events.extracted_features` (V009 column).
-    ///
-    /// Returns `Ok(None)` when:
-    /// - The trace/thought pair has no rows, OR
-    /// - The pipeline hasn't yet run on those rows
-    ///   (`extracted_features IS NULL` — pre-v0.6.0 or
-    ///   pipeline-skipped ingest paths).
-    ///
-    /// Wire format: the JSONB column stores the serde-encoded
-    /// `Features` type (V009 contract). Wire shape changes within
-    /// v0.6.x are additive only; breaking shape changes get a new
-    /// JSONB column + migration.
-    #[cfg(feature = "extract")]
-    pub async fn read_features(
-        &self,
-        trace_id: &str,
-        thought_id: &str,
-    ) -> Result<Option<crate::pipeline::extract::Features>, Error> {
-        let client = self.get_client().await?;
-        let row_opt = client
-            .query_opt(
-                "SELECT extracted_features \
-                 FROM cirislens.trace_events \
-                 WHERE trace_id = $1 AND thought_id = $2 \
-                   AND extracted_features IS NOT NULL \
-                 LIMIT 1",
-                &[&trace_id, &thought_id],
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("read_features: {e}")))?;
-        match row_opt {
-            None => Ok(None),
-            Some(row) => {
-                let v: serde_json::Value =
-                    row.safe_get_with("extracted_features", Error::Backend)?;
-                let features: crate::pipeline::extract::Features = serde_json::from_value(v)
-                    .map_err(|e| Error::Backend(format!("extracted_features JSONB decode: {e}")))?;
-                Ok(Some(features))
-            }
-        }
-    }
-
     /// v0.6.0-α5 (CIRISPersist#19) — read per-component classification
     /// matches for a `(trace_id, thought_id)` pair from
     /// `cirislens.trace_events.classifications` (V009 column).
@@ -6933,37 +6842,6 @@ impl PostgresBackend {
                 Ok(parsed)
             }
         }
-    }
-
-    /// v1.5.8 (CIRISPersist#57) — write the V009 `extracted_features`
-    /// column for a `(trace_id, thought_id)` pair. Public write path
-    /// for the agent's AdaptiveFilter output → persist round-trip.
-    ///
-    /// Caller contract: "set this if the row exists." If no
-    /// `cirislens.trace_events` row matches `(trace_id, thought_id)`,
-    /// the UPDATE affects 0 rows and we return `Ok(())` (matches the
-    /// canonical pipeline classify-stage UPDATE semantics — the row
-    /// must already be in the table; this method does not insert).
-    #[cfg(feature = "extract")]
-    pub async fn write_features(
-        &self,
-        trace_id: &str,
-        thought_id: &str,
-        features: &crate::pipeline::extract::Features,
-    ) -> Result<(), Error> {
-        let features_json = serde_json::to_value(features)
-            .map_err(|e| Error::Backend(format!("write_features encode: {e}")))?;
-        let client = self.get_client().await?;
-        client
-            .execute(
-                "UPDATE cirislens.trace_events \
-                 SET extracted_features = $1 \
-                 WHERE trace_id = $2 AND thought_id = $3",
-                &[&features_json, &trace_id, &thought_id],
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("write_features: {e}")))?;
-        Ok(())
     }
 
     /// v1.5.8 (CIRISPersist#57) — write the V009 `classifications`

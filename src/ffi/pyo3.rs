@@ -1038,45 +1038,6 @@ impl PyEngine {
         }
     }
 
-    /// v1.11.0 (CIRISPersist#90) — borrow a per-backend
-    /// [`NodeCoreService`](crate::cirisnode::NodeCoreService) handle
-    /// for the Engine's underlying storage backend.
-    ///
-    /// # Why a plain `pub fn`, not a `#[pymethod]`
-    ///
-    /// This is issue-#90 **Option B**: NodeCore's PyO3 bindings live
-    /// in a *sibling cdylib* that receives an injected persist
-    /// `PyEngine` and calls this method via `PyRef<PyEngine>` on the
-    /// Rust side — it never crosses the Python boundary. A
-    /// `#[pymethod]` would force the return type to be `IntoPy`;
-    /// `NodeCoreDispatch` is a pure-Rust dispatch enum, so this stays
-    /// a plain `pub fn`.
-    ///
-    /// # Why an enum, not `Arc<dyn NodeCoreService>`
-    ///
-    /// [`NodeCoreService`](crate::cirisnode::NodeCoreService) uses
-    /// RPITIT (`fn put_contribution(...) -> impl Future + Send`) and
-    /// is therefore NOT object-safe — `Arc<dyn NodeCoreService>` will
-    /// not compile. The object-safe form is a dispatch enum: the
-    /// returned [`NodeCoreDispatch`] mirrors the
-    /// [`BackendDispatch`](crate::BackendDispatch) variants, exactly
-    /// like [`Engine::maintenance`](crate::Engine::maintenance)
-    /// returns [`EngineMaintenance`](crate::engine::EngineMaintenance).
-    ///
-    /// Cheap: each variant clones / wraps the inner backend handle
-    /// once.
-    #[cfg(all(feature = "cirisnode", any(feature = "postgres", feature = "sqlite")))]
-    pub fn node_core_service(&self) -> crate::engine::NodeCoreDispatch {
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => crate::engine::NodeCoreDispatch::Postgres(b.clone()),
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => crate::engine::NodeCoreDispatch::Sqlite(Arc::new(
-                crate::cirisnode::sqlite::SqliteNodeCoreBackend::new(b.conn_handle()),
-            )),
-        }
-    }
-
     /// v2.0 (CIRISPersist#93) — borrow a per-backend
     /// [`AuditService`](crate::audit::AuditService) handle for the
     /// Engine's underlying storage backend.
@@ -11673,48 +11634,6 @@ impl PyEngine {
     // atomic across all of them, else the signed stream forks.
     // The bump is a single atomic UPSERT ... RETURNING.
 
-    /// v1.7.1 — Atomically bump and return the next monotonic value
-    /// for `(identity, stream)`.
-    ///
-    /// First call for a pair returns 1, then 2, 3, … Durable,
-    /// monotonic, correct under concurrent callers across
-    /// occurrences + in-process consumers sharing one Ed25519
-    /// identity.
-    #[cfg(feature = "cirislens_sequence")]
-    fn next_sequence(&self, py: Python<'_>, identity: &str, stream: &str) -> PyResult<u64> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let identity = identity.to_owned();
-            let stream = stream.to_owned();
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::sequence::SequenceService;
-                        backend
-                            .next_sequence(&identity, &stream)
-                            .await
-                            .map_err(|e| translate_error_kind(e.kind(), e.to_string()))
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend =
-                        crate::sequence::sqlite::SqliteSequenceBackend::new(sq.conn_handle());
-                    runtime.block_on(async move {
-                        use crate::sequence::SequenceService;
-                        backend
-                            .next_sequence(&identity, &stream)
-                            .await
-                            .map_err(|e| translate_error_kind(e.kind(), e.to_string()))
-                    })
-                }
-            })
-        })
-    }
-
     // ── v1.7.3 (CIRISPersist#81) occurrence registry ─────────────
     //
     // First-class occurrence registration + liveness heartbeat.
@@ -12593,50 +12512,6 @@ fn encode_ceremony_claim_result(
     serde_json::to_string(&wire)
 }
 
-/// v1.5.17 (CIRISPersist#59 #9) — encode a
-/// [`ClaimResult<ContinuityAwareness>`] onto the
-/// `{"outcome": "stored" | "already_claimed", "record":
-/// <ContinuityAwareness>}` JSON wire shape. Same template as the
-/// tasks / deferral / ceremony helpers — keyed `"record"` because
-/// the substrate's row shape is named [`ContinuityAwareness`]
-/// (record-shaped, not a named ceremony / report).
-#[cfg(feature = "cirislens_continuity_awareness")]
-fn encode_continuity_claim_result(
-    outcome: crate::ClaimResult<crate::continuity_awareness::ContinuityAwareness>,
-) -> Result<String, serde_json::Error> {
-    let (label, record) = match outcome {
-        crate::ClaimResult::Stored(r) => ("stored", r),
-        crate::ClaimResult::AlreadyClaimed(r) => ("already_claimed", r),
-    };
-    let wire = serde_json::json!({
-        "outcome": label,
-        "record": record,
-    });
-    serde_json::to_string(&wire)
-}
-
-/// v1.5.18 (CIRISPersist#59 #10) — encode a
-/// [`ClaimResult<FeedbackMapping>`] onto the
-/// `{"outcome": "stored" | "already_claimed", "feedback":
-/// <FeedbackMapping>}` JSON wire shape. Same template as the
-/// tasks / deferral / ceremony / continuity helpers — keyed
-/// `"feedback"` because the substrate's row shape is named
-/// [`FeedbackMapping`].
-#[cfg(feature = "cirislens_feedback_mappings")]
-fn encode_feedback_claim_result(
-    outcome: crate::ClaimResult<crate::feedback_mappings::FeedbackMapping>,
-) -> Result<String, serde_json::Error> {
-    let (label, feedback) = match outcome {
-        crate::ClaimResult::Stored(f) => ("stored", f),
-        crate::ClaimResult::AlreadyClaimed(f) => ("already_claimed", f),
-    };
-    let wire = serde_json::json!({
-        "outcome": label,
-        "feedback": feedback,
-    });
-    serde_json::to_string(&wire)
-}
-
 /// v0.8.3 — Bridge `incident::Error` → `PyErr` at the FFI boundary.
 ///
 /// v1.0.0 (CIRISPersist#193) — superseded for substrate-pyo3 dispatch by
@@ -12783,40 +12658,6 @@ fn cirisgraph_err_to_py(e: crate::graph::Error) -> PyErr {
         crate::graph::Error::Backend(_)
         | crate::graph::Error::NotImplemented(_)
         | crate::graph::Error::Internal(_) => PyRuntimeError::new_err(kind),
-    }
-}
-
-/// v0.7.0 — Bridge `cirisnode::Error` → `PyErr` at the FFI boundary.
-/// InvalidArgument / NotAuthorized / Signature / Conflict / NotFound →
-/// ValueError (caller-fault 4xx-shape). Backend / NotImplemented /
-/// Internal → RuntimeError (server-fault 5xx-shape). The stable kind()
-/// token crosses the boundary; verbose detail goes to tracing only.
-/// v1.0.0 — superseded for substrate-pyo3 dispatch by
-/// [`translate_error_kind`]; see the comment on `incident_err_to_py`.
-#[cfg(feature = "cirisnode")]
-#[allow(dead_code)]
-fn cirisnode_err_to_py(e: crate::cirisnode::Error) -> PyErr {
-    let kind = e.kind();
-    tracing::warn!(error = %e, kind = kind, "cirisnode error");
-    match e {
-        crate::cirisnode::Error::InvalidArgument(_)
-        | crate::cirisnode::Error::NotAuthorized(_)
-        | crate::cirisnode::Error::Signature(_)
-        | crate::cirisnode::Error::Conflict(_)
-        | crate::cirisnode::Error::NotFound(_)
-        // v8.7.0 (CIRISPersist#232, CEG §11.10) — a refused
-        // moderate/takedown emission is caller-side authorization failure.
-        | crate::cirisnode::Error::DelegatedScopeUnauthorized(_)
-        | crate::cirisnode::Error::FederationAnnouncementAuthorityMismatch(_) => {
-            PyValueError::new_err(kind)
-        }
-        crate::cirisnode::Error::Backend(_)
-        | crate::cirisnode::Error::NotImplemented(_)
-        | crate::cirisnode::Error::Internal(_) => PyRuntimeError::new_err(kind),
-        // v60.0.0 (CIRISPersist#988 item 1) — a retired object is the
-        // caller's to stop sending; a plane error raises as the plane raises.
-        crate::cirisnode::Error::Retired { .. } => PyValueError::new_err(kind),
-        crate::cirisnode::Error::Federation(f) => federation_err_to_py(*f),
     }
 }
 
@@ -13301,83 +13142,7 @@ fn purge_cursor_instant(since_iso: &str) -> PyResult<chrono::DateTime<chrono::Ut
         .map_err(|e| PyValueError::new_err(format!("purge since_iso parse: {e}")))
 }
 
-/// v60.0.0 — a cirisnode door's error as Python sees it: a plane refusal
-/// raises exactly as `put_attestation` raises it; the cirisnode track's own
-/// errors keep their `kind()` taxonomy (a retirement raises `Permanent`
-/// carrying its token).
-#[cfg(feature = "cirisnode")]
-fn cirisnode_row_err_to_py(e: crate::cirisnode::Error) -> PyErr {
-    match e {
-        crate::cirisnode::Error::Federation(f) => federation_err_to_py(*f),
-        other => translate_error_kind(other.kind(), other.to_string()),
-    }
-}
-
-/// v60.0.0 — a list cursor from Python (`None` = the first page).
-#[cfg(feature = "cirisnode")]
-fn cirisnode_cursor(
-    cursor_json: Option<&str>,
-) -> PyResult<Option<crate::ceg::list::federation::AttestationCursor>> {
-    cursor_json
-        .map(|s| {
-            serde_json::from_str(s)
-                .map_err(|e| PyValueError::new_err(format!("cursor decode: {e}")))
-        })
-        .transpose()
-}
-
 impl PyEngine {
-    /// v54.1.0 (CIRISPersist#1046) — run one steward-purge door on an
-    /// `Engine` composed over this handle's backend and signers (the
-    /// cohabitation pattern), and JSON-encode its result.
-    /// v60.0.0 (CIRISPersist#988 item 1) — run one cirisnode row door on an
-    /// `Engine` composed over this handle's backend and signers, and encode
-    /// its result: a `String` (a row id) is returned as-is, anything else
-    /// as JSON.
-    #[cfg(feature = "cirisnode")]
-    fn cirisnode_call<T, F, Fut>(&self, py: Python<'_>, call: F) -> PyResult<String>
-    where
-        T: serde::Serialize + 'static,
-        F: FnOnce(crate::Engine) -> Fut + Send,
-        Fut: std::future::Future<Output = Result<T, crate::cirisnode::Error>> + Send,
-    {
-        catch_panic(|| {
-            let backend = match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
-            };
-            let signer = self.signer.clone();
-            let local_signer = self.local_signer.clone();
-            let runtime = self.runtime.clone();
-            let engine = shared_view(backend, signer, local_signer)?;
-            py.detach(move || {
-                runtime.block_on(async move {
-                    let out = call(engine).await.map_err(cirisnode_row_err_to_py)?;
-                    let v = serde_json::to_value(&out)
-                        .map_err(|e| PyRuntimeError::new_err(format!("cirisnode encode: {e}")))?;
-                    Ok(match v {
-                        serde_json::Value::String(s) => s,
-                        other => other.to_string(),
-                    })
-                })
-            })
-        })
-    }
-
-    /// v60.0.0 — [`Self::cirisnode_call`] for the cirisnode track's own
-    /// storage (ledger reads, promotion records, delivery attestations).
-    #[cfg(feature = "cirisnode")]
-    fn cirisnode_store_call<T, F, Fut>(&self, py: Python<'_>, call: F) -> PyResult<String>
-    where
-        T: serde::Serialize + 'static,
-        F: FnOnce(crate::Engine) -> Fut + Send,
-        Fut: std::future::Future<Output = Result<T, crate::cirisnode::Error>> + Send,
-    {
-        self.cirisnode_call(py, call)
-    }
-
     fn purge_engine_call<T, F, Fut>(&self, py: Python<'_>, call: F) -> PyResult<String>
     where
         T: serde::Serialize,
@@ -15864,116 +15629,6 @@ pub fn current_runtime_handle() -> Option<tokio::runtime::Handle> {
     Some(cell.runtime.handle().clone())
 }
 
-/// (maturin) generates the C entry that Python imports.
-/// v3.6.0 (CIRISPersist#134) — adapter that bridges a Python
-/// synchronous matcher object to the Rust async
-/// [`PerceptualHashMatcher`](crate::federation::PerceptualHashMatcher)
-/// trait.
-///
-/// Python contract: `matcher.check(sha256_hex: str, body: bytes) -> dict | None`.
-/// `None` → no match; `{"database": str, "score": float, "threshold": float}`
-/// → match. Any other return shape raises
-/// [`HashMatchError::InputMalformed`](crate::federation::HashMatchError::InputMalformed)
-/// and the persist write path translates to
-/// `BlobError::InvalidArgument`.
-///
-/// Python exceptions raised inside `check` translate to
-/// [`HashMatchError::Unreachable`](crate::federation::HashMatchError::Unreachable);
-/// the matcher's `MatcherUnreachablePolicy` (default `FailClosed`)
-/// decides admission.
-#[cfg(feature = "cirisnode")]
-struct PyPerceptualHashMatcher {
-    py_matcher: Py<PyAny>,
-}
-
-#[cfg(feature = "cirisnode")]
-impl PyPerceptualHashMatcher {
-    fn new(py_matcher: Py<PyAny>) -> Self {
-        Self { py_matcher }
-    }
-
-    /// Invoke `check` synchronously under the GIL.
-    fn check_sync(
-        &self,
-        sha256: &[u8; 32],
-        body: &[u8],
-    ) -> Result<crate::federation::HashMatchResult, crate::federation::HashMatchError> {
-        Python::attach(|py| {
-            let sha_hex = hex::encode(sha256);
-            let py_body = pyo3::types::PyBytes::new(py, body);
-            let result = self
-                .py_matcher
-                .bind(py)
-                .call_method1("check", (sha_hex, py_body))
-                .map_err(|e| {
-                    crate::federation::HashMatchError::Unreachable(format!(
-                        "Python matcher.check raised: {e}"
-                    ))
-                })?;
-            if result.is_none() {
-                return Ok(crate::federation::HashMatchResult::NoMatch);
-            }
-            let database: String = result
-                .get_item("database")
-                .and_then(|d| d.extract())
-                .map_err(|e| {
-                    crate::federation::HashMatchError::InputMalformed(format!(
-                        "matcher result missing 'database': {e}"
-                    ))
-                })?;
-            let score: f64 = result
-                .get_item("score")
-                .and_then(|d| d.extract())
-                .map_err(|e| {
-                    crate::federation::HashMatchError::InputMalformed(format!(
-                        "matcher result missing 'score': {e}"
-                    ))
-                })?;
-            let threshold: f64 = result
-                .get_item("threshold")
-                .and_then(|d| d.extract())
-                .map_err(|e| {
-                    crate::federation::HashMatchError::InputMalformed(format!(
-                        "matcher result missing 'threshold': {e}"
-                    ))
-                })?;
-            Ok(crate::federation::HashMatchResult::Match {
-                database: crate::federation::HashDatabaseId(database),
-                score,
-                threshold,
-            })
-        })
-    }
-}
-
-#[cfg(feature = "cirisnode")]
-#[async_trait::async_trait]
-impl crate::federation::PerceptualHashMatcher for PyPerceptualHashMatcher {
-    async fn check(
-        &self,
-        sha256: &[u8; 32],
-        body: &[u8],
-    ) -> Result<crate::federation::HashMatchResult, crate::federation::HashMatchError> {
-        // Architect's "escape hatch for sync matchers": wrap the sync
-        // Python callable in async. The Python matcher's compute
-        // cost runs on the calling task — operators wanting
-        // matcher-not-on-event-loop should write a native-async Rust
-        // matcher and install via the Rust API.
-        self.check_sync(sha256, body)
-    }
-
-    fn databases(&self) -> &[crate::federation::HashDatabaseId] {
-        // Python-side matchers introspect their own database list;
-        // the trait's `databases()` accessor returns an empty slice
-        // (rust-side consumers don't query Python for the introspection).
-        &[]
-    }
-
-    fn on_match_policy(&self) -> crate::federation::OnMatchPolicy {
-        crate::federation::OnMatchPolicy::Refuse
-    }
-}
-
 /// CIRISPersist#197 (CIRISLensCore#44) — async-iterator over a completed
 /// scoring-factor stream. Returned by
 /// `PyEngine::aggregate_scoring_factors_stream`.
@@ -16166,28 +15821,6 @@ fn dimension_rejection_is_retryable(reason: &str) -> PyResult<bool> {
     })
 }
 
-/// v3.12.x (CIRISPersist#156) — diagnostic counter exposed to Python.
-/// Counts every panic captured by the [`crate::debug::install_panic_logger`]
-/// hook since process start. Returns 0 if the hook was never armed
-/// (env var unset) or if no panics have fired.
-#[cfg(feature = "debug-tools")]
-#[pyfunction]
-fn panic_count() -> u64 {
-    crate::debug::PANIC_COUNT.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// v3.12.x (CIRISPersist#156) — manually arm the panic-logging hook.
-/// Normally fires automatically on `import ciris_persist` when
-/// `CIRIS_PERSIST_PANIC_LOG` is set; exposed so harnesses can install
-/// it post-import (e.g., after toggling the env var from Python).
-/// Returns `True` if the hook is active, `False` if the env var was
-/// absent at call time.
-#[cfg(feature = "debug-tools")]
-#[pyfunction]
-fn install_panic_logger() -> bool {
-    crate::debug::install_panic_logger()
-}
-
 /// v61.2.0 (CIRISPersist#1242) — I1703: every raw-layout capsule `PyEngine`
 /// hands out is named `ciris_persist::<base>@<CARGO_PKG_VERSION>`, on sqlite
 /// and postgres.
@@ -16361,22 +15994,6 @@ pub fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Python regression suite. Off in release wheels.
     #[cfg(feature = "test-panic")]
     m.add_function(pyo3::wrap_pyfunction!(_test_inject_panic, m)?)?;
-
-    // v3.12.x (CIRISPersist#156) — diagnostic surface, gated under the
-    // `debug-tools` Cargo feature. Default release wheels (where the
-    // feature is OFF) compile without this code: no `panic_count` /
-    // `install_panic_logger` pyfunctions exist on the module, and the
-    // `CIRIS_PERSIST_PANIC_LOG` env var is never read.
-    //
-    // Harness wheels built with `--features debug-tools` auto-install
-    // the panic hook on `import ciris_persist` if the env var is set,
-    // and expose `panic_count` / `install_panic_logger` pyfunctions.
-    #[cfg(feature = "debug-tools")]
-    {
-        crate::debug::install_panic_logger();
-        m.add_function(pyo3::wrap_pyfunction!(panic_count, m)?)?;
-        m.add_function(pyo3::wrap_pyfunction!(install_panic_logger, m)?)?;
-    }
     Ok(())
 }
 
