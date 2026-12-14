@@ -403,8 +403,7 @@ mod tests {
 
     /// I1036 (CIRISPersist#1089, operator amendment) — the run_kind gate
     /// alone: `prod-personal` and `prod-managed` are in the closed vocabulary
-    /// and admit exactly as `production` does, at the parse gate and at the
-    /// `trace:*` attestation shape gate; none of them is the mock kind the
+    /// and admit exactly as `production` does at the parse gate; none of them is the mock kind the
     /// ingest and federation gates refuse. Only an unknown value is refused.
     #[test]
     fn i1036_the_run_kind_gate_admits_the_production_family() {
@@ -424,27 +423,6 @@ mod tests {
                 Some(RUN_KIND_MOCK),
                 "I1036: not the mock kind"
             );
-            for (form, trace) in [
-                ("top", serde_json::json!({"run_kind": kind})),
-                (
-                    "profile",
-                    serde_json::json!({"deployment_profile": {"run_kind": kind}}),
-                ),
-            ] {
-                let env = serde_json::json!({
-                    "dimension": crate::ingest::TRACE_ATTESTATION_DIMENSION,
-                    "trace_id": "trace-pure",
-                    "agent_id_hash": "deadbeef",
-                    "trace": trace,
-                });
-                crate::federation::admission::check_trace_dimension_admission(
-                    Some(crate::ingest::TRACE_ATTESTATION_DIMENSION),
-                    "agent",
-                    &["agent".to_owned()],
-                    &env,
-                )
-                .unwrap_or_else(|e| panic!("I1036: trace:* {form} run_kind {kind}: {e}"));
-            }
         }
         // `mock` is in the vocabulary (it parses) and IS the refused kind.
         let got = parsed_run_kind(&batch("2.7.0", Some("mock"), None)).unwrap();

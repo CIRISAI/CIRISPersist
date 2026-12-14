@@ -1591,14 +1591,6 @@ mod tests {
         let a = partnership_accept_envelope("user-occ", "pair-7", at);
         assert_eq!(a["subject_key_id"], "user-occ");
         assert!(
-            crate::federation::admission::check_consent_record_admission(
-                crate::federation::types::attestation_type::SCORES,
-                &g,
-                crate::federation::types::attestation_tier::LOCAL,
-            )
-            .is_ok()
-        );
-        assert!(
             check_partnership_shape(crate::federation::types::attestation_type::SCORES, &g).is_ok()
         );
     }

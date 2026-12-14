@@ -27,7 +27,6 @@ DEF = re.compile(r"\bfn\s+writer_principal\s*\(")
 
 # (file): (calls, why it is a WRITER / attribution / person-grouping site)
 WRITERS = {
-    "src/federation/admission.rs": (1, "cohort standing of a WRITER (party_identity_read, cohort_standing_resolved_verdict)"),
     "src/ingest.rs": (1, "writer_admission: whose memberships a signed trace exercises"),
     "src/federation/lineage_witness.rs": (2, "grouping witness keys by person: the lift only collapses voices"),
     "src/federation/blob_custody.rs": (1, "grouping devices by person: the lift only collapses"),

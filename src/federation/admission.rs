@@ -140,17 +140,6 @@ fn fold_reads_key(key: &str) {
     }
 }
 
-/// Declare that the running fold read the row named `attestation_id`: its
-/// row id when it is an edition-2 row id (64 hex), else the id as a key
-/// (an earlier-form id is never touched by an edition-2 statement, so the
-/// declaration is inert there, and harmless).
-fn fold_reads_row(attestation_id: &str) {
-    match Dep::row_hex(attestation_id) {
-        Some(dep) => fold::reads(dep),
-        None => fold_reads_key(attestation_id),
-    }
-}
-
 /// v3.0.0 (CEG 0.2 §5.2 / §8.1.9) — the canonical mechanism-only
 /// vocabulary for `attestation:{mechanism}` dimensions. CEG 0.2
 /// renamed the L1-L5 ladder prefixes from `attestation:l{N}:*` to
@@ -222,7 +211,7 @@ pub struct ReservedPrefixRule {
     /// # Why this exists
     ///
     /// `identity_type` is self-asserted at registration for every claim whose
-    /// [`ConferralMode`](crate::federation::types::identity_type::ConferralMode)
+    /// `ConferralMode`
     /// defers enforcement to use. Those modes promise the authority is
     /// "re-derived at each use" — and a `required_identity_types` membership
     /// test re-derives NOTHING; it reads the string off the registration row a
@@ -725,49 +714,6 @@ impl NamespaceConformanceReason {
 /// transcription and is marked as one.
 pub const PRIVATE_USE_FAMILY_STEM: &str = "x_private:";
 
-/// **CC 3.1.7 R2, Private Use** — refuse an `x_private:*` namespace at
-/// federation tier; admit it everywhere else.
-///
-/// The asymmetry is the whole rule. Local tier ADMITS, because the range exists
-/// precisely so that unregistered work has somewhere legitimate to live: RFC
-/// 6648's lesson is that when there is no legitimate unregistered range, people
-/// mint squatted prefixes and those calcify into de-facto standards. Refusing
-/// `x_private:*` locally would recreate exactly the pressure the clause
-/// relieves. Federation tier REFUSES, unconditionally on the signer — *"under
-/// any authority"* leaves no identity, role, or co-scrub that buys a private-use
-/// row a wire.
-///
-/// `tier` is the tier the row **will be stored at**, so one call site covers
-/// both the direct federation-tier write and the promotion (which gates on the
-/// row as-it-will-be-stored). Pure — no directory lookup — so it sits in the
-/// cheap tier alongside R2(b).
-///
-/// The clause's second MUST — *"MUST NOT be promoted to a registered family
-/// without minting a fresh name"* — is a rule about **naming**, addressed to
-/// whoever mints the registered family; there is no row persist could refuse to
-/// express it, and refusing `x_private:` at federation tier is what makes the
-/// rename unavoidable in practice.
-///
-/// **The executed witness lives in
-/// [`crate::federation::regime`]** — three doors (local admits, promotion
-/// refused, direct federation-tier write refused) plus the consent-edge arm, on
-/// every backend. It sits there rather than here because that module is where
-/// the Private Use range was weighed as a home for `regime:*` and rejected; the
-/// ban is what makes that rejection consequential, so the judgement and its
-/// enforcement are read together.
-pub fn check_private_use_not_federatable(namespace: &str, tier: &str) -> Result<(), Error> {
-    if tier != crate::federation::types::attestation_tier::FEDERATION
-        || !namespace.starts_with(PRIVATE_USE_FAMILY_STEM)
-    {
-        return Ok(());
-    }
-    Err(Error::NamespacePrivateUseNotFederatable {
-        namespace: namespace.to_owned(),
-        family_stem: PRIVATE_USE_FAMILY_STEM,
-        reason: NamespaceConformanceReason::PrivateUseNotFederatable.as_str(),
-    })
-}
-
 /// **The R2(a) mint declaration** — every namespace family *persist itself
 /// mints*, spelled exactly as the registry row spells it.
 ///
@@ -793,21 +739,6 @@ pub const MINTED_NAMESPACE_FAMILIES: &[&str] = &[
     "mesh_config:{key}",
 ];
 
-/// v28.3.0 (CIRISPersist#570 ask 1) — the dimension stem of the mesh-config
-/// plane, re-exported here so the admission surface names it at the same place
-/// it names [`QUARANTINE_DIMENSION_PREFIX`] and friends.
-///
-/// **There is no `ReservedPrefixRule` for it, deliberately.** The prefix table
-/// gates on `identity_type`, and CC 4.2.1's rule is not about identity type at
-/// all — the author must be *this node's own trust root, or a key that root has
-/// conferred to on the `trust:confers:v1` delegation plane*, which is a
-/// per-node graph question no static table can answer. The gate is
-/// [`mesh_config::record_mesh_config_row`](crate::federation::mesh_config::record_mesh_config_row),
-/// and the read-time clamp in
-/// [`fold_mesh_config`](crate::federation::mesh_config::fold_mesh_config) is
-/// what holds for rows that arrive on the replication plane instead.
-pub const MESH_CONFIG_DIMENSION_PREFIX: &str = crate::federation::mesh_config::DIMENSION_PREFIX;
-
 /// Family stems persist gates with **hand-written arms** rather than a
 /// [`ReservedPrefixRule`] row — the gates [`check_reserved_prefix_admission`]
 /// and [`DimensionAdmissionPolicy::check`] apply directly.
@@ -832,41 +763,6 @@ pub const HARD_CODED_RESERVED_STEMS: &[&str] = &[
     "age_self_declared:",
 ];
 
-/// v61.1.0 (CIRISPersist#1174) — the `hard_case:{kind}` family stem
-/// (CC 3.1.9.4), as [`check_reserved_prefix_admission`]'s hand-written arm
-/// matches it on the row's family in either form
-/// ([`row_type::claim_token_under`](crate::federation::row_type::claim_token_under)).
-pub const HARD_CASE_FAMILY_PREFIX: &str = crate::federation::hard_case::DIMENSION_PREFIX;
-
-/// v61.1.0 (CIRISPersist#1174) — the identity types that may sign a
-/// `hard_case:*` row, as a set-membership test (CC 3.4.7.1).
-///
-/// `substrate_persist` is the type-slot rule's emitter since v10.3.0
-/// (#288). `node` is the attester persist's own hard_case door has signed with
-/// since v57 (CLM-hard-case-on-base: *"attester = the node key"*), and those
-/// rows cross and replicate (v60), so a gate on the family that refused `node`
-/// would refuse this node's own audit trail at its first crossing. Neither type
-/// is conferred: a row ABOUT ANOTHER PARTY is authorised by the
-/// `infra:record_hard_case` conferral the arm resolves, never by the type.
-pub const HARD_CASE_EMITTER_IDENTITY_TYPES: &[&str] = &[
-    crate::federation::types::identity_type::SUBSTRATE_PERSIST,
-    crate::federation::types::identity_type::NODE,
-];
-
-/// v61.1.0 (CIRISPersist#1174 item 3, CC 3.4.3) — the substrate self-report
-/// families persist's rule table reserves to `substrate_persist`. Spelled
-/// once more here because the attester rule below is pure (no directory read)
-/// and runs ahead of the table; I1595
-/// (`scores_form_family_1174_invariants::unit::i1595_substrate_self_report_prefixes_are_the_tables`)
-/// pins it equal to the table's `substrate_persist`-only rows.
-pub const SUBSTRATE_SELF_REPORT_PREFIXES: &[&str] = &[
-    "system:",
-    "audit_chain:",
-    "corpus_health:",
-    "identity_continuity:",
-    "federation_directory:",
-];
-
 /// v62.0.0 (FS-sig-a; CIRISConstitution v1.0-rc22-pre3 `family_model.json`
 /// signer cells, `who: self`) — **the families a key signs only about
 /// itself**: `attestation:self_verify` (CC 3.1.2.1, "the running node about
@@ -875,17 +771,6 @@ pub const SUBSTRATE_SELF_REPORT_PREFIXES: &[&str] = &[
 /// A stem ending in `:` matches its leaves; one without matches itself and
 /// itself followed by `:`.
 pub const SELF_SIGNED_FAMILY_STEMS: &[&str] = &["attestation:self_verify", "hardware_custody:"];
-
-/// v62.0.0 (FS-sig-a) — the [`Error::DimensionRejected`] reason a
-/// [`SELF_SIGNED_FAMILY_STEMS`] row about another key is refused under.
-/// Terminal: the rule reads the signed row only.
-pub const SELF_SIGNED_FAMILY_NAMES_ANOTHER_PARTY_REASON: &str =
-    "self_signed_family_names_another_party";
-
-/// v62.0.0 (FS-sig-a; CC 3.4.11) — the self-declared age rung's stem: a row
-/// on it is signed by its subject, or by an admitted occurrence of the
-/// subject (a device for its person, never a person for its device).
-pub const AGE_SELF_DECLARED_STEM: &str = "age_self_declared:";
 
 /// v62.0.0 (FS-sig-b; CC 3.1.5.5; CIRISConstitution v1.0-rc22-pre3
 /// `family_model.json` signer cell `seat_role(infra:attest)`, "delegated by
@@ -898,108 +783,13 @@ pub const AGE_SELF_DECLARED_STEM: &str = "age_self_declared:";
 /// (`authority_lists_agree_on_every_manifest_family`).
 pub const EVIDENCE_DIMENSION_PREFIX: &str = "evidence:";
 
-fn stem_matches(family: &str, stem: &str) -> bool {
-    if stem.ends_with(':') {
-        family.starts_with(stem)
-    } else {
-        family == stem
-            || family
-                .strip_prefix(stem)
-                .is_some_and(|rest| rest.starts_with(':'))
-    }
-}
-
-/// v62.0.0 (FS-sig-a) — **the `self` signer cells**: a
-/// [`SELF_SIGNED_FAMILY_STEMS`] row is signed by the key it is about
-/// (`attesting_key_id == attested_key_id`), else REFUSED
-/// [`SELF_SIGNED_FAMILY_NAMES_ANOTHER_PARTY_REASON`] (pure); an
-/// [`AGE_SELF_DECLARED_STEM`] row by its subject or by an admitted occurrence
-/// of it ([`consenting_person`]), else HELD
-/// [`fold::reason::SIGNER_NOT_ACTING_FOR`] (another row decides, so it
-/// re-folds when the occurrence lands). Keyed on the row's family in either
-/// form ([`row_type::claim_token`](crate::federation::row_type::claim_token)).
-/// It reads no root, no owner binding and no seat: a rootless or unowned
-/// node admits and refuses exactly the same rows.
-///
-/// # Errors
-/// [`Error::DimensionRejected`]; the hold; directory reads.
-async fn check_self_signed_family(
-    directory: &dyn super::FederationDirectory,
-    row: &super::Attestation,
-) -> Result<(), Error> {
-    let Some(family) = crate::federation::row_type::claim_token(row) else {
-        return Ok(());
-    };
-    // A `{level}` spelling is refused by its own rule below, by name.
-    let age = family.starts_with(AGE_SELF_DECLARED_STEM)
-        && !stem_matches(family, "age_self_declared:level");
-    let self_only = SELF_SIGNED_FAMILY_STEMS
-        .iter()
-        .any(|stem| stem_matches(family, stem));
-    if !(age || self_only) || row.attesting_key_id == row.attested_key_id {
-        return Ok(());
-    }
-    if self_only {
-        return Err(Error::DimensionRejected {
-            dimension: family.to_owned(),
-            reason: SELF_SIGNED_FAMILY_NAMES_ANOTHER_PARTY_REASON,
-        });
-    }
-    fold::reads(Dep::key(&row.attesting_key_id));
-    if consenting_person(directory, &row.attesting_key_id)
-        .await?
-        .is_some_and(|person| person == row.attested_key_id)
-    {
-        return Ok(());
-    }
-    Err(fold_hold(
-        fold::reason::SIGNER_NOT_ACTING_FOR,
-        Error::DimensionRejected {
-            dimension: family.to_owned(),
-            reason: fold::reason::SIGNER_NOT_ACTING_FOR,
-        },
-    ))
-}
-
 /// v61.1.0 (CIRISPersist#1174) — the [`Error::DimensionRejected`] reason a
 /// substrate self-report row about another party is refused under. Terminal:
 /// the rule is pure over the signed row.
 pub const SUBSTRATE_SELF_REPORT_SUBJECT_REASON: &str = "substrate_self_report_names_another_party";
 
-/// v61.1.0 (CIRISPersist#1174 item 3, CC 3.4.3 substrate-self-report) — **a
-/// substrate self-report describes the substrate that signs it.**
-///
-/// The table half of the rule (`identity_type ∋ substrate_persist`) asks what
-/// KIND of key signs; it never asked WHICH substrate the row is about, so a
-/// `substrate_persist` key could file `system:*` telemetry about any key it
-/// named. `substrate_persist` is self-assertable precisely because its rows
-/// describe only the node itself (`identity_type::conferral_mode`: *"if a
-/// `system:*` row ever becomes an input to a decision ABOUT ANOTHER PARTY,
-/// this must move"*), so a row naming another `attested_key_id` is refused
-/// here rather than letting the type carry an authority it was never given.
-///
-/// Keyed on the row's family in either form
-/// ([`row_type::claim_token`](crate::federation::row_type::claim_token)).
-/// Pure; a no-op for every other family.
-pub fn check_substrate_self_report_attester(row: &super::Attestation) -> Result<(), Error> {
-    let Some(family) = crate::federation::row_type::claim_token(row) else {
-        return Ok(());
-    };
-    if row.attesting_key_id == row.attested_key_id
-        || !SUBSTRATE_SELF_REPORT_PREFIXES
-            .iter()
-            .any(|p| family.starts_with(p))
-    {
-        return Ok(());
-    }
-    Err(Error::DimensionRejected {
-        dimension: family.to_owned(),
-        reason: SUBSTRATE_SELF_REPORT_SUBJECT_REASON,
-    })
-}
-
 /// v61.1.0 (CIRISPersist#1174 item 3, as ruled for 61.1) — which door asks
-/// [`check_substrate_self_report_attester`], and so whether it refuses.
+/// `check_substrate_self_report_attester`, and so whether it refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelfReportDoor {
     /// This node's own write: the local-tier door, the authored put
@@ -1027,281 +817,21 @@ impl SelfReportDoor {
     }
 }
 
-/// v61.1.0 (as ruled) — [`check_substrate_self_report_attester`] at `door`:
-/// its refusal at [`SelfReportDoor::Local`]; at
-/// [`SelfReportDoor::Replicated`] the refusal is reported and the row admitted.
-pub fn check_substrate_self_report_attester_at(
-    row: &super::Attestation,
-    door: SelfReportDoor,
-) -> Result<(), Error> {
-    match (check_substrate_self_report_attester(row), door) {
-        (Err(e), SelfReportDoor::Replicated) => {
-            crate::federation::row_type::record_substrate_self_report_would_refuse(row, &e);
-            Ok(())
-        }
-        (verdict, _) => verdict,
-    }
-}
-
-/// **The declared exceptions.** Family stems persist governs that CC's Part 3
-/// does **not** catalogue — so R2 has nothing to check them against, and
-/// refusing them under R2(b) would reject traffic the Constitution never spoke
-/// about (the exact "refuse conformant traffic and blame the producer" failure
-/// CIRISPersist#590 was opened to prevent).
-///
-/// # EMPTY as of the rc3 re-vendor (CIRISPersist#571) — and that is the pin working
-///
-/// It carried exactly three: `content_rating:`, `content_class:`, `cw_class:` —
-/// CEG-0.3 media-plane families persist had gated since v3.0.0 that CC Part 3
-/// had never catalogued. CIRISConstitution#77 landed all three (CC 3.1.9.2,
-/// deferring their semantics to CC 3.3.12), the re-vendor brought them in, and
-/// [`tests::declared_exceptions_are_still_unregistered`] failed by name — which
-/// is precisely what it was written to do. The lines were deleted rather than
-/// the gate suppressed.
-///
-/// Reading the rows CC actually landed then removed their *gates* too: CC 3.3.12
-/// opens with *"All four families are open vocabulary"* and reserves only
-/// `age_assurance:`. See [`MEDIA_PLANE_FAMILIES_CC_LEAVES_OPEN`] — the three are
-/// no longer exceptions to R2 because they are no longer governed at all.
-///
-/// The const stays (rather than being deleted) because the mechanism is the
-/// point, and it is still CLOSED and still self-deleting:
-///
-/// - a NEW gated-but-unregistered family fails
-///   [`tests::r2_governed_families_are_registered_or_declared`] until someone
-///   states why, so the loudness R2(b) asks for lands in the build rather than
-///   nowhere;
-/// - any line added here must stay TRUE —
-///   [`tests::declared_exceptions_are_still_unregistered`] fails once CC
-///   registers it, forcing removal instead of letting a stale excuse outlive
-///   its reason. It has now done that once, for real.
-pub const UNREGISTERED_GATED_FAMILIES: &[&str] = &[
-    // EMPTY again as of the rc6 re-vendor. It carried `membership:` (proposal /
-    // acceptance / decline, CIRISPersist#955) from the operator ruling of
-    // 2026-09-30 until CIRISConstitution#133 registered `membership:{stage}`
-    // (CC 4.4.3.2.3); the re-vendor brought the row in,
-    // `tests::declared_exceptions_are_still_unregistered` failed by name, and
-    // the line was deleted. The stem is now governed by the registry reading.
-];
-
-/// **Staged families** `(stem, tracking ref)` — governed NOW, registered NOT
-/// YET, and the R2(b) refusal is the staging latch (CIRISPersist#754).
-///
-/// The opposite posture from [`UNREGISTERED_GATED_FAMILIES`]: a declared
-/// exception ADMITS a governed-but-uncatalogued family; a staged family is
-/// deliberately REFUSED at every federation-tier door until the Constitution
-/// registers it. Nothing here needs flipping on graduation — the moment the
-/// CC row lands and the vendored `namespace_registry.json` is re-vendored,
-/// `is_stem_registered` answers true and R2(b) stands aside. The staged
-/// line is then a stale latch, and
-/// [`tests::staged_families_are_still_unregistered_and_tracked`] fails until
-/// it is deleted — the same self-deleting discipline as the exceptions list.
-pub const STAGED_GOVERNED_FAMILIES: &[(&str, &str)] = &[
-    // EMPTY as of the rc7 re-vendor (v55.0.0, CIRISPersist#753). It carried
-    // `ledger:` (CC 3.3.10.1 in-grammar ledgers, staged on
-    // CIRISConstitution#92) from v38.0.0 until CC rc7 registered
-    // `ledger:head|checkpoint|promotion` (CIRISConstitution#105); the
-    // re-vendor brought the rows in,
-    // `tests::staged_families_are_still_unregistered_and_tracked` failed by
-    // name, and the line was deleted. The family is now gated by
-    // `check_ledger_binding_admission` and `check_ledger_emitter_admission`.
-];
-
-/// **Registered dimensions held shut** `(prefix, tracking ref)` — CC registers
-/// them, persist has no door for them yet, and a dimension under one is
-/// refused at every federation-tier door until the door lands
-/// ([`check_registered_family_not_held`]). A prefix is a family stem or a leaf
-/// with its trailing `:` (`membership:widening:`), matched on that boundary.
-///
-/// The staged latch's twin for a family that is ALREADY registered, where
-/// [`STAGED_GOVERNED_FAMILIES`] cannot hold it (R2(b) stands aside for a
-/// registered stem). It is for a registration that WIDENS what a node admits:
-/// a dimension the previous cut refused, which the re-vendor would otherwise
-/// open to any signer before persist enforces CC's rule on it.
-/// `tests::held_dimensions_are_registered_and_tracked` fails once a line names
-/// nothing the registry carries, and the cut that builds the door deletes the
-/// line.
-pub const REGISTERED_FAMILIES_HELD_SHUT: &[(&str, &str)] = &[
-    // `key_grant:` was held here by the rc7 re-vendor (A0) until v55 slice B
-    // built its door: the per-recipient row with CC 3.3.2's sealer rule,
-    // `key_grant::check_key_grant_row_admission` (CIRISPersist#989).
-    // CC 3.1.3.2 rc7: three `membership:{stage}` leaves — widening and
-    // removal "cosigned under the group's consensus_protocol", resignation
-    // "the leaving member" — were held here from the rc7 re-vendor until v61
-    // built their door (CIRISPersist#991): `group_plane::apply_group_plane_row`
-    // takes each row to the typed door of the object it carries.
-    // CC 3.1.5 rc8 (the Retirement Standard, CC 7.5.5) — five families, each
-    // reserved to a named emitter (the agent, its custodian, a seated Wise
-    // Authority, the steward). Unregistered open vocabulary at rc7, so any
-    // signer's row admitted; persist builds none of their doors in v58.0.0, so
-    // they are registered (they parse and match) and held shut. The doors are
-    // the retirement program's (CIRISPersist#1079–#1088; the basis rows that
-    // open a seal, `archive_release` and `lawful_order:release`, are #1083's).
-    ("retirement:", "CIRISPersist#1087"),
-    ("preserve_request:", "CIRISPersist#1079"),
-    ("preserve_response:", "CIRISPersist#1079"),
-    ("archive_release:", "CIRISPersist#1083"),
-    ("lawful_order:release:", "CIRISPersist#1083"),
-    // CC 3.1.1 rc8 (CIRISConstitution#165) — `takedown_notice:{basis}:v1`, the
-    // notice AS A ROW. v60.0.0 (CIRISPersist#803) built the duty-holder door
-    // for the legal bases (`takedown_tombstone::check_takedown_notice_row_admission`,
-    // CC 4.5.5); the `steward_purge` leaf is cosigned under the trust root's
-    // consensus_protocol, a door not built in this cut, so it stays held: no
-    // single key can mint a steward purge notice row.
-    ("takedown_notice:steward_purge:", "CIRISPersist#988"),
-];
-
-/// The reason token a [`REGISTERED_FAMILIES_HELD_SHUT`] refusal carries, on the
+/// The reason token a `REGISTERED_FAMILIES_HELD_SHUT` refusal carries, on the
 /// existing [`Error::DimensionRejected`] shape (the [`LEDGER_BINDING_REASON`]
 /// precedent: the pyo3 FFI matches the shape, so a token needs no FFI change).
 pub const REGISTERED_FAMILY_HELD_SHUT_REASON: &str = "registered_family_held_shut";
 
-/// v55.0.0 (CIRISPersist#753) — refuse a dimension under a
-/// [`REGISTERED_FAMILIES_HELD_SHUT`] prefix. Pure; asked of the envelope
-/// `dimension` of every federation-tier row, whatever its type, beside R2(b).
-///
-/// # Errors
-///
-/// [`Error::DimensionRejected`] with [`REGISTERED_FAMILY_HELD_SHUT_REASON`].
-pub fn check_registered_family_not_held(dimension: &str) -> Result<(), Error> {
-    if REGISTERED_FAMILIES_HELD_SHUT
-        .iter()
-        .any(|(p, _)| dimension.starts_with(p))
-    {
-        return Err(Error::DimensionRejected {
-            dimension: dimension.to_owned(),
-            reason: REGISTERED_FAMILY_HELD_SHUT_REASON,
-        });
-    }
-    Ok(())
-}
-
 /// v38.0.0 (CIRISPersist#754) — the CC 3.3.10.1 `ledger:*` dimension family
 /// stem. Staged on CIRISConstitution#92 until the rc7 re-vendor (v55.0.0,
 /// CIRISPersist#753) registered it; gated by the L1 binding arm
-/// ([`check_ledger_binding_admission`]) and the owner rule
+/// (`check_ledger_binding_admission`) and the owner rule
 /// ([`check_ledger_emitter_admission`]).
 pub const LEDGER_DIMENSION_PREFIX: &str = "ledger:";
 
-/// v38.0.0 (CIRISPersist#721) — the `ciris.trust.grant.v1` domain.
-pub const TRUST_GRANT_DOMAIN_V1: &str = "ciris.trust.grant.v1";
-/// v61 (CC 2.6.2) — the `ciris.trust.grant.v2` domain: `expires_at`
-/// written `.sssZ`. What persist signs from v61; v1 still verifies as v1.
-pub const TRUST_GRANT_DOMAIN_V2: &str = "ciris.trust.grant.v2";
-/// v38.0.0 (CIRISPersist#721) — the `ciris.trust.revocation.v1` domain.
-pub const TRUST_REVOCATION_DOMAIN_V1: &str = "ciris.trust.revocation.v1";
-/// v61 (CC 2.6.2) — the `ciris.trust.revocation.v2` domain: `revoked_at`
-/// written `.sssZ` (v1 wrote six fractional digits). v1 still verifies as v1.
-pub const TRUST_REVOCATION_DOMAIN_V2: &str = "ciris.trust.revocation.v2";
-
-/// v61 (CC 2.6.2) — render `t` as `.sssZ` for a preimage that persist
-/// re-derives from a typed column, refusing an instant finer than a
-/// millisecond: the render would truncate it, and the signed bytes would name
-/// an instant the column does not hold.
-fn render_exact_signed_instant(
-    what: &'static str,
-    t: chrono::DateTime<chrono::Utc>,
-) -> Result<String, Error> {
-    use chrono::Timelike as _;
-    if !t
-        .nanosecond()
-        .is_multiple_of(SIGNED_INSTANT_RESOLUTION_NANOS)
-    {
-        return Err(Error::InvalidArgument(format!(
-            "{what} {} carries sub-millisecond precision, which the CC 2.6.2 form `.sssZ` \
-             cannot carry; truncate to milliseconds before signing",
-            t.to_rfc3339()
-        )));
-    }
-    Ok(render_signed_instant(t))
-}
-
-fn pinned_trust_bytes(what: &'static str, value: &serde_json::Value) -> Result<Vec<u8>, Error> {
-    crate::verify::canonical::canonicalizer_for(crate::verify::canonical::CanonVersion::V2Jcs)
-        .canonicalize_value(value)
-        .map_err(|e| {
-            Error::malformed_row(
-                what,
-                super::malformed_row::ENVELOPE_NOT_CANONICAL,
-                format!("{what} canonicalize: {e}"),
-            )
-        })
-}
-
-/// The pinned signing bytes for a [`TrustGrant`](super::TrustGrant), in the
-/// `ciris.trust.grant.v2` domain persist signs from v61: pinned-JCS over
-/// a domain-tagged projection of the grant, `expires_at` written `.sssZ`.
-/// Pinned canonicalizer, never `produce_canon_version()` — a stored signature
-/// is a contract (the `compute_persist_row_hash` reasoning).
-///
-/// # Errors
-/// [`Error::InvalidArgument`] when `expires_at` is finer than a millisecond.
-pub fn trust_grant_signing_bytes(grant: &super::TrustGrant) -> Result<Vec<u8>, Error> {
-    let mut projected = serde_json::to_value(grant)
-        .map_err(|e| Error::InvalidArgument(format!("trust grant project: {e}")))?;
-    if let (Some(obj), Some(t)) = (projected.as_object_mut(), grant.expires_at) {
-        obj.insert(
-            "expires_at".to_owned(),
-            serde_json::Value::String(render_exact_signed_instant("trust grant expires_at", t)?),
-        );
-    }
-    let value = serde_json::json!({
-        "domain": TRUST_GRANT_DOMAIN_V2,
-        "grant": projected,
-    });
-    pinned_trust_bytes("trust_grant", &value)
-}
-
-/// The v1 (v38.0.0, CIRISPersist#721) signing bytes for a
-/// [`TrustGrant`](super::TrustGrant): the grant as serde writes it (`expires_at`
-/// with chrono's own fractional digits). Verified, never minted, from v61.
-pub fn trust_grant_signing_bytes_v1(grant: &super::TrustGrant) -> Result<Vec<u8>, Error> {
-    let value = serde_json::json!({
-        "domain": TRUST_GRANT_DOMAIN_V1,
-        "grant": grant,
-    });
-    pinned_trust_bytes("trust_grant", &value)
-}
-
-/// The pinned signing bytes for a trust revocation, in the
-/// `ciris.trust.revocation.v2` domain persist signs from v61 (`revoked_at`
-/// written `.sssZ`). Same discipline as [`trust_grant_signing_bytes`].
-///
-/// # Errors
-/// [`Error::InvalidArgument`] when `revoked_at` is finer than a millisecond.
-pub fn trust_revocation_signing_bytes(
-    key: &str,
-    revoked_by: &str,
-    revoked_at: &chrono::DateTime<chrono::Utc>,
-) -> Result<Vec<u8>, Error> {
-    let value = serde_json::json!({
-        "domain": TRUST_REVOCATION_DOMAIN_V2,
-        "key": key,
-        "revoked_at": render_exact_signed_instant("trust revocation revoked_at", *revoked_at)?,
-        "revoked_by": revoked_by,
-    });
-    pinned_trust_bytes("trust_revocation", &value)
-}
-
-/// The v1 (v38.0.0) signing bytes for a trust revocation (`revoked_at` with six
-/// fractional digits). Verified, never minted, from v61.
-pub fn trust_revocation_signing_bytes_v1(
-    key: &str,
-    revoked_by: &str,
-    revoked_at: &chrono::DateTime<chrono::Utc>,
-) -> Result<Vec<u8>, Error> {
-    let value = serde_json::json!({
-        "domain": TRUST_REVOCATION_DOMAIN_V1,
-        "key": key,
-        "revoked_at": revoked_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
-        "revoked_by": revoked_by,
-    });
-    pinned_trust_bytes("trust_revocation", &value)
-}
-
 /// v38.0.0 (CIRISPersist#721) — **the trust-grant authority gate.** The
 /// granter must PROVE it is `trusted_by`: a Strict hybrid verification of
-/// the signature over [`trust_grant_signing_bytes`] against `trusted_by`'s
+/// the signature over `trust_grant_signing_bytes` against `trusted_by`'s
 /// DIRECTORY-PINNED pubkeys (never keys the caller carries — the #377
 /// rule: authority re-derives from this node's own verified state). Asked
 /// INSIDE every backend's `grant_trust`, in the same position, ahead of the
@@ -1319,138 +849,11 @@ pub async fn check_trust_grant_authority(
     Err(super::edition2::door::earlier_form_signature("trust_grant"))
 }
 
-/// v38.0.0 (CIRISPersist#721) — **the trust-revocation authority gate.**
-/// Signature proof that the caller IS `revoked_by`, plus the ownership
-/// rule enforced by the backends against the STORED row: only the granter
-/// withdraws its own grant (the protective-1 side of the reverse-quorum
-/// classification — see [`TRUST_PLANE_OPS`]).
-pub async fn check_trust_revocation_authority(
-    directory: &dyn super::FederationDirectory,
-    signed: &super::SignedTrustRevocation,
-) -> Result<(), Error> {
-    // v62.0.0 (F0-cp7) — as [`check_trust_grant_authority`]: refused by name.
-    let _ = (directory, signed);
-    Err(super::edition2::door::earlier_form_signature(
-        "trust_revocation",
-    ))
-}
-
-/// v38.0.0 (CIRISPersist#721) — **every op that writes the trust plane,
-/// classified.** The accord-ops invariant: every governance-shaped op sits
-/// in a named row — m-of-n, reverse-quorum-protective, or unilateral-signed
-/// WITH the reason recorded — and an unclassified door is the finding.
-/// `(op, classification, gate — resolved as a definition by the test)`.
-pub const TRUST_PLANE_OPS: &[(&str, &str, &str)] = &[
-    (
-        "grant_trust (Direct)",
-        "unilateral-signed: the granter's OWN subjective edge about its own trust; consumers \
-         weigh it via resolve_trust policy, so no third party is bound by it",
-        "check_trust_grant_authority",
-    ),
-    (
-        "grant_trust (Registry)",
-        "signed conferral: trust_domains make it capability-shaped. RECORDED as the open \
-         question rather than silently unilateral — a consumer that treats registry domains \
-         as authority should require quorum treatment on this row (the #543 third-party \
-         rule); until one does, the signature gate bounds it to a provable granter",
-        "check_trust_grant_authority",
-    ),
-    (
-        "revoke_trust",
-        "protective-1 (reverse-quorum side 1): the granter withdrawing its OWN grant; \
-         ownership enforced against the STORED trusted_by inside every backend",
-        "check_trust_revocation_authority",
-    ),
-];
-
-/// Reason token for [`check_ledger_binding_admission`] refusals. A token on
+/// Reason token for `check_ledger_binding_admission` refusals. A token on
 /// the existing [`Error::DimensionRejected`] shape rather than a new variant,
 /// for the reason `invariant.rs` records: the pyo3 FFI matches
 /// `DimensionRejected {..}` by shape, so a token needs no FFI change.
 pub const LEDGER_BINDING_REASON: &str = "ledger_l1_binding_violation";
-
-/// CC 3.3.10.1 **L1** — a `ledger:*` row's declared `ledger_id` must BE the
-/// derivation of its triple, and the triple is read off signature-covered
-/// material: the owner is `attested_key_id` (the row is ABOUT the ledger's
-/// steward-bound identity), the unit and standard version are dimension
-/// segments (`ledger:head:{unit}:v{N}` / `ledger:checkpoint:{unit}:v{N}`).
-///
-/// Because `ledger_id` is a pure function of the triple
-/// ([`crate::ledgers::standard::derive_ledger_id`] — the ONE spelling, which
-/// is why `ledgers::standard` is compiled unconditionally), "a second ledger
-/// claiming an occupied triple" cannot pass this gate under a different id:
-/// same triple ⇒ same derivation, and a foreign id fails the recompute. The
-/// remaining fork — two chains under one correctly-derived id — is L8's
-/// problem, not L1's.
-///
-/// `ledger:promotion:v{N}` rows carry no unit segment, so the recompute does
-/// not apply; the gate still requires the envelope to NAME its `ledger_id`
-/// (a promotion about no ledger is undecidable, and fail-secure beats
-/// admit-and-wait on a governed family). A malformed `ledger:*` dimension is
-/// refused outright for the same reason.
-///
-/// Pure — no directory lookup — so it sits in the cheap tier of
-/// [`check_reserved_prefix_admission`] beside the R2 arms.
-pub fn check_ledger_binding_admission(
-    attestation_type: &str,
-    envelope: &serde_json::Value,
-    attested_key_id: &str,
-) -> Result<(), Error> {
-    if attestation_type != attestation_type::SCORES {
-        return Ok(());
-    }
-    let Some(dimension) = envelope_dimension(envelope) else {
-        return Ok(());
-    };
-    if !dimension.starts_with(LEDGER_DIMENSION_PREFIX) {
-        return Ok(());
-    }
-    let reject = || {
-        Err(Error::DimensionRejected {
-            dimension: dimension.to_string(),
-            reason: LEDGER_BINDING_REASON,
-        })
-    };
-    let segments: Vec<&str> = dimension.split(':').collect();
-    let (unit, version) = match segments.as_slice() {
-        ["ledger", "head", unit, v] | ["ledger", "checkpoint", unit, v] => (Some(*unit), *v),
-        ["ledger", "promotion", v] => (None, *v),
-        _ => return reject(),
-    };
-    // v50.0.0 (CIRISPersist#924) — the one version parser, from the manifest;
-    // the ledger id derivation keys on the version NUMBER (the text after
-    // `v`), and CC 3.3.10.1 ledgers are integer-versioned, so a dotted
-    // version (legal elsewhere under `version_segment.pattern`) refuses here.
-    if !crate::federation::namespace::matcher::is_version_segment(version) {
-        return reject();
-    }
-    let Some(digits) = version
-        .strip_prefix('v')
-        .filter(|d| d.bytes().all(|b| b.is_ascii_digit()))
-    else {
-        return reject();
-    };
-    let Some(declared) = envelope.get("ledger_id").and_then(|v| v.as_str()) else {
-        return reject();
-    };
-    if let Some(unit) = unit {
-        if unit.is_empty() {
-            return reject();
-        }
-        let expected = crate::ledgers::standard::derive_ledger_id(attested_key_id, unit, digits)
-            .map_err(|_| Error::DimensionRejected {
-                dimension: dimension.to_string(),
-                reason: LEDGER_BINDING_REASON,
-            })?;
-        if declared != expected {
-            return reject();
-        }
-    }
-    Ok(())
-}
-
-/// The `plane` a [`check_ledger_emitter_admission`] refusal names.
-pub const LEDGER_EMITTER_PLANE: &str = "ledger";
 
 /// v55.0.0 (CIRISPersist#753) — the CC 3.3.10 `settlement:*` dimension stem.
 pub const SETTLEMENT_DIMENSION_PREFIX: &str = "settlement:";
@@ -1564,55 +967,6 @@ pub const MEDIA_PLANE_FAMILIES_CC_LEAVES_OPEN: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Every family stem persist **governs**: the ones it gates
-/// ([`default_reserved_prefix_rules`] + [`HARD_CODED_RESERVED_STEMS`] +
-/// [`RESERVED_CLASS_DIMENSION_PREFIXES`](crate::federation::replication::admission::RESERVED_CLASS_DIMENSION_PREFIXES))
-/// and the ones it mints ([`MINTED_NAMESPACE_FAMILIES`]). Sorted, deduped.
-///
-/// **Derived, never re-listed.** Every source is read at ITS source, so adding a
-/// `ReservedPrefixRule` — or a prefix to the #575 quota reserve — automatically
-/// puts that family under the R2 gate. There is no fourth list to keep in step,
-/// which is the only version of this that survives contact.
-///
-/// The quota reserve is included for a reason worth stating: a family that
-/// carries reserved admission BUDGET is a family this node has decided is
-/// special, and R2 asks who said so. Today it adds no stem the other sources
-/// lack (`accord:` and `objection:` are already governed) — the point is that
-/// the next prefix added there cannot arrive unregistered and unnoticed.
-#[must_use]
-pub fn governed_family_stems() -> Vec<String> {
-    use crate::federation::namespace::registry::family_stem;
-    let mut stems: Vec<String> = default_reserved_prefix_rules()
-        .iter()
-        .map(|r| family_stem(&r.pattern_prefix).to_owned())
-        .chain(HARD_CODED_RESERVED_STEMS.iter().map(|s| (*s).to_owned()))
-        .chain(
-            STAGED_GOVERNED_FAMILIES
-                .iter()
-                .map(|(s, _)| (*s).to_owned()),
-        )
-        .chain(
-            crate::federation::replication::admission::RESERVED_CLASS_DIMENSION_PREFIXES
-                .iter()
-                .map(|s| family_stem(s).to_owned()),
-        )
-        .chain(
-            MINTED_NAMESPACE_FAMILIES
-                .iter()
-                .map(|f| family_stem(f).to_owned()),
-        )
-        // v52.0.0 (CIRISPersist#955) — the membership rows' own rules and the
-        // growth gate every roster door runs.
-        .chain(std::iter::once(
-            super::membership_acceptance::MEMBERSHIP_FAMILY_STEM.to_owned(),
-        ))
-        .filter(|s| !s.is_empty())
-        .collect();
-    stems.sort();
-    stems.dedup();
-    stems
-}
-
 /// A family stem that is **governed but deliberately never registered**,
 /// compiled only under `cfg(test)`.
 ///
@@ -1627,124 +981,11 @@ pub fn governed_family_stems() -> Vec<String> {
 /// What it does NOT do is fork the gate. The probe only widens the GOVERNED set
 /// by one stem; the refusal decision, the error, and the whole call chain
 /// (`put_attestation` → [`check_reserved_prefix_admission`] →
-/// [`check_namespace_family_registered`]) are the production ones, on all three
+/// `check_namespace_family_registered`) are the production ones, on all three
 /// backends. `cfg(test)`, never `feature = "test-anchor"`: a published feature
 /// flag would ship a governed family to real deployments.
 #[cfg(test)]
 pub(crate) const R2_PROBE_UNREGISTERED_STEM: &str = "r2probe_unregistered:";
-
-/// Is `namespace` (an `attestation_type` or an envelope `dimension`) on a family
-/// persist governs?
-fn is_governed_family(namespace: &str) -> bool {
-    use crate::federation::namespace::registry::family_stem;
-    let stem = family_stem(namespace);
-    if stem.is_empty() {
-        return false;
-    }
-    #[cfg(test)]
-    if stem == R2_PROBE_UNREGISTERED_STEM {
-        return true;
-    }
-    // Cheap and allocation-free on the hot path: the governed set is ~17 short
-    // stems, so a scan beats building the sorted Vec per row.
-    default_reserved_prefix_rules()
-        .iter()
-        .any(|r| family_stem(&r.pattern_prefix) == stem)
-        || HARD_CODED_RESERVED_STEMS.contains(&stem)
-        || STAGED_GOVERNED_FAMILIES.iter().any(|(s, _)| *s == stem)
-        || crate::federation::replication::admission::RESERVED_CLASS_DIMENSION_PREFIXES
-            .iter()
-            .any(|s| family_stem(s) == stem)
-        || MINTED_NAMESPACE_FAMILIES
-            .iter()
-            .any(|f| family_stem(f) == stem)
-}
-
-/// **CC 3.1.7 R2(b)** — refuse emission on a governed family with no registry
-/// row, rather than admitting it under the `ProducerSteward` fallback.
-///
-/// Consumes the **manifest** ([`crate::federation::namespace::registry`]), which
-/// is R2's normative enforcement surface: *"A generator or substrate enforcing
-/// R2 MUST consume the manifest, never a section-walk heuristic — a walker that
-/// reads only `### 3.1.N` refuses traffic this Part reserves."*
-///
-/// # What it refuses, and what it deliberately does not
-///
-/// Refusal needs all three: the namespace is on a **governed** family
-/// ([`governed_family_stems`]), that family is **absent** from the vendored
-/// registry, and it is not a **declared exception**
-/// ([`UNREGISTERED_GATED_FAMILIES`]).
-///
-/// Everything else admits, on purpose. CC preserves *"the open-vocabulary space
-/// this Part deliberately leaves open"* and says the fallback is wrong only as
-/// *"the interim state of a family on its way to reservation"*. A family persist
-/// gates or mints is exactly a family on its way to reservation; a dimension
-/// persist has no opinion about is exactly the open vocabulary. Enforcing wider
-/// than that — refusing every unregistered dimension — is the fail-closed trap
-/// CIRISPersist#590 named: it fails loud and wrong, which is worse than the
-/// silent default R2 was written to kill.
-///
-/// Stem-granular ([`family_stem`](crate::federation::namespace::registry::family_stem)):
-/// R2 registers *families*, so `credits:rust:en:alice` is registered because
-/// `credits:{domain}:{language}:{subject}` is, and the `{param}` vocabulary
-/// inside a registered family is never the thing refused.
-///
-/// # v50.0.0 (CIRISPersist#924, CC rc5) — CC's own R2(b) through the one matcher
-///
-/// A second refusal arm joins the governed-stem one: whatever
-/// [`match_family`](crate::federation::namespace::matcher::match_family)
-/// refuses `namespace_family_unregistered` — a leaf under a `leaves_closed`
-/// reserved family CC does not name (`accord:invoke:halt`), or a leaf under a
-/// stem CC 3.4 reserves as a whole that no row claims
-/// (`detection:emergent_pattern:novel_signal:v1`). CC made both of these data
-/// (`leaves`/`leaves_closed`, `_meta.case_rule.reserved_stems`), so persist no
-/// longer needs to govern a stem for its reservation to bind.
-pub fn check_namespace_family_registered(namespace: &str) -> Result<(), Error> {
-    use crate::federation::namespace::matcher::{match_family, Refusal};
-    use crate::federation::namespace::registry;
-    let stem = registry::family_stem(namespace);
-    if stem.is_empty() || UNREGISTERED_GATED_FAMILIES.contains(&stem) {
-        return Ok(());
-    }
-    // CC 3.4.12 capacity companions ride `attestation_type`, which the case
-    // gate (envelope dimension only) never reads — so R2(b) is their grammar
-    // gate. The released rc5 registers their rows (CIRISConstitution#117), and
-    // `parse_companion` reads the one matcher: a well-formed companion passes
-    // R2(b) on its row like any other family; a malformed one is refused here.
-    match crate::federation::capacity::reversible::parse_companion(namespace) {
-        Ok(_) => {}
-        Err(crate::federation::capacity::reversible::CompanionShapeError::CaseMalformed) => {
-            return Err(Error::InvalidArgument(format!(
-                "{}: {namespace:?} is a CC 3.4.12 capacity companion whose {{domain}} is not a \
-                 lowercase CC vocabulary token — refused, never folded",
-                Refusal::CaseMalformed
-            )));
-        }
-        // Under a companion prefix but not a well-formed companion. Admitted
-        // only as whatever registered row it resolves to cleanly; any refusal
-        // the matcher raises (`…:financial` owes its version, `…:a:b:c:v1`
-        // is malformed, `…:a:b:v1` names no `{level}` rc5 lists) refuses.
-        Err(crate::federation::capacity::reversible::CompanionShapeError::Unregistered) => {
-            if match_family(namespace).refusal.is_some() {
-                return Err(Error::NamespaceFamilyUnregistered {
-                    namespace: namespace.to_owned(),
-                    family_stem: stem.to_owned(),
-                    reason: NamespaceConformanceReason::FamilyUnregistered.as_str(),
-                });
-            }
-        }
-    }
-    let cc_refuses = match_family(namespace).refusal == Some(Refusal::FamilyUnregistered);
-    let governed_unrowed = is_governed_family(namespace) && !registry::is_stem_registered(stem);
-    if !cc_refuses && !governed_unrowed {
-        return Ok(());
-    }
-    Err(Error::NamespaceFamilyUnregistered {
-        namespace: namespace.to_owned(),
-        family_stem: stem.to_owned(),
-        reason: NamespaceConformanceReason::FamilyUnregistered.as_str(),
-    })
-}
 
 /// v62.0.0 (P4, CC rc20 3.4.7) — **where the emitter's standing for a
 /// reserved family comes from**, for [`DimensionAdmissionPolicy`].
@@ -1770,30 +1011,6 @@ pub enum EmitterStanding {
 }
 
 impl DimensionAdmissionPolicy {
-    /// v62.0.0 (P4, I3080) — [`Self::check`] for a row carrying an edition-2
-    /// statement ([`EmitterStanding::Conferred`]): every layer runs except
-    /// the ones that would read `attesting_identity_type` to open a reserved
-    /// family whose duty CC confers elsewhere. Those are re-asked, on their
-    /// conferral plane, by [`check_reserved_prefix_admission`] at tier 4 of
-    /// the same plan.
-    ///
-    /// # Errors
-    /// As [`Self::check`], less [`Error::AccordDimensionRequiresAccordHolder`]
-    /// and the scoped [`Error::ReservedPrefixEmitterMismatch`] arms.
-    pub fn check_conferred(
-        &self,
-        attn_type: &str,
-        dimension: Option<&str>,
-        attesting_identity_type: &str,
-    ) -> Result<(), Error> {
-        self.check_with(
-            attn_type,
-            dimension,
-            attesting_identity_type,
-            EmitterStanding::Conferred,
-        )
-    }
-
     /// Run both layers (the `accord:*` × `accord_holder` rule and
     /// the four-test gate) against an incoming attestation.
     ///
@@ -1827,7 +1044,7 @@ impl DimensionAdmissionPolicy {
         )
     }
 
-    /// [`Self::check`] / [`Self::check_conferred`]: one body, the standing
+    /// [`Self::check`] / `Self::check_conferred`: one body, the standing
     /// source named.
     fn check_with(
         &self,
@@ -2199,36 +1416,6 @@ pub fn envelope_dimension(envelope: &serde_json::Value) -> Option<&str> {
         .and_then(|v| v.as_str())
 }
 
-/// v30.8.0 (CIRISConstitution#87) — is this envelope a **claim of CUSTODY** over
-/// its target, as opposed to a capability conferral?
-///
-/// This is the predicate the CC 3.2 gate and the steward fold share, and it is
-/// deliberately WIDER than [`is_owner_binding_envelope`]:
-///
-///  * the CC 2.4.1.2 owner-binding marker (or the internal owner-binding
-///    dimension) — an explicit custody claim; and
-///  * **any envelope carrying `binding_legitimacy_source`** — a guardianship or
-///    adult-incapacity binding. That field exists to JUSTIFY custody, so its
-///    presence is a custody claim by construction, and such bindings do not
-///    carry the owner-binding marker.
-///
-/// Missing the second clause is a hole, not a narrowing: keying the gate on
-/// `is_owner_binding_envelope` alone left the entire adult-incapacity aperture
-/// UNGATED, because those bindings are marked by their legitimacy source rather
-/// than by `delegation_purpose`. Caught by the incapacity decision tables.
-///
-/// Kept separate from [`is_owner_binding_envelope`] rather than widening it: that
-/// one drives the OWNERSHIP projection (`nodes_stewarded_by`), and silently
-/// changing what counts as ownership is a different decision from what counts as
-/// custody for CC 3.2.
-#[must_use]
-pub fn is_custody_claim_envelope(envelope: &serde_json::Value) -> bool {
-    is_owner_binding_envelope(envelope)
-        || envelope
-            .get(super::capacity::binding_field::LEGITIMACY_SOURCE)
-            .is_some()
-}
-
 /// v13.3.0 (CIRISPersist#378) — is this `delegates_to` envelope an
 /// **owner-binding** (CC 3.2 single-owner sub-relation)? True iff EITHER
 /// the internal versioned [`owner_binding::DIMENSION`](super::types::owner_binding::DIMENSION)
@@ -2265,32 +1452,6 @@ pub fn is_agent_owner_binding_dimension(dimension: &str) -> bool {
 /// self-check (`self_at_login::OwnerBindingFault::OwnerNotAPerson`).
 pub const OWNER_BINDING_OWNER_NOT_A_PERSON: &str = "owner_binding_owner_not_a_person";
 
-/// v62.0.0 (KR-fix14; CC 3.2: an owner is a person) — **the signer-kind rule
-/// of an owner binding**: a `delegates_to` on the owner-binding dimension
-/// ([`is_owner_binding_envelope`]) is signed by a key whose identity set
-/// names `user`. A no-op for every other row. Refused by name, never held:
-/// a key's kind is its key record's and does not change by waiting.
-///
-/// # Errors
-/// [`Error::InvalidArgument`] prefixed [`OWNER_BINDING_OWNER_NOT_A_PERSON`].
-pub fn check_owner_binding_signer_kind(
-    row: &super::Attestation,
-    attesting_identity_type: &str,
-) -> Result<(), Error> {
-    if row.attestation_type != attestation_type::DELEGATES_TO
-        || !is_owner_binding_envelope(&row.attestation_envelope)
-        || identity_type::set_contains(attesting_identity_type, identity_type::USER)
-    {
-        return Ok(());
-    }
-    Err(Error::InvalidArgument(format!(
-        "{OWNER_BINDING_OWNER_NOT_A_PERSON}: the owner binding of {} is signed by {}, whose key \
-         is typed {attesting_identity_type:?}, not user: an owner is a person, and a node or \
-         agent key owns nothing (CC 3.2)",
-        row.attested_key_id, row.attesting_key_id
-    )))
-}
-
 /// v8.7.2 (CIRISPersist#233 follow-on, CEG RC27 §11.10) — does an
 /// attestation `envelope` bind `content_sha256`? True iff the envelope's
 /// `evidence_refs` array contains the hex string. This is the exact
@@ -2304,7 +1465,7 @@ pub fn check_owner_binding_signer_kind(
 /// references the content. v53.0.0 counted it, so a device that filed `here`
 /// kept one live binding after the author withdrew the file, and read and
 /// served it (CC 2.3), and it became a "subject" of the content
-/// ([`subject_of_content`]). Every reader of "which rows bind this sha" goes
+/// (`subject_of_content`). Every reader of "which rows bind this sha" goes
 /// through this predicate, so the exclusion lives here once.
 ///
 /// [`FederationDirectory::attestations_binding_content`]: super::FederationDirectory::attestations_binding_content
@@ -2399,245 +1560,12 @@ pub fn envelope_subject_kind(envelope: &serde_json::Value) -> Option<&str> {
     envelope.get("subject_kind").and_then(|v| v.as_str())
 }
 
-/// v6.7.0 (CIRISPersist#146 Ask 5, CEG 1.0-RC5 §5.6.8.7) — admission
-/// gate for a `consent_record` ceremony Contribution. A `consent_record`
-/// rides the [`attestation_type::SCORES`] primitive with a
-/// `subject_kind = "consent_record"` envelope discriminator (NO new
-/// attestation_type; the 1+4 lockdown holds). This gate is a **no-op**
-/// (`Ok(())`) for any row that is not a `scores` carrying that
-/// discriminator — bare `scores` on `consent:state:*` and the four
-/// structural primitives flow through untouched.
-///
-/// For a `consent_record` the §5.6.8.7 admission rules are enforced:
-///
-///   1. **Required fields present** (rule 1): `subject_key_id`, `stance`,
-///      `asserted_at` (all string-valued in the envelope). All other
-///      envelope members are optional (`scope` / `valid_until` /
-///      `deletion_sla_days` / … ride the §0.9.2 omit rule).
-///   2. **Closed-set `stance`** (rule 2): one of `granted` / `revoked` /
-///      `expired`; and **`expired` is substrate-emitted only** — a
-///      producer/subject-submitted `expired` is rejected (it is the
-///      substrate's `valid_until`-passed emission, never a wire input).
-///   3. **Tier eligibility** (rule 3, §10.1.3): a `stance: revoked`
-///      `consent_record` carries subject revocation authority over
-///      another party's content. It is federation-tier by classification
-///      but MAY **transit** the local tier (v12.6.0, resolving AV-61): a
-///      `revoked` consent_record at `tier = "local"` returns
-///      [`LocalTierDisposition::TransitRevocation`] so the caller
-///      (`put_attestation`) hybrid-verifies its signature before storing
-///      (accept on VALID crypto only) and never lets it rest durable. A
-///      `stance: granted` self-consent MAY be local durable (the
-///      §10.1.5.2 self-tier eligibility is enforced by
-///      [`check_local_tier_eligibility`]).
-///
-/// Rule 4 (composition with the §3.2.3 `withdraws` gate / no quorum) is
-/// not a *field* check — it is the single-subject authority already baked
-/// into [`resolve_withdraws_admission_rule`]; a `revoked` consent_record
-/// needs no producer co-signature. The signature obligation is the
-/// ordinary hybrid signature every federation-tier `scores` row carries
-/// (RC5: consent_record is a signature-only obligation on the existing
-/// verify path) — this gate adds no separate crypto step.
-///
-/// `tier` is the row's [`crate::federation::types::Attestation::tier`]
-/// (`"local"` / `"federation"`). Returns [`Error::InvalidArgument`] on
-/// any rule violation (the row is not stored); otherwise the
-/// [`LocalTierDisposition`] — [`LocalTierDisposition::TransitRevocation`]
-/// for a `revoked` consent_record at local tier (caller MUST hybrid-verify
-/// before storing), else [`LocalTierDisposition::Durable`].
-pub fn check_consent_record_admission(
-    attestation_type: &str,
-    envelope: &serde_json::Value,
-    tier: &str,
-) -> Result<LocalTierDisposition, Error> {
-    use crate::federation::types::consent_record;
-    // No-op unless this is a `scores` carrying the consent_record
-    // discriminator. (A `consent_record` MUST ride `scores` — §5.6.8.7
-    // "Rides existing scores attestation_type"; a non-scores row bearing
-    // the discriminator is malformed.)
-    if envelope_subject_kind(envelope) != Some(consent_record::SUBJECT_KIND) {
-        return Ok(LocalTierDisposition::Durable);
-    }
-    if attestation_type != attestation_type::SCORES {
-        return Err(Error::InvalidArgument(format!(
-            "consent_record subject_kind must ride attestation_type='scores' \
-             (CEG §5.6.8.7), got '{attestation_type}'"
-        )));
-    }
-    // Rule 1 — required fields present + string-valued.
-    let require_str = |field: &str| -> Result<&str, Error> {
-        envelope
-            .get(field)
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                Error::InvalidArgument(format!(
-                    "consent_record requires a non-empty string '{field}' \
-                     (CEG §5.6.8.7 admission rule 1)"
-                ))
-            })
-    };
-    let _subject_key_id = require_str("subject_key_id")?;
-    let stance = require_str("stance")?;
-    let _asserted_at = require_str("asserted_at")?;
-    // Rule 2 — closed-set stance; reject a producer-submitted `expired`.
-    if !consent_record::stance::is_valid(stance) {
-        return Err(Error::InvalidArgument(format!(
-            "consent_record stance '{stance}' is not in the closed set \
-             {{granted, revoked, expired}} (CEG §5.6.8.7 admission rule 2)"
-        )));
-    }
-    if stance == consent_record::stance::EXPIRED {
-        return Err(Error::InvalidArgument(
-            "consent_record stance 'expired' is substrate-emitted only — a \
-             producer/subject MUST NOT assert it (CEG §5.6.8.7 admission rule 2)"
-                .to_string(),
-        ));
-    }
-    // Rule 3 — tier eligibility (§10.1.3): a `revoked` consent_record is
-    // subject revocation authority. It is federation-tier by classification
-    // but MAY *transit* the local tier — the caller (`put_attestation`)
-    // hybrid-verifies the signature before storing (accept on VALID crypto
-    // only; transit-not-rest). Pre-v12.6.0 this was a hard `Err`.
-    if stance == consent_record::stance::REVOKED
-        && tier == crate::federation::types::attestation_tier::LOCAL
-    {
-        return Ok(LocalTierDisposition::TransitRevocation);
-    }
-    Ok(LocalTierDisposition::Durable)
-}
-
-/// v12.6.0 (CIRISPersist#171, §10.1.3 transit-not-rest) — the
-/// `put_attestation` ingest gate for subject-side consent revocations at
-/// local tier. Two classifiers feed it:
-///
-/// 1. [`check_consent_record_admission`] (field / stance / substrate-only
-///    `expired` checks) — a `revoked` consent_record ceremony at
-///    `tier = local`;
-/// 2. [`is_subject_side_revocation`] — a *bare* subject-side revocation
-///    (`withdraws`, or a `consent:state:revoked` dimension with writer ∈
-///    `subject_key_ids`) at `tier = local`. Without this arm,
-///    `put_attestation(tier = local)` would be a trivial bypass of the
-///    crypto gate the local-write path
-///    ([`verify_local_transit_revocation`]) enforces.
-///
-/// Either way the row MAY transit the local tier only on VALID crypto: its
-/// bound-hybrid signature is verified via
-/// [`verify_row_hybrid_signature`](crate::federation::verify_row_hybrid_signature)
-/// against the attester's REGISTERED pubkeys **before** any store
-/// (Ed25519 + ML-DSA-65, Strict, PQC-mandatory). An unsigned /
-/// classical-only / forged one is rejected
-/// [`Error::FederationTierUnverified`], fail-secure. A no-op (`Ok(())`) for
-/// every other row (durable consent_records; federation-tier rows are gated
-/// by `verify_federation_tier_ingest`; non-revocations). Must run BEFORE the
-/// backend acquires its write lock (it resolves pubkeys via the directory,
-/// which locks itself).
-pub async fn verify_consent_record_transit_ingest<F>(
-    directory: &F,
-    row: &crate::federation::types::Attestation,
-) -> Result<(), Error>
-where
-    F: super::FederationDirectory + ?Sized,
-{
-    let ceremony_disposition = check_consent_record_admission(
-        &row.attestation_type,
-        &row.attestation_envelope,
-        &row.tier,
-    )?;
-    let bare_transit = row.tier == crate::federation::types::attestation_tier::LOCAL
-        && is_subject_side_revocation(
-            &row.attestation_type,
-            envelope_dimension(&row.attestation_envelope),
-            &row.attesting_key_id,
-            &row.subject_key_ids,
-        );
-    if ceremony_disposition == LocalTierDisposition::TransitRevocation || bare_transit {
-        // v62.0.0 (slice J0; CC 2.6.1.12) — the cross-form refusal.
-        super::edition2::projection::refuse_edition2_row_signer(directory, "consent_record", row)
-            .await?;
-        crate::federation::verify_row_hybrid_signature(directory, row).await
-    } else {
-        Ok(())
-    }
-}
-
-/// v12.6.0 (CIRISPersist#171, §10.1.3 transit-not-rest) — the local-write
-/// path's transit gate, shared by all three backends. Given the
-/// [`LocalTierDisposition`] from [`check_local_tier_eligibility`] and the
-/// caller's [`LocalAttestationInput`](crate::federation::types::LocalAttestationInput):
-///
-/// - [`LocalTierDisposition::Durable`] ⇒ `Ok(None)` (ordinary
-///   producer-authority row; signature deferred — written as the
-///   empty-sentinel scrub envelope).
-/// - [`LocalTierDisposition::TransitRevocation`] ⇒ the subject-side
-///   revocation MUST carry a bound-hybrid signature that verifies against
-///   the attester's REGISTERED pubkeys (Ed25519 + ML-DSA-65, Strict,
-///   PQC-mandatory). On success returns `Ok(Some((original_content_hash,
-///   scrub_signature_classical, scrub_signature_pqc)))` so the backend
-///   builds the signed transit row
-///   ([`LocalAttestationInput::into_transit_revocation_row`](crate::federation::types::LocalAttestationInput::into_transit_revocation_row)).
-///   A missing signature ⇒ [`Error::InvalidArgument`]; an invalid one ⇒
-///   [`Error::FederationTierUnverified`]. Either way the row is NOT stored —
-///   persist accepts the transit write ONLY on VALID crypto (never an
-///   unsigned/forged revocation), and never rests it as a durable local row.
-///
-/// MUST run BEFORE the backend acquires its write lock (it resolves pubkeys
-/// via the directory, which locks itself).
-#[allow(clippy::type_complexity)]
-/// **The caller-signed local write** — the ONE place a signature offered on a
-/// local-tier row is verified, for both producers that offer one:
-///
-/// * [`LocalTierDisposition::TransitRevocation`] (v12.6.0, §10.1.3 / AV-61):
-///   a subject-side revocation transiting the local tier MUST carry a
-///   bound-hybrid signature; refused without one.
-/// * [`LocalTierDisposition::Durable`] with a signature present (v39.0.0,
-///   `FSD/PROMOTION_PRESERVES_THE_ACTOR_SIGNATURE` §5.4 — **sign at write**):
-///   an actor whose key is in-process signs its local row so the row has an
-///   actor signature for the node to co-scrub at the crossing, and survives
-///   the actor's absence or key rotation. A durable row WITHOUT a signature
-///   is still admitted deferred (CC 5.3.2.2) — `Ok(None)`.
-///
-/// Either way the signature is verified against the attester's REGISTERED
-/// pubkeys under `HybridPolicy::Strict` over `JCS(envelope)` — the bytes the
-/// caller built with `LocalAttestationInput::bind_for_signing` — and the
-/// returned triple is `(original_content_hash, classical, pqc)` for
-/// `LocalAttestationInput::into_caller_signed_row`. The local door then CHECKS
-/// (never re-stamps) the mirror those bytes carry (`RowMirror::stamp_local_row`
-/// with `caller_signed = true`, CIRISPersist#656).
-pub async fn verify_caller_signed_local_row<F>(
-    directory: &F,
-    disposition: LocalTierDisposition,
-    input: &crate::federation::types::LocalAttestationInput,
-) -> Result<Option<(String, String, Option<String>)>, Error>
-where
-    F: super::FederationDirectory + ?Sized,
-{
-    match (disposition, input.scrub_signature_classical.as_deref()) {
-        (LocalTierDisposition::Durable, None) => Ok(None),
-        (LocalTierDisposition::TransitRevocation, None) => Err(Error::InvalidArgument(
-            "a subject-side revocation transiting the local tier requires a bound-hybrid \
-             signature (§10.1.3, AV-61): scrub_signature_classical + scrub_signature_pqc \
-             must be present and verify against the attester's registered pubkeys"
-                .to_string(),
-        )),
-        // v62.0.0 (F0-cp9) — a caller-signed local row (sign at write, or a
-        // transiting revocation) carries the earlier bound-hybrid pair: its
-        // verify is deleted, the row refused by name. A local row is written
-        // unsigned (deferred) or as an edition-2 statement.
-        (LocalTierDisposition::Durable | LocalTierDisposition::TransitRevocation, Some(_)) => {
-            let _ = directory;
-            Err(super::edition2::door::earlier_form_signature(
-                "local_attestation",
-            ))
-        }
-    }
-}
-
 /// v12.6.0 (CIRISPersist#171, CEG §10.1.3 transit-not-rest) — how a
 /// local-tier write is admitted. The subject-side revocation resolution of
 /// AV-61: a subject revocation is federation-tier *by classification* but
 /// MAY **transit** the local write path (never *rest* as a durable local
-/// row). [`check_local_tier_eligibility`] /
-/// [`check_consent_record_admission`] classify the row; the backend then
+/// row). `check_local_tier_eligibility` /
+/// `check_consent_record_admission` classify the row; the backend then
 /// acts on the disposition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalTierDisposition {
@@ -2672,133 +1600,6 @@ pub fn is_subject_side_revocation(
             d.starts_with(crate::federation::consent::consent_dimension::STATE_REVOKED_PREFIX)
         });
     is_revocation && subject_key_ids.iter().any(|s| s == attesting_key_id)
-}
-
-/// v4.4.0 (CIRISPersist#171, CEG §10.1.3/§10.1.5/§7.5) — gate a row's
-/// eligibility for the **local tier** (signature-deferred,
-/// producer-only-authority). Local-tier eligibility is producer
-/// authority — NOT empty `subject_key_ids` (CEG §4.2.6: producer-
-/// authority rows legitimately name subjects).
-///
-/// One class is **hard-refused** at local tier:
-///
-///   1. **`capacity:*` (CEG §7.5 anti-Goodhart, AV-62).** A `capacity:*`
-///      dimension rejects self-emission; the local tier's self-write →
-///      self-read → deferred-sig shape is precisely the §7.5 forbidden
-///      loop. Capacity is inherently third-party-attested.
-///
-/// A second class is **admitted as transit, not durable** (v12.6.0,
-/// resolving AV-61 per the §10.1.3 transit-not-rest ratification):
-///
-///   2. **Subject-side revocation (CEG §10.1.3, AV-61).** A `withdraws`
-///      (structural) or a `consent:state:revoked` dimension whose
-///      **writer (`attesting_key_id`) is a member of `subject_key_ids`**
-///      — the subject exercising its own revocation right. It is
-///      federation-tier by classification but MAY *transit* the local
-///      write path: this returns [`LocalTierDisposition::TransitRevocation`]
-///      so the backend verifies the bound-hybrid signature before storing
-///      (accept on VALID crypto only) and marks the row transit (signed,
-///      `tier = local`, promotable/flaggable — never a durable local row).
-///      Pre-v12.6.0 this was a hard `Err`, which left the consent-SLA
-///      watcher firing on nothing (persist refused to originate any row for
-///      it to observe).
-///
-/// `dimension` is the envelope dimension ([`envelope_dimension`]);
-/// `attestation_type` is the §3 structural primitive. Returns
-/// [`Error::InvalidArgument`] on an ineligible row (bad cohort_scope /
-/// capacity:*); otherwise the [`LocalTierDisposition`].
-pub fn check_local_tier_eligibility(
-    attestation_type: &str,
-    dimension: Option<&str>,
-    attesting_key_id: &str,
-    subject_key_ids: &[String],
-    cohort_scope: &str,
-) -> Result<LocalTierDisposition, Error> {
-    // (0) local rows are `self`-scoped (private to the producing
-    // occurrence). The v4.0 `self`-cohort read-gate then IS the tier
-    // read-gate (FSD §3 / CEG §10.1.5, AV-59); promotion widens scope.
-    if cohort_scope != crate::federation::types::cohort_scope::SELF {
-        return Err(Error::InvalidArgument(format!(
-            "local-tier attestations must be cohort_scope='self' (private to the \
-             producing occurrence until promotion; CEG §10.1.5 tier read-gate, AV-59) \
-             — got '{cohort_scope}'"
-        )));
-    }
-    // (0b) v53.0.0 (CIRISPersist#975, CC 2.4) — the closed row-type slot at
-    // the local doors (all three backends call this). The carrier shape is a
-    // property of the row and is asked at the promotion door.
-    crate::federation::row_type::admit_local_row_type(attestation_type)?;
-    // (1) capacity:* — never local (anti-Goodhart §7.5 / AV-62). The rule
-    // itself lives in [`check_capacity_never_local`] so that `put_attestation`
-    // — the OTHER door onto the local tier — asks the identical predicate
-    // rather than a second copy of it (CIRISPersist#589 / AV-83).
-    check_capacity_never_local(attestation_type, dimension)?;
-    // (2) subject-side revocation — admitted as TRANSIT (§10.1.3, AV-61):
-    // the backend hybrid-verifies before storing, marks it transit, and the
-    // consent-SLA watcher drives it to promotion / overdue-flag.
-    if is_subject_side_revocation(
-        attestation_type,
-        dimension,
-        attesting_key_id,
-        subject_key_ids,
-    ) {
-        return Ok(LocalTierDisposition::TransitRevocation);
-    }
-    Ok(LocalTierDisposition::Durable)
-}
-
-/// v26.0.0 (CIRISPersist#589, AV-83) — **`capacity:*` IS NEVER LOCAL**, stated
-/// once and asked at BOTH doors onto the local tier.
-///
-/// # Why this is its own function
-///
-/// The rule is v4.4.0's (CEG §7.5 anti-Goodhart / AV-62) and it was already
-/// written, tested and shipped — inside [`check_local_tier_eligibility`], which
-/// runs on `attestation_insert_local` / `attestation_upsert_local` and **only**
-/// there. `put_attestation` accepts a `tier = "local"` row on every backend and
-/// never consulted it, so the correct rule sat behind a door the attack does
-/// not use: CIRISPersist#589, the third occurrence of the
-/// [SHIPPED-means-host-reachable class](https://github.com/CIRISAI/CIRISPersist/issues/444)
-/// after AV-77 and #444's route table.
-///
-/// Lifting the arm out (rather than copy-pasting the condition into
-/// `put_attestation`) is the one-predicate-one-implementation rule: two
-/// validators for one artifact MUST share one predicate, or they drift and the
-/// weaker one becomes the real policy.
-///
-/// # Both wire shapes
-///
-/// Reputation rides `attestation_type = scores` with the family in
-/// `dimension`, but the type-keyed shape (`attestation_type = capacity:*`)
-/// exists too, and #543 finding 2 was exactly a guard that saw one of them.
-/// This asks both, in the same precedence [`consent_gated_claim`] uses
-/// (dimension first — it is the axis the emit path actually writes).
-///
-/// # Why the refusal says "never local" and not "no consent"
-///
-/// A local-tier row is not an emission, so the CC 3.4.5 consent gate has
-/// nothing to bind to yet and deliberately no-ops there. Widening THAT gate to
-/// cover local rows would refuse this row with a "no consent" message, which is
-/// a true statement about the wrong rule: the row would be inadmissible even
-/// with a live `analyze` grant, because capacity is third-party-attested and
-/// the local tier's self-write → self-read → deferred-signature shape is the
-/// §7.5 forbidden loop. A refusal that names the wrong rule sends the reader to
-/// the wrong layer (#575).
-pub fn check_capacity_never_local(
-    attestation_type: &str,
-    dimension: Option<&str>,
-) -> Result<(), Error> {
-    let claimed = dimension
-        .filter(|d| d.starts_with(CAPACITY_FAMILY_PREFIX))
-        .or(Some(attestation_type).filter(|t| t.starts_with(CAPACITY_FAMILY_PREFIX)));
-    let Some(claimed) = claimed else {
-        return Ok(());
-    };
-    Err(Error::InvalidArgument(format!(
-        "capacity:* attestations are ineligible for the local tier (CEG §7.5 \
-         anti-Goodhart, AV-62): capacity is third-party-attested — federation-tier, \
-         signed, attesting_key_id != attested_key_id — got '{claimed}'"
-    )))
 }
 
 /// CIRISPersist#592 (AV-84) — **WHICH party** made a targeted-cohort
@@ -2960,16 +1761,6 @@ fn cohort_standing_core(
     Ok(())
 }
 
-/// v62.0.0 (wave GC1) — [`writer_principal`] of a party the
-/// row names, declared as a fold read (its occurrences and owner bindings).
-async fn party_identity_read(
-    directory: &dyn super::FederationDirectory,
-    party: &str,
-) -> Result<String, Error> {
-    fold_reads_key(party);
-    writer_principal(directory, party).await
-}
-
 /// CIRISPersist#592 (AV-84) — **THE TARGETED-COHORT STANDING GATE**:
 /// a row reaches the `family` / `community` plane only as a self-declaration by
 /// its own producer.
@@ -3069,292 +1860,14 @@ pub fn check_promotion_cohort_standing(row: &super::Attestation) -> Result<(), E
     cohort_standing_core(row, |k| k.to_owned())
 }
 
-/// v19.0.0 (CIRISPersist#486) — lift the **envelope-attested** roles into
-/// `KeyRecord.roles` at admission.
-///
-/// Verify's ceremony DOES attest roles: `produce_scrubbed_key_record`
-/// materializes `ScrubTarget.roles` into the scrub-signed
-/// `registration_envelope` (`"roles"`), and `roles_in_envelope()` exposes
-/// them — but persist never read that surface, so an accord co-scrub could
-/// attest `infra:serve` and every `claims_role` / `has_accord_conferred_role`
-/// consumer still saw `[]`. The attestation was made and dropped on the
-/// floor (the actual root cause behind #480's dark trace plane).
-///
-/// Semantics — **union, then gate**:
-/// - The envelope set (mirroring verify's `roles_in_envelope()` codec
-///   byte-for-byte: `envelope["roles"]` as `Vec<String>`, absent → empty) is
-///   unioned into the top-level `roles` claim surface.
-/// - Runs BEFORE the role write-gates in `put_public_key`, so a lifted
-///   gated role (`canonical` / `infra:attest` / co-steward) still faces its
-///   co-scrub admission gate — lifting creates VISIBILITY, never conferral.
-///   Tampering the envelope's `roles` breaks the scrub signatures (the
-///   envelope is the signed bytes), and effectiveness is ALWAYS re-derived
-///   (`has_accord_conferred_role` re-verifies the co-scrub against the live
-///   roster) — so wire-supplied top-level roles stay exactly as untrusted
-///   as before: a claim, not a capability.
-pub fn lift_envelope_attested_roles(row: &mut super::KeyRecord) {
-    let envelope_roles: Vec<String> = row
-        .registration_envelope
-        .get("roles")
-        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
-        .unwrap_or_default();
-    for role in envelope_roles {
-        if !row.capability_roles.contains(&role) {
-            row.capability_roles.push(role);
-        }
-    }
-}
-
 /// v18.1.0 (CIRISPersist#473 followup) — the `trace:` namespace prefix. The
 /// dimension is the CEG's Information-Type parameter; `trace:*` is the
 /// envelope-native trace family (`trace:complete:v1` = the v18.0.0 ingest
 /// mint's member). Registry entry + validator pending CC ratification
 /// (namespace catalog + `trace_manifest:v1` schema + the self-emission rule);
-/// this const + [`check_trace_dimension_admission`] are persist's
+/// this const + `check_trace_dimension_admission` are persist's
 /// machine-checkable interim, the same posture as the CC#38 size cap.
 pub const TRACE_DIMENSION_PREFIX: &str = "trace:";
-
-/// v61.1.0 (CIRISPersist#1174 item 4) — the `trace_summary:{kind}` family
-/// stem (CC 3.1.5: *"Post-scrub digest of a trace for cross-node
-/// consumption"*). Its registry row carries the same reserved rule as
-/// `trace:{form}:{version}` (CC 3.4.5, "reserved (see table)"), and CC 3.3.7's
-/// trailing-colon-significant matching means [`TRACE_DIMENSION_PREFIX`] never
-/// covers it — which is how it met no gate.
-pub const TRACE_SUMMARY_DIMENSION_PREFIX: &str = "trace_summary:";
-
-/// v61.1.0 (CIRISPersist#1174) — the token [`check_trace_dimension_admission`]
-/// judges: the row's family ([`row_type::claim_token_of`](crate::federation::row_type::claim_token_of))
-/// when it is a `trace:*` / `trace_summary:*` token, so a row carrying the
-/// family in its TYPE slot meets the gate as its `scores` twin does; else the
-/// envelope `dimension`, whatever the row type (the #473 reach, unchanged — a
-/// composer or typed row labelled `trace:*` is still held to it).
-#[must_use]
-pub fn trace_family_token<'a>(
-    attestation_type: &'a str,
-    dimension: Option<&'a str>,
-) -> Option<&'a str> {
-    crate::federation::row_type::claim_token_of(attestation_type, dimension)
-        .filter(|t| {
-            t.starts_with(TRACE_DIMENSION_PREFIX) || t.starts_with(TRACE_SUMMARY_DIMENSION_PREFIX)
-        })
-        .or(dimension)
-}
-
-/// CIRISPersist#579 (CC 3.1.5 → CC 2.6.3) — is `s` a well-formed sha256 digest
-/// token: the literal `"sha256:"` followed by **exactly 64 lowercase hex
-/// digits**?
-///
-/// CC 2.6.3 is the encoding rule every digest on the wire follows, and CC 3.1.5
-/// binds `trace_manifest:v1.content_hash` to it. Checking the prefix and "there
-/// is something after it" admits `sha256:` + a sentence, `sha256:DEADBEEF`
-/// (uppercase — a DIFFERENT byte string that hashes differently downstream),
-/// and a truncated digest: shapes a consumer will fail on, admitted here as
-/// conformant. A shape check that admits a malformed value is not a shape
-/// check.
-fn is_sha256_digest_token(s: &str) -> bool {
-    const PREFIX: &str = "sha256:";
-    const HEX_LEN: usize = 64;
-    s.strip_prefix(PREFIX).is_some_and(|hex| {
-        hex.len() == HEX_LEN
-            && hex
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    })
-}
-
-/// v18.1.0 (CIRISPersist#473 followup) — the `trace:*` Information-Type
-/// validator. No-op for non-`trace:` dimensions. For `trace:*`:
-///
-/// 1. **Self-emission** (the inverse polarity of `capacity:*`'s anti-self
-///    rule): a trace records its own producer's reasoning, so
-///    `attesting_key_id` MUST appear in `subject_key_ids`. Third-party
-///    emission on the namespace is refused.
-/// 2. **Shape**: the envelope MUST carry `trace_id` + `agent_id_hash`
-///    (strings) and EXACTLY ONE of:
-///    - `trace` (object) — the inline post-scrub CompleteTrace, or
-///    - `manifest` (object) — `schema == "trace_manifest:v1"`,
-///      `content_hash` a CC 2.6.3 digest token (`"sha256:"` + 64 lowercase
-///      hex — [`is_sha256_digest_token`], CIRISPersist#579), positive integer
-///      `byte_len`, integer `component_count` (the CC#38 oversize form).
-/// 3. **`run_kind`** (v54.1.0, CC 3.1.5): in either form, absent or one of
-///    the closed vocabulary (`crate::schema::trace::RUN_KINDS`) — the inline
-///    trace's own member, or the manifest's copy of it.
-///
-/// Admission validates SHAPE, machine-checkably — a `trace:*` row that
-/// admits is guaranteed parseable by every consumer. PROVENANCE rides the
-/// producer signature inside the envelope (verified at promotion/read);
-/// neither half substitutes for the other.
-///
-/// v61.1.0 (CIRISPersist#1174 item 4) — `trace_summary:*` meets rule 1, the
-/// reserved half its registry row shares with `trace:*` (CC 3.4.5): the
-/// summary is its producer's own, so `attesting_key_id` MUST appear in
-/// `subject_key_ids`. Rules 2–3 are the inline-trace / manifest shape, which a
-/// digest does not carry. Callers pass [`trace_family_token`], so the gate is
-/// met by the family in either form.
-pub fn check_trace_dimension_admission(
-    dimension: Option<&str>,
-    attesting_key_id: &str,
-    subject_key_ids: &[String],
-    envelope: &serde_json::Value,
-) -> Result<(), Error> {
-    let Some(dim) = dimension else {
-        return Ok(());
-    };
-    let refuse = |detail: String| Err(Error::TraceDimensionInvalid { detail });
-    if dim.starts_with(TRACE_SUMMARY_DIMENSION_PREFIX) {
-        if !subject_key_ids.iter().any(|s| s == attesting_key_id) {
-            return refuse(format!(
-                "trace_summary:* is self-emitted: attesting_key_id {attesting_key_id} must \
-                 appear in subject_key_ids (a summary is its own producer's trace digest)"
-            ));
-        }
-        return Ok(());
-    }
-    if !dim.starts_with(TRACE_DIMENSION_PREFIX) {
-        return Ok(());
-    }
-
-    // 1. Self-emission.
-    if !subject_key_ids.iter().any(|s| s == attesting_key_id) {
-        return refuse(format!(
-            "trace:* is self-emitted: attesting_key_id {attesting_key_id} must appear in \
-             subject_key_ids (a trace records its own producer's reasoning)"
-        ));
-    }
-
-    // 2. Required identity fields.
-    for field in ["trace_id", "agent_id_hash"] {
-        match envelope.get(field) {
-            Some(serde_json::Value::String(v)) if !v.is_empty() => {}
-            _ => {
-                return refuse(format!(
-                    "trace:* envelope must carry non-empty string \"{field}\""
-                ))
-            }
-        }
-    }
-
-    // 3. Exactly one of inline `trace` / `manifest`.
-    let inline = envelope.get("trace");
-    let manifest = envelope.get("manifest");
-    // v54.1.0 (Codex on PR #1057) — `run_kind` (CC 3.1.5), in EITHER shape,
-    // is absent or a member of the closed vocabulary: the federation-tier mock
-    // gate reads it as a string, so a malformed one must not read as "none".
-    // v56.0.0 (#1089) — and the inline trace's `deployment_profile.run_kind`
-    // (`trace_format` v2.8.0) is held to the same vocabulary, since the mock
-    // gate reads it too (`steward_purge::trace_run_kind`).
-    let one_run_kind_ok = |form: &str, at: &str, v: Option<&serde_json::Value>| match v {
-        None => Ok(()),
-        Some(serde_json::Value::String(k))
-            if crate::schema::trace::RUN_KINDS.contains(&k.as_str()) =>
-        {
-            Ok(())
-        }
-        Some(other) => Err(Error::TraceDimensionInvalid {
-            detail: format!(
-                "trace:* {form} form: \"{at}\" {other} is not one of {:?} (CC 3.1.5)",
-                crate::schema::trace::RUN_KINDS
-            ),
-        }),
-    };
-    let run_kind_ok = |form: &str, obj: &serde_json::Map<String, serde_json::Value>| {
-        one_run_kind_ok(form, "run_kind", obj.get("run_kind"))?;
-        one_run_kind_ok(
-            form,
-            "deployment_profile.run_kind",
-            obj.get("deployment_profile")
-                .and_then(|p| p.get("run_kind")),
-        )?;
-        match (
-            obj.get("run_kind"),
-            obj.get("deployment_profile")
-                .and_then(|p| p.get("run_kind")),
-        ) {
-            (Some(a), Some(b)) if a != b => Err(Error::TraceDimensionInvalid {
-                detail: format!(
-                    "trace:* {form} form: \"run_kind\" {a} disagrees with \
-                     \"deployment_profile.run_kind\" {b} (CIRISPersist#1089)"
-                ),
-            }),
-            _ => Ok(()),
-        }
-    };
-    match (inline, manifest) {
-        (Some(t), None) => {
-            let Some(t) = t.as_object() else {
-                return refuse("trace:* inline form: \"trace\" must be an object".into());
-            };
-            run_kind_ok("inline", t)?;
-        }
-        (None, Some(m)) => {
-            let Some(m) = m.as_object() else {
-                return refuse("trace:* manifest form: \"manifest\" must be an object".into());
-            };
-            if m.get("schema").and_then(|v| v.as_str()) != Some("trace_manifest:v1") {
-                return refuse(
-                    "trace:* manifest form: \"schema\" must be \"trace_manifest:v1\"".into(),
-                );
-            }
-            match m.get("content_hash").and_then(|v| v.as_str()) {
-                Some(h) if is_sha256_digest_token(h) => {}
-                _ => {
-                    return refuse(
-                        "trace:* manifest form: \"content_hash\" must be \
-                         \"sha256:\" + 64 lowercase hex (CC 3.1.5 / CC 2.6.3)"
-                            .into(),
-                    )
-                }
-            }
-            match m.get("byte_len").and_then(|v| v.as_u64()) {
-                Some(n) if n > 0 => {}
-                _ => {
-                    return refuse(
-                        "trace:* manifest form: \"byte_len\" must be a positive integer".into(),
-                    )
-                }
-            }
-            if m.get("component_count").and_then(|v| v.as_u64()).is_none() {
-                return refuse(
-                    "trace:* manifest form: \"component_count\" must be an integer".into(),
-                );
-            }
-            run_kind_ok("manifest", m)?;
-        }
-        (Some(_), Some(_)) => {
-            return refuse(
-                "trace:* envelope must carry EXACTLY ONE of \"trace\" / \"manifest\", not both"
-                    .into(),
-            )
-        }
-        (None, None) => {
-            return refuse(
-                "trace:* envelope must carry one of \"trace\" (inline) / \"manifest\"".into(),
-            )
-        }
-    }
-    Ok(())
-}
-
-/// v4.4.0 (CIRISPersist#171, CEG §7.5 / AV-62) — the federation-path
-/// mirror of the `capacity:*` anti-Goodhart rule: a `capacity:*` row
-/// MUST have `attesting_key_id != attested_key_id` (no self-scoring).
-/// Enforced on `put_attestation` / `attestation_promote`. `Ok(())` for
-/// non-capacity rows.
-pub fn check_capacity_not_self_attested(
-    dimension: Option<&str>,
-    attesting_key_id: &str,
-    attested_key_id: &str,
-) -> Result<(), Error> {
-    if dimension.is_some_and(|d| d.starts_with("capacity:")) && attesting_key_id == attested_key_id
-    {
-        return Err(Error::InvalidArgument(
-            "capacity:* attestation must not be self-attested (attesting_key_id == \
-             attested_key_id) — CEG §7.5 anti-Goodhart, AV-62"
-                .to_string(),
-        ));
-    }
-    Ok(())
-}
 
 /// v38.7.0 (CIRISPersist#778, CC 3.4.5) — the dimension stem of the
 /// node-configuration plane, `config:{scope}`. Named once, beside
@@ -3369,44 +1882,12 @@ pub fn check_capacity_not_self_attested(
 /// the opposite one: a mesh-config row is a trust root turning a knob ON a
 /// subscriber, so its author is by definition not the subject. Its gate is
 /// [`mesh_config::record_mesh_config_row`](crate::federation::mesh_config::record_mesh_config_row)
-/// and its stem is [`MESH_CONFIG_DIMENSION_PREFIX`].
+/// and its stem is `MESH_CONFIG_DIMENSION_PREFIX`.
 pub const CONFIG_DIMENSION_PREFIX: &str = "config:";
 
 /// v42.0.0 (CIRISPersist#814 part 1, CC 3.1.1) — the `duty:*` dimension
 /// prefix. An obligation attached to a permission.
 pub const DUTY_DIMENSION_PREFIX: &str = "duty:";
-
-/// v42.0.0 (CIRISPersist#814 part 1) — **may a duty projecting `duty_p` ride
-/// a permission projecting `perm_p`?**
-///
-/// Deliberately an explicit partial match and NOT a rank function.
-/// [`Projection`](crate::federation::namespace::Projection) is not linearly
-/// ordered: `Capability(_)` and `Subject` are audience KINDS, not points on a
-/// reach scale, and that non-comparability is exactly what made #713's
-/// Attestation row a deferred cell. A `fn rank(p) -> u8` would impose a total
-/// order the type does not have, and the first consumer to compare a
-/// `Capability` against a `Cohort` would get an answer that means nothing.
-///
-/// So the comparison is enumerated, and anything not enumerated fails CLOSED:
-///
-/// | duty | permission | verdict |
-/// |---|---|---|
-/// | `SelfOwn` | anything | ride — the narrowest projection cannot out-reach |
-/// | `Cohort` | `Cohort` / `Global` | ride |
-/// | `Cohort` | `SelfOwn` | REFUSE — the duty would out-reach its permission |
-/// | anything | `Capability(_)` / `Subject` | REFUSE — not comparable |
-/// | `Global` / `Capability(_)` / `Subject` | anything | REFUSE — unreachable today (the
-///   `Duty` curve caps at `Cohort`), and a refusal is the right answer if that cap ever moves |
-fn duty_may_ride(
-    duty_p: crate::federation::namespace::Projection,
-    perm_p: crate::federation::namespace::Projection,
-) -> bool {
-    use crate::federation::namespace::Projection as P;
-    matches!(
-        (duty_p, perm_p),
-        (P::SelfOwn, _) | (P::Cohort, P::Cohort | P::Global)
-    )
-}
 
 /// v42.0.0 (CIRISPersist#814 part 5, CC 3.4.3) — **`session:*` is a substrate
 /// SELF-REPORT: attester and subject must be the same occurrence.**
@@ -3520,91 +2001,6 @@ pub fn check_session_lease_bound(
     Ok(())
 }
 
-/// v42.0.0 (CC 3.1.7 R3, CIRISPersist#815) — **the per-segment dimension case
-/// rule, driven from the manifest.**
-///
-/// A dimension is a **case-sensitive byte string**, compared byte-exactly
-/// everywhere — admission, every family gate, `authority_for`, the
-/// sensitive-leaf floor. **Nothing case-folds.** Two strings differing only in
-/// case are two different strings, and the one that breaks its segment's rule
-/// is *malformed*, never a sibling.
-///
-/// Which rule applies is decided PER SEGMENT, and the classes come from
-/// `_meta.case_rule` + `families[].segments[]` in the vendored manifest rather
-/// than from `{...}` parsed out of prose:
-///
-/// | class | rule |
-/// |---|---|
-/// | `literal` | CC-fixed stem, lowercase by construction |
-/// | `vocab` | must match `_meta.case_rule.vocab_pattern` |
-/// | `external` | an outside standard's canonical form (`USD`, `en-US`, `PG-13`) — untouched |
-/// | `value` | caller identity (`{authority_id}`, `{target}`) — case PRESERVED |
-/// | `hex` | CC 2.6.3 digest — lowercase |
-///
-/// # Why this replaced a stem-only check
-///
-/// The first cut of this gate refused a non-lowercase family STEM, which closed
-/// `Config:Admission:v1` but left `config:Admission:v1` reaching the family gate
-/// while evading the sensitive-leaf floor. CC ruled reading 2 (CC 3.1.7 R3) and
-/// carried the classes as DATA precisely so the gate stops guessing: the
-/// `{scope}` segment of `config:{scope}` is `vocab`, so `Admission` is malformed
-/// and never reaches the floor. The floor stays byte-exact because nothing
-/// malformed survives to it.
-///
-/// # v50.0.0 (CIRISPersist#924, CC rc5) — the one matcher decides
-///
-/// The gate no longer zips a dimension against a family it found by literal
-/// prefix (which judged only the family's own arity, so a variadic tail below
-/// `dma:pdma:*` was never case-checked, and a case-folded LOOKUP was needed to
-/// find `audit_chain:Hash_continuity`'s family at all). It asks
-/// [`match_family`](crate::federation::namespace::matcher::match_family) and
-/// refuses its two grammar refusals:
-///
-/// - `namespace_dimension_case_malformed` — a segment off its class (including
-///   every variadic-tail segment), an external token off its standard's syntax
-///   (`usd`), an uppercase or duplicated version tail, a case-mutated
-///   registered stem (CC's detect-by-folding, never admit-by-folding);
-/// - `namespace_vocab_value_unregistered` — a value outside a CLOSED
-///   `segments[].values` enumeration (`hardware_custody:tpm:v1`).
-///
-/// `namespace_family_unregistered` is R2's refusal
-/// ([`check_namespace_family_registered`]) and `missing_version_segment` the
-/// T3 layer's ([`DimensionAdmissionPolicy::check`]); the Private Use range is
-/// tier-scoped ([`check_private_use_not_federatable`]). An UNCATALOGUED
-/// dimension the grammar has nothing to say about is open vocabulary and
-/// passes — exactly as CC's reference matcher answers it.
-pub fn check_dimension_case_rule(row: &super::Attestation) -> Result<(), Error> {
-    use crate::federation::namespace::matcher::{match_family, Refusal};
-    let Some(dimension) = envelope_dimension(&row.attestation_envelope) else {
-        return Ok(());
-    };
-    let m = match_family(dimension);
-    let Some(refusal @ (Refusal::CaseMalformed | Refusal::VocabValueUnregistered)) = m.refusal
-    else {
-        return Ok(());
-    };
-    // v62.0.0 (R1c; CC v1.0-rc21-wire) — the registry now pins a key-bearing
-    // placeholder (`licensure:{authority_id}`,
-    // `moderation_track_record:{community_key_id}`) to a bare thumbprint. An
-    // earlier-form key id there is the key-segment gate's to refuse, once the
-    // earlier-form doors are shut
-    // (`namespace::key_segment::check_dimension_key_segments`); until then
-    // it is still a key id, as before the re-vendor.
-    if !crate::federation::edition2::door::EARLIER_FORM_DOORS_SHUT
-        && crate::federation::namespace::key_segment::only_the_key_pattern_refuses(dimension)
-    {
-        return Ok(());
-    }
-    let family = m.family.unwrap_or("<no row: a malformed form of none>");
-    Err(Error::InvalidArgument(format!(
-        "{refusal}: dimension {dimension:?} does not conform to its family {family:?} under CC \
-         3.1.7 R3 — segment classes, closed enumerations and the version tail are manifest \
-         DATA, compared byte-exactly; NOTHING case-folds, so a dimension breaking its grammar \
-         is malformed rather than a sibling, and would otherwise reach the family gates while \
-         evading the leaf checks that key on the exact spelling."
-    )))
-}
-
 /// v58.0.0 — the parts of `dim` its EMITTER chose, joined by `:`, for the
 /// morally-charged-stem deny-list ([`DimensionAdmissionPolicy::check`] layer
 /// 2a). When the one matcher resolves `dim` cleanly to a registered family,
@@ -3628,73 +2024,6 @@ fn emitter_chosen_dimension_text(dim: &str) -> std::borrow::Cow<'_, str> {
         .map(|(_, value)| value.as_str())
         .collect();
     std::borrow::Cow::Owned(chosen.join(":"))
-}
-
-/// v58.0.0 (CC 3.1.7 R4 rc8, CIRISConstitution#148) — **a family's declared
-/// polarity is an admission rule.**
-///
-/// CC 3.1.7 R4: "A substrate MUST refuse at admission, with
-/// `score_outside_declared_polarity`, a `scores` row whose `score` is outside
-/// its family's class, on local emission and replication alike, reading the
-/// class from the vendored registry and never from this prose — the same door,
-/// and the same kind of fact about the same registry row, as the dimension
-/// gate of CC 2.4."
-///
-/// So it sits beside that gate in [`check_reserved_prefix_admission`], which
-/// every put (all three backends), the replication apply and the promotion
-/// door run. The family is the one matcher's
-/// ([`match_family`](crate::federation::namespace::matcher::match_family));
-/// the class is [`family_polarity_class`](crate::federation::namespace::registry::family_polarity_class),
-/// read from `_meta.polarity_classes` with its `_aliases` folded. Nothing here
-/// spells a class.
-///
-/// - A dimension no row claims (open vocabulary), or one the grammar refuses
-///   (another gate names that refusal), is not this gate's question.
-/// - A `per-leaf` parent constrains nothing itself; the leaf's own row does,
-///   and the matcher resolves a named leaf to that row.
-/// - A `score` member that is present is judged; one that is not a number is
-///   outside every class and refused.
-/// - A row with NO `score` member is not judged. CC 2.1 marks `score`
-///   required, and persist's own emitters omit it on rows whose class
-///   excludes zero (the genesis `trust:charter:v1`, `membership:proposal:v1`,
-///   `consent:partnership_grant:v1`, `trust:accepts:v1`, …), so refusing the
-///   absence — or judging it as the `0.0` `scores::score_of` folds it to —
-///   would refuse persist's own genesis. That is a separate CC 2.1
-///   conformance gap, recorded at
-///   `rc8_vendor_invariants::pure::i1101_gate_judges_a_present_score`, not
-///   something this gate may paper over in either direction.
-///
-/// Pure (no directory read).
-///
-/// # Errors
-///
-/// [`Error::DimensionRejected`] with reason
-/// [`DimensionRejectionReason::ScoreOutsideDeclaredPolarity`].
-pub fn check_score_within_declared_polarity(row: &super::Attestation) -> Result<(), Error> {
-    use crate::federation::namespace::{matcher::match_family, registry};
-    if row.attestation_type != attestation_type::SCORES {
-        return Ok(());
-    }
-    let Some(dimension) = envelope_dimension(&row.attestation_envelope) else {
-        return Ok(());
-    };
-    let m = match_family(dimension);
-    let (Some(family), None) = (m.family, m.refusal) else {
-        return Ok(());
-    };
-    let Some((_, class)) = registry::family_polarity_class(family) else {
-        return Ok(());
-    };
-    let Some(score) = row.attestation_envelope.get("score") else {
-        return Ok(());
-    };
-    if score.as_f64().is_some_and(|s| class.admits(s)) {
-        return Ok(());
-    }
-    Err(Error::DimensionRejected {
-        dimension: dimension.to_owned(),
-        reason: DimensionRejectionReason::ScoreOutsideDeclaredPolarity.as_str(),
-    })
 }
 
 /// v54.0.0 (CIRISPersist#1035; #1036 ruling item 1) — **who `authority_id`
@@ -3723,82 +2052,6 @@ impl LicensureAuthority {
             LicensureAuthority::Community(c) => &c.community_key_id,
         }
     }
-}
-
-/// v54.0.0 (CIRISPersist#1035) — resolve `authority_id`: a community when
-/// this node holds its record, a key otherwise. One indexed read.
-pub async fn resolve_licensure_authority(
-    directory: &dyn super::FederationDirectory,
-    authority_id: &str,
-) -> Result<LicensureAuthority, Error> {
-    Ok(match directory.lookup_community(authority_id).await? {
-        Some(c) => LicensureAuthority::Community(Box::new(c)),
-        None => LicensureAuthority::Key(authority_id.to_owned()),
-    })
-}
-
-/// v60.0.0 (CIRISPersist#1036 item 1) — **who stands for a licensing
-/// authority at an instant**: a set of single signers, or a quorum.
-enum LicenceRoots {
-    /// Keys each of which stands for the authority alone at `t`: the
-    /// authority key itself, or the founders active at `t` of a
-    /// `founder_only` community ("one founder suffices only where the
-    /// protocol says so").
-    Seats(std::collections::BTreeSet<String>),
-    /// A community whose `consensus_protocol` admits only a collective act:
-    /// the record in force at `t`. Its licence is a COSIGNED row, and its
-    /// `license` chain roots at an edge the quorum cosigned
-    /// ([`community_quorum_cosigned_at`]).
-    Quorum(Box<super::Community>),
-}
-
-/// v62.0.0 (slice E2a; CC 2.6.1.9) — the head an edition-2 row names in
-/// `refs.head`, read from the statement it carries. `None` for an
-/// earlier-form row, or one that names no head.
-fn edition2_named_head(row: &super::Attestation) -> Option<super::edition2::names::RowId> {
-    let hex = row
-        .attestation_envelope
-        .get(super::edition2::ingest::STATEMENT_MEMBER)?
-        .as_str()?;
-    let bytes = hex::decode(hex).ok()?;
-    let (_, payload) = super::edition2::liveness::statement_parts(&bytes)?;
-    let names = super::edition2::names::names_of(&payload).ok()?;
-    super::edition2::names::single(&names, "head")
-}
-
-/// v62.0.0 (wave V1b) — the plane a counted licence withdrawal's refusals
-/// carry (`malformed_row::LICENCE_WITHDRAWAL_SHORT`,
-/// `malformed_row::LICENCE_WITHDRAWAL_NO_HEAD`).
-pub const LICENCE_WITHDRAWAL_PLANE: &str = "licence_withdrawal";
-
-/// v62.0.0 (wave V1b; CC 2.4.1.1) — **the group a COUNTED act is the act
-/// of**: a statement-carrying row with no `author` (act=group), not itself a
-/// `withdraws`, whose group is named either by a cohort target
-/// ([`envelope_cohort_target`]: an affiliation's officer appointment,
-/// [`is_counted_officer_appointment_row`]) or, for a counted
-/// `licensure:{authority}` row, by the authority its dimension names (a key
-/// authority's bare thumbprint segment read back as its identity-ref,
-/// [`key_segment::identity_ref_of`](super::namespace::key_segment::identity_ref_of)
-/// via [`licensure::authority_of`](crate::federation::licensure::authority_of)).
-/// The bool is `true` for the dimension-named group, which is a group only
-/// when it resolves to a held community (a key authority has no quorum).
-#[must_use]
-pub fn counted_group_of(row: &super::Attestation) -> Option<(String, bool)> {
-    if super::edition2::voices::carried_row_id(row).is_none()
-        || row.attestation_type == attestation_type::WITHDRAWS
-        || row.attestation_envelope.get("author").is_some()
-    {
-        return None;
-    }
-    if let Some(named) = envelope_cohort_target(&row.attestation_envelope)
-        .ok()
-        .flatten()
-    {
-        return Some((named.to_owned(), false));
-    }
-    envelope_dimension(&row.attestation_envelope)
-        .and_then(crate::federation::licensure::authority_of)
-        .map(|a| (a.into_owned(), true))
 }
 
 /// v62.0.0 (KR-fix18.stamp; CC 2.4.1.1 rule 0: "a quorum's act is undone only
@@ -3834,275 +2087,9 @@ pub fn is_counted_row(row: &super::Attestation) -> bool {
         && row.attestation_envelope.get("author").is_none()
 }
 
-/// v62.0.0 (KR-fix17 rev 6; CC 2.4.1.1 rule 0) — **is this counted row ONE
-/// KEY's act, not a quorum's?** The deliberate exception rule 0 must not
-/// swallow: a licence counted in form (no `author`) whose dimension names a
-/// KEY authority (no community is held under the authority id: "a key
-/// authority has no quorum", [`counted_group_of`]) and whose first voice is
-/// that authority key's. Nobody else's count exists to undo it, so it keeps
-/// the ordinary rules. `false` for every other counted row.
-///
-/// # Errors
-/// Directory reads.
-pub async fn counted_row_is_one_keys_act(
-    directory: &dyn super::FederationDirectory,
-    row: &super::Attestation,
-) -> Result<bool, Error> {
-    let Some((authority, true)) = counted_group_of(row) else {
-        return Ok(false);
-    };
-    Ok(
-        authority == row.attesting_key_id
-            && directory.lookup_community(&authority).await?.is_none(),
-    )
-}
-
-/// v62.0.0 (wave V1b; CC 2.4.1.1) — is `row` a COUNTED act of a named
-/// group ([`counted_group_of`])?
-#[must_use]
-pub fn is_counted_group_row(row: &super::Attestation) -> bool {
-    counted_group_of(row).is_some()
-}
-
-/// v62.0.0 (wave V1b; CC 4.4.3.12) — is `row` an affiliation officer
-/// appointment as a COUNTED edition-2 row: a statement-carrying
-/// `delegates_to` that is not an owner binding, carries no `author`, and
-/// names a community ([`envelope_cohort_target`])?
-#[must_use]
-pub fn is_counted_officer_appointment_row(row: &super::Attestation) -> bool {
-    row.attestation_type == attestation_type::DELEGATES_TO
-        && super::edition2::voices::carried_row_id(row).is_some()
-        && !is_owner_binding_envelope(&row.attestation_envelope)
-        && row.attestation_envelope.get("author").is_none()
-        && envelope_cohort_target(&row.attestation_envelope)
-            .ok()
-            .flatten()
-            .is_some()
-}
-
-/// v62.0.0 (wave V1b) — the prefix of [`check_officer_appointment_counted`]'s
-/// shortfall: `officer_appointment_short: …`, an [`Error::InvalidArgument`]
-/// (Python `ValueError`). At the edition-2 door it is never seen: the
-/// appointment waits (`Pending`).
-pub const OFFICER_APPOINTMENT_SHORT: &str = "officer_appointment_short";
-
-/// v62.0.0 (wave V1b) — the prefix of [`check_officer_appointment_counted`]'s
-/// terminal refusal: `officer_appointment_refused: …`, an
-/// [`Error::InvalidArgument`] (Python `ValueError`).
-pub const OFFICER_APPOINTMENT_REFUSED: &str = "officer_appointment_refused";
-
 // ─────────────────────────────────────────────────────────────────────────
 //  The root's counted grant (KR-fix2; CC 3.2 as ruled 2026-11-21, CC 4.4.3.19)
 // ─────────────────────────────────────────────────────────────────────────
-
-/// v62.0.0 (KR-fix2) — the prefix of [`check_root_grant_counted`]'s
-/// shortfall: `root_grant_short: …`, an [`Error::InvalidArgument`]. At the
-/// edition-2 door it is never seen: the grant waits (`Pending`, held
-/// `count_short`).
-pub const ROOT_GRANT_SHORT: &str = "root_grant_short";
-/// v62.0.0 (KR-fix2) — the prefix of a root grant's terminal refusal
-/// (`root_grant_refused: …`): it names no `refs.head`.
-pub const ROOT_GRANT_REFUSED: &str = "root_grant_refused";
-/// v62.0.0 (KR-fix2; CC 4.4.3.19, Constitution's name) — the prefix of the
-/// REFUSAL of a root grant whose `scope` the charter of the bundle it names
-/// does not cover (`conferral_outside_charter_scope: …`). A refusal, never a
-/// hold: the grant names its bundle, and a bundle's charter is its own bytes,
-/// so the scope can never become covered and there is nothing to wait for.
-pub const CONFERRAL_OUTSIDE_CHARTER_SCOPE: &str = "conferral_outside_charter_scope";
-
-/// v62.0.0 (KR-fix4; CC 3.2) — the prefix of the REFUSAL of a voice of a
-/// counted root row (a grant from the root, or the root's counted withdrawal
-/// of one) whose signer is not a holder of the bundle the row names
-/// (`root_voice_not_a_holder: …`). A refusal, never a hold: who holds a
-/// bundle is the bundle's own bytes, so the signer can never become one of
-/// its holders and there is nothing to wait for. Nothing of the voice is
-/// kept.
-pub const ROOT_VOICE_NOT_A_HOLDER: &str = "root_voice_not_a_holder";
-
-/// v62.0.0 (KR-fix4; CC 3.2) — **the door of a counted root row's voice:
-/// its signer is a holder of the bundle the row names.** Run on every voice
-/// of a trust-family statement with no `author` that names a `refs.head`,
-/// before anything is kept (`edition2::typed::put_trust_statement`), whether
-/// the row is new, still short, or already landed.
-///
-/// - The named bundle is a held Valid placement and the signer is one of its
-///   holders (`trust_root_group::bundle_holders`): admitted. A holder of the
-///   NAMED bundle whom a later bundle removed is still a holder of THAT
-///   bundle; whether its voice is in time is the count's question
-///   (`voices_before_successor`), unchanged.
-/// - The named bundle is held and the signer is not one of its holders:
-///   refused [`ROOT_VOICE_NOT_A_HOLDER`]. Nothing is kept, so a stranger can
-///   neither open a counted root row nor add a voice to one.
-/// - The named bundle is not held yet: nothing to judge against. The voice
-///   goes on to the gate, which holds it on the bundle
-///   ([`check_root_grant_counted`]); when the bundle lands the row re-folds
-///   and the gate refuses a row no holder has voiced.
-/// - A statement this node already holds (a re-fold re-running the row's
-///   first voice) is not judged here: the gate judges the row by all its
-///   voices, so a non-holder's voice kept before the bundle arrived cannot
-///   take a holder's row down with it.
-///
-/// # Errors
-/// [`Error::InvalidArgument`] prefixed [`ROOT_VOICE_NOT_A_HOLDER`]; directory
-/// reads.
-pub async fn check_root_voice_signer(
-    directory: &dyn super::FederationDirectory,
-    voice: &super::edition2::door::AdmittedRow,
-) -> Result<(), Error> {
-    if !super::edition2::typed::is_trust_family(&voice.family) || voice.author.is_some() {
-        return Ok(());
-    }
-    let Some(head) = super::edition2::names::single(&voice.names, "head") else {
-        return Ok(());
-    };
-    let state = super::edition2::genesis::genesis_in_force(directory).await?;
-    let Some(holders) = super::edition2::trust_root_group::bundle_holders(&state, &head.0) else {
-        return Ok(());
-    };
-    if holders.contains(&voice.iss) {
-        return Ok(());
-    }
-    if directory
-        .edition2_voices(&voice.row_id)
-        .await?
-        .contains(&voice.bytes)
-    {
-        return Ok(());
-    }
-    Err(Error::InvalidArgument(format!(
-        "{ROOT_VOICE_NOT_A_HOLDER}: {} is not a holder of the genesis bundle {} this counted row          names: only that bundle's holders voice a row counted over it (CC 3.2)",
-        voice.iss,
-        head.hex()
-    )))
-}
-
-/// The `scope` tokens a delegation envelope carries (a string, or an array
-/// of strings).
-fn envelope_scope_tokens(envelope: &serde_json::Value) -> Vec<&str> {
-    match envelope.get(super::envelope::paths::SCOPE) {
-        Some(serde_json::Value::String(s)) => vec![s.as_str()],
-        Some(serde_json::Value::Array(items)) => {
-            items.iter().filter_map(serde_json::Value::as_str).collect()
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// v62.0.0 (KR-fix2) — **a counted root row read against the bundle it
-/// names** ([`root_grant_reading`]): the bundle, its accord, whether it is in
-/// force now, and the count of its holders among the row's voices.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RootGrantReading {
-    /// The bundle `refs.head` names (its object id).
-    pub bundle: [u8; 32],
-    /// The accord of that bundle (`family_key_id`): the root.
-    pub family_key_id: String,
-    /// Is the named bundle a tip in force NOW (`false`: a later held bundle
-    /// superseded it)?
-    pub in_force: bool,
-    /// The `asserted_at` of the next bundle of the lineage this node holds
-    /// after the named one, if any: only voices dated BEFORE it count.
-    pub successor_at_ms: Option<u64>,
-    /// The first `scope` token the named bundle's `charter.scope` does not
-    /// cover ([`scope_covers`]), if any; a row with no scope names itself.
-    pub outside_charter: Option<String>,
-}
-
-/// v62.0.0 (KR-fix28) — a machine grantee's owner as bound at an instant
-/// ([`machine_owner_binding_at`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MachineOwner {
-    /// The key is no `node` / `agent` key: it consents for itself.
-    NotAMachine,
-    /// A machine with no owner bound at the instant.
-    Unbound,
-    /// A machine bound to `owner` at the instant by the binding row(s)
-    /// `bindings` (row ids, sorted): a re-binding is a NEW row, so two
-    /// instants under the same `bindings` stand on the same consent.
-    Bound {
-        /// The owner key (the binding's granter / author).
-        owner: String,
-        /// The binding row ids in force, sorted.
-        bindings: Vec<String>,
-    },
-}
-
-/// v62.0.0 (KR-fix2) — the role a holder of the bundle voices a counted root
-/// row in, on the draft-and-voice surface
-/// (`second_signer_voice::held_rows_for(key, Some("root_holder"), ..)`).
-pub const ROOT_HOLDER_ROLE: &str = "root_holder";
-
-/// v62.0.0 (KR-fix2) — **who may voice the counted root row `statement` is a
-/// voice of**: the holders of the genesis bundle its `refs.head` names, when
-/// this node holds that bundle. `None` for any statement that is not a
-/// counted row of the trust family naming a bundle (an authored trust edge,
-/// another family, a head this node does not hold as a bundle). A grant
-/// (`trust:confers:v1`) and the root's counted withdrawal of one both answer.
-///
-/// # Errors
-/// Directory reads.
-pub(crate) async fn root_grant_voice_parties(
-    directory: &dyn super::FederationDirectory,
-    statement: &[u8],
-) -> Result<Option<Vec<String>>, Error> {
-    use ciris_verify_core::cde::Value;
-    let Some((protected, payload)) = super::edition2::liveness::statement_parts(statement) else {
-        return Ok(None);
-    };
-    if !protected
-        .get_int(-70002)
-        .and_then(Value::as_text)
-        .is_some_and(super::edition2::typed::is_trust_family)
-        || payload.get_text("author").is_some()
-    {
-        return Ok(None);
-    }
-    let Some(head) = super::edition2::names::names_of(&payload)
-        .ok()
-        .and_then(|n| super::edition2::names::single(&n, "head"))
-    else {
-        return Ok(None);
-    };
-    let state = super::edition2::genesis::genesis_in_force(directory).await?;
-    Ok(super::edition2::trust_root_group::bundle_holders(
-        &state, &head.0,
-    ))
-}
-
-/// v62.0.0 (KR-fix2) — one counted grant from the root to a key, as a host
-/// reads it ([`root_grants_for`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RootGrantView {
-    /// The grant's row id (hex).
-    pub row_id: String,
-    /// The grantee (the row's `sub`).
-    pub grantee: String,
-    /// The `scope` tokens the grant carries.
-    pub scope: Vec<String>,
-    /// The root: the accord (`family_key_id`) of the bundle it names.
-    pub family_key_id: String,
-    /// The bundle it is counted over (object id, hex).
-    pub bundle: String,
-    /// Is that bundle the one in force now?
-    pub bundle_in_force: bool,
-    /// The grantee's consent is held (its acceptance, or a machine grantee's
-    /// owner's).
-    pub accepted: bool,
-    /// The grant itself is withdrawn as of the instant asked: the root's
-    /// counted withdrawal is held and dated at or before it (the holders'
-    /// consent taken back; KR-fix18: never the grantee's).
-    pub withdrawn: bool,
-    /// `accepted && !withdrawn`: the grant confers its `scope` on the
-    /// grantee, as far as the grant itself goes. Whether THIS node honours
-    /// the root is the capability walk's leg.
-    pub confers: bool,
-    /// KR-fix18 — the acceptance row that gives the grantee's consent now
-    /// (hex), when `accepted`: what its signer withdraws to END the conferral
-    /// (`Engine::withdraw_statement`). `None`: no standing acceptance (never
-    /// accepted, declined, or the acceptance was withdrawn).
-    #[serde(default)]
-    pub acceptance_row_id: Option<String>,
-}
 
 /// v62.0.0 (KR-fix2) — **what the conferral reader gets from a counted root
 /// grant** (part 3's hook: `capability_root_of(grant)`).
@@ -4134,45 +2121,6 @@ pub struct RootGrant {
 /// (`edition2::admission_unit::AdmissionAnswer`).
 pub const ADMISSION_COUNT_UNMET: &str = "admission_count_unmet";
 
-/// v62.0.0 (AU-fix1; CC 2.7.11 P2:1682, count_text.tsv:46) — "It is never
-/// counted on fewer than two persons": the floor under any group protocol.
-pub const ADMISSION_UNIT_MIN_PERSONS: usize = 2;
-
-/// v62.0.0 (AU-fix1) — the edition-2 `admission:unit` statement `row`
-/// carries, as `(row type, payload)`; `None` for any other row (another
-/// family, an earlier-form row). Read from the carried bytes only.
-#[must_use]
-pub(crate) fn admission_unit_statement(
-    row: &super::Attestation,
-) -> Option<(String, ciris_verify_core::cde::Value)> {
-    use ciris_verify_core::cde::Value;
-    let hex = row
-        .attestation_envelope
-        .get(super::edition2::ingest::STATEMENT_MEMBER)?
-        .as_str()?;
-    let bytes = hex::decode(hex).ok()?;
-    let (protected, payload) = super::edition2::liveness::statement_parts(&bytes)?;
-    if protected.get_int(-70002).and_then(Value::as_text)
-        != Some(super::edition2::payloads::ADMISSION_UNIT_FAMILY)
-    {
-        return None;
-    }
-    let row_type = protected
-        .get_int(-70001)
-        .and_then(Value::as_text)?
-        .to_owned();
-    Some((row_type, payload))
-}
-
-/// v62.0.0 (AU-fix1) — is `row` a COUNTED `admission:unit` row (a `scores`
-/// row with no `author`: its voices are its statements, CC 2.7.11 P2:952)?
-#[must_use]
-pub(crate) fn is_counted_admission_unit_row(row: &super::Attestation) -> bool {
-    admission_unit_statement(row).is_some_and(|(rt, p)| {
-        !super::edition2::emit::names_a_target(&rt) && p.get_text("author").is_none()
-    })
-}
-
 /// v62.0.0 (AU-fix1) — what the count of a counted `admission:unit` act
 /// found at the roster head it names ([`admission_unit_count_at_head`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4195,28 +2143,6 @@ pub(crate) enum HeadCount {
     },
 }
 
-/// v62.0.0 (AU-fix1) — the roster version a counted `admission:unit` act
-/// names by `refs.head`, as this node holds it
-/// ([`admission_head_version`]).
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct HeadVersion {
-    /// The group's identity-ref (the roster's `sub`).
-    pub group: String,
-    /// The version's members (identity-refs) with their role tags.
-    pub members: Vec<(String, Option<String>)>,
-    /// The version's `consensus_protocol`.
-    pub protocol: String,
-    /// A community's `cohort_subkind`; `None` for a family.
-    pub subkind: Option<String>,
-    /// A community's `policy_blob`; `None` for a family.
-    pub policy_blob: Option<serde_json::Value>,
-}
-
-/// v62.0.0 (AU-fix1; CC 2.7.11, manifests/key_roles.json `admission:unit`
-/// roles `author`, `member`) — the role a member of the group fills when it
-/// voices a counted `admission:unit` row.
-pub const ADMISSION_UNIT_MEMBER_ROLE: &str = "member";
-
 /// v62.0.0 (AU-fix1) — the group whose roster version `head` names, when
 /// the head is a held `group:roster` statement; `None` otherwise.
 ///
@@ -4237,42 +2163,6 @@ pub(crate) async fn admission_head_group(
         Ok(v) => Ok(Some(v.group)),
         Err(_) => Ok(None),
     }
-}
-
-/// v62.0.0 (CONTENT-A2) — the prefix of [`check_membership_keeps_counted`]'s
-/// shortfall: `membership_keeps_short: …`, an [`Error::InvalidArgument`]. At
-/// the edition-2 door it is never seen: the row waits (`Pending`,
-/// `count_short`).
-pub const MEMBERSHIP_KEEPS_SHORT: &str = "membership_keeps_short";
-
-/// The payload of `row` when it is a `membership:keeps` row (not a
-/// composer), read from the statement it carries.
-fn membership_keeps_payload(row: &super::Attestation) -> Option<ciris_verify_core::cde::Value> {
-    let hex = row
-        .attestation_envelope
-        .get(super::edition2::ingest::STATEMENT_MEMBER)?
-        .as_str()?;
-    let bytes = hex::decode(hex).ok()?;
-    let (protected, payload) = super::edition2::liveness::statement_parts(&bytes)?;
-    is_membership_end_or_keeps(&protected, &payload, &[super::edition2::group::KEEPS_LEAF])
-        .then_some(payload)
-}
-
-/// A `membership:{stage}` row statement (not a composer) at one of `leaves`.
-fn is_membership_end_or_keeps(
-    protected: &ciris_verify_core::cde::Value,
-    payload: &ciris_verify_core::cde::Value,
-    leaves: &[&str],
-) -> bool {
-    use ciris_verify_core::cde::Value;
-    let prefix = super::edition2::group::MEMBERSHIP_PREFIX;
-    protected.get_int(-70002).and_then(Value::as_text)
-        == Some(ciris_verify_core::namespace_match::family_id(prefix).as_str())
-        && protected
-            .get_int(-70001)
-            .and_then(Value::as_text)
-            .is_some_and(|t| !super::edition2::emit::names_a_target(t))
-        && super::edition2::payloads::leaf_of(prefix, payload).is_some_and(|l| leaves.contains(&l))
 }
 
 /// v54.0.0 (CIRISPersist#1035) — why a CLAIMED licensing delegation does not
@@ -4333,41 +2223,6 @@ impl LicensureChainBreak {
     }
 }
 
-/// v54.0.0 (CIRISPersist#1035) — the verdict on ONE licensure row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LicensureIssuance {
-    /// The emitter IS the authority at the row's instant: the authority key,
-    /// or (for a `founder_only` community) a founder active at that instant.
-    Authority,
-    /// No delegation claimed and not the authority — TESTIMONY about the
-    /// authority. Admitted, never folded, and no later grant promotes it.
-    Testimony,
-    /// Issued under the named edge, which lies on a `license` chain from the
-    /// authority set that was live at the row's signed `asserted_at`.
-    Delegated {
-        /// The edge the row names (kept on the stored row, as signed).
-        delegation_id: String,
-    },
-    /// A delegation was claimed and does not resolve.
-    Unresolved {
-        /// The edge the row names.
-        delegation_id: String,
-        /// Why it does not resolve.
-        reason: LicensureChainBreak,
-    },
-}
-
-impl LicensureIssuance {
-    /// Is the row the authority's own licensure (in the fold)?
-    #[must_use]
-    pub fn is_the_authoritys(&self) -> bool {
-        matches!(
-            self,
-            LicensureIssuance::Authority | LicensureIssuance::Delegated { .. }
-        )
-    }
-}
-
 /// v60.0.0 (CIRISPersist#1036 item 3) — the refusal prefix of
 /// [`check_licence_audience`]: `licence_audience_refused: {reason}: …`, an
 /// [`Error::InvalidArgument`] (Python `ValueError`). `reason` is a
@@ -4376,31 +2231,7 @@ pub const LICENCE_AUDIENCE_REFUSED: &str = "licence_audience_refused";
 
 /// v60.0.0 (CIRISPersist#1036 item 3) — the stable reasons of
 /// [`LICENCE_AUDIENCE_REFUSED`]. Append-only.
-pub mod licence_audience_reason {
-    /// A licence at a commons scope (`species` / `biosphere` / `federation`)
-    /// whose class the affiliation's charter does not declare at that scope:
-    /// a licence has no public default.
-    pub const CLASS_NOT_DECLARED_PUBLIC: &str = "class_not_declared_public";
-    /// A licence at a scope other than the one the charter declares for its
-    /// class: the scope is the authority's declared choice.
-    pub const SCOPE_NOT_THE_DECLARED_CHOICE: &str = "scope_not_the_declared_choice";
-    /// A re-emission ([`super::LICENCE_RE_EMITS_MEMBER`]) naming no reader
-    /// beside the licensee in its `subject_key_ids`.
-    pub const RE_EMISSION_NAMES_NO_READER: &str = "re_emission_names_no_reader";
-    /// A re-emission of a licence this node does not hold under the same
-    /// authority and subject.
-    pub const RE_EMISSION_TARGET_UNKNOWN: &str = "re_emission_target_unknown";
-    /// A re-emission whose status or licence payload differs from the licence
-    /// it re-emits: a re-emission carries the same licence, never a new one.
-    pub const RE_EMISSION_DIVERGES: &str = "re_emission_diverges";
-}
-
-/// v60.0.0 (CIRISPersist#1036 item 3) — the envelope member of a licence row
-/// that RE-EMITS a held licence to named readers: the `attestation_id` of the
-/// licence it carries again. Persist's spelling (CC 2.4.1.2.1 describes the
-/// act, not the member); not `re_…`, which the payment-processor scan reads
-/// as a Stripe refund id.
-pub const LICENCE_RE_EMITS_MEMBER: &str = "reemission_of";
+pub mod licence_audience_reason {}
 
 /// v42.0.0 (CIRISPersist#814 part 3, CC 3.4.5.1) — the **sensitive-leaf
 /// floor** on `config:*`: which leaves may not travel past the node itself.
@@ -4540,7 +2371,7 @@ pub fn check_config_sensitive_leaf_floor(row: &super::Attestation) -> Result<(),
 /// # Refusal class
 ///
 /// [`Error::InvalidArgument`], the class its sibling
-/// [`check_capacity_not_self_attested`] raises — not a new typed variant. The
+/// `check_capacity_not_self_attested` raises — not a new typed variant. The
 /// two are one row and its neighbour in one table; giving one of the pair a
 /// typed `kind()` and not the other would encode a distinction between them
 /// that CC does not make. The refusal names the dimension, both endpoints and
@@ -4557,7 +2388,7 @@ pub fn check_config_sensitive_leaf_floor(row: &super::Attestation) -> Result<(),
 /// ([`attestation_insert_local`](super::FederationDirectory::attestation_insert_local)
 /// / `attestation_upsert_local`), and that is a boundary rather than an
 /// oversight. A local-tier row is producer authority: it is forced to
-/// `cohort_scope = self` by [`check_local_tier_eligibility`], `put_attestation`
+/// `cohort_scope = self` by `check_local_tier_eligibility`, `put_attestation`
 /// — the door a PEER reaches — refuses a third-party `config:*` row at any
 /// tier, and `list_attestations_for` filters local rows out, so a row staged
 /// there is visible to nobody and reaches no consumer fold. **Promotion is the
@@ -5086,28 +2917,6 @@ where
     ))
 }
 
-/// v62.0.0 (BH-fix1; RULINGS "composite signatures only") — the earlier
-/// signed transport destination's signature is the separate Ed25519 +
-/// ML-DSA-65 pair (Verify's `ThresholdSignature`) over `JCS(signed_envelope)`.
-/// Its verify is DELETED, with the in-row X-Wing reuse rule that ran only on
-/// this earlier-form row: a route reaching here is refused by name
-/// (`earlier_form_object`). The door (`put_signed_transport_destination`)
-/// refuses the earlier form first; a seat's transport key is the ingested
-/// bundle/2 binding or a counted `transport:canonical_rebind`
-/// (`edition2::transport_rebind`).
-///
-/// # Errors
-/// Always the earlier-form signature refusal.
-pub async fn verify_signed_transport_destination(
-    directory: &dyn super::FederationDirectory,
-    signed: &crate::federation::self_at_login::SignedTransportDestination,
-) -> Result<(), Error> {
-    let _ = (directory, signed);
-    Err(super::edition2::door::earlier_form_signature(
-        "transport_destination",
-    ))
-}
-
 /// v21.6.0 (CIRISPersist#519 item 2a-iii, CEG `namespace_supersets.json` §
 /// `freshness_floor.admission_guard`) — clock-skew tolerance for the signed
 /// `fresh_as_of` freshness floor
@@ -5293,49 +3102,6 @@ pub mod signed_instant_serde {
     }
 }
 
-/// v31.0.0 (CIRISPersist#598) — the instant a LOCAL-tier write stamps on
-/// its row: the envelope's own signed `asserted_at` when it carries one, else
-/// this node's clock truncated to the substrate resolution.
-///
-/// The local door mints `asserted_at` itself, which is fine while the row
-/// stays local (`list_attestations_for` filters to `tier = 'federation'`, so a
-/// local row reaches no consent fold) and NOT fine at promotion, where
-/// [`check_promotion_admission`] asks for the binding. A subject-side
-/// `consent:state:revoked` transiting the local tier (§10.1.3) must therefore
-/// be able to state its own instant, or the consent-SLA watcher could never
-/// promote it and every revocation would strand at local tier — fail-closed in
-/// the direction that loses the revocation.
-///
-/// Deriving the column from the signed envelope is also the same answer
-/// [`crate::federation::attestation_emit::assemble`] gives on the emit path:
-/// one instant, sampled once, carried by the object.
-pub fn local_row_instant(
-    envelope: &serde_json::Value,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<chrono::DateTime<chrono::Utc>, Error> {
-    match envelope.get(crate::federation::envelope::paths::ASSERTED_AT) {
-        None | Some(serde_json::Value::Null) => Ok(truncate_to_substrate_resolution(now)),
-        Some(serde_json::Value::String(s)) => chrono::DateTime::parse_from_rfc3339(s)
-            .map(|t| t.with_timezone(&chrono::Utc))
-            .map_err(|e| {
-                Error::malformed_row(
-                    "attestation",
-                    super::malformed_row::ENVELOPE_MEMBER_INVALID,
-                    format!(
-                        "local attestation envelope `asserted_at` is not RFC-3339: {e} \
-                         (CIRISPersist#598)"
-                    ),
-                )
-            }),
-        Some(_) => Err(Error::malformed_row(
-            "attestation",
-            super::malformed_row::ENVELOPE_MEMBER_INVALID,
-            "local attestation envelope `asserted_at` must be an RFC-3339 string or absent \
-             (CIRISPersist#598)",
-        )),
-    }
-}
-
 /// v31.0.0 (CIRISPersist#598) — **THE INSTANT BINDING GATE.**
 ///
 /// # What was open
@@ -5421,7 +3187,7 @@ pub fn local_row_instant(
 ///
 /// # Shape
 ///
-/// This is the [`verify_signed_transport_destination`] discipline one plane
+/// This is the `verify_signed_transport_destination` discipline one plane
 /// over — that gate already refuses exactly this divergence for the transport
 /// route table ("typed {what} diverges from the signed envelope") — minus the
 /// signature verification, which the surrounding write path already performs
@@ -5608,20 +3374,6 @@ pub struct InstantFormViolation {
 #[must_use]
 pub fn signed_instant_form_violation(row: &super::Attestation) -> Option<InstantFormViolation> {
     signed_instant_form_violation_in(&row.attestation_envelope, &row.additional_scrubs)
-}
-
-/// [`signed_instant_form_violation_in`] at the local write door: `expires_at`
-/// is the door's own to stamp from the typed column (#598), so it is not read
-/// from the caller's envelope.
-#[must_use]
-pub fn local_write_instant_form_violation(
-    envelope: &serde_json::Value,
-) -> Option<InstantFormViolation> {
-    let mut caller = envelope.clone();
-    if let Some(m) = caller.as_object_mut() {
-        m.remove(crate::federation::envelope::paths::EXPIRES_AT);
-    }
-    signed_instant_form_violation_in(&caller, &[])
 }
 
 /// [`signed_instant_form_violation`] over an envelope and a scrub set, for a
@@ -5896,7 +3648,7 @@ pub(crate) fn check_row_mirror_members_closed(
 ///
 /// # Shape and placement
 ///
-/// This is [`verify_signed_transport_destination`]'s discipline generalized —
+/// This is `verify_signed_transport_destination`'s discipline generalized —
 /// that gate already refuses exactly this divergence for the route plane
 /// ("typed {what} diverges from the signed envelope") — minus the signature
 /// verification, which the surrounding write path already performs over the
@@ -6236,73 +3988,6 @@ pub fn check_observed_region(observed_region: &str) -> Result<(), Error> {
     }
 }
 
-/// v31.0.0 (CIRISPersist#660) — **the revocation anti-rollback RULE**, lifted out
-/// of the two SQL helpers that each spelled it themselves.
-///
-/// A revocation for `revoked_key_id` whose signed `scrub_timestamp` is not
-/// strictly newer than the newest one already stored is a REPLAY: re-submitting
-/// an older, still-validly-signed revocation would otherwise re-assert a state
-/// its subject has already moved past.
-///
-/// # Why it is a free function and not three inline comparisons
-///
-/// It was three — `check_revocation_anti_rollback_sqlite`,
-/// `check_revocation_anti_rollback_postgres`, and on memory NOTHING AT ALL, so
-/// the memory backend accepted a rollback the SQL backends refused (#660,
-/// finding 3). Finding the newest stored row genuinely differs per backend (a
-/// `SELECT … ORDER BY … LIMIT 1` versus a `Vec` scan); the COMPARISON does not,
-/// and it is the comparison that is the security rule. Each backend now does its
-/// own lookup and hands the answer here, so a fix to the rule cannot land on two
-/// backends out of three.
-pub fn check_revocation_anti_rollback(
-    revoked_key_sha256_ed25519_raw: &str,
-    latest_stored: Option<chrono::DateTime<chrono::Utc>>,
-    submitted: chrono::DateTime<chrono::Utc>,
-) -> Result<(), Error> {
-    // v62.0.0 (wave GC1; CC 2.7.3) — `latest_stored` is read from OTHER
-    // rows (the revocations of the same subject the caller holds): an older
-    // revocation is a fold condition, HELD `revocation_rollback`. (Outside a
-    // fold attempt the mark is a no-op and the door refuses, as before.)
-    fold_reads_key(revoked_key_sha256_ed25519_raw);
-    match latest_stored {
-        Some(existing) if submitted <= existing => Err(fold_hold(
-            fold::reason::gc1::REVOCATION_ROLLBACK,
-            Error::RevocationRollback {
-                revoked_key_sha256_ed25519_raw: revoked_key_sha256_ed25519_raw.to_owned(),
-                existing_signed_timestamp: existing,
-                submitted_signed_timestamp: submitted,
-            },
-        )),
-        _ => Ok(()),
-    }
-}
-
-/// v31.0.0 (CIRISPersist#660) — **`original_content_hash` must be hex**, stated
-/// rather than left to whichever backend happens to bind it as bytes.
-///
-/// The column is `BLOB` on SQLite and `BYTEA` on Postgres, so both backends had
-/// to `hex::decode` the string to bind it and therefore refused a non-hex value
-/// as a side effect. The memory backend never decodes anything, so it accepted
-/// `"nothex!"` and `"abcdef0"` — a row that is unwritable on the two backends
-/// production actually runs. That is the *memory tolerates what the SQL backends
-/// reject* class, on the field that names the signed content.
-///
-/// The rule is deliberately **exactly `hex::decode`'s** — an even-length string
-/// of ASCII hex digits — and NOT "64 characters". Widening it to a length rule
-/// here would refuse rows the SQL backends admit today (the `"deadbeef"`-shaped
-/// short digests that predate this) and would be a new rule wearing a parity
-/// fix's clothes. Parity means the same answer, not a better one.
-///
-/// The empty string passes, because `hex::decode("")` succeeds and because a
-/// local-tier row legitimately carries no content hash until it is sealed.
-pub fn check_content_hash_hex(field: &str, value: &str) -> Result<(), Error> {
-    hex::decode(value).map(|_| ()).map_err(|e| {
-        Error::InvalidArgument(format!(
-            "{field} must be hex (the SQL backends bind it as bytes and cannot store {value:?}): {e}"
-        ))
-    })
-}
-
 /// v3.12.0 (CIRISPersist#153 Ask 1, CEG 0.7 §5.6.8.8) — admission-gate
 /// validation of the producer-side `device_class` field on an
 /// `identity_occurrence` Contribution.
@@ -6326,41 +4011,6 @@ pub fn check_device_class(device_class: &str) -> Result<(), Error> {
             device_class: device_class.to_string(),
         })
     }
-}
-
-/// v13.3.0 (CIRISPersist#386) — the REAL family invariant, enforced at
-/// `put_family` write time on every backend: **every member `key_id` MUST be a
-/// registered `federation_keys` row**. This replaces the dropped
-/// `family_key_id REFERENCES federation_keys` FK (V097) — a constitutional
-/// family is *keyless* (constituted by its founder quorum, NOT by owning a
-/// key), so the family's OWN key was never the meaningful constraint; the
-/// members being real keys always was. Applies uniformly to constitutional and
-/// ordinary families. Fail-secure: an unregistered member ⇒ `InvalidArgument`,
-/// verify-before-mutation.
-pub async fn validate_family_members<D>(
-    directory: &D,
-    family: &crate::federation::types::Family,
-) -> Result<(), Error>
-where
-    D: super::FederationDirectory + ?Sized,
-{
-    // v62.0.0 (wave GC1; CC 2.7.3) — a member's key record is ANOTHER row:
-    // a member not held yet is a wait, HELD `link_unheld`, and
-    // the family re-folds when that key record lands.
-    for m in &family.members {
-        fold_reads_key(&m.key_id);
-        if directory.lookup_public_key(&m.key_id).await?.is_none() {
-            return Err(fold_hold(
-                fold::reason::LINK_UNHELD,
-                Error::InvalidArgument(format!(
-                    "family {} member {} is not a registered federation_keys row \
-                     (members MUST be registered keys)",
-                    family.family_key_id, m.key_id
-                )),
-            ));
-        }
-    }
-    Ok(())
 }
 
 // ─── v6.4.0 — broadened `withdraws` admission gate (CEG §3.2.3) ────
@@ -6408,7 +4058,7 @@ pub const DELEGATION_SCOPE_REVIEW: &str = "review";
 ///
 /// Identical wire acceptance and identical walk to the other four: a bare
 /// string OR a JSON array-set on a `delegates_to` envelope, traversed under
-/// [`DelegationWalkPolicy::MODERATION_DUTY`] (⊆-parent attenuation,
+/// `DelegationWalkPolicy::MODERATION_DUTY` (⊆-parent attenuation,
 /// `sub_delegation`-gated deputization, `withdraws`-retracted edges skipped,
 /// depth ≤ [`MAX_MODERATION_DELEGATION_DEPTH`]), rooted at a
 /// [`is_steward_bound`] duty holder. There is deliberately no laxer path for
@@ -6506,82 +4156,6 @@ pub const DELEGATED_DUTY_SCOPES: &[&str] = &[
     DELEGATION_SCOPE_GRANT,
 ];
 
-/// v6.7.0 (CIRISPersist#146 Ask 6, CEG 1.0-RC5 §5.6.8.14) — the reserved
-/// `scores` dimension prefix for a **canonical-binding** claim. A bare
-/// `scores` on `identity:canonical_binding:{H}` with `attesting_key_id =
-/// K` is K's self-assertion "I am the federation identity behind the
-/// canonical hash H". `{H}` is the suffix after this prefix. NOT a new
-/// primitive — a reserved `scores` dimension (1+4 preserved).
-pub const IDENTITY_CANONICAL_BINDING_PREFIX: &str = "identity:canonical_binding:";
-
-/// v50.0.0 (CIRISPersist#924) — the registry family a canonical binding
-/// resolves to (CC 3.3.14; `{canonical_hash}` is a `hex` segment, pattern
-/// `^[0-9a-f]{64}$`).
-pub const CANONICAL_BINDING_FAMILY: &str = "identity:canonical_binding:{canonical_hash}";
-
-/// The key-id spelling of a canonical hash (CC 2.3.2.1): a subject is
-/// `canonical:sha256:<64 lowercase hex>`, and that is the string a binding's
-/// hash is compared against in `subject_key_ids`.
-pub const CANONICAL_KEY_ID_PREFIX: &str = "canonical:sha256:";
-
-/// Parse the bound canonical hash `H` (64 lowercase hex) out of an
-/// `identity:canonical_binding:{H}` dimension. `None` unless the one matcher
-/// resolves the dimension to [`CANONICAL_BINDING_FAMILY`] without a refusal.
-///
-/// v50.0.0 (CIRISPersist#924, CC rc5) — **wire break.** The suffix used to be
-/// anything non-empty, and persist's own fixtures bound the KEY-ID spelling
-/// (`identity:canonical_binding:canonical:sha256:<hex>`, five segments). CC's
-/// registry row makes `{canonical_hash}` one `hex` segment of 64 characters,
-/// and version-exempts exactly that family; the five-segment form matches no
-/// row, carries no version, and is refused at the T3 gate. The hash is
-/// re-spelled as a key id ([`CANONICAL_KEY_ID_PREFIX`]) where it meets
-/// `subject_key_ids`. A version tail is tolerated (the family is exempt, not
-/// forbidden).
-#[must_use]
-pub fn parse_canonical_binding_hash(dimension: &str) -> Option<&str> {
-    let m = crate::federation::namespace::matcher::match_family(dimension);
-    if m.family != Some(CANONICAL_BINDING_FAMILY) || m.refusal.is_some() {
-        return None;
-    }
-    dimension
-        .strip_prefix(IDENTITY_CANONICAL_BINDING_PREFIX)?
-        .split(':')
-        .next()
-}
-
-/// v6.7.0 (CIRISPersist#146 Ask 6, CEG §5.6.8.14) — the set of canonical
-/// hashes `K` has an admitted `identity:canonical_binding` claim to. Each
-/// admitted binding widens K's `withdraws` authority: K is treated as
-/// authorized wherever one of these hashes appears in a target's
-/// `subject_key_ids` (§3.2.3 rule 2/3). A binding is a `scores` row with
-/// `attesting_key_id = K` on the reserved `identity:canonical_binding:{H}`
-/// dimension; we read K's out-rows via
-/// [`AttestationQuery::by`](crate::federation::attestation_query::AttestationQuery::by) and collect every `H`.
-///
-/// Authorization is consumer-policy (§5.6.8.14: proof-of-control of H is
-/// out-of-band, NOT a wire obligation) — persist admits the self-assertion
-/// and exposes it here; it does not adjudicate whether K legitimately
-/// controls H.
-async fn canonical_binding_hashes_for(
-    directory: &dyn super::FederationDirectory,
-    issuer: &str,
-) -> Result<std::collections::HashSet<String>, Error> {
-    let mut out = std::collections::HashSet::new();
-    let mut pages = AttestationQuery::by(issuer, FOLD_PAGE)
-        .types(&[attestation_type::SCORES])
-        .pages();
-    while let Some(page) = pages.next(directory).await? {
-        for r in page {
-            if let Some(h) =
-                envelope_dimension(&r.attestation_envelope).and_then(parse_canonical_binding_hash)
-            {
-                out.insert(format!("{CANONICAL_KEY_ID_PREFIX}{h}"));
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// Depth CEILING + cycle guard for the scoped delegation walks.
 /// Mirrors [`crate::federation::topology::MAX_DELEGATION_DEPTH`] (16);
 /// a `delegates_to` graph deeper than this cannot confer revocation
@@ -6654,23 +4228,10 @@ pub(crate) fn scope_covers(held: &str, wanted: &str) -> bool {
         .is_some_and(|rest| rest.len() > 1 && rest.starts_with(':'))
 }
 
-fn delegation_scope_grants(envelope: &serde_json::Value, scope_token: &str) -> bool {
-    // v42.0.0 (CIRISPersist#814) — a held PARENT covers a check for its CHILD;
-    // a held child never widens to its parent. See [`scope_covers`].
-    match envelope.get("scope") {
-        Some(serde_json::Value::String(s)) => scope_covers(s, scope_token),
-        Some(serde_json::Value::Array(arr)) => arr
-            .iter()
-            .filter_map(|v| v.as_str())
-            .any(|held| scope_covers(held, scope_token)),
-        _ => false,
-    }
-}
-
 /// v8.7.1 (CIRISPersist#233, CEG RC24 §11.10 deputization + attenuation)
 /// — the set of scope tokens a `delegates_to` envelope's `scope` field
 /// declares, as a `HashSet`. Accepts both wire shapes (bare string OR
-/// array-of-strings) exactly as [`delegation_scope_grants`]. The §11.10
+/// array-of-strings) exactly as `delegation_scope_grants`. The §11.10
 /// `⊆`-parent attenuation check (`child.scope ⊆ parent.scope`) compares
 /// these sets along the chain. A `scope` that is neither string nor array
 /// (or absent) yields the empty set.
@@ -6744,7 +4305,7 @@ pub fn delegation_scope_set(envelope: &serde_json::Value) -> std::collections::H
 ///   a scope-less delegation grants nothing checkable), OR
 /// - contains any `agency:*` token, OR
 /// - contains any **legacy unprefixed** agency kind
-///   ([`super::types::delegation_scope::is_legacy_agency_scope`] —
+///   (`super::types::delegation_scope::is_legacy_agency_scope` —
 ///   `act_on_behalf` / `message_io` / `reason` / `decide` /
 ///   `sub_delegation`), OR
 /// - contains any other non-`infra:` token (unknown prefix, etc.).
@@ -6802,230 +4363,6 @@ fn delegation_sub_delegation_depth(envelope: &serde_json::Value) -> Option<usize
         .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
 }
 
-fn delegation_grants_sub_delegation(envelope: &serde_json::Value) -> bool {
-    envelope
-        .get("sub_delegation")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-}
-
-/// v8.7.1 (CIRISPersist#233) — per-walk policy distinguishing the two
-/// `delegates_to`-chain consumers that share
-/// [`issuer_reaches_target_via_scoped_delegation`]:
-///
-/// - **`consent_revocation`** (CEG §3.2.3) — the proxy revocation walk
-///   (rule 3, and the proxy half of rule 4).
-///   `enforce_attenuation_and_sub_delegation = false`: its delegations do
-///   not carry `⊆`-parent attenuation or a `sub_delegation` deputization
-///   gate, so those constraints do not apply to it.
-/// - **§11.10 `moderate` / `takedown` / `review`** (CEG RC24) — the
-///   moderation-enforcement walk. `enforce_attenuation_and_sub_delegation
-///   = true`: each edge's scope must be `⊆` its parent edge's scope
-///   (restate-or-attenuate) and a non-root node may only be reached
-///   through a parent edge that granted `sub_delegation`.
-///
-/// # Retraction is NOT a policy axis (CIRISPersist#594)
-///
-/// This struct used to carry a second flag, `skip_withdrawn_edges`, which
-/// the consent-revocation policy set to `false` — so that walk consulted
-/// **no retraction at all**, not even one the granter issued against its own
-/// edge. It was introduced in v8.7.1 to add per-edge revocation for the
-/// moderation walk *without* changing the consent walk, and documented as
-/// keeping that walk "BYTE-IDENTICAL to the v6.4.0 behaviour".
-///
-/// That was true, and it was the defect: byte-identical-to-v6.4.0 preserved a
-/// v6.4.0 **gap** rather than a v6.4.0 **decision**. Nothing anywhere recorded
-/// that a plane should ignore retractions; it read as compatibility, and
-/// compatibility with an unexamined default is not a policy.
-///
-/// So the flag is **gone** rather than flipped. Both retraction gates now run
-/// on every walk, unconditionally, and there is no way to spell a walk that
-/// skips them — which is the point: a flag that only ever had one correct
-/// value is a way for the wrong value to come back.
-#[derive(Debug, Clone, Copy)]
-struct DelegationWalkPolicy {
-    /// Enforce `child.scope ⊆ parent.scope` along the chain AND require
-    /// `sub_delegation` on the parent edge before traversing past depth 1.
-    enforce_attenuation_and_sub_delegation: bool,
-}
-
-impl DelegationWalkPolicy {
-    /// Consent_revocation proxy reachability (CEG §3.2.3 rules 3 / 4).
-    const CONSENT_REVOCATION: Self = Self {
-        enforce_attenuation_and_sub_delegation: false,
-    };
-    /// The §11.10 moderation-duty walk — attenuation + sub_delegation.
-    const MODERATION_DUTY: Self = Self {
-        enforce_attenuation_and_sub_delegation: true,
-    };
-}
-
-/// (CIRISPersist#593) — everything the ONE scoped-delegation BFS observes.
-///
-/// The three former copies of that BFS each needed a different projection of
-/// the same walk: a `bool` (did we reach a target?), a set (which keys did we
-/// reach?), and a classified refusal. They are all here, so the walk can be
-/// written once.
-#[derive(Debug, Default)]
-struct ScopedReach {
-    /// Every recipient of a traversable edge — the enumerating projection.
-    /// Truncated when the walk short-circuits on `hit_target`, which is sound
-    /// because the only caller that reads it passes an EMPTY `targets` and so
-    /// never short-circuits.
-    ///
-    /// Filled on every walk, including the two that discard it. It ranges over
-    /// the same key space as the `visited` cycle-guard the walk already
-    /// allocates, so recording it costs at most one more set of that size —
-    /// never a second traversal.
-    reached: std::collections::HashSet<String>,
-    /// Did a traversable edge land on a key in `targets`?
-    hit_target: bool,
-    /// Did the issuer emit ANY `delegates_to` at all (pre-gate)?
-    issuer_emitted_delegation: bool,
-    /// Was an edge TO a target skipped because it is retracted — by its
-    /// granter, or by an admitted `withdraws` naming it?
-    target_edge_retracted: bool,
-    /// Was an edge TO a target skipped because it does not carry `scope_token`?
-    target_edge_missing_scope: bool,
-    /// v50.0.0 (CIRISPersist#928, CC 4.1.1) — did a traversable chain reach
-    /// the effective depth cap at a recipient that delegates `scope_token`
-    /// onward? "Too deep" — self_verify only — not "nothing there".
-    beyond_cap: bool,
-    /// v54.0.0 (CIRISPersist#1035) — the `attestation_id` of every edge the
-    /// walk TRAVERSED: the edge-level twin of `reached`, recorded at the same
-    /// point, so "this named edge lies on a live chain" is read from the walk
-    /// itself rather than re-derived by a second one. Truncated on
-    /// `hit_target` exactly as `reached` is.
-    traversed: std::collections::HashSet<String>,
-}
-
-/// v54.0.0 (CIRISPersist#1032) — the two scopes that confer ISSUANCE
-/// ([`DELEGATION_SCOPE_LICENSE`], [`DELEGATION_SCOPE_GRANT`]): their walks
-/// are always read at an instant, so a term-bound officer lapses (CC 2.1,
-/// CC 4.4.3.2.8 C). The other duty scopes keep the pre-v49 timeless default.
-fn is_issuance_scope(scope_token: &str) -> bool {
-    scope_token == DELEGATION_SCOPE_LICENSE || scope_token == DELEGATION_SCOPE_GRANT
-}
-
-/// The scoped walk's cap probe (CIRISPersist#928; PR #921 review F4): does
-/// `key`, standing AT the depth cap, emit a `delegates_to` carrying
-/// `scope_token` that `lens` admits — a chain longer than the walk may follow?
-/// `is_root`: `key` is the walk's issuer (a zero cap), so its edges also pass
-/// the lens's root-epoch filter, as its first hops always do.
-async fn scoped_delegates_onward(
-    directory: &dyn super::FederationDirectory,
-    key: &str,
-    scope_token: &str,
-    lens: &DelegationWalkLens<'_>,
-    is_root: bool,
-) -> Result<bool, Error> {
-    let mut pages = AttestationQuery::by(key, FOLD_PAGE)
-        .types(&[attestation_type::DELEGATES_TO])
-        .pages();
-    while let Some(page) = pages.next(directory).await? {
-        if page.iter().any(|n| {
-            lens.admits_edge(n)
-                && (!is_root || lens.admits_root_edge(n))
-                && delegation_scope_grants(&n.attestation_envelope, scope_token)
-        }) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// v49.0.0 (#908) — a half-open `[start, end)` span during which a key held
-/// authority in a group (`end: None` = still holds it).
-pub(crate) type AuthorityInterval = (
-    chrono::DateTime<chrono::Utc>,
-    Option<chrono::DateTime<chrono::Utc>>,
-);
-
-/// v49.0.0 (CIRISPersist#908, `FSD/archive/ROOM_ROSTER_AUTHORITY.md` §3 "Walk") — how
-/// ONE walk is read: at an instant, and/or within one community. The default
-/// lens (`as_of: None`, `community_id: None`) is the walk exactly as it was
-/// before v49.0.0, byte for byte — every pre-existing caller passes it.
-///
-/// One walk, two readings — never a second walk that could drift (the #593
-/// lesson: three hand-mirrored BFS copies disagreed while the build stayed
-/// green).
-#[derive(Debug, Clone, Copy, Default)]
-struct DelegationWalkLens<'a> {
-    /// `Some(t)`: judge the chain AS OF `t` (CC 4.2 — a delegation is measured
-    /// live at the act's `asserted_at`; CC 2.4.1 `withdraws-isn't-retroactive`).
-    /// An edge counts only if `asserted_at <= t` and it has not expired at `t`
-    /// (`expires_at` absent or `> t`); a retraction — gate (a) or gate (b) —
-    /// counts only if ITS `asserted_at <= t`. A later retraction therefore does
-    /// not reach back over acts made while the edge was live.
-    ///
-    /// `None`: no instant. Every edge that exists counts and every retraction
-    /// that exists kills — and, deliberately, `expires_at` is NOT consulted, so
-    /// the pre-v49 callers behave identically.
-    as_of: Option<chrono::DateTime<chrono::Utc>>,
-    /// `Some(C)`: follow only edges scoped to community `C` or scoped to no
-    /// cohort at all (CC 4.5.4 — a moderator appointment is
-    /// `delegates_to(authority → K, scope ⊇ {moderate}, community_id: C)`). The
-    /// cohort an edge names is read with [`envelope_cohort_target`], the SAME
-    /// reading the write gate and the §11.11 moderator gate use (every alias in
-    /// [`COHORT_TARGET_ENVELOPE_FIELDS`]); a split-brain edge whose aliases
-    /// disagree is not followed (fail-closed). Applied to EVERY edge on the
-    /// chain, not only the root's: a sub-delegation into another room does not
-    /// carry this room's duty.
-    ///
-    /// Absent-as-unscoped is a compatibility reading: no appointment this
-    /// substrate or its fixtures mint carries `community_id` today
-    /// ([`is_named_moderator`] scopes by requiring the ROOT to be in C's
-    /// authority set, never by the edge), so refusing unscoped edges would
-    /// strip every existing moderator of standing.
-    ///
-    /// `None`: no community filter (the pre-v49 walk).
-    community_id: Option<&'a str>,
-    /// v49.0.0 (#908, operator ruling 2026-09-25) — `Some(intervals)`: the
-    /// ROOT's own first-hop edges count only if issued while the root held
-    /// authority (inside one of these half-open `[start, end)` intervals). An
-    /// appointment belongs to the epoch it was issued in: a founder who later
-    /// leaves does not lapse it, and a key that was not a founder when it
-    /// appointed never conferred the duty. Deeper edges are judged by the
-    /// ordinary gates. `None`: no epoch filter (every pre-existing caller).
-    root_authority: Option<&'a [AuthorityInterval]>,
-    /// v60.0.0 (CIRISPersist#1048 item 1, CC 4.4.3.2.8 C) — `Some(s)`: the
-    /// walk roots at an affiliation whose charter declares a `role_term` of
-    /// `s` seconds, and a term-bearing edge whose term is longer is not live
-    /// (read only with `as_of`, beside the term). `None`: only the
-    /// constitutional one-year ceiling binds.
-    role_term_seconds: Option<i64>,
-    /// v62.0.0 (CW-fix1) — how `community_id` filters the chain's edges
-    /// ([`CommunityRule`]). The default is the pre-CW-fix1 compatibility
-    /// reading; every COMMUNITY reader passes [`CommunityRule::Strict`].
-    community_rule: CommunityRule,
-    /// v62.0.0 (K2-fix16; the T8 pattern, CC 2.7.9) — `Some(t)`: the instant
-    /// the SEAT is judged at, i.e. the asserted_at of the act being judged.
-    /// A duty edge onto a person whose age band reads `minor` AT `t` from an
-    /// age row is SUSPENDED (`age::duty_edge_standing`). `None`: falls back
-    /// to `as_of`; with neither, the walk judges no act and only the VOID
-    /// rule applies (it reads no instant but the edge's own).
-    band_at: Option<chrono::DateTime<chrono::Utc>>,
-}
-
-/// v62.0.0 (CW-fix1; CC 4.5.4 "a moderator appointment is
-/// `delegates_to(authority → K, scope ⊇ {moderate}, community_id: C)`") —
-/// **how a walk reads the community an edge names.**
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum CommunityRule {
-    /// With `community_id: Some(C)`: an edge naming C or naming none
-    /// (the pre-CW-fix1 reading, kept only for the callers that are not a
-    /// community duty question). With `None`: every edge.
-    #[default]
-    Compat,
-    /// With `community_id: Some(C)`: ONLY an edge naming C. An unscoped
-    /// edge, or one naming another room, confers nothing in C.
-    Strict,
-    /// Only an edge naming NO community (a federation-scope duty, a content
-    /// subject's own duty, a licence authority's own reviewers): an
-    /// appointment made in a room confers nothing outside it.
-    UnscopedOnly,
-}
-
 /// v62.0.0 (CW-fix1) — which edges a duty walk may follow, by the community
 /// they name ([`scoped_delegation_reach_in`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7052,22 +4389,6 @@ pub const DELEGATION_VALID_FROM_FIELD: &str = "delegation_valid_from";
 /// (`namespace_supersets.json` lists `delegation_valid_until` as an alias of
 /// the canonical `valid_until`).
 pub const DELEGATION_VALID_UNTIL_FIELD: &str = "delegation_valid_until";
-
-/// v60.0.0 (CIRISPersist#1048) — **the instant the term rules took effect.**
-/// An edge signed before it keeps the term reading it was admitted under
-/// (CIRISPersist#1048 grandfather ruling, 2026-10-09: "stored edges keep
-/// conferring"): a one-ended term is not measured from its `asserted_at`, and
-/// an affiliation's `role_term` does not bound it. The admission gate
-/// ([`check_delegation_term_admission`]) is NOT gated on it — admission rules
-/// are not retroactive (they judge new admissions), and a backdated new
-/// edge must not dodge the gate by its own choice of instant.
-pub const DELEGATION_TERM_ADOPTED_AT: &str = "2026-10-23T00:00:00Z";
-
-fn delegation_term_adopted_at() -> chrono::DateTime<chrono::Utc> {
-    DELEGATION_TERM_ADOPTED_AT
-        .parse()
-        .expect("DELEGATION_TERM_ADOPTED_AT is an RFC 3339 instant")
-}
 
 /// v60.0.0 (CIRISPersist#1048) — the term a producer signs onto a
 /// `delegates_to` it mints ([`crate::Engine::grant_delegation`],
@@ -7111,73 +4432,9 @@ impl DelegationTermBounds {
     }
 }
 
-/// v60.0.0 (CIRISPersist#1048) — test fixtures: give a term-bearing
-/// `delegates_to` envelope that names no upper bound a 180-day term from its
-/// start, as CC requires of every producer. A fixture testing the term itself
-/// sets its own bounds, which this leaves alone.
-#[cfg(any(test, feature = "test-anchor"))]
-pub fn with_test_term(
-    envelope: &mut serde_json::Value,
-    asserted_at: chrono::DateTime<chrono::Utc>,
-) {
-    if !is_term_bearing_edge(envelope) {
-        return;
-    }
-    let Ok(term) = DelegationTerm::read(envelope) else {
-        return;
-    };
-    if term.untils.is_empty() {
-        envelope[DELEGATION_VALID_UNTIL_FIELD] = serde_json::Value::String(
-            (term.from.unwrap_or(asserted_at) + chrono::Duration::days(180))
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        );
-    }
-}
-
 /// v60.0.0 (CIRISPersist#1048) — the refusal rules of
 /// [`Error::DelegationTermRequired`]. Stable tokens; append-only.
-pub mod delegation_term_rule {
-    /// A term-bearing edge names no upper bound (`delegation_valid_until` or
-    /// `valid_until`): a perpetual edge (CC 2.4, "a perpetual or
-    /// over-ceiling edge is refused").
-    pub const TERM_MISSING: &str = "term_missing";
-    /// A term member is present but is not an RFC 3339 instant.
-    pub const TERM_UNREADABLE: &str = "term_unreadable";
-    /// An upper bound lies more than one year
-    /// ([`ROLE_TERM_CEILING_SECONDS`](crate::federation::affiliation_config::ROLE_TERM_CEILING_SECONDS))
-    /// after the term's start.
-    pub const OVER_CEILING: &str = "over_ceiling";
-    /// An upper bound lies more than the named affiliation's `role_term`
-    /// after the term's start (CC 4.4.3.2.8 C: "the term itself is a charter
-    /// parameter").
-    pub const OVER_ROLE_TERM: &str = "over_role_term";
-}
-
-/// v60.0.0 (CIRISPersist#1048, CC 2.4, CIRISConstitution#163) — the scopes
-/// whose edge MUST carry a term: issuance (`license`, `grant`) and
-/// moderation (`moderate`, `takedown`, `review`, `slash`). An edge granting
-/// `sub_delegation` must too ([`is_term_bearing_edge`]).
-pub const TERM_BEARING_SCOPES: [&str; 6] = [
-    DELEGATION_SCOPE_LICENSE,
-    DELEGATION_SCOPE_GRANT,
-    DELEGATION_SCOPE_MODERATE,
-    DELEGATION_SCOPE_TAKEDOWN,
-    DELEGATION_SCOPE_REVIEW,
-    DELEGATION_SCOPE_SLASH,
-];
-
-/// v60.0.0 (CIRISPersist#1048) — does this `delegates_to` envelope confer
-/// something CC requires a term on: a [`TERM_BEARING_SCOPES`] token, or
-/// `sub_delegation`? An edge in an affiliation's hierarchy needs a term too;
-/// that is a fact about the community it names, read by
-/// [`check_delegation_term_admission`].
-#[must_use]
-pub fn is_term_bearing_edge(envelope: &serde_json::Value) -> bool {
-    delegation_grants_sub_delegation(envelope)
-        || TERM_BEARING_SCOPES
-            .iter()
-            .any(|s| delegation_scope_grants(envelope, s))
-}
+pub mod delegation_term_rule {}
 
 /// v60.0.0 (CIRISPersist#1048) — a `delegates_to` edge's signed term, read
 /// once for the walks' lens and the admission gate, so the two cannot read
@@ -7212,241 +4469,13 @@ impl DelegationTerm {
         }
         Ok(Self { from, untils })
     }
-
-    /// The first upper bound that lies too far after the term's start, with
-    /// the rule it breaks. The start is `delegation_valid_from`, or, for a
-    /// term that names only its end, `start_if_absent` (the edge's signed
-    /// `asserted_at`: the edge confers nothing before it was signed — a
-    /// stamped instant belongs to the signer; `None` for a grandfathered edge,
-    /// which then has no span to measure). `role_term_seconds` is the
-    /// governing affiliation's charter bound, if any.
-    fn bound_breach(
-        &self,
-        start_if_absent: Option<chrono::DateTime<chrono::Utc>>,
-        role_term_seconds: Option<i64>,
-    ) -> Option<(&'static str, chrono::Duration)> {
-        let start = self.from.or(start_if_absent)?;
-        self.untils.iter().find_map(|until| {
-            let span = *until - start;
-            if span
-                > chrono::Duration::seconds(
-                    crate::federation::affiliation_config::ROLE_TERM_CEILING_SECONDS,
-                )
-            {
-                Some((delegation_term_rule::OVER_CEILING, span))
-            } else if role_term_seconds.is_some_and(|r| span > chrono::Duration::seconds(r)) {
-                Some((delegation_term_rule::OVER_ROLE_TERM, span))
-            } else {
-                None
-            }
-        })
-    }
-}
-
-/// v54.0.0 (CIRISPersist#1032, #1036 ruling item 2) — is a `delegates_to`
-/// edge's signed TERM open at `t`?
-///
-/// * `delegation_valid_from` (when present) must be `<= t`;
-/// * `delegation_valid_until` and `valid_until` (when present) must be `> t`
-///   (half-open, the same boundary as `expires_at`).
-///
-/// A member that is present but is not an RFC 3339 instant makes the edge
-/// NOT live: a term nobody can read cannot be judged open, and expiry must
-/// fail toward LESS authority. An absent member bounds nothing.
-///
-/// The bound (CC 4.4.3.2.8 C): an upper bound more than
-/// [`ROLE_TERM_CEILING_SECONDS`](crate::federation::affiliation_config::ROLE_TERM_CEILING_SECONDS)
-/// (`365 × 86400` s) after the term's start makes the edge NOT live at any
-/// instant: a term past the ceiling is not a term the constitution
-/// recognises.
-///
-/// v60.0.0 (CIRISPersist#1048) — for an edge signed at or after
-/// [`DELEGATION_TERM_ADOPTED_AT`], the admission gate's reading through
-/// [`DelegationTerm`]: on a term-bearing edge ([`is_term_bearing_edge`]) a
-/// term naming only its end is measured from the signed `asserted_at`, and
-/// `role_term_seconds` (the charter bound of the affiliation the walk roots
-/// at) bounds it too. An edge signed before keeps the v54 reading (the
-/// grandfather ruling): the ceiling binds a term that names both ends, on
-/// any edge.
-fn delegation_term_live_at(
-    edge: &super::Attestation,
-    t: chrono::DateTime<chrono::Utc>,
-    role_term_seconds: Option<i64>,
-) -> bool {
-    let envelope = &edge.attestation_envelope;
-    let Ok(term) = DelegationTerm::read(envelope) else {
-        return false;
-    };
-    if term.from.is_some_and(|f| f > t) || term.untils.iter().any(|u| *u <= t) {
-        return false;
-    }
-    if edge.asserted_at < delegation_term_adopted_at() {
-        return term.bound_breach(None, None).is_none();
-    }
-    !(is_term_bearing_edge(envelope)
-        && term
-            .bound_breach(Some(edge.asserted_at), role_term_seconds)
-            .is_some())
-}
-
-/// The lens ([`delegation_term_live_at`]) is private; the term witnesses read
-/// it through this.
-#[cfg(test)]
-pub(crate) fn delegation_term_live_at_for_test(
-    edge: &super::Attestation,
-    t: chrono::DateTime<chrono::Utc>,
-    role_term_seconds: Option<i64>,
-) -> bool {
-    delegation_term_live_at(edge, t, role_term_seconds)
-}
-
-/// v62.0.0 (wave GC1) — the term rules of [`check_delegation_term_admission`]
-/// over `row`'s own envelope, under `role_term_seconds` (`None`: the
-/// ceiling). Reads nothing but the row.
-fn delegation_term_verdict(
-    row: &super::Attestation,
-    role_term_seconds: Option<i64>,
-    why: &str,
-) -> Result<(), Error> {
-    let envelope = &row.attestation_envelope;
-    let refuse = |rule: &'static str, detail: String| {
-        Err(Error::DelegationTermRequired {
-            attesting_key_id: row.attesting_key_id.clone(),
-            attested_key_id: row.attested_key_id.clone(),
-            rule,
-            detail,
-        })
-    };
-    let term = match DelegationTerm::read(envelope) {
-        Ok(term) => term,
-        Err(field) => {
-            return refuse(
-                delegation_term_rule::TERM_UNREADABLE,
-                format!("{field} is not an RFC 3339 instant"),
-            )
-        }
-    };
-    if term.untils.is_empty() {
-        return refuse(
-            delegation_term_rule::TERM_MISSING,
-            format!(
-                "{why} names no {DELEGATION_VALID_UNTIL_FIELD}: a perpetual edge is refused \
-                 (CC 2.4, CC 4.4.3.2.8 C)"
-            ),
-        );
-    }
-    if let Some((rule, span)) = term.bound_breach(Some(row.asserted_at), role_term_seconds) {
-        let bound = role_term_seconds
-            .filter(|_| rule == delegation_term_rule::OVER_ROLE_TERM)
-            .unwrap_or(crate::federation::affiliation_config::ROLE_TERM_CEILING_SECONDS);
-        return refuse(
-            rule,
-            format!(
-                "{why}'s term runs {}s from its start ({}); the bound is {bound}s",
-                span.num_seconds(),
-                if term.from.is_some() {
-                    DELEGATION_VALID_FROM_FIELD
-                } else {
-                    "the signed asserted_at"
-                },
-            ),
-        );
-    }
-    Ok(())
-}
-
-/// v54.0.0 (CIRISPersist#1031 meeting #1032) — will a `delegates_to`
-/// edge's signed TERM be open, and the row unexpired, at some instant at or
-/// after `now`?
-///
-/// The cycle gate's reading of the term, built on
-/// [`delegation_term_live_at`] so it cannot drift from the lens the licence
-/// and grant walks judge with. It asks the lens at the first instant the term
-/// can be open (`max(now, delegation_valid_from)`): an edge whose term has
-/// not opened yet still counts (it WILL be walked, so a cycle through it goes
-/// live on its own), while an edge whose term has closed, or whose term
-/// nobody can read, is skipped, because the lens refuses it at every later
-/// instant and no walk will ever traverse it.
-///
-/// v54.0.0 (Codex round 3 on PR #1050) — the ROW's `expires_at` is read at
-/// the same probe instant. Tested only at `now`, an edge expiring after `now`
-/// but before its term opens was counted, though the lens (which reads both
-/// at one instant, `DelegationWalkLens::admits_edge`) refuses it at every
-/// instant: when its term opens it has already expired.
-// v62.0.0 (slice C): the cycle gate's former lens, the differential's
-// reference only (the gate refuses nothing; CC 4.4.3.34).
-#[cfg(test)]
-fn delegation_edge_live_at_or_after(
-    edge: &super::Attestation,
-    now: chrono::DateTime<chrono::Utc>,
-) -> bool {
-    let envelope = &edge.attestation_envelope;
-    let from = match envelope.get(DELEGATION_VALID_FROM_FIELD) {
-        None | Some(serde_json::Value::Null) => None,
-        Some(v) => match v
-            .as_str()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        {
-            Some(d) => Some(d.with_timezone(&chrono::Utc)),
-            None => return false,
-        },
-    };
-    let probe = from.map_or(now, |f| f.max(now));
-    edge.expires_at.is_none_or(|x| x > probe) && delegation_term_live_at(edge, probe, None)
-}
-
-impl DelegationWalkLens<'_> {
-    /// Was a row asserted at or before the lens instant? Always true unset.
-    fn asserted_by(&self, row: &super::Attestation) -> bool {
-        self.as_of.is_none_or(|t| row.asserted_at <= t)
-    }
-
-    /// Was the ROOT's first-hop `edge` issued while the root held authority?
-    /// Always true when no epoch filter is set.
-    fn admits_root_edge(&self, edge: &super::Attestation) -> bool {
-        self.root_authority.is_none_or(|iv| {
-            iv.iter()
-                .any(|(s, e)| edge.asserted_at >= *s && e.is_none_or(|e| edge.asserted_at < e))
-        })
-    }
-
-    /// Is `edge` a live edge under this lens (time and community)?
-    fn admits_edge(&self, edge: &super::Attestation) -> bool {
-        if let Some(t) = self.as_of {
-            if edge.asserted_at > t {
-                return false;
-            }
-            if edge.expires_at.is_some_and(|x| x <= t) {
-                return false;
-            }
-            // v54.0.0 (CIRISPersist#1032, CC 2.1 / CC 4.4.3.2.8 C) — the
-            // edge's own signed TERM, read at the same instant. Before this a
-            // term-bound officer never lapsed under any lens that read only
-            // the row's `expires_at` column.
-            if !delegation_term_live_at(edge, t, self.role_term_seconds) {
-                return false;
-            }
-        }
-        // v62.0.0 (CW-fix1) — the community rule.
-        if self.community_rule == CommunityRule::UnscopedOnly {
-            return matches!(envelope_cohort_target(&edge.attestation_envelope), Ok(None));
-        }
-        if let Some(c) = self.community_id {
-            match envelope_cohort_target(&edge.attestation_envelope) {
-                Ok(None) if self.community_rule == CommunityRule::Compat => {}
-                Ok(Some(named)) if named == c => {}
-                _ => return false,
-            }
-        }
-        true
-    }
 }
 
 /// #249 Cut B — the **public** scoped-delegation reachability primitive
 /// (CIRISPersist#249, the by-construction "#13 `reachable_under_scope`"
 /// load-bearing walk). Does `issuer_key_id` reach `target_key_id` via a
 /// `delegates_to` chain where **every edge carries `scope`** under the
-/// §11.10 [`MODERATION_DUTY`] walk policy: `⊆`-parent attenuation +
+/// §11.10 `MODERATION_DUTY` walk policy: `⊆`-parent attenuation +
 /// `sub_delegation`-gated deputization past depth 1 + per-edge
 /// `withdraws`/`recants` revocation + depth cap (`max_depth`, itself
 /// clamped to [`MAX_WITHDRAWS_DELEGATION_DEPTH`]).
@@ -7463,7 +4492,6 @@ impl DelegationWalkLens<'_> {
 /// reflexive case test it separately (as `is_named_moderator` does for the
 /// authority root).
 ///
-/// [`MODERATION_DUTY`]: DelegationWalkPolicy::MODERATION_DUTY
 pub async fn reachable_under_scope(
     _directory: &dyn super::FederationDirectory,
     _issuer_key_id: &str,
@@ -7614,155 +4642,6 @@ pub async fn resolve_withdraws_admission_rule(
     })
 }
 
-/// v62.0.0 (FS-kept, FS-kept.fix1) — `target`'s subjects as the
-/// affiliation arm reads them.
-struct ResolvedSubjects {
-    /// Subjects resolved as NOT an affiliation: rules 2–4 read these.
-    plain: Vec<String>,
-    /// Subjects not yet resolvable either way: the `withdraws` waits on them
-    /// where they alone would admit it.
-    unresolved: Vec<String>,
-}
-
-/// v62.0.0 (FS-kept.fix1, .rev3, GID-prod) — **what "resolved" needs**, per
-/// subject `s` (every read registers `s` as a fold dependency, so a hold
-/// re-folds when its record lands). GID-prod: the FORM decides whether `s`
-/// is a body (CIRISConstitution "THE DERIVED GROUP ID": a group id is a
-/// `group-ref`, never a key's identity-ref), so the key record is no longer
-/// read for this question:
-///
-/// 1. `s` is not a group-ref (a key's identity-ref, a canonical hash, any
-///    other id): no body: NOT an affiliation;
-/// 2. a group-ref with a held COMMUNITY record: an affiliation iff it
-///    declares `cohort_scope: affiliations`
-///    ([`affiliation_config::declared_cohort`](super::affiliation_config::declared_cohort));
-///    a community that only declares a legal-weight class is NOT one;
-/// 3. a group-ref with a held FAMILY record: a family, NOT an affiliation;
-/// 4. a group-ref with neither record held: UNRESOLVED (which kind of body
-///    it is waits for its record); a `withdraws` waits only where this
-///    subject alone would admit it.
-async fn resolve_subjects(
-    directory: &dyn super::FederationDirectory,
-    target: &super::Attestation,
-) -> Result<ResolvedSubjects, Error> {
-    let mut out = ResolvedSubjects {
-        plain: Vec::new(),
-        unresolved: Vec::new(),
-    };
-    for s in &target.subject_key_ids {
-        // v62.0.0 (GID-prod.rev2) — the FORM decides first: a group-ref is
-        // a body and nothing else is (CIRISConstitution "THE DERIVED GROUP
-        // ID"), so no key record is read for this question; HEAD-4.rev3's
-        // read through `edition2::ingest::machine_kind_at` (the one
-        // key-record-kind helper) is no longer reached here, and no second
-        // key lookup is added.
-        if !super::edition2::group_id::is_group_ref(s) {
-            out.plain.push(s.clone());
-            continue;
-        }
-        fold_reads_key(s);
-        match directory.lookup_community(s).await? {
-            Some(_) => out.plain.push(s.clone()),
-            None if directory.lookup_family(s).await?.is_some() => out.plain.push(s.clone()),
-            None => out.unresolved.push(s.clone()),
-        }
-    }
-    Ok(out)
-}
-
-/// v62.0.0 (FS-class) — does `target` carry the optional `class` member
-/// (CIRISConstitution pre4's payload table: the legal-weight class an act is
-/// issued under)? Any value: persist judges no class.
-fn target_carries_declared_class(target: &super::Attestation) -> bool {
-    target.attestation_envelope.get("class").is_some()
-}
-
-/// v52.0.0 (factored out of the #941 rule for CIRISPersist#946) — **the owner
-/// granters whose binding over `node` was IN FORCE at `t`.** A binding is in
-/// force from its `asserted_at` until the earlier of its `expires_at` and the
-/// first admitted `withdraws` that ends it (one naming it, or its granter's
-/// bare retraction against the node). Read over the whole ownership record;
-/// resolved on every node from the same replicated rows, so a later transfer
-/// neither admits nor un-admits what was true at `t` (CC 3.2 / CC 3.3.1's
-/// "`owner_of(node)` at the grant's own instant").
-pub async fn owner_granters_in_force_at(
-    directory: &dyn super::FederationDirectory,
-    node: &str,
-    t: chrono::DateTime<chrono::Utc>,
-) -> Result<std::collections::BTreeSet<String>, Error> {
-    Ok(owner_bindings_in_force_at(directory, node, t)
-        .await?
-        .into_iter()
-        .map(|b| b.attesting_key_id)
-        .collect())
-}
-
-/// v60.0.0 (CIRISPersist#1062) — the owner-bindings over `node` IN FORCE at
-/// `t`, by the rule [`owner_granters_in_force_at`] documents (that fold is
-/// this one's granters).
-pub(crate) async fn owner_bindings_in_force_at<F: super::FederationDirectory + ?Sized>(
-    directory: &F,
-    node: &str,
-    t: chrono::DateTime<chrono::Utc>,
-) -> Result<Vec<super::Attestation>, Error> {
-    // The bindings and the withdrawals that end them: the only two types the
-    // fold below reads.
-    let mut rows = Vec::new();
-    let mut pages = AttestationQuery::to(node, FOLD_PAGE)
-        .types(&[
-            super::types::attestation_type::DELEGATES_TO,
-            super::types::attestation_type::WITHDRAWS,
-        ])
-        .pages();
-    while let Some(page) = pages.next(directory).await? {
-        rows.extend(page);
-    }
-    // PR #943 review (A→B→A) — "the issuer owned the node when `target` was
-    // produced", asked of the whole ownership record, not of one binding's
-    // signer-chosen instant. A binding is IN FORCE at `t` from its
-    // `asserted_at` until the earlier of its `expires_at` and the first
-    // admitted `withdraws` that ends it (one naming it, or its granter's bare
-    // retraction against the node). The issuer must hold a binding in force at
-    // `target.asserted_at`, and NO OTHER granter may: a returning owner that
-    // backdates a fresh binding into another owner's era overlaps that
-    // owner's binding and is refused. Only the other owner can shorten its own
-    // era, by signing the withdrawal that ends it.
-    let ended_at = |b: &super::Attestation| -> Option<chrono::DateTime<chrono::Utc>> {
-        let withdrawn = rows
-            .iter()
-            .filter(|w| w.attestation_type == super::types::attestation_type::WITHDRAWS)
-            .filter(|w| {
-                match w
-                    .attestation_envelope
-                    .get("references_attestation_id")
-                    .and_then(serde_json::Value::as_str)
-                {
-                    Some(r) => r == b.attestation_id,
-                    // the granter's bare edge retraction against the node
-                    None => w.attesting_key_id == b.attesting_key_id,
-                }
-            })
-            .map(|w| w.asserted_at)
-            .min();
-        match (b.expires_at, withdrawn) {
-            (Some(e), Some(w)) => Some(e.min(w)),
-            (e, w) => e.or(w),
-        }
-    };
-    let in_force_at_t =
-        |b: &super::Attestation| b.asserted_at <= t && ended_at(b).is_none_or(|e| e > t);
-    let in_force: Vec<super::Attestation> = rows
-        .iter()
-        .filter(|b| {
-            b.attestation_type == super::types::attestation_type::DELEGATES_TO
-                && is_owner_binding_envelope(&b.attestation_envelope)
-                && in_force_at_t(b)
-        })
-        .cloned()
-        .collect();
-    Ok(in_force)
-}
-
 /// v60.0.0 (CIRISPersist#1036 item 5; CC 2.4.1.1, CIRISConstitution#164) —
 /// **the anti-Goodhart retraction dual's adverse classes**: a `withdraws`
 /// against a row on one of these families is admitted only under rule 1
@@ -7818,26 +4697,6 @@ pub const SUBJECT_WITHDRAWS_CARVE_OUT: [&str; 11] = [
     "trace:",
 ];
 
-/// v50.0.0 (CIRISPersist#928 review H2, final check) — **the READ-time
-/// re-derivation of a STORED `withdraws`**: [`check_withdraws_admission_at`]
-/// at the depth the row was ADMITTED under
-/// ([`FederationDirectory::withdraws_admission_depth`](super::FederationDirectory::withdraws_admission_depth);
-/// nothing recorded = the 16-hop legacy walk). Every consumer that re-derives
-/// a held `withdraws` at read time — persist's bytes-plane fold, a host's
-/// drive, a swarm's revocation check — calls THIS, never
-/// [`check_withdraws_admission`]: the write form walks the node's CURRENT
-/// depth, which would un-retire what a pre-v50 row validly retired, or let a
-/// deferred row retire through a chain its admission never walked.
-pub async fn check_withdraws_admission_as_admitted(
-    _directory: &dyn super::FederationDirectory,
-    _row: &super::Attestation,
-) -> Result<Option<u8>, Error> {
-    // v62: re-sourced on ask::* (was deleted code)
-    Err(crate::federation::Error::Unsupported {
-        method: "check_withdraws_admission_as_admitted",
-    })
-}
-
 /// v62.0.0 (KR-fix20) — the plane [`malformed_row::WITHDRAWS_NEVER_RETRACTS`]
 /// is raised on.
 ///
@@ -7845,7 +4704,7 @@ pub async fn check_withdraws_admission_as_admitted(
 pub const WITHDRAWS_PLANE: &str = "withdraws";
 
 /// v62.0.0 (KR-fix20) — the named refusal of a `withdraws` that can never
-/// retract `target_id` ([`never_retracts_reason`]): terminal, nothing kept.
+/// retract `target_id` (`never_retracts_reason`): terminal, nothing kept.
 fn withdraws_never_retracts(row: &super::Attestation, target_id: &str, why: &str) -> Error {
     Error::malformed_row(
         WITHDRAWS_PLANE,
@@ -7856,120 +4715,6 @@ fn withdraws_never_retracts(row: &super::Attestation, target_id: &str, why: &str
             row.attestation_type, row.attestation_id
         ),
     )
-}
-
-/// v62.0.0 (KR-fix20; CC 2.4.1.1 rule 0, CC 3.1.3) — **can no later row make
-/// `row` (a refused `withdraws`) retract the HELD `target`?** `Some(why)`
-/// when the refusal reads only facts of the two rows that never change:
-///
-/// - `target` is of a family never withdrawn: a `key:revocation` or an
-///   occurrence revocation's carrier ([`key_plane::is_never_withdrawn`]), a
-///   key grant (a per-recipient row or a retired set);
-/// - `target` is a COUNTED row ([`is_counted_row`]: a quorum's act, no
-///   `author`) and `row` is NOT a count (it states an `author`, or carries
-///   no statement): a lone voice, a subject, a stranger. "A counted row is
-///   reached only by a count"; a voice is never withdrawn.
-///
-/// `None` (the refusal stays a HOLD, re-folded when what it read changes) for
-/// every other refusal, and for the two counted forms whose standing reads
-/// rows that can change:
-///
-/// - a one-seat affiliation's floor act (`quarantine:*`, `slashing:*`,
-///   `takedown_notice:*`): either voice lays it down, and the designated
-///   officials are the affiliation's record
-///   ([`affiliation_config::check_floor_act_withdrawal`](super::affiliation_config::check_floor_act_withdrawal));
-/// - a counted licence that is ONE KEY's act ([`counted_row_is_one_keys_act`]),
-///   which keeps the ordinary rules.
-///
-/// A COUNTED `withdraws` that is refused (the act's own subject's count, a
-/// count over another group) is not judged here: it stays held.
-///
-/// [`key_plane::is_never_withdrawn`]: crate::federation::key_plane::is_never_withdrawn
-///
-/// # Errors
-/// Directory reads.
-async fn never_retracts_reason(
-    directory: &dyn super::FederationDirectory,
-    row: &super::Attestation,
-    target: &super::Attestation,
-) -> Result<Option<String>, Error> {
-    if crate::federation::key_plane::is_never_withdrawn(target)
-        || crate::federation::key_grant::is_key_grant_row(target)
-        || crate::federation::key_grant::is_retired_key_grant_set_type(&target.attestation_type)
-    {
-        return Ok(Some(format!(
-            "its target is a `{}` row, a family never withdrawn",
-            envelope_dimension(&target.attestation_envelope).unwrap_or(&target.attestation_type)
-        )));
-    }
-    if !is_counted_row(target) || is_counted_row(row) {
-        return Ok(None);
-    }
-    let floor_act = envelope_dimension(&target.attestation_envelope).is_some_and(|d| {
-        d.starts_with(QUARANTINE_DIMENSION_PREFIX)
-            || d.starts_with(SLASHING_DIMENSION_PREFIX)
-            || d.starts_with(crate::federation::takedown_tombstone::NOTICE_DIMENSION_PREFIX)
-    });
-    if floor_act || counted_row_is_one_keys_act(directory, target).await? {
-        return Ok(None);
-    }
-    Ok(Some(
-        "its target is a counted row and this withdrawal is not a count".to_owned(),
-    ))
-}
-
-/// v62.0.0 (KR-fix19) — the token that prefixes the refusal of a `withdraws`
-/// / `recants` dated before its target ([`check_retraction_not_backdated`]).
-pub const WITHDRAWAL_BACKDATED: &str = "withdrawal_backdated";
-
-/// v62.0.0 (KR-fix19; CC 2.4.1.1, CC 2.6.7, as ruled 2026-11-21) — **a
-/// retraction dated before the row it retracts is REFUSED.** A `withdraws`
-/// or a `recants` whose signed `asserted_at` is STRICTLY BEFORE its held
-/// target's `asserted_at` is refused `withdrawal_backdated`.
-///
-/// - **A refusal, not a hold:** both instants are signed and fixed, so it
-///   can never become valid. Nothing is stamped, nothing lands.
-/// - **An EQUAL instant is admitted**, so a device whose clock is slow can
-///   still retract a fresh row by dating the retraction at the row's own
-///   instant (`Engine::withdraw_statement` does that).
-/// - **Decidable alike on every node:** it reads the two rows' own signed
-///   instants and no clock. The target is held when it is asked.
-/// - **Arrival order:** a retraction that arrives BEFORE its target waits
-///   `link_unheld` (kept). When the target lands it is judged here and
-///   refused; the kept statement then stays held under the fold's
-///   `refold_refused`, this refusal its detail (a held statement is not
-///   evicted). It concludes nothing on either order.
-///
-/// What it does NOT bound (KNOWN LIMIT of v62.0): a retraction dated after
-/// its target but before acts taken under the target. The text judges that
-/// by ancestry (CC 2.4.1.1, CC 2.7.7); the wire carries only instants (CC
-/// 2.6.7); the kernel's cut is not called; rule 6 (one say) is not built.
-///
-/// Asked for every `withdraws` / `recants` with a held target, authored or
-/// counted, before any rule decides who may retract.
-///
-/// # Errors
-/// [`Error::InvalidArgument`] prefixed [`WITHDRAWAL_BACKDATED`].
-pub fn check_retraction_not_backdated(
-    row: &super::Attestation,
-    target: &super::Attestation,
-) -> Result<(), Error> {
-    if row.asserted_at >= target.asserted_at {
-        return Ok(());
-    }
-    Err(Error::InvalidArgument(format!(
-        "{WITHDRAWAL_BACKDATED}: {} {} is dated {}, before its target {} ({}): a retraction \
-         cannot be dated before the row it retracts (CC 2.4.1.1, CC 2.6.7); state it again at \
-         the target's instant or later",
-        row.attestation_type,
-        row.attestation_id,
-        row.asserted_at
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        target.attestation_id,
-        target
-            .asserted_at
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    )))
 }
 
 /// v62.0.0 (wave GC1; CC 2.7.3) — a `withdraws` / `recants` whose target is
@@ -7989,18 +4734,6 @@ fn withdraws_target_unheld(row: &super::Attestation, target_id: &str) -> Result<
         ));
     }
     Ok(None)
-}
-
-/// v62.0.0 (wave GC1) — the reads of a verdict over a held target: the
-/// target itself, its producer (rule 1, the owner lift) and its subjects
-/// (rules 2-4: the chains that reach them).
-fn withdraws_target_reads(target: &super::Attestation) {
-    fold_reads_row(&target.attestation_id);
-    fold_reads_key(&target.attesting_key_id);
-    fold_reads_key(&target.attested_key_id);
-    for s in &target.subject_key_ids {
-        fold_reads_key(s);
-    }
 }
 
 // ─── v8.7.1 — §11.10 FULL moderation enforcement (CEG RC24/RC25/RC26) ───
@@ -8072,16 +4805,6 @@ pub const SLASHING_DIMENSION_PREFIX: &str = "slashing:";
 /// family had no gate and any registered key's row admitted.
 pub const WATCHLIST_DIMENSION_PREFIX: &str = "watchlist:";
 
-/// v62.0.0 (SL-fix1; CC 3.4.7 "Conferred by: the community's authority set")
-/// — the refusal token of a `slashing:{outcome}` row that names no
-/// `community_id`: the `slash` duty a verdict is admitted under is conferred
-/// by a community's authority set, so a verdict in no community's name has
-/// no duty-holder set to be checked against. A fact of the row's own bytes:
-/// refused, never held (unlike `quarantine:*`, which names the federation
-/// scope by naming no community, CIRISPersist#632). `Error::InvalidArgument`
-/// (Python `ValueError`); the token is its stable prefix.
-pub const SLASHING_COMMUNITY_REQUIRED: &str = "slashing_community_required";
-
 /// v8.7.1 (CIRISPersist#233, CEG RC24 §11.10) — the §11.10 delegated-duty
 /// depth bound (§13.3: depth ≤ 5). The walk's `effective_depth` is
 /// `min(this, MAX_WITHDRAWS_DELEGATION_DEPTH)`, so a chain longer than 5
@@ -8118,7 +4841,7 @@ pub const MAX_MODERATION_DELEGATION_DEPTH: usize =
 /// | `reason` | the sentence a human adjudicator reads back; absent ⇔ the column is `None` |
 /// | `revoked_at` | when the act was issued |
 /// | `effective_at` | **when it BITES** — [`super::register::fold_key_statement_standing`] considers a revocation only once `effective_at <= now`, and [`super::check_revocation_bound`] measures the history bound against it |
-/// | `scrub_timestamp` | **the anti-rollback ordering key** — a MONOTONIC LATCH per `revoked_key_id` (see [`SCRUB_TIMESTAMP_ENVELOPE_FIELD`] for why this plane binds it where the attestation plane does not, and [`check_revocation_scrub_skew`] for the ceiling the latch also needed) |
+/// | `scrub_timestamp` | **the anti-rollback ordering key** — a MONOTONIC LATCH per `revoked_key_id` (see [`SCRUB_TIMESTAMP_ENVELOPE_FIELD`] for why this plane binds it where the attestation plane does not, and `check_revocation_scrub_skew` for the ceiling the latch also needed) |
 ///
 /// The instants are emitted as RFC-3339 strings, which is the shape the
 /// neighbouring bindings already use (`asserted_at` / `expires_at` under
@@ -8154,7 +4877,7 @@ pub const MAX_MODERATION_DELEGATION_DEPTH: usize =
 /// with no second edit, and it arrives carrying its own `&'static str` name for
 /// the typed refusal. The alternative — a check that walks a hand-maintained
 /// name list — is the shape that has cost this repo three separate findings
-/// this release; [`REVOCATION_BINDING_MEMBERS`] exists only as the PUBLISHED
+/// this release; `REVOCATION_BINDING_MEMBERS` exists only as the PUBLISHED
 /// list and is pinned to this function by
 /// `revocation_binding_members_are_the_projection_659`.
 #[must_use]
@@ -8242,30 +4965,12 @@ pub const EFFECTIVE_AT_ENVELOPE_FIELD: &str = "effective_at";
 /// the #598 criterion for binding, verbatim.
 pub const SCRUB_TIMESTAMP_ENVELOPE_FIELD: &str = "scrub_timestamp";
 
-/// The **PUBLISHED** [`revocation_binding`] member list — for producers, and
-/// for the witness that removes each member in turn. It is NOT what the gate
-/// walks: the gate iterates the projection, so this list can never be the
-/// thing that decides what is checked. `revocation_binding_members_are_the_projection_659`
-/// pins the two together, because #658 is the recorded cost of a published
-/// member set that disagrees with the enforced one during the release that
-/// forces every producer to re-mint against it.
-pub const REVOCATION_BINDING_MEMBERS: [&str; 8] = [
-    REVOCATION_ID_ENVELOPE_FIELD,
-    REVOKED_KEY_ID_ENVELOPE_FIELD,
-    REVOKED_KEY_SHA256_ED25519_RAW_ENVELOPE_FIELD,
-    REVOKING_KEY_ID_ENVELOPE_FIELD,
-    REASON_ENVELOPE_FIELD,
-    REVOKED_AT_ENVELOPE_FIELD,
-    EFFECTIVE_AT_ENVELOPE_FIELD,
-    SCRUB_TIMESTAMP_ENVELOPE_FIELD,
-];
-
 /// v31.0.0 (CIRISPersist#659) — the **PRODUCING** half of
 /// [`revocation_binding`]: stamp the revocation's identifying fields into its
 /// own `revocation_envelope` BEFORE the bytes are canonicalized and signed, so
 /// what the revoker signs names the key it de-admits.
 ///
-/// Overwrites exactly the [`REVOCATION_BINDING_MEMBERS`] keys and leaves every
+/// Overwrites exactly the `REVOCATION_BINDING_MEMBERS` keys and leaves every
 /// other field of the caller's envelope untouched — including
 /// [`super::register::REVOKED_AFTER_ENVELOPE_FIELD`], which belongs to
 /// [`super::check_revocation_bound`] and is deliberately not re-stamped here
@@ -8527,87 +5232,6 @@ pub fn check_revocation_envelope_binding(row: &super::Revocation) -> Result<(), 
         }
     }
     Ok(())
-}
-
-/// v31.0.0 (CIRISPersist#659) — **the anti-rollback dual: a revocation cannot
-/// buy its subject IMMUNITY by dating its own scrub in the far future.**
-///
-/// # The defect binding alone does not close
-///
-/// Every backend's `put_revocation` runs a per-`revoked_key_id` anti-rollback:
-/// a submitted `scrub_timestamp` must STRICTLY EXCEED the newest already stored
-/// for that key, else [`Error::RevocationRollback`]. That is right — replaying
-/// an old revocation must not re-open a settled question — but it makes
-/// `scrub_timestamp` a **monotonic latch on a key's whole de-admission
-/// history**, and nothing bounded how high the first writer could set it.
-///
-/// Self-revocation is unconditionally allowed
-/// ([`check_revocation_authority`] — a compromised key must be retirable by
-/// its holder). So a key could revoke ITSELF with `effective_at` far in the
-/// future (a revocation the standing fold does not consider yet) and
-/// `scrub_timestamp` at, say, the year 9999. From that moment **no further
-/// revocation of that key can be stored on this node** — the latch refuses
-/// every one, including a legitimately slash-conferred moderator's. One
-/// self-signed row, and the key is immune to de-admission.
-///
-/// Binding `scrub_timestamp` (CIRISPersist#659, [`revocation_binding`]) closes
-/// the RELAY variant — a peer bumping the instant on someone else's honest
-/// revocation in transit — because the column is now inside the signed bytes.
-/// It cannot close this one: the attacker signs its own row. What closes it is
-/// the same **anti-rollback dual** [`check_instant_binding`] applies to
-/// `asserted_at`: a monotonic latch needs a ceiling as well as a floor, or a
-/// lying clock mints a value nothing later can exceed.
-///
-/// # Why `scrub_timestamp` and NOT `effective_at` / `revoked_at`
-///
-/// `effective_at` is documented as legitimately future-dated — *"may be
-/// retroactive or future"*
-/// ([`Revocation::effective_at`](super::types::Revocation::effective_at)) — and
-/// a scheduled de-admission is a real operational shape. A future
-/// `effective_at` also costs nothing: the standing fold simply does not
-/// consider the row yet. `revoked_at` is inert. Only `scrub_timestamp` is a
-/// latch, so only `scrub_timestamp` gets a ceiling; guarding the others would
-/// forbid a legitimate act to no purpose.
-///
-/// Reuses [`DEFAULT_MAX_TOUCH_SKEW`] rather than minting a second tolerance
-/// constant, exactly as CIRISPersist#598 did.
-///
-/// # Errors
-/// [`Error::RevocationScrubSkew`] — a DISTINCT variant from the floor's
-/// [`Error::RevocationRollback`], because the floor's message says *"not
-/// strictly later than existing …"* and reporting a ceiling through it would
-/// tell an operator the one thing that is not true: there is no existing
-/// revocation at that instant.
-pub fn check_revocation_scrub_skew(
-    row: &super::Revocation,
-    now: chrono::DateTime<chrono::Utc>,
-    max_skew: chrono::Duration,
-) -> Result<(), Error> {
-    if row.scrub_timestamp - now <= max_skew {
-        return Ok(());
-    }
-    Err(Error::RevocationScrubSkew {
-        revoked_key_sha256_ed25519_raw: row.revoked_key_sha256_ed25519_raw.clone(),
-        submitted_signed_timestamp: row.scrub_timestamp,
-        ahead_seconds: (row.scrub_timestamp - now).num_seconds(),
-        tolerance_seconds: max_skew.num_seconds(),
-    })
-}
-
-/// Which incoming `delegates_to` edges [`live_delegation_granters`] admits.
-/// The ONLY axis on which its four consumers differ.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DelegationEdgeFilter {
-    /// Every `delegates_to` — the §11.10 steward-binding clause (3).
-    AnyDelegation,
-    /// Only CC 1.13.3.3 / CC 3.2 owner-binding edges
-    /// ([`is_owner_binding_envelope`]) — the ownership projection.
-    OwnerBindingOnly,
-    /// v61 (CIRISPersist#1101, CC 5.4.6) — only owner-binding edges that
-    /// are ANNOUNCED: carried at `cohort_scope: federation`, or re-signed at
-    /// federation by the same granter as a live widening `supersedes`
-    /// (`widen_audience`, what CC calls announcing).
-    AnnouncedOwnerBindingOnly,
 }
 
 /// #249 Cut B — the **enumeration** of [`is_steward_bound`]: the `user`-role
@@ -9080,83 +5704,19 @@ pub async fn nodes_owned_by<F: super::FederationDirectory + ?Sized>(
 /// [`owner_binding_affiliation_reason`]'s tokens.
 pub const OWNER_BINDING_AFFILIATION_REFUSED: &str = "owner_binding_affiliation_refused";
 
-/// v62.0.0 (wave V1b) — the prefix of [`check_owner_binding_counted`]'s
-/// shortfall: `owner_binding_counted_short: …`, an [`Error::InvalidArgument`]
-/// (Python `ValueError`). At the edition-2 door it is never seen: the binding
-/// waits (`Pending`) for the voices it lacks.
-pub const OWNER_BINDING_COUNTED_SHORT: &str = "owner_binding_counted_short";
-
 /// v62.0.0 (BIND-1; CC rc22 rule `owner-binding`) — the member naming the
 /// ORGANISATION an owner binding is held on behalf of: a group-ref to an
 /// affiliation. Without it the binding is a personal owner's whatever its
 /// placement.
 pub const ON_BEHALF_OF_FIELD: &str = "on_behalf_of";
 
-/// v62.0.0 (BIND-1) — the affiliation an owner binding's envelope names in
-/// [`ON_BEHALF_OF_FIELD`], if any (a non-empty text).
-#[must_use]
-pub fn owner_binding_on_behalf_of(envelope: &serde_json::Value) -> Option<&str> {
-    envelope
-        .get(ON_BEHALF_OF_FIELD)
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
-}
-
-/// v62.0.0 (BIND-1; CC rc22 rule `owner-binding`: family
-/// `ownership:{relation}:{target_kind}:{version}`, a node's binding AND an
-/// agent's) — is `envelope` an owner binding of either target kind: the
-/// node-dimension marker ([`is_owner_binding_envelope`]), or an
-/// `ownership:…:agent:…` dimension.
-#[must_use]
-pub fn is_any_owner_binding_envelope(envelope: &serde_json::Value) -> bool {
-    is_owner_binding_envelope(envelope)
-        || envelope_dimension(envelope).is_some_and(is_agent_owner_binding_dimension)
-}
-
 /// v60.0.0 (CIRISPersist#1062) — the stable reasons of
 /// [`OWNER_BINDING_AFFILIATION_REFUSED`]. Append-only.
 pub mod owner_binding_affiliation_reason {
-    /// The binding names a community this node does not hold.
-    pub const AFFILIATION_NOT_HELD: &str = "affiliation_not_held";
-    /// The binding names a community that does not declare `cohort_scope:
-    /// affiliations`: only an organisation stands on a steward's bond.
-    pub const NOT_AN_AFFILIATION: &str = "not_an_affiliation";
-    /// The binding is not cosigned under the affiliation's
-    /// `consensus_protocol` at its signed instant.
-    pub const NOT_COSIGNED_UNDER_PROTOCOL: &str = "not_cosigned_under_protocol";
     /// v62.0.0 (BIND-1; CC rc22 rule `owner-binding`) — the group the
     /// binding is `on_behalf_of` is not an affiliation: it concludes nothing
     /// (a fold hold, the group record being another row). APPENDED.
     pub const OWNER_BINDING_NOT_AN_AFFILIATION: &str = "owner_binding_not_an_affiliation";
-}
-
-/// v60.0.0 (CIRISPersist#1062, CLM-org-on-the-bond) — **the affiliation named
-/// on `key`'s live owner-binding**, for slashing / quarantine propagation and
-/// for the record: the affiliation the binding in force now is held on behalf
-/// of ([`owner_binding_on_behalf_of`], BIND-1), or `None` for a personal
-/// steward's binding (whatever its placement) or
-/// no binding at all. [`steward_bindings_of`] and [`is_steward_bound`] are
-/// unchanged; this reads beside them.
-///
-/// # Errors
-///
-/// A split-brain cohort target on the binding; directory reads.
-pub async fn affiliation_of_binding(
-    directory: &dyn super::FederationDirectory,
-    key: &str,
-) -> Result<Option<String>, Error> {
-    let bindings = owner_bindings_in_force_at(directory, key, crate::host::clock::now()).await?;
-    // More than one binding in force (one steward's, naming two
-    // affiliations): the smallest id, so every node names the same one.
-    let mut named = Vec::new();
-    for b in &bindings {
-        // v62.0.0 (BIND-1) — the organisation is `on_behalf_of`; a binding
-        // placed at a group names its audience, never an organisation.
-        if let Some(c) = owner_binding_on_behalf_of(&b.attestation_envelope) {
-            named.push(c.to_owned());
-        }
-    }
-    Ok(named.into_iter().min())
 }
 
 /// The accord-family conferral core behind the non-canonical KEY-RECORD role
@@ -9218,209 +5778,6 @@ fn brief_json(v: &serde_json::Value) -> String {
     format!("{head}…\" ({n} chars)")
 }
 
-/// v17.0.0 (CIRISPersist#440, CC 3.4.9) — the **CC 3.4.9 co-steward role
-/// admission gate**: a `federation_keys` row may claim
-/// [`identity_type::REGISTRY`] or [`identity_type::VERIFY`] (on either role
-/// surface, [`super::KeyRecord::claims_role`]) IFF the record carries the
-/// accord family m-of-n co-scrub — the SAME ceremony that confers `canonical`
-/// and `infra:attest` ("same ceremony, different CEG object"). The co-steward
-/// relation is capability-granting (a consumer lifts the CC 3.4.9
-/// `confidence <= 0.5` single-source licensure cap on its say-so), so per the
-/// accord-ops invariant it is m-of-n conferred, never self-claimed.
-///
-/// Runs at every `federation_keys` write chokepoint (`put_public_key` on all
-/// three backends + `adopt_scrub_upgrade`); rides the role-generic core
-/// [`check_accord_role_admission_over_roster`]. Fail-closed
-/// ([`Error::RoleNotAccordConferred`], kind `role_not_accord_conferred`);
-/// withdrawal-aware via the V104 generic tombstone
-/// ([`Error::RoleWithdrawn`], kind `role_withdrawn`).
-pub async fn check_co_steward_role_admission(
-    directory: &dyn super::FederationDirectory,
-    row: &super::KeyRecord,
-) -> Result<(), Error> {
-    check_co_steward_role_admission_over_roster(
-        directory,
-        row,
-        &accord_holder_roster(directory).await?,
-    )
-    .await
-}
-
-/// v22.0.0 (CIRISPersist#543 finding 3) — **THE CLOSED AUTHORITY-CLAIM GATE**:
-/// no [`identity_type::AUTHORITY_CONFERRING_IDENTITY_TYPES`] member may be
-/// SELF-ASSERTED at registration.
-///
-/// # The hole this closes
-///
-/// `register_federation_key` proves key CUSTODY (a self-signed hybrid PoP) and
-/// nothing more — deliberately, so canonical servers can bootstrap strangers.
-/// Key material is free, so the threat model assumes unlimited admitted
-/// identities. Four privileged claims were gated (each after its own incident);
-/// the rest of the privileged set was self-assertable, so a Sybil could
-/// register as `substrate_persist` / `witness` / `trusted_publisher` /
-/// `lenscore_detector` and emit under the reserved dimension families those
-/// types unlock (`system:`, `audit_chain:`, `age_assurance:`,
-/// `capacity_assurance:`, `content_rating:`, `detection:*`) — asserting system,
-/// age, capacity or detection authority **about a third party**.
-///
-/// # The rule
-///
-/// A privileged claim must be **CONFERRED, never self-declared**. Conferral is
-/// the accord m-of-n co-scrub the whole substrate already uses
-/// ([`check_accord_role_admission_over_roster`] — written to be parameterized
-/// so "every FUTURE accord-conferred role rides it with zero new gate code";
-/// this is that future). [`identity_type::ACCORD_HOLDER`] and
-/// [`identity_type::CANONICAL`] keep their dedicated gates for their CC-pinned
-/// error kinds and stronger ceremonies (hardware attestation / anchor-scrub)
-/// and are skipped here — gating them twice would demand a co-scrub the
-/// bootstrap anchor cannot produce.
-///
-/// Self-registration of a DESCRIPTIVE type (`agent` / `user` / `node` /
-/// `primitive`) is untouched: those unlock nothing, which is why they are
-/// absent from the closed set.
-///
-/// Fail-closed: [`Error::RoleNotAccordConferred`]. Runs at every
-/// `federation_keys` write chokepoint, backend-symmetric.
-pub async fn check_privileged_identity_type_admission(
-    directory: &dyn super::FederationDirectory,
-    row: &super::KeyRecord,
-) -> Result<(), Error> {
-    check_privileged_identity_type_admission_over_roster(
-        directory,
-        row,
-        &accord_holder_roster(directory).await?,
-    )
-    .await
-}
-
-/// [`check_privileged_identity_type_admission`] with an explicit accord-holder
-/// roster (tests inject their own signable holders).
-pub async fn check_privileged_identity_type_admission_over_roster(
-    directory: &dyn super::FederationDirectory,
-    row: &super::KeyRecord,
-    roster_key_ids: &[String],
-) -> Result<(), Error> {
-    for claim in identity_type::AUTHORITY_CONFERRING_IDENTITY_TYPES {
-        // Enforce ONLY the claims whose conferral root IS the accord co-scrub.
-        // The others are not ungated — they are gated by a DIFFERENT, stronger
-        // or differently-shaped ceremony at this same chokepoint:
-        //
-        // - HardwareAttested (`accord_holder`) → (the hardware policy is gone, v63.0.0)
-        // - AnchorScrubbed  (`canonical`)      → check_canonical_role_admission
-        // - DerivedFromVerifiedState (`steward`/`partner`/`wise_authority`)
-        //   → the claim is DESCRIPTIVE; use sites re-derive the authority
-        //   from persist's own verified state (the steward-binding walk,
-        //   licensure quorum, WA adjudication edge), so a self-asserted
-        //   claim buys nothing. Demanding a co-scrub for these would fail
-        //   CLOSED on legitimate operators, and at bootstrap there is no
-        //   roster at all. CAVEAT (v38.0.0, #709): for STEWARD that claim
-        //   holds on the custody-binding axis; the ORG-AUTHORITY roster was
-        //   a bare string test until v38 folded expiry + revocation, and its
-        //   seating ceremony is #709's open decision — see the mode table.
-        //
-        // Getting this distinction wrong in either direction is a real bug:
-        // too loose and a Sybil self-asserts authority; too strict and honest
-        // operators cannot register. The mode table makes the choice explicit
-        // and reviewable per claim rather than assumed uniformly.
-        if identity_type::conferral_mode(claim)
-            != Some(identity_type::ConferralMode::AccordCoScrubbed)
-        {
-            continue;
-        }
-        check_accord_role_admission_over_roster(directory, row, claim, roster_key_ids).await?;
-    }
-    Ok(())
-}
-
-/// [`check_co_steward_role_admission`] with an explicit accord-holder roster
-/// (tests inject their own signable holders).
-pub async fn check_co_steward_role_admission_over_roster(
-    directory: &dyn super::FederationDirectory,
-    row: &super::KeyRecord,
-    roster_key_ids: &[String],
-) -> Result<(), Error> {
-    for role in identity_type::CO_STEWARD_ROLES {
-        check_accord_role_admission_over_roster(directory, row, role, roster_key_ids).await?;
-    }
-    Ok(())
-}
-
-/// v17.0.0 (CIRISPersist#440/#441) — the **role-generic accord-conferral
-/// admission gate**: `role` may be claimed (on either role surface,
-/// [`super::KeyRecord::claims_role`]) only by a record carrying the accord
-/// family m-of-n co-scrub, and only while no un-superseded V104 withdrawal
-/// tombstone names `(role, key_id)`. This is the third instantiation of the
-/// `canonical` / `infra:attest` gate shape, parameterized so every FUTURE
-/// accord-conferred role rides it with zero new gate code (`canonical` and
-/// `infra:attest` keep their dedicated functions for their CC-pinned error
-/// kinds).
-///
-/// - `row` does not claim `role` → `Ok(())` (no-op; the vast majority of rows).
-/// - `(role, key_id)` is quorum-withdrawn and not this key's own SUPERSEDE
-///   rotate-in → [`Error::RoleWithdrawn`] (revocation-wins, the #377 rule:
-///   anti-entropy re-runs this gate, so a peer re-offering the old co-scrubbed
-///   record cannot silently re-add the role).
-/// - Claim present, scrub set meets the live-roster strict majority
-///   ([`verify_accord_family_coscrub`], the ONE shared quorum core) → `Ok(())`.
-/// - Otherwise → [`Error::RoleNotAccordConferred`] (fail-closed; the caller
-///   must NOT store the row).
-pub async fn check_accord_role_admission_over_roster(
-    directory: &dyn super::FederationDirectory,
-    row: &super::KeyRecord,
-    role: &str,
-    roster_key_ids: &[String],
-) -> Result<(), Error> {
-    // (1) Fast path: no claim on either role surface → nothing to gate.
-    if !row.claims_role(role) {
-        return Ok(());
-    }
-
-    // (1b) v31.0.0 (CIRISPersist#648) — the enumerated fail-closed chokepoint,
-    // after the fast path. See `check_canonical_role_admission_over_roster`.
-    super::genesis::posture::require_seated_accord_roster(
-        directory,
-        super::genesis::posture::ACCORD_ROLE_ADMISSION,
-        roster_key_ids,
-    )
-    .await?;
-
-    // (2) Revocation-wins (#377/#424): a quorum-withdrawn (role, key_id) stays
-    // refused EVEN with a valid co-scrub set; a SUPERSEDE successor whose
-    // tombstone names THIS key_id is exempt (rotate-in).
-    fold_reads_key(&row.key_id);
-    if let Some(w) = directory.lookup_role_withdrawal(role, &row.key_id).await? {
-        if w.superseded_by.as_deref() != Some(row.key_id.as_str()) {
-            // v62.0.0 (wave GC1; CC 2.7.3) — a role withdrawal is another row: HELD
-            // `role_withdrawn` (re-folded when it is superseded or withdrawn).
-            return Err(fold::hold(
-                fold::reason::gc1::ROLE_WITHDRAWN,
-                Error::RoleWithdrawn {
-                    role: role.to_owned(),
-                    key_id: row.key_id.clone(),
-                    superseded_by: w.superseded_by.clone(),
-                },
-            ));
-        }
-    }
-
-    // (3) The shared accord-family m-of-n co-scrub quorum core.
-    verify_accord_family_coscrub(directory, row, roster_key_ids)
-        .await
-        // v62.0.0 (TR-fix1) — HELD by name (the `trust:blessing` count awaits
-        // Verify's card), re-folded when it lands; never a silent refusal.
-        .map_err(|reason| {
-            fold::hold(
-                fold::reason::COUNT_SHORT,
-                Error::RoleNotAccordConferred {
-                    role: role.to_owned(),
-                    key_id: row.key_id.clone(),
-                    scrub_key_id: row.scrub_key_id.clone(),
-                    reason,
-                },
-            )
-        })
-}
-
 /// v17.0.0 (CIRISPersist#440) — the **self-authenticating effective-role
 /// read** a consumer resolves trust from: `key_id`'s stored row claims `role`
 /// (either role surface), the row's scrub set STILL VERIFIES to the accord
@@ -9451,49 +5808,6 @@ pub async fn has_accord_conferred_role(
         &accord_holder_roster(directory).await?,
     )
     .await
-}
-
-/// v50.0.0 (CIRISPersist#926) — the CONFERRAL half of
-/// [`has_accord_conferred_role_over_roster`] for `row` as given: it claims
-/// `role` and its scrub set still reaches the accord family's m-of-n. No
-/// withdrawal fold — the trust-root chain judges a withdrawal against the
-/// instant of the act it is counting, so it asks the two questions apart.
-pub(crate) async fn record_is_accord_conferred<F>(
-    directory: &F,
-    row: &super::KeyRecord,
-    role: &str,
-    roster_key_ids: &[String],
-) -> Result<bool, Error>
-where
-    F: super::FederationDirectory + ?Sized,
-{
-    Ok(row.claims_role(role)
-        && verify_accord_family_coscrub(directory, row, roster_key_ids)
-            .await
-            .is_ok())
-}
-
-/// v53.1.4 — does `row`, as HELD, carry the accord's m-of-n co-scrub under
-/// `roster_key_ids`? Asked over an explicit roster so the
-/// canonical supersede rule's equal-instant arm
-/// ([`register::verify_canonical_supersede`](super::register::verify_canonical_supersede))
-/// asks it of the row it is about to replace, against the roster that judged
-/// the incoming record. No role claim is read; a refusal reason is `false`,
-/// only an infrastructure failure is `Err`.
-pub(crate) async fn record_carries_accord_scrub_over_roster<F>(
-    directory: &F,
-    row: &super::KeyRecord,
-    roster_key_ids: &[String],
-) -> Result<bool, Error>
-where
-    F: super::FederationDirectory + ?Sized,
-{
-    // v62.0.0 (KR-fix27) — a key record carries no accord conferral on v62
-    // (`verify_accord_family_coscrub`): `false`, read from nothing, so no
-    // directory failure can fold into it.
-    Ok(verify_accord_family_coscrub(directory, row, roster_key_ids)
-        .await
-        .is_ok())
 }
 
 /// [`has_accord_conferred_role`] with an explicit accord-holder roster (tests inject
@@ -9533,68 +5847,6 @@ where
     )
 }
 
-/// **CIRISPersist#422 — is `key_id` an accord-blessed build-signing pipeline?**
-/// True iff `key_id` resolves to a `federation_keys` row whose `roles` set
-/// contains [`super::types::roles::INFRA_ATTEST`]. Because
-/// `check_infra_attest_role_admission` gates every write path, a stored row
-/// can carry `infra:attest` only if it earned it via the accord co-scrub — so
-/// this simple membership read is sufficient (the admission gate is the
-/// enforcement point). The manifest verifier + CIRISServer call this to ask "is
-/// this build-signing key trust-root-blessed?" `false` for an unknown `key_id`
-/// or a row without the role.
-pub async fn is_infra_attest(
-    directory: &dyn super::FederationDirectory,
-    key_id: &str,
-) -> Result<bool, Error> {
-    Ok(directory.lookup_public_key(key_id).await?.is_some_and(|r| {
-        r.capability_roles
-            .iter()
-            .any(|role| role == super::types::roles::INFRA_ATTEST)
-    }))
-}
-
-/// v16.0.0 (CIRISPersist#424) — the WITHDRAWAL-AWARE trust-root read:
-/// [`is_infra_attest`] AND no un-superseded V104 tombstone. The mirror of
-/// [`is_canonical_effective`]: a stored row may still carry `infra:attest`
-/// (the tombstone never mutates rows) but a quorum-withdrawn key is NOT an
-/// effective build-signing trust root. Consumers deciding whether to TRUST a
-/// pipeline key call THIS; the bare read is the storage-state accessor.
-pub async fn is_infra_attest_effective(
-    directory: &dyn super::FederationDirectory,
-    key_id: &str,
-) -> Result<bool, Error> {
-    if !is_infra_attest(directory, key_id).await? {
-        return Ok(false);
-    }
-    Ok(
-        match directory
-            .lookup_role_withdrawal(super::types::roles::INFRA_ATTEST, key_id)
-            .await?
-        {
-            // A supersede tombstone naming THIS key as its own successor is a
-            // rotate-in; anything else withdrawn ⇒ not effective.
-            Some(w) => w.superseded_by.as_deref() == Some(key_id),
-            None => true,
-        },
-    )
-}
-
-/// v62.0.0 (KR-fix25b) — the dimension a reader with no build manifest in
-/// hand judges a pipeline's standing for (`namespace::is_trust_root`,
-/// `holdings_authority`): a build-manifest dimension. Its family scope is
-/// `infra:attest:provenance:build_manifest` (the `{target}` segment ends the
-/// family prefix), so the answer is the build-signing standing itself, not
-/// the bare parent: a pipeline granted only the build-manifest family is a
-/// build-signing trust root, and one granted another attest family is not.
-///
-/// v62.0.0 (KR-fix33) — with its version segment. Without one,
-/// `attest_scope_for_dimension` refused it (`missing_version_segment`) and
-/// [`pipeline_has_infra_attest_standing`] answered `false` for EVERY
-/// pipeline, so `is_trust_root` / `holdings_authority` never followed a
-/// root grant (the vendored row is `provenance:build_manifest:{target}`, a
-/// dimension states `{target}:v{n}`).
-pub const BUILD_MANIFEST_STANDING_DIMENSION: &str = "provenance:build_manifest:any:v1";
-
 /// **CIRISPersist#372 — is `key_id` a canonical / founding bootstrap server?**
 ///
 /// v62.0.0 (CC rc20 4.2.1 / 3.4.7.1 / 8.11.27, CIRISPersist#1274) — **the
@@ -9605,9 +5857,9 @@ pub const BUILD_MANIFEST_STANDING_DIMENSION: &str = "provenance:build_manifest:a
 /// co-scrub is the key's canonical standing."
 ///
 /// True iff `key_id` resolves to a stored record that PRESENTS the conferral
-/// ([`presents_canonical_conferral`]) AND whose stored scrub set VERIFIES as
+/// (`presents_canonical_conferral`) AND whose stored scrub set VERIFIES as
 /// the accord's counted co-scrub over its stored `registration_envelope`
-/// ([`canonical_conferral_coscrub`], the same core, roster and floor the
+/// (`canonical_conferral_coscrub`, the same core, roster and floor the
 /// admission gate runs). A `canonical` left in a stored `identity_type` is
 /// therefore INERT: it confers nothing unless the co-scrub it names verifies.
 ///
@@ -9680,112 +5932,6 @@ pub async fn canonical_servers_by_seats(
         }
     }
     Ok(out)
-}
-
-/// v62.0.0 (#1274; TR-fix1) — does `record` hold the canonical conferral: is
-/// its key a serve seat of the genesis bundle in force
-/// ([`canonical_conferral_coscrub`])?
-pub async fn holds_canonical_conferral(
-    directory: &dyn super::FederationDirectory,
-    record: &super::KeyRecord,
-    roster_key_ids: &[String],
-) -> Result<bool, Error> {
-    // v62.0.0 (TR-fix1; CC 3.1.3.2, ruling C) — the conferral is the bundle
-    // seat, which no field of the record presents: the earlier
-    // `presents_canonical_conferral` precondition (a co-scrub set on the
-    // record) never holds for an edition-2 record, so it is not read here.
-    Ok(
-        canonical_conferral_coscrub(directory, record, roster_key_ids)
-            .await
-            .is_ok(),
-    )
-}
-
-/// v62.0.0 (CC rc20 4.2.1 / 8.11.27, CIRISPersist#1274) — **does this record
-/// PRESENT the canonical conferral?** Structural and sync; whether the
-/// conferral HOLDS is [`canonical_conferral_coscrub`]'s question.
-///
-/// - **The earlier form** (CC 8.11.27): the record names `canonical` in its
-///   `identity_type` set or its `roles` (#441, [`claims_role`](super::KeyRecord::claims_role)).
-///   "Its `canonical` member names that conferral and is no identity type."
-/// - **The forward form** (CC 4.2.1): `identity_type` is exactly {`node`},
-///   `roles` carries `infra:serve`, and the record carries a co-scrub set
-///   (`additional_scrubs` non-empty) — "an accord co-scrub by a strict majority
-///   of the standing accord roster over the key record of a key whose
-///   `identity_type` is {`node`}, bearing `roles: ["infra:serve"]`". One anchor
-///   scrub alone (root binding, recognition) is not a conferral.
-///
-/// A record that NAMES the conferral (the earlier form,
-/// [`names_canonical_conferral`]) is refused at every key-record door unless
-/// it verifies. The forward form is read, not gated: an unverified forward
-/// co-scrub is admitted as an ordinary node record and is never canonical.
-#[must_use]
-pub fn presents_canonical_conferral(record: &super::KeyRecord) -> bool {
-    if names_canonical_conferral(record) {
-        return true;
-    }
-    identity_type::parse_set(&record.identity_type) == [identity_type::NODE]
-        && record
-            .capability_roles
-            .iter()
-            .any(|r| r == super::types::delegation_scope::INFRA_SERVE)
-        && !record.additional_scrubs.is_empty()
-}
-
-/// v62.0.0 (CC rc20 8.11.27, #1274) — does `record` NAME the canonical
-/// conferral in the earlier form: `canonical` in its `identity_type` set or its
-/// `roles` (#441)? "Its `canonical` member names that conferral and is no
-/// identity type." The door gates exactly these (a record that names a
-/// conferral must carry it); the name confers nothing by itself (readers
-/// verify the co-scrub, [`holds_canonical_conferral`]).
-#[must_use]
-pub fn names_canonical_conferral(record: &super::KeyRecord) -> bool {
-    record.claims_role(identity_type::CANONICAL)
-}
-
-/// v62.0.0 (#1274) — **the canonical conferral's co-scrub**, verified: the
-/// record's stored scrub set meets the accord's count over its stored
-/// `registration_envelope` — at the pre-floor bar under an armed test anchor,
-/// else with the #513 custody
-/// floor. The ONE core the admission gate and every reader
-/// ([`is_canonical`], `list_canonical_servers`, `verify_canonical_seeded`)
-/// share, so what admits is what reads. Withdrawal is not consulted here (the
-/// gate and [`is_canonical_effective`] add it).
-///
-/// # Errors
-///
-/// The quorum core's reason.
-pub async fn canonical_conferral_coscrub(
-    directory: &dyn super::FederationDirectory,
-    row: &super::KeyRecord,
-    roster_key_ids: &[String],
-) -> Result<(), String> {
-    // v62.0.0 (TR-fix1; CC rc21 3.1.3.2 "For `ciris-canonical` the conferral
-    // is instead the accord's genesis bundle, whose count seats the node";
-    // CC 4.2.1 l.90; RULINGS ruling C) — the canonical conferral is a SERVE
-    // SEAT of the genesis bundle in force. The bundle's count is the accord's
-    // (a strict majority of the standing holders, every holder at a fresh
-    // genesis), and each holder's custody is gated where the bundle seats it
-    // (CC 4.2.2.1; Verify's bundle reader, step 5). The earlier per-member
-    // FIPS custody re-verify (`verify_member_fips_custody`, the v1
-    // pair-signed custody object, which no edition-2 holder carries) and the
-    // co-scrub count are DELETED: a holder the bundle seats IS custody-gated,
-    // and nothing downstream re-verifies it.
-    // v62.0.3 — the seat in force is the kernel's answer
-    // (`edition2::genesis::is_canonical_by_bundle`, on `ask::root::in_force`).
-    let _ = roster_key_ids;
-    if super::edition2::genesis::is_canonical_by_bundle(directory, &row.key_id)
-        .await
-        .map_err(|e| format!("the genesis in force could not be read: {e}"))?
-    {
-        Ok(())
-    } else {
-        Err(format!(
-            "{:?} is not a serve seat of the genesis bundle in force (CC 3.1.3.2: the bundle's \
-             count is the canonical conferral)",
-            row.key_id
-        ))
-    }
 }
 
 /// v13.1.0 (CIRISPersist#377) — a stored canonical-role WITHDRAW/SUPERSEDE
@@ -9898,15 +6044,6 @@ pub const fn strict_majority(n: usize) -> usize {
     ciris_verify_core::edition2::strict_majority(n)
 }
 
-/// v62.0.0 (VA-genesis-fns) — **is `yes` a strict majority of `n`**
-/// (`2·yes > n`, i.e. `yes ≥ ⌊n/2⌋ + 1`)? The predicate twin of
-/// [`strict_majority`]; a seam to `ciris_verify_core::edition2::is_strict_majority`
-/// (since VA-repin, 23.3.3).
-#[must_use]
-pub const fn is_strict_majority(yes: usize, n: usize) -> bool {
-    ciris_verify_core::edition2::is_strict_majority(yes, n)
-}
-
 /// v60.1.0 (CIRISPersist#1117; TR-fix1) — the accord threshold over THIS
 /// node's standing roster: `n` is the holders of the genesis bundle in force,
 /// and `m` is [`accord_threshold`]`(n)`, the strict majority (2·m > n).
@@ -9987,406 +6124,6 @@ pub async fn steward_binding_chain(
     Err(crate::federation::Error::Unsupported {
         method: "steward_binding_chain",
     })
-}
-
-/// v62.0.0 (CC rc20 3.2 / 4.4.3.4, CIRISPersist#1274) — (i) of
-/// [`is_authorized_infrastructure_community`]: is `community` a conformant
-/// infrastructure record? `cohort_subkind: infrastructure`; a well-formed
-/// `quorum:M/N` protocol; at least one founder; every founder a person's key
-/// (`user` or `accord_holder`, never `node` or `agent`). A founder whose key
-/// this node does not hold is not shown to be a person: not conformant.
-///
-/// # Errors
-///
-/// Directory read failures.
-pub async fn is_conformant_infrastructure_record<F>(
-    directory: &F,
-    community: &super::Community,
-) -> Result<bool, Error>
-where
-    F: super::FederationDirectory + ?Sized,
-{
-    let labeled_infra = community
-        .policy_blob
-        .as_ref()
-        .and_then(|b| b.get("cohort_subkind"))
-        .and_then(|v| v.as_str())
-        == Some(COHORT_SUBKIND_INFRASTRUCTURE);
-    // IQ-fix1 — the DOOR's own protocol rule, whole
-    // (`check_infrastructure_consensus_protocol`: `quorum:M/N` with `M >= 2`,
-    // `N` the founder count, `M` its strict majority), never a second
-    // parser: this reader read `quorum:1/N` and `quorum:2/5` as conformant
-    // while the door refused them.
-    if !labeled_infra || check_infrastructure_consensus_protocol(community).is_err() {
-        return Ok(false);
-    }
-    let founders: Vec<&str> = community
-        .members
-        .iter()
-        .filter(|m| m.role.as_deref() == Some(MEMBER_ROLE_FOUNDER))
-        .map(|m| m.key_id.as_str())
-        .collect();
-    if founders.is_empty() {
-        return Ok(false);
-    }
-    for f in founders {
-        let Some(rec) = directory.lookup_public_key(f).await? else {
-            // v62.0.0 (wave W1b) — a holder of the genesis bundle in force is
-            // a person (an `accord_holder`, placed by the bundle) whatever
-            // this node's key read model holds.
-            if super::edition2::trust_root_group::is_bundle_holder(directory, f).await? {
-                continue;
-            }
-            return Ok(false);
-        };
-        let set = identity_type::parse_set(&rec.identity_type);
-        let person =
-            set.contains(&identity_type::USER) || set.contains(&identity_type::ACCORD_HOLDER);
-        let machine = set.contains(&identity_type::NODE) || set.contains(&identity_type::AGENT);
-        if !person || machine {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// v50.0.0 (CIRISPersist#925/#927) — the `cohort_subkind` CC 3.2 codifies
-/// for a governed trust-root collective.
-pub const COHORT_SUBKIND_INFRASTRUCTURE: &str = "infrastructure";
-
-/// v50.0.0 (CIRISPersist#925) — [`Error::CommunityConsensusProtocolViolation`]
-/// rule: a `node`-bearing key is listed with `role: founder` in an
-/// `infrastructure` community (CC 3.2 "Infrastructure does not vote").
-pub const INFRA_RULE_NODE_BEARING_FOUNDER: &str = "node_bearing_founder";
-/// v50.0.0 (CIRISPersist#927) — [`Error::CommunityConsensusProtocolViolation`]
-/// rule: an `infrastructure` community's `consensus_protocol` is not a
-/// `quorum:M/N` form (CC 3.2 conformance: `founder_only` / `unanimous` / bare
-/// `majority` are non-conformant, and so is every other form).
-pub const INFRA_RULE_PROTOCOL_NOT_QUORUM: &str = "protocol_not_quorum_m_of_n";
-/// v50.0.0 (review) — [`Error::CommunityConsensusProtocolViolation`] rule: an
-/// `infrastructure` community names no founder (no admission quorum at all).
-pub const INFRA_RULE_NO_FOUNDER: &str = "no_founder";
-/// v50.0.0 (review, M1 loophole) — rule: a `quorum:M/N` infrastructure
-/// record's declared `N` is not its founder count, or a roster change would
-/// make it so. The evaluator reads an ABSOLUTE `M`, so `quorum:1/1` over three
-/// founders would let one of them admit alone.
-pub const INFRA_RULE_QUORUM_N_NOT_FOUNDERS: &str = "quorum_n_not_founder_count";
-/// v62.0.0 (IM-fix1; Eric's ruling 2026-11-21, CC 3.2) — rule: an
-/// `infrastructure` record's declared `M` is not the strict majority of its
-/// founder count (`⌊N/2⌋ + 1`, [`strict_majority`]). An infrastructure room
-/// is held to the accord's own rule: `quorum:2/3` and `quorum:3/5` are
-/// conformant; `quorum:3/3`, `quorum:2/5` and `quorum:4/5` are not.
-/// [`check_infrastructure_quorum_strict_majority`].
-pub const INFRA_RULE_QUORUM_M_NOT_STRICT_MAJORITY: &str = "quorum_m_not_strict_majority";
-/// v50.0.0 (merge prep for CIRISPersist#926) — rule: a record that must be
-/// `infrastructure` (e.g. `ciris-canonical`) does not carry that subkind.
-pub const INFRA_RULE_SUBKIND_NOT_INFRASTRUCTURE: &str = "subkind_not_infrastructure";
-/// v50.0.0 (merge prep for #926) — rule: `admission_quorum_basis` is not
-/// `founders` (CC 3.2 `infrastructure_constraint`).
-pub const INFRA_RULE_BASIS_NOT_FOUNDERS: &str = "admission_quorum_basis_not_founders";
-/// v50.0.0 (merge prep for #926) — rule: `consensus_protocol_entrenched` is
-/// not `true` (CC 3.2 conformance).
-pub const INFRA_RULE_NOT_ENTRENCHED: &str = "protocol_not_entrenched";
-/// v50.0.0 (merge prep for #926) — rule: a founder was not conferred on the
-/// ceremony plane (CC 3.2 T2).
-pub const INFRA_RULE_FOUNDER_NOT_CONFERRED: &str = "founder_not_conferred";
-/// v51.0.0 (CIRISPersist#939, CC 3.2 T7 rc6) — a trust-root-grade `infrastructure`
-/// row founded at N ≤ M active founders: every remaining founder is a veto from
-/// birth. N ≥ M + 1 is the conformance floor.
-pub const INFRA_RULE_LIVENESS_MARGIN_AT_FOUNDING: &str = "liveness_margin_at_founding";
-/// v51.0.0 (CIRISPersist#938, CC 3.2 T6 rc6) — the witness plane knows a head
-/// this node does not hold: fetch before extending (restore discipline).
-pub const TRUST_ROOT_RULE_BEHIND_WITNESS: &str = "lineage_head_behind_witness";
-/// v51.0.0 (CIRISPersist#939, CC 3.2 T7) — a stalled trust root is valid but
-/// non-admitting: a member widening waits for the margin to be restored.
-pub const TRUST_ROOT_RULE_STALLED_NON_ADMITTING: &str = "liveness_stalled_non_admitting";
-/// v50.0.0 (merge prep for #926) — rule: a supersede changes the record's
-/// trust-root grade (subkind, basis or entrenchment).
-pub const INFRA_RULE_GRADE_CHANGED: &str = "grade_changed";
-/// v50.0.0 (CIRISPersist#926) — rule: a trust-root chain does not verify —
-/// it does not start at an accord birth, a link's proof does not name the
-/// version it follows or does not bind the version (roles, content hash,
-/// instant), its authority is not a counted founder, or the offered chain does
-/// not extend the version this node holds.
-pub const TRUST_ROOT_RULE_CHAIN: &str = "trust_root_chain";
-/// v50.0.0 (CIRISPersist#926) — rule: a trust-root chain is over its length cap.
-pub const TRUST_ROOT_RULE_LINEAGE_CAP: &str = "trust_root_lineage_cap";
-/// v50.0.0 (CIRISPersist#926, HIGH-3 ruling) — rule: a roster-plane row would
-/// move a founder seat of a trust-root community (seat, re-role, revoke other
-/// than the founder's own resignation). Founder seats move only through the
-/// record.
-pub const TRUST_ROOT_RULE_FOUNDER_SEAT_ON_PLANE: &str = "founder_seat_on_plane";
-/// v50.0.0 (CIRISPersist#926, review MEDIUM-R) — rule: a founder's resignation
-/// is not dated strictly after the stored head's instant (it would un-count a
-/// link the founder co-signed).
-pub const TRUST_ROOT_RULE_RESIGNATION_BACKDATED: &str = "resignation_backdated";
-
-/// v50.0.0 (CIRISPersist#927, review M1) — THE `infrastructure` quorum parser:
-/// `quorum:M/N` with `1 ≤ M ≤ N`, `N ≥ 1`, and `M ≥ 2` whenever `N ≥ 2` (CC
-/// 3.2: "a single founder must not be able to admit unilaterally";
-/// v62.0.0 (TR-fix2): `quorum:1/1` is refused too, CC rc21 3.2 T7).
-/// `Some((M, N))` when conformant. One parser, shared with #926.
-///
-/// v62.0.0 (IM-fix1) — the parser answers what a record DECLARES, and its
-/// readers need that answer for a record already held (the liveness fold's
-/// `M`, the founder-count gate's "is this a conformant room"). That `M` is
-/// the strict majority of the founder count is a rule over the record AND its
-/// founders, judged at the doors by
-/// [`check_infrastructure_quorum_strict_majority`], never here: a parser that
-/// answered `None` for `quorum:2/5` would rename the refusal
-/// (`protocol_not_quorum_m_of_n`) and switch the founder-count gate off for
-/// that room.
-#[must_use]
-pub fn infrastructure_quorum(protocol: &str) -> Option<(u32, u32)> {
-    let (m, n) = protocol
-        .strip_prefix(super::types::consensus_protocol::QUORUM_PREFIX)?
-        .split_once('/')?;
-    let (m, n) = (m.parse::<u32>().ok()?, n.parse::<u32>().ok()?);
-    // v62.0.0 (TR-fix2; CC rc21 3.2 T7 "`quorum:1/N` is non-conformant for the
-    // same reason `founder_only` is") — `M ≥ 2`, 1/1 included: one founder
-    // never admits alone.
-    (m >= 2 && m <= n).then_some((m, n))
-}
-
-/// v61 (CIRISPersist#1123; CC 4.5.13, 4.4.3.4.2) — rule: a community
-/// above the family names `founder_only`. One voice never decides who is in a
-/// room: `founder_only` is a family's protocol (and a publication's subscriber
-/// list's, and a room's own listing's), and an affiliation's only under the
-/// one-voice countersign rule (CC 4.4.3.2.8, CIRISPersist#1143).
-pub const FOUNDER_ONLY_ABOVE_FAMILY: &str = "founder_only_above_family";
-
-fn founder_only_refused(community_key_id: &str, detail: String) -> Error {
-    Error::CommunityConsensusProtocolViolation {
-        community_key_id: community_key_id.to_owned(),
-        rule: FOUNDER_ONLY_ABOVE_FAMILY,
-        detail,
-    }
-}
-
-fn is_infrastructure_labeled(community: &super::Community) -> bool {
-    super::community_subkind(community) == Some(COHORT_SUBKIND_INFRASTRUCTURE)
-}
-
-/// v50.0.0 (CIRISPersist#927, CC 3.2 conformance for `infrastructure`) — an
-/// `infrastructure` community's `consensus_protocol` MUST be a `quorum:M/N`
-/// form. Refused as `hard_case:community_consensus_protocol_violation`
-/// (CC 3.4.2), never silently floored: before this gate the label was admitted
-/// with any canonical protocol and the evaluator simply ran it.
-///
-/// Keyed on the LABEL, not on [`is_authorized_infrastructure_community`]: an
-/// unauthorized label gets the stricter treatment everywhere else, and a
-/// conformance rule that an unauthorized label could skip would be the
-/// weaker one.
-pub fn check_infrastructure_consensus_protocol(community: &super::Community) -> Result<(), Error> {
-    if !is_infrastructure_labeled(community) {
-        return Ok(());
-    }
-    let p = community.consensus_protocol.as_str();
-    if let Some((_m, n)) = infrastructure_quorum(p) {
-        let founders = community
-            .members
-            .iter()
-            .filter(|m| m.role.as_deref() == Some(MEMBER_ROLE_FOUNDER))
-            .count();
-        if n as usize == founders {
-            // v62.0.0 (IM-fix1) — and M is the strict majority of that count.
-            return check_infrastructure_quorum_strict_majority(community);
-        }
-        return Err(Error::CommunityConsensusProtocolViolation {
-            community_key_id: community.community_key_id.clone(),
-            rule: INFRA_RULE_QUORUM_N_NOT_FOUNDERS,
-            detail: format!(
-                "consensus_protocol {p:?} declares N = {n} over {founders} founder(s): the \
-                 evaluator reads M absolutely, so N must be the founder count"
-            ),
-        });
-    }
-    Err(Error::CommunityConsensusProtocolViolation {
-        community_key_id: community.community_key_id.clone(),
-        rule: INFRA_RULE_PROTOCOL_NOT_QUORUM,
-        detail: format!(
-            "consensus_protocol {p:?} is not a conformant quorum:M/N (1 <= M <= N, and \
-             M >= 2 when N >= 2 — CC 3.2: founder_only / unanimous / bare majority are \
-             non-conformant, and a single founder must not admit unilaterally)"
-        ),
-    })
-}
-
-/// v62.0.0 (IM-fix1; Eric's ruling 2026-11-21, CC 3.2) — **an infrastructure
-/// room's `M` is the strict majority of its founder count**, the accord's own
-/// rule: `M == ⌊N/2⌋ + 1` over the founders the record lists (3 → 2, 4 → 3,
-/// 5 → 3). Any other `M` is refused
-/// [`INFRA_RULE_QUORUM_M_NOT_STRICT_MAJORITY`], naming the declared `M` and
-/// `N` and the expected `M`. The expected count is [`strict_majority`], the
-/// one computation (Verify's `edition2::strict_majority`), never re-derived.
-///
-/// Pure, over the record. It is called from the two places every door that
-/// judges an infrastructure protocol already runs:
-/// - [`check_infrastructure_consensus_protocol`] (a labelled record: the
-///   `group:roster` door's founding and every later version, which under
-///   edition 2 is also the door a replicated version takes), after `N` is the
-///   founder count;
-/// - `canonical_community::check_trust_root_shape` (a trust-root-grade row:
-///   the birth, every amendment link of an offered chain, and the standing
-///   read, so a held row at another `M` reads `NotRooted`).
-///
-/// A protocol [`infrastructure_quorum`] does not parse is `Ok` here: the
-/// protocol gate names that refusal. With `M` the strict majority, the floor
-/// `M ≥ 2` refuses one founder and the trust-root margin `N ≥ M + 1` refuses
-/// two, so the smallest trust-root room is three founders at `quorum:2/3`.
-///
-/// # Errors
-///
-/// [`Error::CommunityConsensusProtocolViolation`].
-pub fn check_infrastructure_quorum_strict_majority(
-    community: &super::Community,
-) -> Result<(), Error> {
-    let p = community.consensus_protocol.as_str();
-    let Some((m, n)) = infrastructure_quorum(p) else {
-        return Ok(());
-    };
-    let founders = community
-        .members
-        .iter()
-        .filter(|m| m.role.as_deref() == Some(MEMBER_ROLE_FOUNDER))
-        .count();
-    // No founder at all is the `no_founder` rule's refusal.
-    if founders == 0 {
-        return Ok(());
-    }
-    let expected = strict_majority(founders);
-    if m as usize == expected {
-        return Ok(());
-    }
-    Err(Error::CommunityConsensusProtocolViolation {
-        community_key_id: community.community_key_id.clone(),
-        rule: INFRA_RULE_QUORUM_M_NOT_STRICT_MAJORITY,
-        detail: format!(
-            "consensus_protocol {p:?} declares M = {m} of N = {n} over {founders} founder(s): an \
-             infrastructure room's M is the strict majority of its founder count, expected M = \
-             {expected} (CC 3.2: the accord's own rule)"
-        ),
-    })
-}
-
-/// v50.0.0 (CIRISPersist#925, CC 3.2 "Infrastructure does not vote") — no
-/// member of an `infrastructure` community listed with `role: founder` may be
-/// a `node`-bearing key ([`super::is_node_bearing_key`]: its own
-/// `identity_type` contains `node`, or it is an occurrence of an identity
-/// whose does). Such a key joins as `role: member`; its standing is serve,
-/// store, replicate. Refused as `hard_case:community_consensus_protocol_violation`
-/// (CC 3.4.2).
-///
-/// Runs on the community record at `put_community` and at the supersede door,
-/// and on a widening's one-member probe at the widening doors (a widening that
-/// promotes a node key to founder is the `supersedes` of CC 3.2's ceremony).
-/// The fold drops a pre-gate node founder's seat regardless
-/// ([`super::consensus::Seat::node_bearing`]).
-pub async fn check_infrastructure_founders_not_node(
-    directory: &dyn super::FederationDirectory,
-    community: &super::Community,
-    at: chrono::DateTime<chrono::Utc>,
-) -> Result<(), Error> {
-    // v62.0.0 (wave GC1; CC 2.7.3) — a founder's key record and occurrences
-    // are OTHER rows: a node-bearing founder is HELD
-    // `community_consensus_protocol_violation`, re-folded when the founder's
-    // key plane changes.
-    fold_held(
-        fold::reason::gc1::COMMUNITY_CONSENSUS_PROTOCOL_VIOLATION,
-        founders_not_node_verdict(directory, community, at).await,
-    )
-}
-
-/// The body of [`check_infrastructure_founders_not_node`], unmarked.
-async fn founders_not_node_verdict(
-    directory: &dyn super::FederationDirectory,
-    community: &super::Community,
-    at: chrono::DateTime<chrono::Utc>,
-) -> Result<(), Error> {
-    if !is_infrastructure_labeled(community) {
-        return Ok(());
-    }
-    for m in &community.members {
-        if m.role.as_deref() != Some(MEMBER_ROLE_FOUNDER) {
-            continue;
-        }
-        fold_reads_key(&m.key_id);
-        if super::is_node_bearing_key_at(directory, &m.key_id, at).await? {
-            return Err(Error::CommunityConsensusProtocolViolation {
-                community_key_id: community.community_key_id.clone(),
-                rule: INFRA_RULE_NODE_BEARING_FOUNDER,
-                detail: format!(
-                    "{} is node-bearing and is listed as founder (CC 3.2: a node key joins \
-                     an infrastructure community as role: member and is never counted in \
-                     its consensus_protocol)",
-                    m.key_id
-                ),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// v62.0.0 (TB2-prod3) — the `plane` of the retryable unknown key a roster
-/// waits on when it names a member whose key record this node does not hold
-/// ([`check_community_membership_steward_binding`]).
-pub const COMMUNITY_MEMBER_PLANE: &str = "community_member";
-
-/// v38.2.0 (PR #759 review) — **a targeted-cohort placement is NEVER
-/// local-tier.** Pure predicate, tier-1: a refusal, never an accept.
-///
-/// Local-tier rows are signature-EXEMPT (`verify_federation_tier_ingest`
-/// returns early below `federation`; CC 5.3.2.2 deferred signature). A
-/// `family`/`community` placement is a MEMBERSHIP CLAIM — the write gate
-/// admits it because the producer proved membership — and a membership
-/// claim carried by a row whose author signature was never verified is a
-/// claim anyone can mint: any caller could stamp any registered member's
-/// `attesting_key_id` with placeholder signatures and land a row scoped to
-/// that member's community. Measured, not theorised: the first #757 witness
-/// did exactly this ("c2ln" placeholder signatures at local tier) and
-/// landed.
-///
-/// Before #757 this was vacuously unreachable — the door refused those
-/// scopes at every tier — which is why nothing asserted it (the third
-/// shut-door premise that cut falsified). The owner-signed path is
-/// unaffected: an author's community row rides FEDERATION tier, where
-/// `verify_row_hybrid_signature` runs in full. Precedent:
-/// [`check_capacity_never_local`] (AV-83), the same never-local shape.
-pub fn check_targeted_cohort_requires_federation_tier(
-    tier: &str,
-    cohort_scope: &str,
-) -> Result<(), Error> {
-    use crate::federation::types::{attestation_tier, cohort_scope as cs};
-    if tier != attestation_tier::FEDERATION && cs::is_targeted(cohort_scope) {
-        return Err(Error::InvalidArgument(format!(
-            "a {cohort_scope}-scoped placement is a membership claim, and only \
-             federation-tier rows have their author signature verified \
-             (`verify_federation_tier_ingest` exempts every other tier, CC \
-             5.3.2.2) — an unverified membership claim is mintable by anyone, \
-             so a targeted cohort requires federation tier. Stated as a \
-             REQUIREMENT rather than `!= local` so an unknown tier string \
-             cannot slip between the two vocabularies (PR #761 review; the \
-             first form refused only `local`)"
-        )));
-    }
-    Ok(())
-}
-
-/// v38.2.0 (PR #761 review) — the tier value itself is a CLOSED set. Pure
-/// tier-1 refusal. The SQL schemas enforce this with a `CHECK`; memory
-/// enforced nothing, so the backends disagreed about whether a row with an
-/// unknown tier exists at all — and an unknown tier is signature-EXEMPT (see
-/// [`check_targeted_cohort_requires_federation_tier`]), which upgraded the
-/// divergence from cosmetic to a gate bypass.
-pub fn check_attestation_tier_vocabulary(tier: &str) -> Result<(), Error> {
-    if !crate::federation::types::attestation_tier::is_valid(tier) {
-        return Err(Error::InvalidArgument(format!(
-            "unknown attestation tier {tier:?} — the vocabulary is closed \
-             (local | federation); an unrecognised tier would be \
-             signature-exempt (PR #761 review)"
-        )));
-    }
-    Ok(())
 }
 
 /// v38.2.0 (CIRISPersist#757 / CIRISServer chat wiring) — **the envelope keys
@@ -10589,28 +6326,6 @@ pub fn postgres_envelope_names_no_cohort_target(envelope_column: &str) -> String
     format!("({})", arms.join(" AND "))
 }
 
-/// v48.0.0 (CIRISPersist#860) — who may sign on the room's behalf, from the
-/// ONE fold: every active member, or the active founders under
-/// `founder_only`. Public so a witness can prove the fold reaches it.
-pub async fn community_authority_set_for(
-    directory: &dyn super::FederationDirectory,
-    community: &super::Community,
-) -> Result<std::collections::HashSet<String>, Error> {
-    // v61 (CIRISPersist#1123) — founders alone under `open:self_admit`
-    // too: joining a public room confers membership, never its authority.
-    let founder_only = crate::federation::types::consensus_protocol::founders_hold_authority(
-        &community.consensus_protocol,
-    );
-    let mut out = std::collections::HashSet::new();
-    for m in &crate::federation::effective_roster(directory, community).await? {
-        let is_founder = m.role.as_deref() == Some(MEMBER_ROLE_FOUNDER);
-        if is_founder || !founder_only {
-            out.insert(m.key_id.clone());
-        }
-    }
-    Ok(out)
-}
-
 /// v8.7.1 (CIRISPersist#233, CEG §5.6.8.9) — the `role` tag marking a
 /// community/family member as a founder (the §5.6.8.9 open-vocab
 /// `founder` value). Founders are always in the community authority set
@@ -10629,15 +6344,6 @@ pub struct DutyHolders {
 }
 
 impl DutyHolders {
-    /// The roots of community `community_id`.
-    #[must_use]
-    pub fn of_community(community_id: &str, roots: std::collections::HashSet<String>) -> Self {
-        Self {
-            in_community: vec![(community_id.to_owned(), roots)],
-            unscoped: std::collections::HashSet::new(),
-        }
-    }
-
     /// Roots whose chains follow only unscoped edges.
     #[must_use]
     pub fn unscoped(roots: std::collections::HashSet<String>) -> Self {
@@ -10671,60 +6377,6 @@ impl DutyHolders {
     }
 }
 
-/// v8.7.2 (CIRISPersist#233 follow-on, CEG RC27 §11.10; CIRISRegistry#96)
-/// — `subject_of(content_sha256)`: the SIGNED subject set behind a content
-/// hash. The §11.10 pin:
-///
-///   `subject_of(content_sha256)` ≔ the union of the `subject_key_ids`
-///   signed INSIDE the content-establishing `scores` Contribution(s) whose
-///   envelope binds `content_sha256` (via `evidence_refs`).
-///
-/// The subject set is the producer's signed assertion of who the content is
-/// ABOUT — it is NOT a value a later third party (a takedown/moderation
-/// payload) can self-declare. This is the load-bearing distinction that
-/// closes the self-declaration spoof: a signer claiming
-/// `subject_key_ids = [self]` in a takedown payload gains NO subject-self
-/// authority unless `self` appears in the content's own signed subjects.
-///
-/// # Fail-secure
-///
-/// Returns the **empty set** when no establishing attestation is locally
-/// resolvable (`subject_of` undetermined). An empty set means the
-/// subject-self admission clause `attesting_key_id ∈ subject_of(...)`
-/// cannot hold — subject-self FAILS. Absence never admits; the named-mod
-/// path (b) still applies independently
-/// ([`duty_holders_for_content`] unions the two).
-///
-/// `content_sha256` is hex-validated (lowercase hex-64) before the lookup;
-/// a malformed hash yields the empty set (it can bind no establishing
-/// attestation). The resolution is the
-/// [`FederationDirectory::attestations_binding_content`] `evidence_refs`
-/// scan — see that method for the per-backend query.
-///
-/// [`FederationDirectory::attestations_binding_content`]: super::FederationDirectory::attestations_binding_content
-pub async fn subject_of_content(
-    directory: &dyn super::FederationDirectory,
-    content_sha256: &str,
-) -> Result<std::collections::HashSet<String>, Error> {
-    // Hex-validate (lowercase hex-64) — a malformed hash can bind no
-    // establishing attestation; the empty set is the fail-secure answer.
-    if content_sha256.len() != 64
-        || !content_sha256
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Ok(std::collections::HashSet::new());
-    }
-    let mut subjects = std::collections::HashSet::new();
-    for att in directory
-        .attestations_binding_content(content_sha256)
-        .await?
-    {
-        subjects.extend(att.subject_key_ids.iter().cloned());
-    }
-    Ok(subjects)
-}
-
 // v22.0.0 (CIRISPersist#543 finding 2b) — `duty_holders_from_signed_subjects`
 // was DELETED here, not merely un-cited.
 //
@@ -10746,130 +6398,12 @@ pub async fn subject_of_content(
 // state (see `feedback_authority_from_own_verified_state`) — not from a set
 // handed in by the row being admitted.
 
-/// v30.10.0 (CIRISPersist#632) — the **federation-scope** duty-holder resolver:
-/// who may act on a key admitted to the FEDERATION, as opposed to one inside a
-/// community.
-///
-/// # The gap this closes
-///
-/// De-admitting a federation directory key is neither content moderation nor
-/// community moderation, so neither existing resolver applies and
-/// `duty_holders` came back empty for the whole class — meaning the emission
-/// could never be admitted, as-self or by delegation. That is not a policy
-/// refusal, it is an unreachable surface: 61 exposed keys with no expressible
-/// act (CIRISServer#383).
-///
-/// # NO steward-bound filter, and the asymmetry is deliberate
-///
-/// [`duty_holders_for_community`] intersects its founders with
-/// [`is_steward_bound`], because a community member may be a node or an agent
-/// and CC 3.2 requires authority to trace to an accountable human.
-///
-/// Copying that here returns the EMPTY SET and reproduces the bug one level up.
-/// Accord holders are `identity_type: accord_holder`, not `user` — verified
-/// against the baked seed, where A1/B1/C1 are all accord-holder-only — and
-/// `steward_bindings_of` clause (1) self-anchors only a `user`-role key. Nothing
-/// steward-binds an accord holder, so the filter would erase the roster.
-///
-/// It should not be there regardless: `accord_holder` is
-/// [`ConferralMode::HardwareAttested`](super::types::identity_type::ConferralMode)
-/// — established by ceremony at registration behind a co-scrub quorum, which is
-/// STRICTLY STRONGER than the steward-bound heuristic. Asking the constitutional
-/// root to prove it has a root is a category error.
-///
-/// # An unresolvable roster is a REFUSAL, not an empty set
-///
-/// If no genesis bundle is held this returns
-/// [`Error::InvalidArgument`], never `Ok(empty)`. Empty-set-as-refusal is the
-/// exact shape that let `tier_4_deadmit` pass for years while reading absence of
-/// evidence as evidence of authority — the bypass v30.8.0 closed. A node that
-/// cannot see the accord must say so, not silently conclude nobody may act.
-pub async fn duty_holders_for_federation(
-    directory: &dyn super::FederationDirectory,
-    _duty: &str,
-) -> Result<std::collections::HashSet<String>, Error> {
-    // v62.0.0 (wave W1b; CC 2.6.1.11, RULINGS "the clean mesh") — the
-    // accord's holders ARE the holders of the genesis bundle in force (every
-    // tip seats them alike; C1's reader). No bundle held, or a genesis fork
-    // whose tips seat no holder in common: refused, never an empty set.
-    let in_force = super::edition2::genesis::genesis_in_force(directory).await?;
-    if in_force.is_held() {
-        let holders: std::collections::HashSet<String> =
-            super::edition2::trust_root_group::holders_in_force(&in_force)
-                .into_iter()
-                .collect();
-        if holders.is_empty() {
-            return Err(Error::InvalidArgument(
-                "federation-scope duty-holders are the holders of the genesis bundle in force, \
-                 and its tips seat no holder in common (a genesis fork). Returning an empty \
-                 holder set here would read as \"nobody may act\" (CIRISPersist#632)."
-                    .into(),
-            ));
-        }
-        return Ok(holders);
-    }
-    // No bundle held: refused, never an empty set. The earlier form's accord
-    // family roster is gone (v63.0.0).
-    Err(Error::InvalidArgument(
-        "federation-scope duty-holders are the holders of the genesis bundle in force, and \
-         this node holds no genesis bundle. Returning an empty holder set here would read \
-         as \"nobody may act\" (CIRISPersist#632)."
-            .into(),
-    ))
-}
-
 /// v54.0.0 (CIRISPersist#1033) — the refusal token of
 /// [`check_consent_for_key_admission`]: a machine author named another key in
 /// `for_key_id` and holds no live `grant`-scoped chain from a human there.
 /// `Error::InvalidArgument` (Python `ValueError`), the type this refusal has
 /// always had; the token is its stable prefix.
 pub const CONSENT_FOR_KEY_NOT_DELEGATED: &str = "consent_for_key_not_delegated";
-
-/// Is `key` a `user`-role identity on this node? Unknown keys are not.
-async fn consent_root_is_human(
-    directory: &dyn super::FederationDirectory,
-    key: &str,
-) -> Result<bool, Error> {
-    Ok(directory
-        .lookup_public_key(key)
-        .await?
-        .is_some_and(|r| identity_type::set_contains(&r.identity_type, identity_type::USER)))
-}
-
-/// v52.0.0 (CIRISPersist#784, decision D2) — the envelope member a
-/// `moderation:*` row names its SUBJECT KEY by, without the label a `key_id`
-/// carries: the SHA-256 of the key's RAW Ed25519 public key, 64 lowercase hex.
-/// Additive and optional in v52 (a label-bearing row is not refused).
-pub const MODERATION_SUBJECT_DIGEST_ENVELOPE_FIELD: &str = "subject_sha256_ed25519_raw";
-
-/// v52.0.0 (#784, D2) — the subject key a `moderation:*` row names by digest,
-/// if it names one. The one reading every consumer uses, so the member means
-/// the same thing everywhere.
-///
-/// # Errors
-/// [`Error::InvalidArgument`] (`moderation_subject_digest_malformed`) for a
-/// present member that is not a string of 64 lowercase hex digits.
-pub fn moderation_subject_digest(
-    envelope: &serde_json::Value,
-) -> Result<Option<super::key_digest::Sha256Ed25519Raw>, Error> {
-    let Some(v) = envelope.get(MODERATION_SUBJECT_DIGEST_ENVELOPE_FIELD) else {
-        return Ok(None);
-    };
-    v.as_str()
-        .ok_or_else(|| "not a string".to_owned())
-        .and_then(super::key_digest::Sha256Ed25519Raw::parse)
-        .map(Some)
-        .map_err(|e| {
-            Error::malformed_row(
-                "attestation",
-                super::malformed_row::MODERATION_SUBJECT_DIGEST,
-                format!(
-                    "moderation_subject_digest_malformed: \
-                     `{MODERATION_SUBJECT_DIGEST_ENVELOPE_FIELD}` {v}: {e} (CIRISPersist#784)"
-                ),
-            )
-        })
-}
 
 /// v58.0.0 (CIRISPersist#1094 item 3) — the envelope member a
 /// `reconsideration:{grounds}` RULING carries: its outcome (`reversed` /
@@ -10884,46 +6418,6 @@ pub const RECONSIDERATION_OUTCOME_MEMBER: &str = "outcome";
 /// point the review-holder arm at a community it moderates instead.
 /// `Error::InvalidArgument` (Python `ValueError`).
 pub const RECONSIDERATION_COMMUNITY_MISMATCH: &str = "reconsideration_community_mismatch";
-
-/// v58.0.0 (CIRISPersist#1094 item 3, CC 4.5.5) — **the subject of a
-/// reconsideration's target**, from the target row as held: its signed
-/// `subject_key_ids`, plus `filer` when the target names its subject by key
-/// digest ([`MODERATION_SUBJECT_DIGEST_ENVELOPE_FIELD`]) and the filer's
-/// registered key digests to it. Never the reconsideration's own
-/// `subject_key_ids`.
-///
-/// v60.0.0 (CIRISPersist#1036 item 5) — for a `licensure:*` target the
-/// licensee is the subject too: the row's `attested_key_id` (the key the
-/// licence is about) with its signed `subject_key_ids`. A licensee may not
-/// withdraw the licence ([`SUBJECT_WITHDRAWS_CARVE_OUT`]); this is its
-/// standing to contest it instead.
-///
-/// # Errors
-///
-/// A malformed subject digest on the target; directory reads.
-pub async fn reconsideration_target_subjects(
-    directory: &dyn super::FederationDirectory,
-    filer: &str,
-    target: &super::Attestation,
-) -> Result<std::collections::HashSet<String>, Error> {
-    let mut subjects = std::collections::HashSet::new();
-    if envelope_dimension(&target.attestation_envelope)
-        .is_some_and(|d| d.starts_with(crate::federation::licensure::LICENSURE_DIMENSION_PREFIX))
-    {
-        subjects.insert(target.attested_key_id.clone());
-    }
-    subjects.extend(target.subject_key_ids.iter().cloned());
-    if let Some(digest) = moderation_subject_digest(&target.attestation_envelope)? {
-        if let Some(rec) = directory.lookup_public_key(filer).await? {
-            if super::key_digest::Sha256Ed25519Raw::from_pubkey_base64(&rec.pubkey_ed25519_base64)
-                .is_ok_and(|d| d == digest)
-            {
-                subjects.insert(filer.to_owned());
-            }
-        }
-    }
-    Ok(subjects)
-}
 
 /// v9.0.0 (CIRISPersist#236, CC 4.4.3.4.3 / CC 3.4.7.3) — the
 /// reject-agency-on-node-key gate: the `put_attestation` entry point that
@@ -11137,35 +6631,6 @@ pub fn is_duty_scope(scope: &str, set: &std::collections::BTreeSet<String>) -> b
     scope == "duty" || set.contains(scope.split(':').next().unwrap_or(scope))
 }
 
-/// v62.0.0 (wave G0; CC 2.7.3) — the steward-binding gate's refusals that
-/// read OTHER rows (an age witness, a capacity verdict, an assessor): each is
-/// a fold condition, so at the edition-2 door the binding is HELD with reason
-/// [`steward_unproven`](super::edition2::fold::reason::STEWARD_UNPROVEN) and
-/// concludes nothing until the witness arrives. The refusals read from the
-/// row alone (`scope_missing`, `scope_touches_protected_domain`, the
-/// `valid_until` shape) stay refusals.
-pub(crate) const STEWARD_BINDING_FOLD_REASONS: &[&str] = &[
-    "target_age_unverified",
-    "granter_not_adult_user",
-    "target_is_self_sovereign",
-    "scope_exceeds_attested_domains",
-    "capacity_reversible_not_excluded",
-    "attester_conflicted",
-];
-
-/// Hold a steward-binding refusal that reads other rows
-/// ([`STEWARD_BINDING_FOLD_REASONS`]); any other error is returned as is.
-fn steward_binding_fold(e: Error) -> Error {
-    match &e {
-        Error::UserTargetStewardBindingForbidden { reason, .. }
-            if STEWARD_BINDING_FOLD_REASONS.contains(reason) =>
-        {
-            super::edition2::fold::hold(super::edition2::fold::reason::STEWARD_UNPROVEN, e)
-        }
-        _ => e,
-    }
-}
-
 /// v17.9.0 (CIRISConstitution#38 interim) — the attestation-plane envelope
 /// size cap, in **canonical (JCS) bytes**. 1 MiB, deliberately aligned with
 /// the blob plane's [`crate::federation::blobs::DEFAULT_INLINE_BYTES_CAP`]:
@@ -11177,55 +6642,6 @@ fn steward_binding_fold(e: Error) -> Error {
 /// a multi-hundred-MB row on the anti-entropy plane. Interim persist value;
 /// re-pin to the ratified number when CC#38 lands.
 pub const MAX_ATTESTATION_ENVELOPE_BYTES: usize = 1024 * 1024;
-
-/// v22.0.0 (CIRISEdge#428) — the closed `delivery_mode` vocabulary. Absent is
-/// legal (BestEffort); `"mandatory"` is legal. Nothing else is.
-pub const DELIVERY_MODE_VOCABULARY: [&str; 1] = ["mandatory"];
-
-/// v22.0.0 (CIRISEdge#428) — **REFUSE unknown `delivery_mode` values at the
-/// wire.** Pure envelope predicate (AV-76 tier 1): no directory read, no
-/// crypto.
-///
-/// # The hazard this closes
-///
-/// `delivery_mode` is the contextual-integrity recipient-RECEIVE axis, typed
-/// since v21.9.0 and byte-faithfully carried — and its VALUE was never
-/// validated anywhere. Edge's processor (`delivery_mode.rs`, CIRISEdge#411)
-/// recognizes exactly one value and degrades everything else to BestEffort:
-///
-/// ```text
-/// Some(DELIVERY_MODE_MANDATORY) => Mandatory,
-/// _ => BestEffort,   // <- everything else, INCLUDING TYPOS, may DROP
-/// ```
-///
-/// So `"manditory"` was admitted here, carried faithfully, and silently
-/// demoted at delivery — the producer believed they demanded delivery; the
-/// network quietly stopped promising it. That is the "accepted but not
-/// projected" class (v17.0.0/#444, AV-77's reachability finding) in delivery
-/// flavor. Refusing the typo at WRITE time turns a silent drop months later
-/// into a loud error now.
-///
-/// Absent stays legal and means BestEffort — the field is optional, not
-/// required. A present-but-non-string shape (number, null, object) is refused
-/// too: edge's typed reader resolves those to `None` ⇒ BestEffort, which is
-/// the same silent demotion wearing a different type error.
-///
-/// Vocabulary ratification: CIRISEdge#428 (assumed `{absent, "mandatory"}`,
-/// matching edge's implemented semantics exactly; future values are an
-/// additive contract change on both sides, not a silent semantics change).
-pub fn check_delivery_mode_vocabulary(envelope: &serde_json::Value) -> Result<(), Error> {
-    match envelope.get(crate::federation::envelope::paths::DELIVERY_MODE) {
-        None => Ok(()),
-        Some(serde_json::Value::String(s)) if DELIVERY_MODE_VOCABULARY.contains(&s.as_str()) => {
-            Ok(())
-        }
-        Some(other) => Err(Error::InvalidArgument(format!(
-            "delivery_mode {other} is not in the ratified vocabulary (legal: absent, or one of \
-             {DELIVERY_MODE_VOCABULARY:?}) — an unknown value would be silently demoted to \
-             may-drop BestEffort at delivery (CIRISEdge#428); refused at the wire instead"
-        ))),
-    }
-}
 
 /// v17.9.0 (CIRISConstitution#38 interim) — refuse an attestation whose
 /// envelope's canonical bytes exceed [`MAX_ATTESTATION_ENVELOPE_BYTES`].
@@ -11418,177 +6834,6 @@ mod yubico_root_pin {
             "the pinned Yubico attestation root changed — re-pin DELIBERATELY \
              and in lockstep with CIRISServer"
         );
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────
-// v18.1.0 — trace:* Information-Type validator witnesses.
-// ─────────────────────────────────────────────────────────────────────
-#[cfg(test)]
-mod trace_dimension_tests {
-    use super::check_trace_dimension_admission;
-
-    fn subjects(s: &[&str]) -> Vec<String> {
-        s.iter().map(|x| x.to_string()).collect()
-    }
-
-    fn inline_env() -> serde_json::Value {
-        serde_json::json!({
-            "dimension": "trace:complete:v1",
-            "trace_id": "t-1", "agent_id_hash": "ah-1",
-            "trace": {"components": []}
-        })
-    }
-
-    /// A CC 2.6.3 digest token, the shape both live emitters produce
-    /// (`format!("sha256:{}", hex::encode(sha256))` — `ingest.rs` and the
-    /// `engine.rs` backfill).
-    const DIGEST: &str = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-
-    fn manifest_env() -> serde_json::Value {
-        serde_json::json!({
-            "dimension": "trace:complete:v1",
-            "trace_id": "t-1", "agent_id_hash": "ah-1",
-            "manifest": {"schema": "trace_manifest:v1",
-                          "content_hash": DIGEST,
-                          "byte_len": 2_000_000, "component_count": 16}
-        })
-    }
-
-    #[test]
-    fn non_trace_dimension_is_a_no_op() {
-        check_trace_dimension_admission(
-            Some("consent:community_trust:v1"),
-            "k",
-            &[],
-            &serde_json::json!({}),
-        )
-        .expect("non-trace dimensions bypass");
-        check_trace_dimension_admission(None, "k", &[], &serde_json::json!({})).expect("no dim");
-    }
-
-    #[test]
-    fn valid_inline_and_manifest_forms_admit() {
-        check_trace_dimension_admission(
-            Some("trace:complete:v1"),
-            "prod",
-            &subjects(&["prod"]),
-            &inline_env(),
-        )
-        .expect("inline form");
-        check_trace_dimension_admission(
-            Some("trace:complete:v1"),
-            "prod",
-            &subjects(&["prod", "other"]),
-            &manifest_env(),
-        )
-        .expect("manifest form");
-    }
-
-    #[test]
-    fn third_party_emission_refused_self_rule() {
-        let err = check_trace_dimension_admission(
-            Some("trace:complete:v1"),
-            "third-party",
-            &subjects(&["prod"]),
-            &inline_env(),
-        )
-        .expect_err("attester not in subjects must refuse");
-        assert_eq!(err.kind(), "federation_trace_dimension_invalid");
-    }
-
-    #[test]
-    fn shape_violations_each_refuse_with_the_typed_kind() {
-        let cases: Vec<serde_json::Value> = vec![
-            // missing trace_id
-            serde_json::json!({"dimension":"trace:x:v1","agent_id_hash":"a","trace":{}}),
-            // empty agent_id_hash
-            serde_json::json!({"dimension":"trace:x:v1","trace_id":"t","agent_id_hash":"","trace":{}}),
-            // neither form
-            serde_json::json!({"dimension":"trace:x:v1","trace_id":"t","agent_id_hash":"a"}),
-            // both forms
-            serde_json::json!({"dimension":"trace:x:v1","trace_id":"t","agent_id_hash":"a",
-                               "trace":{}, "manifest":{"schema":"trace_manifest:v1",
-                               "content_hash":DIGEST,"byte_len":1,"component_count":1}}),
-            // inline not an object
-            serde_json::json!({"dimension":"trace:x:v1","trace_id":"t","agent_id_hash":"a","trace":"str"}),
-            // manifest wrong schema
-            serde_json::json!({"dimension":"trace:x:v1","trace_id":"t","agent_id_hash":"a",
-                               "manifest":{"schema":"nope","content_hash":DIGEST,"byte_len":1,"component_count":1}}),
-            // manifest un-prefixed hash
-            serde_json::json!({"dimension":"trace:x:v1","trace_id":"t","agent_id_hash":"a",
-                               "manifest":{"schema":"trace_manifest:v1","content_hash":"abc","byte_len":1,"component_count":1}}),
-            // manifest zero byte_len
-            serde_json::json!({"dimension":"trace:x:v1","trace_id":"t","agent_id_hash":"a",
-                               "manifest":{"schema":"trace_manifest:v1","content_hash":DIGEST,"byte_len":0,"component_count":1}}),
-            // manifest missing component_count
-            serde_json::json!({"dimension":"trace:x:v1","trace_id":"t","agent_id_hash":"a",
-                               "manifest":{"schema":"trace_manifest:v1","content_hash":DIGEST,"byte_len":1}}),
-        ];
-        for (i, env) in cases.iter().enumerate() {
-            let err = check_trace_dimension_admission(
-                Some("trace:x:v1"),
-                "prod",
-                &subjects(&["prod"]),
-                env,
-            )
-            .expect_err("shape case must refuse");
-            assert_eq!(
-                err.kind(),
-                "federation_trace_dimension_invalid",
-                "case {i} typed kind"
-            );
-        }
-    }
-
-    /// CIRISPersist#579 (CC 3.1.5 → CC 2.6.3) — `content_hash` is a DIGEST,
-    /// not a string that starts with `"sha256:"`.
-    ///
-    /// The old check was `starts_with("sha256:") && len > 7`, so every value
-    /// below admitted as a conformant trace manifest: a truncated digest, an
-    /// UPPERCASE one (a different byte string — CC 2.6.3 fixes the encoding
-    /// precisely so two spellings of one digest cannot both be canonical), a
-    /// digest with a stray character, and `"sha256:"` + prose. Admission
-    /// validates SHAPE machine-checkably; a shape gate that admits a malformed
-    /// value is a gate that cannot fail.
-    #[test]
-    fn manifest_content_hash_must_be_lowercase_hex_cc_263() {
-        let with_hash = |h: &str| {
-            serde_json::json!({
-                "dimension": "trace:complete:v1",
-                "trace_id": "t-1", "agent_id_hash": "ah-1",
-                "manifest": {"schema": "trace_manifest:v1", "content_hash": h,
-                             "byte_len": 2_000_000, "component_count": 16}
-            })
-        };
-        let hex64 = &DIGEST["sha256:".len()..];
-        let bad = [
-            "sha256:abc123",                             // truncated
-            &format!("sha256:{}", hex64.to_uppercase()), // uppercase hex
-            &format!("sha256:{}g", &hex64[..63]),        // non-hex digit
-            &format!("sha256:{hex64}0"),                 // 65 nibbles
-            &format!("sha256:{}", &hex64[..63]),         // 63 nibbles
-            "sha256:not a hash at all, just some prose here that is long enough",
-            "sha256:",
-        ];
-        for h in bad {
-            let err = check_trace_dimension_admission(
-                Some("trace:complete:v1"),
-                "prod",
-                &subjects(&["prod"]),
-                &with_hash(h),
-            )
-            .expect_err(&format!("malformed digest {h:?} must refuse"));
-            assert_eq!(err.kind(), "federation_trace_dimension_invalid");
-        }
-        // The live emitters' shape still admits.
-        check_trace_dimension_admission(
-            Some("trace:complete:v1"),
-            "prod",
-            &subjects(&["prod"]),
-            &with_hash(DIGEST),
-        )
-        .expect("a real sha256 digest token admits");
     }
 }
 

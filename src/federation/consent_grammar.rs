@@ -938,7 +938,6 @@ mod tests {
     /// is `namespace_family_unregistered` (a wire break).
     #[test]
     fn consent_community_trust_admits_under_the_closed_consent_leaves() {
-        use crate::federation::admission::check_namespace_family_registered;
         use crate::federation::namespace::matcher::{family_leaves, match_family, Refusal};
         let (leaves, closed) = family_leaves("consent:{kind}").unwrap();
         assert!(closed, "rc5 closes consent:{{kind}} in its leaves");
@@ -950,7 +949,6 @@ mod tests {
             (m.family, m.refusal),
             (Some("consent:community_trust"), None)
         );
-        check_namespace_family_registered(live).expect("the agent's live grant admits");
         assert!(covers(&["consent:".to_string()], live));
 
         for unlisted in ["consent:made_up:v1", "consent:totally:new:v1"] {
@@ -958,13 +956,6 @@ mod tests {
                 match_family(unlisted).refusal,
                 Some(Refusal::FamilyUnregistered),
                 "{unlisted}"
-            );
-            assert!(
-                matches!(
-                    check_namespace_family_registered(unlisted),
-                    Err(crate::federation::Error::NamespaceFamilyUnregistered { .. })
-                ),
-                "{unlisted}: R2(b) refuses an unlisted consent kind"
             );
             assert!(!covers(&["consent:".to_string()], unlisted));
         }

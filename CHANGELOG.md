@@ -115,6 +115,69 @@ a clean break, no aliases.
   (`edition2::group::HUMANITY_ACCORD`) instead of Verify's
   `HUMANITY_ACCORD_FAMILY_KEY_ID`.
 
+- **The old-mesh admission gates and roster helpers no host calls
+  (`federation::admission`, `federation::types`, `federation` root).** Public
+  Rust items removed, none re-exported under another name:
+  - `admission` gates: `check_trace_dimension_admission`,
+    `check_namespace_family_registered`, `check_dimension_case_rule`,
+    `check_score_within_declared_polarity`, `check_ledger_binding_admission`,
+    `check_private_use_not_federatable`,
+    `check_substrate_self_report_attester` and `_at`,
+    `check_capacity_never_local`, `check_capacity_not_self_attested`,
+    `check_local_tier_eligibility`, `check_consent_record_admission`,
+    `verify_consent_record_transit_ingest`, `verify_caller_signed_local_row`,
+    `check_owner_binding_signer_kind`, `check_attestation_tier_vocabulary`,
+    `check_targeted_cohort_requires_federation_tier`,
+    `check_delivery_mode_vocabulary`, `check_content_hash_hex`,
+    `check_revocation_scrub_skew`, `check_revocation_anti_rollback`,
+    `check_retraction_not_backdated`, `check_withdraws_admission_as_admitted`,
+    `check_root_voice_signer`, the `check_*role_admission*` family
+    (`check_co_steward_role_admission`, `check_privileged_identity_type_admission`,
+    `check_accord_role_admission_over_roster` and their `_over_roster` forms),
+    the `check_infrastructure_*` trio and `is_conformant_infrastructure_record`,
+    `validate_family_members`, `verify_signed_transport_destination`,
+    `local_row_instant`, `local_write_instant_form_violation`,
+    `DimensionAdmissionPolicy::check_conferred`.
+  - trust-grant preimages: `trust_grant_signing_bytes` (`_v1`),
+    `trust_revocation_signing_bytes` (`_v1`), `check_trust_revocation_authority`,
+    `TRUST_GRANT_DOMAIN_V1`/`_V2`, `TRUST_REVOCATION_DOMAIN_V1`/`_V2`,
+    `TRUST_PLANE_OPS`.
+  - the helper surface: `is_infra_attest` and `_effective`,
+    `holds_canonical_conferral`, `presents_canonical_conferral`,
+    `names_canonical_conferral`, `canonical_conferral_coscrub`,
+    `subject_of_content`, `duty_holders_for_federation`,
+    `moderation_subject_digest`, `reconsideration_target_subjects`,
+    `community_authority_set_for`, `affiliation_of_binding`,
+    `owner_binding_on_behalf_of`, `is_term_bearing_edge`,
+    `is_strict_majority`, `RootGrantReading`, `RootGrantView`, `MachineOwner`,
+    `LicensureIssuance`, and the refusal-reason and family-stem constants
+    that only those gates read (`INFRA_RULE_*`, `TRUST_ROOT_RULE_*`,
+    `ROOT_GRANT_*`, `OFFICER_APPOINTMENT_*`, `TERM_*`, `*_DIMENSION_PREFIX`,
+    `REGISTERED_FAMILIES_HELD_SHUT`, `STAGED_GOVERNED_FAMILIES`,
+    `UNREGISTERED_GATED_FAMILIES`, and others).
+  - `federation` root: `active_roster_at`, `removed_key_ids_at`,
+    `community_subkind`, `is_node_bearing_key`, `is_node_bearing_key_at`,
+    `node_bearing_of`, `node_bearing_at_with_next`,
+    `community_node_bearing_seats`, `community_key_selves`,
+    `family_key_selves`, `family_member_as_roster_member`,
+    `roster_member_as_family_member`, `roster_row_signer_set`,
+    `first_evidence_ref`, `StandingVerdict`, `RosterAuthority`,
+    `RosterRules::of_community` and `with_persons`, `Error::is_duplicate_key`,
+    and the `DEVICE_REKEY_RULE_*` and `ROSTER_AUTHORITY_RULE_NOT_ESTABLISHED`
+    reason tokens.
+  - `types`: `identity_type::{AUTHORITY_CONFERRING_IDENTITY_TYPES, CO_STEWARD_ROLES,
+    SELF_REPORT_IDENTITY_TYPES, ConferralMode, conferral_mode}`,
+    `delegation_scope::{SCOPE_CONSENT_REVOCATION, SCOPE_TAKEDOWN, SCOPE_LICENSE,
+    SCOPE_GRANT, is_legacy_agency_scope}`, `consent_role::NON_MEMBERS`,
+    `decision_rule::{UNANIMOUS, MAJORITY, QUORUM_PREFIX, WEIGHTED_PREFIX,
+    CUSTOM_PREFIX, REVERSE_QUORUM_PREFIX}`, `is_pqc_complete` on `Attestation`,
+    `KeyRecord` and `Revocation`, `KeyRecord::is_pqc_pending`,
+    `LocalAttestationInput::{bind_for_signing, into_caller_signed_row}` and
+    `PeerPolicyBlob::into_value`.
+  The matching `evidence/cc_impl.tsv` rows (24) leave with them; the
+  `one_consent`, `one_standing` and `one_threshold` ratchets drop their entries
+  for the deleted sites.
+
 ### Changed (breaking)
 
 - **The edition-2 trust-root body moves to `GET /v1/trust-root/statements`**
