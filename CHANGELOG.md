@@ -525,6 +525,9 @@ a clean break, no aliases.
 ### Changed (breaking)
 
 
+- **`ciris-kernel` 0.7.0.** The kernel pin moves from tag `kernel-v0.6.28` /
+  `"0.6"` to `kernel-v0.7.0` / `"0.7"` (commit 9d6ca5cc). The release adds one
+  export, `key_end::first_key`, and changes no trait or reading.
 - **CIRISVerify 24.0.0.** All seven CIRISVerify dependency lines (`ciris-keyring`,
   `ciris-verify-core`, `ciris-host-abi`, `ciris-crypto`, and the three
   target-specific entries) move from tag `v23.16.0` / `"23"` to tag `v24.0.0` (commit
