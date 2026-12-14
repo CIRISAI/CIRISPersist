@@ -9,6 +9,11 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 62.11.0 was not released on its own: its changes are listed in this section.
 
+- **`ask::in_force::device_grants_by(dir, owner, at_ms)` (for Server).** The mirror of
+  `device_grants_to`: the device grants an owner made (proven author, same
+  filters), as `OwnerGrant { client, grant, voiced_by_client }`; a grant its
+  client has not voiced yet is listed with `voiced_by_client: false`. Witnessed
+  on both backends (`tests/server_writes_62_10.rs`).
 - **`Engine::relay_candidates` (CIRISEdge#1108; CC rc24 relay rules).** The
   full sync of the nodes an Edge seat may refer a peer to as a relay, a page
   at a time in node-key order (`ask::relay`: `relay_candidates`, `Page`,
