@@ -20,11 +20,20 @@ asserts:
     sign against. v55.0.0 (CIRISPersist#1056) adopts CIRISEdge#571's stricter
     rule, which Edge kept beside its byte-for-byte copy of this script
     (CIRISEdge#575), so the two pre-flights converge.
+  * EDITION-2 `statements` shape (v63.0.0; CC 5.3.4 -- the body Persist itself
+    serves at /v1/trust-root/bundle and its /v1/steward-key alias:
+    `{"statements": [hex, ...]}`, every named row then every voice of the
+    genesis bundles in force, as received) -> GATED on structure: a non-empty
+    list of non-empty lowercase hex strings with an even digit count. An empty
+    list is refused here: a node that holds no genesis serves one honestly,
+    but a REGISTRY that serves none offers no root to sign against.
   * OLD `stewards` shape -> gated on a deployed steward, unchanged.
   * UNRECOGNISED shape / unreadable body -> fails closed.
 
-What it still does NOT do, said plainly: it counts authorizations, it does not
-verify their signatures (this is an unauthenticated read in a CI step; the
+What it still does NOT do, said plainly: for the `bundle` shape it counts
+authorizations, and for the `statements` shape it checks only that the body is
+well-formed (the statements are CBOR and this script has no CBOR reader). It
+verifies no signature (this is an unauthenticated read in a CI step; the
 cryptographic verification is persist's own `verify_bundle_quorum`, which every
 consumer runs). `served_by.accepts_this_root` stays a warning. A
 `ciris-canonical` community row served beside the bundle (#926) is reported,
@@ -122,6 +131,29 @@ def check(d):
             )
         return lines
 
+    if "statements" in d:
+        st = d["statements"]
+        if not isinstance(st, list) or not st:
+            raise Refused(
+                "registry trust-root body carries no statements: an empty list is "
+                "a registry that holds no genesis, so there is no root to sign against"
+            )
+        for i, h in enumerate(st):
+            if (
+                not isinstance(h, str)
+                or not h
+                or len(h) % 2
+                or any(c not in "0123456789abcdef" for c in h)
+            ):
+                raise Refused(
+                    f"registry trust-root statement #{i} is not non-empty lowercase hex "
+                    "of an even length (CC 5.3.4)"
+                )
+        return [
+            "registry trust root: edition-2 statements (CC 5.3.4)",
+            f"  statements={len(st)}  (well-formed; verified by Persist's put_genesis_bundle, not here)",
+        ]
+
     if "stewards" in d:
         deployed = [s for s in (d.get("stewards") or []) if s.get("deployed")]
         if not deployed:
@@ -136,8 +168,8 @@ def check(d):
 
     raise Refused(
         "registry /v1/steward-key matched no known shape "
-        f"(top-level keys: {sorted(d)}). Expected either a v3.0.0 "
-        "`bundle` or a pre-v3.0.0 `stewards` list."
+        f"(top-level keys: {sorted(d)}). Expected an edition-2 `statements` list, "
+        "a v3.0.0 `bundle` or a pre-v3.0.0 `stewards` list."
     )
 
 
@@ -178,6 +210,13 @@ FIXTURES = [
     ("bundle 2-of-3, non-string charter_root_key_id", _bundle(["A1", "B1"], charter=7), False),
     ("old shape, steward deployed", {"stewards": [{"key_id": "s", "deployed": True}]}, True),
     ("old shape, none deployed", {"stewards": [{"key_id": "s", "deployed": False}]}, False),
+    ("edition-2 statements", {"statements": ["a1b2", "00ff00"]}, True),
+    ("edition-2 statements, empty list", {"statements": []}, False),
+    ("edition-2 statements, not a list", {"statements": "a1b2"}, False),
+    ("edition-2 statements, odd-length hex", {"statements": ["a1b"]}, False),
+    ("edition-2 statements, uppercase hex", {"statements": ["A1B2"]}, False),
+    ("edition-2 statements, empty string", {"statements": ["a1b2", ""]}, False),
+    ("edition-2 statements, non-string", {"statements": [7]}, False),
     ("unknown third shape", {"something": 1}, False),
     ("non-object body", [1, 2], False),
 ]

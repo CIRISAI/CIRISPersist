@@ -74,6 +74,14 @@ a clean break, no aliases.
 
 ### Changed
 
+- **The release pre-flight (`scripts/preflight_trust_root.py`) accepts the
+  edition-2 trust-root body** `{"statements":[hex, ...]}` that Persist itself
+  serves at `/v1/trust-root/bundle`. The gate stays a gate: it refuses an empty
+  list, a non-list, and any statement that is not non-empty lowercase hex of
+  even length. It checks structure only (the statements are CBOR; Persist's
+  `put_genesis_bundle` verifies them). The v3 `bundle` and `stewards` shapes
+  are still accepted, so the tag job does not go red in the window before the
+  registry changes what it serves.
 - **`JcsCanonicalizer` calls `serde_jcs::to_vec` directly.** It called
   CIRISVerify's `jcs::canonicalize`, which Verify 24.0.0 deletes. The byte
   equality against the in-tree RFC 8785 reference is retargeted to
