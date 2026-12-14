@@ -168,8 +168,19 @@ pub fn resolve_tuning(
     cache: Option<&str>,
     limit: Option<u64>,
 ) -> Result<SqliteTuning, String> {
+    resolve_tuning_for(mmap, cache, limit, is_android())
+}
+
+/// [`resolve_tuning`] with the platform a parameter (the Android default is
+/// witnessed on every host, and a knob is witnessed to win on it).
+pub fn resolve_tuning_for(
+    mmap: Option<&str>,
+    cache: Option<&str>,
+    limit: Option<u64>,
+    android: bool,
+) -> Result<SqliteTuning, String> {
     let mmap_bytes = match mmap {
-        None => default_mmap_bytes(limit),
+        None => mmap_bytes_for(limit, android),
         Some(v) => v.trim().parse::<u64>().map_err(|_| {
             format!("{MMAP_BYTES_ENV}={v:?} is not a byte count (a u64; 0 turns mmap off)")
         })?,
@@ -209,18 +220,21 @@ pub fn apply_tuning(conn: &Connection, t: &SqliteTuning) -> Result<(), rusqlite:
 /// FSD §3.2 — `available_parallelism().clamp(2, 8)`, or [`READERS_ENV`];
 /// v62.12.0: [`ANDROID_READERS`] under `target_os = "android"`.
 pub fn default_reader_count() -> usize {
-    if let Some(n) = std::env::var(READERS_ENV)
-        .ok()
-        .and_then(|s| s.trim().parse::<usize>().ok())
-    {
-        return n;
-    }
-    readers_for(
+    readers_from(
+        std::env::var(READERS_ENV).ok().as_deref(),
         std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(2),
         is_android(),
     )
+}
+
+/// [`default_reader_count`] with the environment value, the parallelism and
+/// the platform as parameters: a [`READERS_ENV`] that parses wins over every
+/// default, Android's included.
+pub fn readers_from(env: Option<&str>, parallelism: usize, android: bool) -> usize {
+    env.and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or_else(|| readers_for(parallelism, android))
 }
 
 /// `N` read-only connections to one SQLite file, handed out one at a time.
@@ -2445,8 +2459,8 @@ mod witnesses {
 #[cfg(test)]
 mod tuning_1246_tests {
     use super::{
-        apply_tuning, default_mmap_bytes, resolve_tuning, tuning_from_env, SqliteTuning,
-        DEFAULT_CACHE_KIB, DEFAULT_MMAP_BYTES,
+        apply_tuning, mmap_bytes_for, resolve_tuning, resolve_tuning_for, tuning_from_env,
+        SqliteTuning, DEFAULT_CACHE_KIB, DEFAULT_MMAP_BYTES,
     };
     use crate::store::sqlite::SqliteBackend;
 
@@ -2456,7 +2470,9 @@ mod tuning_1246_tests {
     /// a malformed knob is refused, never read as the default.
     #[test]
     fn i1720_tuning_rules() {
-        let d = resolve_tuning(None, None, None).unwrap();
+        // The defaults are the non-Android ones (Android's are witnessed in
+        // `android_defaults_are_small_and_the_rest_unchanged`).
+        let d = resolve_tuning_for(None, None, None, false).unwrap();
         assert_eq!(
             d,
             SqliteTuning {
@@ -2467,15 +2483,15 @@ mod tuning_1246_tests {
         assert_eq!(DEFAULT_MMAP_BYTES, GIB);
         assert_eq!(DEFAULT_CACHE_KIB, 32 * 1024);
         // canonical-1's 2 GiB container: a quarter of it.
-        assert_eq!(default_mmap_bytes(Some(2 * GIB)), GIB / 2);
+        assert_eq!(mmap_bytes_for(Some(2 * GIB), false), GIB / 2);
         assert_eq!(
-            resolve_tuning(None, None, Some(2 * GIB))
+            resolve_tuning_for(None, None, Some(2 * GIB), false)
                 .unwrap()
                 .mmap_bytes,
             GIB / 2
         );
         // A large limit does not raise the ceiling.
-        assert_eq!(default_mmap_bytes(Some(64 * GIB)), GIB);
+        assert_eq!(mmap_bytes_for(Some(64 * GIB), false), GIB);
         // The knobs win over the default and over the limit.
         let t = resolve_tuning(Some("0"), Some("65536"), Some(2 * GIB)).unwrap();
         assert_eq!(t.mmap_bytes, 0, "0 turns mmap off");
