@@ -9,6 +9,15 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 62.11.0 was not released on its own: its changes are listed in this section.
 
+- **`Engine::list_canonical_servers` answers from the serve seats in force.** It
+  read every node key record with a `LIKE` scan (over 20 s on canonical-1, on
+  postgres) and kept the seated ones; it now reads the seats of the genesis
+  bundle in force, each with its stored key record, stable-sorted by key, on
+  both backends. The return type is unchanged. The one difference: a seat whose
+  stored record names neither `node` nor `canonical` in `identity_type` is now
+  listed (a bundle seat is a node, so none is expected). The backends' own
+  `list_canonical_servers` and `admission::canonical_servers_among` are removed.
+  Witnessed on both backends (`tests/list_canonical_servers.rs`).
 - **`counted_withdraw` with no `head` derives it from the target.** A counted
   withdrawal states the counted head it stands on; with `head` `None` it is now
   the target's own row id (for a duty conferral not yet changed, the newest
