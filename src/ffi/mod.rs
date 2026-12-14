@@ -37,6 +37,3 @@ pub mod wheel_hybrid_kex;
 
 #[cfg(feature = "_pyffi")]
 pub mod wheel_key_grant;
-
-#[cfg(feature = "_pyffi")]
-pub mod wheel_skill_import;

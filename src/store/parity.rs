@@ -141,7 +141,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v62.0.0 (JSON-cut slices A and F) — the one shared earlier-form
     // refusal: it refuses the caller's object by its form, before any parse.
     ("refuse_earlier_form", Class::Gate),
-    ("refuse_earlier_form_row", Class::Gate),
     // v62.0.0 (E8-fix4) — the lineage-head cosign store's one gate (the
     // earlier-form refusal), decided once for both backends (#934).
     // v62.0.0 (E8-fix4) — P8's crossing: an edition-2 row's statements
@@ -186,7 +185,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v62.0.0 (kernel pass 2, K1) — the offered signed version encoded for a
     // held tip's row: an encode failure, no question about the caller.
     // v61 (CIRISPersist#934, S4b) — the family doors.
-    ("put_family_planned", Class::Plan),
     ("put_family_local_planned", Class::Plan),
     ("put_family_membership_revocation_planned", Class::Plan),
     ("put_family_membership_widening_planned", Class::Plan),
@@ -273,8 +271,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("delete_traces_for_agent_id_hash_planned", Class::Plan),
     ("put_fountain_content_planned", Class::Plan),
     ("put_aggregated_tier_planned", Class::Plan),
-    ("list_scores_planned", Class::Plan),
-    ("resolve_scores_planned", Class::Plan),
     ("list_attestation_log_planned", Class::Plan),
     ("list_attestations_naming_by_dimension_planned", Class::Plan),
     // v61.1.0 (CIRISPersist#1190, #1163) — the narrowed serve reads.
@@ -369,7 +365,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // and the gated reads are SHARED_PLANS, the read folds and sweep
     // selections (which decide membership and never refuse) SHARED_SELECTIONS.
     ("set_consent_role_planned", Class::Plan),
-    ("grant_trust_planned", Class::Plan),
     ("list_consent_peers_planned", Class::Plan),
     ("list_consent_peers_for_planned", Class::Plan),
     ("live_consent_grants_planned", Class::Plan),
@@ -1402,7 +1397,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("verify_family_membership_revocation_admission", Class::Gate),
     ("verify_federation_tier_ingest", Class::Gate),
     ("verify_for_admission", Class::Gate),
-    ("verify_signed_identity_occurrence", Class::Gate),
     ("verify_signed_touch_claim", Class::Gate),
     ("verify_stream_sth_signature", Class::Gate),
     ("verify_stream_sth_witnesses", Class::Gate),
@@ -1457,9 +1451,8 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // v55.0.0 (CIRISPersist#989) — sqlite: the holding claim's INSERT inside
     // the caller's transaction. Storage, as `insert_holding_claim_tx`.
     // v62.0.0 (red round 3, X1) — the v62 waves' propagated calls.
-    // The earlier-form switch (`edition2::door`, slice F's flip):
-    // `refuse_earlier_form` / `refuse_earlier_form_row` are classified once,
-    // at the head of this table (v62 BF15: the merged duplicate removed).
+    // `refuse_earlier_form` is classified once, at the head of this table
+    // (v62 BF15: the merged duplicate removed).
     // Wave O1 / P1 (CC 3.3.6 rc21): an occurrence never binds a machine key
     // to a person, refused by name.
     ("check_identity_set_exclusion", Class::Gate),
@@ -1591,7 +1584,7 @@ mod tests {
     /// files: `(file, fn)`. Each body is held to the same [`CALL_CLASSES`]
     /// partition as a backend door, and its sequence is what a door's
     /// `plan:NAME` token stands for.
-    const SHARED_PLANS: [(&str, &str); 69] = [
+    const SHARED_PLANS: [(&str, &str); 65] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance.
         (
             "src/federation/transport_admit.rs",
@@ -1607,7 +1600,6 @@ mod tests {
             "held_head_verdict",
         ),
         // v61 (CIRISPersist#934, S4b) — the family doors.
-        ("src/federation/family_admit.rs", "put_family_planned"),
         ("src/federation/family_admit.rs", "put_family_local_planned"),
         (
             "src/federation/family_admit.rs",
@@ -1699,8 +1691,6 @@ mod tests {
         ),
         ("src/store/backend_plan.rs", "put_fountain_content_planned"),
         ("src/store/backend_plan.rs", "put_aggregated_tier_planned"),
-        ("src/federation/read_plan.rs", "list_scores_planned"),
-        ("src/federation/read_plan.rs", "resolve_scores_planned"),
         (
             "src/federation/read_plan.rs",
             "list_attestation_log_planned",
@@ -1750,7 +1740,6 @@ mod tests {
             "src/federation/consent_admit.rs",
             "set_consent_role_planned",
         ),
-        ("src/federation/consent_admit.rs", "grant_trust_planned"),
         (
             "src/federation/key_plane.rs",
             "list_key_plane_wire_hashes_planned",
@@ -1849,7 +1838,7 @@ mod tests {
     /// this list on the commit that moves its decision into a plan, and
     /// cannot drift back: a gate added to one backend's copy fails
     /// [`shared_doors_decide_nothing_in_a_backend`].
-    const SHARED_DOORS: [(&str, &str, &str); 75] = [
+    const SHARED_DOORS: [(&str, &str, &str); 52] = [
         // v61 (CIRISPersist#934, S4b) — the transport rows' stored provenance,
         // decoded by the row mapper both doors read through.
         (
@@ -1869,28 +1858,7 @@ mod tests {
             "supersede_group_row_planned",
         ),
         // v61 (CIRISPersist#934, S4b) — the family doors.
-        ("FederationDirectory", "put_family", "put_family_planned"),
-        (
-            "FederationDirectory",
-            "put_family_local",
-            "put_family_local_planned",
-        ),
-        (
-            "FederationDirectory",
-            "put_family_membership_revocation",
-            "put_family_membership_revocation_planned",
-        ),
-        (
-            "FederationDirectory",
-            "put_family_membership_widening",
-            "put_family_membership_widening_planned",
-        ),
         // v61 (CIRISPersist#934, S4b) — the identity-occurrence writes.
-        (
-            "FederationDirectory",
-            "put_identity_occurrence",
-            "put_identity_occurrence_planned",
-        ),
         // v62.0.0 (WD-fix9) — the retired trusted-local write, a TEST seam.
         (
             "FederationDirectory",
@@ -1977,18 +1945,8 @@ mod tests {
         ),
         (
             "FederationDirectory",
-            "insert_known_wire_hash",
-            "insert_known_wire_hash_planned",
-        ),
-        (
-            "FederationDirectory",
             "purge_put_execution",
             "purge_put_execution_planned",
-        ),
-        (
-            "FederationDirectory",
-            "revoke_trust",
-            "revoke_trust_planned",
         ),
         (
             "DirectoryStore",
@@ -2015,32 +1973,6 @@ mod tests {
             "Backend",
             "put_aggregated_tier",
             "put_aggregated_tier_planned",
-        ),
-        ("FederationDirectory", "list_scores", "list_scores_planned"),
-        (
-            "FederationDirectory",
-            "resolve_scores",
-            "resolve_scores_planned",
-        ),
-        (
-            "FederationDirectory",
-            "list_attestation_log",
-            "list_attestation_log_planned",
-        ),
-        (
-            "FederationDirectory",
-            "list_attestations_naming_by_dimension",
-            "list_attestations_naming_by_dimension_planned",
-        ),
-        (
-            "FederationDirectory",
-            "list_attestations_since_by_prefixes",
-            "list_attestations_since_by_prefixes_planned",
-        ),
-        (
-            "FederationDirectory",
-            "list_owner_bindings_since",
-            "list_owner_bindings_since_planned",
         ),
         (
             "FederationDirectory",
@@ -2084,7 +2016,6 @@ mod tests {
             "set_consent_role",
             "set_consent_role_planned",
         ),
-        ("FederationDirectory", "grant_trust", "grant_trust_planned"),
         // The consent reads: one fold each over a typed read.
         (
             "FederationDirectory",
@@ -2135,25 +2066,10 @@ mod tests {
         ),
         // The key-grant doors.
         ("FederationDirectory", "key_grant_held_owner", "held_owner"),
-        (
-            "FederationDirectory",
-            "project_key_grant_row",
-            "project_if_key_grant_row",
-        ),
         // v60.0.0 (CIRISPersist#934 step 3) — the key-record write doors.
         (
             "FederationDirectory",
             "put_public_key",
-            "key_record_write_planned",
-        ),
-        (
-            "FederationDirectory",
-            "store_rebound_key_record",
-            "key_record_write_planned",
-        ),
-        (
-            "FederationDirectory",
-            "store_invalid_replaced_key_record",
             "key_record_write_planned",
         ),
         (
@@ -2172,38 +2088,8 @@ mod tests {
             "put_attestation_with_origin",
             "put_attestation_planned",
         ),
-        (
-            "FederationDirectory",
-            "attestation_upsert_local",
-            "write_local_attestation_planned",
-        ),
-        (
-            "FederationDirectory",
-            "attestation_insert_local",
-            "write_local_attestation_planned",
-        ),
-        (
-            "FederationDirectory",
-            "reseal_attestation_v31",
-            "reseal_attestation_planned",
-        ),
         // The executor's re-ask inside its write step.
-        (
-            "FederationDirectory",
-            "purge_attestation_v31",
-            "purge_attestation_planned",
-        ),
         // v57.0.0 (CIRISPersist#934 step 2) — the community plane.
-        (
-            "FederationDirectory",
-            "put_community",
-            "put_community_planned",
-        ),
-        (
-            "FederationDirectory",
-            "apply_replicated_community",
-            "apply_replicated_community_planned",
-        ),
         (
             "FederationDirectory",
             "put_community_membership_revocation",

@@ -26,7 +26,6 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 3.2	CLM-nsproc-attested-key-id-ownership	CIRISPersist	src/federation/admission.rs#owner_of	ciris-persist@62.11.0	8fe9ea5320032052351aab1ed79f35f63adfe77c078434da73c70e03924aef56
 3.2	CLM-nsproc-delegation-valid-until-ownership	CIRISPersist	src/federation/admission.rs#delegation_valid_until_lapsed	ciris-persist@62.11.0	4f0a914c8eea3d875469a569000275da493858a746570d9dfc71a3bb3b70a558
 3.2	CLM-nsproc-delegation-purpose-ownership	CIRISPersist	src/federation/admission.rs#is_owner_binding_envelope	ciris-persist@62.11.0	2bc73ed319ae4a6f4f23d4b8983c5b226745e0ceeee305abef8da382b97dd827
-3.2	CLM-nsproc-steward-bindings-read-fold-trust	CIRISPersist	src/engine.rs#steward_bindings_of	ciris-persist@62.11.0	7df0174b73d2b30230164aca2e1572afaec173ac61d27c4e6d99b61b19418441
 3.3.1	CLM-nsproc-dimension-consent	CIRISPersist	src/federation/consent.rs#consent_state_of	ciris-persist@62.11.0	cf3d89f0af880797996863b48a59552817d6b7411e0d1002faa29f19d1725966
 3.3.1	CLM-nsproc-attestation-prefixes-consent	CIRISPersist	src/federation/consent_grammar.rs#parse_grant_payload	ciris-persist@62.11.0	1147377b63b80115996e476d9300a5c46f5abdeb67d59ded34f5de56c3c2f198
 3.3.1	CLM-nsproc-restrictions-op-strip-field-consent	CIRISPersist	src/federation/consent_grammar.rs#strip_field	ciris-persist@62.11.0	41f5563eaf427e7dc533f81114ea526604f1f725733a74f3f128835479b1b995
@@ -42,7 +41,6 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 4.5.8.3	CLM-nsproc-agent-key-id-trace-summary	CIRISPersist	src/store/sqlite.rs#list_trace_summaries	ciris-persist@62.11.0	618a2930510429e5348581ede0042c2036621ac0f75845ebb4662081a6831c0f
 4.5.8.3	CLM-nsproc-extraction-manifest-hash-trace-summary	CIRISPersist	src/trace_summary_contract.rs#extraction_manifest_sha256	ciris-persist@62.11.0	d602e5f27baf92e6189fe7f7b7333d13655eef67bac1451216150e099f2ceb9f
 5.3.2.4	CLM-nsproc-restrictions-op-strip-field-trace	CIRISPersist	src/federation/consent_grammar.rs#strip_field	ciris-persist@62.11.0	41f5563eaf427e7dc533f81114ea526604f1f725733a74f3f128835479b1b995
-5.3.2.4	CLM-nsproc-cohort-scope-trace	CIRISPersist	src/engine.rs#Engine::promote_consented_backlog	ciris-persist@62.11.0	397e5ae948153abe5e735a3a9f1aaac8fd0cc15b77156392448bc8e0e1fb258f
 5.3.4	CLM-bundle-seeds-transit-pairs	CIRISPersist	src/federation/edition2/genesis.rs#genesis_statements	ciris-persist@62.11.0	aa4f5f7ed0fe2b9666dec2d41283f68c13b4df8c76d7fe394120e67329ba75ff
 3.4.7	CLM-key-refusal-names-its-branch	CIRISPersist	src/federation/register.rs#KeyRefusalReason	ciris-persist@62.11.0	c3f42ebd67ae0439310a9c91fc072e3a01b298941dcc7c49813e0b61e26e1e2e
 6.1.5.2	CLM-quota-refusal-names-its-budget	CIRISPersist	src/federation/replication/admission.rs#PeerQuotaRefusal	ciris-persist@62.11.0	85a679d213d8da46b1d2cd92ccad91cc894422405eaf3e72c442870c50c93540
@@ -139,7 +137,6 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 3.3.6.1	CLM-encryption_pubkeys	CIRISPersist	src/federation/admission.rs#check_encryption_pubkeys	ciris-persist@62.11.0	4224641a376e8e42caad14216a9cbc5886172312413d5edeaa9736d34df670f9
 3.4.7	CLM-enforcement	CIRISPersist	src/federation/admission.rs#DimensionAdmissionPolicy::check	ciris-persist@62.11.0	108cc8e68a8372c6ab257070bb5912393af7422e6adc961430fa73b6de89f243
 4.5.12.2	CLM-envelope-multi	CIRISPersist	src/federation/admission.rs#DimensionAdmissionPolicy::check_write_cohort_scope	ciris-persist@62.11.0	0b1190e667df48e3636a8e7a86eacd0545b9a2eb4a8c22699b7deae744808ca7
-5.3.2.6	CLM-local	CIRISPersist	src/engine.rs#Engine::enter_mesh	ciris-persist@62.11.0	feff347ed542ed81218ff0cf15e92d62383232e626b1809ea1800b5ab9a9f32e
 5.3.3.1	CLM-stream	CIRISPersist	src/federation/stream_seal.rs#seal_stream_chunk	ciris-persist@62.11.0	e8d3b7980a274442d862f956dff7b76a1e87de9eb993d29eef7d1ee18d6b1f1a
 5.3.3.1	CLM-stream	CIRISPersist	src/federation/stream_seal.rs#open_stream_chunk	ciris-persist@62.11.0	aa90d067ef3a7ee7097144b49b5f4a4990bd0f6f9f1f36fdcdeb2f41267d99a0
 5.3.3.11	CLM-delivery	CIRISPersist	src/store/sqlite.rs#put_delivery_receipt	ciris-persist@62.11.0	3cd1358aa3ef697d965c9bd42d68ecae9a45ed04fce52f02e9c28fb22d2deb1f
@@ -205,7 +202,7 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/federation/edition2/door.rs#admit_row	ciris-persist@62.11.0	e2d9946ed28d03116ed2cf0515429c14814559e4571ddeec4b37ca83e97ae3c8
 2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/federation/edition2/door.rs#require_statement_form	ciris-persist@62.11.0	b34305537779c912398120e5f502e1c822cbb5ec5270fae7b41c918057ae109e
 2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/federation/edition2/door.rs#refuse_edition_one	ciris-persist@62.11.0	4a0b8b96d042831e6d4dd9cc78862c5d9d585d3c59d25c6ee877080c4bcebd04
-2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/federation/edition2/door.rs#refuse_earlier_form	ciris-persist@62.11.0	664f52340225294dcc3ec81e455fc1b40a86d3cd82d4078fe55543bf8046c71b
+2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/federation/edition2/door.rs#refuse_earlier_form	ciris-persist@62.11.0	48fc91af7a8c9a274c9945dda9e785b1f613eb1d4e2fdb1a85999d127419c6f2
 2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/federation/edition2/door.rs#require_key_of_iss	ciris-persist@62.11.0	d81f391ae0643e35c62152737fb9c2976495ddb739cebcba822044f12fed1674
 2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/federation/edition2/payloads.rs#check	ciris-persist@62.11.0	af368112fb1808007632940010947c4e86c90ff9854e366def2cf91749f0efd2
 2.6.1	CLM-signed-object-cose-planned	CIRISPersist	src/federation/edition2/ingest.rs#check_composer_target	ciris-persist@62.11.0	c8aeb027efeb8e7506af8aeb557fd887efa3550f501bd252dd9cb1f1ea6e26fa

@@ -30,7 +30,7 @@ Each ported gate keeps its original Rust witness beside the AST rule, and `src/a
 | `i26-cached-content-master` | `blob_surface_gates.rs::i26_backends_resolve_the_content_master_through_the_cache` (cached ≥ 1) | calls of `resolve_persisted_content_master_cached`, sqlite + postgres | 1/1 |
 | `i26-uncached-content-master` | the same test (uncached == 0) | calls of `resolve_persisted_content_master`, sqlite + postgres | 0/0 |
 
-The AST rules count exactly where several Rust gates assert a minimum (`>=`), so they are the stricter of the two. The Rust gates' other legs stay in Rust: I448's field checks, `scores-read-log`'s per-site variant name and its log-before-gate order, and I110's vocabulary-literal checks.
+The AST rules count exactly where several Rust gates assert a minimum (`>=`), so they are the stricter of the two. The Rust gates' other legs stay in Rust: I448's field checks and I110's vocabulary-literal checks.
 
 Mutation results (12 + 3): for each rule, a commented-out copy of the call (line and block comment) placed in the counted scope left both counts unchanged and green. Deleting the call (renaming it on disk) made both `ast_gates.sh` and the parity test red. For I26, turning the cached call into the uncached one made both rules red. Three more mutants were also red: an expected entry removed, a glob in a rule's `files:`, and `CARGO_MANIFEST_DIR` pointed at another checkout (refused, exit 2).
 
@@ -67,18 +67,17 @@ The gates below still cut test code out of a file by text before they scan. Each
 
 Comment-only strippers (`observe/tests.rs::strip_comments`, `durability_invariants.rs::strip_comments`, `store/parity.rs::strip_file`, the line-prefix `//` skips in the I-number invariants) cut no test code; their gates are in the inventory below.
 
-## The earlier-form door gate (v62.0.0)
+## The earlier-form door gate (v62.0.0; shrunk at v63.0.0)
 
-`scripts/earlier_form_doors.py` holds slice F's property: **no write door admits an object of the earlier form** (CC 2.6.1.12). It is Python and needs no cargo; certify runs it as the fast gate `earlierform`, and ci.yml runs it in `lint`.
+`scripts/earlier_form_doors.py` holds slice F's property: **no write door takes a Signed*/JSON object unverified** (CC 2.6.1.12; the v62 switch, the refusal verdicts, the CP2 un-ignore, release-check and the capsule surface went with the doors at v63.0.0). It is Python and needs no cargo; certify runs it as the fast gate `earlierform`, and ci.yml runs it in `lint`.
 
 | piece | what it does |
 |---|---|
 | the inventory | Found, not listed. Every `FederationDirectory` method whose parameters name an object type (`Signed*`, the cosign, accord-evidence, genesis-bundle, wholeness and accord-payload types, a roster spec, `serde_json::Value`, or a `*json*` parameter). Every PyO3 fn that calls such a trait door, names a `Signed*` type, calls an earlier-form verifier, or is a write verb taking a `*json*` parameter. Every `DirectoryOp` variant whose fields name an object type. Every non-GET HTTP route. |
-| `scripts/earlier_form_doors.tsv` | One row per door: `refuses` with the call chain to `refuse_earlier_form(_row)`, `edition2` with the chain to the statement entry, `retired` (refuses everything with `EnvelopeKindRetired` and reads nothing), or `exempt` with the reason written out. A door with no row, and a row with no door, are both red. |
+| `scripts/earlier_form_doors.tsv` | One row per door: `edition2` with the chain to the statement entry, `composite` with the chain to the plane's composite verifier, `node_local`, `sealed`, or `exempt` with the reason written out (a retired stub kept for a named caller says which). A door with no row, and a row with no door, are both red. |
 | the chain check | Each hop must be called from the previous body. The hops below the dispatch layers (`src/engine.rs`, `src/ffi/`) must be called at the body's top level, not inside a branch, a closure or a short-circuit. The refusal itself must always be at the top level. A trait door is checked on sqlite and postgres alike: the override's body, or the default where a backend does not override. |
 | test code | Comments and literals are blanked first. An item under a test-only cfg is removed, and so is a whole file whose `mod` is declared under one. The cfg is *evaluated*: P is test-only when it cannot hold with `test` false, so `all(feature = .., test)` and `any(test)` are test code and `any(test, feature = ..)` is production. A cfg naming `test` that does not parse is red. |
-| the CP2 ignores | `#[ignore = "v62-CP2: needs EARLIER_FORM_DOORS_SHUT"]` parks a test that needs the doors shut. The switch is read from `edition2/door.rs` (production code). While it is `false` the marker is allowed. Once it is `true`, any marker left in `src/` or `tests/` is red. A marker spelled other than exactly (`v62-CP2…`) is red at any time. A marker in a comment is not an attribute. `earlier_form_doors.py unignore` deletes the markers, and refuses while the switch is off. |
-| `--self-test` | Fixture trees. Each negative names the red it must produce: a door with no row; the refusal removed, commented out, in a string, under an `if`, behind `&&`, or only in test code under four spellings; one backend skipping the hop; a stale row; an exemption without a reason; a host door through an exempt trait door; a retired arm that reads its object again. |
+| `--self-test` | Fixture trees. Each negative names the red it must produce: a door with no row; the rule removed, commented out, in a string, under an `if`, behind `&&`, or only in test code under four spellings; one backend skipping the hop; a stale row; an exemption without a reason; a host door through an exempt trait door. |
 
 ## The standing ratchet (v62.0.0, SD-fix2)
 
@@ -166,7 +165,7 @@ Classes:
 | store/sqlite_conn_model.rs | 4 conn-class tests; no_production_line_in_sqlite_rs_locks_a_connection_directly | I4 | sqlite.rs | connection discipline per fn | AST-STRUCT; last one AST-COUNT |
 | verify/canonical.rs | i295_one_serde_jcs_in_the_lock | I295 | Cargo.lock | one serde_jcs | TEXTUAL |
 | observe/tests.rs | i552_… | I552 | telemetry/catalog.json | JSON vs catalogue | not a gate (data) |
-| genesis/bundle.rs, genesis/mod.rs (3), mesh_config.rs, row_type_invariants.rs (I379), scores_read_audit.rs (#724), supersets.rs (SUPERSETS_JSON), tests/trace_crypto_cardinality_migration.rs (2) | — | — | JSON fixtures / migrations | read as data | not a gate |
+| genesis/bundle.rs, genesis/mod.rs (3), mesh_config.rs, row_type_invariants.rs (I379), supersets.rs (SUPERSETS_JSON, #724), tests/trace_crypto_cardinality_migration.rs (2) | — | — | JSON fixtures / migrations | read as data | not a gate |
 
 ## Remaining work
 

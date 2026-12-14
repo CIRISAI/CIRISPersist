@@ -69,7 +69,7 @@ use super::{Error, FederationDirectory};
 /// axis admission keys on), read straight off the stored
 /// `attestation_envelope`. Shared by the consent folds
 /// ([`resolve_consent_state`](super::FederationDirectory::resolve_consent_state)
-/// / [`resolve_scoped_consent`](super::FederationDirectory::resolve_scoped_consent)).
+/// / `resolve_scoped_consent`).
 pub fn envelope_dimension(a: &super::Attestation) -> Option<&str> {
     a.attestation_envelope
         .get("dimension")

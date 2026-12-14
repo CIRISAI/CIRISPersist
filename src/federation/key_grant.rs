@@ -76,7 +76,7 @@
 //!
 //! A row admitted through either typed attestation door (wire, sync) is
 //! projected into this node's grant tables by the backend hook
-//! [`FederationDirectory::project_key_grant_row`]. A content-axis row whose
+//! `FederationDirectory::project_key_grant_row`. A content-axis row whose
 //! bytes have not arrived is held in the pending index and projected by the
 //! adopt ([`project_pending_content_grants`]).
 //!

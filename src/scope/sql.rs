@@ -650,7 +650,7 @@ mod tests {
                 }
             }
             assert!(
-                doors >= 3,
+                doors >= 2,
                 "{file}: expected the attestation doors, found {doors}"
             );
         }

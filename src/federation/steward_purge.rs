@@ -1879,30 +1879,6 @@ pub fn person_subject_sql(fa: &str, prefix: &str) -> String {
     )
 }
 
-/// v61.0.5 (CIRISPersist#1225) — "the held attestation `fa` is served under
-/// the purge plane" as SQL: no `attestation` tombstone names it, or the
-/// tombstone is void for it (the accountability record, a person-subject
-/// row). The rule `list_attestations_since` spells inline, for the reads that
-/// serve what it serves. `prefix` as [`person_subject_sql`].
-///
-/// v62.0.0 (WD-fix1) — the person-subject void is lifted by an admitted
-/// withdrawal's descent ([`person_void_sql`]), as at the delete door.
-#[must_use]
-pub fn served_under_purge_sql(
-    fa: &str,
-    prefix: &str,
-    dialect: super::attestation_query::Dialect,
-) -> String {
-    format!(
-        "(NOT EXISTS (SELECT 1 FROM {prefix}purge_tombstones pt \
-                      WHERE pt.plane = 'attestation' \
-                        AND pt.record_ref = {fa}.attestation_id) \
-          OR {} OR {})",
-        super::migration::accountability_record_sql(&format!("{fa}.dimension")),
-        person_void_sql(fa, prefix, dialect)
-    )
-}
-
 /// v62.0.0 (WD-fix1; CC 2.4.1.1, CC 6.1.5 as ruled 11-21) — the purge
 /// `legal_basis` of a DESCENT: the tombstone an admitted rule 1–4
 /// `withdraws` / `recants` (the author's or a named subject's own act, by
@@ -1956,7 +1932,7 @@ pub fn withdrawal_descent_sql(
 /// v62.0.0 (WD-fix1) — the INTERIM person-subject void, as SQL: a person
 /// subject ([`person_subject_sql`]) AND no admitted withdrawal's descent
 /// ([`withdrawal_descent_sql`]). Every SQL site of the void asks THIS: the
-/// serve rule ([`served_under_purge_sql`]) and each backend's delete door.
+/// serve rule (`served_under_purge_sql`) and each backend's delete door.
 #[must_use]
 pub fn person_void_sql(
     fa: &str,

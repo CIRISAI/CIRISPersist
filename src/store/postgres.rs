@@ -574,117 +574,6 @@ impl super::backend_plan::BackendStore for PostgresBackend {
 /// Storage only: the decisions are `federation::read_plan`'s.
 #[async_trait::async_trait]
 impl crate::federation::read_plan::ReadPlanStore for PostgresBackend {
-    async fn read_scores_page(
-        &self,
-        filter: &crate::read::AttestationFilter,
-        scope: &crate::scope::CallerScope,
-        cursor: Option<&crate::read::AttestationCursor>,
-        limit: i64,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        // v61 (the canonical's read storm) — the one builder the plan
-        // witness EXPLAINs.
-        let (sql, params) = pg_list_scores_sql(filter, cursor, limit, scope);
-        Ok(self
-            .query_attestations("list_scores", &sql, &params)
-            .await?
-            .0)
-    }
-
-    async fn read_score_candidates(
-        &self,
-        filter: &crate::read::AttestationFilter,
-        scope: &crate::scope::CallerScope,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        let (mut where_parts, mut params) = pg_scores_shared_predicates(filter, scope);
-        where_parts.push("fa.attestation_type = 'scores'".to_string());
-        params.push(Box::new(crate::federation::scores::RESOLVE_CANDIDATE_CAP));
-        let sql = format!(
-            "SELECT DISTINCT {PG_SCORES_FA_COLS} \
-             FROM cirislens.attestation_subjects s \
-             JOIN cirislens.federation_attestations fa ON fa.attestation_id = s.attestation_id \
-             WHERE {} \
-             ORDER BY asserted_at DESC, attestation_id DESC \
-             LIMIT ${}",
-            where_parts.join(" AND "),
-            params.len()
-        );
-        Ok(self
-            .query_attestations("resolve_scores", &sql, &params)
-            .await?
-            .0)
-    }
-
-    async fn read_score_composers(
-        &self,
-        attesters: &[String],
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        let sql = format!(
-            "SELECT {PG_SCORES_FA_COLS} FROM cirislens.federation_attestations fa \
-             WHERE fa.attestation_type IN ('supersedes','withdraws','recants') \
-               AND fa.attesting_key_id = ANY($1)"
-        );
-        let params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> =
-            vec![Box::new(attesters.to_vec())];
-        Ok(self
-            .query_attestations("resolve_scores composers", &sql, &params)
-            .await?
-            .0)
-    }
-
-    async fn read_attestation_log_page(
-        &self,
-        subject_key_id: Option<&str>,
-        cursor: Option<&crate::read::AttestationCursor>,
-        limit: i64,
-    ) -> Result<crate::federation::attestation_query::QueryRows, crate::federation::Error> {
-        // #455 — NO caller gate, NO lifecycle folding, federation tier only.
-        let mut params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> = Vec::new();
-        let mut where_parts: Vec<String> = vec!["fa.tier = 'federation'".to_string()];
-        // v53.0.0 (#975) — the replicable set excludes an unregistered type
-        // under enforcement.
-        where_parts.extend(crate::federation::row_type::serve_filter_sql(
-            "fa.attestation_type",
-            crate::federation::row_type::SqlDialect::Postgres,
-        ));
-        let (from, distinct) = if let Some(subj) = subject_key_id {
-            params.push(Box::new(subj.to_string()));
-            where_parts.push(format!("s.subject_key_id = ${}", params.len()));
-            (
-                "cirislens.attestation_subjects s \
-                 JOIN cirislens.federation_attestations fa ON fa.attestation_id = s.attestation_id",
-                "DISTINCT ",
-            )
-        } else {
-            ("cirislens.federation_attestations fa", "")
-        };
-        if let Some(c) = cursor {
-            params.push(Box::new(c.last_asserted_at));
-            let p_at = params.len();
-            params.push(Box::new(c.last_attestation_id.clone()));
-            let p_id = params.len();
-            where_parts.push(format!(
-                "(fa.asserted_at, fa.attestation_id::text) < (${p_at}, ${p_id})"
-            ));
-        }
-        params.push(Box::new(limit));
-        let sql = format!(
-            "SELECT {distinct}{PG_SCORES_FA_COLS} FROM {from} \
-             WHERE {} \
-             ORDER BY asserted_at DESC, attestation_id DESC \
-             LIMIT ${}",
-            where_parts.join(" AND "),
-            params.len()
-        );
-        let (rows, bytes) = self
-            .query_attestations("list_attestation_log", &sql, &params)
-            .await?;
-        Ok(crate::federation::attestation_query::QueryRows {
-            rows,
-            bytes,
-            backend: crate::observe::StoreBackend::Postgres,
-        })
-    }
-
     async fn read_key_registration_history(
         &self,
         key_id: &str,
@@ -8900,26 +8789,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         Ok(owner)
     }
 
-    async fn attestation_upsert_local(
-        &self,
-        _input: crate::federation::types::LocalAttestationInput,
-    ) -> Result<String, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "attestation_upsert_local",
-        })
-    }
-
-    async fn attestation_insert_local(
-        &self,
-        _input: crate::federation::types::LocalAttestationInput,
-    ) -> Result<String, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "attestation_insert_local",
-        })
-    }
-
     async fn list_attestations_referencing(
         &self,
         target_attestation_id: &str,
@@ -9744,16 +9613,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     // ── CEG 0.7 identity_occurrence + family (v3.12.0, #153) ───────
 
-    async fn put_identity_occurrence(
-        &self,
-        _occurrence: crate::federation::SignedIdentityOccurrence,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_identity_occurrence",
-        })
-    }
-
     // v62.0.0 (WD-fix9) — the retired trusted-local write survives as a
     // TEST seam only; `put_identity_occurrence_local` refuses (trait default).
     #[cfg(test)]
@@ -9972,26 +9831,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         row_opt.map(pg_row_to_identity_occurrence).transpose()
     }
 
-    async fn put_family(
-        &self,
-        _family: crate::federation::SignedFamily,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family",
-        })
-    }
-
-    async fn put_family_local(
-        &self,
-        _row: crate::federation::types::Family,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family_local",
-        })
-    }
-
     // #249 Cut G2 — supersede + versioning (CIRISServer #249 §3/§8).
 
     // v62.0.0 (wave T1; CC 2.7.8) — a merge's tips leave the tip store.
@@ -10049,17 +9888,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
                 crate::federation::Error::Backend(format!("list_families_for_member: {e}"))
             })?;
         rows.into_iter().map(pg_row_to_family).collect()
-    }
-
-    async fn put_community(
-        &self,
-        _community: crate::federation::SignedCommunity,
-    ) -> Result<(), crate::federation::Error> {
-        // v62.0.4 — retired like its siblings: it answered Ok and stored
-        // nothing. A community arrives as an edition-2 statement.
-        Err(crate::federation::Error::Unsupported {
-            method: "put_community",
-        })
     }
 
     async fn list_lineage_head_cosigns_for(
@@ -10787,26 +10615,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .map_err(|e| crate::federation::Error::Backend(format!("group pointer: {e}")))?
             .and_then(|r| r.try_get::<_, Option<String>>(0).ok().flatten());
         Ok(Some((object, id)))
-    }
-
-    async fn put_family_membership_revocation(
-        &self,
-        _revocation: crate::federation::SignedFamilyMembershipRevocation,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family_membership_revocation",
-        })
-    }
-
-    async fn put_family_membership_widening(
-        &self,
-        _widening: crate::federation::SignedFamilyMembershipWidening,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family_membership_widening",
-        })
     }
 
     async fn list_identity_occurrence_revocations_for(
@@ -12236,38 +12044,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
                     bytes,
                 )
             })
-    }
-
-    /// v39.0.0 — the tier crossing. Everything that decides lives in
-    /// `crossing::plan_enter_mesh` (read that module's doc); this method
-    /// executes the plan in ONE statement guarded by `tier = 'local'`, re-stamps
-    /// the plane position (v36.0.0 #668: the crossing IS this plane's admission
-    /// into the federation stream, so `admitted_at` is the cursor key), refreshes
-    /// the `attestation_subjects` projection (V106) and re-indexes the row under
-    /// its stored bytes (#507b/#646). Nothing in the signed bytes changes.
-    async fn enter_mesh(
-        &self,
-        _attestation_id: &str,
-        _ci: &crate::federation::ContextualIntegrity,
-        _custody: &crate::federation::TierPromotionCustody,
-    ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "enter_mesh",
-        })
-    }
-
-    async fn list_scores(
-        &self,
-        _caller_occurrence_key_id: &str,
-        _filter: crate::read::AttestationFilter,
-        _cursor: Option<crate::read::AttestationCursor>,
-        _limit: i64,
-    ) -> Result<crate::read::ScoresPage, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "list_scores",
-        })
     }
 
     async fn record_announced_peer(
@@ -18764,113 +18540,6 @@ fn pg_selection_axes(
     pg_cohort_axes(filter, alias, where_parts, params);
 }
 
-fn pg_scores_shared_predicates(
-    filter: &crate::read::AttestationFilter,
-    scope: &crate::scope::CallerScope,
-) -> (
-    Vec<String>,
-    Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>>,
-) {
-    let mut where_parts: Vec<String> = Vec::new();
-    let mut params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> = Vec::new();
-    pg_cohort_axes(filter, "fa.", &mut where_parts, &mut params);
-    if let Some(subj) = &filter.subject_key_id {
-        params.push(Box::new(subj.clone()));
-        where_parts.push(format!("s.subject_key_id = ${}", params.len()));
-    }
-    if let Some(dx) = &filter.dimension_exact {
-        params.push(Box::new(dx.clone()));
-        where_parts.push(format!("s.dimension = ${}", params.len()));
-    }
-    if !filter.dimension_prefixes.is_empty() {
-        let mut ors: Vec<String> = Vec::new();
-        for p in &filter.dimension_prefixes {
-            let esc = p
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_");
-            params.push(Box::new(format!("{esc}%")));
-            ors.push(format!("s.dimension LIKE ${}", params.len()));
-        }
-        where_parts.push(format!("({})", ors.join(" OR ")));
-    }
-    if let Some(t) = &filter.attestation_type {
-        params.push(Box::new(t.clone()));
-        where_parts.push(format!("fa.attestation_type = ${}", params.len()));
-    }
-    // v30.9.0 (CIRISPersist#627) — singular ∪ set, pushed down as `= ANY`, never looped.
-    {
-        let keys = crate::ceg::list::federation::merge_key_predicate(
-            filter.attesting_key_id.as_ref(),
-            &filter.attesting_key_ids,
-        );
-        if !keys.is_empty() {
-            params.push(Box::new(keys));
-            where_parts.push(format!("fa.attesting_key_id = ANY(${})", params.len()));
-        }
-    }
-    // v30.9.0 (CIRISPersist#627) — singular ∪ set, pushed down as `= ANY`, never looped.
-    {
-        let keys = crate::ceg::list::federation::merge_key_predicate(
-            filter.attested_key_id.as_ref(),
-            &filter.attested_key_ids,
-        );
-        if !keys.is_empty() {
-            params.push(Box::new(keys));
-            where_parts.push(format!("fa.attested_key_id = ANY(${})", params.len()));
-        }
-    }
-    if let Some(pqc) = filter.pqc_completed {
-        where_parts.push(if pqc {
-            "fa.pqc_completed_at IS NOT NULL".to_owned()
-        } else {
-            "fa.pqc_completed_at IS NULL".to_owned()
-        });
-    }
-    if let Some(floor) = filter.confidence_floor {
-        params.push(Box::new(floor));
-        where_parts.push(format!(
-            "(fa.weight IS NOT NULL AND fa.weight::float8 >= ${})",
-            params.len()
-        ));
-    }
-    if let Some(va) = filter.valid_at {
-        params.push(Box::new(va));
-        let p = params.len();
-        where_parts.push(format!(
-            "(fa.asserted_at <= ${p} AND (fa.expires_at IS NULL OR fa.expires_at > ${p}))"
-        ));
-    }
-    // v30.0.0 (#596) — the three axes from the SHARED emitter.
-    pg_selection_axes(filter, "fa.", true, &mut where_parts, &mut params);
-    // §4.3 scope gate on fa.cohort_scope / fa.attested_key_id.
-    {
-        let (frag, sparams) = crate::store::scope_bind::scope_predicate_pg_with_dimension(
-            scope,
-            "fa.cohort_scope",
-            "fa.attested_key_id",
-            Some("fa.cohort_target"),
-            Some("fa.dimension"),
-            params.len(),
-        );
-        where_parts.push(frag);
-        params.extend(sparams);
-    }
-    // V4.4 §3 (PR #889 review) — a LOCAL-tier row is visible to its
-    // producing occurrence alone; the collective never reaches it.
-    {
-        let (frag, sparams) = crate::store::scope_bind::local_tier_predicate_pg(
-            scope,
-            "fa.tier",
-            "fa.attesting_key_id",
-            params.len(),
-        );
-        where_parts.push(frag);
-        params.extend(sparams);
-    }
-    (where_parts, params)
-}
-
 /// v17.4.0 (V106) — maintain the `cirislens.attestation_subjects` projection
 /// for `row` on the given client/transaction. Expands `subject_key_ids[]` into
 /// one projection row per element at `tier`; upsert on the (subject,
@@ -19061,108 +18730,6 @@ pub(crate) fn pg_composers_referencing_any_sql(attested: bool, attesting: bool) 
            AND (attestation_envelope::jsonb->>'references_attestation_id') = ANY($1){axes} \
          ORDER BY asserted_at DESC"
     )
-}
-
-/// v61.0.5 (CIRISPersist#1225) — the subject read's one statement, the
-/// postgres twin of `sqlite_naming_page_sql`: V106's `attestation_subjects_seek`
-/// `(subject_key_id, dimension, asserted_at DESC, attestation_id)` pins its two
-/// equality columns, and the row-value cursor runs on the projection's own
-/// `(asserted_at, attestation_id)`, both of the projection's own type (the id
-/// is `text` here since a later migration), so the seek serves it. The serve rule is `list_attestations_since`'s.
-pub(crate) fn pg_naming_page_sql(
-    subject_key_id: &str,
-    dimension: &str,
-    cursor: Option<&crate::read::AttestationCursor>,
-    fetch: i64,
-    rooted: bool,
-) -> (
-    String,
-    Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>>,
-) {
-    let mut params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> = vec![
-        Box::new(subject_key_id.to_owned()),
-        Box::new(dimension.to_owned()),
-    ];
-    let mut parts: Vec<String> = vec![
-        "s.subject_key_id = $1".to_owned(),
-        "s.dimension = $2".to_owned(),
-    ];
-    // v61.1.0 (review D3) — the one serve rule.
-    parts.extend(crate::federation::read_plan::serve_rule_parts(
-        crate::federation::attestation_query::Dialect::Postgres,
-        "fa",
-        "cirislens.",
-        rooted,
-    ));
-    if let Some(c) = cursor {
-        params.push(Box::new(c.last_asserted_at));
-        let p_at = params.len();
-        params.push(Box::new(c.last_attestation_id.clone()));
-        let p_id = params.len();
-        parts.push(format!(
-            "(s.asserted_at, s.attestation_id) < (${p_at}, ${p_id})"
-        ));
-    }
-    params.push(Box::new(fetch));
-    let sql = format!(
-        "SELECT {PG_SCORES_FA_COLS} FROM cirislens.attestation_subjects s \
-         JOIN cirislens.federation_attestations fa ON fa.attestation_id = s.attestation_id \
-         WHERE {} \
-         ORDER BY s.asserted_at DESC, s.attestation_id DESC LIMIT ${}",
-        parts.join(" AND "),
-        params.len()
-    );
-    (sql, params)
-}
-
-/// v61 — `list_scores`' statement and params: the read-plan executor's
-/// `read_scores_page` issues exactly this, and the postgres storm witness
-/// EXPLAINs it. Storage only: the limit and cursor-version refusals are
-/// `federation::read_plan`'s, ahead of this.
-pub(crate) fn pg_list_scores_sql(
-    filter: &crate::read::AttestationFilter,
-    cursor: Option<&crate::read::AttestationCursor>,
-    limit: i64,
-    scope: &crate::scope::CallerScope,
-) -> (
-    String,
-    Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>>,
-) {
-    let (mut where_parts, mut params) = pg_scores_shared_predicates(filter, scope);
-    // lifecycle: exclude rows retracted by a still-hiding composer (the
-    // one predicate, CIRISPersist#720).
-    if let Some((sql, types)) = crate::federation::attestation_query::lifecycle_predicate(
-        filter.lifecycle,
-        crate::federation::attestation_query::Dialect::Postgres,
-        "fa",
-        params.len() + 1,
-    ) {
-        for t in types {
-            params.push(Box::new(t));
-        }
-        where_parts.push(sql);
-    }
-    if let Some(c) = cursor {
-        params.push(Box::new(c.last_asserted_at));
-        let p_at = params.len();
-        params.push(Box::new(c.last_attestation_id.clone()));
-        let p_id = params.len();
-        where_parts.push(format!(
-            "(fa.asserted_at, fa.attestation_id::text) < (${p_at}, ${p_id})"
-        ));
-    }
-    params.push(Box::new(limit));
-    let sql = format!(
-        "SELECT DISTINCT {PG_SCORES_FA_COLS} \
-         FROM cirislens.attestation_subjects s \
-         JOIN cirislens.federation_attestations fa ON fa.attestation_id = s.attestation_id \
-         WHERE {} \
-         ORDER BY asserted_at DESC, attestation_id DESC \
-         LIMIT ${}",
-        where_parts.join(" AND "),
-        params.len()
-    );
-    (sql, params)
 }
 
 /// v61 — `list_attestations`' statement and params, built once so the

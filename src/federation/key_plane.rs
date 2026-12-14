@@ -204,7 +204,7 @@ pub(crate) fn check_key_plane_holdings_family(family: &str) -> Result<&'static s
 /// rows whose dimension is `family`, ordered by hash, after `after`, at most
 /// `limit`. The hashes are the index's own, so they equal what this node
 /// advertises (the #780 invariant), and the page is the family's slice of
-/// [`FederationDirectory::list_wire_hashes_since`](super::FederationDirectory::list_wire_hashes_since)`("Attestation", ..)`.
+/// `FederationDirectory::list_wire_hashes_since``("Attestation", ..)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KeyPlaneHoldingsRead {
     /// One of [`HOLDINGS_FAMILIES`].

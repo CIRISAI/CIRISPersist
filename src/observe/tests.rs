@@ -168,16 +168,6 @@ fn i551_strip_comments_strips_both_shapes() {
 const SHARED_FOLD_DOORS: &[(&str, &str)] = &[
     ("ListLiveConsentGrantsBy", "federation/consent_admit.rs"),
     ("ListLiveConsentGrantsFor", "federation/consent_admit.rs"),
-    // v61 (CIRISPersist#934, S4a) — the owner-scope log's serve consult.
-    ("ListAttestationLog", "federation/read_plan.rs"),
-    // v61.0.5 (CIRISPersist#1225) — the subject read's page cut.
-    (
-        "ListAttestationsNamingByDimension",
-        "federation/read_plan.rs",
-    ),
-    // v61.1.0 (CIRISPersist#1190, #1163) — the narrowed serve reads' page cut.
-    ("ListAttestationsSinceByPrefixes", "federation/read_plan.rs"),
-    ("ListOwnerBindingsSince", "federation/read_plan.rs"),
 ];
 
 /// Each backend file feeds the counters under its own backend label only.

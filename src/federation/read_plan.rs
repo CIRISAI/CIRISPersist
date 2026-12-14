@@ -62,39 +62,6 @@ pub(crate) struct StoredKeyRegistrationHistory {
 /// read, its rows in the read's order.
 #[async_trait::async_trait]
 pub(crate) trait ReadPlanStore: FederationDirectory + Sized {
-    /// One `list_scores` page: the scores-plane rows `filter` and `scope`
-    /// pin, minus the `filter.lifecycle` hidden ones, after `cursor`, newest
-    /// first, at most `limit`.
-    async fn read_scores_page(
-        &self,
-        filter: &AttestationFilter,
-        scope: &CallerScope,
-        cursor: Option<&AttestationCursor>,
-        limit: i64,
-    ) -> Result<Vec<Attestation>, Error>;
-
-    /// The `scores` rows `filter` and `scope` pin, newest first, at most
-    /// [`super::scores::RESOLVE_CANDIDATE_CAP`] (#456).
-    async fn read_score_candidates(
-        &self,
-        filter: &AttestationFilter,
-        scope: &CallerScope,
-    ) -> Result<Vec<Attestation>, Error>;
-
-    /// Every `supersedes` / `withdraws` / `recants` row by one of
-    /// `attesters` (non-empty), whatever its subject or scope.
-    async fn read_score_composers(&self, attesters: &[String]) -> Result<Vec<Attestation>, Error>;
-
-    /// One owner-scope log page (#455): federation-tier rows of a
-    /// registered type, `subject_key_id`'s when given, after `cursor`,
-    /// newest first, at most `limit`. Byte-faithful, unfiltered.
-    async fn read_attestation_log_page(
-        &self,
-        subject_key_id: Option<&str>,
-        cursor: Option<&AttestationCursor>,
-        limit: i64,
-    ) -> Result<QueryRows, Error>;
-
     /// The key's registration history rows, oldest first.
     async fn read_key_registration_history(
         &self,
@@ -106,90 +73,6 @@ pub(crate) trait ReadPlanStore: FederationDirectory + Sized {
         &self,
         original_sha256: [u8; 32],
     ) -> Result<Vec<super::renditions::Rendition>, Error>;
-}
-
-/// v61.1.0 (#1190, #1163 review D3) — **THE serve rule**, as the predicates
-/// over the held row `alias` (tables under the schema `prefix`): the
-/// federation tier (E5: a local-tier row never reaches the serve surface),
-/// the row-type serve filter (v53.0.0 #975, CC 2.4: under enforcement an
-/// unregistered type is neither served nor replicated) and the purge plane
-/// (v54.1.0 #1046: a tombstoned row is not served unless the tombstone is
-/// void for it). `list_attestations_since` on both backends, the #1225
-/// subject read and [`serve_stream_statement`] AND these in; none spells its
-/// own. The row-type filter reads the enforcement in force on the calling
-/// task, so build on the task, before a closure moves to a pool.
-///
-/// v62.0.0 (RL-fix2b; CC 5.3.4, lead ruling (A)) — `rooted` is THIS node's
-/// standing ([`edition2::serve::this_node_is_rooted`](super::edition2::serve),
-/// asked ONCE per call by the caller): `false` adds the serve wait
-/// ([`served_while_unrooted_sql`]), so a federation-tier row a node that is
-/// not rooted must not serve is excluded in the SQL, before the page is cut,
-/// and paging neither stalls nor truncates.
-#[must_use]
-pub(crate) fn serve_rule_parts(
-    dialect: Dialect,
-    alias: &str,
-    prefix: &str,
-    rooted: bool,
-) -> Vec<String> {
-    let mut parts = vec![format!(
-        "{alias}.tier = '{}'",
-        super::types::attestation_tier::FEDERATION
-    )];
-    parts.extend(super::row_type::serve_filter_sql(
-        &format!("{alias}.attestation_type"),
-        dialect.row_type(),
-    ));
-    parts.push(super::steward_purge::served_under_purge_sql(
-        alias, prefix, dialect,
-    ));
-    if !rooted {
-        parts.push(served_while_unrooted_sql(dialect, alias));
-    }
-    parts
-}
-
-/// v62.0.0 (RL-fix2b) — **the SQL form of the serve wait**: the rows a node
-/// that is not rooted still serves. A row at no commons scope, an owner
-/// binding ([`owner_binding_marker_sql`]), or a bootstrap kind by its
-/// dimension (`edition2::serve::BOOTSTRAP_DIMENSION_PREFIXES`). The same
-/// decision as `edition2::serve::row_waits_unrooted`, negated.
-pub(crate) fn served_while_unrooted_sql(dialect: Dialect, alias: &str) -> String {
-    let commons = super::types::cohort_scope::commons()
-        .iter()
-        .map(|s| format!("'{s}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let bootstrap = super::edition2::serve::BOOTSTRAP_DIMENSION_PREFIXES
-        .iter()
-        .map(|p| format!("{alias}.dimension LIKE '{p}%'"))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    format!(
-        "({alias}.cohort_scope NOT IN ({commons}) OR {owner} OR {bootstrap})",
-        owner = owner_binding_marker_sql(dialect, alias)
-    )
-}
-
-/// `t` is an owner-binding row by its envelope, as
-/// `admission::is_owner_binding_envelope` reads it: the ownership dimension,
-/// or the CC 2.4.1.2 `delegation_purpose` marker. I1674 holds the two equal
-/// over a set of envelopes on both backends.
-pub(crate) fn owner_binding_marker_sql(dialect: Dialect, t: &str) -> String {
-    use super::types::owner_binding;
-    let purpose = match dialect {
-        Dialect::Sqlite => {
-            format!("json_extract({t}.attestation_envelope, '$.delegation_purpose')")
-        }
-        Dialect::Postgres => {
-            format!("(({t}.attestation_envelope)::jsonb ->> 'delegation_purpose')")
-        }
-    };
-    format!(
-        "({t}.dimension = '{}' OR {purpose} = '{}')",
-        owner_binding::DIMENSION,
-        owner_binding::PURPOSE
-    )
 }
 
 /// The read: every backend's `list_key_registration_history`. A stored

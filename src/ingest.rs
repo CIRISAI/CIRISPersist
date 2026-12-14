@@ -66,17 +66,6 @@ pub struct BatchSummary {
     /// Count of `trace_events` rows that landed (excluding ON
     /// CONFLICT skips).
     pub trace_events_inserted: usize,
-    /// v18.0.0 (#473) — envelope-native trace attestations minted this
-    /// batch (one local-tier `scores` attestation per verified trace; a
-    /// replayed trace re-derives the same deterministic id and counts here
-    /// as minted-idempotent).
-    pub trace_attestations_minted: usize,
-    /// v18.0.0 (#473) — traces whose attestation mint was SKIPPED (warn
-    /// logged): typically the attesting key is not in this node's directory
-    /// (relay `TrustPreVerified` ingest of a not-yet-federated producer).
-    /// The projection rows still land; the mint self-heals on replay once
-    /// the key federates.
-    pub trace_attestations_skipped: usize,
     /// Count of `trace_events` ON CONFLICT skips.
     pub trace_events_conflicted: usize,
     /// Count of `trace_llm_calls` rows that landed.
@@ -670,9 +659,6 @@ where
         //    Envelope columns get attached to each row by index.
         let mut events_to_insert = Vec::new();
         let mut llm_calls_to_insert = Vec::new();
-        // v18.0.0 (#473) — one envelope-native attestation mint per trace.
-        let mut trace_attestation_inputs: Vec<crate::federation::types::LocalAttestationInput> =
-            Vec::new();
         let mut env_idx = 0usize;
         // v4.0 (FSD §4.6) — write-path cohort_scope gate: resolved
         // writer admission, keyed on the signer (`scrub_key_id`). Built
@@ -681,7 +667,7 @@ where
         // signs every component of a batch in this pipeline, so the cache
         // is hit for every row after the first family/community one.
         let mut writer_admission_cache: Option<(String, crate::scope::CallerAdmission)> = None;
-        for (i, event) in env.events.iter().enumerate() {
+        for event in env.events.iter() {
             match event {
                 BatchEvent::CompleteTrace { trace, .. } => {
                     // v62.0.1 — a trace that arrived as its row projects its
@@ -857,98 +843,12 @@ where
 
                         env_idx += 1;
                     }
-                    // v18.0.0 (#473) — ENVELOPE-NATIVE: collect the trace's
-                    // attestation mint (its canonical CEG home).
-                    //
-                    // v33.0.0 (#705) — minted from the SCRUBBED copy, while the
-                    // rows above come from the original. This is the whole fix:
-                    // the attestation is what crosses to federation, so it
-                    // carries redacted content; `trace_events` is this node's
-                    // own record and keeps full fidelity.
-                    //
-                    // Indexed rather than zipped because the scrubber's
-                    // preservation gate guarantees `events[]` count and order
-                    // are unchanged — a scrubber altering either is refused
-                    // before this point, so index `i` is the same trace in both.
-                    let scrubbed_trace = match scrubbed_env.events.get(i) {
-                        Some(BatchEvent::CompleteTrace { trace: t, .. }) => t,
-                        _ => {
-                            return Err(IngestError::PipelineInvariant {
-                                kind: "scrub_envelope_shape_drift",
-                                detail: format!(
-                                    "scrubbed copy lost the CompleteTrace at index {i}; the \
-                                     preservation gate should have refused this scrubber"
-                                ),
-                            })
-                        }
-                    };
-                    // v62.0.0 (wave P7) — a trace that arrived with its
-                    // `trace:complete:v1` row has that row as its home
-                    // (admitted in step 2); nothing is minted for it.
-                    if !matches!(statement_signers.get(i), Some(Some(_))) {
-                        trace_attestation_inputs
-                            .push(self.build_trace_attestation_input(scrubbed_trace)?);
-                    }
                     events_to_insert.extend(d.events);
                     llm_calls_to_insert.extend(d.llm_calls);
                 }
             }
         }
         debug_assert_eq!(env_idx, envelopes.len(), "envelope index drift");
-
-        // 4.9 (v18.0.0, #473) — mint the ENVELOPE-NATIVE trace attestations
-        //    FIRST: the attestation is the trace's canonical home; the
-        //    trace_events rows below are its projection. Deterministic ids +
-        //    the funnels' conflict-ignore make replays idempotent. A mint
-        //    failure (typically: attesting key not in this directory on a
-        //    relay ingest) SKIPS with a warning — the projection still
-        //    lands, and the mint self-heals on replay once the key exists.
-        let mut trace_attestations_minted = 0usize;
-        let mut trace_attestations_skipped = 0usize;
-        for input in trace_attestation_inputs {
-            let tid = input
-                .attestation_envelope
-                .extra
-                .get("trace_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("?")
-                .to_owned();
-            match self.backend.attestation_insert_local(input).await {
-                Ok(_) => trace_attestations_minted += 1,
-                Err(e) => {
-                    // v31.0.0 (CIRISPersist#598) — LOG THE ERROR, NOT JUST ITS
-                    // KIND. This warn used to carry `reason = e.kind()` alone,
-                    // which for every admission refusal is the single token
-                    // `federation_invalid_argument` — the gate's own sentence,
-                    // the one that names the column and the issue, was
-                    // discarded here.
-                    //
-                    // That mattered: when #598 made the local door refuse
-                    // every durable mint, this skip-and-warn turned the entire
-                    // trace-attestation plane dark — `minted` went 1 → 0 on
-                    // every node — and the only operator-visible trace of it
-                    // was a kind token shared with a dozen unrelated causes.
-                    // The mint is the OWNER-DOCTRINE chokepoint (the
-                    // attestation IS the trace's canonical home; `trace_events`
-                    // is its projection), so a silent total failure here is the
-                    // most expensive thing this pipeline can do quietly.
-                    //
-                    // The skip POSTURE is unchanged and still right — the #473
-                    // reason (producer key not yet federated on a relay ingest)
-                    // is genuinely transient and self-heals on replay. What
-                    // changes is that a NON-transient refusal, which will never
-                    // self-heal, now says what it was.
-                    tracing::warn!(
-                        write_path = "trace_ingest",
-                        trace_id = %tid,
-                        reason = %e.kind(),
-                        error = %e,
-                        "ciris-persist: trace attestation mint skipped (#473)"
-                    );
-                    trace_attestations_skipped += 1;
-                }
-            }
-        }
 
         // 5. Insert. Postgres ON CONFLICT DO NOTHING handles
         //    idempotency at the dedup index (FSD §3.4 #4).
@@ -967,8 +867,6 @@ where
         Ok(BatchSummary {
             envelopes_processed: env.events.len(),
             trace_events_inserted: event_report.inserted,
-            trace_attestations_minted,
-            trace_attestations_skipped,
             trace_events_conflicted: event_report.conflicted,
             trace_llm_calls_inserted: llm_inserted,
             scrubbed_fields,
@@ -1078,125 +976,6 @@ where
             }
         }
         Ok(hashes)
-    }
-
-    /// v18.0.0 (CIRISPersist#473) — build the ENVELOPE-NATIVE attestation
-    /// mint for one verified, post-scrub trace.
-    ///
-    /// The trace's canonical CEG home is a local-tier `scores` attestation:
-    /// `attesting_key_id` = the trace's verified producer key
-    /// (`signature_key_id`), `subject_key_ids` = [attester] (self-subject —
-    /// a subjectless row is invisible to every V106 seek, the #461 lesson),
-    /// `cohort_scope` = `self` (consent promotes `self → community` via
-    /// `attestation_promote`; replication is pure CEG state). The
-    /// `attestation_id` is DETERMINISTIC (sha256 of the trace_id, folded to
-    /// a UUID) so a replayed batch re-mints the same id and the funnels'
-    /// conflict-ignore deduplicates.
-    ///
-    /// Size discipline (CC#38 / `MAX_ATTESTATION_ENVELOPE_BYTES`): an
-    /// envelope whose canonical bytes fit rides WHOLE (the scrubbed trace
-    /// inline); an oversize trace gets a MANIFEST envelope (content hash +
-    /// byte length + component count) — the payload stays queryable in the
-    /// `trace_events` projection, and degradable-plane (fountain) retrieval
-    /// is the tracked follow-up.
-    ///
-    /// # The stamp is not in these bytes (v31.0.0, CIRISPersist#653)
-    ///
-    /// This branch used to end "either way the attestation admits", and
-    /// CIRISPersist#643/#598 made that promise conditional at the margin. The
-    /// bytes measured here are the PRODUCER's envelope; the bytes actually
-    /// stored are that envelope plus persist's own stamp — the
-    /// [`RowMirror`](crate::federation::envelope::RowMirror) and the bound
-    /// instants, written at the local write door because that is the last
-    /// moment an unsigned local row's bytes are persist's to write. So a trace
-    /// whose canonical form lands in the ~250 bytes below the cap takes the
-    /// INLINE branch here and exceeds the cap once stamped.
-    ///
-    /// That is NOT resolved by reserving headroom here. Modelling the door's
-    /// stamp in the producer would be a second spelling of that projection, and
-    /// a second spelling that drifts is how a producer starts certifying rows
-    /// no host can write — the class this whole substrate keeps single-sourcing
-    /// away. It is resolved at the door, which now sizes the row as it will be
-    /// STORED
-    /// ([`check_envelope_size_admission`](crate::federation::admission::check_envelope_size_admission)
-    /// runs again after the stamp at all three local write funnels).
-    ///
-    /// The consequence for THIS function is worth stating plainly, because it
-    /// is a behaviour change and not merely a repaired invariant: such a trace
-    /// is now REFUSED at the local door — loudly, naming the bytes and the cap
-    /// — instead of being stored and refused later by every peer. It does not
-    /// fall back to the MANIFEST form, because this function has already
-    /// chosen the shape by the time the door sees it. Losing the mint visibly
-    /// at the right door beats storing a row this node can never replicate;
-    /// making the fallback itself margin-aware needs the producer to know the
-    /// stamp's size, which is the coupling rejected above.
-    fn build_trace_attestation_input(
-        &self,
-        trace: &crate::schema::CompleteTrace,
-    ) -> Result<crate::federation::types::LocalAttestationInput, IngestError> {
-        use crate::federation::admission::MAX_ATTESTATION_ENVELOPE_BYTES;
-
-        let attestation_id = trace_attestation_id(&trace.trace_id);
-
-        let attesting = trace.signature_key_id.clone();
-        let trace_value = serde_json::to_value(trace)
-            .map_err(|e| IngestError::Sign(format!("trace attestation serialize: {e}")))?;
-        let mut envelope = serde_json::json!({
-            "dimension": TRACE_ATTESTATION_DIMENSION,
-            "trace_id": trace.trace_id,
-            "agent_id_hash": trace.agent_id_hash,
-            "trace": trace_value,
-        });
-
-        let canonical = self
-            .canonicalizer
-            .canonicalize_value(&envelope)
-            .map_err(IngestError::Verify)?;
-        if canonical.len() > MAX_ATTESTATION_ENVELOPE_BYTES {
-            let mut mh = Sha256::new();
-            mh.update(&canonical);
-            let mut manifest = serde_json::json!({
-                "schema": "trace_manifest:v1",
-                "content_hash": format!("sha256:{}", hex::encode(mh.finalize())),
-                "byte_len": canonical.len(),
-                "component_count": trace.components.len(),
-            });
-            // v54.1.0 (Codex on PR #1057) — the manifest carries the trace's
-            // signed `run_kind` (CC 3.1.5), so the federation-tier mock gate
-            // reads it from either shape: without it an oversize local mock
-            // trace promoted as a manifest crossed the tier unrefused. Absent
-            // when the trace carries none (a pre-CIRISAgent#1249 trace), as in
-            // the inline form; a manifest without it is the legacy shape.
-            // v56.0.0 (#1089) — copied from wherever the trace signs it:
-            // the top level, or `deployment_profile.run_kind` (v2.8.0).
-            // v62.0.0 (P7-fix9) — the EFFECTIVE kind (mock-dominant).
-            if let Some(kind) = trace.effective_run_kind() {
-                manifest["run_kind"] = serde_json::json!(kind);
-            }
-            envelope = serde_json::json!({
-                "dimension": TRACE_ATTESTATION_DIMENSION,
-                "trace_id": trace.trace_id,
-                "agent_id_hash": trace.agent_id_hash,
-                "manifest": manifest,
-            });
-        }
-
-        Ok(crate::federation::types::LocalAttestationInput {
-            attestation_id: Some(attestation_id),
-            attesting_key_id: attesting.clone(),
-            attested_key_id: None,
-            attestation_type: "scores".to_owned(),
-            weight: None,
-            expires_at: None,
-            attestation_envelope: crate::federation::envelope::EnvelopeCore::from_value(envelope)
-                .map_err(|e| {
-                IngestError::Sign(format!("trace attestation envelope: {e}"))
-            })?,
-            subject_key_ids: vec![attesting],
-            cohort_scope: crate::federation::types::cohort_scope::SELF.to_owned(),
-            scrub_signature_classical: None,
-            scrub_signature_pqc: None,
-        })
     }
 
     /// Record the scrub facts per component. Returns one `ScrubEnvelope` per

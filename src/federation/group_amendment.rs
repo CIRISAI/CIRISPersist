@@ -36,7 +36,7 @@ use super::types::{GroupSupersedeProof, SignedFamily};
 use super::{Error, FederationDirectory};
 
 /// v50.0.0 (CIRISPersist#931) — the typed outcome of
-/// [`FederationDirectory::apply_replicated_community`]. The refusals are
+/// `FederationDirectory::apply_replicated_community`. The refusals are
 /// typed, so a replication cursor records them and advances.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

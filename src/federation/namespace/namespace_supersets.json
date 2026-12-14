@@ -14267,14 +14267,6 @@
     "manifest_round": "0.3.0-unregistered-addendum"
    },
    {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-nsproc-steward-bindings-read-fold-trust",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/engine.rs#steward_bindings_of",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
     "decimal_id": "3.3.1",
     "decimal_id_status": "PROPOSED - family is UNREGISTERED; the anchor is the governing CC section, not an owned CC 3.1.N row",
     "claim_id": "CLM-nsproc-dimension-consent",
@@ -14442,18 +14434,6 @@
     "prefix": "trace:*",
     "manifest_round": "0.3.0-unregistered-addendum",
     "post_cut_rename_from": "src/engine.rs#Engine::promote_attestation_with_strips"
-   },
-   {
-    "decimal_id": "5.3.2.4",
-    "decimal_id_status": "PROPOSED - family is UNREGISTERED; the anchor is the governing CC section, not an owned CC 3.1.N row",
-    "claim_id": "CLM-nsproc-cohort-scope-trace",
-    "repo": "CIRISPersist",
-    "crate": "ciris-persist@21.4.0",
-    "path#symbol": "src/engine.rs#Engine::promote_consented_backlog",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "field": "cohort_scope",
-    "prefix": "trace:*",
-    "manifest_round": "0.3.0-unregistered-addendum"
    },
    {
     "decimal_id": "5.3.4",
@@ -15232,15 +15212,6 @@
     "path#symbol": "src/federation/admission.rs#DimensionAdmissionPolicy::check_write_cohort_scope",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc8-1091"
-   },
-   {
-    "decimal_id": "5.3.2.6",
-    "claim_id": "CLM-local",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/engine.rs#Engine::enter_mesh",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091",
-    "post_cut_rename_from": "CIRISPersist/src/engine.rs#Engine::attestation_promote"
    },
    {
     "decimal_id": "5.3.3.1",

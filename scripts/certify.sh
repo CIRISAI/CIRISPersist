@@ -609,12 +609,13 @@ run_bg evidencetsv python3 scripts/evidence_tsv_test.py
 # must repoint, which is where the v54 -> v55 dead pointer actually sat.
 run_bg evidenceptr bash -c 'python3 scripts/evidence_pointers_test.py && python3 scripts/evidence_pointers.py check'
 run_bg evidenceptrcc bash -c 'r="${CIRIS_CONSTITUTION_DIR:-../CIRISConstitution}/constitution/claims.tsv"; if [ -f "$r" ]; then python3 scripts/evidence_pointers.py register "$r"; echo "(evidenceptrcc is a report: exit 0 whatever it finds; exit was $?)"; else echo "evidenceptrcc: no Constitution register at $r (set CIRIS_CONSTITUTION_DIR) — not checked"; fi; exit 0'
-# v62.0.0 (JSON-cut slice F; CC 2.6.1.12) — no write door admits the earlier
-# form. From disk, no cargo: every FederationDirectory method, PyO3 door,
-# capsule op and HTTP route that takes a signed object is found, and each must
-# reach `refuse_earlier_form(_row)` unconditionally, be the edition-2 entry, be
-# retired, or carry a written exemption (scripts/earlier_form_doors.tsv). The
-# gate's own witnesses run first: a check nobody has seen fail is a report.
+# v62.0.0 (JSON-cut slice F; CC 2.6.1.12; shrunk at v63.0.0) — no write door
+# takes a Signed*/JSON object unverified. From disk, no cargo: every
+# FederationDirectory method, PyO3 door and HTTP route that takes a signed
+# object is found, and each must reach its plane's composite verifier, be the
+# edition-2 entry, be sealed, or carry a written exemption
+# (scripts/earlier_form_doors.tsv). The gate's own witnesses run first: a
+# check nobody has seen fail is a report.
 run_bg earlierform bash -c 'python3 scripts/earlier_form_doors.py --self-test && python3 scripts/earlier_form_doors.py check'
 # v62.0.0 (TR-fix1) — one spelling of the holders' strict majority.
 run_bg onethreshold bash -c 'python3 scripts/one_threshold.py --self-test && python3 scripts/one_threshold.py check'

@@ -16,7 +16,7 @@
 //! (CIRISEdge). The split: persist owns the data + the pure classifiers
 //! ([`authority_for`](registry::authority_for), [`projection_for`],
 //! [`visibility_for`], [`is_trust_root`], [`lifetime_class`]) and the roster
-//! reads ([`active_members`](crate::federation::FederationDirectory::active_members)
+//! reads (`active_members`
 //! — the `roster_of`); edge owns the fan-out.
 //!
 //! The [`registry`] is **generated from CC 3.1** (`part_3_the_namespace.md`) and
@@ -232,7 +232,7 @@ pub enum Projection {
     SelfOwn,
     /// **Hold-and-forward over a cohort roster** — the record relays to the
     /// members of its `community` / `affiliations` roster (resolved via
-    /// [`active_members`](crate::federation::FederationDirectory::active_members)),
+    /// `active_members`),
     /// and to the cohort for non-trust-root commons content.
     Cohort,
     /// **Commons / tombstone gossip** — the record reaches the whole federation:

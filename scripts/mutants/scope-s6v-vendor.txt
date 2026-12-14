@@ -13,7 +13,7 @@
 #   over the table's window, the six CC self_roster traces).
 # - The registry loader the re-vendor moved: `registry.rs` `parse_manifest`,
 #   `registry`, `parse_polarity_classes` (the pins and the census witnesses in
-#   `registry::tests`, `scores_read_audit::tests`, the matcher's vector
+#   `registry::tests`, `supersets::polarity_agreement_tests`, the matcher's vector
 #   replay). `cc_manifests.rs` carries constants only (no mutant).
 # - CIRISPersist#1114 (CC 2.6.1.7 rc10): the signed-object refusals with
 #   their own malformed_row reasons — `check_row_mirror_members_closed`,

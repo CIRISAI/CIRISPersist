@@ -24,7 +24,7 @@
 //! `scrub_signature_pqc`) was merely **stored**, never verified at the
 //! federation-tier write/replicate path. The `tier = federation` label
 //! was trusted. Hybrid-verify-at-gate existed only on
-//! [`register_federation_key`](crate::Engine::register_federation_key)
+//! `register_federation_key`
 //! ([`super::register`], v8.8.0) and the fountain store-path (v8.4.0) —
 //! NOT on the federation-tier testimony corpus, the single most
 //! forge-exposed surface in the federation (the "store at massive scale"
