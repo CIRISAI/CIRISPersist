@@ -11272,7 +11272,7 @@ pub fn check_delivery_mode_vocabulary(envelope: &serde_json::Value) -> Result<()
 /// Deliberately NOT fixed by having producers reserve headroom. The two
 /// in-tree producers that choose an inline-vs-manifest envelope shape by
 /// measuring themselves — `crate::ingest::IngestPipeline::build_trace_attestation_input`
-/// and [`crate::Engine::backfill_trace_attestations`] — would each have to
+/// and `Engine::backfill_trace_attestations` — would each have to
 /// model this door's stamp to do that, and a second spelling of a projection
 /// that drifts is precisely how #643 and #598 each acquired their defect.
 pub fn check_envelope_size_admission(envelope: &serde_json::Value) -> Result<(), Error> {

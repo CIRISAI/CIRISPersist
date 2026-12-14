@@ -21,7 +21,7 @@
 //! Persist exposes the substrate; consumers compose policy. The three
 //! modes are *presets over the same primitive* — power users still
 //! reach the raw knobs via
-//! [`crate::Engine::with_replication_config`]. We do NOT expose every
+//! `Engine::with_replication_config`. We do NOT expose every
 //! `ReplicationConfig` field as an env var (issue #148 anti-recs).
 
 use std::time::Duration;

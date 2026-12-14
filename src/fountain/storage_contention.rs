@@ -13,7 +13,7 @@
 //! `CorpusWantV1` remains **verified-at-ingest, not stored** (CC 6.1.3
 //! store-path): a consumer builds one to advertise / verifies one it received.
 //! `StorageBudgetV1` gained a pin-INSTALL surface in #370 (v13.0.0):
-//! [`Engine::install_storage_budget_v1`](crate::Engine::install_storage_budget_v1)
+//! `Engine::install_storage_budget_v1`
 //! verifies the bound-hybrid signature (PQC-mandatory — verify at the gate,
 //! BEFORE persistence) and upserts an [`InstalledStorageBudget`] row (V093,
 //! both backends) under the §Q B3 anti-rollback rule (a lower/equal
@@ -214,7 +214,7 @@ impl StorageBudgetWire {
 
 /// #370 (§Q B2/B3/B5) — an **installed** `StorageBudgetV1`: the durable pin
 /// STATE row the pin-INSTALL surface
-/// ([`Engine::install_storage_budget_v1`](crate::Engine::install_storage_budget_v1))
+/// (`Engine::install_storage_budget_v1`)
 /// writes after the bound-hybrid signature verified, and the B5 capacity
 /// sweep reads back. One row per owner `node_id`; `wire_json` carries the
 /// signed wire VERBATIM so the installed budget stays re-verifiable

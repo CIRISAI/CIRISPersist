@@ -25752,7 +25752,7 @@ impl crate::derived::DerivedSchema for PostgresBackend {
     // `cirislens.edge_detection_events` (V020). Stable ORDER BY
     // `(tenant_id ASC, observed_at ASC, detection_id ASC)` — the
     // change-feed polling cursor in
-    // [`crate::Engine::subscribe_detection_events`] depends on
+    // `Engine::subscribe_detection_events` depends on
     // monotone ASC ordering to advance without re-yielding rows.
     async fn get_edge_detection_events(
         &self,

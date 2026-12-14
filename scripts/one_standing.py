@@ -120,7 +120,6 @@ RATCHET: dict[tuple[str, str, str], tuple[int, str]] = {
     ('bundle', 'src/federation/edition2/trust_root_group.rs', 'is_bundle_holder'): (1, 'copy 3 (bool); CLEAN S1'),
     ('bundle', 'src/federation/genesis/posture.rs', 'bundle_in_force'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/ffi/pyo3.rs', 'canonical_bootstrap_hints'): (2, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
-    ('bundle', 'src/ffi/pyo3.rs', 'close_blocking'): (1, "not a bundle: the Python runtime's holder count"),
     ('bundle', 'src/ffi/pyo3.rs', 'report_genesis_at_boot'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/ffi/pyo3.rs', 'reset_engine'): (1, "not a bundle: the Python runtime's holder count"),
     ('founder', 'src/federation/admission.rs', 'check_infrastructure_consensus_protocol'): (1, 'role founder compared; duty uses go with DC-fix2d-2, room authority / T7 stay (ruled)'),

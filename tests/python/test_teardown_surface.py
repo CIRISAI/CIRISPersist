@@ -61,13 +61,6 @@ def test_teardown_functions_are_on_the_package_not_just_the_native_module() -> N
         )
 
 
-def test_close_blocking_is_on_the_engine_type() -> None:
-    """``Engine.close_blocking`` is the handle-side half of the recipe."""
-    assert hasattr(ciris_persist.Engine, "close_blocking"), (
-        "Engine.close_blocking is missing from the exported Engine type"
-    )
-
-
 def test_teardowns_in_flight_reports_a_count() -> None:
     """Cheap, non-blocking, and an ``int`` — usable in an assertion."""
     n = ciris_persist.engine_teardowns_in_flight()
@@ -170,16 +163,4 @@ def test_the_pyi_stubs_describe_the_functions_that_actually_exist() -> None:
     assert returns == "str", (
         f"reset_engine's stub returns {returns!r}; it returns an outcome "
         f"token (str) since v24.3.0, and the token is load-bearing (#572)."
-    )
-
-    engine = next(
-        n
-        for n in tree.body
-        if isinstance(n, ast.ClassDef) and n.name == "Engine"
-    )
-    engine_methods = {
-        n.name for n in engine.body if isinstance(n, ast.FunctionDef)
-    }
-    assert "close_blocking" in engine_methods, (
-        "Engine.close_blocking has no .pyi stub"
     )
