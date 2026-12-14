@@ -103,9 +103,6 @@ RATCHET: dict[tuple[str, str, str], tuple[int, str]] = {
     ('bundle', 'src/engine.rs', 'canonical_bootstrap_hints'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/engine.rs', 'genesis_in_force'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/engine.rs', 'report_genesis_at_boot'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
-    ('bundle', 'src/federation/admission.rs', 'duty_holders_for_federation'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
-    ('bundle', 'src/federation/admission.rs', 'root_grant_voice_parties'): (1, 'KR-fix2: holders of the named bundle as voice parties; -> standing::bundle_holders(Named) (CLEAN S1)'),
-    ('bundle', 'src/federation/admission.rs', 'check_root_voice_signer'): (1, "KR-fix4 (pass 4s): the door's voice-signer check reads the NAMED bundle's holders (genesis_in_force + bundle_holders); -> standing::bundle_holders(Named) (CLEAN S1)"),
     ('bundle', 'src/federation/edition2/accord_rescan.rs', 'accord_root_not_held'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/federation/edition2/accord_rescan.rs', 'rescan_needed'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/federation/edition2/halt.rs', 'put_lifecycle_at'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
@@ -123,18 +120,10 @@ RATCHET: dict[tuple[str, str, str], tuple[int, str]] = {
     ('bundle', 'src/ffi/pyo3.rs', 'close_blocking'): (1, "not a bundle: the Python runtime's holder count"),
     ('bundle', 'src/ffi/pyo3.rs', 'report_genesis_at_boot'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/ffi/pyo3.rs', 'reset_engine'): (1, "not a bundle: the Python runtime's holder count"),
-    ('founder', 'src/federation/admission.rs', 'check_infrastructure_consensus_protocol'): (1, 'role founder compared; duty uses go with DC-fix2d-2, room authority / T7 stay (ruled)'),
-    ('founder', 'src/federation/admission.rs', 'check_infrastructure_quorum_strict_majority'): (1, 'role founder compared; duty uses go with DC-fix2d-2, room authority / T7 stay (ruled)'),
-    ('founder', 'src/federation/admission.rs', 'community_authority_set_for'): (1, 'role founder compared; duty uses go with DC-fix2d-2, room authority / T7 stay (ruled)'),
-    ('founder', 'src/federation/admission.rs', 'founders_not_node_verdict'): (1, 'role founder compared; duty uses go with DC-fix2d-2, room authority / T7 stay (ruled)'),
-    ('founder', 'src/federation/admission.rs', 'is_conformant_infrastructure_record'): (1, 'role founder compared; duty uses go with DC-fix2d-2, room authority / T7 stay (ruled)'),
     ('founder', 'src/federation/membership_acceptance.rs', 'check_proposer_under_founder_only'): (1, 'role founder compared; duty uses go with DC-fix2d-2, room authority / T7 stay (ruled)'),
-    ('founder', 'src/federation/mod.rs', 'founder_candidates'): (1, 'role founder compared; duty uses go with DC-fix2d-2, room authority / T7 stay (ruled)'),
-    ('label', 'src/federation/admission.rs', 'is_conformant_infrastructure_record'): (1, 'reads a reserved role off identity_type; CC rc20 3.4.7 (CLEAN S9 triage)'),
     ('label', 'src/federation/edition2/occurrence.rs', 'is_person'): (1, 'reads a reserved role off identity_type; CC rc20 3.4.7 (CLEAN S9 triage)'),
     ('label', 'src/ffi/directory_capsule.rs', 'list_keys_by_identity_type'): (1, 'reads a reserved role off identity_type; CC rc20 3.4.7 (CLEAN S9 triage)'),
     ('present', 'src/federation/membership_acceptance.rs', 'check_proposer_under_founder_only'): (2, 'decision reads the roster at the host clock; -> standing::roster(G, act instant) (CLEAN S4)'),
-    ('protocol', 'src/federation/admission.rs', 'infrastructure_quorum'): (1, 'parses quorum:M/N; -> standing::parse_protocol (CLEAN S2)'),
 }
 
 

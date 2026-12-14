@@ -242,267 +242,13 @@ pub mod identity_type {
     /// granting): admitted at every `federation_keys` write chokepoint
     /// only when the record carries the accord family m-of-n co-scrub —
     /// the SAME ceremony as [`CANONICAL`] / `infra:attest`, via
-    /// [`super::super::admission::check_co_steward_role_admission`].
+    /// `super::super::admission::check_co_steward_role_admission`.
     /// Withdrawal rides the V104 generic role tombstone.
     pub const REGISTRY: &str = "registry";
     /// v17.0.0 (CIRISPersist#440, CC 3.4.9) — the **CIRISVerify
     /// co-steward** of `licensure:{authority_id}`. Exact mirror of
     /// [`REGISTRY`]; see it for the conferral/withdrawal story.
     pub const VERIFY: &str = "verify";
-    /// v17.0.0 (CIRISPersist#440) — the two CC 3.4.9 co-steward roles,
-    /// in canonical order. Every member is accord-conferred.
-    pub const CO_STEWARD_ROLES: [&str; 2] = [REGISTRY, VERIFY];
-
-    /// v22.0.0 (CIRISPersist#543 finding 3) — **THE AUTHORITY-CONFERRING
-    /// CLAIM SET**: every `identity_type` value that unlocks a decision
-    /// somewhere in this codebase, and therefore MUST NOT be self-assertable
-    /// at registration.
-    ///
-    /// # Why this list exists
-    ///
-    /// `register_federation_key` requires a self-signed hybrid
-    /// proof-of-possession and nothing else — by design, because canonical
-    /// servers exist to bootstrap strangers. That proves key CUSTODY, not
-    /// identity and not authorization. So any privilege attached to an
-    /// `identity_type` a peer writes into its own registration is a privilege
-    /// the peer grants itself.
-    ///
-    /// Before #543 exactly four claims were gated — [`ACCORD_HOLDER`]
-    /// (hardware attestation), [`CANONICAL`] (anchor-scrub), `infra:attest`
-    /// and the [`CO_STEWARD_ROLES`] (accord co-scrub) — each noticed
-    /// individually as its own incident. The audit found the rest of the
-    /// privileged set still self-assertable: a Sybil could register as
-    /// [`SUBSTRATE_PERSIST`], [`WITNESS`], [`TRUSTED_PUBLISHER`] or
-    /// [`LENSCORE_DETECTOR`] and thereby emit under reserved dimension
-    /// families reserved to exactly those types (`system:`, `audit_chain:`,
-    /// `age_assurance:`, `capacity_assurance:`, `content_rating:`,
-    /// `detection:*`, …) — i.e. assert system, age, capacity or detection
-    /// authority **about a third party**.
-    ///
-    /// The rule is now closed-set rather than incident-driven: a claim is
-    /// gated **iff** it appears here, and
-    /// `admission::tests::authority_conferring_set_covers_every_reserved_prefix_rule`
-    /// proves this list is a superset of every `identity_type` any
-    /// reserved-prefix rule requires. Adding a rule that reserves a family to
-    /// a new type without adding that type here fails the build.
-    ///
-    /// [`AGENT`] / [`USER`] / [`NODE`] / [`PRIMITIVE`] are deliberately absent:
-    /// they are *descriptive* — they unlock no decision, so self-assertion
-    /// costs nothing. [`STEWARD`], [`PARTNER`] and [`WISE_AUTHORITY`] ARE
-    /// present: each is read as authority (steward-binding, partner licensure,
-    /// WA adjudication) somewhere in the write path.
-    ///
-    /// v62.0.0 (CC rc20 3.4.7.1, CIRISPersist#1274) — [`SUBSTRATE_PERSIST`]
-    /// left this set: "`substrate_persist` is a key type that confers no
-    /// authority. A store asserts it under its own key, and no ceremony or
-    /// co-scrub confers it." It is in [`SELF_REPORT_IDENTITY_TYPES`] instead.
-    pub const AUTHORITY_CONFERRING_IDENTITY_TYPES: [&str; 10] = [
-        ACCORD_HOLDER,
-        CANONICAL,
-        WITNESS,
-        TRUSTED_PUBLISHER,
-        LENSCORE_DETECTOR,
-        STEWARD,
-        PARTNER,
-        WISE_AUTHORITY,
-        // v42.0.0 (CIRISPersist#814) — `registry` and `verify` join the closed
-        // set because CC 3.4.9's co-stewarded rule now GATES a family on them
-        // (`licensure:`), and `authority_conferring_set_covers_every_reserved_prefix_rule`
-        // is right that a reserved-prefix rule keyed on a SELF-ASSERTABLE type
-        // is not a gate at all: a peer would declare `registry` at registration
-        // and emit under the family it reserves. Nine became eleven the moment
-        // those two types started carrying authority.
-        REGISTRY,
-        VERIFY,
-    ];
-
-    /// v62.0.0 (CC rc20 3.4.7.1 / 3.1.3, CIRISPersist#1274) — the key types
-    /// that **confer no authority** yet still name who may file a family: the
-    /// substrate's self-report. CC 3.1.3: "`system:*` is one family, reserved to
-    /// the substrate component"; CC 3.4.7.1: "`substrate_persist` is a key type
-    /// that confers no authority. A store asserts it under its own key … Nothing
-    /// is admitted on its strength, and the records a store signs mark and
-    /// never cause." A reserved-prefix rule may key on a member of this set
-    /// (the self-report families of
-    /// [`SUBSTRATE_SELF_REPORT_PREFIXES`](crate::federation::admission::SUBSTRATE_SELF_REPORT_PREFIXES)),
-    /// and the row must describe its own signer
-    /// ([`check_substrate_self_report_attester`](crate::federation::admission::check_substrate_self_report_attester)).
-    /// Disjoint from [`AUTHORITY_CONFERRING_IDENTITY_TYPES`]; no
-    /// [`ConferralMode`] names a member.
-    ///
-    /// Until v62 one reader admitted on this type's strength:
-    /// [`is_authorized_infrastructure_community`](crate::federation::admission::is_authorized_infrastructure_community)
-    /// granted the infrastructure carve-out to a community whose own key
-    /// claimed `substrate_persist`, which any key could self-claim (v61.4.1
-    /// never gated it at registration). v62.0.0 replaced that reader with a
-    /// conformant record rooted in this node's trust set (I1871, I1881–I1885);
-    /// no reader admits on this type any more.
-    pub const SELF_REPORT_IDENTITY_TYPES: [&str; 1] = [SUBSTRATE_PERSIST];
-
-    /// v22.0.0 (CIRISPersist#543 finding 3) — HOW each member of
-    /// [`AUTHORITY_CONFERRING_IDENTITY_TYPES`] is conferred. Naming the
-    /// mechanism per claim is the point: the pre-#543 bug was not "we forgot a
-    /// gate", it was "we assumed one ceremony fits every privilege". These
-    /// privileges have genuinely different roots, and a gate that demands the
-    /// wrong ceremony is as broken as no gate — it fails CLOSED on legitimate
-    /// operators (a witness cannot produce an accord co-scrub, and at bootstrap
-    /// there is no roster to produce one from).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ConferralMode {
-        /// Hardware attestation ([`ACCORD_HOLDER`]) — the strongest root; the
-        /// key must prove secure-element custody. (The policy that judged
-        /// it was deleted in v63.0.0.)
-        HardwareAttested,
-        /// Pinned-anchor scrub ([`CANONICAL`]) — signed by a key in the pinned
-        /// HUMANITY_ACCORD anchor set. Gated by
-        /// `check_canonical_role_admission`.
-        AnchorScrubbed,
-        /// Accord family m-of-n co-scrub (`infra:attest`, the
-        /// [`CO_STEWARD_ROLES`], and the substrate/detector types). Gated by
-        /// `check_accord_role_admission_over_roster`.
-        AccordCoScrubbed,
-        /// Conferred by an EXISTING holder of the corresponding authority
-        /// through a graph edge that persist already verifies elsewhere
-        /// (steward-binding, partner licensure, WA adjudication). The
-        /// registration-time claim is descriptive; the AUTHORITY is re-derived
-        /// from persist's own verified state at each use, so a self-asserted
-        /// claim buys nothing. **Not gated at registration by design** — see
-        /// the note on `check_privileged_identity_type_admission`.
-        DerivedFromVerifiedState,
-        /// v22.0.0 (CIRISPersist#543 / AV-75) — conferred on the **delegation
-        /// plane**: a trust root (or a canonical it granted) issues a
-        /// `delegates_to(root → key, [scope])`, and the authority is resolved at
-        /// USE by [`capability_roots_to_trusted_root`](crate::federation::trust_root)
-        /// — the claim must root to a trust root *the asking node itself trusts*.
-        ///
-        /// This is the plane the portable trust root already uses for
-        /// operational capability. A minted root is five objects: three accord
-        /// holders, a `canonical` blessed by their strict-majority co-scrub, a
-        /// self-referential charter `delegates_to(root → root, [infra:*])`, a
-        /// grant `delegates_to(root → canonical, [infra:serve])`, and the user's
-        /// own `delegates_to(user → root)` trust edge. Note the split: **root
-        /// IDENTITY** is conferred by ceremony (co-scrub); **operational
-        /// CAPABILITY** flows by delegation. Roles that are capabilities belong
-        /// here, not on the ceremony.
-        ///
-        /// Why this and not `AccordCoScrubbed` for such roles: the co-scrub
-        /// roster resolves to the accord holders, whose private halves live in
-        /// hardware (the #268 ceremony). Demanding it for a routine operational
-        /// role fails closed on every legitimate operator. Delegation is
-        /// satisfiable by any root, which is what keeps the root **portable** —
-        /// anyone with three hardware keys mints their own, and ours is merely
-        /// the shipped default (CC 3.2: "a default-plus-re-root is a
-        /// federation"). Ratification: CIRISConstitution#40.
-        DelegatedFromTrustRoot,
-    }
-
-    /// The conferral mode for every authority-conferring claim. Exhaustive over
-    /// [`AUTHORITY_CONFERRING_IDENTITY_TYPES`] (proven by
-    /// `admission::tests::every_authority_claim_declares_a_conferral_mode`).
-    pub fn conferral_mode(identity_type: &str) -> Option<ConferralMode> {
-        Some(match identity_type {
-            ACCORD_HOLDER => ConferralMode::HardwareAttested,
-            CANONICAL => ConferralMode::AnchorScrubbed,
-
-            // v22.0.0 (CIRISPersist#543 / AV-75) — CAPABILITIES, so they ride
-            // the DELEGATION plane.
-            //
-            // Both assert about a THIRD PARTY — `trusted_publisher` signs
-            // `content_rating:*` about others' content (and seeds
-            // `lookup_trusted_publisher_chain`); `lenscore_detector` owns the
-            // entire `detection:*` wildcard — so self-assertion IS the #543
-            // attack and they must be conferred, not claimed.
-            //
-            // The gate was briefly `AccordCoScrubbed`. That was wrong: the
-            // co-scrub roster resolves to the accord holders, whose private
-            // halves live in the #268 hardware ceremony, so registering a
-            // routine detector would have required a strict majority of named humans with
-            // hardware tokens. A gate that fails closed on every legitimate
-            // operator is not a gate, it is an outage — and it would have made
-            // the root LESS portable, since every minted root would owe the
-            // ceremony for each operational role it wants to stand up.
-            //
-            // The portable trust root already shows the right split: root
-            // IDENTITY (`canonical`) is conferred by the accord's strict-majority
-            // co-scrub, while operational CAPABILITY (`infra:serve`,
-            // `infra:attest`, `infra:store`, `infra:transport`) flows by
-            // `delegates_to` from the root. These two roles are capabilities.
-            // They belong on the delegation plane, resolved at USE against a
-            // root the asking node itself trusts.
-            TRUSTED_PUBLISHER | LENSCORE_DETECTOR => ConferralMode::DelegatedFromTrustRoot,
-
-            // v62.0.0 (CC rc20 3.4.7.1) — `substrate_persist` declares NO
-            // mode: it "is a key type that confers no authority", so it is not
-            // a member of the set this table is exhaustive over. Until v61.4.1
-            // it was `DerivedFromVerifiedState` (self-descriptive, never gated
-            // at registration); its families are the store's self-report, see
-            // `SELF_REPORT_IDENTITY_TYPES`.
-
-            // Conferred by graph edges persist already verifies at each USE:
-            // steward-binding, licensure quorum, WA adjudication, and the
-            // witness-target walks. The registration claim is descriptive; the
-            // authority is re-derived from persist's own verified state, so a
-            // self-asserted claim buys nothing.
-            // v30.2.0 (CIRISPersist#607) — WITNESS moved to
-            // DelegatedFromTrustRoot. It was declared DerivedFromVerifiedState
-            // on the reasoning that "the AUTHORITY is re-derived at each use,
-            // so a self-asserted claim buys nothing". That holds for STEWARD /
-            // PARTNER / WISE_AUTHORITY, each of which has a real graph edge to
-            // walk (steward-binding, partner licensure, WA adjudication). It
-            // was never true of WITNESS: there is no verified state that makes
-            // a key a witness, so nothing was re-derived and the three doors it
-            // opens — age_assurance:, capacity_assurance:,
-            // transparency_log:cosigned: — were bare membership tests against a
-            // string the holder wrote themselves.
-            //
-            // CC 3.4.11 calls a witness "a registered age-assurance provider".
-            // Registered BY someone: that is conferral, and the delegation
-            // plane is where conferral lives. The mode was mis-declared, not
-            // merely unenforced.
-            WITNESS => ConferralMode::DelegatedFromTrustRoot,
-            // v38.0.0 (CIRISPersist#709) — STEWARD's row here is HALF TRUE,
-            // and the half matters: "steward" is two axes under one word.
-            // The custody steward-BINDING (which human anchors a key) is
-            // genuinely re-derived at every use site — `steward_bindings_of`
-            // walks live `delegates_to` edges. The ORG-AUTHORITY roster
-            // (`resolve_steward_roster` / `check_role_authority`'s bootstrap
-            // anchor) was a bare membership test against this self-asserted
-            // string — the exact shape #607 ruled a MIS-DECLARATION for
-            // WITNESS. v38 folds expiry + revocation into that roster; the
-            // remaining step — designating the seating ceremony (registration
-            // co-scrub à la #607, or a steward-body family per
-            // `ownership_reclaim::wa_quorum_over_body`) — is #709's open
-            // decision, and until it lands this mode row is a claim about
-            // the BINDING axis only.
-            STEWARD | PARTNER | WISE_AUTHORITY => ConferralMode::DerivedFromVerifiedState,
-
-            // v42.0.0 (CIRISPersist#814) — the CO_STEWARD_ROLES. This records
-            // what persist ALREADY enforces rather than deciding anything new:
-            // `ConferralMode::AccordCoScrubbed`'s own docstring names "the
-            // CO_STEWARD_ROLES" among its members, and registering a `registry`
-            // key already fails through `check_accord_role_admission_over_roster`
-            // (`NoConstitutionalRootYet` with no roster to tally against). Only
-            // the DECLARATION was missing, so `conferral_mode` returned None and
-            // the claim read as self-assertable.
-            //
-            // That mattered the moment CC 3.4.9's co-stewarded rule started
-            // GATING a family on these two types (`licensure:`, this cut): a
-            // reserved-prefix rule keyed on a self-assertable type is not a gate
-            // — a peer declares the type at registration and emits under the
-            // family it reserves. `authority_conferring_set_covers_every_reserved_prefix_rule`
-            // caught exactly that.
-            //
-            // Unlike `trusted_publisher` / `lenscore_detector` — which were
-            // moved OFF AccordCoScrubbed because requiring a strict majority of hardware
-            // humans to stand up a routine detector is an outage, not a gate —
-            // the co-stewards are two named services, not a routine operational
-            // role, and a self-asserted one gains standing over THIRD PARTIES:
-            // it could revoke a licence. That is the #543 attack, so the
-            // ceremony is proportionate here where it was not there.
-            REGISTRY | VERIFY => ConferralMode::AccordCoScrubbed,
-            _ => return None,
-        })
-    }
 
     /// v6.5.0 (CEG §7.0.1) — join an `identity_type` **set** into the
     /// single TEXT column representation: sorted, de-duplicated,
@@ -566,7 +312,7 @@ pub mod roles {
     /// record whose scrub set meets the accord family m-of-n. A self-signed or
     /// sub-quorum record asserting `infra:attest` is refused fail-closed
     /// ([`super::super::Error::InfraAttestRoleNotAccordConferred`]). Resolver:
-    /// [`super::super::admission::is_infra_attest`].
+    /// `super::super::admission::is_infra_attest`.
     pub const INFRA_ATTEST: &str = "infra:attest";
 }
 
@@ -814,7 +560,7 @@ pub mod owner_binding {
 /// The pre-CC-4.4.3.4.3 **legacy unprefixed** agency profile (the
 /// `self_at_login` vocabulary — `act_on_behalf` / `message_io` /
 /// `reason` / `decide` / `sub_delegation`) is ALSO agency and MUST be
-/// rejected on a node key; [`is_legacy_agency_scope`] recognizes it.
+/// rejected on a node key; `is_legacy_agency_scope` recognizes it.
 /// Note `network_presence` is NOT a legacy-agency kind — it maps to
 /// [`INFRA_NETWORK_PRESENCE`] (presence is an infra duty, not agency).
 ///
@@ -1025,45 +771,21 @@ pub mod delegation_scope {
     // edge stamped with one of these is exactly what
     // [`crate::federation::admission::is_named_moderator`] /
     // [`crate::federation::admission::check_moderation_admission`] admit
-    // (the walk's [`delegation_scope_grants`] containment check compares
+    // (the walk's `delegation_scope_grants` containment check compares
     // against these same tokens). Same wire-shape acceptance as the other
     // scopes (bare string OR array-set).
     //
-    // [`delegation_scope_grants`]: crate::federation::admission
 
-    /// v30.11.0 (CIRISPersist#636) — `consent_revocation`, the FIRST rung of
-    /// the ladder, aliasing
-    /// [`crate::federation::admission::DELEGATION_SCOPE_CONSENT_REVOCATION`]
-    /// by value. Confers proxy revocation authority under CEG §3.2.3 rule
-    /// 3/4.
-    ///
-    /// It was minted in `admission` and never aliased here, so it was absent
-    /// from [`ALL`] and [`MODERATION`] while `admission`'s own `slash` doc
-    /// described it as one of "the four scopes above" — the vocabulary said
-    /// five, the machine-readable list said four, and a consumer that
-    /// hand-picked from the constants shipped three. See [`ALL`].
-    pub const SCOPE_CONSENT_REVOCATION: &str =
-        crate::federation::admission::DELEGATION_SCOPE_CONSENT_REVOCATION;
     /// `moderate` — the §11.10 moderation duty. Aliases
     /// [`crate::federation::admission::DELEGATION_SCOPE_MODERATE`] by value
     /// (the token the duty walk matches). A `delegates_to` bearing this
     /// authorizes the delegate to file a `moderation:*` report on the
     /// delegator's behalf.
     pub const SCOPE_MODERATE: &str = crate::federation::admission::DELEGATION_SCOPE_MODERATE;
-    /// `takedown` — the §11.10 takedown duty. Aliases
-    /// [`crate::federation::admission::DELEGATION_SCOPE_TAKEDOWN`] by value.
-    pub const SCOPE_TAKEDOWN: &str = crate::federation::admission::DELEGATION_SCOPE_TAKEDOWN;
     /// `review` — the §11.10 reconsideration/review duty. Aliases
     /// [`crate::federation::admission::DELEGATION_SCOPE_REVIEW`] by value.
     pub const SCOPE_REVIEW: &str = crate::federation::admission::DELEGATION_SCOPE_REVIEW;
 
-    /// v42.0.0 (CIRISPersist#814 part 4) —
-    /// [`crate::federation::admission::DELEGATION_SCOPE_LICENSE`] by value.
-    pub const SCOPE_LICENSE: &str = crate::federation::admission::DELEGATION_SCOPE_LICENSE;
-
-    /// v42.0.0 (CIRISPersist#814 part 4) —
-    /// [`crate::federation::admission::DELEGATION_SCOPE_GRANT`] by value.
-    pub const SCOPE_GRANT: &str = crate::federation::admission::DELEGATION_SCOPE_GRANT;
     /// v25.1.0 (CIRISPersist#570 ask 2) — `slash`, the tier-3/4 REMOVAL duty
     /// (CC 6.1.2). Aliases
     /// [`crate::federation::admission::DELEGATION_SCOPE_SLASH`] by value.
@@ -1190,97 +912,6 @@ pub mod delegation_scope {
     /// [`INFRA_CLASSIFY_CONTENT`] for the three-part axis test.
     pub const MODERATION: &[&str] = crate::federation::admission::DELEGATED_DUTY_SCOPES;
 
-    /// The constants in this module that are deliberately **NOT** members of
-    /// [`ALL`], with the reason. Read by
-    /// [`tests::every_delegation_scope_const_is_classified`] so that "not a
-    /// member" is a recorded decision rather than an omission.
-    /// v30.11.0 (CIRISPersist#636) — entries are `module::NAME`. The gate now
-    /// scans the WHOLE crate, so a bare name is ambiguous: `SCOPE` exists in
-    /// `envelope` as a field name and `SCOPE_*` in three modules as values.
-    pub const NON_MEMBERS: &[(&str, &str)] = &[
-        (
-            "types::INFRA_PREFIX",
-            "a prefix (\"infra:\"), not a scope value",
-        ),
-        (
-            "types::AGENCY_PREFIX",
-            "a prefix (\"agency:\"), not a scope value",
-        ),
-        (
-            "types::LEGACY_AGENCY_KINDS",
-            "a set of legacy kinds, not a single value",
-        ),
-        ("types::ALL", "this list itself"),
-        ("types::NON_MEMBERS", "this exclusion list itself"),
-        ("types::INFRA", "an axis subset of ALL, not a single value"),
-        ("types::AGENCY", "an axis subset of ALL, not a single value"),
-        (
-            "types::MODERATION",
-            "an axis subset of ALL, not a single value",
-        ),
-        (
-            "types::RECOVERY",
-            "an axis subset of ALL, not a single value",
-        ),
-        (
-            "types::SECRETS",
-            "an axis subset of ALL, not a single value",
-        ),
-        // ── newly VISIBLE once the scan went crate-wide (#636) ──
-        (
-            "envelope::SCOPE",
-            "the envelope FIELD NAME (\"scope\"), not a value that field may hold",
-        ),
-        (
-            "envelope::COHORT_SCOPE",
-            "v31.0.0 (CIRISPersist#643) — a MEMBER NAME inside the signed typed-column mirror \
-             (`envelope::row_paths::COHORT_SCOPE` = \"cohort_scope\"), not a delegates_to scope \
-             value. Its own closed inventory is types::cohort_scope",
-        ),
-        (
-            "admission::ANALYZE_CONSENT_SCOPE",
-            "CC 3.3.1's `analyze` CONSENT-GRAMMAR kind, pinned to \
-             consent_grammar::TransmissionPrinciple::Analyze — a different vocabulary from \
-             delegates_to scopes, with its own closed inventory (CONSENT_GRAMMAR_HASH)",
-        ),
-        (
-            "self_at_login::SCOPE_ACT_ON_BEHALF",
-            "§8.1.12.7 user→agent login vocabulary; its closed set is \
-             self_at_login::SELF_AT_LOGIN_DELEGATION_SCOPE, and the prefixed AGENCY_ACT_ON_BEHALF \
-             is the form offered here",
-        ),
-        (
-            "self_at_login::SCOPE_MESSAGE_IO",
-            "§8.1.12.7 user→agent login vocabulary; prefixed form AGENCY_MESSAGE_IO is the \
-             offered one",
-        ),
-        (
-            "self_at_login::SCOPE_NETWORK_PRESENCE",
-            "§8.1.12.7 user→agent login vocabulary; the offered form is INFRA_NETWORK_PRESENCE \
-             (presence is an infra duty, not agency — see LEGACY_AGENCY_KINDS)",
-        ),
-        (
-            "self_at_login::SCOPE_SUB_DELEGATION",
-            "§8.1.12.7 user→agent login vocabulary. In the DUTY walk `sub_delegation` is an \
-             envelope BOOLEAN grant, not a scope token, so it is not a value this inventory \
-             offers",
-        ),
-        (
-            "holding_claim::HOLDING_CLAIM_SCOPE_UNRESOLVED",
-            "v55.0.0 (CIRISPersist#989) — a REFUSAL TOKEN (a holding claim whose content names              no cohort to be placed at), not a delegates_to scope value; `scope` in its name is              the claim's cohort scope",
-        ),
-        (
-            "holding_claim::CUSTODY_ACK_SCOPE_MISMATCH",
-            "v55.0.0 (CIRISPersist#989) — a REFUSAL TOKEN (a holding claim placed at another              cohort scope than its content's, CC 3.1.3.3 rule 1), not a delegates_to scope value",
-        ),
-        (
-            "admission::SCOPE_NOT_THE_DECLARED_CHOICE",
-            "v60.0.0 (CIRISPersist#1036 item 3) — a REFUSAL REASON of \
-             `licence_audience_refused` (a licence placed at another cohort scope than the one \
-             its class is declared at), not a delegates_to scope value",
-        ),
-    ];
-
     /// CC 3.4.7.3 — the legacy **unprefixed** agency kinds (the pre-split
     /// `self_at_login` agency profile + `reason`/`decide`) that MUST also
     /// be rejected on a node key. `network_presence` is deliberately
@@ -1294,14 +925,6 @@ pub mod delegation_scope {
         "decide",
         crate::federation::self_at_login::SCOPE_SUB_DELEGATION,
     ];
-
-    /// CC 3.4.7.3 — is `scope` one of the legacy unprefixed agency kinds
-    /// ([`LEGACY_AGENCY_KINDS`])? Used by the node-agency gate so a
-    /// pre-split delegation cannot smuggle agency onto a node key by
-    /// dropping the `agency:` prefix.
-    pub fn is_legacy_agency_scope(scope: &str) -> bool {
-        LEGACY_AGENCY_KINDS.contains(&scope)
-    }
 }
 
 /// v6.7.0 (CIRISPersist#146 Ask 5, CEG 1.0-RC5 §5.6.8.7) — the
@@ -1311,7 +934,7 @@ pub mod delegation_scope {
 /// the envelope (NO new attestation_type — the 1+4 lockdown is
 /// preserved); it simply carries a locked payload schema (`stance`,
 /// `asserted_at`, …) instead of a free `dimension`. See
-/// [`crate::federation::admission::check_consent_record_admission`].
+/// `crate::federation::admission::check_consent_record_admission`.
 pub mod consent_record {
     /// The envelope `subject_kind` discriminator that marks a `scores`
     /// row as a `consent_record` ceremony Contribution (§5.6.8.7).
@@ -1613,24 +1236,6 @@ impl KeyRecord {
         identity_type::set_contains(&self.identity_type, role)
             || self.capability_roles.iter().any(|r| r == role)
     }
-
-    /// True iff both PQC components have been attached. Consumers
-    /// composing strict-hybrid trust policy refuse rows where this
-    /// returns false.
-    pub fn is_pqc_complete(&self) -> bool {
-        self.pubkey_ml_dsa_65_base64.is_some()
-            && self.scrub_signature_pqc.is_some()
-            && self.pqc_completed_at.is_some()
-    }
-
-    /// True iff the row is in the cold-path PQC-signing window
-    /// (Ed25519-only, ML-DSA-65 in flight). Consumers composing
-    /// soft-hybrid + freshness policies use this with their own age
-    /// threshold to decide whether the row is acceptably-pending vs
-    /// concerning-stale.
-    pub fn is_pqc_pending(&self) -> bool {
-        !self.is_pqc_complete()
-    }
 }
 
 /// `federation_attestations` row.
@@ -1927,33 +1532,6 @@ impl LocalAttestationInput {
         self.attestation_envelope.dimension.as_deref()
     }
 
-    /// v39.0.0 — **sign at write.** Mint the row id, stamp the signed
-    /// instants and the typed-column mirror INTO the envelope, and return the
-    /// JCS bytes the actor signs. Sets `self.attestation_id` so the row the
-    /// local door builds is the row the mirror names. The caller signs the
-    /// bytes, sets `scrub_signature_classical` / `scrub_signature_pqc`, and
-    /// writes; [`crate::federation::admission::verify_caller_signed_local_row`]
-    /// verifies the signature at the door and the row is stored signed at
-    /// `tier = local`. This is the same stamp
-    /// `attestation_emit::stamp_and_canonicalize` applies to a federation
-    /// emit, so a row signed here and one emitted there are one shape.
-    pub fn bind_for_signing(&mut self, now: DateTime<Utc>) -> Result<Vec<u8>, super::Error> {
-        use crate::federation::admission::{
-            render_signed_instant, truncate_to_substrate_resolution as trunc,
-        };
-        let attestation_id = self
-            .attestation_id
-            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
-            .clone();
-        let asserted_at = trunc(now);
-        self.attestation_envelope.asserted_at = Some(render_signed_instant(asserted_at));
-        self.expires_at = self.expires_at.map(trunc);
-        self.attestation_envelope.expires_at = self.expires_at.map(render_signed_instant);
-        let row = self.clone().into_local_row(attestation_id, asserted_at);
-        self.attestation_envelope.row = Some(crate::federation::envelope::RowMirror::of(&row)?);
-        crate::federation::attestation_emit::canonicalize(&self.attestation_envelope.to_value())
-    }
-
     /// Build the `local`-tier [`Attestation`] row: caller fields + the
     /// deferred empty-sentinel scrub envelope (`scrub_signature_classical
     /// = ""` — admitted at local tier by the V066 CHECK; `scrub_key_id =
@@ -1981,60 +1559,6 @@ impl LocalAttestationInput {
             scrub_key_id: self.attesting_key_id,
             scrub_timestamp: asserted_at,
             pqc_completed_at: None,
-            persist_row_hash: String::new(),
-            subject_key_ids: self.subject_key_ids,
-            withdraws_admission_rule: None,
-            cohort_scope: self.cohort_scope,
-            tier: attestation_tier::LOCAL.to_string(),
-            promoted_at: None,
-            additional_scrubs: Vec::new(),
-        }
-    }
-
-    /// Build the `local`-tier row for a **caller-signed** local write: the
-    /// row carries the caller's REAL bound-hybrid signature and the
-    /// persist-computed `original_content_hash` (hex `SHA-256(JCS(envelope))`,
-    /// returned by [`crate::federation::admission::verify_caller_signed_local_row`]),
-    /// staged at `tier = local`, `promoted_at = None`. Two producers use it:
-    ///
-    /// * v12.6.0 (CIRISPersist#171, §10.1.3 transit-not-rest) — a
-    ///   **subject-side revocation transiting** the local tier; the
-    ///   consent-SLA watcher drives it to the crossing.
-    /// * v39.0.0 — an actor **signing at write** (an AgentID in-process, per
-    ///   `FSD/PROMOTION_PRESERVES_THE_ACTOR_SIGNATURE` §5.4), so a deferred row
-    ///   has an actor signature for the node to co-scrub at the crossing and
-    ///   survives the actor's absence or key rotation. Build the bytes to sign
-    ///   with [`Self::bind_for_signing`].
-    ///
-    /// `persist_row_hash` is filled by the caller after construction.
-    pub fn into_caller_signed_row(
-        self,
-        attestation_id: String,
-        asserted_at: DateTime<Utc>,
-        original_content_hash: String,
-        scrub_signature_classical: String,
-        scrub_signature_pqc: Option<String>,
-    ) -> Attestation {
-        let attested_key_id = self
-            .attested_key_id
-            .unwrap_or_else(|| self.attesting_key_id.clone());
-        Attestation {
-            attestation_id,
-            attesting_key_id: self.attesting_key_id.clone(),
-            attested_key_id,
-            attestation_type: self.attestation_type,
-            weight: self.weight,
-            asserted_at,
-            expires_at: self.expires_at,
-            attestation_envelope: self.attestation_envelope.to_value(),
-            original_content_hash,
-            scrub_signature_classical,
-            scrub_signature_pqc,
-            // Self-signed: the subject is the attester.
-            scrub_key_id: self.attesting_key_id,
-            scrub_timestamp: asserted_at,
-            // PQC half is present + verified for a transit revocation.
-            pqc_completed_at: Some(asserted_at),
             persist_row_hash: String::new(),
             subject_key_ids: self.subject_key_ids,
             withdraws_admission_rule: None,
@@ -2556,13 +2080,6 @@ pub mod cohort_scope {
     }
 }
 
-impl Attestation {
-    /// True iff PQC components have been attached.
-    pub fn is_pqc_complete(&self) -> bool {
-        self.scrub_signature_pqc.is_some() && self.pqc_completed_at.is_some()
-    }
-}
-
 /// `federation_revocations` row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Revocation {
@@ -2679,11 +2196,6 @@ fn is_default_observed_region(s: &str) -> bool {
 }
 
 impl Revocation {
-    /// True iff PQC components have been attached.
-    pub fn is_pqc_complete(&self) -> bool {
-        self.scrub_signature_pqc.is_some() && self.pqc_completed_at.is_some()
-    }
-
     /// v3.11.0 (CIRISPersist#143) — the **signed_timestamp** the Q1
     /// merge comparator reads (tier 2). Mapped from
     /// [`Revocation::scrub_timestamp`], the timestamp pinned into the
@@ -2834,34 +2346,6 @@ pub mod consent_state {
 pub mod consensus_protocol {
     /// Original founders are the sole admission authority.
     pub const FOUNDER_ONLY: &str = "founder_only";
-    /// Every current member must sign the admission.
-    pub const UNANIMOUS: &str = "unanimous";
-    /// > 50% of current members must sign.
-    pub const MAJORITY: &str = "majority";
-    /// Prefix for `quorum:{m}/{n}` shape (e.g., `quorum:2/3`).
-    pub const QUORUM_PREFIX: &str = "quorum:";
-    /// Prefix for `weighted:{rubric}` shape.
-    pub const WEIGHTED_PREFIX: &str = "weighted:";
-    /// Prefix for `custom:{family_specific_id}` shape.
-    pub const CUSTOM_PREFIX: &str = "custom:";
-    /// v24.3.0 (CIRISPersist#574) — prefix for the **objection** form,
-    /// `reverse_quorum:{m}/{n}:{window_secs}` (e.g.
-    /// `reverse_quorum:2/5:86400`).
-    ///
-    /// Every other member of this vocabulary is **approve-to-act**: it names
-    /// who must sign BEFORE an action lands. This one is **act-unless-objected**
-    /// — the action lands on arrival and `m` of `n` current members may object
-    /// within `window_secs` to reverse it. That is the only shape that resolves
-    /// speed against legitimacy in the commons, where consent gives no
-    /// protection because everyone has already consented to look.
-    ///
-    /// Parsed and folded by [`crate::federation::reverse_quorum`]; the
-    /// forward-threshold readers of this vocabulary
-    /// ([`family_charter_threshold`](crate::federation::trust_root) and
-    /// verify's membership-change gate) read it FAIL-SECURE as unanimity,
-    /// because a reverse threshold is not a forward one and must never be
-    /// mistaken for a smaller number.
-    pub const REVERSE_QUORUM_PREFIX: &str = "reverse_quorum:";
 
     /// v61 (CIRISPersist#1123; CC 4.4.3.2, 4.4.3.4.2, 4.5.13) — **open
     /// admission**, the one protocol of a `public` group: the group's side of a
@@ -3906,7 +3390,7 @@ pub struct ServedKeyRecord {
 /// the row stored, the exclusion invisible, permanently.
 ///
 /// Nothing existing prevents that.
-/// [`check_revocation_scrub_skew`](crate::federation::admission::check_revocation_scrub_skew)
+/// `check_revocation_scrub_skew`
 /// is a CEILING only (`scrub_timestamp - now <= max_skew`), so an arbitrarily
 /// OLD signed instant is admissible; and `check_revocation_anti_rollback` is
 /// per-`revoked_key_id`, so it is silent about a first revocation for a subject
@@ -4740,7 +4224,7 @@ pub struct TrustGrant {
 }
 
 /// v38.0.0 (CIRISPersist#721) — a [`TrustGrant`] carrying its granter's
-/// hybrid signature over [`trust_grant_signing_bytes`]. The V020 trust
+/// hybrid signature over `trust_grant_signing_bytes`. The V020 trust
 /// doors accepted a bare `TrustGrant` — `trusted_by` was a string the
 /// caller typed, verified against NOTHING, on the published FFI surface —
 /// while their V021 twin (`emit::grant_trust`) had always derived the
@@ -4748,7 +4232,6 @@ pub struct TrustGrant {
 /// trust edge; it is a rumor with a column. The signer IS `trusted_by`
 /// (the gate asks about the signer, never the subject — the #543 rule).
 ///
-/// [`trust_grant_signing_bytes`]: crate::federation::admission::trust_grant_signing_bytes
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedTrustGrant {
     /// The grant — the signed content.
@@ -4769,9 +4252,8 @@ pub struct SignedTrustGrant {
 /// trusted an unidentified caller to log who did it. The revoker must BE
 /// the stored granter (withdrawing one's OWN grant is the protective-1
 /// side of the reverse-quorum table), proven by signature over
-/// [`trust_revocation_signing_bytes`].
+/// `trust_revocation_signing_bytes`.
 ///
-/// [`trust_revocation_signing_bytes`]: crate::federation::admission::trust_revocation_signing_bytes
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedTrustRevocation {
     /// The trusted key whose grant is being revoked.
@@ -4911,11 +4393,6 @@ impl PeerPolicyBlob {
     /// Borrow the underlying JSON value.
     pub fn as_value(&self) -> &serde_json::Value {
         &self.0
-    }
-
-    /// Consume into the underlying JSON value.
-    pub fn into_value(self) -> serde_json::Value {
-        self.0
     }
 }
 
