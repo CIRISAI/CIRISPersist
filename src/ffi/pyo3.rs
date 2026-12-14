@@ -9108,7 +9108,7 @@ impl PyEngine {
     /// longer depends on the earlier-form switch. The bundle/1 consumer,
     /// `pin_trust_from_bundle_response_json`, is deleted (a genesis is
     /// imported through `put_genesis_bundle`).
-    fn trust_root_bundle_response_json(&self, py: Python<'_>) -> PyResult<String> {
+    fn trust_root_statements_response_json(&self, py: Python<'_>) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
             let runtime = self.runtime.clone();

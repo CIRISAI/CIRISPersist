@@ -8355,7 +8355,7 @@ impl Engine {
     /// holders (identity reference, `kid`, hardware class, post-quantum
     /// custody, recovery commitment, key-record row id), the serve seats, and
     /// the threshold `(m, n)` exactly as [`Self::accord_threshold`] answers
-    /// it. A host no longer decodes `trust_root_bundle_response_json` itself.
+    /// it. A host no longer decodes `trust_root_statements_response_json` itself.
     ///
     /// Only what the bundle SIGNS is served: no name for a holder (the
     /// ceremony's `A1`/`B1`/`C1` ride no wire) and no key bytes (fetch the

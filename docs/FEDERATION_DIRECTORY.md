@@ -208,7 +208,7 @@ asserts is not an anchor.
   each link's signature, to a self-signed `steward` / `accord_holder`
   terminus — and roots the key only if the terminus's Ed25519 pubkey is one of
   the pinned holder keys
-  (`ciris_verify_core::accord_genesis::accord_holder_bootstrap_anchor`). A
+  (CIRISVerify's accord holder bootstrap anchor). A
   terminus outside that set is `RootingRejection::TerminusNotInAnchor`.
   Chain depth is capped at `MAX_PROVENANCE_DEPTH` (64); cycles are detected.
   A `Confirmed` verdict authenticates provenance; it does not confer trust.
