@@ -49,6 +49,19 @@ async fn body(dsn: &str) {
             .expect("the node's record is stored");
     assert_eq!(stored.key_id, own);
 
+    // The baked genesis seats a node by its bundle rows; the node's key
+    // record is stored by the node itself, as on a host: put the seat's
+    // record through the door.
+    let seat_record = std::fs::read(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/vectors/genesis/humanity-accord-v1/package/seat-record-0.cose"),
+    )
+    .expect("seat record");
+    let seat_key = ciris_persist::ask::rows::decode_statement(&seat_record)
+        .expect("decodes")
+        .sub;
+    let _ = eng.put_edition2_statement(&seat_record, None).await;
+
     // The seats in force, each with its stored record.
     let seats = ciris_persist::ask::root::in_force(dir.as_ref(), None, None)
         .await
@@ -65,7 +78,10 @@ async fn body(dsn: &str) {
         }
     }
     want.sort();
-    assert!(!want.is_empty(), "the baked genesis seats a stored node");
+    assert!(
+        want.contains(&seat_key),
+        "the seat's key record is stored: {want:?}"
+    );
 
     let got: Vec<String> = eng
         .list_canonical_servers()
