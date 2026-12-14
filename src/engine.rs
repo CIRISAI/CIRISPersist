@@ -5848,7 +5848,7 @@ impl Engine {
                 crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await?
             }
         };
-        // v62.11.0 -- a file-tree manifest row's blob (adopted by a pull) is
+        // v62.12.0 -- a file-tree manifest row's blob (adopted by a pull) is
         // listed for eviction as `put_file_tree_bytes` lists it.
         if let crate::ask::blobs::PutOutcome::Stored(sha)
         | crate::ask::blobs::PutOutcome::AlreadyHeld(sha) = &out
@@ -5991,7 +5991,7 @@ impl Engine {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<Vec<u8>>, crate::ask::blobs::BlobPlaneError> {
-        // v62.11.0 -- while the read runs the blob is being served (eviction
+        // v62.12.0 -- while the read runs the blob is being served (eviction
         // skips it), and a cached file-tree blob's last-served minute moves.
         let _serving = crate::ask::tree_cache::TreeServeGuard::new(sha256);
         let bytes = match &self.backend {
@@ -6015,7 +6015,7 @@ impl Engine {
         Ok(bytes)
     }
 
-    /// v62.11.0 -- **hold a blob as being served**: while the guard lives,
+    /// v62.12.0 -- **hold a blob as being served**: while the guard lives,
     /// [`Self::evict_file_tree_cache`] skips the blob. [`Self::file_bytes`]
     /// holds one for its own read; a caller that streams the bytes on holds one
     /// for the stream.
@@ -6028,7 +6028,7 @@ impl Engine {
         crate::ask::tree_cache::TreeServeGuard::new(sha256)
     }
 
-    /// v62.11.0 -- **the cached file-tree bytes held**: the sum of the sizes of
+    /// v62.12.0 -- **the cached file-tree bytes held**: the sum of the sizes of
     /// the blobs [`Self::put_file_tree_bytes`] kept and this node still holds.
     ///
     /// # Errors
@@ -6045,7 +6045,7 @@ impl Engine {
         })
     }
 
-    /// v62.11.0 -- **evict cached file-tree blobs** until the cached bytes held
+    /// v62.12.0 -- **evict cached file-tree blobs** until the cached bytes held
     /// are within `budget_bytes`, least recently served first (last-served at
     /// minute resolution; the caller tightens the budget under disk pressure,
     /// persist reads none). Never taken: a blob whose tree row this node's own
@@ -6127,7 +6127,7 @@ impl Engine {
                 crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await?
             }
         };
-        // v62.11.0 -- list the blob for eviction.
+        // v62.12.0 -- list the blob for eviction.
         if let crate::ask::blobs::TreePutOutcome::Stored(sha)
         | crate::ask::blobs::TreePutOutcome::AlreadyHeld(sha) = &out
         {
@@ -6136,7 +6136,7 @@ impl Engine {
         Ok(out)
     }
 
-    /// v62.11.0 -- list a kept tree blob in the cache table, noting whether
+    /// v62.12.0 -- list a kept tree blob in the cache table, noting whether
     /// this node's own key authored the tree row (such a blob is never
     /// evicted).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -6160,7 +6160,7 @@ impl Engine {
         Ok(())
     }
 
-    /// v62.11.0 -- did this node's own key author the held tree row `row`?
+    /// v62.12.0 -- did this node's own key author the held tree row `row`?
     /// `false` where the node has no signer or the row is not held.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn tree_row_is_own(&self, row: &crate::federation::edition2::names::RowId) -> bool {

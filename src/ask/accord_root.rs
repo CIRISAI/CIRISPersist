@@ -89,7 +89,7 @@ pub struct SignedAcceptance {
     pub withdrawn: bool,
 }
 
-/// v62.11.0 — **every acceptance** `author` signed: each held
+/// v62.12.0 — **every acceptance** `author` signed: each held
 /// `trust:accepts:v1` edge, live or withdrawn. Read by the family index, in
 /// the same scan as [`live_acceptances`].
 ///
@@ -106,7 +106,7 @@ where
     Ok(edges_scan(dir, author).await?.3)
 }
 
-/// v62.11.0 — whether `author` ever signed an acceptance of `root`, live or
+/// v62.12.0 — whether `author` ever signed an acceptance of `root`, live or
 /// withdrawn ([`acceptances_signed`]).
 ///
 /// # Errors

@@ -1,4 +1,4 @@
-//! v62.11.0 -- **the file-tree blob cache**: the manifest blobs kept by
+//! v62.12.0 -- **the file-tree blob cache**: the manifest blobs kept by
 //! [`Engine::put_file_tree_bytes`](crate::Engine::put_file_tree_bytes), their
 //! last-served minute, and their eviction under a byte budget. Only those
 //! blobs are listed (`file_tree_cache`, V311); no other blob kind is touched.

@@ -7,6 +7,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [62.12.0] - unreleased
 
+62.11.0 was not released on its own: its changes are listed in this section.
+
 - **`Engine::relay_candidates` (CIRISEdge#1108; CC rc24 relay rules).** The
   full sync of the nodes an Edge seat may refer a peer to as a relay, a page
   at a time in node-key order (`ask::relay`: `relay_candidates`, `Page`,
@@ -25,7 +27,6 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   index and read name the byte-order collation) and
   `FederationDirectory::edition2_subs_of_family`, the indexed page of the node
   keys of a family. Witnessed on both backends (`tests/relay_candidates.rs`).
-## [62.11.0] - unreleased
 
 **Kernel 0.6.26.** `ciris-kernel` re-pinned to `kernel-v0.6.26` (tables still
 `v1.0-rc24-pre1`).
