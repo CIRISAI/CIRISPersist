@@ -126,12 +126,6 @@ impl OccurrenceSeats {
     pub fn live(pairs: impl IntoIterator<Item = (String, Digest32)>) -> Self {
         OccurrenceSeats(pairs.into_iter().collect())
     }
-
-    /// Is `kid` a live occurrence of the identity `iss` (an identity-ref)?
-    #[must_use]
-    pub fn admits(&self, iss: &str, kid: &Digest32) -> bool {
-        self.0.contains(&(iss.to_owned(), *kid))
-    }
 }
 
 fn ms_of(t: chrono::DateTime<chrono::Utc>) -> u64 {

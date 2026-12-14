@@ -118,35 +118,15 @@ pub const IDENTITY_AMENDMENT_UNAUTHORIZED: &str = "identity_amendment_unauthoriz
 pub const AMENDMENT_DIGEST_MISMATCH: &str = "amendment_digest_mismatch";
 
 /// Which case an [`AMENDMENT_DIGEST_MISMATCH`] standing is; persist-local.
-pub mod digest_mismatch_reason {
-    /// The approval carries no `amendment_digest`: it names no text.
-    pub const RESPONSE_NAMES_NO_TEXT: &str = "response_carries_no_amendment_digest";
-    /// The approval's `amendment_digest` is not 64 lowercase hex digits.
-    pub const RESPONSE_DIGEST_ILL_SHAPED: &str = "response_amendment_digest_not_hex64";
-    /// The approval names another text.
-    pub const DIGESTS_DIFFER: &str = "amendment_digest_differs_from_approved";
-}
+pub mod digest_mismatch_reason {}
 
 /// Which CC 3.1.5 condition an unauthorized amendment failed: in a door
 /// refusal's message after the token, or in a held standing; persist-local.
 pub mod unauthorized_reason {
     /// `evidence_refs[]` does not cite the `authorized_by` response.
     pub const EVIDENCE_DOES_NOT_CITE: &str = "evidence_does_not_cite_response";
-    /// The cited response is not held on this node. The ordering gap: it
-    /// may still arrive, and the amendment counts once it does.
-    pub const RESPONSE_NOT_HELD: &str = "response_not_held";
-    /// The cited row is not a `deferral:response:approved:v1`.
-    pub const NOT_APPROVED: &str = "response_not_approved";
-    /// The response is about another agent.
-    pub const ABOUT_ANOTHER_AGENT: &str = "response_about_another_agent";
     /// The amendment is not signed by an occurrence of the agent it is about.
     pub const NOT_THE_AGENTS_OCCURRENCE: &str = "attester_not_the_agents_occurrence";
-    /// The response's signer held no WA seat at its `asserted_at`.
-    pub const NOT_A_SEATED_WA: &str = "response_signer_not_a_seated_wa";
-    /// v62 (CC 2.7) — the approval is withdrawn (or recanted) by a key
-    /// entitled to retract it: it authorises nothing any more. A held
-    /// standing only, never a door refusal.
-    pub const RESPONSE_WITHDRAWN: &str = "response_withdrawn";
 }
 
 /// v62 (CC 2.7) — **an amendment's standing**: whether the approval it
@@ -171,12 +151,6 @@ pub enum AmendmentStanding {
 }
 
 impl AmendmentStanding {
-    /// Does the amendment count?
-    #[must_use]
-    pub fn is_in_force(&self) -> bool {
-        matches!(self, Self::InForce)
-    }
-
     /// The reason token a held amendment reports (`None` in force).
     #[must_use]
     pub fn token(&self) -> Option<&'static str> {
@@ -212,45 +186,6 @@ fn unauthorized(row: &Attestation, reason: &'static str, detail: String) -> Erro
     ))
 }
 
-/// CC 3.1.5 (rc21) — **the amendment is the text the WA approved.** `digest`
-/// is the amendment's own (already checked hex64); `response` is the cited
-/// `deferral:response:approved:v1`. A pure function of the two rows. `None`
-/// when the digests are equal; otherwise the held standing, led by
-/// [`AMENDMENT_DIGEST_MISMATCH`].
-fn approved_digest_standing(digest: &str, response: &Attestation) -> Option<AmendmentStanding> {
-    use digest_mismatch_reason as why;
-    let (reason, detail) = match response.attestation_envelope.get(AMENDMENT_DIGEST_MEMBER) {
-        None => (
-            why::RESPONSE_NAMES_NO_TEXT,
-            format!(
-                "the approval {} carries no `{AMENDMENT_DIGEST_MEMBER}`, so it authorises no text",
-                response.attestation_id
-            ),
-        ),
-        Some(serde_json::Value::String(approved)) if is_hex64(approved) => {
-            if approved == digest {
-                return None;
-            }
-            (
-                why::DIGESTS_DIFFER,
-                format!(
-                    "the approval {} names {approved}, the amendment carries {digest}",
-                    response.attestation_id
-                ),
-            )
-        }
-        Some(_) => (
-            why::RESPONSE_DIGEST_ILL_SHAPED,
-            format!(
-                "the approval {}'s `{AMENDMENT_DIGEST_MEMBER}` is not 64 lowercase hex digits, \
-                 so it names no text this amendment can be",
-                response.attestation_id
-            ),
-        ),
-    };
-    Some(held(AMENDMENT_DIGEST_MISMATCH, reason, detail))
-}
-
 fn malformed(reason: &'static str, detail: String) -> Error {
     Error::malformed_row(
         "attestation",
@@ -271,22 +206,6 @@ fn is_hex64(s: &str) -> bool {
 pub fn is_identity_amendment(row: &Attestation) -> bool {
     row.attestation_type == attestation_type::SCORES
         && envelope_dimension(&row.attestation_envelope) == Some(IDENTITY_AMENDMENT_DIMENSION)
-}
-
-/// v60.1.0 (CIRISPersist#1120, CIRISServer#601) — **the person `occurrence`
-/// is an occurrence of**, when its active identity is a `user`: on a split
-/// home the agent key is its human's occurrence (the login anchor) and the
-/// owner-binding names only the node, so that person is the owner the seat
-/// reads. `None` when the active identity is the key itself or not a person.
-async fn person_of_occurrence(
-    directory: &dyn FederationDirectory,
-    occurrence: &str,
-) -> Result<Option<String>, Error> {
-    let identity = directory.active_identity_for_occurrence(occurrence).await?;
-    if identity != occurrence && super::self_roster::is_user_key(directory, &identity).await? {
-        return Ok(Some(identity));
-    }
-    Ok(None)
 }
 
 /// The members a well-formed amendment carries: `(amendment_digest,
@@ -408,54 +327,5 @@ mod tests {
         let mut r = ts::bare_attestation(&id, "i2930-wa", "i2930-agent", &env);
         r.attestation_type = attestation_type::SCORES.to_owned();
         r
-    }
-
-    fn mismatch_with(s: Option<AmendmentStanding>, reason: &str, what: &str) {
-        let s = s.unwrap_or_else(|| panic!("I2930 ({what}): expected held, got in force"));
-        assert!(!s.is_in_force(), "I2930 ({what})");
-        assert_eq!(s.token(), Some(AMENDMENT_DIGEST_MISMATCH), "I2930 ({what})");
-        assert_eq!(s.reason(), Some(reason), "I2930 ({what})");
-    }
-
-    /// **I2930 (CC 3.1.5 rc21; CIRISServer#1365/#1366; CC 2.7)** — the
-    /// approved-text condition, as a pure function of the two rows: an equal
-    /// digest raises nothing; an absent, ill-shaped (uppercase, short,
-    /// non-string, null) or different one HOLDS the amendment under
-    /// `amendment_digest_mismatch`, each case named. Mutation targets: the
-    /// equality and the absent arm.
-    #[test]
-    fn i2930_the_amendment_is_the_text_the_wa_approved() {
-        let digest = "cd".repeat(32);
-        assert_eq!(
-            approved_digest_standing(&digest, &approval(Some(serde_json::json!(digest)))),
-            None,
-            "I2930: the approved text raises nothing"
-        );
-        use digest_mismatch_reason as why;
-        mismatch_with(
-            approved_digest_standing(&digest, &approval(None)),
-            why::RESPONSE_NAMES_NO_TEXT,
-            "absent",
-        );
-        mismatch_with(
-            approved_digest_standing(&digest, &approval(Some(serde_json::json!("ef".repeat(32))))),
-            why::DIGESTS_DIFFER,
-            "another text",
-        );
-        for (bad, what) in [
-            (serde_json::json!("CD".repeat(32)), "uppercase"),
-            (serde_json::json!("cd".repeat(31)), "short"),
-            (serde_json::json!(7), "a number"),
-            (serde_json::Value::Null, "null"),
-        ] {
-            mismatch_with(
-                approved_digest_standing(&digest, &approval(Some(bad))),
-                why::RESPONSE_DIGEST_ILL_SHAPED,
-                what,
-            );
-        }
-        assert_ne!(AMENDMENT_DIGEST_MISMATCH, IDENTITY_AMENDMENT_UNAUTHORIZED);
-        assert!(AmendmentStanding::InForce.is_in_force());
-        assert_eq!(AmendmentStanding::InForce.token(), None);
     }
 }

@@ -86,23 +86,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// v21.10.0 (CIRISPersist#519 b2) — the touch envelope's `extra` key carrying
-/// the co-signature set for a [`crate::federation::types::SignerForm::NOfMCosigned`]
-/// touch: a JCS array of
-/// `ThresholdSignature` (CIRISVerify's `threshold` module), each
-/// over the SAME `JCS(signed_envelope)` the primary attester signed. Rides in
-/// `extra` — CEG-native, not a universal envelope path — so `SelfTouch` /
-/// `WitnessTouch` touches are byte-unchanged.
-pub const TOUCH_COSIGNATURES_FIELD: &str = "touch_cosignatures";
-
-/// v21.10.0 (CIRISPersist#519 b2) — the minimum DISTINCT valid signers an
-/// `NOfMCosigned` touch requires (the primary attester + at least this many
-/// independent co-signers): a collusion-resistant "death finding" needs more
-/// than one key, so a lying clock must corrupt a quorum, not a single signer.
-/// `M >= 2` total. Below this an `NOfMCosigned` touch is rejected — it would be
-/// indistinguishable from a `WitnessTouch`.
-pub const NOFM_MIN_COSIGNERS: usize = 1;
-
 /// v21.6.0 (CIRISPersist#519 item 2a-iii) — outcome of a
 /// [`crate::federation::FederationDirectory::put_touch_claim`] monotonic
 /// apply. Deliberately a two-variant enum (unlike

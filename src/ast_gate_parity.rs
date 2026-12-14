@@ -2,7 +2,7 @@
 //! v54.1.0 adds the absence guards (`GUARDS`): rules that expect 0, each
 //! bound to the Rust text gate that asserts the same zero.
 //!
-//! Six from-disk gates have an ast-grep port: a rule in `rules/` whose
+//! Four from-disk gates have an ast-grep port: a rule in `rules/` whose
 //! per-file match counts `scripts/ast_gates.sh` holds equal to
 //! `rules/expected.json`. Each gate keeps its Rust text witness for a release;
 //! this module counts the same call sites by text (comments stripped) and
@@ -23,7 +23,6 @@ const PORTED: &[(&str, &str, &[&str])] = &[
         "check_consent_scope_tokens",
         &[],
     ),
-    ("i119-check-media-source", "check_media_source", &[]),
     (
         "i26-cached-content-master",
         "resolve_persisted_content_master_cached",

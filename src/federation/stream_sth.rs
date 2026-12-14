@@ -64,17 +64,6 @@ pub fn log_id_for_stream(stream_id: &str) -> String {
     format!("{STREAM_LOG_ID_PREFIX}{stream_id}")
 }
 
-/// v52.0.0 (CIRISPersist#953) — **the stream id of an inline blob's log**:
-/// its SHA-256 as 64 lowercase hex. An inline blob has no stream rows; its
-/// log has ONE leaf, the blob's own sha, so `produce_stream_sth(local,
-/// &inline_blob_stream_id(&sha), &[sha], 1, t)` builds the STH that
-/// `put_stream_sth` accepts for it (CC 5.3.3.6: an inline file is
-/// receiptable like a chunked one).
-#[must_use]
-pub fn inline_blob_stream_id(sha: &[u8; 32]) -> String {
-    hex::encode(sha)
-}
-
 /// v52.0.0 (#953) — the inline blob a stream id names, if it has the one
 /// spelling [`inline_blob_stream_id`] produces (64 lowercase hex).
 #[must_use]
@@ -138,30 +127,6 @@ impl TransparencyLeaf for StreamChunkLeaf {
         // RFC 6962 0x00 leaf-hash prefix — we do NOT prefix here.
         Ok(self.chunk_sha.to_vec())
     }
-}
-
-/// v4.1 (Cut C1b) — parse the `stream_id` out of an STH `log_id`.
-///
-/// The log_id must be `stream:<stream_id>` (CEG §10.5.1); anything else
-/// is rejected — a stream STH cannot describe a non-stream log.
-///
-/// # Errors
-///
-/// [`BlobError::InvalidArgument`] if `log_id` lacks the `stream:`
-/// prefix or the `<stream_id>` is empty.
-pub fn parse_stream_id(log_id: &str) -> Result<&str, BlobError> {
-    let id = log_id.strip_prefix(STREAM_LOG_ID_PREFIX).ok_or_else(|| {
-        BlobError::InvalidArgument(format!(
-            "put_stream_sth: log_id {log_id:?} is not a stream log \
-             (expected `stream:<id>`)"
-        ))
-    })?;
-    if id.is_empty() {
-        return Err(BlobError::InvalidArgument(
-            "put_stream_sth: empty stream_id in log_id".into(),
-        ));
-    }
-    Ok(id)
 }
 
 /// v4.1 (Cut C1b) — build an [`InMemoryTransparencyStore`] over a
@@ -438,19 +403,6 @@ mod tests {
     fn leaf_canonical_bytes_are_the_raw_sha() {
         let leaf = StreamChunkLeaf::new(sha(7));
         assert_eq!(leaf.canonical_bytes().unwrap(), sha(7).to_vec());
-    }
-
-    #[test]
-    fn log_id_round_trip() {
-        let id = log_id_for_stream("abc");
-        assert_eq!(id, "stream:abc");
-        assert_eq!(parse_stream_id(&id).unwrap(), "abc");
-    }
-
-    #[test]
-    fn parse_rejects_non_stream_log_id() {
-        assert!(parse_stream_id("tenant:abc").is_err());
-        assert!(parse_stream_id("stream:").is_err());
     }
 
     #[test]

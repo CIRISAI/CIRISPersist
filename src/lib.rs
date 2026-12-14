@@ -68,8 +68,6 @@ pub mod cache;
 // drafts, assembly and self-checks for every statement the ceremony signs
 // (no engine, no store, no clock, no test-anchor).
 pub mod ceremony;
-#[cfg(feature = "cirisnode")]
-pub mod cirisnode;
 // v4.0 (FSD §3) — CEG topic-namespace read surface. The v3.x `read`
 // modules rehome here; `pub mod read` below stays as a façade shim
 // re-exporting `ceg` until the later v4.0 commit removes it.
@@ -77,14 +75,10 @@ pub mod ceg;
 // v3.12.x (CIRISPersist#156) — diagnostic harness panic hook.
 // Compiled only under `--features debug-tools`; release wheels ship
 // without this module. See src/debug/mod.rs + tools/README.md.
-#[cfg(feature = "cirislens_continuity_awareness")]
-pub mod continuity_awareness;
 #[cfg(feature = "cirislens_correlations")]
 pub mod correlations;
 #[cfg(feature = "cirislens_creation_ceremonies")]
 pub mod creation_ceremonies;
-#[cfg(feature = "debug-tools")]
-pub mod debug;
 #[cfg(feature = "cirislens_deferral_reports")]
 pub mod deferral_reports;
 pub mod derived;
@@ -95,8 +89,6 @@ pub mod derived;
 pub mod encrypted_kv;
 pub mod engine;
 pub mod federation;
-#[cfg(feature = "cirislens_feedback_mappings")]
-pub mod feedback_mappings;
 pub mod ffi;
 pub mod fountain;
 // v62.0.0 (slice A) — the host seams: clock, executor, lifecycle.
@@ -106,10 +98,6 @@ pub mod host;
 #[cfg(feature = "cirisincident")]
 pub mod incident;
 pub mod ingest;
-// v62.0.0 (slice D, P2) — the persister's redb journal and the queue are
-// the lens server's file-backed ingest path, never the Engine's: `queue`.
-#[cfg(feature = "queue")]
-pub mod journal;
 /// v62.0.0 — the kernel adapter: persist's decisions answer through `ciris-kernel`.
 pub mod ledgers;
 #[cfg(feature = "cirislens_legacy_migration")]
@@ -120,31 +108,19 @@ pub mod maintenance;
 pub mod maintenance_locks;
 pub mod manifest;
 pub mod observe;
-#[cfg(feature = "cirislens_occurrence")]
-pub mod occurrence;
 pub mod outbound;
 pub mod pipeline;
 pub mod prelude;
 /// v62.0.0 — presentation: a stored row as the views `ciris-kernel` 0.5.0 reads.
 pub mod present;
-#[cfg(feature = "queue")]
-pub mod queue;
 pub mod read;
-#[cfg(feature = "registry_key_escrows")]
-pub mod registry_key_escrows;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub mod retention;
-#[cfg(feature = "cirislens_scheduled_tasks")]
-pub mod scheduled_tasks;
 pub mod schema;
 pub mod scope;
 pub mod scrub;
 #[cfg(feature = "secrets")]
 pub mod secrets;
-#[cfg(feature = "cirislens_sequence")]
-pub mod sequence;
-#[cfg(feature = "server")]
-pub mod server;
 #[cfg(feature = "cirislens_service_token_revocation")]
 pub mod service_token_revocation;
 pub mod signing;
@@ -224,8 +200,6 @@ mod build_version_tests {
 
 #[cfg(all(feature = "cirisaudit", any(feature = "postgres", feature = "sqlite")))]
 pub use engine::AuditDispatch;
-#[cfg(all(feature = "cirisnode", any(feature = "postgres", feature = "sqlite")))]
-pub use engine::NodeCoreDispatch;
 pub use engine::{
     BackendDispatch, Engine, EngineError, RootAcceptance, RootStanding, RootedThrough,
 };
@@ -261,16 +235,12 @@ pub use federation::FederationDirectorySqlite;
 #[cfg(feature = "_pyffi")]
 pub use ffi::pyo3::{current_runtime_handle, current_rust_engine};
 pub use ingest::{BatchSummary, IngestError, IngestPipeline};
-#[cfg(feature = "queue")]
-pub use journal::{Journal, JournalError};
 #[cfg(feature = "sqlite")]
 pub use outbound::EdgeOutboundQueueSqlite;
 // v62.0.0 (P9) — `shutdown_signal` is gone from the node: the host delivers
 // `host::LifecycleEvent::Shutdown`; the native signal adapter is
 // `ffi::native_host::{os_shutdown_signal, deliver_os_signals}`.
 pub use host::{Lifecycle, LifecycleEvent};
-#[cfg(feature = "queue")]
-pub use queue::{spawn_persister, IngestHandle, PersisterHandle, QueueError, DEFAULT_QUEUE_DEPTH};
 // v2.7.0 (CIRISPersist#107) — retention primitive types. The three
 // Engine methods (`storage_summary`, `delete_traces_older_than`,
 // `archive_audit_range`) consume these; re-export at the crate root
@@ -280,7 +250,6 @@ pub use queue::{spawn_persister, IngestHandle, PersisterHandle, QueueError, DEFA
 pub use retention::{ArchiveHandle, RetentionError, StorageSummary, TableUsage};
 
 // Phase 1 surfaces still pending implementation:
-//   #[cfg(feature = "server")] pub mod server;
 //   #[cfg(feature = "_pyffi")]   pub mod ffi;
 
 /// Crate-wide error type.

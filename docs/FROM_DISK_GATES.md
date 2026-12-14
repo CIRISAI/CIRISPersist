@@ -26,7 +26,6 @@ Each ported gate keeps its original Rust witness beside the AST rule, and `src/a
 | rule | original gate | counts | expected |
 |---|---|---|---|
 | `i110-check-consent-scope-tokens` | `consent_scope_invariants.rs::i110_one_matcher_every_door` (≥ 2/2/2/1) | calls of `check_consent_scope_tokens` in sqlite, postgres, admission | 2/2/2/1 exactly |
-| `i119-check-media-source` | `media_source_invariants.rs::i119_every_door_and_the_vocabulary` (≥ 2/2/2/1) | calls of `check_media_source`, same four files | 2/2/2/1 exactly |
 | `i448-prev-head-check` | `lineage_head_invariants.rs::i448_every_backend_runs_the_prev_check_on_both_arms` (== 2 per backend) | calls of `held_head_verdict` (the shared verdict that runs `check_prev_head_names_held`) inside `fn store_planned_supersede`, both backends (v61 #934 S4b) | 2/2 |
 | `i26-cached-content-master` | `blob_surface_gates.rs::i26_backends_resolve_the_content_master_through_the_cache` (cached ≥ 1) | calls of `resolve_persisted_content_master_cached`, sqlite + postgres | 1/1 |
 | `i26-uncached-content-master` | the same test (uncached == 0) | calls of `resolve_persisted_content_master`, sqlite + postgres | 0/0 |
@@ -115,7 +114,6 @@ Classes:
 | federation/capacity_consent_invariants.rs | i548e_one_fold_every_door | I548e | admission, engine, pyo3 | gate/Engine/PyO3 bodies call `capacity_consent_stance(` | AST-STRUCT |
 | federation/chunk_dag_cascade.rs | the_whole_read_door_passes_the_cap_constant | I35 | chunk_dag_cascade.rs | body names `DAG_WHOLE_READ_CAP_BYTES` | AST-STRUCT |
 | federation/claim_signing_invariants.rs | i89b_both_announcing_doors_route_to_the_shared_predicate | I89b–d | engine, pyo3 | doors call `check_announcing_signer(`; preflight follows | AST-STRUCT |
-| federation/consent_by_humans_invariants.rs | i94b_i98_one_helper_one_rule_every_door | I94b, I98 | admission, consent_by_humans, pyo3, engine | 3 fns call `user_identity_anchors_of(`; one `combine_principal_stances` | AST-COUNT + AST-STRUCT |
 | federation/consent_scope_invariants.rs | **i110_one_matcher_every_door** | I110 | consent_scope, consent, types, admission, backends | one `covers`; kind literals once; `check_consent_scope_tokens(` per door | AST-COUNT — **calls leg ported**; literal legs TEXTUAL |
 | federation/durability_invariants.rs | i419_the_bytes_plane_has_no_publish_own_cell | I419 | namespace/mod.rs | FountainContent arm never yields `Projection::SelfOwn` | AST-STRUCT |
 | federation/epoch_minter_invariants.rs | i130_one_derivation_for_every_minter_writer | I130 | 7 files | `epoch_minter::resolve(` etc. present/absent | AST-COUNT + AST-STRUCT |
@@ -135,7 +133,6 @@ Classes:
 | federation/key_rebind_invariants.rs | i103_one_rule_every_door | I103 | register, backends, pyo3, engine | one `ReplicatedKeyPlan::Rebind` arm; mirrors delegate | AST-COUNT + AST-STRUCT |
 | federation/lineage_head_invariants.rs | **i448_every_backend_runs_the_prev_check_on_both_arms** | I448 | backends | 2 `held_head_verdict(` in `store_planned_supersede`; the verdict runs `check_prev_head_names_held(` on both head kinds | AST-COUNT — **ported** |
 | federation/load_bearing.rs | nothing_yields_anti_entropy_satisfied_today | #564 | all src | nothing constructs `AntiEntropy::Satisfied` | AST-COUNT (== 0) |
-| federation/media_source_invariants.rs | **i119_every_door_and_the_vocabulary** | I119 | backends, admission, envelope | `check_media_source(` per door | AST-COUNT — **ported** |
 | federation/mesh_config.rs | the_doc_counts_match_the_registry | #602 | mesh_config.rs | prose key count == `ALL.len()` | TEXTUAL |
 | federation/namespace/supersets.rs | evidence_cc_impl_pointers_resolve | #519 | cc_impl.tsv + cited files | each path#symbol defined | AST-STRUCT (def lookup) |
 | 〃 | evidence_cc_impl_rows_pin_the_current_crate_version | #577 | cc_impl.tsv | 172 rows pin the version | TEXTUAL |
@@ -147,7 +144,6 @@ Classes:
 | federation/replication/admission.rs | every_quota_constant_is_derived | #583 | replication/admission.rs | each quota const documents its bound | TEXTUAL (doc) |
 | federation/replication/mod.rs | the_retired_depth_knob_stays_retired | #748 | all src | no `recursion_depth` | AST-COUNT (== 0) |
 | federation/roster_head_invariants.rs | i458_every_door_runs_its_consequence | I458 | 4 files | coverage check before `supersede_group_row(` | AST-STRUCT |
-| federation/row_type_invariants.rs | i378_the_gate_is_wired_at_every_door | I378 | backends, admission, emit, row_type | `admit_row_type` right after binding | AST-STRUCT (+ TEXTUAL) |
 | 〃 | the_redaction_token_is_reserved_and_unwired | CC 3.4.5 | all src | no other file names the token | AST-COUNT (== 0) |
 | federation/self_collective_invariants.rs | i140_the_doors_reach_python_and_no_claim_was_added | I140 | pyo3, types | 4 `fn …_json(` defined | AST-COUNT + TEXTUAL |
 | federation/types.rs | every_closed_vocabulary_const_is_in_its_all_686 | #686 | types.rs | consts == their `ALL` arrays | AST-STRUCT |

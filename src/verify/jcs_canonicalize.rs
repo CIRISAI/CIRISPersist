@@ -25,9 +25,7 @@
 //!   the earlier value), so `{"a":1,"a":2}` canonicalizes as `{"a":2}`.
 //!   Pinned by tests.
 //! - **Numbers**: what `serde_jcs` emits for the number as serde_json holds it
-//!   (see `jcs_canonicalize_tests`: the edge values are pinned there against
-//!   Verify 23.16.0's `jcs::canonicalize`, which the CIRISVerify C export
-//!   called, and as literals).
+//!   (see the tests below: the edge values are pinned there as literals).
 
 use serde_json::Value;
 

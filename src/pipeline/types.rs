@@ -28,38 +28,9 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "classify")]
 use crate::pipeline::classify::ContentClassMatch;
-#[cfg(feature = "extract")]
-use crate::pipeline::extract::Features;
 use crate::schema::BatchEnvelope;
 #[cfg(feature = "secrets")]
 use crate::secrets::types::EncryptedSecretRecord;
-
-/// Typed pipeline outputs sidecar. One per [`PipelineEnvelope`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PipelineSidecar {
-    /// Per-component classifications. Outer vec is in
-    /// `BatchEnvelope.events[*].components[*]` order across all
-    /// events; inner vec is per-span-match within that component.
-    /// Empty if the `classify` stage didn't run.
-    #[cfg(feature = "classify")]
-    pub classifications: Vec<Vec<ContentClassMatch>>,
-
-    /// Typed features. `None` if the `extract` stage didn't run
-    /// (e.g. edge built without the `extract` feature).
-    #[cfg(feature = "extract")]
-    pub features: Option<Features>,
-
-    /// Encrypted secret records produced by the `encrypt_and_store`
-    /// stage. Edge writes these to persist via the secrets API as
-    /// a transactional batch alongside the trace. Each row's
-    /// `secret_uuid` MUST appear in the scrubbed envelope as
-    /// `{SECRET:uuid:description}` (FSD §4.3 invariant 6).
-    #[cfg(feature = "secrets")]
-    pub encrypted_secrets: Vec<EncryptedSecretRecord>,
-
-    /// Pipeline metadata for observability + invariant enforcement.
-    pub pipeline_metadata: PipelineMetadata,
-}
 
 /// Pipeline observability + invariant-enforcement metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]

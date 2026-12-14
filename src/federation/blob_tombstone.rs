@@ -12,23 +12,3 @@
 //! retired", would turn replication into a remote-delete primitive.
 
 use crate::federation::FederationDirectory;
-
-/// What the rows binding a blob say about it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BindingState {
-    /// No row on this node binds these bytes. The read proceeds as before
-    /// #853 — distinct from [`Self::Live`] so a witness can tell "no row"
-    /// from "a live row".
-    Unbound,
-    /// At least one binding row is live. CC 2.3 is a subject's right to pull
-    /// THEIR row; one withdrawn reference does not delete bytes another live
-    /// row still establishes.
-    Live,
-    /// Every binding row is retired, each by a composer re-derived NOW.
-    Withdrawn {
-        /// The last live binding row.
-        attestation_id: String,
-        /// The composer that retired it.
-        withdraws_id: String,
-    },
-}

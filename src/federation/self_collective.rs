@@ -92,37 +92,6 @@ where
     }
 }
 
-/// **Does `signer` speak for `author` on the key plane?** (FSD §4.1) —
-/// `signer` is `author`, or the two share a principal
-/// ([`principals_of`]): the same human owns the node that signed and
-/// authored the row (CC 3.3.6 — the self-collective IS the person). The
-/// hold path's self/family arm asks the same question of `(our_key, author)`.
-///
-/// A content-axis `key_grant` set is signed by the node that SEALED the
-/// bytes (`Engine::emit_key_grant` → `emit_attestation_self`, the node's
-/// derived key); a chat row is authored by a PERSON or their actor
-/// occurrence. v46.0.0 split author from sealer on the epoch axis
-/// (`FSD/EPOCH_MINTER.md`) and the content axis kept comparing the signer
-/// to the author, so a person-authored self blob's set was retired as "not
-/// the author" on every second device — silently, at the adopt's pending
-/// projection (#884). A REVOKED occurrence with no live owner binding shares
-/// no principal: a lost device that still knows a DEK cannot grant an
-/// outsider (I65); a family member's node shares none either.
-pub async fn speaks_for<D>(dir: &D, signer: &str, author: &str) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    if signer == author {
-        return Ok(true);
-    }
-    let of_author = principals_of(dir, author).await?;
-    if of_author.is_empty() {
-        return Ok(false);
-    }
-    let of_signer = principals_of(dir, signer).await?;
-    Ok(of_signer.iter().any(|p| of_author.contains(p)))
-}
-
 #[cfg(all(test, feature = "sqlite"))]
 mod principal_witnesses {
     use super::principals_of;

@@ -49,9 +49,6 @@
 #[cfg(feature = "classify")]
 pub mod classify;
 
-#[cfg(feature = "extract")]
-pub mod extract;
-
 #[cfg(feature = "scrub")]
 pub mod scrub;
 
@@ -60,17 +57,12 @@ pub mod types;
 pub mod wire_envelope;
 
 pub use inline_text::InlineTextEnvelope;
-pub use types::{PipelineMetadata, PipelineSidecar};
+pub use types::PipelineMetadata;
 pub use wire_envelope::{MatchAddress, WireEnvelope};
 
 #[cfg(feature = "classify")]
 pub use classify::{
     Action, ContentClass, ContentClassMatch, DetectionMethod, LearningState, Sensitivity,
-};
-
-#[cfg(feature = "extract")]
-pub use extract::{
-    extract_features, DeclaredCohortAxes, Features, ModelClass, ObservationWeights, StepTimestamps,
 };
 
 #[cfg(feature = "scrub")]
@@ -86,7 +78,7 @@ use std::future::Future;
 // needs to fire only on the features (not on `cfg(test)`) to avoid
 // the unused-imports warning under the CI's `-D warnings` for builds
 // without any pipeline feature.
-#[cfg(any(feature = "extract", feature = "classify", feature = "scrub"))]
+#[cfg(any(feature = "classify", feature = "scrub"))]
 #[allow(unused_imports)] // re-exported under test+feature; the `use` line
 // also pulls the type into scope for doc-references.
 use crate::schema::BatchEnvelope;
@@ -160,8 +152,7 @@ impl Error {
 /// + per-run counters for observability.
 ///
 /// v0.6.0-α scaffolding: classifications + fields_modified + stages_executed
-/// are populated by the classify / scrub stages. `features` is populated
-/// by the extract stage (lifted in v0.6.0-α3). `encrypted_secrets` is
+/// are populated by the classify / scrub stages. `encrypted_secrets` is
 /// reserved for v0.6.1's encrypt-and-store stage.
 #[derive(Debug, Default)]
 pub struct PipelineState {
@@ -170,11 +161,6 @@ pub struct PipelineState {
     /// Empty until the classify stage runs.
     #[cfg(feature = "classify")]
     pub classifications: Vec<Vec<classify::ContentClassMatch>>,
-
-    /// Typed features. v0.7.5: populated by the [`ExtractStage`]
-    /// once it runs (FSD §5.1 shape). None if extract didn't run.
-    #[cfg(feature = "extract")]
-    pub features: Option<extract::Features>,
 
     /// Encrypted secret records produced by the `encrypt_and_store`
     /// stage. Reserved for the FSD §5.2 stage cut; empty in v0.7.5
@@ -387,104 +373,6 @@ impl<E: WireEnvelope> PipelineBuilder<E> {
 impl<E: WireEnvelope> Default for PipelineBuilder<E> {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-// ─── v0.7.5: concrete `ExtractStage` ───────────────────────────────
-
-/// Concrete [`Stage`] wrapping the v0.6.0 `extract_features` walker.
-/// Populates `state.features` with the typed [`Features`](extract::Features)
-/// projection from the FIRST `CompleteTrace` in `env.events` (FSD
-/// §5.1 shape — sidecar carries `Option<Features>` per envelope,
-/// not per-trace). For multi-trace batches in the embedded
-/// receive_and_persist path, the per-trace path in
-/// `IngestPipeline::receive_and_persist` (v0.7.4) remains
-/// authoritative.
-///
-/// # When to use
-///
-/// - Pipeline-orchestrated path: edge or sovereign-mode embedded
-///   builds a `PipelineEnvelope` and runs `Pipeline::run(...)`.
-/// - The legacy inline path (`IngestPipeline::receive_and_persist`)
-///   continues to call `pipeline::extract::extract_features` directly.
-///   The two paths produce the same `Features` shape from the same
-///   walker.
-#[cfg(feature = "extract")]
-pub struct ExtractStage;
-
-#[cfg(feature = "extract")]
-impl ExtractStage {
-    /// Construct a stage with default extractor settings (v0.6.0
-    /// `extract_features` walker, no per-tenant overrides).
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-#[cfg(feature = "extract")]
-impl Default for ExtractStage {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(feature = "extract")]
-impl Stage<BatchEnvelope> for ExtractStage {
-    fn name(&self) -> &'static str {
-        "extract"
-    }
-
-    // `impl Future + Send + 'a` keeps the explicit Send bound — needed
-    // for `ErasedStage`'s `Box<dyn Future<...> + Send>` adapter. The
-    // `async fn` form doesn't auto-name the Send bound; suppressing
-    // the lint is the documented escape hatch for this pattern.
-    #[allow(clippy::manual_async_fn)]
-    fn run<'a>(
-        &'a self,
-        env: &'a mut BatchEnvelope,
-        state: &'a mut PipelineState,
-    ) -> impl Future<Output = Result<(), Error>> + Send + 'a {
-        async move {
-            // FSD §5.1: sidecar.features is Option<Features>; FSD
-            // §4.3 PipelineEnvelope carries one envelope per pipeline
-            // run. Multi-trace batches in the legacy inline path
-            // use per-trace extract instead (v0.7.4).
-            let first_trace = env
-                .events
-                .iter()
-                .find(|e| matches!(e, crate::schema::BatchEvent::CompleteTrace { .. }))
-                .map(|e| {
-                    let crate::schema::BatchEvent::CompleteTrace { trace, .. } = e;
-                    trace
-                });
-            let Some(trace) = first_trace else {
-                // Empty batch — record the stage ran (no-op), don't
-                // populate features. (FSD §3.3 step 3: stage that
-                // produces no output is fine; rejection requires
-                // explicit Err.)
-                state.stages_executed.push("extract".to_string());
-                return Ok(());
-            };
-            let declared = trace
-                .deployment_profile
-                .as_ref()
-                .map(|p| extract::DeclaredCohortAxes {
-                    agent_role: Some(p.agent_role.clone()),
-                    agent_template: Some(p.agent_template.clone()),
-                    deployment_domain: Some(p.deployment_domain.clone()),
-                    deployment_type: Some(p.deployment_type.clone()),
-                    deployment_region: p.deployment_region.clone(),
-                    deployment_trust_mode: Some(p.deployment_trust_mode.clone()),
-                })
-                .unwrap_or_default();
-            let trace_json = serde_json::to_value(trace).map_err(|e| {
-                Error::Internal(format!("ExtractStage: trace serialize failed: {e}"))
-            })?;
-            let features = extract::extract_features(&trace_json, declared);
-            state.features = Some(features);
-            state.stages_executed.push("extract".to_string());
-            Ok(())
-        }
     }
 }
 
@@ -807,38 +695,6 @@ impl<S: crate::secrets::SecretsService + Send + Sync + 'static, E: WireEnvelope>
     }
 }
 
-// ─── v0.7.5: default pipeline factories ─────────────────────────────
-
-/// FSD §5.2 default pipeline — Classify → Scrub → EncryptAndStore →
-/// Extract. Closes CIRISPersist#33 parts 1-2 for v1.0.0.
-///
-/// Requires the full feature set (`classify`, `scrub`, `extract`,
-/// `secrets`). Pass a shared [`SecretsService`](crate::secrets::SecretsService)
-/// handle for the encrypt-and-store stage's `store_secret` calls;
-/// `actor_id` is the audit-log accessor token (typically
-/// `"pipeline:edge"` or `"pipeline:embedded"`).
-///
-/// # v1.0.0 caveats
-///
-/// - `ClassifyStage` populates empty per-component classification
-///   vecs (the matcher catalog ships post-#33).
-/// - `EncryptAndStoreStage` records itself but does not write any
-///   secrets (`ContentClassMatch` doesn't yet carry pre-scrub
-///   cleartext — see the stage's doc comment).
-/// - `ScrubStage` + `ExtractStage` are live and produce real output.
-///
-/// # Direction
-///
-/// Inbound: envelope received from network → verified → pipelined
-/// → stored. Use [`default_outbound_pipeline`] for the SPEAK-side
-/// scan/swap path that runs before the agent emits an envelope to
-/// the network (CIRISAgent#756 concern #1).
-#[cfg(all(
-    feature = "classify",
-    feature = "scrub",
-    feature = "extract",
-    feature = "secrets"
-))]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -879,15 +735,13 @@ mod tests {
         assert_eq!(s.fields_modified, 0);
         #[cfg(feature = "classify")]
         assert!(s.classifications.is_empty());
-        #[cfg(feature = "extract")]
-        assert!(s.features.is_none());
     }
 
     /// v0.7.5: orchestrator dependency validation runs at build
     /// time, not run time. A stage that declares a dependency on a
     /// stage that wasn't added earlier fails [`PipelineBuilder::build`]
     /// with `MissingDependency`.
-    #[cfg(feature = "extract")]
+    #[cfg(any(feature = "classify", feature = "scrub"))]
     #[test]
     fn pipeline_builder_rejects_missing_dependency() {
         struct DependsOnClassify;
@@ -921,18 +775,6 @@ mod tests {
             }
             other => panic!("expected MissingDependency, got {other:?}"),
         }
-    }
-
-    /// v0.7.5: stage_names reports the registered stages in
-    /// declaration order, useful for tests and dashboards.
-    #[cfg(feature = "extract")]
-    #[test]
-    fn pipeline_stage_names_in_declaration_order() {
-        let p = PipelineBuilder::<BatchEnvelope>::new()
-            .add_stage(ExtractStage::new())
-            .build()
-            .unwrap();
-        assert_eq!(p.stage_names(), vec!["extract"]);
     }
 
     // ── v1.0.0 (CIRISPersist#33): test helpers for the new stages ──
@@ -1189,16 +1031,6 @@ mod tests {
         }
     }
 
-    /// v1.0.0: default_inbound_pipeline factory wires all four stages
-    /// in canonical order. The EncryptAndStoreStage is stubbed
-    /// (cleartext capture deferred — see stage doc) so encrypted_secrets
-    /// stays empty, but the stage still records itself.
-    #[cfg(all(
-        feature = "classify",
-        feature = "scrub",
-        feature = "extract",
-        feature = "secrets"
-    ))]
     // ── v1.1.0 (CIRISPersist#33): InlineTextEnvelope + speak path ──
 
     /// v1.1.0: ClassifyStage runs over an `InlineTextEnvelope`,

@@ -204,12 +204,6 @@ const VETTED: &[(&str, &str, usize, &str)] = &[
          behaviour; on wasm32 it answers Server. Moves to a host capability with the SQLite \
          profile slice (P7)",
     ),
-    (
-        "debug/mod.rs",
-        "SystemTime::now",
-        1,
-        "the debug-tools panic hook: must not take the clock seam's lock while panicking",
-    ),
 ];
 
 fn is_test_anchor_cfg(line: &str) -> bool {
@@ -540,8 +534,7 @@ fn i1852_manifest_target_tables_are_host_only_and_vetted() {
 }
 
 /// **I1856 (the node / host split, from the manifest).** The crates and
-/// tokio features that need an OS are behind `host` (or `queue` / `_pyffi` /
-/// `debug-tools`), never in the node's unconditional dependencies: fs4, redb,
+/// tokio features that need an OS are behind `host` (or `_pyffi`), never in the node's unconditional dependencies: fs4, redb,
 /// libc and the direct getrandom are optional; tokio's base features are the
 /// node's (`rt, sync, macros, time`); `host` turns on `rt-multi-thread`,
 /// `signal`, fs4, Verify's host tier and the keyring's defaults; verify-core
@@ -562,7 +555,7 @@ fn i1856_the_manifest_keeps_host_crates_off_the_node() {
     };
     // v62.0.0: `getrandom` is no longer optional (a founding's nonce is
     // drawn on every build; on wasm32 ciris-host-abi serves it).
-    for dep in ["fs4 ", "libc ", "redb "] {
+    for dep in ["fs4 ", "libc "] {
         let l = line_of(dep);
         assert!(l.contains("optional = true"), "I1856: {l}");
     }
@@ -601,16 +594,12 @@ fn i1856_the_manifest_keeps_host_crates_off_the_node() {
             .find(|l| l.split('=').next().is_some_and(|k| k.trim() == name))
             .unwrap_or_else(|| panic!("I1856: no `{name}` feature"))
     };
-    for implied in ["postgres", "server", "_pyffi", "queue", "secrets-client"] {
+    for implied in ["postgres", "_pyffi"] {
         assert!(
             feature_line(implied).contains("\"host\""),
             "I1856: `{implied}` must imply `host`"
         );
     }
-    assert!(
-        feature_line("queue").contains("dep:redb"),
-        "I1856: redb rides `queue`"
-    );
     assert!(
         !feature_line("host-abi").contains("getrandom-backend"),
         "I1856: persist never turns on the getrandom backend (the node crate does)"

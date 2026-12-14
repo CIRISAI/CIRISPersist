@@ -22,8 +22,8 @@
 # CC asked for this file because 53 testimonial rows living only in a gated TSV
 # is itself a testimonial-class state: the class should not exemplify its own wrong.
 #
-# Counts at this revision: empirical=66 deontic=28 structural=18 procedural=17 ontological=15 testimonial=12 epistemic=5 nomological=5 pragmatic=4 axiomatic=2
-# Counts at this revision: empirical=66 deontic=28 structural=18 procedural=17 ontological=15 testimonial=12 epistemic=5 nomological=5 pragmatic=4 axiomatic=2
+# Counts at this revision: empirical=66 deontic=28 procedural=17 structural=16 ontological=15 testimonial=11 epistemic=5 nomological=5 pragmatic=4 axiomatic=2
+# Counts at this revision: empirical=66 deontic=28 procedural=17 structural=16 ontological=15 testimonial=11 epistemic=5 nomological=5 pragmatic=4 axiomatic=2
 #
 class	binding	class_count	owner	symbol	frame
 axiomatic	binding	2	MODULE	namespace_manifest_version	
@@ -168,33 +168,30 @@ procedural	descriptive	17	Engine	voice_draft
 procedural	descriptive	17	MODULE	dimension_rejection_is_retryable	
 procedural	descriptive	17	MODULE	jcs_canonicalize	
 procedural	descriptive	17	MODULE	key_grant_refusal_is_retryable	
-structural	binding	18	Engine	__init__	
-structural	binding	18	Engine	close	
-structural	binding	18	Engine	is_closed	
-structural	binding	18	Engine	register_consumer	
-structural	binding	18	Engine	subscribe	
-structural	binding	18	Engine	substrate_owner	
-structural	binding	18	Engine	unsubscribe	
-structural	binding	18	MODULE	_test_inject_panic	
-structural	binding	18	MODULE	engine_teardown_wait	
-structural	binding	18	MODULE	engine_teardowns_in_flight	
-structural	binding	18	MODULE	install_panic_logger	
-structural	binding	18	MODULE	panic_count	
-structural	binding	18	MODULE	reset_engine	
-structural	binding	18	ScoringFactorStream	__aiter__	
-structural	binding	18	ScoringFactorStream	__anext__	
-structural	binding	18	ScoringFactorStream	__iter__	
-structural	binding	18	ScoringFactorStream	__len__	
-structural	binding	18	ScoringFactorStream	__next__	
-testimonial	binding	12	Engine	audit_list_entries	self_audit
-testimonial	binding	12	Engine	audit_next_chain_position	self_audit
-testimonial	binding	12	Engine	audit_record_entry	self_audit
-testimonial	binding	12	Engine	audit_verify_all_chains	self_audit
-testimonial	binding	12	Engine	audit_verify_chain	self_audit
-testimonial	binding	12	Engine	delete_traces_for_agent_id_hash	erasure_effect
-testimonial	binding	12	Engine	evict_fountain_content_hard_delete	erasure_effect
-testimonial	binding	12	Engine	maintenance_prune_audit_chain	self_audit
-testimonial	binding	12	Engine	next_sequence	self_audit
-testimonial	binding	12	Engine	rebuild_signed_wire_index	upstream_attestation
-testimonial	binding	12	Engine	receive_and_persist	upstream_attestation
-testimonial	binding	12	Engine	tsdb_prune_summaries	erasure_effect
+structural	binding	16	Engine	__init__	
+structural	binding	16	Engine	close	
+structural	binding	16	Engine	is_closed	
+structural	binding	16	Engine	register_consumer	
+structural	binding	16	Engine	subscribe	
+structural	binding	16	Engine	substrate_owner	
+structural	binding	16	Engine	unsubscribe	
+structural	binding	16	MODULE	_test_inject_panic	
+structural	binding	16	MODULE	engine_teardown_wait	
+structural	binding	16	MODULE	engine_teardowns_in_flight	
+structural	binding	16	MODULE	reset_engine	
+structural	binding	16	ScoringFactorStream	__aiter__	
+structural	binding	16	ScoringFactorStream	__anext__	
+structural	binding	16	ScoringFactorStream	__iter__	
+structural	binding	16	ScoringFactorStream	__len__	
+structural	binding	16	ScoringFactorStream	__next__	
+testimonial	binding	11	Engine	audit_list_entries	self_audit
+testimonial	binding	11	Engine	audit_next_chain_position	self_audit
+testimonial	binding	11	Engine	audit_record_entry	self_audit
+testimonial	binding	11	Engine	audit_verify_all_chains	self_audit
+testimonial	binding	11	Engine	audit_verify_chain	self_audit
+testimonial	binding	11	Engine	delete_traces_for_agent_id_hash	erasure_effect
+testimonial	binding	11	Engine	evict_fountain_content_hard_delete	erasure_effect
+testimonial	binding	11	Engine	maintenance_prune_audit_chain	self_audit
+testimonial	binding	11	Engine	rebuild_signed_wire_index	upstream_attestation
+testimonial	binding	11	Engine	receive_and_persist	upstream_attestation
+testimonial	binding	11	Engine	tsdb_prune_summaries	erasure_effect

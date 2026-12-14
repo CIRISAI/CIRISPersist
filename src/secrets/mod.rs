@@ -81,12 +81,6 @@ pub mod sqlite;
 #[cfg(feature = "secrets")]
 pub mod types;
 
-#[cfg(any(feature = "secrets-server", feature = "secrets-client"))]
-pub mod wire;
-
-#[cfg(feature = "secrets-client")]
-pub mod client;
-
 #[cfg(feature = "secrets")]
 pub use service::SecretsService;
 
@@ -100,9 +94,6 @@ pub use service::SecretsService;
 #[cfg(feature = "secrets")]
 #[cfg_attr(not(any(feature = "postgres", feature = "sqlite")), allow(dead_code))]
 pub(crate) const REENCRYPT_CHUNK_SIZE: usize = 64;
-
-#[cfg(feature = "secrets-client")]
-pub use client::FederatedSecretsClient;
 
 #[cfg(feature = "secrets")]
 pub use types::{

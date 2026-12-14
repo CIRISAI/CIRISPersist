@@ -179,31 +179,6 @@ pub fn canonicalize_in_place(envelope: &mut serde_json::Value) -> Result<(), Err
     Ok(())
 }
 
-/// Assert that `envelope` is already in canonical at-rest form — the
-/// invariant [`canonicalize_in_place`] establishes.
-///
-/// Read-side / audit predicate: a row that fails this was written by
-/// something that bypassed the ingest chokepoints.
-///
-/// # Errors
-///
-/// [`Error::InvalidArgument`] naming both byte sequences if the envelope's
-/// `serde_json` serialization is not its canonical form.
-pub fn check_canonical_at_rest(envelope: &serde_json::Value) -> Result<(), Error> {
-    let bytes = canonical_bytes(envelope)?;
-    let stored = serde_json::to_vec(envelope)
-        .map_err(|e| Error::InvalidArgument(format!("envelope did not serialize: {e}")))?;
-    if stored != bytes {
-        return Err(Error::InvalidArgument(format!(
-            "envelope is not canonical at rest — sha256sum of the stored column will NOT \
-             equal original_content_hash.\n  stored:    {}\n  canonical: {}",
-            String::from_utf8_lossy(&stored),
-            String::from_utf8_lossy(&bytes),
-        )));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,20 +288,6 @@ mod tests {
             }
         }
 
-        /// The at-rest invariant survives the same generator: whatever
-        /// `canonicalize_in_place` accepts, `check_canonical_at_rest` then
-        /// passes, and the stored bytes hash to the canonical digest.
-        #[test]
-        fn canonicalize_in_place_establishes_the_at_rest_invariant(v in arb_value()) {
-            let mut e = v.clone();
-            if canonicalize_in_place(&mut e).is_ok() {
-                check_canonical_at_rest(&e).expect("in_place establishes the invariant");
-                // Idempotent as a whole operation, not just on the bytes.
-                let once = serde_json::to_vec(&e).expect("serializes");
-                canonicalize_in_place(&mut e).expect("second pass is a no-op");
-                prop_assert_eq!(once, serde_json::to_vec(&e).expect("serializes"));
-            }
-        }
     }
 
     /// "A check that cannot fail is a report." A deliberately
@@ -508,47 +469,6 @@ mod tests {
         );
     }
 
-    /// **Hand-verifiability**, at the unit level: the bytes
-    /// `canonicalize_in_place` leaves behind are what a backend's
-    /// `serde_json::to_string(&envelope)` bind site writes, and their SHA-256
-    /// is the `original_content_hash` a producer signed.
-    ///
-    /// The end-to-end version of this — through the real put/read path, with
-    /// the real column — is in `envelope_bytes::test_support`, on all three
-    /// backends.
-    #[test]
-    fn stored_bytes_sha256_to_the_original_content_hash() {
-        use sha2::{Digest as _, Sha256};
-
-        // A producer's bytes: pretty-printed, unsorted keys, exponent tokens.
-        let submitted = "{\n  \"zz\": \"last\",\n  \"exp\": 1E+2,\n  \"neg\": 1.5e-3,\n  \
-                         \"aa\": \"first\",\n  \"uni\": \"A\\u00e9\"\n}";
-        let mut envelope: Value = serde_json::from_str(submitted).expect("legal JSON");
-
-        // What the producer signed / hashed, computed BEFORE canonicalizing.
-        let original_content_hash = hex::encode(Sha256::digest(
-            canonical_bytes(&envelope).expect("canonicalizes"),
-        ));
-
-        canonicalize_in_place(&mut envelope).expect("canonicalize at rest");
-
-        // The bytes a backend writes into the TEXT column.
-        let stored = serde_json::to_string(&envelope).expect("serializes");
-        assert_eq!(
-            stored, r#"{"aa":"first","exp":100,"neg":0.0015,"uni":"Aé","zz":"last"}"#,
-            "the stored column is not the canonical form"
-        );
-
-        // The operator's check, verbatim: sha256sum the column.
-        assert_eq!(
-            hex::encode(Sha256::digest(stored.as_bytes())),
-            original_content_hash,
-            "sha256sum of the stored column does not equal original_content_hash — \
-             the artifact is not decipherable by hand at rest"
-        );
-        check_canonical_at_rest(&envelope).expect("the invariant holds");
-    }
-
     /// The storage-stability refusal: an object whose JCS key order differs
     /// from `serde_json`'s writer order cannot be stored, because the column
     /// would not sha256sum to the canonical digest.
@@ -574,60 +494,5 @@ mod tests {
             format!("{err}").contains("storage-stable"),
             "wrong refusal: {err}"
         );
-    }
-
-    /// [`check_canonical_at_rest`] must REFUSE a non-canonical envelope, not
-    /// merely accept a canonical one.
-    ///
-    /// Added because a mutation run caught this: replacing the whole function
-    /// body with `Ok(())` survived every other test in the file. A predicate
-    /// that only ever gets shown passing inputs is a report, not a check — so
-    /// it is shown a failing one here, on each axis it is supposed to see.
-    #[test]
-    fn check_canonical_at_rest_refuses_non_canonical_envelopes() {
-        // Number token the producer wrote but JCS does not: `1E+2` -> `100`.
-        let producer: Value = serde_json::from_str(r#"{"exp":1E+2}"#).expect("legal JSON");
-        let err =
-            check_canonical_at_rest(&producer).expect_err("a producer token is not canonical");
-        assert!(
-            format!("{err}").contains("not canonical at rest"),
-            "wrong refusal: {err}"
-        );
-        // Trailing zeros: `1.000` -> `1`.
-        let trailing: Value = serde_json::from_str(r#"{"one":1.000}"#).expect("legal JSON");
-        check_canonical_at_rest(&trailing).expect_err("trailing zeros are not canonical");
-        // Precision beyond f64: the wide integer is rewritten.
-        let wide: Value =
-            serde_json::from_str(r#"{"big":12345678901234567890123}"#).expect("legal JSON");
-        check_canonical_at_rest(&wide).expect_err("a wide integer is not canonical");
-        // Non-canonicalizable at all.
-        let overflow: Value = serde_json::from_str(r#"{"n":1e400}"#).expect("legal JSON");
-        check_canonical_at_rest(&overflow).expect_err("a non-finite number cannot be canonical");
-        // …and the canonical forms of all of the above DO pass, so the
-        // refusals above are about canonicality and not about the shapes.
-        for src in [
-            r#"{"exp":1E+2}"#,
-            r#"{"one":1.000}"#,
-            r#"{"big":12345678901234567890123}"#,
-        ] {
-            let mut v: Value = serde_json::from_str(src).expect("legal JSON");
-            canonicalize_in_place(&mut v).expect("canonicalizes");
-            check_canonical_at_rest(&v).expect("the canonical form passes");
-        }
-    }
-
-    /// The ASCII-keyed envelopes the fabric actually carries are unaffected
-    /// by the guard above.
-    #[test]
-    fn ordinary_envelopes_are_storage_stable() {
-        let mut e = serde_json::json!({
-            "dimension": "trust:peer:v1",
-            "subject_key_ids": ["k-1", "k-2"],
-            "score": 0.95,
-            "nested": { "b": 1, "a": [true, false, null] },
-            "unicode": "Ωé😀",
-        });
-        canonicalize_in_place(&mut e).expect("ordinary envelopes are storage-stable");
-        check_canonical_at_rest(&e).expect("invariant");
     }
 }

@@ -40,30 +40,12 @@ use serde::{Deserialize, Serialize};
 pub const SCOPE_ACT_ON_BEHALF: &str = "act_on_behalf";
 /// "send/receive messages as the user" — message I/O authority.
 pub const SCOPE_MESSAGE_IO: &str = "message_io";
-/// "be present on the network as the user" — the reachability /
-/// presence authority that the [`TransportDestination`] rows realize.
-pub const SCOPE_NETWORK_PRESENCE: &str = "network_presence";
 /// "delegate onward" — the agent may itself issue bounded
 /// sub-delegations (FSD-002 §2.2.1 transitive depth).
 pub const SCOPE_SUB_DELEGATION: &str = "sub_delegation";
 
-/// The full §8.1.12.7 user→agent delegation scope **set**, in canonical
-/// (sorted) order. This is what [`delegates_to_agent_envelope`] stamps
-/// when the caller does not narrow it.
-pub const SELF_AT_LOGIN_DELEGATION_SCOPE: [&str; 4] = [
-    SCOPE_ACT_ON_BEHALF,
-    SCOPE_MESSAGE_IO,
-    SCOPE_NETWORK_PRESENCE,
-    SCOPE_SUB_DELEGATION,
-];
-
 // ─── dimension axes ────────────────────────────────────────────────
 
-/// `dimension` for the `delegates_to` login delegation envelope. The
-/// `:v1` version segment satisfies the §13.1 dimension-versioning gate
-/// (`require_version_segment`); structural primitives are gate-exempt
-/// but we version uniformly so a future consumer can gate on it.
-pub const DIMENSION_DELEGATES_TO_AGENT: &str = "self:delegates_to:agent_occurrence:v1";
 /// v9.3.0 (CIRISPersist#249) — `dimension` for the GENERAL `delegates_to`
 /// envelope ([`delegates_to_envelope`]), the §11.10 grant/steward-bind/
 /// add-moderator emit ceremonies' edge axis. `delegates_to` is a
@@ -72,48 +54,7 @@ pub const DIMENSION_DELEGATES_TO_AGENT: &str = "self:delegates_to:agent_occurren
 /// so this is advisory/routing, not load-bearing; carried for uniformity
 /// with [`DIMENSION_DELEGATES_TO_AGENT`].
 pub const DIMENSION_DELEGATES_TO: &str = "self:delegates_to:v1";
-/// `dimension` for the partnership-grant consent envelope. Carries the
-/// `:v1` version segment the `scores` admission gate
-/// (`require_version_segment`) requires.
-pub const DIMENSION_PARTNERSHIP_GRANT: &str = "consent:partnership_grant:v1";
-/// `dimension` for the partnership-accept consent envelope.
-pub const DIMENSION_PARTNERSHIP_ACCEPT: &str = "consent:partnership_accept:v1";
-
 // ─── envelope builders ─────────────────────────────────────────────
-
-/// v6.5.0 (CEG §8.1.12.7) — the `delegates_to` envelope binding a user
-/// identity to its agent occurrence with a bounded scope **set**.
-///
-/// The `scope` is emitted as a JSON array (a set) — the shape
-/// [`crate::federation::admission`]'s rule-3/4 walk already accepts for
-/// set-containment. Passing the default
-/// [`SELF_AT_LOGIN_DELEGATION_SCOPE`] yields the four §8.1.12.7 tokens;
-/// a caller MAY narrow it (e.g. an agent that should not sub-delegate).
-///
-/// Wire shape (sorted-keys when canonicalized):
-///
-/// ```json
-/// {
-///   "agent_occurrence_key_id": "<agent occurrence key>",
-///   "bilateral_pair_id": "<shared pair id>",
-///   "dimension": "self:delegates_to:agent_occurrence",
-///   "kind": "delegates_to",
-///   "scope": ["act_on_behalf", "message_io", "network_presence", "sub_delegation"]
-/// }
-/// ```
-pub fn delegates_to_agent_envelope(
-    agent_occurrence_key_id: &str,
-    bilateral_pair_id: &str,
-    scope: &[&str],
-) -> serde_json::Value {
-    serde_json::json!({
-        "kind": "delegates_to",
-        "dimension": DIMENSION_DELEGATES_TO_AGENT,
-        "agent_occurrence_key_id": agent_occurrence_key_id,
-        "bilateral_pair_id": bilateral_pair_id,
-        "scope": scope,
-    })
-}
 
 /// v9.3.0 (CIRISPersist#249, CEG §3.2.1 / §11.10) — the **general**
 /// `delegates_to` envelope: "I authorize `delegate_key_id` within
@@ -436,136 +377,10 @@ fn owner_binding_shape(
     Ok(())
 }
 
-/// An owner is a PERSON: its key record names `user`.
-fn owner_is_a_person(identity_type: &str) -> Result<(), OwnerBindingFault> {
-    use super::types::identity_type as it;
-    if it::set_contains(identity_type, it::USER) {
-        Ok(())
-    } else {
-        Err(OwnerBindingFault::OwnerNotAPerson(format!(
-            "the owner's key is typed {identity_type:?}, not user"
-        )))
-    }
-}
-
-/// v61 (CIRISPersist#1126; CC 4.4.3.4.3.1, CC 3.3.5) — a partnership
-/// half is a **`consent_record`** row: `subject_kind: "consent_record"`, the
-/// `stance`, the singular `subject_key_id` naming the PARTNER (the agent
-/// occurrence on the grant, the user identity on the accept), the shared
-/// `bilateral_pair_id`, and the claim's own `asserted_at` in the CC 2.6.2
-/// form. No `valid_until`: a PARTNERED pair has no expiry. `stance: "revoked"`
-/// on the same dimension ends the partnership (a revoked `consent_record`
-/// transits the local tier and never rests there, CC 10.1.3).
-///
-/// Wire shape (sorted-keys when canonicalized):
-///
-/// ```json
-/// {
-///   "asserted_at": "2026-11-01T12:00:00.000Z",
-///   "bilateral_pair_id": "<shared pair id>",
-///   "dimension": "consent:partnership_grant:v1",
-///   "stance": "granted",
-///   "subject_key_id": "<the partner>",
-///   "subject_kind": "consent_record"
-/// }
-/// ```
-///
-/// Pre-v61 halves were bare `scores` (`kind`, `partner_occurrence_key_id`, no
-/// `stance`); that shape is refused at admission
-/// ([`PARTNERSHIP_SHAPE_RETIRED_REASON`]).
-pub fn partnership_envelope(
-    dimension: &str,
-    partner_key_id: &str,
-    bilateral_pair_id: &str,
-    stance: &str,
-    asserted_at: DateTime<Utc>,
-) -> serde_json::Value {
-    serde_json::json!({
-        "dimension": dimension,
-        "subject_kind": crate::federation::types::consent_record::SUBJECT_KIND,
-        "stance": stance,
-        "subject_key_id": partner_key_id,
-        "bilateral_pair_id": bilateral_pair_id,
-        "asserted_at": crate::federation::admission::render_signed_instant(asserted_at),
-    })
-}
-
-/// v6.5.0 (CEG §8.1.12.7) — the user-side `consent:partnership_grant`
-/// half: "I (user) partner with this agent occurrence", keyed by a shared
-/// `bilateral_pair_id`. v61: a `consent_record`
-/// ([`partnership_envelope`], `stance: granted`).
-pub fn partnership_grant_envelope(
-    partner_occurrence_key_id: &str,
-    bilateral_pair_id: &str,
-    asserted_at: DateTime<Utc>,
-) -> serde_json::Value {
-    partnership_envelope(
-        DIMENSION_PARTNERSHIP_GRANT,
-        partner_occurrence_key_id,
-        bilateral_pair_id,
-        crate::federation::types::consent_record::stance::GRANTED,
-        asserted_at,
-    )
-}
-
-/// v6.5.0 (CEG §8.1.12.7) — the agent-side `consent:partnership_accept`
-/// half: "I (agent occurrence) accept the partnership offered under this
-/// `bilateral_pair_id`"; the partner is the user identity. v61: a
-/// `consent_record` ([`partnership_envelope`], `stance: granted`).
-pub fn partnership_accept_envelope(
-    partner_identity_key_id: &str,
-    bilateral_pair_id: &str,
-    asserted_at: DateTime<Utc>,
-) -> serde_json::Value {
-    partnership_envelope(
-        DIMENSION_PARTNERSHIP_ACCEPT,
-        partner_identity_key_id,
-        bilateral_pair_id,
-        crate::federation::types::consent_record::stance::GRANTED,
-        asserted_at,
-    )
-}
-
 /// v61 (CIRISPersist#1126) — the reason a pre-v61 bare-`scores`
 /// partnership half carries at admission: a `consent:partnership_grant` /
 /// `consent:partnership_accept` row that is not a `consent_record`.
 pub const PARTNERSHIP_SHAPE_RETIRED_REASON: &str = "partnership_shape_retired";
-
-/// v61 (CIRISPersist#1126, CC 4.4.3.4.3.1) — **a partnership half is a
-/// `consent_record`.** A `scores` row on `consent:partnership_grant` or
-/// `consent:partnership_accept` without `subject_kind: "consent_record"` is
-/// the retired bare shape, refused at every door a row enters by (the
-/// federation put and the local write). A `withdraws` or `recants` naming a
-/// half's dimension is not a half and passes; the `consent_record` gate
-/// ([`check_consent_record_admission`](crate::federation::admission::check_consent_record_admission))
-/// then asks the record's own rules.
-///
-/// # Errors
-/// [`Error::DimensionRejected`](crate::federation::Error::DimensionRejected)
-/// with [`PARTNERSHIP_SHAPE_RETIRED_REASON`].
-pub fn check_partnership_shape(
-    attestation_type: &str,
-    envelope: &serde_json::Value,
-) -> Result<(), crate::federation::Error> {
-    let Some(dimension) = crate::federation::admission::envelope_dimension(envelope) else {
-        return Ok(());
-    };
-    let is_half = ["consent:partnership_grant:", "consent:partnership_accept:"]
-        .iter()
-        .any(|p| dimension.starts_with(p));
-    if !is_half || attestation_type != crate::federation::types::attestation_type::SCORES {
-        return Ok(());
-    }
-    if crate::federation::admission::envelope_subject_kind(envelope)
-        == Some(crate::federation::types::consent_record::SUBJECT_KIND)
-    {
-        return Ok(());
-    }
-    Err(crate::federation::Error::DimensionRejected {
-        dimension: dimension.to_owned(),
-        reason: PARTNERSHIP_SHAPE_RETIRED_REASON,
-    })
-}
 
 // ─── transport_destination (§5.6.8.8.1) ────────────────────────────
 
@@ -802,23 +617,6 @@ pub struct TransitKexPair {
     pub ml_kem_768: Box<[u8; TRANSIT_KEX_ML_KEM_768_LEN]>,
 }
 
-impl TransitKexPair {
-    /// v62.0.0 (ceremony gap 3, item 3; CC 3.3.6.2) — **the pair an X-Wing
-    /// transit key carries**: X-Wing is `pk_M ‖ pk_X`, so its ML-KEM-768
-    /// encapsulation key is bytes `0..1184` and its X25519 key bytes
-    /// `1184..1216`. An edition-2 seat or bound node publishes only the
-    /// X-Wing form (`transit_xwing_pubkey`); this is the same key, read as
-    /// the two-member pair a hop key consumer takes.
-    #[must_use]
-    pub fn from_xwing(key: &XWingPublicKey) -> Self {
-        let mut x25519 = [0u8; TRANSIT_KEX_X25519_LEN];
-        x25519.copy_from_slice(key.x25519());
-        let mut ml_kem_768 = Box::new([0u8; TRANSIT_KEX_ML_KEM_768_LEN]);
-        ml_kem_768.copy_from_slice(key.ml_kem_768());
-        Self { x25519, ml_kem_768 }
-    }
-}
-
 /// v59.0.0 (CIRISPersist#1106, CIRISEdge) — why a transit pair fails
 /// [`check_transit_kex_pair`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -870,45 +668,6 @@ impl TransitKexOtherKeys {
             .chain(&self.bound_identity_signing)
             .map(Vec::as_slice)
     }
-}
-
-/// v59.0.0 (CIRISPersist#1106, CIRISEdge; CC 3.3.6.2 key separation) —
-/// **THE transit-pair separation rule, pure.** The pair's X25519 and
-/// ML-KEM-768 keys must not be byte-equal to any key in `other_keys`. The
-/// admission gate's in-row check, the resolver [`transit_kex_pair_for`] and the
-/// genesis bundle's serve-node rows all call this, so the rule exists once.
-///
-/// # The `other_keys` contract ([`TransitKexOtherKeys`])
-///
-/// [`transit_kex_pair_for`] fills all four groups from the directory: (a) the
-/// node's federation signing keys; (b) its transport identity from its
-/// occurrence binding and every live transport binding; (c) the occurrence's
-/// `encryption_pubkeys`; (d) the federation signing keys of each identity the
-/// occurrence is bound under.
-///
-/// A caller holding only a node's `key_id`, its transport identity and its
-/// federation key (CIRISEdge's offline emit and pairing pin) passes **(a) +
-/// (b)**. Omitting (c) + (d) weakens only the CROSS-ROW half of the check
-/// (reuse of a key published on another plane), which the stored check —
-/// [`transit_kex_pair_for`] at use — closes. Keys of different lengths never
-/// compare equal, so passing every key you hold is always safe.
-///
-/// # Errors
-///
-/// The first [`TransitKexRefusal`] found.
-pub fn check_transit_kex_pair(
-    pair: &TransitKexPair,
-    other_keys: &TransitKexOtherKeys,
-) -> Result<(), TransitKexRefusal> {
-    for k in other_keys.all() {
-        if k == &pair.x25519[..] {
-            return Err(TransitKexRefusal::X25519Reuse);
-        }
-        if k == &pair.ml_kem_768[..] {
-            return Err(TransitKexRefusal::MlKem768Reuse);
-        }
-    }
-    Ok(())
 }
 
 /// v56.0.0 (CIRISPersist#1077) — THE one reading of the transit KEX pair from a
@@ -1023,27 +782,6 @@ pub fn transit_kex_pair_from_envelope(
     Ok(Some(TransitKexPair { x25519, ml_kem_768 }))
 }
 
-/// v56.0.0 (CIRISPersist#1077); v62.0.0 (CC rc20 3.3.6.2, #1274) — do two
-/// signed envelopes carry the same ENVELOPE-ONLY key members (each absent, or
-/// byte-equal JSON): `transit_kex_pubkeys`, `transit_xwing_pubkey` and
-/// `onion_hop_xwing_pubkey`? The backends' `put_signed_transport_destination`
-/// ask this before answering `Unchanged`: the keys are envelope-only, so an
-/// equal typed projection at an equal `(epoch, asserted_at)` does not mean
-/// equal content. A same-clock re-sign that changes any of them is a fork and
-/// is `Refused`, never kept silently as the old key. (Was
-/// `same_transit_kex_member`, which compared the pair alone.)
-#[must_use]
-pub fn same_envelope_key_members(a: &serde_json::Value, b: &serde_json::Value) -> bool {
-    ENVELOPE_KEY_MEMBERS.iter().all(|m| a.get(m) == b.get(m))
-}
-
-/// v62.0.0 — every envelope-only key member of a transport destination.
-pub const ENVELOPE_KEY_MEMBERS: [&str; 3] = [
-    TRANSIT_KEX_PUBKEYS_MEMBER,
-    TRANSIT_XWING_PUBKEY_MEMBER,
-    ONION_HOP_XWING_PUBKEY_MEMBER,
-];
-
 // ─── X-Wing transport keys (CC rc20 3.3.6.2 / 5.3.3.10 / 5.4.6) ─────────
 
 /// v62.0.0 (CC rc20 3.3.6.2, CIRISPersist#1274) — the relay's **X-Wing transit
@@ -1071,9 +809,6 @@ pub const ROOM_BINDING_XWING_PUBKEY_MEMBER: &str = "room_binding_xwing_pubkey";
 pub const XWING_PUBKEY_LEN: usize = 1216;
 /// Bytes `0..1184` of an X-Wing public key: the ML-KEM-768 encapsulation key.
 pub const XWING_ML_KEM_768_LEN: usize = 1184;
-/// Bytes `1184..1216` of an X-Wing public key: the X25519 key.
-pub const XWING_X25519_LEN: usize = 32;
-
 /// v62.0.0 — a decoded X-Wing public key; the length is in the type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XWingPublicKey(Box<[u8; XWING_PUBKEY_LEN]>);
@@ -1314,69 +1049,6 @@ impl SignedTransportDestination {
     }
 }
 
-/// v62.0.0 (#1274) — every key on the node's current occurrence that a
-/// transport key must be separated from at use (the four
-/// [`TransitKexOtherKeys`] groups), shared by [`transit_kex_pair_for`] and
-/// [`transit_xwing_pubkey_for`] so the cross-row rule exists once.
-pub(crate) async fn other_keys_of<D: crate::federation::FederationDirectory + ?Sized>(
-    dir: &D,
-    occurrence_key_id: &str,
-    live: &[&SignedTransportDestination],
-) -> Result<TransitKexOtherKeys, crate::federation::Error> {
-    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-    let dec = |b64: Option<&str>| b64.and_then(|s| B64.decode(s).ok());
-    let mut others = TransitKexOtherKeys::default();
-    for b in live {
-        let td = &b.transport_destination;
-        others
-            .transport_identity
-            .extend(dec(td.transport_x25519_pubkey_base64.as_deref()));
-        others
-            .transport_identity
-            .extend(dec(td.transport_ed25519_pubkey_base64.as_deref()));
-    }
-    let occurrences = dir
-        .list_identity_occurrences_by_occurrence_key(occurrence_key_id)
-        .await?;
-    let mut bound: Vec<String> = Vec::new();
-    for o in &occurrences {
-        if let Some(k) = &o.encryption_pubkeys {
-            others.encryption.extend(dec(Some(&k.x25519_base64)));
-            others.encryption.extend(dec(Some(&k.ml_kem_768_base64)));
-        }
-        if let Some(t) = &o.transport_binding {
-            others
-                .transport_identity
-                .extend(dec(Some(&t.reticulum_x25519_pubkey_base64)));
-            others
-                .transport_identity
-                .extend(dec(Some(&t.reticulum_ed25519_pubkey_base64)));
-        }
-        bound.push(o.identity_key_id.clone());
-    }
-    if let Some(k) = dir.lookup_public_key(occurrence_key_id).await? {
-        others
-            .federation_signing
-            .extend(dec(Some(&k.pubkey_ed25519_base64)));
-        others
-            .federation_signing
-            .extend(dec(k.pubkey_ml_dsa_65_base64.as_deref()));
-    }
-    bound.sort();
-    bound.dedup();
-    for id in bound.iter().filter(|id| *id != occurrence_key_id) {
-        if let Some(k) = dir.lookup_public_key(id).await? {
-            others
-                .bound_identity_signing
-                .extend(dec(Some(&k.pubkey_ed25519_base64)));
-            others
-                .bound_identity_signing
-                .extend(dec(k.pubkey_ml_dsa_65_base64.as_deref()));
-        }
-    }
-    Ok(others)
-}
-
 /// v17.0.0 (CIRISPersist#443) — outcome of a
 /// [`put_signed_transport_destination`](crate::federation::FederationDirectory::put_signed_transport_destination)
 /// monotonic apply. Modeled on
@@ -1415,53 +1087,6 @@ pub enum TransportDestinationApplyOutcome {
 mod tests {
     use super::*;
 
-    /// v59.0.0 (CIRISPersist#1106) — the pure separation rule: a pair that
-    /// reuses none of the other keys passes; one whose X25519 or ML-KEM-768
-    /// equals a supplied key is refused with that half's token; keys of other
-    /// lengths never collide.
-    #[test]
-    fn check_transit_kex_pair_refuses_a_reused_key_1106() {
-        let pair = TransitKexPair {
-            x25519: [7u8; TRANSIT_KEX_X25519_LEN],
-            ml_kem_768: Box::new([9u8; TRANSIT_KEX_ML_KEM_768_LEN]),
-        };
-        let fed = TransitKexOtherKeys {
-            federation_signing: vec![vec![1u8; 32], vec![2u8; 1952]],
-            ..Default::default()
-        };
-        assert_eq!(check_transit_kex_pair(&pair, &fed), Ok(()));
-        // Each of the four groups is consulted.
-        for group in 0..4 {
-            let mut k = fed.clone();
-            let reused = vec![7u8; 32];
-            match group {
-                0 => k.federation_signing.push(reused),
-                1 => k.transport_identity.push(reused),
-                2 => k.encryption.push(reused),
-                _ => k.bound_identity_signing.push(reused),
-            }
-            assert_eq!(
-                check_transit_kex_pair(&pair, &k),
-                Err(TransitKexRefusal::X25519Reuse),
-                "group {group}"
-            );
-        }
-        let mut k = fed.clone();
-        k.encryption.push(vec![9u8; TRANSIT_KEX_ML_KEM_768_LEN]);
-        assert_eq!(
-            check_transit_kex_pair(&pair, &k),
-            Err(TransitKexRefusal::MlKem768Reuse)
-        );
-        assert_eq!(
-            TransitKexRefusal::X25519Reuse.as_str(),
-            "transit_kex_x25519_reuse"
-        );
-        assert_eq!(
-            check_transit_kex_pair(&pair, &TransitKexOtherKeys::default()),
-            Ok(())
-        );
-    }
-
     /// v13.9.0 (CIRISPersist#413) — `BindingProvenance` back-compat: an untagged
     /// (pre-#413, NULL) row reads as `Rooted` (its authoritative-by-assumption
     /// intent); tokens round-trip. **I279** (v52.0.0): an unknown PRESENT token
@@ -1492,17 +1117,6 @@ mod tests {
         }
         assert_eq!(BindingProvenance::Rooted.as_str(), "rooted");
         assert_eq!(BindingProvenance::Advisory.as_str(), "advisory");
-    }
-
-    #[test]
-    fn delegation_envelope_carries_full_scope_set_and_dimension() {
-        let env =
-            delegates_to_agent_envelope("agent-occ", "pair-1", &SELF_AT_LOGIN_DELEGATION_SCOPE);
-        assert_eq!(env["dimension"], DIMENSION_DELEGATES_TO_AGENT);
-        let scope = env["scope"].as_array().unwrap();
-        assert_eq!(scope.len(), 4);
-        assert!(scope.iter().any(|v| v == SCOPE_ACT_ON_BEHALF));
-        assert!(scope.iter().any(|v| v == SCOPE_SUB_DELEGATION));
     }
 
     #[test]
@@ -1548,77 +1162,6 @@ mod tests {
             serde_json::json!(["infra:serve", "infra:network_presence"]),
             "BIND-1: a set in CDE order, no repeat"
         );
-    }
-
-    #[test]
-    fn partnership_pair_shares_bilateral_id() {
-        let at = chrono::Utc::now();
-        let g = partnership_grant_envelope("agent-occ", "pair-7", at);
-        let a = partnership_accept_envelope("user-occ", "pair-7", at);
-        assert_eq!(g["bilateral_pair_id"], a["bilateral_pair_id"]);
-        assert_eq!(g["dimension"], DIMENSION_PARTNERSHIP_GRANT);
-        assert_eq!(a["dimension"], DIMENSION_PARTNERSHIP_ACCEPT);
-    }
-
-    /// v61 (CIRISPersist#1126, CC 4.4.3.4.3.1) — the two halves are
-    /// `consent_record` rows with exactly the pinned member set: the six
-    /// envelope members (the row's type and attester ride its `row` mirror),
-    /// the partner in the singular `subject_key_id`, no `valid_until`.
-    #[test]
-    fn partnership_halves_are_consent_records_1126() {
-        let at = chrono::DateTime::parse_from_rfc3339("2026-11-01T12:00:00.123456Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let g = partnership_grant_envelope("agent-occ", "pair-7", at);
-        let keys: Vec<&str> = g.as_object().unwrap().keys().map(String::as_str).collect();
-        let mut keys = keys;
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            [
-                "asserted_at",
-                "bilateral_pair_id",
-                "dimension",
-                "stance",
-                "subject_key_id",
-                "subject_kind"
-            ]
-        );
-        assert_eq!(g["subject_kind"], "consent_record");
-        assert_eq!(g["stance"], "granted");
-        assert_eq!(g["subject_key_id"], "agent-occ");
-        assert_eq!(g["asserted_at"], "2026-11-01T12:00:00.123Z");
-        let a = partnership_accept_envelope("user-occ", "pair-7", at);
-        assert_eq!(a["subject_key_id"], "user-occ");
-        assert!(
-            check_partnership_shape(crate::federation::types::attestation_type::SCORES, &g).is_ok()
-        );
-    }
-
-    /// v61 (CIRISPersist#1126) — the pre-v61 bare `scores` half is refused
-    /// `partnership_shape_retired`; a retraction naming the dimension, and any
-    /// other dimension, pass.
-    #[test]
-    fn the_bare_partnership_shape_is_refused_1126() {
-        use crate::federation::types::attestation_type::{SCORES, WITHDRAWS};
-        for dim in [DIMENSION_PARTNERSHIP_GRANT, DIMENSION_PARTNERSHIP_ACCEPT] {
-            let bare = serde_json::json!({
-                "kind": "partnership_grant",
-                "dimension": dim,
-                "partner_occurrence_key_id": "agent-occ",
-                "bilateral_pair_id": "pair-7",
-            });
-            assert!(matches!(
-                check_partnership_shape(SCORES, &bare),
-                Err(crate::federation::Error::DimensionRejected { reason, .. })
-                    if reason == PARTNERSHIP_SHAPE_RETIRED_REASON
-            ));
-            assert!(check_partnership_shape(WITHDRAWS, &bare).is_ok());
-        }
-        let other = serde_json::json!({ "dimension": "consent:state:granted:v1" });
-        assert!(check_partnership_shape(SCORES, &other).is_ok());
-        assert!(crate::federation::admission::dimension_rejected_reason::ALL
-            .contains(&PARTNERSHIP_SHAPE_RETIRED_REASON));
     }
 
     /// v17.0.0 (#443) — a BARE unsigned `TransportDestination` payload does

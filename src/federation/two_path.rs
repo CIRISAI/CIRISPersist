@@ -759,49 +759,6 @@ pub fn decide(
     )
 }
 
-/// [`decide`] over every proposal a self holds, in `(asserted_at, id)` order:
-/// a proposal that is open (pending, or landing but not yet executed) blocks
-/// a later one by the same proposer and a later one of the same kind on the
-/// same target. Refused proposals block nothing. Returns the decisions in the
-/// sorted order, each beside its proposal.
-///
-/// A door executes the FIRST proposal that lands, re-reads the roster, and
-/// decides again: one execution changes the roster every later decision reads
-/// (the model's `Execute` drops the proposals by an evicted key and those on
-/// an executed target, which the re-decision refuses as
-/// [`TwoPathRefusal::ProposerNotOnRoster`] / `Target*OnRoster`).
-#[must_use]
-pub fn decide_all<'p>(
-    roster: &BTreeSet<String>,
-    proposals: &[(&'p Proposal, &'p Answers)],
-    now: DateTime<Utc>,
-    policy: &TwoPathPolicy,
-) -> Vec<(&'p Proposal, TwoPathDecision)> {
-    let mut sorted: Vec<(&Proposal, &Answers)> = proposals.to_vec();
-    sorted.sort_by(|a, b| {
-        (a.0.asserted_at, a.0.id.as_str()).cmp(&(b.0.asserted_at, b.0.id.as_str()))
-    });
-    let mut open: Vec<&Proposal> = Vec::new();
-    let mut out = Vec::with_capacity(sorted.len());
-    for (p, answers) in sorted {
-        let ahead = OpenAhead {
-            by_proposer: open.iter().any(|q| q.proposer == p.proposer),
-            on_target: open
-                .iter()
-                .any(|q| q.kind == p.kind && q.target == p.target),
-        };
-        let d = decide(roster, p, answers, ahead, now, policy);
-        if !matches!(
-            d,
-            TwoPathDecision::Refused { .. } | TwoPathDecision::Cancelled { .. }
-        ) {
-            open.push(p);
-        }
-        out.push((p, d));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1049,54 +1006,6 @@ mod tests {
                 });
             }
             (trace, out)
-        }
-
-        fn decisions(r: &Replayed) -> Vec<(Proposal, TwoPathDecision)> {
-            let refs: Vec<(&Proposal, &Answers)> = r.open.iter().map(|(p, a)| (p, a)).collect();
-            decide_all(&r.member, &refs, r.now, &policy())
-                .into_iter()
-                .map(|(p, d)| (p.clone(), d))
-                .collect()
-        }
-
-        /// Every `Execute(kind target)` step, decided over the state BEFORE it
-        /// at that state's clock, with the executed proposal's decision.
-        fn executions(states: &[Replayed]) -> Vec<(String, TwoPathDecision)> {
-            let mut out = Vec::new();
-            for w in states.windows(2) {
-                let (before, after) = (&w[0], &w[1]);
-                let Some(rest) = after.step.strip_prefix("Execute(") else {
-                    continue;
-                };
-                let rest = rest.trim_end_matches(')');
-                let (kind, target) = rest.split_once(' ').expect("Execute(kind target)");
-                let kind = if kind == "add" {
-                    ProposalKind::Add
-                } else {
-                    ProposalKind::Evict
-                };
-                let ds = decisions(before);
-                let (_, d) = ds
-                    .iter()
-                    .find(|(p, _)| p.kind == kind && p.target == target)
-                    .unwrap_or_else(|| panic!("{}: no open proposal for it", after.step));
-                out.push((after.step.clone(), *d));
-            }
-            out
-        }
-
-        fn assert_every_execute_lands(name: &str, paths: &[LandingPath]) {
-            let (trace, states) = replay(name);
-            assert_eq!(trace["kind"], "land");
-            let ex = executions(&states);
-            assert_eq!(ex.len(), paths.len(), "{name}: {ex:?}");
-            for ((step, d), path) in ex.iter().zip(paths) {
-                assert_eq!(
-                    *d,
-                    TwoPathDecision::Lands { path: *path },
-                    "{name}: {step} must land by {path:?}"
-                );
-            }
         }
     }
 }

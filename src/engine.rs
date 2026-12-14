@@ -4260,31 +4260,6 @@ impl Engine {
         }
     }
 
-    /// v1.11.0 (CIRISPersist#90) — borrow a per-backend
-    /// [`NodeCoreService`](crate::cirisnode::NodeCoreService) handle
-    /// wrapping the Engine's underlying backend Arc.
-    ///
-    /// This is the [`Engine`]-side sibling of
-    /// [`PyEngine::node_core_service`](crate::ffi::pyo3::PyEngine::node_core_service);
-    /// see that accessor's doc-comment for the issue-#90 Option B
-    /// rationale. Returns a [`NodeCoreDispatch`] enum mirroring the
-    /// [`BackendDispatch`] variants — `NodeCoreService` uses RPITIT
-    /// and is not object-safe, so an enum is the object-safe form.
-    ///
-    /// Cheap: each variant clones / wraps the inner backend handle
-    /// once.
-    #[cfg(all(feature = "cirisnode", any(feature = "postgres", feature = "sqlite")))]
-    pub fn node_core_service(&self) -> NodeCoreDispatch {
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => NodeCoreDispatch::Postgres(b.clone()),
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => NodeCoreDispatch::Sqlite(Arc::new(
-                crate::cirisnode::sqlite::SqliteNodeCoreBackend::new(b.conn_handle()),
-            )),
-        }
-    }
-
     /// v2.0 (CIRISPersist#93) — borrow a per-backend
     /// [`AuditService`](crate::audit::AuditService) handle wrapping
     /// the Engine's underlying storage backend.
@@ -7665,29 +7640,6 @@ pub enum AuditDispatch {
     /// [`SqliteAuditBackend`](crate::audit::sqlite::SqliteAuditBackend).
     #[cfg(feature = "sqlite")]
     Sqlite(Arc<crate::audit::sqlite::SqliteAuditBackend>),
-}
-
-/// v1.11.0 (CIRISPersist#90) — per-backend
-/// [`NodeCoreService`](crate::cirisnode::NodeCoreService) handle
-/// returned by [`Engine::node_core_service`] /
-/// [`PyEngine::node_core_service`](crate::ffi::pyo3::PyEngine::node_core_service).
-///
-/// `NodeCoreService` uses RPITIT (`fn put_contribution(...) -> impl
-/// Future + Send`) and is therefore NOT object-safe — you cannot
-/// build `Arc<dyn NodeCoreService>`. This enum is the object-safe
-/// dispatch form: callers `match` on the variant and call the trait
-/// methods on the concrete backend. Mirrors [`EngineMaintenance`].
-#[cfg(all(feature = "cirisnode", any(feature = "postgres", feature = "sqlite")))]
-pub enum NodeCoreDispatch {
-    /// Postgres-backed NodeCore handle. `PostgresBackend` implements
-    /// [`NodeCoreService`](crate::cirisnode::NodeCoreService)
-    /// directly.
-    #[cfg(feature = "postgres")]
-    Postgres(Arc<PostgresBackend>),
-    /// SQLite-backed NodeCore handle wrapping
-    /// [`SqliteNodeCoreBackend`](crate::cirisnode::sqlite::SqliteNodeCoreBackend).
-    #[cfg(feature = "sqlite")]
-    Sqlite(Arc<crate::cirisnode::sqlite::SqliteNodeCoreBackend>),
 }
 
 /// v1.2.0 (CIRISPersist#48) — per-backend

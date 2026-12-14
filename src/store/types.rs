@@ -501,24 +501,6 @@ pub struct GraphNode {
     pub version: i32,
 }
 
-/// Phase 3 stub — `try_claim_shared_task` parameter group
-/// (FSD §5.6 — multi-occurrence atomicity primitive).
-#[derive(Debug, Clone)]
-pub struct ClaimParams<'a> {
-    /// Task-type to claim.
-    pub task_type: &'a str,
-    /// Occurrence identifier requesting the claim.
-    pub occurrence_id: &'a str,
-    /// Channel scope of the claim.
-    pub channel_id: &'a str,
-    /// Description of the claimed task (used when creating).
-    pub description: &'a str,
-    /// Numeric priority of the claim.
-    pub priority: u8,
-    /// Wall-clock at the moment of claim.
-    pub now: DateTime<Utc>,
-}
-
 /// v4.7.0 (CIRISPersist#177) — typed outcome of registering an
 /// `accord_public_keys` pubkey (the agent's boot-time signing-key
 /// registration). Replaces the string-matchable exception consumers

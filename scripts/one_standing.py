@@ -119,9 +119,7 @@ RATCHET: dict[tuple[str, str, str], tuple[int, str]] = {
     ('bundle', 'src/ffi/pyo3.rs', 'canonical_bootstrap_hints'): (2, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/ffi/pyo3.rs', 'report_genesis_at_boot'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/ffi/pyo3.rs', 'reset_engine'): (1, "not a bundle: the Python runtime's holder count"),
-    ('founder', 'src/federation/membership_acceptance.rs', 'check_proposer_under_founder_only'): (1, 'role founder compared; duty uses go with DC-fix2d-2, room authority / T7 stay (ruled)'),
     ('label', 'src/federation/edition2/occurrence.rs', 'is_person'): (1, 'reads a reserved role off identity_type; CC rc20 3.4.7 (CLEAN S9 triage)'),
-    ('present', 'src/federation/membership_acceptance.rs', 'check_proposer_under_founder_only'): (2, 'decision reads the roster at the host clock; -> standing::roster(G, act instant) (CLEAN S4)'),
 }
 
 

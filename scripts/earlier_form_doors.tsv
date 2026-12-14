@@ -28,15 +28,6 @@ pyo3	thought_upsert	exempt	-	agent-local store of an unsigned record; no signed 
 pyo3	ticket_upsert	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	wa_cert_upsert	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	set_active_halt	exempt	-	node-local halt latch state (the earlier host verb; writes no latch, HALT-235), not a signed CEG object
-http	delete_forget	exempt	-	secrets plane: a request authenticated by its caller's signature, not a CEG row
-http	post_decrypt	exempt	-	secrets plane: a request authenticated by its caller's signature, not a CEG row
-http	post_encrypt	exempt	-	secrets plane: a request authenticated by its caller's signature, not a CEG row
-http	post_recall	exempt	-	secrets plane: a request authenticated by its caller's signature, not a CEG row
-http	post_reencrypt_all	exempt	-	secrets plane: a request authenticated by its caller's signature, not a CEG row
-http	post_rotate_master_key	exempt	-	secrets plane: a request authenticated by its caller's signature, not a CEG row
-http	post_store	exempt	-	secrets plane: a request authenticated by its caller's signature, not a CEG row
-http	post_try_claim	exempt	-	secrets plane: a request authenticated by its caller's signature, not a CEG row
-http	put_filter_config	exempt	-	secrets plane: a request authenticated by its caller's signature, not a CEG row
 # v62.0.0 (F0-cp6c) — the BlobStorage doors, now inventoried.
 trait	set_active_halt	exempt	-	node-local halt latch state (CIRISVerify 23.5.0 HaltLatch JSON, written by the halt door, HALT-235), not a signed CEG object
 trait	put_identity_occurrence_edition2	sealed	-	STORAGE ONLY behind the edition-2 occurrence door (WD-fix9 rev 2): sealed by DoorToken; v62 deleted every caller, so no production code calls it or mints a token

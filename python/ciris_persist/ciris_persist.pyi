@@ -358,19 +358,6 @@ class Engine:
     # Varying one of these changes what the mesh permits — a wrong entry here is a security finding.
     # ==============================================================
 
-    def amendment_standings_json(self, agent: str) -> str:
-        """v62.0.0 (CC 2.7, CC 3.1.5) — the standing of every identity
-        amendment about ``agent``, read now. An amendment is admitted and HELD
-        while the approval it cites does not authorise it; a later approval
-        makes it count with nothing re-written. Ask this, never the bare row's
-        presence. Retraction is not applied (the reader's usual fold).
-
-        Returns a JSON list: ``[{"row_id": str, "standing": "in_force" | "held",
-        "token": str | null, "reason": str | null, "detail": str | null}]``;
-        ``token`` is ``identity_amendment_unauthorized`` or
-        ``amendment_digest_mismatch``.
-        """
-
     def apply_replicated_statement(self, statement: bytes, offered_row_id: str) -> str:
         """v62.0.0 — the replicated edition-2 statement door: one ``COSE_Sign1``
         statement as a peer delivered it, under the 64-hex id the peer offered
@@ -425,28 +412,6 @@ class Engine:
 
     def cohort_build_membership_change_envelope(self, cohort: str, group_key_id: str, new_member_key_ids_json: str, entrenched: bool, consensus_protocol: str | None = None) -> str:
         """(derived) deontic — #249 Cut G3.5 (§5) — build the canonical membership-change payload for a roster change on group_key_id (verify v6.9.0's build_membership_change, wi..."""
-
-    def cohort_revoke_member(self, cohort: str, group_key_id: str, removed_key_id: str, revoke_spec_json: str) -> None:
-        """#249 Cut G1 (§1) — remove ``removed_key_id`` from a cohort roster via
-        the append-only revocation table.
-
-        ``revoke_spec_json`` is a ``RevokeSpec``: ``{effective_at, reason?,
-        witness_set?, authority_key_id, scrub_signature_classical,
-        scrub_signature_pqc?, cosignatures?}``. The primary signature is over
-        the revocation's ``signing_envelope()`` with ``removed_at ==
-        effective_at``.
-
-        v61.1.0 (CIRISPersist#1226; CC rc14 4.4.3.2.8,
-        ``CLM-affiliation-one-voice-countersign``) — ``cosignatures`` is a list
-        of ``{authority_key_id, scrub_signature_classical,
-        scrub_signature_pqc?}``, each over the SAME envelope (the shape
-        ``put_community_json`` takes). A one-founder affiliation removes a
-        member only with a countersign from a designated official outside the
-        seat; that countersign rides here. Each co-signature is verified
-        against its signer's registered keys and only verified signers count.
-        Absent = none; a malformed list raises ``ValueError``; a ``self``
-        removal carrying one raises ``ValueError``.
-        """
 
     def cohort_swap_member(self, cohort: str, group_key_id: str, out_key_id: str, in_member_json: str, revoke_spec_json: str, admit_spec_json: str) -> bool:
         """(derived) deontic — #249 Cut G1 (§6) — atomically swap out_key_id for the [crate::federation::cohort::RosterMember] in in_member_json (revoke then add) in a family/com..."""
@@ -512,21 +477,6 @@ class Engine:
                 statement that is not hex.
         """
 
-    def reachable_under_scope_with_reasons(
-        self, issuer_key_id: str, target_key_id: str, scope: str, max_depth: int
-    ) -> str:
-        """v10.0.0 (CIRISPersist#272) — the refusal-reason companion of
-        :meth:`reachable_under_scope`. Same scope-bearing ``delegates_to`` walk,
-        but returns a stable snake_case verdict TOKEN so a consumer can route a
-        distinct audit entry per refusal reason.
-
-        ``"reachable"`` is the only admitting token. Every refusal token
-        (``"retracted_at_root"``, ``"depth_exceeded"``, ...) is a non-empty
-        string, so **``if`` on this return permits everything**. Compare against
-        ``"reachable"`` explicitly, or use :meth:`reachable_under_scope` when you
-        only need the bool.
-        """
-
     def rebind_held_for_json(self, seat_identity_ref: str) -> str:
         """v62.0.0 (CC 3.3.6.2, CC 3.4.7) — the counted re-bind live for a
         seat, the edition-2 answer to a pre-roll gate.
@@ -562,36 +512,6 @@ class Engine:
 
     def remove_peer_record(self, key_id: str, hard: bool, reason: str, acting_under_delegation_id: str | None = None) -> None:
         """(derived) deontic — Federation directory: remove a peer record. hard=false soft-marks removed_at; hard=true cascades through the FK to delete the federation_keys row (..."""
-
-    def resolve_quarantine_json(self, key_id: str, now: str | None = None) -> str:
-        """CIRISServer#356 — **is this key withheld from serving?**
-
-        Returns the fold as JSON: ``{key_id, state, marker_id?, decided_by?,
-        delegation_id?, effective_at?, grounds?, marker_ids}``. ``state`` is
-        one of three stable tokens, and the third one is the point:
-
-        * ``"not_quarantined"`` -- no marker about this key has taken effect
-          here.
-        * ``"withheld"`` -- the governing marker withholds; the serve paths skip
-          this key's rows.
-        * ``"released"`` -- a quarantine was raised and lifted. **Serving, and
-          it was not always.** Deliberately distinct from ``"not_quarantined"``:
-          "never withheld" and "withheld and released" are different facts, and
-          an operator reviewing a key deserves the second one.
-
-        The serve decision is ``state == "withheld"`` and nothing else --
-        ``"released"`` does **not** withhold. ``marker_ids`` names the whole
-        evidence set, not only the winner; that enumeration is what a
-        compromised-authority review reads.
-
-        **Every arm is a truthy string.** ``json.loads`` it and read
-        ``["state"]``; ``if engine.resolve_quarantine_json(k)`` is ``True`` for
-        a key this node is refusing to serve.
-
-        ``now`` is RFC 3339, defaulting to the current instant.
-        **Clock-dependent**: a marker whose ``effective_at`` has not arrived
-        does not count yet. Read-only -- this never records a marker.
-        """
 
     def secrets_decapsulate(self, action_type: str, action_params_json: str, ctx_json: str) -> str:
         """(derived) deontic — Walk action_params_json, replacing every {SECRET:<uuid>:<description>} placeholder with the decrypted plaintext (when the action_type is in the sec... [build-conditional: #[cfg(feature = "secrets")]]"""
@@ -815,28 +735,6 @@ class Engine:
 
     def maintenance_prune_audit_chain(self, tenant: str, before: str) -> str:
         """(derived) testimonial — v1.2.0 (CIRISPersist#48) — Prune audit-chain entries for tenant strictly older than before (RFC 3339). Returns a JSON-encoded PruneReport. Stub in..."""
-
-    def next_sequence(self, identity: str, stream: str) -> int:
-        """v1.7.1 (CIRISPersist#83) — Atomically bump and return the
-        next monotonic value for ``(identity, stream)``.
-
-        First call for a pair returns 1, then 2, 3, … Durable,
-        monotonic, and correct under concurrent callers.
-
-        A CIRIS 3.0 runtime holds exactly one Ed25519 identity, and
-        every in-process consumer (agent, NodeCore, LensCore) plus
-        every agent occurrence signs with that one key. Anything
-        emitting *ordered* signed output (e.g. NodeCore
-        network-message sequence numbers) needs a counter atomic
-        across all of those signers — otherwise two occurrences both
-        emit seq N and the signed stream forks. This is that
-        counter. The bump is a single atomic
-        ``INSERT ... ON CONFLICT DO UPDATE ... RETURNING``.
-
-        ``identity`` and ``stream`` must both be non-empty. The
-        ``stream`` namespaces independent counters under one
-        identity (e.g. one stream per signed output kind).
-        """
 
     def rebuild_signed_wire_index(self) -> int:
         """(derived) testimonial — v21.1.0 (CIRISPersist#507b) — full rebuild/backfill of the signed_wire_index: scans every covered kind's current rows and upserts (kind, content_ha..."""
@@ -1993,24 +1891,6 @@ def engine_teardowns_in_flight() -> int:
     when you want to *wait* rather than observe.
     """
 
-def install_panic_logger() -> bool:
-    """v3.12.x (CIRISPersist#156) — arm the panic-logging hook by hand;
-    ``True`` if it is active, ``False`` if ``CIRIS_PERSIST_PANIC_LOG`` was
-    unset at call time.
-
-    **Build-conditional** — see :func:`panic_count`.
-    """
-
-def panic_count() -> int:
-    """v3.12.x (CIRISPersist#156) — panics captured by the logging hook since
-    process start; ``0`` if the hook was never armed.
-
-    **Build-conditional** — present only in wheels built with the
-    ``debug-tools`` Cargo feature, which release wheels do not set. A stub
-    cannot express that, so guard with ``hasattr(ciris_persist, "panic_count")``
-    rather than trusting this declaration.
-    """
-
 def reset_engine(timeout_seconds: float = 10.0) -> str:
     """v1.10.1 (CIRISPersist#88) — handle-free reset of the
     process-singleton engine.
@@ -2089,6 +1969,12 @@ def set_caller_scope(label: str | None = None) -> str | None:
 
 def dimension_rejection_is_retryable(reason: str) -> bool:
     """(derived) procedural — v60.1.0 (CIRISPersist#1064, CIRISEdge) — may a later re-offer of the row a federation_dimension_rejected refusal named succeed? reason is the refus..."""
+
+def earlier_form_doors_shut() -> bool:
+    """v62.0.0 (CC 2.6.1.12) — are the earlier-form doors shut on this build?
+    False until the switch flips; then every earlier-form JSON door raises
+    ``ValueError("federation_malformed_row: <plane>: earlier_form_object ...")``
+    before it decodes its object."""
 
 def jcs_canonicalize(doc: "str | bytes") -> bytes:
     """v63.0.0 — canonicalize one JSON document to its RFC 8785 (JCS) bytes.

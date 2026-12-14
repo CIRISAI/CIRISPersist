@@ -265,39 +265,6 @@ pub fn check_row_type(row: &Attestation) -> Result<RowTypeClass, Error> {
     Ok(class)
 }
 
-/// The row-type gate at a door that ADMITS a row (the three
-/// `put_attestation`s): [`check_row_type`], and an unregistered type admitted
-/// under `Report` is counted and logged.
-///
-/// # Errors
-///
-/// As [`check_row_type`].
-pub fn admit_row_type(row: &Attestation) -> Result<(), Error> {
-    if check_row_type(row)? == RowTypeClass::Unregistered {
-        record_unregistered_admission(&row.attestation_type, &row.attestation_id);
-    }
-    Ok(())
-}
-
-/// The row-type gate at the local-tier write doors, which hold a type and not
-/// yet a row. The carrier shape is asked of the row at the promotion door, the
-/// only way a local row reaches the federation plane.
-///
-/// # Errors
-///
-/// [`Error::AttestationTypeUnregistered`] under `Enforce`.
-pub fn admit_local_row_type(attestation_type: &str) -> Result<(), Error> {
-    if classify(attestation_type) == RowTypeClass::Unregistered {
-        if enforcement() == RowTypeEnforcement::Enforce
-            || retired_carrier(attestation_type).is_some()
-        {
-            return Err(unregistered(attestation_type));
-        }
-        record_unregistered_admission(attestation_type, "(local)");
-    }
-    Ok(())
-}
-
 /// The metric label for `attestation_type`: its family stem (through the first
 /// `:`), at most [`STEM_LABEL_MAX`] characters, control characters replaced.
 /// A label is never the raw type: a peer chooses it.
@@ -318,8 +285,6 @@ pub const MAX_COUNTED_STEMS: usize = 64;
 /// The label beyond [`MAX_COUNTED_STEMS`].
 pub const OVERFLOW_STEM: &str = "_other";
 
-static UNREGISTERED_ADMITTED: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
-
 fn bump(map: &Mutex<BTreeMap<String, u64>>, label: String) {
     let mut m = map
         .lock()
@@ -330,32 +295,6 @@ fn bump(map: &Mutex<BTreeMap<String, u64>>, label: String) {
         OVERFLOW_STEM.to_owned()
     };
     *m.entry(key).or_insert(0) += 1;
-}
-
-fn record_unregistered_admission(attestation_type: &str, attestation_id: &str) {
-    let stem = type_stem(attestation_type);
-    bump(&UNREGISTERED_ADMITTED, stem.clone());
-    tracing::warn!(
-        metric = "persist_attestation_type_unregistered_total",
-        type_stem = %stem,
-        attestation_type = ?attestation_type,
-        attestation_id = %attestation_id,
-        enforcement = ROW_TYPE_ENFORCEMENT.as_str(),
-        "admitted a row of an unregistered attestation_type (CC 2.4 closes the slot; \
-         CIRISPersist#975 reports it in this release and refuses it once enforcement flips)"
-    );
-}
-
-/// `persist_attestation_type_unregistered_total{type_stem}` since process
-/// start.
-#[must_use]
-pub fn unregistered_admitted_total() -> Vec<(String, u64)> {
-    UNREGISTERED_ADMITTED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .map(|(k, v)| (k.clone(), *v))
-        .collect()
 }
 
 static COMPOSER_DIMENSION_WOULD_REFUSE: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
@@ -379,56 +318,6 @@ pub(crate) fn record_composer_dimension_would_refuse(
         "admitted a composer row whose dimension the scores dimension gate refuses (CC 2.4 ask 3; \
          CIRISPersist#975 reports it in this release and refuses it once enforcement flips)"
     );
-}
-
-/// `persist_composer_dimension_would_refuse_total{label}` since process start.
-#[must_use]
-pub fn composer_dimension_would_refuse_total() -> Vec<(String, u64)> {
-    COMPOSER_DIMENSION_WOULD_REFUSE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .map(|(k, v)| (k.clone(), *v))
-        .collect()
-}
-
-static SUBSTRATE_SELF_REPORT_WOULD_REFUSE: Mutex<BTreeMap<String, u64>> =
-    Mutex::new(BTreeMap::new());
-
-/// v61.1.0 (CIRISPersist#1174 item 3, as ruled) — a peer's or replicated
-/// substrate self-report row about another key
-/// (`admission::check_substrate_self_report_attester`) was admitted under
-/// report. Counted by family stem (bounded as every peer-chosen label is) and
-/// logged with the refusal's token,
-/// `substrate_self_report_names_another_party`.
-pub(crate) fn record_substrate_self_report_would_refuse(row: &Attestation, refusal: &Error) {
-    let family = claim_token(row).unwrap_or("");
-    let stem = type_stem(family);
-    bump(&SUBSTRATE_SELF_REPORT_WOULD_REFUSE, stem.clone());
-    tracing::warn!(
-        metric = "persist_substrate_self_report_would_refuse_total",
-        reason = super::admission::SUBSTRATE_SELF_REPORT_SUBJECT_REASON,
-        type_stem = %stem,
-        attestation_id = %row.attestation_id,
-        attesting_key_id = %row.attesting_key_id,
-        attested_key_id = %row.attested_key_id,
-        error = %refusal,
-        "admitted a replicated substrate self-report about another key \
-         (substrate_self_report_names_another_party; CC 3.4.3): this node refuses its own such \
-         writes, and reports a peer's until v62 refuses them"
-    );
-}
-
-/// `persist_substrate_self_report_would_refuse_total{type_stem}` since
-/// process start.
-#[must_use]
-pub fn substrate_self_report_would_refuse_total() -> Vec<(String, u64)> {
-    SUBSTRATE_SELF_REPORT_WOULD_REFUSE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .map(|(k, v)| (k.clone(), *v))
-        .collect()
 }
 
 /// **The row's family, in either form** — the one classifier every
@@ -469,14 +358,6 @@ pub fn claim_token_of<'a>(
     }
 }
 
-/// v61.1.0 (CIRISPersist#1174) — the row's [`claim_token`] when it lies under
-/// `prefix` (a literal, trailing-colon-significant stem such as
-/// `"hard_case:"`), in either form; `None` otherwise.
-#[must_use]
-pub fn claim_token_under<'r>(row: &'r Attestation, prefix: &str) -> Option<&'r str> {
-    claim_token(row).filter(|t| t.starts_with(prefix))
-}
-
 // ── the serve filter ─────────────────────────────────────────────────
 
 /// The SQL dialect a predicate is rendered for.
@@ -486,15 +367,6 @@ pub enum SqlDialect {
     Sqlite,
     /// PostgreSQL: carriers as an anchored `~` regular expression.
     Postgres,
-}
-
-/// The memory backend's serve filter: does `row` survive it?
-#[must_use]
-pub fn served_under_enforcement(row: &Attestation) -> bool {
-    match enforcement() {
-        RowTypeEnforcement::Enforce => is_registered(&row.attestation_type),
-        RowTypeEnforcement::Report => retired_carrier(&row.attestation_type).is_none(),
-    }
 }
 
 // ── the report door ──────────────────────────────────────────────────
@@ -510,80 +382,4 @@ pub struct AttestationTypeCount {
     pub oldest: chrono::DateTime<chrono::Utc>,
     /// Latest `asserted_at`.
     pub newest: chrono::DateTime<chrono::Utc>,
-}
-
-/// One held type the closed slot does not register.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct UnregisteredRowType {
-    /// The type, verbatim.
-    pub attestation_type: String,
-    /// Its family stem ([`type_stem`]).
-    pub type_stem: String,
-    /// Rows held, every tier.
-    pub count: u64,
-    /// Earliest `asserted_at`.
-    pub oldest: chrono::DateTime<chrono::Utc>,
-    /// Latest `asserted_at`.
-    pub newest: chrono::DateTime<chrono::Utc>,
-}
-
-/// A counter, as the report door returns it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct LabelCount {
-    /// The label.
-    pub label: String,
-    /// Count since process start.
-    pub count: u64,
-}
-
-/// What the row-type gate sees on this node — CC 2.4 ask 4's inventory, from
-/// the node itself.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct RowTypeReport {
-    /// `report` or `enforce`.
-    pub enforcement: &'static str,
-    /// Held rows of an unregistered type, by exact type. Never deleted.
-    pub held_unregistered: Vec<UnregisteredRowType>,
-    /// `persist_attestation_type_unregistered_total{type_stem}`.
-    pub admitted_unregistered: Vec<LabelCount>,
-    /// `persist_composer_dimension_would_refuse_total{label}`.
-    pub composer_dimension_would_refuse: Vec<LabelCount>,
-    /// v61.1.0 — `persist_substrate_self_report_would_refuse_total{type_stem}`:
-    /// replicated substrate self-reports about another key, admitted under
-    /// report (CC 3.4.3; refused from v62).
-    pub substrate_self_report_would_refuse: Vec<LabelCount>,
-}
-
-/// Build the [`RowTypeReport`] from `dir`'s census and this process's
-/// counters.
-///
-/// # Errors
-///
-/// The census read's.
-pub async fn row_type_report(dir: &dyn FederationDirectory) -> Result<RowTypeReport, Error> {
-    let held_unregistered = dir
-        .attestation_type_census()
-        .await?
-        .into_iter()
-        .filter(|c| !is_registered(&c.attestation_type))
-        .map(|c| UnregisteredRowType {
-            type_stem: type_stem(&c.attestation_type),
-            attestation_type: c.attestation_type,
-            count: c.count,
-            oldest: c.oldest,
-            newest: c.newest,
-        })
-        .collect();
-    let counts = |v: Vec<(String, u64)>| {
-        v.into_iter()
-            .map(|(label, count)| LabelCount { label, count })
-            .collect()
-    };
-    Ok(RowTypeReport {
-        enforcement: enforcement().as_str(),
-        held_unregistered,
-        admitted_unregistered: counts(unregistered_admitted_total()),
-        composer_dimension_would_refuse: counts(composer_dimension_would_refuse_total()),
-        substrate_self_report_would_refuse: counts(substrate_self_report_would_refuse_total()),
-    })
 }

@@ -67,10 +67,7 @@ pub use disk_pressure::{
     DiskPressureSnapshot, FamilyPredicate, FreeBytesSource, PressureAction, PressureTier,
     StubFreeBytes, TrustTier, MIN_POLL_INTERVAL,
 };
-pub use eviction::{
-    EvictionCandidate, EvictionDecay, EvictionSweeper, SweepReport, DEFAULT_SWEEP_BATCH,
-    MIN_SWEEP_INTERVAL,
-};
+pub use eviction::{EvictionCandidate, EvictionDecay, EvictionSweeper, SweepReport};
 pub use hold::{is_audience_of, is_proxy_content, BlobProvenance, HoldBreadth, HoldContext};
 pub use trust_scoring::{
     aggregate_trust_score, MemoryTrustScoring, TrustScoring, TrustScoringError,

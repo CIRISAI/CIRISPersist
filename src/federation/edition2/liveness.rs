@@ -18,9 +18,8 @@
 //!   `revoked_after` or states one at or before the instant. This answer is
 //!   final.
 //! - The three revokers are the key itself, its owner under the
-//!   owner-binding, and the roster that seats it. [`RevokerStanding`] answers
-//!   for the owner and the roster. The default, [`SelfOnly`], admits only the
-//!   key itself. A revocation by any other key revokes nothing.
+//!   owner-binding, and the roster that seats it. Only the key itself
+//!   revokes here; a revocation by any other key revokes nothing.
 //! - A signed instant that no held record covers is **not covered**. The
 //!   statement is retryable, the same as one signed by a key not yet held
 //!   (CC 2.4.1.1). This deliberately differs from Verify's
@@ -109,12 +108,11 @@
 //! not covered (retryable); the earlier inclusive reading is the
 //! differential's reference, the named class `key_end_half_open`. What stays
 //! persist's: verifying each record (Verify's `verify_row_statement`), and
-//! the owner / roster revokers ([`RevokerStanding`]), which the kernel's
-//! key-end reading does not count (CC 2.4.1.1: "No other row enters that
-//! reading") and persist keeps until a ruling.
+//! the owner / roster revokers, which the kernel's key-end reading does not
+//! count (CC 2.4.1.1: "No other row enters that reading"); persist no longer
+//! reads them.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::cde::{self, Value};
@@ -128,29 +126,6 @@ pub const KEY_REVOCATION_FAMILY: &str = "key:revocation";
 
 /// How deep a chain of signer records is followed (Verify's bound).
 const MAX_DEPTH: usize = ciris_verify_core::edition2::keys::MAX_RECORD_DEPTH;
-
-/// Who besides the key itself may revoke it (CC 2.4.1.1, "Who may revoke a
-/// key"): its owner under the owner-binding, and the roster that seats it.
-///
-/// v62.0.0 (kernel pass 2, K1): the kernel's key-end reading counts the
-/// key's own revocation only (CC 2.4.1.1); these two revokers are persist's,
-/// kept on top of it until a ruling. A host that holds the edition-2
-/// owner-binding and roster rows answers here.
-pub trait RevokerStanding: Send + Sync {
-    /// Does `revoker` (an identity-ref) hold standing to revoke `subject` (an
-    /// identity-ref), other than as the key itself?
-    fn may_revoke(&self, revoker: &str, subject: &str) -> bool;
-}
-
-/// Only the key itself revokes (no owner or roster is held).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SelfOnly;
-
-impl RevokerStanding for SelfOnly {
-    fn may_revoke(&self, _revoker: &str, _subject: &str) -> bool {
-        false
-    }
-}
 
 /// What the held records say of a key at an instant.
 #[derive(Clone, Debug)]
@@ -175,7 +150,6 @@ pub enum Liveness {
 pub struct HeldKeys {
     records: BTreeMap<Digest32, Vec<Vec<u8>>>,
     revocations: Vec<Vec<u8>>,
-    standing: Arc<dyn RevokerStanding>,
     seats: BundleSeats,
     /// v62.0.0 (wave O1, I3020) — the key-of-issuer check's occurrence arm
     /// ([`super::occurrence::OccurrenceSeats`]).
@@ -233,7 +207,6 @@ impl HeldKeys {
         HeldKeys {
             records: BTreeMap::new(),
             revocations: Vec::new(),
-            standing: Arc::new(SelfOnly),
             seats: BundleSeats::default(),
             occurrences: super::occurrence::OccurrenceSeats::none(),
         }
@@ -253,13 +226,6 @@ impl HeldKeys {
     #[must_use]
     pub fn with_occurrences(mut self, occurrences: super::occurrence::OccurrenceSeats) -> Self {
         self.occurrences = occurrences;
-        self
-    }
-
-    /// With an owner / roster answer for revocations.
-    #[must_use]
-    pub fn with_standing(mut self, standing: Arc<dyn RevokerStanding>) -> Self {
-        self.standing = standing;
         self
     }
 
@@ -294,7 +260,6 @@ impl HeldKeys {
         HeldKeys {
             records: self.records.clone(),
             revocations: Vec::new(),
-            standing: Arc::clone(&self.standing),
             seats: self.seats.clone(),
             occurrences: self.occurrences.clone(),
         }

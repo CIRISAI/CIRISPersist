@@ -247,7 +247,6 @@ Engine	local_public_key_b64	ontological
 Engine	lookup_public_key	ontological	
 Engine	maintain	procedural	
 Engine	maintenance_prune_audit_chain	testimonial	self_audit
-Engine	next_sequence	testimonial	self_audit
 Engine	owner_of_json	empirical	
 Engine	public_key_b64	ontological	
 Engine	rebuild_signed_wire_index	testimonial	upstream_attestation
@@ -327,11 +326,9 @@ MODULE	accord_threshold_for	deontic
 MODULE	dimension_rejection_is_retryable	procedural	
 MODULE	engine_teardown_wait	structural	
 MODULE	engine_teardowns_in_flight	structural	
-MODULE	install_panic_logger	structural	
 MODULE	jcs_canonicalize	procedural	
 MODULE	key_grant_refusal_is_retryable	procedural	
 MODULE	namespace_manifest_version	axiomatic	
-MODULE	panic_count	structural	
 MODULE	reset_engine	structural	
 MODULE	set_caller_scope	empirical	
 MODULE	transform_algebra_hash	axiomatic	

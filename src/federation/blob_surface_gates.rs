@@ -501,15 +501,4 @@ mod tests {
         let end = rest.find('{').expect("a body follows the signature");
         strip_line_comments(&rest[..end])
     }
-
-    /// **I768** (v55.0.0) — an epoch terminator's storage seq is public and
-    /// pinned: adopters seal and open terminators with it, never a hand copy.
-    #[test]
-    fn i768_the_terminator_seq_is_pinned() {
-        use crate::federation::chunk_dag_cascade::{terminator_seq, TERMINATOR_SEQ_BASE};
-        assert_eq!(TERMINATOR_SEQ_BASE, 4_611_686_018_427_387_904);
-        assert_eq!(terminator_seq(0).unwrap(), 1 << 62);
-        assert_eq!(terminator_seq(7).unwrap(), (1 << 62) + 7);
-        assert!(terminator_seq(u64::MAX - (1 << 62)).is_err());
-    }
 }

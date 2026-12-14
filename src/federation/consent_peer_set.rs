@@ -36,10 +36,3 @@
 /// to. A `withdraws`/`recants` referencing a grant's `attestation_id`
 /// revokes every peer that grant named (see [`revocation_fold_target`]).
 pub const DIMENSION: &str = "consent:replication:v1";
-
-/// True iff `row` is a live `consent:replication:v1` grant — the
-/// projection's upsert input (one row per `row.subject_key_ids[]` peer).
-#[must_use]
-pub fn is_consent_replication_grant(row: &super::Attestation) -> bool {
-    crate::federation::admission::envelope_dimension(&row.attestation_envelope) == Some(DIMENSION)
-}

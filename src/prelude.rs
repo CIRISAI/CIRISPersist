@@ -79,8 +79,7 @@ pub use crate::ceg::{
 // writes detection events; RATCHET writes calibration bundles; both
 // flow through Engine.put_* (PyO3) or DerivedSchema impls (rlib).
 pub use crate::derived::{
-    CalibrationBundle, CohortCentroid, ConformityVariant, DetectionEvent, DetectionSeverity,
-    EventFilter, ProjectionMetadata, Standardization,
+    CalibrationBundle, ConformityVariant, DetectionEvent, DetectionSeverity, EventFilter,
 };
 
 // Local signing surface (v0.4.2, CIRISPersist#17). Federation
@@ -128,12 +127,6 @@ pub use crate::federation::{
 // by SecretsService::try_claim_secret + AuditService::try_claim_event;
 // federation peers calling either path need the typed outcome enum.
 pub use crate::ClaimResult;
-
-// v1.1.0 (CIRISPersist#33 part 4b) — federated HTTP client for the
-// secrets API. Mirrors the SecretsService trait surface so consumer
-// code can swap in-process ↔ federated transparently.
-#[cfg(feature = "secrets-client")]
-pub use crate::secrets::FederatedSecretsClient;
 
 // v1.1.0 (CIRISPersist#33) — generic pipeline substrate trait +
 // inline-text envelope + match address. Consumers wiring outbound

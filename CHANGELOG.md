@@ -47,11 +47,302 @@ a clean break, no aliases.
 
 - **Retired `FederationDirectory` doors with no caller (S-DOORS, 28).** Each was a default `Unsupported`/earlier-form stub, or a stub on both backends, that nothing in Persist or a host calls: `store_rebound_key_record`, `store_invalid_replaced_key_record`, `record_canonical_withdrawal`, `project_key_grant_row`, `reseal_attestation_v31`, `list_wire_hashes_since`, `insert_known_wire_hash`, `purge_attestation_v31`, `put_identity_occurrence`, `list_attestation_log`, `list_attestations_naming_by_dimension`, `put_family`, `put_family_local`, `put_community`, `apply_replicated_community`, `put_identity_occurrence_revocation_local`, `drop_cosign_rows`, `put_family_membership_revocation`, `put_family_membership_widening`, `active_members`, `active_member_keys`, `add_member`, `revoke_member`, `swap_member`, `supersede_family`, `group_history`, `build_membership_change_envelope`, `resolve_scoped_consent`. Deleted from the trait, both backends, the generated directory double and the parity, conn-model and bounded-read registries; `seed_test_family` and `seed_test_family_naming` (test-anchor helpers that wrote through the stub `put_family_local`) and the `ListAttestationLog` / `ListAttestationsNamingByDimension` observe doors go with them. The backends' `*_planned` executors for these doors are not touched here.
 
-- **The capsule FFI (S-CAPS).** `ffi::directory_capsule` (`DirectoryOp`, `DirectoryOpResult`, `DIRECTORY_ABI_VERSION`), `ffi::executor_capsule`, `ffi::signer_capsule`, `ffi::outbound_queue_capsule` and `ffi::capsule_names` are deleted whole, with the 8 PyEngine capsule methods (`blob_storage_capsule`, `executor_capsule`, `federation_directory_capsule`, `outbound_queue_capsule`, `outbound_queue_ops_capsule`, `runtime_handle_capsule`, `signer_ops_capsule`, `trust_scoring_capsule`), their `.pyi` stubs and taxonomy rows. `verify::hybrid::HybridPolicy` (an alias into the capsule) is deleted. No host named a capsule method or type.
+- **Mutation scopes `scope-s1-retire` and `scope-601-fixes`.** Their targets
+  and witnesses went with the earlier-mesh helpers; their `mutants.yml` rows,
+  the `allowed_survivors.txt` entry for `community_dissolved_at` and the
+  `one_standing.py` rows for `check_proposer_under_founder_only` go too.
 
-- **Dead pre-v62 `Engine` methods (S-ENG purge, 43 items).** No host, test or other code reaches them: `held_for_a_roster`, `note_if_grammar_stranded`, `local_or_family_predicate`, `import_baked_genesis`, `emit_telemetry_metrics`, `with_replication_config`, `with_cache_mode`, `with_trace_signer`, `current_disk_pressure`, `run_consent_expiry_sweep`, `is_load_bearing`, `may_release_copy`, `sweep_candidates_batch`, `evict_fountain_content_for_disk_pressure`, `install_storage_budget_v1`, `get_installed_storage_budget_json`, `descend_aggregated_sources`, `evict_aggregated_tier`, `federation_blob_bytes`, `sign_domain`, `backfill_trace_attestations`, `actor_composite_signer`, `sweep_enter`, `sweep_widen`, `after_emit`, `held_row_state`, `withdrawn_content_sweep_state`, `withdrawal_target`, `receive_and_persist_pre_verified`, `local_or_family_parts`, `propose_membership`, `abandon_stream`, `sweep_agent_routes_at_boot`, `rekey_family_member_add`, `get_blob_for_viewer`, `chunks_of_manifest`, `dag_contains_chunk`, `row_type_report`, `record_mesh_config_row`, `DETECTION_POLL_INTERVAL`, `subscribe_detection_events`, `FILE_MODERATION_DUTY_UNSUPPORTED`, `plaintext_dag_provenance`. The module functions they wrapped (for example `federation::load_bearing::is_load_bearing`, `federation::row_type::row_type_report`) stay.
 
-- **PyEngine methods no host calls (S-PY purge, 254).** Deleted from the wheel with their `.pyi` stubs and taxonomy rows, no alias (a host that called one gets `AttributeError`): `abandon_stream_json`, `accord_threshold`, `active_community_members_json`, `active_family_members_json`, `add_peer_record_json`, `admission_cache_stats`, `aggregate_audit_chain`, `aggregate_llm_costs`, `aggregate_scoring_factors`, `aggregate_scoring_factors_batch`, `aggregate_scoring_factors_stream`, `aggregate_scrub_stats`, `attestation_insert_local_many`, `attestation_upsert_local_many`, `audit_chain_proof`, `audit_signing_preimage`, `backfill_trace_attestations`, `blackhole_list_json`, `blackhole_prune_expired_iso`, `blackhole_record_hit`, `blackhole_remove`, `blackhole_upsert`, `blob_provenance_from_attestation_json`, `body_sha256`, `build_corpus_want_v1`, `build_storage_budget_v1`, `cache_budget_bytes`, `cache_usage_bytes`, `cancel_outbound`, `canonicalize_envelope`, `capacity_state_json`, `ceremony_get`, `ceremony_list`, `ceremony_update_status`, `chunks_of_manifest_json`, `cirisgraph_traverse_k_hop`, `cirisnode_amend_goal_json`, `cirisnode_cast_vote`, `cirisnode_count_delivery_attestations`, `cirisnode_get_credits_ledger`, `cirisnode_get_expertise_ledger`, `cirisnode_get_goal_json`, `cirisnode_list_contributions`, `cirisnode_list_delivery_attestations`, `cirisnode_list_goals_json`, `cirisnode_list_takedowns_for_filtered_json`, `cirisnode_list_votes`, `cirisnode_put_contribution`, `cirisnode_put_goal_json`, `cirisnode_put_moderation_event`, `cirisnode_put_reconsideration_attestation`, `cirisnode_put_reconsideration_request`, `cirisnode_put_slashing_attestation`, `cirisnode_read_vote_weight`, `cirisnode_recant_goal_json`, `cirisnode_rehome_ledgers`, `cirisnode_retire_goal_json`, `cirisnode_routable_contributors`, `cirisnode_update_credits_ledger`, `cirisnode_update_expertise_ledger`, `claim_pending_outbound`, `clear_active_halt`, `close_blocking`, `cohort_scope_crypto_tier`, `community_dek_set_retain_past_epochs`, `community_trust_consent_json`, `compare_wholeness_witnesses_json`, `conscience_override_rates`, `consent_role_json`, `consumer_count`, `continuity_get_latest`, `continuity_record`, `continuity_record_reactivation`, `corpus_shape`, `corpus_want_admits`, `count_identity_changes`, `count_overrides`, `cross_agent_divergence`, `current_sth`, `dag_contains_chunk`, `debug_canonicalize`, `deferral_list_active`, `deferral_resolve`, `delegates_to_graph`, `delegations_to_json`, `deregister_consumer`, `deregister_occurrence`, `descend_aggregated_sources`, `describe_crossing`, `disk_pressure_state`, `engine_handle`, `enqueue_outbound`, `envelope_vocabulary`, `escrow_create`, `escrow_get`, `escrow_list_for_key`, `escrow_list_for_org`, `escrow_set_status`, `evict_aggregated_tier`, `evict_fountain_content_to_tier`, `federation_directory_query`, `federation_list_trusted_keys`, `federation_lookup_trust`, `feedback_list`, `feedback_list_for_thought`, `feedback_record`, `get_active_halt_json`, `get_aggregation`, `get_blob_for_viewer`, `get_calibration_bundle_by_version`, `get_classifications`, `get_current_calibration_bundle`, `get_detection_events`, `get_edge_detection_events`, `get_features`, `get_fountain_content`, `get_installed_storage_budget_json`, `get_repository_statistics`, `get_retention`, `get_scope_blob`, `has_blob_json`, `hash_chain_gaps`, `heartbeat_occurrence`, `incident_correlate`, `incident_transition`, `initiate_classical_kex_b64`, `initiate_hybrid_kex_b64`, `install_storage_budget_v1`, `is_load_bearing_json`, `keyring_storage_kind`, `latest_stream_sth`, `ledger_advance_head`, `ledger_conservation_fold`, `ledger_derive_id`, `ledger_detect_double_head`, `ledger_get`, `ledger_latest_checkpoint`, `ledger_list_entry_ranges`, `ledger_list_for_owner`, `ledger_list_fork_evidence`, `ledger_put_checkpoint`, `ledger_put_entry_range`, `ledger_record_fork_evidence`, `ledger_register`, `ledger_verify_chain`, `list_aggregations_at_level`, `list_communities_for_member_json`, `list_community_membership_revocations_for_json`, `list_consent_revocation_promotion_overdue_json`, `list_consent_revocation_promotion_overdue_readonly_json`, `list_consumers`, `list_delivery_receipts_for`, `list_derived_json`, `list_families_for_member_json`, `list_family_membership_revocations_for_json`, `list_federation_keys`, `list_identity_occurrences_for_json`, `list_key_registration_history`, `list_live_occurrences`, `list_llm_calls`, `list_outbound`, `list_purge_bundles_since_json`, `list_retention`, `list_signed_identity_occurrences_for_json`, `list_signed_transport_destinations_since`, `list_subscriptions`, `list_witness_equivocations_json`, `lock_get`, `lock_release`, `lock_try_acquire`, `lookup_community_json`, `lookup_family_json`, `lookup_identity_for_occurrence_json`, `lookup_keys_for_identity`, `lookup_signed_record_by_content_hash`, `maintenance_archive_expired`, `maintenance_vacuum`, `mark_ack_received`, `mark_replay_resolved`, `mark_transport_delivered`, `mark_transport_failed`, `match_ack_to_outbound`, `may_release_copy_json`, `minter_of_blob_json`, `nodes_stewarded_by_json`, `outbound_counts`, `outbound_status`, `peek_sequence`, `peer_metadata_for_json`, `peer_quota_observation_json`, `provenance_chain`, `publish_change`, `purge_ledger_tsv`, `put_aggregated_tier`, `put_edge_detection_event`, `put_fountain_content`, `put_scope_blob`, `put_wholeness_witness_json`, `register_occurrence`, `rekey_family_member_add_json`, `rekey_self_occurrence_add_json`, `replay_abandoned`, `respond_classical_kex_b64`, `respond_hybrid_kex_b64`, `row_type_report_json`, `run_consent_expiry_sweep_json`, `run_retention`, `scheduled_task_list_due`, `scheduled_task_update_after_trigger`, `scheduled_task_upsert`, `seal_stream`, `seal_trace_statement`, `seat_community_member_json`, `secrets_get_access_logs`, `secrets_is_healthy`, `secrets_retrieve_secret`, `secrets_store_secret`, `set_classifications`, `set_features`, `set_perceptual_hash_matcher`, `set_retention`, `set_trust_threshold`, `sign_stream_sth_json`, `storage_budget_supersedes`, `stream_chunks_json`, `stream_consistency_proof`, `stream_inclusion_proof`, `subscription_count`, `sweep_ack_timeouts`, `sweep_expired_claims`, `sweep_ttl_expired`, `telemetry_list_metrics`, `telemetry_record_metric`, `telemetry_record_metrics_batch`, `telemetry_snapshot`, `temporal_drift`, `ticket_assign`, `trace_summary_extraction`, `tsdb_count_edges_by_relationship_in_window`, `tsdb_get_summary`, `tsdb_query_summaries`, `unwrap_dek_v2_b64`, `update_peer_alias`, `update_peer_notes`, `update_peer_policy`, `update_peer_trust`, `validate_envelope_canonical_form`, `verify_coord_check_observed_region`, `verify_coord_compare_for_merge`, `verify_coord_constants_json`, `verify_corpus_want_v1`, `verify_storage_budget_v1`, `wholeness_witness_root_hex`, `wrap_dek_for_recipient_v2_b64`. The matching Rust `Engine` methods are not touched by this item; the `python/` and `tests/python` surface that exercised only these (`test_cirisnode_rows_surface.py`, `test_goal_rows_surface.py`, the retention, change-feed and cohabitation cases of `test_sqlite_engine.py`, the `close_blocking` cases of `test_teardown_surface.py`) is deleted with them.
+- **`edition2::liveness::{RevokerStanding, SelfOnly}`,
+  `HeldKeys::with_standing` and `edition2::occurrence::OccurrenceSeats::admits`.**
+  `HeldKeys` held the owner / roster revoker answer and never read it; only
+  the key itself revokes. `OccurrenceSeats::admits` had no caller.
+
+- **Earlier-mesh helpers under `federation::*` that no host and no kept
+  module calls.** Each is deleted with its unit tests, its `store/parity.rs`
+  rows and the registry rows that named it. Per module:
+
+  - `adopt_cascade`: `AdoptChunkItem`, `AdoptDisposition`, `adopt_group`,
+    `check_envelope_shape`, `refuse_community_epoch_on_a_stream_keyed_chunk`,
+    `release_if_held`, `resolve_adopt`, `resolve_provenance`.
+  - `affiliation_config`: `designated_official_keys`, `hold_cohort_mismatch`,
+    `standing_voices`.
+  - `age`: `DutyEdgeStanding`, `RETRACTED_ADULT_PROOF_LIFTS_VOID`,
+    `is_duty_edge`, `parse_age_band_token`, `void_over_rows_with`.
+  - `at_rest_cascade`: `BodySealState`, `DeviceRekeyResult`, `EpochMiss`,
+    `MinterRewrapReport`, `RecipientWrap`, `SEALED_DESCRIPTOR_DOMAIN`,
+    `SEALED_DESCRIPTOR_PLAINTEXT_MAX`, `body_is_sealed`,
+    `check_body_sealed_for_cohort`, `hardware_content_master_cached`,
+    `map_dir_err`, `refuse_aad_at_plaintext`, `sealed_descriptor_aad`.
+  - `attestation_admit`: `AttestationPlan`, `LocalIdVerdict`, `LocalPlan`,
+    `PlannedAttestation`, `ROW_HELD_NOT_LANDED`, `StoredAttestation`,
+    `TRUST_GRAPH_KEY`, `VOICE_KEPT_AWAITING_OTHERS`,
+    `composer_gate_dimension`, `first_held_instant`, `kept_waiting`,
+    `local_occupied_id_verdict`, `plan_reseal_attestation`, `rechecking`,
+    `sealed_over`, `trust_graph_deps`.
+  - `attestation_apply`: `envelope_content_hash`, `is_local_decline`,
+    `of_self_roster_decision`, `plan_replicated_attestation_apply`.
+  - `attestation_emit`: `ProducedRow`.
+  - `attestation_query`: `dimension_any_of`, `excluding_dimensions`,
+    `fa_columns`, `is_narrowed`, `is_served`, `schema_prefix`.
+  - `blob_admit`: `adopt_claim`, `check_claim_size`.
+  - `blob_custody`: `BlobCustody`, `CustodyAccess`, `CustodyHolder`,
+    `group_by_person`.
+  - `blob_pointer`: `pointed_shas`.
+  - `blob_tombstone`: `BindingState`.
+  - `blobs`: `ChunkSlice`, `EvictBlobReport`,
+    `WRITE_AUTHOR_HAS_NO_WRAP_TARGET`, `check_child`,
+    `check_external_chunk_size`, `check_plaintext_dag_manifest`,
+    `children_for_range`, `is_stream_keyed`, `prepare_chunk_rows`,
+    `prepare_dag_chunk_row`, `refuse_positioned_plaintext_chunks`,
+    `slices_for_range`, `write_author_has_no_wrap_target_refusal`.
+  - `canonical_at_rest`: `check_canonical_at_rest`.
+  - `capacity`: `DIGITAL_IDENTITY`, `IncapacityFacts`, `PETITIONER_KEY_ID`,
+    `RESIDENCE`, `T1_EMERGENCY_NECESSITY`, `T2_REVIEW_CADENCE_DAYS`,
+    `incapacity_facts`.
+  - `chunk_dag_cascade`: `ChunkReadMemo`, `DagHolding`,
+    `DagLinkBackfillReport`, `DagPromotion`, `LegacyV2Dag`,
+    `MANIFEST_CHILD_AAD_DOMAIN`, `MissingChunkKey`, `RegisteredStreamEpoch`,
+    `SealedDagReadiness`, `SealedManifestChildRef`, `SealedManifestChunk`,
+    `SealedManifestView`, `TERMINATOR_SEQ_BASE`, `manifest_child_aad`,
+    `open_stream_keyed_chunk`, `seal_stored_stream_chunk`, `terminator_seq`.
+  - `cohort`: `GroupTip`, `SELF_REMOVAL_COSIGNATURES_REFUSED`.
+  - `community_admit`: `PlannedCommunity`, `community_insert`.
+  - `community_trust_consent`: `ATTESTER_NOT_OWNER`, `COMMUNITY_TRUST_PREFIX`,
+    `SUBJECTS_INCOMPLETE`.
+  - `consent`: `causal_fold_ordering_key`, `causal_rank`, `covering_token`,
+    `envelope_names_scope`, `fold_ordering_key`, `matches_scoped_query`,
+    `restriction_rank`, `scoped_fold_rows`,
+    `substrate_expiry_bound_to_subject`.
+  - `consent_admit`: `no_key_row`, `plan_grant_trust`,
+    `plan_set_consent_role`, `validate_trust_grant`.
+  - `consent_by_humans`: `RetainBound`, `combine_per_principal`,
+    `combine_principal_stances`, `consent_principals_of`.
+  - `consent_grammar`: `grant_attestation_prefixes`, `to_transform_ops`.
+  - `consent_peer_set`: `is_consent_replication_grant`.
+  - `content_class`: `ContentClassFlag`, `FAMILY_STEM`, `WITHDRAWN_FIELD`,
+    `is_withdrawal`.
+  - `cosign`: `COSIGN_PENDING_SETTLED`, `COSIGN_PENDING_TOO_OLD`,
+    `CosignAdmit`, `CosignRowRead`, `EVENT_FAMILY`, `EXECUTING`, `GROUP_KIND`,
+    `QUORUM_KEY`, `ReceiptSeed`, `SIGNATURE_FAMILY`, `SIGNATURE_ID_DOMAIN`,
+    `SIGNATURE_MEMBER`, `SIGNER_KEY_ID`, `assembled_held`,
+    `check_community_record_window`, `event_row_id`, `executing_received_at`,
+    `held_equivalent`, `hybrid_of`, `is_cosign_row`, `keep_shortfall`,
+    `object_of`, `primary_signature`, `settled_refusal`, `signature_row_id`,
+    `subject_of`.
+  - `crossing`: `EnterPlan`, `Restatement`, `WIDENING_PROTECTED_MEMBERS`,
+    `check_restated_widening`, `crossing_at`, `differs_in_covers`,
+    `pointer_segments`, `restate_at_audience`, `restatement_input`,
+    `restatement_target_member`, `strip_cbor`.
+  - `durability`: `ContentAudience`, `DEFAULT_FEASIBILITY_FLOOR`,
+    `DEFAULT_K_REPAIR`, `DEFAULT_N_SOURCE`, `DeficitAudience`,
+    `DurabilityDeficit`, `union_audience`.
+  - `epoch_minter`: `for_seal`.
+  - `family_dissolution`: `DISSOLVED_AT_MEMBER`,
+    `check_dissolution_matches_envelope`, `check_dissolve_is_terminal_only`,
+    `check_founding_not_dissolved`, `refuse_if_dissolved`,
+    `refuse_if_held_family_dissolved`, `self_leave_member`,
+    `verify_self_leave_signature`.
+  - `family_rules`: `NOT_A_FAMILY_RULE`, `registry_states_a_rule_for`.
+  - `freshness`: `NOFM_MIN_COSIGNERS`, `TOUCH_COSIGNATURES_FIELD`.
+  - `goal`: `SCALE_FEDERATION`, `SCALE_SELF`, `canonicalize_goal_text`,
+    `goal_body_of`, `is_goal_dimension`.
+  - `goal_projection`: `MAX_GOAL_CHAIN`, `goal_text_canonical`,
+    `is_amendment_of`, `is_goal_declaration`, `to_goal`.
+  - `group_amendment`: `CommunityDoor`, `CommunityWrite`, `OccupiedCommunity`,
+    `OccupiedRoute`, `check_family_entrenchment`, `check_family_founding`,
+    `check_proof_names_prior`, `check_proof_names_versions_prior`,
+    `community_insert_lost_to`, `group_reput_refusal`, `lost_race`,
+    `replicated_community_outcome`, `stale_proof`, `written_as`.
+  - `group_plane`: `CHARTER_DIGEST_MEMBER`, `ConsensusSource`,
+    `GroupPlaneApplied`, `GroupRowDoor`, `GroupRowSync`,
+    `PREV_HEAD_DIGEST_MEMBER`, `REPLICATED_GROUP_ROW`,
+    `applying_replicated_group_row`, `as_replicated_group_row`,
+    `check_canonical_group_row`, `check_generic_row_dimension`,
+    `community_dissolved_at`, `consensus_source_for`, `cosignature_scrub`,
+    `is_group_plane_row`, `of_projection`, `plane_signing_envelope`,
+    `refuse_if_community_dissolved`, `same_object_at_substrate`,
+    `target_member`, `unknown_group`, `with_cosignatures`.
+  - `group_supersede_admit`: `HeadVerdict`, `PlannedSupersede`,
+    `SupersedeWritten`, `signed_json`, `unheld_group`.
+  - `hard_case`: `COMMUNITY_LIVENESS_RESTORED`, `COMMUNITY_LIVENESS_STALLED`,
+    `COMMUNITY_MEMBERSHIP_CHANGE`, `FAMILY_MEMBERSHIP_CHANGE`,
+    `FAST_PATH_TAKEDOWN`, `LINEAGE_EQUIVOCATION`, `ONE_KEY`,
+    `RECIPIENT_EXCLUDED`, `admin_action_event`, `admin_action_event_id`,
+    `foreign_occupant_fallbacks_total`, `hard_case_ids_for`, `held_record_of`,
+    `membership_change_event_id`, `membership_removed_event`,
+    `membership_removed_event_id`, `recipient_excluded_event_id`,
+    `record_observation`, `trace_erasure_names_its_subject`.
+  - `holding_claim`: `is_directory`.
+  - `identity_amendment`: `ABOUT_ANOTHER_AGENT`, `DIGESTS_DIFFER`,
+    `NOT_APPROVED`, `NOT_A_SEATED_WA`, `RESPONSE_DIGEST_ILL_SHAPED`,
+    `RESPONSE_NAMES_NO_TEXT`, `RESPONSE_NOT_HELD`, `RESPONSE_WITHDRAWN`,
+    `approved_digest_standing`, `is_in_force`, `person_of_occurrence`.
+  - `instant_form`: `PAGE_SIZE`, `TAKE_AWAY_DIMENSION_PREFIXES`,
+    `changed_anything`, `heal_input`.
+  - `invariant`: `ADMISSION_ENFORCEABLE_KEYWORDS`, `FamilyInvariant`,
+    `admission_enforceable`, `enforce_admission_invariants`, `invariants_for`.
+  - `key_grant`: `DirtyEmissionReport`, `KeyGrantAdmission`,
+    `KeyGrantEmissionPlan`, `KeyGrantProjection`, `MISBUILT_AXIS_RETRY`,
+    `SignedKeyGrantRow`, `build_content_set`, `build_epoch_set`,
+    `build_set_for_axis`, `build_stream_set`, `check_wrap_algorithm`,
+    `dirty_axes`, `emission_outcome`, `emit_dirty_axes`, `emit_input`,
+    `held_recipients`, `is_active_member_at`, `judged_by_emission_fold`,
+    `key_grant_dimension_of`, `key_grant_row_held`, `mark_emitted`,
+    `misbuilt_axes`, `misbuilt_axis_key`, `misbuilt_axis_state`,
+    `publish_signed_content_only_occurrence`, `stream_grant_row_instants`,
+    `throttle_tick`, `watermark_for_axis`.
+  - `key_person`: `each_key`, `held_with`, `roster_with_devices`,
+    `speaks_for_a_seat`.
+  - `key_plane`: `HeldSigner`, `KeyPlaneApplied`, `KeyRecordPlan`,
+    `KeyRecordRowStep`, `KeyRecordWrite`, `KeyRecordWritten`,
+    `PlannedRevocation`, `admit_consent_role`, `check_key_record_columns`,
+    `held_signer_of`, `insert_held`, `is_held_revocation`, `is_key_plane_row`,
+    `key_records_on_the_plane`, `rival_key_record`.
+  - `ledger_projection`: `decimal_in_unit`.
+  - `licensure`: `licensure_stem_of`.
+  - `lineage_witness`: `WitnessStanding`, `declared_witness_quorum`,
+    `witness_standing_at`.
+  - `load_bearing`: `DEFAULT_CLOSURE_BUDGET`, `complement_is_trustworthy`,
+    `contains_attestation`, `treated_as_load_bearing`, `visit_key`.
+  - `media_source`: `check_media_source`, `cited_digests`.
+  - `membership_acceptance`: `COMPOSER_PLACED_APART_FROM_TARGET`,
+    `ComposerPlacement`, `MEMBERSHIP_PROPOSAL_MAX_TTL_SECS`,
+    `ROOT_GRANT_GROUP`, `RULE_ACCEPTANCE_MISMATCH`, `RULE_DECLINED`,
+    `RULE_MINOR_PUBLIC_ROSTER_ENTRY`, `RULE_OPEN_PROPOSAL_NOT_OPEN`,
+    `RULE_PROPOSAL_EXPIRED`, `RULE_REPLY_CONFLICT`, `acceptance_withdrawn_by`,
+    `answered_proposal_of`, `as_proposal`, `check_membership_row_shape`,
+    `check_officer_reply`, `check_proposer_under_founder_only`,
+    `composer_placement`, `env_role`, `group_is_held`, `hold_unless_storage`,
+    `is_root_grant_reply`, `is_standing_proposal`, `membership_group_of`,
+    `officer_accepted_at`, `opposite_reply_stands`, `replies_of`,
+    `replies_to`, `reply_matches`, `reply_withdrawn`, `row_dep`,
+    `same_membership_plane`, `standing_proposal_input`,
+    `withdrawal_envelope_of`.
+  - `mesh_config`: `AuthorAuthority`, `EMERGENCY_MAX_TTL_HOURS`, `GROUNDS`,
+    `NAMESPACE_FAMILY`, `ParsedRow`, `RATIFIES`, `ROOT_REF`,
+    `back_to_back_reliefs`, `clamp_to_consent`, `env_i64`, `env_nonempty`,
+    `env_time`, `expands_beyond`, `fold_mesh_config`, `from_dimension`,
+    `in_domain`, `is_mesh_config_dimension`, `kept_reason`,
+    `mesh_config_envelope`, `more_restrictive_of`, `owner_defaults`,
+    `parse_row`.
+  - `migration`: `check_reseal_admission`, `classify_authorship`,
+    `classify_shape`, `is_purge`, `is_retracted`, `retracted_count`.
+  - `node_state`: `CLOCK_DEPENDENT_FIELDS`, `OVERDUE_SAMPLE_CAP`,
+    `PEER_QUOTA_NOTE`, `TARGETED_SIGNALS`, `needs_attention`,
+    `peer_quota_band`, `resolve_consent_sla_signal`, `resolve_genesis_signal`,
+    `resolve_peer_quota_signal`, `targeted_signals`.
+  - `occurrence_admit`: `reproject_held_occurrence_routes`.
+  - `operational`: `canonicalize_sets`, `check_licence_payload`,
+    `partner_record_of`.
+  - `optional_capability`: `OPTIONAL_CAPABILITY_SITES`, `unsupported_is_none`.
+  - `read_plan`: `MAX_OWNER_FEED_PAGE`, `MAX_SERVE_PAGE`,
+    `MAX_SERVE_PREFIXES`, `PG_SERVE_COMMIT_LAG_SECS`, `POSTGRES_SERVE`,
+    `SERVE_LIMIT_OUT_OF_RANGE`, `SERVE_PREFIXES_REFUSED`, `SQLITE_SERVE`,
+    `ServeNarrowing`, `ServeSpelling`, `ServedRows`, `check_cursor_version`,
+    `check_page_limit`, `check_serve_limit`, `check_serve_prefixes`,
+    `commit_safe_head`, `cut_one_past`, `cut_serve_page`, `family_prefix_sql`,
+    `owner_binding_items`, `serve_settled_before`, `serve_spelling`,
+    `serve_stream_head_statement`, `serve_stream_statement`,
+    `trailing_cursor`.
+  - `regime`: `REGIME_DIMENSIONS`, `REGIME_FAMILY_STEM`.
+  - `renditions`: `HolderClaim`, `check_placement_against`,
+    `check_rendition_placement`, `derived_from_of`.
+  - `replication_policy`: `ALREADY_HELD`, `RETIRED_FRAMED`, `SETTLE_EXEMPT`,
+    `already_held_count`, `kind_index`, `refuse_retired_framed`,
+    `replication_policy_manifest`, `replication_policy_sha256`.
+  - `roster_head`: `RosterLag`, `answered_after`.
+  - `row_type`: `admit_row_type`, `claim_token_under`,
+    `served_under_enforcement`.
+  - `schema_resolver`: `validate_envelope_against_schema`.
+  - `scores`: `WITNESS_DIVERSITY_PREFIX`, `classify_for_audit`,
+    `resolve_policy`, `value_of`.
+  - `scores_read_audit`: `DeclaredRange`,
+    `FEDERATION_READ_PREDICATE_REDACTED`, `PINNING_FAMILIES`, `RetainedCell`,
+    `SCORES_READ_LOG_TARGET`, `band_token`, `feasible_bands`,
+    `log_scores_read`, `odometer`, `range_for_polarity`.
+  - `self_at_login`: `DIMENSION_DELEGATES_TO_AGENT`,
+    `DIMENSION_PARTNERSHIP_ACCEPT`, `DIMENSION_PARTNERSHIP_GRANT`,
+    `ENVELOPE_KEY_MEMBERS`, `XWING_X25519_LEN`, `check_partnership_shape`,
+    `check_transit_kex_pair`, `delegates_to_agent_envelope`, `from_xwing`,
+    `other_keys_of`, `owner_is_a_person`, `partnership_accept_envelope`,
+    `partnership_envelope`, `partnership_grant_envelope`,
+    `same_envelope_key_members`.
+  - `self_collective`: `speaks_for`.
+  - `self_roster`: `CARRIER`, `DEVICE_DERIVED_ROSTER_KEY_PREFIX`,
+    `EDITION2_EVICTION`, `EDITION2_OCCURRENCE`, `IDENTITY_KEY_ID`,
+    `IDENTITY_OCCURRENCE`, `PROPOSAL_MEMBER`, `REASON_ROSTER_HEAD_SUPERSEDED`,
+    `RosterLoad`, `TARGET_KEY_ID`, `VOID_OUTCOME`, `carried_of_row`,
+    `current_head`, `genesis_evicted_since_edition2`,
+    `is_device_derived_roster_key_id`, `is_proposal_row`, `landed_outcome`,
+    `load_roster_graph`, `open_edition2_receipts`,
+    `outside_past_freshness_window`, `proposal_of`, `record_landed`,
+    `roster_step`, `void_for_reader`, `with_proposer`.
+  - `steward_purge`: `ApplyPurgeOutcome`, `AuthorisedNotice`, `HumanSubject`,
+    `INDEPENDENT_ATTESTATION_ID_TABLES`, `NoticeTerms`,
+    `PURGE_TOMBSTONE_SUBJECT_PLANE`, `PurgeDryRun`, `PurgeReport`,
+    `PurgeState`, `PurgeStatus`, `SAMPLE_LEN`, `authorise_at`,
+    `blob_binding_subjects`, `bundle_head_of_statement`, `check_counts`,
+    `check_notice_window`, `draft_notice`, `edition2_statements_of`,
+    `lineage_of_statement`, `mock_llm_traces`, `notice_terms_of_statement`,
+    `person_subject_of`, `record_inadmissible`, `trace_attestation_run_kind`.
+  - `sth_form`: `sth_from_json`, `witness_quorum_met`.
+  - `stream_receipt`: `RECEIPT_SIGNING_DOMAIN`, `length_prefix`,
+    `receipt_signing_bytes`, `receipt_signing_bytes_of`,
+    `try_receipt_signing_bytes`.
+  - `stream_seal`: `COUNTER_LEN`, `FLAG_LEN`, `PREFIX_LEN`.
+  - `stream_sth`: `inline_blob_stream_id`, `parse_stream_id`.
+  - `takedown_tombstone`: `notice_basis_of_dimension`.
+  - `tier_ingest`: `LOCATION_AUTHORITY_RULE_NOT_SUBJECT`,
+    `attestation_reput_verdict`, `community_reput_verdict`,
+    `verify_revocation_admission`.
+  - `topology`: `is_live`.
+  - `transform`: `declares_no_transform`, `is_total`,
+    `validate_family_transform_rows`.
+  - `transport_admit`: `DestinationVerdict`, `HeldDestination`,
+    `PlannedSignedDestination`, `held_destination_verdict`.
+  - `two_path`: `decide_all`.
+  - `withdrawn_content`: `MAX_SWEEP_PAGE`, `accountability_citation`,
+    `bound_shas`, `family_descends`, `row_descends`, `rule_descends`,
+    `withdrawal_row_id_of_statement`.
+
+- **Eleven features no host enables, with their modules and dependencies.**
+  `cirislens_scheduled_tasks`, `cirislens_continuity_awareness`,
+  `cirislens_feedback_mappings`, `cirislens_sequence` and
+  `cirislens_occurrence` (the agent-local tables), `registry_key_escrows`,
+  `cirisnode` (`src/cirisnode`, `Engine::node_core_service`,
+  `NodeCoreDispatch`, `PyEngine.node_core_service`, the `cirisnode_*` wheel
+  surface and `PerceptualHashMatcher` glue), `extract` (`pipeline::extract`,
+  `ExtractStage`, `PipelineState::features`, `PipelineSidecar::features`,
+  `read_features` / `write_features` / `update_features_batch`, the post-insert
+  extract step of ingest), `scrub-ort` (`ort_loader`, the ORT NER backend),
+  `debug-tools` (`ciris_persist::debug`, `panic_count`,
+  `install_panic_logger`) and the `ledgers` service (`LedgerService` and its
+  backends; `ledgers::standard` stays, because admission uses it). Also the
+  empty flags `c-abi`, `peer-replicate`, `default-pipeline-ml` and
+  `default-sovereign-light`. `Engine.next_sequence` leaves the wheel. Their
+  migrations stay (shipped migrations are immutable). Dependencies dropped:
+  `backtrace`, `ort`, `ndarray`. `pyproject.toml`'s maturin feature list, the
+  feature matrix, the mobile and iOS feature lists, and the mutation scope
+  `scope-s1-cirisnode` follow. Benches `sequence_contention`,
+  `occurrence_registry` and `storage_floor` go with the services they measured.
+  Two `evidence/cc_impl.tsv` rows are repointed (`CLM-subject_kind` to
+  `LEGAL_BASES`; the cirisnode row of `CLM-takedown-notice-row` is dropped,
+  its `ask::produce::takedown_notice` row stays).
+
+- **The `server`, `secrets-server`, `secrets-client`, `tls` and `queue`
+  features, with their modules and dependencies.** Deleted: `src/server` (the
+  axum router, `TrustRootStatements`, `trust_root_router`,
+  `TRUST_ROOT_STATEMENTS_PATH`), `secrets::client` (`FederatedSecretsClient`),
+  `secrets::wire`, `queue` (`spawn_persister`, `IngestHandle`,
+  `PersisterHandle`, `QueueError`, `DEFAULT_QUEUE_DEPTH`) and `journal`
+  (`Journal`, `JournalError`, the redb file journal). The Postgres pool connects
+  without TLS (`NoTls`); a remote database needs a host-side tunnel. Dependencies
+  dropped: `axum`, `tower`, `http-body-util`, `reqwest`, `url`,
+  `tokio-postgres-rustls`, `rustls`, `rustls-native-certs`, `redb`. `_pyffi`
+  no longer implies `queue`. `tests/trust_root_route.rs`, `benches/queue.rs` and
+  the queue scenario of `tests/qa_harness.rs` go with them.
+
 - **Public items with no caller in Persist or any host, deleted** (namespace,
   replication, genesis, store, pipeline, ingest, scope, cache and detection
   modules): `ABSENCE_CLAIM_STATUSES`, `absence_falsifier`,
@@ -85,6 +376,11 @@ a clean break, no aliases.
   the `scripts/gen_real_custody_fixture.py` fixture generator and its
   output, the one-off `v62_read_inventory.py`, `v62_readsites.sh` and
   `kernel_diff_counts.py` tools, and the `v62-lane.yml` workflow.
+- **The capsule FFI (S-CAPS).** `ffi::directory_capsule` (`DirectoryOp`, `DirectoryOpResult`, `DIRECTORY_ABI_VERSION`), `ffi::executor_capsule`, `ffi::signer_capsule`, `ffi::outbound_queue_capsule` and `ffi::capsule_names` are deleted whole, with the 8 PyEngine capsule methods (`blob_storage_capsule`, `executor_capsule`, `federation_directory_capsule`, `outbound_queue_capsule`, `outbound_queue_ops_capsule`, `runtime_handle_capsule`, `signer_ops_capsule`, `trust_scoring_capsule`), their `.pyi` stubs and taxonomy rows. `verify::hybrid::HybridPolicy` (an alias into the capsule) is deleted. No host named a capsule method or type.
+
+- **Dead pre-v62 `Engine` methods (S-ENG purge, 43 items).** No host, test or other code reaches them: `held_for_a_roster`, `note_if_grammar_stranded`, `local_or_family_predicate`, `import_baked_genesis`, `emit_telemetry_metrics`, `with_replication_config`, `with_cache_mode`, `with_trace_signer`, `current_disk_pressure`, `run_consent_expiry_sweep`, `is_load_bearing`, `may_release_copy`, `sweep_candidates_batch`, `evict_fountain_content_for_disk_pressure`, `install_storage_budget_v1`, `get_installed_storage_budget_json`, `descend_aggregated_sources`, `evict_aggregated_tier`, `federation_blob_bytes`, `sign_domain`, `backfill_trace_attestations`, `actor_composite_signer`, `sweep_enter`, `sweep_widen`, `after_emit`, `held_row_state`, `withdrawn_content_sweep_state`, `withdrawal_target`, `receive_and_persist_pre_verified`, `local_or_family_parts`, `propose_membership`, `abandon_stream`, `sweep_agent_routes_at_boot`, `rekey_family_member_add`, `get_blob_for_viewer`, `chunks_of_manifest`, `dag_contains_chunk`, `row_type_report`, `record_mesh_config_row`, `DETECTION_POLL_INTERVAL`, `subscribe_detection_events`, `FILE_MODERATION_DUTY_UNSUPPORTED`, `plaintext_dag_provenance`. The module functions they wrapped (for example `federation::load_bearing::is_load_bearing`, `federation::row_type::row_type_report`) stay.
+
+- **PyEngine methods no host calls (S-PY purge, 254).** Deleted from the wheel with their `.pyi` stubs and taxonomy rows, no alias (a host that called one gets `AttributeError`): `abandon_stream_json`, `accord_threshold`, `active_community_members_json`, `active_family_members_json`, `add_peer_record_json`, `admission_cache_stats`, `aggregate_audit_chain`, `aggregate_llm_costs`, `aggregate_scoring_factors`, `aggregate_scoring_factors_batch`, `aggregate_scoring_factors_stream`, `aggregate_scrub_stats`, `attestation_insert_local_many`, `attestation_upsert_local_many`, `audit_chain_proof`, `audit_signing_preimage`, `backfill_trace_attestations`, `blackhole_list_json`, `blackhole_prune_expired_iso`, `blackhole_record_hit`, `blackhole_remove`, `blackhole_upsert`, `blob_provenance_from_attestation_json`, `body_sha256`, `build_corpus_want_v1`, `build_storage_budget_v1`, `cache_budget_bytes`, `cache_usage_bytes`, `cancel_outbound`, `canonicalize_envelope`, `capacity_state_json`, `ceremony_get`, `ceremony_list`, `ceremony_update_status`, `chunks_of_manifest_json`, `cirisgraph_traverse_k_hop`, `cirisnode_amend_goal_json`, `cirisnode_cast_vote`, `cirisnode_count_delivery_attestations`, `cirisnode_get_credits_ledger`, `cirisnode_get_expertise_ledger`, `cirisnode_get_goal_json`, `cirisnode_list_contributions`, `cirisnode_list_delivery_attestations`, `cirisnode_list_goals_json`, `cirisnode_list_takedowns_for_filtered_json`, `cirisnode_list_votes`, `cirisnode_put_contribution`, `cirisnode_put_goal_json`, `cirisnode_put_moderation_event`, `cirisnode_put_reconsideration_attestation`, `cirisnode_put_reconsideration_request`, `cirisnode_put_slashing_attestation`, `cirisnode_read_vote_weight`, `cirisnode_recant_goal_json`, `cirisnode_rehome_ledgers`, `cirisnode_retire_goal_json`, `cirisnode_routable_contributors`, `cirisnode_update_credits_ledger`, `cirisnode_update_expertise_ledger`, `claim_pending_outbound`, `clear_active_halt`, `close_blocking`, `cohort_scope_crypto_tier`, `community_dek_set_retain_past_epochs`, `community_trust_consent_json`, `compare_wholeness_witnesses_json`, `conscience_override_rates`, `consent_role_json`, `consumer_count`, `continuity_get_latest`, `continuity_record`, `continuity_record_reactivation`, `corpus_shape`, `corpus_want_admits`, `count_identity_changes`, `count_overrides`, `cross_agent_divergence`, `current_sth`, `dag_contains_chunk`, `debug_canonicalize`, `deferral_list_active`, `deferral_resolve`, `delegates_to_graph`, `delegations_to_json`, `deregister_consumer`, `deregister_occurrence`, `descend_aggregated_sources`, `describe_crossing`, `disk_pressure_state`, `engine_handle`, `enqueue_outbound`, `envelope_vocabulary`, `escrow_create`, `escrow_get`, `escrow_list_for_key`, `escrow_list_for_org`, `escrow_set_status`, `evict_aggregated_tier`, `evict_fountain_content_to_tier`, `federation_directory_query`, `federation_list_trusted_keys`, `federation_lookup_trust`, `feedback_list`, `feedback_list_for_thought`, `feedback_record`, `get_active_halt_json`, `get_aggregation`, `get_blob_for_viewer`, `get_calibration_bundle_by_version`, `get_classifications`, `get_current_calibration_bundle`, `get_detection_events`, `get_edge_detection_events`, `get_features`, `get_fountain_content`, `get_installed_storage_budget_json`, `get_repository_statistics`, `get_retention`, `get_scope_blob`, `has_blob_json`, `hash_chain_gaps`, `heartbeat_occurrence`, `incident_correlate`, `incident_transition`, `initiate_classical_kex_b64`, `initiate_hybrid_kex_b64`, `install_storage_budget_v1`, `is_load_bearing_json`, `keyring_storage_kind`, `latest_stream_sth`, `ledger_advance_head`, `ledger_conservation_fold`, `ledger_derive_id`, `ledger_detect_double_head`, `ledger_get`, `ledger_latest_checkpoint`, `ledger_list_entry_ranges`, `ledger_list_for_owner`, `ledger_list_fork_evidence`, `ledger_put_checkpoint`, `ledger_put_entry_range`, `ledger_record_fork_evidence`, `ledger_register`, `ledger_verify_chain`, `list_aggregations_at_level`, `list_communities_for_member_json`, `list_community_membership_revocations_for_json`, `list_consent_revocation_promotion_overdue_json`, `list_consent_revocation_promotion_overdue_readonly_json`, `list_consumers`, `list_delivery_receipts_for`, `list_derived_json`, `list_families_for_member_json`, `list_family_membership_revocations_for_json`, `list_federation_keys`, `list_identity_occurrences_for_json`, `list_key_registration_history`, `list_live_occurrences`, `list_llm_calls`, `list_outbound`, `list_purge_bundles_since_json`, `list_retention`, `list_signed_identity_occurrences_for_json`, `list_signed_transport_destinations_since`, `list_subscriptions`, `list_witness_equivocations_json`, `lock_get`, `lock_release`, `lock_try_acquire`, `lookup_community_json`, `lookup_family_json`, `lookup_identity_for_occurrence_json`, `lookup_keys_for_identity`, `lookup_signed_record_by_content_hash`, `maintenance_archive_expired`, `maintenance_vacuum`, `mark_ack_received`, `mark_replay_resolved`, `mark_transport_delivered`, `mark_transport_failed`, `match_ack_to_outbound`, `may_release_copy_json`, `minter_of_blob_json`, `nodes_stewarded_by_json`, `outbound_counts`, `outbound_status`, `peek_sequence`, `peer_metadata_for_json`, `peer_quota_observation_json`, `provenance_chain`, `publish_change`, `purge_ledger_tsv`, `put_aggregated_tier`, `put_edge_detection_event`, `put_fountain_content`, `put_scope_blob`, `put_wholeness_witness_json`, `register_occurrence`, `rekey_family_member_add_json`, `rekey_self_occurrence_add_json`, `replay_abandoned`, `respond_classical_kex_b64`, `respond_hybrid_kex_b64`, `row_type_report_json`, `run_consent_expiry_sweep_json`, `run_retention`, `scheduled_task_list_due`, `scheduled_task_update_after_trigger`, `scheduled_task_upsert`, `seal_stream`, `seal_trace_statement`, `seat_community_member_json`, `secrets_get_access_logs`, `secrets_is_healthy`, `secrets_retrieve_secret`, `secrets_store_secret`, `set_classifications`, `set_features`, `set_perceptual_hash_matcher`, `set_retention`, `set_trust_threshold`, `sign_stream_sth_json`, `storage_budget_supersedes`, `stream_chunks_json`, `stream_consistency_proof`, `stream_inclusion_proof`, `subscription_count`, `sweep_ack_timeouts`, `sweep_expired_claims`, `sweep_ttl_expired`, `telemetry_list_metrics`, `telemetry_record_metric`, `telemetry_record_metrics_batch`, `telemetry_snapshot`, `temporal_drift`, `ticket_assign`, `trace_summary_extraction`, `tsdb_count_edges_by_relationship_in_window`, `tsdb_get_summary`, `tsdb_query_summaries`, `unwrap_dek_v2_b64`, `update_peer_alias`, `update_peer_notes`, `update_peer_policy`, `update_peer_trust`, `validate_envelope_canonical_form`, `verify_coord_check_observed_region`, `verify_coord_compare_for_merge`, `verify_coord_constants_json`, `verify_corpus_want_v1`, `verify_storage_budget_v1`, `wholeness_witness_root_hex`, `wrap_dek_for_recipient_v2_b64`. The matching Rust `Engine` methods are not touched by this item; the `python/` and `tests/python` surface that exercised only these (`test_cirisnode_rows_surface.py`, `test_goal_rows_surface.py`, the retention, change-feed and cohabitation cases of `test_sqlite_engine.py`, the `close_blocking` cases of `test_teardown_surface.py`) is deleted with them.
 
 - **`ReconsiderDosGuard` and the locale Merkle surface.** The wheel's
   `ReconsiderDosGuard` class, `Engine.locale_leaf_hash_hex`,
@@ -225,16 +521,28 @@ a clean break, no aliases.
   `one_consent`, `one_standing` and `one_threshold` ratchets drop their entries
   for the deleted sites.
 
+- **Second sweep: items left unreached after the purge slices merged.** Public
+  Rust items removed: `ACCORD_ROLE_ADMISSION`, `AFFILIATION_COUNTERSIGN_ROLE`, `AbandonReport`, `CANONICAL_ROLE_ADMISSION`, `CANONICAL_WITHDRAW_AUTHORITY`, `COMMUNITY_DECLARED_DUTIES_MEMBER`, `CONSENT_EXPIRY_SCAN_CAP`, `CORE_DUTY_SCOPES`, `ClaimParams`, `ClosureCompleteness`, `ClosureMember`, `CohortCentroid`, `ConsentCausalEdge`, `ConsentDecaySweepReport`, `ConsentExpirySweepReport`, `DEFAULT_SWEEP_BATCH`, `DelegateStanding`, `FederationDirectoryFilter`, `HeldRowState`, `INFRA_ATTEST_ROLE_ADMISSION`, `InstantFormPass`, `KeyringSignerHandle`, `LEDGER_STANDARD_VERSION`, `LEGITIMACY_SOURCE`, `LabelCount`, `LineageCosignOutcome`, `LoadBearingClosure`, `MAX_SCAN_PAGES`, `MEDIA_PLANE_FAMILIES_CC_LEAVES_OPEN`, `MIN_SWEEP_INTERVAL`, `MisbuiltAxisState`, `NODE_GIVES_NO_CONSENT`, `OPEN_SELF_ADMIT`, `PipelineSidecar`, `ProjectionMetadata`, `RECONSIDERATION_OUTCOME_MEMBER`, `RETIRED_FAMILIES`, `ROOT_REQUIRING_GATES`, `ReachabilityVerdict`, `RecipientBasis`, `RowTypeReport`, `SCOPE_NETWORK_PRESENCE`, `SELF_AT_LOGIN_DELEGATION_SCOPE`, `SETTLEMENT_DIMENSION_PREFIX`, `SUBJECT_KIND`, `Standardization`, `TRACE_DIMENSION_PREFIX`, `TraceBackfillReport`, `TrustEdge`, `TrustNode`, `TrustTopology`, `UNMATCHED_EXAMPLES`, `UnregisteredRowType`, `VerifyOutcome`, `accord_roster_seated`, `admit_local_row_type`, `aggregation_member_commitment_from_hex`, `amend_goal`, `build_trust_topology`, `capacity_state`, `causal_edge`, `check_revocation_subject`, `check_settlement_admission`, `check_strictly_wider`, `composer_dimension_would_refuse_total`, `consent_role_of`, `consenting_identity`, `constitutional_seat`, `contest_evidence_id`, `contest_evidence_json`, `corpus_want_admits`, `corpus_want_preimage`, `descend_aggregated_sources_on_backend`, `duty_set_in_force`, `envelope_names_cohort_target`, `envelope_subject_kind`, `evict_aggregated_tier_on_backend`, `expiry_record_for`, `fork_kind_str`, `founders_hold_authority`, `grant_chain_instant`, `grant_lapse_instant`, `held_row_state`, `identity_type_is_person`, `is_counted_row`, `is_duty_scope`, `is_never_withdrawn`, `is_origin`, `names_pointer_owner`, `note_unmatched_dimension`, `notice_dimension`, `only_the_key_pattern_refuses`, `project_trace_events_from_attestation`, `put_goal`, `recant_goal`, `require_constitutional_root`, `require_seated_accord_roster`, `resume_after`, `retention_action_with_retain_window`, `retire_goal`, `row_type_report`, `run_consent_expiry_sweep`, `serve_position`, `sign_corpus_want_wire`, `sign_sig19`, `sign_storage_budget_wire`, `sign_wholeness_witness`, `single_thread`, `storage_budget_supersedes`, `substrate_self_report_would_refuse_total`, `sweep_agent_routes`, `unregistered_admitted_total`, `verdict_json`, `verify_corpus_want_wire`. Items still named by a test of live code, by an
+  evidence row or by a door stub stay for a later pass.
+
 ### Changed (breaking)
 
-- **The edition-2 trust-root body moves to `GET /v1/trust-root/statements`**
-  (`{"statements": ["<lowercase hex>", ...]}`, the same `TrustRootStatements`
-  body and handler). `/v1/trust-root/bundle` and its alias `/v1/steward-key`
-  are not served by Persist (404): old Verify clients (20.x-23.x) parse the v4
-  body at those paths and must never be answered with edition 2. The constant
-  `TRUST_ROOT_BUNDLE_PATH` is renamed `TRUST_ROOT_STATEMENTS_PATH`;
-  `STEWARD_KEY_ALIAS_PATH` is deleted; `server::trust_root_router` mounts the
-  one route. The release pre-flight (`scripts/preflight_trust_root.py`,
+
+- **CIRISVerify 24.0.0.** All seven CIRISVerify dependency lines (`ciris-keyring`,
+  `ciris-verify-core`, `ciris-host-abi`, `ciris-crypto`, and the three
+  target-specific entries) move from tag `v23.16.0` / `"23"` to tag `v24.0.0` (commit
+  8756b8d) / `"24"`, and `pyproject.toml` requires `ciris-verify>=24.0.0,<25`.
+  `ecdsa` locks at 0.17.1.
+- **The edition-2 trust-root body is served at `GET /v1/trust-root/statements`
+  by the host, not by Persist.** The body is
+  `{"statements": ["<lowercase hex>", ...]}`, built by
+  `Engine.trust_root_statements_response_json` from
+  `federation::edition2::genesis::genesis_statements`. Persist serves no HTTP
+  route (the `server` feature and `trust_root_router` are deleted, see
+  Removed); Server mounts the route. `/v1/trust-root/bundle` and its alias
+  `/v1/steward-key` must stay unserved (404): old Verify clients (20.x-23.x)
+  parse the v4 body at those paths and must never be answered with edition 2.
+  The release pre-flight (`scripts/preflight_trust_root.py`,
   `build_manifest.sh preflight`) reads the new path: a 404 there is "not yet
   served" (until Server 0.7.0) and passes with a notice; 409 and other
   statuses refuse.
@@ -245,8 +553,8 @@ a clean break, no aliases.
 ### Changed
 
 - **The release pre-flight (`scripts/preflight_trust_root.py`) accepts the
-  edition-2 trust-root body** `{"statements":[hex, ...]}` that Persist itself
-  serves at `/v1/trust-root/bundle`. The gate stays a gate: it refuses an empty
+  edition-2 trust-root body** `{"statements":[hex, ...]}` that the host
+  serves at `/v1/trust-root/statements`. The gate stays a gate: it refuses an empty
   list, a non-list, and any statement that is not non-empty lowercase hex of
   even length. It checks structure only (the statements are CBOR; Persist's
   `put_genesis_bundle` verifies them). The v3 `bundle` and `stewards` shapes

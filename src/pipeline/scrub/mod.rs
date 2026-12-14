@@ -5,7 +5,7 @@
 //! of-truth implementation, ~2,700 LOC across walker/regex/fields/ner).
 //! v0.6.0-α2 brings over the regex + walker + fields catalog + a stub
 //! NER backend; v0.6.0-α4 adds the real NER backends (XLM-R / DistilBERT
-//! via Candle, ORT INT8 fast path) behind the `scrub-ner` / `scrub-ort`
+//! via Candle) behind the `scrub-ner`
 //! Cargo features.
 //!
 //! # Invariants (preserved verbatim from lens-core)
@@ -48,9 +48,6 @@ pub mod walker;
 pub mod distilbert_loader;
 #[cfg(feature = "scrub-ner")]
 pub mod xlm_r_loader;
-
-#[cfg(feature = "scrub-ort")]
-pub mod ort_loader;
 
 pub use fields::scrub_fields;
 

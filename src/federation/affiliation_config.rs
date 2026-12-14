@@ -82,12 +82,6 @@ pub const ROLE_TERM_CEILING_SECONDS: i64 = ROLE_TERM_CEILING_DAYS as i64 * 86_40
 /// carries no countersign from a key outside that seat.
 pub const AFFILIATION_COUNTERSIGN_MISSING: &str = "affiliation_countersign_missing";
 
-/// v62.0.0 (SL-fix3c; CC 4.4.3.12) — the voice role a designated official
-/// fills on a counted act against a member in a one-seat affiliation
-/// (`edition2::second_signer_voice::held_rows_for`'s `role`): its
-/// countersign. Not a family's second-signer role: the families name none.
-pub const AFFILIATION_COUNTERSIGN_ROLE: &str = "affiliation_countersign";
-
 /// v62.0.0 (SL-fix3a) — **an act against a member** that CC 4.4.3.12's
 /// one-seat floor reaches at the edition-2 door, by the input that names the
 /// room it is taken in. `membership:removal` is decided by the roster door
@@ -110,61 +104,6 @@ pub enum FloorAct<'a> {
         /// The notice's `content_sha256` (64 hex).
         content_sha256: &'a str,
     },
-}
-
-/// v62.0.0 (SL-fix3d; CC 4.4.3.12 as ruled 11-21) — **the voices of a
-/// countersigned act that still stand**: `voices` less every designated
-/// official of `room` that has withdrawn its own countersign of `row` (a
-/// held `withdraws` it authored naming the row). The act is a decision only
-/// while both voices stand, so the countersign gates count these. The
-/// withdrawal touches the row it names (`refs.target`), so the act re-folds
-/// when it lands and un-concludes forward; what was done under it stands.
-///
-/// # Errors
-/// Directory reads.
-pub async fn standing_voices<F>(
-    dir: &F,
-    room: &Community,
-    row: &super::Attestation,
-    voices: BTreeSet<String>,
-) -> Result<BTreeSet<String>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let officials = designated_official_keys(room)?;
-    if officials.is_empty() || row.attestation_id.is_empty() {
-        return Ok(voices);
-    }
-    if let Some(dep) = super::edition2::fold::Dep::row_hex(&row.attestation_id) {
-        super::edition2::fold::reads(dep);
-    }
-    let withdrawn: BTreeSet<String> = dir
-        .list_composers_referencing_any(std::slice::from_ref(&row.attestation_id), None, None)
-        .await?
-        .into_iter()
-        .filter(|w| w.attestation_type == super::types::attestation_type::WITHDRAWS)
-        .map(|w| w.attesting_key_id)
-        .filter(|k| officials.contains(k))
-        .collect();
-    Ok(voices
-        .into_iter()
-        .filter(|v| !withdrawn.contains(v))
-        .collect())
-}
-
-/// v62.0.0 (SL-fix3c) — the designated officials of `community` (the keys
-/// that may countersign an act against a member in a one-seat affiliation,
-/// CC 4.4.3.12). Empty for a record with no affiliation config.
-///
-/// # Errors
-/// A malformed config record.
-pub fn designated_official_keys(community: &Community) -> Result<BTreeSet<String>, Error> {
-    Ok(affiliation_config_of(community)?
-        .and_then(|c| c.designated_officials)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|o| o.key_id)
-        .collect())
 }
 
 /// The refusal rules of [`Error::AffiliationConfigInvalid`]. Stable tokens;
@@ -687,22 +626,5 @@ pub fn check_community_record(c: &Community) -> Result<(), Error> {
             ),
         )),
         (_, None) => Ok(()),
-    }
-}
-
-/// v62.0.0 (wave GC5; CC 2.7.3) — a HELD record's cohort that is not the one
-/// the row addresses is a fold condition: [`Error::AffiliationCohortMismatch`]
-/// is marked held ([`affiliation_cohort_mismatch`]); any other refusal (a
-/// held record whose cohort does not parse) passes through unmarked.
-///
-/// [`affiliation_cohort_mismatch`]: super::edition2::fold::reason::AFFILIATION_COHORT_MISMATCH
-pub(crate) fn hold_cohort_mismatch(e: Error) -> Error {
-    if matches!(e, Error::AffiliationCohortMismatch { .. }) {
-        super::edition2::fold::hold(
-            super::edition2::fold::reason::AFFILIATION_COHORT_MISMATCH,
-            e,
-        )
-    } else {
-        e
     }
 }

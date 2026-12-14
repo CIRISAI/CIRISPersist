@@ -17,15 +17,6 @@ use serde::{Deserialize, Serialize};
 /// The domain label, a signed member of the envelope.
 pub const LINEAGE_HEAD_COSIGN_DOMAIN: &str = "ciris.lineage_head_cosign.v1";
 
-/// #973 (CC 3.2 T6, "Witnessed mode off") — **the quorum a charter declares,
-/// with no default substituted.** A charter silent on `witness_quorum`, or
-/// declaring `0`, is in witnessed mode OFF: this returns `0`, and every reader
-/// asks [`witnessed_mode_on`] before it counts a cosign.
-#[must_use]
-pub fn declared_witness_quorum(charter_value: Option<u32>) -> u32 {
-    charter_value.unwrap_or(0)
-}
-
 /// Witnessed mode is on only by an explicit non-zero charter value.
 #[must_use]
 pub fn witnessed_mode_on(quorum: u32) -> bool {
@@ -133,87 +124,6 @@ impl LineageCosignRefusal {
             Self::HeadLagsRoster => crate::federation::roster_head::LINEAGE_HEAD_LAGS_ROSTER,
         }
     }
-}
-
-/// The door's typed outcome.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "outcome")]
-pub enum LineageCosignOutcome {
-    /// Stored.
-    Inserted,
-    /// The identical cosign was already held.
-    Unchanged,
-    /// Stored, but this node holds no version of the lineage with that head:
-    /// held as evidence, effective once the head arrives (FSD §2.1 (5)).
-    HeldForUnknownHead,
-    /// Refused, with the rule.
-    Refused {
-        /// The rule.
-        reason: LineageCosignRefusal,
-    },
-    /// v62.0.0 (wave GC3; CC 2.7, rc21 item 15) — STORED, and it does not
-    /// count toward the head's quorum: the rule it fails reads OTHER rows
-    /// (the held versions, their founders, the roster), so the cosign is
-    /// kept, and the witnessed-head fold ([`effective_cosigns`],
-    /// [`witnesses_of`]) leaves it out by the same rule. A lagging head's
-    /// cosign therefore goes stale through the T4a freshness gate.
-    KeptNotCounted {
-        /// The rule it fails.
-        reason: LineageCosignRefusal,
-    },
-}
-
-/// The witness's standing at an instant (PR #943 review).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WitnessStanding {
-    /// No key record here.
-    NotRegistered,
-    /// A key whose `identity_type` does not contain `witness`.
-    NotWitness,
-    /// Outside its lifetime, or revoked effective at or before the instant.
-    NotValidAt,
-    /// Counts, as this person (the principal persist's fold resolves the key to).
-    Counts {
-        /// The witness's person.
-        principal: String,
-    },
-}
-
-/// A witness key's standing at `at`: registered, `identity_type ⊇ {witness}`,
-/// `valid_from <= at < valid_until`, no admitted revocation effective at or
-/// before `at`; and the PERSON it resolves to (occurrence axis, then
-/// owner-binding axis — [`crate::federation::admission::writer_principal`]).
-/// An ambiguous owner resolves to the key itself.
-pub async fn witness_standing_at<F>(
-    directory: &F,
-    witness_key_id: &str,
-    at: chrono::DateTime<chrono::Utc>,
-) -> Result<WitnessStanding, crate::federation::Error>
-where
-    F: crate::federation::FederationDirectory + ?Sized,
-{
-    use crate::federation::types::identity_type;
-    let Some(record) = directory.lookup_public_key(witness_key_id).await? else {
-        return Ok(WitnessStanding::NotRegistered);
-    };
-    if !identity_type::set_contains(&record.identity_type, identity_type::WITNESS) {
-        return Ok(WitnessStanding::NotWitness);
-    }
-    if record.valid_from > at || record.valid_until.is_some_and(|u| u <= at) {
-        return Ok(WitnessStanding::NotValidAt);
-    }
-    if directory
-        .revocations_for(witness_key_id)
-        .await?
-        .iter()
-        .any(|r| r.effective_at <= at)
-    {
-        return Ok(WitnessStanding::NotValidAt);
-    }
-    let principal = crate::federation::admission::writer_principal(directory, witness_key_id)
-        .await
-        .unwrap_or_else(|_| witness_key_id.to_owned());
-    Ok(WitnessStanding::Counts { principal })
 }
 
 /// Every key's person (see [`witness_standing_at`]); a key whose fold errors is
@@ -325,40 +235,5 @@ mod tests {
             witness_key_id: format!("{principal}-key"),
             signed_at: "2026-09-28T00:00:01Z".parse().unwrap(),
         }
-    }
-
-    /// Witnessed counts DISTINCT non-founder PERSONS against the quorum: one
-    /// person's two keys count once; a founder's person never counts.
-    #[test]
-    fn witnessed_counts_distinct_independent_persons() {
-        let founders: std::collections::BTreeSet<String> =
-            ["f1".to_string(), "f2".to_string()].into();
-        let mut two_keys_one_person = eff("h", "w1");
-        two_keys_one_person.witness_key_id = "w1-second-key".into();
-        let cs = vec![
-            eff("h", "w1"),
-            two_keys_one_person,
-            eff("h", "f1"),
-            eff("g", "w2"),
-        ];
-        assert!(witnessed(&cs, "h", &founders, 1));
-        assert!(
-            !witnessed(&cs, "h", &founders, 2),
-            "one person with two keys is one witness"
-        );
-        assert!(witnessed(&cs, "g", &founders, 1), "w2 witnesses g");
-        let only_founder = vec![eff("h", "f1"), eff("h", "f2")];
-        assert!(
-            !witnessed(&only_founder, "h", &founders, 1),
-            "a lineage witnessed solely by its founders is unwitnessed"
-        );
-        assert!(
-            !witnessed(&cs, "h", &founders, 0),
-            "quorum 0 is witnessed mode off: nothing is witnessed (#973)"
-        );
-        assert_eq!(declared_witness_quorum(None), 0, "silence is not a default");
-        assert_eq!(declared_witness_quorum(Some(0)), 0);
-        assert_eq!(declared_witness_quorum(Some(2)), 2);
-        assert!(!witnessed_mode_on(0) && witnessed_mode_on(2));
     }
 }

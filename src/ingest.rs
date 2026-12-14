@@ -36,33 +36,6 @@ use crate::verify::{canonical::Canonicalizer, Error as VerifyError};
 /// ratification alongside the CC#38 size discipline.
 pub const TRACE_ATTESTATION_DIMENSION: &str = "trace:complete:v1";
 
-/// v21.0.0 (CIRISPersist#501) — the INBOUND projection: reconstruct
-/// `trace_events` rows from a replicated `trace:complete:v1` attestation by
-/// re-running the SAME [`crate::store::decompose::decompose`] the ingest
-/// path uses — so the projection is a FEATURE of writing the claim, never a
-/// hand-duplicated second surface (the divergence that left the corpus leg
-/// dark: replication carried the attestation surface but not the
-/// `trace_events` read surface, so `list_trace_summaries` saw nothing and
-/// the scorer's `n_summaries=0` forever).
-///
-/// Returns the decomposed rows for the INLINE form (`envelope["trace"]`);
-/// `None` for the manifest form (payload on the fountain plane, not in the
-/// envelope — that reassembly is the P3 fountain-fetch follow-up) or a
-/// non-trace / unparseable envelope. Idempotent at the insert (the
-/// `trace_events` dedup index), so a replayed replication is a no-op.
-pub fn project_trace_events_from_attestation(
-    envelope: &serde_json::Value,
-) -> Option<crate::store::decompose::Decomposed> {
-    if crate::federation::admission::envelope_dimension(envelope)
-        != Some(TRACE_ATTESTATION_DIMENSION)
-    {
-        return None;
-    }
-    let trace_value = envelope.get("trace")?;
-    let trace: crate::schema::CompleteTrace = serde_json::from_value(trace_value.clone()).ok()?;
-    crate::store::decompose::decompose(&trace).ok()
-}
-
 /// v18.0.0/#473 (single-sourced v20.1.0 for the #478 backfill) — the
 /// DETERMINISTIC trace-attestation id: sha256("ciris:trace-attestation:v1:"
 /// ‖ trace_id) folded into a UUID (pg's attestation_id is ::uuid-cast). The
@@ -890,63 +863,6 @@ where
             .insert_trace_llm_calls_batch(&llm_calls_to_insert)
             .await
             .map_err(IngestError::Store)?;
-
-        // 6. v0.7.4 (CIRISPersist#19) — post-insert: run the extract
-        //    stage and batch-UPDATE the V009 `extracted_features`
-        //    column for every (trace_id, thought_id) pair we just
-        //    inserted. Feature-gated on `extract`; backends that
-        //    don't have V009 (memory, sqlite) silently no-op via the
-        //    Backend trait default impl. Failures here log + skip
-        //    the UPDATE rather than failing the whole ingest: the
-        //    canonical row already landed, and stale features are
-        //    less bad than dropping verified testimony on the floor.
-        //    (Pre-v0.7.4 production rows had this column NULL too,
-        //    so the consumer contract handles None gracefully.)
-        #[cfg(feature = "extract")]
-        if !env.events.is_empty() {
-            let mut updates: Vec<(String, String, crate::pipeline::extract::Features)> =
-                Vec::with_capacity(env.events.len());
-            for event in &env.events {
-                match event {
-                    BatchEvent::CompleteTrace { trace, .. } => {
-                        let declared = trace
-                            .deployment_profile
-                            .as_ref()
-                            .map(|p| crate::pipeline::extract::DeclaredCohortAxes {
-                                agent_role: Some(p.agent_role.clone()),
-                                agent_template: Some(p.agent_template.clone()),
-                                deployment_domain: Some(p.deployment_domain.clone()),
-                                deployment_type: Some(p.deployment_type.clone()),
-                                deployment_region: p.deployment_region.clone(),
-                                deployment_trust_mode: Some(p.deployment_trust_mode.clone()),
-                            })
-                            .unwrap_or_default();
-                        // Non-fatal: serialize never realistically fails
-                        // for a verified CompleteTrace, but if it does,
-                        // skip extract for THIS trace rather than failing
-                        // the whole batch (the row already landed).
-                        let trace_json = match serde_json::to_value(trace) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                tracing::warn!(error = %e, trace_id = %trace.trace_id,
-                                    "trace serialize for extract failed; skipping");
-                                continue;
-                            }
-                        };
-                        let features =
-                            crate::pipeline::extract::extract_features(&trace_json, declared);
-                        updates.push((trace.trace_id.clone(), trace.thought_id.clone(), features));
-                    }
-                }
-            }
-            // Non-fatal: log + continue on error. The trace_events row
-            // already landed; an extract miss leaves the column NULL,
-            // matching the pre-v0.7.4 production state.
-            if let Err(e) = self.backend.update_features_batch(&updates).await {
-                tracing::warn!(error = %e, count = updates.len(),
-                    "pipeline extract UPDATE failed; rows landed with extracted_features=NULL");
-            }
-        }
 
         Ok(BatchSummary {
             envelopes_processed: env.events.len(),
