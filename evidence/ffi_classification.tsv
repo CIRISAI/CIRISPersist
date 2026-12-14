@@ -299,7 +299,7 @@ empirical	descriptive	170	Engine	ticket_get
 empirical	descriptive	170	Engine	ticket_list	
 empirical	descriptive	170	Engine	ticket_update_status	
 empirical	descriptive	170	Engine	ticket_upsert	
-empirical	descriptive	170	Engine	trust_root_bundle_response_json	
+empirical	descriptive	170	Engine	trust_root_statements_response_json	
 empirical	descriptive	170	Engine	tsdb_count_edges_by_relationship_in_window	
 empirical	descriptive	170	Engine	tsdb_get_summary	
 empirical	descriptive	170	Engine	tsdb_query_summaries	

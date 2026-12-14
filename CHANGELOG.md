@@ -128,6 +128,9 @@ a clean break, no aliases.
   `build_manifest.sh preflight`) reads the new path: a 404 there is "not yet
   served" (until Server 0.7.0) and passes with a notice; 409 and other
   statuses refuse.
+- **`Engine.trust_root_bundle_response_json` is renamed
+  `trust_root_statements_response_json`** (PyEngine and `.pyi` too), no alias.
+  No caller was found in the Server, Edge or Agent checkouts.
 
 ### Changed
 
