@@ -39,6 +39,11 @@ a clean break, no aliases.
 
 ### Removed
 
+- **`edition2::liveness::{RevokerStanding, SelfOnly}`,
+  `HeldKeys::with_standing` and `edition2::occurrence::OccurrenceSeats::admits`.**
+  `HeldKeys` held the owner / roster revoker answer and never read it; only
+  the key itself revokes. `OccurrenceSeats::admits` had no caller.
+
 - **Earlier-mesh helpers under `federation::*` that no host and no kept
   module calls.** Each is deleted with its unit tests, its `store/parity.rs`
   rows and the registry rows that named it. Per module:

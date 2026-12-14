@@ -36,7 +36,7 @@ use sha2::Digest as _;
 
 use super::door::PLANE;
 use super::ingest::STATEMENT_MEMBER;
-use super::liveness::{RevokerStanding, ValidRecord};
+use super::liveness::ValidRecord;
 use crate::federation::{malformed_row, Error, FederationDirectory};
 
 /// The `federation_keys.edition` of an edition-2 projection.
