@@ -204,12 +204,6 @@ const VETTED: &[(&str, &str, usize, &str)] = &[
          behaviour; on wasm32 it answers Server. Moves to a host capability with the SQLite \
          profile slice (P7)",
     ),
-    (
-        "debug/mod.rs",
-        "SystemTime::now",
-        1,
-        "the debug-tools panic hook: must not take the clock seam's lock while panicking",
-    ),
 ];
 
 fn is_test_anchor_cfg(line: &str) -> bool {
