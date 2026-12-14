@@ -75,14 +75,15 @@ fn now_ms() -> u64 {
 
 /// A person-shaped engine (its own store) whose key record states
 /// `identity_types`, `valid_until` unset.
-async fn keyed(seed: u8, identity_types: &[&str]) -> Person {
+async fn keyed(seed: u8, identity_types: &[&str], record_at_ms: u64) -> Person {
     let s = signer(seed);
     let engine = Engine::with_signer_pre_genesis(s.clone(), "sqlite::memory:")
         .await
         .expect("engine");
     let (kid, iss) = signer_identity(&s).await.expect("identity");
     let key = composite_public_key(&s).await.expect("key");
-    let rec: Draft = key_record_draft(&key, identity_types, 0, None, None).expect("record draft");
+    let rec: Draft =
+        key_record_draft(&key, identity_types, record_at_ms, None, None).expect("record draft");
     let record = engine.sign_draft(&rec).await.expect("sign record");
     Person {
         engine,
@@ -101,7 +102,7 @@ async fn recipe(dsn: &str) {
         .await
         .expect("hub");
     let owner = owner().await;
-    let pipeline = keyed(0xE7, &["node"]).await;
+    let pipeline = keyed(0xE7, &["node"], now_ms() - 86_400_000).await;
     assert_ne!(
         hub.local_derived_key_id().await.expect("hub key"),
         pipeline.pen.iss,
@@ -109,9 +110,11 @@ async fn recipe(dsn: &str) {
     );
     // 1. The pipeline's key record, `node`, no valid_until; and the owner's.
     for r in [&pipeline.record, &owner.record] {
-        hub.put_edition2_statement(r, None)
+        let o = hub
+            .put_edition2_statement(r, None)
             .await
             .expect("a key record kept");
+        eprintln!("record put: {o:?}");
     }
 
     // 2. The owner binding of the pipeline's key: Waiting on its voice.
