@@ -14,9 +14,6 @@
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 
-/// The stable token of an earlier-form §19 refusal.
-pub const SIG19_EARLIER_FORM: &str = "sig19_earlier_form";
-
 /// A §19 composite signature (3373 bytes, `mldsaSig ‖ ed25519Sig`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sig19(pub Vec<u8>);

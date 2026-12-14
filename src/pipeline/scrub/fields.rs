@@ -82,13 +82,6 @@ pub fn scrub_fields() -> &'static HashSet<&'static str> {
     })
 }
 
-/// Back-compat alias for the cirislens-core public name. Returns the
-/// same `&'static HashSet` as [`scrub_fields()`].
-#[allow(non_snake_case)]
-pub fn SCRUB_FIELDS() -> &'static HashSet<&'static str> {
-    scrub_fields()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

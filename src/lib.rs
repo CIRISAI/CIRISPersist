@@ -360,9 +360,4 @@ impl<R> ClaimResult<R> {
             ClaimResult::Stored(r) | ClaimResult::AlreadyClaimed(r) => r,
         }
     }
-
-    /// `true` when THIS caller's INSERT landed (the race winner).
-    pub fn was_stored(&self) -> bool {
-        matches!(self, ClaimResult::Stored(_))
-    }
 }

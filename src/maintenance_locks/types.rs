@@ -19,10 +19,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Default lock-timeout seconds (mirrors the agent's
-/// `lock_timeout_seconds INTEGER DEFAULT 300` SQLite column).
-pub const DEFAULT_LOCK_TIMEOUT_SECONDS: i32 = 300;
-
 /// One row of the `maintenance_locks` substrate.
 ///
 /// 5 columns. Agent ships 4: `lock_key` (PK), `locked_by`,
@@ -177,10 +173,5 @@ mod tests {
         );
         assert!(!s.contains("locked_by"));
         assert!(!s.contains("locked_at"));
-    }
-
-    #[test]
-    fn default_timeout_matches_agent() {
-        assert_eq!(DEFAULT_LOCK_TIMEOUT_SECONDS, 300);
     }
 }

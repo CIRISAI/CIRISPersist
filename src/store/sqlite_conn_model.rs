@@ -71,19 +71,6 @@ pub struct SqliteTuning {
     pub cache_kib: u32,
 }
 
-/// The default mmap size for a process whose memory limit is `limit` bytes:
-/// [`DEFAULT_MMAP_BYTES`], or a quarter of the limit when that is smaller.
-/// Mapped pages are page cache, which a pread-based read also fills and the
-/// container is charged for either way; the quarter keeps a small container
-/// (canonical-1 runs in 2 GiB: 512 MiB) from holding most of its limit in
-/// mapped pages it has to reclaim from.
-///
-/// v62.12.0: under `target_os = "android"` the ceiling is
-/// [`ANDROID_MMAP_BYTES`] instead (see there).
-pub fn default_mmap_bytes(limit: Option<u64>) -> u64 {
-    mmap_bytes_for(limit, is_android())
-}
-
 /// Is this build for Android? The one place the SQLite memory profile reads
 /// the target (v62.12.0): the two Android defaults below take it as a
 /// parameter so they are witnessed on every host.
@@ -101,7 +88,7 @@ pub const ANDROID_MMAP_BYTES: u64 = 64 << 20;
 /// came partly from one mapping per reader). [`READERS_ENV`] still wins.
 pub const ANDROID_READERS: usize = 4;
 
-/// [`default_mmap_bytes`] with the platform made a parameter, so the
+/// `default_mmap_bytes` with the platform made a parameter, so the
 /// Android rule is witnessed on every host.
 pub fn mmap_bytes_for(limit: Option<u64>, android: bool) -> u64 {
     let ceiling = if android {

@@ -137,22 +137,6 @@ impl ReplicationConfig {
     pub fn sweeper_active(&self) -> bool {
         self.storage_budget_bytes != u64::MAX
     }
-
-    /// Watermark = `budget × steady_state_utilization`, clamped to
-    /// `[0, budget]`. Returns `u64::MAX` when no budget is set.
-    pub fn watermark_bytes(&self) -> u64 {
-        if !self.sweeper_active() {
-            return u64::MAX;
-        }
-        let raw = (self.storage_budget_bytes as f64) * self.steady_state_utilization;
-        if raw <= 0.0 {
-            return 0;
-        }
-        if raw >= self.storage_budget_bytes as f64 {
-            return self.storage_budget_bytes;
-        }
-        raw as u64
-    }
 }
 
 /// v3.4.0 (CIRISPersist#123) — canonical envelope shape for a
@@ -188,18 +172,6 @@ pub fn withdraws_attestation_envelope(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn default_config_defaults_match_plan() {
-        let c = ReplicationConfig::default();
-        assert_eq!(c.trust_threshold, 0.0);
-        assert_eq!(c.storage_budget_bytes, u64::MAX);
-        assert_eq!(c.steady_state_utilization, 0.92);
-        assert_eq!(c.eviction_decay_half_life_days, 30.0);
-        assert_eq!(c.sweep_interval, Duration::from_secs(60));
-        assert!(!c.sweeper_active());
-        assert_eq!(c.watermark_bytes(), u64::MAX);
-    }
 
     /// v38.0.0 (CIRISPersist#748) — the decorative depth knob is RETIRED,
     /// and this keeps it retired: no production source under src/ may
@@ -241,17 +213,6 @@ mod tests {
             }
         }
         out
-    }
-
-    #[test]
-    fn watermark_computes_and_clamps() {
-        let c = ReplicationConfig {
-            storage_budget_bytes: 1_000_000,
-            steady_state_utilization: 0.92,
-            ..Default::default()
-        };
-        assert!(c.sweeper_active());
-        assert_eq!(c.watermark_bytes(), 920_000);
     }
 
     /// v3.4.0 (CIRISPersist#123) — pin the canonical bytes the

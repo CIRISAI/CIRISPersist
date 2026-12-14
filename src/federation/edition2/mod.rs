@@ -44,10 +44,6 @@ pub mod emit;
 pub mod fixture_genesis;
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod fixture_genesis_custody;
-// v62.0.0 (C4-fix, ceremony gap 3) — the REAL July holders' YubiKey PIV
-// custody evidence (public certificates and keys), for I2390–I2393.
-#[cfg(test)]
-pub(crate) mod fixture_genesis_real_custody;
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod fixture_occurrence;
 #[cfg(any(test, feature = "test-anchor"))]
@@ -59,9 +55,6 @@ pub mod accord_rescan;
 // checked pre-seal admission and the post-seal owner check.
 pub mod contact;
 pub mod fold;
-// v62.0.0 (wave W1b) — a ROOTED edition-2 trust root, for any test.
-#[cfg(any(test, feature = "test-anchor"))]
-pub mod fixture_trust_root;
 pub mod genesis;
 pub mod group;
 #[cfg(any(test, feature = "test-anchor"))]

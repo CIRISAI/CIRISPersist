@@ -528,10 +528,3 @@ pub struct InsertReport {
     /// re-submission).
     pub conflicted: usize,
 }
-
-impl InsertReport {
-    /// Total rows considered by the backend (inserted + conflicted).
-    pub fn total_seen(&self) -> usize {
-        self.inserted + self.conflicted
-    }
-}

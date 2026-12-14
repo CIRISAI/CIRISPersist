@@ -73,13 +73,6 @@ impl HostSeams {
         self
     }
 
-    /// These seams with `executor` in place of theirs.
-    #[must_use]
-    pub fn with_executor(mut self, executor: Arc<dyn Executor>) -> Self {
-        self.executor = executor;
-        self
-    }
-
     /// **Install these seams for this module.** Call once, before building
     /// an Engine or a store.
     pub fn install(self) {

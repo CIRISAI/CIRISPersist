@@ -593,19 +593,6 @@ pub fn caller_scope<F: Future>(caller: Caller, fut: F) -> impl Future<Output = F
     ACTIVE_CALLER.scope(caller.slot, fut)
 }
 
-/// Run `fut` under the caller in force where this is CALLED (not where `fut`
-/// is polled): the hop for a future persist builds on the caller's thread and
-/// polls on its own worker (the directory capsule's `build_op`).
-pub(crate) fn carry_caller<F: Future>(fut: F) -> impl Future<Output = F::Output> {
-    let slot = active_caller();
-    async move {
-        match slot {
-            Some(slot) => ACTIVE_CALLER.scope(slot, fut).await,
-            None => fut.await,
-        }
-    }
-}
-
 /// Set this thread's caller scope to `caller` (`None` clears it) and return
 /// the one it replaces. The set/clear form of [`ThreadCallerScope`], for a
 /// boundary that cannot hold a guard (the PyO3 `set_caller_scope`).

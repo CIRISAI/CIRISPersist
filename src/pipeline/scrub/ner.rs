@@ -84,30 +84,6 @@ fn backend_choice() -> BackendChoice {
     BackendChoice::Candle
 }
 
-/// Run NER over a single text and replace entity spans with placeholders.
-/// Returns `Err(ScrubError::NerNotConfigured)` when the `ner` feature is
-/// disabled or the backend isn't ready.
-///
-/// Prefer [`scrub_batch`] when scrubbing more than one text — a single
-/// forward pass over a batch of texts is 5–10× faster than this loop.
-pub fn scrub_with_ner(text: &str, stats: &mut ScrubStats) -> Result<String, ScrubError> {
-    if !is_configured() {
-        return Err(ScrubError::NerNotConfigured);
-    }
-
-    #[cfg(feature = "scrub-ner")]
-    {
-        // Single-text path: just route through the batched scrub with batch=1.
-        let mut out = backend::scrub_batch(&[text.to_string()], stats)?;
-        Ok(out.pop().unwrap_or_default())
-    }
-    #[cfg(not(feature = "scrub-ner"))]
-    {
-        let _ = (text, stats);
-        Err(ScrubError::NerNotConfigured)
-    }
-}
-
 /// Run NER over a batch of texts in a single forward pass. Returns the
 /// scrubbed strings in the same order as the input. Long texts are
 /// chunked transparently. Cached content (same input string seen
@@ -895,14 +871,5 @@ mod tests {
         let out = replace_spans("nothing", &[], &mut stats);
         assert_eq!(out, "nothing");
         assert_eq!(stats.entities_redacted, 0);
-    }
-
-    #[test]
-    fn stub_returns_not_configured_without_setup() {
-        let mut s = ScrubStats::default();
-        let result = scrub_with_ner("Alice met Bob in Paris.", &mut s);
-        if !is_configured() {
-            assert!(matches!(result, Err(ScrubError::NerNotConfigured)));
-        }
     }
 }

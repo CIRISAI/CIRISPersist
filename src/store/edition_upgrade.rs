@@ -277,29 +277,6 @@ pub async fn delete_earlier_store(
     }
 }
 
-/// A DSN in the Engine's grammar (`sqlite:///path`, `postgres://…`) as a
-/// [`StoreTarget`]; `None` for an in-memory store (never edition 1) or an
-/// unknown scheme.
-#[must_use]
-pub fn target_of_dsn(dsn: &str) -> Option<StoreTarget<'_>> {
-    if dsn.starts_with("postgresql://") || dsn.starts_with("postgres://") {
-        #[cfg(feature = "postgres")]
-        return Some(StoreTarget::Postgres(dsn));
-    }
-    #[cfg(feature = "sqlite")]
-    if dsn.starts_with("sqlite://") {
-        let path = dsn
-            .strip_prefix("sqlite:///")
-            .or_else(|| dsn.strip_prefix("sqlite://"))
-            .unwrap_or(dsn);
-        if path.is_empty() || path == ":memory:" {
-            return None;
-        }
-        return Some(StoreTarget::Sqlite(path));
-    }
-    None
-}
-
 /// The guard and the foreign check, as `Delete` mode applies them.
 pub(crate) fn refusal_of(finding: &StoreFinding) -> Option<EarlierStoreRefusal> {
     match finding {
