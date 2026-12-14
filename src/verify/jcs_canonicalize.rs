@@ -65,54 +65,6 @@ mod tests {
         jcs_canonicalize_bytes(json.as_bytes()).expect("canonicalizes")
     }
 
-    fn verify_23_16(json: &str) -> Vec<u8> {
-        let v: Value = serde_json::from_str(json).unwrap();
-        ciris_verify_core::jcs::canonicalize(&v).expect("verify canonicalizes")
-    }
-
-    /// Verify's edge values, as JSON text.
-    const EDGES: &[&str] = &[
-        "0",
-        "-0.0",
-        "-0",
-        "1",
-        "-1",
-        "18446744073709551615",
-        "-9223372036854775808",
-        "9007199254740993",
-        "9007199254740992",
-        "1e21",
-        "1e-7",
-        "5e-324",
-        "1.7976931348623157e308",
-        "0.1",
-        "-1.5e300",
-        "100",
-        "1.0",
-        "123456789012345680000",
-        "0.000001",
-        "1e-6",
-        "4.5",
-        "2e-3",
-    ];
-
-    /// (1) Byte-identical to `ciris_verify_core::jcs::canonicalize` (the
-    /// function the CIRISVerify C export called) on the edge values. When the
-    /// re-pin drops Verify's encoder this test goes and
-    /// `edge_values_are_pinned_as_literals` stays.
-    #[test]
-    fn edge_numbers_match_verify_23_16() {
-        for e in EDGES {
-            assert_eq!(
-                persist(e),
-                verify_23_16(e),
-                "persist vs verify 23.16.0 on {e}: {} vs {}",
-                String::from_utf8_lossy(&persist(e)),
-                String::from_utf8_lossy(&verify_23_16(e)),
-            );
-        }
-    }
-
     /// The RFC 8785 §3.2.2.3 (ECMAScript) renderings that are not in doubt.
     #[test]
     fn edge_values_are_pinned_as_literals() {
@@ -140,15 +92,9 @@ mod tests {
         }
     }
 
-    /// Every control character, a quote and a backslash, in a value and as a
-    /// key: against Verify, and the short escapes by name.
+    /// Control characters, a quote and a backslash: the short escapes by name.
     #[test]
-    fn control_characters_match_verify_23_16() {
-        for c in 0u32..0x20 {
-            let ch = char::from_u32(c).unwrap();
-            let doc = serde_json::json!({ format!("k{ch}"): format!("v{ch}\"\\") }).to_string();
-            assert_eq!(persist(&doc), verify_23_16(&doc), "control U+{c:04X}");
-        }
+    fn control_characters_are_escaped_by_name() {
         assert_eq!(
             String::from_utf8(persist(r#""\b\t\n\f\r\u0001\u001f\"\\""#)).unwrap(),
             "\"\\b\\t\\n\\f\\r\\u0001\\u001f\\\"\\\\\"",
@@ -159,9 +105,8 @@ mod tests {
     /// sorts BEFORE a BMP key above the surrogates (U+FFFD), though its code
     /// point is larger.
     #[test]
-    fn key_order_is_utf16_and_matches_verify_23_16() {
+    fn key_order_is_utf16() {
         let doc = "{\"\u{FFFD}\":1,\"\u{1F600}\":2,\"a\":3,\"\u{E000}\":4,\"\u{10000}\":5}";
-        assert_eq!(persist(doc), verify_23_16(doc));
         let s = String::from_utf8(persist(doc)).unwrap();
         assert!(
             s.find('\u{1F600}').unwrap() < s.find('\u{FFFD}').unwrap(),
@@ -170,11 +115,10 @@ mod tests {
         assert!(s.find('a').unwrap() < s.find('\u{1F600}').unwrap());
     }
 
-    /// Nesting and mixed containers, against Verify.
+    /// Nesting and mixed containers.
     #[test]
-    fn nesting_matches_verify_23_16() {
+    fn nesting_is_pinned() {
         let doc = r#"{"z":[1,{"b":[],"a":{}},[[],[[]]],null,true,"x"],"a":{"c":{"b":{"a":0.5}}}}"#;
-        assert_eq!(persist(doc), verify_23_16(doc));
         assert_eq!(
             String::from_utf8(persist(doc)).unwrap(),
             r#"{"a":{"c":{"b":{"a":0.5}}},"z":[1,{"a":{},"b":[]},[[],[[]]],null,true,"x"]}"#
@@ -201,8 +145,7 @@ mod tests {
     }
 
     /// Integers beyond 2^53 with `arbitrary_precision` on. What `serde_jcs`
-    /// emits is pinned here and compared to Verify (which renders them through
-    /// an f64, as ECMAScript does).
+    /// emits is pinned here (an f64 rendering, as ECMAScript does).
     #[test]
     fn integers_beyond_2_53_are_pinned() {
         for (input, want) in [
@@ -213,11 +156,6 @@ mod tests {
         ] {
             let got = String::from_utf8(persist(input)).unwrap();
             assert_eq!(got, want, "persist renders {input}");
-            assert_eq!(
-                got.as_bytes(),
-                verify_23_16(input).as_slice(),
-                "persist and verify 23.16.0 agree on {input}"
-            );
         }
     }
 
@@ -300,15 +238,6 @@ mod tests {
     }
 
     proptest! {
-        /// (1) Over arbitrary values, persist's bytes equal Verify 23.16.0's.
-        #[test]
-        fn arbitrary_values_match_verify_23_16(v in arb_value()) {
-            let text = serde_json::to_string(&v).unwrap();
-            let got = jcs_canonicalize_bytes(text.as_bytes()).unwrap();
-            let want = ciris_verify_core::jcs::canonicalize(&v).unwrap();
-            prop_assert_eq!(got, want);
-        }
-
         /// The output is itself canonical: canonicalizing it again is a no-op.
         #[test]
         fn canonicalization_is_idempotent(v in arb_value()) {
