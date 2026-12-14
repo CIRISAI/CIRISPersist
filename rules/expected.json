@@ -24,11 +24,6 @@
     "src/store/postgres.rs": 0,
     "src/store/sqlite.rs": 0
   },
-  "scores-read-log": {
-    "src/federation/read_plan.rs": 0,
-    "src/store/postgres.rs": 0,
-    "src/store/sqlite.rs": 0
-  },
   "i14-storage-floor-blobs": {
     "src/federation/blobs.rs": 0
   },

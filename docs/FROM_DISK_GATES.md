@@ -31,7 +31,7 @@ Each ported gate keeps its original Rust witness beside the AST rule, and `src/a
 | `i26-cached-content-master` | `blob_surface_gates.rs::i26_backends_resolve_the_content_master_through_the_cache` (cached ≥ 1) | calls of `resolve_persisted_content_master_cached`, sqlite + postgres | 1/1 |
 | `i26-uncached-content-master` | the same test (uncached == 0) | calls of `resolve_persisted_content_master`, sqlite + postgres | 0/0 |
 
-The AST rules count exactly where several Rust gates assert a minimum (`>=`), so they are the stricter of the two. The Rust gates' other legs stay in Rust: I448's field checks, `scores-read-log`'s per-site variant name and its log-before-gate order, and I110's vocabulary-literal checks.
+The AST rules count exactly where several Rust gates assert a minimum (`>=`), so they are the stricter of the two. The Rust gates' other legs stay in Rust: I448's field checks and I110's vocabulary-literal checks.
 
 Mutation results (12 + 3): for each rule, a commented-out copy of the call (line and block comment) placed in the counted scope left both counts unchanged and green. Deleting the call (renaming it on disk) made both `ast_gates.sh` and the parity test red. For I26, turning the cached call into the uncached one made both rules red. Three more mutants were also red: an expected entry removed, a glob in a rule's `files:`, and `CARGO_MANIFEST_DIR` pointed at another checkout (refused, exit 2).
 
