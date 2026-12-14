@@ -187,6 +187,9 @@ async fn v313_slims_a_fat_row_postgres() {
             let dsn = dsn.clone();
             Box::pin(async move {
                 let b = PostgresBackend::connect(&dsn).await.unwrap();
+                // The DDL runs once per process per database; a restarted
+                // node would not remember it did.
+                b.forget_migration_guard_for_tests();
                 b.run_migrations().await.unwrap();
                 b
             })
