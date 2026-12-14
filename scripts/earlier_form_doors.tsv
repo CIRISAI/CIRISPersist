@@ -2,85 +2,46 @@
 # how it refuses the earlier form (v62.0.0, JSON-cut slice F). Read and gated
 # by scripts/earlier_form_doors.py; its docstring is the grammar.
 # surface	door	verdict	route	note
-trait	add_member	retired	-	-
 trait	apply_replicated_attestation	retired	-	-
-trait	apply_replicated_community	retired	-	-
 trait	apply_replicated_key_record	retired	-	-
 trait	grant_trust	retired	-	-
 trait	put_attestation	retired	-	-
 trait	put_attestation_authored	retired	-	-
-trait	put_community	retired	-	-
-trait	put_family	retired	-	-
-trait	put_family_membership_revocation	retired	-	-
-trait	put_family_membership_widening	retired	-	-
-trait	put_identity_occurrence	retired	-	-
 trait	put_public_key	retired	-	-
 trait	put_revocation	retired	-	-
 trait	put_signed_transport_destination	retired	-	-
 trait	put_touch_claim	refuses	federation/evidence_admit.rs::put_touch_claim_planned	-
 trait	put_wholeness_witness	composite	federation/evidence_admit.rs::put_wholeness_witness_planned > witness/admit.rs::admit_witness	CC 6.1 object: ONE composite over its 6.1 preimage (Sig19); a lone half / the bound-hybrid pair refused by name
-trait	revoke_member	retired	-	-
 trait	revoke_trust	retired	-	-
-trait	store_invalid_replaced_key_record	retired	-	-
-trait	store_rebound_key_record	retired	-	-
-trait	supersede_family	retired	-	-
-trait	swap_member	retired	-	-
 trait	widen_audience	refuses	trait:put_attestation_authored	-
 trait	withdraw_location_proof	refuses	federation/evidence_admit.rs::withdraw_location_proof_planned	-
-pyo3	add_peer_record_json	exempt	-	node-local peer bookkeeping (an operator's pin), not a signed CEG object
 pyo3	apply_replicated_attestation	refuses	trait:*	-
 pyo3	apply_replicated_key_record	retired	-	-
 pyo3	attestation_insert_local	exempt	-	a producer: the node signs its own row from unsigned input (slice B re-targets it to sign_row)
-pyo3	attestation_insert_local_many	exempt	-	a producer: the node signs its own row from unsigned input (slice B re-targets it to sign_row)
 pyo3	attestation_upsert_local	exempt	-	a producer: the node signs its own row from unsigned input (slice B re-targets it to sign_row)
-pyo3	attestation_upsert_local_many	exempt	-	a producer: the node signs its own row from unsigned input (slice B re-targets it to sign_row)
 pyo3	audit_record_entry	composite	audit/sqlite.rs::record_entry > audit/verify.rs::verify_entry_signature | audit/postgres.rs::record_entry > audit/verify.rs::verify_entry_signature	F0-cp8: ONE composite over the entry's binary preimage under the signer's identity-ref (CC 6.1.3); a lone Ed25519 is refused verify_component_signature
 pyo3	ceremony_record	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	cirisgraph_upsert_edge	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	cirisgraph_upsert_node	exempt	-	agent-local store of an unsigned record; no signed object is admitted
-pyo3	cirisnode_amend_goal_json	exempt	-	a producer: the node signs its own row from unsigned input (slice B re-targets it to sign_row)
-pyo3	cirisnode_put_contribution	exempt	-	a producer: the node signs its own row from unsigned input (slice B re-targets it to sign_row)
-pyo3	cirisnode_put_goal_json	exempt	-	a producer: the node signs its own row from unsigned input (slice B re-targets it to sign_row)
-pyo3	cirisnode_put_moderation_event	exempt	-	CIRISNode local bookkeeping over held rows; scope ruling pending (JSON_CUT_PLAN §1b, §8)
-pyo3	cirisnode_put_reconsideration_attestation	exempt	-	CIRISNode local bookkeeping over held rows; scope ruling pending (JSON_CUT_PLAN §1b, §8)
-pyo3	cirisnode_put_reconsideration_request	exempt	-	CIRISNode local bookkeeping over held rows; scope ruling pending (JSON_CUT_PLAN §1b, §8)
-pyo3	cirisnode_put_slashing_attestation	exempt	-	CIRISNode local bookkeeping over held rows; scope ruling pending (JSON_CUT_PLAN §1b, §8)
-pyo3	continuity_record	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	correlation_record	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	deferral_record	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	deregister_federation_key	refuses	trait:*	-
 pyo3	federation_grant_trust	refuses	-	refuses in its own body, before any decode (D1)
 pyo3	federation_revoke_trust	refuses	-	refuses in its own body, before any decode (D1)
-pyo3	feedback_record	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	incident_record	exempt	-	agent-local store of an unsigned record; no signed object is admitted
-pyo3	install_storage_budget_v1_py	exempt	-	agent-local store of an unsigned record; no signed object is admitted
-pyo3	ledger_detect_double_head	exempt	-	a pure detector over two ledger heads; writes nothing
-pyo3	ledger_put_checkpoint	exempt	-	ledger plane (CC 3.3.10), not a CEG row
-pyo3	ledger_put_entry_range	exempt	-	ledger plane (CC 3.3.10), not a CEG row
-pyo3	ledger_record_fork_evidence	exempt	-	ledger plane (CC 3.3.10), not a CEG row
-pyo3	list_signed_identity_occurrences_for_json	exempt	-	a read: serves held rows
-pyo3	put_aggregated_tier	node_local	store/sqlite.rs::put_aggregated_tier > store/backend_plan.rs::put_aggregated_tier_planned > fountain/admit.rs::check_admission | store/postgres.rs::put_aggregated_tier > store/backend_plan.rs::put_aggregated_tier_planned > fountain/admit.rs::check_admission	NODE-LOCAL (CC: the fountain is not a CC object): a manifest produced by another node is refused fountain_manifest_not_cc_object; this node's own coding is unpinned (CC 1.13.4); its aggregation meta is a 6.1 composite
 pyo3	put_attestation	refuses	trait:*	-
 pyo3	put_community_json	refuses	-	refuses in its own body, before any decode (D1)
 pyo3	put_delivery_receipt	refuses	-	refuses in its own body, before any decode (D1)
-pyo3	put_edge_detection_event	exempt	-	an adjacent signed plane (edge detection), not a CEG row; scope ruling pending (JSON_CUT_PLAN §8)
 pyo3	put_family_json	refuses	-	refuses in its own body, before any decode (D1)
-pyo3	put_fountain_content	node_local	store/sqlite.rs::put_fountain_content > store/backend_plan.rs::put_fountain_content_planned > fountain/admit.rs::check_admission | store/postgres.rs::put_fountain_content > store/backend_plan.rs::put_fountain_content_planned > fountain/admit.rs::check_admission	NODE-LOCAL (CC: the fountain is not a CC object): a manifest produced by another node is refused fountain_manifest_not_cc_object; this node's own coding is unpinned (CC 1.13.4)
 pyo3	put_identity_occurrence_json	refuses	-	refuses in its own body, before any decode (D1)
 pyo3	put_public_key	retired	-	-
 pyo3	put_revocation	refuses	-	refuses in its own body, before any decode (D1)
-pyo3	put_scope_blob	exempt	-	node-local bytes or tier data under this node's own signer; no signed object is admitted
-pyo3	put_wholeness_witness_json	composite	trait:put_wholeness_witness	CC 6.1 object: ONE composite over its 6.1 preimage (Sig19); a lone half / the bound-hybrid pair refused by name
 pyo3	rebind_held_for_json	exempt	-	a read: the counted edition-2 re-bind for a seat (transport_rebind::rebind_held_for, C3); writes nothing
 pyo3	register_federation_key	retired	-	-
-pyo3	register_occurrence	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	register_self_federation_key	exempt	-	a producer: the node signs its own row from unsigned input (slice B re-targets it to sign_row)
-pyo3	scheduled_task_upsert	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	secrets_store_detected_secret	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	service_token_revocation_record	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	task_upsert	exempt	-	agent-local store of an unsigned record; no signed object is admitted
-pyo3	telemetry_record_metric	exempt	-	agent-local store of an unsigned record; no signed object is admitted
-pyo3	telemetry_record_metrics_batch	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	thought_upsert	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	ticket_upsert	exempt	-	agent-local store of an unsigned record; no signed object is admitted
 pyo3	wa_cert_upsert	exempt	-	agent-local store of an unsigned record; no signed object is admitted
@@ -100,4 +61,3 @@ trait	set_active_halt	exempt	-	node-local halt latch state (CIRISVerify 23.5.0 H
 trait	put_identity_occurrence_edition2	sealed	-	STORAGE ONLY behind the edition-2 occurrence door (WD-fix9 rev 2): sealed by DoorToken; v62 deleted every caller, so no production code calls it or mints a token
 trait	put_identity_occurrence_local	retired	-	WD-fix9: the unsigned trusted-local occurrence write is retired on every directory (Unsupported naming the edition-2 bind)
 trait	put_identity_occurrence_revocation_edition2	sealed	-	STORAGE ONLY behind the edition-2 occurrence door (WD-fix9 rev 2): sealed by DoorToken; v62 deleted every caller, so no production code calls it or mints a token
-trait	put_identity_occurrence_revocation_local	refuses	-	WD-fix8: the unsigned trusted-local eviction is retired: refused by name, earlier_form_object

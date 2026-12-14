@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 211 delegations, generated. Every one: fault first, then delegate.
+// 193 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -198,15 +198,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.accord_skips().await
-    }
-    async fn apply_replicated_community(
-        &self,
-        community: types::SignedCommunity,
-    ) -> Result<ReplicatedCommunityOutcome, Error> {
-        if let Some(e) = self.faulted("apply_replicated_community") {
-            return Err(e);
-        }
-        self.inner.apply_replicated_community(community).await
     }
     fn as_dyn_directory(&self) -> &dyn FederationDirectory {
         self
@@ -362,12 +353,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.disclosure_seal_rows_at(at_rest_sha256).await
-    }
-    async fn drop_cosign_rows(&self, quorum_key: &str) -> Result<u64, Error> {
-        if let Some(e) = self.faulted("drop_cosign_rows") {
-            return Err(e);
-        }
-        self.inner.drop_cosign_rows(quorum_key).await
     }
     async fn drop_erased_row(&self, row_id: &edition2::names::RowId) -> Result<u64, Error> {
         if let Some(e) = self.faulted("drop_erased_row") {
@@ -771,20 +756,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.grant_trust(grant).await
     }
-    async fn insert_known_wire_hash(
-        &self,
-        kind: &str,
-        content_hash: &str,
-        advertised_by: Option<&str>,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("insert_known_wire_hash") {
-            return Err(e);
-        }
-        self.inner
-            .insert_known_wire_hash(kind, content_hash, advertised_by, now)
-            .await
-    }
     async fn key_grant_held_owner(
         &self,
         axis: &key_grant::KeyGrantAxis,
@@ -817,19 +788,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.list_announced_peers().await
-    }
-    async fn list_attestation_log(
-        &self,
-        subject_key_id: Option<&str>,
-        cursor: Option<crate::read::AttestationCursor>,
-        limit: i64,
-    ) -> Result<crate::read::ScoresPage, Error> {
-        if let Some(e) = self.faulted("list_attestation_log") {
-            return Err(e);
-        }
-        self.inner
-            .list_attestation_log(subject_key_id, cursor, limit)
-            .await
     }
     async fn list_attestations_by_dimension_citing(
         &self,
@@ -866,20 +824,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner
             .list_attestations_for_migration(after_attestation_id, limit)
-            .await
-    }
-    async fn list_attestations_naming_by_dimension(
-        &self,
-        subject_key_id: &str,
-        dimension: &str,
-        cursor: Option<crate::read::AttestationCursor>,
-        limit: i64,
-    ) -> Result<crate::read::ScoresPage, Error> {
-        if let Some(e) = self.faulted("list_attestations_naming_by_dimension") {
-            return Err(e);
-        }
-        self.inner
-            .list_attestations_naming_by_dimension(subject_key_id, dimension, cursor, limit)
             .await
     }
     async fn list_attestations_referencing(
@@ -1446,19 +1390,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .list_widening_candidates(after_attestation_id, limit)
             .await
     }
-    async fn list_wire_hashes_since(
-        &self,
-        kind: &str,
-        after_content_hash: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<String>, Error> {
-        if let Some(e) = self.faulted("list_wire_hashes_since") {
-            return Err(e);
-        }
-        self.inner
-            .list_wire_hashes_since(kind, after_content_hash, limit)
-            .await
-    }
     async fn list_withdrawals_since(
         &self,
         since: Option<(chrono::DateTime<chrono::Utc>, String)>,
@@ -1598,12 +1529,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .note_self_roster_proposal(proposal_id, identity_key_id, received_at)
             .await
     }
-    async fn project_key_grant_row(&self, row: &Attestation) -> Result<(), Error> {
-        if let Some(e) = self.faulted("project_key_grant_row") {
-            return Err(e);
-        }
-        self.inner.project_key_grant_row(row).await
-    }
     async fn purge_attestation_projections(&self, attestation_id: &str) -> Result<(), Error> {
         if let Some(e) = self.faulted("purge_attestation_projections") {
             return Err(e);
@@ -1611,12 +1536,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .purge_attestation_projections(attestation_id)
             .await
-    }
-    async fn purge_attestation_v31(&self, attestation_id: &str) -> Result<bool, Error> {
-        if let Some(e) = self.faulted("purge_attestation_v31") {
-            return Err(e);
-        }
-        self.inner.purge_attestation_v31(attestation_id).await
     }
     async fn purge_delete_tombstoned_attestation(
         &self,
@@ -1750,12 +1669,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.purge_trace_row_counts(trace_ids).await
     }
-    async fn put_community(&self, community: SignedCommunity) -> Result<(), Error> {
-        if let Some(e) = self.faulted("put_community") {
-            return Err(e);
-        }
-        self.inner.put_community(community).await
-    }
     async fn put_delivery_receipt_edition2(
         &self,
         receipt: stream_receipt::DeliveryReceipt,
@@ -1825,38 +1738,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .put_erasure_execution(execution, tombstones)
             .await
     }
-    async fn put_family(&self, family: SignedFamily) -> Result<(), Error> {
-        if let Some(e) = self.faulted("put_family") {
-            return Err(e);
-        }
-        self.inner.put_family(family).await
-    }
-    async fn put_family_local(&self, family: Family) -> Result<(), Error> {
-        if let Some(e) = self.faulted("put_family_local") {
-            return Err(e);
-        }
-        self.inner.put_family_local(family).await
-    }
-    async fn put_family_membership_revocation(
-        &self,
-        revocation: SignedFamilyMembershipRevocation,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("put_family_membership_revocation") {
-            return Err(e);
-        }
-        self.inner
-            .put_family_membership_revocation(revocation)
-            .await
-    }
-    async fn put_family_membership_widening(
-        &self,
-        widening: SignedFamilyMembershipWidening,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("put_family_membership_widening") {
-            return Err(e);
-        }
-        self.inner.put_family_membership_widening(widening).await
-    }
     async fn put_fold_reason(
         &self,
         row_id: &edition2::names::RowId,
@@ -1872,15 +1753,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.put_fold_record(rec).await
-    }
-    async fn put_identity_occurrence(
-        &self,
-        occurrence: SignedIdentityOccurrence,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("put_identity_occurrence") {
-            return Err(e);
-        }
-        self.inner.put_identity_occurrence(occurrence).await
     }
     async fn put_identity_occurrence_edition2(
         &self,
@@ -2009,19 +1881,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             )
             .await
     }
-    async fn record_canonical_withdrawal(
-        &self,
-        key_id: &str,
-        superseded_by: Option<&str>,
-        authority_decision_digest: &str,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("record_canonical_withdrawal") {
-            return Err(e);
-        }
-        self.inner
-            .record_canonical_withdrawal(key_id, superseded_by, authority_decision_digest)
-            .await
-    }
     async fn record_hard_case(&self, event: hard_case::HardCaseEvent) -> Result<(), Error> {
         if let Some(e) = self.faulted("record_hard_case") {
             return Err(e);
@@ -2060,12 +1919,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .remove_transport_destination(occurrence_key_id, transport_kind, destination)
             .await
-    }
-    async fn reseal_attestation_v31(&self, resealed: &Attestation) -> Result<bool, Error> {
-        if let Some(e) = self.faulted("reseal_attestation_v31") {
-            return Err(e);
-        }
-        self.inner.reseal_attestation_v31(resealed).await
     }
     async fn resolve_scores(
         &self,
@@ -2166,29 +2019,11 @@ impl FederationDirectory for FaultInjectingDirectory {
             .settle_self_roster_proposal(proposal_id, outcome, settled_at)
             .await
     }
-    async fn store_invalid_replaced_key_record(
-        &self,
-        record: SignedKeyRecord,
-    ) -> Result<register::ReplicatedKeyOutcome, Error> {
-        if let Some(e) = self.faulted("store_invalid_replaced_key_record") {
-            return Err(e);
-        }
-        self.inner.store_invalid_replaced_key_record(record).await
-    }
     async fn store_projected_trust(&self, row: TrustRow) -> Result<bool, Error> {
         if let Some(e) = self.faulted("store_projected_trust") {
             return Err(e);
         }
         self.inner.store_projected_trust(row).await
-    }
-    async fn store_rebound_key_record(
-        &self,
-        record: SignedKeyRecord,
-    ) -> Result<register::ReplicatedKeyOutcome, Error> {
-        if let Some(e) = self.faulted("store_rebound_key_record") {
-            return Err(e);
-        }
-        self.inner.store_rebound_key_record(record).await
     }
     #[cfg(test)]
     async fn test_seam_put_identity_occurrence(

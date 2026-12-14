@@ -885,57 +885,6 @@ pub mod test_support {
         }
     }
 
-    /// v24.0.0 (CIRISPersist#557) — seed a KEYLESS constitutional family with
-    /// `holders` seated as founders under `consensus_protocol`, on any backend.
-    ///
-    /// Written through `put_family_local` because a family has no key and
-    /// therefore cannot sign its own declaration — the same door the deleted
-    /// baked accord-family seed used for `humanity-accord`. The holders must already be registered.
-    pub async fn seed_test_family(
-        directory: &dyn crate::federation::FederationDirectory,
-        family_key_id: &str,
-        holders: &[String],
-        consensus_protocol: &str,
-    ) -> Result<(), crate::federation::Error> {
-        seed_test_family_naming(directory, family_key_id, holders, consensus_protocol, "").await
-    }
-
-    /// v53.0.0 (CC 3.2 T6) — [`seed_test_family`] whose founding version
-    /// names `charter_digest` as the charter in force (the head names its
-    /// charter; one no version names is not in force).
-    pub async fn seed_test_family_naming(
-        directory: &dyn crate::federation::FederationDirectory,
-        family_key_id: &str,
-        holders: &[String],
-        consensus_protocol: &str,
-        charter_digest: &str,
-    ) -> Result<(), crate::federation::Error> {
-        let founded_at: chrono::DateTime<chrono::Utc> = "2020-01-01T00:00:00Z"
-            .parse()
-            .expect("pinned family founding instant is valid RFC-3339");
-        let mut family = crate::federation::types::Family {
-            prev_head_digest: String::new(),
-            charter_digest: String::new(),
-            family_key_id: family_key_id.to_owned(),
-            family_name: family_key_id.to_owned(),
-            members: holders
-                .iter()
-                .map(|k| crate::federation::types::FamilyMember {
-                    key_id: k.clone(),
-                    joined_at: founded_at,
-                    role: Some("founder".to_owned()),
-                })
-                .collect(),
-            founded_at,
-            consensus_protocol: consensus_protocol.to_owned(),
-            consensus_protocol_entrenched: true,
-            dissolved_at: None,
-            persist_row_hash: String::new(),
-        };
-        family.charter_digest = charter_digest.to_owned();
-        directory.put_family_local(family).await
-    }
-
     /// The stored row of `attestation_id` carries `digest` — the fixture's
     /// precomputed digest is the one the store holds.
     pub async fn assert_charter_digest_held(

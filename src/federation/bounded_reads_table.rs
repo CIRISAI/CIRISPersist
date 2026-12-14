@@ -51,8 +51,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         "list_announced_peers",
         Bound::Open("every live announced-peer bookmark: grows with the federation"),
     ),
-    ("list_attestation_log", Bound::Paged),
-    ("list_attestations_naming_by_dimension", Bound::Paged),
     (
         "list_attestations_by_dimension_citing",
         Bound::Schema("one attester's reports under one exact dimension citing one blob"),
@@ -297,7 +295,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Schema("one peer's witnesses: the corpus retains the last K"),
     ),
     ("list_widening_candidates", Bound::Paged),
-    ("list_wire_hashes_since", Bound::Paged),
     (
         "list_witness_equivocations",
         Bound::Open("every equivocation proof recorded about one peer"),

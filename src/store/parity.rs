@@ -1912,28 +1912,7 @@ mod tests {
             "supersede_group_row_planned",
         ),
         // v61 (CIRISPersist#934, S4b) — the family doors.
-        ("FederationDirectory", "put_family", "put_family_planned"),
-        (
-            "FederationDirectory",
-            "put_family_local",
-            "put_family_local_planned",
-        ),
-        (
-            "FederationDirectory",
-            "put_family_membership_revocation",
-            "put_family_membership_revocation_planned",
-        ),
-        (
-            "FederationDirectory",
-            "put_family_membership_widening",
-            "put_family_membership_widening_planned",
-        ),
         // v61 (CIRISPersist#934, S4b) — the identity-occurrence writes.
-        (
-            "FederationDirectory",
-            "put_identity_occurrence",
-            "put_identity_occurrence_planned",
-        ),
         // v62.0.0 (WD-fix9) — the retired trusted-local write, a TEST seam.
         (
             "FederationDirectory",
@@ -2020,11 +1999,6 @@ mod tests {
         ),
         (
             "FederationDirectory",
-            "insert_known_wire_hash",
-            "insert_known_wire_hash_planned",
-        ),
-        (
-            "FederationDirectory",
             "purge_put_execution",
             "purge_put_execution_planned",
         ),
@@ -2064,16 +2038,6 @@ mod tests {
             "FederationDirectory",
             "resolve_scores",
             "resolve_scores_planned",
-        ),
-        (
-            "FederationDirectory",
-            "list_attestation_log",
-            "list_attestation_log_planned",
-        ),
-        (
-            "FederationDirectory",
-            "list_attestations_naming_by_dimension",
-            "list_attestations_naming_by_dimension_planned",
         ),
         (
             "FederationDirectory",
@@ -2178,25 +2142,10 @@ mod tests {
         ),
         // The key-grant doors.
         ("FederationDirectory", "key_grant_held_owner", "held_owner"),
-        (
-            "FederationDirectory",
-            "project_key_grant_row",
-            "project_if_key_grant_row",
-        ),
         // v60.0.0 (CIRISPersist#934 step 3) — the key-record write doors.
         (
             "FederationDirectory",
             "put_public_key",
-            "key_record_write_planned",
-        ),
-        (
-            "FederationDirectory",
-            "store_rebound_key_record",
-            "key_record_write_planned",
-        ),
-        (
-            "FederationDirectory",
-            "store_invalid_replaced_key_record",
             "key_record_write_planned",
         ),
         (
@@ -2225,29 +2174,9 @@ mod tests {
             "attestation_insert_local",
             "write_local_attestation_planned",
         ),
-        (
-            "FederationDirectory",
-            "reseal_attestation_v31",
-            "reseal_attestation_planned",
-        ),
         // The executor's re-ask inside its write step.
         ("AttestationStore", "store_planned_reseal", "sealed_over"),
-        (
-            "FederationDirectory",
-            "purge_attestation_v31",
-            "purge_attestation_planned",
-        ),
         // v57.0.0 (CIRISPersist#934 step 2) — the community plane.
-        (
-            "FederationDirectory",
-            "put_community",
-            "put_community_planned",
-        ),
-        (
-            "FederationDirectory",
-            "apply_replicated_community",
-            "apply_replicated_community_planned",
-        ),
         (
             "FederationDirectory",
             "put_community_membership_revocation",

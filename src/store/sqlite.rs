@@ -5073,16 +5073,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
 
     // ── CEG 0.7 identity_occurrence + family (v3.12.0, #153) ───────
 
-    async fn put_identity_occurrence(
-        &self,
-        _occurrence: crate::federation::SignedIdentityOccurrence,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_identity_occurrence",
-        })
-    }
-
     // v62.0.0 (WD-fix9) — the retired trusted-local write survives as a
     // TEST seam only; `put_identity_occurrence_local` refuses (trait default).
     #[cfg(test)]
@@ -5314,26 +5304,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         })
     }
 
-    async fn put_family(
-        &self,
-        _family: crate::federation::SignedFamily,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family",
-        })
-    }
-
-    async fn put_family_local(
-        &self,
-        _row: crate::federation::types::Family,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family_local",
-        })
-    }
-
     // #249 Cut G2 — supersede + versioning (CIRISServer #249 §3/§8).
 
     // v62.0.0 (wave T1; CC 2.7.8) — a merge's tips leave the tip store.
@@ -5394,17 +5364,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         )
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("list_families_for_member: {e}")))
-    }
-
-    async fn put_community(
-        &self,
-        _community: crate::federation::SignedCommunity,
-    ) -> Result<(), crate::federation::Error> {
-        // v62.0.4 — retired like its siblings: it answered Ok and stored
-        // nothing. A community arrives as an edition-2 statement.
-        Err(crate::federation::Error::Unsupported {
-            method: "put_community",
-        })
     }
 
     async fn list_lineage_head_cosigns_for(
@@ -6094,26 +6053,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("group pointer: {e}")))?;
         Ok(Some((object, id.flatten())))
-    }
-
-    async fn put_family_membership_revocation(
-        &self,
-        _revocation: crate::federation::SignedFamilyMembershipRevocation,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family_membership_revocation",
-        })
-    }
-
-    async fn put_family_membership_widening(
-        &self,
-        _widening: crate::federation::SignedFamilyMembershipWidening,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family_membership_widening",
-        })
     }
 
     async fn list_identity_occurrence_revocations_for(
