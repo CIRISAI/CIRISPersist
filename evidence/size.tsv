@@ -515,7 +515,7 @@ src/sequence/service.rs	14	17	4	35
 src/sequence/sqlite.rs	180	40	20	240
 src/sequence/types.rs	1	9	1	11
 src/server/edition2.rs	423	161	38	622
-src/server/mod.rs	176	118	20	314
+src/server/mod.rs	144	115	17	276
 src/server/pipeline.rs	147	144	21	312
 src/server/secrets.rs	833	209	40	1082
 src/service_token_revocation/mod.rs	59	63	10	132
@@ -601,4 +601,4 @@ src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	42977	6203	1835	51015
-TOTAL	300333	124366	21032	445731
+TOTAL	300301	124363	21029	445693
