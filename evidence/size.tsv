@@ -195,10 +195,8 @@ src/federation/edition2/emit.rs	712	302	44	1058
 src/federation/edition2/fixture_genesis.rs	1149	337	91	1577
 src/federation/edition2/fixture_genesis_custody.rs	776	30	12	818
 src/federation/edition2/fixture_genesis_invariants.rs	580	72	32	684
-src/federation/edition2/fixture_genesis_real_custody.rs	229	31	5	265
 src/federation/edition2/fixture_occurrence.rs	176	58	10	244
 src/federation/edition2/fixture_switch.rs	1154	452	110	1716
-src/federation/edition2/fixture_trust_root.rs	86	38	10	134
 src/federation/edition2/fold.rs	2030	977	133	3140
 src/federation/edition2/genesis.rs	2050	859	133	3042
 src/federation/edition2/group.rs	1224	471	85	1780
@@ -213,7 +211,7 @@ src/federation/edition2/head_rule.rs	637	244	41	922
 src/federation/edition2/index_reads.rs	782	152	39	973
 src/federation/edition2/ingest.rs	729	366	43	1138
 src/federation/edition2/liveness.rs	265	236	41	542
-src/federation/edition2/mod.rs	83	67	4	154
+src/federation/edition2/mod.rs	79	64	4	147
 src/federation/edition2/names.rs	138	57	15	210
 src/federation/edition2/occurrence.rs	1179	427	71	1677
 src/federation/edition2/open_legacy_invariants.rs	106	20	5	131
@@ -601,4 +599,4 @@ src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	42977	6203	1835	51015
-TOTAL	300301	124363	21029	445693
+TOTAL	299982	124291	21014	445287

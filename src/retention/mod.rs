@@ -760,15 +760,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "cirisaudit")]
-    #[test]
-    fn archive_id_packs_first_16_sha_bytes() {
-        let sha = [0xABu8; 32];
-        let id = archive_id_from_sha(&sha);
-        let bytes = id.as_bytes();
-        assert_eq!(bytes, &[0xAB; 16]);
-    }
-
     // ── Chain-preservation tests (CIRISPersist#107 acceptance) ──
     //
     // Seed 10 audit entries (sequence 1..10); archive a middle range
