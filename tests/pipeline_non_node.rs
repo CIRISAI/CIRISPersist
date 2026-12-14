@@ -143,10 +143,9 @@ async fn recipe(dsn: &str) {
         .await
         .expect("the pipeline signs");
     let out = hub.submit_voice(&voice).await.expect("voice submitted");
-    assert!(
-        matches!(out, VoiceOutcome::Seated { .. }),
-        "the pipeline's voice seats the binding: {out:?}"
-    );
+    if !matches!(out, VoiceOutcome::Seated { .. }) {
+        panic!("panicked-detail: the pipeline's voice seats the binding: {out:?}");
+    }
 
     // 4. The grant: infra:attest, one project, voiced by holders 1 and 2.
     let dir = hub.federation_directory();
