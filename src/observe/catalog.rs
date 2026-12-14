@@ -106,8 +106,6 @@ pub const DOOR_VALUES: &[&str] = &[
     "attestations_binding_content_with_placements",
     "get_attestation",
     "list_attestations_since",
-    "list_attestations_since_by_prefixes",
-    "list_owner_bindings_since",
     "attestation_query",
 ];
 

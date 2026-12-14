@@ -146,13 +146,6 @@ label_set! {
         GetAttestation => "get_attestation",
         /// `FederationDirectory::list_attestations_since`.
         ListAttestationsSince => "list_attestations_since",
-        /// v61.1.0 (CIRISPersist#1190) —
-        /// `FederationDirectory::list_attestations_since_by_prefixes`.
-        ListAttestationsSinceByPrefixes => "list_attestations_since_by_prefixes",
-        /// v61.1.0 (CIRISPersist#1163) —
-        /// `FederationDirectory::list_owner_bindings_since` (its candidate
-        /// rows; the per-node fold's reads count under their own doors).
-        ListOwnerBindingsSince => "list_owner_bindings_since",
         /// v56.0.0 (CIRISPersist#1001) — `AttestationReads::query_attestations`,
         /// the typed bounded read; recorded once, in its shared wrapper. It
         /// replaces the `list_attestations_{by,for}` doors and their six
