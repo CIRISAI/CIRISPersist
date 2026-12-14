@@ -44,6 +44,10 @@ a clean break, no aliases.
 
 ### Changed
 
+- **`JcsCanonicalizer` calls `serde_jcs::to_vec` directly.** It called
+  CIRISVerify's `jcs::canonicalize`, which Verify 24.0.0 deletes. The byte
+  equality against the in-tree RFC 8785 reference is retargeted to
+  `serde_jcs`; the same swap is made in the `purge_digest_v2` invariants test.
 - **`ciris_verify_core::ceg_outbox::SCHEMA`** is no longer used: the
   generation-custody attestation's schema tag is Persist's own
   `hardware_attestation::CEG_SCHEMA` (`"ciris.ceg.signed-object.v1"`, the same

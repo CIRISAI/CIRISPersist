@@ -306,7 +306,7 @@ src/federation/occurrence_revocation_carrier_invariants.rs	0	11	0	11
 src/federation/operational.rs	615	359	59	1033
 src/federation/optional_capability.rs	35	24	3	62
 src/federation/perceptual_hash.rs	150	115	23	288
-src/federation/purge_digest_v2_invariants.rs	58	15	4	77
+src/federation/purge_digest_v2_invariants.rs	56	15	4	75
 src/federation/rc14_vendor_invariants.rs	128	42	8	178
 src/federation/read_plan.rs	453	207	39	699
 src/federation/read_probe.rs	89	51	11	151
@@ -584,7 +584,7 @@ src/tickets/service.rs	30	34	8	72
 src/tickets/sqlite.rs	887	42	43	972
 src/tickets/types.rs	293	115	26	434
 src/trace_summary_contract.rs	730	198	27	955
-src/verify/canonical.rs	640	461	64	1165
+src/verify/canonical.rs	639	459	64	1162
 src/verify/canonical_validation.rs	406	212	48	666
 src/verify/ed25519.rs	531	262	29	822
 src/verify/hybrid.rs	10	36	3	49
@@ -603,4 +603,4 @@ src/witness/compare.rs	175	104	18	297
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	43504	6303	1863	51670
-TOTAL	303252	126403	21228	450883
+TOTAL	303249	126401	21228	450878
