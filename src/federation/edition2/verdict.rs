@@ -108,7 +108,11 @@ where
     // lane's conclusion (`ask::seats::row_concluded`, the crate's
     // `concluded_id`). A row that does not conclude is held for what it
     // lacks (`ask::admit::lacks`), named in `detail`.
-    let voices = dir.edition2_voices(row_id).await?;
+    let mut voices = dir.edition2_voices(row_id).await?;
+    // One order on every backend: the voices of a row are read in the order
+    // of their statement ids, not of the store's own (a row's voices all
+    // share its row id, so which one is `own` must not depend on storage).
+    voices.sort_by_key(|st| super::receipts::statement_id_of(st));
     let own = voices
         .iter()
         .find(|st| RowId::of_statement(st) == Some(*row_id))
@@ -122,38 +126,24 @@ where
     let is = |f: &str| {
         family == f || family == ciris_verify_core::namespace_match::family_id(f).as_str()
     };
+    let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
     // The door first: a statement it still holds on a key (no key record
     // of the signer covers its instant, or the key is not yet proven of its
     // issuer) is held whatever the seat lane concludes over its rows.
-    if let Some(sid) = super::receipts::statement_id_of(own) {
-        let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
-        let concluded = crate::ask::concluded::SeatsConcluded::new(dir.as_dyn_directory());
-        if let Ok(crate::ask::admit::Admitted::Held {
-            waits_on_key,
-            key_not_yet_of_iss,
-            ..
-        }) = crate::ask::admit::recheck(dir, &sid, &concluded, now_ms).await
-        {
-            let (reason, detail) = if let Some(w) = waits_on_key {
-                ("waits_on_key", format!("{w:?}"))
-            } else if let Some(k) = key_not_yet_of_iss {
-                ("key_not_yet_of_iss", format!("{k:?}"))
-            } else {
-                ("", String::new())
-            };
-            if !reason.is_empty() {
-                return Ok(RowState::Held(super::fold::HeldReason {
-                    row_id: *row_id,
-                    family,
-                    tier: String::new(),
-                    replicated: false,
-                    plane: String::new(),
-                    reason: reason.to_owned(),
-                    detail,
-                    since_us: 0,
-                }));
-            }
-        }
+    let held_row = |reason: String, detail: String| {
+        RowState::Held(super::fold::HeldReason {
+            row_id: *row_id,
+            family: family.clone(),
+            tier: String::new(),
+            replicated: false,
+            plane: String::new(),
+            reason,
+            detail,
+            since_us: 0,
+        })
+    };
+    if let Some((reason, detail)) = key_wait_of(dir, own, now_ms).await {
+        return Ok(held_row(reason, detail));
     }
     if is(ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY)
         || is(super::liveness::KEY_REVOCATION_FAMILY)
@@ -182,6 +172,14 @@ where
         Ok(crate::ask::seats::RowReading::NotConcluded)
         | Err(crate::ask::seats::AskError::Waiting { .. }) => {}
         Err(_) => return Ok(RowState::KeptUnconcluded),
+    }
+    // Not concluded: a voice other than `own` may be the one waiting on a key
+    // (the pipeline's voice on an owner's binding). Every voice answers, so
+    // the row's wait does not depend on which voice a store lists first.
+    for other in voices.iter().filter(|st| !std::ptr::eq(*st, own)) {
+        if let Some((reason, detail)) = key_wait_of(dir, other, now_ms).await {
+            return Ok(held_row(reason, detail));
+        }
     }
     let lacks = crate::ask::admit::lacks(dir, row_id).await?;
     if lacks.is_empty() {
@@ -231,4 +229,28 @@ where
             o.identity_key_id == identity
                 && u64::try_from(o.asserted_at.timestamp_millis()).ok() == Some(at)
         }))
+}
+
+/// The key a held statement waits on, by the door's own recheck: a covering
+/// record (`waits_on_key`) or a key not yet of its issuer
+/// (`key_not_yet_of_iss`), with the detail; `None` when it waits on neither.
+async fn key_wait_of<F>(dir: &F, statement: &[u8], now_ms: u64) -> Option<(String, String)>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let sid = super::receipts::statement_id_of(statement)?;
+    let concluded = crate::ask::concluded::SeatsConcluded::new(dir.as_dyn_directory());
+    let Ok(crate::ask::admit::Admitted::Held {
+        waits_on_key,
+        key_not_yet_of_iss,
+        ..
+    }) = crate::ask::admit::recheck(dir, &sid, &concluded, now_ms).await
+    else {
+        return None;
+    };
+    if let Some(w) = waits_on_key {
+        Some(("waits_on_key".to_owned(), format!("{w:?}")))
+    } else {
+        key_not_yet_of_iss.map(|k| ("key_not_yet_of_iss".to_owned(), format!("{k:?}")))
+    }
 }

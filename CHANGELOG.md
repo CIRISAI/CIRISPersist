@@ -9,6 +9,13 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 62.11.0 was not released on its own: its changes are listed in this section.
 
+- **A row waiting on one voice's key names it, the same on every backend.**
+  `verdict::row_state` rechecked one statement of a row, whichever voice the
+  store listed first, so a row whose waiting voice was not that one answered
+  `Waiting` with an EMPTY reason on one backend and `waits_on_key` on the
+  other. It now orders a row's voices by statement id and, for a row not yet
+  concluded, rechecks every voice for the key it waits on. Witnessed on both
+  backends (`tests/pipeline_non_node.rs`).
 - **The non-node pipeline, witnessed on this side.** Server's recipe for a build
   pipeline whose key no engine of the reading store holds, on both backends
   (`tests/pipeline_non_node.rs`): its key record as `node` with no
