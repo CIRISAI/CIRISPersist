@@ -49,7 +49,7 @@ pub enum CommunityDoor {
 }
 
 /// v50.0.0 (CIRISPersist#931) — the typed outcome of
-/// [`FederationDirectory::apply_replicated_community`]. The refusals are
+/// `FederationDirectory::apply_replicated_community`. The refusals are
 /// typed, so a replication cursor records them and advances.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -95,7 +95,7 @@ pub enum ReplicatedCommunityRefusal {
 /// write itself saw it: under the serialization the write uses (memory's
 /// state lock, sqlite's one writer connection, the postgres statement's own
 /// row count, a supersede's prior-hash check under its lock). The typed
-/// outcome of [`FederationDirectory::apply_replicated_community`] is a
+/// outcome of `FederationDirectory::apply_replicated_community` is a
 /// function of this and nothing read before it: a pre-read raced a concurrent
 /// apply of the same record, and the door's idempotent no-op still reported
 /// `Inserted` / `Superseded`.

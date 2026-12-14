@@ -4218,26 +4218,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         Ok(owner)
     }
 
-    async fn attestation_upsert_local(
-        &self,
-        _input: crate::federation::types::LocalAttestationInput,
-    ) -> Result<String, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "attestation_upsert_local",
-        })
-    }
-
-    async fn attestation_insert_local(
-        &self,
-        _input: crate::federation::types::LocalAttestationInput,
-    ) -> Result<String, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "attestation_insert_local",
-        })
-    }
-
     /// v56.0.0 (CIRISPersist#1001) — the shared plan's one statement
     /// ([`render_sql`](crate::federation::attestation_query::render_sql)),
     /// on a reader.
@@ -7381,25 +7361,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
                     bytes,
                 )
             })
-    }
-
-    /// v39.0.0 — the tier crossing. Everything that decides lives in
-    /// `crossing::plan_enter_mesh` (read that module's doc); this method
-    /// executes the plan in ONE statement guarded by `tier = 'local'`, re-stamps
-    /// the plane position (v36.0.0 #668: the crossing IS this plane's admission
-    /// into the federation stream, so `admitted_at` is the cursor key), refreshes
-    /// the `attestation_subjects` projection (V106) and re-indexes the row under
-    /// its stored bytes (#507b/#646). Nothing in the signed bytes changes.
-    async fn enter_mesh(
-        &self,
-        _attestation_id: &str,
-        _ci: &crate::federation::ContextualIntegrity,
-        _custody: &crate::federation::TierPromotionCustody,
-    ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "enter_mesh",
-        })
     }
 
     async fn list_scores(

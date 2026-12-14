@@ -673,7 +673,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("cross_agent_divergence", ConnClass::Read),
     ("delete_blob_guarded", ConnClass::Write),
     ("enqueue_outbound", ConnClass::Write),
-    ("enter_mesh", ConnClass::Write),
     ("evict_fountain_content_hard_delete", ConnClass::Write),
     ("evict_fountain_content_to_tier", ConnClass::Write),
     ("evict_known_wire_hashes_before", ConnClass::Write),

@@ -13,7 +13,6 @@
 pub mod canonical;
 pub mod canonical_validation;
 pub mod ed25519;
-pub mod hybrid;
 pub mod jcs_canonicalize;
 pub mod named_key;
 pub mod sig19;
@@ -31,9 +30,8 @@ pub use canonical_validation::{
 };
 // v62.0.0 (F0-cp6e) — `verify_trace` and `PublicKeyDirectory` are removed.
 pub use ed25519::canonical_payload_value;
-// v62.0.0 (F0-cp7) — the bound-hybrid verify family is removed; only the
-// data type `hybrid::VerifyOutcome` remains, not re-exported (v63.0.0: the
-// `HybridPolicy` alias went with the capsule FFI).
+// v62.0.0 (F0-cp7) — the bound-hybrid verify family is removed (v63.0.0: the
+// `hybrid` module with it).
 
 /// Verify-layer errors.
 #[derive(Debug, thiserror::Error)]

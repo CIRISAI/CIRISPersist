@@ -122,7 +122,7 @@ pub enum AdmissionError {
 ///    family/community sets. A revoked occurrence speaks only for itself,
 ///    never for the identity it was removed from.
 /// 2. `identity_key_id → family_key_ids` via
-///    [`list_families_for_member_active`](crate::federation::FederationDirectory::list_families_for_member_active)
+///    `list_families_for_member_active`
 ///    (V059 §5.6.8.9) — **active** membership only: families this identity
 ///    has an effective revocation from are excluded.
 /// 3. `identity_key_id → community_key_ids` via

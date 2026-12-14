@@ -20,7 +20,7 @@
 //!
 //! | verb | CC | signed bytes | `cohort_scope` | who signs |
 //! |---|---|---|---|---|
-//! | [`FederationDirectory::enter_mesh`](super::FederationDirectory::enter_mesh) | 5.3.2.4.2 | **byte-identical** (JCS) | unchanged | the actor (base scrub); the node may **co-scrub** into `additional_scrubs` |
+//! | `FederationDirectory::enter_mesh` | 5.3.2.4.2 | **byte-identical** (JCS) | unchanged | the actor (base scrub); the node may **co-scrub** into `additional_scrubs` |
 //! | [`FederationDirectory::widen_audience`](super::FederationDirectory::widen_audience) | 4.4.3.3.1 / 8.1.5 | a **new** `supersedes` row | strictly wider on the new row; the prior row is untouched | the actor |
 //!
 //! A row authored at `(local, self)` therefore crosses to `(federation, self)`

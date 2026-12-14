@@ -697,7 +697,7 @@ impl RosterPartition {
 }
 
 /// v43.0.0 (`BLOB_ENCRYPTION_AT_REST.md` §11.2) — what
-/// [`Engine::put_blob_scoped`](crate::Engine::put_blob_scoped) returns,
+/// `Engine::put_blob_scoped` returns,
 /// uniform across tiers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PutBlobScopedResult {

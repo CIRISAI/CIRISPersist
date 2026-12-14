@@ -92,7 +92,7 @@ pub async fn consent_role_of(
 /// axis admission keys on), read straight off the stored
 /// `attestation_envelope`. Shared by the consent folds
 /// ([`resolve_consent_state`](super::FederationDirectory::resolve_consent_state)
-/// / [`resolve_scoped_consent`](super::FederationDirectory::resolve_scoped_consent)).
+/// / `resolve_scoped_consent`).
 pub fn envelope_dimension(a: &super::Attestation) -> Option<&str> {
     a.attestation_envelope
         .get("dimension")
@@ -135,7 +135,7 @@ pub fn restriction_rank(state: super::hard_case::ConsentState) -> u8 {
 
 /// v31.0.0 (CIRISPersist#598) — **THE consent-fold ordering key**, shared by
 /// [`resolve_consent_state`](super::FederationDirectory::resolve_consent_state)
-/// and [`resolve_scoped_consent`](super::FederationDirectory::resolve_scoped_consent)
+/// and `resolve_scoped_consent`
 /// so the two folds cannot disagree about which claim wins.
 ///
 /// # The primary component is still the ROW COLUMN, on purpose

@@ -2385,7 +2385,7 @@ pub fn check_config_sensitive_leaf_floor(row: &super::Attestation) -> Result<(),
 /// [`check_promotion_admission`].
 ///
 /// **Not** at the local write door
-/// ([`attestation_insert_local`](super::FederationDirectory::attestation_insert_local)
+/// (`attestation_insert_local`
 /// / `attestation_upsert_local`), and that is a boundary rather than an
 /// oversight. A local-tier row is producer authority: it is forced to
 /// `cohort_scope = self` by `check_local_tier_eligibility`, `put_attestation`
@@ -2890,31 +2890,6 @@ pub fn check_encryption_pubkeys(
     check("x25519_base64", &k.x25519_base64, 32)?;
     check("ml_kem_768_base64", &k.ml_kem_768_base64, 1184)?;
     Ok(())
-}
-
-/// v62.0.0 (BH-fix1; RULINGS "composite signatures only") — the earlier
-/// signed identity occurrence (transport-bound, CIRISPersist#418, or
-/// content-only, #851) is signed with the separate Ed25519 + ML-DSA-65 pair
-/// (Verify's `verify_transport_binding` / `ThresholdSignature`) over
-/// `JCS(signed_envelope)`. Its verify is DELETED: an occurrence reaching here
-/// is refused by name (`earlier_form_object`). The door
-/// (`put_identity_occurrence`) refuses the earlier form first; an occurrence
-/// is an edition-2 `identity:occurrence` statement through the door
-/// (`edition2::occurrence`).
-///
-/// # Errors
-/// Always the earlier-form signature refusal.
-pub async fn verify_signed_identity_occurrence<D>(
-    directory: &D,
-    signed: &crate::federation::types::SignedIdentityOccurrence,
-) -> Result<(), Error>
-where
-    D: super::FederationDirectory + ?Sized,
-{
-    let _ = (directory, signed);
-    Err(super::edition2::door::earlier_form_signature(
-        "identity_occurrence",
-    ))
 }
 
 /// v21.6.0 (CIRISPersist#519 item 2a-iii, CEG `namespace_supersets.json` §
@@ -3596,7 +3571,7 @@ pub(crate) fn check_row_mirror_members_closed(
 /// | `attestation_id` | **the row's IDENTITY** — same bytes ⇒ same id, so replay is structurally impossible rather than merely refused |
 /// | `attesting_key_id` | WHO made the claim |
 /// | `attestation_type` | **the VERB** (`scores` / `withdraws` / `supersedes` / `recants` / `delegates_to`) |
-/// | `subject_key_ids` | **grants revocation authority** ([`resolve_withdraws_admission_rule`] rules 2/3/4) |
+/// | `subject_key_ids` | **grants revocation authority** (`resolve_withdraws_admission_rule` rules 2/3/4) |
 /// | `attested_key_id` | who the claim is ABOUT |
 /// | `cohort_scope` | who may SEE it |
 /// | `weight` | how much it COUNTS |
@@ -3619,7 +3594,7 @@ pub(crate) fn check_row_mirror_members_closed(
 ///    *whether this is a retraction at all* — was not. Flip `withdraws` →
 ///    `scores` and the retraction becomes an ordinary claim while the thing it
 ///    retracted stays live. The reverse holds too.
-/// 2. **Authority injection.** [`resolve_withdraws_admission_rule`] returns
+/// 2. **Authority injection.** `resolve_withdraws_admission_rule` returns
 ///    rule 2 standing (v31.0.0, CIRISPersist#658 — this named
 ///    `withdraws_admission_rule_for`, which does not exist and never did, so
 ///    the reader chasing the authority claim landed nowhere. #656 fixed the
@@ -3833,7 +3808,7 @@ pub fn check_row_column_binding(row: &super::Attestation) -> Result<(), Error> {
 
 /// v31.0.0 (CIRISPersist#656) — **the re-seal door's SEAL gate**, run by every
 /// backend's
-/// [`reseal_attestation_v31`](crate::federation::FederationDirectory::reseal_attestation_v31)
+/// `reseal_attestation_v31`
 /// immediately after
 /// [`check_reseal_admission`](crate::federation::migration::check_reseal_admission)
 /// and before any mutation (verify-before-mutation, AV-9).
@@ -4264,7 +4239,7 @@ pub(crate) fn delegation_valid_until_lapsed(
 /// actually confers**, exported so consumers stop re-implementing it.
 ///
 /// `pub(crate)` until now, which left the only public authority predicate as
-/// [`reachable_under_scope`] — true the moment the issuer granted `S` by **any**
+/// `reachable_under_scope` — true the moment the issuer granted `S` by **any**
 /// edge. CIRISServer's mutation testing caught what that permits: without a
 /// per-row scope check their route **recorded a `review` delegation as the
 /// authority for a `slash` de-admission**. They mirrored this parse on their
@@ -4471,43 +4446,9 @@ impl DelegationTerm {
     }
 }
 
-/// #249 Cut B — the **public** scoped-delegation reachability primitive
-/// (CIRISPersist#249, the by-construction "#13 `reachable_under_scope`"
-/// load-bearing walk). Does `issuer_key_id` reach `target_key_id` via a
-/// `delegates_to` chain where **every edge carries `scope`** under the
-/// §11.10 `MODERATION_DUTY` walk policy: `⊆`-parent attenuation +
-/// `sub_delegation`-gated deputization past depth 1 + per-edge
-/// `withdraws`/`recants` revocation + depth cap (`max_depth`, itself
-/// clamped to [`MAX_WITHDRAWS_DELEGATION_DEPTH`]).
-///
-/// This is the general primitive every delegated-duty reader specializes:
-/// [`moderators_of`] / [`is_named_moderator`] root it at a community
-/// authority set, [`steward_bindings_of`] / [`steward_binding_chain`] read the
-/// human anchor, and `duty_holders_*` compose it per target. It is a thin
-/// `pub` wrapper over the private predicate walk
-/// [`issuer_reaches_target_via_scoped_delegation`] with a singleton target
-/// set and the `MODERATION_DUTY` policy — **no change** to the
-/// attenuation/depth/withdraws semantics. A zero-hop `issuer == target` is
-/// NOT a reach (no edge carries the scope to the self); callers wanting the
-/// reflexive case test it separately (as `is_named_moderator` does for the
-/// authority root).
-///
-pub async fn reachable_under_scope(
-    _directory: &dyn super::FederationDirectory,
-    _issuer_key_id: &str,
-    _target_key_id: &str,
-    _scope: &str,
-    _max_depth: usize,
-) -> Result<bool, Error> {
-    // v62: re-sourced on ask::* (was deleted code)
-    Err(crate::federation::Error::Unsupported {
-        method: "reachable_under_scope",
-    })
-}
-
 /// v10.0.0 (CIRISPersist#272) — the typed verdict returned by
 /// [`reachable_under_scope_with_reasons`]. Where
-/// [`reachable_under_scope`] collapses every "no" into `false`, this
+/// `reachable_under_scope` collapses every "no" into `false`, this
 /// discriminates WHY, so a consumer (CIRISEdge's
 /// `verify_self_at_login_delegation`) can route a distinct forensic
 /// audit-trail entry per refusal reason instead of hand-rolling its own
@@ -4546,7 +4487,7 @@ pub enum ReachabilityVerdict {
     /// retraction, ⊆-attenuation, deputization, and depth gates — reach
     /// the target. The target was never established as a scoped delegate.
     SignerUnreached,
-    /// A substrate read failed mid-walk. Unlike [`reachable_under_scope`]
+    /// A substrate read failed mid-walk. Unlike `reachable_under_scope`
     /// (which propagates substrate failures as `Err`), the with-reasons
     /// walk classifies them so the consumer's `match` over the verdict
     /// stays total and can emit an "unavailable" audit entry. This is the
@@ -4561,85 +4502,6 @@ pub enum ReachabilityVerdict {
     /// caller may lift by an explicit deeper `max_depth`. Distinct from
     /// [`Self::SignerUnreached`], where nothing onward exists.
     BeyondDepthCap,
-}
-
-/// v6.4.0 (CIRISPersist#146 Ask 2, CEG §3.2.3 / §8.1.11.2) — the
-/// broadened `withdraws` admission gate. Resolves WHICH of the four
-/// admission rules (if any) authorizes `issuer` to withdraw target
-/// `T`, and returns that rule number for the per-row audit metadata
-/// ([`Attestation::withdraws_admission_rule`]).
-///
-/// Pre-v6.4.0 the substrate admitted a `withdraws` from any
-/// federation-trusted key (no producer/subject check beyond the
-/// trust-threshold gate). CEG 0.6 §3.2.3 narrows + broadens that in
-/// one move: a `withdraws` against `T` is admitted iff `issuer.key_id`
-/// satisfies **any** of —
-///
-///   1. `issuer == T.attesting_key_id` (producer self-revocation; the
-///      pre-CEG-0.6 shape, unchanged).
-///   2. `issuer ∈ T.subject_key_ids` (subject self-revocation; NEW).
-///      **v6.7.0 / CEG §5.6.8.14 widening:** ALSO satisfied when `issuer`
-///      K holds an admitted `identity:canonical_binding` to a canonical
-///      hash `H ∈ T.subject_key_ids` — the binding promotes the
-///      canonical-hash subject to K's real key, so K inherits H's DIRECT
-///      revocation authority (recorded as rule 2). This is the
-///      never-rebound-canonical-subject closure: H acquires a real
-///      revoker without H ever holding a key.
-///   3. ∃ `delegates_to` chain `issuer →* H` where `H ∈
-///      T.subject_key_ids` AND `scope ⊇ {consent_revocation}` (proxy
-///      authority for canonical-hash subjects; NEW). Persist admits a
-///      `delegates_to` edge to a canonical-hash `attested_key_id` (no FK),
-///      so the BFS already reaches a canonical-hash subject directly; the
-///      §5.6.8.14 binding is the *direct*-authority complement (rule 2)
-///      for the case where the real key K, not a delegate, revokes.
-///   4. `issuer` holds a valid `delegates_to` (consent_revocation
-///      scope) → any key satisfying 1–3 (existing delegation as a new
-///      admission path).
-///
-/// # §8.1.11.2 multi-subject independent authority
-///
-/// When `len(T.subject_key_ids) > 1`, each subject is an INDEPENDENT
-/// revocation authority. The gate reflects this structurally: rule 2
-/// is satisfied by membership in the *set* (`any` over
-/// `subject_key_ids`), and rule 3 by reaching *any one* element of the
-/// subject set. There is no quorum / majority softening — a single
-/// subject's `withdraws` is admitted. The eviction semantics (any
-/// admitted subject `withdraws` evicts the Contribution from
-/// propagation) compose on the read side over the admitted rows.
-///
-/// # Rule ordering
-///
-/// Rules are checked cheapest-first (1, 2, then the delegation walks
-/// 3, 4) and the FIRST satisfied rule's number is recorded. Rule 1/2
-/// are field comparisons (no DB walk); 3/4 each cost a bounded BFS
-/// over `delegates_to` edges (depth ≤
-/// [`MAX_WITHDRAWS_DELEGATION_DEPTH`], cycle-guarded).
-///
-/// # Errors
-///
-/// - [`Error::WithdrawsNotAdmitted`] when none of the four rules hold
-///   (stable `kind()` token `federation_withdraws_not_admitted`).
-/// - [`Error::InvalidArgument`] when the `withdraws` envelope omits
-///   the required `references_attestation_id`, or names a target that
-///   does not exist (a `withdraws` against a non-existent `T` cannot
-///   be authority-checked).
-///
-/// `target_id` is the `withdraws` envelope's `references_attestation_id`
-/// (the attestation `T` being withdrawn).
-///
-/// v54.1.0 (CIRISPersist#1026) — no production path in persist calls this
-/// wrapper: every door reaches [`resolve_withdraws_admission_rule_at`] through
-/// [`check_withdraws_admission_at`], and the evidence rows cite that. It stays
-/// as public API (CIRISServer's `capacity_self_revocation_pin` test imports it).
-pub async fn resolve_withdraws_admission_rule(
-    _directory: &dyn super::FederationDirectory,
-    _issuer: &str,
-    _target: &super::Attestation,
-) -> Result<u8, Error> {
-    // v62: re-sourced on ask::* (was deleted code)
-    Err(crate::federation::Error::Unsupported {
-        method: "resolve_withdraws_admission_rule",
-    })
 }
 
 /// v60.0.0 (CIRISPersist#1036 item 5; CC 2.4.1.1, CIRISConstitution#164) —
@@ -5395,7 +5257,7 @@ pub async fn nodes_stewarded_by(
 pub const SERVE_SEAT_OWNER_UNANNOUNCED: &str = "serve_seat_owner_unannounced";
 
 /// v62.0.0 (KR-fix12; CC 3.2, CC 5.4.6, CC 3.1.3.2) — what a host reads
-/// about a node's owner binding ([`node_owner_binding`]).
+/// about a node's owner binding (`node_owner_binding`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeOwnerBinding {
     /// The node's owner ([`owner_of`]: the counted owner, the node's own
@@ -5413,33 +5275,6 @@ pub struct NodeOwnerBinding {
     /// `cohort_scope: federation` ([`serve_seat_owner_announced`])? What a
     /// serve seat needs before it serves.
     pub announced_at_federation: bool,
-}
-
-/// v62.0.0 (KR-fix12) — **who owns `node_key_id`, by which row, with which
-/// scopes, and is it announced at federation scope?** `None`: the node has no
-/// counted owner (no binding, or the owner's half is held and the node has not
-/// voiced it).
-///
-/// The two VERDICTS are the existing folds, unchanged: `owner` is
-/// [`owner_of`] and `announced_at_federation` is
-/// [`serve_seat_owner_announced`]. `row_id`, `scopes` and `cohort_scope`
-/// describe the owner's newest held binding row about the node (a
-/// `federation`-scope row preferred): what a ceremony tool reads to confirm
-/// the scopes it asked for (`infra:attest`) are the ones that landed. They
-/// are a description of a held row, not a third liveness fold: after a
-/// withdrawal and a re-binding, read the two verdicts.
-///
-/// # Errors
-/// [`owner_of`]'s (two counted owners: [`Error::AmbiguousNodeOwner`]);
-/// directory reads.
-pub async fn node_owner_binding<F: super::FederationDirectory + ?Sized>(
-    _directory: &F,
-    _node_key_id: &str,
-) -> Result<Option<NodeOwnerBinding>, Error> {
-    // v62: re-sourced on ask::* (was deleted code)
-    Err(crate::federation::Error::Unsupported {
-        method: "node_owner_binding",
-    })
 }
 
 /// v62.0.0 (KR-fix10; CC 3.1.3.2 "A node gives no acceptance", CC 3.3.6,
@@ -6090,40 +5925,6 @@ pub async fn is_canonical_effective(
     // v62.0.0 (TR-fix1; CC rc21 4.2.1) — the seat of the bundle in force:
     // a canonical changes only by a later bundle, so no tombstone subtracts.
     is_canonical(directory, key_id).await
-}
-
-/// #249 Cut B — the steward-binding **PATH** for audit: the actual delegation
-/// chain `user → … → key_id` that steward-binds `key_id`, anchor-first (the
-/// human `user`-role key at index 0, `key_id` last). Where
-/// [`steward_bindings_of`] returns just the human ENDPOINTS, this returns the
-/// resolving path so a consumer can show WHY a key is steward-bound.
-///
-/// Resolves the FIRST satisfying clause in [`is_steward_bound`]'s precedence
-/// order (so `!steward_binding_chain(k).is_empty()` ⟺ `is_steward_bound(k)`):
-///   1. `k` is itself `user`-role → `[k]` (the key IS the human anchor).
-///   2. `k` is an occurrence of a `user`-role identity → `[identity, k]`.
-///   3. a **live** `delegates_to(U → k)` with `U` `user`-role →
-///      `[U, k]`, liveness decided by [`live_delegation_granters`] and edge
-///      SHAPE by [`steward_edge_filter`] — the same call AND the same argument
-///      [`is_steward_bound`] and [`steward_bindings_of`] make, so
-///      `!steward_binding_chain(k).is_empty() ⟺ is_steward_bound(k)` holds
-///      (CIRISPersist#584, argument fixed in #811 — this function was the
-///      third site hardcoding `AnyDelegation` against a fold that had already
-///      narrowed). The §11.10 steward-binding clause (3)
-///      is a DIRECT incoming edge (same as the predicate), so the delegated
-///      path is one hop; a multi-hop human→…→k steward-binding is not part of
-///      the predicate and is not synthesized here.
-///
-/// Returns the empty vec when `k` is not steward-bound (fail-closed, mirrors
-/// the predicate).
-pub async fn steward_binding_chain(
-    _directory: &dyn super::FederationDirectory,
-    _key_id: &str,
-) -> Result<Vec<String>, Error> {
-    // v62: re-sourced on ask::* (was deleted code)
-    Err(crate::federation::Error::Unsupported {
-        method: "steward_binding_chain",
-    })
 }
 
 /// v38.2.0 (CIRISPersist#757 / CIRISServer chat wiring) — **the envelope keys

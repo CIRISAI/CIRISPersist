@@ -96,7 +96,7 @@ pub use crate::signing::{LocalSigner, LocalSignerConfig, LocalSignerError};
 // the door.
 // v62.0.0 (F0-cp7) — the bound-hybrid verify family (`verify_hybrid`,
 // `verify_hybrid_via_directory`, `HybridPolicy`, `HybridVerifyError`,
-// `VerifyOutcome`) is removed: verify ONE composite with
+// `VerifyOutcome`; v63.0.0: the `verify::hybrid` module) is removed: verify ONE composite with
 // `verify_composite_via_directory` (below).
 pub use crate::verify::{
     body_sha256, canonical_payload_value, canonicalize_envelope_for_signing,

@@ -883,7 +883,7 @@ pub fn classify(
 // ─────────────────────────────────────────────────────────────────────────
 
 /// The gate stack every backend's
-/// [`reseal_attestation_v31`](FederationDirectory::reseal_attestation_v31) runs
+/// `reseal_attestation_v31` runs
 /// before it mutates anything (verify-before-mutation, AV-9).
 ///
 /// Written once and called three times rather than transcribed per backend:

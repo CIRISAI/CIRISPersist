@@ -2775,7 +2775,7 @@ pub struct GroupSupersedeProof {
     /// The `persist_row_hash` of the version this one replaces.
     pub prior_persist_row_hash: String,
     /// The canonical membership-change envelope
-    /// ([`build_membership_change_envelope`](crate::federation::FederationDirectory::build_membership_change_envelope))
+    /// (`build_membership_change_envelope`)
     /// the prior roster co-signed.
     pub change_envelope: serde_json::Value,
     /// The prior roster's hybrid signatures over `change_envelope`'s JCS bytes.
@@ -3849,9 +3849,9 @@ impl ServePosition {
 }
 
 /// v61.1.0 (CIRISPersist#1190, #1163) — **one page of a serve-stream read**:
-/// [`super::FederationDirectory::list_attestations_since_by_prefixes`]
+/// `super::FederationDirectory::list_attestations_since_by_prefixes`
 /// (`T` = [`ServedAttestation`]) and
-/// [`super::FederationDirectory::list_owner_bindings_since`] (`T` =
+/// `super::FederationDirectory::list_owner_bindings_since` (`T` =
 /// [`OwnerBindingChange`]).
 ///
 /// The cursor is the [`ServePosition`] of
@@ -4786,7 +4786,7 @@ mod monotonic_admission_tests {
 ///
 /// # This is not a holdings type, and that is the whole point
 ///
-/// [`FederationDirectory::list_wire_hashes_since`] answers *what do I hold*
+/// `FederationDirectory::list_wire_hashes_since` answers *what do I hold*
 /// and returns bare `String` hashes, which is what the convergence
 /// computation `want = remote ∖ holdings` consumes. This type answers *what
 /// exists in the federation* and is deliberately NOT that shape: it cannot

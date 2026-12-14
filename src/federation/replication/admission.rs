@@ -1277,7 +1277,7 @@ pub enum WriteAdmissionClass {
     /// fact is ORIGIN — did this node author the row, or did it arrive over a
     /// wire — and origin is not a property of the row at all. It is known only
     /// at the CALL SITE, which is why this class is supplied by the door
-    /// ([`FederationDirectory::put_attestation_authored`]) and never inferred.
+    /// (`FederationDirectory::put_attestation_authored`) and never inferred.
     ///
     /// # What it is charged
     ///

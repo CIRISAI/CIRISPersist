@@ -149,7 +149,7 @@ pub mod paths {
     /// live — note the TARGET, `references_attestation_id`, was already
     /// signed) or append a canonical binding hash to `subject_key_ids` (which
     /// grants that key rule-2 revocation standing at
-    /// [`crate::federation::admission::resolve_withdraws_admission_rule`] — the
+    /// `crate::federation::admission::resolve_withdraws_admission_rule` — the
     /// doc here named `withdraws_admission_rule_for`, which does not exist and
     /// never did, so the reader chasing the authority claim landed nowhere
     /// (v31.0.0, CIRISPersist#656)), and
@@ -341,7 +341,7 @@ pub mod row_paths {
 /// - `tier`, `promoted_at` — this node's own placement of the row. Re-gated at
 ///   every door ([`check_local_tier_eligibility`], [`check_promotion_admission`]).
 /// - `withdraws_admission_rule` — audit metadata RE-DERIVED at admission by
-///   [`resolve_withdraws_admission_rule`]; a signed claim to a rule would be a
+///   `resolve_withdraws_admission_rule`; a signed claim to a rule would be a
 ///   producer asserting its own authority.
 /// - `persist_row_hash` — locally computed, over the row including this
 ///   envelope; binding it would be circular.
@@ -360,7 +360,6 @@ pub mod row_paths {
 ///
 /// [`check_local_tier_eligibility`]: crate::federation::admission::check_local_tier_eligibility
 /// [`check_promotion_admission`]: crate::federation::admission::check_promotion_admission
-/// [`resolve_withdraws_admission_rule`]: crate::federation::admission::resolve_withdraws_admission_rule
 /// [`check_instant_binding`]: crate::federation::admission::check_instant_binding
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -776,7 +775,7 @@ impl RowMirror {
     /// signed envelope, and promotion would stamp the relay's list into the
     /// bytes this node signs — and per #643 a canonical binding hash in
     /// `subject_key_ids` confers REVOCATION AUTHORITY
-    /// ([`crate::federation::admission::resolve_withdraws_admission_rule`] rule
+    /// (`crate::federation::admission::resolve_withdraws_admission_rule` rule
     /// 2). The seventh site of *"signed bytes, then mutate the row"*.
     ///
     /// The rule was always right; only half of it was implemented. **The party

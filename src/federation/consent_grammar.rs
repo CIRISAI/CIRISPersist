@@ -21,7 +21,7 @@
 //!
 //! This module implemented ONLY the one instance persist acted on at the
 //! #509 floor: [`GRANT_DIMENSION`]'s `payload.attestation_prefixes`, read
-//! by [`crate::Engine::promote_consented_backlog`].
+//! by `crate::Engine::promote_consented_backlog`.
 //!
 //! # v21.3.0 (CIRISPersist#510 P1) — the closed grammar itself
 //!
@@ -51,7 +51,7 @@
 //! `non_string_entries_reject_whole_grant_510` and
 //! `empty_string_prefix_rejects_whole_grant_510` below.
 //!
-//! [`Engine::promote_consented_backlog`](crate::Engine::promote_consented_backlog)
+//! `Engine::promote_consented_backlog`
 //! itself no longer calls `grant_attestation_prefixes` at all — it parses
 //! each live grant through [`parse_grant_payload`] directly (fail-closed:
 //! unparseable ⇒ covers nothing) so it gets the full policy (audience,
@@ -73,7 +73,7 @@ pub const GRANT_DIMENSION: &str = consent_peer_set::DIMENSION;
 /// Closed two-variant enum — an unrecognized wire string fails to
 /// deserialize (serde's enum-variant matching is closed by
 /// construction). Default `Egress` — the only direction
-/// [`Engine::promote_consented_backlog`](crate::Engine::promote_consented_backlog)
+/// `Engine::promote_consented_backlog`
 /// currently acts on (this node shipping ITS OWN local backlog out);
 /// `Ingress` is grammar-legal (round-trips, appears in the manifest) but
 /// actioned by no sweep yet — a deliberate P1 scope line, not an
@@ -158,7 +158,7 @@ pub enum RestrictionOp {
     },
     /// The recipient must hold `capability` to receive the flow.
     /// Recorded in the grammar/manifest; enforced at the SERVE layer
-    /// (P3), not at promotion time — [`Engine::promote_consented_backlog`](crate::Engine::promote_consented_backlog)
+    /// (P3), not at promotion time — `Engine::promote_consented_backlog`
     /// applies no transform for this op.
     #[serde(rename = "recipient_capability")]
     RecipientCapability {
@@ -288,7 +288,7 @@ pub struct ConsentTransferPolicy {
     pub purpose: Option<String>,
     /// The grant's own expiry as declared IN THE PAYLOAD (distinct from
     /// the row's `expires_at` column, which
-    /// [`Engine::promote_consented_backlog`](crate::Engine::promote_consented_backlog)
+    /// `Engine::promote_consented_backlog`
     /// also checks). `None` = no payload-declared expiry.
     #[serde(default)]
     pub valid_until: Option<chrono::DateTime<chrono::Utc>>,

@@ -1444,7 +1444,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("verify_federation_tier_ingest", Class::Gate),
     ("verify_for_admission", Class::Gate),
     ("verify_revocation_admission", Class::Gate),
-    ("verify_signed_identity_occurrence", Class::Gate),
     ("verify_signed_touch_claim", Class::Gate),
     ("verify_stream_sth_signature", Class::Gate),
     ("verify_stream_sth_witnesses", Class::Gate),
@@ -2003,11 +2002,6 @@ mod tests {
             "purge_put_execution_planned",
         ),
         (
-            "FederationDirectory",
-            "revoke_trust",
-            "revoke_trust_planned",
-        ),
-        (
             "DirectoryStore",
             "store_planned_peer_record",
             "peer_record_held_verdict",
@@ -2038,16 +2032,6 @@ mod tests {
             "FederationDirectory",
             "resolve_scores",
             "resolve_scores_planned",
-        ),
-        (
-            "FederationDirectory",
-            "list_attestations_since_by_prefixes",
-            "list_attestations_since_by_prefixes_planned",
-        ),
-        (
-            "FederationDirectory",
-            "list_owner_bindings_since",
-            "list_owner_bindings_since_planned",
         ),
         (
             "FederationDirectory",
@@ -2091,7 +2075,6 @@ mod tests {
             "set_consent_role",
             "set_consent_role_planned",
         ),
-        ("FederationDirectory", "grant_trust", "grant_trust_planned"),
         // The consent reads: one fold each over a typed read.
         (
             "FederationDirectory",
@@ -2163,16 +2146,6 @@ mod tests {
             "FederationDirectory",
             "put_attestation_with_origin",
             "put_attestation_planned",
-        ),
-        (
-            "FederationDirectory",
-            "attestation_upsert_local",
-            "write_local_attestation_planned",
-        ),
-        (
-            "FederationDirectory",
-            "attestation_insert_local",
-            "write_local_attestation_planned",
         ),
         // The executor's re-ask inside its write step.
         ("AttestationStore", "store_planned_reseal", "sealed_over"),

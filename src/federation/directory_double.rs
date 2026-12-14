@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 193 delegations, generated. Every one: fault first, then delegate.
+// 185 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -202,29 +202,11 @@ impl FederationDirectory for FaultInjectingDirectory {
     fn as_dyn_directory(&self) -> &dyn FederationDirectory {
         self
     }
-    async fn attestation_insert_local(
-        &self,
-        input: crate::federation::types::LocalAttestationInput,
-    ) -> Result<String, Error> {
-        if let Some(e) = self.faulted("attestation_insert_local") {
-            return Err(e);
-        }
-        self.inner.attestation_insert_local(input).await
-    }
     async fn attestation_type_census(&self) -> Result<Vec<row_type::AttestationTypeCount>, Error> {
         if let Some(e) = self.faulted("attestation_type_census") {
             return Err(e);
         }
         self.inner.attestation_type_census().await
-    }
-    async fn attestation_upsert_local(
-        &self,
-        input: crate::federation::types::LocalAttestationInput,
-    ) -> Result<String, Error> {
-        if let Some(e) = self.faulted("attestation_upsert_local") {
-            return Err(e);
-        }
-        self.inner.attestation_upsert_local(input).await
     }
     async fn attestations_binding_content(
         &self,
@@ -591,17 +573,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.edition2_voices(row_id).await
     }
-    async fn enter_mesh(
-        &self,
-        attestation_id: &str,
-        ci: &crossing::ContextualIntegrity,
-        custody: &crossing::TierPromotionCustody,
-    ) -> Result<crossing::MeshCrossingOutcome, Error> {
-        if let Some(e) = self.faulted("enter_mesh") {
-            return Err(e);
-        }
-        self.inner.enter_mesh(attestation_id, ci, custody).await
-    }
     async fn evict_fountain_content_hard_delete(
         &self,
         content_id: &str,
@@ -750,12 +721,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.get_goal(goal_id).await
     }
-    async fn grant_trust(&self, grant: SignedTrustGrant) -> Result<(), Error> {
-        if let Some(e) = self.faulted("grant_trust") {
-            return Err(e);
-        }
-        self.inner.grant_trust(grant).await
-    }
     async fn key_grant_held_owner(
         &self,
         axis: &key_grant::KeyGrantAxis,
@@ -846,19 +811,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.list_attestations_since(since, limit).await
-    }
-    async fn list_attestations_since_by_prefixes(
-        &self,
-        since: Option<types::ServePosition>,
-        family_prefixes: &[String],
-        limit: i64,
-    ) -> Result<types::ServePage<types::ServedAttestation>, Error> {
-        if let Some(e) = self.faulted("list_attestations_since_by_prefixes") {
-            return Err(e);
-        }
-        self.inner
-            .list_attestations_since_by_prefixes(since, family_prefixes, limit)
-            .await
     }
     async fn list_communities_for_member(
         &self,
@@ -1190,16 +1142,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .list_open_self_roster_proposals(identity_key_id)
             .await
-    }
-    async fn list_owner_bindings_since(
-        &self,
-        since: Option<types::ServePosition>,
-        limit: i64,
-    ) -> Result<types::ServePage<types::OwnerBindingChange>, Error> {
-        if let Some(e) = self.faulted("list_owner_bindings_since") {
-            return Err(e);
-        }
-        self.inner.list_owner_bindings_since(since, limit).await
     }
     async fn list_purge_executions_since(
         &self,
@@ -1766,15 +1708,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .put_identity_occurrence_edition2(bind, door)
             .await
     }
-    async fn put_identity_occurrence_local(
-        &self,
-        occurrence: types::IdentityOccurrence,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("put_identity_occurrence_local") {
-            return Err(e);
-        }
-        self.inner.put_identity_occurrence_local(occurrence).await
-    }
     async fn put_identity_occurrence_revocation_edition2(
         &self,
         revocation: types::IdentityOccurrenceRevocation,
@@ -1954,12 +1887,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .revocations_for_subject(revoked_key_sha256_ed25519_raw)
             .await
-    }
-    async fn revoke_trust(&self, revocation: SignedTrustRevocation) -> Result<(), Error> {
-        if let Some(e) = self.faulted("revoke_trust") {
-            return Err(e);
-        }
-        self.inner.revoke_trust(revocation).await
     }
     async fn rewrap_own_epochs_for_device(&self, owner: &str, device: &str) -> Result<(), Error> {
         if let Some(e) = self.faulted("rewrap_own_epochs_for_device") {

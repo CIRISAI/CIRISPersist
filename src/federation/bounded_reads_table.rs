@@ -65,7 +65,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Schema("every holder's claims under one exact dimension about ONE blob: one fold row per holder"),
     ),
     ("list_attestations_since", Bound::Paged),
-    ("list_attestations_since_by_prefixes", Bound::Paged),
     (
         "list_canonical_withdrawals",
         Bound::Schema("one tombstone per withdrawn canonical-role key; the canonical roster is a constitutional set"),
@@ -73,10 +72,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     (
         "list_communities_for_member",
         Bound::Schema("the communities one member belongs to"),
-    ),
-    (
-        "list_communities_for_member_active",
-        Bound::Schema("the communities one member is active in now"),
     ),
     (
         "list_community_membership_revocations_for",
@@ -122,10 +117,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     (
         "list_families_for_member",
         Bound::Schema("the families one member belongs to"),
-    ),
-    (
-        "list_families_for_member_active",
-        Bound::Schema("the families one member is active in now"),
     ),
     (
         "list_family_membership_revocations_for",
@@ -243,7 +234,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     ),
     // v61.1.0 (CIRISPersist#1163) — the owner-binding feed: a page of
     // candidate rows, one fold per node they touch.
-    ("list_owner_bindings_since", Bound::Paged),
     ("list_purge_executions_since", Bound::Paged),
     ("list_scores", Bound::Paged),
     ("list_signed_communities_since", Bound::Paged),

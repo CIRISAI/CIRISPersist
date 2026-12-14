@@ -562,11 +562,6 @@ mod wait_status_tests {
                 authority_id: s("a"),
                 signers: 0,
             },
-            Error::Relayed {
-                kind: "federation_withdraws_target_unheld",
-                wait: true,
-                message: s("relayed"),
-            },
         ];
         for e in &waits {
             assert!(e.is_wait(), "I3606: the table holds waits only");
@@ -597,14 +592,7 @@ mod wait_status_tests {
             "I3606"
         );
 
-        for terminal in [
-            Error::InvalidArgument(s("bad")),
-            Error::Relayed {
-                kind: "federation_malformed_row",
-                wait: false,
-                message: s("relayed"),
-            },
-        ] {
+        for terminal in [Error::InvalidArgument(s("bad"))] {
             let (st, body) = answer(&terminal).await;
             assert_eq!(
                 st,

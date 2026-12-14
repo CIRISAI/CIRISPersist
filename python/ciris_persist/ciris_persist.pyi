@@ -371,51 +371,6 @@ class Engine:
         ``amendment_digest_mismatch``.
         """
 
-    def apply_replicated_attestation(self, signed_attestation_json: str) -> str:
-        """(derived) deontic — v36.0.0 (CIRISPersist#624) — typed, pre-write replicated Attestation-plane apply. FFI mirror of [Engine::apply_replicated_attestation](crate::engin..."""
-
-    def apply_replicated_key_record(
-        self,
-        signed_key_record_json: str,
-    ) -> str:
-        """v13.0.0 (CIRISPersist#371) — **upgrade-aware replicated
-        Key-plane apply**. FFI mirror of the Rust
-        `Engine.apply_replicated_key_record` — the apply the replication
-        bridge routes `apply_key` to instead of raw `put_public_key`
-        (which keeps its insert-only semantics for direct registration).
-
-        `signed_key_record_json` is the replicated `SignedKeyRecord`.
-
-        Returns:
-            ``"inserted"`` — new key_id, stored with every put_public_key
-            admission gate intact; ``"upgraded"`` — the existing
-            self-signed row adopted the anchor-scrubbed record (same
-            hybrid pubkeys, scrub Strict-verified against the
-            directory-resolved scrubber, and the v12.6.0
-            ``owner_of(key_id)`` gate resolved exactly one live owner);
-            ``"unchanged"`` — byte-identical re-apply; ``"refused"`` —
-            pubkey swap / anchored-to-self downgrade / re-scrub /
-            conflicting version / unverifiable scrub / unowned or
-            ambiguous owner (fail-closed; the existing row is untouched).
-            Refusals are outcomes, not exceptions, so an apply loop stays
-            total over unsolicited records.
-
-            v54.1.0: a refusal reading ``attester_key_unknown`` is the
-            RETRYABLE ordering gap (the scrubber's Key row has not landed
-            on this node; re-offer after the key plane, CIRISPersist#1042);
-            ``unverifiable_signature`` is terminal. Before v54.1.0 the
-            insert arm raised both as a bare ValueError.
-            ``"invalid_replaced"`` — the stored record failed
-            verification and this one (same pubkeys, same claim, signed by
-            the key itself or the stored scrubber) replaced it
-            (CIRISPersist#1044).
-
-        Raises:
-            ValueError: SignedKeyRecord JSON decode failure or a
-                malformed record no policy can classify.
-            RuntimeError: backend / IO error.
-        """
-
     def apply_replicated_statement(self, statement: bytes, offered_row_id: str) -> str:
         """v62.0.0 — the replicated edition-2 statement door: one ``COSE_Sign1``
         statement as a peer delivered it, under the 64-hex id the peer offered
@@ -502,38 +457,6 @@ class Engine:
     def consent_peers_by_principals(self, key_id: str) -> str:
         """(derived) deontic — v44.6.0 (#857 §4) — list_consent_peers keyed by ANY key that stands for the machine (the union over its human principals and itself). JSON array of..."""
 
-    def deregister_federation_key(
-        self,
-        signed_revocation_json: str,
-    ) -> None:
-        """v8.8.0 (CIRISPersist#234, CEG 1.0-RC28/RC29 §5.6.8.15) — the
-        symmetric **deregister** path: the revocation teeth a withdrawn
-        `consent:replication` relies on. FFI mirror of the Rust
-        `Engine.deregister_federation_key`; a thin alias over the
-        existing `put_revocation` store path (same `SignedRevocation`
-        JSON shape, same trust / region / anti-rollback gates). A
-        consumer then ceases admitting the deregistered peer's rows on
-        read (`revocations_for` + the key's `valid_until`).
-        """
-
-    def emit_attestation_self(self, input_json: str) -> str:
-        """(derived) deontic — v9.4.0 (CIRISPersist#253) — node-self emit over the engine's OWN composed signer (the common case: a node emitting a federation-tier row about itse..."""
-
-    def enter_mesh(self, attestation_id: str, contextual_integrity: str) -> dict[str, Any]:
-        """(derived) deontic — v39.0.0 — enter the mesh: flip a local-tier row to the federation tier over the SAME bytes (CC 5.3.2.4.2). Replaces attestation_promote, which re-s..."""
-
-    def evict_actor_json(self, attesting_key_id: str, now_iso: str) -> str:
-        """(derived) deontic — v3.5.0 (CIRISPersist#125) — Federation blob storage: per-actor eviction. Deletes every federation_blobs row this Engine holds that attesting_key_id..."""
-
-    def execute_self_roster_due(self) -> int:
-        """(derived) deontic — v59.0.0 (CIRISPersist#1099, CC 3.3.6.3) — execute every open self-roster proposal that lands now; returns how many landed. Run it on a schedule: a..."""
-
-    def federation_grant_trust(self, signed_grant_json: str) -> None:
-        """(derived) deontic — Federation directory: grant trust to a key."""
-
-    def federation_revoke_trust(self, revocation_json: str) -> None:
-        """(derived) deontic — Federation directory: revoke trust for a key. Idempotent — revoking an already-expired or absent grant is a no-op."""
-
     def has_accord_conferred_role(self, key_id: str, role: str) -> bool:
         """(derived) deontic — v17.0.0 (CIRISPersist#440, CC 3.4.9) — does key_id hold role effectively? True iff the stored federation_keys row claims role on either role surfac..."""
 
@@ -542,55 +465,6 @@ class Engine:
 
     def purge_rows_json(self, selection_json: str, notice_json: str) -> str:
         """(derived) deontic — v54.1.0 (CIRISPersist#1046, CIRISConstitution#165) — execute a steward purge. notice_json is {"envelope": {…takedown_notice…}, "cosignatures": [Thr..."""
-
-    def put_attestation(self, signed_attestation_json: str) -> None:
-        """Admit a ``SignedAttestation`` into ``federation_attestations``.
-
-        Persist verifies the scrub-signature against the caller-named
-        ``scrub_key_id``'s pubkey in ``federation_keys`` BEFORE writing.
-        Reserved-prefix admission rules (v3.0.0 #102, CEG §7.0) and
-        the v3.4.0 #123 trust gate both fire ahead of the DB write.
-
-        Signed-attestation JSON shape::
-
-            {
-                "record": {
-                    "attestation_id": str,           # UUID
-                    "attesting_key_id": str,
-                    "attestation_type": str,         # one of the five, e.g. "scores"
-                    "attestation_envelope": <opaque JSON>,
-                    "references_attestation_id": str | None,
-                    "references_attestation_type": str | None,
-                    "asserted_at": str,               # RFC 3339
-                    ...
-                },
-                "original_content_hash_hex": str,    # sha256 of canonical envelope
-                "scrub_signature_classical": str,    # base64 Ed25519
-                "scrub_signature_pqc": str | None,
-                "scrub_key_id": str,
-                "scrub_timestamp": str
-            }
-
-        Idempotent on ``(references_attestation_id, attestation_type,
-        attesting_key_id)`` triple — duplicate replay is silent ``Ok``
-        (CEG §6.1 dedup + precedence). Replay with different content
-        raises ``federation_conflict``.
-
-        Raises:
-            ValueError: ``federation_signature_invalid`` /
-                ``federation_attester_key_unknown`` (v54.1.0, #1042: the
-                attester's Key row has not landed here yet — RETRYABLE) /
-                ``federation_conflict`` / ``federation_reserved_prefix_emitter_mismatch``
-                / ``federation_trust_below_threshold`` (#123) /
-                ``federation_invalid_argument``.
-            RuntimeError: backend / IO error.
-        """
-
-    def put_blob_scoped(self, cohort_scope: str, plaintext_b64: str, community_key_id: str | None = None, media_type: str | None = None, aad_b64: str | None = None) -> str:
-        """(derived) deontic — v43.0.0 (BLOB_ENCRYPTION_AT_REST.md §11.2) — THE write door."""
-
-    def put_community_json(self, payload_json: str) -> None:
-        """(derived) deontic — v10.4.0 (CIRISPersist#290) — admit a Community row, symmetric to [Self::put_family_json]. The put_community backend trait method has always existed..."""
 
     def put_edition2_statement(self, statement: bytes, offered_row_id: str | None = None) -> str:
         """v62.0.0 (CC 2.6.1, 2.6.1.12) — the edition-2 statement door, local
@@ -609,9 +483,6 @@ class Engine:
                 refusal exactly as ``put_attestation`` raises it; a malformed
                 ``offered_row_id``.
         """
-
-    def put_family_json(self, payload_json: str) -> None:
-        """(derived) deontic — v3.12.0 (CIRISPersist#153 Ask 2, CEG 0.7 §5.6.8.9) — admit a family row."""
 
     def put_genesis_bundle(
         self,
@@ -641,18 +512,6 @@ class Engine:
                 statement that is not hex.
         """
 
-    def put_identity_occurrence_json(self, payload_json: str) -> None:
-        """(derived) deontic — v3.12.0 (CIRISPersist#153 Ask 1, CEG 0.7 §5.6.8.8) — admit an identity_occurrence binding (this occurrence_key_id IS also identity_key_id)."""
-
-    def put_public_key(self, signed_key_record_json: str) -> None:
-        """(derived) deontic — Federation directory: register a public key."""
-
-    def put_revocation(self, signed_revocation_json: str) -> None:
-        """(derived) deontic — Federation directory: write a revocation."""
-
-    def reachable_under_scope(self, issuer_key_id: str, target_key_id: str, scope: str, max_depth: int) -> bool:
-        """(derived) deontic — #249 Cut B — the general scoped-delegation reachability primitive: does issuer_key_id reach target_key_id via a delegates_to chain where every edge..."""
-
     def reachable_under_scope_with_reasons(
         self, issuer_key_id: str, target_key_id: str, scope: str, max_depth: int
     ) -> str:
@@ -680,47 +539,6 @@ class Engine:
         "transit_xwing_pubkey_base64": str, "head": hex}``: the re-bind row,
         the X-Wing key it makes live (1216 bytes, standard base64), and the
         bundle it is counted over.
-        """
-
-    def register_federation_key(
-        self,
-        signed_key_record_json: str,
-    ) -> None:
-        """RETIRED on 62 (v62.0.5): raises `RuntimeError`
-        (`Unsupported`, `register_federation_key`) and writes nothing, as
-        does the Rust `Engine.register_federation_key`. A key registers as
-        its edition-2 `key:record` statement: `register_self_federation_key`
-        for this engine's own key, `put_edition2_statement` for a statement.
-
-        The earlier door (v8.8.0, CIRISPersist#234, CEG 1.0-RC28/RC29
-        §5.6.8.15) — the
-        **canonical federation-key registration admission gate**. FFI
-        mirror of the Rust `Engine.register_federation_key`.
-
-        `signed_key_record_json` is the same `SignedKeyRecord` JSON shape
-        `put_public_key` takes. Unlike `put_public_key`, this runs the
-        §5.6.8.15 gate FIRST: hybrid-verify (Ed25519 + ML-DSA-65,
-        Strict) the scrub signature over
-        `ceg_produce_canonicalize(registration_envelope)` against
-        `scrub_key_id`'s pubkeys, then `put_public_key` (which keeps its
-        accord_holder + algorithm gates). ANY verification failure ⇒ the
-        row is NOT stored (fail-secure). Because the gate is Strict, a
-        hybrid-pending (Ed25519-only) record is rejected — use
-        `put_public_key` for the soft-PQC write window.
-
-        NOTE (v8.8.0 breaking rename): in v1.5.3–v8.7.x this name was the
-        self-registration convenience helper (build + sign THIS engine's
-        own key); that helper is now `register_self_federation_key`. This
-        name now belongs to the canonical admission gate so it is
-        symmetric with the Rust API.
-
-        Raises:
-            ValueError: SignedKeyRecord JSON decode failure, or a
-                federation verification/admission error (bad/missing
-                signature, hash mismatch, non-hybrid; an unknown signer is
-                ``federation_attester_key_unknown`` from v54.1.0, #1042 —
-                retryable once its Key row lands).
-            RuntimeError: backend / IO error.
         """
 
     def register_public_key(
@@ -774,9 +592,6 @@ class Engine:
         **Clock-dependent**: a marker whose ``effective_at`` has not arrived
         does not count yet. Read-only -- this never records a marker.
         """
-
-    def resolve_scoped_consent_by_principals(self, target_key_id: str, subject_key_id: str, scope: str, qualifier: str | None = None, now_iso: str | None = None) -> str:
-        """(derived) deontic — v44.6.0 (#857 §4) — resolve_scoped_consent keyed by ANY key that stands for the subject; the per-principal fold combined as a reverse quorum on the..."""
 
     def secrets_decapsulate(self, action_type: str, action_params_json: str, ctx_json: str) -> str:
         """(derived) deontic — Walk action_params_json, replacing every {SECRET:<uuid>:<description>} placeholder with the decrypted plaintext (when the action_type is in the sec... [build-conditional: #[cfg(feature = "secrets")]]"""
@@ -888,23 +703,6 @@ class Engine:
     def set_active_halt(self, family_key_id: str, active_halt_id: str) -> None:
         """(derived) deontic — #302 (H2) — set the active CONSTITUTIONAL halt for a family."""
 
-    def verify_skill_import_manifest_b64(
-        self,
-        manifest_bytes_b64: str,
-        steward_ed25519_pub_b64: str,
-        steward_ml_dsa_65_pub_b64: str,
-    ) -> str:
-        """v3.8.0; v62.0.0 — **REFUSES every manifest.** A ``SkillImportManifest``
-        is the earlier bound-pair form (a separate Ed25519 + ML-DSA-65 signature),
-        which v62 does not verify. Edition 2 carries a skill import as a
-        ``provenance:skill_import:{source}`` row: one composite statement through
-        the statement door.
-
-        Raises:
-            RuntimeError: always, ``skill_import verify failed: skill_import:
-                earlier_form_object: ...``.
-        """
-
     def wa_cert_set_active(self, wa_id: str, active: bool) -> bool:
         """v1.5.19 — Activity toggle. Sets ``active`` to the
         supplied value. Returns ``True`` if the row exists
@@ -937,9 +735,6 @@ class Engine:
         ``parent_wa_id`` referencing a missing parent raises
         ``Conflict``.
         """
-
-    def widen_audience(self, prior_attestation_id: str, contextual_integrity: str, strip: list[str]) -> dict[str, Any]:
-        """(derived) deontic — v39.0.0 — widen the audience of a row in the mesh by a supersedes this node signs as the row's author (CC 4.4.3.3.1 / 8.1.5). The prior row is unto..."""
 
     def would_hold_json(self, payload_json: str) -> str:
         """(derived) deontic — #846 (BLOB_REPLICATION.md §6.3) — the WILL decision as a door, asked before a fetch: would this node hold content with this provenance, now? Writes..."""
@@ -1042,9 +837,6 @@ class Engine:
         ``stream`` namespaces independent counters under one
         identity (e.g. one stream per signed output kind).
         """
-
-    def put_delivery_receipt(self, receipt_json: str) -> None:
-        """(derived) testimonial — v4.1 (CIRISPersist#142, Cut C4, CEG §10.5.4) — store a subscriber delivery receipt (receipt_json is a serialized DeliveryReceipt). Runs the JOIN-ag..."""
 
     def rebuild_signed_wire_index(self) -> int:
         """(derived) testimonial — v21.1.0 (CIRISPersist#507b) — full rebuild/backfill of the signed_wire_index: scans every covered kind's current rows and upserts (kind, content_ha..."""
@@ -1206,88 +998,6 @@ class Engine:
     def list_signed_location_proofs_since(self, since_rfc3339: str | None, since_id: str | None, limit: int) -> str:
         """(derived) epistemic — v21.0.0 (CIRISPersist#504 FLOOR) — bulk-list the full SignedLocationProof wrappers since a cursor, as a JSON array (signed rows only, a pair cursor..."""
 
-    def node_state_json(self, self_key_id: str | None = None, root_key_id: str | None = None, now: str | None = None, sla_seconds: int | None = None) -> str:
-        """CIRISServer#356 — **how is this node?**, in one call.
-
-        Folds the node-scoped state signals into one payload, so a dashboard
-        refresh is one round-trip instead of ten and the composition lives in
-        persist rather than being reimplemented per consumer::
-
-            {as_of, self_key_id?, band, unknown[], clock_dependent[], targeted[],
-             trust_root:    {band, standing, root_ref?, roots_considered,
-                             verdict?, last_drill_at?, drill_freshness?,
-                             drill_band},
-             key_statements:{band, standing?, statement_at, covered_by[],
-                             considered},
-             quarantine:    {band, state?, marker_id?, decided_by?, grounds?},
-             consent_sla:   {band, overdue?, sla_seconds,
-                             sample_attestation_ids[], read_only},
-             peer_quota:    {band, observation?, note}}
-
-        **A gauge, not a gate.** Nothing in this payload may be gated on. Every
-        band renders an authority that lives elsewhere, and the authority is
-        what a decision must consult: :meth:`trust_root_verdict_json` decides
-        whether a root serves, :meth:`resolve_quarantine_json`'s
-        ``state == "withheld"`` decides whether a key is served. This is a
-        summary taken at an instant, and summaries lose information on purpose.
-
-        **Bands, never floats -- and a band never replaces a token.** ``band``
-        is ``"green"`` / ``"yellow"`` / ``"red"`` / ``"unknown"``, mirroring the
-        three names ``drill_freshness`` already shipped. Every signal carries
-        its band **and** its underlying typed token, because the band is lossy
-        and the token is not. Where two states share a band their tokens still
-        differ.
-
-        That is the *distinguish the zeroes* rule applied here: the four ways
-        of having no valid trust root are four tokens (``"no_self_key"`` /
-        ``"no_trust_edges"`` / ``"no_valid_root"`` / ``"unreadable"``) on two
-        different bands; ``"not_quarantined"`` and ``"released"`` are two
-        tokens on two bands; ``overdue: 0`` and ``overdue: None`` are two facts
-        on two bands.
-
-        **A red headline does not mean an invalid root.** The drill band is
-        folded in, because "last drill performed 200 days ago" is precisely
-        what an operator surface should show -- but it stays a *signal*, and
-        ``trust_root.verdict["valid"]`` does not consult it. A node can read
-        ``band: "red"`` here and serve perfectly.
-
-        **``"unknown"`` is not ``"green"``, and it is never absent.** Any signal
-        this node cannot currently compute renders ``"unknown"``. Most failure
-        modes here are silent ones -- a host that never called
-        :meth:`set_self_key_id`, a backend that does not implement a read, a
-        counter never exercised -- and every one of them produces *no bad
-        news*. ``unknown`` ranks between yellow and red in the top-level
-        roll-up, and because a roll-up could otherwise let an unknown hide
-        behind a red, **``unknown[]`` names every unknown signal
-        individually**. Read that list; do not infer it from the headline.
-
-        **Which signals move with the clock alone**: ``clock_dependent[]``
-        names them, and they are not few. Drill freshness crosses its bands at
-        90 and 180 days, a consent SLA goes overdue, a future-dated revocation
-        or quarantine marker takes effect -- all with no state change and no
-        new row. A consumer diffing two reads will see transitions nothing
-        caused. ``as_of`` is the instant every band was evaluated against; pass
-        ``now`` to pin it.
-
-        **What is deliberately not here**: four signals are answers about a
-        *target* -- a peer, an object, an objection -- not facts about a node.
-        Inventing a target would produce an answer indistinguishable from a
-        real one. ``targeted[]`` names each with the binding that answers it,
-        so the omission is legible rather than silent.
-
-        **This writes nothing**, including the consent-SLA leg, which uses the
-        read-only overdue query. Poll it freely.
-
-        **The return is a truthy string on every arm.** A node whose every
-        signal reads ``"red"`` still returns a non-empty ``str``.
-        ``json.loads`` it and read ``["band"]`` and ``["unknown"]``.
-
-        ``self_key_id`` defaults to the id declared via
-        :meth:`set_self_key_id`. ``root_key_id`` pins the trust-root walk to
-        one root instead of enumerating this node's own ``trust:accepts``
-        edges. ``now`` is RFC 3339.
-        """
-
     def secrets_test_encryption(self) -> bool:
         """(derived) epistemic — v0.6.1 — Encrypt-decrypt round-trip health check. [build-conditional: #[cfg(feature = "secrets")]]"""
 
@@ -1299,9 +1009,6 @@ class Engine:
         `ValueError` leading with its token (`verify_component_signature` for a
         lone half). The producer is `sign_composite(domain, message)`."""
 
-    def verify_trace(self, complete_trace_json: str) -> dict[str, Any]:
-        """(derived) epistemic — v0.4.0 — Verify a CompleteTrace envelope end-to-end, WITHOUT storing it (dry-run validation, pre-storage check, audit replay)."""
-
     def voice_status(self, row_id: str) -> str:
         """(derived) epistemic — v62.0.0 (v62 P8-fix5; CC 2.6.1.9, CC 2.7.3) — the state of a row a second signer's voice concerns as JSON: {"status": "seated"|"waiting", "row_id",..."""
 
@@ -1310,12 +1017,6 @@ class Engine:
     # EMPIRICAL  (descriptive)
     # Varying one of these makes a checkable, re-derivable world-fact wrong.
     # ==============================================================
-
-    def attestation_insert_local(self, input_json: str) -> str:
-        """(derived) empirical — v4.4.0 (CIRISPersist#171) — insert (append) a local-tier attestation for a multi-valued dimension (memory / per-thought verdicts). Same shape as [a..."""
-
-    def attestation_upsert_local(self, input_json: str) -> str:
-        """(derived) empirical — v4.4.0 (CIRISPersist#171, CEG §10.1.3) — upsert a local-tier self-attestation (input_json = a LocalAttestationInput). Replace-on-(occurrence, dimen..."""
 
     def cache_stats(self) -> dict[str, Any]:
         """(derived) empirical — v53.1.8 (CIRISPersist#1014) — [crate::Engine::cache_stats] as a dict keyed by cache (repository_statistics, scoring_factors), each {hits, misses, e..."""
@@ -1573,32 +1274,17 @@ class Engine:
     def list_attestations_for(self, target_key_id: str, cursor_json: str | None = None, limit: int = 100, caller_occurrence_key_id: str | None = None) -> str:
         """(derived) empirical — #135 + part of #150 — list every attestation whose subject is target_key_id (attested_key_id = target_key_id), newest-first, cursor-paged. Scope is..."""
 
-    def list_attestations_since(self, since_rfc3339: str | None, since_id: str | None, limit: int) -> str:
-        """(derived) empirical — v21.1.0 (CIRISPersist#507c) — bulk-list Attestation rows since a cursor, as a JSON array, federation tier only (the E5 invariant — a local-tier row..."""
-
-    def list_attestations_since_by_prefixes(self, since_rfc3339: str | None, since_id: str | None, family_prefixes: list[str], limit: int) -> str:
-        """(derived) empirical — v61.1.0 (CIRISPersist#1190) — list_attestations_since narrowed by family: the federation-tier rows whose family (row_type::claim_token: a scores ro..."""
-
     def list_canonical_servers(self) -> str:
         """(derived) empirical — v13.0.0 (CIRISPersist#372, CC 3.4.7.1) — enumerate the canonical / founding bootstrap servers as a JSON array of KeyRecords (federation_keys rows w..."""
 
     def list_canonical_withdrawals(self) -> str:
         """(derived) empirical — v13.1.0 (CIRISPersist#377) — the canonical-role withdrawal tombstones (V095) as a JSON array of CanonicalWithdrawals (stable-sorted by key_id) — th..."""
 
-    def list_communities_for_member_active_json(self, member_identity_key_id: str) -> str:
-        """(derived) empirical — #249 Cut A — communities member_identity_key_id is currently an active member of (roster − effective revocations). Returns JSON array of Community..."""
-
     def list_consent_peers(self, node_key_id: str) -> str:
         """(derived) empirical — v21.0.0 (CIRISPersist#502 E7) — federation directory: the revocation-folded consent_peer_set read. node_key_id's live consent:replication:v1 peers,..."""
 
-    def list_families_for_member_active_json(self, member_identity_key_id: str) -> str:
-        """(derived) empirical — #249 Cut A — families member_identity_key_id is currently an active member of (roster − effective revocations). Returns JSON array of Family object..."""
-
     def list_held_fountain_content(self, publisher_key_id: str) -> str:
         """(derived) empirical — v8.0.0 (CIRISPersist#227) — typed degraded read of a fountain content unit, JSON-over-FFI. Returns a JSON string:"""
-
-    def list_owner_bindings_since(self, since_rfc3339: str | None, since_id: str | None, limit: int) -> str:
-        """(derived) empirical — v61.1.0 (CIRISPersist#1163, CC 5.4.6) — the announced-roster change feed: after the serve position (since_rfc3339, since_id), one item per node who..."""
 
     def list_revocations(self, filter_json: str, cursor_json: str | None, limit: int, caller_occurrence_key_id: str | None) -> str:
         """(derived) empirical — Bulk-list federation_revocations. Returns JSON-encoded RevocationListPage."""
@@ -1640,12 +1326,6 @@ class Engine:
         Agent caches in memory on startup; this method runs once at
         boot. Order unspecified (caller indexes by token_hash).
         """
-
-    def steward_binding_chain_json(self, key_id: str) -> str:
-        """(derived) empirical — #249 Cut B — the steward-binding PATH (user → … → key_id, anchor-first) for audit — the chain, not just the endpoints. Returns a JSON array of key_..."""
-
-    def steward_bindings_of_json(self, key_id: str) -> str:
-        """(derived) empirical — #249 Cut B — the user-role key(s) that steward-bind key_id (who key_id is steward-bound TO). Returns a JSON array of key_ids; empty when key_id is..."""
 
     def task_delete(self, task_id: str) -> bool:
         """v1.5.9 — Delete a task by id.
@@ -1938,12 +1618,6 @@ class Engine:
     # Varying one of these re-ranks outcomes without newly permitting any act.
     # ==============================================================
 
-    def list_scores(self, filter_json: str, cursor_json: str | None = None, limit: int = 100, caller_occurrence_key_id: str | None = None) -> str:
-        """(derived) axiotic — v17.4.0 (FSD-005 Appendix C) — the durable scores LIST read. Ordered subject+dimension seek over the V106 projection; the §4.3 gate is built from c..."""
-
-    def resolve_scores(self, filter_json: str, policy: str, trace: bool = False, caller_occurrence_key_id: str | None = None) -> str:
-        """(derived) axiotic — v17.4.0 (FSD-005 Appendix C) — the durable scores RESOLVE read: the composed verdict (band + n's + open trace). Runs the precedence + CC 4.4.2 pola..."""
-
     # ==============================================================
     # PROCEDURAL  (descriptive)
     # Varying one of these changes orchestration — when and by whom, not what is true.
@@ -1977,9 +1651,6 @@ class Engine:
 
     def maintain(self, force_vacuum: bool = False) -> str:
         """(derived) procedural — v1.2.0 (CIRISPersist#48) — Run the maintenance umbrella: vacuum → archive_expired(SubstrateDefault). Returns a JSON-encoded MaintenanceReport. Prun..."""
-
-    def promote_consented_backlog(self) -> dict[str, Any]:
-        """(derived) procedural — v21.2.0 (CIRISPersist#509 FLOOR) — run the promote-on-consent sweep ON DEMAND: the same idempotent Engine::promote_consented_backlog primitive the... [build-conditional: #[cfg(any(feature = "postgres", feature = "sqlite"))]]"""
 
     def run_legacy_graph_migration(self, options_json: str) -> str:
         """v1.6.4 (CIRISPersist#70) — Absorb the A0a legacy-graph

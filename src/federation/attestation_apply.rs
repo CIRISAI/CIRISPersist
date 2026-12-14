@@ -31,7 +31,7 @@
 //! [`plan_replicated_attestation_apply`] is the **pure classification core**:
 //! a function of `(existing row, incoming row)` only — no directory handle, no
 //! backend, testable without either. The trait-level entry point
-//! [`apply_replicated_attestation`](super::FederationDirectory::apply_replicated_attestation)
+//! `apply_replicated_attestation`
 //! fetches the existing row, runs the plan, and only an incoming row the plan
 //! ADMITS ever reaches `put_attestation` (whose full admission-gate stack
 //! still binds — nothing is bypassed; this module adds a decision layer, not a
@@ -225,7 +225,7 @@ impl std::fmt::Display for AttestationRefusalReason {
 }
 
 /// v36.0.0 (CIRISPersist#624) — outcome of an
-/// [`apply_replicated_attestation`](super::FederationDirectory::apply_replicated_attestation).
+/// `apply_replicated_attestation`.
 ///
 /// Serde tokens are snake_case strings (`"inserted"` / `"unchanged"` /
 /// `"deduplicated"`); `Refused` carries its reason as
@@ -279,7 +279,7 @@ pub enum ReplicatedAttestationOutcome {
 }
 
 /// The classification half of the #624 apply — which action
-/// [`apply_replicated_attestation`](super::FederationDirectory::apply_replicated_attestation)
+/// `apply_replicated_attestation`
 /// takes for an incoming row given the currently-stored row.
 ///
 /// `pub(crate)` like
