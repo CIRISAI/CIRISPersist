@@ -606,9 +606,6 @@ class Engine:
         ``amendment_digest_mismatch``.
         """
 
-    def apply_replicated_accord_evidence(self, evidence_json: str) -> str:
-        """(derived) deontic — v31.1.0 (CIRISPersist#662) — admit one replicated accord evidence bundle (JSON, as list_signed_accord_quorum_evidence_since returns its elements) b..."""
-
     def apply_replicated_attestation(self, signed_attestation_json: str) -> str:
         """(derived) deontic — v36.0.0 (CIRISPersist#624) — typed, pre-write replicated Attestation-plane apply. FFI mirror of [Engine::apply_replicated_attestation](crate::engin..."""
 
@@ -1108,9 +1105,6 @@ class Engine:
 
     def rekey_self_occurrence_add_json(self, identity_key_id: str, new_occurrence_key_ids: list[str]) -> str:
         """(derived) deontic — v46.3.0 (CIRISPersist#884, §3 R3-retroactive; CC 8.1.12.4) — the retroactive re-grant for a self occurrence-add, v6.1.0's rekey_for_newcomers: ever..."""
-
-    def rematerialize_role_withdrawals(self) -> str:
-        """(derived) deontic — v31.1.0 (CIRISPersist#662) — the repair door: re-derive every role-withdrawal tombstone this node's stored accord evidence supports, returning the..."""
 
     def remove_peer_record(self, key_id: str, hard: bool, reason: str, acting_under_delegation_id: str | None = None) -> None:
         """(derived) deontic — Federation directory: remove a peer record. hard=false soft-marks removed_at; hard=true cascades through the FK to delete the federation_keys row (..."""
@@ -1800,9 +1794,6 @@ class Engine:
     def maintenance_tighten_vocabulary(self, target_json: str, dry_run: bool = False) -> str:
         """(derived) nomological — v25.1.0 (CIRISPersist#582) — Run one vocabulary tightening: retire every federation-tier attestation carrying a non-conformant wire value at a name..."""
 
-    def purge_notice_signing_payload_json(self, envelope_json: str) -> str:
-        """(derived) nomological — v54.1.0 (CIRISPersist#1046) — the bytes a founder cosigns for a purge notice and the notice id they hash to: {"signing_bytes_b64": …, "notice_id":..."""
-
     def trace_summary_extraction(self) -> dict[str, Any]:
         """(derived) nomological — v19.2.0 (CIRISPersist#494) — the pinned trace-summary EXTRACTION manifest and its sha256, as {"manifest_json", "sha256"}. This names which fields a..."""
 
@@ -1857,9 +1848,6 @@ class Engine:
 
     def list_purge_bundles_since_json(self, limit: int, since_iso: str | None = None, since_notice_id: str | None = None) -> str:
         """(derived) epistemic — v54.1.0 (CIRISPersist#1046, CIRISConstitution#165 §3) — serve the purge tombstone plane: a JSON array of PurgeBundle (notice, whole cosignature set..."""
-
-    def list_signed_accord_quorum_evidence_since(self, since_rfc3339: str | None, since_id: str | None, limit: int) -> str:
-        """(derived) epistemic — v31.1.0 (CIRISPersist#662) — bulk-list the signed accord EVIDENCE bundles (proposal + its hybrid-signed participations) since a cursor, as a JSON a..."""
 
     def list_signed_identity_occurrences_for_json(self, identity_key_id: str) -> str:
         """(derived) epistemic — v14.1.0 (CIRISPersist#418, replication read) — the signed-put occurrences of identity_key_id, each as a full SignedIdentityOccurrence JSON object (..."""
@@ -2502,12 +2490,6 @@ class Engine:
     def fetch_trace_events_page(self, after_event_id: int = 0, limit: int = 1000, agent_id_hash: str | None = None) -> list[Any]:
         """(derived) empirical — v0.3.5 (CIRISLens#8 ASK 3) — Page-cursor read primitive for analytical streaming. Returns up to limit trace_events rows where event_id > after_even..."""
 
-    def get_accord_decision_json(self, proposal_digest: str) -> str | None:
-        """(derived) empirical — #302 — the stored decision as JSON, or None."""
-
-    def get_accord_proposal_json(self, proposal_digest: str) -> str | None:
-        """(derived) empirical — #302 — the stored proposal as JSON, or None."""
-
     def get_active_halt_json(self, family_key_id: str) -> str | None:
         """(derived) empirical — #302 (H2) — the active halt for a family as JSON, or None."""
 
@@ -2576,12 +2558,6 @@ class Engine:
 
     def ledger_put_entry_range(self, range_json: str) -> bool:
         """(derived) empirical — CC 3.3.10.1 L2/L6 — index which evidence_refs blob holds entries [from_seq, to_seq] (JSON LedgerEntryRangeRow). Same immutable/idempotent contract... [build-conditional: #[cfg(feature = "ledgers")]]"""
-
-    def list_accord_participations_json(self, proposal_digest: str) -> str:
-        """(derived) empirical — #302 — all participations for a proposal as a JSON array."""
-
-    def list_accord_proposals_by_anchor_json(self, action: str, prior_family_digest: str) -> str:
-        """(derived) empirical — #302 — proposals over (action, prior_family_digest) (H4) as a JSON array."""
 
     def list_attestations(self, filter_json: str, cursor_json: str | None, limit: int, caller_occurrence_key_id: str | None) -> str:
         """(derived) empirical — Bulk-list federation_attestations. Returns JSON-encoded AttestationListPage."""

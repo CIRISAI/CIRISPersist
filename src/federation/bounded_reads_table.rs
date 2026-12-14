@@ -40,18 +40,6 @@ pub(crate) enum Bound {
 /// Sorted by name.
 pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     (
-        "list_accord_participations",
-        Bound::Schema("one proposal's participations, deduped by pinned pubkey at write time: at most the accord holder set"),
-    ),
-    (
-        "list_accord_proposals_by_anchor",
-        Bound::Open("every proposal ever made over one standing roster digest"),
-    ),
-    (
-        "list_accord_proposals_by_payload",
-        Bound::Open("every stored proposal sharing one payload digest; the proposer chooses the payload"),
-    ),
-    (
         "list_all_transport_destinations",
         Bound::Open("every route of every occurrence: the boot reload, grows with the federation"),
     ),
@@ -260,7 +248,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     ("list_owner_bindings_since", Bound::Paged),
     ("list_purge_executions_since", Bound::Paged),
     ("list_scores", Bound::Paged),
-    ("list_signed_accord_quorum_evidence_since", Bound::Paged),
     ("list_signed_communities_since", Bound::Paged),
     ("list_signed_community_membership_revocations_since", Bound::Paged),
     ("list_signed_community_membership_widenings_since", Bound::Paged),

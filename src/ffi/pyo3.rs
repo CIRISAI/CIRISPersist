@@ -6956,162 +6956,6 @@ impl PyEngine {
         })
     }
 
-    /// v31.1.0 (CIRISPersist#662) — bulk-list the signed accord EVIDENCE
-    /// bundles (proposal + its hybrid-signed participations) since a cursor,
-    /// as a JSON array, ordered `(evidence_at ASC, proposal_digest ASC)`.
-    ///
-    /// This is the plane a peer rebuilds the `infra:attest` exclusion set
-    /// from. The withdrawal tombstones themselves are never served: they carry
-    /// no signature of their own, so shipping them would be shipping a verdict
-    /// to be trusted. A receiver calls `apply_replicated_accord_evidence`,
-    /// which re-tallies, and derives its own tombstones locally.
-    #[pyo3(signature = (since_rfc3339, since_id, limit))]
-    fn list_signed_accord_quorum_evidence_since(
-        &self,
-        py: Python<'_>,
-        since_rfc3339: Option<&str>,
-        since_id: Option<&str>,
-        limit: u32,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let since = parse_pair_cursor(
-            "list_signed_accord_quorum_evidence_since",
-            since_rfc3339,
-            since_id,
-        )?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let rows = b
-                                .list_signed_accord_quorum_evidence_since(since, limit)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&rows).map_err(|e| {
-                                PyRuntimeError::new_err(format!(
-                                    "accord evidence list JSON encode: {e}"
-                                ))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — admit one replicated accord evidence
-    /// bundle (JSON, as `list_signed_accord_quorum_evidence_since` returns its
-    /// elements) by RE-TALLYING it against this node's own accord roster, then
-    /// re-deriving this node's own withdrawal tombstones.
-    ///
-    /// Returns the admission report as JSON: the YES count THIS node counted,
-    /// the threshold it had to clear, the roster size, the per-admission
-    /// `effect` (v36.0.0, CIRISPersist#675 — `{"kind": "supplied",
-    /// "novel_proposal": bool, "novel_participations": n}` when the bundle
-    /// carried evidence this node lacked at check time, `{"kind":
-    /// "duplicate"}` on a replay; the Admitted-vs-Duplicate signal, exact
-    /// under concurrent admissions), and the `(role,
-    /// key_id)` tombstones the admit re-derived. `ValueError` (fail-closed)
-    /// if the receiver's own re-tally does not authorize the bundle — the
-    /// sender's verdict is not consulted — or, v36.0.0 (CIRISPersist#674),
-    /// if the bundle is refused pre-tally for what the carrier sent
-    /// (`accord_evidence_carrier_malformed`: more participations than the
-    /// roster has seats / duplicate `member_id`s).
-    fn apply_replicated_accord_evidence(
-        &self,
-        py: Python<'_>,
-        evidence_json: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        // v62.0.0 (JSON-cut slice D) — an earlier-form object, refused by name
-        // before it is decoded once the switch is on (inert until slice F).
-        crate::federation::edition2::door::refuse_earlier_form("accord_evidence")
-            .map_err(federation_err_to_py)?;
-        let evidence: crate::federation::accord_carriage::AccordQuorumEvidence =
-            serde_json::from_str(evidence_json)
-                .map_err(|e| PyValueError::new_err(format!("accord evidence JSON decode: {e}")))?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let report = b
-                                .apply_replicated_accord_evidence(&evidence)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&report).map_err(|e| {
-                                PyRuntimeError::new_err(format!(
-                                    "accord evidence admission JSON encode: {e}"
-                                ))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — **the repair door**: re-derive every
-    /// role-withdrawal tombstone this node's stored accord evidence supports,
-    /// returning the `(role, key_id)` pairs projected, as a JSON array.
-    ///
-    /// This is what makes the exclusion plane rebuildable rather than merely
-    /// re-fetchable: after a purge, a restore from an older backup, or a fresh
-    /// node catching up through the evidence cursor, the tombstones are
-    /// RECOMPUTED from signed evidence rather than accepted from a peer.
-    /// Idempotent.
-    fn rematerialize_role_withdrawals(&self, py: Python<'_>) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let pairs =
-                                crate::federation::accord_carriage::rematerialize_role_withdrawals(
-                                    b.as_ref(),
-                                )
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&pairs).map_err(|e| {
-                                PyRuntimeError::new_err(format!(
-                                    "rematerialized withdrawals JSON encode: {e}"
-                                ))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
     /// v21.0.0 (CIRISPersist#504 FLOOR) — bulk-list the full
     /// `SignedLocationProof` wrappers since a cursor, as a JSON array (signed
     /// rows only, a pair cursor); ordered `(asserted_at ASC, subject_key_id
@@ -9037,105 +8881,6 @@ impl PyEngine {
         ))
     }
 
-    /// #302 — the stored proposal as JSON, or `None`.
-    fn get_accord_proposal_json(
-        &self,
-        py: Python<'_>,
-        proposal_digest: &str,
-    ) -> PyResult<Option<String>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key = proposal_digest.to_owned();
-            py.detach(move || {
-                let stored = accord_dispatch!(
-                    self,
-                    runtime,
-                    b,
-                    b.get_accord_proposal(&key)
-                        .await
-                        .map_err(federation_err_to_py)
-                )?;
-                accord_opt_json(stored)
-            })
-        })
-    }
-
-    /// #302 — proposals over `(action, prior_family_digest)` (H4) as a JSON
-    /// array.
-    fn list_accord_proposals_by_anchor_json(
-        &self,
-        py: Python<'_>,
-        action: &str,
-        prior_family_digest: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let action = action.to_owned();
-            let anchor = prior_family_digest.to_owned();
-            py.detach(move || {
-                let rows = accord_dispatch!(
-                    self,
-                    runtime,
-                    b,
-                    b.list_accord_proposals_by_anchor(&action, &anchor)
-                        .await
-                        .map_err(federation_err_to_py)
-                )?;
-                accord_vec_json(rows)
-            })
-        })
-    }
-
-    /// #302 — all participations for a proposal as a JSON array.
-    fn list_accord_participations_json(
-        &self,
-        py: Python<'_>,
-        proposal_digest: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key = proposal_digest.to_owned();
-            py.detach(move || {
-                let rows = accord_dispatch!(
-                    self,
-                    runtime,
-                    b,
-                    b.list_accord_participations(&key)
-                        .await
-                        .map_err(federation_err_to_py)
-                )?;
-                accord_vec_json(rows)
-            })
-        })
-    }
-
-    /// #302 — the stored decision as JSON, or `None`.
-    fn get_accord_decision_json(
-        &self,
-        py: Python<'_>,
-        proposal_digest: &str,
-    ) -> PyResult<Option<String>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key = proposal_digest.to_owned();
-            py.detach(move || {
-                let stored = accord_dispatch!(
-                    self,
-                    runtime,
-                    b,
-                    b.get_accord_decision(&key)
-                        .await
-                        .map_err(federation_err_to_py)
-                )?;
-                accord_opt_json(stored)
-            })
-        })
-    }
-
     /// #302 (H2) — set the active CONSTITUTIONAL halt for a family.
     fn set_active_halt(
         &self,
@@ -10049,23 +9794,6 @@ impl PyEngine {
                 }
             })
         })
-    }
-
-    /// v54.1.0 (CIRISPersist#1046) — the bytes a founder cosigns for a purge
-    /// notice and the notice id they hash to: `{"signing_bytes_b64": …,
-    /// "notice_id": …}`. The notice id is `sha256(JCS(envelope))`.
-    fn purge_notice_signing_payload_json(&self, envelope_json: &str) -> PyResult<String> {
-        let envelope: serde_json::Value = serde_json::from_str(envelope_json)
-            .map_err(|e| PyValueError::new_err(format!("purge envelope_json: {e}")))?;
-        let bytes = crate::federation::steward_purge::notice_signing_bytes(&envelope)
-            .map_err(federation_err_to_py)?;
-        use base64::Engine as _;
-        use sha2::Digest as _;
-        Ok(serde_json::json!({
-            "signing_bytes_b64": base64::engine::general_purpose::STANDARD.encode(&bytes),
-            "notice_id": hex::encode(sha2::Sha256::digest(&bytes)),
-        })
-        .to_string())
     }
 
     /// v54.1.0 (CIRISPersist#1046) — the executed purge's ledger as TSV (for
@@ -24965,7 +24693,6 @@ fn federation_err_typed_to_py(e: crate::federation::Error) -> PyErr {
         crate::federation::Error::LicensureDelegatorNotAuthority { reason, .. } => {
             PyValueError::new_err(format!("{kind}: {reason}"))
         }
-        crate::federation::Error::AccordProposalNonceReused { .. } => PyValueError::new_err(kind),
         // v62.0.0 (#1274) — a licensure row short of its authority's quorum
         // waits (retryable); it was admitted (no error) before, so the new
         // arm takes the licensure family's type.
@@ -25231,26 +24958,6 @@ fn federation_err_typed_to_py(e: crate::federation::Error) -> PyErr {
         // ValueError (4xx).
         crate::federation::Error::CanonicalRoleWithdrawn { .. }
         | crate::federation::Error::CanonicalWithdrawalAuthorityInvalid { .. } => {
-            PyValueError::new_err(kind)
-        }
-        // v31.1.0 (CIRISPersist#662) — a replicated accord evidence bundle the
-        // RECEIVER's own re-tally did not authorize. ValueError (4xx) with the
-        // rest of the authority-refusal family: the input is what is wrong, and
-        // a carrier retrying the identical bundle will get the identical
-        // answer. Distinct `kind()` from
-        // `canonical_withdrawal_authority_invalid` so a host can tell "a peer
-        // offered evidence that does not verify here" from "a local op named an
-        // authority that does not hold" — a partition and a forgery attempt
-        // want different operator responses.
-        crate::federation::Error::AccordEvidenceUnverified { .. } => PyValueError::new_err(kind),
-        // v36.0.0 (CIRISPersist#674) — the CARRIER-fault sibling: a bundle
-        // structurally impossible against any roster of the declared size
-        // (more participations than seats / two entries for one seat),
-        // refused before any signature verification. Caller-fault input;
-        // ValueError (4xx). Distinct `kind()` from
-        // `accord_evidence_unverified` so a host can tell a malformed
-        // carrier from a partition or a forgery attempt.
-        crate::federation::Error::AccordEvidenceCarrierMalformed { .. } => {
             PyValueError::new_err(kind)
         }
         // v9.0.0 (CC 3.2 / CC 3.4.7.1) — admitting an unstewarded node/agent to

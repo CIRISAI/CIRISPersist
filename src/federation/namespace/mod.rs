@@ -178,8 +178,8 @@ pub enum AuthorityClass {
     /// (`provenance:build_manifest:*`, `canonical`). The property that closes
     /// the chicken/egg: a build manifest is valid only once accord-co-scrubbed,
     /// exactly like a canonical seed. See
-    /// [`check_infra_attest_role_admission`](crate::federation::admission::check_infra_attest_role_admission)
-    /// / [`check_canonical_role_admission`](crate::federation::admission::check_canonical_role_admission).
+    /// `check_infra_attest_role_admission`
+    /// / `check_canonical_role_admission`.
     AccordCoScrub,
     /// **Substrate-self-report** — emittable only by the running substrate
     /// instance the dimension is about (`system:*`, `persist:*`, `transport:*`,

@@ -1467,7 +1467,7 @@ where
 
 /// The authorisation: a `takedown_notice` envelope and its WHOLE cosignature
 /// set, each a hybrid signature over `JCS(envelope)`
-/// ([`notice_signing_bytes`]).
+/// (`notice_signing_bytes`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StewardPurgeNotice {
     /// The signed envelope.
@@ -1495,33 +1495,13 @@ pub struct NoticeTerms {
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// The JCS bytes the cosigners sign (and the notice id hashes): RFC 8785
-/// over the envelope (`jcs::canonicalize`). v62.0.0 (VA-steward-purge) —
-/// CIRISVerify 23.3.3 removes `accord_genesis::accord_family_signing_bytes`
-/// with the pair producers; it was `jcs::canonicalize` itself (CIRISVerify v23.3.2
-/// `accord_genesis.rs` l.157–159), so the bytes, and every notice id, are
-/// unchanged.
-///
-/// # Errors
-///
-/// [`token::UNAUTHORISED`] when the envelope does not canonicalize.
-pub fn notice_signing_bytes(envelope: &serde_json::Value) -> Result<Vec<u8>, Error> {
-    ciris_verify_core::jcs::canonicalize(envelope).map_err(|e| {
-        unauthorised(
-            None,
-            unauthorised_reason::NOTICE_MALFORMED,
-            format!("the notice envelope does not canonicalize: {e}"),
-        )
-    })
-}
-
 /// v62.0.0 (JSON-cut slice B) — **the purge notice as an edition-2 draft**:
 /// the `takedown_notice:{basis}` row each founder states with its own
 /// composite key (a counted row at `steward_purge`: no `author`; each
 /// cosigner's statement over the same payload is one voice, CC 2.6.1.9).
 /// Returns the [`Draft`](super::edition2::emit::Draft) for the founder whose
 /// kid is `kid` and identity-ref `iss`, in place of the JCS bytes
-/// ([`notice_signing_bytes`]). `sub` is the notice's subject.
+/// (`notice_signing_bytes`). `sub` is the notice's subject.
 ///
 /// # Errors
 /// `edition2_payload_invalid` (the envelope's members as a payload; its
@@ -1542,94 +1522,6 @@ pub fn draft_notice(
         asserted_at_ms,
         None,
     )
-}
-
-/// Parse and shape-check the notice's signed members (CC 3.3.2 shape plus the
-/// `steward_purge` members). Every failure is [`token::UNAUTHORISED`].
-///
-/// # Errors
-///
-/// [`token::UNAUTHORISED`] naming the member.
-pub fn notice_terms(envelope: &serde_json::Value) -> Result<NoticeTerms, Error> {
-    let bytes = notice_signing_bytes(envelope)?;
-    let notice_id = hex::encode(sha2::Sha256::digest(&bytes));
-    let unauth = |detail: String| {
-        unauthorised(
-            Some(&notice_id),
-            unauthorised_reason::NOTICE_MALFORMED,
-            detail,
-        )
-    };
-    let s = |k: &str| -> Result<String, Error> {
-        match envelope.get(k).and_then(serde_json::Value::as_str) {
-            Some(v) if !v.trim().is_empty() => Ok(v.to_owned()),
-            _ => Err(unauth(format!("the notice carries no non-empty `{k}`"))),
-        }
-    };
-    let basis = s("legal_basis")?;
-    if basis != STEWARD_PURGE_BASIS {
-        return Err(unauthorised(
-            Some(&notice_id),
-            unauthorised_reason::WRONG_BASIS,
-            format!(
-                "legal_basis {basis:?} does not authorise a steward purge (only \
-             `{STEWARD_PURGE_BASIS}` does, CIRISConstitution#165)"
-            ),
-        ));
-    }
-    let claimant_key_id = s("claimant_key_id")?;
-    // CC 3.3.2: for `steward_purge`, `content_sha256` IS the selection digest.
-    let selection_digest = s("content_sha256")?;
-    if !is_hex64(&selection_digest) {
-        return Err(unauth(
-            "content_sha256 (the selection digest) is not 64 lowercase hex".to_owned(),
-        ));
-    }
-    if !envelope
-        .get("content_holder_key_ids")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|a| a.iter().all(serde_json::Value::is_string))
-    {
-        return Err(unauth(
-            "content_holder_key_ids must be a string array (CC 3.3.2)".to_owned(),
-        ));
-    }
-    s("claim_text")?;
-    s("good_faith_statement")?;
-    s("jurisdiction")?;
-    let refs = envelope
-        .get("evidence_refs")
-        .and_then(serde_json::Value::as_array)
-        .filter(|a| !a.is_empty() && a.iter().all(serde_json::Value::is_string))
-        .ok_or_else(|| {
-            unauth("evidence_refs must name the dry-run ledger (a non-empty string array)".into())
-        })?;
-    let _ = refs;
-    let selection_counts: Option<BTreeMap<String, u64>> = match envelope.get("selection_counts") {
-        None => None,
-        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| {
-            unauth("selection_counts, when present, must be an object of table -> count".into())
-        })?),
-    };
-    let instant = |k: &str| -> Result<chrono::DateTime<chrono::Utc>, Error> {
-        let raw = s(k)?;
-        chrono::DateTime::parse_from_rfc3339(&raw)
-            .map(|t| t.with_timezone(&chrono::Utc))
-            .map_err(|e| unauth(format!("`{k}` is not RFC 3339: {e}")))
-    };
-    let asserted_at = instant("asserted_at")?;
-    let expires_at = instant("expires_at")?;
-    if expires_at <= asserted_at {
-        return Err(unauth("expires_at must be after asserted_at".to_owned()));
-    }
-    Ok(NoticeTerms {
-        notice_id,
-        claimant_key_id,
-        selection_digest,
-        selection_counts,
-        asserted_at,
-        expires_at,
-    })
 }
 
 /// v62.0.0 (BH-fix1; RULINGS "composite signatures only") — **the earlier
@@ -2677,34 +2569,4 @@ pub(crate) fn mock_trace_refusal(attestation_id: &str) -> Error {
                        refuses it (CC 3.1.5, CIRISConstitution#166)",
         }),
     )
-}
-
-/// v62.0.0 (VA-steward-purge) — the notice's signing bytes are RFC 8785
-/// JCS over its envelope (what CIRISVerify 23.3.2's
-/// `accord_family_signing_bytes` was), so every notice id is unchanged by
-/// the move onto `jcs::canonicalize`.
-#[cfg(test)]
-mod signing_bytes_tests {
-    /// I2174 — `notice_signing_bytes` is the envelope's JCS, and the notice
-    /// id its SHA-256: members sorted at every depth, no whitespace.
-    #[test]
-    fn i2174_notice_signing_bytes_are_the_envelopes_jcs() {
-        let env = serde_json::json!({
-            "selection_digest": "ab",
-            "basis": "steward_purge",
-            "claimant_key_id": "root",
-            "counts": {"z": 2, "a": 1},
-        });
-        let bytes = super::notice_signing_bytes(&env).expect("I2174: canonicalizes");
-        assert_eq!(
-            String::from_utf8(bytes.clone()).unwrap(),
-            r#"{"basis":"steward_purge","claimant_key_id":"root","counts":{"a":1,"z":2},"selection_digest":"ab"}"#,
-            "I2174: the JCS bytes"
-        );
-        assert_eq!(
-            hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes)),
-            "52db530dfce446470958ec6c362f038f4edbe94228632470be99c981d4125dff",
-            "I2174: the notice id over them"
-        );
-    }
 }

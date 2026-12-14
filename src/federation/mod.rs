@@ -32,8 +32,6 @@
 //! and the registry-side `docs/FEDERATION_CLIENT.md` for the consumer
 //! complement.
 
-pub mod accord_carriage;
-pub mod accord_quorum;
 pub mod admission;
 pub mod adopt_cascade;
 /// v54.0.0 (CIRISPersist#1034, CC 4.4.3.2.8) — the declared affiliation
@@ -598,16 +596,12 @@ pub(crate) mod serde_bytes_b64 {
 }
 
 pub use admission::{
-    accord_threshold, accord_threshold_now, canonical_withdrawal_payload_sha256,
-    check_accord_role_admission_over_roster, check_canonical_role_admission,
-    check_canonical_role_admission_over_roster, check_co_steward_role_admission,
-    check_co_steward_role_admission_over_roster, check_cohort_scope, check_device_class,
-    check_encryption_pubkeys, check_infra_attest_role_admission,
-    check_infra_attest_role_admission_over_roster, check_observed_region, check_row_column_binding,
-    has_accord_conferred_role, has_accord_conferred_role_over_roster, is_canonical,
-    is_canonical_effective, is_infra_attest, is_infra_attest_effective, op_withdraw_role,
+    accord_threshold, accord_threshold_now, check_accord_role_admission_over_roster,
+    check_co_steward_role_admission, check_co_steward_role_admission_over_roster,
+    check_cohort_scope, check_device_class, check_encryption_pubkeys, check_observed_region,
+    check_row_column_binding, has_accord_conferred_role, has_accord_conferred_role_over_roster,
+    is_canonical, is_canonical_effective, is_infra_attest, is_infra_attest_effective,
     verify_signed_touch_claim, verify_signed_transport_destination, verify_touch_claim_admission,
-    withdraw_accord_role, withdraw_accord_role_over_roster, withdraw_infra_attest_role,
     AccordThreshold, CanonicalWithdrawal, DimensionAdmissionPolicy, DimensionRejectionReason,
     NamespaceConformanceReason, ReachabilityVerdict, ReservedPrefixRule, RoleWithdrawal,
     ATTESTATION_LADDER_MECHANISMS, DEFAULT_MAX_TOUCH_SKEW, MINTED_NAMESPACE_FAMILIES,
@@ -3058,7 +3052,7 @@ pub trait FederationDirectory: Send + Sync {
     /// re-record with a DIFFERENT `superseded_by` is a [`Error::Conflict`]).
     ///
     /// Recorded on the revocation-wins plane: because
-    /// [`check_canonical_role_admission`](admission::check_canonical_role_admission)
+    /// `check_canonical_role_admission`
     /// consults the tombstone, a re-add of the withdrawn canonical over
     /// anti-entropy ([`apply_replicated_key_record`](Self::apply_replicated_key_record))
     /// is Refused. Callers use the verify-before-mutation orchestration
@@ -3086,7 +3080,7 @@ pub trait FederationDirectory: Send + Sync {
     /// v13.1.0 (CIRISPersist#377) — consult the canonical-role withdrawal
     /// tombstone for `key_id` (V095). `Some(_)` iff the accord quorum withdrew
     /// (or superseded) it; `None` otherwise. This is the load-bearing gate
-    /// consult: [`check_canonical_role_admission`](admission::check_canonical_role_admission)
+    /// consult: `check_canonical_role_admission`
     /// calls it so a withdrawn canonical cannot be re-conferred the role. The
     /// default returns `None` (backends without the V095 table — mock/test);
     /// the real sqlite/postgres/memory backends override it.
@@ -3116,7 +3110,7 @@ pub trait FederationDirectory: Send + Sync {
     /// [`Self::record_canonical_withdrawal`]: idempotent re-record; a
     /// conflicting `superseded_by` is [`Error::Conflict`]; callers verify the
     /// accord authority BEFORE this write
-    /// ([`admission::withdraw_infra_attest_role`]). Default errors; the real
+    /// (`admission::withdraw_infra_attest_role`). Default errors; the real
     /// backends override.
     async fn record_role_withdrawal(
         &self,
@@ -3133,7 +3127,7 @@ pub trait FederationDirectory: Send + Sync {
 
     /// v16.0.0 (CIRISPersist#424) — consult the generic role-withdrawal
     /// tombstone for `(role, key_id)` (V104). The load-bearing gate consult:
-    /// [`check_infra_attest_role_admission`](admission::check_infra_attest_role_admission)
+    /// `check_infra_attest_role_admission`
     /// calls it so a withdrawn `infra:attest` key cannot be re-conferred the
     /// role over anti-entropy. Default returns `None`; the real backends
     /// override.
@@ -5888,76 +5882,6 @@ pub trait FederationDirectory: Send + Sync {
     /// types, not rows.
     async fn attestation_type_census(&self) -> Result<Vec<row_type::AttestationTypeCount>, Error>;
 
-    /// v31.1.0 (CIRISPersist#662) — bulk-list the
-    /// [`accord_carriage::AccordQuorumEvidence`] bundles (V091
-    /// `accord_proposal` + its `accord_participation` set) since a cursor.
-    /// v36.0.0 (#668) — `since` is the
-    /// `(evidence_at, proposal.digest())` PAIR (`None` = from the start);
-    /// bundles are ordered by `(evidence_at ASC, proposal_digest ASC)` and
-    /// filtered strictly greater than the pair. `limit` caps the page
-    /// (counted in PROPOSALS, not participations). **Resume from the last
-    /// element's `(evidence_at, proposal.digest())`** — two proposals whose
-    /// latest vote landed in one instant tie, and a resume on the instant
-    /// alone dropped the tie's remainder at a page boundary.
-    ///
-    /// It is emphatically NOT the proposal's `created_at`: that value is not
-    /// on the bundle at all, and cursoring on it would pin a bundle at the
-    /// moment it had no votes, so a consumer reading pre-quorum would advance
-    /// past it and never be offered the quorum-bearing version. `evidence_at`
-    /// is `max(created_at, max(server_arrival_at))`, so a vote's arrival moves
-    /// the bundle forward and it is re-offered exactly when it has something
-    /// new to say.
-    ///
-    /// # This is the signed EVIDENCE plane, and it exists so a verdict plane
-    /// does not have to
-    ///
-    /// `federation_role_withdrawals` (V104) has no signature columns at all,
-    /// so a cursor on IT would hand a peer a derived verdict to trust — the
-    /// forgeable-decision-bool shape CIRISPersist#377 closed. The signatures
-    /// live here instead, on the participations, and a receiver admits a
-    /// bundle only by **re-tallying** it against a roster resolved from its
-    /// own directory
-    /// ([`accord_carriage::admit_replicated_accord_evidence`]), then
-    /// re-derives its own tombstones locally. See that module for the full
-    /// ordering argument.
-    ///
-    /// Participations are sorted by `member_id` within each bundle so the
-    /// serialization is deterministic across backends.
-    async fn list_signed_accord_quorum_evidence_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<accord_carriage::AccordQuorumEvidence>, Error>;
-
-    /// v31.1.0 (CIRISPersist#662) — the RECEIVE half of the evidence plane:
-    /// admit a bundle by re-tallying it against this node's own accord roster,
-    /// then re-derive this node's own withdrawal tombstones. Fail-closed with
-    /// [`Error::AccordEvidenceUnverified`] — or, since v36.0.0
-    /// (CIRISPersist#674), [`Error::AccordEvidenceCarrierMalformed`] when the
-    /// bundle is refused pre-tally for what the CARRIER sent (more
-    /// participations than the roster has seats / duplicate `member_id`s);
-    /// idempotent on replay. See
-    /// [`accord_carriage::admit_replicated_accord_evidence`], which is the
-    /// shared body every backend delegates to.
-    ///
-    /// # Why this is on the trait and not only a free function
-    ///
-    /// The free function composes five directory calls
-    /// (`put_accord_proposal`, `put_accord_participation`,
-    /// `list_accord_participations`, plus the projection's reads), which is
-    /// fine against a real backend and useless across the FFI directory
-    /// capsule, where those primitives are `Unsupported`. A capsule-backed
-    /// consumer could then SERVE evidence and never apply it — the plane
-    /// admitted through one door and not another, which is the class
-    /// CIRISPersist#652 was found by counting. As a trait method the capsule
-    /// routes it as ONE op that runs the whole re-tally inside persist's own
-    /// `.so`, which is also where it belongs: the re-derivation must not be
-    /// something a consumer can reassemble differently.
-    async fn apply_replicated_accord_evidence(
-        &self,
-        evidence: &accord_carriage::AccordQuorumEvidence,
-    ) -> Result<accord_carriage::AccordEvidenceAdmission, Error>;
-
     // ─── v21.1.0 (CIRISPersist#507b) — the shared signed-wire content-hash
     //     index (V111 `signed_wire_index`). One shared table covers every
     //     kind edge serves: the 5 primary planes above, the 5 #504 E4
@@ -8021,82 +7945,10 @@ pub trait FederationDirectory: Send + Sync {
         corpus_kind: &str,
     ) -> Result<u64, Error>;
 
-    // ── #302 (FSD-004) accord live-quorum records ──────────────────────
+    // ── #302 (FSD-004) the active constitutional halt ──────────────────
     //
-    // v62.0.0 (JSON-cut slice F; CC rc20): read-only. The rc20 edition has
-    // no accord proposal, participation or decision object (a roster change
-    // is a later genesis bundle), so their write doors are gone and nothing
-    // writes these tables; the reads below serve what an upgraded store holds.
-
-    /// #302 — the stored proposal for `proposal_digest`, or `None`.
-    async fn get_accord_proposal(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<accord_quorum::StoredProposal>, Error>;
-
-    /// #302 — proposals over `(action, prior_family_digest)` — the H4
-    /// coalescing index (collapse duplicate proposals over one standing
-    /// roster). `prior_family_digest` is the STANDING envelope digest (C3).
-    async fn list_accord_proposals_by_anchor(
-        &self,
-        action: &str,
-        prior_family_digest: &str,
-    ) -> Result<Vec<accord_quorum::StoredProposal>, Error>;
-
-    /// v31.1.0 (CIRISPersist#662, PR review P2) — the stored proposals whose
-    /// `payload_sha256` equals `payload_sha256`.
-    ///
-    /// The lookup [`accord_carriage::project_role_withdrawal_for_key`]
-    /// resolves a withdrawal candidate with. That path runs inside the
-    /// role-admission gates, so an ATTACKER chooses when it runs — by offering
-    /// a key that claims `canonical` or `infra:attest`, before the co-scrub
-    /// gate has had a chance to reject the row. Resolving it by scanning the
-    /// evidence plane would make every such attempt read all of accord history
-    /// plus one participation query per proposal: a request-amplification path
-    /// on the key write chokepoint that grows with the ceremony log.
-    ///
-    /// # Cost, per backend, stated exactly
-    ///
-    /// `sqlite` and `postgres` answer from the V124
-    /// `accord_proposal(payload_sha256)` index. The memory backend filters its
-    /// proposal map in memory — O(proposals) but with no I/O and no
-    /// per-proposal second read, which is the amplification that mattered. The
-    /// default implementation filters the evidence cursor and is correct on any
-    /// directory, including one whose accord primitives are not routed: it
-    /// reads ONLY the cursor and never calls back into `get_accord_proposal`.
-    ///
-    /// That last property is the reason this returns the verify-core
-    /// [`AccordProposal`](accord_quorum::AccordProposal)
-    /// rather than a `StoredProposal`. The caller needs the digest and nothing
-    /// else, and the wider type forced the default to re-read each hit through
-    /// a method the FFI capsule surfaces as `Unsupported` — a default that
-    /// could not run on the one directory that would ever reach it, behind a
-    /// doc comment claiming it was merely slower.
-    async fn list_accord_proposals_by_payload(
-        &self,
-        payload_sha256: &str,
-    ) -> Result<Vec<accord_quorum::AccordProposal>, Error> {
-        Ok(self
-            .list_signed_accord_quorum_evidence_since(None, u32::MAX)
-            .await?
-            .into_iter()
-            .filter(|b| b.proposal.payload_sha256 == payload_sha256)
-            .map(|b| b.proposal)
-            .collect())
-    }
-
-    /// #302 — all stored participations for a proposal (the server's tally
-    /// input). Deduped by pinned pubkey at write time (M6).
-    async fn list_accord_participations(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Vec<accord_quorum::StoredParticipation>, Error>;
-
-    /// #302 — the stored decision for `proposal_digest`, or `None`.
-    async fn get_accord_decision(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<accord_quorum::StoredDecision>, Error>;
+    // v63.0.0: the accord proposal / participation / decision reads are gone
+    // with the earlier accord quorum; the halt rows stay.
 
     /// #302 (H2) — set the active CONSTITUTIONAL halt for a family (upsert;
     /// at most one active halt per family). v62.0.0 (HALT-235) — with the
@@ -8114,7 +7966,7 @@ pub trait FederationDirectory: Send + Sync {
     async fn get_active_halt(
         &self,
         family_key_id: &str,
-    ) -> Result<Option<accord_quorum::ActiveHalt>, Error>;
+    ) -> Result<Option<types::ActiveHalt>, Error>;
 
     /// #302 (H2) — clear the active halt iff it matches `active_halt_id` (a
     /// resume un-fires the specific halt). A no-op if a different / no halt is
@@ -8480,28 +8332,6 @@ pub enum Error {
         authority_id: String,
         /// The verified roster signatures the row carries.
         signers: usize,
-    },
-
-    /// v54.1.0 (CIRISPersist#1042 follow-up C, CIRISEdge#858;
-    /// CIRISPersist#1047) — an `accord_proposal` whose proposer-minted nonce
-    /// already names a DIFFERENT proposal in its family. **Refused, terminal
-    /// for these bytes**: single use is the substrate's dedup. Before it was an
-    /// [`Error::Conflict`] whose prose an adopter had to prefix-match; the
-    /// stable token is [`accord_quorum::ACCORD_PROPOSAL_NONCE_REUSED`] and the
-    /// Display is the previous text, unchanged. Stable `kind()` token
-    /// `federation_accord_proposal_nonce_reused`; Python `ValueError`, the type
-    /// of the `Conflict` arm it replaces.
-    #[error(
-        "conflicts with existing row: accord_proposal_nonce_reused: nonce {nonce:?} in family \
-         {family_key_id:?} already names proposal {existing_proposal_digest}"
-    )]
-    AccordProposalNonceReused {
-        /// The proposal's family.
-        family_key_id: String,
-        /// The reused nonce.
-        nonce: String,
-        /// The digest of the proposal the nonce already names.
-        existing_proposal_digest: String,
     },
 
     /// A write quota refused this row. `reason` names WHICH budget —
@@ -9871,7 +9701,7 @@ pub enum Error {
     /// (direct registration, self-registration, replication of a self-signed
     /// row, and the `adopt_scrub_upgrade` self→anchored path). Stable
     /// `kind()` token `canonical_role_not_accord_conferred`. See
-    /// [`admission::check_canonical_role_admission`].
+    /// `admission::check_canonical_role_admission`.
     #[error(
         "federation_keys row {key_id:?} carries the `canonical` role but is not accord-conferred \
          (scrub_key_id={scrub_key_id:?}, reason: {reason}); the `canonical` founding-server role \
@@ -9899,7 +9729,7 @@ pub enum Error {
     /// set meeting the live accord quorum. Fail-closed (verify-before-mutation,
     /// AV-9 — the row is NOT stored). Stable `kind()` token
     /// `infra_attest_role_not_accord_conferred`. See
-    /// [`admission::check_infra_attest_role_admission`].
+    /// `admission::check_infra_attest_role_admission`.
     #[error(
         "federation_keys row {key_id:?} carries the `infra:attest` role but is not accord-conferred \
          (scrub_key_id={scrub_key_id:?}, reason: {reason}); the `infra:attest` build-signing role is \
@@ -9922,8 +9752,8 @@ pub enum Error {
     /// withdrawal defeat a re-add over anti-entropy — the #377 canonical rule,
     /// generalized to the roles vector. Stable `kind()` token
     /// `infra_attest_role_withdrawn`. See
-    /// [`admission::check_infra_attest_role_admission`] and
-    /// [`admission::withdraw_infra_attest_role`].
+    /// `admission::check_infra_attest_role_admission` and
+    /// `admission::withdraw_infra_attest_role`.
     #[error(
         "federation_keys row {key_id:?} was refused the `infra:attest` role: the accord quorum \
          withdrew it (V104 tombstone; superseded_by={superseded_by:?}) — a withdrawn \
@@ -9949,7 +9779,7 @@ pub enum Error {
     /// upgraded), so a peer still holding the old record cannot silently
     /// re-confer the role on the next replication round. Stable `kind()` token
     /// `canonical_role_withdrawn`. See
-    /// [`admission::check_canonical_role_admission`] and
+    /// `admission::check_canonical_role_admission` and
     /// [`admission::withdraw_canonical_role`].
     #[error(
         "federation_keys row {key_id:?} was refused the `canonical` role: the accord quorum \
@@ -10000,7 +9830,7 @@ pub enum Error {
     /// this key). The role-generic revocation-wins consult — the #377 rule
     /// carried by [`admission::check_accord_role_admission_over_roster`].
     /// Stable `kind()` token `role_withdrawn`. See
-    /// [`admission::withdraw_accord_role`].
+    /// `admission::withdraw_accord_role`.
     #[error(
         "federation_keys row {key_id:?} was refused the accord-conferred role {role:?}: the \
          accord quorum withdrew it (V104 tombstone; superseded_by={superseded_by:?}) — a \
@@ -10019,7 +9849,7 @@ pub enum Error {
 
     /// v13.1.0 (CIRISPersist#377, FSD Trust Root m-of-n) — a canonical
     /// withdraw/supersede was REFUSED because its accord live-quorum authority
-    /// [`AccordDecision`](accord_quorum::AccordDecision)
+    /// `AccordDecision`
     /// did not verify: either `authorized == false` (no m-of-n family quorum
     /// verdict) or its `proposal.payload_sha256` does not commit to the
     /// persist-computed canonical payload for THIS operation + target (a replay
@@ -10028,7 +9858,7 @@ pub enum Error {
     /// Symmetric m-of-n by design (v13.2.0 / CIRISPersist#383): ADD and
     /// WITHDRAW/SUPERSEDE each require a strict majority of the holders of the bundle in force (2·yes > N). Stable `kind()` token
     /// `canonical_withdrawal_authority_invalid`. See
-    /// [`admission::verify_canonical_withdraw_authority`].
+    /// `admission::verify_canonical_withdraw_authority`.
     #[error(
         "canonical withdraw/supersede of {key_id:?} refused — invalid accord authority: {reason}"
     )]
@@ -10036,70 +9866,6 @@ pub enum Error {
         /// The target `key_id` the (rejected) withdraw/supersede named.
         key_id: String,
         /// Why the authority failed (unauthorized decision / payload mismatch).
-        reason: String,
-    },
-
-    /// v31.1.0 (CIRISPersist#662) — a replicated **accord evidence bundle**
-    /// ([`accord_carriage::AccordQuorumEvidence`]) was REFUSED because the
-    /// receiver's own re-tally did not reach a strict majority of its accord
-    /// roster, or the bundle was outside the HUMANITY_ACCORD family scope.
-    ///
-    /// The distinction from [`Error::CanonicalWithdrawalAuthorityInvalid`] is
-    /// deliberate: that token means "a LOCAL destructive op named an
-    /// authority that does not hold"; this one means "a PEER offered evidence
-    /// and we re-derived its quorum ourselves and it did not hold". Both are
-    /// fail-closed (nothing is stored), but only this one tells an operator
-    /// that a carrier is supplying bundles that do not verify here — which is
-    /// either a partition, a stale roster, or a forgery attempt, and they
-    /// want to know which surface said so. Stable `kind()` token
-    /// `accord_evidence_unverified`.
-    #[error(
-        "replicated accord evidence for proposal {proposal_digest:?} refused — \
-         the receiver's own re-tally did not authorize it: {reason}"
-    )]
-    AccordEvidenceUnverified {
-        /// The content-derived digest of the refused proposal.
-        proposal_digest: String,
-        /// Why the receiver's re-derivation failed.
-        reason: String,
-    },
-
-    /// v36.0.0 (CIRISPersist#674) — a replicated **accord evidence bundle**
-    /// was REFUSED for what the CARRIER sent, before any signature was
-    /// verified: its participation list is structurally impossible against
-    /// ANY roster of the declared size (more entries than the roster has
-    /// seats, or two entries for one `member_id`).
-    ///
-    /// The distinction from [`Error::AccordEvidenceUnverified`] is the point
-    /// of the variant (the CIRISPersist#565 typed-refusal family): that token
-    /// means "we re-derived the quorum ourselves and it did not hold" — a
-    /// partition, a stale roster, or a forgery attempt. This one means "no
-    /// tally was attempted, because no legitimate serve side can produce this
-    /// bundle" — the serve side orders participations by `member_id`, which
-    /// M6 dedup makes unique within a bundle, and a bundle cannot carry more
-    /// votes than there are seats. An operator hunting a partition must not
-    /// be sent there by a malformed carrier, and vice versa.
-    ///
-    /// Decided BEFORE the re-tally, before roster resolution, and before
-    /// anything lands (fail-closed, nothing stored) — so the hybrid
-    /// Ed25519 + ML-DSA-65 verification work an already-authenticated carrier
-    /// can demand from one bundle is bounded by the declared seat count as a
-    /// structural property, not as a side effect of the tally erroring on
-    /// its first anomaly. Stable `kind()` token
-    /// `accord_evidence_carrier_malformed`.
-    #[error(
-        "replicated accord evidence for proposal {proposal_digest:?} refused BEFORE \
-         verification — the carrier's bundle is malformed ({participations} participation(s) \
-         against {roster_seats} declared accord seat(s)): {reason}"
-    )]
-    AccordEvidenceCarrierMalformed {
-        /// The content-derived digest of the refused proposal.
-        proposal_digest: String,
-        /// How many participations the bundle carried.
-        participations: usize,
-        /// How many seats the declared accord roster has.
-        roster_seats: usize,
-        /// Which structural rule the bundle broke.
         reason: String,
     },
 
@@ -11312,7 +11078,6 @@ impl Error {
             Error::LicensureShortOfAuthorityQuorum { .. } => {
                 "federation_licensure_short_of_authority_quorum"
             }
-            Error::AccordProposalNonceReused { .. } => "federation_accord_proposal_nonce_reused",
             Error::RateLimited { .. } => "federation_rate_limited",
             Error::ConsentGateRefused(_) => "federation_consent_gate_refused",
             Error::ConsentScopeTokenInvalid { .. } => "federation_consent_scope_token_invalid",
@@ -11409,8 +11174,6 @@ impl Error {
             Error::CanonicalWithdrawalAuthorityInvalid { .. } => {
                 "canonical_withdrawal_authority_invalid"
             }
-            Error::AccordEvidenceUnverified { .. } => "accord_evidence_unverified",
-            Error::AccordEvidenceCarrierMalformed { .. } => "accord_evidence_carrier_malformed",
             Error::UnstewardedCommunityMember { .. } => "federation_unstewarded_community_member",
             Error::CommunityConsensusProtocolViolation { .. } => {
                 "federation_community_consensus_protocol_violation"

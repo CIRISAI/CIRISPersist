@@ -8301,7 +8301,7 @@ impl Engine {
     /// v13.0.0 (CIRISPersist#372, CC 3.4.7.1) — is `key_id` a **canonical /
     /// founding bootstrap server**? True iff its `federation_keys` row's
     /// `identity_type` set contains `canonical`. Because the admission gate
-    /// [`check_canonical_role_admission`](crate::federation::check_canonical_role_admission)
+    /// `check_canonical_role_admission`
     /// only ever admits `canonical` on an anchor-scrub-conferred record, a
     /// `true` here means the node was conferred the role by a HUMANITY_ACCORD
     /// holder — it cannot be self-claimed. `false` for an unknown key or a
@@ -8913,99 +8913,6 @@ impl Engine {
     //    not shipped: #542's lesson was a full {gate}×{backend} matrix passing
     //    while NO host could enable the thing. These four are the doors an
     //    operator or a carrier actually calls.
-
-    /// v31.1.0 (CIRISPersist#662) — **serve** the signed accord EVIDENCE
-    /// plane: the proposal + its hybrid-signed participation set, bundled per
-    /// proposal.
-    ///
-    /// # Resume from `evidence_at`, which is the ONLY field that works
-    ///
-    /// `since` filters on
-    /// [`AccordQuorumEvidence::evidence_at`](crate::federation::accord_carriage::AccordQuorumEvidence)
-    /// — the bundle's visibility instant,
-    /// `max(created_at, max(server_arrival_at))` — and bundles are ordered
-    /// `(evidence_at ASC, proposal_digest ASC)`. **Resume from the last
-    /// element's `evidence_at` and nothing else.**
-    ///
-    /// This doc previously said the cursor was "the proposal's local
-    /// `created_at`", which a carrier cannot even obtain — the bundle does not
-    /// carry the proposal table's `created_at` — and which is wrong in the
-    /// direction that costs evidence. A bundle is an AGGREGATE: its content
-    /// changes every time a holder's vote lands. Cursoring on the proposal's
-    /// creation instant pins a bundle at the moment it had NO votes, so a
-    /// consumer that read it pre-quorum advances past it and is never offered
-    /// the quorum-bearing version again. `evidence_at` moves forward when a
-    /// vote arrives, which is what re-offers the bundle exactly when it has
-    /// something new to say.
-    ///
-    /// This is what a peer needs in order to reconstruct the exclusion half
-    /// of the `infra:attest` closure. The withdrawal tombstones themselves are
-    /// NOT served and never will be — see
-    /// [`accord_carriage`](crate::federation::accord_carriage) for why a plane
-    /// with no signature of its own must not be replicated.
-    /// v36.0.0 (CIRISPersist#668) — `since` is the
-    /// `(evidence_at, proposal.digest())` PAIR: two proposals whose latest
-    /// vote landed in one instant tie, and a resume on the instant alone
-    /// dropped the tie's remainder at a page boundary.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn list_signed_accord_quorum_evidence_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<
-        Vec<crate::federation::accord_carriage::AccordQuorumEvidence>,
-        crate::federation::Error,
-    > {
-        self.federation_directory()
-            .list_signed_accord_quorum_evidence_since(since, limit)
-            .await
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — **apply** a replicated accord evidence
-    /// bundle by re-deriving its quorum against this node's own accord roster,
-    /// then re-deriving this node's own withdrawal tombstones.
-    ///
-    /// The receive-axis counterpart of
-    /// [`Self::list_signed_accord_quorum_evidence_since`], and the reason the
-    /// serve side is safe: nothing is stored that this node has not re-tallied
-    /// itself. Returns what the re-tally found, so a carrier logs a supply
-    /// decision rather than inferring one from `Ok(())`. Fail-closed with
-    /// [`Error::AccordEvidenceUnverified`](crate::federation::Error::AccordEvidenceUnverified),
-    /// or — v36.0.0 (CIRISPersist#674) — with
-    /// [`Error::AccordEvidenceCarrierMalformed`](crate::federation::Error::AccordEvidenceCarrierMalformed)
-    /// when the bundle is refused pre-tally for what the carrier sent (more
-    /// participations than the roster has seats / duplicate `member_id`s).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn apply_replicated_accord_quorum_evidence(
-        &self,
-        evidence: &crate::federation::accord_carriage::AccordQuorumEvidence,
-    ) -> Result<crate::federation::accord_carriage::AccordEvidenceAdmission, crate::federation::Error>
-    {
-        let directory = self.federation_directory();
-        crate::federation::accord_carriage::admit_replicated_accord_evidence(
-            directory.as_ref(),
-            evidence,
-        )
-        .await
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — **the repair door**: re-derive every
-    /// role-withdrawal tombstone this node's stored accord evidence supports,
-    /// returning the `(role, key_id)` pairs projected.
-    ///
-    /// This is what makes the exclusion plane genuinely rebuildable rather
-    /// than merely re-fetchable — after a purge, a restore from an older
-    /// backup, or a fresh node catching up through the evidence cursor, the
-    /// tombstones are RECOMPUTED from signed evidence rather than accepted
-    /// from a peer. Idempotent; O(|proposals| × |keys|) digest computations,
-    /// the same backfill shape as `rebuild_signed_wire_index`.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn rematerialize_role_withdrawals(
-        &self,
-    ) -> Result<Vec<(String, String)>, crate::federation::Error> {
-        let directory = self.federation_directory();
-        crate::federation::accord_carriage::rematerialize_role_withdrawals(directory.as_ref()).await
-    }
 
     /// v8.8.0 (CIRISPersist#234, CEG 1.0-RC28/RC29 §5.6.8.15) — the
     /// symmetric **deregister** path: the revocation teeth a withdrawn

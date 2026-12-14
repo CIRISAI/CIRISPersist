@@ -39,7 +39,7 @@
 //!
 //! # v31.1.0 (CIRISPersist#655 / CIRISPersist#662) — the 15th kind
 //!
-//! [`EnvelopeKind::AccordQuorumEvidence`] is appended (never inserted — the
+//! `EnvelopeKind::AccordQuorumEvidence` is appended (never inserted — the
 //! order is hashed), moving [`REPLICATION_POLICY_HASH`]. That re-pin is
 //! consumer-visible and deliberate; see the variant's own doc for why the
 //! ACCORD EVIDENCE replicates and the withdrawal tombstone it authorizes
@@ -107,7 +107,7 @@ pub enum EnvelopeKind {
     ///
     /// So the wire carries the proposal + the holders' hybrid-signed
     /// participations, and
-    /// [`accord_carriage::admit_replicated_accord_evidence`](crate::federation::accord_carriage::admit_replicated_accord_evidence)
+    /// `admit_replicated_accord_evidence` (deleted v63.0.0)
     /// **re-tallies** them against a roster resolved from the receiver's OWN
     /// directory before anything lands. Each node then re-derives its own
     /// V104/V095 projection ([`Projection::RoleWithdrawals`]), which is what
@@ -591,7 +591,7 @@ pub fn replication_policy_sha256() -> String {
 /// pinned. Any admission-policy change is a deliberate re-pin, visible to
 /// every consumer — cross-repo drift is a build failure.
 /// v31.1.0 (CIRISPersist#655/#662) — re-pinned for the 15th kind
-/// ([`EnvelopeKind::AccordQuorumEvidence`]) and the
+/// (`EnvelopeKind::AccordQuorumEvidence`) and the
 /// [`Projection::RoleWithdrawals`] fan-out it declares. Previous value:
 /// `351912ead0aab4847f40d2b54a7a326546c37d43507deb38ea24d6094d29d63b`
 /// (v21.0.0 – v31.0.0, the 14-kind era).

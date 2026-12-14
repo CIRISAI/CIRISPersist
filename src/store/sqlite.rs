@@ -5582,136 +5582,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .map_err(|e| crate::federation::Error::Backend(format!("list_communities_for_member: {e}")))
     }
 
-    async fn get_accord_proposal(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<crate::federation::accord_quorum::StoredProposal>, crate::federation::Error>
-    {
-        let key = proposal_digest.to_owned();
-        self.read(
-            move |conn| -> Result<
-                Option<crate::federation::accord_quorum::StoredProposal>,
-                rusqlite::Error,
-            > {
-                conn.query_row(
-                    "SELECT proposal_json, authority_signature, persist_row_hash, created_at \
-                 FROM accord_proposal WHERE proposal_digest = ?1",
-                    [&key],
-                    sqlite_row_to_stored_proposal,
-                )
-                .optional()
-            },
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("get_accord_proposal: {e}")))
-    }
-
-    async fn list_accord_proposals_by_anchor(
-        &self,
-        action: &str,
-        prior_family_digest: &str,
-    ) -> Result<Vec<crate::federation::accord_quorum::StoredProposal>, crate::federation::Error>
-    {
-        let action = action.to_owned();
-        let anchor = prior_family_digest.to_owned();
-        self.read(
-            move |conn| -> Result<
-                Vec<crate::federation::accord_quorum::StoredProposal>,
-                rusqlite::Error,
-            > {
-                let mut stmt = conn.prepare(
-                    "SELECT proposal_json, authority_signature, persist_row_hash, created_at \
-                 FROM accord_proposal WHERE action = ?1 AND prior_family_digest = ?2 \
-                 ORDER BY created_at ASC, proposal_digest ASC",
-                )?;
-                let rows = stmt.query_map(
-                    rusqlite::params![action, anchor],
-                    sqlite_row_to_stored_proposal,
-                )?;
-                rows.collect()
-            },
-        )
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("list_accord_proposals_by_anchor: {e}"))
-        })
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — the payload-digest lookup the withdrawal
-    /// projection resolves with, so a role-claiming key offer costs one query
-    /// instead of a scan of the whole ceremony log.
-    async fn list_accord_proposals_by_payload(
-        &self,
-        payload_sha256: &str,
-    ) -> Result<Vec<crate::federation::accord_quorum::AccordProposal>, crate::federation::Error>
-    {
-        let key = payload_sha256.to_owned();
-        self.read(move |conn| -> Result<Vec<_>, rusqlite::Error> {
-            // Answered from the V124 `accord_proposal(payload_sha256)` index.
-            let mut stmt = conn.prepare(
-                "SELECT proposal_json, authority_signature, persist_row_hash, created_at \
-                 FROM accord_proposal WHERE payload_sha256 = ?1 \
-                 ORDER BY created_at ASC, proposal_digest ASC",
-            )?;
-            let rows = stmt.query_map([&key], |row| {
-                Ok(sqlite_row_to_stored_proposal(row)?.proposal)
-            })?;
-            rows.collect()
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("list_accord_proposals_by_payload: {e}"))
-        })
-    }
-
-    async fn list_accord_participations(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Vec<crate::federation::accord_quorum::StoredParticipation>, crate::federation::Error>
-    {
-        let key = proposal_digest.to_owned();
-        self.read(
-            move |conn| -> Result<
-                Vec<crate::federation::accord_quorum::StoredParticipation>,
-                rusqlite::Error,
-            > {
-                let mut stmt = conn.prepare(
-                "SELECT participation_json, pinned_pubkey, server_arrival_at, persist_row_hash \
-                 FROM accord_participation WHERE proposal_digest = ?1 \
-                 ORDER BY server_arrival_at ASC, pinned_pubkey ASC",
-            )?;
-                let rows = stmt.query_map([&key], sqlite_row_to_stored_participation)?;
-                rows.collect()
-            },
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("list_accord_participations: {e}")))
-    }
-
-    async fn get_accord_decision(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<crate::federation::accord_quorum::StoredDecision>, crate::federation::Error>
-    {
-        let key = proposal_digest.to_owned();
-        self.read(
-            move |conn| -> Result<
-                Option<crate::federation::accord_quorum::StoredDecision>,
-                rusqlite::Error,
-            > {
-                conn.query_row(
-                    "SELECT decision_json, persist_row_hash, decided_at \
-                 FROM accord_decision WHERE proposal_digest = ?1",
-                    [&key],
-                    sqlite_row_to_stored_decision,
-                )
-                .optional()
-            },
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("get_accord_decision: {e}")))
-    }
-
     async fn set_active_halt(
         &self,
         family_key_id: &str,
@@ -5748,14 +5618,10 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     async fn get_active_halt(
         &self,
         family_key_id: &str,
-    ) -> Result<Option<crate::federation::accord_quorum::ActiveHalt>, crate::federation::Error>
-    {
+    ) -> Result<Option<crate::federation::types::ActiveHalt>, crate::federation::Error> {
         let fam = family_key_id.to_owned();
         self.read(
-            move |conn| -> Result<
-                Option<crate::federation::accord_quorum::ActiveHalt>,
-                rusqlite::Error,
-            > {
+            move |conn| -> Result<Option<crate::federation::types::ActiveHalt>, rusqlite::Error> {
                 conn.query_row(
                     "SELECT family_key_id, active_halt_id, set_at, latch_json \
                      FROM accord_active_halt WHERE family_key_id = ?1",
@@ -7525,82 +7391,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
 
     // ─── v21.1.0 (CIRISPersist#507c) — bulk signed-since reads for the 5
     //     PRIMARY signed planes.
-
-    /// v31.1.0 (CIRISPersist#662) — the signed accord EVIDENCE cursor. `limit`
-    /// pages PROPOSALS; the participation set for each is assembled by the
-    /// shared
-    /// [`accord_carriage::assemble_evidence_page`](crate::federation::accord_carriage::assemble_evidence_page),
-    /// which owns the `member_id` sort so all three backends serialize alike.
-    async fn list_signed_accord_quorum_evidence_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<
-        Vec<crate::federation::accord_carriage::AccordQuorumEvidence>,
-        crate::federation::Error,
-    > {
-        let since_at = since.as_ref().map(|(t, _)| t.to_rfc3339());
-        let since_id = since.as_ref().map(|(_, id)| id.clone());
-        let page = self
-            .read(move |conn| -> Result<Vec<_>, rusqlite::Error> {
-                // v31.1.0 (CIRISPersist#662, PR review P1) — the cursor is the
-                // bundle's VISIBILITY instant, not the proposal's immutable
-                // `created_at`: a vote landing must move the bundle forward in the
-                // stream, or a peer that read it pre-quorum never sees the version
-                // that carries one. `MAX(a, b)` here is SQLite's SCALAR max (two
-                // args), and the timestamps are `to_rfc3339()` UTC text, which
-                // orders lexicographically the same way it orders in time.
-                // v31.1.0 (PR review P1) — `evidence_at` is SELECTED and carried
-                // out with the row, never recomputed at assembly time: a vote
-                // landing in between would otherwise return an instant later than
-                // the one the page was chosen with, and a consumer resuming from
-                // it would skip the proposals cut by `LIMIT` in that gap.
-                // v36.0.0 (#668) — resumed on the (evidence_at, proposal_digest)
-                // PAIR: two proposals whose latest vote landed in one instant tie,
-                // and resumed on the instant alone a page ending mid-tie lost the
-                // remainder. The digest is already the intra-instant sort key.
-                let mut stmt = conn.prepare(
-                    "SELECT proposal_json, authority_signature, persist_row_hash, created_at, \
-                        evidence_at \
-                 FROM ( \
-                   SELECT proposal_json, authority_signature, persist_row_hash, created_at, \
-                          proposal_digest, \
-                          MAX(created_at, COALESCE(( \
-                              SELECT MAX(server_arrival_at) FROM accord_participation ap \
-                              WHERE ap.proposal_digest = p.proposal_digest \
-                          ), created_at)) AS evidence_at \
-                   FROM accord_proposal p \
-                 ) \
-                 WHERE (?1 IS NULL OR evidence_at > ?1 OR \
-                        (evidence_at = ?1 AND proposal_digest > ?2)) \
-                 ORDER BY evidence_at ASC, proposal_digest ASC LIMIT ?3",
-                )?;
-                let rows = stmt.query_map(rusqlite::params![since_at, since_id, limit], |row| {
-                    let evidence_at: String = row.get("evidence_at")?;
-                    Ok((
-                        sqlite_row_to_stored_proposal(row)?,
-                        parse_rfc3339(&evidence_at),
-                    ))
-                })?;
-                rows.collect()
-            })
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "list_signed_accord_quorum_evidence_since: {e}"
-                ))
-            })?;
-        crate::federation::accord_carriage::assemble_evidence_page(self, page).await
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — delegates to the shared re-tally body.
-    async fn apply_replicated_accord_evidence(
-        &self,
-        evidence: &crate::federation::accord_carriage::AccordQuorumEvidence,
-    ) -> Result<crate::federation::accord_carriage::AccordEvidenceAdmission, crate::federation::Error>
-    {
-        crate::federation::accord_carriage::admit_replicated_accord_evidence(self, evidence).await
-    }
 
     async fn list_signed_transport_destinations_since(
         &self,
@@ -16463,61 +16253,12 @@ fn accord_json_err(e: serde_json::Error) -> rusqlite::Error {
     )
 }
 
-/// #302 — sqlite row → `StoredProposal` (verbatim proposal + authority sig).
-fn sqlite_row_to_stored_proposal(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<crate::federation::accord_quorum::StoredProposal> {
-    let proposal_json: String = row.get("proposal_json")?;
-    let proposal = serde_json::from_str(&proposal_json).map_err(accord_json_err)?;
-    let auth_text: Option<String> = row.get("authority_signature")?;
-    let authority_signature = match auth_text {
-        Some(t) => Some(serde_json::from_str(&t).map_err(accord_json_err)?),
-        None => None,
-    };
-    let created_at: String = row.get("created_at")?;
-    Ok(crate::federation::accord_quorum::StoredProposal {
-        proposal,
-        authority_signature,
-        persist_row_hash: row.get("persist_row_hash")?,
-        created_at: parse_rfc3339(&created_at),
-    })
-}
-
-/// #302 — sqlite row → `StoredParticipation` (verbatim + server arrival).
-fn sqlite_row_to_stored_participation(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<crate::federation::accord_quorum::StoredParticipation> {
-    let participation_json: String = row.get("participation_json")?;
-    let participation = serde_json::from_str(&participation_json).map_err(accord_json_err)?;
-    let server_arrival_at: String = row.get("server_arrival_at")?;
-    Ok(crate::federation::accord_quorum::StoredParticipation {
-        participation,
-        pinned_pubkey: row.get("pinned_pubkey")?,
-        server_arrival_at: parse_rfc3339(&server_arrival_at),
-        persist_row_hash: row.get("persist_row_hash")?,
-    })
-}
-
-/// #302 — sqlite row → `StoredDecision` (verbatim frozen-L snapshot).
-fn sqlite_row_to_stored_decision(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<crate::federation::accord_quorum::StoredDecision> {
-    let decision_json: String = row.get("decision_json")?;
-    let decision = serde_json::from_str(&decision_json).map_err(accord_json_err)?;
-    let decided_at: String = row.get("decided_at")?;
-    Ok(crate::federation::accord_quorum::StoredDecision {
-        decision,
-        persist_row_hash: row.get("persist_row_hash")?,
-        decided_at: parse_rfc3339(&decided_at),
-    })
-}
-
 /// #302 — sqlite row → `ActiveHalt`.
 fn sqlite_row_to_active_halt(
     row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<crate::federation::accord_quorum::ActiveHalt> {
+) -> rusqlite::Result<crate::federation::types::ActiveHalt> {
     let set_at: String = row.get("set_at")?;
-    Ok(crate::federation::accord_quorum::ActiveHalt {
+    Ok(crate::federation::types::ActiveHalt {
         family_key_id: row.get("family_key_id")?,
         active_halt_id: row.get("active_halt_id")?,
         set_at: parse_rfc3339(&set_at),

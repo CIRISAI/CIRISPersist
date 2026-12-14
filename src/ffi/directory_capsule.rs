@@ -118,7 +118,7 @@ use crate::federation::types::{
     IdentityOccurrence, IdentityOccurrenceRevocation, KeyRecord, LocationProof, PeerMetadataRow,
     Revocation, SignedCommunityMembershipRevocation, SignedFamilyMembershipRevocation,
 };
-use crate::federation::{accord_quorum, self_at_login, shared_instance, types, Error};
+use crate::federation::{self_at_login, shared_instance, types, Error};
 use crate::federation::{
     FederationDirectory, SignedAttestation, SignedCommunity, SignedFamily,
     SignedIdentityOccurrence, SignedKeyRecord, SignedLocationProof, SignedRevocation,
@@ -230,18 +230,18 @@ pub enum RetiredHybridPolicy {
 /// consumers slowest to upgrade.
 ///
 /// v3 (v36.0.0, CIRISPersist#675) is the payload-type form of the same
-/// break: [`DirectoryOpResult::AccordEvidenceAdmitted`] kept its name, but
+/// break: `DirectoryOpResult::AccordEvidenceAdmitted` kept its name, but
 /// its payload
-/// [`AccordEvidenceAdmission`](crate::federation::accord_carriage::AccordEvidenceAdmission)
+/// `AccordEvidenceAdmission`
 /// replaced `participations_admitted` — a differencing count that
 /// mis-attributed under concurrent admissions — with the check-time-novelty
-/// [`effect`](crate::federation::accord_carriage::AccordAdmissionEffect)
+/// `effect`
 /// enum, which is what a consumer actually keyed the counter for
 /// (Admitted-vs-Duplicate, per admission). An older consumer deserializes
 /// the old struct with a non-defaulted field the new host no longer sends,
 /// so its well-formed op fails on the hot path unless the load-time gate
 /// says so first. The same version also carries growth that rides free:
-/// [`DirectoryOpResult::AccordEvidenceCarrierRefused`] (CIRISPersist#674).
+/// `DirectoryOpResult::AccordEvidenceCarrierRefused` (CIRISPersist#674).
 ///
 /// v6 (v50.0.0, CIRISPersist#928, review M3) is the payload-type form again:
 /// [`crate::federation::ReachabilityVerdict`] gained `BeyondDepthCap` (CC
@@ -334,11 +334,14 @@ pub enum RetiredHybridPolicy {
 /// of the same signer). A consumer built against 12 fails to decode it on the
 /// hot path (the v6 / v8 / v10 payload-type form).
 ///
-/// v15 (v63.0.0) — a BREAK: the retired ops `PutAccordDecision`,
-/// `PutAccordParticipation` and `PutAccordProposal` are REMOVED (they refused
-/// `Unsupported` and read nothing since v62.0.0; the accord live-quorum records
-/// are gone). A consumer built against 14 that still emits one gets a
-/// deserialize error, which is still a refusal.
+/// v15 (v63.0.0) — a BREAK: the earlier accord quorum is gone. The retired
+/// ops `PutAccordDecision`, `PutAccordParticipation` and `PutAccordProposal`
+/// (they refused `Unsupported` since v62.0.0) are REMOVED, and so are
+/// `GetAccordProposal`, `ListAccordProposalsByAnchor`, `ListAccordParticipations`,
+/// `GetAccordDecision`, `ListSignedAccordQuorumEvidenceSince` and
+/// `ApplyReplicatedAccordEvidence` with their results. A consumer built
+/// against 14 that still emits one gets a deserialize error, which is still a
+/// refusal.
 ///
 /// v14 (v62.0.0, CC 2.7) — the result wire gains
 /// [`DirectoryOpResult::TypedErr`] ([`CapsuleError`]: the error's kind, its
@@ -902,28 +905,6 @@ pub enum DirectoryOp {
         /// The subject whose revocations to list.
         revoked_key_id: String,
     },
-    /// [`FederationDirectory::list_signed_accord_quorum_evidence_since`]
-    /// (v31.1.0, CIRISPersist#662) — the signed accord EVIDENCE cursor.
-    /// Result rides `AccordQuorumEvidence`. APPEND-ONLY.
-    ListSignedAccordQuorumEvidenceSince {
-        /// Cursor: bundles with `evidence_at > since` (None ⇒ from start).
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        /// Page cap, counted in PROPOSALS.
-        limit: u32,
-    },
-    /// [`FederationDirectory::apply_replicated_accord_evidence`] (v31.1.0,
-    /// CIRISPersist#662) — the RECEIVE half of the evidence plane, as ONE op.
-    ///
-    /// It has to be one op rather than the five primitives the free function
-    /// composes: those primitives are `Unsupported` on this proxy, so a
-    /// capsule-backed consumer could otherwise serve evidence and never apply
-    /// it. Routing the whole admission also keeps the re-tally inside
-    /// persist's `.so`, where a consumer cannot reassemble it differently.
-    /// Result rides `AccordEvidenceAdmitted`. APPEND-ONLY.
-    ApplyReplicatedAccordEvidence {
-        /// The bundle to re-tally and admit.
-        evidence: crate::federation::accord_carriage::AccordQuorumEvidence,
-    },
     /// [`FederationDirectory::list_wire_hashes_since`] (v38.7.0,
     /// CIRISPersist#780) — the complete HELD hash set for one wire kind,
     /// index-only. Result rides [`DirectoryOpResult::WireHashes`].
@@ -1378,22 +1359,6 @@ pub enum DirectoryOp {
         attestation_id: String,
     },
     /// v61.4.0 (CIRISPersist#1244 round 2, a fail-open trust read) —
-    /// [`FederationDirectory::get_accord_decision`]: `roster_head::roster_lag` read `Unsupported` as undecided. Result rides
-    /// `AccordDecision`. APPEND-ONLY (Growth).
-    GetAccordDecision {
-        /// `proposal_digest`.
-        proposal_digest: String,
-    },
-    /// v61.4.0 (CIRISPersist#1244 round 2, a fail-open trust read) —
-    /// [`FederationDirectory::list_accord_proposals_by_anchor`]: `roster_head::roster_lag` read `Unsupported` as none. Result rides
-    /// `AccordProposals`. APPEND-ONLY (Growth).
-    ListAccordProposalsByAnchor {
-        /// `action`.
-        action: String,
-        /// `prior_family_digest`.
-        prior_family_digest: String,
-    },
-    /// v61.4.0 (CIRISPersist#1244 round 2, a fail-open trust read) —
     /// [`FederationDirectory::purge_tombstoned`]: the tombstone admission gate read `Unsupported` as not tombstoned. Result rides
     /// `OptionalString`. APPEND-ONLY (Growth).
     PurgeTombstoned {
@@ -1559,18 +1524,6 @@ pub enum DirectoryOp {
         ci: crate::federation::ContextualIntegrity,
         /// `custody`.
         custody: crate::federation::TierPromotionCustody,
-    },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::get_accord_proposal`]; the proxy answered
-    /// `Unsupported`. Result rides `AccordProposal`. APPEND-ONLY (Growth).
-    GetAccordProposal {
-        /// `proposal_digest`.
-        proposal_digest: String,
-    },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::list_accord_participations`]; the proxy answered
-    /// `Unsupported`. Result rides `AccordParticipations`. APPEND-ONLY (Growth).
-    ListAccordParticipations {
-        /// `proposal_digest`.
-        proposal_digest: String,
     },
     /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::list_attestations_by_dimension_citing`]; the proxy answered
     /// `Unsupported`. Result rides `AttestationRows`. APPEND-ONLY (Growth).
@@ -2161,48 +2114,6 @@ pub enum DirectoryOpResult {
     OptionalBytes(Option<Vec<u8>>),
     /// `revocations_for` (v31.1.0, CIRISPersist#655). APPEND-ONLY.
     Revocations(Vec<Revocation>),
-    /// `list_signed_accord_quorum_evidence_since` (v31.1.0,
-    /// CIRISPersist#662). APPEND-ONLY.
-    AccordQuorumEvidence(Vec<crate::federation::accord_carriage::AccordQuorumEvidence>),
-    /// `apply_replicated_accord_evidence` (v31.1.0, CIRISPersist#662) — what
-    /// the RECEIVER's own re-tally found. APPEND-ONLY.
-    AccordEvidenceAdmitted(crate::federation::accord_carriage::AccordEvidenceAdmission),
-    /// v31.1.0 (CIRISPersist#662, PR #667 round-3) — a TYPED refusal of
-    /// replicated accord evidence, carried across the ABI as itself.
-    ///
-    /// [`DirectoryOpResult::Err`] flattens every failure to a string, which the
-    /// proxy rebuilds as `Error::Backend` — so a capsule-backed caller saw
-    /// `kind() == "federation_backend"` for a bundle its own node refused to
-    /// authorize. That erases the whole distinction
-    /// [`Error::AccordEvidenceUnverified`](crate::federation::Error::AccordEvidenceUnverified)
-    /// exists to draw: "a peer offered evidence that does not verify here"
-    /// (a partition, a stale roster, or a forgery) reads identically to "our
-    /// storage broke". One is a carrier decision, the other is an incident, and
-    /// a refusal that loses its kind crossing a door is a refusal nobody can
-    /// act on. APPEND-ONLY.
-    AccordEvidenceRefused {
-        /// The content-derived digest of the refused proposal.
-        proposal_digest: String,
-        /// Why the receiver's own re-derivation failed.
-        reason: String,
-    },
-    /// v36.0.0 (CIRISPersist#674) — the CARRIER-fault refusal of replicated
-    /// accord evidence, carried across the ABI as itself for the same reason
-    /// as [`DirectoryOpResult::AccordEvidenceRefused`]: the whole point of
-    /// [`Error::AccordEvidenceCarrierMalformed`](crate::federation::Error::AccordEvidenceCarrierMalformed)
-    /// is that an operator can tell a malformed carrier from a partition,
-    /// and a kind that flattens crossing the capsule cannot draw that line.
-    /// APPEND-ONLY.
-    AccordEvidenceCarrierRefused {
-        /// The content-derived digest of the refused proposal.
-        proposal_digest: String,
-        /// How many participations the bundle carried.
-        participations: usize,
-        /// How many seats the declared accord roster has.
-        roster_seats: usize,
-        /// Which structural rule the bundle broke.
-        reason: String,
-    },
     /// [`DirectoryOp::ListWireHashesSince`] (CIRISPersist#785) — the HELD
     /// hash set page. APPEND-ONLY.
     WireHashes(Vec<String>),
@@ -2272,7 +2183,7 @@ pub enum DirectoryOpResult {
     /// v61.4.0 (CIRISPersist#1244 round 2) — `list_settled_self_roster_proposals`. APPEND-ONLY (Growth).
     SelfRosterReceipts(Vec<crate::federation::self_roster::SelfRosterReceipt>),
     /// v61.4.0 (CIRISPersist#1244 round 2) — `get_active_halt`. APPEND-ONLY (Growth).
-    ActiveHalt(Option<accord_quorum::ActiveHalt>),
+    ActiveHalt(Option<types::ActiveHalt>),
     /// v61.4.0 (CIRISPersist#1244 round 2) — `lookup_role_withdrawal`. APPEND-ONLY (Growth).
     RoleWithdrawal(Option<crate::federation::admission::RoleWithdrawal>),
     /// v61.4.0 (CIRISPersist#1244 round 2) — `lookup_family`. APPEND-ONLY (Growth).
@@ -2301,10 +2212,6 @@ pub enum DirectoryOpResult {
     CosignAliases(Vec<(String, String)>),
     /// v61.4.0 (CIRISPersist#1244 round 2) — `cosign_alias`. APPEND-ONLY (Growth).
     CosignAlias(Option<(String, String)>),
-    /// v61.4.0 (CIRISPersist#1244 round 2) — `get_accord_decision`. APPEND-ONLY (Growth).
-    AccordDecision(Option<accord_quorum::StoredDecision>),
-    /// v61.4.0 (CIRISPersist#1244 round 2) — `list_accord_proposals_by_anchor`. APPEND-ONLY (Growth).
-    AccordProposals(Vec<accord_quorum::StoredProposal>),
     /// v61.4.0 (CIRISPersist#1244 round 2) — `purge_tombstoned`, `key_grant_held_owner`, `node_key_id`. APPEND-ONLY (Growth).
     OptionalString(Option<String>),
     /// v61.4.0 (CIRISPersist#1244 round 2) — `hardware_attestation_policy`. APPEND-ONLY (Growth).
@@ -2348,10 +2255,6 @@ pub enum DirectoryOpResult {
     ChunkManifests(Vec<[u8; 32]>),
     /// v61.4.2 (the capsule stub sweep) — `enter_mesh`. APPEND-ONLY (Growth).
     MeshCrossing(crate::federation::MeshCrossingOutcome),
-    /// v61.4.2 (the capsule stub sweep) — `get_accord_proposal`. APPEND-ONLY (Growth).
-    AccordProposal(Option<accord_quorum::StoredProposal>),
-    /// v61.4.2 (the capsule stub sweep) — `list_accord_participations`. APPEND-ONLY (Growth).
-    AccordParticipations(Vec<accord_quorum::StoredParticipation>),
     /// v61.4.2 (the capsule stub sweep) — `list_location_proofs_for`. APPEND-ONLY (Growth).
     LocationProofs(Vec<LocationProof>),
     /// v61.4.2 (the capsule stub sweep) — `supersede_group_row`: the new version. APPEND-ONLY (Growth).
@@ -5768,68 +5671,6 @@ impl FederationDirectory for OpsDirectory {
         }
     }
 
-    /// v31.1.0 (CIRISPersist#662) — the signed accord EVIDENCE cursor, routed.
-    async fn list_signed_accord_quorum_evidence_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<crate::federation::accord_carriage::AccordQuorumEvidence>, Error> {
-        match self
-            .run_op(&DirectoryOp::ListSignedAccordQuorumEvidenceSince { since, limit })
-            .await?
-        {
-            DirectoryOpResult::AccordQuorumEvidence(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — the RECEIVE half, routed as ONE op so the
-    /// re-tally runs inside persist's `.so`. The five primitives the free
-    /// function composes are `Unsupported` on this proxy; without this a
-    /// capsule host could serve evidence and never rebuild from it.
-    async fn apply_replicated_accord_evidence(
-        &self,
-        evidence: &crate::federation::accord_carriage::AccordQuorumEvidence,
-    ) -> Result<crate::federation::accord_carriage::AccordEvidenceAdmission, Error> {
-        match self
-            .run_op(&DirectoryOp::ApplyReplicatedAccordEvidence {
-                evidence: evidence.clone(),
-            })
-            .await?
-        {
-            DirectoryOpResult::AccordEvidenceAdmitted(v) => Ok(v),
-            // Reconstructed as the SAME typed errors the far side raised, so
-            // `kind()` reads `accord_evidence_unverified` /
-            // `accord_evidence_carrier_malformed` on both sides of the ABI.
-            // A carrier keys its retry/quarantine decision on those tokens.
-            DirectoryOpResult::AccordEvidenceRefused {
-                proposal_digest,
-                reason,
-            } => Err(Error::AccordEvidenceUnverified {
-                proposal_digest,
-                reason,
-            }),
-            DirectoryOpResult::AccordEvidenceCarrierRefused {
-                proposal_digest,
-                participations,
-                roster_seats,
-                reason,
-            } => Err(Error::AccordEvidenceCarrierMalformed {
-                proposal_digest,
-                participations,
-                roster_seats,
-                reason,
-            }),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-
     /// v21.1.0 (CIRISPersist#507c) — structural mirror of
     /// [`Self::list_signed_key_records_since`].
     async fn list_signed_transport_destinations_since(
@@ -6253,80 +6094,6 @@ impl FederationDirectory for OpsDirectory {
             )),
         }
     }
-    async fn get_accord_proposal(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<accord_quorum::StoredProposal>, Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::GetAccordProposal {
-                proposal_digest: proposal_digest.to_string(),
-            })
-            .await?
-        {
-            DirectoryOpResult::AccordProposal(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn list_accord_proposals_by_anchor(
-        &self,
-        action: &str,
-        prior_family_digest: &str,
-    ) -> Result<Vec<accord_quorum::StoredProposal>, Error> {
-        // v61.4.0 (CIRISPersist#1244 round 2, a fail-open trust read).
-        match self
-            .run_op(&DirectoryOp::ListAccordProposalsByAnchor {
-                action: action.to_string(),
-                prior_family_digest: prior_family_digest.to_string(),
-            })
-            .await?
-        {
-            DirectoryOpResult::AccordProposals(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn list_accord_participations(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Vec<accord_quorum::StoredParticipation>, Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::ListAccordParticipations {
-                proposal_digest: proposal_digest.to_string(),
-            })
-            .await?
-        {
-            DirectoryOpResult::AccordParticipations(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn get_accord_decision(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<accord_quorum::StoredDecision>, Error> {
-        // v61.4.0 (CIRISPersist#1244 round 2, a fail-open trust read).
-        match self
-            .run_op(&DirectoryOp::GetAccordDecision {
-                proposal_digest: proposal_digest.to_string(),
-            })
-            .await?
-        {
-            DirectoryOpResult::AccordDecision(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
     async fn set_active_halt(
         &self,
         family_key_id: &str,
@@ -6352,7 +6119,7 @@ impl FederationDirectory for OpsDirectory {
     async fn get_active_halt(
         &self,
         family_key_id: &str,
-    ) -> Result<Option<accord_quorum::ActiveHalt>, Error> {
+    ) -> Result<Option<types::ActiveHalt>, Error> {
         // v61.4.0 (CIRISPersist#1244 round 2, a fail-open trust read).
         match self
             .run_op(&DirectoryOp::GetActiveHalt {

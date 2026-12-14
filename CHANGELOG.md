@@ -35,6 +35,36 @@ a clean break, no aliases.
   `Identity::member` no longer returns a Verify `ThresholdMember` (it returns a
   local two-key struct) and `founder_member` is gone.
 
+- **The earlier accord quorum.** `federation::accord_carriage` and
+  `federation::accord_quorum` (the proposal, participation and decision
+  objects, the evidence carriage and its re-tally) are deleted, with:
+  - the `FederationDirectory` methods `get_accord_proposal`,
+    `list_accord_proposals_by_anchor`, `list_accord_proposals_by_payload`,
+    `list_accord_participations`, `get_accord_decision`,
+    `list_signed_accord_quorum_evidence_since` and
+    `apply_replicated_accord_evidence`, their capsule ops and results, their
+    store and directory-double implementations, and their `bounded_reads` and
+    connection-class rows (`ActiveHalt` moves to `federation::types`);
+  - `Engine::list_signed_accord_quorum_evidence_since`,
+    `Engine::apply_replicated_accord_quorum_evidence` and
+    `Engine::rematerialize_role_withdrawals`, and the `PyEngine` methods
+    `list_signed_accord_quorum_evidence_since`,
+    `apply_replicated_accord_evidence`, `rematerialize_role_withdrawals`,
+    `get_accord_proposal_json`, `list_accord_proposals_by_anchor_json`,
+    `list_accord_participations_json`, `get_accord_decision_json` and
+    `purge_notice_signing_payload_json`;
+  - `canonical_withdrawal_payload_sha256`, `withdraw_accord_role` and
+    `withdraw_infra_attest_role` (and their `_over_roster` forms),
+    `op_withdraw_role`, `check_canonical_role_admission*`,
+    `check_infra_attest_role_admission*` and the three `OP_*` tokens;
+  - `steward_purge::notice_signing_bytes` and `notice_terms` (the edition-2
+    path is the `takedown_notice` draft);
+  - the `Error` variants `AccordProposalNonceReused`, `AccordEvidenceUnverified`
+    and `AccordEvidenceCarrierMalformed`.
+  `check_accord_role_admission_over_roster` no longer materializes role
+  withdrawals before it consults them. Nothing writes or reads the tables
+  `accord_proposal`, `accord_participation`, `accord_decision` and
+  `accord_proposal_nonce_claim` any more; they are not dropped in this release.
 - **The earlier-form accord family roster read in `duty_holders_for_federation`.**
   It sat behind `earlier_form_doors_shut()`, a constant `true`, and could not
   run: a node holding no genesis bundle is refused as before. The accord-group

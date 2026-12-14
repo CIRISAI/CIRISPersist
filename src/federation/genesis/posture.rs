@@ -654,7 +654,7 @@ where
 
 /// [`require_seated_accord_roster`] over the PRODUCTION accord-holder roster —
 /// the wrapper the non-`_over_roster` gates use, mirroring how
-/// [`check_canonical_role_admission`](crate::federation::admission::check_canonical_role_admission)
+/// `check_canonical_role_admission`
 /// wraps its own `_over_roster` core.
 ///
 /// v62.0.0 (slice C1): the roster is first the holders of the

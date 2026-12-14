@@ -10478,124 +10478,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         rows.into_iter().map(pg_row_to_community).collect()
     }
 
-    async fn get_accord_proposal(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<crate::federation::accord_quorum::StoredProposal>, crate::federation::Error>
-    {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let row_opt = client
-            .query_opt(
-                "SELECT proposal_json, authority_signature, persist_row_hash, created_at \
-                 FROM cirislens.accord_proposal WHERE proposal_digest = $1",
-                &[&proposal_digest],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("get_accord_proposal: {e}")))?;
-        row_opt.map(pg_row_to_stored_proposal).transpose()
-    }
-
-    async fn list_accord_proposals_by_anchor(
-        &self,
-        action: &str,
-        prior_family_digest: &str,
-    ) -> Result<Vec<crate::federation::accord_quorum::StoredProposal>, crate::federation::Error>
-    {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT proposal_json, authority_signature, persist_row_hash, created_at \
-                 FROM cirislens.accord_proposal WHERE action = $1 AND prior_family_digest = $2 \
-                 ORDER BY created_at ASC, proposal_digest ASC",
-                &[&action, &prior_family_digest],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_accord_proposals_by_anchor: {e}"))
-            })?;
-        rows.into_iter().map(pg_row_to_stored_proposal).collect()
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — the payload-digest lookup the withdrawal
-    /// projection resolves with, so a role-claiming key offer costs one query
-    /// instead of a scan of the whole ceremony log.
-    async fn list_accord_proposals_by_payload(
-        &self,
-        payload_sha256: &str,
-    ) -> Result<Vec<crate::federation::accord_quorum::AccordProposal>, crate::federation::Error>
-    {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // Answered from the V124 `accord_proposal(payload_sha256)` index.
-        let rows = client
-            .query(
-                "SELECT proposal_json, authority_signature, persist_row_hash, created_at \
-                 FROM cirislens.accord_proposal WHERE payload_sha256 = $1 \
-                 ORDER BY created_at ASC, proposal_digest ASC",
-                &[&payload_sha256],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_accord_proposals_by_payload: {e}"))
-            })?;
-        rows.into_iter()
-            .map(|r| pg_row_to_stored_proposal(r).map(|s| s.proposal))
-            .collect()
-    }
-
-    async fn list_accord_participations(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Vec<crate::federation::accord_quorum::StoredParticipation>, crate::federation::Error>
-    {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT participation_json, pinned_pubkey, server_arrival_at, persist_row_hash \
-                 FROM cirislens.accord_participation WHERE proposal_digest = $1 \
-                 ORDER BY server_arrival_at ASC, pinned_pubkey ASC",
-                &[&proposal_digest],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_accord_participations: {e}"))
-            })?;
-        rows.into_iter()
-            .map(pg_row_to_stored_participation)
-            .collect()
-    }
-
-    async fn get_accord_decision(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<crate::federation::accord_quorum::StoredDecision>, crate::federation::Error>
-    {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let row_opt = client
-            .query_opt(
-                "SELECT decision_json, persist_row_hash, decided_at \
-                 FROM cirislens.accord_decision WHERE proposal_digest = $1",
-                &[&proposal_digest],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("get_accord_decision: {e}")))?;
-        row_opt.map(pg_row_to_stored_decision).transpose()
-    }
-
     async fn set_active_halt(
         &self,
         family_key_id: &str,
@@ -10634,8 +10516,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     async fn get_active_halt(
         &self,
         family_key_id: &str,
-    ) -> Result<Option<crate::federation::accord_quorum::ActiveHalt>, crate::federation::Error>
-    {
+    ) -> Result<Option<crate::federation::types::ActiveHalt>, crate::federation::Error> {
         let client = self
             .get_client()
             .await
@@ -12502,88 +12383,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     // ─── v21.1.0 (CIRISPersist#507c) — bulk signed-since reads for the 5
     //     PRIMARY signed planes.
-
-    /// v31.1.0 (CIRISPersist#662) — the signed accord EVIDENCE cursor. `limit`
-    /// pages PROPOSALS; the participation set for each is assembled by the
-    /// shared
-    /// [`accord_carriage::assemble_evidence_page`](crate::federation::accord_carriage::assemble_evidence_page),
-    /// which owns the `member_id` sort so all three backends serialize alike.
-    async fn list_signed_accord_quorum_evidence_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<
-        Vec<crate::federation::accord_carriage::AccordQuorumEvidence>,
-        crate::federation::Error,
-    > {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let limit_i = i64::from(limit);
-        let since_at = since.as_ref().map(|(t, _)| *t);
-        let since_id = since.as_ref().map(|(_, id)| id.clone());
-        let rows = client
-            .query(
-                // v31.1.0 (CIRISPersist#662, PR review P1) — the cursor is the
-                // bundle's VISIBILITY instant, not the proposal's immutable
-                // `created_at`: a vote landing must move the bundle forward in
-                // the stream, or a peer that read it pre-quorum never sees the
-                // version that carries one.
-                // v31.1.0 (PR review P1) — `evidence_at` is SELECTED and
-                // carried out with the row, never recomputed at assembly time:
-                // a vote landing in between would otherwise return an instant
-                // later than the one the page was chosen with, and a consumer
-                // resuming from it would skip the proposals cut by `LIMIT` in
-                // that gap.
-                // v36.0.0 (#668) — resumed on the (evidence_at,
-                // proposal_digest) PAIR: two proposals whose latest vote landed
-                // in one instant tie, and resumed on the instant alone a page
-                // ending mid-tie lost the remainder.
-                "SELECT proposal_json, authority_signature, persist_row_hash, created_at, \
-                        evidence_at \
-                 FROM ( \
-                   SELECT proposal_json, authority_signature, persist_row_hash, created_at, \
-                          proposal_digest, \
-                          GREATEST(created_at, COALESCE(( \
-                              SELECT MAX(server_arrival_at) \
-                              FROM cirislens.accord_participation ap \
-                              WHERE ap.proposal_digest = p.proposal_digest \
-                          ), created_at)) AS evidence_at \
-                   FROM cirislens.accord_proposal p \
-                 ) AS bundles \
-                 WHERE ($1::timestamptz IS NULL OR \
-                        (evidence_at, proposal_digest) > ($1, $2)) \
-                 ORDER BY evidence_at ASC, proposal_digest ASC LIMIT $3",
-                &[&since_at, &since_id, &limit_i],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "list_signed_accord_quorum_evidence_since: {e}"
-                ))
-            })?;
-        let mut page = Vec::with_capacity(rows.len());
-        for row in rows {
-            let evidence_at: chrono::DateTime<chrono::Utc> = row
-                .try_get("evidence_at")
-                .map_err(|e| crate::federation::Error::Backend(format!("evidence_at: {e}")))?;
-            page.push((pg_row_to_stored_proposal(row)?, evidence_at));
-        }
-        // v59.1.2 — assembly reads each proposal's participations through
-        // the directory (its own clients).
-        drop(client);
-        crate::federation::accord_carriage::assemble_evidence_page(self, page).await
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — delegates to the shared re-tally body.
-    async fn apply_replicated_accord_evidence(
-        &self,
-        evidence: &crate::federation::accord_carriage::AccordQuorumEvidence,
-    ) -> Result<crate::federation::accord_carriage::AccordEvidenceAdmission, crate::federation::Error>
-    {
-        crate::federation::accord_carriage::admit_replicated_accord_evidence(self, evidence).await
-    }
 
     async fn list_signed_transport_destinations_since(
         &self,
@@ -20100,60 +19899,12 @@ fn pg_row_to_family(
     })
 }
 
-/// #302 — pg row → `StoredProposal`.
-fn pg_row_to_stored_proposal(
-    row: tokio_postgres::Row,
-) -> Result<crate::federation::accord_quorum::StoredProposal, crate::federation::Error> {
-    let mk_err = crate::federation::Error::Backend;
-    let proposal_json: serde_json::Value = row.safe_get_with("proposal_json", mk_err)?;
-    let proposal = serde_json::from_value(proposal_json)
-        .map_err(|e| crate::federation::Error::Backend(format!("proposal deserialize: {e}")))?;
-    Ok(crate::federation::accord_quorum::StoredProposal {
-        proposal,
-        authority_signature: row.safe_get_with("authority_signature", mk_err)?,
-        persist_row_hash: row.safe_get_with("persist_row_hash", mk_err)?,
-        created_at: row.safe_get_with("created_at", mk_err)?,
-    })
-}
-
-/// #302 — pg row → `StoredParticipation`.
-fn pg_row_to_stored_participation(
-    row: tokio_postgres::Row,
-) -> Result<crate::federation::accord_quorum::StoredParticipation, crate::federation::Error> {
-    let mk_err = crate::federation::Error::Backend;
-    let participation_json: serde_json::Value = row.safe_get_with("participation_json", mk_err)?;
-    let participation = serde_json::from_value(participation_json).map_err(|e| {
-        crate::federation::Error::Backend(format!("participation deserialize: {e}"))
-    })?;
-    Ok(crate::federation::accord_quorum::StoredParticipation {
-        participation,
-        pinned_pubkey: row.safe_get_with("pinned_pubkey", mk_err)?,
-        server_arrival_at: row.safe_get_with("server_arrival_at", mk_err)?,
-        persist_row_hash: row.safe_get_with("persist_row_hash", mk_err)?,
-    })
-}
-
-/// #302 — pg row → `StoredDecision`.
-fn pg_row_to_stored_decision(
-    row: tokio_postgres::Row,
-) -> Result<crate::federation::accord_quorum::StoredDecision, crate::federation::Error> {
-    let mk_err = crate::federation::Error::Backend;
-    let decision_json: serde_json::Value = row.safe_get_with("decision_json", mk_err)?;
-    let decision = serde_json::from_value(decision_json)
-        .map_err(|e| crate::federation::Error::Backend(format!("decision deserialize: {e}")))?;
-    Ok(crate::federation::accord_quorum::StoredDecision {
-        decision,
-        persist_row_hash: row.safe_get_with("persist_row_hash", mk_err)?,
-        decided_at: row.safe_get_with("decided_at", mk_err)?,
-    })
-}
-
 /// #302 — pg row → `ActiveHalt`.
 fn pg_row_to_active_halt(
     row: tokio_postgres::Row,
-) -> Result<crate::federation::accord_quorum::ActiveHalt, crate::federation::Error> {
+) -> Result<crate::federation::types::ActiveHalt, crate::federation::Error> {
     let mk_err = crate::federation::Error::Backend;
-    Ok(crate::federation::accord_quorum::ActiveHalt {
+    Ok(crate::federation::types::ActiveHalt {
         family_key_id: row.safe_get_with("family_key_id", mk_err)?,
         active_halt_id: row.safe_get_with("active_halt_id", mk_err)?,
         set_at: row.safe_get_with("set_at", mk_err)?,

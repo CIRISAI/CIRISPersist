@@ -153,7 +153,6 @@ Engine	aggregate_scoring_factors	axiotic
 Engine	aggregate_scoring_factors_batch	axiotic	
 Engine	aggregate_scoring_factors_stream	axiotic	
 Engine	aggregate_scrub_stats	axiotic	
-Engine	apply_replicated_accord_evidence	deontic
 Engine	apply_replicated_attestation	deontic
 Engine	apply_replicated_key_record	deontic
 Engine	apply_replicated_statement	deontic	
@@ -325,8 +324,6 @@ Engine	feedback_list	empirical
 Engine	feedback_list_for_thought	empirical	
 Engine	feedback_record	empirical	
 Engine	fetch_trace_events_page	empirical	
-Engine	get_accord_decision_json	empirical	
-Engine	get_accord_proposal_json	empirical	
 Engine	get_active_halt_json	empirical	
 Engine	get_aggregation	axiotic	
 Engine	get_blob_for_viewer	deontic	
@@ -374,8 +371,6 @@ Engine	ledger_put_entry_range	empirical
 Engine	ledger_record_fork_evidence	testimonial	equivocation_evidence
 Engine	ledger_register	deontic	
 Engine	ledger_verify_chain	nomological	
-Engine	list_accord_participations_json	empirical	
-Engine	list_accord_proposals_by_anchor_json	empirical	
 Engine	list_aggregations_at_level	axiotic	
 Engine	list_attestations	empirical	
 Engine	list_attestations_by	empirical	
@@ -421,7 +416,6 @@ Engine	list_owner_bindings_since	empirical
 Engine	list_retention	empirical	
 Engine	list_revocations	empirical	
 Engine	list_scores	axiotic	
-Engine	list_signed_accord_quorum_evidence_since	epistemic
 Engine	list_signed_identity_occurrences_for_json	epistemic	
 Engine	list_signed_location_proofs_since	epistemic	
 Engine	list_signed_transport_destinations_since	epistemic
@@ -490,7 +484,6 @@ Engine	register_federation_key	deontic
 Engine	register_occurrence	ontological	
 Engine	register_public_key	deontic	
 Engine	register_self_federation_key	ontological	
-Engine	rematerialize_role_withdrawals	deontic
 Engine	remove_peer_record	deontic	
 Engine	replay_abandoned	procedural	
 Engine	resolve_scores	axiotic	
@@ -670,7 +663,6 @@ Engine	outbound_counts	empirical
 # derivation rule (JCS bytes, their hash), like `ledger_derive_id`.
 Engine	purge_ledger_tsv	empirical
 Engine	list_purge_bundles_since_json	epistemic
-Engine	purge_notice_signing_payload_json	nomological
 # v55.0.0 (CIRISPersist#952) — the incremental plaintext chunk-DAG write.
 # Both are DEONTIC like `put_blob_chunks_signing_json`: the chunk door decides
 # what this node stores (the WILL decision, the per-chunk hash and size), and

@@ -3,7 +3,6 @@
 # by scripts/earlier_form_doors.py; its docstring is the grammar.
 # surface	door	verdict	route	note
 trait	add_member	retired	-	-
-trait	apply_replicated_accord_evidence	refuses	federation/accord_carriage.rs::admit_replicated_accord_evidence	-
 trait	apply_replicated_attestation	retired	-	-
 trait	apply_replicated_community	retired	-	-
 trait	apply_replicated_key_record	retired	-	-
@@ -29,7 +28,6 @@ trait	swap_member	retired	-	-
 trait	widen_audience	refuses	trait:put_attestation_authored	-
 trait	withdraw_location_proof	refuses	federation/evidence_admit.rs::withdraw_location_proof_planned	-
 pyo3	add_peer_record_json	exempt	-	node-local peer bookkeeping (an operator's pin), not a signed CEG object
-pyo3	apply_replicated_accord_evidence	refuses	-	refuses in its own body, before any decode (D1)
 pyo3	apply_replicated_attestation	refuses	trait:*	-
 pyo3	apply_replicated_key_record	retired	-	-
 pyo3	attestation_insert_local	exempt	-	a producer: the node signs its own row from unsigned input (slice B re-targets it to sign_row)

@@ -190,7 +190,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 217 delegations, generated. Every one: fault first, then delegate.
+// 211 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -198,15 +198,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.accord_skips().await
-    }
-    async fn apply_replicated_accord_evidence(
-        &self,
-        evidence: &accord_carriage::AccordQuorumEvidence,
-    ) -> Result<accord_carriage::AccordEvidenceAdmission, Error> {
-        if let Some(e) = self.faulted("apply_replicated_accord_evidence") {
-            return Err(e);
-        }
-        self.inner.apply_replicated_accord_evidence(evidence).await
     }
     async fn apply_replicated_community(
         &self,
@@ -753,28 +744,10 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.freshness_floor(target_key_id, target_kind).await
     }
-    async fn get_accord_decision(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<accord_quorum::StoredDecision>, Error> {
-        if let Some(e) = self.faulted("get_accord_decision") {
-            return Err(e);
-        }
-        self.inner.get_accord_decision(proposal_digest).await
-    }
-    async fn get_accord_proposal(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<accord_quorum::StoredProposal>, Error> {
-        if let Some(e) = self.faulted("get_accord_proposal") {
-            return Err(e);
-        }
-        self.inner.get_accord_proposal(proposal_digest).await
-    }
     async fn get_active_halt(
         &self,
         family_key_id: &str,
-    ) -> Result<Option<accord_quorum::ActiveHalt>, Error> {
+    ) -> Result<Option<types::ActiveHalt>, Error> {
         if let Some(e) = self.faulted("get_active_halt") {
             return Err(e);
         }
@@ -838,27 +811,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.last_witness_epoch_for_peer(peer_id).await
-    }
-    async fn list_accord_participations(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Vec<accord_quorum::StoredParticipation>, Error> {
-        if let Some(e) = self.faulted("list_accord_participations") {
-            return Err(e);
-        }
-        self.inner.list_accord_participations(proposal_digest).await
-    }
-    async fn list_accord_proposals_by_anchor(
-        &self,
-        action: &str,
-        prior_family_digest: &str,
-    ) -> Result<Vec<accord_quorum::StoredProposal>, Error> {
-        if let Some(e) = self.faulted("list_accord_proposals_by_anchor") {
-            return Err(e);
-        }
-        self.inner
-            .list_accord_proposals_by_anchor(action, prior_family_digest)
-            .await
     }
     async fn list_announced_peers(&self) -> Result<Vec<types::AnnouncedPeer>, Error> {
         if let Some(e) = self.faulted("list_announced_peers") {
@@ -1349,18 +1301,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner
             .list_settled_self_roster_proposals(identity_key_id)
-            .await
-    }
-    async fn list_signed_accord_quorum_evidence_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<accord_carriage::AccordQuorumEvidence>, Error> {
-        if let Some(e) = self.faulted("list_signed_accord_quorum_evidence_since") {
-            return Err(e);
-        }
-        self.inner
-            .list_signed_accord_quorum_evidence_since(since, limit)
             .await
     }
     async fn list_signed_communities_since(

@@ -214,7 +214,7 @@ pub mod identity_type {
     /// way to become a canonical server is the Trust Root **add-canonical**
     /// op: an accord holder scrub-signs the node with the `canonical` role.
     /// The admission gate is
-    /// [`super::super::admission::check_canonical_role_admission`].
+    /// `super::super::admission::check_canonical_role_admission`.
     ///
     /// **v62.0.0 (CC rc20 3.4.7.1 / 4.2.1 / 8.11.27, CIRISPersist#1274) — not
     /// an identity type.** "A conferral is not a label. A canonical key's
@@ -561,7 +561,7 @@ pub mod roles {
     ///
     /// **Accord-conferred, never self-claimed** — monotonic and gated at every
     /// `federation_keys` write chokepoint by
-    /// [`super::super::admission::check_infra_attest_role_admission`] (mirrors
+    /// `super::super::admission::check_infra_attest_role_admission` (mirrors
     /// the `canonical` gate): the role is admitted ONLY on an anchor-scrubbed
     /// record whose scrub set meets the accord family m-of-n. A self-signed or
     /// sub-quorum record asserting `infra:attest` is refused fail-closed
@@ -3917,7 +3917,7 @@ pub struct ServedKeyRecord {
 /// That is CIRISPersist#655's own defect — an exclusion that cannot reach a
 /// peer — re-entering through the cursor KEY rather than through a missing
 /// method. The remedy is the one the accord evidence plane needed one plane
-/// over ([`AccordQuorumEvidence::evidence_at`](crate::federation::accord_carriage::AccordQuorumEvidence)):
+/// over (`AccordQuorumEvidence::evidence_at`):
 /// **the receiver re-derives rather than trusts**, and that rule covers time as
 /// much as it covers authority.
 ///
@@ -3972,7 +3972,7 @@ impl ServedRevocation {
 // #682 converted ONE of the sixteen `list_*_since` cursors
 // ([`ServedKeyRecord`]); these are the other fourteen record shapes (the
 // accord evidence plane carries its own instant on
-// [`AccordQuorumEvidence`](crate::federation::accord_carriage::AccordQuorumEvidence)).
+// `AccordQuorumEvidence`).
 // Every wrapper is the same statement, once per plane:
 //
 //   - `admitted_at` is THIS node's serve position on the row — stamped by the
@@ -5506,4 +5506,23 @@ pub struct CommunityRosterSigners {
     pub widening_signers: Vec<RosterEventSigner>,
     /// One per stored `CommunityMembershipRevocation`.
     pub revocation_signers: Vec<RosterEventSigner>,
+}
+
+/// The active CONSTITUTIONAL halt for a family (H2). `None` when no halt is
+/// active (a resume cleared it).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ActiveHalt {
+    /// The accord family the halt applies to.
+    pub family_key_id: String,
+    /// The active CONSTITUTIONAL halt id (a resume binds `sha256(this)`).
+    pub active_halt_id: String,
+    /// When the halt became active (the wall instant of receipt: a report).
+    pub set_at: DateTime<Utc>,
+    /// v62.0.0 (HALT-235; CIRISVerify 23.5.0) — the node's whole halt latch
+    /// (`ciris_verify_core::accord_halt_latch::HaltLatch`) as JSON: the
+    /// latched halt's counted `elapsed_ms` and the last monotonic checkpoint.
+    /// `None` on a row written before the latch was stored (or by the
+    /// earlier-form `set_active_halt` host verb): the door re-derives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latch_json: Option<String>,
 }

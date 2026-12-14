@@ -749,7 +749,7 @@ pub fn consent_grammar_sha256() -> String {
 /// v31.1.0 (CIRISPersist#662) — re-pinned. The manifest carries
 /// `kind_transferability` over
 /// [`EnvelopeKind::ALL`](super::replication_policy::EnvelopeKind::ALL), so the
-/// 15th kind ([`AccordQuorumEvidence`](super::replication_policy::EnvelopeKind::AccordQuorumEvidence),
+/// 15th kind (`AccordQuorumEvidence`,
 /// classified `StructuralPlane`) moves this hash too. The GRAMMAR itself —
 /// principles, restriction ops, audiences — is unchanged; what changed is the
 /// closed set of kinds a grant may name. Previous value:
