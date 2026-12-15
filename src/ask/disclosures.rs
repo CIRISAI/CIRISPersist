@@ -745,6 +745,59 @@ impl crate::present::k5::conferral::Past<RowId> for NoPast {
     }
 }
 
+/// The act [`erase_reach`] asks the crate about.
+pub(crate) enum ReachAct<'a> {
+    /// The takedown notices in force against the row's content.
+    Takedown(&'a [RowId]),
+    /// A steward purge, with the root's count (`Ok` where it counted).
+    StewardPurge(Result<(), &'static str>),
+}
+
+/// The crate's `erasure::may_erase` for a takedown or a steward purge of the
+/// row `id` (signed by `signer`, of family `family` as held) at `node`'s copy:
+/// the family's route decides whether the act reaches the row at all. Persist
+/// keeps no list of its own; the readings a withdrawal would need are not
+/// asked by these acts and are presented as none.
+pub(crate) fn erase_reach(
+    id: RowId,
+    signer: &Key,
+    family: &str,
+    selectors: Vec<String>,
+    act: &ReachAct<'_>,
+    plane: erasure::Plane,
+    node: &Key,
+) -> erasure::Erase<RowId> {
+    let target = WRow {
+        id,
+        signer: signer.clone(),
+        subjects: Vec::new(),
+        family: Some(crate::present::audience::registry_pattern(family)),
+        selectors,
+    };
+    let same = |a: &Key, b: &Key| a == b;
+    let not_aff = |_: &Key| true;
+    let no_row = |_: &Key, _: &Key| -> Option<RowId> { None };
+    let no_owner = |_: &RowId, _: &Key| -> Option<(Key, BTreeSet<RowId>)> { None };
+    let competing = |_: &Key| false;
+    let kept_list = |_: &RowId| false;
+    let parties = withdraws::Parties {
+        not_affiliation: &not_aff,
+        same_person: &same,
+        same_author: &same,
+        proxy_live: &no_row,
+        delegate_live: &no_row,
+        owner_recovery: &no_row,
+        owner_at_head: &no_owner,
+        competing: &competing,
+        kept: &kept_list,
+    };
+    let act = match act {
+        ReachAct::Takedown(n) => erasure::Act::Takedown(n),
+        ReachAct::StewardPurge(c) => erasure::Act::StewardPurge(*c),
+    };
+    erasure::may_erase(&target, &act, plane, &NoPast, &parties, node, false, false)
+}
+
 /// **The admitted withdrawal of `row` this node holds, if any**: a held
 /// `withdraws` naming it as `refs.target` that the Kernel's
 /// `withdraws::admits` admits, with its signer. A `recants` is not read.
@@ -1204,4 +1257,73 @@ where
         digests,
         deleted,
     })
+}
+
+#[cfg(test)]
+mod erase_reach_tests {
+    use super::*;
+    use crate::present::k5::erasure::{Erase, Plane, Reason};
+
+    fn ask(family: &str, act: &ReachAct<'_>, plane: Plane) -> Erase<RowId> {
+        erase_reach(
+            RowId([7; 32]),
+            &"signer".to_owned(),
+            family,
+            Vec::new(),
+            act,
+            plane,
+            &"node".to_owned(),
+        )
+    }
+
+    #[test]
+    fn a_purge_reaches_what_the_family_route_reaches() {
+        let purge = ReachAct::StewardPurge(Ok(()));
+        // route `purge`
+        assert_eq!(
+            ask("file:.version", &purge, Plane::Statement),
+            Erase::Erase(Plane::Statement)
+        );
+        // route `none`
+        assert_eq!(
+            ask("key:revocation", &purge, Plane::Statement),
+            Erase::Refuse(Reason::RouteNone)
+        );
+        // route undecided
+        assert_eq!(
+            ask("provenance:file_manifest:.target", &purge, Plane::Statement),
+            Erase::Refuse(Reason::RouteUndecided)
+        );
+        // a count that is short reaches nothing
+        assert_eq!(
+            ask(
+                "file:.version",
+                &ReachAct::StewardPurge(Err("rebind_count_short")),
+                Plane::Statement
+            ),
+            Erase::Refuse(Reason::PurgeNotCounted("rebind_count_short"))
+        );
+    }
+
+    #[test]
+    fn a_takedown_reaches_the_bytes_of_a_family_whose_route_allows_it() {
+        let notices = [RowId([9; 32])];
+        let take = ReachAct::Takedown(&notices);
+        assert_eq!(
+            ask("file:.version", &take, Plane::Bytes),
+            Erase::Erase(Plane::Bytes)
+        );
+        assert_eq!(
+            ask("provenance:file_manifest:.target", &take, Plane::Bytes),
+            Erase::Refuse(Reason::RouteUndecided)
+        );
+        assert_eq!(
+            ask("key:revocation", &take, Plane::Bytes),
+            Erase::Refuse(Reason::RouteNone)
+        );
+        assert_eq!(
+            ask("file:.version", &ReachAct::Takedown(&[]), Plane::Bytes),
+            Erase::Refuse(Reason::NoTakedown)
+        );
+    }
 }
