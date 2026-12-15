@@ -1563,7 +1563,11 @@ pub async fn install_v2<F>(dir: &F) -> Result<InstalledV2, Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    install_ceremony_v2(dir, bundle_v2()).await
+    let installed = install_ceremony_v2(dir, bundle_v2()).await?;
+    // The node's root reader anchors at this genesis (`genesis::reader_anchor`).
+    #[cfg(feature = "test-anchor")]
+    super::genesis::set_test_reader_anchor(installed.object_id);
+    Ok(installed)
 }
 
 /// [`install_v2`] on an Engine's directory.

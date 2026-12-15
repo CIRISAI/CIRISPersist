@@ -69,6 +69,17 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   Kernel with `carries_bytes` false (Kernel 0.7.2, CC 3.1.2.1), at its true
   size: a small manifest moves, on a shaped-only link too, and a small digest
   no row names is still `bytes_in_row`.
+- **62.10.1 is merged forward.** The reader changes of 62.10.1 stand: a reader
+  with no acknowledgements reads at its anchor over several bundles
+  (`reader_for`, `reader_anchor`), the node's own directory reads for the
+  node's reader (`directory_reader`), and `Engine::seats_in_force_for_node`.
+  63.0.0 reads canonical servers from the seats alone, so the reader-aware
+  forms of that read are `admission::canonical_servers_by_seats_for(dir,
+  reader)` (and `canonical_servers_by_seats(dir)`, which reads for the
+  directory's node); `Engine::list_canonical_servers` reads the node's
+  reader. 62.10.1's `canonical_servers_among_for` and the backends'
+  `list_canonical_servers_for` have no 63 counterpart: 63.0.0 deleted the
+  functions they extend.
 - **The old key's co-sign of a rotation is stored.** A voice over a
   `key:record` whose `refs.target` names a record of the voice's own key, other
   than the rotation's, fills the family's `predecessor_key` second-signer role
@@ -848,6 +859,44 @@ adds `file_tree_cache` on both backends.
   write). Witnessed on both backends (`tests/accept_root_withdraw.rs`).
 - The read proof of a voice proven late runs the same family checks as the
   door: a voice that fails them is not a voice of the row.
+
+## [62.10.1] - 2026-12-15
+
+A patch: additions only.
+
+- **A reader with no acknowledgements reads at its anchor, over several
+  bundles.** `ask::root::reader_for(valid, None)` with several valid bundles
+  builds a reader with no acknowledgements at the node's anchor
+  (`genesis::reader_anchor()`, the baked genesis) where that names a valid
+  bundle; otherwise it refuses `genesis_bundle_not_anchored`. A `test-anchor`
+  build whose store holds the fixture genesis anchors at its object id.
+
+- **Canonical standing reads for a reader.** New
+  `genesis::is_canonical_by_bundle_for(dir, reader, identity_ref)`,
+  `admission::canonical_servers_among_for(dir, reader, key_ids)` and the
+  backends' `list_canonical_servers_for(reader)`; `Engine::list_canonical_servers`
+  reads the seats in force for the node's reader
+  (`Engine::node_root_reader`). New `Engine::seats_in_force_for_node()`
+  returns those seats as Verify places them. The earlier functions are unchanged in
+  signature. Every gate that reads the accord roster or a seat's canonical
+  standing on a node's own directory (`accord_holder_roster`,
+  `is_canonical_by_bundle`, `list_canonical_servers`, the steward purge's
+  count) reads for that node's reader (`ask::accord_root::directory_reader`:
+  the node key the host set, its acknowledgements); a directory with no node
+  identity reads at the anchor, as `is_canonical_by_bundle_for(dir, None, ..)`
+  does. With one valid bundle the node's edges are not read. With several, a
+  directory that names no node, or the capsule's "unavailable" sentinel, is
+  refused (`node_identity_unknown`) rather than read at the anchor; a node key
+  that is not an identity-ref names a node with no composite key, which cannot
+  author an acceptance edge, so it reads at its anchor. The Python `Engine`
+  constructor tells the backend the identity-ref (the signer's `federation_id`),
+  as the Rust constructors do. Known limit: a directory's node key and the
+  Engine's `own_pen` can name different identities when a host shares a
+  backend between engines (split home). `Engine::seats_in_force_for_node`
+  places the seats of the bundles in
+  force for that reader alone.
+
+- **`ecdsa` locks at 0.17.1** (RUSTSEC-2026-0675).
 
 ## [62.10.0] - 2026-12-13
 

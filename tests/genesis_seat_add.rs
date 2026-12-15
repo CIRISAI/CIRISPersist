@@ -424,17 +424,20 @@ async fn adds_two_seats(dsn: &str) {
         "the placed bundle is version 2"
     );
     all_seated(&e, &cer, &[&n13, &n14]).await;
-    // OBSERVED, pinned so the lead sees it flip: `canonical_servers_by_seats`
-    // supplies no reader, so with two bundles held it answers undecided
-    // rather than listing the seats.
+    // v62.10.1: the read is for the node's reader, so with two bundles held
+    // it lists the seats in force rather than answering undecided.
     let dir = e.federation_directory();
     let listed =
         ciris_persist::federation::admission::canonical_servers_by_seats(dir.as_ref()).await;
-    let msg = format!("{listed:?}");
+    let ids: Vec<String> = match &listed {
+        Ok(rs) => rs.iter().map(|r| r.key_id.clone()).collect(),
+        Err(e) => panic!("panicked-detail canonical_servers_by_seats after v2: {e:?}"),
+    };
     assert!(
-        msg.contains("several bundles held and no reader supplied"),
-        "panicked-detail canonical_servers_by_seats after v2: {msg}"
+        !ids.is_empty(),
+        "panicked-detail canonical_servers_by_seats after v2 listed no seat"
     );
+    eprintln!("panicked-detail listed {} seat(s): {ids:?}", ids.len());
 }
 
 /// One holder voice holds the bundle; a second completes it.

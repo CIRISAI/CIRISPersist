@@ -35,7 +35,7 @@ use crate::federation::edition2::composite_verify::{
     verify_composite_via_directory, CompositeVerifyError, LiveSigner,
 };
 use crate::federation::edition2::emit::family_of_dimension;
-use crate::federation::edition2::genesis::{baked_genesis_anchor, Anchor, PlacedHolder};
+use crate::federation::edition2::genesis::{reader_anchor, Anchor, PlacedHolder};
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::root::{PGrant, ACCEPTS_DIMENSION, GRANT_FAMILY};
@@ -273,7 +273,7 @@ where
 /// acceptance edges; the node's own edges are read only while its owner has
 /// signed no acceptance edge at all (the owner's first edge ends that for
 /// good), and an unowned node reads its own. Each edge's attached head is
-/// an acknowledgement, anchored at the baked genesis. The edges carry no
+/// an acknowledgement, anchored at the node's trust-edge anchor ([`reader_anchor`]: the baked genesis). The edges carry no
 /// refs, so they are presented as concurrent (C5; Kernel K1), listed in
 /// row-id order. `None` where the edges read attach no bundle: the caller
 /// reads at the anchor ([`crate::ask::root::reader_for`]).
@@ -300,7 +300,7 @@ where
     if acks.is_empty() {
         return Ok(None);
     }
-    let Anchor::ObjectId(anchor) = baked_genesis_anchor() else {
+    let Anchor::ObjectId(anchor) = reader_anchor() else {
         return Err(RootError::Undecided {
             what: "no baked genesis anchor to read the node's acknowledgements from".into(),
             row: None,
@@ -313,6 +313,47 @@ where
         acks: acks.into_iter().collect(),
         after: Some(vec![Vec::new(); n]),
     }))
+}
+
+/// The reader of the node a directory belongs to, asked only where it
+/// matters: with no more than one valid bundle held every reader reads the
+/// same, so `None` is answered without reading the node's edges. With several
+/// valid bundles it is [`node_reader`] for the node key the host set on the
+/// directory (`FederationDirectory::node_key_id`).
+///
+/// A directory whose node key is not an identity-ref (an earlier-form id)
+/// names a node with no composite key: it cannot author an acceptance edge, so
+/// its reader acknowledged nothing and reads at its anchor (`None`).
+///
+/// # Errors
+/// As [`node_reader`]; and, with several valid bundles held,
+/// [`RootError::Undecided`] (`node_identity_unknown`) where the directory
+/// names no node: the identity
+/// is genuinely unknown, and nothing is read at the anchor in its place (a
+/// caller that wants the anchor asks `..._for(.., None, ..)`).
+pub async fn directory_reader<D>(dir: &D) -> Result<Option<ReaderAcks>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if crate::ask::root::counted_bundles(dir).await?.len() <= 1 {
+        return Ok(None);
+    }
+    match dir.node_key_id() {
+        Some(node) => {
+            if ciris_verify_core::edition2::is_identity_ref(&node) {
+                node_reader(dir, &node).await
+            } else {
+                Ok(None)
+            }
+        }
+        other => Err(RootError::Undecided {
+            what: format!(
+                "node_identity_unknown: several bundles are held and this directory does not \
+                 know which node it belongs to ({other:?})"
+            ),
+            row: None,
+        }),
+    }
 }
 
 /// The accord holders in force for `reader` (the crate's answer), each with

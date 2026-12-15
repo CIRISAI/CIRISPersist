@@ -2003,8 +2003,19 @@ impl PyEngine {
             let signer_for_key = signer.clone();
             // A signer that cannot name itself resolves nothing — and a
             // sentinel that exists still aborts (fail-secure).
+            // The node's identity-ref, as `Engine::local_derived_key_id` names it
+            // (`LocalSigner::federation_id`); a signer with no local key names
+            // itself by its derived id.
+            let ls_for_key = local_signer.clone();
             let key: Option<String> = py
-                .detach(|| runtime.block_on(crate::signing::federation_key_id_of(&*signer_for_key)))
+                .detach(|| {
+                    runtime.block_on(async {
+                        match ls_for_key.as_ref() {
+                            Some(ls) => Ok(ls.federation_id().await),
+                            None => crate::signing::federation_key_id_of(&*signer_for_key).await,
+                        }
+                    })
+                })
                 .ok();
             // v50.0.0 (CIRISPersist#916 review, N1) — tell the backend who
             // this node is, exactly as the `Engine` constructors do

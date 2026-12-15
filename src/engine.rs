@@ -6665,8 +6665,13 @@ impl Engine {
     pub async fn list_canonical_servers(
         &self,
     ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
+        // The seats in force for THIS node's reader ([`node_root_reader`](Self::node_root_reader)).
+        let reader = self.node_root_reader().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("list_canonical_servers: {e}"))
+        })?;
         let dir = self.federation_directory();
-        crate::federation::admission::canonical_servers_by_seats(dir.as_ref()).await
+        crate::federation::admission::canonical_servers_by_seats_for(dir.as_ref(), reader.as_ref())
+            .await
     }
 
     /// v62.0.0 (CE-fix3; Eric's ruling: trust-root dial hints go SIGNED in
@@ -6722,6 +6727,38 @@ impl Engine {
             &ciris_verify_core::edition2::identity_ref(&pen.kid),
         )
         .await
+    }
+
+    /// v62.10.1 — **the serve seats in force for this node**: the kernel's seats
+    /// for [`node_root_reader`](Self::node_root_reader), each as Verify places
+    /// it in the bundle in force for that reader (identity-ref, composite key,
+    /// signed dial hints), in the order the root lane gives them. What a host
+    /// serves as its canonical servers
+    /// ([`list_canonical_servers`](Self::list_canonical_servers) reads the same
+    /// seats and answers the stored key records).
+    ///
+    /// # Errors
+    /// The root lane's read ([`crate::ask::root::RootError`]).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn seats_in_force_for_node(
+        &self,
+    ) -> Result<Vec<crate::federation::edition2::genesis::PlacedSeat>, crate::ask::root::RootError>
+    {
+        let reader = self.node_root_reader().await?;
+        let dir = self.federation_directory();
+        let r = crate::ask::root::in_force(dir.as_ref(), reader.as_ref(), None).await?;
+        let placed = |key: &str| {
+            r.valid()
+                .iter()
+                .filter(|p| {
+                    r.heads
+                        .contains(&crate::federation::edition2::names::RowId(p.object_id))
+                })
+                .flat_map(|p| p.seats.iter())
+                .find(|s| s.identity_ref == key)
+                .cloned()
+        };
+        Ok(r.seats.iter().filter_map(|s| placed(&s.key)).collect())
     }
 
     /// v62.0.3 — **the accord holders in force** for this node's reader, as the
