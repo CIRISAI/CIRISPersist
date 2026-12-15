@@ -136,6 +136,24 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
     e.put_edition2_statement(&wd_st, None)
         .await
         .expect("withdraw lands");
+    {
+        use ciris_persist::ask::rows::{load_row, Loaded};
+        use ciris_persist::federation::edition2::names::RowId;
+        let aid = RowId::of_statement(&acc_st).unwrap();
+        let Loaded::Row(t) = load_row(dir.as_ref(), &aid).await.unwrap() else {
+            panic!("panicked-detail the acceptance does not load");
+        };
+        let ws = ciris_persist::ask::withdrawals::withdrawals_naming(dir.as_ref(), &aid)
+            .await
+            .unwrap();
+        let got = ciris_persist::ask::withdrawals::withdrawn_over(dir.as_ref(), &t, &ws).await;
+        eprintln!(
+            "panicked-detail withdrawals={} voices={} result={:?}",
+            ws.len(),
+            t.voices.len(),
+            got.map(|r| r.map(|o| o.is_some()).map_err(|w| format!("{w:?}")))
+        );
+    }
     let n = acks(&p).await;
     assert_eq!(
         n, 0,
