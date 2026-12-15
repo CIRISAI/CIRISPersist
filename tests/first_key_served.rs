@@ -187,6 +187,22 @@ async fn a_cosigned_rotation_is_stored_and_read_back(dsn: &str) {
         "panicked-detail first_key(new) is the old key"
     );
 
+    // A reader that never admitted these rows (no admission notes of this
+    // engine's) reads the same: the co-sign is a voice it proves itself.
+    let reader = person(dsn, "node").await;
+    let got = first_key(
+        &reader.engine,
+        vec![old_row, rot_row],
+        vec![old.pen.iss.clone(), new.pen.iss.clone()],
+        &new.pen.iss,
+    )
+    .await;
+    assert_eq!(
+        got.as_deref(),
+        Some(old.pen.iss.as_str()),
+        "panicked-detail a fresh reader's first_key(new) is the old key"
+    );
+
     // A renewal (a record of `new` naming `new`'s own record) is no
     // rotation: the old key's co-sign is refused, and the first key stands.
     let renewal = rotation(&new, &rot_row, 2_000).await;
@@ -236,7 +252,14 @@ macro_rules! both {
             use super::*;
             #[test]
             fn sqlite() {
-                big(|| $body("sqlite::memory:"));
+                // A file, so a second engine on it reads with none of this
+                // one's admission notes.
+                let dir = tempfile::tempdir().expect("tempdir");
+                let dsn = format!("sqlite:///{}", dir.path().join("fk.db").display());
+                big(move || async move {
+                    $body(&dsn).await;
+                    drop(dir);
+                });
             }
             #[cfg(feature = "postgres")]
             #[test]
