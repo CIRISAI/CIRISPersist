@@ -426,7 +426,11 @@ async fn all_seated(e: &Engine, cer: &Ceremony, new: &[&Seat3]) {
         .map(|s| s.identity.clone())
         .collect();
     want.sort();
-    assert_eq!(have, want, "the seats in force");
+    assert_eq!(
+        have, want,
+        "panicked-detail the seats in force (heads {:?}, bundle {:?})",
+        r.heads, r.bundle
+    );
 }
 
 /// Two of three holders sign a version 2 that adds two seats.
@@ -502,7 +506,11 @@ async fn prev_not_the_head(dsn: &str) {
         Ok(a) => a.not_placed.iter().map(|n| (n.token, n.waiting)).collect(),
         Err(err) => vec![(err.kind(), false)],
     };
-    panic!("panicked-detail OBSERVED prev_not_the_head: {tokens:?}");
+    assert_eq!(
+        tokens,
+        vec![("federation_attester_key_unknown", false)],
+        "prev naming a non-head waits on its predecessor (the door's retryable error)"
+    );
     assert!(
         tokens
             .iter()
@@ -530,7 +538,11 @@ async fn seat_named_but_not_cited(dsn: &str) {
             .collect(),
         Err(err) => vec![(err.kind(), false, None)],
     };
-    panic!("panicked-detail OBSERVED seat_named_but_not_cited: {tokens:?}");
+    assert_eq!(
+        tokens,
+        vec![("genesis_bundle_row_unplaced", false, None)],
+        "a named seat whose rows are not cited is held, not waiting"
+    );
     assert!(!tokens.is_empty(), "the bundle is not placed: {a:?}");
     assert_eq!(seated(&e, &n13).await, Seat::NotSeated);
     assert_eq!(seated(&e, &n14).await, Seat::NotSeated);
@@ -553,7 +565,11 @@ async fn seat_record_not_offered(dsn: &str) {
             .collect(),
         Err(err) => vec![(err.kind(), true, None)],
     };
-    panic!("panicked-detail OBSERVED seat_record_not_offered: {tokens:?}");
+    assert_eq!(
+        tokens,
+        vec![("federation_attester_key_unknown", true, None)],
+        "a cited seat row that is not offered waits (the door's retryable error)"
+    );
     assert!(!tokens.is_empty(), "the bundle is not placed: {a:?}");
     assert_eq!(seated(&e, &n14).await, Seat::NotSeated);
 }
@@ -575,7 +591,15 @@ async fn first_form_seats_in_a_later_bundle(dsn: &str) {
             .collect(),
         Err(err) => vec![(err.kind(), false, None)],
     };
-    panic!("panicked-detail OBSERVED first_form_seats: {tokens:?}");
+    assert_eq!(
+        tokens,
+        vec![(
+            "genesis_bundle_row_invalid",
+            false,
+            Some("row_invalid".to_owned())
+        )],
+        "a later bundle's seat rows that state no placement are held invalid"
+    );
     assert!(!tokens.is_empty(), "unplaced seats are not in force: {a:?}");
     assert_eq!(seated(&e, &n13).await, Seat::NotSeated);
 }
