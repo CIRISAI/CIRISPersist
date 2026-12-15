@@ -73,12 +73,17 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
         .await
         .expect("other key record kept");
     let at = now_ms() - 120_000;
+    // The head an acceptance names is a row this node HOLDS: a past naming a
+    // row not held waits, and a withdrawal of it waits with it.
+    let head = ciris_persist::federation::edition2::names::RowId::of_statement(&p.record)
+        .expect("row id")
+        .0;
 
     // 1. Accept a root: the reader counts the acknowledged head.
     let acc = accept_root(
         &p.pen,
         "root-family-key",
-        None,
+        Some(&head),
         &[],
         at,
         &BindingScope::SelfScope,
