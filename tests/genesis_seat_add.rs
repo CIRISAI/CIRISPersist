@@ -424,20 +424,20 @@ async fn adds_two_seats(dsn: &str) {
         "the placed bundle is version 2"
     );
     all_seated(&e, &cer, &[&n13, &n14]).await;
-    // v62.10.1: the read is for the node's reader, so with two bundles held
-    // it lists the seats in force rather than answering undecided.
+    // v62.10.1: the read is for the node's reader. This node acknowledged
+    // neither bundle and its anchor names neither (the ceremony's genesis is
+    // not the baked one), so with two bundles held it is refused, not guessed:
+    // `genesis_bundle_not_anchored`, where it was "no reader supplied". A node
+    // whose anchor or acknowledgement names a bundle lists that bundle's seats
+    // (`tests/genesis_seat_add_reader.rs`).
     let dir = e.federation_directory();
     let listed =
         ciris_persist::federation::admission::canonical_servers_by_seats(dir.as_ref()).await;
-    let ids: Vec<String> = match &listed {
-        Ok(rs) => rs.iter().map(|r| r.key_id.clone()).collect(),
-        Err(e) => panic!("panicked-detail canonical_servers_by_seats after v2: {e:?}"),
-    };
+    let msg = format!("{listed:?}");
     assert!(
-        !ids.is_empty(),
-        "panicked-detail canonical_servers_by_seats after v2 listed no seat"
+        msg.contains("genesis_bundle_not_anchored"),
+        "panicked-detail canonical_servers_by_seats after v2: {msg}"
     );
-    eprintln!("panicked-detail listed {} seat(s): {ids:?}", ids.len());
 }
 
 /// One holder voice holds the bundle; a second completes it.
