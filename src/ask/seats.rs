@@ -114,7 +114,8 @@ use crate::federation::FederationDirectory;
 use crate::present::k5::key_end::{self, KeyReading};
 use crate::present::k5::layers::{self, Concluded, Past};
 use crate::present::k5::seat::{
-    self, Act, Choice, CommunityKind, Obj, RosterChange, SeatKind, SeatLaw, Seats, AGENT, NODE,
+    self, Act, Choice, CommunityKind, Obj, RosterChange, SeatKind, SeatLaw, Seats, StatementVoice,
+    AGENT, NODE,
 };
 use crate::present::k5::window as kwindow;
 use crate::present::keys::{self as key_lane, KeyCtx, KeyDeriveError};
@@ -4132,6 +4133,14 @@ where
     }
     if crate::federation::edition2::ingest::kid_of_identity_ref(key) == Some(d.kid) {
         return Ok(true);
+    }
+    // v63.1.0: a key a roster seats signs as the identity; the Kernel reads
+    // that over the row's own past (`seat::statement_voice_at`). Where the
+    // past is not held the reading waits and the key records are asked.
+    if let Ok(StatementVoice::SpeaksFor(party)) =
+        super::party::statement_voice_at(dir, &d.row_id, &identity_ref(&d.kid), &d.iss, false).await
+    {
+        return Ok(party == *key);
     }
     let keys = super::admit::key_directory_over(dir, &[d.bytes.as_slice()]).await?;
     Ok(crate::federation::edition2::door::require_key_of_iss(&keys, &d.kid, &d.iss).is_ok())

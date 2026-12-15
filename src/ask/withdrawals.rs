@@ -46,6 +46,7 @@ use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::k5::copy::{self, Gone};
+use crate::present::k5::seat::StatementVoice;
 use crate::present::k5::withdraws::{Parties, WithdrawRow};
 use crate::present::k5::Wait;
 use crate::present::{Id, Key, PRow};
@@ -103,6 +104,20 @@ impl WithdrawRow for WRow {
 /// The `iss` the row's presenting statement was admitted under.
 fn iss_of(r: &PRow) -> Option<String> {
     r.voices.first().map(|v| v.iss.clone())
+}
+
+/// v63.1.0 -- the Kernel's reading of the presenting statement of `r` over the
+/// row's own causal past (`seat::statement_voice_at`). `None` where the past is
+/// not held or the row did not conclude: the reading waits and the caller
+/// reads the statement as its bare key's.
+async fn kernel_voice<D>(dir: &D, r: &PRow) -> Option<StatementVoice<Key>>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let v = r.voices.first()?;
+    crate::ask::party::statement_voice_at(dir, &r.id, &v.key, &v.iss, false)
+        .await
+        .ok()
 }
 
 /// The held `withdraws` / `recants` rows naming `id` as their target.
@@ -163,13 +178,33 @@ where
     // (the door's recheck): an unproven `iss` is no one's identity, and its
     // withdrawal is read as its bare key's.
     let mut iss: BTreeMap<Key, String> = BTreeMap::new();
-    if let Some(i) = iss_of(target) {
-        iss.insert(target.signer.clone(), i);
+    match kernel_voice(dir, target).await {
+        Some(StatementVoice::SpeaksFor(party)) => {
+            iss.insert(target.signer.clone(), party);
+        }
+        // A seated key signing as itself is the voice of no one.
+        Some(StatementVoice::SeatedKeySignsAsItself | StatementVoice::OwnRow) => {}
+        _ => {
+            if let Some(i) = iss_of(target) {
+                iss.insert(target.signer.clone(), i);
+            }
+        }
     }
     let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
     let concluded = crate::ask::concluded::SeatsConcluded::new(dir.as_dyn_directory());
     for w in ws {
         let Some(v) = w.voices.first() else { continue };
+        // The Kernel's reading of the statement over the withdrawal's own
+        // past. Where it is not held the answer waits, and the statement is
+        // read as its bare key's.
+        match kernel_voice(dir, w).await {
+            Some(StatementVoice::SpeaksFor(party)) => {
+                iss.entry(w.signer.clone()).or_insert(party);
+                continue;
+            }
+            Some(StatementVoice::SeatedKeySignsAsItself | StatementVoice::OwnRow) => continue,
+            _ => {}
+        }
         let proven = matches!(
             // Boxed: the door's re-offer check reads this, and this reads the
             // door (a bounded recursion: a withdrawal is no file row).

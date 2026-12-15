@@ -21,6 +21,16 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   (`ask::party::bound_identity`). `produce::sign_row` takes the `iss` it signs
   as. `Engine`'s own pen and `voice_held_row` read the binding. A key record
   keeps its own reference as `iss` and `author` unless a person issues it.
+- **A statement's voice is read with the Kernel's answer.**
+  `ask::party::statement_voice_at(dir, row, kid, iss, own_row)` is the
+  Kernel's `seat::statement_voice_at` over the row's own causal past: one of
+  `speaks_for`, `kid_not_of_iss`, `seated_key_signs_as_itself`, `own_row`,
+  `no_voice`. Where the row's past is not held it waits. Two readers route
+  through it: the identity each withdrawal's statement speaks for
+  (`ask::withdrawals`), and whether an occurrence row's statement is the
+  key's own (`ask::seats::occurrence_heads`). A statement that signs as
+  itself where its key speaks for another is the voice of no one. Every
+  other reading keeps reading `kid`.
 - **Kernel 0.7.1.** `ciris-kernel` is pinned at tag `kernel-v0.7.1` (was
   `kernel-v0.7.0`). Inside `Seats`, an owner-binding concludes only where its
   `author` is the party its owner statement's key speaks for, in the binding's
