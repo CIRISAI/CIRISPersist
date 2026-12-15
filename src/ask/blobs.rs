@@ -911,9 +911,29 @@ async fn rows_for<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    rows_for_with(dir, ids, rooms, keep, false).await
+}
+
+/// [`rows_for`], reading each row as stored (`as_stored`: a relay's row whose
+/// voices it cannot prove is still presented, as it is carried).
+async fn rows_for_with<D>(
+    dir: &D,
+    ids: Vec<RowId>,
+    rooms: &mut BTreeMap<String, (Id, BTreeSet<Key>)>,
+    keep: impl Fn(&PRow) -> bool,
+    as_stored: bool,
+) -> Result<Vec<PRow>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let mut out = Vec::new();
     for id in ids {
-        let Loaded::Row(mut r) = rows::load_row(dir, &id).await? else {
+        let loaded = if as_stored {
+            rows::load_row_as_stored(dir, &id).await?
+        } else {
+            rows::load_row(dir, &id).await?
+        };
+        let Loaded::Row(mut r) = loaded else {
             continue;
         };
         // The cheap look: any room stands for the row's own (the room is not
@@ -1251,7 +1271,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
-    let files = rows_for(dir, vec![*row], &mut rooms, |_| true).await?;
+    let files = rows_for_with(dir, vec![*row], &mut rooms, |_| true, true).await?;
     finish(dir, files, Vec::new(), rooms, parties).await
 }
 

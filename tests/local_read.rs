@@ -143,15 +143,20 @@ async fn body(dsn: &str, kind: GroupKind) {
         ciris_persist::federation::erasable::digests(&opened).is_empty(),
         "no member is left blind"
     );
-    // A node outside the room is sent the bare statement: the set did not
-    // stay in the stored statement.
-    let sent = e
+    // A node outside the room is sent nothing of the row: the Kernel's copy
+    // route puts it outside the audience, and the set did not stay in the
+    // stored statement.
+    let refused = e
         .statement_for_peer(&"local-read-stranger".to_owned(), &row)
         .await
-        .expect("statement read")
-        .expect("held statement");
-    let (_, set) = ciris_persist::federation::erasable::split(&sent).expect("a statement");
-    assert!(set.is_empty(), "a stranger is sent no disclosure");
+        .expect_err("a stranger is not sent a room's row");
+    assert!(
+        matches!(
+            refused,
+            ciris_persist::ask::disclosures::DisclosureError::NotSent("not_audience")
+        ),
+        "{refused:?}"
+    );
 
     // An edit, put the same way.
     let edit = ciris_persist::ask::produce::content_edit(
