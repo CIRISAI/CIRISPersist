@@ -29,13 +29,16 @@ A patch: additions only.
   count) reads for that node's reader (`ask::accord_root::directory_reader`:
   the node key the host set, its acknowledgements); a directory with no node
   identity reads at the anchor, as `is_canonical_by_bundle_for(dir, None, ..)`
-  does; with several valid bundles held and no identity-ref node key on the
-  directory it refuses (`node_identity_unknown`) instead of reading at the
-  anchor, and with one valid bundle it does not read the node's edges. The
-  Python `Engine` constructor tells the backend the identity-ref (the signer's
-  `federation_id`), as the Rust constructors do. Known limit: a directory's
-  node key and the Engine's `own_pen` can name different identities when a
-  host shares a backend between engines (split home). `Engine::seats_in_force_for_node` places the seats of the bundles in
+  does. With one valid bundle the node's edges are not read. With several, a
+  directory that names no node, or the capsule's "unavailable" sentinel, is
+  refused (`node_identity_unknown`) rather than read at the anchor; a node key
+  that is not an identity-ref names a node with no composite key, which cannot
+  author an acceptance edge, so it reads at its anchor. The Python `Engine`
+  constructor tells the backend the identity-ref (the signer's `federation_id`),
+  as the Rust constructors do. Known limit: a directory's node key and the
+  Engine's `own_pen` can name different identities when a host shares a
+  backend between engines (split home). `Engine::seats_in_force_for_node`
+  places the seats of the bundles in
   force for that reader alone.
 
 ## [62.10.0] - 2026-12-13

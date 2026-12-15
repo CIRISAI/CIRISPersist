@@ -169,3 +169,63 @@ fn the_agent_engine_survives_the_node_seat_postgres() {
     the_agent_engine_survives_the_node_taking_the_seat(&dsn, "postgres");
     eprintln!("node_seat_view postgres: RAN");
 }
+
+/// The node key the backend holds right after the Python open, read off the
+/// backend itself (a per-call view would fill an empty seat and hide the
+/// constructor's own answer).
+fn held_after_open(e: &PyEngine) -> Option<String> {
+    use crate::federation::FederationDirectory as _;
+    match e.engine_dispatch() {
+        #[cfg(feature = "postgres")]
+        crate::engine::BackendDispatch::Postgres(b) => b.node_key_id(),
+        #[cfg(feature = "sqlite")]
+        crate::engine::BackendDispatch::Sqlite(b) => b.node_key_id(),
+    }
+}
+
+fn the_python_open_tells_the_backend_the_identity_ref(dsn: &str, who: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let alias = format!("id{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let agent = open_from_python(dsn, &alias, dir.path());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let local = agent.local_signer.as_ref().expect("a composite signer");
+    let derived = rt.block_on(local.federation_id());
+    let held = held_after_open(&agent).unwrap_or_else(|| panic!("{who}: the open set no key"));
+    assert!(
+        ciris_verify_core::edition2::is_identity_ref(&held),
+        "{who}: the backend's node key is an identity-ref: {held}"
+    );
+    assert_eq!(held, derived, "{who}: the signer's federation_id");
+    // What `Engine::local_derived_key_id` answers for the same signer.
+    let engine = crate::Engine::view_of_opened(
+        agent.engine_dispatch(),
+        agent.signer.clone(),
+        agent.local_signer.clone(),
+    );
+    assert_eq!(
+        rt.block_on(engine.local_derived_key_id()).unwrap(),
+        held,
+        "{who}: local_derived_key_id"
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn the_python_open_sets_the_identity_ref_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("sqlite:///{}", dir.path().join("node.db").display());
+    the_python_open_tells_the_backend_the_identity_ref(&dsn, "sqlite");
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn the_python_open_sets_the_identity_ref_postgres() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipping: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    the_python_open_tells_the_backend_the_identity_ref(&dsn, "postgres");
+}

@@ -1,10 +1,10 @@
 //! v62.10.1 — a directory's gates read for the node it belongs to only where
-//! it matters. With several valid bundles held the directory must name the
-//! node by an identity-ref: none, the capsule's "unavailable" sentinel, or an
-//! earlier-form key id is refused (`node_identity_unknown`), never read at the
-//! anchor. With one valid bundle the node's edges are not read and the gate
-//! answers as before. A store whose node key is the signer's identity-ref
-//! (what the Python constructor now sets) reads v2 once the node accepts it.
+//! it matters. With several valid bundles held, a directory that names no node
+//! or the capsule's "unavailable" sentinel is refused (`node_identity_unknown`),
+//! never read at the anchor. An earlier-form key id names a node with no
+//! composite key, which cannot accept a bundle: it reads at its anchor. With
+//! one valid bundle the node's edges are not read and the gate answers as
+//! before. (`genesis_seat_add_reader` covers a node reading v2 once it accepts.)
 //!
 //! Sqlite for the backend-level legs; both backends through an Engine.
 #![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
@@ -80,14 +80,18 @@ async fn sqlite_several_bundles_need_a_node_identity_ref() {
     assert!(is_canonical_by_bundle(&b, &seat).await.unwrap());
 
     import(node.federation_directory().as_ref(), &v2).await;
-    // Several valid bundles: no node key, the sentinel, an earlier-form id.
+    // Several valid bundles: no node key and the sentinel are refused.
     let e = is_canonical_by_bundle(&b, &seat).await.unwrap_err();
     assert!(refused(&e), "no node key: {e}");
-    for bad in [SENTINEL, "earlier-form-key-id"] {
-        b.set_node_key_id(bad);
-        let e = is_canonical_by_bundle(&b, &seat).await.unwrap_err();
-        assert!(refused(&e), "{bad}: {e}");
-    }
+    b.set_node_key_id(SENTINEL);
+    let e = is_canonical_by_bundle(&b, &seat).await.unwrap_err();
+    assert!(refused(&e), "{SENTINEL}: {e}");
+    // An earlier-form id: no composite key, so the anchor.
+    b.set_node_key_id("earlier-form-key-id");
+    assert!(is_canonical_by_bundle(&b, &seat).await.unwrap());
+    assert!(!is_canonical_by_bundle(&b, v2.serve_node_identity_ref(2))
+        .await
+        .unwrap());
     // The signer's identity-ref reads (the node has acknowledged nothing).
     b.set_node_key_id(signer(0xE1).federation_id().await);
     assert!(is_canonical_by_bundle(&b, &seat).await.unwrap());
@@ -117,18 +121,18 @@ async fn engine_world(dsn: &str, bad: impl Fn(&Engine, &str)) {
         assert!(is_canonical_by_bundle(dir.as_ref(), &seat).await.unwrap());
     }
     import(dir.as_ref(), &v2).await;
-    for k in [SENTINEL, "earlier-form-key-id"] {
-        bad(&node, k);
-        let e = is_canonical_by_bundle(dir.as_ref(), &seat)
-            .await
-            .unwrap_err();
-        assert!(refused(&e), "{k}: {e}");
-    }
+    bad(&node, SENTINEL);
+    let e = is_canonical_by_bundle(dir.as_ref(), &seat)
+        .await
+        .unwrap_err();
+    assert!(refused(&e), "{SENTINEL}: {e}");
+    bad(&node, "earlier-form-key-id");
+    assert!(is_canonical_by_bundle(dir.as_ref(), &seat).await.unwrap());
 }
 
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
-async fn sqlite_engine_refuses_a_bad_node_key_over_several_bundles() {
+async fn sqlite_engine_reads_a_node_key_over_several_bundles() {
     engine_world("sqlite::memory:", |e, k| {
         e.sqlite_backend().unwrap().set_node_key_id(k);
     })
@@ -137,7 +141,7 @@ async fn sqlite_engine_refuses_a_bad_node_key_over_several_bundles() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
-async fn postgres_engine_refuses_a_bad_node_key_over_several_bundles() {
+async fn postgres_engine_reads_a_node_key_over_several_bundles() {
     let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
         return;
     };
