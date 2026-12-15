@@ -464,7 +464,7 @@ async fn withdrawal_with_an_erased_row_two_deep(dsn: &str) {
     assert!(dropped > 0, "panicked-detail E is dropped");
     let got = withdrawn_over(dir.as_ref(), &t, std::slice::from_ref(&r))
         .await
-        .expect("read");
+        .unwrap_or_else(|e| panic!("panicked-detail the read failed: {e}"));
     assert!(
         matches!(got, Ok(Some(_))),
         "panicked-detail an erased row two deep stands in: {got:?}"

@@ -73,13 +73,12 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
         .await
         .expect("other key record kept");
     let at = now_ms() - 120_000;
-    let head = [0x5Au8; 32];
 
     // 1. Accept a root: the reader counts the acknowledged head.
     let acc = accept_root(
         &p.pen,
         "root-family-key",
-        Some(&head),
+        None,
         &[],
         at,
         &BindingScope::SelfScope,
