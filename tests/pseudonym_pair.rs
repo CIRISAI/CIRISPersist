@@ -291,12 +291,25 @@ async fn the_key_plane_gives_the_pseudonym_no_standing(dsn: &str) {
     }
 }
 
+fn diag() {
+    std::panic::set_hook(Box::new(|i| {
+        let m = i
+            .payload()
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| i.payload().downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        eprintln!("panicked DIAG {}", m.replace('\n', " | "));
+    }));
+}
+
 macro_rules! both {
     ($name:ident, $f:ident) => {
         mod $name {
             use super::*;
             #[tokio::test(flavor = "multi_thread")]
             async fn sqlite() {
+                diag();
                 $f("sqlite::memory:").await;
             }
             #[cfg(feature = "postgres")]
