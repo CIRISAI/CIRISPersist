@@ -1278,6 +1278,11 @@ pub struct BindTransport {
     pub transit_xwing_pubkey: Option<Vec<u8>>,
     /// `onion_hop_xwing_pubkey` (1216 bytes), if any.
     pub onion_hop_xwing_pubkey: Option<Vec<u8>>,
+    /// v63.2.0 (CC 3.3.6.2 *The opt-out marker*, CC 5.4.6): the node opts out
+    /// of relaying for others. The row then carries exactly
+    /// `"onion_relay": {"opt_out": true}`, and the hop key is withdrawn on the
+    /// same row, so `onion_hop_xwing_pubkey` must be `None`.
+    pub onion_relay_opt_out: bool,
 }
 
 /// v62.0.0 (v62 P8) — the payload of a bind (CC 2.6.1.3 deterministic map
@@ -1285,7 +1290,8 @@ pub struct BindTransport {
 ///
 /// # Errors
 /// `edition2_payload_invalid` for transport keys whose destination hash
-/// cannot be derived.
+/// cannot be derived, and for an opt-out (`onion_relay_opt_out`) that still
+/// carries an `onion_hop_xwing_pubkey`.
 pub fn bind_payload(t: &BindTerms) -> Result<Value, Error> {
     let text = |s: &str| Value::Text(s.to_owned());
     let mut m: Vec<(Value, Value)> = vec![
@@ -1349,8 +1355,20 @@ pub fn bind_payload(t: &BindTerms) -> Result<Value, Error> {
         if let Some(x) = &tr.transit_xwing_pubkey {
             m.push((text(TRANSIT_XWING_PUBKEY_MEMBER), Value::Bytes(x.clone())));
         }
+        if tr.onion_relay_opt_out && tr.onion_hop_xwing_pubkey.is_some() {
+            return Err(payload_invalid(
+                "`onion_relay` opt-out withdraws the hop key on the same row: \
+                 `onion_hop_xwing_pubkey` must be absent (CC 3.3.6.2, CC 5.4.6)",
+            ));
+        }
         if let Some(x) = &tr.onion_hop_xwing_pubkey {
             m.push((text(ONION_HOP_XWING_PUBKEY_MEMBER), Value::Bytes(x.clone())));
+        }
+        if tr.onion_relay_opt_out {
+            m.push((
+                text("onion_relay"),
+                Value::Map(vec![(text("opt_out"), Value::Bool(true))]),
+            ));
         }
     }
     // v62.0.0 (CE-fix3) — `dial_hints`, in the order given.

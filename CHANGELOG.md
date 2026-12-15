@@ -33,6 +33,16 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   gen-1 0xF04D roster admitted by the real door and an unsupported suite
   refused, on both backends.
 
+- **`BindTransport.onion_relay_opt_out`: a bind can opt the node out of
+  relaying.** When true the bind states exactly `"onion_relay": {"opt_out":
+  true}` (CC 3.3.6.2, CC 5.4.6). The marker and the withdrawn hop key go on
+  one row, so the producer refuses `onion_relay_opt_out` together with an
+  `onion_hop_xwing_pubkey`. Every `BindTransport` literal names the new field
+  (`false` keeps today's row). `tests/bind_onion_opt_out.rs` witnesses a
+  produced, admitted opt-out bind read as opted out by the route read and the
+  relay facts, a bind without the marker, and the refused combination, on both
+  backends.
+
 ### Changed
 
 - **`LeafVouchAt.suite` is the suite the vouch's entry states.** The entry is

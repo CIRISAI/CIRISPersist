@@ -513,6 +513,7 @@ async fn node_route_stating(seed: u8, dsn: &str, scope: &str) -> (World, RowId) 
             aspects: vec!["serve".into()],
             transit_xwing_pubkey: Some(xw(7, 1)),
             onion_hop_xwing_pubkey: Some(xw(11, 3)),
+            onion_relay_opt_out: false,
         }),
         head: Some(head),
         cohort_scope: Some(scope.into()),
