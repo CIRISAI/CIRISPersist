@@ -333,7 +333,7 @@ async fn withdrawal_by_a_seated_key(dsn: &str) {
         .expect("read");
     assert!(
         matches!(got, Ok(Some(_))),
-        "as its identity the withdrawal counts: {got:?}"
+        "panicked-detail as its identity the withdrawal counts: {got:?}"
     );
     let w2 = world(dsn).await;
     let dir2 = w2.store.federation_directory();
@@ -346,13 +346,16 @@ async fn withdrawal_by_a_seated_key(dsn: &str) {
         10_000,
     )
     .await;
-    assert!(recheck.is_ok(), "the recheck admits it: {recheck:?}");
+    assert!(
+        recheck.is_ok(),
+        "panicked-detail the recheck admits it: {recheck:?}"
+    );
     let got = withdrawn_over(dir2.as_ref(), &t, std::slice::from_ref(&r))
         .await
         .expect("read");
     assert!(
         matches!(got, Ok(None)),
-        "signing as itself counts for no one: {got:?}"
+        "panicked-detail signing as itself counts for no one: {got:?}"
     );
 }
 
@@ -365,7 +368,10 @@ async fn withdrawal_with_unheld_past_waits(dsn: &str) {
     let got = withdrawn_over(dir.as_ref(), &t, std::slice::from_ref(&r))
         .await
         .expect("read");
-    assert!(got.is_err(), "an unheld past waits: {got:?}");
+    assert!(
+        matches!(got, Err(ref wait) if wait.0 == RowId(unheld)),
+        "panicked-detail an unheld past waits, on that row: {got:?}"
+    );
 }
 
 fn big<F, Fut>(f: F)
