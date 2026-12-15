@@ -159,8 +159,15 @@ async fn stated(r: &Room, row: &RowId) -> (u64, u64) {
     let dir = r.a.engine.federation_directory();
     match load_row(dir.as_ref(), row).await.expect("load") {
         Loaded::Row(p) => {
-            let m = p.mls.version_mls.expect("the row states mls");
-            (m.gen, m.suite)
+            let m = p
+                .payload
+                .as_ref()
+                .and_then(|v| v.get_text("mls"))
+                .expect("the row states mls");
+            (
+                m.get_text("gen").and_then(Value::as_u64).expect("gen"),
+                m.get_text("suite").and_then(Value::as_u64).expect("suite"),
+            )
         }
         _ => panic!("the roster row is presented"),
     }

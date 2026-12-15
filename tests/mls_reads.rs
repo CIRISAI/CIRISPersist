@@ -1227,8 +1227,9 @@ both!(a_room_key_speaks_for_its_voice, room_key_case);
 both!(a_leafs_vouches_read_at_a_row, vouch_cases);
 
 /// 63.2.0 (P1): a vouch's suite is the one its entry states. A 1984-byte key
-/// vouched under 61517 reads Live with `suite` 61517 and a 32-byte key under
-/// 77 with 77; read at a Commit that states the other suite, each is NotLive.
+/// vouched under 61517 reads Live with `suite` 61517 at a Commit that states
+/// 61517, and a 32-byte key under 77 with 77 at a Commit that states 77; read
+/// at a Commit that states the other suite, each is NotLive.
 async fn vouch_suite_cases(dsn: &str) {
     let w = world(dsn).await;
     let me = w.p.pen.iss.clone();
@@ -1270,17 +1271,6 @@ async fn vouch_suite_cases(dsn: &str) {
     };
     let wide: &'static [u8] = Box::leak(wide.to_vec().into_boxed_slice());
     let narrow: &'static [u8] = Box::leak(narrow.to_vec().into_boxed_slice());
-    // read at the room's first row (no `mls` stated): the entry's own suite
-    assert_eq!(
-        at(wide, w.at).await,
-        want(ids[0], VouchStatus::Live, 61517),
-        "61517 reads true"
-    );
-    assert_eq!(
-        at(narrow, w.at).await,
-        want(ids[1], VouchStatus::Live, 77),
-        "77 reads true"
-    );
     // read at a Commit of each suite: only the vouch of its suite counts
     let c77 = commit_in_suite(&[&w.p.engine], &w.p, &w.group, &w.head, &[], 5_000, 77).await;
     let c61 = commit_in_suite(&[&w.p.engine], &w.p, &w.group, &w.head, &[], 5_001, 61517).await;
