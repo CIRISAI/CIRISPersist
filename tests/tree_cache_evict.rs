@@ -496,6 +496,10 @@ async fn serve_and_plan(dsn: &str, other_signer: u8) {
     );
 }
 
+fn word_is(got: &str, want: &str) {
+    assert!(got == want, "panicked-detail answered {got}, wanted {want}");
+}
+
 /// v63.1.0 (CIRISEdge#1128) -- a file-tree manifest row goes THROUGH the
 /// receipt gates and custody, read as `file_row_of` reads it: its blob is
 /// never in the row, whatever its size. A small (at most 16 KiB) and a large
@@ -554,16 +558,8 @@ async fn gates_read_tree_rows(dsn: &str, other_signer: u8) {
             got == "own_receipt_pending",
             "panicked-detail {target}: offer(true) answered {got}"
         );
-        assert_eq!(
-            offer(false).await.unwrap().word(),
-            "bytes_not_held",
-            "{target}"
-        );
-        assert_eq!(
-            receive().await.unwrap().word(),
-            "sender_no_receipt",
-            "{target}"
-        );
+        word_is(offer(false).await.unwrap().word(), "bytes_not_held");
+        word_is(receive().await.unwrap().word(), "sender_no_receipt");
         // The holder's own `here`, drafted from the tree row.
         let here = own_receipt(
             dir,
@@ -580,8 +576,8 @@ async fn gates_read_tree_rows(dsn: &str, other_signer: u8) {
             .put_edition2_statement(&here, None)
             .await
             .unwrap_or_else(|e| panic!("{target}: the receipt is kept: {e}"));
-        assert_eq!(offer(true).await.unwrap().word(), "go", "{target}");
-        assert_eq!(receive().await.unwrap().word(), "go", "{target}");
+        word_is(offer(true).await.unwrap().word(), "go");
+        word_is(receive().await.unwrap().word(), "go");
         // The pull lands the manifest on the receiver.
         assert_eq!(
             other.put_file_bytes(&row, &blob).await.unwrap(),
@@ -589,21 +585,37 @@ async fn gates_read_tree_rows(dsn: &str, other_signer: u8) {
             "{target}"
         );
     }
+    // A stranger link (no attributed key) is refused as a file row's is: the
+    // tree row has no more standing than the file row it is read as.
+    {
+        let (row, blob, hash) = tree(&w, "t-stranger", &["bin/x"]).await;
+        put(&w.node, &row, &blob, hash).await;
+        let mut l = link(&b, blob.len() as u64);
+        l.attributed = None;
+        let got = may_offer_blob(dir, &a, &b, &hash, &l, true)
+            .await
+            .unwrap()
+            .word();
+        assert!(
+            got == "not_audience",
+            "panicked-detail stranger: answered {got}"
+        );
+    }
     // A digest no row names is refused as a file row's is.
     let none = [0x77u8; 32];
-    assert_eq!(
+    word_is(
         may_receive_blob(dir, &b, &a, &none, &link(&a, 50_000))
             .await
             .unwrap()
             .word(),
-        "unsolicited_blob"
+        "unsolicited_blob",
     );
-    assert_eq!(
+    word_is(
         may_offer_blob(dir, &a, &b, &none, &link(&b, 50_000), true)
             .await
             .unwrap()
             .word(),
-        "no_file_row"
+        "no_file_row",
     );
 }
 

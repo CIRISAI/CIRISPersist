@@ -1123,7 +1123,11 @@ where
         }
     }
     for mut t in rows_for(dir, tree_ids, &mut rooms, |_| true).await? {
+        // The Kernel's blob gates serve the bytes of a FILE family's row; the
+        // tree row is the file `file_row_of` reads it as, so it is presented
+        // as one: the manifest's digest, the file family.
         t.aud.digest = Some(*sha);
+        t.aud.family = "file:{version}".to_owned();
         tree.insert(t.id);
         files.push(t);
     }
