@@ -18,6 +18,14 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   on a `ciris-*` dependency is red. The matchers have their own test of each
   spelling red.
 
+- **`ceremony::later_seat_key_record_draft` and
+  `ceremony::later_seat_binding_draft`.** A seat a later bundle adds states its
+  own placement (CC 2.1): `cohort_scope` `federation`. The seat drafts of the
+  first bundle state none. The later binding keeps the X-Wing and dial-hint
+  checks of `seat_binding_draft`. `tests/genesis_seat_add.rs` is the witness: a
+  version 2 bundle, two of three holders signing, adds two seats through the
+  node's door.
+
 ### Changed
 
 - **A key bound under an identity signs as that identity.** Every row such a
