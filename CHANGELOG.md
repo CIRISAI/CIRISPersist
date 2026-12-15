@@ -7,6 +7,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.0.0] - unreleased
 
+62.11.0 and 62.12.0 were not released on their own; their changes are listed here.
+
+**Summary.** The earlier-form code that CIRISVerify 24.0.0 deletes is removed from Persist as a clean break, with no aliases, and a dead-code purge follows it (about 80,000 lines). The Verify pin moves to 24.0.0 and the kernel pin to 0.7.0. The edition-2 trust-root body is served by the host at `GET /v1/trust-root/statements`. `ask::scoring::capacity_rows_all` is new. The 62.11.0 and 62.12.0 changes (file-tree blob cache, Android SQLite defaults, canonical servers, slim edition-2 key rows, family `sub` listing, relay rules) ship here too.
+
 The earlier-form code that CIRISVerify 24.0.0 deletes is removed from Persist:
 a clean break, no aliases.
 
@@ -589,11 +593,9 @@ a clean break, no aliases.
   The comment in `android_custody_invariants.rs` that called the Android arm
   "live" is corrected: `check_structure` has no production caller in Persist.
 
-## [62.12.0] - unreleased
+### Carried from 62.11.0 and 62.12.0
 
-62.11.0 was not released on its own: its changes are listed in this section.
-
-**Kernel 0.6.28 (v63.0.0).** `ciris-kernel` re-pinned from `kernel-v0.6.26` to
+**Kernel 0.6.28 (superseded by 0.7.0 below).** `ciris-kernel` re-pinned from `kernel-v0.6.26` to
 `kernel-v0.6.28` (0.6.27 changes the adapter traits; 0.6.28 regenerates the
 tables from CC `v1.0-rc24-pre2`).
 
