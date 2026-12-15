@@ -9,6 +9,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- A takedown now asks the kernel's `erasure::may_erase` whether the notice reaches the content row's bytes, at execution and again at finalization: a family whose route is `none` or undecided is not erased.
 - A steward purge now asks the kernel's `erasure::may_erase` whether it reaches each row it names: the family's route decides, and a route of `none` or an undecided one reaches nothing.
 - The reader of a node that acknowledged nothing now reads at the node's anchor whatever number of bundles are held: a store whose only valid bundle is not the anchor reads `genesis_bundle_not_anchored`, and the directory's reader is always built from the node's own edges.
 
