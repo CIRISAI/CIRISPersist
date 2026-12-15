@@ -261,9 +261,10 @@ async fn seat_under(store: &Engine, w: &Person, dev: &Person, ty: &'static str) 
 async fn the_key_plane_gives_the_pseudonym_no_standing(dsn: &str) {
     let store = person(dsn, "node").await;
     let w = person(dsn, "user").await;
+    let w2 = person(dsn, "user").await;
     let ps = person(dsn, "pseudonym").await;
     let control = person(dsn, "user").await;
-    for p in [&w, &ps, &control] {
+    for p in [&w, &w2, &ps, &control] {
         store
             .engine
             .put_edition2_statement(&p.record, None)
@@ -271,7 +272,7 @@ async fn the_key_plane_gives_the_pseudonym_no_standing(dsn: &str) {
             .expect("record");
     }
     // seated: a person's roster does not seat the pseudonym; it seats a user key
-    seat_under(&store.engine, &w, &ps, "pseudonym").await;
+    seat_under(&store.engine, &w2, &ps, "pseudonym").await;
     seat_under(&store.engine, &w, &control, "user").await;
     let dir = store.engine.federation_directory();
     assert_eq!(
