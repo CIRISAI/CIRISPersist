@@ -917,6 +917,51 @@ async fn run_parties(dsn: &str, dsn_n: &str, base: u64) {
         StatementOutcome::Dropped { new: false, .. }
     ));
 
+    // Rule 2 reads the party the Kernel says the withdrawal speaks for, never
+    // its raw `iss`: an unheld key the row names, signing as another
+    // identity's `iss` it does not speak for (`KidNotOfIss`), is no one's
+    // withdrawal and erases nothing.
+    let stray = person(0xA5, dsn).await;
+    let stray_key = stray.pen.iss.clone();
+    let (d, _) = small_file(&a.pen, &group, &head, base + 150, &|m| {
+        set(
+            m,
+            "subject_key_ids",
+            Value::Array(vec![Value::Text(stray_key.clone())]),
+        );
+    });
+    let named2 = sign(&a, &d).await;
+    let named2_row = RowId::of_statement(&named2).unwrap();
+    e.put_edition2_statement(&named2, None)
+        .await
+        .expect("second named file");
+    let w2 = content_withdraw(
+        &a.pen,
+        &Retraction {
+            target_statement: &named2,
+            head: &head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: base + 250,
+        },
+    )
+    .unwrap();
+    let as_b = Pen {
+        kid: stray.pen.kid,
+        iss: b.pen.iss.clone(),
+    };
+    let ws = sign(
+        &stray,
+        &redraft(&w2, &as_b, &|m| {
+            set(m, "author", Value::Text(b_iss.clone()))
+        }),
+    )
+    .await;
+    let _ = e.put_edition2_statement(&ws, None).await;
+    assert!(
+        !dir.edition2_voices(&named2_row).await.unwrap().is_empty(),
+        "panicked-detail a key signing as an iss it does not speak for withdraws nothing"
+    );
+
     // A key the row does NOT name, of another identity, erases nothing.
     let (d, _) = small_file(&a.pen, &group, &head, base + 300, &|_| {});
     let plain = sign(&a, &d).await;
