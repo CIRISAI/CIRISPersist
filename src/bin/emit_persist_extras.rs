@@ -99,7 +99,7 @@ fn hash_migration_set(dir: &str) -> Result<String, String> {
 
 /// SHA-256 over a normalised `cargo tree` output. Reads the lockfile-
 /// like dep snapshot from `cargo tree --target <triple> --features
-/// postgres,server,pyo3 --prefix none --no-dedupe`, sorts the lines
+/// postgres,pyo3 --prefix none --no-dedupe`, sorts the lines
 /// to remove order non-determinism, and hashes.
 ///
 /// The target triple comes from `CIRIS_PERSIST_DEP_TARGET` (CI sets
@@ -109,7 +109,7 @@ fn hash_dep_tree() -> Result<String, String> {
     let mut cmd = std::process::Command::new("cargo");
     cmd.arg("tree")
         .arg("--features")
-        .arg("postgres,server,pyo3")
+        .arg("postgres,pyo3")
         .arg("--prefix")
         .arg("none")
         .arg("--no-dedupe");

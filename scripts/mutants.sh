@@ -33,7 +33,7 @@
 #                         is interrupted and the matrix is written from what
 #                         finished, marked "complete": false.
 #   MUTANTS_FEATURES      cargo features (default: the scope's `features:` line,
-#                         else postgres,sqlite,server). The
+#                         else postgres,sqlite). The
 #                         postgres witnesses need a DSN: the run goes through
 #                         scripts/pg_test_db.sh when the feature is on.
 #   MUTANTS_JOBS          parallel mutants (cargo-mutants -j; default 1). Each
