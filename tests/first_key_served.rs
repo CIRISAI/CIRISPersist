@@ -241,6 +241,57 @@ async fn a_cosigned_rotation_is_stored_and_read_back(dsn: &str) {
     );
 }
 
+/// A stranger's co-sign that arrives BEFORE the rotation's target is held is
+/// not proven (no grant of the role to any key, no proof note); once the
+/// target lands it reads `iss_not_in_role`, and never Proven.
+async fn a_stranger_cosign_before_the_target_waits(dsn: &str) {
+    use ciris_persist::ask::admit::VoiceReading as V;
+    let store = person(dsn, "node").await;
+    let old = person(dsn, "user").await;
+    let new = person(dsn, "user").await;
+    let stranger = person(dsn, "user").await;
+    put(&store.engine, &store.record).await;
+    put(&store.engine, &stranger.record).await;
+    // The target (the old key's record) is not held yet; its row id is known.
+    let old_row = RowId::of_statement(&old.record).expect("id");
+    let by_new = rotation(&new, &old_row, 1_000).await;
+    let rot_row = put(&store.engine, &by_new).await;
+    let r = store
+        .engine
+        .put_edition2_statement(&voice(&stranger, &by_new).await, None)
+        .await;
+    assert!(r.is_ok(), "panicked-detail held for its target: {r:?}");
+    let count =
+        |rs: &[([u8; 32], V)], f: &dyn Fn(&V) -> bool| rs.iter().filter(|(_, r)| f(r)).count();
+    let before = store.engine.voice_readings(&rot_row.0).await.expect("why");
+    assert_eq!(
+        count(&before, &|r| matches!(r, V::Proven)),
+        1,
+        "panicked-detail only the author is proven before the target: {before:?}"
+    );
+    assert_eq!(
+        count(&before, &|r| matches!(r, V::Waiting(_))),
+        1,
+        "panicked-detail the stranger waits: {before:?}"
+    );
+    // The target lands: the stranger's co-sign is refused, and never Proven.
+    put(&store.engine, &old.record).await;
+    let after = store.engine.voice_readings(&rot_row.0).await.expect("why");
+    assert_eq!(
+        count(&after, &|r| matches!(r, V::Proven)),
+        1,
+        "panicked-detail still only the author is proven: {after:?}"
+    );
+    assert_eq!(
+        count(
+            &after,
+            &|r| matches!(r, V::Invalid(l) if l == "iss_not_in_role")
+        ),
+        1,
+        "panicked-detail the stranger reads iss_not_in_role: {after:?}"
+    );
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -296,4 +347,8 @@ both!(unrotated_first_key, an_unrotated_key_is_its_own_first_key);
 both!(
     cosigned_rotation_stored,
     a_cosigned_rotation_is_stored_and_read_back
+);
+both!(
+    stranger_cosign_waits,
+    a_stranger_cosign_before_the_target_waits
 );

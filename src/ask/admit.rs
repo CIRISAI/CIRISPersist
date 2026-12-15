@@ -709,19 +709,30 @@ where
     }
 
     // v63.1.0 -- the old key's co-sign of a rotation fills `predecessor_key`.
+    // A target not yet held leaves the voice held and unproven (never noted).
+    let mut predecessor_waits = false;
     if matches!(
         verdict,
         FamilyVerdict::FamilyInvalid(FamilyFault::IssNotInRole)
-    ) && predecessor_voice(dir, statement).await?
-    {
-        verdict = match verify_row_statement(statement, &gathered.directory(&BTreeSet::new())) {
-            Verdict::Valid(row) => FamilyVerdict::Valid {
-                row,
-                role: Some(PREDECESSOR_ROLE.to_owned()),
-            },
-            Verdict::Invalid(i) => FamilyVerdict::Invalid(i),
-            Verdict::Waiting { missing } => FamilyVerdict::Waiting(missing),
-        };
+    ) {
+        match predecessor_voice(dir, statement).await? {
+            PredecessorVoice::Yes => {
+                verdict =
+                    match verify_row_statement(statement, &gathered.directory(&BTreeSet::new())) {
+                        Verdict::Valid(row) => FamilyVerdict::Valid {
+                            row,
+                            role: Some(PREDECESSOR_ROLE.to_owned()),
+                        },
+                        Verdict::Invalid(i) => FamilyVerdict::Invalid(i),
+                        Verdict::Waiting { missing } => FamilyVerdict::Waiting(missing),
+                    };
+            }
+            PredecessorVoice::WaitsOn(_) => {
+                predecessor_waits = true;
+                verdict = FamilyVerdict::FamilyInvalid(FamilyFault::AuthorshipUndetermined);
+            }
+            PredecessorVoice::No => {}
+        }
     }
     let mut undetermined = false;
     let mut not_of_iss = false;
@@ -838,7 +849,13 @@ where
     // noted: its proof is asked at the read. The note goes to THIS store's
     // kept state by its own generation (`Scan::kept`), never to a read door's
     // task-local one, which could be another store's.
-    if store && waits.is_none() && !undetermined && not_of_iss.is_none() && !truncated {
+    if store
+        && waits.is_none()
+        && !undetermined
+        && !predecessor_waits
+        && not_of_iss.is_none()
+        && !truncated
+    {
         if let Ok(Some(kept)) = crate::ask::rows::Scan::kept(dir).await {
             kept.proof_note(statement_id, true);
         }
@@ -989,10 +1006,22 @@ where
             // The occurrence families decide from the signer's own key
             // record, which the plain proof above already needs, so nothing
             // reaches this arm with that record missing today.
-            let predecessor =
-                matches!(f, FamilyFault::IssNotInRole) && predecessor_voice(dir, statement).await?;
-            if !matches!(f, FamilyFault::AuthorshipUndetermined) && !predecessor {
-                return Ok(VoiceReading::Invalid(fault_label(&f).to_owned()));
+            let predecessor = if matches!(f, FamilyFault::IssNotInRole) {
+                predecessor_voice(dir, statement).await?
+            } else {
+                PredecessorVoice::No
+            };
+            match predecessor {
+                // The target is not held: the voice waits for it.
+                PredecessorVoice::WaitsOn(t) => {
+                    return Ok(VoiceReading::Waiting(vec![format!("row:{}", t.hex())]));
+                }
+                PredecessorVoice::Yes => {}
+                PredecessorVoice::No => {
+                    if !matches!(f, FamilyFault::AuthorshipUndetermined) {
+                        return Ok(VoiceReading::Invalid(fault_label(&f).to_owned()));
+                    }
+                }
             }
         }
         return Ok(VoiceReading::Proven);
@@ -1520,6 +1549,18 @@ where
     Ok(kd)
 }
 
+/// What [`predecessor_voice`] answers.
+enum PredecessorVoice {
+    /// The old key's co-sign: the target is held and is a record of the
+    /// voice's own key, other than the rotation's.
+    Yes,
+    /// Not a predecessor's voice (the target is held and is not).
+    No,
+    /// The target is not held: the voice is neither proven nor refused until
+    /// it lands.
+    WaitsOn(RowId),
+}
+
 /// v63.1.0 (CC 3.1.3, `key:record` `second_signers`: `predecessor_key`, member
 /// `target`) -- **whether this statement is the old key's co-sign of a
 /// rotation**: a voice over a `key:record` that names its predecessor's
@@ -1530,17 +1571,17 @@ where
 /// key and of a key other than the rotation's (`sub`). A target held and a
 /// record of any other key, a record of the rotation's own key (a renewal), or
 /// no record at all is no predecessor, and the voice stays refused. A target
-/// not yet held is waited for (the row is held for it, as for any named row)
-/// and judged when it lands.
-async fn predecessor_voice<D>(dir: &D, statement: &[u8]) -> Result<bool, Error>
+/// not yet held is no one's proof: the voice WAITS ([`PredecessorVoice::WaitsOn`]),
+/// is held and noted proven by no one, and is judged when the target lands.
+async fn predecessor_voice<D>(dir: &D, statement: &[u8]) -> Result<PredecessorVoice, Error>
 where
     D: FederationDirectory + ?Sized,
 {
     let Some((protected, payload)) = statement_parts(statement) else {
-        return Ok(false);
+        return Ok(PredecessorVoice::No);
     };
     if protected.get_int(-70002).and_then(Value::as_text) != Some(KEY_RECORD_FAMILY) {
-        return Ok(false);
+        return Ok(PredecessorVoice::No);
     }
     let claims = protected.get_int(15);
     let text = |n: i64| {
@@ -1550,25 +1591,32 @@ where
             .map(str::to_owned)
     };
     let (Some(iss), Some(sub)) = (text(1), text(2)) else {
-        return Ok(false);
+        return Ok(PredecessorVoice::No);
     };
     let Ok(names) = names_of(&payload) else {
-        return Ok(false);
+        return Ok(PredecessorVoice::No);
     };
     let Some(target) = crate::federation::edition2::names::single(&names, "target") else {
-        return Ok(false);
+        return Ok(PredecessorVoice::No);
     };
     let held = dir.edition2_voices(&target).await?;
     let Some((tp, _)) = held.iter().find_map(|st| statement_parts(st)) else {
-        // Not held: waited for.
-        return Ok(true);
+        // Not held: no one's voice yet. It waits for the target (an unheld
+        // target is not a grant of the role to any key).
+        return Ok(PredecessorVoice::WaitsOn(target));
     };
     let t_family = tp.get_int(-70002).and_then(Value::as_text);
     let t_sub = tp
         .get_int(15)
         .and_then(|c| c.get_int(2))
         .and_then(Value::as_text);
-    Ok(t_family == Some(KEY_RECORD_FAMILY) && t_sub == Some(iss.as_str()) && iss != sub)
+    Ok(
+        if t_family == Some(KEY_RECORD_FAMILY) && t_sub == Some(iss.as_str()) && iss != sub {
+            PredecessorVoice::Yes
+        } else {
+            PredecessorVoice::No
+        },
+    )
 }
 
 /// The names that no held statement or object carries as its row id,

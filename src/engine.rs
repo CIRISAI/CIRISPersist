@@ -2230,6 +2230,51 @@ impl Engine {
         Ok(crate::ask::produce::Pen { kid, iss })
     }
 
+    /// v63.1.0 -- **the rows that seat this node's key under the identity it
+    /// signs as** (`pen.iss`): the heads of that identity's self roster that
+    /// seat the key. A row signed as an identity by one of its keys reads for
+    /// that identity only where the seating is in the row's own causal past, so
+    /// a producer cites these (`refs.also.cites`). Empty where the pen is the
+    /// key's own reference (the key signs as itself, nothing to cite), or no
+    /// roster seats the key.
+    ///
+    /// # Errors
+    /// The directory's read failures; never an empty answer in their place.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn seating_cites(
+        &self,
+        pen: &crate::ask::produce::Pen,
+    ) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
+        let own_key = ciris_verify_core::edition2::identity_ref(&pen.kid);
+        if own_key == pen.iss {
+            return Ok(Vec::new());
+        }
+        let dir = self.federation_directory();
+        let devices = crate::ask::seats::devices_of(dir.as_ref(), &pen.iss, false)
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("seating cites: {e}")))?;
+        Ok(devices
+            .into_iter()
+            .find(|d| d.key == own_key)
+            .map(|d| d.roster_heads.into_iter().map(|h| h.0).collect())
+            .unwrap_or_default())
+    }
+
+    /// v63.1.0 -- [`own_pen`](Self::own_pen) for a caller that has a sensible
+    /// answer where the engine holds NO composite key (a classical-only or
+    /// signerless engine): `Ok(None)` there and only there. A directory read
+    /// that fails is an error and propagates; it never reads as "no key".
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn own_pen_if_composite(
+        &self,
+        producer: &str,
+    ) -> Result<Option<crate::ask::produce::Pen>, crate::federation::Error> {
+        if self.composite_local_signer().is_none() {
+            return Ok(None);
+        }
+        self.own_pen(producer).await.map(Some)
+    }
+
     /// v62 — does the crate conclude an owner binding of `agent`? (A held
     /// owner-binding row of the agent that `ask::seats::row_concluded` reads
     /// as counted.)
@@ -2576,6 +2621,7 @@ impl Engine {
             })
             .collect();
         let nonce = crate::federation::edition2::group_id::fresh_nonce()?;
+        let seat_cites = self.seating_cites(&pen).await?;
         let room = found_room(
             &pen,
             &Founding {
@@ -2587,7 +2633,7 @@ impl Engine {
                 founded_at_ms: at_ms,
                 nonce: &nonce,
                 membership: None,
-                cites: &[],
+                cites: &seat_cites,
                 voice: None,
             },
         )?;
@@ -4619,7 +4665,7 @@ impl Engine {
         sha: &[u8; 32],
         size: u64,
     ) -> Result<(), crate::ask::blobs::BlobPlaneError> {
-        let own = self.tree_row_is_own(row).await;
+        let own = self.tree_row_is_own(row).await?;
         match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
@@ -4636,21 +4682,22 @@ impl Engine {
     /// v63.0.0 -- did this node's own key author the held tree row `row`?
     /// `false` where the node has no signer or the row is not held.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn tree_row_is_own(&self, row: &crate::federation::edition2::names::RowId) -> bool {
-        let Ok(pen) = self.own_pen("put_file_tree_bytes").await else {
-            return false;
+    async fn tree_row_is_own(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<bool, crate::ask::blobs::BlobPlaneError> {
+        let Some(pen) = self.own_pen_if_composite("put_file_tree_bytes").await? else {
+            return Ok(false);
         };
-        let Ok(voices) = self.federation_directory().edition2_voices(row).await else {
-            return false;
-        };
-        voices.iter().any(|v| {
+        let voices = self.federation_directory().edition2_voices(row).await?;
+        Ok(voices.iter().any(|v| {
             crate::ask::rows::decode_statement(v).is_ok_and(|a| {
                 a.payload
                     .get_text("author")
                     .and_then(ciris_verify_core::cde::Value::as_text)
                     .map_or(a.iss == pen.iss, |au| au == pen.iss)
             })
-        })
+        }))
     }
 
     /// v62.8.0 (CIRISPersist#1325) — **does the `agent_files:build:{target}`
@@ -5564,13 +5611,15 @@ impl Engine {
             .max_by_key(|t| t.asserted_at)
             .map(|t| t.object_id);
         let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
-        let draft = crate::ask::produce::accept_root(
+        let cites = self.seating_cites(&pen).await?;
+        let draft = crate::ask::produce::accept_root_citing(
             &pen,
             family_key_id,
             tip.as_ref(),
             &[],
             at_ms,
             &crate::ask::produce::BindingScope::SelfScope,
+            &cites,
         )?;
         let statement = self
             .sign_draft(&draft)
@@ -6108,10 +6157,16 @@ impl Engine {
         if granted.is_empty() {
             return;
         }
-        let pen = match self.own_pen("emit_content_grants").await {
-            Ok(p) => p,
+        let pen = match self.own_pen_if_composite("emit_content_grants").await {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                tracing::warn!("content grants are not emitted: no composite key");
+                return;
+            }
+            // A directory read that failed is not "no key": it is the
+            // caller's to see (the grants stay written; a re-run emits them).
             Err(e) => {
-                tracing::warn!(error = %e, "content grants are not emitted: no composite key");
+                tracing::error!(error = %e, "content grants are not emitted: the signing identity could not be read");
                 return;
             }
         };
@@ -6719,12 +6774,22 @@ impl Engine {
     pub async fn node_root_reader(
         &self,
     ) -> Result<Option<crate::ask::root::ReaderAcks>, crate::ask::root::RootError> {
-        let Ok(pen) = self.own_pen("node_root_reader").await else {
+        // The node's KEY (its own reference): `node_reader` resolves the
+        // identity it signs as from the directory, so a store error there
+        // propagates. Only an engine with no composite key reads at the anchor.
+        let Some(local) = self.composite_local_signer() else {
             return Ok(None);
         };
+        let (kid, _) = crate::federation::edition2::produce::signer_identity(local)
+            .await
+            .map_err(|e| {
+                crate::ask::root::RootError::Directory(Box::new(crate::federation::Error::Backend(
+                    format!("node_root_reader: {e}"),
+                )))
+            })?;
         crate::ask::accord_root::node_reader(
             self.federation_directory().as_ref(),
-            &ciris_verify_core::edition2::identity_ref(&pen.kid),
+            &ciris_verify_core::edition2::identity_ref(&kid),
         )
         .await
     }
@@ -6902,7 +6967,8 @@ impl Engine {
         }
         let pen = self.own_pen("add_canonical").await?;
         let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
-        let draft = crate::ask::produce::accept_root(
+        let cites = self.seating_cites(&pen).await?;
+        let draft = crate::ask::produce::accept_root_citing(
             &pen,
             &placed.family_key_id,
             Some(&placed.object_id),
@@ -6911,6 +6977,7 @@ impl Engine {
             // CC 2.1 at pre12: placement REQUIRED. This node's own
             // acknowledgement of a bundle is the node's own: `self`.
             &crate::ask::produce::BindingScope::SelfScope,
+            &cites,
         )?;
         let statement = self
             .sign_draft(&draft)
@@ -6982,7 +7049,8 @@ impl Engine {
         // 3. this node acknowledges THAT bundle.
         let pen = self.own_pen("canonical_seat_change").await?;
         let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
-        let draft = crate::ask::produce::accept_root(
+        let cites = self.seating_cites(&pen).await?;
+        let draft = crate::ask::produce::accept_root_citing(
             &pen,
             &placed.family_key_id,
             Some(&placed.object_id),
@@ -6991,6 +7059,7 @@ impl Engine {
             // CC 2.1 at pre12: placement REQUIRED. This node's own
             // acknowledgement of a bundle is the node's own: `self`.
             &crate::ask::produce::BindingScope::SelfScope,
+            &cites,
         )?;
         let statement = self.sign_draft(&draft).await.map_err(|e| {
             crate::federation::Error::Backend(format!("canonical_seat_change: {e}"))

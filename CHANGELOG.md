@@ -69,6 +69,24 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   Kernel with `carries_bytes` false (Kernel 0.7.2, CC 3.1.2.1), at its true
   size: a small manifest moves, on a shaped-only link too, and a small digest
   no row names is still `bytes_in_row`.
+- **Behaviour change: a rotated key's occurrence voices and withdrawals read
+  `KidNotOfIss`.** The Kernel's voice reading has no rotation chain, so an
+  occurrence voice, or a withdrawal, signed by a rotated key (K2 signing as
+  K) now reads `KidNotOfIss` where it read as K before.
+- **A key bound under an identity signs as that identity, except for its own
+  key record and proof of possession.** A producer cites the roster row that
+  seats the key (`refs.also.cites`) so the seating is in the row's own past;
+  a node's own reader reads its acceptances under the identity it signs as,
+  and an error reading the store is an error, never "no key".
+- **A co-sign by a predecessor key waits for its target.** A
+  `predecessor_key` co-sign before the key record it names is held, is not
+  proven and writes no proof note; it is read when the target lands.
+- **A withdrawal's voice leaves out every erased row in the past**, not only
+  one named directly; a row never held still waits. The withdrawal rules read
+  the Kernel's party map, never the raw `iss`.
+- **The link gate** also reads single-quoted `'link'` and
+  `'<dep>/link'` in `Cargo.toml`, a crate alias, and any `::link` path
+  segment. `store_root_family` reads `reader_anchor()`.
 - **62.10.1 is merged forward.** The reader changes of 62.10.1 stand: a reader
   with no acknowledgements reads at its anchor over several bundles
   (`reader_for`, `reader_anchor`), the node's own directory reads for the

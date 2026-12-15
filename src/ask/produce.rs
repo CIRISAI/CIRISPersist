@@ -2418,6 +2418,34 @@ pub fn accept_root(
     asserted_at_ms: u64,
     at: &BindingScope<'_>,
 ) -> Result<Draft, Error> {
+    accept_root_citing(
+        pen,
+        root,
+        attached_head,
+        trust_classes,
+        asserted_at_ms,
+        at,
+        &[],
+    )
+}
+
+/// v63.1.0 -- [`accept_root`] citing `cites` (`refs.also.cites`): the roster
+/// row(s) that seat the signing key under the identity it signs as, so the
+/// seat is in the edge's own causal past (a row signed as an identity by one
+/// of its keys reads for that identity only then).
+///
+/// # Errors
+/// As [`accept_root`].
+#[allow(clippy::too_many_arguments)]
+pub fn accept_root_citing(
+    pen: &Pen,
+    root: &str,
+    attached_head: Option<&Digest32>,
+    trust_classes: &[&str],
+    asserted_at_ms: u64,
+    at: &BindingScope<'_>,
+    cites: &[Digest32],
+) -> Result<Draft, Error> {
     const DIM: &str = "trust:accepts:v1";
     let mut m = vec![
         (t("author"), t(&pen.iss)),
@@ -2430,6 +2458,15 @@ pub fn accept_root(
     m.push((t("cohort_scope"), t(cohort)));
     if let Some((member, v)) = id {
         m.push((t(member), t(v)));
+    }
+    if !cites.is_empty() {
+        m.push((
+            t("refs"),
+            sorted_map(vec![(
+                t("also"),
+                sorted_map(vec![(t("cites"), set_of(cites))]),
+            )]),
+        ));
     }
     if let Some(h) = attached_head {
         m.push((

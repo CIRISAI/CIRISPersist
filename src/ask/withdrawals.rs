@@ -101,11 +101,6 @@ impl WithdrawRow for WRow {
     }
 }
 
-/// The `iss` the row's presenting statement was admitted under.
-fn iss_of(r: &PRow) -> Option<String> {
-    r.voices.first().map(|v| v.iss.clone())
-}
-
 /// What the Kernel says of the presenting statement of a row.
 enum Reading {
     /// The Kernel's answer over the row's own causal past.
@@ -144,7 +139,7 @@ where
     // An erased row stands in BY ID: its erasure is recorded, so it is held
     // for the causal past, and a voice never depends on its content. The
     // reading then runs over the rows the statement names, minus those.
-    let mut dropped: Vec<RowId> = Vec::new();
+    let mut dropped: std::collections::BTreeSet<RowId> = std::collections::BTreeSet::new();
     let mut over_names = false;
     let read = loop {
         let res = if over_names {
@@ -154,7 +149,15 @@ where
                 .copied()
                 .filter(|n| !dropped.contains(n))
                 .collect();
-            crate::ask::party::statement_voice_over_past(dir, past, &v.key, &v.iss, false).await
+            crate::ask::party::statement_voice_over_past_leaving_out(
+                dir,
+                past,
+                &v.key,
+                &v.iss,
+                false,
+                dropped.clone(),
+            )
+            .await
         } else {
             crate::ask::party::statement_voice_at(dir, &r.id, &v.key, &v.iss, false).await
         };
@@ -166,14 +169,16 @@ where
             over_names = true;
             continue;
         }
+        // A lacked row stands in when it has an erasure record, at ANY depth
+        // of the past, or is the target in hand (named directly by the row).
         let mut progressed = false;
         let mut missing = None;
         for l in lacks {
             if dropped.contains(l) {
                 continue;
             }
-            if r.names.contains(l) && (standing.contains(l) || erased(dir, l).await?) {
-                dropped.push(*l);
+            if (r.names.contains(l) && standing.contains(l)) || erased(dir, l).await? {
+                dropped.insert(*l);
                 progressed = true;
             } else if missing.is_none() {
                 missing = Some(*l);
@@ -337,7 +342,12 @@ where
     // A signer whose own key record types it a person's or an agent's.
     let mut not_affiliation: BTreeMap<Key, bool> = BTreeMap::new();
     for w in ws {
-        let id = iss_of(w).unwrap_or_else(|| w.signer.clone());
+        // The identity the Kernel says the statement speaks for; a statement
+        // that speaks for no one is read as its own key (never its raw `iss`).
+        let id = iss
+            .get(&w.signer)
+            .cloned()
+            .unwrap_or_else(|| w.signer.clone());
         let types = crate::ask::admit::identity_types_of(dir, &id)
             .await
             .map_err(|e| rows::Error::Directory(Box::new(e)))?;
@@ -347,7 +357,10 @@ where
         );
     }
     // Rule 5: is the target's signer an agent key, and its owner reading.
-    let target_identity = iss_of(target).unwrap_or_else(|| target.signer.clone());
+    let target_identity = iss
+        .get(&target.signer)
+        .cloned()
+        .unwrap_or_else(|| target.signer.clone());
     let agent = crate::ask::admit::identity_types_of(dir, &target_identity)
         .await
         .map_err(|e| rows::Error::Directory(Box::new(e)))?

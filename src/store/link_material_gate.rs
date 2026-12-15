@@ -45,7 +45,27 @@ fn names_link_material(code: &str) -> Vec<usize> {
         hits.push(at_line(from + p));
         from += p + "link_slot".len();
     }
+    // A path segment `::link` on any root (an alias of the crate included:
+    // `use ciris_crypto as x; x::link::K`), the segment ending there.
+    let mut from = 0;
+    while let Some(p) = flat[from..].find("::link") {
+        let end = from + p + "::link".len();
+        let next = flat[end..].chars().next();
+        if !next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+            hits.push(at_line(from + p));
+        }
+        from = end;
+    }
     for root in ROOTS {
+        // The crate under another name hides every path from the readings
+        // above: the alias is itself the mention.
+        for alias in [format!("{root}as"), format!("externcrate{root}as")] {
+            let mut from = 0;
+            while let Some(p) = flat[from..].find(&alias) {
+                hits.push(at_line(from + p));
+                from += p + alias.len();
+            }
+        }
         // A path into a link module or a `Link*` item of the crate.
         for tail in ["::link", "::Link"] {
             let pat = format!("{root}{tail}");
@@ -151,8 +171,8 @@ fn enables_link(toml: &str) -> Vec<String> {
                 || e.starts_with("[dependencies.ciris")
                 || e.contains("package=\"ciris")
                 || e.contains("dependencies.ciris");
-            let lists = e.contains("\"link\"");
-            let forwards = e.contains("/link\"");
+            let lists = e.contains("\"link\"") || e.contains("'link'");
+            let forwards = e.contains("/link\"") || e.contains("/link'");
             (ciris && lists) || forwards
         })
         .collect()
@@ -216,6 +236,14 @@ fn the_matchers_read_each_spelling_red() {
     assert!(red("use ciris_crypto::{composite, link};"));
     assert!(red("use ciris_crypto::{composite, LinkKey};"));
     assert!(red("fn f(x: ciris_crypto::LinkKey) {}"));
+    // A crate alias, then the link path or slot through it.
+    assert!(red("use ciris_crypto as x;"));
+    assert!(red("use ciris_keyring as kr; fn f(s: kr::link::Slot) {}"));
+    assert!(red("use some_alias::link::Kdf;"));
+    assert!(red("use x::{self, link};") || red("use ciris_crypto as x; x::link;"));
+    assert!(red("extern crate ciris_keyring as k;"));
+    assert!(!red("let n = crate::ask::seats::linked_keys(a);"));
+    assert!(!red("crate::federation::Error::link_not_held(op, m)"));
     assert!(!red("// ciris_crypto::link::LinkKey"));
     assert!(!red("let s = \"ciris_keyring::link_slot\";"));
     assert!(!red("use ciris_crypto::{composite, hybrid};"));
@@ -232,6 +260,10 @@ fn the_matchers_read_each_spelling_red() {
     assert_eq!(enables_link(renamed).len(), 1);
     let forwarded = "[features]\nlinks = [\"ciris-keyring/link\"]\n";
     assert_eq!(enables_link(forwarded).len(), 1);
+    let single = "[dependencies]\nciris-crypto = { git = 'x', features = ['link'] }\n";
+    assert_eq!(enables_link(single).len(), 1);
+    let single_fwd = "[features]\nlinks = ['ciris-keyring/link']\n";
+    assert_eq!(enables_link(single_fwd).len(), 1);
     let off = "[dependencies]\nciris-crypto = { git = \"x\", features = [\"hybrid\"] }\n# features = [\"link\"]\n";
     assert!(enables_link(off).is_empty());
 }

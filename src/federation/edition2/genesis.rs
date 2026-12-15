@@ -799,7 +799,7 @@ fn store_root_family(r: &LineageReading) -> RootChoice<'_> {
     if families.len() < 2 {
         return RootChoice::Every;
     }
-    let Anchor::ObjectId(pinned) = baked_genesis_anchor() else {
+    let Anchor::ObjectId(pinned) = reader_anchor() else {
         return RootChoice::Unresolved;
     };
     match firsts.iter().find(|p| p.object_id == pinned) {

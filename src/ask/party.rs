@@ -18,6 +18,7 @@ use crate::present::k5::consent_state::party_of;
 pub use crate::present::k5::consent_state::Party;
 use crate::present::k5::seat::{self, StatementVoice};
 use crate::present::Key;
+use std::collections::BTreeSet;
 
 /// **The party `signer` speaks for at the held row `row`** (Kernel
 /// `party_of`): `Person(p)` where the person reading at `row` (inclusive) names
@@ -134,7 +135,28 @@ pub async fn statement_voice_over_past<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let p = seats::presented_over(dir, past, vec![kid.clone(), iss.clone()]).await?;
+    statement_voice_over_past_leaving_out(dir, past, kid, iss, own_row, BTreeSet::new()).await
+}
+
+/// [`statement_voice_over_past`] leaving `left_out` out of the rows and of the
+/// pasts they sit in (any depth): rows with an erasure record, which stand in
+/// by id and whose content a voice never depends on.
+///
+/// # Errors
+/// As [`statement_voice_over_past`].
+pub async fn statement_voice_over_past_leaving_out<D>(
+    dir: &D,
+    past: Vec<RowId>,
+    kid: &Key,
+    iss: &Key,
+    own_row: bool,
+    left_out: BTreeSet<RowId>,
+) -> Result<StatementVoice<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let p = seats::presented_over_leaving_out(dir, past, vec![kid.clone(), iss.clone()], left_out)
+        .await?;
     let law = p.law();
     p.read(|sc, spec| {
         let kv = spec.key_view.ok_or(AskError::Undecided {

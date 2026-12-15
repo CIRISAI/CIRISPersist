@@ -286,16 +286,27 @@ where
     D: FederationDirectory + ?Sized,
 {
     let owner = owner_of(dir, node).await?.owner;
+    // v63.1.0 -- the node's OWN edges are authored under the identity it signs
+    // as: a key seated in a person's roster signs as that person
+    // ([`crate::ask::party::bound_identity`]), an unbound key as itself. The
+    // ownership read stays on the node's key.
+    let signs_as = crate::ask::party::bound_identity(dir, &node.to_owned())
+        .await
+        .map_err(|e| RootError::Present {
+            id: None,
+            why: format!("the identity the node signs as: {e}"),
+        })?
+        .unwrap_or_else(|| node.to_owned());
     let acks = match owner {
         Some(o) => {
             let (owner_signed, owner_acks) = edges_of(dir, &o).await?;
             if owner_signed {
                 owner_acks
             } else {
-                edges_of(dir, node).await?.1
+                edges_of(dir, &signs_as).await?.1
             }
         }
-        None => edges_of(dir, node).await?.1,
+        None => edges_of(dir, &signs_as).await?.1,
     };
     if acks.is_empty() {
         return Ok(None);

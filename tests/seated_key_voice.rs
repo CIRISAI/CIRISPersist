@@ -150,6 +150,8 @@ struct World {
     d: Person,
     u: Person,
     occ: RowId,
+    /// The key records the world holds (the store's and the persons').
+    records: Vec<RowId>,
 }
 
 async fn world(dsn: &str) -> World {
@@ -158,11 +160,13 @@ async fn world(dsn: &str) -> World {
     let d = person(dsn, "user").await;
     let u = person(dsn, "user").await;
     let store = na.engine.clone();
+    let mut records = Vec::new();
     for st in [&na.record, &v.record, &u.record] {
-        put(&store, st).await;
+        records.push(put(&store, st).await);
     }
     let v_head = RowId::of_statement(&v.record).unwrap();
     let r = put(&store, &device_record(&d, &v).await).await;
+    records.push(r);
     let occ = occurrence_of(&store, &v, &d, 2_000, v_head, &[r]).await;
     World {
         store,
@@ -170,6 +174,7 @@ async fn world(dsn: &str) -> World {
         d,
         u,
         occ,
+        records,
     }
 }
 
@@ -375,6 +380,190 @@ async fn withdrawal_with_unheld_past_waits(dsn: &str) {
     );
 }
 
+/// A row with an ERASURE RECORD stands in by id at ANY depth of the
+/// withdrawal's past: the target T names E (its `refs.head`), E is dropped with
+/// a purge tombstone and a kept stub, and the withdrawal of T by the seated key
+/// still counts. (E is two steps from the withdrawal: W names T, T names E.)
+async fn withdrawal_with_an_erased_row_two_deep(dsn: &str) {
+    use ciris_persist::federation::steward_purge::{PurgeExecution, PurgePlane, PurgeTombstone};
+    let w = world(dsn).await;
+    let dir = w.store.federation_directory();
+    let grant = |head: Option<&[u8; 32]>, at: u64| {
+        device_grant(
+            &w.v.pen,
+            &DeviceGrant {
+                delegate: &w.u.pen.iss,
+                scope: &["message_io"],
+                purpose: Some("erased deep witness"),
+                valid_from_ms: None,
+                valid_until_ms: 4_000_000_000_000,
+                at: BindingScope::SelfScope,
+                head,
+                asserted_at_ms: at,
+            },
+        )
+        .expect("grant draft")
+    };
+    let e_st = w.v.engine.sign_draft(&grant(None, 3_800)).await.expect("E");
+    let e_id = put(&w.store, &e_st).await;
+    let t_st =
+        w.v.engine
+            .sign_draft(&grant(Some(&e_id.0), 3_900))
+            .await
+            .expect("T");
+    let tid = put(&w.store, &t_st).await;
+    let pen = Pen {
+        kid: w.d.pen.kid,
+        iss: w.v.pen.iss.clone(),
+    };
+    let wd = claim_withdraw(&pen, &t_st, Some(&w.occ.0), 5_000).expect("withdraw draft");
+    let wst = w.d.engine.sign_draft(&wd).await.expect("sign withdrawal");
+    let wid = put(&w.store, &wst).await;
+    let load = |id: RowId| {
+        let dir = dir.clone();
+        async move {
+            match load_row(dir.as_ref(), &id).await.expect("load") {
+                Loaded::Row(r) => *r,
+                other => panic!("panicked-detail presented: {other:?}"),
+            }
+        }
+    };
+    let (t, r) = (load(tid).await, load(wid).await);
+    // E is erased: a tombstone, then the whole row dropped under a kept stub.
+    let hex_e = e_id.hex();
+    let now = chrono::Utc::now();
+    let notice = "ab".repeat(32);
+    let exec = PurgeExecution {
+        notice_id: notice.clone(),
+        selection_digest: "cd".repeat(32),
+        claimant_key_id: w.v.pen.iss.clone(),
+        legal_basis: "steward_purge".into(),
+        record_count: 1,
+        notice_jcs: "{}".into(),
+        cosignatures_json: "[]".into(),
+        executed_by: w.v.pen.iss.clone(),
+        origin: "local".into(),
+        executed_at: now,
+        admitted_at: now,
+        finalized_at: None,
+    };
+    let tomb = PurgeTombstone {
+        notice_id: notice.clone(),
+        ordinal: 0,
+        plane: PurgePlane::Attestation,
+        record_ref: hex_e.clone(),
+        derived_from: None,
+    };
+    dir.purge_put_execution(&exec, &[tomb])
+        .await
+        .expect("tombstone");
+    let dropped = dir
+        .purge_drop_tombstoned_row(&e_id.0, "attestation", &hex_e, &notice, Some("stub"))
+        .await
+        .expect("drop");
+    assert!(dropped > 0, "panicked-detail E is dropped");
+    let got = withdrawn_over(dir.as_ref(), &t, std::slice::from_ref(&r))
+        .await
+        .expect("read");
+    assert!(
+        matches!(got, Ok(Some(_))),
+        "panicked-detail an erased row two deep stands in: {got:?}"
+    );
+}
+
+/// A key seated under V that accepts a root signs the edge as V (its head the
+/// seat's own row, so the seat is in the edge's past): the node reader of that
+/// key holds the acknowledgement, though the edge's author is V and not the
+/// key.
+async fn bound_key_reads_its_own_acceptance(dsn: &str) {
+    use ciris_persist::ask::accord_root::node_reader;
+    use ciris_persist::ask::produce::accept_root;
+    let w = world(dsn).await;
+    let dir = w.store.federation_directory();
+    let at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() - 120_000;
+    let pen = Pen {
+        kid: w.d.pen.kid,
+        iss: w.v.pen.iss.clone(),
+    };
+    let acc = accept_root(
+        &pen,
+        "root-family-key",
+        Some(&w.occ.0),
+        &[],
+        at,
+        &BindingScope::SelfScope,
+    )
+    .expect("acceptance draft");
+    let st = w.d.engine.sign_draft(&acc).await.expect("D signs");
+    put(&w.store, &st).await;
+    let got = node_reader(dir.as_ref(), &dref(&w.d))
+        .await
+        .expect("reader")
+        .map_or(0, |r| r.acks.len());
+    assert_eq!(
+        got, 1,
+        "panicked-detail the bound key's own acceptance is in its reader"
+    );
+}
+
+/// Through the real producer: a seated key's `Engine::accept_root`, and a
+/// withdrawal of it signed with `signer_pen`, cite the roster row that seats
+/// the key, so each reads `SpeaksFor(V)` over its own causal past.
+async fn produced_rows_speak_for_the_identity(dsn: &str) {
+    use ciris_persist::ask::accord_root::live_acceptances;
+    use ciris_persist::ask::produce::accept_root_withdraw;
+    let w = world(dsn).await;
+    let sdir = w.store.federation_directory();
+    // D's own engine holds what the world holds: the records and the seat.
+    for id in w.records.iter().chain(std::iter::once(&w.occ)) {
+        for st in sdir.edition2_voices(id).await.expect("voices") {
+            put(&w.d.engine, &st).await;
+        }
+    }
+    let acc =
+        w.d.engine
+            .accept_root("root-family-key")
+            .await
+            .expect("accept_root");
+    let row = RowId(
+        hex::decode(&acc.row_id)
+            .expect("hex")
+            .try_into()
+            .expect("32 bytes"),
+    );
+    let ddir = w.d.engine.federation_directory();
+    let kid = dref(&w.d);
+    let got = statement_voice_at(ddir.as_ref(), &row, &kid, &w.v.pen.iss, false)
+        .await
+        .expect("answer");
+    assert_eq!(
+        got,
+        Voice::SpeaksFor(w.v.pen.iss.clone()),
+        "panicked-detail the produced acceptance"
+    );
+    // The withdrawal of it, as the producer's pen signs.
+    let live = live_acceptances(ddir.as_ref(), &w.v.pen.iss)
+        .await
+        .expect("live");
+    assert_eq!(live.len(), 1, "panicked-detail the acceptance is live");
+    let (dk, di) = signer_pen(ddir.as_ref(), &w.d.signer, false)
+        .await
+        .expect("pen");
+    let at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() + 1_000;
+    let wd = accept_root_withdraw(&Pen { kid: dk, iss: di }, &live[0].statement, at)
+        .expect("withdraw draft");
+    let wst = w.d.engine.sign_draft(&wd).await.expect("D signs");
+    let wid = put(&w.d.engine, &wst).await;
+    let got = statement_voice_at(ddir.as_ref(), &wid, &kid, &w.v.pen.iss, false)
+        .await
+        .expect("answer");
+    assert_eq!(
+        got,
+        Voice::SpeaksFor(w.v.pen.iss.clone()),
+        "panicked-detail the withdrawal of it"
+    );
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -428,3 +617,9 @@ both!(no_voice, voice_no_voice);
 both!(waits_on_unheld_past, voice_waits_on_an_unheld_past);
 both!(withdrawal_seated, withdrawal_by_a_seated_key);
 both!(withdrawal_waits, withdrawal_with_unheld_past_waits);
+both!(
+    withdrawal_erased_deep,
+    withdrawal_with_an_erased_row_two_deep
+);
+both!(bound_acceptance_read, bound_key_reads_its_own_acceptance);
+both!(produced_speak_for, produced_rows_speak_for_the_identity);
