@@ -326,19 +326,16 @@ where
     }))
 }
 
-/// The reader of the node a directory belongs to, asked only where it
-/// matters: with no more than one valid bundle held every reader reads the
-/// same, so `None` is answered without reading the node's edges. With several
-/// valid bundles it is [`node_reader`] for the node key the host set on the
-/// directory (`FederationDirectory::node_key_id`).
+/// The reader of the node a directory belongs to: [`node_reader`] for the node
+/// key the host set on the directory (`FederationDirectory::node_key_id`),
+/// always built, whatever number of bundles are held.
 ///
 /// A directory whose node key is not an identity-ref (an earlier-form id)
 /// names a node with no composite key: it cannot author an acceptance edge, so
 /// its reader acknowledged nothing and reads at its anchor (`None`).
 ///
 /// # Errors
-/// As [`node_reader`]; and, with several valid bundles held,
-/// [`RootError::Undecided`] (`node_identity_unknown`) where the directory
+/// As [`node_reader`]; and [`RootError::Undecided`] (`node_identity_unknown`) where the directory
 /// names no node: the identity
 /// is genuinely unknown, and nothing is read at the anchor in its place (a
 /// caller that wants the anchor asks `..._for(.., None, ..)`).
@@ -346,9 +343,6 @@ pub async fn directory_reader<D>(dir: &D) -> Result<Option<ReaderAcks>, RootErro
 where
     D: FederationDirectory + ?Sized,
 {
-    if crate::ask::root::counted_bundles(dir).await?.len() <= 1 {
-        return Ok(None);
-    }
     match dir.node_key_id() {
         Some(node) => {
             if ciris_verify_core::edition2::is_identity_ref(&node) {
@@ -359,7 +353,7 @@ where
         }
         other => Err(RootError::Undecided {
             what: format!(
-                "node_identity_unknown: several bundles are held and this directory does not \
+                "node_identity_unknown: this directory does not \
                  know which node it belongs to ({other:?})"
             ),
             row: None,

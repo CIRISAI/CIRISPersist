@@ -5,6 +5,11 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.2.0] - unreleased
+
+### Changed
+
+- The reader of a node that acknowledged nothing now reads at the node's anchor whatever number of bundles are held: a store whose only valid bundle is not the anchor reads `genesis_bundle_not_anchored`, and the directory's reader is always built from the node's own edges.
 ## [63.1.0] - unreleased
 
 **Summary.** The kernel pin moves to 0.7.1. Work for 63.1.0 lands below as it is committed.

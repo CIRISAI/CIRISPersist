@@ -676,34 +676,27 @@ where
 /// acknowledged nothing reads at its anchor.
 ///
 /// # Errors
-/// [`RootError::Undecided`] (`genesis_bundle_not_anchored`) with several valid
-/// bundles, no reader, and an anchor that names none of them.
+/// [`RootError::Undecided`] (`genesis_bundle_not_anchored`) with no reader and
+/// an anchor that names none of the valid bundles.
 pub fn reader_for(valid: &[PBundle], reader: Option<&ReaderAcks>) -> Result<ReaderAcks, RootError> {
     if let Some(r) = reader {
         return Ok(r.clone());
     }
-    match valid {
-        [] => Err(undecided("no bundle is valid")),
-        [one] => Ok(ReaderAcks {
-            anchor: Some(*one.id()),
+    if valid.is_empty() {
+        return Err(undecided("no bundle is valid"));
+    }
+    // The reader of a node that acknowledged nothing reads at the anchor its
+    // trust edge names; a store holding no bundle at that anchor is refused.
+    match reader_anchor() {
+        Anchor::ObjectId(x) if valid.iter().any(|b| *b.id() == RowId(x)) => Ok(ReaderAcks {
+            anchor: Some(RowId(x)),
             thumbs: None,
             acks: Vec::new(),
             after: None,
         }),
-        // The reader of a node that acknowledged nothing reads at the anchor
-        // its trust edge names; a store holding none of that is refused.
-        _ => match reader_anchor() {
-            Anchor::ObjectId(x) if valid.iter().any(|b| *b.id() == RowId(x)) => Ok(ReaderAcks {
-                anchor: Some(RowId(x)),
-                thumbs: None,
-                acks: Vec::new(),
-                after: None,
-            }),
-            _ => Err(undecided(
-                "genesis_bundle_not_anchored: several bundles held and the node's anchor names \
-                 none of them",
-            )),
-        },
+        _ => Err(undecided(
+            "genesis_bundle_not_anchored: the bundles held do not include the node's anchor",
+        )),
     }
 }
 
