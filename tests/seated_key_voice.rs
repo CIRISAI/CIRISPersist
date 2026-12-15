@@ -321,13 +321,14 @@ async fn withdrawal_by_d(
     (*t, *r, wst)
 }
 
-/// A withdrawal by a seated key signing as the identity counts as the
+/// A withdrawal by a seated key signing as the identity (its head the seat's
+/// own row, so the seat is in the withdrawal's past) counts as the
 /// identity's; signing as itself it counts for no one, though Verify's recheck
 /// admits it (its kid is of its own `iss`).
 async fn withdrawal_by_a_seated_key(dsn: &str) {
     let w = world(dsn).await;
     let dir = w.store.federation_directory();
-    let (t, r, _) = withdrawal_by_d(&w, &w.v.pen.iss, None).await;
+    let (t, r, _) = withdrawal_by_d(&w, &w.v.pen.iss, Some(w.occ.0)).await;
     let got = withdrawn_over(dir.as_ref(), &t, std::slice::from_ref(&r))
         .await
         .expect("read");
@@ -337,7 +338,7 @@ async fn withdrawal_by_a_seated_key(dsn: &str) {
     );
     let w2 = world(dsn).await;
     let dir2 = w2.store.federation_directory();
-    let (t, r, _) = withdrawal_by_d(&w2, &dref(&w2.d), None).await;
+    let (t, r, _) = withdrawal_by_d(&w2, &dref(&w2.d), Some(w2.occ.0)).await;
     let concluded = ciris_persist::ask::concluded::SeatsConcluded::new(dir2.as_dyn_directory());
     let recheck = ciris_persist::ask::admit::recheck(
         dir2.as_ref(),
