@@ -544,8 +544,9 @@ async fn gates_read_tree_rows(dsn: &str, other_signer: u8) {
         );
         put(&w.node, &row, &blob, hash).await;
         let size = blob.len() as u64;
-        let offer = |held: bool| may_offer_blob(dir, &a, &b, &hash, &link(&b, size), held);
-        let receive = || may_receive_blob(dir, &b, &a, &hash, &link(&a, size));
+        let (to_b, to_a) = (link(&b, size), link(&a, size));
+        let offer = |held: bool| may_offer_blob(dir, &a, &b, &hash, &to_b, held);
+        let receive = || may_receive_blob(dir, &b, &a, &hash, &to_a);
         // No receipt yet: the gate reads the tree row as a file row (never
         // `bytes_in_row` / `no_file_row` / `unsolicited_blob`).
         assert_eq!(
