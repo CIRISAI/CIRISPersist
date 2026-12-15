@@ -245,7 +245,7 @@ fn tree_blob(project: &str, version: &str, target: &str, paths: &[&str]) -> Vec<
             sorted_map(vec![
                 (text("path"), text(p)),
                 (text("size"), Value::Uint(100 + i as u64)),
-                (text("sha256"), Value::Bytes(vec![i as u8 + 1; 32])),
+                (text("sha256"), Value::Bytes(vec![(i % 250) as u8 + 1; 32])),
             ])
         })
         .collect();
