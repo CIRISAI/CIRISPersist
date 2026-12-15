@@ -13,9 +13,7 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::federation::edition2::fixture_genesis::{
-    bundle_v2, install_v2, later_v2, TestCeremonyV2,
-};
+use ciris_persist::federation::edition2::fixture_genesis::{bundle_v2, later_v2, TestCeremonyV2};
 use ciris_persist::federation::edition2::genesis::{is_canonical_by_bundle, put_genesis_bundle};
 use ciris_persist::federation::FederationDirectory;
 use ciris_persist::signing::LocalSigner;
@@ -65,15 +63,23 @@ async fn sqlite_several_bundles_need_a_node_identity_ref() {
     let v1 = bundle_v2();
     let seat = v1.serve_node_identity_ref(0).to_owned();
     let v2 = later_v2(v1, &[1, 2, 3], &[11, 12, 13], &[1, 2]);
-    let b = ciris_persist::store::SqliteBackend::open_in_memory()
+    // One store, two handles: the Engine's (it knows its node) installs the
+    // genesis; a bare handle (no node key set) reads it.
+    let path =
+        std::env::temp_dir().join(format!("dir_reader_{}.db", uuid::Uuid::new_v4().simple()));
+    let dsn = format!("sqlite:///{}", path.display());
+    let node = Engine::with_signer_test_genesis(signer(0xE1), &dsn)
         .await
-        .expect("backend");
-    install_v2(&b).await.expect("v1");
+        .expect("engine");
+    let b = ciris_persist::store::SqliteBackend::open(path.display().to_string())
+        .await
+        .expect("a second handle");
+    assert!(b.node_key_id().is_none());
 
     // One valid bundle, no node key: answers as before, no node read.
     assert!(is_canonical_by_bundle(&b, &seat).await.unwrap());
 
-    import(&b, &v2).await;
+    import(node.federation_directory().as_ref(), &v2).await;
     // Several valid bundles: no node key, the sentinel, an earlier-form id.
     let e = is_canonical_by_bundle(&b, &seat).await.unwrap_err();
     assert!(refused(&e), "no node key: {e}");
@@ -88,6 +94,7 @@ async fn sqlite_several_bundles_need_a_node_identity_ref() {
     assert!(!is_canonical_by_bundle(&b, v2.serve_node_identity_ref(2))
         .await
         .unwrap());
+    let _ = std::fs::remove_file(&path);
 }
 
 async fn engine_world(dsn: &str, bad: impl Fn(&Engine, &str)) {
