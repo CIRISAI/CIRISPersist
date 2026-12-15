@@ -1,0 +1,179 @@
+//! v62.10.1 — a second bundle of the lineage that adds one serve seat, imported
+//! with no reader supplied, reads at the node's anchor until the node accepts
+//! it: the first bundle's seats are canonical, the added seat is not, and
+//! nothing is undecided. After the node accepts the second bundle, both seats
+//! are canonical for the node's reader. A second bundle carrying one holder
+//! voice is held and in force for no reader.
+//!
+//! On sqlite, and on postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
+#![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
+
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::federation::admission::canonical_conferral_coscrub;
+use ciris_persist::federation::edition2::fixture_genesis::{
+    bundle_v2, later_v2, TestCeremonyV2, FAMILY_KEY_ID,
+};
+use ciris_persist::federation::edition2::genesis::{
+    is_canonical_by_bundle, is_canonical_by_bundle_for, put_genesis_bundle,
+};
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ed25519_dalek::SigningKey;
+use std::sync::Arc;
+
+fn signer(seed: u8) -> Arc<LocalSigner> {
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "seat-add-reader").unwrap();
+    Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[seed; 32]),
+        format!("seat-add-reader-{seed}"),
+        Some(Arc::new(mldsa)),
+        Some("seat-add-reader".into()),
+    ))
+}
+
+/// Import `c` through the door with no anchor supplied.
+async fn import(engine: &Engine, c: &TestCeremonyV2) {
+    let dir = engine.federation_directory();
+    let mut statements: Vec<Vec<u8>> = c
+        .rows_in_put_order()
+        .into_iter()
+        .map(|r| r.statement.clone())
+        .collect();
+    statements.extend(c.voices.iter().cloned());
+    put_genesis_bundle(dir.as_ref(), &statements, None)
+        .await
+        .expect("the door takes the bundle");
+}
+
+async fn listed(engine: &Engine) -> Vec<String> {
+    engine
+        .list_canonical_servers()
+        .await
+        .expect("list_canonical_servers")
+        .into_iter()
+        .map(|r| r.key_id)
+        .collect()
+}
+
+async fn gate(engine: &Engine, key_id: &str) -> bool {
+    use ciris_persist::federation::FederationDirectory;
+    let dir = engine.federation_directory();
+    let Some(record) = dir.lookup_public_key(key_id).await.expect("lookup") else {
+        return false;
+    };
+    canonical_conferral_coscrub(&*dir, &record, &[])
+        .await
+        .is_ok()
+}
+
+async fn world(dsn: &str) {
+    let v1 = bundle_v2();
+    let old_a = v1.serve_node_identity_ref(0).to_owned();
+    let old_b = v1.serve_node_identity_ref(1).to_owned();
+
+    // ---- 1, 2, 3: v2 with two of three holder voices adds one seat.
+    let node = Engine::with_signer_test_genesis(signer(0xD1), dsn)
+        .await
+        .expect("engine");
+    let v2 = later_v2(v1, &[1, 2, 3], &[11, 12, 13], &[1, 2]);
+    let new = v2.serve_node_identity_ref(2).to_owned();
+    import(&node, &v2).await;
+    let dir = node.federation_directory();
+
+    // Before any acceptance: the first bundle's seats, the added seat not.
+    assert!(is_canonical_by_bundle(dir.as_ref(), &old_a).await.unwrap());
+    assert!(is_canonical_by_bundle(dir.as_ref(), &old_b).await.unwrap());
+    assert!(!is_canonical_by_bundle(dir.as_ref(), &new).await.unwrap());
+    let reader = node.node_root_reader().await.expect("reader");
+    assert!(reader.is_none(), "the node acknowledged nothing");
+    for (k, want) in [(&old_a, true), (&new, false)] {
+        assert_eq!(
+            is_canonical_by_bundle_for(dir.as_ref(), reader.as_ref(), k)
+                .await
+                .unwrap(),
+            want,
+            "node reader, before acceptance: {k}"
+        );
+        assert_eq!(gate(&node, k).await, want, "the admission gate: {k}");
+    }
+    assert!(node.is_canonical(&old_a).await.unwrap());
+    assert!(!node.is_canonical(&new).await.unwrap());
+    let before = listed(&node).await;
+    assert!(before.contains(&old_a) && before.contains(&old_b));
+    assert!(!before.contains(&new));
+
+    // The node accepts the second bundle.
+    let acc = node.accept_root(FAMILY_KEY_ID).await.expect("accept");
+    assert!(acc.landed, "the acceptance lands");
+    let reader = node.node_root_reader().await.expect("reader");
+    assert!(reader.is_some(), "the node now has an acknowledgement");
+    for k in [&old_a, &old_b, &new] {
+        assert!(
+            is_canonical_by_bundle_for(dir.as_ref(), reader.as_ref(), k)
+                .await
+                .unwrap(),
+            "node reader, after acceptance: {k}"
+        );
+        assert!(
+            node.is_canonical(k).await.unwrap(),
+            "Engine::is_canonical {k}"
+        );
+    }
+    let after = listed(&node).await;
+    assert!(after.contains(&old_a) && after.contains(&old_b) && after.contains(&new));
+}
+
+async fn one_voice_world(dsn: &str) {
+    // ---- 4: one holder voice is held, in force for no reader.
+    let v1 = bundle_v2();
+    let node = Engine::with_signer_test_genesis(signer(0xD2), dsn)
+        .await
+        .expect("engine");
+    let v2 = later_v2(v1, &[1, 2, 3], &[11, 12, 13], &[1]);
+    let new = v2.serve_node_identity_ref(2).to_owned();
+    import(&node, &v2).await;
+    let dir = node.federation_directory();
+    assert!(!is_canonical_by_bundle(dir.as_ref(), &new).await.unwrap());
+    assert!(
+        is_canonical_by_bundle(dir.as_ref(), v1.serve_node_identity_ref(0))
+            .await
+            .unwrap()
+    );
+    assert!(!node.is_canonical(&new).await.unwrap());
+    assert!(!listed(&node).await.contains(&new));
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_seat_add_reads_at_the_anchor_then_at_the_node_reader() {
+    world("sqlite::memory:").await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_one_voice_second_bundle_is_in_force_for_no_reader() {
+    one_voice_world("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_seat_add_reads_at_the_anchor_then_at_the_node_reader() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        return;
+    };
+    world(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_one_voice_second_bundle_is_in_force_for_no_reader() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        return;
+    };
+    one_voice_world(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
