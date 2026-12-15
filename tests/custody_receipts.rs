@@ -1201,7 +1201,13 @@ async fn kept_case(a: &Person, b: &Person, family: &str, dimension: &str, at: u6
         PRow::from_voices(&[v], &[None]).expect("presents")
     };
     let target = present(&target_st);
-    let head = [0xD1; 32];
+    // The withdrawal's head is a row this node holds (a withdrawal is read
+    // over its own past, so an unheld head would make the reading wait).
+    a.engine
+        .put_edition2_statement(&target_st, None)
+        .await
+        .expect("the target is kept");
+    let head = RowId::of_statement(&target_st).expect("a row id").0;
     let w = content_withdraw(
         &a.pen,
         &Retraction {

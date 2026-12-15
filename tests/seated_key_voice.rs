@@ -309,14 +309,14 @@ async fn withdrawal_by_d(
         .unwrap_or_else(|e| panic!("panicked-detail target: {e:?}"))
     {
         Loaded::Row(t) => t,
-        other => panic!("the target is presented: {other:?}"),
+        other => panic!("panicked-detail the target is presented: {other:?}"),
     };
     let r = match load_row(dir.as_ref(), &wid)
         .await
         .unwrap_or_else(|e| panic!("panicked-detail withdrawal: {e:?}"))
     {
         Loaded::Row(r) => r,
-        other => panic!("the withdrawal is presented: {other:?}"),
+        other => panic!("panicked-detail the withdrawal is presented: {other:?}"),
     };
     (*t, *r, wst)
 }
