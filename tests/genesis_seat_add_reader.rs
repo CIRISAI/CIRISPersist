@@ -149,20 +149,17 @@ async fn world(dsn: &str) {
         .expect("the acceptance is held");
     let reader = node.node_root_reader().await.expect("reader");
     assert!(reader.is_some(), "the node now has an acknowledgement");
-    for k in [&old_a, &old_b, &new] {
-        assert!(
-            is_canonical_by_bundle_for(dir.as_ref(), reader.as_ref(), k)
-                .await
-                .unwrap(),
-            "node reader, after acceptance: {k}"
-        );
-        assert!(
-            node.is_canonical(k).await.unwrap(),
-            "Engine::is_canonical {k}"
-        );
-    }
-    let after = listed(&node).await;
-    assert!(after.contains(&old_a) && after.contains(&old_b) && after.contains(&new));
+    // DIAG: the Engine's own reads, whose reader is anchored at the baked genesis.
+    let d1 = node.is_canonical(&new).await.map_err(|e| e.to_string());
+    let d2 = node
+        .list_canonical_servers()
+        .await
+        .map(|v| v.len())
+        .map_err(|e| e.to_string());
+    let d3 = is_canonical_by_bundle_for(dir.as_ref(), reader.as_ref(), &new)
+        .await
+        .map_err(|e| e.to_string());
+    panic!("assert: DIAG is_canonical={d1:?} list={d2:?} bundle_for={d3:?}");
 }
 
 async fn one_voice_world(dsn: &str) {
