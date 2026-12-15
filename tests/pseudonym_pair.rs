@@ -71,31 +71,32 @@ async fn person(dsn: &str, ty: &str) -> Person {
     }
 }
 
-/// Add `dev` under `p` (the person issues the device's record; the person and
-/// the device voice the occurrence), into `store`.
-async fn add_device(
-    store: &Engine,
-    p: &Person,
-    dev: &Person,
-    ty: &'static str,
-    at_ms: u64,
-) -> RowId {
+/// A device's own record, issued by `issuer`.
+async fn device_record(dev: &Person, issuer: &Person, ty: &'static str) -> Vec<u8> {
     let rec = key_record(&KeyRecord {
         key: &dev.key,
         identity_types: &[ty],
-        asserted_at_ms: 0,
+        asserted_at_ms: 1_000,
         valid_until_ms: None,
         evidence: None,
         room: None,
-        issuer: Some(&p.pen.iss),
+        issuer: Some(&issuer.pen.iss),
     })
     .expect("device record draft");
-    let dev_record = dev.engine.sign_draft(&rec).await.expect("device signs");
-    store
-        .put_edition2_statement(&dev_record, None)
-        .await
-        .expect("device record");
-    let head = RowId::of_statement(&p.record).unwrap();
+    dev.engine.sign_draft(&rec).await.expect("device signs")
+}
+
+/// `p` adds `dev` as a device (both voices stored); the person's row id.
+async fn occurrence_of(
+    store: &Engine,
+    p: &Person,
+    dev: &Person,
+    at_ms: u64,
+    head: RowId,
+    cites: &[RowId],
+    ty: &'static str,
+) -> RowId {
+    let cites: Vec<[u8; 32]> = cites.iter().map(|c| c.0).collect();
     let occ = occurrence(
         &p.pen,
         &Occurrence {
@@ -113,31 +114,24 @@ async fn add_device(
             dial_hints: &[],
             head: &head.0,
             further_heads: &[],
-            cites: &[RowId::of_statement(&dev_record).expect("id").0],
+            cites: &cites,
             room_binding_xwing_pubkey: None,
             for_key_id: None,
             at: BindingScope::SelfScope,
         },
     )
-    .expect("device add");
+    .expect("occurrence draft");
     let by_p = p.engine.sign_draft(&occ).await.expect("person signs");
+    // The device's own statement is its proof of possession: it keeps the
+    // key's own reference.
     let by_d = dev
         .engine
         .sign_draft(&further_voice(&by_p, &dev.pen).expect("voice"))
         .await
         .expect("device signs");
-    store
-        .put_edition2_statement(&by_p, None)
-        .await
-        .expect("add held");
-    match store
-        .put_edition2_statement(&by_d, None)
-        .await
-        .expect("add held")
-    {
-        StatementOutcome::Row { row_id, .. } | StatementOutcome::Pending { row_id, .. } => row_id,
-        other => panic!("the device add: {other:?}"),
-    }
+    let id = put(store, &by_p).await;
+    put(store, &by_d).await;
+    id
 }
 
 /// The row the pseudonym publishes: a federation-scope row of its own series.
@@ -162,6 +156,11 @@ async fn pseudonym_row(p: &Person) -> Vec<u8> {
     )
     .expect("the row");
     p.engine.sign_draft(&d).await.expect("sign")
+}
+
+async fn put(e: &Engine, st: &[u8]) -> RowId {
+    e.put_edition2_statement(st, None).await.expect("kept");
+    RowId::of_statement(st).expect("row id")
 }
 
 async fn replicate(
@@ -253,7 +252,9 @@ async fn the_row_waits_for_the_record(dsn: &str) {
 /// A person `w` adds `dev` as a device, into `store`; `dev`'s record carries
 /// its own identity type.
 async fn seat_under(store: &Engine, w: &Person, dev: &Person, ty: &'static str) {
-    add_device(store, w, dev, ty, 600).await;
+    let head = RowId::of_statement(&w.record).unwrap();
+    let r = put(store, &device_record(dev, w, ty).await).await;
+    occurrence_of(store, w, dev, 2_000, head, &[r], ty).await;
 }
 
 /// (b) the key plane gives a pseudonym no standing; a `user` key does, as a
