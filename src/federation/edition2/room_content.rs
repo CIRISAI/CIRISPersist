@@ -44,7 +44,7 @@ pub enum Leaves {
 /// carries it: `(registry prefix, leaves)`.
 pub const ROOM_CONTENT: &[(&str, Leaves)] = &[
     // The Constitution RULED (2026-11-29; relayed by Server and Kernel,
-    // FSD/v62_release/KERNEL_ANSWERS_SEAT.md section 20) that the call leaf
+    // FSD/archive/v62_release/KERNEL_ANSWERS_SEAT.md section 20) that the call leaf
     // `chat:call:v1` is room content, as a message is. The Constitution's
     // table cell is corrected after the wave; until then this list says it.
     ("chat:*", Leaves::Only(&["message", "reaction", "call"])),

@@ -535,7 +535,7 @@ impl LocalSigner {
 
     /// v9.3.0 (CIRISPersist#247) — 32-byte raw Ed25519 public key.
     ///
-    /// The input to `ciris_verify_core::fedcode::derive_key_id(label,
+    /// The input to `ciris_persist::federation::key_id::derive_key_id(label,
     /// ed25519_pubkey)`: a registered federation key_id is
     /// `derive_key_id(<keystore alias>, <this pubkey>)`. The public,
     /// synchronous sibling of the `pub(crate)`
@@ -562,7 +562,7 @@ impl LocalSigner {
     /// federation-tier write) MUST use this, not [`Self::key_id`]
     /// (CIRISPersist#247).
     pub fn derived_key_id(&self) -> String {
-        ciris_verify_core::fedcode::derive_key_id(&self.key_id, &self.ed25519_public_key_bytes())
+        crate::federation::key_id::derive_key_id(&self.key_id, &self.ed25519_public_key_bytes())
     }
 
     /// v62.0.0 (JSON-cut slice B) — **the id this signer states rows under**:
@@ -749,26 +749,6 @@ impl ciris_keyring::HardwareSigner for LocalSignerHardwareAdapter {
     }
 }
 
-/// The parts the `signer_ops_capsule` dispatches over (CIRISPersist#320).
-///
-/// v62.0.5 — **no field is public**: the handle is built inside persist and
-/// read only by [`crate::ffi::signer_capsule`], whose only SIGNING op is the
-/// composite. Until v62.0.5 the fields were `pub` and `PyEngine::keyring_signer()`
-/// handed them to a co-resident extension, which could sign classical-only
-/// with `signer`; that door is closed.
-pub struct KeyringSignerHandle {
-    /// Federation Ed25519 identity — read for its public key only.
-    pub(crate) signer: Arc<dyn HardwareSigner>,
-    /// Optional ML-DSA-65 identity — read for its public key only.
-    pub(crate) pqc_signer: Option<Arc<dyn PqcSigner>>,
-    /// The local composite signer the `SignComposite` op signs with (`None`
-    /// for an engine built without one: the op then refuses).
-    pub(crate) local_signer: Option<Arc<LocalSigner>>,
-    /// Stable identifier for the signer (matches `signer_key_id` on the
-    /// host engine).
-    pub(crate) key_id: String,
-}
-
 /// v43.0.0 (§11.2 (6)) — **the federation key id of a signer, derived from
 /// the signer itself.** The #275 recipe, formerly the body of
 /// `Engine::local_derived_key_id`: `derive_key_id(<alias>, <32-byte Ed25519
@@ -803,7 +783,7 @@ pub async fn federation_key_id_of(
             ),
         )));
     }
-    Ok(ciris_verify_core::fedcode::derive_key_id(
+    Ok(crate::federation::key_id::derive_key_id(
         signer.current_alias(),
         &pubkey,
     ))

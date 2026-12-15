@@ -40,7 +40,7 @@
 //! revocation; it can only withhold one (an availability fault the
 //! signature layer is orthogonal to). So this module MUST NOT reuse the
 //! trust-root M-of-N *signature* quorum primitive
-//! (`ciris_verify_core::threshold::QuorumPolicy`): coupling a replication
+//! (`QuorumPolicy` in CIRISVerify's `threshold` module): coupling a replication
 //! ack-count to a governance vote is exactly the `infra:* ≠ agency:*`
 //! conflation the constitution forbids (CIRISVerify#77).
 //!

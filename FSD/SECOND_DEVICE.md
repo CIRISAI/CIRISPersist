@@ -730,14 +730,8 @@ So the community root is valid iff the family root is valid AND the row is roote
 
 **Resolve (CC 4.4.3.2.4).** `canonical_community::resolve_community` returns the folded roster. For a trust-root id it answers only while the row is `Rooted`, and its founders are exactly the RECORD's founders. `Rooted` requires every recorded founder to count now, so a withdrawn, resigned or non-human founder means no answer at all, not a shorter list. The members are the folded roster minus the recorded founders.
 
-**Serve route (CC 5.3.4).** `GET /v1/trust-root/bundle` and `GET /v1/steward-key` are one handler on persist's axum router (`server` feature). The body is `TrustRootBundleResponse { bundle, authorization_digest, charter_root_key_id, community, community_withheld?, community_member_records }`:
-- the bundle is the compiled-in artifact as carried;
-- the rooted signed row sits beside it, never inside;
-- the member key records travel with it.
+**Serve route (CC 5.3.4; superseded at v63.0.0).** The earlier text here described `GET /v1/trust-root/bundle` and `GET /v1/steward-key` as one handler on persist's axum router. Persist no longer serves a route. The host serves the edition-2 trust-root body at `GET /v1/trust-root/statements`: one list of statements, the holders' and those of every row the bundle names. The consumer computes the bundle's object id itself, authority lives inside the statements alone, and the head chain has its own route. Persist supplies the held statements to the host; the HTTP route, its status codes and its error body are the host's.
 
-The read is a point lookup. A failure returns a generic 500 body (`{"detail":"trust-root bundle unavailable"}`), and the detail is logged, not served.
-
-**The alias body differs from the registry's.** CIRISRegistry's v3 `/v1/steward-key` body is `{bundle, bundle_fingerprint, charter_root_key_id, served_by{node_key_id, accepts_this_root}}`. Persist's is the body above. It has no `served_by` or `bundle_fingerprint`, and it carries `authorization_digest`, `community`, `community_withheld` and `community_member_records`. The registry adopting persist's body, or not, is outside persist. The CI pre-flight reads the `bundle` key both bodies share.
 
 **Consumer pin.** `pin_trust_from_bundle_response` works from one response:
 1. `verify_bundle_quorum` against the consumer's OWN roster;

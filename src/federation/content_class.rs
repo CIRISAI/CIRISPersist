@@ -73,61 +73,10 @@
 
 use super::{Attestation, FederationDirectory};
 
-/// The family stem this module folds. Every `dimension` accepted by
-/// [`resolve_content_class_flag`] must begin with it.
-pub const FAMILY_STEM: &str = "content_class:";
-
-/// The envelope field that turns a `content_class:*` row from a RAISE into a
-/// WITHDRAWAL. Only the JSON boolean `true` counts: absent, `false`, or any
-/// non-boolean value reads as a raise, because on a withhold plane a malformed
-/// retraction must not reveal.
-pub const WITHDRAWN_FIELD: &str = "withdrawn";
-
-/// v31.0.0 (CIRISPersist#612) — the folded state of one
-/// `content_class:{class}` plane for one subject, as **this node** is entitled
-/// to read it.
-///
-/// [`flagged`](Self::flagged) is the answer a CC 4.5.13 reveal gate acts on;
-/// the other three fields exist so the refusal is legible rather than silent —
-/// a consumer that sees `flagged == true` with a non-empty
-/// [`refused_withdrawals`](Self::refused_withdrawals) is looking at an attempted
-/// clear by a key with no conferred authority, which is a security event, not a
-/// data condition.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ContentClassFlag {
-    /// Does a live raise stand? `true` ⇒ WITHHOLD.
-    pub flagged: bool,
-    /// Emitters whose latest live row on this dimension is a raise that has not
-    /// been cleared by an authoritative withdrawal. Sorted, deduped.
-    pub raised_by: Vec<String>,
-    /// The emitter whose conferred withdrawal cleared the plane (the LATEST
-    /// such, when several hold the scope), if any. `Some` with `flagged == true`
-    /// means a raise landed AFTER the clear — latest-wins, in the protective
-    /// direction.
-    pub cleared_by: Option<String>,
-    /// Emitters whose withdrawal was **not** honoured as authority over other
-    /// emitters' markings, for want of a conferred
-    /// [`INFRA_CLASSIFY_CONTENT`](super::types::delegation_scope::INFRA_CLASSIFY_CONTENT).
-    /// Such a row still cancels that emitter's OWN prior raise (per-emitter
-    /// latest-wins); what it cannot do is clear anyone else's. Sorted, deduped.
-    pub refused_withdrawals: Vec<String>,
-}
-
 /// The envelope `dimension` of `att`, or `None` when absent / not a string.
 #[must_use]
 pub fn dimension_of(att: &Attestation) -> Option<&str> {
     att.attestation_envelope
         .get("dimension")
         .and_then(serde_json::Value::as_str)
-}
-
-/// Is `att` a WITHDRAWAL on the flag plane — i.e. does its envelope carry
-/// [`WITHDRAWN_FIELD`] as the JSON boolean `true`? Everything else is a RAISE;
-/// see [`WITHDRAWN_FIELD`] for why the tolerance runs that way.
-#[must_use]
-pub fn is_withdrawal(att: &Attestation) -> bool {
-    att.attestation_envelope
-        .get(WITHDRAWN_FIELD)
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
 }

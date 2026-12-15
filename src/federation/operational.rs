@@ -201,21 +201,6 @@ impl PartnerRecord {
             (PARTNER_RECORD_SET_FIELDS[3], &self.geographic_restrictions),
         ]
     }
-
-    /// The producer's half of the set rule: sort each set by JCS string form
-    /// and drop repeats. A producer calls this before signing; the door
-    /// ([`check_partner_record_sets`]) refuses what it would have changed.
-    pub fn canonicalize_sets(&mut self) {
-        for v in [
-            &mut self.allowed_identity_templates,
-            &mut self.capabilities_denied,
-            &mut self.capabilities_granted,
-            &mut self.geographic_restrictions,
-        ] {
-            v.sort_by(|a, b| jcs_string_order(a, b));
-            v.dedup();
-        }
-    }
 }
 
 /// CC 2.6.1.1.1 rule 1: strings order by their UTF-16 code units, the order
@@ -257,61 +242,6 @@ pub fn check_partner_record_sets(rec: &PartnerRecord) -> Result<(), Error> {
     Ok(())
 }
 
-/// The typed licence payload a row carries, if it carries one: a `scores`
-/// row on a `licensure:` dimension with a [`PARTNER_RECORD_MEMBER`] member.
-/// `Ok(None)` for every other row.
-///
-/// # Errors
-/// [`Error::MalformedRow`] (`envelope_member_invalid`) when the member is
-/// present and does not parse as [`PartnerRecord`].
-pub fn partner_record_of(row: &super::Attestation) -> Result<Option<PartnerRecord>, Error> {
-    if row.attestation_type != super::types::attestation_type::SCORES {
-        return Ok(None);
-    }
-    let Some(dimension) = super::admission::envelope_dimension(&row.attestation_envelope) else {
-        return Ok(None);
-    };
-    if !dimension.starts_with(super::licensure::LICENSURE_DIMENSION_PREFIX) {
-        return Ok(None);
-    }
-    let Some(member) = row.attestation_envelope.get(PARTNER_RECORD_MEMBER) else {
-        return Ok(None);
-    };
-    serde_json::from_value::<PartnerRecord>(member.clone())
-        .map(Some)
-        .map_err(|e| {
-            Error::malformed_row(
-                "attestation",
-                super::malformed_row::ENVELOPE_MEMBER_INVALID,
-                format!(
-                    "{}: {PARTNER_RECORD_MEMBER} on {dimension:?} is not the typed licence \
-                     payload (CC 3.3.9): {e}",
-                    row.attestation_id
-                ),
-            )
-        })
-}
-
-/// v60.0.0 (CIRISPersist#1036 item 4) — **the licence payload's pure
-/// admission checks**: the payload parses ([`partner_record_of`]), its sets
-/// are sorted and unique ([`check_partner_record_sets`]), and the row's whole
-/// signed envelope carries no payment-processor identifier
-/// ([`reject_payment_processor_identifiers`]). A no-op for a row without the
-/// payload. Pure: the attestation door runs it in its pure tier, every
-/// backend alike. The `revision` anti-rollback reads held state and runs at
-/// the licensure door (`admission::check_partner_record_revision`).
-///
-/// # Errors
-/// [`Error::MalformedRow`], [`Error::SetSemanticsUnsorted`],
-/// [`Error::PaymentProcessorIdentifier`].
-pub fn check_licence_payload(row: &super::Attestation) -> Result<(), Error> {
-    let Some(rec) = partner_record_of(row)? else {
-        return Ok(());
-    };
-    check_partner_record_sets(&rec)?;
-    reject_payment_processor_identifiers(&row.attestation_envelope)
-}
-
 /// Test-support builders shared by the backend test modules (hybrid-signing
 /// identities, accord co-scrubbed records, trust-root and conferral
 /// fixtures). Crate-internal, test-only.
@@ -334,6 +264,14 @@ pub mod test_support {
 
     fn b64() -> base64::engine::general_purpose::GeneralPurpose {
         base64::engine::general_purpose::STANDARD
+    }
+
+    /// A holder's two public keys, base64 ([`Identity::member`]).
+    pub struct HolderKeys {
+        /// The classical leg.
+        pub ed25519_public_key_base64: String,
+        /// The PQC leg.
+        pub mldsa65_public_key_base64: Option<String>,
     }
 
     /// A signing identity: a key_id plus its hybrid keypair.
@@ -410,22 +348,13 @@ pub mod test_support {
             )
         }
 
-        /// This identity as a plain (non-founder) directory member.
-        pub fn member(&self) -> ciris_verify_core::threshold::ThresholdMember {
-            ciris_verify_core::threshold::ThresholdMember {
-                member_id: self.key_id.clone(),
+        /// This identity's two public keys, base64 — the columns a key row
+        /// carries.
+        pub fn member(&self) -> HolderKeys {
+            HolderKeys {
                 ed25519_public_key_base64: b64().encode(self.ed.public_key().unwrap()),
                 mldsa65_public_key_base64: Some(b64().encode(self.mldsa.public_key().unwrap())),
-                role: None,
             }
-        }
-
-        /// This identity as a `Founder`-role roster member (partner_record
-        /// quorum counts only Founders).
-        pub fn founder_member(&self) -> ciris_verify_core::threshold::ThresholdMember {
-            let mut m = self.member();
-            m.role = Some(ciris_verify_core::threshold::Role::Founder);
-            m
         }
 
         /// Hybrid-sign `bytes` → (ed_sig_b64, mldsa_sig_b64) bound payload.
@@ -547,11 +476,9 @@ pub mod test_support {
             pqc_completed_at: None,
             persist_row_hash: String::new(),
             capability_roles: Vec::new(),
-            // v47.3.0 (#901, FSD §3.6) — every synthetic identity is hardware-attested.
-            attestation_evidence: Some(
-                crate::federation::hardware_attestation::test_support::fresh_accord_holder_evidence(
-                ),
-            ),
+            // The V048 trigger requires non-null evidence on an `accord_holder`
+            // row; nothing here reads it (the hardware policy module is gone).
+            attestation_evidence: Some(strongbox_evidence(pinned)),
             consent_role: None,
             additional_scrubs: Vec::new(),
         };
@@ -621,22 +548,6 @@ pub mod test_support {
         {
             return record;
         }
-        // v31.0.0 (CIRISPersist#659) — the SECOND producer of co-scrubbed
-        // records, and therefore the second place the subject has to be bound.
-        // It runs through the same `bind_subject_into_envelope` the gate checks
-        // with, off the record's OWN key_id, identity_type and pubkeys, so a
-        // fixture cannot hand the accord family a preimage that names somebody
-        // else — nor, since 13.1.0, one that names a DIFFERENT STANDING for the
-        // same key, which is the conferral this helper exists to simulate.
-        crate::federation::admission::bind_subject_into_envelope(
-            &mut record.registration_envelope,
-            &record.key_id,
-            &record.identity_type,
-            &record.pubkey_ed25519_base64,
-            record.pubkey_ml_dsa_65_base64.as_deref(),
-            None,
-        )
-        .expect("bind the #659 subject into the registration envelope");
         let bytes =
             crate::verify::canonical::ceg_produce_canonicalize(&record.registration_envelope)
                 .expect("canonicalize registration_envelope");
@@ -902,57 +813,6 @@ pub mod test_support {
             scrub_signature_classical: classical,
             scrub_signature_pqc: pqc,
         }
-    }
-
-    /// v24.0.0 (CIRISPersist#557) — seed a KEYLESS constitutional family with
-    /// `holders` seated as founders under `consensus_protocol`, on any backend.
-    ///
-    /// Written through `put_family_local` because a family has no key and
-    /// therefore cannot sign its own declaration — the same door the deleted
-    /// baked accord-family seed used for `humanity-accord`. The holders must already be registered.
-    pub async fn seed_test_family(
-        directory: &dyn crate::federation::FederationDirectory,
-        family_key_id: &str,
-        holders: &[String],
-        consensus_protocol: &str,
-    ) -> Result<(), crate::federation::Error> {
-        seed_test_family_naming(directory, family_key_id, holders, consensus_protocol, "").await
-    }
-
-    /// v53.0.0 (CC 3.2 T6) — [`seed_test_family`] whose founding version
-    /// names `charter_digest` as the charter in force (the head names its
-    /// charter; one no version names is not in force).
-    pub async fn seed_test_family_naming(
-        directory: &dyn crate::federation::FederationDirectory,
-        family_key_id: &str,
-        holders: &[String],
-        consensus_protocol: &str,
-        charter_digest: &str,
-    ) -> Result<(), crate::federation::Error> {
-        let founded_at: chrono::DateTime<chrono::Utc> = "2020-01-01T00:00:00Z"
-            .parse()
-            .expect("pinned family founding instant is valid RFC-3339");
-        let mut family = crate::federation::types::Family {
-            prev_head_digest: String::new(),
-            charter_digest: String::new(),
-            family_key_id: family_key_id.to_owned(),
-            family_name: family_key_id.to_owned(),
-            members: holders
-                .iter()
-                .map(|k| crate::federation::types::FamilyMember {
-                    key_id: k.clone(),
-                    joined_at: founded_at,
-                    role: Some("founder".to_owned()),
-                })
-                .collect(),
-            founded_at,
-            consensus_protocol: consensus_protocol.to_owned(),
-            consensus_protocol_entrenched: true,
-            dissolved_at: None,
-            persist_row_hash: String::new(),
-        };
-        family.charter_digest = charter_digest.to_owned();
-        directory.put_family_local(family).await
     }
 
     /// The stored row of `attestation_id` carries `digest` — the fixture's

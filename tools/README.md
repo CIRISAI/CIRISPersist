@@ -1,4 +1,4 @@
-# Debugging harness — cohabitation races, migration timing, hangs, and background-thread panics
+# Debugging harness — cohabitation races, migration timing, and hangs
 
 When a cohabitation symptom is "subprocess sometimes returns fast, sometimes
 hangs with empty stderr," the source is usually a tokio background thread
@@ -6,8 +6,6 @@ panicking silently (default panic hook: print stderr, drop thread, continue
 process) and leaving its subsystem half-initialized for the next call to race
 into. This directory has the toolchain to find these:
 
-- A Rust panic hook in `src/debug/mod.rs` that captures every background-thread
-  panic with a symbol-resolved backtrace, opt-in via env var
 - A migration-timing diagnostic in `src/store/migration_timing.rs` that
   quantifies how many microseconds each refinery `run()` adds to first-
   Engine-open (always compiled; env-var-armed)
@@ -20,24 +18,11 @@ into. This directory has the toolchain to find these:
   of every thread's call stack in a hung process
 
 The harness mirrors the CIRISEdge `tools/` shape — same `race_repro.py`
-classifier, same panic-hook architecture, same `panic-debug` profile name.
+classifier, same `panic-debug` profile name.
 That's intentional: the cohab race that motivated this harness
 (CIRISPersist#156 / CIRISEdge#58) spans both layers, and being able to run
 the same shape of repro on both sides while comparing manifests is the
 point.
-
-The panic-hook is **two-layer opt-in** with strict security posture:
-
-1. **`debug-tools` Cargo feature** (default OFF) — `src/debug/` is not
-   compiled at all. The `panic_count` and `install_panic_logger`
-   pyfunctions don't exist on the module. The `CIRIS_PERSIST_PANIC_LOG`
-   string isn't even *present* in the binary — there's no env var to
-   inject. Release wheels published to PyPI build without this feature
-   and carry **zero diagnostic surface**.
-2. **`CIRIS_PERSIST_PANIC_LOG` env var** (only consulted when the feature
-   is ON) — the panic hook installs only when this is set. So even a
-   developer panic-debug wheel is silent at runtime unless the env var
-   is explicitly exported.
 
 The migration-timing diagnostic is **always-compiled** but env-var-armed
 (`CIRIS_PERSIST_MIGRATION_TIMING_LOG`). The cost without the env var is
@@ -48,13 +33,8 @@ in production to monitor migration-apply latency across releases.
 Verification:
 
 ```bash
-# Production wheel (no debug-tools):
-nm ciris_persist.abi3.so | grep -c panic_count          # → 0
-nm ciris_persist.abi3.so | grep -c install_panic_logger # → 0
-strings ciris_persist.abi3.so | grep -c CIRIS_PERSIST_PANIC_LOG  # → 0
-
 # Migration-timing IS in any wheel (always-compiled):
-strings ciris_persist.abi3.so | grep -c CIRIS_PERSIST_MIGRATION_TIMING_LOG  # → ≥1
+strings ciris_persist.abi3.so | grep -c CIRIS_PERSIST_MIGRATION_TIMING_LOG  # -> >=1
 ```
 
 ## Quick start — reproduce CIRISPersist#156 (sqlite cohab regression)
@@ -64,10 +44,9 @@ strings ciris_persist.abi3.so | grep -c CIRIS_PERSIST_MIGRATION_TIMING_LOG  # �
 #    huge but the wheel is dev-only). The `--strip false` override is
 #    REQUIRED — pyproject.toml's [tool.maturin] sets strip=true for
 #    release wheels, which would otherwise drop the debug info maturin
-#    is meant to preserve under panic-debug. The `debug-tools` feature
-#    enables the in-process panic hook + dladdr resolution.
+#    is meant to preserve under panic-debug.
 maturin build --profile panic-debug \
-  --features "pyo3 extension-module sqlite postgres cirisaudit debug-tools" \
+  --features "pyo3 extension-module sqlite postgres cirisaudit" \
   --skip-auditwheel \
   --strip false \
   --include-debuginfo
@@ -79,20 +58,17 @@ pip install --force-reinstall \
   ciris-edge==1.1.7 \
   ciris-verify==4.8.0
 
-# 3. Run the harness with panic capture + migration timing armed
+# 3. Run the harness with migration timing armed
 python3 tools/race_repro.py \
   --scenario tools/scenarios/sqlite_inmemory_cohab.py \
   --rounds 40 \
   --timeout 8 \
-  --panic-log /tmp/persist-panic.log \
   --migration-timing-log /tmp/persist-migration-timing.log \
   --out /tmp/persist-race-manifest.json
 ```
 
 The harness prints a one-line summary per round and a structured summary at
-the end. Every panic captured by the in-process hook is written to
-`/tmp/persist-panic.log.{pid}` per subprocess — fully symbolicated under the
-panic-debug profile. Migration timing lands in
+the end. Migration timing lands in
 `/tmp/persist-migration-timing.log.{pid}` as JSON-Lines, one row per
 `run_migrations()` call.
 
@@ -102,7 +78,6 @@ panic-debug profile. Migration timing lands in
 |---|---|---|---|
 | Subprocess returncode + stdout + stderr | `race_repro.py` | any | Default; always on. |
 | `panicked at <file>:<line>` first line | `race_repro.py` (stderr classifier) | any | What tokio's default hook prints. |
-| Resolved-symbol backtrace for every panic | `src/debug/mod.rs` panic hook | **panic-debug** for symbols | `CIRIS_PERSIST_PANIC_LOG=…` arms; release-strip wheel gives addresses. |
 | Per-migration apply time | `src/store/migration_timing.rs` | **any** | `CIRIS_PERSIST_MIGRATION_TIMING_LOG=…` arms. Always-compiled. |
 | Live all-thread call stacks at hang time | `tools/debug_attach.sh` | **panic-debug** for symbols | Needs `--gdb-on-hang` + ptrace permission. |
 
@@ -116,16 +91,11 @@ panic-debug profile. Migration timing lands in
   v3.11.0 vs v3.12.1) and compare the `total_wall_us` distributions. This
   is what motivated the diagnostic: CIRISPersist#156 needed quantified
   proof that V058+V059 shifted the boot timing window.
-- **"Why does this background thread panic?"** Build a panic-debug wheel and
-  set `CIRIS_PERSIST_PANIC_LOG`. Every panic gets a resolved backtrace
-  pointing at the call site that constructed a timer outside a runtime
-  context (the most common shape for our cohabitation panics).
 - **"Why does this subprocess hang with no panic?"** Use `--gdb-on-hang` so
   the harness invokes `debug_attach.sh` automatically on every hung
   subprocess. The all-thread backtrace tells you what every worker is parked
   on — usually a futex with one thread in `ep_poll` (IO driver) and the rest
-  waiting for a wakeup that isn't coming. Cross-reference with the panic log:
-  if a panic preceded the hang, the dead thread is usually the wakeup source.
+  waiting for a wakeup that isn't coming.
 
 ## ptrace permission
 
@@ -169,46 +139,19 @@ race_repro.py ─┐
                │     │
                │     └── ciris_persist wheel
                │              │
-               │              ├── #[cfg(feature = "debug-tools")] code path
-               │              │   (compiled OUT of release wheels — zero surface)
-               │              │
-               │              ├── on `import ciris_persist`:
-               │              │   reads CIRIS_PERSIST_PANIC_LOG (only if feature on)
-               │              │     └── debug::install_panic_logger()
-               │              │         └── std::panic::set_hook(…)
-               │              │             └── per panic:
-               │              │                 ├── PANIC_COUNT++ (atomic, lock-free)
-               │              │                 ├── backtrace::trace() raw IPs
-               │              │                 ├── libc::dladdr() → <basename>+<offset>
-               │              │                 └── append entry → /tmp/persist-panic.log.{pid}
-               │              │
                │              └── on cp.Engine(...) → run_migrations:
                │                  (always compiled; env-var-armed)
                │                  reads CIRIS_PERSIST_MIGRATION_TIMING_LOG
                │                    └── one JSON-Lines entry appended:
-               │                        {"unix_ms": …, "backend": "sqlite",
-               │                         "total_wall_us": …, "applied_count": N,
+               │                        {"unix_ms": ..., "backend": "sqlite",
+               │                         "total_wall_us": ..., "applied_count": N,
                │                         "applied_versions": "58,59"}
                │
                └─ debug_attach.sh on hang (rust-gdb -batch -ex 't a a bt')
 ```
 
-Symbol resolution flow (post-mortem, deterministic):
-
-```
-panic-log entry: "  3: ip=0x7a4e…  ciris_persist.abi3.so+0x1a78"
-                                                          ─┬──
-                                                           └── offset within the .so
-                                                               (computed at capture via dladdr)
-                                                               ↓
-addr2line --exe <wheel>/ciris_persist/ciris_persist.abi3.so 0x1a78
-  → ciris_persist::debug::install_panic_logger::{{closure}} at src/debug/mod.rs:184
-```
-
-The wheel's runtime overhead from this machinery is **zero** in the
-default (no-feature) build for the panic hook — none of that code is in
-the binary. The migration-timing diagnostic is always compiled but no-ops
-silently without its env var (one env-var lookup per Engine open).
+The migration-timing diagnostic is always compiled but no-ops silently
+without its env var (one env-var lookup per Engine open).
 
 ## Persist-specific scenarios
 
@@ -226,9 +169,7 @@ silently without its env var (one env-var lookup per Engine open).
 - [wg-async — Async Stack Traces design doc](https://rust-lang.github.io/wg-async/design_docs/async_stack_traces.html)
   — why tokio doesn't yet have first-class goroutine-style backtraces;
   why panic hooks + tracing-spans remain the canonical tool for now.
-- [`std::panic::set_hook`](https://doc.rust-lang.org/std/panic/fn.set_hook.html)
-  — the API our hook wraps.
 - CIRISEdge `tools/README.md` — the sibling harness on the edge side; same
-  shape, same scenarios pattern, same panic-hook architecture.
+  shape, same scenarios pattern.
 - CIRISPersist#156 / CIRISEdge#58 / CIRISPersist#139 — the use-cases this
   harness was designed to crack.

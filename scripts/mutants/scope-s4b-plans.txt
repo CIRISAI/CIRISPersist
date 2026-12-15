@@ -24,7 +24,7 @@
 #
 # Grammar: docs/MUTATION_TESTING.md "Scope files".
 tests: test(/transport|destination|provenance|self_at_login|occurrence|family|roster|group_plane|group_amendment|hard_case|supersede|lineage_head|roster_head|rc5_adopts|cohort|amend|dissol|^store::parity::|ast_gate_parity::|device_readd_invariants::|i1622/)
-features: postgres,sqlite,server,cirisaudit
+features: postgres,sqlite,cirisaudit
 
 src/federation/transport_admit.rs
 src/federation/occurrence_admit.rs

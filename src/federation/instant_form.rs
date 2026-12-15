@@ -30,50 +30,6 @@ use super::admission::InstantFormViolation;
 use super::types::{attestation_type, Attestation};
 use super::Error;
 
-/// Rows read per corpus page.
-pub const PAGE_SIZE: u32 = 500;
-
-/// What one pass did, counted from the rows it read.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct InstantFormPass {
-    /// Rows read.
-    pub scanned: u64,
-    /// Rows whose signed instants are not in the canonical form.
-    pub violations: u64,
-    /// Own rows re-signed this pass as a canonical `supersedes`.
-    pub healed: u64,
-    /// Own rows a `supersedes` by this node already re-states.
-    pub already_healed: u64,
-    /// Own rows the emit door refused to re-state (counted, logged, retried
-    /// next open).
-    pub heal_refused: u64,
-    /// Own rows this node cannot re-state as an ordinary `supersedes`: a
-    /// structural composer, a cosigned row, a local-tier row, an expired row.
-    /// They stay where they are.
-    pub own_left: u64,
-    /// Rows another producer signed that take something away, kept in force.
-    pub kept_in_force: u64,
-    /// Rows another producer signed, removed and recorded in the V211 ledger.
-    pub set_aside: u64,
-}
-
-impl InstantFormPass {
-    /// `true` when the pass changed the store.
-    #[must_use]
-    pub const fn changed_anything(&self) -> bool {
-        self.healed > 0 || self.set_aside > 0
-    }
-}
-
-/// Dimension families, beyond [`super::migration::is_exclusion_bearing`],
-/// whose rows take something away: a removal or resignation from a group, and
-/// a revoked consent. Refusing one at read would re-admit what it removed.
-pub const TAKE_AWAY_DIMENSION_PREFIXES: &[&str] = &[
-    "membership:removal:",
-    "membership:resignation:",
-    "consent:state:revoked",
-];
-
 /// The disposition of one row that fails the form, decided from the row
 /// alone (the "already healed" question needs the store and is asked by the
 /// pass).
@@ -87,64 +43,6 @@ pub enum Disposition {
     KeepInForce,
     /// Another producer's row, refused at read.
     SetAside,
-}
-
-/// The canonical `supersedes` of `row`: its envelope with every signed
-/// instant re-rendered `.sssZ` (the same instant, at the millisecond),
-/// `references_attestation_id` naming `row`, the `row` mirror left for the
-/// emit door to stamp, and the claim's own `asserted_at` kept, so a family
-/// window measured from it (a proposal's expiry, a delegation's term) holds.
-///
-/// # Errors
-/// [`Error::InvalidArgument`] when an instant member does not parse as RFC
-/// 3339 at all: there is no instant to re-state.
-pub fn heal_input(row: &Attestation) -> Result<super::EmitAttestationInput, Error> {
-    use super::admission::{render_signed_instant, truncate_to_substrate_resolution as trunc};
-    let mut envelope = row.attestation_envelope.clone();
-    let members = envelope.as_object_mut().ok_or_else(|| {
-        Error::InvalidArgument(format!(
-            "attestation {}: the envelope is not an object",
-            row.attestation_id
-        ))
-    })?;
-    for member in super::admission::SIGNED_INSTANT_MEMBERS {
-        if let Some(serde_json::Value::String(s)) = members.get(*member) {
-            let t = chrono::DateTime::parse_from_rfc3339(s)
-                .map_err(|e| {
-                    Error::InvalidArgument(format!(
-                        "attestation {}: `{member}` = {s:?} is not RFC 3339 ({e}); there is no \
-                         instant to re-state",
-                        row.attestation_id
-                    ))
-                })?
-                .with_timezone(&chrono::Utc);
-            members.insert(
-                (*member).to_owned(),
-                serde_json::Value::String(render_signed_instant(trunc(t))),
-            );
-        }
-    }
-    members.remove(super::envelope::paths::ROW);
-    members.insert(
-        "references_attestation_id".to_owned(),
-        serde_json::Value::String(row.attestation_id.clone()),
-    );
-    // The expiry column is derived from the signed member at the mint; keep the
-    // two the same instant.
-    let expires_at = members
-        .get(super::envelope::paths::EXPIRES_AT)
-        .and_then(serde_json::Value::as_str)
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|t| t.with_timezone(&chrono::Utc));
-    Ok(super::EmitAttestationInput {
-        attestation_type: attestation_type::SUPERSEDES.to_owned(),
-        attested_key_id: Some(row.attested_key_id.clone()),
-        attestation_envelope: super::envelope::EnvelopeCore::from_value(envelope)?,
-        subject_key_ids: row.subject_key_ids.clone(),
-        cohort_scope: row.cohort_scope.clone(),
-        expires_at,
-        weight: row.weight,
-    })
 }
 
 /// What the pass needs from a store: the corpus walk, the composers that cite

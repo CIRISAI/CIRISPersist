@@ -131,25 +131,3 @@ async fn displaces<F: FederationDirectory + ?Sized>(
     };
     Ok(owners.of(&newer.occurrence_key_id).await? == Some(owner))
 }
-
-/// Delete every stored route whose key is `agent`-typed; the count deleted.
-///
-/// # Errors
-/// A directory read or delete error.
-pub async fn sweep_agent_routes<F: FederationDirectory + ?Sized>(dir: &F) -> Result<u64, Error> {
-    let mut removed = 0u64;
-    for route in dir.list_all_transport_destinations_unfolded().await? {
-        if is_agent_key(dir, &route.occurrence_key_id).await?
-            && dir
-                .remove_transport_destination(
-                    &route.occurrence_key_id,
-                    &route.transport_kind,
-                    &route.destination,
-                )
-                .await?
-        {
-            removed += 1;
-        }
-    }
-    Ok(removed)
-}

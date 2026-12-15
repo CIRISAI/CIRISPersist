@@ -48,7 +48,7 @@ The top-level modules under `src/`:
 | `store/` | The `Backend` trait and its two implementations: `postgres.rs` (tokio-postgres + deadpool) and `sqlite.rs` (rusqlite; `FSD/SQLITE_CONNECTION_MODEL.md`). Migrations run through `refinery`. |
 | `audit/`, `correlations/` | Agent signed events and time series (§4). |
 | `tasks/`, `thoughts/`, `graph/`, `tickets/`, `wa_cert/`, `feedback_mappings/`, … | Agent runtime state, memory graph and governance tables (§5), one module per table group. |
-| `federation/`, `ceg/`, `scope/`, `read/`, `cache/` | The federation directory and attestation planes, the data access surface and its caller scoping (`FSD/V4_0_DATA_ACCESS_SURFACE.md`, `FSD/archive/FEDERATION_TRUST_INTERFACE.md`). |
+| `federation/`, `ceg/`, `scope/`, `read/`, `cache/` | The federation directory and attestation planes, the data access surface and its caller scoping (`FSD/archive/V4_0_DATA_ACCESS_SURFACE.md`, `FSD/archive/FEDERATION_TRUST_INTERFACE.md`). |
 | `cirisnode/` | The CIRISNodeCore federation-consensus substrate (Appendix A). |
 | `secrets/` | The federated SecretsService (`FSD/POST_INGEST_FILTER_PIPELINE.md` §7). |
 | `server/` | The axum HTTP listener (feature `server`). |

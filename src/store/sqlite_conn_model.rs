@@ -71,16 +71,43 @@ pub struct SqliteTuning {
     pub cache_kib: u32,
 }
 
-/// The default mmap size for a process whose memory limit is `limit` bytes:
-/// [`DEFAULT_MMAP_BYTES`], or a quarter of the limit when that is smaller.
-/// Mapped pages are page cache, which a pread-based read also fills and the
-/// container is charged for either way; the quarter keeps a small container
-/// (canonical-1 runs in 2 GiB: 512 MiB) from holding most of its limit in
-/// mapped pages it has to reclaim from.
-pub fn default_mmap_bytes(limit: Option<u64>) -> u64 {
+/// Is this build for Android? The one place the SQLite memory profile reads
+/// the target (v63.0.0): the two Android defaults below take it as a
+/// parameter so they are witnessed on every host.
+fn is_android() -> bool {
+    cfg!(target_os = "android")
+}
+
+/// The Android mmap default: 64 MiB. A Samsung SM-G998U measured 9 maps
+/// holding 797 MB resident for a 317 MB database file under the 1 GiB
+/// default; mapped pages are charged to the app and the phone reclaims
+/// them under pressure. [`MMAP_BYTES_ENV`] still wins.
+pub const ANDROID_MMAP_BYTES: u64 = 64 << 20;
+
+/// The Android reader-pool default: 4 (the same phone, 797 MB resident,
+/// came partly from one mapping per reader). [`READERS_ENV`] still wins.
+pub const ANDROID_READERS: usize = 4;
+
+/// `default_mmap_bytes` with the platform made a parameter, so the
+/// Android rule is witnessed on every host.
+pub fn mmap_bytes_for(limit: Option<u64>, android: bool) -> u64 {
+    let ceiling = if android {
+        ANDROID_MMAP_BYTES
+    } else {
+        DEFAULT_MMAP_BYTES
+    };
     match limit {
-        Some(l) => DEFAULT_MMAP_BYTES.min(l / 4),
-        None => DEFAULT_MMAP_BYTES,
+        Some(l) => ceiling.min(l / 4),
+        None => ceiling,
+    }
+}
+
+/// [`default_reader_count`] without the env var, platform as a parameter.
+pub fn readers_for(parallelism: usize, android: bool) -> usize {
+    if android {
+        ANDROID_READERS
+    } else {
+        parallelism.clamp(2, 8)
     }
 }
 
@@ -128,8 +155,19 @@ pub fn resolve_tuning(
     cache: Option<&str>,
     limit: Option<u64>,
 ) -> Result<SqliteTuning, String> {
+    resolve_tuning_for(mmap, cache, limit, is_android())
+}
+
+/// [`resolve_tuning`] with the platform a parameter (the Android default is
+/// witnessed on every host, and a knob is witnessed to win on it).
+pub fn resolve_tuning_for(
+    mmap: Option<&str>,
+    cache: Option<&str>,
+    limit: Option<u64>,
+    android: bool,
+) -> Result<SqliteTuning, String> {
     let mmap_bytes = match mmap {
-        None => default_mmap_bytes(limit),
+        None => mmap_bytes_for(limit, android),
         Some(v) => v.trim().parse::<u64>().map_err(|_| {
             format!("{MMAP_BYTES_ENV}={v:?} is not a byte count (a u64; 0 turns mmap off)")
         })?,
@@ -166,18 +204,24 @@ pub fn apply_tuning(conn: &Connection, t: &SqliteTuning) -> Result<(), rusqlite:
     ))
 }
 
-/// FSD §3.2 — `available_parallelism().clamp(2, 8)`, or [`READERS_ENV`].
+/// FSD §3.2 — `available_parallelism().clamp(2, 8)`, or [`READERS_ENV`];
+/// v63.0.0: [`ANDROID_READERS`] under `target_os = "android"`.
 pub fn default_reader_count() -> usize {
-    if let Some(n) = std::env::var(READERS_ENV)
-        .ok()
-        .and_then(|s| s.trim().parse::<usize>().ok())
-    {
-        return n;
-    }
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(2)
-        .clamp(2, 8)
+    readers_from(
+        std::env::var(READERS_ENV).ok().as_deref(),
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2),
+        is_android(),
+    )
+}
+
+/// [`default_reader_count`] with the environment value, the parallelism and
+/// the platform as parameters: a [`READERS_ENV`] that parses wins over every
+/// default, Android's included.
+pub fn readers_from(env: Option<&str>, parallelism: usize, android: bool) -> usize {
+    env.and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or_else(|| readers_for(parallelism, android))
 }
 
 /// `N` read-only connections to one SQLite file, handed out one at a time.
@@ -443,6 +487,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("edition2_rows_open_of_key", ConnClass::Read),
     ("edition2_rows_addressed_to", ConnClass::Read),
     ("edition2_rows_of_family", ConnClass::Read),
+    ("edition2_subs_of_family", ConnClass::Read),
     ("edition2_rows_at_address", ConnClass::Read),
     // v62.5.0 (V307) and v62.5.1 (V308) — the generation token and its log;
     // classified by v62.7.0 (the gate was red since).
@@ -628,7 +673,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("cross_agent_divergence", ConnClass::Read),
     ("delete_blob_guarded", ConnClass::Write),
     ("enqueue_outbound", ConnClass::Write),
-    ("enter_mesh", ConnClass::Write),
     ("evict_fountain_content_hard_delete", ConnClass::Write),
     ("evict_fountain_content_to_tier", ConnClass::Write),
     ("evict_known_wire_hashes_before", ConnClass::Write),
@@ -637,8 +681,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("factor_rollup_present", ConnClass::Read),
     ("fetch_trace_events_page", ConnClass::Read),
     ("fountain_manifest_row", ConnClass::Read),
-    ("get_accord_decision", ConnClass::Read),
-    ("get_accord_proposal", ConnClass::Read),
     ("get_active_halt", ConnClass::Read),
     ("get_aggregation", ConnClass::Read),
     ("get_at_rest_grant", ConnClass::Read),
@@ -670,9 +712,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("known_wire_hash_contains", ConnClass::Read),
     ("last_witness_epoch_for_peer", ConnClass::Read),
     ("latest_stream_sth", ConnClass::Read),
-    ("list_accord_participations", ConnClass::Read),
-    ("list_accord_proposals_by_anchor", ConnClass::Read),
-    ("list_accord_proposals_by_payload", ConnClass::Read),
     ("list_aggregations_at_level", ConnClass::Read),
     ("list_all_transport_destinations_unfolded", ConnClass::Read),
     ("list_announced_peers", ConnClass::Read),
@@ -698,7 +737,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_targeted_by_dimension_prefix", ConnClass::Read),
     ("list_attestations_for_migration", ConnClass::Read),
     ("list_attestations_since", ConnClass::Read),
-    ("list_canonical_servers", ConnClass::Read),
     ("list_canonical_withdrawals", ConnClass::Read),
     ("list_communities_for_member", ConnClass::Read),
     ("list_community_membership_revocations_for", ConnClass::Read),
@@ -748,7 +786,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_outbound", ConnClass::Read),
     ("list_revocations", ConnClass::Read),
     ("list_scope_blob_symbols", ConnClass::Write),
-    ("list_signed_accord_quorum_evidence_since", ConnClass::Read),
     ("list_signed_communities_since", ConnClass::Read),
     (
         "list_signed_community_membership_revocations_since",
@@ -781,7 +818,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_trusted_keys", ConnClass::Read),
     ("list_wholeness_witnesses_for_peer", ConnClass::Read),
     ("list_widening_candidates", ConnClass::Read),
-    ("list_wire_hashes_since", ConnClass::Read),
     ("list_witness_peer_ids", ConnClass::Read),
     ("load_content_kem_private_halves", ConnClass::Read),
     ("load_or_init_content_kem_identity", ConnClass::Write),
@@ -941,7 +977,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("put_scope_blob", ConnClass::Write),
     ("read", ConnClass::Door),
     ("read_classifications", ConnClass::Read),
-    ("read_features", ConnClass::Read),
     ("read_measured", ConnClass::Read),
     ("read_pool_handle", ConnClass::Door),
     ("rebuild_signed_wire_index", ConnClass::Write),
@@ -1003,7 +1038,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("list_open_cosign_receipts", ConnClass::Read),
     ("settle_cosign_receipt", ConnClass::Write),
     ("list_cosign_signatures", ConnClass::Read),
-    ("drop_cosign_rows", ConnClass::Write),
     ("note_cosign_alias", ConnClass::Write),
     ("cosign_alias", ConnClass::Read),
     ("list_cosign_aliases", ConnClass::Read),
@@ -1104,7 +1138,6 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // (`store::sqlite_erasure_floor`).
     ("write_erasing", ConnClass::Write),
     ("write_classifications", ConnClass::Write),
-    ("write_features", ConnClass::Write),
 ];
 
 #[cfg(test)]
@@ -2362,6 +2395,22 @@ mod witnesses {
         }
     }
 
+    /// v63.0.0 — the Android defaults (64 MiB mmap, 4 readers), witnessed
+    /// on every host through the platform parameter.
+    #[test]
+    fn android_defaults_are_small_and_the_rest_unchanged() {
+        assert_eq!(super::mmap_bytes_for(None, true), 64 << 20);
+        assert_eq!(super::mmap_bytes_for(None, false), 1 << 30);
+        // a tighter limit still wins on Android
+        assert_eq!(super::mmap_bytes_for(Some(100 << 20), true), 25 << 20);
+        assert_eq!(super::readers_for(8, true), 4);
+        assert_eq!(super::readers_for(8, false), 8);
+        assert_eq!(super::readers_for(1, false), 2);
+        // an explicit env value still beats the platform default
+        let t = super::resolve_tuning(Some("0"), None, None).unwrap();
+        assert_eq!(t.mmap_bytes, 0);
+    }
+
     /// FSD §3.2 — the default is `available_parallelism().clamp(2, 8)` unless
     /// the environment overrides it. Asserted only when it is not overridden,
     /// and the override arm is asserted through `open` on a file.
@@ -2385,8 +2434,8 @@ mod witnesses {
 #[cfg(test)]
 mod tuning_1246_tests {
     use super::{
-        apply_tuning, default_mmap_bytes, resolve_tuning, tuning_from_env, SqliteTuning,
-        DEFAULT_CACHE_KIB, DEFAULT_MMAP_BYTES,
+        apply_tuning, mmap_bytes_for, resolve_tuning, resolve_tuning_for, tuning_from_env,
+        SqliteTuning, DEFAULT_CACHE_KIB, DEFAULT_MMAP_BYTES,
     };
     use crate::store::sqlite::SqliteBackend;
 
@@ -2396,7 +2445,9 @@ mod tuning_1246_tests {
     /// a malformed knob is refused, never read as the default.
     #[test]
     fn i1720_tuning_rules() {
-        let d = resolve_tuning(None, None, None).unwrap();
+        // The defaults are the non-Android ones (Android's are witnessed in
+        // `android_defaults_are_small_and_the_rest_unchanged`).
+        let d = resolve_tuning_for(None, None, None, false).unwrap();
         assert_eq!(
             d,
             SqliteTuning {
@@ -2407,15 +2458,15 @@ mod tuning_1246_tests {
         assert_eq!(DEFAULT_MMAP_BYTES, GIB);
         assert_eq!(DEFAULT_CACHE_KIB, 32 * 1024);
         // canonical-1's 2 GiB container: a quarter of it.
-        assert_eq!(default_mmap_bytes(Some(2 * GIB)), GIB / 2);
+        assert_eq!(mmap_bytes_for(Some(2 * GIB), false), GIB / 2);
         assert_eq!(
-            resolve_tuning(None, None, Some(2 * GIB))
+            resolve_tuning_for(None, None, Some(2 * GIB), false)
                 .unwrap()
                 .mmap_bytes,
             GIB / 2
         );
         // A large limit does not raise the ceiling.
-        assert_eq!(default_mmap_bytes(Some(64 * GIB)), GIB);
+        assert_eq!(mmap_bytes_for(Some(64 * GIB), false), GIB);
         // The knobs win over the default and over the limit.
         let t = resolve_tuning(Some("0"), Some("65536"), Some(2 * GIB)).unwrap();
         assert_eq!(t.mmap_bytes, 0, "0 turns mmap off");

@@ -26,13 +26,11 @@ Each ported gate keeps its original Rust witness beside the AST rule, and `src/a
 | rule | original gate | counts | expected |
 |---|---|---|---|
 | `i110-check-consent-scope-tokens` | `consent_scope_invariants.rs::i110_one_matcher_every_door` (≥ 2/2/2/1) | calls of `check_consent_scope_tokens` in sqlite, postgres, admission | 2/2/2/1 exactly |
-| `i119-check-media-source` | `media_source_invariants.rs::i119_every_door_and_the_vocabulary` (≥ 2/2/2/1) | calls of `check_media_source`, same four files | 2/2/2/1 exactly |
 | `i448-prev-head-check` | `lineage_head_invariants.rs::i448_every_backend_runs_the_prev_check_on_both_arms` (== 2 per backend) | calls of `held_head_verdict` (the shared verdict that runs `check_prev_head_names_held`) inside `fn store_planned_supersede`, both backends (v61 #934 S4b) | 2/2 |
-| `scores-read-log` | `scores_read_audit.rs::every_scores_read_site_logs` (1 per site, 4 sites) | calls of `log_scores_read` inside `fn list_scores` / `fn resolve_scores`, both backends | 2/2 |
 | `i26-cached-content-master` | `blob_surface_gates.rs::i26_backends_resolve_the_content_master_through_the_cache` (cached ≥ 1) | calls of `resolve_persisted_content_master_cached`, sqlite + postgres | 1/1 |
 | `i26-uncached-content-master` | the same test (uncached == 0) | calls of `resolve_persisted_content_master`, sqlite + postgres | 0/0 |
 
-The AST rules count exactly where several Rust gates assert a minimum (`>=`), so they are the stricter of the two. The Rust gates' other legs stay in Rust: I448's field checks, `scores-read-log`'s per-site variant name and its log-before-gate order, and I110's vocabulary-literal checks.
+The AST rules count exactly where several Rust gates assert a minimum (`>=`), so they are the stricter of the two. The Rust gates' other legs stay in Rust: I448's field checks and I110's vocabulary-literal checks.
 
 Mutation results (12 + 3): for each rule, a commented-out copy of the call (line and block comment) placed in the counted scope left both counts unchanged and green. Deleting the call (renaming it on disk) made both `ast_gates.sh` and the parity test red. For I26, turning the cached call into the uncached one made both rules red. Three more mutants were also red: an expected entry removed, a glob in a rule's `files:`, and `CARGO_MANIFEST_DIR` pointed at another checkout (refused, exit 2).
 
@@ -69,18 +67,17 @@ The gates below still cut test code out of a file by text before they scan. Each
 
 Comment-only strippers (`observe/tests.rs::strip_comments`, `durability_invariants.rs::strip_comments`, `store/parity.rs::strip_file`, the line-prefix `//` skips in the I-number invariants) cut no test code; their gates are in the inventory below.
 
-## The earlier-form door gate (v62.0.0)
+## The earlier-form door gate (v62.0.0; shrunk at v63.0.0)
 
-`scripts/earlier_form_doors.py` holds slice F's property: **no write door admits an object of the earlier form** (CC 2.6.1.12). It is Python and needs no cargo; certify runs it as the fast gate `earlierform`, and ci.yml runs it in `lint`.
+`scripts/earlier_form_doors.py` holds slice F's property: **no write door takes a Signed*/JSON object unverified** (CC 2.6.1.12; the v62 switch, the refusal verdicts, the CP2 un-ignore, release-check and the capsule surface went with the doors at v63.0.0). It is Python and needs no cargo; certify runs it as the fast gate `earlierform`, and ci.yml runs it in `lint`.
 
 | piece | what it does |
 |---|---|
 | the inventory | Found, not listed. Every `FederationDirectory` method whose parameters name an object type (`Signed*`, the cosign, accord-evidence, genesis-bundle, wholeness and accord-payload types, a roster spec, `serde_json::Value`, or a `*json*` parameter). Every PyO3 fn that calls such a trait door, names a `Signed*` type, calls an earlier-form verifier, or is a write verb taking a `*json*` parameter. Every `DirectoryOp` variant whose fields name an object type. Every non-GET HTTP route. |
-| `scripts/earlier_form_doors.tsv` | One row per door: `refuses` with the call chain to `refuse_earlier_form(_row)`, `edition2` with the chain to the statement entry, `retired` (refuses everything with `EnvelopeKindRetired` and reads nothing), or `exempt` with the reason written out. A door with no row, and a row with no door, are both red. |
+| `scripts/earlier_form_doors.tsv` | One row per door: `edition2` with the chain to the statement entry, `composite` with the chain to the plane's composite verifier, `node_local`, `sealed`, or `exempt` with the reason written out (a retired stub kept for a named caller says which). A door with no row, and a row with no door, are both red. |
 | the chain check | Each hop must be called from the previous body. The hops below the dispatch layers (`src/engine.rs`, `src/ffi/`) must be called at the body's top level, not inside a branch, a closure or a short-circuit. The refusal itself must always be at the top level. A trait door is checked on sqlite and postgres alike: the override's body, or the default where a backend does not override. |
 | test code | Comments and literals are blanked first. An item under a test-only cfg is removed, and so is a whole file whose `mod` is declared under one. The cfg is *evaluated*: P is test-only when it cannot hold with `test` false, so `all(feature = .., test)` and `any(test)` are test code and `any(test, feature = ..)` is production. A cfg naming `test` that does not parse is red. |
-| the CP2 ignores | `#[ignore = "v62-CP2: needs EARLIER_FORM_DOORS_SHUT"]` parks a test that needs the doors shut. The switch is read from `edition2/door.rs` (production code). While it is `false` the marker is allowed. Once it is `true`, any marker left in `src/` or `tests/` is red. A marker spelled other than exactly (`v62-CP2…`) is red at any time. A marker in a comment is not an attribute. `earlier_form_doors.py unignore` deletes the markers, and refuses while the switch is off. |
-| `--self-test` | Fixture trees. Each negative names the red it must produce: a door with no row; the refusal removed, commented out, in a string, under an `if`, behind `&&`, or only in test code under four spellings; one backend skipping the hop; a stale row; an exemption without a reason; a host door through an exempt trait door; a retired arm that reads its object again. |
+| `--self-test` | Fixture trees. Each negative names the red it must produce: a door with no row; the rule removed, commented out, in a string, under an `if`, behind `&&`, or only in test code under four spellings; one backend skipping the hop; a stale row; an exemption without a reason; a host door through an exempt trait door. |
 
 ## The standing ratchet (v62.0.0, SD-fix2)
 
@@ -117,7 +114,6 @@ Classes:
 | federation/capacity_consent_invariants.rs | i548e_one_fold_every_door | I548e | admission, engine, pyo3 | gate/Engine/PyO3 bodies call `capacity_consent_stance(` | AST-STRUCT |
 | federation/chunk_dag_cascade.rs | the_whole_read_door_passes_the_cap_constant | I35 | chunk_dag_cascade.rs | body names `DAG_WHOLE_READ_CAP_BYTES` | AST-STRUCT |
 | federation/claim_signing_invariants.rs | i89b_both_announcing_doors_route_to_the_shared_predicate | I89b–d | engine, pyo3 | doors call `check_announcing_signer(`; preflight follows | AST-STRUCT |
-| federation/consent_by_humans_invariants.rs | i94b_i98_one_helper_one_rule_every_door | I94b, I98 | admission, consent_by_humans, pyo3, engine | 3 fns call `user_identity_anchors_of(`; one `combine_principal_stances` | AST-COUNT + AST-STRUCT |
 | federation/consent_scope_invariants.rs | **i110_one_matcher_every_door** | I110 | consent_scope, consent, types, admission, backends | one `covers`; kind literals once; `check_consent_scope_tokens(` per door | AST-COUNT — **calls leg ported**; literal legs TEXTUAL |
 | federation/durability_invariants.rs | i419_the_bytes_plane_has_no_publish_own_cell | I419 | namespace/mod.rs | FountainContent arm never yields `Projection::SelfOwn` | AST-STRUCT |
 | federation/epoch_minter_invariants.rs | i130_one_derivation_for_every_minter_writer | I130 | 7 files | `epoch_minter::resolve(` etc. present/absent | AST-COUNT + AST-STRUCT |
@@ -137,7 +133,6 @@ Classes:
 | federation/key_rebind_invariants.rs | i103_one_rule_every_door | I103 | register, backends, pyo3, engine | one `ReplicatedKeyPlan::Rebind` arm; mirrors delegate | AST-COUNT + AST-STRUCT |
 | federation/lineage_head_invariants.rs | **i448_every_backend_runs_the_prev_check_on_both_arms** | I448 | backends | 2 `held_head_verdict(` in `store_planned_supersede`; the verdict runs `check_prev_head_names_held(` on both head kinds | AST-COUNT — **ported** |
 | federation/load_bearing.rs | nothing_yields_anti_entropy_satisfied_today | #564 | all src | nothing constructs `AntiEntropy::Satisfied` | AST-COUNT (== 0) |
-| federation/media_source_invariants.rs | **i119_every_door_and_the_vocabulary** | I119 | backends, admission, envelope | `check_media_source(` per door | AST-COUNT — **ported** |
 | federation/mesh_config.rs | the_doc_counts_match_the_registry | #602 | mesh_config.rs | prose key count == `ALL.len()` | TEXTUAL |
 | federation/namespace/supersets.rs | evidence_cc_impl_pointers_resolve | #519 | cc_impl.tsv + cited files | each path#symbol defined | AST-STRUCT (def lookup) |
 | 〃 | evidence_cc_impl_rows_pin_the_current_crate_version | #577 | cc_impl.tsv | 172 rows pin the version | TEXTUAL |
@@ -149,8 +144,6 @@ Classes:
 | federation/replication/admission.rs | every_quota_constant_is_derived | #583 | replication/admission.rs | each quota const documents its bound | TEXTUAL (doc) |
 | federation/replication/mod.rs | the_retired_depth_knob_stays_retired | #748 | all src | no `recursion_depth` | AST-COUNT (== 0) |
 | federation/roster_head_invariants.rs | i458_every_door_runs_its_consequence | I458 | 4 files | coverage check before `supersede_group_row(` | AST-STRUCT |
-| federation/row_type_invariants.rs | i378_the_gate_is_wired_at_every_door | I378 | backends, admission, emit, row_type | `admit_row_type` right after binding | AST-STRUCT (+ TEXTUAL) |
-| federation/scores_read_audit.rs | **every_scores_read_site_logs** | — | backends | one `log_scores_read(` per site, before the gate | AST-COUNT — **count ported**; order leg AST-STRUCT |
 | 〃 | the_redaction_token_is_reserved_and_unwired | CC 3.4.5 | all src | no other file names the token | AST-COUNT (== 0) |
 | federation/self_collective_invariants.rs | i140_the_doors_reach_python_and_no_claim_was_added | I140 | pyo3, types | 4 `fn …_json(` defined | AST-COUNT + TEXTUAL |
 | federation/types.rs | every_closed_vocabulary_const_is_in_its_all_686 | #686 | types.rs | consts == their `ALL` arrays | AST-STRUCT |
@@ -172,7 +165,7 @@ Classes:
 | store/sqlite_conn_model.rs | 4 conn-class tests; no_production_line_in_sqlite_rs_locks_a_connection_directly | I4 | sqlite.rs | connection discipline per fn | AST-STRUCT; last one AST-COUNT |
 | verify/canonical.rs | i295_one_serde_jcs_in_the_lock | I295 | Cargo.lock | one serde_jcs | TEXTUAL |
 | observe/tests.rs | i552_… | I552 | telemetry/catalog.json | JSON vs catalogue | not a gate (data) |
-| genesis/bundle.rs, genesis/mod.rs (3), mesh_config.rs, row_type_invariants.rs (I379), scores_read_audit.rs (#724), supersets.rs (SUPERSETS_JSON), tests/trace_crypto_cardinality_migration.rs (2) | — | — | JSON fixtures / migrations | read as data | not a gate |
+| genesis/bundle.rs, genesis/mod.rs (3), mesh_config.rs, row_type_invariants.rs (I379), supersets.rs (SUPERSETS_JSON, #724), tests/trace_crypto_cardinality_migration.rs (2) | — | — | JSON fixtures / migrations | read as data | not a gate |
 
 ## Remaining work
 

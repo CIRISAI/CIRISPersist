@@ -120,10 +120,6 @@ pub struct SqliteBackend {
     /// admission hook a no-op (existing `put_attestation` callers
     /// don't break). Override via [`SqliteBackend::set_schema_resolver`].
     schema_resolver: std::sync::RwLock<std::sync::Arc<dyn crate::federation::SchemaResolver>>,
-    /// v2.5.0 (CIRISPersist#102 Ask 8) — hardware-attestation policy
-    /// for accord-holder `put_public_key` admission.
-    hardware_attestation_policy:
-        std::sync::RwLock<std::sync::Arc<crate::federation::HardwareAttestationPolicy>>,
     /// v30.2.0 (CIRISPersist#607) — this node's own federation key id, set by
     /// the host via `set_node_key_id`. `None` until told, and gates that need
     /// it MUST fail secure rather than invent one.
@@ -357,7 +353,7 @@ impl SqliteBackend {
     /// unlock, and vice versa — a permanent hang. Only code inside persist's
     /// own binary may hold this handle; a cross-binary consumer reaches the
     /// store through the ops capsules
-    /// ([`crate::ffi::directory_capsule::build_ops_directory_proxy`]).
+    /// (`crate::ffi::directory_capsule::build_ops_directory_proxy`).
     pub fn conn_handle(&self) -> std::sync::Arc<parking_lot::Mutex<Connection>> {
         self.conn.clone()
     }
@@ -594,7 +590,7 @@ impl SqliteBackend {
     /// unlock, and vice versa — a permanent hang. Only code inside persist's
     /// own binary may hold this handle; a cross-binary consumer reaches the
     /// store through the ops capsules
-    /// ([`crate::ffi::directory_capsule::build_ops_directory_proxy`]).
+    /// (`crate::ffi::directory_capsule::build_ops_directory_proxy`).
     pub fn from_conn_handle(conn: std::sync::Arc<parking_lot::Mutex<Connection>>) -> Self {
         Self::from_handles(conn, crate::store::sqlite_conn_model::ReadPool::empty())
     }
@@ -615,9 +611,6 @@ impl SqliteBackend {
             ),
             schema_resolver: std::sync::RwLock::new(std::sync::Arc::new(
                 crate::federation::NoOpSchemaResolver,
-            )),
-            hardware_attestation_policy: std::sync::RwLock::new(std::sync::Arc::new(
-                crate::federation::HardwareAttestationPolicy::default(),
             )),
             node_key_id: std::sync::RwLock::new(None),
             withdraws_delegation_depth: std::sync::atomic::AtomicUsize::new(
@@ -718,18 +711,6 @@ impl SqliteBackend {
             .clone()
     }
 
-    /// v2.5.0 (CIRISPersist#102 Ask 8) — install a custom
-    /// hardware-attestation policy.
-    pub fn set_hardware_attestation_policy(
-        &self,
-        policy: std::sync::Arc<crate::federation::HardwareAttestationPolicy>,
-    ) {
-        *self
-            .hardware_attestation_policy
-            .write()
-            .unwrap_or_else(|p| p.into_inner()) = policy;
-    }
-
     /// v50.0.0 (CIRISPersist#928, review H2) — the host's explicit opt-in to
     /// a deeper `withdraws` proxy walk (CC 4.1.1 "configurable"), clamped at
     /// the 16 ceiling. The depth is recorded with every `withdraws` admitted
@@ -777,16 +758,6 @@ impl SqliteBackend {
     pub fn minter_sentinel_resolved(&self) -> bool {
         self.minter_sentinel_resolved
             .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Snapshot the currently-installed hardware-attestation policy.
-    pub fn hardware_attestation_policy(
-        &self,
-    ) -> std::sync::Arc<crate::federation::HardwareAttestationPolicy> {
-        self.hardware_attestation_policy
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
     }
 
     /// v2.3 (CIRISPersist#103) — override the default inline-byte cap
@@ -2267,52 +2238,6 @@ impl SqliteBackend {
         })
     }
 
-    /// v1.5.8 (CIRISPersist#57) — SQLite parity for `read_features`.
-    /// Read typed [`Features`] for a `(trace_id, thought_id)` pair from
-    /// `trace_events.extracted_features` (V023 column).
-    ///
-    /// Returns `Ok(None)` when:
-    /// - The trace/thought pair has no rows, OR
-    /// - The pipeline hasn't yet run on those rows
-    ///   (`extracted_features IS NULL` — pre-V023 or pipeline-skipped
-    ///   ingest paths).
-    ///
-    /// Wire format mirrors PG V009 / SQLite V023: the TEXT column
-    /// stores the serde-encoded `Features` shape. Additive wire-shape
-    /// changes only within v1.5.x.
-    #[cfg(feature = "extract")]
-    pub async fn read_features(
-        &self,
-        trace_id: &str,
-        thought_id: &str,
-    ) -> Result<Option<crate::pipeline::extract::Features>, Error> {
-        let trace_id = trace_id.to_owned();
-        let thought_id = thought_id.to_owned();
-        let row_opt = self
-            .read(move |conn| -> Result<Option<String>, rusqlite::Error> {
-                conn.query_row(
-                    "SELECT extracted_features \
-                     FROM trace_events \
-                     WHERE trace_id = ?1 AND thought_id = ?2 \
-                       AND extracted_features IS NOT NULL \
-                     LIMIT 1",
-                    rusqlite::params![trace_id, thought_id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-            })
-            .await
-            .map_err(|e| Error::Backend(format!("read_features: {e}")))?;
-        match row_opt {
-            None => Ok(None),
-            Some(text) => {
-                let features: crate::pipeline::extract::Features = serde_json::from_str(&text)
-                    .map_err(|e| Error::Backend(format!("extracted_features TEXT decode: {e}")))?;
-                Ok(Some(features))
-            }
-        }
-    }
-
     /// v1.5.8 (CIRISPersist#57) — SQLite parity for
     /// `read_classifications`. Read per-component classification matches
     /// for a `(trace_id, thought_id)` pair from
@@ -2356,40 +2281,6 @@ impl SqliteBackend {
                 Ok(parsed)
             }
         }
-    }
-
-    /// v1.5.8 (CIRISPersist#57) — write the V023 `extracted_features`
-    /// column for a `(trace_id, thought_id)` pair. Public write path
-    /// for the agent's AdaptiveFilter output → persist round-trip.
-    ///
-    /// Caller contract: "set this if the row exists." If no
-    /// `trace_events` row matches `(trace_id, thought_id)`, the UPDATE
-    /// affects 0 rows and we return `Ok(())` (matches the canonical
-    /// pipeline classify-stage UPDATE semantics on PG — the row must
-    /// already be in the table; this method does not insert).
-    #[cfg(feature = "extract")]
-    pub async fn write_features(
-        &self,
-        trace_id: &str,
-        thought_id: &str,
-        features: &crate::pipeline::extract::Features,
-    ) -> Result<(), Error> {
-        let features_json = serde_json::to_string(features)
-            .map_err(|e| Error::Backend(format!("write_features encode: {e}")))?;
-        let trace_id = trace_id.to_owned();
-        let thought_id = thought_id.to_owned();
-        self.write(move |conn| -> Result<(), rusqlite::Error> {
-            conn.execute(
-                "UPDATE trace_events \
-                 SET extracted_features = ?1 \
-                 WHERE trace_id = ?2 AND thought_id = ?3",
-                rusqlite::params![features_json, trace_id, thought_id],
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(|e| Error::Backend(format!("write_features: {e}")))?;
-        Ok(())
     }
 
     /// v1.5.8 (CIRISPersist#57) — write the V023 `classifications`
@@ -2712,38 +2603,6 @@ impl SqliteBackend {
         .map(|_| ())
         .map_err(|e| crate::federation::Error::Backend(e.to_string()))
     }
-
-    /// v13.0.0 (CIRISPersist#372) — enumerate the **canonical / founding
-    /// bootstrap servers**, stable-sorted by `key_id`.
-    ///
-    /// v62.0.0 (CC rc20 4.2.1 / 3.4.7.1, CIRISPersist#1274) — a server is
-    /// canonical by the accord's conferral, never by `identity_type`: the SQL
-    /// reads the node-bearing candidates (the earlier-form `canonical,node` and
-    /// the forward-form {`node`} alike), and each is kept only when its stored
-    /// record holds the conferral
-    /// ([`holds_canonical_conferral`](crate::federation::admission::holds_canonical_conferral):
-    /// it presents one and its stored co-scrub verifies). A `canonical` label
-    /// alone is inert. Inherent on the backend (dispatched by
-    /// `Engine::list_canonical_servers`); the same rule on both backends.
-    pub async fn list_canonical_servers(
-        &self,
-    ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
-        let ids: Vec<String> = self
-            .read(move |conn| -> Result<Vec<String>, rusqlite::Error> {
-                let mut stmt = conn.prepare(
-                    "SELECT key_id FROM federation_keys \
-                     WHERE identity_type LIKE '%canonical%' OR identity_type LIKE '%node%' \
-                     ORDER BY key_id",
-                )?;
-                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-                rows.collect()
-            })
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_canonical_servers: {e}"))
-            })?;
-        crate::federation::admission::canonical_servers_among(self, ids).await
-    }
 }
 
 #[async_trait::async_trait]
@@ -2866,6 +2725,24 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         let family = family.to_owned();
         self.read(move |conn| {
             crate::federation::edition2::store::rows_of_family_sqlite(conn, &family)
+        })
+        .await
+    }
+
+    async fn edition2_subs_of_family(
+        &self,
+        family: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, crate::federation::Error> {
+        let (family, after) = (family.to_owned(), after.map(str::to_owned));
+        self.read(move |conn| {
+            crate::federation::edition2::store::subs_of_family_sqlite(
+                conn,
+                &family,
+                after.as_deref(),
+                limit,
+            )
         })
         .await
     }
@@ -3987,17 +3864,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     ) -> Option<&dyn crate::federation::steward_purge::BytesEvictor> {
         Some(self)
     }
-    // v23.1.0 (CIRISPersist#554) — surface THIS backend's configured policy on
-    // the trait so `genesis::verify_bundle_quorum` gates holder evidence with
-    // the same predicate `put_public_key` uses. Delegates to the inherent
-    // method (the single source of truth); a tightened deployment tightens
-    // both validators at once.
-    fn hardware_attestation_policy(
-        &self,
-    ) -> std::sync::Arc<crate::federation::HardwareAttestationPolicy> {
-        SqliteBackend::hardware_attestation_policy(self)
-    }
-
     // v13.0.1 (CIRISPersist#375) — expose the #371 upgrade-aware apply on
     // the trait so `Arc<dyn FederationDirectory>` holders (CIRISEdge's
     // anti-entropy bridge) reach the real path, not `put_public_key`'s
@@ -4270,26 +4136,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         // v60.0.0 (CIRISPersist#934 step 4) — the one shared read.
         let owner = crate::federation::key_grant::held_owner(self, axis).await?;
         Ok(owner)
-    }
-
-    async fn attestation_upsert_local(
-        &self,
-        _input: crate::federation::types::LocalAttestationInput,
-    ) -> Result<String, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "attestation_upsert_local",
-        })
-    }
-
-    async fn attestation_insert_local(
-        &self,
-        _input: crate::federation::types::LocalAttestationInput,
-    ) -> Result<String, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "attestation_insert_local",
-        })
     }
 
     /// v56.0.0 (CIRISPersist#1001) — the shared plan's one statement
@@ -5127,16 +4973,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
 
     // ── CEG 0.7 identity_occurrence + family (v3.12.0, #153) ───────
 
-    async fn put_identity_occurrence(
-        &self,
-        _occurrence: crate::federation::SignedIdentityOccurrence,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_identity_occurrence",
-        })
-    }
-
     // v62.0.0 (WD-fix9) — the retired trusted-local write survives as a
     // TEST seam only; `put_identity_occurrence_local` refuses (trait default).
     #[cfg(test)]
@@ -5368,26 +5204,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         })
     }
 
-    async fn put_family(
-        &self,
-        _family: crate::federation::SignedFamily,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family",
-        })
-    }
-
-    async fn put_family_local(
-        &self,
-        _row: crate::federation::types::Family,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family_local",
-        })
-    }
-
     // #249 Cut G2 — supersede + versioning (CIRISServer #249 §3/§8).
 
     // v62.0.0 (wave T1; CC 2.7.8) — a merge's tips leave the tip store.
@@ -5448,17 +5264,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         )
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("list_families_for_member: {e}")))
-    }
-
-    async fn put_community(
-        &self,
-        _community: crate::federation::SignedCommunity,
-    ) -> Result<(), crate::federation::Error> {
-        // v62.0.4 — retired like its siblings: it answered Ok and stored
-        // nothing. A community arrives as an edition-2 statement.
-        Err(crate::federation::Error::Unsupported {
-            method: "put_community",
-        })
     }
 
     async fn list_lineage_head_cosigns_for(
@@ -5564,136 +5369,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .map_err(|e| crate::federation::Error::Backend(format!("list_communities_for_member: {e}")))
     }
 
-    async fn get_accord_proposal(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<crate::federation::accord_quorum::StoredProposal>, crate::federation::Error>
-    {
-        let key = proposal_digest.to_owned();
-        self.read(
-            move |conn| -> Result<
-                Option<crate::federation::accord_quorum::StoredProposal>,
-                rusqlite::Error,
-            > {
-                conn.query_row(
-                    "SELECT proposal_json, authority_signature, persist_row_hash, created_at \
-                 FROM accord_proposal WHERE proposal_digest = ?1",
-                    [&key],
-                    sqlite_row_to_stored_proposal,
-                )
-                .optional()
-            },
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("get_accord_proposal: {e}")))
-    }
-
-    async fn list_accord_proposals_by_anchor(
-        &self,
-        action: &str,
-        prior_family_digest: &str,
-    ) -> Result<Vec<crate::federation::accord_quorum::StoredProposal>, crate::federation::Error>
-    {
-        let action = action.to_owned();
-        let anchor = prior_family_digest.to_owned();
-        self.read(
-            move |conn| -> Result<
-                Vec<crate::federation::accord_quorum::StoredProposal>,
-                rusqlite::Error,
-            > {
-                let mut stmt = conn.prepare(
-                    "SELECT proposal_json, authority_signature, persist_row_hash, created_at \
-                 FROM accord_proposal WHERE action = ?1 AND prior_family_digest = ?2 \
-                 ORDER BY created_at ASC, proposal_digest ASC",
-                )?;
-                let rows = stmt.query_map(
-                    rusqlite::params![action, anchor],
-                    sqlite_row_to_stored_proposal,
-                )?;
-                rows.collect()
-            },
-        )
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("list_accord_proposals_by_anchor: {e}"))
-        })
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — the payload-digest lookup the withdrawal
-    /// projection resolves with, so a role-claiming key offer costs one query
-    /// instead of a scan of the whole ceremony log.
-    async fn list_accord_proposals_by_payload(
-        &self,
-        payload_sha256: &str,
-    ) -> Result<Vec<crate::federation::accord_quorum::AccordProposal>, crate::federation::Error>
-    {
-        let key = payload_sha256.to_owned();
-        self.read(move |conn| -> Result<Vec<_>, rusqlite::Error> {
-            // Answered from the V124 `accord_proposal(payload_sha256)` index.
-            let mut stmt = conn.prepare(
-                "SELECT proposal_json, authority_signature, persist_row_hash, created_at \
-                 FROM accord_proposal WHERE payload_sha256 = ?1 \
-                 ORDER BY created_at ASC, proposal_digest ASC",
-            )?;
-            let rows = stmt.query_map([&key], |row| {
-                Ok(sqlite_row_to_stored_proposal(row)?.proposal)
-            })?;
-            rows.collect()
-        })
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("list_accord_proposals_by_payload: {e}"))
-        })
-    }
-
-    async fn list_accord_participations(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Vec<crate::federation::accord_quorum::StoredParticipation>, crate::federation::Error>
-    {
-        let key = proposal_digest.to_owned();
-        self.read(
-            move |conn| -> Result<
-                Vec<crate::federation::accord_quorum::StoredParticipation>,
-                rusqlite::Error,
-            > {
-                let mut stmt = conn.prepare(
-                "SELECT participation_json, pinned_pubkey, server_arrival_at, persist_row_hash \
-                 FROM accord_participation WHERE proposal_digest = ?1 \
-                 ORDER BY server_arrival_at ASC, pinned_pubkey ASC",
-            )?;
-                let rows = stmt.query_map([&key], sqlite_row_to_stored_participation)?;
-                rows.collect()
-            },
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("list_accord_participations: {e}")))
-    }
-
-    async fn get_accord_decision(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<crate::federation::accord_quorum::StoredDecision>, crate::federation::Error>
-    {
-        let key = proposal_digest.to_owned();
-        self.read(
-            move |conn| -> Result<
-                Option<crate::federation::accord_quorum::StoredDecision>,
-                rusqlite::Error,
-            > {
-                conn.query_row(
-                    "SELECT decision_json, persist_row_hash, decided_at \
-                 FROM accord_decision WHERE proposal_digest = ?1",
-                    [&key],
-                    sqlite_row_to_stored_decision,
-                )
-                .optional()
-            },
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("get_accord_decision: {e}")))
-    }
-
     async fn set_active_halt(
         &self,
         family_key_id: &str,
@@ -5730,14 +5405,10 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     async fn get_active_halt(
         &self,
         family_key_id: &str,
-    ) -> Result<Option<crate::federation::accord_quorum::ActiveHalt>, crate::federation::Error>
-    {
+    ) -> Result<Option<crate::federation::types::ActiveHalt>, crate::federation::Error> {
         let fam = family_key_id.to_owned();
         self.read(
-            move |conn| -> Result<
-                Option<crate::federation::accord_quorum::ActiveHalt>,
-                rusqlite::Error,
-            > {
+            move |conn| -> Result<Option<crate::federation::types::ActiveHalt>, rusqlite::Error> {
                 conn.query_row(
                     "SELECT family_key_id, active_halt_id, set_at, latch_json \
                      FROM accord_active_halt WHERE family_key_id = ?1",
@@ -6282,26 +5953,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("group pointer: {e}")))?;
         Ok(Some((object, id.flatten())))
-    }
-
-    async fn put_family_membership_revocation(
-        &self,
-        _revocation: crate::federation::SignedFamilyMembershipRevocation,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family_membership_revocation",
-        })
-    }
-
-    async fn put_family_membership_widening(
-        &self,
-        _widening: crate::federation::SignedFamilyMembershipWidening,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family_membership_widening",
-        })
     }
 
     async fn list_identity_occurrence_revocations_for(
@@ -7508,82 +7159,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     // ─── v21.1.0 (CIRISPersist#507c) — bulk signed-since reads for the 5
     //     PRIMARY signed planes.
 
-    /// v31.1.0 (CIRISPersist#662) — the signed accord EVIDENCE cursor. `limit`
-    /// pages PROPOSALS; the participation set for each is assembled by the
-    /// shared
-    /// [`accord_carriage::assemble_evidence_page`](crate::federation::accord_carriage::assemble_evidence_page),
-    /// which owns the `member_id` sort so all three backends serialize alike.
-    async fn list_signed_accord_quorum_evidence_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<
-        Vec<crate::federation::accord_carriage::AccordQuorumEvidence>,
-        crate::federation::Error,
-    > {
-        let since_at = since.as_ref().map(|(t, _)| t.to_rfc3339());
-        let since_id = since.as_ref().map(|(_, id)| id.clone());
-        let page = self
-            .read(move |conn| -> Result<Vec<_>, rusqlite::Error> {
-                // v31.1.0 (CIRISPersist#662, PR review P1) — the cursor is the
-                // bundle's VISIBILITY instant, not the proposal's immutable
-                // `created_at`: a vote landing must move the bundle forward in the
-                // stream, or a peer that read it pre-quorum never sees the version
-                // that carries one. `MAX(a, b)` here is SQLite's SCALAR max (two
-                // args), and the timestamps are `to_rfc3339()` UTC text, which
-                // orders lexicographically the same way it orders in time.
-                // v31.1.0 (PR review P1) — `evidence_at` is SELECTED and carried
-                // out with the row, never recomputed at assembly time: a vote
-                // landing in between would otherwise return an instant later than
-                // the one the page was chosen with, and a consumer resuming from
-                // it would skip the proposals cut by `LIMIT` in that gap.
-                // v36.0.0 (#668) — resumed on the (evidence_at, proposal_digest)
-                // PAIR: two proposals whose latest vote landed in one instant tie,
-                // and resumed on the instant alone a page ending mid-tie lost the
-                // remainder. The digest is already the intra-instant sort key.
-                let mut stmt = conn.prepare(
-                    "SELECT proposal_json, authority_signature, persist_row_hash, created_at, \
-                        evidence_at \
-                 FROM ( \
-                   SELECT proposal_json, authority_signature, persist_row_hash, created_at, \
-                          proposal_digest, \
-                          MAX(created_at, COALESCE(( \
-                              SELECT MAX(server_arrival_at) FROM accord_participation ap \
-                              WHERE ap.proposal_digest = p.proposal_digest \
-                          ), created_at)) AS evidence_at \
-                   FROM accord_proposal p \
-                 ) \
-                 WHERE (?1 IS NULL OR evidence_at > ?1 OR \
-                        (evidence_at = ?1 AND proposal_digest > ?2)) \
-                 ORDER BY evidence_at ASC, proposal_digest ASC LIMIT ?3",
-                )?;
-                let rows = stmt.query_map(rusqlite::params![since_at, since_id, limit], |row| {
-                    let evidence_at: String = row.get("evidence_at")?;
-                    Ok((
-                        sqlite_row_to_stored_proposal(row)?,
-                        parse_rfc3339(&evidence_at),
-                    ))
-                })?;
-                rows.collect()
-            })
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "list_signed_accord_quorum_evidence_since: {e}"
-                ))
-            })?;
-        crate::federation::accord_carriage::assemble_evidence_page(self, page).await
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — delegates to the shared re-tally body.
-    async fn apply_replicated_accord_evidence(
-        &self,
-        evidence: &crate::federation::accord_carriage::AccordQuorumEvidence,
-    ) -> Result<crate::federation::accord_carriage::AccordEvidenceAdmission, crate::federation::Error>
-    {
-        crate::federation::accord_carriage::admit_replicated_accord_evidence(self, evidence).await
-    }
-
     async fn list_signed_transport_destinations_since(
         &self,
         since: Option<(chrono::DateTime<chrono::Utc>, String)>,
@@ -7706,38 +7281,6 @@ impl crate::federation::FederationDirectory for SqliteBackend {
                     bytes,
                 )
             })
-    }
-
-    /// v39.0.0 — the tier crossing. Everything that decides lives in
-    /// `crossing::plan_enter_mesh` (read that module's doc); this method
-    /// executes the plan in ONE statement guarded by `tier = 'local'`, re-stamps
-    /// the plane position (v36.0.0 #668: the crossing IS this plane's admission
-    /// into the federation stream, so `admitted_at` is the cursor key), refreshes
-    /// the `attestation_subjects` projection (V106) and re-indexes the row under
-    /// its stored bytes (#507b/#646). Nothing in the signed bytes changes.
-    async fn enter_mesh(
-        &self,
-        _attestation_id: &str,
-        _ci: &crate::federation::ContextualIntegrity,
-        _custody: &crate::federation::TierPromotionCustody,
-    ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "enter_mesh",
-        })
-    }
-
-    async fn list_scores(
-        &self,
-        _caller_occurrence_key_id: &str,
-        _filter: crate::read::AttestationFilter,
-        _cursor: Option<crate::read::AttestationCursor>,
-        _limit: i64,
-    ) -> Result<crate::read::ScoresPage, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "list_scores",
-        })
     }
 
     async fn record_announced_peer(
@@ -14448,8 +13991,13 @@ fn sqlite_upsert_edition2_key(
             key.key_id
         )));
     }
-    let envelope = serde_json::to_string(&key.registration_envelope)
-        .map_err(|e| Error::Backend(format!("envelope serialize: {e}")))?;
+    // v63.0.0 (V313) — the row is slim: the envelope names the statement
+    // row, the composite signature is left to that row (the column is NOT
+    // NULL, so it is the empty string).
+    let envelope = serde_json::to_string(
+        &crate::federation::edition2::projection::slim_key_envelope(&key.record_row_id),
+    )
+    .map_err(|e| Error::Backend(format!("envelope serialize: {e}")))?;
     let evidence = serde_json::to_string(&key.attestation_evidence)
         .map_err(|e| Error::Backend(format!("evidence serialize: {e}")))?;
     let hash = hex::decode(&key.original_content_hash)
@@ -14464,7 +14012,7 @@ fn sqlite_upsert_edition2_key(
         key.valid_until.map(|t| t.to_rfc3339()),
         envelope,
         hash,
-        key.scrub_signature_classical,
+        "",
         key.scrub_key_id,
         key.scrub_timestamp.to_rfc3339(),
         key.persist_row_hash,
@@ -15224,143 +14772,6 @@ fn sqlite_selection_axes(
     sqlite_cohort_axes(filter, alias, parts, binds);
 }
 
-fn sqlite_scores_shared_predicates(
-    filter: &crate::read::AttestationFilter,
-    scope: &crate::scope::CallerScope,
-) -> (Vec<String>, Vec<SqlValue>) {
-    let mut parts: Vec<String> = Vec::new();
-    let mut binds: Vec<SqlValue> = Vec::new();
-    sqlite_cohort_axes(filter, "fa.", &mut parts, &mut binds);
-    if let Some(subj) = &filter.subject_key_id {
-        binds.push(SqlValue::Text(subj.clone()));
-        parts.push(format!("s.subject_key_id = ?{}", binds.len()));
-    }
-    if let Some(dx) = &filter.dimension_exact {
-        binds.push(SqlValue::Text(dx.clone()));
-        parts.push(format!("s.dimension = ?{}", binds.len()));
-    }
-    // v42.1.0 (CIRISPersist#818) — a BYTE range, not `LIKE`. The scores path
-    // was already index-served (V106's `attestation_subjects_seek` leads on
-    // `subject_key_id, dimension`), so this is purely the CORRECTNESS half:
-    // sqlite's LIKE is case-INsensitive for ASCII, so `s.dimension LIKE
-    // 'config:%'` also matched `CONFIG:...`. Postgres' LIKE is case-sensitive
-    // and the memory fold uses `str::starts_with`, so on THIS handle sqlite was
-    // the outlier of three. CC 3.1.7 R3 (v42.0.0) makes a dimension a
-    // case-sensitive byte string, so sqlite was the one that was wrong.
-    //
-    // `s.dimension` is a plain column with BINARY collation, so `>=`/`<` are
-    // byte comparisons and V106's index still serves the range.
-    if !filter.dimension_prefixes.is_empty() {
-        let mut ors: Vec<String> = Vec::new();
-        for p in &filter.dimension_prefixes {
-            match crate::ceg::list::federation::dimension_prefix_bounds(p) {
-                Some((lo, hi)) => {
-                    binds.push(SqlValue::Text(lo));
-                    let a = binds.len();
-                    binds.push(SqlValue::Text(hi));
-                    let b = binds.len();
-                    ors.push(format!("(s.dimension >= ?{a} AND s.dimension < ?{b})"));
-                }
-                None => {
-                    binds.push(SqlValue::Text(p.clone()));
-                    let a = binds.len();
-                    ors.push(format!(
-                        "substr(s.dimension, 1, {}) = ?{a}",
-                        p.chars().count()
-                    ));
-                }
-            }
-        }
-        parts.push(format!("({})", ors.join(" OR ")));
-    }
-    if let Some(t) = &filter.attestation_type {
-        binds.push(SqlValue::Text(t.clone()));
-        parts.push(format!("fa.attestation_type = ?{}", binds.len()));
-    }
-    // v30.9.0 (CIRISPersist#627) — singular ∪ set, pushed down as `IN (…)`, never looped.
-    {
-        let keys = crate::ceg::list::federation::merge_key_predicate(
-            filter.attesting_key_id.as_ref(),
-            &filter.attesting_key_ids,
-        );
-        if !keys.is_empty() {
-            let mut ph: Vec<String> = Vec::with_capacity(keys.len());
-            for k in keys {
-                binds.push(SqlValue::Text(k));
-                ph.push(format!("?{}", binds.len()));
-            }
-            parts.push(format!("fa.attesting_key_id IN ({})", ph.join(", ")));
-        }
-    }
-    // v30.9.0 (CIRISPersist#627) — singular ∪ set, pushed down as `IN (…)`, never looped.
-    {
-        let keys = crate::ceg::list::federation::merge_key_predicate(
-            filter.attested_key_id.as_ref(),
-            &filter.attested_key_ids,
-        );
-        if !keys.is_empty() {
-            let mut ph: Vec<String> = Vec::with_capacity(keys.len());
-            for k in keys {
-                binds.push(SqlValue::Text(k));
-                ph.push(format!("?{}", binds.len()));
-            }
-            parts.push(format!("fa.attested_key_id IN ({})", ph.join(", ")));
-        }
-    }
-    if let Some(pqc) = filter.pqc_completed {
-        parts.push(if pqc {
-            "fa.pqc_completed_at IS NOT NULL".to_owned()
-        } else {
-            "fa.pqc_completed_at IS NULL".to_owned()
-        });
-    }
-    if let Some(floor) = filter.confidence_floor {
-        binds.push(SqlValue::Real(floor));
-        parts.push(format!(
-            "(fa.weight IS NOT NULL AND fa.weight >= ?{})",
-            binds.len()
-        ));
-    }
-    if let Some(va) = filter.valid_at {
-        binds.push(SqlValue::Text(va.to_rfc3339()));
-        let p = binds.len();
-        parts.push(format!(
-            "(fa.asserted_at <= ?{p} AND (fa.expires_at IS NULL OR fa.expires_at > ?{p}))"
-        ));
-    }
-    // v30.0.0 (#596) — window / tier / attester_filter come from the SHARED
-    // emitter, so `list_attestations` cannot drift from this handle again. The
-    // comment that used to sit here claimed the two matched on tier's default;
-    // it did not, because `list_attestations` had no tier predicate at all.
-    sqlite_selection_axes(filter, "fa.", true, &mut parts, &mut binds);
-    // §4.3 scope gate on fa.cohort_scope / fa.attested_key_id.
-    {
-        let (frag, sbinds) = crate::store::scope_bind::scope_predicate_sqlite_with_dimension(
-            scope,
-            "fa.cohort_scope",
-            "fa.attested_key_id",
-            Some("fa.cohort_target"),
-            Some("fa.dimension"),
-            binds.len(),
-        );
-        parts.push(frag);
-        binds.extend(sbinds);
-    }
-    // V4.4 §3 (PR #889 review) — a LOCAL-tier row is visible to its
-    // producing occurrence alone; the collective never reaches it.
-    {
-        let (frag, sbinds) = crate::store::scope_bind::local_tier_predicate_sqlite(
-            scope,
-            "fa.tier",
-            "fa.attesting_key_id",
-            binds.len(),
-        );
-        parts.push(frag);
-        binds.extend(sbinds);
-    }
-    (parts, binds)
-}
-
 /// v17.4.0 (V106) — maintain the `attestation_subjects` projection for a row
 /// on the given (already-locked) connection/transaction. Expands
 /// `subject_key_ids[]` into one projection row per element, at `tier`.
@@ -15849,102 +15260,6 @@ const SQLITE_ATTESTATION_BY_ROWID_SQL: &str = "SELECT attestation_id, attesting_
     scrub_timestamp, pqc_completed_at, persist_row_hash, subject_key_ids, \
     withdraws_admission_rule, cohort_scope, tier, promoted_at, additional_scrubs \
     FROM federation_attestations WHERE rowid = ?1";
-
-/// v61 — `list_scores`' statement and binds: the read-plan executor's
-/// `read_scores_page` issues exactly this, and the plan witnesses EXPLAIN
-/// it. Storage only: the limit and cursor-version refusals are
-/// `federation::read_plan`'s, ahead of this.
-fn sqlite_list_scores_sql(
-    filter: &crate::read::AttestationFilter,
-    cursor: Option<&crate::read::AttestationCursor>,
-    limit: i64,
-    scope: &crate::scope::CallerScope,
-) -> (String, Vec<SqlValue>) {
-    let (mut parts, mut binds) = sqlite_scores_shared_predicates(filter, scope);
-    // lifecycle: exclude rows retracted by a still-hiding composer (the
-    // one predicate, CIRISPersist#720; the composer-target path is the
-    // ONE envelope-path constant, #495 C2; an admitted retraction hides
-    // whoever authored it, #945).
-    if let Some((sql, types)) = crate::federation::attestation_query::lifecycle_predicate(
-        filter.lifecycle,
-        crate::federation::attestation_query::Dialect::Sqlite,
-        "fa",
-        binds.len() + 1,
-    ) {
-        binds.extend(types.into_iter().map(SqlValue::Text));
-        parts.push(sql);
-    }
-    if let Some(c) = cursor {
-        binds.push(SqlValue::Text(c.last_asserted_at.to_rfc3339()));
-        let p_at = binds.len();
-        binds.push(SqlValue::Text(c.last_attestation_id.clone()));
-        let p_id = binds.len();
-        parts.push(format!(
-            "(fa.asserted_at, fa.attestation_id) < (?{p_at}, ?{p_id})"
-        ));
-    }
-    let where_sql = format!("WHERE {}", parts.join(" AND "));
-    binds.push(SqlValue::Integer(limit));
-    let p_limit = binds.len();
-    let sql = format!(
-        "SELECT DISTINCT {SCORES_FA_COLS} \
-             FROM attestation_subjects s \
-             JOIN federation_attestations fa ON fa.attestation_id = s.attestation_id \
-             {where_sql} \
-             ORDER BY fa.asserted_at DESC, fa.attestation_id DESC LIMIT ?{p_limit}"
-    );
-    (sql, binds)
-}
-
-/// v61.0.5 (CIRISPersist#1225) — the subject read's one statement: V106's
-/// `attestation_subjects_seek` `(subject_key_id, dimension, asserted_at DESC,
-/// attestation_id)` pins its two equality columns and walks `asserted_at`,
-/// with the row-value cursor on the projection's own columns (copies of the
-/// parent's). The serve rule is `list_attestations_since`'s. One row per
-/// attestation: the projection's key is `(subject_key_id, attestation_id)`.
-/// The plan witness EXPLAINs this builder.
-fn sqlite_naming_page_sql(
-    subject_key_id: &str,
-    dimension: &str,
-    cursor: Option<&crate::read::AttestationCursor>,
-    fetch: i64,
-    rooted: bool,
-) -> (String, Vec<SqlValue>) {
-    let mut binds: Vec<SqlValue> = vec![
-        SqlValue::Text(subject_key_id.to_owned()),
-        SqlValue::Text(dimension.to_owned()),
-    ];
-    let mut parts: Vec<String> = vec![
-        "s.subject_key_id = ?1".to_owned(),
-        "s.dimension = ?2".to_owned(),
-    ];
-    // v61.1.0 (review D3) — the one serve rule.
-    parts.extend(crate::federation::read_plan::serve_rule_parts(
-        crate::federation::attestation_query::Dialect::Sqlite,
-        "fa",
-        "",
-        rooted,
-    ));
-    if let Some(c) = cursor {
-        binds.push(SqlValue::Text(c.last_asserted_at.to_rfc3339()));
-        let p_at = binds.len();
-        binds.push(SqlValue::Text(c.last_attestation_id.clone()));
-        let p_id = binds.len();
-        parts.push(format!(
-            "(s.asserted_at, s.attestation_id) < (?{p_at}, ?{p_id})"
-        ));
-    }
-    binds.push(SqlValue::Integer(fetch));
-    let sql = format!(
-        "SELECT {SCORES_FA_COLS} FROM attestation_subjects s \
-         JOIN federation_attestations fa ON fa.attestation_id = s.attestation_id \
-         WHERE {} \
-         ORDER BY s.asserted_at DESC, s.attestation_id DESC LIMIT ?{}",
-        parts.join(" AND "),
-        binds.len()
-    );
-    (sql, binds)
-}
 
 /// v53.1.5 — the #817/#818 dimension-prefix predicate over V106's generated
 /// column: a half-open byte range when an upper bound is representable
@@ -16445,61 +15760,12 @@ fn accord_json_err(e: serde_json::Error) -> rusqlite::Error {
     )
 }
 
-/// #302 — sqlite row → `StoredProposal` (verbatim proposal + authority sig).
-fn sqlite_row_to_stored_proposal(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<crate::federation::accord_quorum::StoredProposal> {
-    let proposal_json: String = row.get("proposal_json")?;
-    let proposal = serde_json::from_str(&proposal_json).map_err(accord_json_err)?;
-    let auth_text: Option<String> = row.get("authority_signature")?;
-    let authority_signature = match auth_text {
-        Some(t) => Some(serde_json::from_str(&t).map_err(accord_json_err)?),
-        None => None,
-    };
-    let created_at: String = row.get("created_at")?;
-    Ok(crate::federation::accord_quorum::StoredProposal {
-        proposal,
-        authority_signature,
-        persist_row_hash: row.get("persist_row_hash")?,
-        created_at: parse_rfc3339(&created_at),
-    })
-}
-
-/// #302 — sqlite row → `StoredParticipation` (verbatim + server arrival).
-fn sqlite_row_to_stored_participation(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<crate::federation::accord_quorum::StoredParticipation> {
-    let participation_json: String = row.get("participation_json")?;
-    let participation = serde_json::from_str(&participation_json).map_err(accord_json_err)?;
-    let server_arrival_at: String = row.get("server_arrival_at")?;
-    Ok(crate::federation::accord_quorum::StoredParticipation {
-        participation,
-        pinned_pubkey: row.get("pinned_pubkey")?,
-        server_arrival_at: parse_rfc3339(&server_arrival_at),
-        persist_row_hash: row.get("persist_row_hash")?,
-    })
-}
-
-/// #302 — sqlite row → `StoredDecision` (verbatim frozen-L snapshot).
-fn sqlite_row_to_stored_decision(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<crate::federation::accord_quorum::StoredDecision> {
-    let decision_json: String = row.get("decision_json")?;
-    let decision = serde_json::from_str(&decision_json).map_err(accord_json_err)?;
-    let decided_at: String = row.get("decided_at")?;
-    Ok(crate::federation::accord_quorum::StoredDecision {
-        decision,
-        persist_row_hash: row.get("persist_row_hash")?,
-        decided_at: parse_rfc3339(&decided_at),
-    })
-}
-
 /// #302 — sqlite row → `ActiveHalt`.
 fn sqlite_row_to_active_halt(
     row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<crate::federation::accord_quorum::ActiveHalt> {
+) -> rusqlite::Result<crate::federation::types::ActiveHalt> {
     let set_at: String = row.get("set_at")?;
-    Ok(crate::federation::accord_quorum::ActiveHalt {
+    Ok(crate::federation::types::ActiveHalt {
         family_key_id: row.get("family_key_id")?,
         active_halt_id: row.get("active_halt_id")?,
         set_at: parse_rfc3339(&set_at),
@@ -21890,7 +21156,7 @@ impl crate::derived::DerivedSchema for SqliteBackend {
     // `edge_detection_events` (V020). Stable ORDER BY
     // `(tenant_id ASC, observed_at ASC, detection_id ASC)` — the
     // change-feed polling cursor in
-    // [`crate::Engine::subscribe_detection_events`] depends on
+    // `Engine::subscribe_detection_events` depends on
     // monotone ASC ordering to advance without re-yielding rows.
     async fn get_edge_detection_events(
         &self,
@@ -22551,127 +21817,6 @@ impl super::backend_plan::BackendStore for SqliteBackend {
 /// Storage only: the decisions are `federation::read_plan`'s.
 #[async_trait::async_trait]
 impl crate::federation::read_plan::ReadPlanStore for SqliteBackend {
-    async fn read_scores_page(
-        &self,
-        filter: &crate::read::AttestationFilter,
-        scope: &crate::scope::CallerScope,
-        cursor: Option<&crate::read::AttestationCursor>,
-        limit: i64,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        // v61 (the canonical's read storm) — the one builder the plan
-        // witnesses EXPLAIN.
-        let (sql, binds) = sqlite_list_scores_sql(filter, cursor, limit, scope);
-        self.read_attestations("list_scores", sql, binds).await
-    }
-
-    async fn read_score_candidates(
-        &self,
-        filter: &crate::read::AttestationFilter,
-        scope: &crate::scope::CallerScope,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        let (mut parts, mut binds) = sqlite_scores_shared_predicates(filter, scope);
-        // The fold aggregates `scores` data rows only and classifies
-        // lifecycle itself.
-        parts.push("fa.attestation_type = 'scores'".to_string());
-        binds.push(SqlValue::Integer(
-            crate::federation::scores::RESOLVE_CANDIDATE_CAP,
-        ));
-        let sql = format!(
-            "SELECT DISTINCT {SCORES_FA_COLS} \
-             FROM attestation_subjects s \
-             JOIN federation_attestations fa ON fa.attestation_id = s.attestation_id \
-             WHERE {} \
-             ORDER BY fa.asserted_at DESC, fa.attestation_id DESC LIMIT ?{}",
-            parts.join(" AND "),
-            binds.len()
-        );
-        self.read_attestations("resolve_scores", sql, binds).await
-    }
-
-    async fn read_score_composers(
-        &self,
-        attesters: &[String],
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        // The V107 (attesting_key_id, attestation_type, references) index.
-        let binds: Vec<SqlValue> = attesters.iter().cloned().map(SqlValue::Text).collect();
-        let ph: Vec<String> = (1..=binds.len()).map(|i| format!("?{i}")).collect();
-        let sql = format!(
-            "SELECT {SCORES_FA_COLS} FROM federation_attestations fa \
-             WHERE fa.attestation_type IN ('supersedes','withdraws','recants') \
-               AND fa.attesting_key_id IN ({})",
-            ph.join(",")
-        );
-        self.read_attestations("resolve_scores composer", sql, binds)
-            .await
-    }
-
-    async fn read_attestation_log_page(
-        &self,
-        subject_key_id: Option<&str>,
-        cursor: Option<&crate::read::AttestationCursor>,
-        limit: i64,
-    ) -> Result<crate::federation::attestation_query::QueryRows, crate::federation::Error> {
-        use crate::federation::Error;
-        // #455 — NO caller gate, NO lifecycle folding, federation tier only;
-        // the subject seek rides V106, the full walk reads the base table.
-        let mut binds: Vec<SqlValue> = Vec::new();
-        let mut parts: Vec<String> = vec!["fa.tier = 'federation'".to_string()];
-        // v53.0.0 (#975) — the replicable set excludes an unregistered type
-        // under enforcement.
-        parts.extend(crate::federation::row_type::serve_filter_sql(
-            "fa.attestation_type",
-            crate::federation::row_type::SqlDialect::Sqlite,
-        ));
-        let (from, distinct) = if let Some(subj) = subject_key_id {
-            binds.push(SqlValue::Text(subj.to_string()));
-            parts.push(format!("s.subject_key_id = ?{}", binds.len()));
-            (
-                "attestation_subjects s \
-                 JOIN federation_attestations fa ON fa.attestation_id = s.attestation_id",
-                "DISTINCT ",
-            )
-        } else {
-            ("federation_attestations fa", "")
-        };
-        if let Some(c) = cursor {
-            binds.push(SqlValue::Text(c.last_asserted_at.to_rfc3339()));
-            let p_at = binds.len();
-            binds.push(SqlValue::Text(c.last_attestation_id.clone()));
-            let p_id = binds.len();
-            parts.push(format!(
-                "(fa.asserted_at, fa.attestation_id) < (?{p_at}, ?{p_id})"
-            ));
-        }
-        binds.push(SqlValue::Integer(limit));
-        let sql = format!(
-            "SELECT {distinct}{SCORES_FA_COLS} FROM {from} \
-             WHERE {} \
-             ORDER BY fa.asserted_at DESC, fa.attestation_id DESC LIMIT ?{}",
-            parts.join(" AND "),
-            binds.len()
-        );
-        let (rows, bytes) = self
-            .read_measured(
-                move |conn| -> Result<Vec<crate::federation::Attestation>, Error> {
-                    let mut stmt = conn.prepare(&sql).map_err(|e| {
-                        Error::Backend(format!("list_attestation_log prepare: {e}"))
-                    })?;
-                    let rows = stmt
-                        .query_map(params_from_iter(binds.iter()), sqlite_row_to_attestation)
-                        .map_err(|e| Error::Backend(format!("list_attestation_log query: {e}")))?
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|e| Error::Backend(format!("list_attestation_log row: {e}")));
-                    rows
-                },
-            )
-            .await;
-        Ok(crate::federation::attestation_query::QueryRows {
-            rows: rows?,
-            bytes,
-            backend: crate::observe::StoreBackend::Sqlite,
-        })
-    }
-
     async fn read_key_registration_history(
         &self,
         key_id: &str,
@@ -22753,32 +21898,7 @@ impl crate::federation::read_plan::ReadPlanStore for SqliteBackend {
     }
 }
 
-impl SqliteBackend {
-    /// v61 (CIRISPersist#934) — run one attestation SELECT on a reader and
-    /// map its rows (`op` names it in the error).
-    async fn read_attestations(
-        &self,
-        op: &'static str,
-        sql: String,
-        binds: Vec<SqlValue>,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        use crate::federation::Error;
-        self.read(
-            move |conn| -> Result<Vec<crate::federation::Attestation>, Error> {
-                let mut stmt = conn
-                    .prepare(&sql)
-                    .map_err(|e| Error::Backend(format!("{op} prepare: {e}")))?;
-                let rows = stmt
-                    .query_map(params_from_iter(binds.iter()), sqlite_row_to_attestation)
-                    .map_err(|e| Error::Backend(format!("{op} query: {e}")))?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| Error::Backend(format!("{op} row: {e}")));
-                rows
-            },
-        )
-        .await
-    }
-}
+impl SqliteBackend {}
 
 /// v61 (CIRISPersist#934) — the directory executor on sqlite (the peer add,
 /// the known-hash sighting, the purge write). Storage only: the decisions are

@@ -142,6 +142,10 @@ pub enum GroupPlane {
     Removal,
 }
 
+/// The humanity-accord's own name, as a group id or a statement `sub`. Persist's
+/// own spelling since v63.0.0 (it was Verify's `HUMANITY_ACCORD_FAMILY_KEY_ID`).
+const HUMANITY_ACCORD: &str = "humanity-accord";
+
 /// v62.0.0 (RL-fix7, RL-fix19; CC 2.6.1.11, CC 4.2.6) — **a group-plane
 /// statement about the accord is refused by name**: a roster version at the
 /// accord's id, or a membership change of it (`sub` or the payload's
@@ -164,7 +168,7 @@ pub enum GroupPlane {
 /// # Errors
 /// `accord_version_is_a_bundle`.
 pub fn refuse_accord_group_statement(sub: &str, payload: &Value) -> Result<(), Error> {
-    let accord = ciris_verify_core::accord_genesis::HUMANITY_ACCORD_FAMILY_KEY_ID;
+    let accord = HUMANITY_ACCORD;
     if sub == accord || payload.get_text("group").and_then(Value::as_text) == Some(accord) {
         return Err(Error::malformed_row(
             PLANE,

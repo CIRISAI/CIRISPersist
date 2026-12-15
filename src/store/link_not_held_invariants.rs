@@ -157,9 +157,5 @@ mod pg {
         let e = crate::store::postgres::pg_federation_insert_err(PLANE, "insert p9_child", &dup);
         assert!(!e.is_wait(), "I3605: a UNIQUE refusal is not a wait: {e}");
         assert_eq!(e.kind(), "federation_backend", "I3605: {e}");
-        assert!(
-            e.is_duplicate_key(),
-            "I3605: the detail now carries SQLSTATE 23505, which is_duplicate_key reads: {e}"
-        );
     }
 }

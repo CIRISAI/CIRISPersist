@@ -62,9 +62,7 @@ fn i1900_cde_order_is_length_first_not_utf8() {
     let first_len = (p[1] & 0x1f) as usize;
     assert_eq!(&p[2..2 + first_len], b"trace:t");
     // The earlier form (JCS, UTF-8 sorted) is a different digest.
-    let jcs =
-        ciris_verify_core::jcs::canonicalize(&serde_json::json!(["attestation:zz", "trace:t"]))
-            .unwrap();
+    let jcs = serde_jcs::to_vec(&serde_json::json!(["attestation:zz", "trace:t"])).unwrap();
     assert_ne!(
         hex::encode(sha2::Sha256::digest(jcs)),
         sp::selection_digest(&["attestation:zz", "trace:t"])

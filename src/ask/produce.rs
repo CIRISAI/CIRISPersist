@@ -1,7 +1,7 @@
 //! Producing: the rows of the mesh that persist builds and a person's key
 //! signs. Lane MAKE.
 //!
-//! THE SPLIT (the project owner's ruling, `FSD/v62_release/CALLER_DUTIES.md`,
+//! THE SPLIT (the project owner's ruling, `FSD/archive/v62_release/CALLER_DUTIES.md`,
 //! "WHO OWNS WHAT ON v62"). Persist owns the PRODUCERS: it builds the row a
 //! caller asks for and returns a [`Draft`]. The signing key of a person is
 //! not here: the caller has THAT person's key sign
@@ -4435,6 +4435,14 @@ pub fn claim_withdraw(
 /// voice, and the conferral ends when a strict majority of the holders other
 /// than its delegate have voiced it. One holder's alone ends nothing.
 ///
+/// `head` names the newest counted change over the object that is in the
+/// withdrawal's own past: for a duty conferral not yet withdrawn, the
+/// conferral's own row id. With `head` `None` it is derived from the target:
+/// the target's own row id, which is that row for a conferral not yet changed.
+/// (A target already changed by a later counted row needs that row's id given
+/// explicitly.) An explicit `head` is written as given; a withdrawal whose
+/// `head` is the room's roster head concludes nothing, whatever its voices.
+///
 /// # Errors
 /// As [`claim_withdraw`].
 pub fn counted_withdraw(
@@ -4454,6 +4462,10 @@ fn withdraw_of(
     authored: bool,
 ) -> Result<Draft, Error> {
     let target = TargetRow::read(target_statement)?;
+    // A counted withdrawal states the counted head it stands on; unstated, it
+    // is the target itself (the newest change over a row not yet changed).
+    let derived: Option<Digest32> = (!authored && head.is_none()).then_some(target.id);
+    let head = head.or(derived.as_ref());
     let mut m = vec![(t("asserted_at"), Value::Uint(asserted_at_ms))];
     if authored {
         m.push((t("author"), t(&pen.iss)));
@@ -5516,9 +5528,8 @@ pub struct DutyConferral<'a> {
 /// WAY BACK. [`counted_withdraw`] on the conferral: a strict majority of the
 /// other duty holders, the holder concerned not counted, neither of two
 /// holders taking fewer than two voices. Who holds a duty is read by
-/// `ask::in_force::duty_holders`. A counted withdrawal of a duty seat
-/// concludes nothing until the Kernel reads its count; the seat reading
-/// leaves it out.
+/// `ask::in_force::duty_holders`. Kernel 0.6.26 judges a counted withdrawal
+/// of a duty seat under both the duty holders' count and the members' recall.
 ///
 /// # Errors
 /// [`DELEGATION_SCOPE_OUT_OF_ROLE`] for a duty outside the four;

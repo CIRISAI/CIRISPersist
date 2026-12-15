@@ -772,7 +772,7 @@ where
 
 /// The latch a stored halt carries, parsed; `None` for none or for a latch
 /// of another shape (a 23.4-shaped latch does not deserialize under 23.5.0).
-fn stored_latch(active: &crate::federation::accord_quorum::ActiveHalt) -> Option<HaltLatch> {
+fn stored_latch(active: &crate::federation::types::ActiveHalt) -> Option<HaltLatch> {
     active
         .latch_json
         .as_deref()

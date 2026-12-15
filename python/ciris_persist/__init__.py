@@ -40,7 +40,6 @@ from .ciris_persist import (
     Permanent,
     PersistError,
     PoolExhausted,
-    ReconsiderDosGuard,
     SUPPORTED_SCHEMA_VERSIONS,
     ScoringFactorStream,
     Transient,
@@ -48,9 +47,9 @@ from .ciris_persist import (
     __version__,
     accord_threshold_for,
     dimension_rejection_is_retryable,
-    earlier_form_doors_shut,
     engine_teardown_wait,
     engine_teardowns_in_flight,
+    jcs_canonicalize,
     key_grant_refusal_is_retryable,
     namespace_manifest_version,
     reset_engine,
@@ -91,13 +90,12 @@ __all__ = [
     "engine_teardown_wait",
     "engine_teardowns_in_flight",
     # CIRISPersist#595 — the rest of what the `#[pymodule]` actually
-    # registers. `ReconsiderDosGuard` and `ScoringFactorStream` are
+    # registers. `ScoringFactorStream` is
     # `m.add_class`ed and the three cross-harness functions are
     # `m.add_function`ed, but none reached this package, so every consumer
     # had to write `from ciris_persist.ciris_persist import ...` — the same
     # private-path-becomes-contract failure #581 fixed for the teardown
     # surface, still open for these six.
-    "ReconsiderDosGuard",
     "ScoringFactorStream",
     "namespace_manifest_version",
     "transform_algebra_hash",
@@ -105,10 +103,10 @@ __all__ = [
     # persist's own retryability answers, on the package, not only the native
     # module.
     "accord_threshold_for",
+    "jcs_canonicalize",
     "dimension_rejection_is_retryable",
     "key_grant_refusal_is_retryable",
     # v62.0.0 (JSON-cut slice D) — the earlier-form switch, read-only.
-    "earlier_form_doors_shut",
     # v61.1.0 (CIRISPersist#1235) — read attribution: the caller label this
     # thread's reads are credited to, and its context manager.
     "set_caller_scope",
@@ -132,32 +130,3 @@ def caller_scope(label: str | None) -> Iterator[None]:
         yield
     finally:
         set_caller_scope(previous)
-
-# v3.12.2 (CIRISPersist#156) — diagnostic harness surface. Re-exported
-# only when the underlying Rust wheel was built with `--features
-# debug-tools`; release wheels (default) don't have these symbols on
-# the native module, so the import falls through silently.
-#
-# Harnesses test with `if hasattr(ciris_persist, "panic_count"):`
-# before invoking. The full opt-in chain remains:
-#   1. wheel built with `--features debug-tools`  (compile-time)
-#   2. CIRIS_PERSIST_PANIC_LOG exported            (runtime)
-#   3. caller invokes panic_count() / install_panic_logger()
-#
-# CIRISPersist#595: the stub now DECLARES both, because a `.pyi` structurally
-# cannot express `#[cfg(feature = ...)]` presence — a build-conditional symbol
-# is either always described or never, and "never" is the failure mode #581
-# created. The `try`/`except ImportError` below remains the runtime truth, and
-# there is deliberately no `# type: ignore` here: with the symbols described,
-# one would be an unused-ignore error under `--strict`.
-try:
-    from .ciris_persist import (
-        install_panic_logger,
-        panic_count,
-    )
-
-    __all__.extend(["install_panic_logger", "panic_count"])
-except ImportError:
-    # Release wheel — no debug-tools feature. The diagnostic surface
-    # is genuinely absent, and that's the intended security posture.
-    pass

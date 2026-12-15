@@ -1,5 +1,4 @@
-//! v62.0.5 — the node seat belongs to the NODE key, and the JSON key door is
-//! retired by name.
+//! v62.0.5 — the node seat belongs to the NODE key.
 //!
 //! **Seat.** One store, two engines: the agent engine (key "agent") and the
 //! split node engine (`try_split_node_engine`). The agent engine registering
@@ -10,10 +9,6 @@
 //! fountain admission, and the rotation-on-removal counter, so it moves only
 //! when the registration's identity set includes "node".
 //!
-//! **Retired door.** `Engine::register_federation_key` answers
-//! `Unsupported { method: "register_federation_key" }` (as the Python arm
-//! does) before the directory is asked, and writes nothing.
-//!
 //! On sqlite, and on postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
 
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -23,7 +18,6 @@
 mod fresh_pg;
 
 use ciris_keyring::{MlDsa65SoftwareSigner, PqcSigner};
-use ciris_persist::federation::{Error, SignedKeyRecord};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::{Engine, EngineError};
 use ed25519_dalek::SigningKey;
@@ -119,62 +113,10 @@ async fn seat_after_every_step(dsn: &str) {
     assert_eq!(seat(&agent).as_deref(), Some(node_ref.as_str()), "7");
 }
 
-fn dummy_record() -> SignedKeyRecord {
-    let record = serde_json::from_value(serde_json::json!({
-        "key_id": "ciris:key:retired-door",
-        "pubkey_ed25519_base64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        "algorithm": "hybrid",
-        "identity_type": "agent",
-        "identity_ref": "ciris:key:retired-door",
-        "valid_from": "2026-01-01T00:00:00Z",
-        "registration_envelope": {},
-        "original_content_hash": "00",
-        "scrub_signature_classical": "AA==",
-        "scrub_key_id": "ciris:key:retired-door",
-        "scrub_timestamp": "2026-01-01T00:00:00Z",
-        "persist_row_hash": "00",
-    }))
-    .expect("a KeyRecord");
-    SignedKeyRecord { record }
-}
-
-async fn retired_door(dsn: &str) {
-    let e = Engine::with_signer_pre_genesis(signer(0x63), dsn)
-        .await
-        .expect("engine");
-    let err = e
-        .register_federation_key(dummy_record())
-        .await
-        .expect_err("the JSON key door is retired");
-    assert!(
-        matches!(
-            err,
-            Error::Unsupported {
-                method: "register_federation_key"
-            }
-        ),
-        "named: {err:?}"
-    );
-    assert_eq!(
-        e.federation_directory()
-            .lookup_public_key("ciris:key:retired-door")
-            .await
-            .unwrap(),
-        None,
-        "nothing was written"
-    );
-}
-
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_the_node_seat_stays_with_the_node() {
     seat_after_every_step("sqlite::memory:").await;
-}
-
-#[cfg(feature = "sqlite")]
-#[tokio::test(flavor = "multi_thread")]
-async fn sqlite_register_federation_key_is_retired_by_name() {
-    retired_door("sqlite::memory:").await;
 }
 
 #[cfg(feature = "postgres")]
@@ -187,15 +129,4 @@ async fn postgres_the_node_seat_stays_with_the_node() {
     seat_after_every_step(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
     eprintln!("node_seat postgres: RAN");
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test(flavor = "multi_thread")]
-async fn postgres_register_federation_key_is_retired_by_name() {
-    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
-        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-        return;
-    };
-    retired_door(&dsn).await;
-    fresh_pg::drop_pg(&base, &name).await;
 }

@@ -5,7 +5,7 @@
 //! set of rows is `ciris-kernel`'s. Persist keeps the bytes, indexes what a
 //! row names and what it waits on, presents rows ([`crate::present`]) and
 //! asks. Nothing here decides a rule over rows; nothing here stores a
-//! verdict. `FSD/v62_release/CALLER_DUTIES.md` records the duties a store
+//! verdict. `FSD/archive/v62_release/CALLER_DUTIES.md` records the duties a store
 //! holds; read it before changing anything here.
 //!
 //! - [`admit`]: the door. Verify says Valid, Waiting or Invalid for ONE
@@ -41,6 +41,7 @@ pub mod consent;
 pub mod content_grants;
 pub mod counters;
 pub mod file_trees;
+pub mod tree_cache;
 pub use counters::{counters, Counters};
 #[cfg(all(test, feature = "sqlite"))]
 mod content_grants_invariants;
@@ -58,6 +59,7 @@ pub mod party;
 pub mod person;
 pub mod produce;
 pub mod reads;
+pub mod relay;
 pub mod replies;
 pub mod root;
 pub mod route;

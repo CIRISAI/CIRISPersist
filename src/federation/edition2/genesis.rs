@@ -1949,7 +1949,7 @@ pub fn check_seats_dialable(p: &GenesisPlacement) -> Result<(), Error> {
 /// `ciris-genesis-2026-11-21-public`): bundle `cb9ada31…deb5`, version 1,
 /// holders A1/B1/C1, one serve seat `canonical-1`. Its eight statements, in
 /// put order, are [`BAKED_GENESIS_STATEMENTS`]. A fresh node imports it at
-/// open through the import door ([`import_baked_genesis`]). A bake anywhere
+/// open through the import door (`import_baked_genesis`). A bake anywhere
 /// else is refused by the from-disk witness (I2293).
 pub const BAKED_BUNDLES: &[(&str, &[u8])] = &[(
     "humanity-accord-v1",
@@ -2314,7 +2314,7 @@ fn token_of(e: &Error) -> String {
     }
 }
 
-/// v62.0.0 (GB-fix1) — **the open leg**: [`import_baked_genesis`] at a
+/// v62.0.0 (GB-fix1) — **the open leg**: `import_baked_genesis` at a
 /// node's open, run by the Engine's production constructors and by the
 /// Python wheel's open alike (one function), after the migrations and
 /// before anything reads standing. Never boot-fatal and never silent: a

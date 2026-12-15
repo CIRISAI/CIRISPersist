@@ -10,7 +10,9 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::in_force::{device_grants_to, handler_for, session_holder};
+use ciris_persist::ask::in_force::{
+    device_grants_by, device_grants_to, handler_for, session_holder,
+};
 use ciris_persist::ask::produce::{
     claim_withdraw, counted_withdraw, device_grant, found_room, further_voice, session_claim,
     BindingScope, DeviceGrant, Founder, Founding, GroupKind, Pen, RoomVoice, SessionClaimFacts,
@@ -1134,4 +1136,134 @@ async fn postgres_a_device_grant_lands_reads_back_and_is_revoked() {
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_a_withdrawal_states_the_placement_of_its_target() {
     on_pg(|dsn, s| async move { run_withdraw_placement(&dsn, s).await }).await;
+}
+
+// ---------------------------------------------- the owner's side of grants
+
+async fn run_grants_by(dsn: &str, sd: [u8; 32]) {
+    let owner = person(seed(0x21, 1, &sd), dsn).await;
+    let c1 = person(seed(0x21, 2, &sd), dsn).await;
+    let c2 = person(seed(0x21, 3, &sd), dsn).await;
+    let other = person(seed(0x21, 4, &sd), dsn).await;
+    let e = &owner.engine;
+    for r in [&owner, &c1, &c2, &other] {
+        e.put_edition2_statement(&r.record, None)
+            .await
+            .expect("key record kept");
+    }
+    let dir = e.federation_directory();
+    let at = now_ms() - 1_000;
+    let until = at + 3_600_000;
+    let mk = |client: &Person, scope: &'static [&'static str], t: u64| {
+        let g = DeviceGrant {
+            delegate: &client.pen.iss,
+            scope,
+            purpose: Some("a client"),
+            valid_from_ms: None,
+            valid_until_ms: until,
+            at: BindingScope::SelfScope,
+            head: None,
+            asserted_at_ms: at + t,
+        };
+        device_grant(&owner.pen, &g).expect("draft")
+    };
+    // c1: two grants (one will be withdrawn), voiced by c1 for the first
+    // only; c2: one grant voiced by c2.
+    let s1 = e.sign_draft(&mk(&c1, &["act_on_behalf"], 0)).await.unwrap();
+    let s2 = e.sign_draft(&mk(&c1, &["message_io"], 1)).await.unwrap();
+    let s3 = e.sign_draft(&mk(&c2, &["act_on_behalf"], 2)).await.unwrap();
+    for s in [&s1, &s2, &s3] {
+        land(e, s).await;
+    }
+    let v1 = c1
+        .engine
+        .sign_draft(&further_voice(&s1, &c1.pen).unwrap())
+        .await
+        .unwrap();
+    let v3 = c2
+        .engine
+        .sign_draft(&further_voice(&s3, &c2.pen).unwrap())
+        .await
+        .unwrap();
+    land(e, &v1).await;
+    land(e, &v3).await;
+    // another owner's grant to c1 is not this owner's
+    let o = other
+        .engine
+        .sign_draft(&{
+            let g = DeviceGrant {
+                delegate: &c1.pen.iss,
+                scope: &["act_on_behalf"],
+                purpose: None,
+                valid_from_ms: None,
+                valid_until_ms: until,
+                at: BindingScope::SelfScope,
+                head: None,
+                asserted_at_ms: at,
+            };
+            device_grant(&other.pen, &g).unwrap()
+        })
+        .await
+        .unwrap();
+    land(e, &o).await;
+
+    let now = now_ms();
+    let by = device_grants_by(dir.as_ref(), &owner.pen.iss, now)
+        .await
+        .unwrap();
+    must_eq!(by.len(), 3, "{by:?}");
+    let find = |s: &[u8]| by.iter().find(|g| g.grant.row == row_of(s)).cloned();
+    let g1 = find(&s1).expect("g1");
+    must_eq!(g1.client, c1.pen.iss);
+    must!(g1.voiced_by_client, "c1 voiced its first grant");
+    must_eq!(g1.grant.owner, owner.pen.iss);
+    let g2 = find(&s2).expect("g2");
+    must!(!g2.voiced_by_client, "c1 has not voiced its second grant");
+    let g3 = find(&s3).expect("g3");
+    must_eq!(g3.client, c2.pen.iss);
+    must!(g3.voiced_by_client);
+    must!(
+        by.iter().all(|g| g.grant.row != row_of(&o)),
+        "another owner's grant is not listed"
+    );
+    // the mirror agrees where both apply
+    let to = device_grants_to(dir.as_ref(), &c1.pen.iss, now)
+        .await
+        .unwrap();
+    must_eq!(to.len(), 1);
+    must_eq!(to[0].row, g1.grant.row);
+    // term: the same bounds
+    must!(
+        device_grants_by(dir.as_ref(), &owner.pen.iss, until)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the term ended"
+    );
+    // withdrawn: the owner revokes the second
+    let w = claim_withdraw(&owner.pen, &s2, None, now_ms()).unwrap();
+    let w = e.sign_draft(&w).await.unwrap();
+    land(e, &w).await;
+    let by = device_grants_by(dir.as_ref(), &owner.pen.iss, now_ms())
+        .await
+        .unwrap();
+    must_eq!(by.len(), 2, "{by:?}");
+    must!(by.iter().all(|g| g.grant.row != row_of(&s2)), "withdrawn");
+    // the client is not an owner of anything
+    must!(device_grants_by(dir.as_ref(), &c1.pen.iss, now_ms())
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_an_owner_reads_the_grants_it_made() {
+    run_grants_by("sqlite::memory:", [0x5D; 32]).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_an_owner_reads_the_grants_it_made() {
+    on_pg(|dsn, s| async move { run_grants_by(&dsn, s).await }).await;
 }

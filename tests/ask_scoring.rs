@@ -19,9 +19,9 @@ use ciris_persist::ask::consent::capacity_consent;
 use ciris_persist::ask::produce::{consent_row, ClaimScope, ConsentStatement, Pen};
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::ask::scoring::{
-    capacity_rows_about, capacity_rows_by, capacity_score, equivocations, retraction_ledger,
-    trace_holding, trace_holding_by_hash, CapacityMeasure, CapacityScore, ConsentBasisEntry,
-    RelayDelivery, RetractionKind, EQUIVOCATION_KIND,
+    capacity_rows_about, capacity_rows_all, capacity_rows_by, capacity_score, equivocations,
+    retraction_ledger, trace_holding, trace_holding_by_hash, CapacityMeasure, CapacityScore,
+    ConsentBasisEntry, RelayDelivery, RetractionKind, EQUIVOCATION_KIND,
 };
 use ciris_persist::ask::seats::{key_ends_of, key_revoked_at};
 use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, Draft};
@@ -145,6 +145,12 @@ struct Grants {
 }
 
 async fn grants(node: &Party, agent: &Party) -> Grants {
+    grants_in(node, node, agent).await
+}
+
+/// [`grants`] with the store holder apart from the scorer: `agent`'s consent
+/// to be analysed by `scorer`, kept in `node`'s store.
+async fn grants_in(node: &Party, scorer: &Party, agent: &Party) -> Grants {
     let refs = node
         .engine
         .consent_refs(&agent.pen.iss, &agent.pen.iss)
@@ -180,7 +186,7 @@ async fn grants(node: &Party, agent: &Party) -> Grants {
         .expect("grant kept");
     let c = capacity_consent(
         node.engine.federation_directory().as_ref(),
-        &node.pen.iss,
+        &scorer.pen.iss,
         &agent.pen.iss,
         None,
         Some(T0 as i64),
@@ -409,6 +415,96 @@ async fn capacity_scores_land_and_read_back_by_subject_and_attester_postgres() {
         return;
     };
     capacity_body(&s).await;
+    drop_store(s).await;
+}
+
+// ---- the any-subject roster read ----------------------------------------------
+
+/// `scorer` scores `subject` on `dim` and the row lands in `node`'s store.
+async fn score_into(
+    node: &Party,
+    scorer: &Party,
+    subject: &str,
+    dim: &str,
+    at: u64,
+    g: &Grants,
+) -> RowId {
+    let d = capacity_score(&scorer.pen, &score(subject, dim, 0.5, at, g)).expect("draft");
+    let st = scorer.engine.sign_draft(&d).await.expect("sign");
+    node.engine
+        .put_edition2_statement(&st, None)
+        .await
+        .expect("row kept");
+    RowId::of_statement(&st).expect("a row statement")
+}
+
+async fn all_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x51, &["agent"]).await;
+    // Two attesters (node, agent), two subjects (agent, node), three families.
+    let g_node = grants_in(&node, &node, &agent).await;
+    let g_agent = grants_in(&node, &agent, &node).await;
+    let a = score_into(
+        &node,
+        &node,
+        &agent.pen.iss,
+        "capacity:sustained_coherence:v1",
+        T0,
+        &g_node,
+    )
+    .await;
+    let b = score_into(
+        &node,
+        &agent,
+        &node.pen.iss,
+        "capacity:composite:v1",
+        T0 + 10,
+        &g_agent,
+    )
+    .await;
+    let c = score_into(
+        &node,
+        &node,
+        &agent.pen.iss,
+        "capacity:composite:v1",
+        T0 + 20,
+        &g_node,
+    )
+    .await;
+    let dir = node.engine.federation_directory();
+    let all = capacity_rows_all(dir.as_ref(), None).await.expect("read");
+    assert_eq!(
+        all.iter().map(|r| r.row_id).collect::<Vec<_>>(),
+        vec![c, b, a],
+        "every capacity row, any subject, any attester, newest first"
+    );
+    assert_eq!(all[1].subject, node.pen.iss);
+    assert_eq!(all[1].attester, agent.pen.iss);
+    // The valid-at filter drops a row whose expiry has passed (T0 + 7 days
+    // for `a`, 10 ms later for `b`); an instant before any expiry keeps all.
+    let week = 7 * 86_400_000;
+    let at = capacity_rows_all(dir.as_ref(), Some(T0 + week + 5))
+        .await
+        .unwrap();
+    assert_eq!(
+        at.iter().map(|r| r.row_id).collect::<Vec<_>>(),
+        vec![c, b],
+        "a is expired at its expiry instant"
+    );
+    let early = capacity_rows_all(dir.as_ref(), Some(T0)).await.unwrap();
+    assert_eq!(early.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn capacity_rows_all_reads_every_subject_and_attester_sqlite() {
+    all_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn capacity_rows_all_reads_every_subject_and_attester_postgres() {
+    let Some(s) = postgres("capacity_all").await else {
+        return;
+    };
+    all_body(&s).await;
     drop_store(s).await;
 }
 

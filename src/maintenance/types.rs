@@ -48,6 +48,25 @@ pub struct VacuumReport {
     /// Wall-clock elapsed time of the vacuum statement, in
     /// milliseconds.
     pub elapsed_ms: u32,
+    /// v63.0.0 — `true` when a full `VACUUM` ran this call. Absent on
+    /// a pre-62.12 payload decodes as `true` (those always vacuumed).
+    #[serde(default = "default_true")]
+    pub vacuumed: bool,
+    /// v63.0.0 — `true` when `PRAGMA optimize` ran this call (the
+    /// SQLite `maintain()` runs it every call; Postgres never does).
+    #[serde(default)]
+    pub optimized: bool,
+    /// Which statistics refresh ran: `"optimize_all"` (`PRAGMA
+    /// optimize=0x10002`, SQLite 3.46+), `"analyze_bounded"` (`PRAGMA
+    /// analysis_limit=400; ANALYZE;`, older SQLite, non-VACUUM arm) or
+    /// `"vacuum_analyze"` (the `VACUUM; ANALYZE;` arm, and Postgres). Empty
+    /// on a payload from before it existed.
+    #[serde(default)]
+    pub statistics: String,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// v1.2.0 (CIRISPersist#48) — result of

@@ -8,4 +8,4 @@ Documents kept for the record. None describes how persist works now.
   0.1 line.
 
 For the current design read the top-level `README.md` and
-`FSD/v62_release/`.
+`FSD/archive/v62_release/`.

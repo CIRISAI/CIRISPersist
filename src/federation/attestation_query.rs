@@ -286,15 +286,6 @@ impl AttestationQuery {
         self
     }
 
-    /// Only rows whose envelope `dimension` is exactly one of `dimensions`
-    /// ([`DimensionFilter::AnyOf`]; an empty slice is refused at the read).
-    #[must_use]
-    pub fn dimension_any_of(mut self, dimensions: &[&str]) -> Self {
-        self.dimension =
-            DimensionFilter::AnyOf(dimensions.iter().map(|d| (*d).to_owned()).collect());
-        self
-    }
-
     /// Only rows whose stored `cohort_scope` is `cohort_scope` and, when
     /// `cohort_target` is `Some`, whose `cohort_target` is it
     /// ([`ScopeFilter`]).
@@ -318,13 +309,6 @@ impl AttestationQuery {
     #[must_use]
     pub fn type_prefix(mut self, prefix: &str) -> Self {
         self.type_prefix = Some(prefix.to_owned());
-        self
-    }
-
-    /// Drop rows whose envelope `dimension` is one of `dimensions`.
-    #[must_use]
-    pub fn excluding_dimensions(mut self, dimensions: &[&str]) -> Self {
-        self.excluded_dimensions = dimensions.iter().map(|d| (*d).to_owned()).collect();
         self
     }
 
@@ -361,18 +345,6 @@ impl AttestationQuery {
     pub fn after(mut self, cursor: Option<AttestationCursor>) -> Self {
         self.after = cursor;
         self
-    }
-
-    /// Whether the query narrows below its pinned key's whole slice (a type,
-    /// a dimension, an exclusion, or a scope). A witness's "slice read" is a
-    /// query that does not.
-    #[must_use]
-    pub fn is_narrowed(&self) -> bool {
-        !self.types.is_empty()
-            || self.type_prefix.is_some()
-            || self.dimension != DimensionFilter::Any
-            || !self.excluded_dimensions.is_empty()
-            || self.scope.is_some()
     }
 
     /// Whether a narrower index than the key's `(key, asserted_at)` one
@@ -680,12 +652,6 @@ impl ReadOutcome {
             ReadOutcome::Served(p) => Ok(p),
             ReadOutcome::NotServed(r) => Err(r.into_error()),
         }
-    }
-
-    /// Whether the store answered.
-    #[must_use]
-    pub fn is_served(&self) -> bool {
-        matches!(self, ReadOutcome::Served(_))
     }
 }
 
@@ -1046,16 +1012,6 @@ pub(crate) const POSTGRES_FA_COLUMNS: &str = "fa.attestation_id::text AS attesta
      fa.promoted_at, fa.additional_scrubs";
 
 impl Dialect {
-    /// The `fa`-aliased attestation column list ([`SQLITE_FA_COLUMNS`] /
-    /// [`POSTGRES_FA_COLUMNS`]).
-    #[must_use]
-    pub(crate) const fn fa_columns(self) -> &'static str {
-        match self {
-            Dialect::Sqlite => SQLITE_FA_COLUMNS,
-            Dialect::Postgres => POSTGRES_FA_COLUMNS,
-        }
-    }
-
     /// The collation suffix a byte-ordered text comparison needs: none on
     /// sqlite (BINARY is its default), `COLLATE "C"` on postgres.
     #[must_use]
@@ -1063,16 +1019,6 @@ impl Dialect {
         match self {
             Dialect::Sqlite => "",
             Dialect::Postgres => " COLLATE \"C\"",
-        }
-    }
-
-    /// The schema prefix of the lens tables: none on sqlite, `cirislens.`
-    /// on postgres.
-    #[must_use]
-    pub(crate) const fn schema_prefix(self) -> &'static str {
-        match self {
-            Dialect::Sqlite => "",
-            Dialect::Postgres => "cirislens.",
         }
     }
 

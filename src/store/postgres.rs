@@ -37,7 +37,6 @@
 
 use deadpool_postgres::{Config, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use postgres_types::ToSql;
-#[cfg(not(feature = "tls"))]
 use tokio_postgres::NoTls;
 
 use super::backend::{Backend, InsertReport};
@@ -575,117 +574,6 @@ impl super::backend_plan::BackendStore for PostgresBackend {
 /// Storage only: the decisions are `federation::read_plan`'s.
 #[async_trait::async_trait]
 impl crate::federation::read_plan::ReadPlanStore for PostgresBackend {
-    async fn read_scores_page(
-        &self,
-        filter: &crate::read::AttestationFilter,
-        scope: &crate::scope::CallerScope,
-        cursor: Option<&crate::read::AttestationCursor>,
-        limit: i64,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        // v61 (the canonical's read storm) — the one builder the plan
-        // witness EXPLAINs.
-        let (sql, params) = pg_list_scores_sql(filter, cursor, limit, scope);
-        Ok(self
-            .query_attestations("list_scores", &sql, &params)
-            .await?
-            .0)
-    }
-
-    async fn read_score_candidates(
-        &self,
-        filter: &crate::read::AttestationFilter,
-        scope: &crate::scope::CallerScope,
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        let (mut where_parts, mut params) = pg_scores_shared_predicates(filter, scope);
-        where_parts.push("fa.attestation_type = 'scores'".to_string());
-        params.push(Box::new(crate::federation::scores::RESOLVE_CANDIDATE_CAP));
-        let sql = format!(
-            "SELECT DISTINCT {PG_SCORES_FA_COLS} \
-             FROM cirislens.attestation_subjects s \
-             JOIN cirislens.federation_attestations fa ON fa.attestation_id = s.attestation_id \
-             WHERE {} \
-             ORDER BY asserted_at DESC, attestation_id DESC \
-             LIMIT ${}",
-            where_parts.join(" AND "),
-            params.len()
-        );
-        Ok(self
-            .query_attestations("resolve_scores", &sql, &params)
-            .await?
-            .0)
-    }
-
-    async fn read_score_composers(
-        &self,
-        attesters: &[String],
-    ) -> Result<Vec<crate::federation::Attestation>, crate::federation::Error> {
-        let sql = format!(
-            "SELECT {PG_SCORES_FA_COLS} FROM cirislens.federation_attestations fa \
-             WHERE fa.attestation_type IN ('supersedes','withdraws','recants') \
-               AND fa.attesting_key_id = ANY($1)"
-        );
-        let params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> =
-            vec![Box::new(attesters.to_vec())];
-        Ok(self
-            .query_attestations("resolve_scores composers", &sql, &params)
-            .await?
-            .0)
-    }
-
-    async fn read_attestation_log_page(
-        &self,
-        subject_key_id: Option<&str>,
-        cursor: Option<&crate::read::AttestationCursor>,
-        limit: i64,
-    ) -> Result<crate::federation::attestation_query::QueryRows, crate::federation::Error> {
-        // #455 — NO caller gate, NO lifecycle folding, federation tier only.
-        let mut params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> = Vec::new();
-        let mut where_parts: Vec<String> = vec!["fa.tier = 'federation'".to_string()];
-        // v53.0.0 (#975) — the replicable set excludes an unregistered type
-        // under enforcement.
-        where_parts.extend(crate::federation::row_type::serve_filter_sql(
-            "fa.attestation_type",
-            crate::federation::row_type::SqlDialect::Postgres,
-        ));
-        let (from, distinct) = if let Some(subj) = subject_key_id {
-            params.push(Box::new(subj.to_string()));
-            where_parts.push(format!("s.subject_key_id = ${}", params.len()));
-            (
-                "cirislens.attestation_subjects s \
-                 JOIN cirislens.federation_attestations fa ON fa.attestation_id = s.attestation_id",
-                "DISTINCT ",
-            )
-        } else {
-            ("cirislens.federation_attestations fa", "")
-        };
-        if let Some(c) = cursor {
-            params.push(Box::new(c.last_asserted_at));
-            let p_at = params.len();
-            params.push(Box::new(c.last_attestation_id.clone()));
-            let p_id = params.len();
-            where_parts.push(format!(
-                "(fa.asserted_at, fa.attestation_id::text) < (${p_at}, ${p_id})"
-            ));
-        }
-        params.push(Box::new(limit));
-        let sql = format!(
-            "SELECT {distinct}{PG_SCORES_FA_COLS} FROM {from} \
-             WHERE {} \
-             ORDER BY asserted_at DESC, attestation_id DESC \
-             LIMIT ${}",
-            where_parts.join(" AND "),
-            params.len()
-        );
-        let (rows, bytes) = self
-            .query_attestations("list_attestation_log", &sql, &params)
-            .await?;
-        Ok(crate::federation::attestation_query::QueryRows {
-            rows,
-            bytes,
-            backend: crate::observe::StoreBackend::Postgres,
-        })
-    }
-
     async fn read_key_registration_history(
         &self,
         key_id: &str,
@@ -4089,12 +3977,6 @@ pub struct PostgresBackend {
     /// don't break). Override via
     /// [`PostgresBackend::with_schema_resolver`].
     schema_resolver: std::sync::RwLock<std::sync::Arc<dyn crate::federation::SchemaResolver>>,
-    /// v2.5.0 (CIRISPersist#102 Ask 8) — hardware-attestation policy
-    /// for accord-holder `put_public_key` admission. Defaults to
-    /// [`crate::federation::HardwareAttestationPolicy::default`].
-    /// Override via [`PostgresBackend::with_hardware_attestation_policy`].
-    hardware_attestation_policy:
-        std::sync::RwLock<std::sync::Arc<crate::federation::HardwareAttestationPolicy>>,
     /// v30.2.0 (CIRISPersist#607) — this node's own federation key id, set by
     /// the host via `set_node_key_id`. `None` until told, and gates that need
     /// it MUST fail secure rather than invent one.
@@ -4795,8 +4677,6 @@ impl PostgresBackend {
         max_size: Option<usize>,
         wait: std::time::Duration,
     ) -> Result<Self, Error> {
-        #[cfg(feature = "tls")]
-        ensure_rustls_provider();
         let pg_config: tokio_postgres::Config = dsn
             .parse()
             .map_err(|e: tokio_postgres::Error| Error::Backend(format!("dsn parse: {e}")))?;
@@ -4825,38 +4705,6 @@ impl PostgresBackend {
         // timeouts wedged 1-vCPU nodes for good (see `pool_config`).
         cfg.pool = Some(pool_config(max_size, available_cpus()));
 
-        // THREAT_MODEL.md AV-18: TLS for the Postgres connection
-        // pool, gated on the `tls` feature. Sovereign-mode
-        // deployments with remote DBs (Postgres-over-WAN) MUST
-        // enable this; co-located DBs can leave it off.
-        #[cfg(feature = "tls")]
-        let pool = {
-            use rustls::ClientConfig;
-            use tokio_postgres_rustls::MakeRustlsConnect;
-            let mut roots = rustls::RootCertStore::empty();
-            // rustls-native-certs 0.8 returns CertificateResult with
-            // .certs Vec and .errors Vec; non-fatal individual
-            // failures don't kill the load.
-            let cert_result = rustls_native_certs::load_native_certs();
-            for cert in cert_result.certs {
-                roots
-                    .add(cert)
-                    .map_err(|e| Error::Backend(format!("native-cert add: {e}")))?;
-            }
-            if !cert_result.errors.is_empty() {
-                tracing::warn!(
-                    errors = ?cert_result.errors,
-                    "some native certs failed to load (non-fatal)"
-                );
-            }
-            let tls_config = ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            let connector = MakeRustlsConnect::new(tls_config);
-            persist_runtime_pool(&cfg, connector)
-                .map_err(|e| Error::Backend(format!("pool create (tls): {e}")))?
-        };
-        #[cfg(not(feature = "tls"))]
         let pool = persist_runtime_pool(&cfg, NoTls)
             .map_err(|e| Error::Backend(format!("pool create: {e}")))?;
 
@@ -4870,9 +4718,6 @@ impl PostgresBackend {
             ),
             schema_resolver: std::sync::RwLock::new(std::sync::Arc::new(
                 crate::federation::NoOpSchemaResolver,
-            )),
-            hardware_attestation_policy: std::sync::RwLock::new(std::sync::Arc::new(
-                crate::federation::HardwareAttestationPolicy::default(),
             )),
             node_key_id: std::sync::RwLock::new(None),
             withdraws_delegation_depth: std::sync::atomic::AtomicUsize::new(
@@ -4930,9 +4775,6 @@ impl PostgresBackend {
             ),
             schema_resolver: std::sync::RwLock::new(std::sync::Arc::new(
                 crate::federation::NoOpSchemaResolver,
-            )),
-            hardware_attestation_policy: std::sync::RwLock::new(std::sync::Arc::new(
-                crate::federation::HardwareAttestationPolicy::default(),
             )),
             node_key_id: std::sync::RwLock::new(None),
             withdraws_delegation_depth: std::sync::atomic::AtomicUsize::new(
@@ -5042,19 +4884,6 @@ impl PostgresBackend {
             .clone()
     }
 
-    /// v2.5.0 (CIRISPersist#102 Ask 8) — install a custom
-    /// hardware-attestation policy. Defaults to
-    /// [`crate::federation::HardwareAttestationPolicy::default`].
-    pub fn set_hardware_attestation_policy(
-        &self,
-        policy: std::sync::Arc<crate::federation::HardwareAttestationPolicy>,
-    ) {
-        *self
-            .hardware_attestation_policy
-            .write()
-            .unwrap_or_else(|p| p.into_inner()) = policy;
-    }
-
     /// v50.0.0 (CIRISPersist#928, review H2) — the host's explicit opt-in to
     /// a deeper `withdraws` proxy walk (CC 4.1.1 "configurable"), clamped at
     /// the 16 ceiling. The depth is recorded with every `withdraws` admitted
@@ -5124,16 +4953,6 @@ impl PostgresBackend {
     pub fn minter_sentinel_resolved(&self) -> bool {
         self.minter_sentinel_resolved
             .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Snapshot the currently-installed hardware-attestation policy.
-    pub fn hardware_attestation_policy(
-        &self,
-    ) -> std::sync::Arc<crate::federation::HardwareAttestationPolicy> {
-        self.hardware_attestation_policy
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
     }
 
     /// Install the Merkle-hook signer for v1.5.0 audit-service
@@ -5429,7 +5248,6 @@ impl PostgresBackend {
 /// A one-shot, non-pooled connection to `dsn` (see
 /// [`PostgresBackend::dedicated_connect`]); also the genesis scratch's admin
 /// connection (CIRISPersist#1002).
-#[cfg(not(feature = "tls"))]
 pub(crate) async fn dedicated_connect_to(dsn: &str) -> Result<tokio_postgres::Client, Error> {
     let (client, connection) =
         tokio_postgres::connect(dsn, NoTls)
@@ -5447,65 +5265,9 @@ pub(crate) async fn dedicated_connect_to(dsn: &str) -> Result<tokio_postgres::Cl
     Ok(client)
 }
 
-#[cfg(feature = "tls")]
-pub(crate) async fn dedicated_connect_to(dsn: &str) -> Result<tokio_postgres::Client, Error> {
-    use rustls::ClientConfig;
-    use tokio_postgres_rustls::MakeRustlsConnect;
-    ensure_rustls_provider();
-    let mut roots = rustls::RootCertStore::empty();
-    let cert_result = rustls_native_certs::load_native_certs();
-    for cert in cert_result.certs {
-        roots.add(cert).map_err(|e| Error::Migration {
-            sqlstate: None,
-            detail: format!("native-cert add: {e}"),
-        })?;
-    }
-    if !cert_result.errors.is_empty() {
-        tracing::warn!(
-            errors = ?cert_result.errors,
-            "some native certs failed to load (non-fatal)"
-        );
-    }
-    let tls_config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let connector = MakeRustlsConnect::new(tls_config);
-    let (client, connection) =
-        tokio_postgres::connect(dsn, connector)
-            .await
-            .map_err(|e| Error::Migration {
-                sqlstate: extract_sqlstate(&e),
-                detail: format!("dedicated connect (tls): {e}"),
-            })?;
-    // Detached: the connection task ends when the client drops.
-    drop(crate::host::rt::spawn(async move {
-        if let Err(e) = connection.await {
-            tracing::warn!(error = %e, "migration-lock connection terminated");
-        }
-    }));
-    Ok(client)
-}
-
 // v62.0.0 (json-cut C5): the PostgreSQL genesis scratch (the throwaway
 // database a bundle/1 ceremony replay ran on, its reaper and its DSN rewrite)
 // is deleted with the ceremony.
-
-/// AV-18 `tls` feature — idempotently install the process-level rustls
-/// [`CryptoProvider`](rustls::crypto::CryptoProvider) before building a
-/// `ClientConfig`. The dependency graph compiles BOTH providers — `ring`
-/// (via the verify/reqwest stack) and `aws-lc-rs` (rustls' own default) —
-/// so rustls 0.23 cannot infer a process default and
-/// `ClientConfig::builder()` PANICS unless one was installed. We install
-/// `aws-lc-rs` (rustls' preferred provider; with `prefer-post-quantum` in
-/// the graph it negotiates the X25519MLKEM768 hybrid, matching the
-/// federation's PQC posture). `Err(_)` from `install_default` means a
-/// provider is already installed — ours from an earlier connect, or the
-/// host application's — and first-install-wins is exactly the rustls
-/// contract, so it is deliberately ignored.
-#[cfg(feature = "tls")]
-fn ensure_rustls_provider() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-}
 
 /// Walk the std::error::Error source chain; if a tokio-postgres
 /// error is found, return its SQLSTATE class+code as a stable string.
@@ -6001,53 +5763,6 @@ impl Backend for PostgresBackend {
             .map_err(|e| Error::Backend(format!("commit llm_calls: {e}")))?;
 
         Ok(inserted as usize)
-    }
-
-    /// v0.7.4 (CIRISPersist#19) — batch-UPDATE the V009
-    /// `extracted_features` column for `(trace_id, thought_id)` pairs
-    /// the post-ingest pipeline ran extract on. Called from
-    /// `IngestPipeline::receive_and_persist` after the row INSERT.
-    ///
-    /// Bulk path uses `UNNEST` of three arrays — single round-trip
-    /// regardless of batch size. Returns the affected-row count;
-    /// caller uses for diagnostic / metrics purposes (count drift
-    /// signals INSERT/UPDATE skew, not a hard failure).
-    ///
-    /// Idempotent: re-running with the same inputs replaces the JSONB
-    /// value (UPDATE-by-equality, no Conflict surface).
-    #[cfg(feature = "extract")]
-    async fn update_features_batch(
-        &self,
-        updates: &[(String, String, crate::pipeline::extract::Features)],
-    ) -> Result<u64, Error> {
-        if updates.is_empty() {
-            return Ok(0);
-        }
-        let trace_ids: Vec<&str> = updates.iter().map(|(t, _, _)| t.as_str()).collect();
-        let thought_ids: Vec<&str> = updates.iter().map(|(_, th, _)| th.as_str()).collect();
-        let features_json: Vec<serde_json::Value> = updates
-            .iter()
-            .map(|(_, _, f)| serde_json::to_value(f))
-            .collect::<Result<_, _>>()
-            .map_err(|e| Error::Backend(format!("features serialize: {e}")))?;
-
-        let client = self.get_client().await?;
-        let n = client
-            .execute(
-                "UPDATE cirislens.trace_events AS t \
-                 SET extracted_features = u.features \
-                 FROM (\
-                     SELECT \
-                         UNNEST($1::text[]) AS trace_id, \
-                         UNNEST($2::text[]) AS thought_id, \
-                         UNNEST($3::jsonb[]) AS features\
-                 ) AS u \
-                 WHERE t.trace_id = u.trace_id AND t.thought_id = u.thought_id",
-                &[&trace_ids, &thought_ids, &features_json],
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("update_features_batch: {e}")))?;
-        Ok(n)
     }
 
     async fn run_migrations(&self) -> Result<(), Error> {
@@ -6977,50 +6692,6 @@ impl PostgresBackend {
         })
     }
 
-    /// v0.6.0-α5 (CIRISPersist#19) — read typed [`Features`] for a
-    /// `(trace_id, thought_id)` pair from
-    /// `cirislens.trace_events.extracted_features` (V009 column).
-    ///
-    /// Returns `Ok(None)` when:
-    /// - The trace/thought pair has no rows, OR
-    /// - The pipeline hasn't yet run on those rows
-    ///   (`extracted_features IS NULL` — pre-v0.6.0 or
-    ///   pipeline-skipped ingest paths).
-    ///
-    /// Wire format: the JSONB column stores the serde-encoded
-    /// `Features` type (V009 contract). Wire shape changes within
-    /// v0.6.x are additive only; breaking shape changes get a new
-    /// JSONB column + migration.
-    #[cfg(feature = "extract")]
-    pub async fn read_features(
-        &self,
-        trace_id: &str,
-        thought_id: &str,
-    ) -> Result<Option<crate::pipeline::extract::Features>, Error> {
-        let client = self.get_client().await?;
-        let row_opt = client
-            .query_opt(
-                "SELECT extracted_features \
-                 FROM cirislens.trace_events \
-                 WHERE trace_id = $1 AND thought_id = $2 \
-                   AND extracted_features IS NOT NULL \
-                 LIMIT 1",
-                &[&trace_id, &thought_id],
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("read_features: {e}")))?;
-        match row_opt {
-            None => Ok(None),
-            Some(row) => {
-                let v: serde_json::Value =
-                    row.safe_get_with("extracted_features", Error::Backend)?;
-                let features: crate::pipeline::extract::Features = serde_json::from_value(v)
-                    .map_err(|e| Error::Backend(format!("extracted_features JSONB decode: {e}")))?;
-                Ok(Some(features))
-            }
-        }
-    }
-
     /// v0.6.0-α5 (CIRISPersist#19) — read per-component classification
     /// matches for a `(trace_id, thought_id)` pair from
     /// `cirislens.trace_events.classifications` (V009 column).
@@ -7060,37 +6731,6 @@ impl PostgresBackend {
                 Ok(parsed)
             }
         }
-    }
-
-    /// v1.5.8 (CIRISPersist#57) — write the V009 `extracted_features`
-    /// column for a `(trace_id, thought_id)` pair. Public write path
-    /// for the agent's AdaptiveFilter output → persist round-trip.
-    ///
-    /// Caller contract: "set this if the row exists." If no
-    /// `cirislens.trace_events` row matches `(trace_id, thought_id)`,
-    /// the UPDATE affects 0 rows and we return `Ok(())` (matches the
-    /// canonical pipeline classify-stage UPDATE semantics — the row
-    /// must already be in the table; this method does not insert).
-    #[cfg(feature = "extract")]
-    pub async fn write_features(
-        &self,
-        trace_id: &str,
-        thought_id: &str,
-        features: &crate::pipeline::extract::Features,
-    ) -> Result<(), Error> {
-        let features_json = serde_json::to_value(features)
-            .map_err(|e| Error::Backend(format!("write_features encode: {e}")))?;
-        let client = self.get_client().await?;
-        client
-            .execute(
-                "UPDATE cirislens.trace_events \
-                 SET extracted_features = $1 \
-                 WHERE trace_id = $2 AND thought_id = $3",
-                &[&features_json, &trace_id, &thought_id],
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("write_features: {e}")))?;
-        Ok(())
     }
 
     /// v1.5.8 (CIRISPersist#57) — write the V009 `classifications`
@@ -7309,47 +6949,6 @@ impl PostgresBackend {
             .await
             .map(|_| ())
             .map_err(|e| crate::federation::Error::Backend(e.to_string()))
-    }
-
-    /// v13.0.0 (CIRISPersist#372) — enumerate the **canonical / founding
-    /// bootstrap servers**, stable-sorted by `key_id`.
-    ///
-    /// v62.0.0 (CC rc20 4.2.1 / 3.4.7.1, CIRISPersist#1274) — a server is
-    /// canonical by the accord's conferral, never by `identity_type`: the SQL
-    /// reads the node-bearing candidates (the earlier-form `canonical,node` and
-    /// the forward-form {`node`} alike), and each is kept only when its stored
-    /// record holds the conferral
-    /// ([`holds_canonical_conferral`](crate::federation::admission::holds_canonical_conferral):
-    /// it presents one and its stored co-scrub verifies). A `canonical` label
-    /// alone is inert. Inherent on the backend (dispatched by
-    /// `Engine::list_canonical_servers`); the same rule on both backends.
-    pub async fn list_canonical_servers(
-        &self,
-    ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT key_id FROM cirislens.federation_keys \
-                 WHERE identity_type LIKE '%canonical%' OR identity_type LIKE '%node%' \
-                 ORDER BY key_id",
-                &[],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_canonical_servers: {e}"))
-            })?;
-        drop(client);
-        let ids: Vec<String> = rows
-            .iter()
-            .map(|r| r.safe_get::<String, _>("key_id"))
-            .collect::<Result<_, _>>()
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_canonical_servers: {e}"))
-            })?;
-        crate::federation::admission::canonical_servers_among(self, ids).await
     }
 }
 
@@ -7612,6 +7211,20 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .await
             .map_err(crate::store::Error::into_federation)?;
         crate::federation::edition2::store::rows_of_family_postgres(&client, family).await
+    }
+
+    async fn edition2_subs_of_family(
+        &self,
+        family: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::store::subs_of_family_postgres(&client, family, after, limit)
+            .await
     }
 
     async fn edition2_rows_at_address(
@@ -8874,17 +8487,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     ) -> Option<&dyn crate::federation::steward_purge::BytesEvictor> {
         Some(self)
     }
-    // v23.1.0 (CIRISPersist#554) — surface THIS backend's configured policy on
-    // the trait so `genesis::verify_bundle_quorum` gates holder evidence with
-    // the same predicate `put_public_key` uses. Delegates to the inherent
-    // method (the single source of truth); a tightened deployment tightens
-    // both validators at once.
-    fn hardware_attestation_policy(
-        &self,
-    ) -> std::sync::Arc<crate::federation::HardwareAttestationPolicy> {
-        PostgresBackend::hardware_attestation_policy(self)
-    }
-
     // v13.0.1 (CIRISPersist#375) — expose the #371 upgrade-aware apply on
     // the trait so `Arc<dyn FederationDirectory>` holders (CIRISEdge's
     // anti-entropy bridge) reach the real path, not `put_public_key`'s
@@ -9185,26 +8787,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         // v60.0.0 (CIRISPersist#934 step 4) — the one shared read.
         let owner = crate::federation::key_grant::held_owner(self, axis).await?;
         Ok(owner)
-    }
-
-    async fn attestation_upsert_local(
-        &self,
-        _input: crate::federation::types::LocalAttestationInput,
-    ) -> Result<String, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "attestation_upsert_local",
-        })
-    }
-
-    async fn attestation_insert_local(
-        &self,
-        _input: crate::federation::types::LocalAttestationInput,
-    ) -> Result<String, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "attestation_insert_local",
-        })
     }
 
     async fn list_attestations_referencing(
@@ -10031,16 +9613,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     // ── CEG 0.7 identity_occurrence + family (v3.12.0, #153) ───────
 
-    async fn put_identity_occurrence(
-        &self,
-        _occurrence: crate::federation::SignedIdentityOccurrence,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_identity_occurrence",
-        })
-    }
-
     // v62.0.0 (WD-fix9) — the retired trusted-local write survives as a
     // TEST seam only; `put_identity_occurrence_local` refuses (trait default).
     #[cfg(test)]
@@ -10259,26 +9831,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         row_opt.map(pg_row_to_identity_occurrence).transpose()
     }
 
-    async fn put_family(
-        &self,
-        _family: crate::federation::SignedFamily,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family",
-        })
-    }
-
-    async fn put_family_local(
-        &self,
-        _row: crate::federation::types::Family,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family_local",
-        })
-    }
-
     // #249 Cut G2 — supersede + versioning (CIRISServer #249 §3/§8).
 
     // v62.0.0 (wave T1; CC 2.7.8) — a merge's tips leave the tip store.
@@ -10336,17 +9888,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
                 crate::federation::Error::Backend(format!("list_families_for_member: {e}"))
             })?;
         rows.into_iter().map(pg_row_to_family).collect()
-    }
-
-    async fn put_community(
-        &self,
-        _community: crate::federation::SignedCommunity,
-    ) -> Result<(), crate::federation::Error> {
-        // v62.0.4 — retired like its siblings: it answered Ok and stored
-        // nothing. A community arrives as an edition-2 statement.
-        Err(crate::federation::Error::Unsupported {
-            method: "put_community",
-        })
     }
 
     async fn list_lineage_head_cosigns_for(
@@ -10464,124 +10005,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         rows.into_iter().map(pg_row_to_community).collect()
     }
 
-    async fn get_accord_proposal(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<crate::federation::accord_quorum::StoredProposal>, crate::federation::Error>
-    {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let row_opt = client
-            .query_opt(
-                "SELECT proposal_json, authority_signature, persist_row_hash, created_at \
-                 FROM cirislens.accord_proposal WHERE proposal_digest = $1",
-                &[&proposal_digest],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("get_accord_proposal: {e}")))?;
-        row_opt.map(pg_row_to_stored_proposal).transpose()
-    }
-
-    async fn list_accord_proposals_by_anchor(
-        &self,
-        action: &str,
-        prior_family_digest: &str,
-    ) -> Result<Vec<crate::federation::accord_quorum::StoredProposal>, crate::federation::Error>
-    {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT proposal_json, authority_signature, persist_row_hash, created_at \
-                 FROM cirislens.accord_proposal WHERE action = $1 AND prior_family_digest = $2 \
-                 ORDER BY created_at ASC, proposal_digest ASC",
-                &[&action, &prior_family_digest],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_accord_proposals_by_anchor: {e}"))
-            })?;
-        rows.into_iter().map(pg_row_to_stored_proposal).collect()
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — the payload-digest lookup the withdrawal
-    /// projection resolves with, so a role-claiming key offer costs one query
-    /// instead of a scan of the whole ceremony log.
-    async fn list_accord_proposals_by_payload(
-        &self,
-        payload_sha256: &str,
-    ) -> Result<Vec<crate::federation::accord_quorum::AccordProposal>, crate::federation::Error>
-    {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // Answered from the V124 `accord_proposal(payload_sha256)` index.
-        let rows = client
-            .query(
-                "SELECT proposal_json, authority_signature, persist_row_hash, created_at \
-                 FROM cirislens.accord_proposal WHERE payload_sha256 = $1 \
-                 ORDER BY created_at ASC, proposal_digest ASC",
-                &[&payload_sha256],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_accord_proposals_by_payload: {e}"))
-            })?;
-        rows.into_iter()
-            .map(|r| pg_row_to_stored_proposal(r).map(|s| s.proposal))
-            .collect()
-    }
-
-    async fn list_accord_participations(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Vec<crate::federation::accord_quorum::StoredParticipation>, crate::federation::Error>
-    {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                "SELECT participation_json, pinned_pubkey, server_arrival_at, persist_row_hash \
-                 FROM cirislens.accord_participation WHERE proposal_digest = $1 \
-                 ORDER BY server_arrival_at ASC, pinned_pubkey ASC",
-                &[&proposal_digest],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_accord_participations: {e}"))
-            })?;
-        rows.into_iter()
-            .map(pg_row_to_stored_participation)
-            .collect()
-    }
-
-    async fn get_accord_decision(
-        &self,
-        proposal_digest: &str,
-    ) -> Result<Option<crate::federation::accord_quorum::StoredDecision>, crate::federation::Error>
-    {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let row_opt = client
-            .query_opt(
-                "SELECT decision_json, persist_row_hash, decided_at \
-                 FROM cirislens.accord_decision WHERE proposal_digest = $1",
-                &[&proposal_digest],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("get_accord_decision: {e}")))?;
-        row_opt.map(pg_row_to_stored_decision).transpose()
-    }
-
     async fn set_active_halt(
         &self,
         family_key_id: &str,
@@ -10620,8 +10043,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     async fn get_active_halt(
         &self,
         family_key_id: &str,
-    ) -> Result<Option<crate::federation::accord_quorum::ActiveHalt>, crate::federation::Error>
-    {
+    ) -> Result<Option<crate::federation::types::ActiveHalt>, crate::federation::Error> {
         let client = self
             .get_client()
             .await
@@ -11193,26 +10615,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .map_err(|e| crate::federation::Error::Backend(format!("group pointer: {e}")))?
             .and_then(|r| r.try_get::<_, Option<String>>(0).ok().flatten());
         Ok(Some((object, id)))
-    }
-
-    async fn put_family_membership_revocation(
-        &self,
-        _revocation: crate::federation::SignedFamilyMembershipRevocation,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family_membership_revocation",
-        })
-    }
-
-    async fn put_family_membership_widening(
-        &self,
-        _widening: crate::federation::SignedFamilyMembershipWidening,
-    ) -> Result<(), crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_family_membership_widening",
-        })
     }
 
     async fn list_identity_occurrence_revocations_for(
@@ -12489,88 +11891,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     // ─── v21.1.0 (CIRISPersist#507c) — bulk signed-since reads for the 5
     //     PRIMARY signed planes.
 
-    /// v31.1.0 (CIRISPersist#662) — the signed accord EVIDENCE cursor. `limit`
-    /// pages PROPOSALS; the participation set for each is assembled by the
-    /// shared
-    /// [`accord_carriage::assemble_evidence_page`](crate::federation::accord_carriage::assemble_evidence_page),
-    /// which owns the `member_id` sort so all three backends serialize alike.
-    async fn list_signed_accord_quorum_evidence_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<
-        Vec<crate::federation::accord_carriage::AccordQuorumEvidence>,
-        crate::federation::Error,
-    > {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let limit_i = i64::from(limit);
-        let since_at = since.as_ref().map(|(t, _)| *t);
-        let since_id = since.as_ref().map(|(_, id)| id.clone());
-        let rows = client
-            .query(
-                // v31.1.0 (CIRISPersist#662, PR review P1) — the cursor is the
-                // bundle's VISIBILITY instant, not the proposal's immutable
-                // `created_at`: a vote landing must move the bundle forward in
-                // the stream, or a peer that read it pre-quorum never sees the
-                // version that carries one.
-                // v31.1.0 (PR review P1) — `evidence_at` is SELECTED and
-                // carried out with the row, never recomputed at assembly time:
-                // a vote landing in between would otherwise return an instant
-                // later than the one the page was chosen with, and a consumer
-                // resuming from it would skip the proposals cut by `LIMIT` in
-                // that gap.
-                // v36.0.0 (#668) — resumed on the (evidence_at,
-                // proposal_digest) PAIR: two proposals whose latest vote landed
-                // in one instant tie, and resumed on the instant alone a page
-                // ending mid-tie lost the remainder.
-                "SELECT proposal_json, authority_signature, persist_row_hash, created_at, \
-                        evidence_at \
-                 FROM ( \
-                   SELECT proposal_json, authority_signature, persist_row_hash, created_at, \
-                          proposal_digest, \
-                          GREATEST(created_at, COALESCE(( \
-                              SELECT MAX(server_arrival_at) \
-                              FROM cirislens.accord_participation ap \
-                              WHERE ap.proposal_digest = p.proposal_digest \
-                          ), created_at)) AS evidence_at \
-                   FROM cirislens.accord_proposal p \
-                 ) AS bundles \
-                 WHERE ($1::timestamptz IS NULL OR \
-                        (evidence_at, proposal_digest) > ($1, $2)) \
-                 ORDER BY evidence_at ASC, proposal_digest ASC LIMIT $3",
-                &[&since_at, &since_id, &limit_i],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "list_signed_accord_quorum_evidence_since: {e}"
-                ))
-            })?;
-        let mut page = Vec::with_capacity(rows.len());
-        for row in rows {
-            let evidence_at: chrono::DateTime<chrono::Utc> = row
-                .try_get("evidence_at")
-                .map_err(|e| crate::federation::Error::Backend(format!("evidence_at: {e}")))?;
-            page.push((pg_row_to_stored_proposal(row)?, evidence_at));
-        }
-        // v59.1.2 — assembly reads each proposal's participations through
-        // the directory (its own clients).
-        drop(client);
-        crate::federation::accord_carriage::assemble_evidence_page(self, page).await
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — delegates to the shared re-tally body.
-    async fn apply_replicated_accord_evidence(
-        &self,
-        evidence: &crate::federation::accord_carriage::AccordQuorumEvidence,
-    ) -> Result<crate::federation::accord_carriage::AccordEvidenceAdmission, crate::federation::Error>
-    {
-        crate::federation::accord_carriage::admit_replicated_accord_evidence(self, evidence).await
-    }
-
     async fn list_signed_transport_destinations_since(
         &self,
         since: Option<(chrono::DateTime<chrono::Utc>, String)>,
@@ -12724,38 +12044,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
                     bytes,
                 )
             })
-    }
-
-    /// v39.0.0 — the tier crossing. Everything that decides lives in
-    /// `crossing::plan_enter_mesh` (read that module's doc); this method
-    /// executes the plan in ONE statement guarded by `tier = 'local'`, re-stamps
-    /// the plane position (v36.0.0 #668: the crossing IS this plane's admission
-    /// into the federation stream, so `admitted_at` is the cursor key), refreshes
-    /// the `attestation_subjects` projection (V106) and re-indexes the row under
-    /// its stored bytes (#507b/#646). Nothing in the signed bytes changes.
-    async fn enter_mesh(
-        &self,
-        _attestation_id: &str,
-        _ci: &crate::federation::ContextualIntegrity,
-        _custody: &crate::federation::TierPromotionCustody,
-    ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "enter_mesh",
-        })
-    }
-
-    async fn list_scores(
-        &self,
-        _caller_occurrence_key_id: &str,
-        _filter: crate::read::AttestationFilter,
-        _cursor: Option<crate::read::AttestationCursor>,
-        _limit: i64,
-    ) -> Result<crate::read::ScoresPage, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "list_scores",
-        })
     }
 
     async fn record_announced_peer(
@@ -19252,113 +18540,6 @@ fn pg_selection_axes(
     pg_cohort_axes(filter, alias, where_parts, params);
 }
 
-fn pg_scores_shared_predicates(
-    filter: &crate::read::AttestationFilter,
-    scope: &crate::scope::CallerScope,
-) -> (
-    Vec<String>,
-    Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>>,
-) {
-    let mut where_parts: Vec<String> = Vec::new();
-    let mut params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> = Vec::new();
-    pg_cohort_axes(filter, "fa.", &mut where_parts, &mut params);
-    if let Some(subj) = &filter.subject_key_id {
-        params.push(Box::new(subj.clone()));
-        where_parts.push(format!("s.subject_key_id = ${}", params.len()));
-    }
-    if let Some(dx) = &filter.dimension_exact {
-        params.push(Box::new(dx.clone()));
-        where_parts.push(format!("s.dimension = ${}", params.len()));
-    }
-    if !filter.dimension_prefixes.is_empty() {
-        let mut ors: Vec<String> = Vec::new();
-        for p in &filter.dimension_prefixes {
-            let esc = p
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_");
-            params.push(Box::new(format!("{esc}%")));
-            ors.push(format!("s.dimension LIKE ${}", params.len()));
-        }
-        where_parts.push(format!("({})", ors.join(" OR ")));
-    }
-    if let Some(t) = &filter.attestation_type {
-        params.push(Box::new(t.clone()));
-        where_parts.push(format!("fa.attestation_type = ${}", params.len()));
-    }
-    // v30.9.0 (CIRISPersist#627) — singular ∪ set, pushed down as `= ANY`, never looped.
-    {
-        let keys = crate::ceg::list::federation::merge_key_predicate(
-            filter.attesting_key_id.as_ref(),
-            &filter.attesting_key_ids,
-        );
-        if !keys.is_empty() {
-            params.push(Box::new(keys));
-            where_parts.push(format!("fa.attesting_key_id = ANY(${})", params.len()));
-        }
-    }
-    // v30.9.0 (CIRISPersist#627) — singular ∪ set, pushed down as `= ANY`, never looped.
-    {
-        let keys = crate::ceg::list::federation::merge_key_predicate(
-            filter.attested_key_id.as_ref(),
-            &filter.attested_key_ids,
-        );
-        if !keys.is_empty() {
-            params.push(Box::new(keys));
-            where_parts.push(format!("fa.attested_key_id = ANY(${})", params.len()));
-        }
-    }
-    if let Some(pqc) = filter.pqc_completed {
-        where_parts.push(if pqc {
-            "fa.pqc_completed_at IS NOT NULL".to_owned()
-        } else {
-            "fa.pqc_completed_at IS NULL".to_owned()
-        });
-    }
-    if let Some(floor) = filter.confidence_floor {
-        params.push(Box::new(floor));
-        where_parts.push(format!(
-            "(fa.weight IS NOT NULL AND fa.weight::float8 >= ${})",
-            params.len()
-        ));
-    }
-    if let Some(va) = filter.valid_at {
-        params.push(Box::new(va));
-        let p = params.len();
-        where_parts.push(format!(
-            "(fa.asserted_at <= ${p} AND (fa.expires_at IS NULL OR fa.expires_at > ${p}))"
-        ));
-    }
-    // v30.0.0 (#596) — the three axes from the SHARED emitter.
-    pg_selection_axes(filter, "fa.", true, &mut where_parts, &mut params);
-    // §4.3 scope gate on fa.cohort_scope / fa.attested_key_id.
-    {
-        let (frag, sparams) = crate::store::scope_bind::scope_predicate_pg_with_dimension(
-            scope,
-            "fa.cohort_scope",
-            "fa.attested_key_id",
-            Some("fa.cohort_target"),
-            Some("fa.dimension"),
-            params.len(),
-        );
-        where_parts.push(frag);
-        params.extend(sparams);
-    }
-    // V4.4 §3 (PR #889 review) — a LOCAL-tier row is visible to its
-    // producing occurrence alone; the collective never reaches it.
-    {
-        let (frag, sparams) = crate::store::scope_bind::local_tier_predicate_pg(
-            scope,
-            "fa.tier",
-            "fa.attesting_key_id",
-            params.len(),
-        );
-        where_parts.push(frag);
-        params.extend(sparams);
-    }
-    (where_parts, params)
-}
-
 /// v17.4.0 (V106) — maintain the `cirislens.attestation_subjects` projection
 /// for `row` on the given client/transaction. Expands `subject_key_ids[]` into
 /// one projection row per element at `tier`; upsert on the (subject,
@@ -19549,108 +18730,6 @@ pub(crate) fn pg_composers_referencing_any_sql(attested: bool, attesting: bool) 
            AND (attestation_envelope::jsonb->>'references_attestation_id') = ANY($1){axes} \
          ORDER BY asserted_at DESC"
     )
-}
-
-/// v61.0.5 (CIRISPersist#1225) — the subject read's one statement, the
-/// postgres twin of `sqlite_naming_page_sql`: V106's `attestation_subjects_seek`
-/// `(subject_key_id, dimension, asserted_at DESC, attestation_id)` pins its two
-/// equality columns, and the row-value cursor runs on the projection's own
-/// `(asserted_at, attestation_id)`, both of the projection's own type (the id
-/// is `text` here since a later migration), so the seek serves it. The serve rule is `list_attestations_since`'s.
-pub(crate) fn pg_naming_page_sql(
-    subject_key_id: &str,
-    dimension: &str,
-    cursor: Option<&crate::read::AttestationCursor>,
-    fetch: i64,
-    rooted: bool,
-) -> (
-    String,
-    Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>>,
-) {
-    let mut params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> = vec![
-        Box::new(subject_key_id.to_owned()),
-        Box::new(dimension.to_owned()),
-    ];
-    let mut parts: Vec<String> = vec![
-        "s.subject_key_id = $1".to_owned(),
-        "s.dimension = $2".to_owned(),
-    ];
-    // v61.1.0 (review D3) — the one serve rule.
-    parts.extend(crate::federation::read_plan::serve_rule_parts(
-        crate::federation::attestation_query::Dialect::Postgres,
-        "fa",
-        "cirislens.",
-        rooted,
-    ));
-    if let Some(c) = cursor {
-        params.push(Box::new(c.last_asserted_at));
-        let p_at = params.len();
-        params.push(Box::new(c.last_attestation_id.clone()));
-        let p_id = params.len();
-        parts.push(format!(
-            "(s.asserted_at, s.attestation_id) < (${p_at}, ${p_id})"
-        ));
-    }
-    params.push(Box::new(fetch));
-    let sql = format!(
-        "SELECT {PG_SCORES_FA_COLS} FROM cirislens.attestation_subjects s \
-         JOIN cirislens.federation_attestations fa ON fa.attestation_id = s.attestation_id \
-         WHERE {} \
-         ORDER BY s.asserted_at DESC, s.attestation_id DESC LIMIT ${}",
-        parts.join(" AND "),
-        params.len()
-    );
-    (sql, params)
-}
-
-/// v61 — `list_scores`' statement and params: the read-plan executor's
-/// `read_scores_page` issues exactly this, and the postgres storm witness
-/// EXPLAINs it. Storage only: the limit and cursor-version refusals are
-/// `federation::read_plan`'s, ahead of this.
-pub(crate) fn pg_list_scores_sql(
-    filter: &crate::read::AttestationFilter,
-    cursor: Option<&crate::read::AttestationCursor>,
-    limit: i64,
-    scope: &crate::scope::CallerScope,
-) -> (
-    String,
-    Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>>,
-) {
-    let (mut where_parts, mut params) = pg_scores_shared_predicates(filter, scope);
-    // lifecycle: exclude rows retracted by a still-hiding composer (the
-    // one predicate, CIRISPersist#720).
-    if let Some((sql, types)) = crate::federation::attestation_query::lifecycle_predicate(
-        filter.lifecycle,
-        crate::federation::attestation_query::Dialect::Postgres,
-        "fa",
-        params.len() + 1,
-    ) {
-        for t in types {
-            params.push(Box::new(t));
-        }
-        where_parts.push(sql);
-    }
-    if let Some(c) = cursor {
-        params.push(Box::new(c.last_asserted_at));
-        let p_at = params.len();
-        params.push(Box::new(c.last_attestation_id.clone()));
-        let p_id = params.len();
-        where_parts.push(format!(
-            "(fa.asserted_at, fa.attestation_id::text) < (${p_at}, ${p_id})"
-        ));
-    }
-    params.push(Box::new(limit));
-    let sql = format!(
-        "SELECT DISTINCT {PG_SCORES_FA_COLS} \
-         FROM cirislens.attestation_subjects s \
-         JOIN cirislens.federation_attestations fa ON fa.attestation_id = s.attestation_id \
-         WHERE {} \
-         ORDER BY asserted_at DESC, attestation_id DESC \
-         LIMIT ${}",
-        where_parts.join(" AND "),
-        params.len()
-    );
-    (sql, params)
 }
 
 /// v61 — `list_attestations`' statement and params, built once so the
@@ -20086,60 +19165,12 @@ fn pg_row_to_family(
     })
 }
 
-/// #302 — pg row → `StoredProposal`.
-fn pg_row_to_stored_proposal(
-    row: tokio_postgres::Row,
-) -> Result<crate::federation::accord_quorum::StoredProposal, crate::federation::Error> {
-    let mk_err = crate::federation::Error::Backend;
-    let proposal_json: serde_json::Value = row.safe_get_with("proposal_json", mk_err)?;
-    let proposal = serde_json::from_value(proposal_json)
-        .map_err(|e| crate::federation::Error::Backend(format!("proposal deserialize: {e}")))?;
-    Ok(crate::federation::accord_quorum::StoredProposal {
-        proposal,
-        authority_signature: row.safe_get_with("authority_signature", mk_err)?,
-        persist_row_hash: row.safe_get_with("persist_row_hash", mk_err)?,
-        created_at: row.safe_get_with("created_at", mk_err)?,
-    })
-}
-
-/// #302 — pg row → `StoredParticipation`.
-fn pg_row_to_stored_participation(
-    row: tokio_postgres::Row,
-) -> Result<crate::federation::accord_quorum::StoredParticipation, crate::federation::Error> {
-    let mk_err = crate::federation::Error::Backend;
-    let participation_json: serde_json::Value = row.safe_get_with("participation_json", mk_err)?;
-    let participation = serde_json::from_value(participation_json).map_err(|e| {
-        crate::federation::Error::Backend(format!("participation deserialize: {e}"))
-    })?;
-    Ok(crate::federation::accord_quorum::StoredParticipation {
-        participation,
-        pinned_pubkey: row.safe_get_with("pinned_pubkey", mk_err)?,
-        server_arrival_at: row.safe_get_with("server_arrival_at", mk_err)?,
-        persist_row_hash: row.safe_get_with("persist_row_hash", mk_err)?,
-    })
-}
-
-/// #302 — pg row → `StoredDecision`.
-fn pg_row_to_stored_decision(
-    row: tokio_postgres::Row,
-) -> Result<crate::federation::accord_quorum::StoredDecision, crate::federation::Error> {
-    let mk_err = crate::federation::Error::Backend;
-    let decision_json: serde_json::Value = row.safe_get_with("decision_json", mk_err)?;
-    let decision = serde_json::from_value(decision_json)
-        .map_err(|e| crate::federation::Error::Backend(format!("decision deserialize: {e}")))?;
-    Ok(crate::federation::accord_quorum::StoredDecision {
-        decision,
-        persist_row_hash: row.safe_get_with("persist_row_hash", mk_err)?,
-        decided_at: row.safe_get_with("decided_at", mk_err)?,
-    })
-}
-
 /// #302 — pg row → `ActiveHalt`.
 fn pg_row_to_active_halt(
     row: tokio_postgres::Row,
-) -> Result<crate::federation::accord_quorum::ActiveHalt, crate::federation::Error> {
+) -> Result<crate::federation::types::ActiveHalt, crate::federation::Error> {
     let mk_err = crate::federation::Error::Backend;
-    Ok(crate::federation::accord_quorum::ActiveHalt {
+    Ok(crate::federation::types::ActiveHalt {
         family_key_id: row.safe_get_with("family_key_id", mk_err)?,
         active_halt_id: row.safe_get_with("active_halt_id", mk_err)?,
         set_at: row.safe_get_with("set_at", mk_err)?,
@@ -20496,7 +19527,14 @@ where
             key.key_id
         )));
     }
-    let envelope = pg_envelope_text(&key.registration_envelope, "registration_envelope")?;
+    // v63.0.0 (V313) — the row is slim: the envelope names the statement
+    // row, the composite signature is left to that row (the column is NOT
+    // NULL, so it is the empty string).
+    let envelope = pg_envelope_text(
+        &crate::federation::edition2::projection::slim_key_envelope(&key.record_row_id),
+        "registration_envelope",
+    )?;
+    let no_signature = String::new();
     let hash = hex::decode(&key.original_content_hash)
         .map_err(|e| Error::Backend(format!("original_content_hash hex: {e}")))?;
     let record_row_id = key.record_row_id.to_vec();
@@ -20510,7 +19548,7 @@ where
         &key.valid_until,
         &envelope,
         &hash,
-        &key.scrub_signature_classical,
+        &no_signature,
         &key.scrub_key_id,
         &key.scrub_timestamp,
         &key.persist_row_hash,
@@ -26067,7 +25105,7 @@ impl crate::derived::DerivedSchema for PostgresBackend {
     // `cirislens.edge_detection_events` (V020). Stable ORDER BY
     // `(tenant_id ASC, observed_at ASC, detection_id ASC)` — the
     // change-feed polling cursor in
-    // [`crate::Engine::subscribe_detection_events`] depends on
+    // `Engine::subscribe_detection_events` depends on
     // monotone ASC ordering to advance without re-yielding rows.
     async fn get_edge_detection_events(
         &self,

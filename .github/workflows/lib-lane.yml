@@ -117,6 +117,9 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
+      # v62.12 — the partition count is a dispatch input; at most 5 legs at
+      # once, every partition still runs.
+      max-parallel: 5
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     services:
       postgres:

@@ -42,6 +42,5 @@ tests: test(/i150[0-9]|i151[0-4]|i1516|i1521|i162[0-5]|consensus::tests|i712_|i7
 
 src/federation/crossing.rs same_placement
 src/federation/attestation_query.rs lifecycle_predicate
-src/federation/group_plane.rs community_dissolved_at refuse_if_community_dissolved
 src/store/sqlite.rs composer_replay_held
 src/store/postgres.rs composer_replay_held

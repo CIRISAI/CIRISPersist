@@ -1,8 +1,6 @@
 """v60.1.0 (docs/archive/V61_TASK_PLAN.md §2 slice B) — the consumer asks at the wheel.
 
-- CIRISPersist#1117: ``accord_threshold_for(n)`` is the strict majority, and
-  ``Engine.accord_threshold()`` reports ``(m, n)`` over this node's standing
-  accord roster with ``m`` that same rule of ``n``.
+- CIRISPersist#1117: ``accord_threshold_for(n)`` is the strict majority.
 - CIRISPersist#1064: ``key_grant_refusal_is_retryable`` and
   ``dimension_rejection_is_retryable`` answer for every reason token, and
   refuse a token outside the set.
@@ -38,17 +36,6 @@ def test_accord_threshold_for_is_the_strict_majority_1117() -> None:
     for n, m in [(0, 1), (1, 1), (2, 2), (3, 2), (4, 3), (5, 3), (9, 5)]:
         assert ciris_persist.accord_threshold_for(n) == m, n
         assert 2 * ciris_persist.accord_threshold_for(n) > n
-
-
-def test_engine_accord_threshold_reports_m_of_its_standing_roster_1117(tmp_path) -> None:
-    eng = _engine(tmp_path, "v601-accord")
-    try:
-        m, n = eng.accord_threshold()
-        assert isinstance(m, int) and isinstance(n, int)
-        assert m == ciris_persist.accord_threshold_for(n), (m, n)
-    finally:
-        del eng
-        ciris_persist.reset_engine()
 
 
 def test_key_grant_refusal_retryability_is_persists_answer_1064() -> None:

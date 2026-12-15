@@ -349,25 +349,3 @@ fn assemble_any_row_type(
 }
 
 // ─── v62.0.0 (JSON-cut slice B) — the edition-2 emit ───────────────────────
-
-/// v62.0.0 (JSON-cut slice B) — **one produced row, before it is admitted**:
-/// the statement this node signed and the facts its producer reports.
-#[derive(Debug, Clone)]
-pub struct ProducedRow {
-    /// The `COSE_Sign1` statement, as signed (CC 2.6.1).
-    pub statement: Vec<u8>,
-    /// Its family (header -70002).
-    pub family: String,
-    /// Its row type (header -70001).
-    pub row_type: String,
-    /// Its CWT `sub`.
-    pub sub: String,
-    /// Its payload: a further voice signs the same one (CC 2.6.1.9).
-    pub payload: ciris_verify_core::cde::Value,
-    /// The signer's identity-ref (`iss`).
-    pub iss: String,
-    /// The payload's `asserted_at` (POSIX ms).
-    pub asserted_at_ms: u64,
-    /// Was the row's dimension the `consent:replication:v1` grant dimension?
-    pub is_grant_dimension: bool,
-}

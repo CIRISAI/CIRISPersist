@@ -36,7 +36,7 @@ use sha2::Digest as _;
 
 use super::door::PLANE;
 use super::ingest::STATEMENT_MEMBER;
-use super::liveness::{RevokerStanding, ValidRecord};
+use super::liveness::ValidRecord;
 use crate::federation::{malformed_row, Error, FederationDirectory};
 
 /// The `federation_keys.edition` of an edition-2 projection.
@@ -44,6 +44,23 @@ pub const EDITION_TWO: i16 = 2;
 
 /// The `federation_keys.edition` of an earlier-form key.
 pub const EDITION_ONE: i16 = 1;
+
+/// v63.0.0 (V313) — the envelope member a slim edition-2 key row carries
+/// in place of the statement: the record statement's row id, 64 lowercase
+/// hex. The statement itself is the `ceg_statements` row of that id. A
+/// Samsung SM-G998U measured the fat form at about 16 KB per key (the
+/// payload hex JSON, the whole statement hex, and the composite signature in
+/// base64, each a copy of bytes the statement row already holds).
+pub const STATEMENT_ROW_MEMBER: &str = "ceg_statement_row";
+
+/// The slim `registration_envelope` of an edition-2 key row (v63.0.0):
+/// `{"ceg_statement_row": "<record row id, hex>"}`. Serialized compact it is
+/// byte-identical to what the V313 migration writes, so a re-projection of an
+/// already-slim row changes nothing.
+#[must_use]
+pub fn slim_key_envelope(record_row_id: &[u8; 32]) -> serde_json::Value {
+    serde_json::json!({ STATEMENT_ROW_MEMBER: hex::encode(record_row_id) })
+}
 
 /// The projection of an edition-2 key into `federation_keys`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,11 +78,16 @@ pub struct KeyProjection {
     /// The greatest end among them; `None` when one states no end.
     pub valid_until: Option<DateTime<Utc>>,
     /// The projected record's payload projection plus its statement (the
-    /// mapping [`attestation_of`] gives a row).
+    /// mapping [`attestation_of`] gives a row). **Not what is stored:** the
+    /// row is written slim ([`slim_key_envelope`]), so this derived envelope
+    /// is the in-memory form only.
     pub registration_envelope: serde_json::Value,
-    /// SHA-256 of the envelope's JCS image, hex.
+    /// SHA-256 of the DERIVED envelope's JCS image, hex. Stored as is, so on
+    /// the row it is not the hash of the stored (slim) envelope and is not
+    /// recomputable from it.
     pub original_content_hash: String,
-    /// The record statement's composite signature, standard base64.
+    /// The record statement's composite signature, standard base64. Not
+    /// stored: the row's column is `''` (the statement row holds it).
     pub scrub_signature_classical: String,
     /// The record's signer (its `iss`).
     pub scrub_key_id: String,
@@ -146,8 +168,7 @@ fn instant(ms: u64) -> Result<DateTime<Utc>, Error> {
 /// v62.0.0 (wave W1b; CC 4.2.2.1) — the key record's custody evidence as the
 /// read model carries it: an object with only the members the record states
 /// (`hardware_class` and `pq_custody` as text; `chain` as hex DER, leaf
-/// first, only when non-empty), in the shape the hardware policy parses
-/// (`hardware_attestation::AttestationEvidence::Edition2Custody`). An absent
+/// first, only when non-empty), in the shape the deleted hardware policy parsed. An absent
 /// member is ABSENT, never `null`; a record with no `attestation_evidence`
 /// projects `null` (no evidence).
 #[must_use]
@@ -401,17 +422,21 @@ where
 
 /// The edition a held `federation_keys` row records, read off the row itself:
 /// 2 for an edition-2 projection (its id an identity-ref, its envelope
-/// carrying the record statement), 1 otherwise. What
+/// naming the record statement's row, [`STATEMENT_ROW_MEMBER`], or, on a
+/// row not yet slimmed, carrying the statement itself), 1 otherwise. What
 /// [`FederationDirectory::key_edition`] answers on a directory with no
 /// `edition` column; the backends read the column, and I2001 witnesses the two
 /// agree.
 #[must_use]
 pub fn edition_of_key_record(record: &crate::federation::KeyRecord) -> i16 {
-    if is_identity_ref(&record.key_id)
-        && record
+    let names_statement = |member: &str| {
+        record
             .registration_envelope
-            .get(STATEMENT_MEMBER)
+            .get(member)
             .is_some_and(serde_json::Value::is_string)
+    };
+    if is_identity_ref(&record.key_id)
+        && (names_statement(STATEMENT_ROW_MEMBER) || names_statement(STATEMENT_MEMBER))
     {
         EDITION_TWO
     } else {

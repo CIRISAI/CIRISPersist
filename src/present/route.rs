@@ -58,6 +58,7 @@ pub struct PRoute {
     voices: Vec<Key>,
     expired: bool,
     concludes: bool,
+    self_scoped: bool,
 }
 
 impl PRoute {
@@ -85,6 +86,16 @@ impl PRoute {
             .as_ref()
             .and_then(|r| r.valid_until_ms)
             .is_some_and(|u| u <= now_ms);
+        // kernel 0.6.27 (`RouteRow::self_scoped`): the binding's stated
+        // `cohort_scope` is `self`; a row that states none is read at
+        // `federation` (as the door reads it), so it announces.
+        let self_scoped = route.is_some()
+            && row
+                .payload
+                .as_ref()
+                .and_then(|p| p.get_text("cohort_scope"))
+                .and_then(ciris_verify_core::cde::Value::as_text)
+                == Some(crate::federation::types::cohort_scope::SELF);
         let voices = row.voices.iter().map(|v| v.key.clone()).collect();
         Ok(PRoute {
             row,
@@ -94,6 +105,7 @@ impl PRoute {
             voices,
             expired,
             concludes,
+            self_scoped,
         })
     }
 
@@ -142,5 +154,8 @@ impl RouteRow for PRoute {
     }
     fn concludes(&self) -> bool {
         self.concludes
+    }
+    fn self_scoped(&self) -> bool {
+        self.self_scoped
     }
 }

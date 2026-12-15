@@ -250,18 +250,6 @@ pub fn admit_witness(
     })
 }
 
-/// v62.0.0 — sign a witness with the node's signer: the composite, over the
-/// §19.1 canonical preimage [`admit_witness`] checks.
-///
-/// # Errors
-/// The signer's error.
-pub async fn sign_wholeness_witness(
-    signer: &crate::signing::LocalSigner,
-    witness: &WholenessWitness,
-) -> Result<Sig19, crate::signing::LocalSignerError> {
-    crate::verify::sig19::sign_sig19(signer, &witness.canonical_preimage()).await
-}
-
 /// Re-export so callers do not have to reach into verify-core for the
 /// bound-hybrid signer helper shape.
 pub use substrate::Preimage as WitnessPreimageBuilder;

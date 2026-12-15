@@ -221,7 +221,7 @@ pub struct Engine {
     /// further composite keys this Engine may sign a TRACE with, beside its
     /// own ([`Self::local_signer`]). A trace row is signed by the AGENT's key
     /// and nothing else signs it; a host whose Engine key is its node
-    /// identity carries the agent key here ([`Self::with_trace_signer`]).
+    /// identity carries the agent key here (`Engine::with_trace_signer`).
     /// [`Self::seal_trace`] selects among all of them by REGISTERED kind.
     /// Empty by default (the Agent's Engine key IS its agent key).
     trace_signers: Arc<[Arc<crate::signing::LocalSigner>]>,
@@ -550,7 +550,7 @@ pub struct SelfAtLoginOutcome {
 
 /// A LIVE egress grant that survived the fail-closed parse + the
 /// direction/kinds/expiry pre-filter — the "still counts" unit shared by
-/// BOTH consent-repair motions ([`Engine::promote_consented_backlog`] and
+/// BOTH consent-repair motions (`Engine::promote_consented_backlog` and
 /// [`Engine::repair_stranded_scope_backlog`], CIRISPersist#530). Lifted to
 /// module scope precisely so the two motions resolve a row's placement
 /// through ONE code path and can never drift on the audience/restriction
@@ -602,43 +602,6 @@ fn rekey_result_of(
         excluded: r.keyless.clone(),
         changed_blobs: changed,
         changed_streams: Vec::new(),
-    }
-}
-
-/// v62.0.0 (v62 P8-fix15) — is a held crossing's `reason` an absent or
-/// unresolved roster (CIRISPersist#797's `awaiting_roster`)? Any other fold
-/// condition is counted `awaiting_voices`.
-fn held_for_a_roster(reason: &str) -> bool {
-    use crate::federation::edition2::fold::reason as r;
-    [r::SCOPE_MEMBERSHIP_UNRESOLVED, r::ROSTER_UNHELD].contains(&reason)
-}
-
-/// v50.0.0 (CIRISPersist#924 review, MEDIUM-3) — a row the grants' PREFIXES
-/// cover but whose dimension the one matcher refuses: counted and sampled on
-/// the report, never promoted or widened.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-fn note_if_grammar_stranded(
-    prefixes: &[String],
-    row: &crate::federation::Attestation,
-    report: &mut crate::federation::ConsentSweepReport,
-) {
-    let Some(dimension) =
-        crate::federation::admission::envelope_dimension(&row.attestation_envelope)
-    else {
-        return;
-    };
-    if prefixes.iter().any(|p| dimension.starts_with(p.as_str()))
-        && crate::federation::namespace::matcher::match_family(dimension)
-            .refusal
-            .is_some()
-    {
-        tracing::debug!(
-            attestation_id = %row.attestation_id,
-            dimension,
-            "consent sweep: a grant's prefix covers this row but the CC 3.1.7 R3 grammar refuses \
-             its dimension; not promoted (CIRISPersist#924)"
-        );
-        report.note_unmatched_dimension(dimension);
     }
 }
 
@@ -714,18 +677,6 @@ fn resolve_row_placement(
         grant_id,
         strip,
     })
-}
-
-/// #846 (`BLOB_REPLICATION.md` §5) — the local-or-family predicate every
-/// proxy classification on this Engine runs: this node's DERIVED key (I23),
-/// or the operator's family predicate. Built once per decision or sweep
-/// cycle; passed to [`is_proxy_content`](crate::federation::is_proxy_content).
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) fn local_or_family_predicate(
-    our_key: String,
-    family: Option<crate::federation::FamilyPredicate>,
-) -> impl Fn(&str) -> bool {
-    move |k: &str| k == our_key || family.as_ref().is_some_and(|f| f(k))
 }
 
 /// v62.0.0 (KB-fix4) — what [`Engine::accept_root`] stated.
@@ -864,7 +815,7 @@ impl Engine {
     /// v31.0.0 (CIRISPersist#648) — **the pre-genesis constructor**.
     ///
     /// v62.0.0 (GB-fix1): every OTHER production constructor imports the
-    /// baked genesis at open ([`Self::import_baked_genesis`]: the real
+    /// baked genesis at open (`Engine::import_baked_genesis`: the real
     /// HUMANITY_ACCORD bundle through the import door, on a store that holds
     /// none). This one never does: it is "a fresh node" that holds no bundle
     /// until one arrives at the import door (CC 2.6.1.11, CC 5.3.4).
@@ -963,30 +914,7 @@ impl Engine {
             .unwrap_or_else(|e| panic!("test_ceremony_v2 install: {e}"));
     }
 
-    /// v62.0.0 (GB-fix1; CC 2.6.1.11, CC 5.3.4) — **import the genesis this
-    /// build bakes** ([`BAKED_BUNDLES`](crate::federation::edition2::genesis::BAKED_BUNDLES))
-    /// through the import door, under the baked object id as its anchor
-    /// ([`import_baked_genesis`](crate::federation::edition2::genesis::import_baked_genesis)):
-    /// only when this node holds no genesis bundle (idempotent on reopen; a
-    /// node holding a later bundle of the lineage, or any bundle, is left as
-    /// it is). Importing is not accepting: the node stays rootless until
-    /// [`Self::accept_root`] (its own edge, or its owner's,
-    /// [`Self::accept_root_draft`]).
-    ///
-    /// # Errors
-    /// The import door's refusal of the baked bytes, unchanged; directory
-    /// reads.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn import_baked_genesis(
-        &self,
-    ) -> Result<crate::federation::edition2::genesis::BakedImport, crate::federation::Error> {
-        crate::federation::edition2::genesis::import_baked_genesis(
-            self.federation_directory().as_ref(),
-        )
-        .await
-    }
-
-    /// v62.0.0 (GB-fix1) — the open leg of [`Self::import_baked_genesis`]
+    /// v62.0.0 (GB-fix1) — the open leg of `Engine::import_baked_genesis`
     /// ([`import_baked_genesis_at_boot`](crate::federation::edition2::genesis::import_baked_genesis_at_boot),
     /// the one the Python wheel's open runs too).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -1083,6 +1011,51 @@ impl Engine {
     {
         let dir = self.federation_directory();
         crate::federation::edition2::genesis::genesis_in_force(dir.as_ref()).await
+    }
+
+    /// v63.0.0 (CIRISEdge#1108; CC rc24 relay rules) — **the relay
+    /// candidates**, a page at a time in node-key order: the nodes an Edge
+    /// seat may refer a peer to as a relay, each with the facts the rows say
+    /// about it ([`crate::ask::relay::NodeFacts`]). The rule applied is
+    /// [`crate::ask::relay::eligible_for_relay_referral`] (CC 5.4.3: a route in
+    /// force); the relay offer and the 600 s free-slot report are the caller's
+    /// live facts and are not read.
+    ///
+    /// This is the FULL SYNC. The delta is
+    /// [`crate::ask::reads::node_routes_changed_since`]; Edge pairs the two:
+    /// it reads every page once, then follows the route-change feed from its
+    /// cursor and re-reads a node's facts when one of its route rows changes.
+    /// `limit` is cut to [`crate::ask::relay::MAX_PAGE`]; a page may be short
+    /// with a cursor (see [`crate::ask::relay::MAX_EXAMINED`]): only
+    /// `next == None` is the end.
+    ///
+    /// # Errors
+    /// [`crate::ask::relay::RelayError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn relay_candidates(
+        &self,
+        cursor: Option<crate::ask::relay::Cursor>,
+        limit: usize,
+    ) -> Result<
+        crate::ask::relay::Page<crate::ask::relay::RelayCandidate>,
+        crate::ask::relay::RelayError,
+    > {
+        let dir = self.federation_directory();
+        let at_ms = crate::host::clock::now().timestamp_millis();
+        // The node's own acknowledgements: with several bundles held, the
+        // bundle in force is unreadable without them.
+        let reader = self
+            .node_root_reader()
+            .await
+            .map_err(|e| crate::ask::relay::RelayError::Read(e.to_string()))?;
+        Box::pin(crate::ask::relay::relay_candidates(
+            dir.as_ref(),
+            at_ms,
+            reader.as_ref(),
+            cursor.as_ref(),
+            limit,
+        ))
+        .await
     }
 
     /// v62.0.0 (ceremony gap 2; CC 3.3.6.2, CC 3.4.7) — **the counted
@@ -1296,13 +1269,6 @@ impl Engine {
     #[must_use]
     pub fn telemetry_snapshot(&self) -> crate::observe::TelemetrySnapshot {
         crate::observe::snapshot()
-    }
-
-    /// v53.2.0 (CIRISPersist#1027) — write the read-telemetry counters to the
-    /// `metrics` facade ([`crate::observe::emit_metrics`]); call it at scrape
-    /// time. A no-op when the host has installed no `metrics` 0.24 recorder.
-    pub fn emit_telemetry_metrics(&self) {
-        crate::observe::emit_metrics();
     }
 
     /// v53.1.8 (CIRISPersist#1014) — the substrate caches' counters (FSD V4.0
@@ -1574,23 +1540,6 @@ impl Engine {
         }
     }
 
-    /// v3.4.0 (CIRISPersist#123) — opt-in constructor that composes a
-    /// [`ReplicationConfig`](crate::federation::ReplicationConfig)
-    /// onto a freshly-built Engine. The config governs the
-    /// trust-weighted [`AdmissionGate`](crate::federation::AdmissionGate)
-    /// applied to write paths and the eviction-sweeper cadence /
-    /// budget. **Does not** spawn the sweeper task; sovereign Rust
-    /// callers drive single passes via [`Engine::sweep_evictions_once`].
-    pub async fn with_replication_config(
-        signer: Arc<LocalSigner>,
-        dsn: &str,
-        replication_config: crate::federation::ReplicationConfig,
-    ) -> Result<Self, EngineError> {
-        let mut engine = Self::with_signer(signer, dsn).await?;
-        engine.replication_config = Some(Arc::new(replication_config));
-        Ok(engine)
-    }
-
     /// v3.4.0 (CIRISPersist#123) — snapshot of the active replication
     /// config. Returns `None` when the Engine was constructed without
     /// one (defaults: bootstrap-permissive trust gate, sweeper off).
@@ -1599,7 +1548,7 @@ impl Engine {
     }
 
     /// v3.4.0 (CIRISPersist#123) — variant of
-    /// [`Self::with_replication_config`] for the cohabitation path
+    /// `Engine::with_replication_config` for the cohabitation path
     /// (no DSN, no migrations). Consumes `self` because the field is
     /// not interior-mutable; cheap (Arc clones).
     pub fn with_replication_config_shared(
@@ -1608,22 +1557,6 @@ impl Engine {
     ) -> Self {
         self.replication_config = Some(cfg);
         self
-    }
-
-    /// v6.8.0 (CIRISPersist#148) — opt-in constructor that composes a
-    /// [`CacheMode`](crate::federation::CacheMode) preset onto a
-    /// freshly-built Engine. The preset is folded onto the default
-    /// [`ReplicationConfig`](crate::federation::ReplicationConfig) via
-    /// [`CacheMode::apply_to`](crate::federation::CacheMode::apply_to)
-    /// (Proxy → small budget + aggressive sweep; Cache → standard;
-    /// Server → unbounded + idle sweeper).
-    pub async fn with_cache_mode(
-        signer: Arc<LocalSigner>,
-        dsn: &str,
-        mode: crate::federation::CacheMode,
-    ) -> Result<Self, EngineError> {
-        let cfg = mode.apply_to(crate::federation::ReplicationConfig::default());
-        Self::with_replication_config(signer, dsn, cfg).await
     }
 
     /// v6.8.0 (CIRISPersist#149) — install / replace the disk-pressure
@@ -1654,31 +1587,6 @@ impl Engine {
     ) -> Self {
         self.disk_pressure_state = Some(rx);
         self
-    }
-
-    /// v62.0.0 (P7-fix6) — **carry an agent key for traces** on this Engine
-    /// view: a host whose Engine key is NOT its agent key (its node identity,
-    /// CC 3.4.7.3 Clause A: the node key is a separate key, never a re-typed
-    /// agent key) adds the agent's composite [`LocalSigner`] here, and
-    /// [`Self::seal_trace`] signs the trace row with it. Selection is by the
-    /// key's REGISTERED `identity_type` (its live `key:record` on this node),
-    /// never by position. Consumes `self` (Arc clones; cheap).
-    #[must_use]
-    pub fn with_trace_signer(mut self, signer: Arc<LocalSigner>) -> Self {
-        let mut all: Vec<Arc<LocalSigner>> = self.trace_signers.iter().cloned().collect();
-        all.push(signer);
-        self.trace_signers = Arc::from(all);
-        self
-    }
-
-    /// v6.8.0 (CIRISPersist#149) — the current cached disk-pressure
-    /// snapshot. When no monitor is installed on this view, returns the
-    /// all-clear (`Normal`) snapshot so enforcement is a no-op.
-    pub fn current_disk_pressure(&self) -> crate::federation::DiskPressureSnapshot {
-        match &self.disk_pressure_state {
-            Some(rx) => *rx.borrow(),
-            None => crate::federation::DiskPressureSnapshot::normal(),
-        }
     }
 
     /// v22.0.0 (CIRISPersist#543 / AV-77) — declare THIS NODE'S OWN key id on
@@ -1731,93 +1639,6 @@ impl Engine {
         }
     }
 
-    /// v44.8.0 (CIRISPersist#866 C3, `FSD/CONTEXTUAL_INTEGRITY_ENVELOPE.md`
-    /// §5.7) — **the consent expiry sweep**: record every lapsed
-    /// `consent:state:granted` (its `expires_at` or its `retain:<window>`
-    /// passed) as a `consent:state:expired` row signed by this node, carrying
-    /// `consent_supersedes` naming the grant and asserted AT the lapse. See
-    /// [`crate::federation::consent_expiry`]. Idempotent; `now` is a parameter
-    /// so a pass can be replayed. Nothing is deleted.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn run_consent_expiry_sweep(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::federation::consent_expiry::ConsentExpirySweepReport, crate::federation::Error>
-    {
-        let dir = self.federation_directory();
-        crate::federation::consent_expiry::run_consent_expiry_sweep(
-            &*dir,
-            now,
-            |input| async move {
-                self.emit_attestation_self(input)
-                    .await
-                    // VD-step2b: this verb still answers the row id alone.
-                    .map(
-                        crate::federation::edition2::second_signer_voice::VoiceOutcome::into_row_id,
-                    )
-            },
-        )
-        .await
-    }
-
-    /// v24.2.0 (CIRISPersist#564 stage 1) — **is this CEG object load-bearing
-    /// on THIS node?**
-    ///
-    /// The host handle for
-    /// [`crate::federation::load_bearing::is_load_bearing`]. An object is load
-    /// bearing iff removing our copy would change an answer this node can give;
-    /// the verdict is a derivation trace, never a bare bool, and an undeclared
-    /// family resolves fail-secure
-    /// [`Unknown`](crate::federation::load_bearing::LoadBearing::Unknown).
-    ///
-    /// Exposed here because a capability no host can call is not shipped —
-    /// the AV-77 lesson, and the reason #563's three unwired primitives
-    /// (`sweep_consent_decay_once`, `seed_accord_family`,
-    /// `repair_stranded_scope_backlog`) were worth filing on their own.
-    ///
-    /// **Read-only.** It releases, evicts and mutates NOTHING, and a `No` is
-    /// not a licence to drop anything: release needs #564 stage 2's
-    /// `anti_entropy_satisfied` conjunct, which does not exist yet.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn is_load_bearing(
-        &self,
-        object: crate::federation::load_bearing::ObjectRef,
-    ) -> Result<crate::federation::load_bearing::LoadBearing, crate::federation::Error> {
-        let dir = self.federation_directory();
-        crate::federation::load_bearing::is_load_bearing(&*dir, object).await
-    }
-
-    /// CIRISPersist#564 stage 2 — **may this node release its copy of
-    /// `object`?**
-    ///
-    /// The host handle for
-    /// [`crate::federation::load_bearing::may_release_copy`]:
-    /// `is_load_bearing(X) == No ∧ anti_entropy_satisfied(X)`. Both halves,
-    /// never one — dropping a copy that has nowhere else to live is data loss
-    /// wearing a GC costume, so a `No` from the reachability half alone is not
-    /// permission.
-    ///
-    /// **Read-only, and today the answer is always
-    /// [`MayRelease::No`](crate::federation::load_bearing::MayRelease::No).**
-    /// Persist cannot verify that any object resides elsewhere — it has no
-    /// peer transport, its replication surface is inbound-apply plus
-    /// outbound-pull, and nothing records a peer acknowledging a holding — so
-    /// the second conjunct is structurally unsatisfiable here. That is the
-    /// fail-secure posture, not a stub: closing it needs an acknowledgment
-    /// plane written by the layer that talks to peers.
-    ///
-    /// Exposed for the same reason as
-    /// [`Self::is_load_bearing`] — a predicate no host can call is not
-    /// shipped (AV-77).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn may_release_copy(
-        &self,
-        object: crate::federation::load_bearing::ObjectRef,
-    ) -> Result<crate::federation::load_bearing::MayRelease, crate::federation::Error> {
-        let dir = self.federation_directory();
-        crate::federation::load_bearing::may_release_copy(&*dir, object).await
-    }
-
     /// v3.4.0 (CIRISPersist#123) — install / clear the trust-weighted
     /// admission gate on the Engine's underlying storage backend. The
     /// four write paths consult this gate BEFORE any DB work.
@@ -1850,31 +1671,6 @@ impl Engine {
             BackendDispatch::Sqlite(b) => b.admission_gate(),
         };
         gate.map(|g| g.scoring_arc())
-    }
-
-    /// v3.4.0 (CIRISPersist#123) — backend-dispatched candidate fetch.
-    /// Per-backend ranking strategy:
-    /// - PG ranks by full decay-weighted score in SQL.
-    /// - SQLite ranks by the monotone composite bound; the caller
-    ///   re-ranks in Rust by full score.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn sweep_candidates_batch(
-        &self,
-        cfg: &crate::federation::ReplicationConfig,
-    ) -> Result<Vec<crate::federation::EvictionCandidate>, crate::federation::BlobError> {
-        let limit = crate::federation::DEFAULT_SWEEP_BATCH;
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                b.sweep_candidates(limit, cfg.eviction_decay_half_life_days)
-                    .await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => {
-                let _ = cfg; // SQLite computes the score Rust-side; cfg unused at SQL layer.
-                b.sweep_candidates(limit).await
-            }
-        }
     }
 
     /// v62.0.0 (slice D, readiness P11) — **open an encrypted key/value store
@@ -2199,102 +1995,7 @@ impl Engine {
         }
     }
 
-    /// v8.0.0 (CIRISPersist#227) — the **DiskPressure trigger**: evict a
-    /// content unit to the tier the Engine's CURRENT disk-pressure
-    /// snapshot maps to (#149 `PressureTier` →
-    /// [`FountainTier::from_pressure`](crate::fountain::FountainTier::from_pressure)).
-    /// When no disk-pressure monitor is installed on this Engine view the
-    /// snapshot is `normal` ⇒ `Full` ⇒ a no-op keep-everything.
-    ///
-    /// The **consent-decay trigger** calls
-    /// [`evict_fountain_content_to_tier`](Self::evict_fountain_content_to_tier)
-    /// directly with the consent-clock's tier; FULL Consensual-Evolution
-    /// stream scheduling is a documented follow-on (see CHANGELOG
-    /// [8.0.0]).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn evict_fountain_content_for_disk_pressure(
-        &self,
-        content_id: &str,
-        corpus_kind: &str,
-    ) -> Result<u64, crate::store::Error> {
-        let snapshot = self.current_disk_pressure();
-        let tier = crate::fountain::FountainTier::from_pressure(snapshot.tier);
-        self.evict_fountain_content_to_tier(content_id, corpus_kind, tier)
-            .await
-    }
-
     // ─── v13.0.0 — §Q pin-INSTALL surface (CC 6.1.5.2 / CIRISPersist#370) ──
-
-    /// v13.0.0 (CC 6.1.5.2 §Q B2/B3 / CIRISPersist#370) — **install** a
-    /// signed `StorageBudgetV1` so it GOVERNS this node's capacity
-    /// eviction (#356 shipped build/verify as wire-negotiation only).
-    /// Three gates, in order:
-    ///
-    /// 1. **PQC-mandatory bound-hybrid verify at ingest, BEFORE
-    ///    persistence** (CC 5.3.2.4.3.1 store-path / CC 6.1.3): the wire's
-    ///    Ed25519 + ML-DSA-65 halves must verify against the owner pubkeys
-    ///    — reuses
-    ///    [`verify_storage_budget_wire`](crate::fountain::storage_contention::verify_storage_budget_wire).
-    ///    This also re-runs the
-    ///    structural validation (no `self`/`family` scope, `pin_reserve ≤
-    ///    budget`, sorted + deduped lists).
-    /// 2. **§Q B3 anti-rollback**: a candidate whose `revision` does not
-    ///    STRICTLY supersede the installed one for the same `node_id` is
-    ///    rejected with
-    ///    [`StorageContentionError::RevisionRollback`](crate::fountain::storage_contention::StorageContentionError)
-    ///    — enforced atomically inside the backend's conditional upsert
-    ///    ([`Backend::put_installed_storage_budget`](crate::store::Backend::put_installed_storage_budget)),
-    ///    so racing installs cannot roll back either.
-    /// 3. Persist (V093 `storage_budget_installed`, both backends): the
-    ///    signed wire VERBATIM + denormalized `revision`/`scopes`/
-    ///    `pinned_class`.
-    ///
-    /// The installed budget is what [`Self::sweep_evictions_once`] reads to
-    /// order candidates CACHE-BEFORE-PINNED (§Q B5) and to hold the
-    /// `pin_reserve_bytes` floor. It is **capacity-only** state: the
-    /// revocation path ([`Self::evict_fountain_content_hard_delete`])
-    /// never reads it — §Q B6, pinning never defeats revocation.
-    ///
-    /// Returns the accepted `revision`.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn install_storage_budget_v1(
-        &self,
-        wire_json: &str,
-        ed25519_pubkey_base64: &str,
-        ml_dsa_65_pubkey_base64: &str,
-    ) -> Result<u64, crate::store::Error> {
-        use crate::fountain::storage_contention::{
-            verify_storage_budget_wire, InstalledStorageBudget, StorageContentionError,
-        };
-        use crate::store::Backend;
-        // Gate 1 — verify at the gate; nothing persists on failure.
-        verify_storage_budget_wire(wire_json, ed25519_pubkey_base64, ml_dsa_65_pubkey_base64)?;
-        let budget = InstalledStorageBudget::from_wire_json(wire_json, crate::host::clock::now())?;
-        // Gates 2+3 — the backend's conditional upsert IS the anti-rollback
-        // check (atomic at the row).
-        let written = match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => b.put_installed_storage_budget(&budget).await?,
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => b.put_installed_storage_budget(&budget).await?,
-        };
-        if !written {
-            // Refused: read the incumbent revision back for the typed error
-            // (best-effort — the row existed a moment ago).
-            let installed = self
-                .get_installed_storage_budget(&budget.node_id)
-                .await?
-                .map(|b| b.revision)
-                .unwrap_or(budget.revision);
-            return Err(StorageContentionError::RevisionRollback {
-                node_id: budget.node_id,
-                installed,
-                candidate: budget.revision,
-            }
-            .into());
-        }
-        Ok(budget.revision)
-    }
 
     /// #370 — read back the installed budget for `node_id` (typed).
     /// `Ok(None)` when none installed. Dispatches to
@@ -2314,21 +2015,6 @@ impl Engine {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => b.get_installed_storage_budget(node_id).await,
         }
-    }
-
-    /// #370 — the installed budget's signed wire JSON, VERBATIM as accepted
-    /// (re-verifiable end-to-end with
-    /// [`verify_storage_budget_wire`](crate::fountain::storage_contention::verify_storage_budget_wire)).
-    /// `Ok(None)` when none installed for `node_id`.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn get_installed_storage_budget_json(
-        &self,
-        node_id: &str,
-    ) -> Result<Option<String>, crate::store::Error> {
-        Ok(self
-            .get_installed_storage_budget(node_id)
-            .await?
-            .map(|b| b.wire_json))
     }
 
     /// #370 (§Q B5) — every installed budget. The capacity sweep folds
@@ -2438,159 +2124,6 @@ impl Engine {
         }
     }
 
-    /// v8.4.0 (CEG 1.0-RC14 §19.7 / CIRISPersist#230) — **descent
-    /// orchestration** for a completed fold, gated on §19.7.1.1 descent
-    /// integrity. After N sources fold into the `aggregate_content_id`
-    /// composite, each source's gist lives BELOW the noise floor (its detail
-    /// is now in the composite). The descent is driven by the canonical
-    /// §19.7.3 verdict and the §19.7.1.1 member-commitment gate:
-    ///
-    /// 1. **Descent-integrity gate (§19.7.1.1).** Load the stored aggregation
-    ///    record for `aggregate_content_id` and call
-    ///    [`verify_member_commitment`](crate::fountain::verify_member_commitment)
-    ///    over the caller-supplied source content_ids: the provided source set
-    ///    MUST re-derive the committed `member_commitment` byte-for-byte. A
-    ///    forged member set (one that does not match the commitment) is
-    ///    REJECTED — it cannot drive eviction. Sources are then descended in
-    ///    the canonical
-    ///    [`descend_order`](crate::fountain::descend_order).
-    /// 2. **Verdict (§19.7.3).** The per-source step is the canonical
-    ///    [`ejection_verdict`](crate::fountain::ejection_verdict)`(consent,
-    ///    under_capacity_pressure)`: `Withdrawn → EjectHardDelete` (the §19.3
-    ///    N5 fastest descent, never tier-shed), capacity pressure →
-    ///    `EjectToTier` (degrade to `target_tier`), else `Keep` (no-op). For a
-    ///    tier-shed, `target_tier = None`/`Full` is a no-op `Keep`.
-    ///
-    /// The composite (the collective blur) is NEVER touched — **descent does
-    /// not terminate at zero**. Returns total symbol rows evicted across all
-    /// sources. Reconciles with the v8.2.0
-    /// [`evict_fountain_content_by_consent`](Self::evict_fountain_content_by_consent)
-    /// path: both route a revoked subject to the hard-delete primitive (no
-    /// double logic — the verdict decides).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn descend_aggregated_sources(
-        &self,
-        aggregate_content_id: &str,
-        sources: &[(String, String)],
-        consent: ciris_verify_core::substrate::ConsentState,
-        under_capacity_pressure: bool,
-        target_tier: Option<crate::fountain::FountainTier>,
-    ) -> Result<u64, crate::store::Error> {
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                crate::fountain::descend_aggregated_sources_on_backend(
-                    b.as_ref(),
-                    aggregate_content_id,
-                    sources,
-                    consent,
-                    under_capacity_pressure,
-                    target_tier,
-                )
-                .await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => {
-                crate::fountain::descend_aggregated_sources_on_backend(
-                    b.as_ref(),
-                    aggregate_content_id,
-                    sources,
-                    consent,
-                    under_capacity_pressure,
-                    target_tier,
-                )
-                .await
-            }
-        }
-    }
-
-    /// v8.6.0 (§19.7.3 / verify v5.11.0 / CEG RC16) — execute an
-    /// [`EjectAggregatedTierOnly`](crate::fountain::EjectionAction::EjectAggregatedTierOnly):
-    /// shed **exactly one** pyramid stratum — the tier-`tier`
-    /// `content_aggregation` composite — leaving BOTH the finer (lower-level)
-    /// AND coarser (higher-level) composites intact. The tier-granular form of
-    /// `EjectToTier`.
-    ///
-    /// `aggregate_content_id` names the tier-`tier` composite; its stored
-    /// `aggregation_level` MUST equal `tier` or NOTHING is shed (`Ok(0)`).
-    /// Mechanically hard-deletes that ONE composite's symbols (its manifest
-    /// survives as `EnvelopeOnly` provenance) via
-    /// [`evict_aggregated_tier_on_backend`](crate::fountain::evict_aggregated_tier_on_backend).
-    /// Composites at other levels are separate rows and are never touched.
-    /// Composes with hard-delete: an unknown / already-erased stratum is a
-    /// no-op — this never resurrects erased content. Returns the symbol rows
-    /// shed.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn evict_aggregated_tier(
-        &self,
-        aggregate_content_id: &str,
-        tier: u32,
-    ) -> Result<u64, crate::store::Error> {
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                crate::fountain::evict_aggregated_tier_on_backend(
-                    b.as_ref(),
-                    aggregate_content_id,
-                    tier,
-                )
-                .await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => {
-                crate::fountain::evict_aggregated_tier_on_backend(
-                    b.as_ref(),
-                    aggregate_content_id,
-                    tier,
-                )
-                .await
-            }
-        }
-    }
-
-    /// v3.4.0 (CIRISPersist#123) — total bytes currently held by
-    /// `federation_blobs`. Feeds the eviction-sweeper watermark.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn federation_blob_bytes(&self) -> Result<u64, crate::federation::BlobError> {
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                let client = b
-                    .checkout()
-                    .await
-                    .map_err(|e| crate::federation::BlobError::Backend(format!("pool get: {e}")))?;
-                let row = client
-                    .query_one(
-                        "SELECT COALESCE(SUM(size_bytes), 0)::BIGINT AS total \
-                         FROM cirislens.federation_blobs",
-                        &[],
-                    )
-                    .await
-                    .map_err(|e| {
-                        crate::federation::BlobError::Backend(format!("federation_blob_bytes: {e}"))
-                    })?;
-                let total: i64 = row.get("total");
-                Ok(u64::try_from(total).unwrap_or(0))
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => {
-                let conn = b.conn_handle();
-                let total = (move || -> Result<i64, rusqlite::Error> {
-                    let conn = conn.lock();
-                    conn.query_row(
-                        "SELECT COALESCE(SUM(size_bytes), 0) FROM federation_blobs",
-                        [],
-                        |r| r.get::<_, i64>(0),
-                    )
-                })()
-                .map_err(|e| {
-                    crate::federation::BlobError::Backend(format!("federation_blob_bytes: {e}"))
-                })?;
-                Ok(u64::try_from(total).unwrap_or(0))
-            }
-        }
-    }
-
     /// v62.0.0 (v62 P8; CC 2.6.1) — **this engine's composite signature**
     /// (ML-DSA-65 ‖ Ed25519, one atomic signature) over `message`, which
     /// for a statement is its COSE `Sig_structure`. The edition-2 successor
@@ -2606,26 +2139,6 @@ impl Engine {
             .as_ref()
             .ok_or(SignError::LocalSignerUnavailable)?;
         Ok(local.sign_composite(message).await?)
-    }
-
-    /// v62.0.0 (F0-cp8; CC 2.6.1.7) — **this engine's composite signature
-    /// over a host artefact in a registered signing domain**: ONE composite
-    /// over [`domain_preimage`](crate::federation::edition2::signing_domain::domain_preimage)`(domain, message)`,
-    /// the form
-    /// [`verify_domain_composite_via_directory`](crate::federation::edition2::signing_domain::verify_domain_composite_via_directory)
-    /// admits under this engine's identity-ref.
-    ///
-    /// # Errors
-    /// As [`Self::sign_composite`].
-    pub async fn sign_domain(
-        &self,
-        domain: crate::federation::edition2::signing_domain::SigningDomain,
-        message: &[u8],
-    ) -> Result<Vec<u8>, SignError> {
-        self.sign_composite(
-            &crate::federation::edition2::signing_domain::domain_preimage(domain, message),
-        )
-        .await
     }
 
     /// v62.0.0 (v62 P8) — **sign a drafted statement** with this engine's
@@ -3085,477 +2598,6 @@ impl Engine {
         })
     }
 
-    /// v20.1.0 (CIRISPersist#478, envelope-native P5) — one-time idempotent
-    /// BACKFILL: mint the envelope-native `scores` attestation for every
-    /// pre-18.0 trace that has projection rows but no attestation.
-    ///
-    /// Reassembles each trace from its `trace_events` rows (best-effort —
-    /// the envelope carries `"reassembled_from_projection": true` so
-    /// consumers know the provenance; a byte-exact CompleteTrace is not
-    /// reconstructible from decomposed rows), derives the SAME
-    /// deterministic id as the live mint
-    /// ([`crate::ingest::trace_attestation_id`]), and mints via the
-    /// local funnel — whichever of backfill/replay runs second no-ops on
-    /// the conflict-ignore, so the two paths CONVERGE. Traces whose
-    /// producer key is not registered skip with honest per-item
-    /// accounting (same posture as the live mint's relay skip).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn backfill_trace_attestations(
-        &self,
-    ) -> Result<crate::federation::TraceBackfillReport, crate::federation::Error> {
-        use crate::federation::Error;
-        let mut report = crate::federation::TraceBackfillReport::default();
-        // Group rows per trace by paging the projection.
-        let mut after = 0i64;
-        let mut by_trace: std::collections::BTreeMap<String, Vec<crate::store::TraceEventRow>> =
-            std::collections::BTreeMap::new();
-        loop {
-            let page = match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(b) => {
-                    crate::store::Backend::fetch_trace_events_page(&**b, after, 512, None).await
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(b) => {
-                    crate::store::Backend::fetch_trace_events_page(&**b, after, 512, None).await
-                }
-            }
-            .map_err(|e| Error::Backend(format!("backfill page: {e}")))?;
-            if page.is_empty() {
-                break;
-            }
-            for (eid, row) in page {
-                after = after.max(eid);
-                by_trace.entry(row.trace_id.clone()).or_default().push(row);
-            }
-        }
-
-        for (trace_id, mut rows) in by_trace {
-            rows.sort_by_key(|r| (r.ts, r.attempt_index));
-            let Some(first) = rows.first() else { continue };
-            let attesting = first.signing_key_id.clone();
-            let agent_id_hash = first.agent_id_hash.clone();
-            // Best-effort reassembly, provenance-marked.
-            let components: Vec<serde_json::Value> = rows
-                .iter()
-                .map(|r| {
-                    serde_json::json!({
-                        "event_type": r.event_type.as_str(),
-                        "step_point": r.step_point,
-                        "attempt_index": r.attempt_index,
-                        "ts": r.ts.to_rfc3339(),
-                        "data": serde_json::Value::Object(r.payload.clone()),
-                    })
-                })
-                .collect();
-            let mut envelope = crate::federation::envelope::EnvelopeCore {
-                dimension: Some(crate::ingest::TRACE_ATTESTATION_DIMENSION.to_owned()),
-                ..Default::default()
-            };
-            envelope
-                .extra
-                .insert("trace_id".into(), serde_json::json!(trace_id));
-            envelope
-                .extra
-                .insert("agent_id_hash".into(), serde_json::json!(agent_id_hash));
-            envelope.extra.insert(
-                "reassembled_from_projection".into(),
-                serde_json::json!(true),
-            );
-            envelope.extra.insert(
-                "trace".into(),
-                serde_json::json!({
-                    "trace_id": trace_id,
-                    "thought_id": first.thought_id,
-                    "task_id": first.task_id,
-                    "agent_id_hash": agent_id_hash,
-                    "trace_level": first.trace_level,
-                    "schema_version": first.schema_version,
-                    "components": components,
-                }),
-            );
-            // CC#38 size discipline — oversize reassemblies take the
-            // manifest form, same as the live mint.
-            //
-            // v31.0.0 (CIRISPersist#653) — and it inherits the live mint's caveat with
-            // it: these are the PRODUCER's bytes, not the stored ones, which
-            // also carry persist's own #643 mirror and #598 instants stamped
-            // at the local write door. See
-            // `ingest::IngestPipeline::build_trace_attestation_input` for why
-            // the headroom is not reserved on this side of the door.
-            let value = envelope.to_value();
-            let canonical = crate::verify::canonical::ceg_produce_canonicalize(&value)
-                .map_err(|e| Error::InvalidArgument(format!("backfill canonicalize: {e}")))?;
-            if canonical.len() > crate::federation::admission::MAX_ATTESTATION_ENVELOPE_BYTES {
-                use sha2::Digest as _;
-                let hash = hex::encode(sha2::Sha256::digest(&canonical));
-                envelope.extra.remove("trace");
-                envelope.extra.insert(
-                    "manifest".into(),
-                    serde_json::json!({
-                        "schema": "trace_manifest:v1",
-                        "content_hash": format!("sha256:{hash}"),
-                        "byte_len": canonical.len(),
-                        "component_count": components.len(),
-                    }),
-                );
-            }
-
-            let input = crate::federation::types::LocalAttestationInput {
-                attestation_id: Some(crate::ingest::trace_attestation_id(&trace_id)),
-                attesting_key_id: attesting.clone(),
-                attested_key_id: None,
-                attestation_type: crate::federation::types::attestation_type::SCORES.to_owned(),
-                weight: None,
-                expires_at: None,
-                attestation_envelope: envelope,
-                subject_key_ids: vec![attesting],
-                cohort_scope: crate::federation::types::cohort_scope::SELF.to_owned(),
-                scrub_signature_classical: None,
-                scrub_signature_pqc: None,
-            };
-            let outcome = match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(b) => {
-                    crate::federation::FederationDirectory::attestation_insert_local(&**b, input)
-                        .await
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(b) => {
-                    crate::federation::FederationDirectory::attestation_insert_local(&**b, input)
-                        .await
-                }
-            };
-            match outcome {
-                Ok(_) => report.minted += 1,
-                Err(e) => {
-                    // v31.0.0 (CIRISPersist#598) — the refusal REACHES A LOG,
-                    // not only the report. `TraceBackfillReport::skipped`
-                    // carries `(trace_id, error KIND)` and is a public
-                    // serde-stable shape, so the gate's own sentence — the one
-                    // naming the column and the issue — had nowhere to go and
-                    // was dropped on the floor at the only site that saw it.
-                    //
-                    // Same lesson as the live mint's warn in
-                    // `ingest::receive_and_persist_with`, one door over: when
-                    // #598 made the local write door refuse every durable mint,
-                    // this loop reported one `(trace_id,
-                    // "federation_invalid_argument")` pair per trace in the
-                    // corpus and said nothing else. A backfill is an
-                    // operator-run repair;
-                    // it must be able to tell an operator why it repaired
-                    // nothing.
-                    tracing::warn!(
-                        write_path = "trace_backfill",
-                        trace_id = %trace_id,
-                        reason = %e.kind(),
-                        error = %e,
-                        "ciris-persist: trace attestation backfill skipped (#478)"
-                    );
-                    report.skipped.push((trace_id, e.kind().to_owned()));
-                }
-            }
-        }
-        Ok(report)
-    }
-
-    /// "The payload follows the consent edge" (v21.2.0, CIRISPersist#509) —
-    /// v39.0.0 — **enter the mesh**: flip a local-tier row to the federation
-    /// tier over the SAME bytes (CC 5.3.2.4.2). Replaces `attestation_promote`,
-    /// which re-signed the row with this node's key and replaced the actor's.
-    ///
-    /// `ci` is the nine-axis description of the crossing
-    /// ([`crate::federation::ContextualIntegrity`]; start from
-    /// [`crate::federation::crossing::describe`]) — every axis is cross-checked
-    /// against the row and a mismatch is refused by axis name. `actor` is the
-    /// signer of the row's attester, when the caller holds it; the engine's own
-    /// composed signer stands in when this node IS the attester.
-    ///
-    /// v62.0.0 (VA-pair-signing): a row crosses on its own edition-2
-    /// statement (`TierPromotionCustody::Statement`), or an earlier-form
-    /// local row is RESTATED as one (`restate_local_row`, signed by its
-    /// actor's composite key). The earlier-form custody table (a node
-    /// co-scrub, a re-offered base scrub, an actor's separate pair; the
-    /// deleted `custody_for`) is gone.
-    ///
-    /// Everything the directory then verifies and refuses is in
-    /// [`crate::federation::crossing`]. Returns the typed
-    /// [`crate::federation::MeshCrossingOutcome`]; `Crossed` carries what edge
-    /// will do next.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn enter_mesh(
-        &self,
-        _attestation_id: &str,
-        _ci: &crate::federation::ContextualIntegrity,
-        _actor: Option<&crate::signing::LocalSigner>,
-    ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
-        // v62: retired (the JSON-envelope crossing of a consent-placed row; the clean mesh states a row at its own scope and the door places it); replacement: none
-        Err(crate::federation::Error::Unsupported {
-            method: "enter_mesh",
-        })
-    }
-
-    /// v62.0.0 (v62 P8) — **the composite signer of a row's actor**, or
-    /// `Ok(None)` when it is not in hand (the row waits): this engine's own
-    /// composite signer when `attesting_key_id` is this node (its
-    /// identity-ref, or its earlier derived id), else `actor` when it is that
-    /// key; another signer is refused (`CustodyIsNotTheActor`), never
-    /// ignored.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn actor_composite_signer<'a>(
-        &'a self,
-        producer: &str,
-        attestation_id: &str,
-        attesting_key_id: &str,
-        actor: Option<&'a crate::signing::LocalSigner>,
-    ) -> Result<Option<&'a crate::signing::LocalSigner>, crate::federation::Error> {
-        use crate::federation::Error;
-        let node = self
-            .local_derived_key_id()
-            .await
-            .map_err(|e| Error::Backend(format!("{producer} derive key_id: {e}")))?;
-        if attesting_key_id == node {
-            return self.composite_signer(producer).map(Some);
-        }
-        if let Ok(own) = self.composite_signer(producer) {
-            if own.derived_key_id() == attesting_key_id {
-                return Ok(Some(own));
-            }
-        }
-        match actor {
-            Some(a)
-                if a.federation_id().await == attesting_key_id
-                    || a.derived_key_id() == attesting_key_id =>
-            {
-                Ok(Some(a))
-            }
-            Some(a) => Err(Error::CustodyIsNotTheActor {
-                attestation_id: attestation_id.to_owned(),
-                attesting_key_id: attesting_key_id.to_owned(),
-                scrub_key_id: a.federation_id().await,
-            }),
-            None => Ok(None),
-        }
-    }
-
-    /// v39.0.0 — **widen the audience** of a row in the mesh by a `supersedes`
-    /// the actor signs (CC 4.4.3.3.1 / 8.1.5). The prior row is untouched; a
-    /// NEW row appears at `ci.recipient_see`. `strip` names payload members the
-    /// widening omits (a consent `StripField` restriction) — each is listed in
-    /// `differs_in`; everything else is the prior's body, reused.
-    ///
-    /// The signer is the prior's attester: this node's composed signer when
-    /// this node authored the claim, else `actor` (refused if it is not that
-    /// key), else `AwaitingActor` — there is no delegated widening. The row is
-    /// built by [`crate::federation::crossing::build_widening`] →
-    /// `stamp_and_canonicalize` → sign → `assemble`, and written through
-    /// [`FederationDirectory::widen_audience`], which runs the shape rule, the
-    /// nine-axis cross-check and the ordinary put door.
-    ///
-    /// v50.0.0 (CIRISPersist#919) — **the one deliberate widening path.** This
-    /// verb widens whatever row it is handed, including a row that names its
-    /// cohort target: a host calling it is the member choosing to publish that
-    /// row wider, which is theirs to choose (CC 3.1.9). Nothing in persist
-    /// calls it automatically for a placed row: its only automatic caller is
-    /// the consent sweep ([`Self::promote_consented_backlog`]), whose widening
-    /// step refuses a row naming a cohort target
-    /// ([`crate::federation::admission::envelope_names_cohort_target`]) on
-    /// both passes. I186 pins both halves.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn widen_audience(
-        &self,
-        _prior_attestation_id: &str,
-        _ci: &crate::federation::ContextualIntegrity,
-        _actor: Option<&crate::signing::LocalSigner>,
-        _strip: &[String],
-    ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
-        // v62: retired (a widening re-states a JSON row at a wider audience; consent rows and consent reads are not on day one); replacement: `ask::produce::counted_widening` for a room roster; none for a row audience
-        Err(crate::federation::Error::Unsupported {
-            method: "widen_audience",
-        })
-    }
-
-    /// re-cut in v39.0.0 over the two crossing verbs. Fires at both ends of
-    /// the #509 design: right after THIS node admits a self-authored
-    /// `consent:replication:v1` grant ([`Self::emit_attestation`]'s (c) hook)
-    /// and on every ingest batch ((a)). Idempotent; a per-row error is logged
-    /// and counted, never wedging the walk.
-    ///
-    /// Two passes, one predicate ([`resolve_row_placement`]):
-    ///
-    /// 1. **Local rows** covered by a live grant [`Self::enter_mesh`] over the
-    ///    same bytes — a `(local, self)` row becomes `(federation, self)` — and,
-    ///    when the grant's audience is wider and discoverable, are widened by a
-    ///    `supersedes` ([`Self::widen_audience`]) carrying the grant's
-    ///    `StripField` restrictions as `differs_in` members.
-    /// 2. **Rows already in the mesh at an undiscoverable scope** with no
-    ///    widening yet ([`FederationDirectory::list_widening_candidates`]) —
-    ///    the sealed-before-grant case #530 found — are widened the same way.
-    ///
-    /// Neither pass widens a row whose signed envelope names a cohort target
-    /// (CIRISPersist#919): its audience was placed by its emitter, and a
-    /// covering grant does not re-place it — a self file row's filename and
-    /// pointer never leave the self room this way.
-    ///
-    /// The node signs only what it authored. A row by another key is entered
-    /// by node co-scrub if the actor signed at write, else it WAITS
-    /// (`awaiting_actor`); a widening of another key's claim always waits —
-    /// no delegated widening (subsidiarity, CC part 3 §308). The report says
-    /// which, per row.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn promote_consented_backlog(
-        &self,
-    ) -> Result<crate::federation::ConsentSweepReport, crate::federation::Error> {
-        // v62: retired (the consent sweep over placed JSON rows; no consent rows or consent reads on day one); replacement: none
-        Err(crate::federation::Error::Unsupported {
-            method: "promote_consented_backlog",
-        })
-    }
-
-    /// Pass-1 step: enter the mesh. Returns whether the row is now in the mesh
-    /// (crossed now, or already), i.e. whether a widening may follow.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn sweep_enter(
-        &self,
-        row: &crate::federation::Attestation,
-        placement: &RowPlacement,
-        report: &mut crate::federation::ConsentSweepReport,
-    ) -> bool {
-        use crate::federation::{crossing, CrossingBasis, MeshCrossingOutcome};
-        let basis = CrossingBasis::ConsentGrant {
-            attestation_id: placement.grant_id.clone(),
-        };
-        let ci = match crossing::Audience::of_row(row)
-            .and_then(|audience| crossing::describe(row, audience, basis))
-        {
-            Ok(ci) => ci,
-            Err(e) => {
-                tracing::warn!(attestation_id = %row.attestation_id, error = %e,
-                    "promote_consented_backlog: row is not describable; skipping");
-                report.skipped += 1;
-                return false;
-            }
-        };
-        match self.enter_mesh(&row.attestation_id, &ci, None).await {
-            // v62.0.0 (v62 P3) — a crossing that STATED a new row (a local
-            // hard_case restated at `federation`) leaves the local row
-            // local: there is nothing of it to widen.
-            Ok(MeshCrossingOutcome::Crossed(crossed)) => {
-                report.promoted += 1;
-                crossed.attestation_id == row.attestation_id
-            }
-            Ok(MeshCrossingOutcome::AlreadyInMesh { .. })
-            | Ok(MeshCrossingOutcome::AlreadyWidened { .. }) => true,
-            Ok(MeshCrossingOutcome::AwaitingActor { .. }) => {
-                report.awaiting_actor += 1;
-                false
-            }
-            // v62.0.0 (v62 P8-fix5, fix15) — held: not yet. An absent roster
-            // is `awaiting_roster` (#797), any other fold condition
-            // `awaiting_voices`.
-            Ok(MeshCrossingOutcome::Held { reason, .. }) => {
-                if held_for_a_roster(&reason) {
-                    report.awaiting_roster += 1;
-                } else {
-                    report.awaiting_voices += 1;
-                }
-                false
-            }
-            Err(e) => {
-                tracing::warn!(attestation_id = %row.attestation_id, error = %e,
-                    "promote_consented_backlog: enter_mesh failed; skipping");
-                report.skipped += 1;
-                false
-            }
-        }
-    }
-
-    /// Widen a row in the mesh to its grant's audience — when that audience is
-    /// discoverable (a `self`/`family` grant matches the row's own invisibility;
-    /// nothing to widen) and wider than the row's scope.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn sweep_widen(
-        &self,
-        row: &crate::federation::Attestation,
-        placement: &RowPlacement,
-        report: &mut crate::federation::ConsentSweepReport,
-    ) {
-        use crate::federation::{
-            crossing, types::cohort_scope, CrossingBasis, MeshCrossingOutcome,
-        };
-        if cohort_scope::is_structurally_invisible(&placement.audience)
-            || placement.audience == row.cohort_scope
-        {
-            return;
-        }
-        // v50.0.0 (CIRISPersist#919) — a row naming a cohort target was PLACED
-        // by its emitter; a covering grant does not re-place it. Pass 2's page
-        // already excludes it (`list_widening_candidates`), but pass 1 widens
-        // a local row right after it enters the mesh, from the local page, so
-        // the rule is asked here too — the one place both passes widen. The
-        // row still enters the mesh at its own scope: it replicates to the
-        // room it names, and its metadata never leaves that room.
-        if crate::federation::admission::envelope_names_cohort_target(&row.attestation_envelope) {
-            tracing::debug!(attestation_id = %row.attestation_id,
-                "promote_consented_backlog: the row names its cohort target (placed); not widened");
-            return;
-        }
-        let basis = CrossingBasis::ConsentGrant {
-            attestation_id: placement.grant_id.clone(),
-        };
-        // A `family`/`community` audience must name its cohort: the grant
-        // carries it (a cohort-target alias on the grant envelope) or the
-        // widening cannot prove membership at the put door (AV-45).
-        let ci = match crossing::Audience::from_cohort_scope(
-            &placement.audience,
-            placement.cohort_target.as_deref(),
-        )
-        .and_then(|audience| crossing::describe(row, audience, basis))
-        {
-            Ok(ci) => ci,
-            Err(e) => {
-                tracing::warn!(attestation_id = %row.attestation_id, error = %e,
-                    "promote_consented_backlog: the grant's audience cannot place this row; skipping");
-                report.skipped += 1;
-                return;
-            }
-        };
-        match self
-            .widen_audience(&row.attestation_id, &ci, None, &placement.strip)
-            .await
-        {
-            Ok(MeshCrossingOutcome::Crossed(_)) => report.widened += 1,
-            Ok(MeshCrossingOutcome::AlreadyWidened { .. })
-            | Ok(MeshCrossingOutcome::AlreadyInMesh { .. }) => {}
-            Ok(MeshCrossingOutcome::AwaitingActor { .. }) => report.awaiting_actor += 1,
-            // v62.0.0 (v62 P8-fix5, fix15) — held: an absent roster is
-            // `awaiting_roster` (#797), any other fold condition
-            // `awaiting_voices`.
-            Ok(MeshCrossingOutcome::Held { reason, .. }) => {
-                if held_for_a_roster(&reason) {
-                    report.awaiting_roster += 1;
-                } else {
-                    report.awaiting_voices += 1;
-                }
-            }
-            // v47.0.0 (CIRISPersist#797) — the room's roster has not arrived:
-            // wait for it, and do not log "not a member" for a room this node
-            // simply has not received yet.
-            Err(crate::federation::Error::WriteScopeRefused(
-                crate::scope::ScopeRefusalReason::MembershipUnresolved,
-            )) => {
-                tracing::debug!(attestation_id = %row.attestation_id,
-                    "promote_consented_backlog: the grant's room is not held here yet; awaiting roster");
-                report.awaiting_roster += 1;
-            }
-            Err(e) => {
-                tracing::warn!(attestation_id = %row.attestation_id, error = %e,
-                    "promote_consented_backlog: widen_audience failed; skipping");
-                report.skipped += 1;
-            }
-        }
-    }
-
     /// v9.4.0 (CIRISPersist#253) — node-self emit over the engine's OWN
     /// **composed signer** (`Arc<dyn HardwareSigner>`), the common case: a
     /// node emitting a federation-tier row about itself with its configured
@@ -3593,65 +2635,6 @@ impl Engine {
         })
     }
 
-    /// The Engine-only step after an emit (CIRISPersist#509): a SELF-authored
-    /// `consent:replication:v1` grant fires the promote-on-consent sweep.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn after_emit(
-        &self,
-        emitted: crate::federation::attestation_emit::EmittedAttestation,
-    ) -> Result<
-        crate::federation::edition2::second_signer_voice::VoiceOutcome,
-        crate::federation::Error,
-    > {
-        let outcome = emitted.outcome;
-        // v21.2.0 (CIRISPersist#509 FLOOR) — chokepoint (c): what the
-        // promote-on-consent sweep needs to know about the row just written.
-        let is_grant_dimension = emitted.is_grant_dimension;
-        let attester_key_id = emitted.attesting_key_id;
-
-        // v21.2.0 (CIRISPersist#509 FLOOR) — "the payload follows the
-        // consent edge": a newly-admitted SELF-authored
-        // `consent:replication:v1` grant fires the promote-on-consent
-        // sweep right here (chokepoint (c) of 2; (a) is every ingest
-        // batch — see `Self::promote_consented_backlog`). Gated on BOTH
-        // the dimension AND `attester_key_id == this node's own derived
-        // key_id`: a `consent:replication:v1` row this call merely
-        // RELAYED for a distinct attester (e.g. `emit_attestation` signing
-        // on behalf of a different identity than this Engine's own) is
-        // NOT our own consent and must never trigger our sweep. A
-        // `local_derived_key_id` lookup failure is treated the same as a
-        // mismatch — conservatively skip rather than risk sweeping under
-        // the wrong identity. Replicated third-party grants arriving via
-        // raw `put_attestation` (bypassing this assemble path entirely)
-        // never reach here at all — consistent with the same posture.
-        //
-        // NEVER fail the emit over a sweep hiccup: the grant is already
-        // durably admitted (the `put_attestation` above succeeded), and
-        // promotion self-heals at the very next chokepoint. Mirrors the
-        // #473 mint's skip-and-log posture; it matters here because
-        // CIRISServer's consent route is idempotent-no-op on retry, so a
-        // hard error surfaced from this best-effort step would strand
-        // the backlog with no way for the caller to force a retry.
-        //
-        // v62.0.0 (VD-step2) — only a grant that LANDED is "durably admitted":
-        // a held grant (`Waiting`) concludes nothing and fires no sweep.
-        if is_grant_dimension && outcome.is_seated() {
-            match self.local_derived_key_id().await {
-                Ok(derived) if derived == attester_key_id => {
-                    if let Err(e) = self.promote_consented_backlog().await {
-                        tracing::warn!(
-                            error = %e,
-                            "after_emit: consent-sweep chokepoint (c) failed; \
-                             backlog self-heals at the next chokepoint"
-                        );
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(outcome)
-    }
-
     // ── #249 Cut C ── delegates_to / moderation emit ceremonies ───────
     //
     // v9.3.0 (CIRISPersist#249, CEG §3.2.1 / §11.10 / CC 4.4.3.4.3) — the
@@ -3684,7 +2667,7 @@ impl Engine {
     /// [`Self::voice_held_row`] (its key in this Engine) or
     /// [`Self::voice_draft`] + [`Self::submit_voice`]; it finds the row with
     /// `held_rows_for(Some(node), Some("bound_node"), ..)`. Then
-    /// [`Self::owner_of`] names the owner and
+    /// `Self::owner_of` names the owner and
     /// [`Self::serve_seat_owner_announced`] is true.
     ///
     /// # Errors
@@ -3725,27 +2708,6 @@ impl Engine {
             to,
             asserted_at_ms,
         )
-    }
-
-    /// v62.0.0 (KR-fix12; CC 3.2, CC 5.4.6) — **who owns `node_key_id`, by
-    /// which row, with which scopes, and is it announced at federation
-    /// scope?** One read for a ceremony tool
-    /// ([`node_owner_binding`](crate::federation::admission::node_owner_binding)).
-    /// `None`: no counted owner yet.
-    ///
-    /// # Errors
-    /// Two counted owners; directory reads.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn node_owner_binding(
-        &self,
-        node_key_id: &str,
-    ) -> Result<Option<crate::federation::admission::NodeOwnerBinding>, crate::federation::Error>
-    {
-        crate::federation::admission::node_owner_binding(
-            self.federation_directory().as_ref(),
-            node_key_id,
-        )
-        .await
     }
 
     /// v62.0.0 (KR-fix12; CC 3.2 "the first binding", CC 2.6.1.9) — **the
@@ -4232,27 +3194,6 @@ impl Engine {
         .await
     }
 
-    /// v62.0.0 (WD-fix1) — **a row id as this node holds it**, as a NAMED
-    /// state ([`HeldRowState`](crate::federation::withdrawn_content::HeldRowState)):
-    /// held; withdrawn (descended under an admitted withdrawal, which it
-    /// names); purged under another basis; or not held. `get_attestation`
-    /// answers `None` alike for a descended row and one never seen; a host
-    /// that reads by id asks this to tell them apart.
-    ///
-    /// # Errors
-    /// Directory reads.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn held_row_state(
-        &self,
-        attestation_id: &str,
-    ) -> Result<crate::federation::withdrawn_content::HeldRowState, crate::federation::Error> {
-        crate::federation::withdrawn_content::held_row_state(
-            self.federation_directory().as_ref(),
-            attestation_id,
-        )
-        .await
-    }
-
     /// v62.8.0 — **why a row reads or does not**: each statement this node
     /// holds of `row_id` with whether it is a voice of its `iss`
     /// ([`VoiceReading`](crate::ask::admit::VoiceReading)): proven, or what
@@ -4272,31 +3213,6 @@ impl Engine {
             &crate::federation::edition2::names::RowId(*row_id),
         )
         .await
-    }
-
-    /// v62.0.0 (WD-fix1) — the sweep's state: not yet run (since this
-    /// Engine was constructed), caught up (nothing to do), or behind.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn withdrawn_content_sweep_state(
-        &self,
-    ) -> crate::federation::withdrawn_content::SweepState {
-        self.withdrawn_sweep.lock().await.state()
-    }
-
-    /// The landed row a withdrawal names.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn withdrawal_target(
-        &self,
-        row_id_hex: &str,
-    ) -> Result<crate::federation::Attestation, crate::federation::Error> {
-        self.federation_directory()
-            .get_attestation(row_id_hex)
-            .await?
-            .ok_or_else(|| {
-                crate::federation::Error::InvalidArgument(format!(
-                    "withdraw_statement: no row {row_id_hex} has landed here"
-                ))
-            })
     }
 
     /// v30.2.0 (CIRISPersist#607) — push this node's federation key id down to
@@ -4427,21 +3343,6 @@ impl Engine {
             .await
     }
 
-    /// v2.0 (CIRISPersist#91) — relay ingest facade for batches that arrived
-    /// **already Edge-verified**: [`Self::receive_and_persist`] under
-    /// [`VerifyMode::TrustPreVerified`](crate::ingest::VerifyMode::TrustPreVerified).
-    /// Legitimate only for a relay holding an Edge `verify_outcome` for the
-    /// batch; the direct-ingest path keeps `VerifyMode::Full`.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn receive_and_persist_pre_verified(
-        &self,
-        bytes: &[u8],
-        scrubber: &dyn Scrubber,
-    ) -> Result<crate::ingest::BatchSummary, crate::ingest::IngestError> {
-        self.receive_and_persist_with(bytes, scrubber, crate::ingest::VerifyMode::TrustPreVerified)
-            .await
-    }
-
     /// v2.0 (CIRISPersist#91) — [`Self::receive_and_persist`] with an explicit
     /// [`VerifyMode`](crate::ingest::VerifyMode).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -4501,23 +3402,6 @@ impl Engine {
         }
     }
 
-    /// #846 (`BLOB_REPLICATION.md` §5) — this node's derived key and the
-    /// operator's family predicate: the two halves of "local-or-family",
-    /// as the one predicate every proxy classification runs.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn local_or_family_parts(
-        &self,
-    ) -> Result<(String, Option<crate::federation::FamilyPredicate>), crate::federation::BlobError>
-    {
-        let our_key = self.local_derived_key_id().await.map_err(|e| {
-            crate::federation::BlobError::Backend(format!("local derived key id: {e}"))
-        })?;
-        let fam = self
-            .disk_pressure_config()
-            .and_then(|c| c.is_family.clone());
-        Ok((our_key, fam))
-    }
-
     /// #846 (§5) — the row's provenance (delegates to the backend's
     /// [`blob_provenance`](crate::federation::BlobStorage::blob_provenance)).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -4532,57 +3416,6 @@ impl Engine {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(arc) => arc.blob_provenance(sha256).await,
         }
-    }
-
-    /// v52.0.0 (CIRISPersist#955) — **invite `invitee` into `group`**: emit a
-    /// `membership:proposal:v1` row under this engine's signer (the inviter;
-    /// a founder under `founder_only`, any member otherwise), placed at the
-    /// group (`scope` = `family` or `community`), naming the invitee and the
-    /// offered `role`, live until `expires_at` (at most 30 days out). Returns
-    /// the proposal's attestation id — what the invitee's reply references.
-    /// The group's quorum is NOT asked here: it signs the widening that
-    /// admits the member once they accept.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn propose_membership(
-        &self,
-        scope: &str,
-        group_key_id: &str,
-        invitee_key_id: &str,
-        role: Option<&str>,
-        expires_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<
-        crate::federation::edition2::second_signer_voice::VoiceOutcome,
-        crate::federation::Error,
-    > {
-        self.emit_attestation_self(crate::federation::membership_acceptance::proposal_input(
-            scope,
-            group_key_id,
-            invitee_key_id,
-            role,
-            expires_at,
-        ))
-        .await
-    }
-
-    /// CIRISPersist#973 (CC 3.2 T3 / T4a) — **the signed envelope of a new
-    /// acceptance edge toward `root_key_id`**: `dimension: trust:accepts:v1`,
-    /// the `scope` this node accepts the root for, and the
-    /// `attached_head_digest` of the lineage head it attaches on (omitted for
-    /// a key root). Emit it as a `delegates_to` with `attested_key_id` = the
-    /// root. A `delegates_to` toward a root without the label gives no
-    /// acceptance; a labelled one without the head is refused
-    /// `trust_root_head_unnamed`. See
-    /// [`acceptance_edge_envelope`](crate::federation::canonical_community::acceptance_edge_envelope).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn trust_acceptance_envelope(
-        &self,
-        _root_key_id: &str,
-        _scope: &[&str],
-    ) -> Result<serde_json::Value, crate::federation::Error> {
-        // v62: retired (a JSON envelope for a `delegates_to` acceptance edge; the edge is a statement); replacement: `ask::produce::accept_root` (`Engine::accept_root`)
-        Err(crate::federation::Error::Unsupported {
-            method: "trust_acceptance_envelope",
-        })
     }
 
     /// v52.0.0 (CIRISPersist#946; CC 3.3.1) — **the standing
@@ -4634,127 +3467,6 @@ impl Engine {
             crate::host::clock::now(),
         )
         .await
-    }
-
-    /// v52.0.0 (CIRISPersist#954) — **abandon an unsealed stream this node
-    /// owns.** A streaming publish refused midway leaves chunk rows, index
-    /// rows and per-chunk content key-grant sets that replicate to the
-    /// owner's devices for bytes that will never be sealed. This door, for
-    /// the stream's OWNER only (this Engine's derived key) and only before a
-    /// seal: tombstones the stream (the id is never reused; the chunk door
-    /// and the seal refuse it as `stream_abandoned`), drops its index rows,
-    /// evicts its sealed chunk rows (a plaintext chunk's bytes stay: they are
-    /// content-addressed and may be shared). The content key-grant sets
-    /// already emitted for those chunks are NOT withdrawn: CC 3 says a shared
-    /// key cannot be retroactively un-shared, and the withdraws gate refuses
-    /// one naming a `key_grant` row. On a peer that never received the bytes
-    /// such a set stays an inert pending row; nothing opens with it.
-    /// Idempotent: a second call answers `already: true`.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn abandon_stream(
-        &self,
-        stream_id: &str,
-    ) -> Result<crate::federation::chunk_dag_cascade::AbandonReport, crate::federation::BlobError>
-    {
-        use crate::federation::BlobStorage;
-        let me = self.local_derived_key_id().await.map_err(|e| {
-            crate::federation::BlobError::Backend(format!("abandon_stream: signer: {e}"))
-        })?;
-        let floor = match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => arc.abandon_stream_floor(stream_id, &me).await?,
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => arc.abandon_stream_floor(stream_id, &me).await?,
-        };
-        Ok(crate::federation::chunk_dag_cascade::AbandonReport {
-            already: floor.already,
-            chunks_dropped: floor.chunks_dropped,
-            bytes_evicted: floor.bytes_evicted,
-        })
-    }
-
-    /// v43.0.0 (`FSD/BLOB_ENCRYPTION_AT_REST.md` §11.2) — **THE write door.**
-    ///
-    /// Store `plaintext` at `cohort_scope`, and let the substrate decide
-    /// everything else. The caller supplies the cohort and, for
-    /// `community` / `affiliations`, WHICH community; it never supplies the
-    /// tier, and it never supplies sealed bytes.
-    ///
-    /// The tier is resolved from the DIRECTORY (`resolve_write_tier`):
-    /// - **Plaintext** (commons, an AUTHORIZED infrastructure community — CC
-    ///   4.4.3.2.1 — or a `public` room, CC 3.2) → stored as given, the
-    ///   holding claim at `federation`, row records the scope;
-    /// - **InvisibleEncrypted** (`self` / `family`) → the self/family cascade:
-    ///   fresh DEK, wrapped to every active occurrence, the holding claim at
-    ///   `self` / the family (v55.0.0, CIRISPersist#989);
-    /// - **CommunityDek** → the community cascade under the current epoch DEK,
-    ///   wrapped to every active member, AND the holding claim announced at
-    ///   the community's scope — it reaches the roster only (v55.0.0,
-    ///   CIRISPersist#989; the retired `holds_bytes` claim was at
-    ///   `federation`).
-    ///
-    /// There is no other consumer-reachable write that accepts an encrypted
-    /// cohort. The commons doors (`put_blob_signing`, `put_blob_json`) record
-    /// `federation` by construction and cannot be pointed at a private
-    /// cohort. That is what makes I1 (§11.10) true rather than checked.
-    ///
-    /// `aad` (#831, §11.2 (7)) — caller-supplied associated data, bound into
-    /// the seal and NEVER stored; [`read_blob_as`](Engine::read_blob_as) must
-    /// be given the same bytes or the open fails. Bind the referencing row
-    /// (author, signed instant, epoch) so a ciphertext lifted onto another
-    /// row does not open there. Refused (`InvalidArgument`) at a plaintext
-    /// tier: nothing to bind to. Pass `None` for the v43 behaviour.
-    ///
-    /// `pqc` — CIRISPersist#851 §20.5: a classical-only claim is confined to
-    /// local tier (CC 5.3.2.4.3.1); with a LocalSigner the claim is
-    /// hybrid-signed so peers admit it.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn put_blob_scoped(
-        &self,
-        cohort_scope: &str,
-        community_key_id: Option<&str>,
-        plaintext: &[u8],
-        media_type: Option<&str>,
-        aad: Option<&[u8]>,
-    ) -> Result<crate::federation::PutBlobScopedResult, crate::federation::BlobError> {
-        self.ensure_minter_sentinels_resolved().await.map_err(|e| {
-            crate::federation::BlobError::Backend(format!("V145 minter sentinel (#848): {e}"))
-        })?;
-        // §20.5 — hybrid-only: no PQC LocalSigner, no announcement.
-        let local = self.announcing_signer().await?;
-        use crate::federation::at_rest_cascade::orchestrate::put_blob_scoped;
-        let r = match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => {
-                put_blob_scoped(
-                    arc.as_ref(),
-                    local,
-                    cohort_scope,
-                    community_key_id,
-                    plaintext,
-                    media_type,
-                    aad,
-                )
-                .await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => {
-                put_blob_scoped(
-                    arc.as_ref(),
-                    local,
-                    cohort_scope,
-                    community_key_id,
-                    plaintext,
-                    media_type,
-                    aad,
-                )
-                .await
-            }
-        }?;
-        // #848 (§14) — the key follows the bytes: the set the cascade
-        // reported is emitted through the attestation store so it replicates.
-        if let Some(_axis) = &r.key_grant_emission {}
-        Ok(r)
     }
 
     /// CIRISPersist#851 §20.5 (operator ruling) — **the announcing signer:
@@ -4931,28 +3643,6 @@ impl Engine {
         self.resolve_minter_sentinels_at_boot().await
     }
 
-    /// v61 (CIRISPersist#1122) — the boot leg of
-    /// [`transport_routes::sweep_agent_routes`](crate::federation::transport_routes::sweep_agent_routes):
-    /// a route an agent key published before v61 is deleted. Logged, never an
-    /// abort.
-    async fn sweep_agent_routes_at_boot(&self) {
-        #[cfg(any(feature = "postgres", feature = "sqlite"))]
-        {
-            let dir = self.federation_directory();
-            match crate::federation::transport_routes::sweep_agent_routes(dir.as_ref()).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(
-                    removed = n,
-                    "agent-key transport routes removed at open (CIRISPersist#1122)"
-                ),
-                Err(e) => tracing::warn!(
-                    error = %e,
-                    "agent-key route sweep could not run at open; the next open retries (#1122)"
-                ),
-            }
-        }
-    }
-
     async fn resolve_minter_sentinels_at_boot(&self) -> Result<(), EngineError> {
         // No Ed25519 federation identity ⇒ nothing to resolve TO — but a
         // sentinel that exists is still a minter of nobody, and the boot must
@@ -5044,46 +3734,6 @@ impl Engine {
         }
     }
 
-    /// v6.1.0 (CIRISPersist#161 Ask 2/4, CEG §11.7.1 / §10.1.4) — the
-    /// **retroactive key-grant ADD re-wrap** for a **family** member-add.
-    ///
-    /// Run *after* `put_family` admits a new member: for every existing
-    /// family-scope at-rest blob the cohort already holds grants on, recover
-    /// the DEK (via persist's content-master self-retention grant), wrap it
-    /// to the new member's active occurrences, and record the grants —
-    /// making the pre-existing family content reachable to the newcomer.
-    /// Idempotent (re-running adds nothing) and fail-secure (a keyless
-    /// newcomer occurrence is excluded, never granted — surfaced as
-    /// `hard_case:recipient_excluded`). Emits one
-    /// `hard_case:family_membership_change` per newcomer.
-    ///
-    /// Does NOT retroactively revoke past grants of *removed* members —
-    /// forward secrecy is automatic (the per-write fresh DEK means future
-    /// writes simply exclude them). Returns the
-    /// [`RekeyResult`](crate::federation::at_rest_cascade::orchestrate::RekeyResult).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn rekey_family_member_add(
-        &self,
-        family_key_id: &str,
-        new_member_identity_key_id: &str,
-    ) -> Result<
-        crate::federation::at_rest_cascade::orchestrate::RekeyResult,
-        crate::federation::BlobError,
-    > {
-        // v62.0.3: the family's recipients are the Kernel's (the concluded
-        // room's seated keys and their live keys), not the member named here;
-        // the walk is `regrant_content` over the family, which runs by itself
-        // when the seating is admitted. Kept as the host's explicit re-run.
-        let _ = new_member_identity_key_id;
-        let report = self
-            .regrant_content(Some(&crate::ask::content_grants::Cohort::Family(
-                family_key_id.to_owned(),
-            )))
-            .await
-            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
-        Ok(rekey_result_of(&report))
-    }
-
     /// v50.0.0 (CIRISPersist#916 review, N1) — an `Engine` over a shared
     /// backend (`from_shared*`) is built synchronously and never told the
     /// backend its key; the #916 doors tell it before they need it.
@@ -5157,7 +3807,7 @@ impl Engine {
     /// retroactive ADD re-wrap for a **self** occurrence-add: a person
     /// admitting new device-occurrence(s) into their self-collective. Same
     /// idempotent + fail-secure contract as
-    /// [`rekey_family_member_add`](Engine::rekey_family_member_add); the
+    /// `rekey_family_member_add`; the
     /// newcomers are `new_occurrence_key_ids`, the existing cohort is the
     /// identity's other active occurrences.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -5379,42 +4029,6 @@ impl Engine {
         })
     }
 
-    /// v4.14.0 (CIRISPersist#152, CEG 0.18 §10.1.4) — the **default-tier**
-    /// read for an at-rest self/family blob: recover the plaintext body
-    /// for a granted `viewer_key_id`.
-    ///
-    /// Persist holds the DEK (OQ-4, default tier): it checks the viewer's
-    /// grant (authorization), recovers the DEK via its own content-master
-    /// self-retention grant, AES-GCM-decrypts the ciphertext envelope, and
-    /// returns the plaintext. The zero-trust-of-host mode (return the
-    /// wrapped DEK + ciphertext for in-enclave unwrap) is a LATER phase.
-    ///
-    /// - [`BlobError::NotGranted`](crate::federation::BlobError::NotGranted)
-    ///   — the viewer holds no grant (non-recipient, revoked, or
-    ///   fail-secure-excluded at write).
-    /// - [`BlobError::NotHeld`](crate::federation::BlobError::NotHeld) —
-    ///   the at-rest bytes are absent.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn get_blob_for_viewer(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        viewer_key_id: &str,
-    ) -> Result<Vec<u8>, crate::federation::BlobError> {
-        use crate::federation::at_rest_cascade::orchestrate::read_for_viewer;
-        // v62.0.0 (wave G0 v4) — kept-but-not-served bytes reach no viewer.
-        self.check_bytes_concluded(at_rest_sha256).await?;
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => {
-                read_for_viewer(arc.as_ref(), at_rest_sha256, viewer_key_id).await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => {
-                read_for_viewer(arc.as_ref(), at_rest_sha256, viewer_key_id).await
-            }
-        }
-    }
-
     /// v62.0.0 (wave G0 v4; CC 2.7.3) — **kept but not served**: `Ok` when
     /// the fold concludes some row carrying these bytes, or no folded row
     /// names them (`edition2::fold::bytes_servable`); otherwise
@@ -5547,84 +4161,6 @@ impl Engine {
         ))
     }
 
-    /// v53.1.0 (CIRISPersist#979, CIRISEdge#771) — **the chunks of a sealed
-    /// manifest**, `(seq, chunk_sha)` in seq order (terminators included), from
-    /// the relation persist wrote when the manifest became a DAG on this node:
-    /// at the seal, or at the promote of an adopted manifest. Empty for a
-    /// whole blob, or for a DAG from before v53.1.0 that no viewer has promoted
-    /// again. Nothing is opened, so a relay holder answers too.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn chunks_of_manifest(
-        &self,
-        manifest_sha256: &[u8; 32],
-    ) -> Result<Vec<(u64, [u8; 32])>, crate::federation::BlobError> {
-        use crate::federation::BlobStorage;
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => arc.dag_chunks_of_manifest(manifest_sha256).await,
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => arc.dag_chunks_of_manifest(manifest_sha256).await,
-        }
-    }
-
-    /// v53.1.0 (CIRISPersist#979, CIRISEdge#766) — **does this node's relation
-    /// put `chunk_sha256` in the sealed DAG `manifest_sha256`?** The point
-    /// query behind [`chunks_of_manifest`](Self::chunks_of_manifest) (a v3
-    /// root answers for its children as well), for a serve gate that would
-    /// otherwise cache each file's chunk list.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn dag_contains_chunk(
-        &self,
-        manifest_sha256: &[u8; 32],
-        chunk_sha256: &[u8; 32],
-    ) -> Result<bool, crate::federation::BlobError> {
-        use crate::federation::FederationDirectory;
-        let manifests = match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => arc.dag_manifests_of_chunk(chunk_sha256).await,
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => arc.dag_manifests_of_chunk(chunk_sha256).await,
-        }
-        .map_err(|e| crate::federation::BlobError::Backend(format!("dag_contains_chunk: {e}")))?;
-        Ok(manifests.contains(manifest_sha256))
-    }
-
-    /// v3.5.0 (CIRISPersist#125) — Engine-facade for
-    /// [`BlobStorage::evict_actor`](crate::federation::BlobStorage::evict_actor).
-    /// Sources the signer from the engine's local signer and delegates to the
-    /// backend's trait impl.
-    ///
-    /// See the trait method's doc-comment for the fail-honest contract
-    /// and race-tolerance posture; see
-    /// [`crate::federation::EvictActorReport`] for the return shape.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn evict_actor(
-        &self,
-        attesting_key_id: &str,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::federation::EvictActorReport, crate::federation::BlobError> {
-        use crate::federation::BlobStorage;
-        // v9.0.0 (#237, CC 5.3.2.4.3.1) — eviction emits federation-tier
-        // `withdraws`, which the ingest gate requires be hybrid-signed.
-        // That needs the LocalSigner (PQC-capable); an Engine built via
-        // `from_shared` (cohabitation accessor, no LocalSigner) cannot
-        // emit a conformant withdraws — surface that honestly rather than
-        // silently skip or downgrade.
-        let signer = self.local_signer.as_ref().ok_or_else(|| {
-            crate::federation::BlobError::Backend(
-                "evict_actor requires a LocalSigner to hybrid-sign federation-tier withdraws \
-                 (CC 5.3.2.4.3.1); this Engine has none (constructed via from_shared)"
-                    .to_string(),
-            )
-        })?;
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => arc.evict_actor(attesting_key_id, signer, now).await,
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => arc.evict_actor(attesting_key_id, signer, now).await,
-        }
-    }
-
     // ── v54.1.0 (CIRISPersist#1046) — the generic steward purge door ──────
     //
     // `crate::federation::steward_purge` holds the door; these are its host
@@ -5724,31 +4260,6 @@ impl Engine {
         }
     }
 
-    /// v1.11.0 (CIRISPersist#90) — borrow a per-backend
-    /// [`NodeCoreService`](crate::cirisnode::NodeCoreService) handle
-    /// wrapping the Engine's underlying backend Arc.
-    ///
-    /// This is the [`Engine`]-side sibling of
-    /// [`PyEngine::node_core_service`](crate::ffi::pyo3::PyEngine::node_core_service);
-    /// see that accessor's doc-comment for the issue-#90 Option B
-    /// rationale. Returns a [`NodeCoreDispatch`] enum mirroring the
-    /// [`BackendDispatch`] variants — `NodeCoreService` uses RPITIT
-    /// and is not object-safe, so an enum is the object-safe form.
-    ///
-    /// Cheap: each variant clones / wraps the inner backend handle
-    /// once.
-    #[cfg(all(feature = "cirisnode", any(feature = "postgres", feature = "sqlite")))]
-    pub fn node_core_service(&self) -> NodeCoreDispatch {
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => NodeCoreDispatch::Postgres(b.clone()),
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => NodeCoreDispatch::Sqlite(Arc::new(
-                crate::cirisnode::sqlite::SqliteNodeCoreBackend::new(b.conn_handle()),
-            )),
-        }
-    }
-
     /// v2.0 (CIRISPersist#93) — borrow a per-backend
     /// [`AuditService`](crate::audit::AuditService) handle wrapping
     /// the Engine's underlying storage backend.
@@ -5793,16 +4304,36 @@ impl Engine {
         row: &crate::federation::edition2::names::RowId,
         bytes: &[u8],
     ) -> Result<crate::ask::blobs::PutOutcome, crate::ask::blobs::BlobPlaneError> {
-        match &self.backend {
+        let out = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
-                crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await
+                crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await?
             }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
-                crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await
+                crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await?
+            }
+        };
+        // v63.0.0 -- a file-tree manifest row's blob (adopted by a pull) is
+        // listed for eviction as `put_file_tree_bytes` lists it.
+        if let crate::ask::blobs::PutOutcome::Stored(sha)
+        | crate::ask::blobs::PutOutcome::AlreadyHeld(sha) = &out
+        {
+            let tree = match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    crate::ask::blobs::is_tree_row(b.as_ref(), row).await?
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    crate::ask::blobs::is_tree_row(b.as_ref(), row).await?
+                }
+            };
+            if tree {
+                self.note_tree_cache(row, sha, bytes.len() as u64).await?;
             }
         }
+        Ok(out)
     }
 
     /// v62.0.3 (CC 4.5.3 step 2, CC 4.5.5; restored from v55–v61) — **take
@@ -5926,12 +4457,86 @@ impl Engine {
         &self,
         sha256: &[u8; 32],
     ) -> Result<Option<Vec<u8>>, crate::ask::blobs::BlobPlaneError> {
-        match &self.backend {
+        // v63.0.0 -- while the read runs the blob is being served (eviction
+        // skips it), and a cached file-tree blob's last-served minute moves.
+        let _serving = crate::ask::tree_cache::TreeServeGuard::new(sha256);
+        let bytes = match &self.backend {
             #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await,
+            BackendDispatch::Sqlite(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await?,
             #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await,
+            BackendDispatch::Postgres(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await?,
+        };
+        if bytes.is_some() {
+            match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    crate::ask::tree_cache::touch(b.as_ref(), sha256).await?;
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    crate::ask::tree_cache::touch(b.as_ref(), sha256).await?;
+                }
+            }
         }
+        Ok(bytes)
+    }
+
+    /// v63.0.0 -- **hold a blob as being served**: while the guard lives,
+    /// [`Self::evict_file_tree_cache`] skips the blob. [`Self::file_bytes`]
+    /// holds one for its own read; a caller that streams the bytes on holds one
+    /// for the stream.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    #[must_use]
+    pub fn file_tree_serve_guard(
+        &self,
+        sha256: &[u8; 32],
+    ) -> crate::ask::tree_cache::TreeServeGuard {
+        crate::ask::tree_cache::TreeServeGuard::new(sha256)
+    }
+
+    /// v63.0.0 -- **the cached file-tree bytes held**: the sum of the sizes of
+    /// the blobs [`Self::put_file_tree_bytes`] kept and this node still holds.
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn file_tree_cache_held_bytes(
+        &self,
+    ) -> Result<u64, crate::ask::blobs::BlobPlaneError> {
+        Ok(match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::ask::tree_cache::held_bytes(b.as_ref()).await?,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => crate::ask::tree_cache::held_bytes(b.as_ref()).await?,
+        })
+    }
+
+    /// v63.0.0 -- **evict cached file-tree blobs** until the cached bytes held
+    /// are within `budget_bytes`, least recently served first (last-served at
+    /// minute resolution; the caller tightens the budget under disk pressure,
+    /// persist reads none). Never taken: a blob whose tree row this node's own
+    /// key authored, a blob being served now (a live guard), a blob a custody
+    /// claim cites. After eviction [`Self::file_bytes`] answers `None` for the
+    /// digest and [`Self::put_file_tree_bytes`] keeps it again. Only blobs kept
+    /// by `put_file_tree_bytes` are in scope.
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn evict_file_tree_cache(
+        &self,
+        budget_bytes: u64,
+    ) -> Result<crate::ask::tree_cache::TreeCacheEviction, crate::ask::blobs::BlobPlaneError> {
+        Ok(match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::tree_cache::evict(b.as_ref(), budget_bytes).await?
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::tree_cache::evict(b.as_ref(), budget_bytes).await?
+            }
+        })
     }
 
     /// v62.6.0 (CIRISPersist#1325; CC 3.1.2.1) — keep a build manifest blob
@@ -5978,16 +4583,67 @@ impl Engine {
         row: &crate::federation::edition2::names::RowId,
         bytes: &[u8],
     ) -> Result<crate::ask::blobs::TreePutOutcome, crate::ask::blobs::BlobPlaneError> {
-        match &self.backend {
+        let out = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
-                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await
+                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await?
             }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
-                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await
+                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await?
+            }
+        };
+        // v63.0.0 -- list the blob for eviction.
+        if let crate::ask::blobs::TreePutOutcome::Stored(sha)
+        | crate::ask::blobs::TreePutOutcome::AlreadyHeld(sha) = &out
+        {
+            self.note_tree_cache(row, sha, bytes.len() as u64).await?;
+        }
+        Ok(out)
+    }
+
+    /// v63.0.0 -- list a kept tree blob in the cache table, noting whether
+    /// this node's own key authored the tree row (such a blob is never
+    /// evicted).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn note_tree_cache(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+        sha: &[u8; 32],
+        size: u64,
+    ) -> Result<(), crate::ask::blobs::BlobPlaneError> {
+        let own = self.tree_row_is_own(row).await;
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::tree_cache::note(b.as_ref(), sha, &row.hex(), own, size).await?;
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::tree_cache::note(b.as_ref(), sha, &row.hex(), own, size).await?;
             }
         }
+        Ok(())
+    }
+
+    /// v63.0.0 -- did this node's own key author the held tree row `row`?
+    /// `false` where the node has no signer or the row is not held.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn tree_row_is_own(&self, row: &crate::federation::edition2::names::RowId) -> bool {
+        let Ok(pen) = self.own_pen("put_file_tree_bytes").await else {
+            return false;
+        };
+        let Ok(voices) = self.federation_directory().edition2_voices(row).await else {
+            return false;
+        };
+        voices.iter().any(|v| {
+            crate::ask::rows::decode_statement(v).is_ok_and(|a| {
+                a.payload
+                    .get_text("author")
+                    .and_then(ciris_verify_core::cde::Value::as_text)
+                    .map_or(a.iss == pen.iss, |au| au == pen.iss)
+            })
+        })
     }
 
     /// v62.8.0 (CIRISPersist#1325) — **does the `agent_files:build:{target}`
@@ -6233,18 +4889,6 @@ impl Engine {
         crate::federation::genesis::genesis_posture(dir.as_ref()).await
     }
 
-    /// v53.0.0 (CIRISPersist#975, CC 2.4 ask 4) — what the closed row-type
-    /// slot sees on this node: held rows of an unregistered `attestation_type`
-    /// (by exact type, never deleted), and since process start the unregistered
-    /// admissions and composer dimensions the gate reported rather than
-    /// refused. See [`crate::federation::row_type::row_type_report`].
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn row_type_report(
-        &self,
-    ) -> Result<crate::federation::row_type::RowTypeReport, crate::federation::Error> {
-        crate::federation::row_type::row_type_report(&*self.federation_directory()).await
-    }
-
     // ── #249 Cut B ── CEG-native graph DX enumerators + community-roster
     //    grow, surfaced as Engine convenience wrappers over the
     //    `federation_directory()` reader + the admission free functions.
@@ -6274,22 +4918,8 @@ impl Engine {
             .await
     }
 
-    /// #249 Cut B — the `user`-role key(s) that steward-bind `key_id`. See
-    /// [`admission::steward_bindings_of`](crate::federation::admission::steward_bindings_of).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn steward_bindings_of(
-        &self,
-        key_id: &str,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        crate::federation::admission::steward_bindings_of(
-            self.federation_directory().as_ref(),
-            key_id,
-        )
-        .await
-    }
-
     /// CIRISPersist#299 — the **outbound** steward-binding reader: the nodes
-    /// `steward_user_key_id` owns. The exact inverse of [`Self::steward_bindings_of`]
+    /// `steward_user_key_id` owns. The exact inverse of `Self::steward_bindings_of`
     /// (`n ∈ nodes_stewarded_by(U)` ⟺ `U ∈ steward_bindings_of(n)`), so "list the
     /// nodes I own" (the client node-switcher) is one substrate call instead of
     /// a consumer-side scan-then-confirm. Inherits the
@@ -6306,28 +4936,6 @@ impl Engine {
             steward_user_key_id,
         )
         .await
-    }
-
-    /// v13.2.0 (CIRISPersist#378, CC 3.2 rc2 single-owner) — the **single
-    /// responsible owner** of `node_key_id`, purpose-filtered to the
-    /// owner-binding sub-relation → **at most one** (`Some(owner)`), or `None`
-    /// when the node is unowned. This is the resolver consumers MUST use for
-    /// "who owns this node" — NEVER the purpose-conflating
-    /// [`steward_bindings_of`](Self::steward_bindings_of) /
-    /// [`delegations_to`](Self::delegations_to) readers, which return every
-    /// `delegates_to` granter (cardinality > 1, the anti-pattern CC 3.2
-    /// forbids). Two counted owners (v62.0.0: both bindings held, each
-    /// cosigned by the node; the kernel's owner seat reads them as unowned)
-    /// resolve **fail-closed** with
-    /// [`Error::AmbiguousNodeOwner`](crate::federation::Error::AmbiguousNodeOwner).
-    /// See [`admission::owner_of`](crate::federation::admission::owner_of).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn owner_of(
-        &self,
-        node_key_id: &str,
-    ) -> Result<Option<String>, crate::federation::Error> {
-        crate::federation::admission::owner_of(self.federation_directory().as_ref(), node_key_id)
-            .await
     }
 
     /// **The self-declared age band, answered to this node's owner about
@@ -6390,40 +4998,6 @@ impl Engine {
         crate::federation::self_roster::standing(
             self.federation_directory().as_ref(),
             identity_key_id,
-        )
-        .await
-    }
-
-    /// v59.0.0 (CIRISPersist#1099, CC 3.3.6.3) — the sweep: execute every
-    /// open self-roster proposal that lands now (the lone path lands here,
-    /// when its window closes). Returns how many landed. See
-    /// [`self_roster::execute_due`](crate::federation::self_roster::execute_due).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn execute_self_roster_due(&self) -> Result<usize, crate::federation::Error> {
-        // v62: retired (the old window sweep over self-roster proposals; the crate counts the rows); replacement: `ask::seats::pending_of`
-        Err(crate::federation::Error::Unsupported {
-            method: "execute_self_roster_due",
-        })
-    }
-
-    /// v44.6.0 (#857 §4) — see
-    /// [`consent_by_humans::resolve_scoped_consent_by_principals`](crate::federation::consent_by_humans::resolve_scoped_consent_by_principals).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn resolve_scoped_consent_by_principals(
-        &self,
-        target_key_id: &str,
-        subject_key_id: &str,
-        scope: &str,
-        qualifier: Option<&str>,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::federation::hard_case::ConsentState, crate::federation::Error> {
-        crate::federation::consent_by_humans::resolve_scoped_consent_by_principals(
-            self.federation_directory().as_ref(),
-            target_key_id,
-            subject_key_id,
-            scope,
-            qualifier,
-            now,
         )
         .await
     }
@@ -6648,99 +5222,6 @@ impl Engine {
         self.federation_directory().delegations_to(key_id).await
     }
 
-    /// #249 Cut B — the general scoped-delegation reachability primitive:
-    /// does `issuer_key_id` reach `target_key_id` via a `delegates_to` chain
-    /// where every edge carries `scope` (⊆-attenuation + sub_delegation +
-    /// withdraws-aware + depth-capped, §11.10)? See
-    /// [`admission::reachable_under_scope`](crate::federation::admission::reachable_under_scope).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn reachable_under_scope(
-        &self,
-        issuer_key_id: &str,
-        target_key_id: &str,
-        scope: &str,
-        max_depth: usize,
-    ) -> Result<bool, crate::federation::Error> {
-        crate::federation::admission::reachable_under_scope(
-            self.federation_directory().as_ref(),
-            issuer_key_id,
-            target_key_id,
-            scope,
-            max_depth,
-        )
-        .await
-    }
-
-    /// #249 Cut B — the steward-binding PATH (`user → … → key_id`, anchor-
-    /// first) for audit. See
-    /// [`admission::steward_binding_chain`](crate::federation::admission::steward_binding_chain).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn steward_binding_chain(
-        &self,
-        key_id: &str,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        crate::federation::admission::steward_binding_chain(
-            self.federation_directory().as_ref(),
-            key_id,
-        )
-        .await
-    }
-
-    /// v8.8.0 (CIRISPersist#234, CEG 1.0-RC28/RC29 §5.6.8.15) — the
-    /// **single canonical federation-key registration admission gate**.
-    ///
-    /// §5.6.8.15 (`consent:replication`) pins the normative-honesty
-    /// layering for out-of-group peering: the substrate gate that lets
-    /// peer **P**'s corpus admit granting node **G**'s replicated rows
-    /// is **G's key existing in P's `federation_keys`** (registration),
-    /// plus the §7 reserved-prefix identity rules — *not* the
-    /// `consent:replication` attestation (that is the auditable,
-    /// revocable governance record of intent, and stays CEG-side). So
-    /// the load-bearing security check for every peering is this one
-    /// operation. This method is the one canonical implementation
-    /// CIRISServer / CIRISStatus call rather than re-derive (the DRY
-    /// fix; previously `src/peer.rs` and `src/ceg.rs` reached the gate
-    /// from two sides independently).
-    ///
-    /// Order (fail-secure — BEFORE any store):
-    /// 1. [`verify_key_registration`](crate::federation::verify_key_registration)
-    ///    — hybrid-verify (Ed25519 + ML-DSA-65, `Strict`) the scrub
-    ///    signature over `ceg_produce_canonicalize(registration_envelope)`
-    ///    against **`scrub_key_id`'s** pubkeys (self-attested
-    ///    proof-of-possession when `scrub_key_id == key_id`; resolved
-    ///    from the directory for a granting-authority signature),
-    ///    cross-checking `original_content_hash`. ANY failure ⇒ typed
-    ///    [`Error`](crate::federation::Error) and the row is NOT stored.
-    /// 2. On success ⇒ [`put_public_key`](crate::federation::FederationDirectory::put_public_key),
-    ///    which keeps its own `accord_holder` hardware-attestation gate
-    ///    (§7.2 / §9.1) and `algorithm == hybrid` check — this method
-    ///    composes them, it does not weaken or duplicate them.
-    ///
-    /// Unknown / unverified ⇒ not registered ⇒ that peer's replicated
-    /// rows are not admitted. That is the whole point of §5.6.8.15.
-    ///
-    /// # Retired on 62
-    /// v62.0.5 — **this door is retired**, as `put_public_key` has been since
-    /// 62.0.4 (a key is an edition-2 `key:record` statement, not a JSON
-    /// record). It refuses [`Error::Unsupported`](crate::federation::Error::Unsupported)
-    /// (`method: "register_federation_key"`), the same as the Python
-    /// `register_federation_key`, BEFORE the directory is asked, so nothing
-    /// is written. Use [`Self::register_self_federation_key`] for this
-    /// engine's own key, or [`Self::put_edition2_statement`] for a statement.
-    ///
-    /// # Errors
-    /// Always [`Error::Unsupported`](crate::federation::Error::Unsupported).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn register_federation_key(
-        &self,
-        record: crate::federation::SignedKeyRecord,
-    ) -> Result<(), crate::federation::Error> {
-        let _ = record;
-        Err(crate::federation::Error::Unsupported {
-            method: "register_federation_key",
-        })
-    }
-
     /// v13.0.0 (CIRISPersist#371) — **upgrade-aware replicated Key-plane
     /// apply**: the anti-entropy apply the edge replication bridge routes
     /// `apply_key` to instead of raw
@@ -6777,7 +5258,7 @@ impl Engine {
     /// v59.0.0 (sealed-transport floor, operator ruling 2026-10-19) — RETIRED
     /// as a wire door: refused [`Error::EnvelopeKindRetired`](crate::federation::Error::EnvelopeKindRetired)
     /// (`key`). A key replicates as its `key:record:v1` row
-    /// ([`Self::apply_replicated_attestation`]), whose door runs the same apply.
+    /// (`Self::apply_replicated_attestation`), whose door runs the same apply.
     pub async fn apply_replicated_key_record(
         &self,
         record: crate::federation::SignedKeyRecord,
@@ -7225,7 +5706,7 @@ impl Engine {
     ///    trace ([`crate::ingest::scrubbed_trace_blob`]): nothing unscrubbed
     ///    reaches the bytes.
     /// 2. A `self` / `family` trace is SEALED through
-    ///    [`put_blob_scoped`](Self::put_blob_scoped): a fresh DEK wrapped to
+    ///    `put_blob_scoped`: a fresh DEK wrapped to
     ///    every active occurrence of the owner (`self`: the signer's
     ///    identity; `family`: the trace's `cohort_target_id`), the key grants
     ///    emitted. The blob is the stored at-rest envelope, and the row names
@@ -7289,10 +5770,13 @@ impl Engine {
     ///   (`row_id_mismatch`);
     /// - applies the key record's end rule.
     ///
-    /// A key-plane row (`key:record`, `key:revocation`) is then held in the
-    /// edition-2 store. Any other row is mapped onto persist's typed row and
-    /// meets the SAME attestation gates as the JSON door, stored under its
-    /// row id. A further voice of a held row joins its fold. Replication and
+    /// Every row is then held as its statement bytes in the edition-2 store,
+    /// under its row id, with its names indexed (`ask::admit`); no row is
+    /// mapped onto the typed attestation table, so the earlier typed readers
+    /// never see it (read it through `ask::in_force` and the other `ask`
+    /// reads). A key-plane row (`key:record`, `key:revocation`) also
+    /// refreshes its key's `federation_keys` and `federation_revocations`
+    /// rows. A further voice of a held row joins its fold. Replication and
     /// tier ingest deliver edition-2 statements here.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn put_edition2_statement(
@@ -8075,40 +6559,10 @@ impl Engine {
         .await
     }
 
-    /// v36.0.0 (CIRISPersist#624) — the **typed, pre-write replicated
-    /// ATTESTATION-plane apply**: the Key plane's
-    /// [`apply_replicated_key_record`](Self::apply_replicated_key_record)
-    /// twin, for the plane that had none. The apply a replication bridge
-    /// routes an incoming attestation to instead of raw `put_attestation`
-    /// (which keeps its insert-only `Result<(), Error>` semantics for direct
-    /// writes).
-    ///
-    /// Pure dispatch to
-    /// [`FederationDirectory::apply_replicated_attestation`](crate::federation::FederationDirectory::apply_replicated_attestation)
-    /// — the decision core is
-    /// [`plan_replicated_attestation_apply`](crate::federation::attestation_apply)
-    /// (pre-write, pure over `(existing, incoming)`, backend-uniform), so a
-    /// same-id convergence conflict is a typed
-    /// [`AttestationRefusalReason`](crate::federation::attestation_apply::AttestationRefusalReason)
-    /// outcome rather than a `federation_backend` storage error.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn apply_replicated_attestation(
-        &self,
-        _attestation: crate::federation::SignedAttestation,
-    ) -> Result<
-        crate::federation::attestation_apply::ReplicatedAttestationOutcome,
-        crate::federation::Error,
-    > {
-        // v62: retired (the JSON replicated-attestation door; replication delivers statements); replacement: `Engine::put_edition2_statement` (`ingest::put_statement`)
-        Err(crate::federation::Error::Unsupported {
-            method: "apply_replicated_attestation",
-        })
-    }
-
     /// v13.0.0 (CIRISPersist#372, CC 3.4.7.1) — is `key_id` a **canonical /
     /// founding bootstrap server**? True iff its `federation_keys` row's
     /// `identity_type` set contains `canonical`. Because the admission gate
-    /// [`check_canonical_role_admission`](crate::federation::check_canonical_role_admission)
+    /// `check_canonical_role_admission`
     /// only ever admits `canonical` on an anchor-scrub-conferred record, a
     /// `true` here means the node was conferred the role by a HUMANITY_ACCORD
     /// holder — it cannot be self-claimed. `false` for an unknown key or a
@@ -8162,7 +6616,7 @@ impl Engine {
     /// holders (identity reference, `kid`, hardware class, post-quantum
     /// custody, recovery commitment, key-record row id), the serve seats, and
     /// the threshold `(m, n)` exactly as [`Self::accord_threshold`] answers
-    /// it. A host no longer decodes `trust_root_bundle_response_json` itself.
+    /// it. A host no longer decodes `trust_root_statements_response_json` itself.
     ///
     /// Only what the bundle SIGNS is served: no name for a holder (the
     /// ceremony's `A1`/`B1`/`C1` ride no wire) and no key bytes (fetch the
@@ -8188,20 +6642,22 @@ impl Engine {
 
     /// v13.0.0 (CIRISPersist#372) — enumerate the **canonical / founding
     /// bootstrap servers**, stable-sorted by `key_id`. v62.0.0 (CC rc20 4.2.1,
-    /// #1274): a server is canonical by the accord's verified co-scrub
-    /// conferral, never by a `canonical` label in `identity_type`
-    /// ([`is_canonical`](crate::federation::is_canonical)). Dispatches to the
-    /// backend's inherent enumerator.
+    /// #1274): a server is canonical by the accord's verified conferral, never
+    /// by a `canonical` label in `identity_type`
+    /// ([`is_canonical`](crate::federation::is_canonical)). v63.0.0: the
+    /// answer is the serve seats of the genesis bundle in force, each paired
+    /// with its stored key record (a seat with no stored record is not
+    /// listed), on both backends. It no longer scans every node key record
+    /// (a LIKE scan of `federation_keys`, over 20 s on canonical-1).
+    ///
+    /// # Errors
+    /// Directory read failures.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn list_canonical_servers(
         &self,
     ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => b.list_canonical_servers().await,
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => b.list_canonical_servers().await,
-        }
+        let dir = self.federation_directory();
+        crate::federation::admission::canonical_servers_by_seats(dir.as_ref()).await
     }
 
     /// v62.0.0 (CE-fix3; Eric's ruling: trust-root dial hints go SIGNED in
@@ -8721,164 +7177,6 @@ impl Engine {
     //    while NO host could enable the thing. These four are the doors an
     //    operator or a carrier actually calls.
 
-    /// v31.1.0 (CIRISPersist#662) — **serve** the signed accord EVIDENCE
-    /// plane: the proposal + its hybrid-signed participation set, bundled per
-    /// proposal.
-    ///
-    /// # Resume from `evidence_at`, which is the ONLY field that works
-    ///
-    /// `since` filters on
-    /// [`AccordQuorumEvidence::evidence_at`](crate::federation::accord_carriage::AccordQuorumEvidence)
-    /// — the bundle's visibility instant,
-    /// `max(created_at, max(server_arrival_at))` — and bundles are ordered
-    /// `(evidence_at ASC, proposal_digest ASC)`. **Resume from the last
-    /// element's `evidence_at` and nothing else.**
-    ///
-    /// This doc previously said the cursor was "the proposal's local
-    /// `created_at`", which a carrier cannot even obtain — the bundle does not
-    /// carry the proposal table's `created_at` — and which is wrong in the
-    /// direction that costs evidence. A bundle is an AGGREGATE: its content
-    /// changes every time a holder's vote lands. Cursoring on the proposal's
-    /// creation instant pins a bundle at the moment it had NO votes, so a
-    /// consumer that read it pre-quorum advances past it and is never offered
-    /// the quorum-bearing version again. `evidence_at` moves forward when a
-    /// vote arrives, which is what re-offers the bundle exactly when it has
-    /// something new to say.
-    ///
-    /// This is what a peer needs in order to reconstruct the exclusion half
-    /// of the `infra:attest` closure. The withdrawal tombstones themselves are
-    /// NOT served and never will be — see
-    /// [`accord_carriage`](crate::federation::accord_carriage) for why a plane
-    /// with no signature of its own must not be replicated.
-    /// v36.0.0 (CIRISPersist#668) — `since` is the
-    /// `(evidence_at, proposal.digest())` PAIR: two proposals whose latest
-    /// vote landed in one instant tie, and a resume on the instant alone
-    /// dropped the tie's remainder at a page boundary.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn list_signed_accord_quorum_evidence_since(
-        &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<
-        Vec<crate::federation::accord_carriage::AccordQuorumEvidence>,
-        crate::federation::Error,
-    > {
-        self.federation_directory()
-            .list_signed_accord_quorum_evidence_since(since, limit)
-            .await
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — **apply** a replicated accord evidence
-    /// bundle by re-deriving its quorum against this node's own accord roster,
-    /// then re-deriving this node's own withdrawal tombstones.
-    ///
-    /// The receive-axis counterpart of
-    /// [`Self::list_signed_accord_quorum_evidence_since`], and the reason the
-    /// serve side is safe: nothing is stored that this node has not re-tallied
-    /// itself. Returns what the re-tally found, so a carrier logs a supply
-    /// decision rather than inferring one from `Ok(())`. Fail-closed with
-    /// [`Error::AccordEvidenceUnverified`](crate::federation::Error::AccordEvidenceUnverified),
-    /// or — v36.0.0 (CIRISPersist#674) — with
-    /// [`Error::AccordEvidenceCarrierMalformed`](crate::federation::Error::AccordEvidenceCarrierMalformed)
-    /// when the bundle is refused pre-tally for what the carrier sent (more
-    /// participations than the roster has seats / duplicate `member_id`s).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn apply_replicated_accord_quorum_evidence(
-        &self,
-        evidence: &crate::federation::accord_carriage::AccordQuorumEvidence,
-    ) -> Result<crate::federation::accord_carriage::AccordEvidenceAdmission, crate::federation::Error>
-    {
-        let directory = self.federation_directory();
-        crate::federation::accord_carriage::admit_replicated_accord_evidence(
-            directory.as_ref(),
-            evidence,
-        )
-        .await
-    }
-
-    /// v31.1.0 (CIRISPersist#662) — **the repair door**: re-derive every
-    /// role-withdrawal tombstone this node's stored accord evidence supports,
-    /// returning the `(role, key_id)` pairs projected.
-    ///
-    /// This is what makes the exclusion plane genuinely rebuildable rather
-    /// than merely re-fetchable — after a purge, a restore from an older
-    /// backup, or a fresh node catching up through the evidence cursor, the
-    /// tombstones are RECOMPUTED from signed evidence rather than accepted
-    /// from a peer. Idempotent; O(|proposals| × |keys|) digest computations,
-    /// the same backfill shape as `rebuild_signed_wire_index`.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn rematerialize_role_withdrawals(
-        &self,
-    ) -> Result<Vec<(String, String)>, crate::federation::Error> {
-        let directory = self.federation_directory();
-        crate::federation::accord_carriage::rematerialize_role_withdrawals(directory.as_ref()).await
-    }
-
-    /// v8.8.0 (CIRISPersist#234, CEG 1.0-RC28/RC29 §5.6.8.15) — the
-    /// symmetric **deregister** path: the revocation teeth a withdrawn
-    /// `consent:replication` relies on.
-    ///
-    /// §5.6.8.15 revocation (normative): on revoke, the granting node
-    /// MUST cease replicating the named prefixes **and SHOULD
-    /// deregister/expire P's directory authorization** — admission is
-    /// key-rooted, so revocation has teeth only if the directory
-    /// authorization is withdrawn here. This composes the existing
-    /// revocation substrate
-    /// ([`put_revocation`](crate::federation::FederationDirectory::put_revocation));
-    /// it does NOT invent a parallel shape. A consumer applying its
-    /// revocation policy on read (`revocations_for` + the row's
-    /// `valid_until`) then ceases admitting the deregistered peer's
-    /// rows.
-    ///
-    /// The submitted [`SignedRevocation`](crate::federation::SignedRevocation)
-    /// is the same signed-row shape the directory already stores; the
-    /// store path keeps its trust gate, region closed-set check, and
-    /// anti-rollback monotonicity. (Time-boxed peering — a key's
-    /// `valid_until` lapsing — needs no call here: it is honored on
-    /// read by the consumer's freshness policy.)
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn deregister_federation_key(
-        &self,
-        revocation: crate::federation::SignedRevocation,
-    ) -> Result<(), crate::federation::Error> {
-        self.federation_directory().put_revocation(revocation).await
-    }
-
-    /// v28.3.0 (CIRISPersist#570 ask 1) — admit and store one **mesh-config**
-    /// row (see [`mesh_config`](crate::federation::mesh_config)).
-    ///
-    /// The host-reachable half of the config plane. `node_key_id` is the node
-    /// whose subscription and consent are judged: its live `trust:accepts:v1`
-    /// edges decide whether the named root may speak to it at all, and
-    /// `baseline` is what its owner consented to — the ceiling CC 4.2.1's
-    /// **relieve-never-expand** is measured against.
-    ///
-    /// Verify-before-mutation — a refused row writes nothing, and the returned
-    /// [`MeshConfigOutcome`](crate::federation::MeshConfigOutcome) names WHICH
-    /// branch refused rather than making the caller parse a message.
-    /// v62.0.0 (WD-fix6) — a row the statement door HOLDS answers the gate's
-    /// error as before, but its statement is KEPT and concludes when what it
-    /// waits for arrives (`edition2_held_reason` names why); do not re-submit
-    /// on that error.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn record_mesh_config_row(
-        &self,
-        node_key_id: &str,
-        baseline: &crate::federation::MeshConfigBaseline,
-        row: &crate::federation::Attestation,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::federation::MeshConfigOutcome, crate::federation::Error> {
-        let directory = self.federation_directory();
-        crate::federation::mesh_config::record_mesh_config_row(
-            directory.as_ref(),
-            node_key_id,
-            baseline,
-            row,
-            now,
-        )
-        .await
-    }
-
     /// v3.2.0 (CIRISPersist#120) — Rust-tier accessor returning an
     /// `Arc<dyn BlackholeRules>` over the Engine's underlying backend.
     ///
@@ -9262,7 +7560,7 @@ impl Engine {
     ///
     /// Ordering is stable ASC `(tenant_id, observed_at,
     /// detection_id)` — the change-feed cursor in
-    /// [`Engine::subscribe_detection_events`] depends on monotone ASC
+    /// `Engine::subscribe_detection_events` depends on monotone ASC
     /// to advance without re-yielding rows.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn get_edge_detection_events(
@@ -9320,137 +7618,6 @@ impl Engine {
             BackendDispatch::Sqlite(b) => b.list_attestations(filter, cursor, limit, scope).await,
         }
     }
-
-    /// v31.0.0 (CIRISPersist#658) — the `subscribe_detection_events` polling
-    /// cadence, hoisted out of that function's body.
-    ///
-    /// It is here because the witnesses in this file need it. Their delivery
-    /// budgets are multiples of THIS constant, not re-spelled seconds, so
-    /// changing the cadence moves the budgets with it instead of silently
-    /// eating their headroom — which is how the 6-second budget below came to
-    /// sit at three poll cycles and fail on a loaded box.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub(crate) const DETECTION_POLL_INTERVAL: std::time::Duration =
-        std::time::Duration::from_secs(2);
-
-    /// v2.13.0 (CIRISPersist#113) — push-based change feed scoped to
-    /// `detection_events`. Backs CIRISLensCore#20's `lens.alerts.*`
-    /// subscription delivery.
-    ///
-    /// # v0.1 simplifications
-    ///
-    /// The issue body's contract — in-process tokio task model +
-    /// at-least-once delivery + per-tenant ordering — is preserved.
-    /// The v0.1 implementation is a **polling** loop with the
-    /// following characteristics:
-    ///
-    /// - **Cursor**: initialized to `Utc::now()` at subscribe time, so
-    ///   the subscriber sees only NEW events; no historical replay.
-    ///   On each poll, the cursor advances past the newest yielded
-    ///   row's `ts` (by 1 microsecond) to avoid re-yielding the
-    ///   boundary row.
-    /// - **Cadence**: 2 seconds between polls (hardcoded; configurable
-    ///   in a v0.2 cut via a `SubscriptionOptions` struct).
-    /// - **Channel**: bounded `tokio::sync::mpsc::channel` of capacity
-    ///   256. When full, the polling task awaits on `send` —
-    ///   coarse-but-honest backpressure (the subscriber draining
-    ///   throttles the poll loop). A v0.2 cut may add per-tenant
-    ///   queues or lossy variants.
-    /// - **Drop discipline**: dropping the returned `Stream` closes
-    ///   the mpsc receiver; the polling task observes the closed
-    ///   channel on its next `send` and exits. No leaked task.
-    /// - **Error surfacing**: a DB error on a poll is forwarded as
-    ///   `Err(DerivedError)` on the stream; the polling task does NOT
-    ///   terminate (a transient outage shouldn't kill long-lived
-    ///   subscribers). Repeated failures keep emitting errors at the
-    ///   cadence interval.
-    ///
-    /// A WAL-hook / LISTEN-NOTIFY backed implementation lives in
-    /// scope of persist#84 — that issue tracks the broader
-    /// `engine.subscribe(substrate, callback)` substrate; this v0.1
-    /// is the LensCore-scoped slice that satisfies #20 without
-    /// blocking on the broader change-feed work.
-    ///
-    /// # Python consumers
-    ///
-    /// No PyO3 surface is exposed in v0.1 — a Python-callable polling
-    /// subscription needs a queue across the FFI boundary. The Rust
-    /// `Stream` path is for co-resident Rust consumers (CIRISLensCore
-    /// client-mode) until a Python-side design lands.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub fn subscribe_detection_events(
-        &self,
-        filter: crate::derived::EventFilter,
-    ) -> impl futures_core::Stream<
-        Item = Result<crate::derived::DetectionEvent, crate::derived::Error>,
-    > + Send {
-        // v0.1 channel capacity. See doc-comment for the v0.2 ask
-        // (configurable cadence + channel shape). The cadence itself is
-        // [`Self::DETECTION_POLL_INTERVAL`] — hoisted out of this body in
-        // v31.0.0 (#658) so the witnesses derive their budgets from it.
-        const POLL_INTERVAL: std::time::Duration = Engine::DETECTION_POLL_INTERVAL;
-        const CHANNEL_CAPACITY: usize = 256;
-
-        let (tx, rx) = tokio::sync::mpsc::channel::<
-            Result<crate::derived::DetectionEvent, crate::derived::Error>,
-        >(CHANNEL_CAPACITY);
-        let engine = self.clone();
-        // Subscribe-time cursor: only NEW events are yielded. Polling
-        // bumps `since` past the newest yielded row's `ts` by 1 µs
-        // each iteration so the inclusive `>=` filter on the existing
-        // `EventFilter.since` doesn't re-yield the boundary row.
-        let mut since: chrono::DateTime<chrono::Utc> = crate::host::clock::now();
-        // The poll task detaches; it ends when the subscriber drops `rx`.
-        drop(crate::host::rt::spawn(async move {
-            loop {
-                crate::host::rt::sleep(POLL_INTERVAL).await;
-                // Channel-closed detection: if the receiver is dropped,
-                // `send` errors → exit. Pre-check via `is_closed` so we
-                // skip the DB poll entirely once the subscriber is gone.
-                if tx.is_closed() {
-                    break;
-                }
-
-                let poll_filter = crate::derived::EventFilter {
-                    trace_id: filter.trace_id.clone(),
-                    detector: filter.detector.clone(),
-                    since: Some(since),
-                };
-                let rows_res = engine.get_detection_events(poll_filter).await;
-                match rows_res {
-                    Ok(mut rows) => {
-                        // Per-backend impls ORDER BY ts DESC; reverse so
-                        // we yield oldest-first within the poll batch
-                        // (subscribers expect monotone-ASC delivery).
-                        rows.reverse();
-                        for ev in rows {
-                            // Advance cursor past this row's ts (existing
-                            // EventFilter.since is inclusive `>=`, so we
-                            // need a strict step to avoid re-yielding).
-                            let next_since = ev.ts + chrono::Duration::microseconds(1);
-                            if tx.send(Ok(ev)).await.is_err() {
-                                // Subscriber dropped — terminate.
-                                return;
-                            }
-                            if next_since > since {
-                                since = next_since;
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        // Surface error on the stream; keep the poller
-                        // alive. Transient DB outages must not kill a
-                        // long-lived subscriber.
-                        if tx.send(Err(e)).await.is_err() {
-                            return;
-                        }
-                    }
-                }
-            }
-        }));
-
-        tokio_stream::wrappers::ReceiverStream::new(rx)
-    }
 }
 
 /// v2.0 (CIRISPersist#93) — per-backend
@@ -9473,29 +7640,6 @@ pub enum AuditDispatch {
     /// [`SqliteAuditBackend`](crate::audit::sqlite::SqliteAuditBackend).
     #[cfg(feature = "sqlite")]
     Sqlite(Arc<crate::audit::sqlite::SqliteAuditBackend>),
-}
-
-/// v1.11.0 (CIRISPersist#90) — per-backend
-/// [`NodeCoreService`](crate::cirisnode::NodeCoreService) handle
-/// returned by [`Engine::node_core_service`] /
-/// [`PyEngine::node_core_service`](crate::ffi::pyo3::PyEngine::node_core_service).
-///
-/// `NodeCoreService` uses RPITIT (`fn put_contribution(...) -> impl
-/// Future + Send`) and is therefore NOT object-safe — you cannot
-/// build `Arc<dyn NodeCoreService>`. This enum is the object-safe
-/// dispatch form: callers `match` on the variant and call the trait
-/// methods on the concrete backend. Mirrors [`EngineMaintenance`].
-#[cfg(all(feature = "cirisnode", any(feature = "postgres", feature = "sqlite")))]
-pub enum NodeCoreDispatch {
-    /// Postgres-backed NodeCore handle. `PostgresBackend` implements
-    /// [`NodeCoreService`](crate::cirisnode::NodeCoreService)
-    /// directly.
-    #[cfg(feature = "postgres")]
-    Postgres(Arc<PostgresBackend>),
-    /// SQLite-backed NodeCore handle wrapping
-    /// [`SqliteNodeCoreBackend`](crate::cirisnode::sqlite::SqliteNodeCoreBackend).
-    #[cfg(feature = "sqlite")]
-    Sqlite(Arc<crate::cirisnode::sqlite::SqliteNodeCoreBackend>),
 }
 
 /// v1.2.0 (CIRISPersist#48) — per-backend
@@ -9651,13 +7795,6 @@ pub const NODE_KEY_CONFLICT: &str = "node_key_conflict";
 /// node's own voice is due from the Engine whose key is `sub`.
 pub const WAITS_ON_NODE_VOICE: &str = "waits_on_node_voice";
 
-/// v62.0.0 (TB2-prod5) — the refusal token of [`Engine::file_moderation`]
-/// asked for a duty other than `moderate`: the argument is honoured for
-/// `moderate` only in v62.0 (a `moderation:*` row states no duty; naming
-/// another is a wire change). An `Error::InvalidArgument` whose message
-/// starts with the token (Python `ValueError`).
-pub const FILE_MODERATION_DUTY_UNSUPPORTED: &str = "file_moderation_duty_unsupported";
-
 /// v62.0.0 (LF-fix2, P4) — **what a shared engine tells its backend** as the
 /// node key, given the key the handle `held` and this engine's composite
 /// `identity_ref`:
@@ -9688,29 +7825,6 @@ pub(crate) fn node_key_to_tell(
             Err((h.to_owned(), identity_ref.to_owned()))
         }
         Some(_) => Ok(Some(identity_ref.to_owned())),
-    }
-}
-
-/// The body of [`Engine::evict_blob`], generic over the backend.
-///
-/// v53.1.0 (CIRISPersist#979, CIRISEdge#771) — evicting a WITHDRAWN sealed
-/// manifest reaches its chunks: every chunk the V176 relation names whose
-/// own fold is withdrawn (every manifest it belongs to is withdrawn) is
-/// evicted the same way, retract-then-delete. A chunk another live (or
-/// unbound) manifest still holds stays. Bytes only: the relation rows and the
-/// at-rest grants stay, as for any eviction.
-/// The provenance a plaintext chunk DAG's WILL decision is asked of: the
-/// commons (`federation`, plaintext), authored by `author_key_id`. One
-/// spelling for the one-shot door, the chunk door and the finalize.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-fn plaintext_dag_provenance(author_key_id: &str) -> crate::federation::BlobProvenance {
-    crate::federation::BlobProvenance {
-        author_key_id: author_key_id.to_owned(),
-        cohort_scope: crate::federation::types::cohort_scope::FEDERATION.to_owned(),
-        community_key_id: None,
-        epoch: None,
-        tier: crate::federation::types::cohort_scope::CryptoTier::Plaintext,
-        minter_key_id: None,
     }
 }
 
