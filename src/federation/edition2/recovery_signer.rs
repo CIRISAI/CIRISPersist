@@ -16,8 +16,17 @@
 //! thumbprint: the statement itself when it is a `key:record`, the records
 //! filed under the key's own identity, and the rows the held bundles name.
 //! Each candidate key is matched by its commitment
-//! (`recovery_commitment([key])`, Verify's) against every bundle's
-//! `lineage_commitments` and `spent_commitments`.
+//! (`recovery_commitment([key])`, Verify's) against the commitments of the
+//! holders of the bundles on the reader's genesis line.
+//!
+//! **A recovery key is a key whose own record is under the holder that the
+//! reader's genesis line commits it for.** The line is the bundle the
+//! reader's anchor names ([`super::genesis::reader_anchor`]) and every held
+//! bundle that descends from it whose holder count is met, whether or not it
+//! is in force now (superseded, spent, contested and void readings still
+//! count: the reading is monotone). A bundle of another family counts for
+//! nothing. A committed key whose record is not held under the committing
+//! holder is not refused.
 //!
 //! **One key per commitment (CC rc20 2.6.1.11 / 4.2.6).** "Each commitment
 //! is the CC 3.2 T3 commitment over the holder's one recovery key";
@@ -29,8 +38,9 @@
 //! The digest is opaque, so a bundle reader cannot see the set's size; the
 //! one-key rule is CC's and the reader's, and nothing else opens it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use super::genesis::Anchor;
 use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::keys::{check_key_record, KEY_RECORD_FAMILY};
@@ -54,67 +64,78 @@ fn recorded_key(statement: &[u8]) -> Option<CompositePublicKey> {
     })
 }
 
-/// **Is `kid` a recovery key** (pure): one of `records` records a key of
-/// that thumbprint whose single-key commitment is in `commitments`.
-#[must_use]
-pub fn is_recovery_key<'a>(
-    kid: &Digest32,
-    records: impl IntoIterator<Item = &'a [u8]>,
-    commitments: &BTreeSet<Digest32>,
-) -> bool {
-    if commitments.is_empty() {
-        return false;
-    }
-    records.into_iter().filter_map(recorded_key).any(|k| {
-        thumbprint(&k) == *kid
-            && commitments.contains(&recovery_commitment(std::slice::from_ref(&k)))
-    })
-}
-
-/// The recovery keys of the genesis lineage in force (CC 4.2.6): every
-/// commitment any Valid held bundle names or has spent, and the kids of the
-/// recovery keys whose records those bundles name (each record's key hashed
-/// to one of them). Read once per held bundle set ([`recovery_keys_in_force`]).
+/// The recovery commitments the reader's genesis line names, by the holder
+/// (identity reference) each is the commitment of: every holder of every
+/// bundle on the line whose count is met, superseded entries included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecoveryKeys {
-    commitments: BTreeSet<Digest32>,
-    kids: BTreeSet<Digest32>,
+    committed: BTreeMap<String, BTreeSet<Digest32>>,
 }
 
 impl RecoveryKeys {
-    /// The recovery keys of these placements, with `statements` the rows
-    /// their bundles name.
+    /// The commitments of the bundles of `placements` on the line the
+    /// bundle `anchor` starts: `anchor` itself where it is a first bundle of
+    /// `placements`, and every bundle naming a bundle of the line as a
+    /// predecessor. Empty where the anchor is not among them.
     #[must_use]
-    pub fn of(placements: &[super::genesis::GenesisPlacement], statements: &[Vec<u8>]) -> Self {
-        let commitments: BTreeSet<Digest32> = placements
+    pub fn of_line(placements: &[super::genesis::GenesisPlacement], anchor: &Digest32) -> Self {
+        let mut line: BTreeSet<Digest32> = BTreeSet::new();
+        if placements
             .iter()
-            .flat_map(|p| {
-                p.lineage_commitments
+            .any(|p| p.object_id == *anchor && p.prev.is_none())
+        {
+            line.insert(*anchor);
+        }
+        loop {
+            let before = line.len();
+            for p in placements {
+                if p.prev
                     .iter()
-                    .chain(p.spent_commitments.iter())
-                    .copied()
-            })
-            .collect();
-        let kids = statements
-            .iter()
-            .filter_map(|st| recorded_key(st))
-            .filter(|k| commitments.contains(&recovery_commitment(std::slice::from_ref(k))))
-            .map(|k| thumbprint(&k))
-            .collect();
-        RecoveryKeys { commitments, kids }
+                    .chain(p.further_prev.iter())
+                    .any(|x| line.contains(x))
+                {
+                    line.insert(p.object_id);
+                }
+            }
+            if line.len() == before {
+                break;
+            }
+        }
+        let mut committed: BTreeMap<String, BTreeSet<Digest32>> = BTreeMap::new();
+        for p in placements.iter().filter(|p| line.contains(&p.object_id)) {
+            for h in &p.holders {
+                committed
+                    .entry(h.identity_ref.clone())
+                    .or_default()
+                    .insert(h.recovery_commitment);
+            }
+        }
+        RecoveryKeys { committed }
     }
 
-    /// No commitment is held (pre-genesis): nothing to refuse.
+    /// No commitment is on the line: nothing to refuse.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.commitments.is_empty()
+        self.committed.is_empty()
     }
 
-    /// Is `kid` a recovery key: one the held bundles name, or one whose key
-    /// one of `records` carries and hashes to a held commitment?
+    /// Is `kid` a recovery key of `holder`: does one of `records` (key
+    /// records filed under `holder`) carry a key of that thumbprint whose
+    /// single-key commitment `holder`'s line names?
     #[must_use]
-    pub fn holds<'a>(&self, kid: &Digest32, records: impl IntoIterator<Item = &'a [u8]>) -> bool {
-        self.kids.contains(kid) || is_recovery_key(kid, records, &self.commitments)
+    pub fn holds<'a>(
+        &self,
+        kid: &Digest32,
+        holder: &str,
+        records: impl IntoIterator<Item = &'a [u8]>,
+    ) -> bool {
+        let Some(commitments) = self.committed.get(holder) else {
+            return false;
+        };
+        records.into_iter().filter_map(recorded_key).any(|k| {
+            thumbprint(&k) == *kid
+                && commitments.contains(&recovery_commitment(std::slice::from_ref(&k)))
+        })
     }
 }
 
@@ -140,9 +161,10 @@ fn voices_key(voices: &[Vec<u8>]) -> Digest32 {
     h.finalize().into()
 }
 
-/// **The recovery keys in force**: one directory read of the held bundle
-/// voices; on a cache miss, C1's [`super::genesis::genesis_in_force`]
-/// (itself cached by content) and the derivation above.
+/// **The recovery keys of the reader's line**: one directory read of the held
+/// bundle voices; on a cache miss, [`super::genesis::genesis_in_force`]
+/// (itself cached by content) and [`RecoveryKeys::of_line`] at the reader's
+/// anchor. The cache is keyed by the voices and the anchor.
 ///
 /// # Errors
 /// Directory read failures.
@@ -153,10 +175,20 @@ where
     let voices = dir
         .edition2_objects(super::genesis::GENESIS_BUNDLE_TYP)
         .await?;
+    let Anchor::ObjectId(anchor) = super::genesis::reader_anchor() else {
+        return Ok(RecoveryKeys::default());
+    };
     if voices.is_empty() {
         return Ok(RecoveryKeys::default());
     }
-    let key = voices_key(&voices);
+    let key = {
+        use sha2::Digest as _;
+        let mut h = sha2::Sha256::new();
+        h.update(voices_key(&voices));
+        h.update(anchor);
+        let k: Digest32 = h.finalize().into();
+        k
+    };
     let hit = RECOVERY_KEYS_CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -167,8 +199,8 @@ where
         return Ok(r);
     }
     let held = super::genesis::genesis_in_force(dir).await?;
-    let keys = RecoveryKeys::of(&held.valid, &held.statements);
-    if !held.valid.is_empty() {
+    let keys = RecoveryKeys::of_line(&held.valid, &anchor);
+    if !keys.is_empty() {
         let mut c = RECOVERY_KEYS_CACHE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -200,22 +232,32 @@ where
     if keys.is_empty() {
         return Ok(());
     }
-    // A committed recovery key no bundle names yet: its key is known only
-    // from a record of it (the statement itself, or one filed under it).
-    let own = if keys.kids.contains(&kid) {
-        Vec::new()
-    } else {
-        dir.edition2_statements_about(KEY_RECORD_FAMILY, &identity_ref(&kid))
-            .await?
-    };
-    let records = std::iter::once(statement).chain(own.iter().map(Vec::as_slice));
-    if keys.holds(&kid, records) {
+    // The statement itself, where it is a key record filed under a holder.
+    let filed_under = crate::ask::rows::decode_statement(statement)
+        .ok()
+        .map(|r| r.sub);
+    let mut is_recovery = filed_under
+        .as_deref()
+        .is_some_and(|h| keys.holds(&kid, h, std::iter::once(statement)));
+    // The key records filed under each committing holder.
+    if !is_recovery {
+        for holder in keys.committed.keys() {
+            let records = dir
+                .edition2_statements_about(KEY_RECORD_FAMILY, holder)
+                .await?;
+            if keys.holds(&kid, holder, records.iter().map(Vec::as_slice)) {
+                is_recovery = true;
+                break;
+            }
+        }
+    }
+    if is_recovery {
         return Err(Error::malformed_row(
             super::door::PLANE,
             malformed_row::RECOVERY_KEY_IS_NOT_A_SIGNER,
             format!(
-                "the signing key {} is a recovery key a held genesis bundle commits to: a \
-                 recovery key signs no row, only its bundle's recovery voice (CC 4.2.6)",
+                "the signing key {} is a recovery key the genesis line commits to: a recovery \
+                 key signs no row, only its bundle's recovery voice (CC 4.2.6)",
                 identity_ref(&kid)
             ),
         ));

@@ -9,6 +9,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- A recovery key is a key whose own record is under the holder that the reader's genesis line commits it for: the line is the reader's anchor and every held bundle descending from it whose holder count is met, in force or not (superseded, spent and contested bundles still count), and a bundle of another family counts for nothing.
 - A node's live config now reads each key through the kernel's `config::config_value` and each signer's claim through `derived::claims_withdrawn`: where the node and its owner state concurrent values, the owner's row is the one in force.
 - May-serve of a file's bytes now asks the kernel's `copy::route` for the bytes (`Want::Bytes`), and the blob gates are presented the takedown notices in force against each file row: bytes under a standing takedown notice are not offered or served.
 - The statement of a row asked for by its id is now routed by the kernel's `copy::route` for the asking peer: a peer outside the row's audience gets the kernel's reason (`not_audience`, `withdrawn`, `taken_down`) and a member gets the statement.
