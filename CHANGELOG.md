@@ -9,6 +9,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- A node's live config now reads each key through the kernel's `config::config_value` and each signer's claim through `derived::claims_withdrawn`: where the node and its owner state concurrent values, the owner's row is the one in force.
 - May-serve of a file's bytes now asks the kernel's `copy::route` for the bytes (`Want::Bytes`), and the blob gates are presented the takedown notices in force against each file row: bytes under a standing takedown notice are not offered or served.
 - The statement of a row asked for by its id is now routed by the kernel's `copy::route` for the asking peer: a peer outside the row's audience gets the kernel's reason (`not_audience`, `withdrawn`, `taken_down`) and a member gets the statement.
 - A room's decided state now reads a seated agent's or node's key end through the kernel's `key_end::revoked_at`: a revocation the kernel does not conclude (one signed by a key with no authority over it) leaves the room decided.

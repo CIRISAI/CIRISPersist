@@ -335,6 +335,19 @@ async fn config_body(dsn: &str) {
         ConfigSlot::Value(v2.clone()),
         "the owner's row settles a contest with its node"
     );
+    // The same contest as the live config reads it: the owner's row is in
+    // force, not an undecided pair.
+    let live = live_config(dir.as_ref(), &node.pen.iss)
+        .await
+        .expect("read");
+    assert_eq!(
+        live.live.get("region"),
+        Some(&ConfigLive::InForce {
+            row: RowId::of_statement(&ow).expect("row id"),
+            author: owner.pen.iss.clone()
+        }),
+        "concurrent node and owner values: the owner's is in force"
+    );
 }
 
 /// The owner's binding of `node`, at federation scope, in both voices, put

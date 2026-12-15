@@ -182,21 +182,112 @@ pub async fn live_config<D>(dir: &D, node: &str) -> Result<LiveConfig, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let family = fam("config:x:v1")?;
-    let ids = rows::rows_about_in_family(dir, &family, node).await?;
-    let owner = owner_of(dir, node).await?;
+    use crate::present::k5::config::ConfigValue;
     let mut out = LiveConfig {
         node: node.to_owned(),
-        owner: owner.clone(),
         ..LiveConfig::default()
     };
+    let read = match read_config(dir, node).await? {
+        Err(owner) => {
+            out.owner = owner;
+            return Ok(out);
+        }
+        Ok(r) => r,
+    };
+    out.owner.clone_from(&read.owner);
+    out.not_counted.clone_from(&read.not_counted);
+    let node_key = node.to_owned();
+    let mut by_key: BTreeMap<String, Vec<ConfigClaim>> = BTreeMap::new();
+    for (signer, key, st) in read.claims(&node_key) {
+        let author = match &st {
+            ClaimState::Stands(id) | ClaimState::Ended(id) => {
+                read.set.rows.get(id).and_then(|r| r.author.clone())
+            }
+            ClaimState::Split(_) => None,
+        };
+        let cc = ConfigClaim {
+            key: key.clone(),
+            signer,
+            author,
+            state: st,
+        };
+        by_key.entry(key).or_default().push(cc.clone());
+        out.claims.push(cc);
+    }
+    for (key, cs) in by_key {
+        // What stands is the Kernel's `config::config_value` of the slot.
+        let answer = match read.slot(&node_key, &key) {
+            ConfigValue::None => {
+                if cs.iter().any(|c| matches!(c.state, ClaimState::Split(_))) {
+                    ConfigLive::Undecided(cs.clone())
+                } else {
+                    ConfigLive::Unset
+                }
+            }
+            ConfigValue::Contested => ConfigLive::Undecided(cs.clone()),
+            // The row in force is the least standing claim that states the
+            // value the slot holds.
+            ConfigValue::Value(b) => cs
+                .iter()
+                .filter_map(|c| match (&c.state, &c.author) {
+                    (ClaimState::Stands(id), Some(author)) => Some((*id, author.clone())),
+                    _ => None,
+                })
+                .filter(|(id, _)| read.set.rows.get(id).is_some_and(|r| body_bytes(r) == b))
+                .min_by_key(|(id, _)| *id)
+                .map_or_else(
+                    || ConfigLive::Undecided(cs.clone()),
+                    |(row, author)| ConfigLive::InForce { row, author },
+                ),
+        };
+        out.live.insert(key, answer);
+    }
+    Ok(out)
+}
+
+/// What both readings of a node's config gather: the held `config:{key}:v1`
+/// rows about the node and the rows they name, the owner and its live binding
+/// rows, and the rows of the node and its owner (the only signers who may
+/// set it).
+struct ConfigRead {
+    set: RowSet,
+    owner: Option<Key>,
+    live_bindings: BTreeSet<RowId>,
+    owned: Vec<PRow>,
+    not_counted: Vec<RowId>,
+}
+
+/// The node's owner and its live owner-binding rows.
+async fn owner_and_bindings<D>(
+    dir: &D,
+    node: &str,
+) -> Result<(Option<Key>, BTreeSet<RowId>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let bindings = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), node).await?;
+    if bindings.is_empty() {
+        return Ok((None, BTreeSet::new()));
+    }
+    let o = seats::owner_reading(dir, &node.to_owned(), &bindings).await?;
+    Ok((o.owner, o.live.into_iter().collect()))
+}
+
+/// The config rows held about `node`, gathered; `Err(owner)` where none is
+/// held.
+async fn read_config<D>(dir: &D, node: &str) -> Result<Result<ConfigRead, Option<Key>>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let family = fam("config:x:v1")?;
+    let mut ids = rows::rows_about_in_family(dir, &family, node).await?;
+    let (owner, live_bindings) = owner_and_bindings(dir, node).await?;
     if ids.is_empty() {
-        return Ok(out);
+        return Ok(Err(owner));
     }
     // The rows a held row names come too: a withdrawn row its family drops
     // whole (`config` descends to `row`, CC 6.1.5) is no longer about the
     // node, and is read from its kept set through the withdrawal naming it.
-    let mut ids = ids;
     let first = RowSet::gather(dir, &ids).await?;
     let named_ids: Vec<RowId> = first
         .rows
@@ -206,89 +297,178 @@ where
         .collect();
     ids.extend(named_ids);
     let set = gather(dir, &ids).await?;
-    let rows: Vec<&PRow> = set.rows.values().filter(|r| r.family == family).collect();
+    // Only the node's and its owner's rows count (family model `signer_rule`:
+    // self | owner_of_subject, a one-row fact against the crate's owner
+    // reading); a stranger's row is read and counts for nothing. The rows
+    // state their `refs.head` where the crate reads `head` (an owner's row
+    // names its owner binding there).
     let may_set = |r: &PRow| {
         r.author
             .as_deref()
             .is_some_and(|a| a == node || owner.as_deref() == Some(a))
     };
-    // The key a row claims: its own `dimension` leaf; a withdrawal's is its
-    // target's (a one-row fact of the row it names).
-    let leaf = |d: &str| {
-        d.strip_prefix("config:")
-            .and_then(|x| x.rsplit_once(':'))
-            .map(|(k, _)| k.to_owned())
+    let not_counted = set
+        .rows
+        .values()
+        .filter(|r| r.family == family && !may_set(r))
+        .map(|r| r.id)
+        .collect();
+    let owned: Vec<PRow> = set
+        .rows
+        .values()
+        .filter(|r| r.family == family)
+        .filter(|r| may_set(r))
+        .map(|r| {
+            let mut r = r.clone();
+            r.seat.head = r
+                .refs
+                .iter()
+                .filter(|n| n.role == "head")
+                .map(|n| n.row)
+                .collect();
+            r
+        })
+        .collect();
+    Ok(Ok(ConfigRead {
+        set,
+        owner,
+        live_bindings,
+        owned,
+        not_counted,
+    }))
+}
+
+/// The encoded `body` a config row states: the value of its claim.
+fn body_bytes(r: &PRow) -> Vec<u8> {
+    r.payload
+        .as_ref()
+        .and_then(|p| p.get_text("body"))
+        .map(ciris_verify_core::cde::encode)
+        .unwrap_or_default()
+}
+
+/// The parties of a withdrawal of a config row (the node withdraws its
+/// owner's row about it, CC 2.4.1.1): a key is its own party; a key is no
+/// affiliation; no delegation or proxy is presented here.
+fn with_who<T>(f: impl FnOnce(&crate::present::k5::withdraws::Parties<'_, Key, Id>) -> T) -> T {
+    let not_affiliation = |_: &Key| true;
+    let same_person = |a: &Key, b: &Key| a == b;
+    let same_author = |a: &Key, b: &Key| a == b;
+    let no_row = |_: &Key, _: &Key| -> Option<Id> { None };
+    let no_head = |_: &Id, _: &Key| -> Option<(Key, BTreeSet<Id>)> { None };
+    let no = |_: &Key| false;
+    let not_kept = |_: &Id| false;
+    let who = crate::present::k5::withdraws::Parties {
+        not_affiliation: &not_affiliation,
+        same_person: &same_person,
+        same_author: &same_author,
+        proxy_live: &no_row,
+        delegate_live: &no_row,
+        owner_recovery: &no_row,
+        owner_at_head: &no_head,
+        competing: &no,
+        kept: &not_kept,
     };
-    let key_of = |r: &PRow| -> Option<String> {
+    f(&who)
+}
+
+impl ConfigRead {
+    /// The config key a row claims: its own `dimension` leaf; a withdrawal's
+    /// is its target's (a one-row fact of the row it names).
+    fn key_of(&self, r: &PRow) -> Option<String> {
+        let leaf = |d: &str| {
+            d.strip_prefix("config:")
+                .and_then(|x| x.rsplit_once(':'))
+                .map(|(k, _)| k.to_owned())
+        };
         match text(r, "dimension") {
             Some(d) => leaf(&d),
             None => named(r, "target")
-                .and_then(|t| set.rows.get(&t))
+                .and_then(|t| self.set.rows.get(&t))
                 .and_then(|t| text(t, "dimension"))
                 .and_then(|d| leaf(&d)),
         }
-    };
-    out.not_counted = rows.iter().filter(|r| !may_set(r)).map(|r| r.id).collect();
-    // No conclusion rule of the crate for `config:{scope}`: every row held
-    // (Valid at the door) concludes. NEEDS FROM KERNEL.
-    let c = layers::conclude(rows.iter().copied(), |_| true, None);
-    let counted: Vec<usize> = (0..c.g.len()).filter(|&i| may_set(c.g.row(i))).collect();
-    let claims = derived::claims(&c, &counted, |r: &PRow| key_of(r), |r: &PRow| ends(r));
-    let mut by_key: BTreeMap<String, Vec<ConfigClaim>> = BTreeMap::new();
-    // CC 2.4.1.1 rule 2 (the Kernel/CC ruling on config slots): the node, as
-    // the subject, may withdraw its owner's config row about it. A held
-    // withdrawal by the node naming the owner's standing head ends that
-    // claim; nothing between two standing claims is decided here.
-    let subject_withdrawal = |id: &RowId| {
-        set.rows.values().find(|w| {
-            ends(w) && named(w, "target") == Some(*id) && w.author.as_deref() == Some(node)
-        })
-    };
-    for ((signer, key), claim) in &claims {
-        let mut st = state(&c, claim);
-        if let ClaimState::Stands(id) = &st {
-            let by_owner = set
-                .rows
-                .get(id)
-                .is_some_and(|r| r.author.is_some() && r.author == owner);
-            if let (true, Some(w)) = (by_owner, subject_withdrawal(id)) {
-                st = ClaimState::Ended(w.id);
-            }
+    }
+
+    /// Whether `a` can end `b`'s standing on `node` (CC 2.4.1.1 rule 5): the
+    /// owner of the node ends the node's binding, never the reverse.
+    fn can_remove(&self, node: &Key, a: &Key, b: &Key) -> bool {
+        self.owner.as_ref() == Some(a) && b == node
+    }
+
+    /// The owner's live binding rows over `node`, for the owner.
+    fn binding(&self, node: &Key, a: &Key, b: &Key) -> BTreeSet<RowId> {
+        if self.owner.as_ref() == Some(a) && b == node {
+            self.live_bindings.clone()
+        } else {
+            BTreeSet::new()
         }
-        let author = match &st {
-            ClaimState::Stands(id) | ClaimState::Ended(id) => {
-                set.rows.get(id).and_then(|r| r.author.clone())
-            }
-            ClaimState::Split(_) => None,
-        };
-        let cc = ConfigClaim {
-            key: key.clone(),
-            signer: signer.clone(),
-            author,
-            state: st,
-        };
-        by_key.entry(key.clone()).or_default().push(cc.clone());
-        out.claims.push(cc);
     }
-    for (key, cs) in by_key {
-        let live: Vec<&ConfigClaim> = cs
-            .iter()
-            .filter(|c| !matches!(c.state, ClaimState::Ended(_)))
+
+    /// The Kernel's `config::config_value` for `key` on `node`.
+    fn slot(&self, node: &Key, key: &str) -> crate::present::k5::config::ConfigValue<Vec<u8>> {
+        let rows: Vec<&PRow> = self.owned.iter().collect();
+        // No conclusion rule of the crate for `config:{scope}` rows
+        // themselves: every row held (Valid at the door) concludes.
+        let c = layers::conclude(rows.iter().copied(), |_| true, None);
+        let all: Vec<usize> = (0..c.g.len()).collect();
+        let want = key.to_owned();
+        with_who(|who| {
+            crate::present::k5::config::config_value(
+                &c,
+                &all,
+                &want,
+                |r: &PRow| self.key_of(r),
+                |r: &PRow| ends(r),
+                |r: &PRow| r.row_type == attestation_type::WITHDRAWS,
+                |r: &PRow| vec![r.sub.clone()],
+                who,
+                // A deciding row speaks its own value: persist picks none of
+                // the claims it names.
+                |_: &PRow| None,
+                body_bytes,
+                |a: &Key, b: &Key| self.can_remove(node, a, b),
+                |r: &PRow| r.seat.head.as_slice(),
+                |a: &Key, b: &Key| self.binding(node, a, b),
+            )
+        })
+    }
+
+    /// Each signer's claim on each key, as `derived::claims_withdrawn`
+    /// answers it over the rows the slot reads (a row the Kernel refuses for
+    /// naming none of its owner's bindings is no claim).
+    fn claims(&self, node: &Key) -> Vec<(Key, String, ClaimState)> {
+        let rows: Vec<&PRow> = self.owned.iter().collect();
+        let c = layers::conclude(rows.iter().copied(), |_| true, None);
+        let held: Vec<usize> = (0..c.g.len())
+            .filter(|&i| c.concluded(i))
+            .filter(|&i| {
+                let r = c.g.row(i);
+                ends(r)
+                    || self.key_of(r).is_none()
+                    || !crate::present::k5::config::names_no_head(
+                        r,
+                        std::slice::from_ref(&r.sub),
+                        r.seat.head.as_slice(),
+                        |a: &Key, b: &Key| self.binding(node, a, b),
+                    )
+            })
             .collect();
-        let answer = match live.as_slice() {
-            [] => ConfigLive::Unset,
-            [one] => match (&one.state, &one.author) {
-                (ClaimState::Stands(row), Some(author)) => ConfigLive::InForce {
-                    row: *row,
-                    author: author.clone(),
-                },
-                _ => ConfigLive::Undecided(cs.clone()),
-            },
-            _ => ConfigLive::Undecided(cs.clone()),
-        };
-        out.live.insert(key, answer);
+        with_who(|who| {
+            derived::claims_withdrawn(
+                &c,
+                &held,
+                |r: &PRow| self.key_of(r),
+                |r: &PRow| ends(r),
+                |r: &PRow| r.row_type == attestation_type::WITHDRAWS,
+                |r: &PRow| vec![r.sub.clone()],
+                who,
+            )
+            .iter()
+            .map(|((signer, key), claim)| (signer.clone(), key.clone(), state(&c, claim)))
+            .collect()
+        })
     }
-    Ok(out)
 }
 
 /// What a config key holds on a node: the Kernel's `config::config_value`
@@ -325,125 +505,10 @@ pub async fn config_value<D>(dir: &D, node: &str, key: &str) -> Result<ConfigSlo
 where
     D: FederationDirectory + ?Sized,
 {
-    let family = fam("config:x:v1")?;
-    let mut ids = rows::rows_about_in_family(dir, &family, node).await?;
-    if ids.is_empty() {
+    let Ok(read) = read_config(dir, node).await? else {
         return Ok(ConfigSlot::Unset);
-    }
-    let first = RowSet::gather(dir, &ids).await?;
-    let named_ids: Vec<RowId> = first
-        .rows
-        .values()
-        .flat_map(|r| r.refs.iter().map(|n| n.row))
-        .filter(|id| !ids.contains(id))
-        .collect();
-    ids.extend(named_ids);
-    let set = gather(dir, &ids).await?;
-    // The owner reading: the one owner and its live binding rows of the node.
-    let bindings = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), node).await?;
-    let (owner, live_bindings): (Option<Key>, BTreeSet<RowId>) = if bindings.is_empty() {
-        (None, BTreeSet::new())
-    } else {
-        let o = seats::owner_reading(dir, &node.to_owned(), &bindings).await?;
-        (o.owner, o.live.into_iter().collect())
     };
-    // Only the node's and its owner's rows count (family model `signer_rule`:
-    // self | owner_of_subject, a one-row fact against the crate's owner
-    // reading); a stranger's row is read and counts for nothing. The rows
-    // state their `refs.head` where the crate reads `head` (an owner's row
-    // names its owner binding there).
-    let owned: Vec<PRow> = set
-        .rows
-        .values()
-        .filter(|r| r.family == family)
-        .filter(|r| {
-            r.author
-                .as_deref()
-                .is_some_and(|a| a == node || owner.as_deref() == Some(a))
-        })
-        .map(|r| {
-            let mut r = r.clone();
-            r.seat.head = r
-                .refs
-                .iter()
-                .filter(|n| n.role == "head")
-                .map(|n| n.row)
-                .collect();
-            r
-        })
-        .collect();
-    let rows: Vec<&PRow> = owned.iter().collect();
-    let leaf = |d: &str| {
-        d.strip_prefix("config:")
-            .and_then(|x| x.rsplit_once(':'))
-            .map(|(k, _)| k.to_owned())
-    };
-    let key_of = |r: &PRow| -> Option<String> {
-        match text(r, "dimension") {
-            Some(d) => leaf(&d),
-            None => named(r, "target")
-                .and_then(|t| set.rows.get(&t))
-                .and_then(|t| text(t, "dimension"))
-                .and_then(|d| leaf(&d)),
-        }
-    };
-    // No conclusion rule of the crate for `config:{scope}` rows themselves:
-    // every row held (Valid at the door) concludes.
-    let c = layers::conclude(rows.iter().copied(), |_| true, None);
-    let all: Vec<usize> = (0..c.g.len()).collect();
-    // The parties of a withdrawal of a config row (the node withdraws its
-    // owner's row about it, CC 2.4.1.1): a key is its own party; a key is no
-    // affiliation; no delegation or proxy is presented here.
-    let not_affiliation = |_: &Key| true;
-    let same_person = |a: &Key, b: &Key| a == b;
-    let same_author = |a: &Key, b: &Key| a == b;
-    let no_row = |_: &Key, _: &Key| -> Option<Id> { None };
-    let no_head = |_: &Id, _: &Key| -> Option<(Key, BTreeSet<Id>)> { None };
-    let no = |_: &Key| false;
-    let not_kept = |_: &Id| false;
-    let who = crate::present::k5::withdraws::Parties {
-        not_affiliation: &not_affiliation,
-        same_person: &same_person,
-        same_author: &same_author,
-        proxy_live: &no_row,
-        delegate_live: &no_row,
-        owner_recovery: &no_row,
-        owner_at_head: &no_head,
-        competing: &no,
-        kept: &not_kept,
-    };
-    let want = key.to_owned();
-    let node_key = node.to_owned();
-    let read = crate::present::k5::config::config_value(
-        &c,
-        &all,
-        &want,
-        |r: &PRow| key_of(r),
-        |r: &PRow| ends(r),
-        |r: &PRow| r.row_type == attestation_type::WITHDRAWS,
-        |r: &PRow| vec![r.sub.clone()],
-        &who,
-        // A deciding row speaks its own value: persist picks none of the
-        // claims it names.
-        |_: &PRow| None,
-        |r: &PRow| {
-            r.payload
-                .as_ref()
-                .and_then(|p| p.get_text("body"))
-                .map(ciris_verify_core::cde::encode)
-                .unwrap_or_default()
-        },
-        |a: &Key, b: &Key| owner.as_ref() == Some(a) && *b == node_key,
-        |r: &PRow| r.seat.head.as_slice(),
-        |a: &Key, b: &Key| {
-            if owner.as_ref() == Some(a) && b == node {
-                live_bindings.clone()
-            } else {
-                BTreeSet::new()
-            }
-        },
-    );
-    Ok(match read {
+    Ok(match read.slot(&node.to_owned(), key) {
         crate::present::k5::config::ConfigValue::None => ConfigSlot::Unset,
         crate::present::k5::config::ConfigValue::Contested => ConfigSlot::Contested,
         crate::present::k5::config::ConfigValue::Value(b) => {
