@@ -5,6 +5,10 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.2.0] - unreleased
+
+**Summary.** MLS reads and drafts for Edge: a leaf vouch's suite is the one its entry states, a room roster version can state a later generation and either suite, and a person's roster key or an agent key speaks as the Constitution reads them. Work for 63.2.0 lands below as it is committed.
+
 ## [63.1.0] - unreleased
 
 **Summary.** The kernel pin moves to 0.7.1. Work for 63.1.0 lands below as it is committed.
