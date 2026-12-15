@@ -1109,12 +1109,17 @@ pub async fn is_canonical_by_bundle<F>(dir: &F, identity_ref: &str) -> Result<bo
 where
     F: FederationDirectory + ?Sized,
 {
-    is_canonical_by_bundle_for(dir, None, identity_ref).await
+    // Read for the reader of the node this directory belongs to (its
+    // acknowledgements; the anchor where it has none or no node identity).
+    let reader = crate::ask::accord_root::directory_reader(dir)
+        .await
+        .map_err(|e| Error::Backend(format!("is_canonical_by_bundle: {e}")))?;
+    is_canonical_by_bundle_for(dir, reader.as_ref(), identity_ref).await
 }
 
-/// [`is_canonical_by_bundle`] for a reader: `reader` is the node's
+/// [`is_canonical_by_bundle`] for a given reader: `reader` is the node's
 /// acknowledgements ([`crate::ask::accord_root::node_reader`]); `None` reads
-/// at the anchor.
+/// at the anchor, whatever node the directory belongs to.
 ///
 /// # Errors
 /// Directory read failures.
@@ -2052,14 +2057,15 @@ pub fn baked_genesis_anchor() -> Anchor {
 
 /// v62.10.1 — **the anchor a node's root reader reads from**: the first
 /// bundle the node's trust edge names, which is [`baked_genesis_anchor`].
-/// A `test-anchor` build (not the lib's own `cfg(test)` witnesses) whose
+/// A `test-anchor` build (not the lib's own `cfg(test)` witnesses) with
+/// Verify's test-anchor mode active, whose
 /// store holds the fixture genesis ([`super::fixture_genesis::install_v2`])
 /// reads from that genesis's object id instead; every other build, and every
 /// build without `test-anchor`, is [`baked_genesis_anchor`] unchanged.
 #[must_use]
 pub fn reader_anchor() -> Anchor {
     #[cfg(feature = "test-anchor")]
-    if !cfg!(test) {
+    if !cfg!(test) && ciris_verify_core::test_anchor::test_anchor_active() {
         if let Some(id) = *TEST_READER_ANCHOR
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

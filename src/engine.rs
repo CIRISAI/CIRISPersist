@@ -8280,7 +8280,10 @@ impl Engine {
         let placed = |key: &str| {
             r.valid()
                 .iter()
-                .rev()
+                .filter(|p| {
+                    r.heads
+                        .contains(&crate::federation::edition2::names::RowId(p.object_id))
+                })
                 .flat_map(|p| p.seats.iter())
                 .find(|s| s.identity_ref == key)
                 .cloned()

@@ -256,6 +256,24 @@ where
     }))
 }
 
+/// The reader of the node a directory belongs to: [`node_reader`] for the
+/// node key the host set on it (`FederationDirectory::node_key_id`), `None`
+/// where it holds none (a directory with no node identity reads at the anchor).
+/// What every gate that reads the genesis in force on a node's own directory
+/// reads for, so a gate and `Engine::is_canonical` answer alike.
+///
+/// # Errors
+/// As [`node_reader`].
+pub async fn directory_reader<D>(dir: &D) -> Result<Option<ReaderAcks>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match dir.node_key_id() {
+        Some(node) => node_reader(dir, &node).await,
+        None => Ok(None),
+    }
+}
+
 /// The accord holders in force for `reader` (the crate's answer), each with
 /// Verify's placement (identity-ref, composite key, record row). Empty with
 /// no bundle held.

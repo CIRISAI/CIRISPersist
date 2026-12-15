@@ -23,7 +23,14 @@ A patch: additions only.
   reads the seats in force for the node's reader
   (`Engine::node_root_reader`). New `Engine::seats_in_force_for_node()`
   returns those seats as Verify places them. The earlier functions are unchanged in
-  signature and read at the anchor.
+  signature. Every gate that reads the accord roster or a seat's canonical
+  standing on a node's own directory (`accord_holder_roster`,
+  `is_canonical_by_bundle`, `list_canonical_servers`, the steward purge's
+  count) reads for that node's reader (`ask::accord_root::directory_reader`:
+  the node key the host set, its acknowledgements); a directory with no node
+  identity reads at the anchor, as `is_canonical_by_bundle_for(dir, None, ..)`
+  does. `Engine::seats_in_force_for_node` places the seats of the bundles in
+  force for that reader alone.
 
 ## [62.10.0] - 2026-12-13
 

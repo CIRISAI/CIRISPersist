@@ -172,7 +172,11 @@ where
         return Ok(Err("the row names no refs.head (the bundle)".to_owned()));
     };
     let signers: BTreeSet<Key> = r.voices.iter().map(|v| v.key.clone()).collect();
-    let lane = match crate::ask::root::root_lane(dir, None).await {
+    let reader = match crate::ask::accord_root::directory_reader(dir).await {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(format!("the root lane: {e}"))),
+    };
+    let lane = match crate::ask::root::root_lane(dir, reader.as_ref()).await {
         Ok(l) => l,
         Err(e) => return Ok(Err(format!("the root lane: {e}"))),
     };

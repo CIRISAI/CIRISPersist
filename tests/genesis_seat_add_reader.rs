@@ -15,7 +15,7 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{accept_root, BindingScope, Pen};
 use ciris_persist::federation::edition2::emit::key_record_draft;
 use ciris_persist::federation::edition2::fixture_genesis::{
-    bundle_v2, later_v2, TestCeremonyV2, FAMILY_KEY_ID,
+    bundle_v2, later_v2, reseat_xwing_v2, TestCeremonyV2, FAMILY_KEY_ID,
 };
 use ciris_persist::federation::edition2::genesis::{
     is_canonical_by_bundle, is_canonical_by_bundle_for, put_genesis_bundle,
@@ -130,32 +130,7 @@ async fn world(dsn: &str) {
     assert!(before.contains(&old_a) && before.contains(&old_b));
     assert!(!before.contains(&new));
 
-    // The node accepts the second bundle (its own key record, dated before the
-    // acceptance, held first).
-    let key = composite_public_key(&signer(0xD1)).await.expect("node key");
-    let at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() - 600_000;
-    let rec = key_record_draft(&key, &["node"], at, None, None).expect("record draft");
-    let rec = node.sign_draft(&rec).await.expect("sign record");
-    node.put_edition2_statement(&rec, None)
-        .await
-        .expect("the node's key record");
-    let s1 = signer(0xD1);
-    let (kid, iss) = signer_identity(&s1).await.expect("identity");
-    let pen = Pen { kid, iss };
-    let head = v2.object_id;
-    let draft = accept_root(
-        &pen,
-        FAMILY_KEY_ID,
-        Some(&head),
-        &[],
-        at + 300_000,
-        &BindingScope::SelfScope,
-    )
-    .expect("acceptance draft");
-    let edge = node.sign_draft(&draft).await.expect("sign acceptance");
-    node.put_edition2_statement(&edge, None)
-        .await
-        .expect("the acceptance is held");
+    accept(&node, 0xD1, &v2).await;
     // The edge is held: the node's own reader carries it as an acknowledgement.
     let reader = node.node_root_reader().await.expect("reader");
     assert_eq!(
@@ -173,6 +148,10 @@ async fn world(dsn: &str) {
             node.is_canonical(k).await.unwrap(),
             "Engine::is_canonical {k}"
         );
+        assert!(
+            gate(&node, k).await,
+            "the admission gate, after acceptance: {k}"
+        );
     }
     let after = listed(&node).await;
     assert!(after.contains(&old_a) && after.contains(&old_b) && after.contains(&new));
@@ -184,6 +163,94 @@ async fn world(dsn: &str) {
         .map(|s| s.identity_ref)
         .collect();
     assert!(seats.contains(&old_a) && seats.contains(&old_b) && seats.contains(&new));
+}
+
+/// The node accepts `v2`: its own key record (dated before the acceptance) is
+/// held, then its `trust:accepts:v1` edge naming `v2`, through the producer.
+async fn accept(node: &Engine, seed: u8, v2: &TestCeremonyV2) {
+    let key = composite_public_key(&signer(seed)).await.expect("node key");
+    let at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() - 600_000;
+    let rec = key_record_draft(&key, &["node"], at, None, None).expect("record draft");
+    let rec = node.sign_draft(&rec).await.expect("sign record");
+    node.put_edition2_statement(&rec, None)
+        .await
+        .expect("the node's key record");
+    let (kid, iss) = signer_identity(&signer(seed)).await.expect("identity");
+    let draft = accept_root(
+        &Pen { kid, iss },
+        FAMILY_KEY_ID,
+        Some(&v2.object_id),
+        &[],
+        at + 300_000,
+        &BindingScope::SelfScope,
+    )
+    .expect("acceptance draft");
+    let edge = node.sign_draft(&draft).await.expect("sign acceptance");
+    node.put_edition2_statement(&edge, None)
+        .await
+        .expect("the acceptance is held");
+}
+
+/// A node holding the fixture genesis and `v2` (its seats' key records held).
+async fn node_with(dsn: &str, seed: u8, v2: &TestCeremonyV2) -> Engine {
+    mock_root();
+    let node = Engine::with_signer_test_genesis(signer(seed), dsn)
+        .await
+        .expect("engine");
+    import(&node, v2).await;
+    for seat in bundle_v2().seats.iter().chain(v2.seats.iter()) {
+        node.put_edition2_statement(&seat.record.statement, None)
+            .await
+            .expect("the seat's key record");
+    }
+    node
+}
+
+/// A v2 that drops seat 12: before acceptance it is still canonical, at the
+/// gate and for the Engine; after acceptance it is neither.
+async fn drop_world(dsn: &str) {
+    let v1 = bundle_v2();
+    let (keep, dropped) = (
+        v1.serve_node_identity_ref(0).to_owned(),
+        v1.serve_node_identity_ref(1).to_owned(),
+    );
+    let v2 = later_v2(v1, &[1, 2, 3], &[11], &[1, 2]);
+    let node = node_with(dsn, 0xD3, &v2).await;
+    for k in [&keep, &dropped] {
+        assert!(gate(&node, k).await, "gate, before acceptance: {k}");
+        assert!(node.is_canonical(k).await.unwrap());
+    }
+    assert!(listed(&node).await.contains(&dropped));
+    accept(&node, 0xD3, &v2).await;
+    assert!(gate(&node, &keep).await && node.is_canonical(&keep).await.unwrap());
+    assert!(!gate(&node, &dropped).await, "gate: the dropped seat");
+    assert!(!node.is_canonical(&dropped).await.unwrap());
+    let after = listed(&node).await;
+    assert!(after.contains(&keep) && !after.contains(&dropped));
+}
+
+/// A v2 that re-seats seat 11 (a new binding): before acceptance the seat in
+/// force for the node is v1's placement, after it is v2's.
+async fn reseat_world(dsn: &str) {
+    let v1 = bundle_v2();
+    let v2 = reseat_xwing_v2(v1, 11, 1, &[1, 2]);
+    let seat = v1.serve_node_identity_ref(0).to_owned();
+    let node = node_with(dsn, 0xD4, &v2).await;
+    let binding_of = |seats: Vec<ciris_persist::federation::edition2::genesis::PlacedSeat>| {
+        seats
+            .into_iter()
+            .find(|s| s.identity_ref == seat)
+            .map(|s| (s.binding, s.transit_xwing_pubkey, s.dial_hints))
+            .expect("the seat is in force")
+    };
+    let before = binding_of(node.seats_in_force_for_node().await.expect("seats"));
+    assert_eq!(before.0, v1.seats[0].binding.row_id, "before: v1's binding");
+    assert_eq!(before.1, v1.seats[0].transit_xwing_pubkey);
+    accept(&node, 0xD4, &v2).await;
+    let after = binding_of(node.seats_in_force_for_node().await.expect("seats"));
+    assert_eq!(after.0, v2.seats[0].binding.row_id, "after: v2's binding");
+    assert_ne!(after.0, before.0);
+    assert_ne!(after.1, before.1);
 }
 
 async fn one_voice_world(dsn: &str) {
@@ -236,5 +303,37 @@ async fn postgres_one_voice_second_bundle_is_in_force_for_no_reader() {
         return;
     };
     one_voice_world(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_dropped_seat_stops_being_canonical_once_accepted() {
+    drop_world("sqlite::memory:").await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_reseated_seat_reads_v1s_placement_until_accepted() {
+    reseat_world("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_dropped_seat_stops_being_canonical_once_accepted() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        return;
+    };
+    drop_world(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_reseated_seat_reads_v1s_placement_until_accepted() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        return;
+    };
+    reseat_world(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
 }

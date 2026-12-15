@@ -10652,13 +10652,18 @@ where
     F: super::FederationDirectory + ?Sized,
 {
     // v62.0.3 — the holders in force are the KERNEL's answer
-    // (`k5::root::Root::in_force`, through `ask::root::in_force`), read at
-    // the anchor (a directory holds no node identity, so no node's
-    // acknowledgements: a host with a reader asks `Engine::accord_holders`).
-    // Persist's own fold over the tips (`trust_root_group::holders_in_force`
-    // over `genesis_in_force`) is no longer read here. A store the crate
-    // cannot conclude (several valid bundles and no reader) fails closed.
-    let r = crate::ask::root::in_force(directory, None, None)
+    // (`k5::root::Root::in_force`, through `ask::root::in_force`), read for
+    // the reader of the node this directory belongs to
+    // (`accord_root::directory_reader`: its acknowledgements, or the anchor
+    // where it has none or the directory has no node identity). Persist's own
+    // fold over the tips (`trust_root_group::holders_in_force` over
+    // `genesis_in_force`) is no longer read here. A store the crate cannot
+    // conclude (several valid bundles and an anchor that names none of them)
+    // is refused (`genesis_bundle_not_anchored`), not guessed.
+    let reader = crate::ask::accord_root::directory_reader(directory)
+        .await
+        .map_err(|e| Error::Backend(format!("accord_holder_roster: {e}")))?;
+    let r = crate::ask::root::in_force(directory, reader.as_ref(), None)
         .await
         .map_err(|e| Error::Backend(format!("accord_holder_roster: {e}")))?;
     Ok(r.holders.into_iter().collect())

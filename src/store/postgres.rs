@@ -7326,7 +7326,12 @@ impl PostgresBackend {
     pub async fn list_canonical_servers(
         &self,
     ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
-        self.list_canonical_servers_for(None).await
+        let reader = crate::ask::accord_root::directory_reader(self)
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("list_canonical_servers: {e}"))
+            })?;
+        self.list_canonical_servers_for(reader.as_ref()).await
     }
 
     /// [`list_canonical_servers`](Self::list_canonical_servers) for a reader:
