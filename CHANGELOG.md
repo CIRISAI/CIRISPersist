@@ -9,6 +9,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- A room's decided state now reads a seated agent's or node's key end through the kernel's `key_end::revoked_at`: a revocation the kernel does not conclude (one signed by a key with no authority over it) leaves the room decided.
 - A key's state at an instant now asks the kernel's `key_end::revoked_at` at that instant: a self-revocation takes effect at its `revoked_after`, and a signature checked before it finds the key live.
 - A takedown now asks the kernel's `erasure::may_erase` whether the notice reaches the content row's bytes, at execution and again at finalization: a family whose route is `none` or undecided is not erased.
 - A steward purge now asks the kernel's `erasure::may_erase` whether it reaches each row it names: the family's route decides, and a route of `none` or an undecided one reaches nothing.
