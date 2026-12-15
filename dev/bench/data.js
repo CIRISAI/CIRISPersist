@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1793640800348,
+  "lastUpdate": 1797306828140,
   "repoUrl": "https://github.com/CIRISAI/CIRISPersist",
   "entries": {
     "ciris-persist criterion benchmarks": [
@@ -103311,6 +103311,424 @@ window.BENCHMARK_DATA = {
             "name": "projection_for/publish_sweep",
             "value": 109,
             "range": "± 8",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "projection_for/self_live",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "projection_for/unrecognized_scope",
+            "value": 0,
+            "range": "± 0",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Eric",
+            "username": "emooreatx",
+            "email": "mooreericnyc@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "065640f9febee8922422655cb50d38d79d62f7b5",
+          "message": "Merge pull request #1344 from CIRISAI/release/v62.10\n\nv62.10.0: Server write producers and reads, kernel 0.6.25.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_012q7dLbjMXRqqyxcne9ciPN",
+          "timestamp": "2026-12-13T15:56:08Z",
+          "url": "https://github.com/CIRISAI/CIRISPersist/commit/065640f9febee8922422655cb50d38d79d62f7b5"
+        },
+        "date": 1797306824994,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "calibration/splitmix64_10m",
+            "value": 35441980,
+            "range": "± 25016",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "calibration/dram_random_walk_500k",
+            "value": 2764325,
+            "range": "± 170297",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_python/small",
+            "value": 8,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_python/typical",
+            "value": 37,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "canonicalize_python/large",
+            "value": 201,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sign_256_bytes",
+            "value": 508,
+            "range": "± 2",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sign_1024_bytes",
+            "value": 579,
+            "range": "± 4",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sign_16384_bytes",
+            "value": 1993,
+            "range": "± 7",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "decompose/1",
+            "value": 7,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "decompose/6",
+            "value": 60,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "decompose/16",
+            "value": 189,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "decompose/64",
+            "value": 848,
+            "range": "± 25",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "dedup_key_per_row",
+            "value": 12,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "queue_submit/8",
+            "value": 32273,
+            "range": "± 3843",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "queue_submit/32",
+            "value": 38188,
+            "range": "± 13731",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "queue_submit/128",
+            "value": 61260,
+            "range": "± 4120",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sequence_contention_sqlite/next_sequence/1",
+            "value": 10322,
+            "range": "± 649",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sequence_contention_sqlite/next_sequence/2",
+            "value": 11709,
+            "range": "± 423",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sequence_contention_sqlite/next_sequence/8",
+            "value": 15743,
+            "range": "± 600",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "sequence_contention_sqlite/next_sequence/32",
+            "value": 25284,
+            "range": "± 2927",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "engine_cold_start/sqlite_open_and_migrate",
+            "value": 1178264,
+            "range": "± 2030",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/list_trace_summaries/1000",
+            "value": 2158955,
+            "range": "± 38683",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/aggregate_llm_costs/1000",
+            "value": 374220,
+            "range": "± 8620",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/cross_agent_divergence/1000",
+            "value": 580852,
+            "range": "± 16100",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/list_trace_summaries/10000",
+            "value": 5482160,
+            "range": "± 118267",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/aggregate_llm_costs/10000",
+            "value": 1559663,
+            "range": "± 83023",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/cross_agent_divergence/10000",
+            "value": 4034665,
+            "range": "± 300095",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/list_trace_summaries/25000",
+            "value": 11428791,
+            "range": "± 275140",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/aggregate_llm_costs/25000",
+            "value": 3917024,
+            "range": "± 263805",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "read_engine_analytics/cross_agent_divergence/25000",
+            "value": 11363007,
+            "range": "± 367738",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/door_exact_dimension/1000",
+            "value": 165978,
+            "range": "± 2108",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v62_exact_dimension/1000",
+            "value": 80169,
+            "range": "± 3326",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v61_4_1_exact_dimension/1000",
+            "value": 135123,
+            "range": "± 895",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/door_dimension_prefix/1000",
+            "value": 257529,
+            "range": "± 7443",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v62_dimension_prefix/1000",
+            "value": 121434,
+            "range": "± 925",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v61_4_1_dimension_prefix/1000",
+            "value": 604895,
+            "range": "± 6878",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/door_exact_dimension/16000",
+            "value": 290048,
+            "range": "± 2737",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v62_exact_dimension/16000",
+            "value": 140644,
+            "range": "± 8309",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v61_4_1_exact_dimension/16000",
+            "value": 238393,
+            "range": "± 7027",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/door_dimension_prefix/16000",
+            "value": 1596738,
+            "range": "± 21068",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v62_dimension_prefix/16000",
+            "value": 1230153,
+            "range": "± 7255",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v61_4_1_dimension_prefix/16000",
+            "value": 2094721,
+            "range": "± 5127",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/door_exact_dimension/100000",
+            "value": 293509,
+            "range": "± 3088",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v62_exact_dimension/100000",
+            "value": 139166,
+            "range": "± 1952",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v61_4_1_exact_dimension/100000",
+            "value": 238046,
+            "range": "± 2808",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/door_dimension_prefix/100000",
+            "value": 9327574,
+            "range": "± 205789",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v62_dimension_prefix/100000",
+            "value": 9024318,
+            "range": "± 57613",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "attestation_read/v61_4_1_dimension_prefix/100000",
+            "value": 10641543,
+            "range": "± 29413",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "secrets_encrypt/64",
+            "value": 7,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "secrets_encrypt/1024",
+            "value": 11,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "secrets_encrypt/16384",
+            "value": 74,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "secrets_decrypt/64",
+            "value": 6,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "secrets_decrypt/1024",
+            "value": 10,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "secrets_decrypt/16384",
+            "value": 65,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "occurrence_registry/register_occurrence",
+            "value": 124597,
+            "range": "± 6783",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "occurrence_registry/heartbeat_occurrence",
+            "value": 116929,
+            "range": "± 4304",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "occurrence_registry/list_live_occurrences/10",
+            "value": 5883,
+            "range": "± 41",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "occurrence_registry/list_live_occurrences/100",
+            "value": 38896,
+            "range": "± 136",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "occurrence_registry/list_live_occurrences/1000",
+            "value": 363030,
+            "range": "± 1696",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "storage_floor/block_on_noop",
+            "value": 1,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "storage_floor/spawn_blocking_noop",
+            "value": 418,
+            "range": "± 23",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "storage_floor/raw_sqlite_write",
+            "value": 91,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "storage_floor/next_sequence_full",
+            "value": 219,
+            "range": "± 1",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "projection_for/publish_sweep",
+            "value": 172,
+            "range": "± 1",
             "unit": "ns/iter"
           },
           {
