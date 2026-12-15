@@ -1575,9 +1575,14 @@ where
     F: FederationDirectory + ?Sized,
 {
     let producer = "identity_occurrence";
-    let (_kid, iss) = super::produce::signer_identity(signer)
+    let (_kid, own) = super::produce::signer_identity(signer)
         .await
         .map_err(|e| super::emit::composite_signing_unavailable(producer, &e.to_string()))?;
+    // The occurrence key's own statement is its proof of possession: it keeps
+    // the key's own reference. Any other signer signs as the identity it is
+    // bound under.
+    let (_kid, iss) =
+        super::produce::signer_pen(dir, signer, own == terms.occurrence_key_id).await?;
     if iss != terms.occurrence_key_id && iss != terms.author {
         return Err(Error::InvalidArgument(format!(
             "{OCCURRENCE_FAMILY}: the signer {iss} is neither the occurrence key {} nor the \
@@ -1587,6 +1592,7 @@ where
     }
     let statement = super::produce::sign_row(
         signer,
+        &iss,
         &terms.occurrence_key_id,
         "scores",
         OCCURRENCE_FAMILY,

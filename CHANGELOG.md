@@ -11,6 +11,16 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- **A key bound under an identity signs as that identity.** Every row such a
+  key signs carries the identity's reference as `iss`, and the key's own
+  thumbprint as `kid`. The key's proof of possession on its
+  `identity:occurrence` row and its own revocation of itself keep the key's
+  own reference. A key bound under no identity signs as itself.
+  `produce::signer_pen(dir, signer, own_row)` names the `(kid, iss)` a signer's
+  next statement carries, from the directory's own verified state
+  (`ask::party::bound_identity`). `produce::sign_row` takes the `iss` it signs
+  as. `Engine`'s own pen and `voice_held_row` read the binding. A key record
+  keeps its own reference as `iss` and `author` unless a person issues it.
 - **Kernel 0.7.1.** `ciris-kernel` is pinned at tag `kernel-v0.7.1` (was
   `kernel-v0.7.0`). Inside `Seats`, an owner-binding concludes only where its
   `author` is the party its owner statement's key speaks for, in the binding's

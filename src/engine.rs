@@ -2221,9 +2221,12 @@ impl Engine {
         producer: &str,
     ) -> Result<crate::ask::produce::Pen, crate::federation::Error> {
         let signer = self.composite_signer(producer)?;
-        let (kid, iss) = crate::federation::edition2::produce::signer_identity(signer)
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("{producer}: {e}")))?;
+        // v63.1.0: a key bound under an identity signs as that identity.
+        let dir = self.federation_directory();
+        let (kid, iss) =
+            crate::federation::edition2::produce::signer_pen(dir.as_ref(), signer, false)
+                .await
+                .map_err(|e| crate::federation::Error::Backend(format!("{producer}: {e}")))?;
         Ok(crate::ask::produce::Pen { kid, iss })
     }
 
@@ -3052,14 +3055,18 @@ impl Engine {
                 })?
             }
             Some(s) => {
-                let (kid, iss) = crate::federation::edition2::produce::signer_identity(s)
-                    .await
-                    .map_err(|e| {
-                        crate::federation::edition2::emit::composite_signing_unavailable(
-                            "voice_held_row",
-                            &e.to_string(),
-                        )
-                    })?;
+                let (kid, iss) = crate::federation::edition2::produce::signer_pen(
+                    &*self.federation_directory(),
+                    s,
+                    false,
+                )
+                .await
+                .map_err(|e| {
+                    crate::federation::edition2::emit::composite_signing_unavailable(
+                        "voice_held_row",
+                        &e.to_string(),
+                    )
+                })?;
                 let draft = crate::ask::produce::further_voice(
                     &held,
                     &crate::ask::produce::Pen { kid, iss },
@@ -6109,18 +6116,20 @@ impl Engine {
             }
         };
         let directory = self.federation_directory();
+        // The key's own reference (the `iss` is the identity it signs as).
+        let own_key = ciris_verify_core::edition2::identity_ref(&pen.kid);
         let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
         // This node signs as a key of a voice (a device of a person) or as its
         // own identity (an agent, a server node: no person names its key, and
         // nothing is cited). A device's grant cites its OWN voice's roster
         // heads, so the key's seating is in the row's causal past.
         let signer_roster: Vec<crate::federation::edition2::names::RowId> =
-            match crate::ask::seats::person_of_key(directory.as_ref(), &pen.iss).await {
+            match crate::ask::seats::person_of_key(directory.as_ref(), &own_key).await {
                 Ok(Some(person)) => {
                     crate::ask::seats::devices_of(directory.as_ref(), &person, false)
                         .await
                         .ok()
-                        .and_then(|d| d.into_iter().find(|d| d.key == pen.iss))
+                        .and_then(|d| d.into_iter().find(|d| d.key == own_key))
                         .map(|d| d.roster_heads)
                         .unwrap_or_default()
                 }
@@ -6708,7 +6717,11 @@ impl Engine {
         let Ok(pen) = self.own_pen("node_root_reader").await else {
             return Ok(None);
         };
-        crate::ask::accord_root::node_reader(self.federation_directory().as_ref(), &pen.iss).await
+        crate::ask::accord_root::node_reader(
+            self.federation_directory().as_ref(),
+            &ciris_verify_core::edition2::identity_ref(&pen.kid),
+        )
+        .await
     }
 
     /// v62.0.3 — **the accord holders in force** for this node's reader, as the
@@ -6868,9 +6881,12 @@ impl Engine {
             .map_err(|e| crate::federation::Error::Backend(format!("add_canonical: {e}")))?;
         self.put_and_status(&statement).await?;
         let dir = self.federation_directory();
-        let reader = crate::ask::accord_root::node_reader(dir.as_ref(), &pen.iss)
-            .await
-            .map_err(|e| refused(e.to_string()))?;
+        let reader = crate::ask::accord_root::node_reader(
+            dir.as_ref(),
+            &ciris_verify_core::edition2::identity_ref(&pen.kid),
+        )
+        .await
+        .map_err(|e| refused(e.to_string()))?;
         let r = crate::ask::root::in_force(dir.as_ref(), reader.as_ref(), None)
             .await
             .map_err(|e| refused(e.to_string()))?;
@@ -6945,9 +6961,12 @@ impl Engine {
         self.put_and_status(&statement).await?;
         // 4. ask the kernel, for this node's reader.
         let dir = self.federation_directory();
-        let reader = crate::ask::accord_root::node_reader(dir.as_ref(), &pen.iss)
-            .await
-            .map_err(|e| refused(e.to_string()))?;
+        let reader = crate::ask::accord_root::node_reader(
+            dir.as_ref(),
+            &ciris_verify_core::edition2::identity_ref(&pen.kid),
+        )
+        .await
+        .map_err(|e| refused(e.to_string()))?;
         crate::ask::accord_root::seat_change(
             dir.as_ref(),
             key_id,

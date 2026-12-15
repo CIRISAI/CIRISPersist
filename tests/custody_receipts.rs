@@ -587,6 +587,7 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
         let statement = sign_row(
             &agent,
             &agent_iss,
+            &agent_iss,
             TRACE_ROW_TYPE,
             TRACE_FAMILY_ID,
             &trace_payload,

@@ -1989,7 +1989,8 @@ pub async fn keep_trace_local<B: Backend>(
 /// `level` with persist's own scrubber, then seal the SCRUBBED bytes as the
 /// trace's `trace:complete:v1` row, signed once by `signer`'s composite key
 /// ([`crate::federation::edition2::produce::sign_row`]; `iss` = `sub` = the
-/// signer's own identity-ref). It is structurally impossible to seal an
+/// signer's own identity-ref: an agent's key is seated in no roster, so it
+/// signs as itself). It is structurally impossible to seal an
 /// unscrubbed trace through it: the only bytes hashed and returned are the
 /// scrubber's output ([`prepare_trace_row`]).
 ///
@@ -2018,6 +2019,7 @@ pub async fn seal_trace_row(
     let payload = with_owner_heads(payload, heads);
     let statement = crate::federation::edition2::produce::sign_row(
         signer,
+        &iss,
         &iss,
         TRACE_ROW_TYPE,
         TRACE_FAMILY_ID,

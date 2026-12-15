@@ -2946,6 +2946,10 @@ pub struct KeyRecord<'a> {
 /// (vector `rec.q/q` of `seat.private.removed_room_key_not_reseated`); a
 /// record names no voice head and no `refs`.
 ///
+/// A key record is the key's own statement about itself, so it keeps the key's
+/// own reference as `iss` and `author` unless a person issues it
+/// ([`KeyRecord::issuer`]) or it is a room key's further record.
+///
 /// A rotation record (one naming the earlier record in `refs.target`) is not
 /// produced: the earlier code has no producer for it.
 ///

@@ -122,6 +122,7 @@ async fn register_agent<B: QaBackend>(b: &B, seed: u8) -> Agent {
     let statement = produce::sign_row(
         &signer,
         &iss,
+        &iss,
         ciris_persist::federation::types::attestation_type::SCORES,
         emit::KEY_RECORD_FAMILY,
         &payload,
@@ -216,6 +217,7 @@ async fn row_event(agent: &Agent, trace: &serde_json::Value) -> (serde_json::Val
     let payload = trace_row_payload(&parsed, &blob, &agent.iss).expect("the row payload");
     let statement = produce::sign_row(
         &agent.signer,
+        &agent.iss,
         &agent.iss,
         TRACE_ROW_TYPE,
         TRACE_FAMILY_ID,
