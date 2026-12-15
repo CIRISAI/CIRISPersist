@@ -93,12 +93,55 @@ where
     let p = seats::presented_over(dir, vec![*row], vec![kid.clone(), iss.clone()]).await?;
     let law = p.law();
     p.read(|sc, spec| {
-        sc.g.idx(row)
-            .and_then(|at| seat::statement_voice_at(sc, at, law, spec, kid, iss, own_row))
-            .ok_or(AskError::UndecidedAt {
-                what: "the statement's row did not conclude",
-                row: *row,
-            })
+        let at = sc.g.idx(row).ok_or(AskError::UndecidedAt {
+            what: "the statement's row is not in the set read",
+            row: *row,
+        })?;
+        if let Some(v) = seat::statement_voice_at(sc, at, law, spec, kid, iss, own_row) {
+            return Ok(v);
+        }
+        // A held row the seat law does not conclude (a file, a grant, a
+        // withdrawal): the same reading over its own causal past, the row
+        // included, as `seat::statement_voice_at` makes it.
+        let kv = spec.key_view.ok_or(AskError::Undecided {
+            what: "the seat lane concluded with no key view",
+        })?;
+        let rows: Vec<&crate::present::PRow> = sc
+            .cs()
+            .iter()
+            .copied()
+            .filter(|&q| q == at || sc.g.in_past(q, at))
+            .map(|q| sc.g.row(q))
+            .collect();
+        Ok(seat::Persons::over(&rows, law, spec, None, kv).statement_voice(kid, iss, own_row))
+    })
+}
+
+/// v63.1.0 -- [`statement_voice_at`] for a statement whose row this node does
+/// not hold yet (an offered row): the Kernel's `Persons::statement_voice` over
+/// the rows `past` names and their own pasts, which is the row's causal past
+/// without the row. Where any of them is not held it waits.
+///
+/// # Errors
+/// As [`statement_voice_at`].
+pub async fn statement_voice_over_past<D>(
+    dir: &D,
+    past: Vec<RowId>,
+    kid: &Key,
+    iss: &Key,
+    own_row: bool,
+) -> Result<StatementVoice<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let p = seats::presented_over(dir, past, vec![kid.clone(), iss.clone()]).await?;
+    let law = p.law();
+    p.read(|sc, spec| {
+        let kv = spec.key_view.ok_or(AskError::Undecided {
+            what: "the seat lane concluded with no key view",
+        })?;
+        let rows: Vec<&crate::present::PRow> = sc.cs().iter().map(|&q| sc.g.row(q)).collect();
+        Ok(seat::Persons::over(&rows, law, spec, None, kv).statement_voice(kid, iss, own_row))
     })
 }
 

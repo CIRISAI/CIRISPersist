@@ -137,7 +137,22 @@ where
     let Some(v) = r.voices.first() else {
         return Ok(Reading::Voice(StatementVoice::NoVoice));
     };
-    match crate::ask::party::statement_voice_at(dir, &r.id, &v.key, &v.iss, false).await {
+    let read = match crate::ask::party::statement_voice_at(dir, &r.id, &v.key, &v.iss, false).await
+    {
+        // The row is offered, not held yet: its past is what it names.
+        Err(AskError::Waiting { lacks, .. }) if lacks.contains(&r.id) => {
+            crate::ask::party::statement_voice_over_past(
+                dir,
+                r.names.clone(),
+                &v.key,
+                &v.iss,
+                false,
+            )
+            .await
+        }
+        other => other,
+    };
+    match read {
         Ok(a) => Ok(Reading::Voice(a)),
         Err(AskError::Waiting { lacks, .. }) => {
             Ok(Reading::NotHeld(lacks.first().copied().unwrap_or(r.id)))
