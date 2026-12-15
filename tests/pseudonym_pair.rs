@@ -26,6 +26,7 @@ use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::ingest::{ReplicatedStatementOutcome, StatementOutcome};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::federation::edition2::second_signer_voice::VoiceOutcome;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ed25519_dalek::SigningKey;
@@ -112,7 +113,7 @@ async fn add_device(
             dial_hints: &[],
             head: &head.0,
             further_heads: &[],
-            cites: &[],
+            cites: &[RowId::of_statement(&dev_record).expect("id").0],
             room_binding_xwing_pubkey: None,
             for_key_id: None,
             at: BindingScope::SelfScope,
@@ -189,6 +190,14 @@ async fn the_pair_is_admitted_and_reads_as_a_strangers(dsn: &str) {
     let out = replicate(&store.engine, &row).await;
     assert!(admitted(&out), "the row is admitted: {out:?}");
     let id = RowId::of_statement(&row).unwrap();
+    let dir0 = store.engine.federation_directory();
+    assert!(
+        matches!(
+            dir0.voice_status(&id).await.expect("status"),
+            VoiceOutcome::Seated { .. }
+        ),
+        "the row is seated"
+    );
     // a stranger's: it speaks for itself and is bound under no person
     let party = store
         .engine
@@ -211,12 +220,34 @@ async fn the_row_waits_for_the_record(dsn: &str) {
     let store = person(dsn, "node").await;
     let ps = person(dsn, "pseudonym").await;
     let row = pseudonym_row(&ps).await;
+    let id = RowId::of_statement(&row).unwrap();
     let first = replicate(&store.engine, &row).await;
-    assert!(first.is_err(), "the row waits on the key: {first:?}");
+    assert!(
+        matches!(
+            first,
+            Ok(ReplicatedStatementOutcome::Admitted(
+                StatementOutcome::Pending { .. }
+            ))
+        ),
+        "the row is held on the key: {first:?}"
+    );
+    let dir = store.engine.federation_directory();
+    assert!(
+        matches!(
+            dir.voice_status(&id).await.expect("status"),
+            VoiceOutcome::Waiting { .. }
+        ),
+        "waiting before the record"
+    );
     let rec = replicate(&store.engine, &ps.record).await;
     assert!(admitted(&rec), "the record is admitted: {rec:?}");
-    let again = replicate(&store.engine, &row).await;
-    assert!(admitted(&again), "the row is admitted after: {again:?}");
+    assert!(
+        matches!(
+            dir.voice_status(&id).await.expect("status"),
+            VoiceOutcome::Seated { .. }
+        ),
+        "seated once the record has arrived"
+    );
 }
 
 /// A person `w` adds `dev` as a device, into `store`; `dev`'s record carries
