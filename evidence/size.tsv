@@ -269,7 +269,7 @@ src/federation/mesh_config.rs	488	676	55	1219
 src/federation/migration.rs	251	508	36	795
 src/federation/mls_state_root_invariants.rs	338	39	34	411
 src/federation/mod.rs	4043	4702	407	9152
-src/federation/namespace/cc_manifests.rs	327	142	24	493
+src/federation/namespace/cc_manifests.rs	327	139	24	490
 src/federation/namespace/conformance.rs	1	33	1	35
 src/federation/namespace/family_table.rs	299	98	26	423
 src/federation/namespace/key_segment.rs	255	113	21	389
@@ -532,4 +532,4 @@ src/witness/compare.rs	156	100	17	273
 src/witness/mod.rs	16	39	2	57
 src/witness/types.rs	151	98	19	268
 BACKENDS	41984	6019	1793	49796
-TOTAL	249016	102055	17626	368697
+TOTAL	249016	102052	17626	368694
