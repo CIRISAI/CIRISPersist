@@ -78,6 +78,9 @@ fn mock_root() {
 }
 
 async fn world(dsn: &str) {
+    std::panic::set_hook(Box::new(|i| {
+        eprintln!("panicked DIAG {}", i.to_string().replace('\n', " | "));
+    }));
     mock_root();
     let v1 = bundle_v2();
     let old_a = v1.serve_node_identity_ref(0).to_owned();
