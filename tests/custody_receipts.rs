@@ -1203,11 +1203,7 @@ async fn kept_case(a: &Person, b: &Person, family: &str, dimension: &str, at: u6
     let target = present(&target_st);
     // The withdrawal's head is a row this node holds (a withdrawal is read
     // over its own past, so an unheld head would make the reading wait).
-    a.engine
-        .put_edition2_statement(&target_st, None)
-        .await
-        .expect("the target is kept");
-    let head = RowId::of_statement(&target_st).expect("a row id").0;
+    let head = RowId::of_statement(&a.record).expect("a row id").0;
     let w = content_withdraw(
         &a.pen,
         &Retraction {

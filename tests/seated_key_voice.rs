@@ -17,8 +17,8 @@ mod fresh_pg;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::party::statement_voice_at;
 use ciris_persist::ask::produce::{
-    claim_withdraw, config_set, further_voice, key_record, occurrence, BindingScope, ClaimScope,
-    ConfigSet, KeyRecord, Occurrence, OccurrenceKind, Pen,
+    claim_withdraw, further_voice, key_record, occurrence, BindingScope, KeyRecord, Occurrence,
+    OccurrenceKind, Pen,
 };
 use ciris_persist::ask::rows::{load_row, Loaded};
 use ciris_persist::ask::seats::AskError;
@@ -266,7 +266,7 @@ async fn voice_waits_on_an_unheld_past(dsn: &str) {
     );
 }
 
-/// V's own config row (the target) and a withdrawal of it signed by D with
+/// V's own key record (the target) and a withdrawal of it signed by D with
 /// `iss`; `head` is the withdrawal's `refs.head`. Returns both loaded.
 async fn withdrawal_by_d(
     w: &World,
@@ -277,25 +277,9 @@ async fn withdrawal_by_d(
     ciris_persist::present::PRow,
     Vec<u8>,
 ) {
-    let one = ciris_verify_core::cde::Value::Map(vec![(
-        ciris_verify_core::cde::Value::Text("level".into()),
-        ciris_verify_core::cde::Value::Uint(1),
-    )]);
-    let set = config_set(
-        &w.v.pen,
-        &ConfigSet {
-            node: &w.v.pen.iss,
-            key: "load",
-            value: &one,
-            scope: ClaimScope::SelfCollective,
-            head: None,
-            replaces: None,
-            asserted_at_ms: 4_000,
-        },
-    )
-    .expect("config draft");
-    let target_st = w.v.engine.sign_draft(&set).await.expect("sign target");
-    let tid = put(&w.store, &target_st).await;
+    // V's own key record: held, and V's own row (rule 1 for V's identity).
+    let target_st = w.v.record.clone();
+    let tid = RowId::of_statement(&target_st).expect("row id");
     let pen = Pen {
         kid: w.d.pen.kid,
         iss: iss.to_owned(),
