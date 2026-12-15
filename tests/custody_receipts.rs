@@ -50,6 +50,10 @@ struct Person {
 }
 
 async fn person(seed: u8, dsn: &str) -> Person {
+    person_typed(seed, dsn, "user").await
+}
+
+async fn person_typed(seed: u8, dsn: &str, ty: &str) -> Person {
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "custody-receipts").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
         SigningKey::from_bytes(&[seed; 32]),
@@ -64,7 +68,7 @@ async fn person(seed: u8, dsn: &str) -> Person {
     let key = ciris_persist::federation::edition2::produce::composite_public_key(&signer)
         .await
         .expect("key");
-    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let rec: Draft = key_record_draft(&key, &[ty], 0, None, None).expect("record draft");
     let record = engine.sign_draft(&rec).await.expect("sign record");
     Person {
         engine,
@@ -921,7 +925,10 @@ async fn run_parties(dsn: &str, dsn_n: &str, base: u64) {
     // its raw `iss`: an unheld key the row names, signing as another
     // identity's `iss` it does not speak for (`KidNotOfIss`), is no one's
     // withdrawal and erases nothing.
-    let stray = person(0xA5, dsn).await;
+    let stray = person_typed(0xA5, dsn, "node").await;
+    e.put_edition2_statement(&stray.record, None)
+        .await
+        .expect("stray record");
     let stray_key = stray.pen.iss.clone();
     let (d, _) = small_file(&a.pen, &group, &head, base + 150, &|m| {
         set(
