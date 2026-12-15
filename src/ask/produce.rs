@@ -342,6 +342,34 @@ pub struct FoundedRoom {
 /// `edition2_payload_invalid` when the row fails persist's own payload
 /// check; `InvalidArgument` for no founder or `pen` not among them.
 pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Error> {
+    found_room_suite(pen, founding, ROSTER_SUITE_CLASSICAL)
+}
+
+/// The MLS suites a room's roster version may state (CC 5.1): 0x004D and
+/// 0xF04D.
+const ROSTER_SUITES: [u64; 2] = [77, 61_517];
+/// 0x004D, the classical suite.
+const ROSTER_SUITE_CLASSICAL: u64 = 77;
+/// 0xF04D, the composite suite.
+const ROSTER_SUITE_COMPOSITE: u64 = 61_517;
+
+/// **A FOUNDING under a chosen MLS suite** (v63.2.0, CC 5.1): [`found_room`]
+/// with the first version's `mls = {gen: 0, suite}`, `suite` 77 (0x004D) or
+/// 61517 (0xF04D). The first version's `gen` is 0.
+///
+/// # Errors
+/// `InvalidArgument` for a suite that is neither 77 nor 61517; as
+/// [`found_room`].
+pub fn found_room_suite(
+    pen: &Pen,
+    founding: &Founding<'_>,
+    suite: u64,
+) -> Result<FoundedRoom, Error> {
+    if !ROSTER_SUITES.contains(&suite) {
+        return Err(Error::InvalidArgument(format!(
+            "found_room: suite {suite} is neither 77 nor 61517"
+        )));
+    }
     let Founding {
         kind,
         name,
@@ -418,13 +446,13 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
         (t("consensus_protocol"), t(consensus_protocol)),
         (t("asserted_at"), Value::Uint(founded_at_ms)),
         // CC 5.1 (pre14): every `group:roster` version states its MLS group,
-        // `{gen, suite}`; a founding room is generation 0 under suite 77. Later
+        // `{gen, suite}`; a founding room is generation 0 under its suite. Later
         // versions restate it from the head ([`carried`]).
         (
             t("mls"),
             sorted_map(vec![
                 (t("gen"), Value::Uint(0)),
-                (t("suite"), Value::Uint(77)),
+                (t("suite"), Value::Uint(suite)),
             ]),
         ),
         // CC 2.1 at pre12 (`group:roster` is family or room only): a roster
@@ -954,7 +982,82 @@ fn put(m: &mut Vec<(Value, Value)>, key: &str, v: Value) {
 /// dissolution, a repeated member, or a protocol word left empty;
 /// `edition2_payload_invalid` when persist's own payload check refuses it.
 pub fn roster_version(pen: &Pen, change: &RecordChange<'_>) -> Result<Draft, Error> {
+    roster_next(pen, change, None)
+}
+
+/// The MLS group a roster version states: `mls = {gen, suite}` (CC 5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RosterMls {
+    /// The group's generation: 0 at the room's first version.
+    pub gen: u64,
+    /// The group's MLS suite: 77 (0x004D) or 61517 (0xF04D).
+    pub suite: u64,
+}
+
+/// **A SUCCESSOR GROUP'S ROSTER VERSION** (v63.2.0, CC 5.1): [`roster_version`]
+/// stating `mls` instead of restating the head's. A higher `gen` is the
+/// successor group, created fresh at that `gen`; the version descends from
+/// its predecessor by `refs.head`, which is the link between the two groups.
+/// The draft is refused where it breaks a rule of CC 5.1 against the head
+/// it extends:
+///
+/// - a `gen` lower than the head's;
+/// - the head's `gen` under another suite (a change of suite is a change of
+///   group);
+/// - suite 77 once the head states 61517.
+///
+/// A version further back in the room's past states a `gen` and suite no
+/// later than the head's (each version obeys the same rules), so the head
+/// decides. Whether the version is counted is the rule crate's.
+///
+/// # Errors
+/// `InvalidArgument` for a suite that is neither 77 nor 61517 or a state that
+/// breaks the rules above; as [`roster_version`].
+pub fn roster_successor(
+    pen: &Pen,
+    change: &RecordChange<'_>,
+    mls: RosterMls,
+) -> Result<Draft, Error> {
+    roster_next(pen, change, Some(mls))
+}
+
+/// The `mls` a roster version states, read from its payload.
+fn roster_mls_of(head: &TargetRow) -> Option<RosterMls> {
+    let m = head.payload.get_text("mls")?;
+    Some(RosterMls {
+        gen: m.get_text("gen")?.as_u64()?,
+        suite: m.get_text("suite")?.as_u64()?,
+    })
+}
+
+fn roster_next(
+    pen: &Pen,
+    change: &RecordChange<'_>,
+    mls: Option<RosterMls>,
+) -> Result<Draft, Error> {
     let (head, version) = roster_head(change.head_statement)?;
+    if let Some(m) = mls {
+        let bad = |why: String| Error::InvalidArgument(format!("roster_successor: {why}"));
+        if !ROSTER_SUITES.contains(&m.suite) {
+            return Err(bad(format!("suite {} is neither 77 nor 61517", m.suite)));
+        }
+        let prev = roster_mls_of(&head).ok_or_else(|| bad("the head states no `mls`".into()))?;
+        if m.gen < prev.gen {
+            return Err(bad(format!(
+                "gen {} is lower than the head's {}",
+                m.gen, prev.gen
+            )));
+        }
+        if m.gen == prev.gen && m.suite != prev.suite {
+            return Err(bad(format!(
+                "gen {} keeps the head's suite {}: a change of suite is a change of group",
+                m.gen, prev.suite
+            )));
+        }
+        if prev.suite == ROSTER_SUITE_COMPOSITE && m.suite == ROSTER_SUITE_CLASSICAL {
+            return Err(bad("suite 77 after a version that states 61517".into()));
+        }
+    }
     let mut seen: Vec<&str> = Vec::new();
     for m in change.members {
         if seen.contains(&m.key.as_str()) {
@@ -986,6 +1089,16 @@ pub fn roster_version(pen: &Pen, change: &RecordChange<'_>) -> Result<Draft, Err
     }
     if let Some(p) = change.consensus_protocol {
         put(&mut m, "consensus_protocol", t(p));
+    }
+    if let Some(state) = mls {
+        put(
+            &mut m,
+            "mls",
+            sorted_map(vec![
+                (t("gen"), Value::Uint(state.gen)),
+                (t("suite"), Value::Uint(state.suite)),
+            ]),
+        );
     }
     put(&mut m, "version", Value::Uint(version + 1));
     put(&mut m, "asserted_at", Value::Uint(change.asserted_at_ms));

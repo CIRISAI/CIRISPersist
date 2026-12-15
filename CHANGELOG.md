@@ -21,6 +21,18 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   same in their docs. `tests/mls_row_voice.rs` witnesses the three on both
   backends.
 
+- **`produce::roster_successor`, `RosterMls`, `produce::found_room_suite`.**
+  A `group:roster` producer that states the room's MLS group (CC 5.1, *A
+  room's group and suite*). `roster_successor` is the next version stating
+  `mls = {gen, suite}`, `suite` 77 or 61517 and `gen` higher than the head's
+  for a successor group; it descends from its predecessor by `refs.head`,
+  which is the link between the two groups. The draft is refused for a
+  `gen` below the head's, the head's `gen` under another suite, and 77 once
+  the head states 61517. `found_room_suite` founds under either suite at
+  `gen` 0 (`found_room` is 77). `tests/mls_roster_successor.rs` witnesses a
+  gen-1 0xF04D roster admitted by the real door and an unsupported suite
+  refused, on both backends.
+
 ### Changed
 
 - **`LeafVouchAt.suite` is the suite the vouch's entry states.** The entry is
