@@ -1565,7 +1565,7 @@ where
 {
     let installed = install_ceremony_v2(dir, bundle_v2()).await?;
     // The node's root reader anchors at this genesis (`genesis::reader_anchor`).
-    #[cfg(feature = "test-anchor")]
+    #[cfg(any(test, feature = "test-anchor"))]
     super::genesis::set_test_reader_anchor(installed.object_id);
     Ok(installed)
 }
