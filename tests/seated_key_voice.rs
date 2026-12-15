@@ -605,11 +605,15 @@ async fn held_row_voice_by_seating(dsn: &str) {
     );
     // V's key record has no seat in its past: the key's own reference.
     let v_rec = RowId::of_statement(&w.v.record).unwrap();
+    let before = ddir.edition2_voices(&v_rec).await.expect("voices").len();
     let unseated = w.d.engine.voice_held_row(&v_rec.hex(), None).await;
-    let unseated_isses = voice_iss(v_rec).await;
+    let after = ddir.edition2_voices(&v_rec).await.expect("voices").len();
+    let own = statement_voice_at(ddir.as_ref(), &v_rec, &kid, &kid, false)
+        .await
+        .expect("answer");
     assert!(
-        unseated.is_ok() && unseated_isses.contains(&kid) && !unseated_isses.contains(&w.v.pen.iss),
-        "panicked-detail unseated case: {unseated:?} {unseated_isses:?}"
+        unseated.is_ok() && after == before + 1 && own == Voice::SpeaksFor(kid.clone()),
+        "panicked-detail unseated case: {unseated:?} {before} {after} {own:?}"
     );
 }
 
