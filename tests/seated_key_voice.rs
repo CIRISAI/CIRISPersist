@@ -566,6 +566,53 @@ async fn produced_rows_speak_for_the_identity(dsn: &str) {
     );
 }
 
+/// A further voice on a HELD row: the key signs as its identity only where the
+/// seating is in the held row's past (the occurrence that seats it), and under
+/// its own reference where it is not (V's key record, whose past has no seat).
+async fn held_row_voice_by_seating(dsn: &str) {
+    use ciris_persist::ask::rows::{load_row, Loaded};
+    let w = world(dsn).await;
+    let sdir = w.store.federation_directory();
+    let mut all: Vec<RowId> = w.records.clone();
+    all.push(w.occ);
+    for id in &all {
+        for st in sdir.edition2_voices(id).await.expect("voices") {
+            put(&w.d.engine, &st).await;
+        }
+    }
+    let ddir = w.d.engine.federation_directory();
+    let kid = dref(&w.d);
+    let voice_iss = |row: RowId| {
+        let ddir = ddir.clone();
+        let kid = kid.clone();
+        async move {
+            let Loaded::Row(r) = load_row(ddir.as_ref(), &row).await.expect("load") else {
+                panic!("panicked-detail the held row does not load");
+            };
+            r.voices
+                .iter()
+                .filter(|v| v.key == kid)
+                .map(|v| v.iss.clone())
+                .collect::<Vec<_>>()
+        }
+    };
+    // The seating is in the occurrence's own past: signs as V.
+    let seated = w.d.engine.voice_held_row(&w.occ.hex(), None).await;
+    let seated_isses = voice_iss(w.occ).await;
+    assert!(
+        seated.is_ok() && seated_isses.contains(&w.v.pen.iss),
+        "panicked-detail seated case: {seated:?} {seated_isses:?}"
+    );
+    // V's key record has no seat in its past: the key's own reference.
+    let v_rec = RowId::of_statement(&w.v.record).unwrap();
+    let unseated = w.d.engine.voice_held_row(&v_rec.hex(), None).await;
+    let unseated_isses = voice_iss(v_rec).await;
+    assert!(
+        unseated.is_ok() && unseated_isses.contains(&kid) && !unseated_isses.contains(&w.v.pen.iss),
+        "panicked-detail unseated case: {unseated:?} {unseated_isses:?}"
+    );
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -625,3 +672,4 @@ both!(
 );
 both!(bound_acceptance_read, bound_key_reads_its_own_acceptance);
 both!(produced_speak_for, produced_rows_speak_for_the_identity);
+both!(held_row_voice, held_row_voice_by_seating);
