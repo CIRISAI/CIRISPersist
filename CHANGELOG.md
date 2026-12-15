@@ -5,6 +5,16 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.10.1] - unreleased
+
+A patch: additions only.
+
+- **A reader with no acknowledgements reads at its anchor, over several
+  bundles.** `ask::root::reader_for(valid, None)` with several valid bundles
+  builds a reader with no acknowledgements at the lineage's first bundle (the
+  baked genesis anchor where held, else the one valid bundle with no `prev`)
+  instead of refusing as undecided; two first bundles stay undecided.
+
 ## [62.10.0] - 2026-12-13
 
 **Kernel 0.6.25 (CIRISKernel#121, #114).** `ciris-kernel` re-pinned to

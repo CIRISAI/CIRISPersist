@@ -671,7 +671,9 @@ where
 }
 
 /// The reader for `valid` bundles: the node's acknowledgements, or, with none
-/// supplied and ONE valid bundle, a reader anchored at it.
+/// supplied, a reader with no acknowledgements at the lineage's first bundle
+/// (the baked anchor where held, else the one first bundle): a node that
+/// acknowledged nothing reads the bundle at its anchor.
 ///
 /// # Errors
 /// [`RootError::Undecided`] with several valid bundles and no reader, or no
@@ -688,7 +690,31 @@ pub fn reader_for(valid: &[PBundle], reader: Option<&ReaderAcks>) -> Result<Read
             acks: Vec::new(),
             after: None,
         }),
-        _ => Err(undecided("several bundles held and no reader supplied")),
+        _ => match first_bundle(valid) {
+            Some(first) => Ok(ReaderAcks {
+                anchor: Some(first),
+                thumbs: None,
+                acks: Vec::new(),
+                after: None,
+            }),
+            None => Err(undecided("several bundles held and no reader supplied")),
+        },
+    }
+}
+
+/// The first bundle of the held lineage, where it is one: the baked genesis
+/// anchor when it is among `valid`, else the one valid bundle with no `prev`.
+/// `None` for none or several (a lineage with two first bundles is undecided).
+fn first_bundle(valid: &[PBundle]) -> Option<RowId> {
+    if let Anchor::ObjectId(x) = baked_genesis_anchor() {
+        if let Some(b) = valid.iter().find(|b| *b.id() == RowId(x)) {
+            return Some(*b.id());
+        }
+    }
+    let mut firsts = valid.iter().filter(|b| b.prev().is_empty());
+    match (firsts.next(), firsts.next()) {
+        (Some(b), None) => Some(*b.id()),
+        _ => None,
     }
 }
 
