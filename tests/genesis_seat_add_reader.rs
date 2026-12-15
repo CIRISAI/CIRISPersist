@@ -118,7 +118,10 @@ async fn world(dsn: &str) {
     assert!(before.contains(&old_a) && before.contains(&old_b));
     assert!(!before.contains(&new));
 
-    // The node accepts the second bundle.
+    // The node accepts the second bundle (its own key record held first).
+    node.register_self_federation_key("node", None, None)
+        .await
+        .expect("the node's key record");
     let acc = node.accept_root(FAMILY_KEY_ID).await.expect("accept");
     assert!(acc.landed, "the acceptance lands");
     let reader = node.node_root_reader().await.expect("reader");
