@@ -59,7 +59,6 @@ async fn listed(engine: &Engine) -> Vec<String> {
 }
 
 async fn gate(engine: &Engine, key_id: &str) -> bool {
-    use ciris_persist::federation::FederationDirectory;
     let dir = engine.federation_directory();
     let Some(record) = dir.lookup_public_key(key_id).await.expect("lookup") else {
         return false;
@@ -69,7 +68,16 @@ async fn gate(engine: &Engine, key_id: &str) -> bool {
         .is_ok()
 }
 
+/// The fixture genesis's custody evidence chains to the MOCK attestation root.
+fn mock_root() {
+    std::env::set_var("CIRIS_TESTING_MODE", "true");
+    ciris_persist::federation::edition2::genesis::add_test_attestation_root(
+        ciris_persist::federation::edition2::fixture_genesis::mock_attestation_root_der(),
+    );
+}
+
 async fn world(dsn: &str) {
+    mock_root();
     let v1 = bundle_v2();
     let old_a = v1.serve_node_identity_ref(0).to_owned();
     let old_b = v1.serve_node_identity_ref(1).to_owned();
@@ -128,6 +136,7 @@ async fn world(dsn: &str) {
 
 async fn one_voice_world(dsn: &str) {
     // ---- 4: one holder voice is held, in force for no reader.
+    mock_root();
     let v1 = bundle_v2();
     let node = Engine::with_signer_test_genesis(signer(0xD2), dsn)
         .await
