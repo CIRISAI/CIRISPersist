@@ -496,6 +496,10 @@ async fn serve_and_plan(dsn: &str, other_signer: u8) {
     );
 }
 
+fn none_small() -> [u8; 32] {
+    [0x78u8; 32]
+}
+
 fn word_is(got: &str, want: &str) {
     assert!(got == want, "panicked-detail answered {got}, wanted {want}");
 }
@@ -577,6 +581,19 @@ async fn gates_read_tree_rows(dsn: &str, other_signer: u8) {
             .unwrap_or_else(|e| panic!("{target}: the receipt is kept: {e}"));
         word_is(offer(true).await.unwrap().word(), "go");
         word_is(receive().await.unwrap().word(), "go");
+        // On a shaped-only link a small manifest passes the plane at its true
+        // size (CC 3.1.2.1: never in-row; Kernel 0.7.2 `carries_bytes`).
+        if small {
+            let mut shaped_b = link(&b, size);
+            shaped_b.shaping = LinkShaping::ShapedOnly {
+                frame_limit: u64::MAX,
+            };
+            let got = may_offer_blob(dir, &a, &b, &hash, &shaped_b, true)
+                .await
+                .unwrap()
+                .word();
+            word_is(got, "go");
+        }
         // The pull lands the manifest on the receiver.
         // (The two nodes share one store here, so this is the first copy.)
         assert_eq!(
@@ -602,6 +619,14 @@ async fn gates_read_tree_rows(dsn: &str, other_signer: u8) {
             "panicked-detail stranger: answered {got}"
         );
     }
+    // A small digest no row names is still `bytes_in_row`.
+    word_is(
+        may_offer_blob(dir, &a, &b, &none_small(), &link(&b, 100), true)
+            .await
+            .unwrap()
+            .word(),
+        "bytes_in_row",
+    );
     // A digest no row names is refused as a file row's is.
     let none = [0x77u8; 32];
     word_is(

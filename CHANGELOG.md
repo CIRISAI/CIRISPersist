@@ -65,7 +65,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   of at most 16 KiB is no longer `bytes_in_row`, and one over it no longer
   `unsolicited_blob` or `no_file_row`. `own_receipt` drafts the holder's
   `custody:ack:v1` for a tree row (`produce::tree_custody_ack`). Tree rows are
-  found by their family, not an address index.
+  found by their family, not an address index. A tree row is presented to the
+  Kernel with `carries_bytes` false (Kernel 0.7.2, CC 3.1.2.1), at its true
+  size: a small manifest moves, on a shaped-only link too, and a small digest
+  no row names is still `bytes_in_row`.
 - **The old key's co-sign of a rotation is stored.** A voice over a
   `key:record` whose `refs.target` names a record of the voice's own key, other
   than the rotation's, fills the family's `predecessor_key` second-signer role
@@ -73,8 +76,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   new key reads the old one. A co-sign by any other key, or of a record naming
   its own key's record (a renewal), is `iss_not_in_role`. A target not yet held
   is waited for.
-- **Kernel 0.7.1.** `ciris-kernel` is pinned at tag `kernel-v0.7.1` (was
-  `kernel-v0.7.0`). Inside `Seats`, an owner-binding concludes only where its
+- **Kernel 0.7.2.** `ciris-kernel` is pinned at tag `kernel-v0.7.2` (was
+  `kernel-v0.7.0`; 0.7.1 and 0.7.2 are one step here). Inside `Seats`, an owner-binding concludes only where its
   `author` is the party its owner statement's key speaks for, in the binding's
   own past; a key record is a self's genesis record only where it is typed
   `user`, has no `room`, and has `author == sub`.

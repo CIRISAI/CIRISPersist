@@ -862,9 +862,6 @@ where
 /// the Kernel's blob gates read of other rows.
 struct BlobRows {
     files: Vec<PRow>,
-    /// The file-tree manifest rows among `files` (v63.1.0): presented as file
-    /// rows at their manifest digest, never carrying bytes in the row.
-    tree: BTreeSet<Id>,
     custody: Vec<PCustody>,
     /// Each room the rows name (its founding row) and its concluded wrap set.
     rooms: BTreeMap<Id, BTreeSet<Key>>,
@@ -1107,7 +1104,6 @@ where
     // (as `file_row_of` plans and serves it): the gates read it so, through the
     // same Kernel gate, with no path of their own. Found by the tree family
     // (a few rows per release; no address index is kept for them).
-    let mut tree: BTreeSet<Id> = BTreeSet::new();
     let tree_family =
         ciris_verify_core::namespace_match::family_id(crate::ask::file_trees::FILE_MANIFEST_FAMILY);
     let mut tree_ids = Vec::new();
@@ -1128,7 +1124,8 @@ where
         // as one: the manifest's digest, the file family.
         t.aud.digest = Some(*sha);
         t.aud.family = "file:{version}".to_owned();
-        tree.insert(t.id);
+        // CC 3.1.2.1: its blob is cited by digest, never in the row, at any size.
+        t.aud.blob_by_digest = true;
         files.push(t);
     }
     let mut custody = Vec::new();
@@ -1186,7 +1183,6 @@ where
     }
     Ok(BlobRows {
         files,
-        tree,
         custody,
         rooms: rooms.into_values().collect(),
         withdrawn,
@@ -1407,23 +1403,6 @@ fn custody_family() -> String {
 }
 
 impl BlobRows {
-    /// v63.1.0 -- the link the gate reads: where every file row naming the
-    /// digest is a file-tree manifest row, its bytes are never in the row,
-    /// whatever its size, so the declared size is read as more than the
-    /// in-row bound (the Kernel's "small" is a file whose bytes ride in its
-    /// row). A shaped-only link still refuses a manifest as `too_large`.
-    fn tree_link(&self, link: &LinkFacts<Key>) -> LinkFacts<Key> {
-        if !self.files.is_empty() && self.files.iter().all(|f| self.tree.contains(&f.id)) {
-            return LinkFacts {
-                whole_size: link
-                    .whole_size
-                    .max(crate::present::k5::planes::SHAPED_FILE_MAX_BYTES + 1),
-                ..link.clone()
-            };
-        }
-        link.clone()
-    }
-
     /// Run `f` over the Kernel's `copy::Readings` of these rows for `me`.
     ///
     /// Presented: the room rosters (the seat lane's concluded wrap set, also
@@ -1521,7 +1500,6 @@ where
     D: FederationDirectory + ?Sized,
 {
     let g = gather(dir, sha256, &[me, peer], named).await?;
-    let link = &g.tree_link(link);
     let holding = holding_keys(dir, me, &g.files).await?;
     let files: Vec<&PRow> = g.files.iter().collect();
     let custody: Vec<&PCustody> = g.custody.iter().collect();
@@ -1575,7 +1553,6 @@ where
     D: FederationDirectory + ?Sized,
 {
     let g = gather(dir, sha256, &[me, from], named).await?;
-    let link = &g.tree_link(link);
     let holding = holding_keys(dir, from, &g.files).await?;
     let files: Vec<&PRow> = g.files.iter().collect();
     let custody: Vec<&PCustody> = g.custody.iter().collect();
