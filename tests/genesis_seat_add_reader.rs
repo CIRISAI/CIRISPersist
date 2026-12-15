@@ -13,6 +13,8 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{accept_root, BindingScope, Pen};
+use ciris_persist::ask::root::ReaderAcks;
+use ciris_persist::federation::admission::canonical_servers_among_for;
 use ciris_persist::federation::edition2::emit::key_record_draft;
 use ciris_persist::federation::edition2::fixture_genesis::{
     bundle_v2, later_v2, TestCeremonyV2, FAMILY_KEY_ID,
@@ -20,6 +22,7 @@ use ciris_persist::federation::edition2::fixture_genesis::{
 use ciris_persist::federation::edition2::genesis::{
     is_canonical_by_bundle, is_canonical_by_bundle_for, put_genesis_bundle,
 };
+use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
@@ -78,9 +81,6 @@ fn mock_root() {
 }
 
 async fn world(dsn: &str) {
-    std::panic::set_hook(Box::new(|i| {
-        eprintln!("panicked DIAG {}", i.to_string().replace('\n', " | "));
-    }));
     mock_root();
     let v1 = bundle_v2();
     let old_a = v1.serve_node_identity_ref(0).to_owned();
@@ -150,19 +150,45 @@ async fn world(dsn: &str) {
     node.put_edition2_statement(&edge, None)
         .await
         .expect("the acceptance is held");
-    let reader = node.node_root_reader().await.expect("reader");
-    assert!(reader.is_some(), "the node now has an acknowledgement");
-    // DIAG: the Engine's own reads, whose reader is anchored at the baked genesis.
-    let d1 = node.is_canonical(&new).await.map_err(|e| e.to_string());
-    let d2 = node
-        .list_canonical_servers()
+    // The edge is held: the node's reader carries it as an acknowledgement.
+    let held = node
+        .node_root_reader()
         .await
-        .map(|v| v.len())
-        .map_err(|e| e.to_string());
-    let d3 = is_canonical_by_bundle_for(dir.as_ref(), reader.as_ref(), &new)
-        .await
-        .map_err(|e| e.to_string());
-    panic!("assert: DIAG is_canonical={d1:?} list={d2:?} bundle_for={d3:?}");
+        .expect("reader")
+        .expect("the node now has an acknowledgement");
+    assert_eq!(held.acks, vec![RowId(v2.object_id)]);
+    // That reader is anchored at the baked genesis, which a test-anchor store
+    // does not hold; read the same acknowledgements anchored at the fixture's
+    // first bundle (the anchor a node on this lineage names).
+    let reader = ReaderAcks {
+        anchor: Some(RowId(v1.object_id)),
+        thumbs: None,
+        acks: held.acks.clone(),
+        after: held.after.clone(),
+    };
+    for k in [&old_a, &old_b, &new] {
+        assert!(
+            is_canonical_by_bundle_for(dir.as_ref(), Some(&reader), k)
+                .await
+                .unwrap(),
+            "node reader, after acceptance: {k}"
+        );
+    }
+    let after = canonical_servers_among_for(
+        &*dir,
+        Some(&reader),
+        vec![old_a.clone(), old_b.clone(), new.clone()],
+    )
+    .await
+    .expect("canonical_servers_among_for")
+    .into_iter()
+    .map(|r| r.key_id)
+    .collect::<Vec<_>>();
+    assert_eq!(
+        after.len(),
+        3,
+        "both old seats and the added seat: {after:?}"
+    );
 }
 
 async fn one_voice_world(dsn: &str) {
