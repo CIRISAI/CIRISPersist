@@ -9,6 +9,16 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 **Summary.** MLS reads and drafts for Edge: a leaf vouch's suite is the one its entry states, a room roster version can state a later generation and either suite, and a person's roster key or an agent key speaks as the Constitution reads them. Work for 63.2.0 lands below as it is committed.
 
+### Changed
+
+- **`LeafVouchAt.suite` is the suite the vouch's entry states.** The entry is
+  `[leaf_key, room, suite]` (77 or 61517); a 61517 vouch of a 1984-byte key
+  reads with `suite` 61517. A vouch counts for a group only where its suite
+  equals the suite of the group's roster version (CC 5.1), so read at a
+  Commit that states `mls = {gen, suite}`, a vouch of the other suite is
+  `NotLive`. `tests/mls_reads.rs` `a_vouchs_suite_is_its_entrys` witnesses both
+  suites and the mismatch on both backends.
+
 ## [63.1.0] - unreleased
 
 **Summary.** The kernel pin moves to 0.7.1. Work for 63.1.0 lands below as it is committed.

@@ -685,11 +685,6 @@ pub enum VouchStatus {
     NotLive,
 }
 
-/// The suite a leaf vouch entry discloses on the pinned Verify (23.13), which
-/// reads exactly `[leaf_key, room, 77]`. The MLS step reads it from the entry
-/// once Verify's entry carries a suite (61517 is the second).
-const ENTRY_SUITE: u16 = 77;
-
 /// The widths a leaf key takes: 32 bytes (suite 77), 1984 bytes (suite 61517).
 const LEAF_KEY_WIDTHS: [usize; 2] = [32, 1984];
 
@@ -702,7 +697,10 @@ pub struct LeafVouchAt {
     pub signer: Key,
     /// How it reads.
     pub status: VouchStatus,
-    /// The suite its entry discloses (77 on the pinned Verify).
+    /// The suite its entry states (77 or 61517). A vouch counts for a group
+    /// only where this equals the suite of the group's roster version (CC
+    /// 5.1): read at a Commit that states its `mls`, a vouch of another suite
+    /// is [`VouchStatus::NotLive`].
     pub suite: u16,
 }
 
@@ -714,7 +712,7 @@ pub struct LeafVouchAt {
 pub struct PresentedVouch {
     /// The `mls:leaf_vouch` statement, without its disclosures.
     pub statement: Vec<u8>,
-    /// The opening of the element `[leaf_key, room, 77]`.
+    /// The opening of the element `[leaf_key, room, suite]`.
     pub opening: Vec<u8>,
 }
 
@@ -723,6 +721,8 @@ struct Credential {
     vouch: RowId,
     leaf_key: Vec<u8>,
     room: String,
+    /// The suite the entry states (77 or 61517).
+    suite: u16,
 }
 
 /// Read every presented vouch (CC pre17): the statement must decode to a held
@@ -768,13 +768,15 @@ where
         let Some(entry) = opened.first().and_then(|d| read_leaf_vouch_entry(&d.value)) else {
             return Err(bad(
                 Some(id),
-                "the opened entry is not [leaf_key, room, 77]",
+                "the opened entry is not [leaf_key, room, suite]",
             ));
         };
         out.push(Credential {
             vouch: id,
             leaf_key: entry.leaf_key.to_vec(),
             room: entry.room,
+            // `read_leaf_vouch_entry` admits only 77 and 61517
+            suite: u16::try_from(entry.suite).unwrap_or(0),
         });
     }
     Ok(out)
@@ -956,17 +958,27 @@ where
     let anchor = Anchor::Row(at);
     let (mut g, creds) = prepare(dir, room, anchor, presented).await?;
     let group = group_text(room);
-    let named: BTreeSet<RowId> = creds
+    let named: BTreeMap<RowId, u16> = creds
         .iter()
         .filter(|c| c.leaf_key == leaf_key)
-        .map(|c| c.vouch)
+        .map(|c| (c.vouch, c.suite))
         .collect();
     let out = g.ask(None, Trees::Unstated, |c, spec, law, who, obj, _| {
         let (base, t) = seat_side(c, anchor, &group)?;
+        // CC 5.1: a vouch counts for a group only where its suite equals the
+        // suite the group's roster version states, which a Commit restates.
+        let group_suite =
+            c.g.idx(at)
+                .and_then(|i| c.g.row(i).mls.commit_mls)
+                .map(|m| m.suite);
         let mut found = Vec::new();
         // each vouch is read as held: added to the past alone, so no other
         // vouch outside the past ends it
-        for &v in c.cs().iter().filter(|&&q| named.contains(&c.g.row(q).id)) {
+        for &v in c
+            .cs()
+            .iter()
+            .filter(|&&q| named.contains_key(&c.g.row(q).id))
+        {
             let r = c.g.row(v);
             let rows: Vec<&PRow> = base
                 .iter()
@@ -978,7 +990,10 @@ where
             let live_at = |inst: i64| {
                 mls::leaf_vouch_live(&sub, law, spec, who, obj, &r.signer, &inst).contains(&r.id)
             };
-            let status = if live_at(t) {
+            let suite = named[&r.id];
+            let status = if group_suite.is_some_and(|g| g != u64::from(suite)) {
+                VouchStatus::NotLive
+            } else if live_at(t) {
                 VouchStatus::Live
             } else if r.mls.until.is_some_and(|u| u <= t && live_at(u - 1)) {
                 VouchStatus::Lapsed
@@ -989,7 +1004,7 @@ where
                 vouch: r.id,
                 signer: r.signer.clone(),
                 status,
-                suite: ENTRY_SUITE,
+                suite,
             });
         }
         Some(found)
