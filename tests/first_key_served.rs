@@ -73,7 +73,9 @@ async fn person(dsn: &str, ty: &str) -> Person {
 }
 
 async fn put(e: &Engine, st: &[u8]) -> RowId {
-    e.put_edition2_statement(st, None).await.expect("kept");
+    e.put_edition2_statement(st, None)
+        .await
+        .unwrap_or_else(|err| panic!("panicked-detail put: {err:?}"));
     RowId::of_statement(st).expect("row id")
 }
 
