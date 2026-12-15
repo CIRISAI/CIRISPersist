@@ -17,8 +17,8 @@ mod fresh_pg;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::party::statement_voice_at;
 use ciris_persist::ask::produce::{
-    claim_withdraw, further_voice, key_record, occurrence, BindingScope, KeyRecord, Occurrence,
-    OccurrenceKind, Pen,
+    claim_withdraw, device_grant, further_voice, key_record, occurrence, BindingScope, DeviceGrant,
+    KeyRecord, Occurrence, OccurrenceKind, Pen,
 };
 use ciris_persist::ask::rows::{load_row, Loaded};
 use ciris_persist::ask::seats::AskError;
@@ -266,7 +266,7 @@ async fn voice_waits_on_an_unheld_past(dsn: &str) {
     );
 }
 
-/// V's own key record (the target) and a withdrawal of it signed by D with
+/// V's own device grant (the target) and a withdrawal of it signed by D with
 /// `iss`; `head` is the withdrawal's `refs.head`. Returns both loaded.
 async fn withdrawal_by_d(
     w: &World,
@@ -277,9 +277,25 @@ async fn withdrawal_by_d(
     ciris_persist::present::PRow,
     Vec<u8>,
 ) {
-    // V's own key record: held, and V's own row (rule 1 for V's identity).
-    let target_st = w.v.record.clone();
-    let tid = RowId::of_statement(&target_st).expect("row id");
+    // V's own device grant to the bystander U: V's own row (rule 1 for V's
+    // identity), held once V's engine signs it.
+    let delegate = w.u.pen.iss.clone();
+    let grant = device_grant(
+        &w.v.pen,
+        &DeviceGrant {
+            delegate: &delegate,
+            scope: &["message_io"],
+            purpose: Some("seated voice witness"),
+            valid_from_ms: None,
+            valid_until_ms: 4_000_000_000_000,
+            at: BindingScope::SelfScope,
+            head: None,
+            asserted_at_ms: 4_000,
+        },
+    )
+    .expect("grant draft");
+    let target_st = w.v.engine.sign_draft(&grant).await.expect("sign target");
+    let tid = put(&w.store, &target_st).await;
     let pen = Pen {
         kid: w.d.pen.kid,
         iss: iss.to_owned(),
