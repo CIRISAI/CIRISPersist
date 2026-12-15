@@ -136,8 +136,13 @@ async fn a_cosigned_rotation_descends_to_the_old_key(dsn: &str) {
         .sign_draft(&further_voice(&by_new, &old.pen).expect("voice"))
         .await
         .expect("old signs");
-    let rot = put(&store.engine, &by_new).await;
-    put(&store.engine, &by_old).await;
+    let rot = RowId::of_statement(&by_new).expect("row id");
+    let r_new = store.engine.put_edition2_statement(&by_new, None).await;
+    let r_old = store.engine.put_edition2_statement(&by_old, None).await;
+    assert!(
+        r_new.is_ok() && r_old.is_ok(),
+        "panicked-detail door: new key's record {r_new:?}; old key's co-sign {r_old:?}"
+    );
     let got = first_key(
         &store.engine,
         vec![rot, old_row],
