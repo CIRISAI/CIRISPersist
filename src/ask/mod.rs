@@ -52,6 +52,7 @@ pub mod hello;
 pub mod in_force;
 pub mod key_grants;
 pub mod mls;
+pub mod mls_voice;
 pub mod moderation;
 pub mod occurrence_plan;
 pub mod owed;

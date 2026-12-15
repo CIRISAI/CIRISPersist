@@ -9,6 +9,18 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 **Summary.** MLS reads and drafts for Edge: a leaf vouch's suite is the one its entry states, a room roster version can state a later generation and either suite, and a person's roster key or an agent key speaks as the Constitution reads them. Work for 63.2.0 lands below as it is committed.
 
+### Added
+
+- **`Engine::mls_row_voice`: who an `mls:*` row's signer speaks for.** The
+  Kernel's `statement_voice_at`, read over the row's own causal past (CC 5.1,
+  *The handshake as rows*). A person's roster key whose row names the roster
+  head that seats it (`refs.also.voice`) speaks for the person. An agent key,
+  naming none, speaks for itself, and its row is admitted. A roster key whose
+  row names no head speaks for no party, and the row is refused
+  (`MlsRowVoice::NoParty`). `RoomVoice::Roster` and `mls_signer_voice` say the
+  same in their docs. `tests/mls_row_voice.rs` witnesses the three on both
+  backends.
+
 ### Changed
 
 - **`LeafVouchAt.suite` is the suite the vouch's entry states.** The entry is

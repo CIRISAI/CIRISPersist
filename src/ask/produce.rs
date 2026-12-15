@@ -108,7 +108,8 @@ pub enum RoomVoice<'a> {
     /// row, in a public room too): the newest head of that self's key roster
     /// in which the signing key is seated, `refs.also.voice`. The caller
     /// gets it from [`crate::Engine::mls_signer_voice`]. An agent (a key in
-    /// no roster) signs with [`RoomVoice::Public`], and speaks for no party.
+    /// no roster) signs with [`RoomVoice::Public`], and speaks for itself
+    /// (CC 5.1; [`crate::Engine::mls_row_voice`]).
     Roster(&'a Digest32),
 }
 
