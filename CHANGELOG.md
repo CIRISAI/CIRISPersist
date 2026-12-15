@@ -5,7 +5,7 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [63.0.0] - unreleased
+## [63.0.0] - 2026-12-14
 
 62.11.0 and 62.12.0 were not released on their own; their changes are listed here.
 
