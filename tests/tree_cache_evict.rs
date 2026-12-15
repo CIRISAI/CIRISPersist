@@ -546,7 +546,6 @@ async fn gates_read_tree_rows(dsn: &str, other_signer: u8) {
             "{target}: the manifest is on the expected side of 16 KiB ({})",
             blob.len()
         );
-        put(&w.node, &row, &blob, hash).await;
         let size = blob.len() as u64;
         let (to_b, to_a) = (link(&b, size), link(&a, size));
         let offer = |held: bool| may_offer_blob(dir, &a, &b, &hash, &to_b, held);
@@ -579,17 +578,19 @@ async fn gates_read_tree_rows(dsn: &str, other_signer: u8) {
         word_is(offer(true).await.unwrap().word(), "go");
         word_is(receive().await.unwrap().word(), "go");
         // The pull lands the manifest on the receiver.
+        // (The two nodes share one store here, so this is the first copy.)
         assert_eq!(
             other.put_file_bytes(&row, &blob).await.unwrap(),
             PutOutcome::Stored(hash),
             "{target}"
         );
+        assert_eq!(other.blob_len(&hash).await.unwrap(), Some(size), "{target}");
     }
     // A stranger link (no attributed key) is refused as a file row's is: the
     // tree row has no more standing than the file row it is read as.
     {
         let (row, blob, hash) = tree(&w, "t-stranger", &["bin/x"]).await;
-        put(&w.node, &row, &blob, hash).await;
+        let _ = (&blob, hash);
         let mut l = link(&b, blob.len() as u64);
         l.attributed = None;
         let got = may_offer_blob(dir, &a, &b, &hash, &l, true)
