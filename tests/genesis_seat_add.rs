@@ -428,8 +428,8 @@ async fn all_seated(e: &Engine, cer: &Ceremony, new: &[&Seat3]) {
     want.sort();
     assert_eq!(
         have, want,
-        "panicked-detail the seats in force (heads {:?}, bundle {:?})",
-        r.heads, r.bundle
+        "panicked-detail the seats in force (heads {:?}, bundle {:?}, v1 {:?}, have {have:?}, want {want:?})",
+        r.heads, r.bundle, cer.bundle1
     );
 }
 
@@ -510,12 +510,6 @@ async fn prev_not_the_head(dsn: &str) {
         tokens,
         vec![("federation_attester_key_unknown", false)],
         "prev naming a non-head waits on its predecessor (the door's retryable error)"
-    );
-    assert!(
-        tokens
-            .iter()
-            .any(|(t, _)| *t == "genesis_bundle_prev_not_valid"),
-        "prev naming a non-head: {tokens:?}"
     );
     assert_eq!(seated(&e, &n13).await, Seat::NotSeated);
 }
