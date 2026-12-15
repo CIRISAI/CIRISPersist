@@ -41,6 +41,8 @@ A patch: additions only.
   places the seats of the bundles in
   force for that reader alone.
 
+- **`ecdsa` locks at 0.17.1** (RUSTSEC-2026-0675).
+
 ## [62.10.0] - 2026-12-13
 
 **Kernel 0.6.25 (CIRISKernel#121, #114).** `ciris-kernel` re-pinned to
