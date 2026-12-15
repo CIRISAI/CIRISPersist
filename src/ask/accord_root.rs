@@ -35,7 +35,7 @@ use crate::federation::edition2::composite_verify::{
     verify_composite_via_directory, CompositeVerifyError, LiveSigner,
 };
 use crate::federation::edition2::emit::family_of_dimension;
-use crate::federation::edition2::genesis::{baked_genesis_anchor, Anchor, PlacedHolder};
+use crate::federation::edition2::genesis::{reader_anchor, Anchor, PlacedHolder};
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::root::{PGrant, ACCEPTS_DIMENSION, GRANT_FAMILY};
@@ -214,7 +214,7 @@ where
 /// acceptance edges; the node's own edges are read only while its owner has
 /// signed no acceptance edge at all (the owner's first edge ends that for
 /// good), and an unowned node reads its own. Each edge's attached head is
-/// an acknowledgement, anchored at the baked genesis. The edges carry no
+/// an acknowledgement, anchored at the node's trust-edge anchor ([`reader_anchor`]: the baked genesis). The edges carry no
 /// refs, so they are presented as concurrent (C5; Kernel K1), listed in
 /// row-id order. `None` where the edges read attach no bundle: the caller
 /// reads at the anchor ([`crate::ask::root::reader_for`]).
@@ -241,7 +241,7 @@ where
     if acks.is_empty() {
         return Ok(None);
     }
-    let Anchor::ObjectId(anchor) = baked_genesis_anchor() else {
+    let Anchor::ObjectId(anchor) = reader_anchor() else {
         return Err(RootError::Undecided {
             what: "no baked genesis anchor to read the node's acknowledgements from".into(),
             row: None,

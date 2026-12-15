@@ -8259,6 +8259,35 @@ impl Engine {
         crate::ask::accord_root::node_reader(self.federation_directory().as_ref(), &pen.iss).await
     }
 
+    /// v62.10.1 — **the serve seats in force for this node**: the kernel's seats
+    /// for [`node_root_reader`](Self::node_root_reader), each as Verify places
+    /// it in the bundle in force for that reader (identity-ref, composite key,
+    /// signed dial hints), in the order the root lane gives them. What a host
+    /// serves as its canonical servers
+    /// ([`list_canonical_servers`](Self::list_canonical_servers) reads the same
+    /// seats and answers the stored key records).
+    ///
+    /// # Errors
+    /// The root lane's read ([`crate::ask::root::RootError`]).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn seats_in_force_for_node(
+        &self,
+    ) -> Result<Vec<crate::federation::edition2::genesis::PlacedSeat>, crate::ask::root::RootError>
+    {
+        let reader = self.node_root_reader().await?;
+        let dir = self.federation_directory();
+        let r = crate::ask::root::in_force(dir.as_ref(), reader.as_ref(), None).await?;
+        let placed = |key: &str| {
+            r.valid()
+                .iter()
+                .rev()
+                .flat_map(|p| p.seats.iter())
+                .find(|s| s.identity_ref == key)
+                .cloned()
+        };
+        Ok(r.seats.iter().filter_map(|s| placed(&s.key)).collect())
+    }
+
     /// v62.0.3 — **the accord holders in force** for this node's reader, as the
     /// kernel's root lane answers them, each with Verify's placement (its
     /// identity-ref and composite key). Replaces the deleted

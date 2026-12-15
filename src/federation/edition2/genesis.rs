@@ -2050,6 +2050,41 @@ pub fn baked_genesis_anchor() -> Anchor {
     Anchor::ObjectId(oid)
 }
 
+/// v62.10.1 — **the anchor a node's root reader reads from**: the first
+/// bundle the node's trust edge names, which is [`baked_genesis_anchor`].
+/// A `test-anchor` build (not the lib's own `cfg(test)` witnesses) whose
+/// store holds the fixture genesis ([`super::fixture_genesis::install_v2`])
+/// reads from that genesis's object id instead; every other build, and every
+/// build without `test-anchor`, is [`baked_genesis_anchor`] unchanged.
+#[must_use]
+pub fn reader_anchor() -> Anchor {
+    #[cfg(feature = "test-anchor")]
+    if !cfg!(test) {
+        if let Some(id) = *TEST_READER_ANCHOR
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            return Anchor::ObjectId(id);
+        }
+    }
+    baked_genesis_anchor()
+}
+
+/// **`test-anchor` builds only.** The object id [`reader_anchor`] answers:
+/// the fixture genesis a test store was made with.
+#[cfg(feature = "test-anchor")]
+static TEST_READER_ANCHOR: Mutex<Option<Digest32>> = Mutex::new(None);
+
+/// **`test-anchor` builds only.** Name the fixture genesis `object_id` as the
+/// anchor of the node's root reader ([`reader_anchor`]), for the rest of the
+/// process.
+#[cfg(feature = "test-anchor")]
+pub fn set_test_reader_anchor(object_id: Digest32) {
+    *TEST_READER_ANCHOR
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(object_id);
+}
+
 /// v62.0.0 (GB-fix2) — the stable token of a store whose genesis is not the
 /// baked one.
 pub const GENESIS_STORE_ROOT_IS_NOT_THE_BAKED_GENESIS: &str =

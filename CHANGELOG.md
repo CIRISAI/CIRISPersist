@@ -11,16 +11,18 @@ A patch: additions only.
 
 - **A reader with no acknowledgements reads at its anchor, over several
   bundles.** `ask::root::reader_for(valid, None)` with several valid bundles
-  builds a reader with no acknowledgements at the lineage's first bundle (the
-  baked genesis anchor where held, else the one valid bundle with no `prev`)
-  instead of refusing as undecided; two first bundles stay undecided.
+  builds a reader with no acknowledgements at the node's anchor
+  (`genesis::reader_anchor()`, the baked genesis) where that names a valid
+  bundle; otherwise it refuses `genesis_bundle_not_anchored`. A `test-anchor`
+  build whose store holds the fixture genesis anchors at its object id.
 
 - **Canonical standing reads for a reader.** New
   `genesis::is_canonical_by_bundle_for(dir, reader, identity_ref)`,
   `admission::canonical_servers_among_for(dir, reader, key_ids)` and the
   backends' `list_canonical_servers_for(reader)`; `Engine::list_canonical_servers`
   reads the seats in force for the node's reader
-  (`Engine::node_root_reader`). The earlier functions are unchanged in
+  (`Engine::node_root_reader`). New `Engine::seats_in_force_for_node()`
+  returns those seats as Verify places them. The earlier functions are unchanged in
   signature and read at the anchor.
 
 ## [62.10.0] - 2026-12-13

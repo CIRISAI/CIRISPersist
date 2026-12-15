@@ -40,7 +40,7 @@
 
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::genesis::{
-    attestation_roots, baked_genesis_anchor, in_force_of, read_lineage, Anchor, GenesisInForce,
+    attestation_roots, in_force_of, read_lineage, reader_anchor, Anchor, GenesisInForce,
     GenesisPlacement, LineageInput, LineageReading, RootChoice, TipsInCommon, GENESIS_BUNDLE_TYP,
 };
 use crate::federation::edition2::names::{names_of, RowId};
@@ -234,7 +234,7 @@ fn root_choice(r: &LineageReading) -> RootChoice<'_> {
     if families.len() < 2 {
         return RootChoice::Every;
     }
-    let Anchor::ObjectId(pinned) = baked_genesis_anchor() else {
+    let Anchor::ObjectId(pinned) = reader_anchor() else {
         return RootChoice::Unresolved;
     };
     match firsts.iter().find(|p| p.object_id == pinned) {
@@ -671,13 +671,13 @@ where
 }
 
 /// The reader for `valid` bundles: the node's acknowledgements, or, with none
-/// supplied, a reader with no acknowledgements at the lineage's first bundle
-/// (the baked anchor where held, else the one first bundle): a node that
-/// acknowledged nothing reads the bundle at its anchor.
+/// supplied, a reader with no acknowledgements at the node's anchor
+/// ([`reader_anchor`]) where that names a valid bundle: a node that
+/// acknowledged nothing reads at its anchor.
 ///
 /// # Errors
-/// [`RootError::Undecided`] with several valid bundles and no reader, or no
-/// single first bundle to anchor at.
+/// [`RootError::Undecided`] (`genesis_bundle_not_anchored`) with several valid
+/// bundles, no reader, and an anchor that names none of them.
 pub fn reader_for(valid: &[PBundle], reader: Option<&ReaderAcks>) -> Result<ReaderAcks, RootError> {
     if let Some(r) = reader {
         return Ok(r.clone());
@@ -690,31 +690,20 @@ pub fn reader_for(valid: &[PBundle], reader: Option<&ReaderAcks>) -> Result<Read
             acks: Vec::new(),
             after: None,
         }),
-        _ => match first_bundle(valid) {
-            Some(first) => Ok(ReaderAcks {
-                anchor: Some(first),
+        // The reader of a node that acknowledged nothing reads at the anchor
+        // its trust edge names; a store holding none of that is refused.
+        _ => match reader_anchor() {
+            Anchor::ObjectId(x) if valid.iter().any(|b| *b.id() == RowId(x)) => Ok(ReaderAcks {
+                anchor: Some(RowId(x)),
                 thumbs: None,
                 acks: Vec::new(),
                 after: None,
             }),
-            None => Err(undecided("several bundles held and no reader supplied")),
+            _ => Err(undecided(
+                "genesis_bundle_not_anchored: several bundles held and the node's anchor names \
+                 none of them",
+            )),
         },
-    }
-}
-
-/// The first bundle of the held lineage, where it is one: the baked genesis
-/// anchor when it is among `valid`, else the one valid bundle with no `prev`.
-/// `None` for none or several (a lineage with two first bundles is undecided).
-fn first_bundle(valid: &[PBundle]) -> Option<RowId> {
-    if let Anchor::ObjectId(x) = baked_genesis_anchor() {
-        if let Some(b) = valid.iter().find(|b| *b.id() == RowId(x)) {
-            return Some(*b.id());
-        }
-    }
-    let mut firsts = valid.iter().filter(|b| b.prev().is_empty());
-    match (firsts.next(), firsts.next()) {
-        (Some(b), None) => Some(*b.id()),
-        _ => None,
     }
 }
 
