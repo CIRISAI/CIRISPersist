@@ -87,6 +87,13 @@ async fn world(dsn: &str) {
     let v2 = later_v2(v1, &[1, 2, 3], &[11, 12, 13], &[1, 2]);
     let new = v2.serve_node_identity_ref(2).to_owned();
     import(&node, &v2).await;
+    // The seats' own key records, held by the statement door, so each seat
+    // has a `federation_keys` row for `list_canonical_servers` to read.
+    for seat in &v2.seats {
+        node.put_edition2_statement(&seat.record.statement, None)
+            .await
+            .expect("the seat's key record");
+    }
     let dir = node.federation_directory();
 
     // Before any acceptance: the first bundle's seats, the added seat not.
