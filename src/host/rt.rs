@@ -173,6 +173,17 @@ impl TokioExecutor {
         }
     }
 
+    /// The single-thread profile: tokio spawn and timers on whatever
+    /// runtime polls the caller (a current-thread one, for one thread),
+    /// and blocking work inline — no blocking-pool thread is ever started.
+    /// Called by `HostSeams::single_thread` (`tools/wasm_node_probe`).
+    #[must_use]
+    pub const fn single_thread() -> Self {
+        Self {
+            blocking: Blocking::Inline,
+        }
+    }
+
     /// This executor's blocking mode.
     #[must_use]
     pub const fn blocking(&self) -> Blocking {
