@@ -620,6 +620,12 @@ where
             set.lacks.remove(&id);
         }
     }
+    // v63.1.0 -- a row the reading leaves out is never waited on, at any depth
+    // of the past: a row that names it (T over E, E erased) reads as if it
+    // named nothing there.
+    for id in &left_out {
+        set.lacks.remove(id);
+    }
     // CC 3.3.6 — the build an occurrence names never gates its seat: it is read
     // as if it cited no build row, and never waits on that row.
     strip_build_cites(&mut set, &roots);

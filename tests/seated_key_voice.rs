@@ -457,27 +457,10 @@ async fn withdrawal_with_an_erased_row_two_deep(dsn: &str) {
     dir.purge_put_execution(&exec, &[tomb])
         .await
         .expect("tombstone");
-    // The kept set a drop leaves (the shape `takedown::stub_and_drop_row` keeps).
-    let e_row = load(e_id).await;
-    let lead = e_row.voices.first().expect("E's voice");
-    let stub = serde_json::json!({
-        "statement_id": hex::encode(lead.statement_id),
-        "signer": e_row.signer,
-        "iss": lead.iss,
-        "row_type": e_row.row_type,
-        "family": e_row.family,
-        "sub": e_row.sub,
-        "author": e_row.author,
-        "asserted_at_ms": e_row.asserted_at_ms,
-        "refs": e_row.refs.iter().map(|n| (n.role.clone(), n.row.hex())).collect::<Vec<_>>(),
-        "names": e_row.names.iter().map(RowId::hex).collect::<Vec<_>>(),
-        "payload": hex::encode(ciris_verify_core::cde::encode(
-            e_row.payload.as_ref().unwrap_or(&ciris_verify_core::cde::Value::Null),
-        )),
-    })
-    .to_string();
+    // No stub is kept: the row reads as never held, and only its erasure
+    // record (the tombstone) says it is gone.
     let dropped = dir
-        .purge_drop_tombstoned_row(&e_id.0, "attestation", &hex_e, &notice, Some(&stub))
+        .purge_drop_tombstoned_row(&e_id.0, "attestation", &hex_e, &notice, None)
         .await
         .expect("drop");
     assert!(dropped > 0, "panicked-detail E is dropped");
