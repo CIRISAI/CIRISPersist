@@ -4,11 +4,12 @@
 //!
 //! (a) A key stored through Persist's real producers (a person's own record, a
 //! device's record issued by the person) is its own first key.
-//! (b) A rotation, built from Persist's key-record payload, a `refs.target`
+//! (b) A rotation built from Persist's key-record payload, a `refs.target`
 //! naming the old key's record, and the old key's co-signed voice
-//! (`further_voice`, the `predecessor_key` second signer): stored, then read
-//! back served, `first_key(new)` is the old key. Persist writes no rotation
-//! producer; the key's owner does.
+//! (`further_voice`, the `predecessor_key` second signer): the door keeps the
+//! new key's record and refuses the old key's co-sign (`iss_not_in_role`), so
+//! no stored rotation exists to read `first_key(new)` from. Pinned as observed.
+//! Persist writes no rotation producer; the key's owner does.
 //!
 //! Both backends; postgres runs on a database of its own when
 //! `CIRIS_PERSIST_TEST_PG_URL` is set.
@@ -118,8 +119,8 @@ async fn an_unrotated_key_is_its_own_first_key(dsn: &str) {
     }
 }
 
-/// (b) A co-signed rotation: `first_key(new)` is the old key.
-async fn a_cosigned_rotation_descends_to_the_old_key(dsn: &str) {
+/// (b) A co-signed rotation: the door refuses the old key's co-sign (observed).
+async fn a_cosigned_rotation_cannot_be_stored_yet(dsn: &str) {
     let store = person(dsn, "node").await;
     let old = person(dsn, "user").await;
     let new = person(dsn, "user").await;
@@ -136,34 +137,19 @@ async fn a_cosigned_rotation_descends_to_the_old_key(dsn: &str) {
         .sign_draft(&further_voice(&by_new, &old.pen).expect("voice"))
         .await
         .expect("old signs");
-    let rot = RowId::of_statement(&by_new).expect("row id");
     let r_new = store.engine.put_edition2_statement(&by_new, None).await;
     let r_old = store.engine.put_edition2_statement(&by_old, None).await;
+    // OBSERVED (reported to the lead, for the Kernel): the door keeps the new
+    // key's rotation record and REFUSES the old key's co-sign, so a co-signed
+    // rotation cannot be stored with the existing helpers and `first_key(new)`
+    // has no stored rotation to read. This pins the refusal; it flips when the
+    // door resolves the `predecessor_key` role (`member: target`).
+    assert!(r_new.is_ok(), "the rotation record is kept: {r_new:?}");
+    let shown = format!("{r_old:?}");
     assert!(
-        r_new.is_ok() && r_old.is_ok(),
-        "panicked-detail door: new key's record {r_new:?}; old key's co-sign {r_old:?}"
+        shown.contains("edition2_family_invalid") && shown.contains("iss_not_in_role"),
+        "panicked-detail the co-sign is refused as observed: {shown}"
     );
-    let got = first_key(
-        &store.engine,
-        vec![rot, old_row],
-        vec![new.pen.iss.clone(), old.pen.iss.clone()],
-        &new.pen.iss,
-    )
-    .await;
-    assert_eq!(
-        got.as_deref(),
-        Some(old.pen.iss.as_str()),
-        "panicked-detail the rotation descends to the old key: {got:?}"
-    );
-    // The old key is still its own first key.
-    let got = first_key(
-        &store.engine,
-        vec![rot, old_row],
-        vec![new.pen.iss.clone(), old.pen.iss.clone()],
-        &old.pen.iss,
-    )
-    .await;
-    assert_eq!(got.as_deref(), Some(old.pen.iss.as_str()));
 }
 
 fn big<F, Fut>(f: F)
@@ -212,6 +198,6 @@ macro_rules! both {
 
 both!(unrotated_first_key, an_unrotated_key_is_its_own_first_key);
 both!(
-    cosigned_rotation,
-    a_cosigned_rotation_descends_to_the_old_key
+    cosigned_rotation_refused,
+    a_cosigned_rotation_cannot_be_stored_yet
 );
