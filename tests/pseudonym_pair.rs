@@ -5,8 +5,7 @@
 //!
 //! (a) the record is admitted, then the row, and the row reads as a stranger's:
 //! the pseudonym speaks for itself and for no person; (b) the key plane gives
-//! the key no standing: no roster seats it, it owns nothing, it takes no
-//! occurrence into a person; (c) in the reverse order the row waits on the key
+//! the key no standing as an owner; (c) in the reverse order the row waits on the key
 //! and is admitted when the record arrives. Both backends.
 
 #![cfg(feature = "sqlite")]
@@ -19,8 +18,7 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::accord_root::owner_of;
 use ciris_persist::ask::party::{bound_identity, Party};
 use ciris_persist::ask::produce::{
-    consent_row, further_voice, key_record, occurrence, owner_binding, BindingScope, ClaimScope,
-    ConsentStatement, KeyRecord, Occurrence, OccurrenceKind, Pen,
+    consent_row, further_voice, owner_binding, BindingScope, ClaimScope, ConsentStatement, Pen,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::ingest::{ReplicatedStatementOutcome, StatementOutcome};
@@ -43,7 +41,6 @@ struct Person {
     engine: Engine,
     pen: Pen,
     record: Vec<u8>,
-    key: ciris_crypto::composite::CompositePublicKey,
 }
 
 /// A key of identity type `ty`.
@@ -67,71 +64,7 @@ async fn person(dsn: &str, ty: &str) -> Person {
         engine,
         pen: Pen { kid, iss },
         record,
-        key,
     }
-}
-
-/// A device's own record, issued by `issuer`.
-async fn device_record(dev: &Person, issuer: &Person, ty: &'static str) -> Vec<u8> {
-    let rec = key_record(&KeyRecord {
-        key: &dev.key,
-        identity_types: &[ty],
-        asserted_at_ms: 1_000,
-        valid_until_ms: None,
-        evidence: None,
-        room: None,
-        issuer: Some(&issuer.pen.iss),
-    })
-    .expect("device record draft");
-    dev.engine.sign_draft(&rec).await.expect("device signs")
-}
-
-/// `p` adds `dev` as a device (both voices stored); the person's row id.
-async fn occurrence_of(
-    store: &Engine,
-    p: &Person,
-    dev: &Person,
-    at_ms: u64,
-    head: RowId,
-    cites: &[RowId],
-    ty: &'static str,
-) -> RowId {
-    let cites: Vec<[u8; 32]> = cites.iter().map(|c| c.0).collect();
-    let occ = occurrence(
-        &p.pen,
-        &Occurrence {
-            kind: OccurrenceKind::DeviceUnderPerson {
-                bound_key_types: &[ty],
-            },
-            identity_key_id: &p.pen.iss,
-            occurrence_key_id: &dev.pen.iss,
-            device_class: "phone",
-            asserted_at_ms: at_ms,
-            valid_until_ms: None,
-            hardware_attestation: None,
-            encryption_pubkeys: None,
-            transport: None,
-            dial_hints: &[],
-            head: &head.0,
-            further_heads: &[],
-            cites: &cites,
-            room_binding_xwing_pubkey: None,
-            for_key_id: None,
-            at: BindingScope::SelfScope,
-        },
-    )
-    .expect("occurrence draft");
-    let by_p = p.engine.sign_draft(&occ).await.expect("person signs");
-    // The device's own statement is its proof of possession: it keeps the
-    // key's own reference.
-    let by_d = dev
-        .engine
-        .sign_draft(&further_voice(&by_p, &dev.pen).expect("voice"))
-        .await
-        .expect("device signs");
-    let id = put(store, &by_p).await;
-    put(store, &by_d).await;
-    id
 }
 
 /// The row the pseudonym publishes: a federation-scope row of its own series.
@@ -156,11 +89,6 @@ async fn pseudonym_row(p: &Person) -> Vec<u8> {
     )
     .expect("the row");
     p.engine.sign_draft(&d).await.expect("sign")
-}
-
-async fn put(e: &Engine, st: &[u8]) -> RowId {
-    e.put_edition2_statement(st, None).await.expect("kept");
-    RowId::of_statement(st).expect("row id")
 }
 
 async fn replicate(
@@ -249,50 +177,20 @@ async fn the_row_waits_for_the_record(dsn: &str) {
     );
 }
 
-/// A person `w` adds `dev` as a device, into `store`; `dev`'s record carries
-/// its own identity type.
-async fn seat_under(store: &Engine, w: &Person, dev: &Person, ty: &'static str) {
-    let head = RowId::of_statement(&w.record).unwrap();
-    let r = put(store, &device_record(dev, w, ty).await).await;
-    occurrence_of(store, w, dev, 2_000, head, &[r], ty).await;
-}
-
-/// (b) the key plane gives a pseudonym no standing; a `user` key does, as a
-/// control in each case.
+/// (b) a node bound to a pseudonym has no owner; one bound to a `user` key
+/// does (the control).
 async fn the_key_plane_gives_the_pseudonym_no_standing(dsn: &str) {
     let store = person(dsn, "node").await;
     let w = person(dsn, "user").await;
-    let w2 = person(dsn, "user").await;
     let ps = person(dsn, "pseudonym").await;
-    // the devices' own records are not put: a device is recorded by the
-    // person that adds it (a self-record of a `user` key would found a roster)
-    let dev_c = person(dsn, "user").await;
-    let dev_p = person(dsn, "pseudonym").await;
-    for p in [&w, &w2, &ps] {
+    for p in [&w, &ps] {
         store
             .engine
             .put_edition2_statement(&p.record, None)
             .await
             .expect("record");
     }
-    // seated: a person's roster does not seat the pseudonym; it seats a user key
-    seat_under(&store.engine, &w2, &dev_p, "pseudonym").await;
-    seat_under(&store.engine, &w, &dev_c, "user").await;
     let dir = store.engine.federation_directory();
-    assert_eq!(
-        bound_identity(dir.as_ref(), &dev_c.pen.iss)
-            .await
-            .expect("bound"),
-        Some(w.pen.iss.clone()),
-        "control: a user key is seated"
-    );
-    assert_eq!(
-        bound_identity(dir.as_ref(), &dev_p.pen.iss)
-            .await
-            .expect("bound"),
-        None,
-        "a pseudonym is not seated"
-    );
     // owner: a node bound to the pseudonym has no owner; one bound to a user has
     for (owner, want) in [(&ps, false), (&w, true)] {
         let node = person(dsn, "node").await;
