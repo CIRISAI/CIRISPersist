@@ -126,10 +126,14 @@ impl Reading {
 }
 
 /// v63.1.0 -- the Kernel's reading of the presenting statement of `r` over the
-/// row's own causal past (`seat::statement_voice_at`). A past that is not held
+/// row's own causal past (`seat::statement_voice_at`). A row with an ERASURE
+/// RECORD (a purge tombstone or a kept stub), and a row in `standing` (the
+/// target a caller holds in hand while it reads that target's withdrawals),
+/// stand in by id for the causal past: a voice never depends on their
+/// content. A past that is not held
 /// is [`Reading::NotHeld`]; a row that did not conclude speaks for no one; a
 /// read failure is an error, never an answer.
-async fn kernel_voice<D>(dir: &D, r: &PRow) -> Result<Reading, rows::Error>
+async fn kernel_voice<D>(dir: &D, r: &PRow, standing: &[RowId]) -> Result<Reading, rows::Error>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -137,25 +141,65 @@ where
     let Some(v) = r.voices.first() else {
         return Ok(Reading::Voice(StatementVoice::NoVoice));
     };
-    let read = match crate::ask::party::statement_voice_at(dir, &r.id, &v.key, &v.iss, false).await
-    {
+    // An erased row stands in BY ID: its erasure is recorded, so it is held
+    // for the causal past, and a voice never depends on its content. The
+    // reading then runs over the rows the statement names, minus those.
+    let mut dropped: Vec<RowId> = Vec::new();
+    let mut over_names = false;
+    let read = loop {
+        let res = if over_names {
+            let past: Vec<RowId> = r
+                .names
+                .iter()
+                .copied()
+                .filter(|n| !dropped.contains(n))
+                .collect();
+            crate::ask::party::statement_voice_over_past(dir, past, &v.key, &v.iss, false).await
+        } else {
+            crate::ask::party::statement_voice_at(dir, &r.id, &v.key, &v.iss, false).await
+        };
+        let Err(AskError::Waiting { lacks, .. }) = &res else {
+            break res;
+        };
         // The row is offered, not held yet: its past is what it names.
-        Err(AskError::Waiting { lacks, .. }) if lacks.contains(&r.id) => {
-            crate::ask::party::statement_voice_over_past(
-                dir,
-                r.names.clone(),
-                &v.key,
-                &v.iss,
-                false,
-            )
-            .await
+        if !over_names && lacks.contains(&r.id) {
+            over_names = true;
+            continue;
         }
-        other => other,
+        let mut progressed = false;
+        let mut missing = None;
+        for l in lacks {
+            if dropped.contains(l) {
+                continue;
+            }
+            if r.names.contains(l) && (standing.contains(l) || erased(dir, l).await?) {
+                dropped.push(*l);
+                progressed = true;
+            } else if missing.is_none() {
+                missing = Some(*l);
+            }
+        }
+        if missing.is_some() || !progressed {
+            break res;
+        }
+        over_names = true;
     };
+    map_read(read, r.id)
+}
+
+/// The mapping of one reading: a voice is a voice; a past not held waits; a
+/// row read as several crate rows under one id (or one the lane cannot
+/// decide) is a MALFORMED reading, a refusal and not missing data, and counts
+/// as no one (waiting would never end); any other failure is an error.
+fn map_read(
+    read: Result<StatementVoice<Key>, crate::ask::seats::AskError>,
+    id: RowId,
+) -> Result<Reading, rows::Error> {
+    use crate::ask::seats::AskError;
     match read {
         Ok(a) => Ok(Reading::Voice(a)),
         Err(AskError::Waiting { lacks, .. }) => {
-            Ok(Reading::NotHeld(lacks.first().copied().unwrap_or(r.id)))
+            Ok(Reading::NotHeld(lacks.first().copied().unwrap_or(id)))
         }
         Err(AskError::Undecided { .. } | AskError::UndecidedAt { .. }) => {
             Ok(Reading::Voice(StatementVoice::NoVoice))
@@ -163,6 +207,32 @@ where
         Err(e) => Err(rows::Error::Directory(Box::new(
             crate::federation::Error::Backend(format!("statement voice: {e}")),
         ))),
+    }
+}
+
+/// Whether `id` has an ERASURE RECORD: the tombstone the erasure path writes
+/// (an attestation-plane purge tombstone) or the kept row stub of a drop. A
+/// row merely never held has none.
+async fn erased<D>(dir: &D, id: &RowId) -> Result<bool, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::federation::steward_purge::PurgePlane;
+    use crate::federation::Error as FErr;
+    let hexid = id.hex();
+    let bad = |e: FErr| rows::Error::Directory(Box::new(e));
+    match dir
+        .purge_tombstoned(PurgePlane::Attestation.as_str(), &hexid)
+        .await
+    {
+        Ok(Some(_)) => return Ok(true),
+        Ok(None) | Err(FErr::Unsupported { .. }) => {}
+        Err(e) => return Err(bad(e)),
+    }
+    match dir.purge_row_stub(&hexid).await {
+        Ok(stub) => Ok(stub.is_some()),
+        Err(FErr::Unsupported { .. }) => Ok(false),
+        Err(e) => Err(bad(e)),
     }
 }
 
@@ -223,7 +293,7 @@ where
     let mut iss: BTreeMap<Key, String> = BTreeMap::new();
     // Each statement counts for the party the Kernel says it speaks for over
     // its row's own past, and for no one otherwise. A past not held waits.
-    match kernel_voice(dir, target).await? {
+    match kernel_voice(dir, target, &[]).await? {
         Reading::NotHeld(missing) => return Ok(Err(Wait(missing))),
         r => {
             if let Some(p) = r.party() {
@@ -232,7 +302,7 @@ where
         }
     }
     for w in ws {
-        match kernel_voice(dir, w).await? {
+        match kernel_voice(dir, w, &[target.id]).await? {
             Reading::NotHeld(missing) => return Ok(Err(Wait(missing))),
             r => {
                 if let Some(p) = r.party() {
@@ -384,4 +454,47 @@ where
         &past,
         &parties,
     ))
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+    use crate::ask::seats::AskError;
+
+    fn id(n: u8) -> RowId {
+        RowId([n; 32])
+    }
+
+    /// A malformed reading (several crate rows under one id, or undecided)
+    /// counts as no one; it never waits.
+    #[test]
+    fn an_undecided_row_counts_as_no_one() {
+        for e in [
+            AskError::Undecided {
+                what: "one wire row yields several crate rows under one id (graph.rs)",
+            },
+            AskError::UndecidedAt {
+                what: "one wire row yields several crate rows under one id (graph.rs)",
+                row: id(1),
+            },
+        ] {
+            match map_read(Err(e), id(2)).expect("a reading") {
+                Reading::Voice(v) => assert_eq!(v.as_str(), "no_voice"),
+                Reading::NotHeld(_) => panic!("a malformed reading never waits"),
+            }
+        }
+    }
+
+    /// A past not held waits on the first row lacking; it never counts.
+    #[test]
+    fn a_past_not_held_waits() {
+        let e = AskError::Waiting {
+            lacks: vec![id(7)],
+            not_presentable: Vec::new(),
+        };
+        match map_read(Err(e), id(2)).expect("a reading") {
+            Reading::NotHeld(m) => assert_eq!(m, id(7)),
+            Reading::Voice(v) => panic!("an unheld past counted: {}", v.as_str()),
+        }
+    }
 }

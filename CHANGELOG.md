@@ -48,7 +48,12 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   key's own (`ask::seats::occurrence_heads`). `speaks_for` counts as that
   party; every other answer counts as no one, with no fallback to a key
   record or to the statement's own `iss`. Where the row's past is not held
-  the reading waits (`withdrawn_over` returns `Wait`). Every other reading
+  the reading waits (`withdrawn_over` returns `Wait`), except that a row with
+  an erasure record (a purge tombstone or a kept stub), and the target a
+  caller holds in hand, stand in by id: a voice never depends on their
+  content. A malformed reading (several crate rows under one id) counts as no
+  one. An owner's withdrawal is read over its own past, so one naming a head
+  this node does not hold waits until the head arrives. Every other reading
   keeps reading `kid`.
 - **Kernel 0.7.1.** `ciris-kernel` is pinned at tag `kernel-v0.7.1` (was
   `kernel-v0.7.0`). Inside `Seats`, an owner-binding concludes only where its

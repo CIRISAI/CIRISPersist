@@ -304,11 +304,17 @@ async fn withdrawal_by_d(
     let wst = w.d.engine.sign_draft(&wd).await.expect("sign withdrawal");
     let wid = put(&w.store, &wst).await;
     let dir = w.store.federation_directory();
-    let t = match load_row(dir.as_ref(), &tid).await.expect("target") {
+    let t = match load_row(dir.as_ref(), &tid)
+        .await
+        .unwrap_or_else(|e| panic!("panicked-detail target: {e:?}"))
+    {
         Loaded::Row(t) => t,
         other => panic!("the target is presented: {other:?}"),
     };
-    let r = match load_row(dir.as_ref(), &wid).await.expect("withdrawal") {
+    let r = match load_row(dir.as_ref(), &wid)
+        .await
+        .unwrap_or_else(|e| panic!("panicked-detail withdrawal: {e:?}"))
+    {
         Loaded::Row(r) => r,
         other => panic!("the withdrawal is presented: {other:?}"),
     };
