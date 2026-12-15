@@ -137,7 +137,11 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
     e.put_edition2_statement(&wd_st, None)
         .await
         .expect("withdraw lands");
-    assert_eq!(acks(&p).await, 0, "a withdrawn acceptance is not counted");
+    let n = acks(&p).await;
+    assert_eq!(
+        n, 0,
+        "panicked-detail a withdrawn acceptance is counted: {n}"
+    );
     assert!(live_acceptances(dir.as_ref(), &p.pen.iss)
         .await
         .unwrap()

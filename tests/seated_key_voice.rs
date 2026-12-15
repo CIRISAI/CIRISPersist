@@ -336,7 +336,7 @@ async fn withdrawal_by_a_seated_key(dsn: &str) {
     let (t, r, _) = withdrawal_by_d(&w, &w.v.pen.iss, Some(w.occ.0)).await;
     let got = withdrawn_over(dir.as_ref(), &t, std::slice::from_ref(&r))
         .await
-        .expect("read");
+        .unwrap_or_else(|e| panic!("panicked-detail the read failed: {e}"));
     assert!(
         matches!(got, Ok(Some(_))),
         "panicked-detail as its identity the withdrawal counts: {got:?}"
