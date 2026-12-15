@@ -12,7 +12,6 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::federation::admission::canonical_conferral_coscrub;
 use ciris_persist::federation::edition2::fixture_genesis::{
     bundle_v2, later_v2, TestCeremonyV2, FAMILY_KEY_ID,
 };
@@ -58,14 +57,13 @@ async fn listed(engine: &Engine) -> Vec<String> {
         .collect()
 }
 
+/// The admission-side canonical read (`federation::is_canonical`: the accord
+/// roster, then the bundle's seat), which reads at the anchor.
 async fn gate(engine: &Engine, key_id: &str) -> bool {
     let dir = engine.federation_directory();
-    let Some(record) = dir.lookup_public_key(key_id).await.expect("lookup") else {
-        return false;
-    };
-    canonical_conferral_coscrub(&*dir, &record, &[])
+    ciris_persist::federation::is_canonical(&*dir, key_id)
         .await
-        .is_ok()
+        .expect("the gate reads with no error")
 }
 
 /// The fixture genesis's custody evidence chains to the MOCK attestation root.
