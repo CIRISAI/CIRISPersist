@@ -12,12 +12,14 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::federation::edition2::emit::key_record_draft;
 use ciris_persist::federation::edition2::fixture_genesis::{
     bundle_v2, later_v2, TestCeremonyV2, FAMILY_KEY_ID,
 };
 use ciris_persist::federation::edition2::genesis::{
     is_canonical_by_bundle, is_canonical_by_bundle_for, put_genesis_bundle,
 };
+use ciris_persist::federation::edition2::produce::composite_public_key;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ed25519_dalek::SigningKey;
@@ -118,8 +120,13 @@ async fn world(dsn: &str) {
     assert!(before.contains(&old_a) && before.contains(&old_b));
     assert!(!before.contains(&new));
 
-    // The node accepts the second bundle (its own key record held first).
-    node.register_self_federation_key("node", None, None)
+    // The node accepts the second bundle (its own key record, dated before the
+    // acceptance, held first).
+    let key = composite_public_key(&signer(0xD1)).await.expect("node key");
+    let at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() - 600_000;
+    let rec = key_record_draft(&key, &["node"], at, None, None).expect("record draft");
+    let rec = node.sign_draft(&rec).await.expect("sign record");
+    node.put_edition2_statement(&rec, None)
         .await
         .expect("the node's key record");
     let acc = node.accept_root(FAMILY_KEY_ID).await.expect("accept");

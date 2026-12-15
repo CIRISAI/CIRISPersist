@@ -142,16 +142,17 @@ async fn body(dsn: &str) {
     // R3 — a later bundle: seed 3 out, seed 4 in.
     let later = later_v2(s, &[1, 2, 4], &[11, 12], &[1, 2, 4]);
     install_ceremony_v2(dir.as_ref(), &later).await.unwrap();
-    // The kernel cannot conclude the threshold over two held bundles with no
-    // acknowledgement of the node's own (`accord_threshold` fails closed): the
-    // roster raises that, it does not guess an `n`.
-    let undecided = fresh
+    // The node acknowledged neither bundle: it reads at its anchor, the first
+    // bundle, so the threshold is the first bundle's three holders'
+    // (`accord_threshold` reads the holders in force for that reader).
+    let at_anchor = fresh
         .accord_roster()
         .await
-        .expect_err("R3: the threshold is undecided, and the roster says so");
-    assert!(
-        undecided.to_string().contains("undecided"),
-        "R3: {undecided}"
+        .expect("R3: a node with no acknowledgement reads at its anchor");
+    assert_eq!(
+        at_anchor.threshold,
+        (2, 3),
+        "R3: the anchor's three holders"
     );
     // The pure form over the same state names the later bundle and ITS roster.
     let state = super::genesis::genesis_in_force(dir.as_ref())
