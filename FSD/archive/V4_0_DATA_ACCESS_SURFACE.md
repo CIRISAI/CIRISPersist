@@ -1390,4 +1390,4 @@ Sister repos that consume the read or write surface adopt in this order:
 - **CIRISPersist#160** — design review of this surface (write-side scope, cache window overlap, admission cache, consumer order)
 - **CIRISEdge#48-A** — consumer-side cohort_scope check (the §9 layer-2 partner)
 - **`FSD/CIRIS_PERSIST.md`** — the base substrate FSD
-- **`FSD/V0_5_0_FEDERATION_READ_PRIMITIVES.md`** — the read primitives this surface scopes
+- **`FSD/archive/V0_5_0_FEDERATION_READ_PRIMITIVES.md`** — the read primitives this surface scopes

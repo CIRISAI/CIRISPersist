@@ -6,7 +6,7 @@ reasoning is marked **INFERRED**. No designs are proposed.
 **Sources.** Kernel crate at tag `kernel-v0.5.0` (persist's `Cargo.lock` pins commit `7c83fd7`). The docs read were
 the scratchpad checkout `7c78d98`, whose `crates/ciris-kernel/` was checked identical (`diff -rq`, no output) to
 cargo's checkout `7c83fd7`. Paths: `K/` = `crates/ciris-kernel/`; `P62/` = `/home/emoore/CIRISPersist-v62p/src/present/`;
-`PB/` = `/home/emoore/CIRISPersist/` (build line); `FSD/` = `PB/FSD/v62_release/`. Kernel's scope files: `persist_scope.md`
+`PB/` = `/home/emoore/CIRISPersist/` (build line); `FSD/` = `PB/FSD/archive/v62_release/`. Kernel's scope files: `persist_scope.md`
 (`scope`) and `persist_items.md` (`items`). Lane reports: `/tmp/v62-lane-*-report.md` (`lane-X`). Reviews:
 `/tmp/v62-review-present-A.md` (`revA`) and `-B.md` (`revB`).
 

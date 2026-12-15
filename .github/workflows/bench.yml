@@ -258,8 +258,7 @@ jobs:
           failed_benches=""
           # ── ONE FEATURE SET, ONE BUILD (CIRISPersist#639) ────────────────
           # This loop used to pass a DIFFERENT `--features` per bench:
-          # postgres / default / sqlite / sqlite,cirislens_sequence /
-          # sqlite,cirislens_occurrence / secrets. Cargo fingerprints
+          # postgres / default / sqlite / sqlite plus a per-bench extra / secrets. Cargo fingerprints
           # artifacts by feature set, so six distinct sets meant SIX full
           # release rebuilds of the crate — measured at 17m29s of a 45-minute
           # budget, on top of 10m44s of setup, leaving 15m27s for twelve

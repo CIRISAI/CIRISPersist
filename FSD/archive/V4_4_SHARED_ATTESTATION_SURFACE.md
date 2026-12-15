@@ -4,7 +4,7 @@
 **Driving issue:** CIRISPersist#171 — the CEG-native agent (CIRISAgent#840: `graph_nodes` are self-level CEG attestations; `CIRISAgent/FSD/CEG_NATIVE_AGENT.md`).
 **Normative anchor:** CEG **§10.1.3** (local-tier signature deferral + the consent-revocation non-eligibility rule), §7.0.1 (identity_type emitter gates), §10.1.4 (structural invisibility), §8.1.8.1 (tiered-scope promotion). `CIRISRegistry/FSD/CEG/`.
 **Cross-refs:** CIRISAgent#840 / #842, CIRISNodeCore (`compose.rs` CEG projection), CIRISLensCore#857 (CEG-native trace ingest), CIRISRegistry#45, CIRISPersist#161 (removal/revocation substrate), CIRISVerify#59 (JCS canonicalizer + CEG-Contribution verify), CIRISConformance#9 (cross-impl JCS vector set).
-**Builds on:** the Data Access Surface (`FSD/V4_0_DATA_ACCESS_SURFACE.md`) — `CallerScope` / `CallerAdmission`, the target-membership `cohort_scope_sql_predicate`, the cache and `ReadEngine`. This FSD is the **write + promote** half of the same substrate.
+**Builds on:** the Data Access Surface (`FSD/archive/V4_0_DATA_ACCESS_SURFACE.md`) — `CallerScope` / `CallerAdmission`, the target-membership `cohort_scope_sql_predicate`, the cache and `ReadEngine`. This FSD is the **write + promote** half of the same substrate.
 
 ---
 

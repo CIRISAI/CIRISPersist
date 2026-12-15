@@ -1,6 +1,6 @@
 # FSD: Federation Read Primitives (CIRISPersist#23, sections A–I)
 
-**Status:** Implemented. The primitives are methods on the `ReadEngine` trait in `src/ceg/` (`crate::read` re-exports them), implemented by both `PostgresBackend` and `SqliteBackend` and wrapped on the Python `Engine`. The data access surface that scopes them is `FSD/V4_0_DATA_ACCESS_SURFACE.md`.
+**Status:** Implemented. The primitives are methods on the `ReadEngine` trait in `src/ceg/` (`crate::read` re-exports them), implemented by both `PostgresBackend` and `SqliteBackend` and wrapped on the Python `Engine`. The data access surface that scopes them is `FSD/archive/V4_0_DATA_ACCESS_SURFACE.md`.
 **Tracks:** [CIRISPersist#23](https://github.com/CIRISAI/CIRISPersist/issues/23)
 
 ---
@@ -34,7 +34,7 @@ Single source of truth: no Python-only reimplementation drifting from Rust. Thre
 
 ## 3. Module shape
 
-The trait is declared in `src/ceg/mod.rs`; its types and per-topic code live under `src/ceg/` (`types/`, `list/`, `aggregates/`, `streaming/`, …). Both backends implement it in full (`impl ReadEngine for PostgresBackend` / `for SqliteBackend`); no primitive returns `NotImplemented`. Every method takes a trailing `CallerScope` (`FSD/V4_0_DATA_ACCESS_SURFACE.md` §8.1), and every trace-scoped read is gated on `trace_events.cohort_scope` / `cohort_target_id`.
+The trait is declared in `src/ceg/mod.rs`; its types and per-topic code live under `src/ceg/` (`types/`, `list/`, `aggregates/`, `streaming/`, …). Both backends implement it in full (`impl ReadEngine for PostgresBackend` / `for SqliteBackend`); no primitive returns `NotImplemented`. Every method takes a trailing `CallerScope` (`FSD/archive/V4_0_DATA_ACCESS_SURFACE.md` §8.1), and every trace-scoped read is gated on `trace_events.cohort_scope` / `cohort_target_id`.
 
 Scoring aggregates (§E) read from a plain rollup table on both backends (V081); there is no TimescaleDB dependency.
 

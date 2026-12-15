@@ -1,7 +1,7 @@
 //! Producing: the rows of the mesh that persist builds and a person's key
 //! signs. Lane MAKE.
 //!
-//! THE SPLIT (the project owner's ruling, `FSD/v62_release/CALLER_DUTIES.md`,
+//! THE SPLIT (the project owner's ruling, `FSD/archive/v62_release/CALLER_DUTIES.md`,
 //! "WHO OWNS WHAT ON v62"). Persist owns the PRODUCERS: it builds the row a
 //! caller asks for and returns a [`Draft`]. The signing key of a person is
 //! not here: the caller has THAT person's key sign

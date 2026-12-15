@@ -396,7 +396,7 @@ fi
 # ── the concurrency guard ────────────────────────────────────────────────
 # Two suites against one postgres cluster produce reds that belong to neither.
 # This is not hypothetical: a full suite was once run CONCURRENTLY with a live
-# certification against the same DSN, and the cirisnode leg went red for reasons
+# certification against the same DSN, and a feature leg went red for reasons
 # that had nothing to do with the tree. That cost a second thirty-minute run to
 # discover the first one had been meaningless.
 #
@@ -648,7 +648,7 @@ run_bg pyo3sqlite cargo check --no-default-features --features "pyo3-sqlite sqli
 
 # v31.3.0 (CIRISPersist#678) — THE AXIS x BACKEND COMPILE SWEEP.
 #
-# Every test leg is BASE + axis, and BASE = (postgres, server, pyo3, sqlite) —
+# Every test leg is BASE + axis, and BASE = (postgres, pyo3, sqlite) —
 # BOTH backends, always. So no leg has ever built an axis feature without a
 # backend, or with only one, and the lint pass has the same shape. The matrix
 # is itself a union on the backend axis, which is the exact blindness it was
@@ -656,7 +656,7 @@ run_bg pyo3sqlite cargo check --no-default-features --features "pyo3-sqlite sqli
 #
 # That is not theoretical: it cost v31.1.0 TWO build breaks in one day, both
 # green on every backend leg —
-#   - `--features cirisnode` alone could not compile the test target at all
+#   - a single axis feature alone could not compile the test target at all
 #     (six media helpers gated broader than their own callers);
 #   - the `default` leg died exit=101 on a witness importing a module gated
 #     `any(sqlite, postgres)`.
@@ -673,7 +673,7 @@ wait
 # v32.0.0 (#694) — `dirdouble` and the axis sweep join the fast gates. They ran
 # in this stage all along; only their verdicts were dropped. Reading them HERE,
 # before the expensive legs dispatch, is the point of the fast stage: a compile
-# break under `--features cirisnode` alone should cost seconds, not the full
+# break under a single axis feature alone should cost seconds, not the full
 # test matrix first.
 FAST_GATES="fmt pyi featmatrix wheelfeat docver pyo3sqlite dirdouble astgates weaver bitschanged mutmatrix mutscopes cachetrim cacheunits evidencetsv evidenceptr evidenceptrcc earlierform sizetest sizereport floortoken$AXIS_KEYS"
 

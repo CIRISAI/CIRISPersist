@@ -76,7 +76,7 @@ Persist does **not** commit to:
   path. A consumer that needs synchronous hybrid waits for
   `pqc_completed_at IS NOT NULL`, or registers keys through the Strict
   edition-2 key-record statement (§"Write authority"; the JSON
-  `register_federation_key` door is retired on 62).
+  `register_federation_key` door was deleted at v63.0.0).
 - **Single-trust-policy enforcement.** Consumers compose different policies;
   persist exposes substrate, not verdicts.
 
@@ -380,14 +380,19 @@ pub trait FederationDirectory: Send + Sync {
     async fn put_revocation(&self, revocation: SignedRevocation) -> Result<(), Error>;
     async fn revocations_for(&self, revoked_key_id: &str) -> Result<Vec<Revocation>, Error>;
 
-    // … PQC attach, hybrid-pending listings, families, communities,
-    //   occurrences, trust grants, replication cursors.
+    // … PQC attach, hybrid-pending listings, replication cursors, the
+    //   edition-2 statement doors. The earlier-form family, community,
+    //   occurrence, trust-grant and score doors were deleted at v63.0.0.
 }
 ```
 
+At v63.0.0 `put_public_key`, `put_attestation` and `put_revocation` stay on the
+trait only as retired doors: each answers `Error::Unsupported`, and a typed
+edition-2 statement that reaches one is refused with that error and not stored.
+
 A key registers as its edition-2 `key:record` statement
 (`register_self_federation_key`, `put_edition2_statement`); the JSON
-`Engine::register_federation_key` door is retired on 62 (§"Write authority").
+`Engine::register_federation_key` door was deleted at v63.0.0 (§"Write authority").
 
 ### Explicit non-goals
 

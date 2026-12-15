@@ -92,7 +92,7 @@ crates.
   does not, by design: every statement is checked on this node.
 - **You need horizontal sharding.** Persist is a library, not a service.
 - **You are upgrading a pre-62 store in place.** A v62 node starts a fresh
-  mesh; [FSD/v62_release/ADOPTION_62.md](FSD/v62_release/ADOPTION_62.md) lists
+  mesh; [FSD/archive/v62_release/ADOPTION_62.md](FSD/archive/v62_release/ADOPTION_62.md) lists
   each retired call and its replacement.
 
 ## Standards it builds on
@@ -261,7 +261,7 @@ that are merged, clean, unlocked, idle and cold for an hour.
 | [docs/COHABITATION.md](docs/COHABITATION.md) | Sharing one `Engine` between components in a process |
 | [docs/INTEGRATION_LENS.md](docs/INTEGRATION_LENS.md) | Integrating CIRISLens with persist |
 | [WIRE_VOCABULARY_KINDS.md](WIRE_VOCABULARY_KINDS.md) | The wire vocabulary's kinds and what each means |
-| [FSD/v62_release/README.md](FSD/v62_release/README.md) | The v62 release record: the Kernel swap, the adoption list, the host surface |
+| [FSD/archive/v62_release/README.md](FSD/archive/v62_release/README.md) | The v62 release record: the Kernel swap, the adoption list, the host surface |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 
 For cryptographic primitives, hardware attestation and post-quantum posture,

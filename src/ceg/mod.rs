@@ -56,7 +56,7 @@
 //!
 //! - **v0.5.0** — Sections A (trace listing) + B (trace detail) +
 //!   F (Coherence Ratchet inputs) + E (scoring factor aggregates),
-//!   per `FSD/V0_5_0_FEDERATION_READ_PRIMITIVES.md`.
+//!   per `FSD/archive/V0_5_0_FEDERATION_READ_PRIMITIVES.md`.
 //! - **v0.5.5** — Remaining sections from CIRISPersist#23: C (task-
 //!   grouped listing), D (LLM call surface), G (corpus shape),
 //!   H (privacy / scrub observability), I (federation observability

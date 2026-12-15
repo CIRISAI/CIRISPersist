@@ -111,7 +111,7 @@ pub fn cohort_scope_sql_predicate(
 /// v46.3.1 (PR #889 review, round three) — **the local-tier gate**, the SQL
 /// twin of [`CallerScope::admits_local_tier`]: `tier <> 'local' OR
 /// attester = caller occurrence` (unauthenticated: `tier <> 'local'`).
-/// `FSD/V4_4_SHARED_ATTESTATION_SURFACE.md` §3 — a local-tier row is
+/// `FSD/archive/V4_4_SHARED_ATTESTATION_SURFACE.md` §3 — a local-tier row is
 /// producer-only authority and visible to its producing occurrence alone;
 /// the `self` arm's collective widening never reaches it. Composed by every
 /// door over `federation_attestations` that takes a `CallerScope` (pinned

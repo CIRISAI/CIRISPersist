@@ -741,7 +741,7 @@ jobs:
           # v35.0.0 (CIRISPersist#710) — the list is DERIVED, not typed out a
           # third time. The v34 line above was the fix's own defect class: a
           # hand-appended member of a hand-maintained SUBSET of the wheel users
-          # install. cirisgraph, cirisaudit, telemetry, secrets, extract,
+          # install. cirisgraph, cirisaudit, telemetry, secrets,
           # classify, scrub, encrypted-kv and the whole cirislens_* family were
           # shipped and never imported under pytest. `wheel_features.py line`
           # emits (pyproject [tool.maturin] features − written exclusions) +
