@@ -55,6 +55,9 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   one. An owner's withdrawal is read over its own past, so one naming a head
   this node does not hold waits until the head arrives. Every other reading
   keeps reading `kid`.
+- **The wheel no longer declares a `ciris-verify` Python dependency; Verify's
+  code is compiled in.** `pyproject.toml` carries `dependencies = []`, and the
+  wheel lane no longer installs the Verify Python package.
 - **Kernel 0.7.1.** `ciris-kernel` is pinned at tag `kernel-v0.7.1` (was
   `kernel-v0.7.0`). Inside `Seats`, an owner-binding concludes only where its
   `author` is the party its owner statement's key speaks for, in the binding's
