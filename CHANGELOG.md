@@ -5,6 +5,18 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [63.1.0] - unreleased
+
+**Summary.** The kernel pin moves to 0.7.1. Work for 63.1.0 lands below as it is committed.
+
+### Changed
+
+- **Kernel 0.7.1.** `ciris-kernel` is pinned at tag `kernel-v0.7.1` (was
+  `kernel-v0.7.0`). Inside `Seats`, an owner-binding concludes only where its
+  `author` is the party its owner statement's key speaks for, in the binding's
+  own past; a key record is a self's genesis record only where it is typed
+  `user`, has no `room`, and has `author == sub`.
+
 ## [63.0.0] - 2026-12-14
 
 62.11.0 and 62.12.0 were not released on their own; their changes are listed here.
