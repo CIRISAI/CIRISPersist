@@ -5095,7 +5095,7 @@ pub async fn is_canonical_over_roster(
     Ok(false)
 }
 
-/// v62.12.0 — the canonical servers: the serve seats of the genesis bundle in
+/// v63.0.0 — the canonical servers: the serve seats of the genesis bundle in
 /// force (the kernel's answer, [`is_canonical_by_bundle`](super::edition2::genesis::is_canonical_by_bundle)'s
 /// own), each with its stored key record, stable-sorted by `key_id`. A seat
 /// with no stored record is not listed. The one filter both backends share;

@@ -9901,7 +9901,7 @@ impl PyEngine {
 
     /// v1.2.0 (CIRISPersist#48) — Run the maintenance umbrella:
     /// vacuum → archive_expired(SubstrateDefault). Returns a
-    /// JSON-encoded `MaintenanceReport`. v62.12.0: SQLite runs `PRAGMA
+    /// JSON-encoded `MaintenanceReport`. v63.0.0: SQLite runs `PRAGMA
     /// optimize` every call and a full VACUUM only past 25% freelist or
     /// with `force_vacuum=True` (Postgres ignores the flag). Prune is intentionally not
     /// part of the umbrella — callers run it on a tenant-scoped

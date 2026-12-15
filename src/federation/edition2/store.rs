@@ -1023,7 +1023,7 @@ pub const SUBS_OF_FAMILY_POSTGRES: &str = "SELECT DISTINCT (sub COLLATE \"C\") A
      cirislens.ceg_statements WHERE family = $1 AND (sub COLLATE \"C\") > $2 \
      ORDER BY sub LIMIT $3";
 
-/// v62.12.0 (V312) — sqlite: one page of the distinct `sub` of the rows of
+/// v63.0.0 (V312) — sqlite: one page of the distinct `sub` of the rows of
 /// `family`, ascending in byte order, strictly after `after` (`None`: from the
 /// first), at most `limit`. By the `(family, sub)` index.
 ///

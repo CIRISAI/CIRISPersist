@@ -1,4 +1,4 @@
-//! v62.12.0 -- the read proof of a late-proven voice runs the family checks the
+//! v63.0.0 -- the read proof of a late-proven voice runs the family checks the
 //! door runs at arrival. A voice whose key is not yet held is stored held; when
 //! its key record lands it is proven by signature and kid-of-iss, and must
 //! also be in the family's role, or it is no voice of the row. Both backends.

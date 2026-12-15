@@ -1,4 +1,4 @@
-//! v62.12.0 — the NON-NODE pipeline, end to end, as Server's recipe runs it
+//! v63.0.0 — the NON-NODE pipeline, end to end, as Server's recipe runs it
 //! (Server's `tests/registry_builds.rs` at 62.10): a build pipeline's key is a
 //! key record of identity type `node` with no `valid_until`, hosted by NO
 //! engine of the store that reads it. Its owner binding waits on the

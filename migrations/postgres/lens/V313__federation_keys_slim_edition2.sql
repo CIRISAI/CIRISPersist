@@ -1,4 +1,4 @@
--- v62.12.0 -- the edition-2 key rows, slim (data only, no DDL). See the sqlite
+-- v63.0.0 -- the edition-2 key rows, slim (data only, no DDL). See the sqlite
 -- V313: the row's statement lives once, in `ceg_statements` under
 -- `record_row_id`; the envelope names it and the signature column is empty.
 -- No VACUUM here: the first `maintain()` after the upgrade reclaims the space

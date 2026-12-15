@@ -1,4 +1,4 @@
-//! v62.12.0 -- the Android SQLite defaults, and that the env knobs still win on
+//! v63.0.0 -- the Android SQLite defaults, and that the env knobs still win on
 //! that path. The platform is a parameter, so this runs on every host.
 #![cfg(feature = "sqlite")]
 

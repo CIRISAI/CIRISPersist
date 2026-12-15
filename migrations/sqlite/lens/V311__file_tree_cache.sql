@@ -1,4 +1,4 @@
--- v62.11.0 -- the file-tree manifest blobs kept by `put_file_tree_bytes`, with
+-- v63.0.0 -- the file-tree manifest blobs kept by `put_file_tree_bytes`, with
 -- the minute each was last served and whether this node's own key authored
 -- the tree row. Eviction (`Engine::evict_file_tree_cache`) reads it; no other
 -- blob kind is listed. A row whose blob is gone from `federation_blobs` is

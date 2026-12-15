@@ -1,4 +1,4 @@
-//! v62.12.0 (V313) -- the edition-2 key rows, slim.
+//! v63.0.0 (V313) -- the edition-2 key rows, slim.
 //!
 //! A fresh projection writes the row slim: `registration_envelope` names the
 //! statement row and `scrub_signature_classical` is empty. A fat row (what

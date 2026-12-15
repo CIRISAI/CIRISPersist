@@ -1369,7 +1369,7 @@ pub trait FederationDirectory: Send + Sync {
             .map_err(|e| Error::Backend(format!("edition2_rows_of_family: {e}")))
     }
 
-    /// v62.12.0 (V312; CIRISEdge#1108) — one page of the distinct `sub` of the
+    /// v63.0.0 (V312; CIRISEdge#1108) — one page of the distinct `sub` of the
     /// held rows of `family` (the node keys of `identity:occurrence`),
     /// ascending in byte order, strictly after `after` (`None`: from the
     /// first), at most `limit`. Indexed by `(family, sub)`. Refuses by default

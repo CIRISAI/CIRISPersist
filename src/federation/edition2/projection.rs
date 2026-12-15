@@ -45,7 +45,7 @@ pub const EDITION_TWO: i16 = 2;
 /// The `federation_keys.edition` of an earlier-form key.
 pub const EDITION_ONE: i16 = 1;
 
-/// v62.12.0 (V313) — the envelope member a slim edition-2 key row carries
+/// v63.0.0 (V313) — the envelope member a slim edition-2 key row carries
 /// in place of the statement: the record statement's row id, 64 lowercase
 /// hex. The statement itself is the `ceg_statements` row of that id. A
 /// Samsung SM-G998U measured the fat form at about 16 KB per key (the
@@ -53,7 +53,7 @@ pub const EDITION_ONE: i16 = 1;
 /// base64, each a copy of bytes the statement row already holds).
 pub const STATEMENT_ROW_MEMBER: &str = "ceg_statement_row";
 
-/// The slim `registration_envelope` of an edition-2 key row (v62.12.0):
+/// The slim `registration_envelope` of an edition-2 key row (v63.0.0):
 /// `{"ceg_statement_row": "<record row id, hex>"}`. Serialized compact it is
 /// byte-identical to what the V313 migration writes, so a re-projection of an
 /// already-slim row changes nothing.

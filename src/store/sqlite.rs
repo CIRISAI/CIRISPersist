@@ -13991,7 +13991,7 @@ fn sqlite_upsert_edition2_key(
             key.key_id
         )));
     }
-    // v62.12.0 (V313) — the row is slim: the envelope names the statement
+    // v63.0.0 (V313) — the row is slim: the envelope names the statement
     // row, the composite signature is left to that row (the column is NOT
     // NULL, so it is the empty string).
     let envelope = serde_json::to_string(

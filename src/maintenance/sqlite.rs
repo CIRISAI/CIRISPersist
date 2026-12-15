@@ -44,7 +44,7 @@ pub struct SqliteMaintenanceBackend {
     conn: Arc<Mutex<Connection>>,
 }
 
-/// v62.12.0 — the freelist share of the file above which `maintain()`
+/// v63.0.0 — the freelist share of the file above which `maintain()`
 /// runs a full `VACUUM` (a quarter of the pages are reclaimable).
 pub const VACUUM_FREELIST_THRESHOLD: f64 = 0.25;
 
@@ -54,7 +54,7 @@ impl SqliteMaintenanceBackend {
         Self { conn }
     }
 
-    /// v62.12.0 — the umbrella with a caller knob. Every call runs
+    /// v63.0.0 — the umbrella with a caller knob. Every call runs
     /// `PRAGMA optimize`; the full `VACUUM; ANALYZE;` runs only when
     /// `force_vacuum` is set or `freelist_count / page_count` exceeds
     /// [`VACUUM_FREELIST_THRESHOLD`]. A Samsung SM-G998U measured the

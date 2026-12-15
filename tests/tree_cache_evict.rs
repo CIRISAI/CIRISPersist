@@ -1,4 +1,4 @@
-//! v62.12.0 -- `Engine::evict_file_tree_cache`: the cached file-tree manifest
+//! v63.0.0 -- `Engine::evict_file_tree_cache`: the cached file-tree manifest
 //! blobs (kept by `put_file_tree_bytes`) are evicted least recently served
 //! first until the held bytes are within a budget; a blob whose tree row this
 //! node's own key authored, a blob being served now, and (by scope) every other
@@ -408,7 +408,7 @@ async fn run(dsn: &str, other_signer: u8) {
     uninstall();
 }
 
-/// v62.12.0 -- a held, public tree row is served to any peer (`may_serve`
+/// v63.0.0 -- a held, public tree row is served to any peer (`may_serve`
 /// Yes: the row is held, public and not withdrawn; whether the bytes are held
 /// is `file_bytes`, as for a file row), is presented as a file row at its
 /// manifest digest (what Edge's `blob_plan` reads), and a pulled blob lands
@@ -496,7 +496,7 @@ async fn serve_and_plan(dsn: &str, other_signer: u8) {
     );
 }
 
-/// v62.12.0 -- (1) a `file:v1` row's `file_row_of`, `may_serve` and
+/// v63.0.0 -- (1) a `file:v1` row's `file_row_of`, `may_serve` and
 /// `holders_of` answers are what they were: the tree-row reading is reached
 /// only by a row that is not a file row; (2) a tree row withdrawn by its
 /// author is served to nobody. Whether the door lands a tree row's withdrawal

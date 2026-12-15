@@ -1,4 +1,4 @@
-//! v62.12.0 — `Engine::list_canonical_servers` answers from the serve seats of
+//! v63.0.0 — `Engine::list_canonical_servers` answers from the serve seats of
 //! the genesis bundle in force (no scan of every node key record), on both
 //! backends: the answer is the seats in force that hold a stored key record,
 //! stable-sorted by key, and a node key record that is not seated is not

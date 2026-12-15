@@ -1,4 +1,4 @@
-//! v62.12.0 -- the phone fixes, task 1 and 2.
+//! v63.0.0 -- the phone fixes, task 1 and 2.
 //!
 //! maintain(): PRAGMA optimize every call; a full VACUUM only past 25%
 //! freelist or when forced. Postgres keeps its always-VACUUM ANALYZE and the

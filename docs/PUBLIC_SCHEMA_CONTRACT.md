@@ -119,9 +119,9 @@ Federation public-key directory. Hybrid Ed25519 + ML-DSA-65 per
 | `identity_ref`               | text        | stable   | Shape varies by `identity_type`; see V004 schema header. |
 | `valid_from`                 | timestamptz | stable   | Validity start. |
 | `valid_until`                | timestamptz | stable   | Validity end; null = no expiry. |
-| `registration_envelope`      | jsonb       | stable   | Canonical bytes that were signed. Forensic preservation. **Edition-2 rows (`edition = 2`, v62.12.0 / V313) are slim:** the envelope is `{"ceg_statement_row": "<record row id, 64 hex>"}`, naming the `ceg_statements` row that holds the statement; the signed bytes are that statement row's. |
-| `original_content_hash`      | bytea       | stable   | SHA-256 of canonical envelope. **Breaking for edition-2 rows (v62.12.0, V313):** it is the hash of the derived envelope before slimming and is NOT recomputable from the stored (slim) envelope; the `key:record` bytes are read from the statement row. |
-| `scrub_signature_classical`  | text        | stable   | Ed25519 signature, base64 (88 chars). Empty (`''`) on an edition-2 row since v62.12.0 (V313): the composite signature is in the statement row. |
+| `registration_envelope`      | jsonb       | stable   | Canonical bytes that were signed. Forensic preservation. **Edition-2 rows (`edition = 2`, v63.0.0 / V313) are slim:** the envelope is `{"ceg_statement_row": "<record row id, 64 hex>"}`, naming the `ceg_statements` row that holds the statement; the signed bytes are that statement row's. |
+| `original_content_hash`      | bytea       | stable   | SHA-256 of canonical envelope. **Breaking for edition-2 rows (v63.0.0, V313):** it is the hash of the derived envelope before slimming and is NOT recomputable from the stored (slim) envelope; the `key:record` bytes are read from the statement row. |
+| `scrub_signature_classical`  | text        | stable   | Ed25519 signature, base64 (88 chars). Empty (`''`) on an edition-2 row since v63.0.0 (V313): the composite signature is in the statement row. |
 | `scrub_signature_pqc`        | text        | stable   | ML-DSA-65 signature, base64; null until cold-path fills in. |
 | `scrub_key_id`               | text        | stable   | FK to `federation_keys.key_id`; chains to root via DEFERRABLE FK. |
 | `scrub_timestamp`            | timestamptz | stable   | When the row was signed. |

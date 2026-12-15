@@ -92,7 +92,7 @@ pub struct FileRow {
     pub bytes: Option<Vec<u8>>,
 }
 
-/// v62.12.0 -- a held, valid, public file-tree manifest row read as the file
+/// v63.0.0 -- a held, valid, public file-tree manifest row read as the file
 /// row of its manifest blob: the blob at `manifest_hash`, `manifest_size`
 /// long, at `federation`. Only a row carrying a `tree` descriptor is asked of
 /// Verify; any other non-file row is `None`.
@@ -124,7 +124,7 @@ where
     })
 }
 
-/// v62.12.0 -- is `row` a held file-tree manifest row (not a `file:v1` row)
+/// v63.0.0 -- is `row` a held file-tree manifest row (not a `file:v1` row)
 /// that [`file_row_of`] presents as a file?
 pub(crate) async fn is_tree_row<D>(dir: &D, row: &RowId) -> Result<bool, BlobPlaneError>
 where
@@ -262,7 +262,7 @@ where
     let Some(f) = file_row_of(dir, row).await? else {
         return Ok(PutOutcome::NoFileRow);
     };
-    // v62.12.0 -- a file-tree manifest row's blob lands through the tree
+    // v63.0.0 -- a file-tree manifest row's blob lands through the tree
     // check (Verify reads the blob against the row), as `put_for_tree_row`.
     if is_tree_row(dir, row).await? {
         return Ok(match put_for_tree_row(dir, row, bytes).await? {
@@ -586,7 +586,7 @@ pub enum MayServe {
     Undecided(&'static str),
 }
 
-/// v62.12.0 -- for a held, public file-tree manifest row (presented as a file
+/// v63.0.0 -- for a held, public file-tree manifest row (presented as a file
 /// row by [`file_row_of`]) `Yes` is the AUDIENCE answer, as for a file row: the
 /// row names `sha256`, is not withdrawn, no takedown withholds it, and every
 /// peer may receive it. It does not say the bytes are held; the caller reads
@@ -634,7 +634,7 @@ where
     if crate::ask::takedown::withheld(dir, sha256).await?.is_some() {
         return Ok(MayServe::No);
     }
-    // v62.12.0 -- a file-tree manifest row is public (`federation`, checked
+    // v63.0.0 -- a file-tree manifest row is public (`federation`, checked
     // where it is presented as a file) and held: any peer may be served it,
     // held and not withdrawn, as the checks above found. Whether the bytes are
     // held now is the caller's read (`held_len`), as for a file row.

@@ -1,4 +1,4 @@
--- v62.12.0 -- the edition-2 key rows, slim (data only, no DDL).
+-- v63.0.0 -- the edition-2 key rows, slim (data only, no DDL).
 --
 -- An edition-2 `federation_keys` row is a read model of a `key:record`
 -- statement, and it carried that statement three times: the payload hex JSON

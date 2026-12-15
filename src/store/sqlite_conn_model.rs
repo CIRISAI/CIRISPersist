@@ -72,7 +72,7 @@ pub struct SqliteTuning {
 }
 
 /// Is this build for Android? The one place the SQLite memory profile reads
-/// the target (v62.12.0): the two Android defaults below take it as a
+/// the target (v63.0.0): the two Android defaults below take it as a
 /// parameter so they are witnessed on every host.
 fn is_android() -> bool {
     cfg!(target_os = "android")
@@ -205,7 +205,7 @@ pub fn apply_tuning(conn: &Connection, t: &SqliteTuning) -> Result<(), rusqlite:
 }
 
 /// FSD §3.2 — `available_parallelism().clamp(2, 8)`, or [`READERS_ENV`];
-/// v62.12.0: [`ANDROID_READERS`] under `target_os = "android"`.
+/// v63.0.0: [`ANDROID_READERS`] under `target_os = "android"`.
 pub fn default_reader_count() -> usize {
     readers_from(
         std::env::var(READERS_ENV).ok().as_deref(),
@@ -2395,7 +2395,7 @@ mod witnesses {
         }
     }
 
-    /// v62.12.0 — the Android defaults (64 MiB mmap, 4 readers), witnessed
+    /// v63.0.0 — the Android defaults (64 MiB mmap, 4 readers), witnessed
     /// on every host through the platform parameter.
     #[test]
     fn android_defaults_are_small_and_the_rest_unchanged() {
