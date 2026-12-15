@@ -17,9 +17,12 @@ mod fresh_pg;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::party::statement_voice_at;
 use ciris_persist::ask::produce::{
-    further_voice, key_record, occurrence, BindingScope, KeyRecord, Occurrence, OccurrenceKind, Pen,
+    claim_withdraw, config_set, further_voice, key_record, occurrence, BindingScope, ClaimScope,
+    ConfigSet, KeyRecord, Occurrence, OccurrenceKind, Pen,
 };
+use ciris_persist::ask::rows::{load_row, Loaded};
 use ciris_persist::ask::seats::AskError;
+use ciris_persist::ask::withdrawals::withdrawn_over;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{
@@ -263,6 +266,100 @@ async fn voice_waits_on_an_unheld_past(dsn: &str) {
     );
 }
 
+/// V's own config row (the target) and a withdrawal of it signed by D with
+/// `iss`; `head` is the withdrawal's `refs.head`. Returns both loaded.
+async fn withdrawal_by_d(
+    w: &World,
+    iss: &str,
+    head: Option<[u8; 32]>,
+) -> (
+    ciris_persist::present::PRow,
+    ciris_persist::present::PRow,
+    Vec<u8>,
+) {
+    let one = ciris_verify_core::cde::Value::Map(vec![(
+        ciris_verify_core::cde::Value::Text("level".into()),
+        ciris_verify_core::cde::Value::Uint(1),
+    )]);
+    let set = config_set(
+        &w.v.pen,
+        &ConfigSet {
+            node: &w.v.pen.iss,
+            key: "load",
+            value: &one,
+            scope: ClaimScope::SelfCollective,
+            head: None,
+            replaces: None,
+            asserted_at_ms: 4_000,
+        },
+    )
+    .expect("config draft");
+    let target_st = w.v.engine.sign_draft(&set).await.expect("sign target");
+    let tid = put(&w.store, &target_st).await;
+    let pen = Pen {
+        kid: w.d.pen.kid,
+        iss: iss.to_owned(),
+    };
+    let wd = claim_withdraw(&pen, &target_st, head.as_ref(), 5_000).expect("withdraw draft");
+    let wst = w.d.engine.sign_draft(&wd).await.expect("sign withdrawal");
+    let wid = put(&w.store, &wst).await;
+    let dir = w.store.federation_directory();
+    let Loaded::Row(t) = load_row(dir.as_ref(), &tid).await.expect("target") else {
+        panic!("the target is presented");
+    };
+    let Loaded::Row(r) = load_row(dir.as_ref(), &wid).await.expect("withdrawal") else {
+        panic!("the withdrawal is presented");
+    };
+    (*t, *r, wst)
+}
+
+/// A withdrawal by a seated key signing as the identity counts as the
+/// identity's; signing as itself it counts for no one, though Verify's recheck
+/// admits it (its kid is of its own `iss`).
+async fn withdrawal_by_a_seated_key(dsn: &str) {
+    let w = world(dsn).await;
+    let dir = w.store.federation_directory();
+    let (t, r, _) = withdrawal_by_d(&w, &w.v.pen.iss, None).await;
+    let got = withdrawn_over(dir.as_ref(), &t, std::slice::from_ref(&r))
+        .await
+        .expect("read");
+    assert!(
+        matches!(got, Ok(Some(_))),
+        "as its identity the withdrawal counts: {got:?}"
+    );
+    let w2 = world(dsn).await;
+    let dir2 = w2.store.federation_directory();
+    let (t, r, _) = withdrawal_by_d(&w2, &dref(&w2.d), None).await;
+    let concluded = ciris_persist::ask::concluded::SeatsConcluded::new(dir2.as_dyn_directory());
+    let recheck = ciris_persist::ask::admit::recheck(
+        dir2.as_ref(),
+        &r.voices[0].statement_id,
+        &concluded,
+        10_000,
+    )
+    .await;
+    assert!(recheck.is_ok(), "the recheck admits it: {recheck:?}");
+    let got = withdrawn_over(dir2.as_ref(), &t, std::slice::from_ref(&r))
+        .await
+        .expect("read");
+    assert!(
+        matches!(got, Ok(None)),
+        "signing as itself counts for no one: {got:?}"
+    );
+}
+
+/// A withdrawal whose past is not held makes the reading wait.
+async fn withdrawal_with_unheld_past_waits(dsn: &str) {
+    let w = world(dsn).await;
+    let dir = w.store.federation_directory();
+    let unheld = [0x5a; 32];
+    let (t, r, _) = withdrawal_by_d(&w, &w.v.pen.iss, Some(unheld)).await;
+    let got = withdrawn_over(dir.as_ref(), &t, std::slice::from_ref(&r))
+        .await
+        .expect("read");
+    assert!(got.is_err(), "an unheld past waits: {got:?}");
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -314,3 +411,5 @@ both!(seated_signs_as_itself, voice_seated_key_signs_as_itself);
 both!(own_row, voice_own_row);
 both!(no_voice, voice_no_voice);
 both!(waits_on_unheld_past, voice_waits_on_an_unheld_past);
+both!(withdrawal_seated, withdrawal_by_a_seated_key);
+both!(withdrawal_waits, withdrawal_with_unheld_past_waits);

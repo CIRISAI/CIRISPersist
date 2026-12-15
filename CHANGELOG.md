@@ -37,9 +37,11 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `no_voice`. Where the row's past is not held it waits. Two readers route
   through it: the identity each withdrawal's statement speaks for
   (`ask::withdrawals`), and whether an occurrence row's statement is the
-  key's own (`ask::seats::occurrence_heads`). A statement that signs as
-  itself where its key speaks for another is the voice of no one. Every
-  other reading keeps reading `kid`.
+  key's own (`ask::seats::occurrence_heads`). `speaks_for` counts as that
+  party; every other answer counts as no one, with no fallback to a key
+  record or to the statement's own `iss`. Where the row's past is not held
+  the reading waits (`withdrawn_over` returns `Wait`). Every other reading
+  keeps reading `kid`.
 - **Kernel 0.7.1.** `ciris-kernel` is pinned at tag `kernel-v0.7.1` (was
   `kernel-v0.7.0`). Inside `Seats`, an owner-binding concludes only where its
   `author` is the party its owner statement's key speaks for, in the binding's
