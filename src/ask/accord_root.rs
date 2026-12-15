@@ -256,21 +256,39 @@ where
     }))
 }
 
-/// The reader of the node a directory belongs to: [`node_reader`] for the
-/// node key the host set on it (`FederationDirectory::node_key_id`), `None`
-/// where it holds none (a directory with no node identity reads at the anchor).
-/// What every gate that reads the genesis in force on a node's own directory
-/// reads for, so a gate and `Engine::is_canonical` answer alike.
+/// The reader of the node a directory belongs to, asked only where it
+/// matters: with no more than one valid bundle held every reader reads the
+/// same, so `None` is answered without reading the node's edges. With several
+/// valid bundles it is [`node_reader`] for the node key the host set on the
+/// directory (`FederationDirectory::node_key_id`).
 ///
 /// # Errors
-/// As [`node_reader`].
+/// As [`node_reader`]; and, with several valid bundles held,
+/// [`RootError::Undecided`] (`node_identity_unknown`) where the directory
+/// names no node, names the capsule's "unavailable" sentinel, or names a key
+/// that is not an identity-ref: no silent read at the anchor (a caller that
+/// wants the anchor asks `..._for(.., None, ..)`).
 pub async fn directory_reader<D>(dir: &D) -> Result<Option<ReaderAcks>, RootError>
 where
     D: FederationDirectory + ?Sized,
 {
+    if crate::ask::root::counted_bundles(dir).await?.len() <= 1 {
+        return Ok(None);
+    }
     match dir.node_key_id() {
-        Some(node) => node_reader(dir, &node).await,
-        None => Ok(None),
+        Some(node)
+            if node != crate::ffi::directory_capsule::NODE_KEY_ID_UNAVAILABLE
+                && ciris_verify_core::edition2::is_identity_ref(&node) =>
+        {
+            node_reader(dir, &node).await
+        }
+        other => Err(RootError::Undecided {
+            what: format!(
+                "node_identity_unknown: several bundles are held and this directory names no \
+                 node identity-ref to read for ({other:?})"
+            ),
+            row: None,
+        }),
     }
 }
 
