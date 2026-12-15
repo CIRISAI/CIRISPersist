@@ -15,6 +15,14 @@ A patch: additions only.
   baked genesis anchor where held, else the one valid bundle with no `prev`)
   instead of refusing as undecided; two first bundles stay undecided.
 
+- **Canonical standing reads for a reader.** New
+  `genesis::is_canonical_by_bundle_for(dir, reader, identity_ref)`,
+  `admission::canonical_servers_among_for(dir, reader, key_ids)` and the
+  backends' `list_canonical_servers_for(reader)`; `Engine::list_canonical_servers`
+  reads the seats in force for the node's reader
+  (`Engine::node_root_reader`). The earlier functions are unchanged in
+  signature and read at the anchor.
+
 ## [62.10.0] - 2026-12-13
 
 **Kernel 0.6.25 (CIRISKernel#121, #114).** `ciris-kernel` re-pinned to

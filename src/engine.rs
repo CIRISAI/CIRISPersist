@@ -8196,11 +8196,15 @@ impl Engine {
     pub async fn list_canonical_servers(
         &self,
     ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
+        // The seats in force for THIS node's reader ([`node_root_reader`](Self::node_root_reader)).
+        let reader = self.node_root_reader().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("list_canonical_servers: {e}"))
+        })?;
         match &self.backend {
             #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => b.list_canonical_servers().await,
+            BackendDispatch::Postgres(b) => b.list_canonical_servers_for(reader.as_ref()).await,
             #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => b.list_canonical_servers().await,
+            BackendDispatch::Sqlite(b) => b.list_canonical_servers_for(reader.as_ref()).await,
         }
     }
 

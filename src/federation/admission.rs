@@ -10384,6 +10384,34 @@ pub async fn canonical_servers_among(
     Ok(out)
 }
 
+/// [`canonical_servers_among`] for a reader: the seats in force for `reader`
+/// (the node's acknowledgements; `None` reads at the anchor) are read once and
+/// each stored record is kept when its key is one.
+///
+/// # Errors
+///
+/// Directory read failures.
+pub async fn canonical_servers_among_for(
+    directory: &dyn super::FederationDirectory,
+    reader: Option<&crate::ask::root::ReaderAcks>,
+    key_ids: Vec<String>,
+) -> Result<Vec<super::KeyRecord>, Error> {
+    let seats = crate::ask::root::in_force(directory, reader, None)
+        .await
+        .map_err(|e| Error::Backend(format!("canonical_servers_among: {e}")))?
+        .seats;
+    let mut out = Vec::new();
+    for id in key_ids {
+        if !seats.iter().any(|s| s.key == id) {
+            continue;
+        }
+        if let Some(record) = directory.lookup_public_key(&id).await? {
+            out.push(record);
+        }
+    }
+    Ok(out)
+}
+
 /// v62.0.0 (#1274; TR-fix1) — does `record` hold the canonical conferral: is
 /// its key a serve seat of the genesis bundle in force
 /// ([`canonical_conferral_coscrub`])?

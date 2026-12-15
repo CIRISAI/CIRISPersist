@@ -2728,6 +2728,15 @@ impl SqliteBackend {
     pub async fn list_canonical_servers(
         &self,
     ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
+        self.list_canonical_servers_for(None).await
+    }
+
+    /// [`list_canonical_servers`](Self::list_canonical_servers) for a reader:
+    /// the seats in force for the node's acknowledgements (`None`: the anchor).
+    pub async fn list_canonical_servers_for(
+        &self,
+        reader: Option<&crate::ask::root::ReaderAcks>,
+    ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
         let ids: Vec<String> = self
             .read(move |conn| -> Result<Vec<String>, rusqlite::Error> {
                 let mut stmt = conn.prepare(
@@ -2742,7 +2751,7 @@ impl SqliteBackend {
             .map_err(|e| {
                 crate::federation::Error::Backend(format!("list_canonical_servers: {e}"))
             })?;
-        crate::federation::admission::canonical_servers_among(self, ids).await
+        crate::federation::admission::canonical_servers_among_for(self, reader, ids).await
     }
 }
 

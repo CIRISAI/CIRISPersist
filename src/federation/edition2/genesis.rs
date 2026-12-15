@@ -1109,11 +1109,28 @@ pub async fn is_canonical_by_bundle<F>(dir: &F, identity_ref: &str) -> Result<bo
 where
     F: FederationDirectory + ?Sized,
 {
+    is_canonical_by_bundle_for(dir, None, identity_ref).await
+}
+
+/// [`is_canonical_by_bundle`] for a reader: `reader` is the node's
+/// acknowledgements ([`crate::ask::accord_root::node_reader`]); `None` reads
+/// at the anchor.
+///
+/// # Errors
+/// Directory read failures.
+pub async fn is_canonical_by_bundle_for<F>(
+    dir: &F,
+    reader: Option<&crate::ask::root::ReaderAcks>,
+    identity_ref: &str,
+) -> Result<bool, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
     reads_bundle_in_force();
     // v62.0.3 — a seat in force is the KERNEL's answer (`k5::root::Root::
-    // in_force` through `ask::root::in_force`, read at the anchor); persist's
+    // in_force` through `ask::root::in_force`, read for `reader`); persist's
     // own tips fold (`GenesisInForce::is_canonical`) is not read here.
-    let r = crate::ask::root::in_force(dir, None, None)
+    let r = crate::ask::root::in_force(dir, reader, None)
         .await
         .map_err(|e| Error::Backend(format!("is_canonical_by_bundle: {e}")))?;
     Ok(r.seats.iter().any(|s| s.key == identity_ref))
