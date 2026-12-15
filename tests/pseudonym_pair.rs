@@ -264,8 +264,11 @@ async fn the_key_plane_gives_the_pseudonym_no_standing(dsn: &str) {
     let w = person(dsn, "user").await;
     let w2 = person(dsn, "user").await;
     let ps = person(dsn, "pseudonym").await;
-    let control = person(dsn, "user").await;
-    for p in [&w, &w2, &ps, &control] {
+    // the devices' own records are not put: a device is recorded by the
+    // person that adds it (a self-record of a `user` key would found a roster)
+    let dev_c = person(dsn, "user").await;
+    let dev_p = person(dsn, "pseudonym").await;
+    for p in [&w, &w2, &ps] {
         store
             .engine
             .put_edition2_statement(&p.record, None)
@@ -273,25 +276,25 @@ async fn the_key_plane_gives_the_pseudonym_no_standing(dsn: &str) {
             .expect("record");
     }
     // seated: a person's roster does not seat the pseudonym; it seats a user key
-    seat_under(&store.engine, &w2, &ps, "pseudonym").await;
-    seat_under(&store.engine, &w, &control, "user").await;
+    seat_under(&store.engine, &w2, &dev_p, "pseudonym").await;
+    seat_under(&store.engine, &w, &dev_c, "user").await;
     let dir = store.engine.federation_directory();
     assert_eq!(
-        bound_identity(dir.as_ref(), &control.pen.iss)
+        bound_identity(dir.as_ref(), &dev_c.pen.iss)
             .await
             .expect("bound"),
         Some(w.pen.iss.clone()),
         "control: a user key is seated"
     );
     assert_eq!(
-        bound_identity(dir.as_ref(), &ps.pen.iss)
+        bound_identity(dir.as_ref(), &dev_p.pen.iss)
             .await
             .expect("bound"),
         None,
         "a pseudonym is not seated"
     );
     // owner: a node bound to the pseudonym has no owner; one bound to a user has
-    for (owner, want) in [(&ps, false), (&control, true)] {
+    for (owner, want) in [(&ps, false), (&w, true)] {
         let node = person(dsn, "node").await;
         store
             .engine
