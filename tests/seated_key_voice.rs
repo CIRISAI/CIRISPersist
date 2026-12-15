@@ -566,11 +566,26 @@ async fn produced_rows_speak_for_the_identity(dsn: &str) {
     );
 }
 
+/// The `iss` a statement was signed under (its protected claims, -- 1).
+fn iss_of_statement(bytes: &[u8]) -> String {
+    use ciris_verify_core::cde::{decode, Value};
+    let Value::Tag(18, inner) = decode(bytes).expect("cose") else {
+        panic!("panicked-detail not a COSE_Sign1");
+    };
+    let parts = inner.as_array().expect("parts");
+    let protected = decode(parts[0].as_bytes().expect("protected")).expect("protected map");
+    protected
+        .get_int(15)
+        .and_then(|c| c.get_int(1))
+        .and_then(Value::as_text)
+        .expect("iss")
+        .to_owned()
+}
+
 /// A further voice on a HELD row: the key signs as its identity only where the
 /// seating is in the held row's past (the occurrence that seats it), and under
 /// its own reference where it is not (V's key record, whose past has no seat).
 async fn held_row_voice_by_seating(dsn: &str) {
-    use ciris_persist::ask::rows::{load_row, Loaded};
     let w = world(dsn).await;
     let sdir = w.store.federation_directory();
     let mut all: Vec<RowId> = w.records.clone();
@@ -582,38 +597,33 @@ async fn held_row_voice_by_seating(dsn: &str) {
     }
     let ddir = w.d.engine.federation_directory();
     let kid = dref(&w.d);
-    let voice_iss = |row: RowId| {
-        let ddir = ddir.clone();
-        let kid = kid.clone();
-        async move {
-            let Loaded::Row(r) = load_row(ddir.as_ref(), &row).await.expect("load") else {
-                panic!("panicked-detail the held row does not load");
-            };
-            r.voices
-                .iter()
-                .filter(|v| v.key == kid)
-                .map(|v| v.iss.clone())
-                .collect::<Vec<_>>()
-        }
+    // The statements a voice adds to `row`, as the `iss` each was signed under.
+    let added = |row: RowId, before: Vec<Vec<u8>>, after: Vec<Vec<u8>>| {
+        let _ = row;
+        after
+            .iter()
+            .filter(|st| !before.contains(st))
+            .map(|st| iss_of_statement(st))
+            .collect::<Vec<_>>()
     };
     // The seating is in the occurrence's own past: signs as V.
+    let before = ddir.edition2_voices(&w.occ).await.expect("voices");
     let seated = w.d.engine.voice_held_row(&w.occ.hex(), None).await;
-    let seated_isses = voice_iss(w.occ).await;
+    let after = ddir.edition2_voices(&w.occ).await.expect("voices");
+    let seated_isses = added(w.occ, before, after);
     assert!(
-        seated.is_ok() && seated_isses.contains(&w.v.pen.iss),
+        seated.is_ok() && seated_isses == vec![w.v.pen.iss.clone()],
         "panicked-detail seated case: {seated:?} {seated_isses:?}"
     );
     // V's key record has no seat in its past: the key's own reference.
     let v_rec = RowId::of_statement(&w.v.record).unwrap();
-    let before = ddir.edition2_voices(&v_rec).await.expect("voices").len();
+    let before = ddir.edition2_voices(&v_rec).await.expect("voices");
     let unseated = w.d.engine.voice_held_row(&v_rec.hex(), None).await;
-    let after = ddir.edition2_voices(&v_rec).await.expect("voices").len();
-    let own = statement_voice_at(ddir.as_ref(), &v_rec, &kid, &kid, false)
-        .await
-        .expect("answer");
+    let after = ddir.edition2_voices(&v_rec).await.expect("voices");
+    let unseated_isses = added(v_rec, before, after);
     assert!(
-        unseated.is_ok() && after == before + 1 && own == Voice::SpeaksFor(kid.clone()),
-        "panicked-detail unseated case: {unseated:?} {before} {after} {own:?}"
+        unseated.is_ok() && unseated_isses == vec![kid.clone()],
+        "panicked-detail unseated case: {unseated:?} {unseated_isses:?}"
     );
 }
 
