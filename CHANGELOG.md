@@ -9,6 +9,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- May-serve of a file's bytes now asks the kernel's `copy::route` for the bytes (`Want::Bytes`), and the blob gates are presented the takedown notices in force against each file row: bytes under a standing takedown notice are not offered or served.
+- The statement of a row asked for by its id is now routed by the kernel's `copy::route` for the asking peer: a peer outside the row's audience gets the kernel's reason (`not_audience`, `withdrawn`, `taken_down`) and a member gets the statement.
 - A room's decided state now reads a seated agent's or node's key end through the kernel's `key_end::revoked_at`: a revocation the kernel does not conclude (one signed by a key with no authority over it) leaves the room decided.
 - A key's state at an instant now asks the kernel's `key_end::revoked_at` at that instant: a self-revocation takes effect at its `revoked_after`, and a signature checked before it finds the key live.
 - A takedown now asks the kernel's `erasure::may_erase` whether the notice reaches the content row's bytes, at execution and again at finalization: a family whose route is `none` or undecided is not erased.

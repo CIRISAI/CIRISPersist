@@ -80,6 +80,13 @@ pub enum DisclosureError {
     /// Sealing or opening a disclosure at rest failed.
     #[error("disclosures: at rest: {0}")]
     AtRest(String),
+    /// The Kernel's copy route does not send the row to the peer: its
+    /// reason's word (`not_audience`, `withdrawn`, `taken_down`, ...).
+    #[error("disclosures: the row is not sent to the peer: {0}")]
+    NotSent(&'static str),
+    /// The Kernel's copy route holds the row until these rows arrive.
+    #[error("disclosures: waiting on {0:?}")]
+    Waiting(Vec<RowId>),
 }
 
 /// Who presents a disclosure set.
@@ -533,7 +540,43 @@ where
     let Some(bare) = dir.edition2_statement(&first.statement_id).await? else {
         return Ok(None);
     };
+    // The Kernel's copy route says whether the row is sent to this peer at
+    // all; the disclosure set is presented only to one it offers the row to.
+    let me = dir.node_key_id().unwrap_or_default();
+    let routed = crate::ask::blobs::route_for_peer(
+        dir,
+        &me,
+        peer,
+        row,
+        crate::present::k5::copy::Want::Row,
+        bare.len() as u64,
+    )
+    .await
+    .map_err(blob_plane_error)?;
+    match routed {
+        Some(crate::present::k5::copy::Route::Offer) => {}
+        Some(crate::present::k5::copy::Route::Discard(why)) => {
+            return Err(DisclosureError::NotSent(why.as_str()))
+        }
+        Some(crate::present::k5::copy::Route::Park(w)) => {
+            return Err(DisclosureError::Waiting(vec![w.0]))
+        }
+        Some(_) => return Err(DisclosureError::NotSent("not_offered")),
+        None => return Ok(None),
+    }
     presented_to(dir, peer, row, bare).await.map(Some)
+}
+
+fn blob_plane_error(e: crate::ask::blobs::BlobPlaneError) -> DisclosureError {
+    use crate::ask::blobs::BlobPlaneError as B;
+    match e {
+        B::Rows(e) => DisclosureError::Rows(e),
+        B::Audience(e) => DisclosureError::Audience(e),
+        B::Store(e) => DisclosureError::Store(e),
+        B::Directory(e) => DisclosureError::Directory(e),
+        B::Waiting { lacks } => DisclosureError::Waiting(lacks),
+        B::RoomUnresolved(g) => DisclosureError::AtRest(format!("room {g:?} does not resolve")),
+    }
 }
 
 /// `bare` (one held statement of `row`) as `peer` is sent it: with the row's

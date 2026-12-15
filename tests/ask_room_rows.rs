@@ -347,19 +347,20 @@ async fn one_way(
         .await
         .expect("statement_for_peer")
         .expect("held");
-    let to_stranger = from
+    let refused = from
         .statement_for_peer(&w.nx.pen.iss, &c.row)
         .await
-        .expect("statement_for_peer")
-        .expect("held");
+        .expect_err("a stranger's node is not sent a room's row");
+    assert!(
+        matches!(
+            refused,
+            ciris_persist::ask::disclosures::DisclosureError::NotSent("not_audience")
+        ),
+        "the Kernel's reason: {refused:?}"
+    );
     assert!(
         to_member.len() > c.signed.len(),
         "the member's node is sent the disclosures"
-    );
-    assert_eq!(
-        to_stranger.len(),
-        c.signed.len(),
-        "a stranger's node is sent the blind row only"
     );
     to.apply_replicated_statement_from(&to_member, &c.row.0, &from_node.pen.iss)
         .await
