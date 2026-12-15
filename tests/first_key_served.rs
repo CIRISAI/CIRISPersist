@@ -203,6 +203,21 @@ async fn a_cosigned_rotation_is_stored_and_read_back(dsn: &str) {
         "panicked-detail a fresh reader's first_key(new) is the old key"
     );
 
+    // Every statement of the rotation, the old key's co-sign included, reads
+    // Proven (`voice_readings`, no admission memo).
+    let readings = reader.engine.voice_readings(&rot_row.0).await.expect("why");
+    assert_eq!(
+        readings.len(),
+        2,
+        "the rotation holds its author and the co-sign"
+    );
+    for (_, r) in &readings {
+        assert!(
+            matches!(r, ciris_persist::ask::admit::VoiceReading::Proven),
+            "panicked-detail a rotation statement reads {r:?}"
+        );
+    }
+
     // A renewal (a record of `new` naming `new`'s own record) is no
     // rotation: the old key's co-sign is refused, and the first key stands.
     let renewal = rotation(&new, &rot_row, 2_000).await;
