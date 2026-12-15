@@ -13,7 +13,10 @@
 //! (`bab36531`) only `csd4_chain.json` moves, in `_meta.pins.claims_sha256`
 //! (the claims table carries the SCITT charter rename). v62.0.0 (PIN-pre3):
 //! at `v1.0-rc22-pre3` (`6c879e32`) every one of these files and the six
-//! traces is byte-identical to `bab36531`. The rc21 history follows.
+//! traces is byte-identical to `bab36531`. v63.0.0: at `bf858fc8` (CC rc24,
+//! CC 5.3.4 names `GET /v1/trust-root/statements`; no CC tag names it yet) only
+//! `csd4_chain.json` moves, in `_meta.pins.claims_sha256`. The rc21 history
+//! follows.
 //!
 //! [`registry`](super::registry) carries the namespace registry and its match
 //! vectors; this module carries the other five CC `manifests/` files persist
@@ -68,7 +71,7 @@ pub const VENDORED_GOVERNANCE_POLICY_VECTORS_FILE_SHA256: &str =
 
 /// SHA-256 of the vendored `csd4_chain.json` FILE bytes.
 pub const VENDORED_CSD4_CHAIN_FILE_SHA256: &str =
-    "5a3ff4a3ccb4ae5beadfe5d4de0f082dd452cc675b549fd74a3ea319ea350be7";
+    "7bb8afb014cec64773afdc3eddb342737eab60b9b7a8d1706e35db715c5ddf39";
 
 /// SHA-256 of the vendored `topology_vocabulary.json` FILE bytes. The chain's
 /// `_meta.pins.vocabulary_sha256` and CIRISServer's catalogue pin
