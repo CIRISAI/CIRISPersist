@@ -9,7 +9,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 62.11.0 and 62.12.0 were not released on their own; their changes are listed here.
 
-**Summary.** The earlier-form code that CIRISVerify 24.0.0 deletes is removed from Persist as a clean break, with no aliases, and a dead-code purge follows it (about 80,000 lines). The Verify pin moves to 24.0.0 and the kernel pin to 0.7.0. The edition-2 trust-root body is served by the host at `GET /v1/trust-root/statements`. `ask::scoring::capacity_rows_all` is new. The 62.11.0 and 62.12.0 changes (file-tree blob cache, Android SQLite defaults, canonical servers, slim edition-2 key rows, family `sub` listing, relay rules) ship here too.
+**Summary.** The earlier-form code that CIRISVerify 24.0.0 deletes is removed from Persist as a clean break, with no aliases, and a dead-code purge follows it (about 80,000 lines). The Verify pin moves to 24.1.0 and the kernel pin to 0.7.0. The edition-2 trust-root body is served by the host at `GET /v1/trust-root/statements`. `ask::scoring::capacity_rows_all` is new. The 62.11.0 and 62.12.0 changes (file-tree blob cache, Android SQLite defaults, canonical servers, slim edition-2 key rows, family `sub` listing, relay rules) ship here too.
 
 The earlier-form code that CIRISVerify 24.0.0 deletes is removed from Persist:
 a clean break, no aliases.
@@ -546,11 +546,12 @@ a clean break, no aliases.
 - **`ciris-kernel` 0.7.0.** The kernel pin moves from tag `kernel-v0.6.28` /
   `"0.6"` to `kernel-v0.7.0` / `"0.7"` (commit 9d6ca5cc). The release adds one
   export, `key_end::first_key`, and changes no trait or reading.
-- **CIRISVerify 24.0.0.** All seven CIRISVerify dependency lines (`ciris-keyring`,
+- **CIRISVerify 24.1.0.** All seven CIRISVerify dependency lines (`ciris-keyring`,
   `ciris-verify-core`, `ciris-host-abi`, `ciris-crypto`, and the three
-  target-specific entries) move from tag `v23.16.0` / `"23"` to tag `v24.0.0` (commit
-  8756b8d) / `"24"`, and `pyproject.toml` requires `ciris-verify>=24.0.0,<25`.
-  `ecdsa` locks at 0.17.1.
+  target-specific entries) move from tag `v23.16.0` / `"23"` to tag `v24.1.0` (commit
+  a9e1ca6) / `"24"`, and `pyproject.toml` requires `ciris-verify>=24.0.0,<25`.
+  24.1.0 adds only the `link` feature of `ciris-crypto` and `ciris-keyring`, which
+  Persist does not enable. `ecdsa` locks at 0.17.1.
 - **The edition-2 trust-root body is served at `GET /v1/trust-root/statements`
   by the host, not by Persist.** The body is
   `{"statements": ["<lowercase hex>", ...]}`, built by
