@@ -549,10 +549,10 @@ async fn gates_read_tree_rows(dsn: &str, other_signer: u8) {
         let receive = || may_receive_blob(dir, &b, &a, &hash, &to_a);
         // No receipt yet: the gate reads the tree row as a file row (never
         // `bytes_in_row` / `no_file_row` / `unsolicited_blob`).
-        assert_eq!(
-            offer(true).await.unwrap().word(),
-            "own_receipt_pending",
-            "{target}"
+        let got = offer(true).await.unwrap().word();
+        assert!(
+            got == "own_receipt_pending",
+            "panicked-detail {target}: offer(true) answered {got}"
         );
         assert_eq!(
             offer(false).await.unwrap().word(),
@@ -725,7 +725,8 @@ async fn file_regression_and_withdrawn(dsn: &str) {
     let (row, _blob, hash, tst) = tree_st(&w, "t-wd", &["bin/w"]).await;
     assert_eq!(
         w.node.file_holders(&me, &row).await.unwrap(),
-        Holders::NotAFile
+        Holders::Nodes(Vec::new()),
+        "v63.1.0: a tree row is read as a file row by the holders read too"
     );
     assert_eq!(
         may_serve(dir.as_ref(), &a.pen.iss, &row, &hash)
