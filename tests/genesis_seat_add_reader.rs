@@ -12,6 +12,7 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::produce::{accept_root, BindingScope, Pen};
 use ciris_persist::federation::edition2::emit::key_record_draft;
 use ciris_persist::federation::edition2::fixture_genesis::{
     bundle_v2, later_v2, TestCeremonyV2, FAMILY_KEY_ID,
@@ -19,7 +20,7 @@ use ciris_persist::federation::edition2::fixture_genesis::{
 use ciris_persist::federation::edition2::genesis::{
     is_canonical_by_bundle, is_canonical_by_bundle_for, put_genesis_bundle,
 };
-use ciris_persist::federation::edition2::produce::composite_public_key;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ed25519_dalek::SigningKey;
@@ -129,8 +130,23 @@ async fn world(dsn: &str) {
     node.put_edition2_statement(&rec, None)
         .await
         .expect("the node's key record");
-    let acc = node.accept_root(FAMILY_KEY_ID).await.expect("accept");
-    assert!(acc.landed, "the acceptance lands");
+    let s1 = signer(0xD1);
+    let (kid, iss) = signer_identity(&s1).await.expect("identity");
+    let pen = Pen { kid, iss };
+    let head = v2.object_id;
+    let draft = accept_root(
+        &pen,
+        FAMILY_KEY_ID,
+        Some(&head),
+        &[],
+        at + 300_000,
+        &BindingScope::SelfScope,
+    )
+    .expect("acceptance draft");
+    let edge = node.sign_draft(&draft).await.expect("sign acceptance");
+    node.put_edition2_statement(&edge, None)
+        .await
+        .expect("the acceptance is held");
     let reader = node.node_root_reader().await.expect("reader");
     assert!(reader.is_some(), "the node now has an acknowledgement");
     for k in [&old_a, &old_b, &new] {
