@@ -106,6 +106,7 @@ struct Ceremony {
     /// The first bundle's seats.
     seats: Vec<Seat3>,
     terms1: BundleTerms,
+    bundle1: Digest32,
     voices1: Vec<Vec<u8>>,
     /// The transports a seat of seeds 13 and 14 states.
     new_transport: Vec<(u8, BindTransport)>,
@@ -204,6 +205,7 @@ fn built() -> Ceremony {
         t0,
         holders,
         seats,
+        bundle1: c::bundle_object_id(&terms1),
         terms1,
         voices1,
         new_transport,
@@ -403,11 +405,19 @@ async fn all_seated(e: &Engine, cer: &Ceremony, new: &[&Seat3]) {
             s.identity
         );
     }
-    // The canonical servers list every seat.
-    let servers = ciris_persist::federation::admission::canonical_servers_by_seats(dir.as_ref())
+    // The seats in force, read as a node anchored at the first bundle reads
+    // them (`canonical_servers_by_seats` supplies no reader and answers
+    // undecided once two bundles are held: reported, not asserted here).
+    let reader = ciris_persist::ask::root::ReaderAcks {
+        anchor: Some(RowId(cer.bundle1)),
+        thumbs: None,
+        acks: Vec::new(),
+        after: None,
+    };
+    let r = ciris_persist::ask::root::in_force(dir.as_ref(), Some(&reader), None)
         .await
-        .unwrap_or_else(|e| panic!("panicked-detail canonical servers: {e:?}"));
-    let mut have: Vec<String> = servers.iter().map(|r| r.key_id.clone()).collect();
+        .unwrap_or_else(|e| panic!("panicked-detail in_force: {e:?}"));
+    let mut have: Vec<String> = r.seats.iter().map(|s| s.key.clone()).collect();
     have.sort();
     let mut want: Vec<String> = cer
         .seats
@@ -416,7 +426,7 @@ async fn all_seated(e: &Engine, cer: &Ceremony, new: &[&Seat3]) {
         .map(|s| s.identity.clone())
         .collect();
     want.sort();
-    assert_eq!(have, want, "canonical servers by seats");
+    assert_eq!(have, want, "the seats in force");
 }
 
 /// Two of three holders sign a version 2 that adds two seats.
@@ -492,7 +502,7 @@ async fn prev_not_the_head(dsn: &str) {
         Ok(a) => a.not_placed.iter().map(|n| (n.token, n.waiting)).collect(),
         Err(err) => vec![(err.kind(), false)],
     };
-    eprintln!("panicked-detail prev_not_the_head: {tokens:?}");
+    panic!("panicked-detail OBSERVED prev_not_the_head: {tokens:?}");
     assert!(
         tokens
             .iter()
@@ -520,7 +530,7 @@ async fn seat_named_but_not_cited(dsn: &str) {
             .collect(),
         Err(err) => vec![(err.kind(), false, None)],
     };
-    eprintln!("panicked-detail seat_named_but_not_cited: {tokens:?}");
+    panic!("panicked-detail OBSERVED seat_named_but_not_cited: {tokens:?}");
     assert!(!tokens.is_empty(), "the bundle is not placed: {a:?}");
     assert_eq!(seated(&e, &n13).await, Seat::NotSeated);
     assert_eq!(seated(&e, &n14).await, Seat::NotSeated);
@@ -543,7 +553,7 @@ async fn seat_record_not_offered(dsn: &str) {
             .collect(),
         Err(err) => vec![(err.kind(), true, None)],
     };
-    eprintln!("panicked-detail seat_record_not_offered: {tokens:?}");
+    panic!("panicked-detail OBSERVED seat_record_not_offered: {tokens:?}");
     assert!(!tokens.is_empty(), "the bundle is not placed: {a:?}");
     assert_eq!(seated(&e, &n14).await, Seat::NotSeated);
 }
@@ -565,7 +575,7 @@ async fn first_form_seats_in_a_later_bundle(dsn: &str) {
             .collect(),
         Err(err) => vec![(err.kind(), false, None)],
     };
-    eprintln!("panicked-detail first_form_seats: {tokens:?}");
+    panic!("panicked-detail OBSERVED first_form_seats: {tokens:?}");
     assert!(!tokens.is_empty(), "unplaced seats are not in force: {a:?}");
     assert_eq!(seated(&e, &n13).await, Seat::NotSeated);
 }
