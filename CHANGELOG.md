@@ -58,6 +58,14 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 - **The wheel no longer declares a `ciris-verify` Python dependency; Verify's
   code is compiled in.** `pyproject.toml` carries `dependencies = []`, and the
   wheel lane no longer installs the Verify Python package.
+- **A file-tree manifest's blob goes through the receipt gates and custody
+  (CIRISEdge#1128).** `may_offer_blob` and `may_receive_blob` read a held
+  tree row as `file_row_of` plans and serves it, a file at its manifest digest
+  whose bytes are never in the row, whatever the manifest's size: a manifest
+  of at most 16 KiB is no longer `bytes_in_row`, and one over it no longer
+  `unsolicited_blob` or `no_file_row`. `own_receipt` drafts the holder's
+  `custody:ack:v1` for a tree row (`produce::tree_custody_ack`). Tree rows are
+  found by their family, not an address index.
 - **Kernel 0.7.1.** `ciris-kernel` is pinned at tag `kernel-v0.7.1` (was
   `kernel-v0.7.0`). Inside `Seats`, an owner-binding concludes only where its
   `author` is the party its owner statement's key speaks for, in the binding's

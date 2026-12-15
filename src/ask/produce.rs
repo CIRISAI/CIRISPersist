@@ -1620,6 +1620,35 @@ pub fn chunk_custody_ack(
     custody_ack_of(pen, &file, r, digest, size)
 }
 
+/// v63.1.0 -- **A CUSTODY RECEIPT FOR A FILE-TREE MANIFEST'S BLOB**:
+/// `custody:ack:v1` as [`custody_ack`], for a `provenance:file_manifest:`
+/// row (planned and served as a file row, `ask::blobs::file_row_of`), its
+/// `evidence_refs` the manifest's digest and its `size` the manifest's size,
+/// both read by the caller from that file reading. The manifest's bytes are a
+/// blob, never inside the row, so a receipt is the same one a file row's blob
+/// gets. The placement is the tree row's (`cohort_scope`).
+///
+/// # Errors
+/// `InvalidArgument` for a statement that is not a file-tree manifest row or
+/// a room privacy that is not the row's; then as [`content_row`].
+pub fn tree_custody_ack(
+    pen: &Pen,
+    r: &Receipt<'_>,
+    digest: &[u8; 32],
+    size: u64,
+) -> Result<Draft, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("custody:ack:v1: {m}"));
+    let tree = TargetRow::read(r.file_statement)?;
+    if tree.family
+        != ciris_verify_core::namespace_match::family_id(
+            crate::ask::file_trees::FILE_MANIFEST_FAMILY,
+        )
+    {
+        return Err(bad("the statement named is not a file-tree manifest row"));
+    }
+    custody_ack_of(pen, &tree, r, digest, size)
+}
+
 /// The receipt's members for `digest` of `size` bytes, at `file`'s placement.
 fn custody_ack_of(
     pen: &Pen,
