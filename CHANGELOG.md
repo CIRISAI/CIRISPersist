@@ -9,6 +9,15 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 **Summary.** The kernel pin moves to 0.7.1. Work for 63.1.0 lands below as it is committed.
 
+### Added
+
+- **A from-disk gate: link material is never record content.** CIRISVerify
+  24.1's `link` feature stays off, and nothing under `src/` names a link
+  module, `link_slot` or an item of either
+  (`store::link_material_gate`). `Cargo.toml` enabling or forwarding `link`
+  on a `ciris-*` dependency is red. The matchers have their own test of each
+  spelling red.
+
 ### Changed
 
 - **A key bound under an identity signs as that identity.** Every row such a

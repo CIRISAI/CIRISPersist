@@ -86,6 +86,9 @@ mod foreign_runtime_1231_invariants;
 /// and shutdown only through `src/host/`.
 #[cfg(test)]
 mod host_seams_gate;
+/// v63.1.0 — from disk: link material is never record content.
+#[cfg(test)]
+mod link_material_gate;
 /// v61 (CIRISPersist#1166) — from disk: every Postgres checkout is the
 /// bounded one.
 #[cfg(test)]
