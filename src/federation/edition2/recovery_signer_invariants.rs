@@ -46,18 +46,11 @@ async fn body(dsn: &str) {
     let dir = e.federation_directory();
     let d = dir.as_ref();
     let v2 = bundle_v2();
-    install_v2(d).await.unwrap();
-    let rk1 = 1 + RECOVERY_SEED_OFFSET;
 
-    // The anchored bundle commits holder 1's recovery key, and the key's
-    // own record (filed under its own identity) is not under that holder.
-    assert!(
-        !refused(d, rk1).await,
-        "a committed key whose record is not under the committing holder"
-    );
-
-    // A foreign first bundle (another family, held beside the anchor's):
-    // its holders' recovery keys are not the line's.
+    // A node whose anchor names a bundle it does not hold, beside a held
+    // first bundle of another family: that family's recovery keys count for
+    // nothing.
+    super::genesis::set_test_reader_anchor(v2.object_id);
     let foreign = ceremony_v2(&CeremonySpec {
         holders: vec![4, 5, 6],
         serve_nodes: vec![13, 14],
@@ -70,6 +63,19 @@ async fn body(dsn: &str) {
     assert!(
         !refused(d, 4 + RECOVERY_SEED_OFFSET).await,
         "a foreign family's recovery key counts for nothing"
+    );
+
+    // The anchored bundle, held beside it: its holder 1's recovery key is
+    // committed, and its record is not held yet.
+    install_v2(d).await.unwrap();
+    let rk1 = 1 + RECOVERY_SEED_OFFSET;
+    assert!(
+        !refused(d, rk1).await,
+        "a committed key whose record is not held"
+    );
+    assert!(
+        !refused(d, 4 + RECOVERY_SEED_OFFSET).await,
+        "still a foreign family's"
     );
 
     // The anchored holder's recovery: its recovery key's record is named by

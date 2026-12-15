@@ -264,3 +264,36 @@ where
     }
     Ok(())
 }
+
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod holder_tests {
+    use super::*;
+    use crate::federation::edition2::fixture_genesis::*;
+
+    /// The key's record counts only under the holder whose commitment it is.
+    #[test]
+    fn a_key_record_under_another_holder_is_not_the_committed_key() {
+        let rk = recovery_key(1);
+        let pubkey = rk.public_key().clone();
+        let kid = thumbprint(&pubkey);
+        let holder = identity_ref_of(1);
+        let other = identity_ref_of(2);
+        let record = recovery_key_record(&holder, &rk, 1_000);
+        let keys = RecoveryKeys {
+            committed: BTreeMap::from([(
+                holder.clone(),
+                BTreeSet::from([recovery_commitment(std::slice::from_ref(&pubkey))]),
+            )]),
+        };
+        let records = [record.statement.as_slice()];
+        assert!(keys.holds(&kid, &holder, records));
+        assert!(
+            !keys.holds(&kid, &other, records),
+            "a holder the line does not commit it for"
+        );
+        assert!(
+            !keys.holds(&kid, &holder, std::iter::empty()),
+            "no record held"
+        );
+    }
+}
