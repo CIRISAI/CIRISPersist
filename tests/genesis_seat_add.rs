@@ -406,7 +406,7 @@ async fn all_seated(e: &Engine, cer: &Ceremony, new: &[&Seat3]) {
     // The canonical servers list every seat.
     let servers = ciris_persist::federation::admission::canonical_servers_by_seats(dir.as_ref())
         .await
-        .expect("canonical servers");
+        .unwrap_or_else(|e| panic!("panicked-detail canonical servers: {e:?}"));
     let mut have: Vec<String> = servers.iter().map(|r| r.key_id.clone()).collect();
     have.sort();
     let mut want: Vec<String> = cer
