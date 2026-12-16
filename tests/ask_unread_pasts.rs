@@ -329,7 +329,7 @@ impl World {
     }
 }
 
-/// A `window:held` row naming `target` and the room's head.
+/// A `window:held` row naming `target`.
 fn held_naming(w: &World, who: &Person, target: &[u8; 32]) -> Draft {
     use ciris_persist::federation::edition2::emit::{draft_row, family_of_dimension, sorted_map};
     use ciris_verify_core::cde::Value;
@@ -342,13 +342,7 @@ fn held_naming(w: &World, who: &Person, target: &[u8; 32]) -> Draft {
         (t("asserted_at"), Value::Uint(T0)),
         (t("cohort_scope"), t("community")),
         (t("community_id"), t(&w.group)),
-        (
-            t("refs"),
-            sorted_map(vec![
-                (t("target"), row_ref(target)),
-                (t("head"), row_ref(&w.head.0)),
-            ]),
-        ),
+        (t("refs"), sorted_map(vec![(t("target"), row_ref(target))])),
     ];
     draft_row(
         &who.pen.kid,
@@ -361,13 +355,6 @@ fn held_naming(w: &World, who: &Person, target: &[u8; 32]) -> Draft {
     .expect("draft")
 }
 
-/// A row naming a row nobody holds is refused at the door.
-async fn refused(w: &World, st: &[u8]) {
-    let out = w.p.a.engine.put_edition2_statement(st, None).await;
-    let e = out.expect_err("the door refuses a row naming a row nobody holds");
-    assert!(format!("{e:?}").contains("malformed:refs"), "{e:?}");
-}
-
 const T0: u64 = 1_700_000_000_000;
 const DAY_MS: u64 = 86_400_000;
 const NOBODY: [u8; 32] = [0xA1; 32];
@@ -376,7 +363,7 @@ async fn unheld_target_body(dsn: &str) {
     let w = world(dsn).await;
     let before = w.both().await;
     let st = sign(&w.x, &held_naming(&w, &w.x, &NOBODY)).await;
-    refused(&w, &st).await;
+    w.put(&st).await;
     assert_eq!(
         w.both().await,
         before,
@@ -577,8 +564,7 @@ async fn trusted_through_body(dsn: &str) {
     let w = world(dsn).await;
     let before = w.both().await;
     let st = sign(&w.x, &held_naming(&w, &w.x, &NOBODY)).await;
-    refused(&w, &st).await;
-    let id = RowId::of_statement(&st).expect("row id");
+    let id = w.put(&st).await;
     assert_eq!(w.both().await, before);
     let rev = sign(
         &w.x,
@@ -648,7 +634,7 @@ async fn record_last_body(dsn: &str) {
     let w = world_with(dsn, false).await;
     let before = w.both().await;
     let st = sign(&w.x, &held_naming(&w, &w.x, &NOBODY)).await;
-    refused(&w, &st).await;
+    w.put(&st).await;
     assert_eq!(
         w.both().await,
         before,
@@ -742,7 +728,7 @@ async fn pending_change_and_unheld_row_body(dsn: &str) {
         .await
         .expect("step 2: a pending change alone reads");
     let st = sign(&w.x, &held_naming(&w, &w.x, &NOBODY)).await;
-    refused(&w, &st).await;
+    w.put(&st).await;
     assert_eq!(
         w.room().await.expect("step 3: the room reads with both"),
         alone,
