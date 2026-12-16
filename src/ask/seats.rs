@@ -1893,7 +1893,7 @@ fn present_pass(
                     .first()
                     .and_then(|t| done.get(t))
                 {
-                    ctx.target_family = Some(t.family.clone());
+                    ctx.target_family = None;
                     if row.author.is_none() {
                         ctx.target_seat = Some(TargetSeat {
                             to: t.seat.to.clone(),
