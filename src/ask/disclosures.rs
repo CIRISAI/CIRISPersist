@@ -838,13 +838,19 @@ where
                     person.insert(k.clone(), p);
                 }
                 Ok(None) => {}
-                Err(e) if node == Some(k) => return Err(DisclosureError::Person(e.to_string())),
-                Err(_) => {}
+                // A key whose person cannot be read leaves the answer open:
+                // nothing is cut until it can be.
+                Err(e) => return Err(DisclosureError::Person(e.to_string())),
             }
-            let types = crate::ask::admit::identity_types_of(dir, k)
-                .await
-                .ok()
-                .flatten();
+            let types = match crate::ask::admit::identity_types_of(dir, k).await {
+                Ok(t) => t,
+                Err(e) => return Err(DisclosureError::Person(e.to_string())),
+            };
+            if types.is_none() && node != Some(k) {
+                return Err(DisclosureError::Person(format!(
+                    "the identity record of {k} is not held"
+                )));
+            }
             not_aff.insert(
                 k.clone(),
                 types.is_some_and(|ts| !ts.iter().any(|x| x == "affiliation")),
