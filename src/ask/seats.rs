@@ -132,6 +132,7 @@ use ciris_verify_core::namespace_match::family_id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+mod stalled_rows;
 mod window_rows;
 
 // ---------------------------------------------------------------------------
@@ -627,8 +628,22 @@ where
     // A window row that can conclude nothing is not part of the reading, and
     // the rows only it names are not waited on. `over` was taken above, so a
     // later landing still changes the key.
-    let gone = window_rows::left_out(dir, &set.rows, law()?, &asked).await?;
+    let unread =
+        !(set.lacks.is_empty() && set.not_presentable.is_empty() && set.objects.is_empty());
+    let windows = set
+        .rows
+        .values()
+        .any(|r| fam(r, P_WINDOW) && !is_moderation_window(&set.rows, r));
+    let reading = if unread || windows {
+        stalled_rows::reading(&set, seed, law()?)?
+    } else {
+        stalled_rows::Reading::default()
+    };
+    let gone = window_rows::left_out(dir, &set.rows, law()?, &asked, &reading.rosters).await?;
     window_rows::leave_out(&mut set, &gone, &asked);
+    // A row whose past is not all held waits the reading only where the
+    // reading stands behind it.
+    let dropped = stalled_rows::leave_out(&mut set, seed, &asked, &reading);
     let founding_stalls = seed.founding.is_some_and(|f| {
         set.lacks.contains(&f) || set.not_presentable.iter().any(|(id, _)| *id == f)
     });
@@ -644,45 +659,11 @@ where
     // eviction, a key end) still waits, and so does an occurrence asked for
     // by id.
     //
-    // A key revocation or an eviction (an END) whose past is not all held is
-    // left out alone only when nothing in the roster read stands behind its
-    // signer: neither the voices' keys nor the claimed author is a key the
-    // read's own establishing rows (the asked keys, the occurrence adds, the
-    // roster, membership, delegation and ownership rows that are not
-    // themselves stalled) name. An insider's end, ended or evicted keys
-    // included, still waits the whole reading. The test reads those rows
-    // only; it runs no seat reading.
     let membership = family_id(P_MEMBERSHIP);
     let occurrence = family_id(P_OCCURRENCE);
-    let ends = [
-        family_id(P_KEY_REVOCATION),
-        family_id(P_OCCURRENCE_REVOCATION),
-    ];
-    let (stalled_rows, insiders) = {
+    let stalled_rows = {
         let mut probe = set.clone();
-        let st = prune_stalled(&mut probe, false);
-        let mut insiders: BTreeSet<Key> = seed.keys.iter().cloned().collect();
-        if st.iter().any(|s| ends.contains(&s.row.family)) {
-            let establishing = [
-                occurrence.clone(),
-                membership.clone(),
-                family_id(P_ROSTER),
-                family_id(P_DELEGATES),
-                family_id(P_OWNERSHIP),
-            ];
-            for r in probe.rows.values() {
-                if establishing.contains(&r.family) {
-                    keys_of_row(r, &mut insiders);
-                }
-            }
-        }
-        (st, insiders)
-    };
-    let outsider_end = |s: &Stalled| {
-        ends.contains(&s.row.family)
-            && !asked.contains(&s.row.id)
-            && !s.row.voices.iter().any(|v| insiders.contains(&v.key))
-            && !s.row.author.as_ref().is_some_and(|a| insiders.contains(a))
+        prune_stalled(&mut probe, false)
     };
     // An occurrence in the OWN voice of an identity THIS READING IS ABOUT (a
     // proven statement whose issuer is the identity the row names: the loader
@@ -707,7 +688,6 @@ where
     let may_leave_out = |s: &Stalled| {
         (s.row.family == occurrence && !asked.contains(&s.row.id) && !own_voiced(s))
             || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
-            || outsider_end(s)
     };
     let leave_out_stalled = !stalled_rows.is_empty() && stalled_rows.iter().all(may_leave_out);
     let mut stalled = if leave_out_stalled {
@@ -753,6 +733,7 @@ where
             what: WHAT_OBJECT_NAMED,
         });
     }
+    stalled.extend(dropped);
     Ok((GatheredSet { set, over }, stalled))
 }
 

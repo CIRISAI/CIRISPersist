@@ -7,7 +7,8 @@
 //!
 //! A window row is left out when:
 //!
-//! 1. its target is a row that opens no window: the policy row the kernel's
+//! 1. its target is a row that opens no window, or a window over a roster the
+//!    reading does not read: the policy row the kernel's
 //!    acts table binds the target's act to carries none
 //!    (`seat::act_of`, `window::bound_family`, `window::spec_from_policy`);
 //! 2. its signer's key is not seated, in the opener's concluder scope, at the
@@ -145,6 +146,7 @@ fn read_opener(
     law: &'static SeatLaw,
     rows: &[PolicyRow],
     table: &PolicyTable,
+    rosters: &BTreeSet<Obj<RowId, Key>>,
 ) -> Opener {
     let Some(held) = raw.get(target) else {
         return Opener::Unread;
@@ -170,6 +172,10 @@ fn read_opener(
     ) else {
         return Opener::Unread;
     };
+    // A window over a roster the reading does not read says nothing in it.
+    if !rosters.contains(&obj) {
+        return Opener::Nothing;
+    }
     let scope = match &obj {
         Obj::Row(g) => by.get(g).and_then(|g| g.seat.scope.clone()),
         Obj::Key(_) => None,
@@ -213,6 +219,7 @@ pub(super) async fn left_out<D>(
     raw: &BTreeMap<RowId, PRow>,
     law: &'static SeatLaw,
     asked: &BTreeSet<RowId>,
+    rosters: &BTreeSet<Obj<RowId, Key>>,
 ) -> Result<BTreeSet<RowId>, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -239,7 +246,7 @@ where
     for t in wins.values().filter_map(|w| w.target) {
         openers
             .entry(t)
-            .or_insert_with(|| read_opener(&t, raw, &by, law, &rows, &table));
+            .or_insert_with(|| read_opener(&t, raw, &by, law, &rows, &table, rosters));
     }
     // Rule 6 reads rows the gathered set may not hold: the rows the evicted
     // key signed, and the rows over each landing.
