@@ -764,57 +764,124 @@ async fn a_repeat_with_no_removal_hides_nothing(dsn: &str) {
 }
 
 async fn diag_eviction(dsn: &str) {
-    for variant in 0..2 {
-        let w = room(dsn, 2).await;
-        let store = &w.a.engine;
-        put_all(store, &w.base, "d1").await;
-        put_all(store, &w.second_device, "d2").await;
-        let keys_of_b = |store: &Engine| {
-            let dir = store.federation_directory();
-            let gid = group_id32(&w.group).unwrap();
-            let who = w.b.pen.iss.clone();
-            async move {
-                let cr = concluded_room(dir.as_ref(), &gid).await.expect("read");
-                cr.keys_of().get(&who).map(|k| k.len())
-            }
-        };
-        let before = keys_of_b(store).await;
-        let mut cites: Vec<[u8; 32]> = vec![w.head_b.0];
-        cites.extend(w.b_entries.iter().map(|r| r.0));
-        let ev = evict_device(
-            &w.b.pen,
-            &Eviction {
-                placement: GrantPlacement::Group(GroupKind::Community, &w.group),
-                identity_key_id: &w.b.pen.iss,
-                occurrence_key_id: &w.b2.pen.iss,
-                author: None,
-                for_key_id: None,
-                revoked_at_ms: 3_000,
-                effective_at_ms: 3_000,
-                head: &w.b_entries.last().unwrap().0,
-                further_heads: &[],
-                cites: &cites,
-                trusted_through: &[],
-                asserted_at_ms: 3_000,
-            },
-        )
-        .expect("eviction draft");
-        let st = sign(&w.b, &ev).await;
-        put(store, &st, "d3").await;
-        let one = keys_of_b(store).await;
-        let more = sign(&w.b3, &further_voice(&st, &w.b3.pen).expect("voice")).await;
-        put(store, &more, "d4").await;
-        let two = keys_of_b(store).await;
-        let three = if variant == 1 {
-            let m2 = sign(&w.b2, &further_voice(&st, &w.b2.pen).expect("voice")).await;
-            let r = store.put_edition2_statement(&m2, None).await;
-            format!("{:?} then {:?}", r.map(|_| ()), keys_of_b(store).await)
-        } else {
-            String::new()
-        };
-        println!(
-            "test diag variant {variant}: B's keys before {before:?}, after B alone {one:?}, after B and B3 {two:?}; {three} ok"
-        );
+    let w = room(dsn, 2).await;
+    let store = &w.a.engine;
+    put_all(store, &w.base, "d1").await;
+    put_all(store, &w.second_device, "d2").await;
+    let label = |k: &str| -> String {
+        [("B", &w.b), ("B2", &w.b2), ("B3", &w.b3)]
+            .iter()
+            .find(|(_, p)| p.pen.iss == k)
+            .map_or("?".to_owned(), |(n, _)| (*n).to_owned())
+    };
+    let snap = |store: &Engine| {
+        let dir = store.federation_directory();
+        let gid = group_id32(&w.group).unwrap();
+        let who = w.b.pen.iss.clone();
+        let w = &w;
+        async move {
+            let cr = concluded_room(dir.as_ref(), &gid).await.expect("read");
+            let keys: Vec<String> = cr
+                .keys_of()
+                .get(&who)
+                .map(|k| k.iter().map(|x| x.to_string()).collect())
+                .unwrap_or_default();
+            let heads = roster_heads(dir.as_ref(), &gid).await.expect("heads");
+            let named = counted_cites(dir.as_ref(), &gid, &heads.heads)
+                .await
+                .expect("cites")
+                .cites;
+            let pos: Vec<String> = named
+                .iter()
+                .map(|x| {
+                    w.b_entries
+                        .iter()
+                        .position(|e| e == x)
+                        .map_or("other".to_owned(), |i| format!("entry{i}"))
+                })
+                .collect();
+            (keys, pos)
+        }
+    };
+    let (k0, c0) = snap(store).await;
+    let mut cites: Vec<[u8; 32]> = vec![w.head_b.0];
+    cites.extend(w.b_entries.iter().map(|r| r.0));
+    let ev = evict_device(
+        &w.b.pen,
+        &Eviction {
+            placement: GrantPlacement::Group(GroupKind::Community, &w.group),
+            identity_key_id: &w.b.pen.iss,
+            occurrence_key_id: &w.b2.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 3_000,
+            effective_at_ms: 3_000,
+            head: &w.b_entries.last().unwrap().0,
+            further_heads: &[],
+            cites: &cites,
+            trusted_through: &[],
+            asserted_at_ms: 3_000,
+        },
+    )
+    .expect("eviction draft");
+    let st = sign(&w.b, &ev).await;
+    let ev_id = put(store, &st, "d3").await;
+    let more = sign(&w.b3, &further_voice(&st, &w.b3.pen).expect("voice")).await;
+    put(store, &more, "d4").await;
+    let (k1, c1) = snap(store).await;
+    let (back, back_row) = add_key(&w.b, &w.b2, &w.group, &ev_id, &w.b_entries[0], 4_000).await;
+    let mut door = Vec::new();
+    for st in &back {
+        door.push(format!(
+            "{:?}",
+            store.put_edition2_statement(st, None).await.map(|_| ())
+        ));
+    }
+    let (k2, c2) = snap(store).await;
+    let l = |ks: &[String]| ks.iter().map(|k| label(k)).collect::<Vec<_>>();
+    println!(
+        "test diag: keys of B {:?} named {c0:?}; after the eviction {:?} named {c1:?}; re-add door {door:?} row {back_row:?}; after it {:?} named {c2:?} ok",
+        l(&k0),
+        l(&k1),
+        l(&k2)
+    );
+}
+
+/// An eviction in the room by a live key whose past is not held: the read
+/// waits for it and names it.
+async fn waits_for_an_insiders_unheld_row(dsn: &str) {
+    let w = room(dsn, 1).await;
+    let store = &w.a.engine;
+    put_all(store, &w.base, "step 1: the room").await;
+    put_all(store, &w.second_device, "step 2: B's second key").await;
+    let unheld = [0x77u8; 32];
+    let ev = evict_device(
+        &w.b2.pen,
+        &Eviction {
+            placement: GrantPlacement::Group(GroupKind::Community, &w.group),
+            identity_key_id: &w.b.pen.iss,
+            occurrence_key_id: &w.b3.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 3_000,
+            effective_at_ms: 3_000,
+            head: &unheld,
+            further_heads: &[],
+            cites: &[unheld],
+            trusted_through: &[],
+            asserted_at_ms: 3_000,
+        },
+    )
+    .expect("eviction draft");
+    let st = sign(&w.b2, &ev).await;
+    put(store, &st, "step 3: B2's row over a past nobody holds").await;
+    let dir = store.federation_directory();
+    let gid = group_id32(&w.group).unwrap();
+    match roster_heads(dir.as_ref(), &gid).await {
+        Err(AskError::Waiting { lacks, .. }) => {
+            assert_eq!(lacks, vec![RowId(unheld)], "the read names what it lacks");
+        }
+        other => panic!("a live key's row with an unheld past is waited for: {other:?}"),
     }
 }
 
@@ -891,3 +958,7 @@ both!(
     a_repeat_with_no_removal_hides_nothing
 );
 both!(diag_the_eviction_shapes, diag_eviction);
+both!(
+    a_live_keys_row_with_an_unheld_past_is_waited_for_and_named,
+    waits_for_an_insiders_unheld_row
+);
