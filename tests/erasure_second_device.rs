@@ -155,7 +155,15 @@ async fn another_device_of_the_author_keeps_its_copy() {
     let dsn_x = format!("sqlite:///{}", home.path().join("other.db").display());
     let signers = tempfile::tempdir().expect("signers");
     let sdsn = format!("sqlite:///{}", signers.path().join("s.db").display());
-    body(&dsn_d, &dsn_x, &sdsn, Scan::Disk(home.path().to_path_buf())).await;
+    let dsn_n = format!("sqlite:///{}", home.path().join("owned.db").display());
+    body(
+        &dsn_d,
+        &dsn_x,
+        &dsn_n,
+        &sdsn,
+        Scan::Disk(home.path().to_path_buf()),
+    )
+    .await;
 }
 
 /// The same rule on PostgreSQL, read from the tables.
@@ -173,7 +181,7 @@ async fn another_device_of_the_author_keeps_its_copy_on_postgres() {
     let cut = base.rfind('/').expect("dsn has a database");
     let mut names = Vec::new();
     let mut dsns = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..4 {
         let name = format!("ciris_secdev_{}", uuid::Uuid::new_v4().simple());
         admin
             .batch_execute(&format!(r#"CREATE DATABASE "{name}""#))
@@ -191,7 +199,8 @@ async fn another_device_of_the_author_keeps_its_copy_on_postgres() {
                         &d[0],
                         &d[1],
                         &d[2],
-                        Scan::Tables(d[0].clone(), d[1].clone()),
+                        &d[3],
+                        Scan::Tables(d[0].clone(), d[1].clone(), d[2].clone()),
                     )
                     .await
                 })
@@ -212,22 +221,27 @@ enum Scan {
     /// Every file under a directory (SQLite).
     Disk(std::path::PathBuf),
     /// Every `bytea`, `text` and `jsonb` column of the author's other
-    /// device and of the stranger's node (PostgreSQL).
-    Tables(String, String),
+    /// device, the stranger's node and the node the author owns
+    /// (PostgreSQL).
+    Tables(String, String, String),
 }
 
 impl Scan {
     /// Rows holding the marker: (on the author's other device, on the
-    /// stranger's node).
-    async fn count(&self, mark: &[u8]) -> (usize, usize) {
+    /// stranger's node, on the node the author owns).
+    async fn count(&self, mark: &[u8]) -> (usize, usize, usize) {
         match self {
             Scan::Disk(root) => {
                 let hits = found_on_disk(root, &[mark.to_vec()]);
                 let on = |n: &str| hits.iter().filter(|(f, _)| f.contains(n)).count();
-                (on("device.db"), on("other.db"))
+                (on("device.db"), on("other.db"), on("owned.db"))
             }
             #[cfg(feature = "postgres")]
-            Scan::Tables(d, x) => (table_hits(d, mark).await, table_hits(x, mark).await),
+            Scan::Tables(d, x, n) => (
+                table_hits(d, mark).await,
+                table_hits(x, mark).await,
+                table_hits(n, mark).await,
+            ),
             #[cfg(not(feature = "postgres"))]
             Scan::Tables(..) => unreachable!("tables are scanned only with postgres"),
         }
@@ -281,12 +295,53 @@ async fn table_hits(dsn: &str, mark: &[u8]) -> usize {
     total
 }
 
-async fn body(dsn_d: &str, dsn_x: &str, sdsn: &str, scan: Scan) {
-    let (dsn_d, dsn_x, sdsn) = (dsn_d.to_string(), dsn_x.to_string(), sdsn.to_string());
+async fn body(dsn_d: &str, dsn_x: &str, dsn_n: &str, sdsn: &str, scan: Scan) {
+    let (dsn_d, dsn_x, dsn_n, sdsn) = (
+        dsn_d.to_string(),
+        dsn_x.to_string(),
+        dsn_n.to_string(),
+        sdsn.to_string(),
+    );
     let a = person(0xD1, &sdsn).await;
     let d = person(0xD2, &dsn_d).await;
     let x = person(0xD3, &dsn_x).await;
+    let n = person(0xD4, &dsn_n).await;
+    // The device proves the author's signature: it holds the author's own
+    // record before its own record and the occurrence.
+    d.engine
+        .put_edition2_statement(&a.record, None)
+        .await
+        .expect("the author's record on the device");
     add_device(&d.engine, &a, &d, 600, true).await;
+    // A node the author owns: an owner binding at self, signed by both.
+    n.engine
+        .put_edition2_statement(&a.record, None)
+        .await
+        .expect("the author's record on the owned node");
+    let bd = ciris_persist::ask::produce::owner_binding(
+        &a.pen,
+        &n.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::SelfScope,
+        500,
+    )
+    .expect("owner binding");
+    let by_a = a.engine.sign_draft(&bd).await.expect("author signs");
+    let by_n = n
+        .engine
+        .sign_draft(&further_voice(&by_a, &n.pen).expect("voice"))
+        .await
+        .expect("node signs");
+    for (st, step) in [
+        (&n.record, "node record"),
+        (&by_a, "binding by the author"),
+        (&by_n, "binding by the node"),
+    ] {
+        n.engine
+            .put_edition2_statement(st, None)
+            .await
+            .unwrap_or_else(|e| panic!("owned node: {step}: {e:?}"));
+    }
     x.engine
         .put_edition2_statement(&a.record, None)
         .await
@@ -344,7 +399,7 @@ async fn body(dsn_d: &str, dsn_x: &str, sdsn: &str, scan: Scan) {
     )
     .expect("withdraw draft");
     let w = a.engine.sign_draft(&w).await.expect("signs");
-    for node in [&d.engine, &x.engine] {
+    for node in [&d.engine, &x.engine, &n.engine] {
         node.put_edition2_statement(&fa, None)
             .await
             .expect("founding");
@@ -354,15 +409,29 @@ async fn body(dsn_d: &str, dsn_x: &str, sdsn: &str, scan: Scan) {
     }
     let before = scan.count(&mark).await;
     assert!(
-        before.0 > 0 && before.1 > 0,
-        "the scan finds the text on both nodes before the withdrawal: {before:?}"
+        before.0 > 0 && before.1 > 0 && before.2 > 0,
+        "the scan finds the text on every node before the withdrawal: {before:?}"
     );
-    for node in [&d.engine, &x.engine] {
+    for node in [&d.engine, &x.engine, &n.engine] {
         node.put_edition2_statement(&w, None)
             .await
             .expect("withdrawal");
     }
-    let (on_device, on_stranger) = scan.count(&mark).await;
+    let (on_device, on_stranger, on_owned) = scan.count(&mark).await;
+    // Printed, not asserted: the rule for a node the author owns is the
+    // Kernel's and the Constitution's to state.
+    {
+        let key = n.pen.iss.clone();
+        let who = ciris_persist::ask::seats::person_of_key(
+            n.engine.federation_directory().as_ref(),
+            &key,
+        )
+        .await;
+        println!(
+            "OWNED NODE: text on the owned node after the author's withdrawal: {on_owned} \
+             (0 = gone, >0 = kept); person_of_key(node) = {who:?}"
+        );
+    }
     assert!(
         on_device > 0,
         "the author's other device keeps its copy: {on_device}"

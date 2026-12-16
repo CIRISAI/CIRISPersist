@@ -75,6 +75,10 @@ enum Signer {
     FirstDevice,
     /// A second device of the holder; the row is about the holder.
     SecondDevice,
+    /// A key that is neither a person of the room nor a seat in it: nobody
+    /// with standing signed the notice, so nothing is deleted, with a
+    /// stalled membership row in the room or without one.
+    Unknown,
 }
 
 async fn body(node_dsn: &str, which: Signer) {
@@ -85,6 +89,7 @@ async fn body(node_dsn: &str, which: Signer) {
     let c = person(0xF3, mem).await; // the author
     let dev = person(0xF4, mem).await; // the holder's second device
     let node = person(0xF5, node_dsn).await;
+    let z = person(0xF6, mem).await; // a key nobody holds a record of
     for r in [&p.record, &b.record, &c.record] {
         put(&node.engine, r, "the records").await;
     }
@@ -133,6 +138,7 @@ async fn body(node_dsn: &str, which: Signer) {
     let signer_is = match which {
         Signer::FirstDevice => &p,
         Signer::SecondDevice => &dev,
+        Signer::Unknown => &z,
     };
     // The file and its bytes.
     let facts = ContentFacts {
@@ -194,11 +200,55 @@ async fn body(node_dsn: &str, which: Signer) {
     .expect("notice draft");
     let n_st = signer_is.engine.sign_draft(&nd).await.expect("signs");
     let n = RowId::of_statement(&n_st).unwrap();
-    put(&node.engine, &n_st, "the notice").await;
-    node.engine
-        .takedown_tombstone(&n)
-        .await
-        .unwrap_or_else(|e| panic!("{which:?}: the notice is executed: {e:?}"));
+    if matches!(which, Signer::Unknown) {
+        // The door may refuse a notice by a key it knows nothing of; then
+        // there is no row to delete on, and that is the rule.
+        if let Err(e) = node.engine.put_edition2_statement(&n_st, None).await {
+            eprintln!("UNKNOWN KEY: the door refuses the notice: {e:?}");
+            return;
+        }
+        // The node holds an execution of it (as a replicated one) and the
+        // bytes, and a stalled row in the room.
+        use ciris_persist::federation::steward_purge::{
+            origin, selection_digest, PurgeExecution, PurgePlane, PurgeTombstone,
+        };
+        let notice_id = hex::encode(n.0);
+        let rec = format!("blob:{}", hex::encode(sha));
+        let at = ciris_persist::host::clock::now();
+        node.engine
+            .federation_directory()
+            .purge_put_execution(
+                &PurgeExecution {
+                    notice_id: notice_id.clone(),
+                    selection_digest: selection_digest(&[rec.as_str()]),
+                    claimant_key_id: z.pen.iss.clone(),
+                    legal_basis: "community_standards".to_owned(),
+                    record_count: 1,
+                    notice_jcs: String::new(),
+                    cosignatures_json: "[]".to_owned(),
+                    executed_by: z.pen.iss.clone(),
+                    origin: origin::REPLICATED.to_owned(),
+                    executed_at: at,
+                    admitted_at: at,
+                    finalized_at: None,
+                },
+                &[PurgeTombstone {
+                    notice_id,
+                    ordinal: 0,
+                    plane: PurgePlane::Blob,
+                    record_ref: hex::encode(sha),
+                    derived_from: None,
+                }],
+            )
+            .await
+            .expect("the execution is recorded");
+    } else {
+        put(&node.engine, &n_st, "the notice").await;
+        node.engine
+            .takedown_tombstone(&n)
+            .await
+            .unwrap_or_else(|e| panic!("{which:?}: the notice is executed: {e:?}"));
+    }
 
     // A removal of `b` counted over the founding; a second removal, about the
     // signer's person (or key), counted over the first. Held first, the
@@ -247,6 +297,24 @@ async fn body(node_dsn: &str, which: Signer) {
         put(&node.engine, s, "the stalled membership row").await;
     }
     set_days(31);
+    if matches!(which, Signer::Unknown) {
+        // PRINTED with the result: whatever the answer, nothing is deleted.
+        let r = node.engine.purge_finalize(&hex::encode(n.0)).await;
+        println!("UNKNOWN KEY: purge_finalize answers {r:?}");
+        if let Ok(f) = &r {
+            assert_eq!(
+                (f.blobs_evicted, f.rows_dropped),
+                (0, 0),
+                "a notice nobody with standing signed deletes nothing: {f:?}"
+            );
+        }
+        assert!(
+            holds(&node.engine, &sha).await,
+            "a notice nobody with standing signed leaves the bytes"
+        );
+        set_days(0);
+        return;
+    }
     let e = node
         .engine
         .purge_finalize(&hex::encode(n.0))
@@ -294,11 +362,17 @@ async fn a_stalled_row_about_the_signers_person_holds_the_delete_on_sqlite() {
     body("sqlite::memory:", Signer::SecondDevice).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_by_a_key_with_no_standing_deletes_nothing_on_sqlite() {
+    let _g = SERIAL.lock().await;
+    body("sqlite::memory:", Signer::Unknown).await;
+}
+
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stalled_row_holds_the_delete_on_postgres() {
     let _g = SERIAL.lock().await;
-    for which in [Signer::FirstDevice, Signer::SecondDevice] {
+    for which in [Signer::FirstDevice, Signer::SecondDevice, Signer::Unknown] {
         let Some((admin, names, d)) = pg_dbs(1).await else {
             eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
             return;
