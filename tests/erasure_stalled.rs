@@ -9,8 +9,9 @@
 mod erase_scene;
 
 use ciris_persist::ask::produce::{
-    counted_removal, file_row, found_room, further_voice, takedown_notice, Change, ContentFacts,
-    FileAddress, FileBody, Founder, Founding, GroupKind, RoomVoice, TakedownNotice,
+    counted_removal, file_row, found_room, further_voice, key_record, occurrence, takedown_notice,
+    BindingScope, Change, ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind,
+    KeyRecord, Occurrence, OccurrenceKind, RoomKeyFacts, RoomVoice, TakedownNotice,
 };
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::Error;
@@ -75,6 +76,9 @@ enum Signer {
     FirstDevice,
     /// A second device of the holder; the row is about the holder.
     SecondDevice,
+    /// A further ROOM key of the holder, seated in the room as the holder's
+    /// voice; the row is about the holder.
+    RoomKey,
     /// A key that is neither a person of the room nor a seat in it: nobody
     /// with standing signed the notice, so nothing is deleted, with a
     /// stalled membership row in the room or without one.
@@ -90,6 +94,7 @@ async fn body(node_dsn: &str, which: Signer) {
     let dev = person(0xF4, mem).await; // the holder's second device
     let node = person(0xF5, node_dsn).await;
     let z = person(0xF6, mem).await; // a key nobody holds a record of
+    let rk = person(0xF7, mem).await; // the holder's further room key
     for r in [&p.record, &b.record, &c.record] {
         put(&node.engine, r, "the records").await;
     }
@@ -135,7 +140,72 @@ async fn body(node_dsn: &str, which: Signer) {
     if matches!(which, Signer::SecondDevice) {
         add_device_at(&node.engine, &p, &dev, 600, true, None).await;
     }
+    if matches!(which, Signer::RoomKey) {
+        // rk is a further room key of the voice p: its record names the room and
+        // the voice, and p's list seats it (the voice's add, and the key's own).
+        let commitment = ciris_verify_core::edition2::room::seat_commitment(
+            &founded.group,
+            &rk.pen.kid,
+            &p.pen.iss,
+            &[7; 32],
+        )
+        .expect("commitment");
+        let xw = vec![0x43u8; 1216];
+        let rec = key_record(&KeyRecord {
+            key: &rk.key,
+            identity_types: &["user"],
+            asserted_at_ms: 700,
+            valid_until_ms: None,
+            evidence: None,
+            room: Some(RoomKeyFacts {
+                room: &founded.group,
+                kind: GroupKind::Community,
+                kem_xwing_pubkey: &xw,
+                seat_commitment: &commitment,
+                voice: Some(&p.pen.iss),
+            }),
+            issuer: None,
+        })
+        .expect("room key record");
+        let rec = rk.engine.sign_draft(&rec).await.expect("rk signs");
+        let rec_row = RowId::of_statement(&rec).unwrap();
+        let p_head = RowId::of_statement(&p.record).unwrap();
+        let occ = occurrence(
+            &p.pen,
+            &Occurrence {
+                kind: OccurrenceKind::DeviceUnderPerson {
+                    bound_key_types: &["user"],
+                },
+                identity_key_id: &p.pen.iss,
+                occurrence_key_id: &rk.pen.iss,
+                device_class: "phone",
+                asserted_at_ms: 800,
+                valid_until_ms: None,
+                hardware_attestation: None,
+                encryption_pubkeys: None,
+                transport: None,
+                dial_hints: &[],
+                head: &p_head.0,
+                further_heads: &[],
+                cites: &[rec_row.0],
+                room_binding_xwing_pubkey: None,
+                for_key_id: None,
+                at: BindingScope::Community(&founded.group),
+            },
+        )
+        .expect("occurrence draft");
+        let by_voice = p.engine.sign_draft(&occ).await.expect("the voice signs");
+        let by_key = rk
+            .engine
+            .sign_draft(&further_voice(&by_voice, &rk.pen).expect("voice"))
+            .await
+            .expect("the key signs");
+        for st in [&rec, &by_voice, &by_key] {
+            put(&node.engine, st, "the room key's seating").await;
+        }
+    }
     let signer_is = match which {
+        Signer::RoomKey => &rk,
         Signer::FirstDevice => &p,
         Signer::SecondDevice => &dev,
         Signer::Unknown => &z,
@@ -200,7 +270,7 @@ async fn body(node_dsn: &str, which: Signer) {
     .expect("notice draft");
     let n_st = signer_is.engine.sign_draft(&nd).await.expect("signs");
     let n = RowId::of_statement(&n_st).unwrap();
-    if matches!(which, Signer::Unknown) {
+    if matches!(which, Signer::Unknown | Signer::RoomKey) {
         // The door may refuse a notice by a key it knows nothing of; then
         // there is no row to delete on, and that is the rule.
         if let Err(e) = node.engine.put_edition2_statement(&n_st, None).await {
@@ -221,12 +291,12 @@ async fn body(node_dsn: &str, which: Signer) {
                 &PurgeExecution {
                     notice_id: notice_id.clone(),
                     selection_digest: selection_digest(&[rec.as_str()]),
-                    claimant_key_id: z.pen.iss.clone(),
+                    claimant_key_id: signer_is.pen.iss.clone(),
                     legal_basis: "community_standards".to_owned(),
                     record_count: 1,
                     notice_jcs: String::new(),
                     cosignatures_json: "[]".to_owned(),
-                    executed_by: z.pen.iss.clone(),
+                    executed_by: signer_is.pen.iss.clone(),
                     origin: origin::REPLICATED.to_owned(),
                     executed_at: at,
                     admitted_at: at,
@@ -384,6 +454,12 @@ async fn a_notice_by_a_key_with_no_standing_deletes_nothing_on_sqlite() {
     body("sqlite::memory:", Signer::Unknown).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_row_about_the_voice_of_the_signers_room_key_holds_the_delete_on_sqlite() {
+    let _g = SERIAL.lock().await;
+    body("sqlite::memory:", Signer::RoomKey).await;
+}
+
 #[cfg(feature = "postgres")]
 async fn on_postgres(which: Signer) {
     let _g = SERIAL.lock().await;
@@ -419,4 +495,10 @@ async fn a_second_devices_notice_is_refused_today_on_postgres() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_notice_by_a_key_with_no_standing_deletes_nothing_on_postgres() {
     on_postgres(Signer::Unknown).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_row_about_the_voice_of_the_signers_room_key_holds_the_delete_on_postgres() {
+    on_postgres(Signer::RoomKey).await;
 }
