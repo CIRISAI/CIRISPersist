@@ -1164,6 +1164,201 @@ async fn left_out_is_reported(dsn: &str) {
     );
 }
 
+/// The rows of a key's return, for the kernel: printed, not asserted.
+async fn b2_return_table(dsn: &str) {
+    use ciris_persist::ask::rows::{load_row, Loaded};
+    use ciris_persist::ask::seats::row_reading;
+    use ciris_persist::federation::edition2::emit::{key_record_statement_draft, sorted_map};
+    use std::collections::BTreeMap;
+    for variant in [
+        "B2 with a FRESH record",
+        "B2 with the OLD record",
+        "B2 with a fresh record that NAMES the old one",
+        "B4, a new key",
+    ] {
+        let w = room(dsn, 2).await;
+        let store = &w.a.engine;
+        put_all(store, &w.base, "t1").await;
+        put_all(store, &w.second_device, "t2").await;
+        let mut names: BTreeMap<RowId, String> = BTreeMap::new();
+        names.insert(w.head_b, "B-rec".into());
+        for (i, n) in ["B2-rec", "B2-add", "B3-rec", "B3-add"].iter().enumerate() {
+            names.insert(w.b_entries[i], (*n).into());
+        }
+        let ev = evict_b2(&w, store, 3_000).await;
+        names.insert(ev, "rem".into());
+        let b4 = person(dsn).await;
+        let (who, rec_row, rec_st) = match variant {
+            "B2 with the OLD record" => (&w.b2, w.b_entries[0], None),
+            "B4, a new key" => {
+                let (st, row) =
+                    room_key(&b4, &w.group, &w.pb_iss, 20, 3_900, Some(&w.b.pen.iss)).await;
+                (&b4, row, Some(st))
+            }
+            "B2 with a fresh record that NAMES the old one" => {
+                let (st, _) =
+                    room_key(&w.b2, &w.group, &w.pb_iss, 20, 3_900, Some(&w.b.pen.iss)).await;
+                let ciris_verify_core::cde::Value::Tag(18, inner) =
+                    ciris_verify_core::cde::decode(&st).expect("statement")
+                else {
+                    panic!("not a statement");
+                };
+                let bytes = inner.as_array().expect("parts")[2]
+                    .as_bytes()
+                    .expect("payload bytes")
+                    .to_vec();
+                let payload = ciris_verify_core::cde::decode(&bytes).expect("payload");
+                use ciris_verify_core::cde::Value as V;
+                let V::Map(mut m) = payload else {
+                    panic!("payload is no map")
+                };
+                m.push((
+                    V::Text("refs".into()),
+                    sorted_map(vec![(
+                        V::Text("also".into()),
+                        sorted_map(vec![(
+                            V::Text("cites".into()),
+                            V::Array(vec![ciris_verify_core::edition2::row_ref(
+                                &w.b_entries[0].0,
+                            )]),
+                        )]),
+                    )]),
+                ));
+                let named = sorted_map(m);
+                let d = key_record_statement_draft(&w.b2.key, &named).expect("draft");
+                let st = sign(&w.b2, &d).await;
+                let row = RowId::of_statement(&st).unwrap();
+                (&w.b2, row, Some(st))
+            }
+            _ => {
+                let (st, row) =
+                    room_key(&w.b2, &w.group, &w.pb_iss, 20, 3_900, Some(&w.b.pen.iss)).await;
+                (&w.b2, row, Some(st))
+            }
+        };
+        if let Some(st) = &rec_st {
+            put(store, st, "t3").await;
+        }
+        names.insert(rec_row, "new-rec".into());
+        let others: Vec<&Person> = vec![&w.b3];
+        let (back, back_row) = add_key(&w.b, &others, who, &w.group, &ev, &rec_row, 4_000).await;
+        names.insert(back_row, "back".into());
+        let mut door = Vec::new();
+        for st in &back {
+            door.push(format!(
+                "{:?}",
+                store.put_edition2_statement(st, None).await.map(|_| ())
+            ));
+        }
+        let dir = store.federation_directory();
+        let short = |id: &RowId| names.get(id).cloned().unwrap_or_else(|| format!("{id:?}"));
+        println!("== {variant} ==  door {door:?}  old record row {:?}  new record row {:?}  same row id: {}", w.b_entries[0], rec_row, w.b_entries[0] == rec_row);
+        let chain = [
+            w.head_b,
+            w.b_entries[0],
+            w.b_entries[1],
+            w.b_entries[2],
+            w.b_entries[3],
+            ev,
+            rec_row,
+            back_row,
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for id in chain {
+            if !seen.insert(id) {
+                continue;
+            }
+            let reading = row_reading(dir.as_ref(), &id).await;
+            match load_row(dir.as_ref(), &id).await {
+                Ok(Loaded::Row(r)) => {
+                    let named: Vec<String> = r
+                        .refs
+                        .iter()
+                        .map(|n| format!("{}={}", n.role, short(&n.row)))
+                        .collect();
+                    let voices: Vec<String> = r
+                        .voices
+                        .iter()
+                        .map(|v| {
+                            format!(
+                                "key {} iss {}",
+                                short_key(&w, &b4, &v.key),
+                                short_key(&w, &b4, &v.iss)
+                            )
+                        })
+                        .collect();
+                    println!("  {:7} {} [{}]  names: {named:?}  voices: {voices:?}  reading: {reading:?}", short(&id), r.family, r.asserted_at_ms);
+                }
+                other => println!(
+                    "  {:7} not loaded {other:?}  reading: {reading:?}",
+                    short(&id)
+                ),
+            }
+        }
+        // Everything reachable from the adding row.
+        let mut reach = std::collections::BTreeSet::new();
+        let mut todo = vec![back_row];
+        while let Some(x) = todo.pop() {
+            if let Ok(Loaded::Row(r)) = load_row(dir.as_ref(), &x).await {
+                for n in &r.refs {
+                    if reach.insert(n.row) {
+                        todo.push(n.row);
+                    }
+                }
+            }
+        }
+        println!(
+            "  reachable from back: {:?}",
+            reach.iter().map(&short).collect::<Vec<_>>()
+        );
+        let recs = ciris_persist::ask::rows::rows_about_in_family(
+            dir.as_ref(),
+            "key:record",
+            &who.pen.iss,
+        )
+        .await
+        .expect("recs");
+        let mut held = Vec::new();
+        for r in &recs {
+            let names_other = match load_row(dir.as_ref(), r).await {
+                Ok(Loaded::Row(row)) => row.refs.iter().map(|n| short(&n.row)).collect::<Vec<_>>(),
+                _ => vec![],
+            };
+            held.push(format!("{} names {names_other:?}", short(r)));
+        }
+        println!(
+            "  key records held for the returning key: {} -> {held:?}",
+            recs.len()
+        );
+        println!(
+            "  keys of B now: {:?}",
+            keys_of_b(&w, store)
+                .await
+                .iter()
+                .map(|k| short_key(&w, &b4, k))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+fn short_key(w: &Room, b4: &Person, k: &str) -> String {
+    for (n, p) in [
+        ("A", &w.a),
+        ("B", &w.b),
+        ("C", &w.c),
+        ("D", &w.d),
+        ("E", &w.e),
+        ("B2", &w.b2),
+        ("B3", &w.b3),
+        ("B4", b4),
+    ] {
+        if p.pen.iss == k {
+            return n.to_owned();
+        }
+    }
+    "?".to_owned()
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -1252,3 +1447,4 @@ both!(
     a_key_list_row_with_an_unheld_past_is_left_out_and_reported,
     left_out_is_reported
 );
+both!(diag_b2_return_table, b2_return_table);
