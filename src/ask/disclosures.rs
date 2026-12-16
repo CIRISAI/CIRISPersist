@@ -53,6 +53,7 @@ use sha2::{Digest, Sha256};
 
 use crate::ask::audience::{may_receive, AudienceError, MayReceive};
 use crate::ask::rows::{self, Loaded};
+use crate::ask::withdrawals::PAST_LIMIT;
 use crate::federation::blobs::{BlobBody, BlobError};
 use crate::federation::edition2::names::RowId;
 use crate::federation::erasable::{self, digest_of, DisclosureDigest, DisclosureSet};
@@ -760,14 +761,18 @@ impl withdraws::WithdrawRow for WRow {
     }
 }
 
-/// The past as rules 3 to 5 would ask it. No delegation, proxy or owner
-/// reading is presented here (each `None`), so it is never asked; were it,
-/// it answers "not in the past" (fail closed: nothing more is admitted).
-struct NoPast;
+/// The one thing the rules ask of the past here: whether the withdrawal's head
+/// stands in the target's (rule 5, an agent's owner). No other row is placed.
+/// No delegation or proxy is presented, so rules 3 and 4 ask nothing.
+struct HeadPast {
+    /// The head, where the target's past has it.
+    head: Option<RowId>,
+    target: RowId,
+}
 
-impl crate::present::k5::conferral::Past<RowId> for NoPast {
-    fn in_past(&self, _: &RowId, _: &RowId) -> Result<bool, RowId> {
-        Ok(false)
+impl crate::present::k5::conferral::Past<RowId> for HeadPast {
+    fn in_past(&self, a: &RowId, b: &RowId) -> Result<bool, RowId> {
+        Ok(self.head.as_ref() == Some(a) && self.target == *b)
     }
 }
 
@@ -778,7 +783,8 @@ impl crate::present::k5::conferral::Past<RowId> for NoPast {
 /// The readings presented: rule 1 (the same key, or a key of the same
 /// person), rule 2 (a key the target names in `subject_key_ids`, by person;
 /// an affiliation's key barred), the family model's kept list
-/// (`withdraws::kept`, over the target's family and selectors). Rules 3 to 5 (proxies, delegates, the owner)
+/// (`withdraws::kept`, over the target's family and selectors), rule 5 (an
+/// agent's owner at the withdrawal's head). Rules 3 and 4 (proxies, delegates)
 /// are presented as none.
 ///
 /// # Errors
@@ -879,8 +885,18 @@ where
         };
         let head = w.refs.iter().find(|n| n.role == "head").map(|n| n.row);
         let mut owner_binding: Option<(Key, BTreeSet<RowId>)> = None;
+        let mut past = HeadPast {
+            head: None,
+            target: *row,
+        };
         if target.agent {
             if let Some(h) = head {
+                past.head = match rows::past_of(dir, row, PAST_LIMIT).await {
+                    Ok(p) => Some(h).filter(|h| p.rows.contains_key(h) || p.objects.contains(h)),
+                    // As the first question reads it: no head is in it.
+                    Err(rows::Error::PastLimit { .. }) => None,
+                    Err(e) => return Err(e.into()),
+                };
                 match crate::ask::seats::live_binding_at_head(dir, &h, &t.signer).await {
                     Ok(read) => owner_binding = read,
                     Err(e) => {
@@ -986,13 +1002,13 @@ where
             competing: &competing,
             kept: &kept_list,
         };
-        if withdraws::admits(&wr, &target, &NoPast, &parties).is_ok() {
+        if withdraws::admits(&wr, &target, &past, &parties).is_ok() {
             let mut erase = node.map(|n| {
                 erasure::may_erase(
                     &target,
                     &erasure::Act::Withdraws(&wr),
                     erasure::Plane::Row,
-                    &NoPast,
+                    &past,
                     &parties,
                     n,
                     false,
@@ -1002,20 +1018,18 @@ where
             // The author's own copy (CC 3.3.6.4): one rule for the rows, the
             // files and the chunks, which all read the withdrawal here.
             if let (Some(n), Some(erasure::Erase::Erase(_))) = (node, &erase) {
-                match crate::ask::own_copy::decide(
-                    dir,
-                    row,
-                    &crate::ask::own_copy::author_of(&t),
-                    &crate::ask::own_copy::author_of(&w),
-                    n,
-                    true,
-                )
-                .await?
-                {
-                    crate::ask::own_copy::Decision::Cut => {}
-                    crate::ask::own_copy::Decision::Keeps(_)
-                    | crate::ask::own_copy::Decision::Waits(_) => {
+                use crate::ask::own_copy::{self, Decision, WaitsFor};
+                let (author, by) = own_copy::persons(&t, &w, &between);
+                match own_copy::decide(dir, row, &author, &by, n, true).await? {
+                    Decision::Cut => {}
+                    // The sweep counts a wait for the keys by itself.
+                    Decision::Keeps(_) | Decision::Waits(WaitsFor::DeviceKeys) => {
                         erase = Some(erasure::Erase::Keeps);
+                    }
+                    // Not read yet is a wait, never a cut that went through.
+                    Decision::Waits(WaitsFor::DeviceList(why)) => {
+                        first_wait.get_or_insert(DisclosureError::Person(why));
+                        continue 'withdrawals;
                     }
                 }
             }
@@ -1216,7 +1230,10 @@ where
         // `nothing`, or this node's copy is the signer's (or a named
         // party's) own, kept at `self` and served to no one.
         erasure::Erase::Keeps => Ok(Cut::Stands),
-        erasure::Erase::Wait(_) | erasure::Erase::Refuse(_) => Ok(Cut::Stands),
+        erasure::Erase::Wait(erasure::Hold::Row(lacks)) => Ok(Cut::Waits(vec![lacks])),
+        erasure::Erase::Wait(erasure::Hold::LegalHold) | erasure::Erase::Refuse(_) => {
+            Ok(Cut::Stands)
+        }
     }
 }
 

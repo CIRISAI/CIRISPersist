@@ -431,10 +431,29 @@ pub fn plan(f: &PlanFacts) -> Plan {
             });
         }
     }
+    if crate::ask::verdict_log::enabled() {
+        let heads: Vec<crate::federation::edition2::names::RowId> = landed
+            .iter()
+            .map(|h| crate::federation::edition2::names::RowId(*h))
+            .collect();
+        let (answer, reason) = if !p.owed.is_empty() || !p.withdrawals.is_empty() {
+            (
+                "counts",
+                "the plan names the heads in force as the heads of what is owed",
+            )
+        } else if open_at_landed {
+            (
+                "waits",
+                "a roster change is open at the landed heads, no other is planned",
+            )
+        } else {
+            ("no_effect", "nothing is owed at the landed heads")
+        };
+        crate::ask::verdict_log::verdict("plan_heads", None, answer, reason, &heads);
+    }
     p
 }
 
-/// The template's cites and the answers, each once.
 /// A template head that is not one of the heads in force is outdated: a
 /// proposal never names an older head than the planner knows. The error names
 /// the head in force. (No head in force: the template's stands.)
@@ -450,6 +469,7 @@ fn check_head(head: &[u8; 32], heads: &[[u8; 32]]) -> Result<(), PlanError> {
     Ok(())
 }
 
+/// The template's cites and the answers, each once.
 fn with_answers(cites: &[[u8; 32]], answers: &[[u8; 32]]) -> Vec<[u8; 32]> {
     let mut out = cites.to_vec();
     for a in answers {
@@ -677,7 +697,14 @@ where
             ..DeviceFacts::default()
         });
         let scope = scope_of_row(&r);
-        if crate::ask::seats::row_concluded(dir, &row).await? {
+        // A row whose past is not all held is not read here: it is left out,
+        // as the list reading leaves it out, and the other rows are planned.
+        let concluded = match crate::ask::seats::row_concluded(dir, &row).await {
+            Ok(c) => c,
+            Err(crate::ask::seats::AskError::Waiting { .. }) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if concluded {
             if let Some(sc) = scope {
                 if sc == OwedScope::SelfScope {
                     selfs.push((row, heads_of(&r)));
@@ -712,7 +739,12 @@ where
             device: key.clone(),
             ..DeviceFacts::default()
         });
-        if crate::ask::seats::row_concluded(dir, &id).await? {
+        let concluded = match crate::ask::seats::row_concluded(dir, &id).await {
+            Ok(c) => c,
+            Err(crate::ask::seats::AskError::Waiting { .. }) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if concluded {
             selfs.push((id, heads_of(&r)));
             e.evicted = true;
         } else {

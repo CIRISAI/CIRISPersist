@@ -169,9 +169,48 @@ fn without(v: Value, skip: &[&str]) -> Value {
 }
 
 fn assert_same_shape(what: &str, mine: &[u8], real_statement: &[u8], skip: &[&str]) {
+    assert_same_shape_with(what, mine, real_statement, skip, |v| v);
+}
+
+/// The minted `refs` plus exactly `also: {voice: {one head}}`: the vector was
+/// minted before a resignation named the voice head. When it is minted again
+/// the addition goes. The vector must carry no `also` of its own.
+fn with_voice_head(v: Value) -> Value {
+    let Value::Map(mut m) = v else {
+        panic!("the vector's payload is a map");
+    };
+    let refs = m
+        .iter_mut()
+        .find(|(k, _)| k.as_text() == Some("refs"))
+        .map(|(_, r)| r)
+        .expect("the vector has refs");
+    let Value::Map(r) = refs else {
+        panic!("refs is a map");
+    };
+    assert!(
+        !r.iter().any(|(k, _)| k.as_text() == Some("also")),
+        "the vector already names an `also`: the addition goes"
+    );
+    r.push((
+        Value::Text("also".into()),
+        Value::Map(vec![(
+            Value::Text("voice".into()),
+            Value::Array(vec![Value::Array(vec![Value::Uint(0)])]),
+        )]),
+    ));
+    Value::Map(m)
+}
+
+fn assert_same_shape_with(
+    what: &str,
+    mine: &[u8],
+    real_statement: &[u8],
+    skip: &[&str],
+    expected: impl Fn(Value) -> Value,
+) {
     let (mp, my) = parts(mine);
     let (rp, ry) = parts(real_statement);
-    let (my, ry) = (without(my, skip), without(ry, skip));
+    let (my, ry) = (without(my, skip), expected(without(ry, skip)));
     println!(
         "SHAPE {what}\n  real payload {}\n  mine payload {}",
         shape(&ry),
@@ -402,6 +441,8 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
         &group,
         &ResignRefs::PublicRoom {
             head: &founding_row,
+            // a draft only: the voice head is any row id
+            voice: &founding_row,
             trusted_through: &[],
         },
         None,
@@ -409,11 +450,12 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
     )
     .expect("resign");
     let rs_st = sign(&c, &rs).await;
-    assert_same_shape(
+    assert_same_shape_with(
         "resign",
         &rs_st,
         &real("seat.duty.r5_resignation_ends_duty_seats", "wd/D"),
         &[],
+        with_voice_head,
     );
     verdict("resign", &rs_st, &kd, None);
 

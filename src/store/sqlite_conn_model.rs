@@ -353,6 +353,22 @@ impl ReadPool {
         self.free.lock().len()
     }
 
+    /// Check out a reader, waiting at most `wait` for one to come back:
+    /// `None` when every reader is still busy (CIRISPersist#1319, the cheap
+    /// space read gives up rather than queue).
+    pub fn try_acquire_for(&self, wait: std::time::Duration) -> Option<ReadGuard<'_>> {
+        let mut free = self.free.lock();
+        if free.is_empty() {
+            // One bounded wait: a reader that is not back by then is "busy".
+            self.available.wait_for(&mut free, wait);
+        }
+        let conn = free.pop()?;
+        Some(ReadGuard {
+            pool: self,
+            conn: Some(conn),
+        })
+    }
+
     /// Check out a reader, blocking the calling thread until one is free.
     ///
     /// # Panics
@@ -567,6 +583,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("sqlite_insert_dag_links", ConnClass::HelperWrite),
     // v61 (CIRISPersist#934, S4a) — the blob plane's executor.
     ("store_planned_chunk_batch", ConnClass::Write),
+    ("read_within", ConnClass::Read),
     ("read_stream_chunk_hashes", ConnClass::Read),
     // v62.0.3 (CIRISPersist#1283) — a chunked file's manifest by its stream.
     ("stream_manifests", ConnClass::Read),

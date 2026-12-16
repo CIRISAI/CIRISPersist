@@ -639,9 +639,10 @@ struct EngineCell {
     rust_engine: std::sync::OnceLock<Arc<crate::Engine>>,
     /// v3.4.0 (CIRISPersist#123) — replication config installed at
     /// construction; consulted by every `PyEngine` method that takes
-    /// a knob (set_trust_threshold, set_storage_budget_bytes,
-    /// sweep_evictions_once). Mutable through interior `RwLock` —
-    /// the three setters rebuild and re-install on each call.
+    /// a knob (set_trust_threshold, set_storage_budget_bytes). Mutable
+    /// through interior `RwLock` — the setters rebuild and re-install on
+    /// each call. (`sweep_evictions_once` was removed in 62.0: no eviction
+    /// pass reads it in this crate.)
     replication_config: std::sync::RwLock<Arc<crate::federation::ReplicationConfig>>,
     /// v3.4.0 (CIRISPersist#123) — singleton sweeper JoinHandle.
     /// Built when `replication_sweeper_enabled = true` AND the
@@ -2201,15 +2202,15 @@ impl PyEngine {
                 .clone();
             if snapshot.sweeper_active() {
                 // Build a temporary Engine view that shares the cell's
-                // backend + signer (the spawn_sweeper loop calls
-                // sweep_evictions_once on this Engine each tick).
+                // backend + signer. (`spawn_sweeper` and
+                // `sweep_evictions_once` were removed in 62.0: no loop runs.)
                 let engine = shared_view(
                     cell.engine_backend_dispatch(),
                     cell.signer.clone(),
                     cell.local_signer.clone(),
                 )?;
-                // Apply the snapshot config to the Engine — the
-                // sweeper loop reads cfg via Engine::sweep_evictions_once.
+                // Apply the snapshot config to the Engine (kept for the
+                // config read-back; no sweeper loop consumes it today).
                 // We bypass with_replication_config (which connects)
                 // by manually attaching via a setter pattern. Add a
                 // helper on Engine for the cohabitation path.
@@ -10159,6 +10160,30 @@ impl PyEngine {
                         })
                     })
                 }
+            })
+        })
+    }
+
+    /// CIRISPersist#1319 — the cheap space read (`Engine::store_space`): a
+    /// JSON `StoreFootprint` (database, -wal, -shm, free-inside bytes) read
+    /// over the reader pool, or `None` on Postgres. Raises a transient error
+    /// when every reader is busy.
+    fn store_space(&self, py: Python<'_>) -> PyResult<Option<String>> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let runtime = self.runtime.clone();
+            py.detach(move || match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(_) => Ok(None),
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(sq) => runtime.block_on(async move {
+                    let fp = crate::maintenance::sqlite::store_space(sq)
+                        .await
+                        .map_err(|e| translate_error_kind(e.kind(), e.to_string()))?;
+                    serde_json::to_string(&fp)
+                        .map(Some)
+                        .map_err(|e| PyRuntimeError::new_err(format!("StoreFootprint encode: {e}")))
+                }),
             })
         })
     }
