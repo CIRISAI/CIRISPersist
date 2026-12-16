@@ -361,6 +361,13 @@ fn held_naming(w: &World, who: &Person, target: &[u8; 32]) -> Draft {
     .expect("draft")
 }
 
+/// A row naming a row nobody holds is refused at the door.
+async fn refused(w: &World, st: &[u8]) {
+    let out = w.p.a.engine.put_edition2_statement(st, None).await;
+    let e = out.expect_err("the door refuses a row naming a row nobody holds");
+    assert!(format!("{e:?}").contains("malformed:refs"), "{e:?}");
+}
+
 const T0: u64 = 1_700_000_000_000;
 const DAY_MS: u64 = 86_400_000;
 const NOBODY: [u8; 32] = [0xA1; 32];
@@ -369,7 +376,7 @@ async fn unheld_target_body(dsn: &str) {
     let w = world(dsn).await;
     let before = w.both().await;
     let st = sign(&w.x, &held_naming(&w, &w.x, &NOBODY)).await;
-    w.put(&st).await;
+    refused(&w, &st).await;
     assert_eq!(
         w.both().await,
         before,
@@ -538,7 +545,7 @@ async fn removal_read_keeps_other_members_wait_body(dsn: &str) {
 async fn seating_lands_body(dsn: &str) {
     let w = world(dsn).await;
     let p = &w.p;
-    let ghost = p.vote(&p.a, VoteState::Assent, &p.prop).await;
+    let ghost = p.vote(&p.d2, VoteState::Assent, &p.prop).await;
     let ghost_id = RowId::of_statement(&ghost).unwrap();
     let theirs = p.vote(&p.d2, VoteState::Assent, &ghost_id).await;
     put(&p.a.engine, &theirs).await;
@@ -570,7 +577,8 @@ async fn trusted_through_body(dsn: &str) {
     let w = world(dsn).await;
     let before = w.both().await;
     let st = sign(&w.x, &held_naming(&w, &w.x, &NOBODY)).await;
-    let id = w.put(&st).await;
+    refused(&w, &st).await;
+    let id = RowId::of_statement(&st).expect("row id");
     assert_eq!(w.both().await, before);
     let rev = sign(
         &w.x,
@@ -588,9 +596,10 @@ async fn trusted_through_body(dsn: &str) {
     )
     .await;
     w.put(&rev).await;
-    assert!(
-        matches!(w.room().await, Err(AskError::Waiting { .. })),
-        "a row an end names under trusted_through leaves the reading waiting"
+    assert_eq!(
+        w.room().await.expect("the room reads"),
+        before.0,
+        "a key's end of itself does not wait for a row it names as trusted"
     );
 }
 
@@ -639,7 +648,7 @@ async fn record_last_body(dsn: &str) {
     let w = world_with(dsn, false).await;
     let before = w.both().await;
     let st = sign(&w.x, &held_naming(&w, &w.x, &NOBODY)).await;
-    w.put(&st).await;
+    refused(&w, &st).await;
     assert_eq!(
         w.both().await,
         before,
@@ -671,7 +680,7 @@ async fn cosigned_addition_body(dsn: &str) {
     let held = sign(&w.x, &window_held(&w.x.pen, &at, &own_id.0, T0).unwrap()).await;
     w.put(&held).await;
     assert!(
-        w.keys().await.is_err(),
+        w.keys().await.is_ok(),
         "a roster that carries the key's own signature on its addition is read"
     );
 }
@@ -733,7 +742,7 @@ async fn pending_change_and_unheld_row_body(dsn: &str) {
         .await
         .expect("step 2: a pending change alone reads");
     let st = sign(&w.x, &held_naming(&w, &w.x, &NOBODY)).await;
-    w.put(&st).await;
+    refused(&w, &st).await;
     assert_eq!(
         w.room().await.expect("step 3: the room reads with both"),
         alone,

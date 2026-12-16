@@ -729,14 +729,34 @@ where
                     .and_then(|p| p.get_text("identity_key_id"))
                     .and_then(Value::as_text)
             && s.row.author.as_ref().is_some_and(|a| seed.keys.contains(a))
+            // A proven voice of the row speaks for the identity and is a key
+            // this reading has live: the identity's own key, or a key on its
+            // list. A row of a removed key, or of a key not on the list, is
+            // left out by itself.
+            && s.row.author.as_ref().is_some_and(|a| {
+                s.row.voices.iter().any(|v| {
+                    v.iss == *a && (v.key == *a || reading.live.contains(&v.key))
+                })
+            })
             && s.row.refs.iter().any(|n| {
                 s.lacks.contains(&n.row)
                     && !matches!(n.role.as_str(), "head" | "further_heads" | "prev")
             })
     };
     let may_leave_out = |s: &Stalled| {
-        (s.row.family == occurrence && !asked.contains(&s.row.id) && !own_voiced(s))
-            || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
+        (s.row.family == occurrence && !asked.contains(&s.row.id) && {
+            let own = own_voiced(s);
+            if own {
+                crate::ask::verdict_log::verdict(
+                    "list_waits",
+                    Some(&s.row.id),
+                    "waits",
+                    "own act in flight",
+                    &s.lacks,
+                );
+            }
+            !own
+        }) || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
     };
     let leave_out_stalled = !stalled_rows.is_empty() && stalled_rows.iter().all(may_leave_out);
     let mut stalled = if leave_out_stalled {

@@ -185,7 +185,12 @@ pub(super) fn leave_out(
                 || seed.founding == Some(id)
                 || trusted.contains(&id)
                 || reading.answer_of_target(&set.rows, &s.row)
-                || ((!super::trusted_names::is_list_row(&s.row) || waits_beyond_heads(&s))
+                // A person's own list leaves a row with an unheld past out
+                // by itself; a room's member list waits on a live member's
+                // incomplete row.
+                || ((seed.founding.is_some()
+                    || !super::trusted_names::is_list_row(&s.row)
+                    || waits_beyond_heads(&s))
                     && s.row.names.iter().any(|n| missing.contains(n))
                     && s.row.voices.iter().any(|v| reading.live.contains(&v.key))));
         if !stands {

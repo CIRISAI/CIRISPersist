@@ -728,3 +728,157 @@ both!(
     postgres_a_lost_devices_key_end_with_an_unheld_head_does_not_block_its_removal,
     before_key_end
 );
+
+// ---- whose voice makes the list wait -----------------------------------------
+
+/// A device record of a fourth key, held or not as the caller puts it.
+async fn d4_record(w: &RosterWorld, d4: &Person) -> Vec<u8> {
+    use ciris_persist::ask::produce::{key_record, KeyRecord};
+    sign(
+        d4,
+        &key_record(&KeyRecord {
+            key: &d4.key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&w.a.pen.iss),
+        })
+        .unwrap(),
+    )
+    .await
+}
+
+/// An add of D4 under the person with a cite nobody holds, signed through
+/// `pen` by `signer`.
+async fn add_citing(w: &RosterWorld, d4: &Person, pen: &Pen, signer: &Person, at: u64) -> Vec<u8> {
+    use ciris_persist::ask::produce::{occurrence, Occurrence};
+    let real = RowId::of_statement(&w.a.record).unwrap();
+    let invented = [0xC9u8; 32];
+    let d = occurrence(
+        pen,
+        &Occurrence {
+            cites: &[invented],
+            ..add_at(&w.a, &real, d4, at)
+        },
+    )
+    .unwrap();
+    sign(signer, &d).await
+}
+
+/// A stranger signs with their own key and their own `iss`, writes the person
+/// as author and cites a row nobody holds: the list reads as without it.
+async fn a_strangers_row(dsn: &str) {
+    use ciris_persist::ask::produce::{occurrence, Occurrence};
+    use ciris_verify_core::cde::Value;
+    let (w, _yes) = three_devices(dsn).await;
+    let before = read(&w).await.expect("the list reads");
+    let stranger = person(dsn).await;
+    put(&w.a.engine, &stranger.record, "the stranger's record").await;
+    let d4 = person(dsn).await;
+    put(&w.a.engine, &d4_record(&w, &d4).await, "D4's record").await;
+    let real = RowId::of_statement(&w.a.record).unwrap();
+    let claims = Pen {
+        kid: stranger.pen.kid,
+        iss: w.a.pen.iss.clone(),
+    };
+    let base = occurrence(
+        &claims,
+        &Occurrence {
+            cites: &[[0xC9u8; 32]],
+            ..add_at(&w.a, &real, &d4, 4_000)
+        },
+    )
+    .unwrap();
+    let own = try_redraft(
+        &stranger.pen,
+        &base,
+        &d4.pen.iss,
+        "scores",
+        ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY,
+        |m| set_member(m, "author", Value::Text(w.a.pen.iss.clone())),
+    );
+    if let Ok(d) = own {
+        let st = sign(&stranger, &d).await;
+        let _ = door(&w.a.engine, &st).await;
+    }
+    let got = read(&w).await;
+    assert_eq!(
+        got.expect("a stranger's row does not make the list wait"),
+        before,
+        "the list reads as without the row"
+    );
+}
+
+/// A removed device signs an add that cites a row nobody holds: the list is
+/// read, without that device and without the add.
+async fn a_removed_devices_row(dsn: &str) {
+    let (w, yes_id) = three_devices(dsn).await;
+    let ev = evict(&w, &yes_id, &w.prop, &[]).await;
+    land(&w, &ev).await;
+    let d4 = person(dsn).await;
+    put(&w.a.engine, &d4_record(&w, &d4).await, "D4's record").await;
+    let pen = Pen {
+        kid: w.d2.pen.kid,
+        iss: w.a.pen.iss.clone(),
+    };
+    let st = add_citing(&w, &d4, &pen, &w.d2, 4_000).await;
+    let _ = door(&w.a.engine, &st).await;
+    assert_eq!(
+        read(&w).await.expect("the list reads"),
+        keys(&[&w.a, &w.b]),
+        "the removed device's row does not hold up the list"
+    );
+}
+
+/// The person's own add cites the new key's record, not yet held: the list
+/// waits on it and names it; once the record is held it reads.
+async fn the_persons_own_add_waits_for_its_record(dsn: &str) {
+    let (w, _yes) = three_devices(dsn).await;
+    let d4 = person(dsn).await;
+    let rec = d4_record(&w, &d4).await;
+    let rec_id = RowId::of_statement(&rec).unwrap();
+    let real = RowId::of_statement(&w.a.record).unwrap();
+    let add = sign(
+        &w.a,
+        &ciris_persist::ask::produce::occurrence(
+            &w.a.pen,
+            &ciris_persist::ask::produce::Occurrence {
+                cites: &[rec_id.0],
+                ..add_at(&w.a, &real, &d4, 4_000)
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    put(&w.a.engine, &add, "the person's own add").await;
+    match read(&w).await {
+        Err(AskError::Waiting { lacks, .. }) => {
+            assert!(lacks.contains(&rec_id), "it names the record: {lacks:?}");
+        }
+        other => panic!("the list waits on the key record: {other:?}"),
+    }
+    put(&w.a.engine, &rec, "the record arrives").await;
+    let got = read(&w).await;
+    assert!(
+        got.is_ok(),
+        "once the record is held the list reads: {got:?}"
+    );
+}
+
+both!(
+    sqlite_a_strangers_row_does_not_make_the_list_wait,
+    postgres_a_strangers_row_does_not_make_the_list_wait,
+    a_strangers_row
+);
+both!(
+    sqlite_a_removed_devices_row_does_not_make_the_list_wait,
+    postgres_a_removed_devices_row_does_not_make_the_list_wait,
+    a_removed_devices_row
+);
+both!(
+    sqlite_the_persons_own_add_waits_for_the_record_it_cites,
+    postgres_the_persons_own_add_waits_for_the_record_it_cites,
+    the_persons_own_add_waits_for_its_record
+);
