@@ -6,16 +6,18 @@
 //!
 //! S starts from the keys asked about, the reader's own key, the LISTED
 //! persons of the room's accepted founding row, the keys a bundle in force
-//! seats or names as holder, and, for a row asked for by id, every key that
-//! signs or is named in a seat-giving place of that row or its held past.
+//! seats or names as holder, and, for a row asked for by id, the keys that
+//! sign or are named in a seat-giving place of that row itself, and the
+//! listed persons of a founding record in its held past that a listed person
+//! signed.
 //! It grows until nothing changes. A key enters when:
 //!
 //! - a row a key of S signed names it in a seat-giving place (a roster's
 //!   members and duty holders, a proposed or added member, an occurrence
 //!   key where the device signed it too, the node of an owner binding, a conferral's or grant's grantee). A
 //!   verified cosigner enters only where the row also names it there;
-//! - it is a key of a person of S (that person's key records, a voice's room
-//!   keys);
+//! - it is a key of a person of S, by a key record the person has a proven
+//!   voice on by another key;
 //! - it is on the other end of a rotation, either way, where the old key
 //!   has a verified voice on the rotation;
 //! - it owns a node or agent of S, through a binding the node itself signed;
@@ -75,6 +77,8 @@ pub(super) struct Held {
     pub binding: Option<(Key, Key)>,
     /// (key, identity): an occurrence or eviction about a key.
     pub about: Option<(Key, Key)>,
+    /// The listed persons of a founding record that a listed person signed.
+    pub founding: Option<BTreeSet<Key>>,
 }
 
 fn is_key(t: &str) -> bool {
@@ -125,6 +129,24 @@ fn seats_in(x: &Parts<'_>) -> BTreeSet<Key> {
     }
     out.retain(|k| is_key(k));
     out
+}
+
+/// The listed persons of a founding record that a listed person signed.
+fn founding_listed(x: &Parts<'_>) -> Option<BTreeSet<Key>> {
+    let p = x.payload?;
+    if !is_family(x.family, P_ROSTER)
+        || crate::federation::edition2::group_id::check_group_roster_founding(p).is_err()
+    {
+        return None;
+    }
+    let listed: BTreeSet<Key> = crate::present::seat::roster_keys(p)
+        .into_iter()
+        .filter(|k| is_key(k))
+        .collect();
+    x.voices
+        .iter()
+        .any(|(k, i)| listed.contains(k) || listed.contains(i))
+        .then_some(listed)
 }
 
 impl Held {
@@ -182,10 +204,16 @@ impl Held {
             id: x.id,
             names: x.names.clone(),
             voices: x.voices.iter().map(|(k, _)| k.clone()).collect(),
+            // A key record's own-key voice carries no person: its `iss` is
+            // the key's own statement, not a fact about anyone else.
             signers: x
                 .voices
                 .iter()
-                .flat_map(|(k, i)| [k.clone(), i.clone()])
+                .flat_map(|(k, i)| {
+                    let own_record = record && *k == own;
+                    [Some(k.clone()), (!own_record).then(|| i.clone())]
+                })
+                .flatten()
                 .filter(|k| is_key(k))
                 .collect(),
             seats: seats_in(x),
@@ -195,10 +223,17 @@ impl Held {
             } else {
                 None
             },
+            // A key record gives a person its key only where the person
+            // has a proven voice on the record by ANOTHER key.
             keys_of: if record {
                 author
                     .clone()
                     .filter(|a| *a != own)
+                    .filter(|a| {
+                        x.voices
+                            .iter()
+                            .any(|(k, i)| *k != own && (k == a || i == a))
+                    })
                     .map(|a| (a, own.clone()))
             } else {
                 None
@@ -220,6 +255,7 @@ impl Held {
             } else {
                 None
             },
+            founding: founding_listed(x),
         }
     }
 }
@@ -269,14 +305,23 @@ pub(super) fn grow<H: Borrow<Held>>(held: &[H], start: &Start) -> BTreeSet<Key> 
         .chain(start.reader.iter())
         .cloned()
         .collect();
+    // A row asked for by id starts S from its OWN signers and seats; of its
+    // held past only a founding record's listed persons, where a listed
+    // person signed it, start S. Growth brings in the rest.
     let mut seen: BTreeSet<RowId> = BTreeSet::new();
-    let mut stack: Vec<RowId> = start.rows.iter().copied().collect();
+    let mut stack: Vec<RowId> = Vec::new();
+    for id in &start.rows {
+        if let Some(h) = by_id.get(id) {
+            s.extend(h.signers.iter().chain(&h.seats).cloned());
+            stack.extend(h.names.iter().copied());
+        }
+    }
     while let Some(id) = stack.pop() {
         if !seen.insert(id) {
             continue;
         }
         if let Some(h) = by_id.get(&id) {
-            s.extend(h.signers.iter().chain(&h.seats).cloned());
+            s.extend(h.founding.iter().flatten().cloned());
             stack.extend(h.names.iter().copied());
         }
     }
@@ -425,6 +470,7 @@ mod tests {
             rotation: None,
             binding: None,
             about: None,
+            founding: None,
         }
     }
     fn from(keys: &[u8]) -> Start {
@@ -451,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn it_starts_a_row_asked_by_id_from_its_voices_seats_and_held_past() {
+    fn it_starts_a_row_asked_by_id_from_its_own_signers_and_seats() {
         let mut top = held_row(1, &[10], &[11]);
         top.names = vec![id(2), id(9)];
         let past = held_row(2, &[12], &[13]);
@@ -461,7 +507,22 @@ mod tests {
             ..Start::default()
         };
         let s = grow(&[top, past, other], &st);
-        assert!((10..=13).all(|n| has(&s, n)) && !has(&s, 14) && !has(&s, 15));
+        assert!(has(&s, 10) && has(&s, 11));
+        assert!(!has(&s, 12) && !has(&s, 13) && !has(&s, 14) && !has(&s, 15));
+    }
+
+    #[test]
+    fn a_founding_record_in_the_held_past_starts_its_listed_persons() {
+        let mut top = held_row(1, &[10], &[]);
+        top.names = vec![id(2)];
+        let mut founding = held_row(2, &[20], &[]);
+        founding.founding = Some([k(20), k(21)].into());
+        let st = Start {
+            rows: [id(1)].into(),
+            ..Start::default()
+        };
+        let s = grow(&[top, founding], &st);
+        assert!(has(&s, 20) && has(&s, 21));
     }
 
     #[test]
@@ -743,13 +804,46 @@ mod tests {
     }
 
     #[test]
-    fn a_key_record_gives_a_person_its_device_and_a_rotation_needs_the_old_voice() {
-        let rec = row(1, "key:record", 2, Some(1), map(vec![]), &[v(1, 2, 1)]);
+    fn a_key_record_gives_a_person_its_device_where_another_key_speaks_for_the_person() {
+        let rec = row(
+            1,
+            "key:record",
+            2,
+            Some(1),
+            map(vec![]),
+            &[v(1, 2, 2), v(2, 1, 1)],
+        );
         assert!(ks(&[Held::of(&rec, None)], &real_asked(1)).contains(&key(2)));
         let rot = row(2, "key:record", 3, Some(3), map(vec![]), &[v(2, 3, 3)]);
         let old = key(2);
         let with_old = Held::of(&rot, Some(&old));
         assert!(!ks(&[with_old], &real_asked(3)).contains(&old));
+    }
+
+    #[test]
+    fn a_key_record_the_key_wrote_for_itself_naming_a_person_gives_the_person_nothing() {
+        // Key 9 writes its own record, claiming person 1 as author and `iss`.
+        let rec = row(1, "key:record", 9, Some(1), map(vec![]), &[v(1, 9, 1)]);
+        let h = Held::of(&rec, None);
+        assert!(h.keys_of.is_none());
+        assert!(!h.signers.contains(&key(1)));
+        assert!(!ks(&[h], &real_asked(1)).contains(&key(9)));
+    }
+
+    #[test]
+    fn a_row_past_of_the_asked_row_gives_its_strangers_nothing() {
+        let past = row(2, "key:record", 4, Some(4), map(vec![]), &[v(2, 4, 4)]);
+        let mut top = Held::of(
+            &row(1, "key:record", 5, Some(5), map(vec![]), &[v(1, 5, 5)]),
+            None,
+        );
+        top.names = vec![past.id];
+        let st = Start {
+            rows: [top.id].into(),
+            ..Start::default()
+        };
+        let s = grow(&[top, Held::of(&past, None)], &st);
+        assert!(s.contains(&key(5)) && !s.contains(&key(4)));
     }
 
     #[test]
