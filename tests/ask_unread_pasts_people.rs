@@ -57,7 +57,8 @@ async fn owner_contact_record_body(dsn: &str) {
     let n = person(dsn).await;
     let c = person(dsn).await;
     let x = person(dsn).await;
-    let store = n.engine.clone();
+    // The contact's store: the addressed door keeps a binding addressed to it.
+    let store = c.engine.clone();
     for (p, step) in [
         (&o, "step 1: the owner's record"),
         (&n, "step 2: the node's record"),
@@ -225,8 +226,9 @@ async fn removed_key_answers_key_form_body(dsn: &str) {
     );
 }
 
-/// BELIEVED, not verified: the late answer undoes the removal (Kernel).
-async fn removed_key_answer_undoes_body(dsn: &str) {
+/// A removal approved by more than half of the list is final: the removed
+/// device's late answer does not undo it.
+async fn removed_key_answer_does_not_undo_body(dsn: &str) {
     let (w, ev) = eviction_world(dsn).await;
     land(&w, &ev).await;
     let at = u64::try_from(now_ms()).unwrap() + 10_000;
@@ -234,8 +236,8 @@ async fn removed_key_answer_undoes_body(dsn: &str) {
     put(&w.a.engine, &st, "step 4: the removed key's answer").await;
     assert_eq!(
         read(&w).await,
-        keys(&[&w.a, &w.b, &w.d2]),
-        "the removed key's answer to the proposal that removed it undoes the removal"
+        keys(&[&w.a, &w.b]),
+        "the removed key's answer does not undo a removal approved by more than half"
     );
 }
 
@@ -263,27 +265,19 @@ async fn removed_key_answers_before_landing_body(dsn: &str) {
 
 async fn headless_rows_of_a_seated_key_body(dsn: &str) {
     let w = world(dsn).await;
-    assert_proven(w.engine(), &w.rb.record, "the seated key's own record").await;
-    assert_proven(w.engine(), &w.x.record, "the named key's own record").await;
-    let before = w.both().await;
     let rb_record = RowId::of_statement(&w.rb.record).unwrap();
-    // The seated key's occurrence of X, then the same row with no head.
+    // The seated key's occurrence of X with no head, and its revocation of X.
     let add = occurrence(&w.rb.pen, &add_at(&w.rb, &rb_record, &w.x, 2_000)).unwrap();
-    let headless = redraft(
-        &w.rb.pen,
-        &add,
-        &w.x.pen.iss,
-        "scores",
-        ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY,
-        |m| without_ref(m, "head"),
-    );
-    let st = sign(&w.rb, &headless).await;
-    w.put(&st, "step 1: the seated key's occurrence with no head")
-        .await;
-    assert_eq!(
-        w.both().await,
-        before,
-        "an occurrence with no head concludes nothing and stops no reading"
+    assert_head_required(
+        try_redraft(
+            &w.rb.pen,
+            &add,
+            &w.x.pen.iss,
+            "scores",
+            ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY,
+            |m| without_ref(m, "head"),
+        ),
+        "an occurrence with no head cannot be drafted",
     );
     let ev = evict_device(
         &w.rb.pen,
@@ -303,54 +297,36 @@ async fn headless_rows_of_a_seated_key_body(dsn: &str) {
         },
     )
     .unwrap();
-    let headless = redraft(
-        &w.rb.pen,
-        &ev,
-        &w.x.pen.iss,
-        "scores",
-        &ciris_verify_core::namespace_match::family_id("identity:occurrence_revocation"),
-        |m| without_ref(m, "head"),
-    );
-    let st = sign(&w.rb, &headless).await;
-    w.put(&st, "step 2: the seated key's revocation with no head")
-        .await;
-    assert_eq!(
-        w.both().await,
-        before,
-        "an occurrence revocation with no head concludes nothing and stops no reading"
+    assert_head_required(
+        try_redraft(
+            &w.rb.pen,
+            &ev,
+            &w.x.pen.iss,
+            "scores",
+            &ciris_verify_core::namespace_match::family_id("identity:occurrence_revocation"),
+            |m| without_ref(m, "head"),
+        ),
+        "an occurrence revocation with no head cannot be drafted",
     );
 }
 
 async fn first_device_without_head_body(dsn: &str) {
     // A person's first device is its own key: the self pair, one statement.
     let q = person(dsn).await;
-    put(&q.engine, &q.record, "step 1: the person's record").await;
-    assert_proven(&q.engine, &q.record, "the person's record").await;
-    let dir = q.engine.federation_directory();
-    let before = person_keys(dir.as_ref(), &q.pen.iss)
-        .await
-        .expect("step 2: the person reads");
-    assert!(before.contains(&q.pen.iss));
     let head = RowId::of_statement(&q.record).unwrap();
     let mut o = add_at(&q, &head, &q, 2_000);
     o.kind = OccurrenceKind::SelfRoute;
-    let d = occurrence(&q.pen, &o).expect("step 3: the pair drafts");
-    let headless = redraft(
-        &q.pen,
-        &d,
-        &q.pen.iss,
-        "scores",
-        ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY,
-        |m| without_ref(m, "head"),
-    );
-    let st = sign(&q, &headless).await;
-    put(&q.engine, &st, "step 4: the first device with no head").await;
-    assert_eq!(
-        person_keys(dir.as_ref(), &q.pen.iss)
-            .await
-            .expect("the person reads with the first device held"),
-        before,
-        "a person's first device with no head reads as before"
+    let d = occurrence(&q.pen, &o).expect("the pair drafts");
+    assert_head_required(
+        try_redraft(
+            &q.pen,
+            &d,
+            &q.pen.iss,
+            "scores",
+            ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY,
+            |m| without_ref(m, "head"),
+        ),
+        "a person's first device with no head cannot be drafted",
     );
 }
 
@@ -370,9 +346,9 @@ both!(
     removed_key_answers_key_form_body
 );
 both!(
-    sqlite_the_removed_keys_answer_to_its_own_removal_undoes_it,
-    postgres_the_removed_keys_answer_to_its_own_removal_undoes_it,
-    removed_key_answer_undoes_body
+    sqlite_the_removed_keys_answer_does_not_undo_a_removal_approved_by_more_than_half,
+    postgres_the_removed_keys_answer_does_not_undo_a_removal_approved_by_more_than_half,
+    removed_key_answer_does_not_undo_body
 );
 both!(
     sqlite_the_removed_keys_answer_before_the_landing_is_kept,
@@ -380,12 +356,12 @@ both!(
     removed_key_answers_before_landing_body
 );
 both!(
-    sqlite_an_occurrence_and_a_revocation_with_no_head_stop_no_reading,
-    postgres_an_occurrence_and_a_revocation_with_no_head_stop_no_reading,
+    sqlite_an_occurrence_and_a_revocation_with_no_head_cannot_be_drafted,
+    postgres_an_occurrence_and_a_revocation_with_no_head_cannot_be_drafted,
     headless_rows_of_a_seated_key_body
 );
 both!(
-    sqlite_a_persons_first_device_with_no_head_reads_as_before,
-    postgres_a_persons_first_device_with_no_head_reads_as_before,
+    sqlite_a_persons_first_device_with_no_head_cannot_be_drafted,
+    postgres_a_persons_first_device_with_no_head_cannot_be_drafted,
     first_device_without_head_body
 );

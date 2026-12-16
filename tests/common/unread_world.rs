@@ -136,6 +136,33 @@ pub fn redraft(
     draft_row(&pen.kid, &pen.iss, sub, row_type, family, &sorted_map(m)).expect("redraft")
 }
 
+/// As [`redraft`], with the drafter's refusal returned as its text.
+pub fn try_redraft(
+    pen: &Pen,
+    d: &Draft,
+    sub: &str,
+    row_type: &str,
+    family: &str,
+    edit: impl FnOnce(&mut Vec<(Value, Value)>),
+) -> Result<Draft, String> {
+    let Value::Map(mut m) = cde::decode(&d.payload).expect("payload decodes") else {
+        panic!("payload is a map");
+    };
+    edit(&mut m);
+    draft_row(&pen.kid, &pen.iss, sub, row_type, family, &sorted_map(m))
+        .map_err(|e| format!("{e:?}"))
+}
+
+/// A row of a family that names a head cannot be drafted without it: the
+/// drafter refuses, so no such row reaches a store through a producer or the
+/// door.
+pub fn assert_head_required(r: Result<Draft, String>, what: &str) {
+    match r {
+        Err(e) => assert!(e.contains("refs.head is required"), "{what}: {e}"),
+        Ok(_) => panic!("{what}: a row with no head was drafted"),
+    }
+}
+
 pub fn set_member(m: &mut Vec<(Value, Value)>, name: &str, v: Value) {
     m.retain(|(k, _)| !is_text(k, name));
     m.push((Value::Text(name.to_owned()), v));
