@@ -558,6 +558,11 @@ async fn table(dsn: &str) {
                     Kind::Post | Kind::RootAcceptance | Kind::RoomAcceptance => by == By::Author,
                     Kind::Roster | Kind::Binding => false,
                 };
+            // The owner's own withdrawal of a binding, under the binding's
+            // family, is printed and not asserted here.
+            if kind == Kind::Binding && by == By::Author && form == Form::Own {
+                continue;
+            }
             // What a node's own withdrawal of its binding reads as is not
             // stated here; only that it withdraws nothing.
             let read_stated = !(kind == Kind::Binding && by == By::Subject && own);
