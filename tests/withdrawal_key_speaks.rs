@@ -575,7 +575,9 @@ async fn an_unread_withdrawal_holds_up_no_other(dsn: &str) {
     let (l, u) = listed(dsn).await;
     let mut at = 4_000;
     let alone = l.grant_at(&u, at).await;
-    let w = l.by_d2_unread(&alone.0, &u, 5_000).await;
+    // D2 is in the list from its add on, so it states a later instant.
+    let later = u64::try_from(now_ms()).unwrap() + 2_000;
+    let w = l.by_d2_unread(&alone.0, &u, later).await;
     l.keep(&w, "D2 withdraws, its past not held").await;
     assert_proven(&l.reader, &w, "D2 withdraws").await;
     let got = l.answer(&alone.1).await;
@@ -586,7 +588,7 @@ async fn an_unread_withdrawal_holds_up_no_other(dsn: &str) {
     for (whole_first, whole_lower) in [(true, true), (true, false), (false, true), (false, false)] {
         at += 1;
         let (st, id) = l.grant_at(&u, at).await;
-        let unread = l.by_d2_unread(&st, &u, 5_000).await;
+        let unread = l.by_d2_unread(&st, &u, later).await;
         let unread_id = RowId::of_statement(&unread).unwrap();
         let mut when = 5_000;
         let whole = loop {
