@@ -664,6 +664,106 @@ async fn tombstone_written_body(dsn: &str) {
         members_action_tombstone(dir.as_ref(), &gid, &kept, &sha, &a.pen.iss, later).await,
         Err(AskError::Undecided { .. })
     ));
+
+    // The bytes are deleted after the proposal's own state is read again.
+    let settled = later + chrono::Duration::days(31);
+    let record = |id: &RowId| {
+        use ciris_persist::federation::steward_purge::{
+            origin, selection_digest, PurgeExecution, PurgePlane, PurgeTombstone,
+        };
+        let notice_id = hex::encode(id.0);
+        let rec = format!("{}:{sha}", PurgePlane::Blob.as_str());
+        (
+            PurgeExecution {
+                notice_id: notice_id.clone(),
+                selection_digest: selection_digest(&[rec.as_str()]),
+                claimant_key_id: a.pen.iss.clone(),
+                legal_basis: MEMBERS_ACTION_BASIS.to_owned(),
+                record_count: 1,
+                notice_jcs: String::new(),
+                cosignatures_json: "[]".to_owned(),
+                executed_by: a.pen.iss.clone(),
+                origin: origin::LOCAL.to_owned(),
+                executed_at: later,
+                admitted_at: later,
+                finalized_at: None,
+            },
+            [PurgeTombstone {
+                notice_id,
+                ordinal: 0,
+                plane: PurgePlane::Blob,
+                record_ref: sha.clone(),
+                derived_from: None,
+            }],
+        )
+    };
+    // A proposal that is not held yet: the delete refuses, retryably, and
+    // the purge stays open.
+    let ghost = RowId(fresh());
+    let (exec, tombs) = record(&ghost);
+    dir.purge_put_execution(&exec, &tombs)
+        .await
+        .expect("recorded");
+    match members_finalize(&a.engine, &ghost, settled).await {
+        Err(ciris_persist::federation::Error::PurgeRefused { token, .. }) => {
+            assert_eq!(
+                token, "takedown_content_unbound",
+                "members' finalize: waiting"
+            );
+        }
+        other => panic!("members' finalize: a proposal not held refuses: {other:?}"),
+    }
+    assert!(
+        dir.purge_execution(&hex::encode(ghost.0))
+            .await
+            .expect("read")
+            .expect("held")
+            .finalized_at
+            .is_none(),
+        "members' finalize: a refused delete leaves the purge open"
+    );
+    // The removed proposal: the delete goes through and the purge closes.
+    let done = members_finalize(&a.engine, &proposal, settled)
+        .await
+        .expect("members' finalize: a removed report finalizes");
+    assert!(!done.voided, "members' finalize: removed is not voided");
+    assert!(
+        dir.purge_execution(&hex::encode(proposal.0))
+            .await
+            .expect("read")
+            .expect("held")
+            .finalized_at
+            .is_some(),
+        "members' finalize: the purge is closed once deleted"
+    );
+    // A report a keep-decision carried: nothing is deleted, the purge is void.
+    let (exec, tombs) = record(&kept);
+    dir.purge_put_execution(&exec, &tombs)
+        .await
+        .expect("recorded");
+    let done = members_finalize(&a.engine, &kept, settled)
+        .await
+        .expect("members' finalize: a kept report resolves");
+    assert!(
+        done.voided,
+        "members' finalize: a kept report deletes nothing"
+    );
+}
+
+/// `takedown::finalize` on whichever backend the engine runs.
+async fn members_finalize(
+    e: &Engine,
+    notice: &RowId,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<ciris_persist::ask::takedown::TakedownFinalized, ciris_persist::federation::Error> {
+    if let Some(b) = e.sqlite_backend() {
+        return ciris_persist::ask::takedown::finalize(b.as_ref(), notice, now).await;
+    }
+    #[cfg(feature = "postgres")]
+    if let Some(b) = e.postgres_backend() {
+        return ciris_persist::ask::takedown::finalize(b.as_ref(), notice, now).await;
+    }
+    panic!("no backend")
 }
 
 #[tokio::test(flavor = "multi_thread")]

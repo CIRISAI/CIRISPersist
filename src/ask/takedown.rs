@@ -48,6 +48,7 @@ use crate::federation::steward_purge::ReversedTakedowns;
 use crate::federation::steward_purge::{self as sp, PurgeExecution, PurgePlane, PurgeTombstone};
 use crate::federation::takedown_tombstone::{basis_disposition, TakedownDisposition};
 use crate::federation::{BlobStorage, Error, FederationDirectory};
+use crate::present::k5::moderation::ReportState;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::namespace_match::family_id;
 use serde::{Deserialize, Serialize};
@@ -335,8 +336,14 @@ where
     let held = dir.purge_execution(&notice_id).await?;
     report.settles_at = held.as_ref().map(settles_at);
     if disposition == TakedownDisposition::DestroyOnReceipt {
-        let done = finalize(dir, notice, now).await?;
-        report.bytes_destroyed = done.blobs_evicted > 0 || done.rows_dropped > 0;
+        // The withhold stands at once; only the delete waits on a full reading.
+        match finalize(dir, notice, now).await {
+            Ok(done) => {
+                report.bytes_destroyed = done.blobs_evicted > 0 || done.rows_dropped > 0;
+            }
+            Err(Error::PurgeRefused { .. }) => {}
+            Err(e) => return Err(e),
+        }
     }
     Ok(report)
 }
@@ -884,15 +891,36 @@ where
     if e.legal_basis == sp::STEWARD_PURGE_BASIS {
         return crate::ask::steward::finalize_settled(dir, notice, out, now).await;
     }
-    let reading = seats::takedown_reading(dir, notice).await;
-    if let Ok(TakedownReading {
-        in_force: false, ..
-    }) = reading
-    {
-        out.voided = true;
-        dir.purge_mark_finalized(&notice_id, now).await?;
-        return Ok(out);
-    }
+    // The delete follows a COMPLETE reading and nothing less: a wait, an
+    // undecided count or an error refuses, retryable, and the purge stays
+    // open. Only a reading that concludes the act is not in force voids it.
+    let content_row: Option<RowId> =
+        if e.legal_basis == crate::ask::moderation::MEMBERS_ACTION_BASIS {
+            // A members' action names its proposal, not a duty holder's notice:
+            // the proposal's own state is read again here.
+            match members_report_state(dir, notice, now).await? {
+                ReportState::Removed => None,
+                ReportState::Keep | ReportState::Gated => {
+                    out.voided = true;
+                    dir.purge_mark_finalized(&notice_id, now).await?;
+                    return Ok(out);
+                }
+                ReportState::Open | ReportState::TakenDown => {
+                    return Err(not_decided(&notice_id, "the report is not decided yet"));
+                }
+            }
+        } else {
+            match seats::takedown_reading(dir, notice).await {
+                Ok(r) if r.in_force => r.of,
+                Ok(r) if r.concluded => {
+                    out.voided = true;
+                    dir.purge_mark_finalized(&notice_id, now).await?;
+                    return Ok(out);
+                }
+                Ok(_) => return Err(not_decided(&notice_id, "the notice is not concluded yet")),
+                Err(err) => return Err(ask_err(notice, err)),
+            }
+        };
     for t in dir.purge_tombstones_of(&notice_id).await? {
         if t.plane != PurgePlane::Blob {
             continue;
@@ -906,7 +934,7 @@ where
         {
             out.blobs_evicted += 1;
         }
-        if let Ok(TakedownReading { of: Some(row), .. }) = &reading {
+        if let Some(row) = &content_row {
             // CC ruling C26: the cut reaches EVERY bytes-plane object the row
             // commits to. Its disclosures first (read off the row while it is
             // held). A file whose bytes are a blob keeps its row (Kernel K30:
@@ -940,6 +968,55 @@ where
     }
     dir.purge_mark_finalized(&notice_id, now).await?;
     Ok(out)
+}
+
+fn not_decided(notice_id: &str, reason: &str) -> Error {
+    refused(
+        token::WAITING,
+        serde_json::json!({
+            "notice_id": notice_id,
+            "lacks": [],
+            "reason": reason,
+            "retryable": true,
+        }),
+    )
+}
+
+/// A members' action's state, read again from its proposal row: the room is
+/// the one the proposal names.
+async fn members_report_state<D>(
+    dir: &D,
+    proposal: &RowId,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<ReportState, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Loaded::Row(p) = rows::load_row(dir, proposal)
+        .await
+        .map_err(|e| ask_err(proposal, AskError::Gather(e)))?
+    else {
+        return Err(ask_err(
+            proposal,
+            AskError::Waiting {
+                lacks: vec![*proposal],
+                not_presentable: Vec::new(),
+            },
+        ));
+    };
+    let room = p
+        .payload
+        .as_ref()
+        .and_then(|v| {
+            v.get_text("community_id")
+                .or_else(|| v.get_text("family_id"))
+        })
+        .and_then(Value::as_text)
+        .and_then(seats::group_id32)
+        .ok_or_else(|| ask_err(proposal, AskError::NoRoom))?;
+    crate::ask::moderation::report_state(dir, &room, proposal, None, now.timestamp_millis())
+        .await
+        .map_err(|e| ask_err(proposal, e))
 }
 
 fn blob_err(e: crate::federation::BlobError) -> Error {

@@ -685,6 +685,83 @@ async fn scenario(nodes: NodeMaker) {
         "a reversed takedown deletes nothing"
     );
     assert!(holds(&node, &third_sha).await);
+
+    // (7) The delete waits for a complete reading. A node that holds the
+    // execution and the bytes, and not yet the notice row, refuses; once the
+    // notice arrives the same call deletes.
+    set_days(0);
+    let node3 = nodes(0xD3).await;
+    for s in &replicated {
+        if *s != n1_st {
+            put(&node3, s).await;
+        }
+    }
+    node3
+        .put_file_bytes(&big_row, &big)
+        .await
+        .expect("node3 holds the bytes");
+    {
+        use ciris_persist::federation::steward_purge::{
+            origin, selection_digest, PurgeExecution, PurgePlane, PurgeTombstone,
+        };
+        let notice_id = hex::encode(n1.0);
+        let rec = format!("blob:{}", hex::encode(big_sha));
+        let at = ciris_persist::host::clock::now();
+        node3
+            .federation_directory()
+            .purge_put_execution(
+                &PurgeExecution {
+                    notice_id: notice_id.clone(),
+                    selection_digest: selection_digest(&[rec.as_str()]),
+                    claimant_key_id: a.pen.iss.clone(),
+                    legal_basis: "community_standards".to_owned(),
+                    record_count: 1,
+                    notice_jcs: String::new(),
+                    cosignatures_json: "[]".to_owned(),
+                    executed_by: a.pen.iss.clone(),
+                    origin: origin::REPLICATED.to_owned(),
+                    executed_at: at,
+                    admitted_at: at,
+                    finalized_at: None,
+                },
+                &[PurgeTombstone {
+                    notice_id,
+                    ordinal: 0,
+                    plane: PurgePlane::Blob,
+                    record_ref: hex::encode(big_sha),
+                    derived_from: None,
+                }],
+            )
+            .await
+            .expect("node3 records the execution");
+    }
+    set_days(31);
+    let e = node3
+        .purge_finalize(&hex::encode(n1.0))
+        .await
+        .expect_err("finalize waits for the notice row");
+    assert_eq!(
+        token_of(&e),
+        "takedown_content_unbound",
+        "finalize: an unread notice refuses"
+    );
+    assert!(
+        holds(&node3, &big_sha).await,
+        "finalize: a refused delete leaves the bytes"
+    );
+    put(&node3, &n1_st).await;
+    let f = node3
+        .purge_finalize(&hex::encode(n1.0))
+        .await
+        .expect("finalize: the notice arrived");
+    assert_eq!(
+        f.blobs_evicted, 1,
+        "finalize: the delete follows the reading"
+    );
+    assert!(
+        !holds(&node3, &big_sha).await,
+        "finalize: the bytes are gone"
+    );
     set_days(0);
 }
 
@@ -711,7 +788,7 @@ async fn takedown_on_postgres() {
     let cut = base.rfind('/').expect("dsn has a database");
     let mut names = Vec::new();
     let mut dsns = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let name = format!("ciris_takedown_{}", uuid::Uuid::new_v4().simple());
         admin
             .batch_execute(&format!(r#"CREATE DATABASE "{name}""#))
