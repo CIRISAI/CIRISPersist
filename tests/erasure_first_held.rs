@@ -86,8 +86,14 @@ async fn body(dsn_a: &str, dsn_b: &str, dsn_d: &str, dsn_n: &str) {
         .await
         .expect("step 4: the item is held");
     let item = RowId::of_statement(&item_st).unwrap();
+    // The flag is signed by b's second device ALONE: its `iss` is b, its
+    // key is the device's.
+    let device_pen = ciris_persist::ask::produce::Pen {
+        kid: b2.pen.kid,
+        iss: b.pen.iss.clone(),
+    };
     let flag_d = content_class_flag(
-        &b.pen,
+        &device_pen,
         &RoomAct {
             kind: GroupKind::Community,
             group: &founded.group,
@@ -102,20 +108,13 @@ async fn body(dsn_a: &str, dsn_b: &str, dsn_d: &str, dsn_n: &str) {
         },
     )
     .expect("flag");
-    let flag = b.engine.sign_draft(&flag_d).await.expect("b signs");
-    let by_b2 = b2
-        .engine
-        .sign_draft(&further_voice(&flag, &b2.pen).expect("voice"))
-        .await
-        .expect("b2 signs");
+    let flag = b2.engine.sign_draft(&flag_d).await.expect("b2 signs");
     n.engine
         .put_edition2_statement(&flag, None)
         .await
-        .expect("step 5: the flag is held");
-    n.engine
-        .put_edition2_statement(&by_b2, None)
-        .await
-        .expect("step 6: the author's other device's voice on the flag is held");
+        .unwrap_or_else(|e| {
+            panic!("step 5: the flag signed by b's second device alone is refused: {e:?}")
+        });
     let proposal = RowId::of_statement(&flag).unwrap();
     let gid = group_id32(&founded.group).expect("group id");
     let dir = n.engine.federation_directory();

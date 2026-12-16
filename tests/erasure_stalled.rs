@@ -373,7 +373,7 @@ async fn a_stalled_row_about_the_signers_key_holds_the_delete_on_sqlite() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stalled_row_about_the_signers_person_holds_the_delete_on_sqlite() {
+async fn a_second_devices_notice_is_refused_today_on_sqlite() {
     let _g = SERIAL.lock().await;
     body("sqlite::memory:", Signer::SecondDevice).await;
 }
@@ -385,23 +385,38 @@ async fn a_notice_by_a_key_with_no_standing_deletes_nothing_on_sqlite() {
 }
 
 #[cfg(feature = "postgres")]
+async fn on_postgres(which: Signer) {
+    let _g = SERIAL.lock().await;
+    let Some((admin, names, d)) = pg_dbs(1).await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let out = tokio::task::LocalSet::new()
+        .run_until({
+            let dsn = d[0].clone();
+            async move { tokio::task::spawn_local(async move { body(&dsn, which).await }).await }
+        })
+        .await;
+    drop_dbs(&admin, names).await;
+    if let Err(e) = out {
+        std::panic::resume_unwind(e.into_panic());
+    }
+}
+
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stalled_row_holds_the_delete_on_postgres() {
-    let _g = SERIAL.lock().await;
-    for which in [Signer::FirstDevice, Signer::SecondDevice, Signer::Unknown] {
-        let Some((admin, names, d)) = pg_dbs(1).await else {
-            eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-            return;
-        };
-        let out = tokio::task::LocalSet::new()
-            .run_until({
-                let dsn = d[0].clone();
-                async move { tokio::task::spawn_local(async move { body(&dsn, which).await }).await }
-            })
-            .await;
-        drop_dbs(&admin, names).await;
-        if let Err(e) = out {
-            std::panic::resume_unwind(e.into_panic());
-        }
-    }
+    on_postgres(Signer::FirstDevice).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_devices_notice_is_refused_today_on_postgres() {
+    on_postgres(Signer::SecondDevice).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_by_a_key_with_no_standing_deletes_nothing_on_postgres() {
+    on_postgres(Signer::Unknown).await;
 }
