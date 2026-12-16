@@ -878,7 +878,7 @@ where
             kept: &kept_list,
         };
         if withdraws::admits(&wr, &target, &NoPast, &parties).is_ok() {
-            let erase = node.map(|n| {
+            let mut erase = node.map(|n| {
                 erasure::may_erase(
                     &target,
                     &erasure::Act::Withdraws(&wr),
@@ -890,6 +890,17 @@ where
                     false,
                 )
             });
+            // The author's own copy (CC 3.3.6.4): one rule for the rows, the
+            // files and the chunks, which all read the withdrawal here.
+            if let (Some(n), Some(erasure::Erase::Erase(_))) = (node, &erase) {
+                match crate::ask::own_copy::decide(dir, row, &t.signer, &w.signer, n, true).await? {
+                    crate::ask::own_copy::Decision::Cut => {}
+                    crate::ask::own_copy::Decision::Keeps(_)
+                    | crate::ask::own_copy::Decision::Waits(_) => {
+                        erase = Some(erasure::Erase::Keeps);
+                    }
+                }
+            }
             return Ok(Some((id, w.signer.clone(), erase)));
         }
     }

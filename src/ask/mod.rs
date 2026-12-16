@@ -55,6 +55,7 @@ pub mod mls;
 pub mod moderation;
 pub mod occurrence_plan;
 pub mod owed;
+pub mod own_copy;
 pub mod party;
 pub mod person;
 pub mod produce;

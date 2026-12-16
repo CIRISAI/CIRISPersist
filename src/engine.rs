@@ -104,6 +104,12 @@ mod claim_doors;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod person_doors;
 
+// The author's own copy: the keys this device holds and what stays.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod own_copy_doors;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use own_copy_doors::{GoneBecause, OwnCopyAnswered, OwnCopyReading, OwnCopyWaiting};
+
 // v62.0.3 — the MLS reads.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod mls_doors;
@@ -208,6 +214,10 @@ pub struct Engine {
     /// force-evict-proxy-first classification can consult the
     /// local/family predicate. Cheaply clonable into spawned tasks.
     disk_pressure_config: Option<Arc<crate::federation::DiskPressureConfig>>,
+    /// The keys this device holds, as the host reported them
+    /// ([`Self::set_local_device_keys`]); `None` until it does.
+    local_device_keys:
+        Arc<std::sync::RwLock<Option<std::collections::BTreeSet<crate::present::Key>>>>,
     /// v6.8.0 (CIRISPersist#149) — live disk-pressure snapshot receiver,
     /// fed by the background monitor loop on the `EngineCell` /
     /// sovereign owner. The proxy-accept (`put_blob_signing`) and
@@ -776,6 +786,7 @@ impl Engine {
             local_signer,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -845,6 +856,7 @@ impl Engine {
             local_signer,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -1132,6 +1144,7 @@ impl Engine {
             local_signer: None,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -1220,6 +1233,7 @@ impl Engine {
             local_signer: Some(local),
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -1318,6 +1332,7 @@ impl Engine {
             // second sweeper; the singleton owns the JoinHandle.
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -1364,6 +1379,7 @@ impl Engine {
             local_signer,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -1395,6 +1411,7 @@ impl Engine {
             local_signer,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -1442,6 +1459,7 @@ impl Engine {
             local_signer: Some(node),
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -6399,6 +6417,12 @@ impl Engine {
     /// A failure is logged; the next [`Self::withdrawal_sweep`] asks again.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn cut_disclosures_of_withdrawn(&self, statement: &[u8]) -> SweepTally {
+        self.with_own_copy_keys(self.cut_disclosures_of_withdrawn_inner(statement))
+            .await
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn cut_disclosures_of_withdrawn_inner(&self, statement: &[u8]) -> SweepTally {
         let mut tally = SweepTally::default();
         let mut rows: Vec<crate::federation::edition2::names::RowId> =
             crate::federation::edition2::names::RowId::of_statement(statement)
@@ -6518,6 +6542,31 @@ impl Engine {
                     tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a withdrawal's statement could not be read");
                     out.failed += 1;
                 }
+            }
+        }
+        match self.own_copy_scan().await {
+            Ok(v) => {
+                out.waiting_for_device_keys = v
+                    .iter()
+                    .filter(|(_, _, d, _)| {
+                        matches!(
+                            d,
+                            crate::ask::own_copy::Decision::Waits(
+                                crate::ask::own_copy::WaitsFor::DeviceKeys
+                            )
+                        )
+                    })
+                    .count() as u64;
+                if out.waiting_for_device_keys > 0 {
+                    tracing::warn!(
+                        rows = out.waiting_for_device_keys,
+                        "withdrawal sweep: rows their author withdrew are kept: this device's keys were never reported (set_local_device_keys)"
+                    );
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "withdrawal sweep: the own-copy reading failed");
+                out.failed += 1;
             }
         }
         Ok(out)
@@ -6675,6 +6724,12 @@ impl Engine {
     /// read's check, which refuses to serve them.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn cut_retracted_file_bytes(&self, statement: &[u8]) -> SweepTally {
+        self.with_own_copy_keys(self.cut_retracted_file_bytes_inner(statement))
+            .await
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn cut_retracted_file_bytes_inner(&self, statement: &[u8]) -> SweepTally {
         let mut tally = SweepTally::default();
         let Some((_, row_type)) = crate::federation::edition2::emit::family_of_statement(statement)
         else {
@@ -8129,6 +8184,9 @@ pub struct WithdrawalSweep {
     /// Rows that name a target and are held but not presentable or not
     /// proven yet, so they were not read.
     pub skipped: u64,
+    /// Withdrawn by their author and kept, because the host has not reported
+    /// the keys this device holds ([`Engine::set_local_device_keys`]).
+    pub waiting_for_device_keys: u64,
 }
 
 /// The cuts one withdrawal's pass found waiting or failed.
@@ -8292,6 +8350,7 @@ mod shared_node_key_tests {
             local_signer: Some(local.clone()),
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
