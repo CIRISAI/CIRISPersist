@@ -5,8 +5,8 @@
 //! `identity:occurrence` carries any of them only where the `identity_type` set
 //! of its `identity_key_id` contains `node`; any other occurrence that carries
 //! one is refused at admission, `occurrence_transport_not_node`. A row whose
-//! identity record is not held yet waits, and ends in the same state whichever
-//! arrives first.
+//! identity record is not held yet waits. A statement already stored is read
+//! again without this check and stays the voice it was.
 //!
 //! Every case goes through the public statement door
 //! (`Engine::put_edition2_statement`) and, for the late arrival,
@@ -431,44 +431,197 @@ async fn a_route_whose_identity_record_arrives_later_ends_as_if_it_came_first(ds
     );
 }
 
-/// A device row with an address whose person's record arrives later is
-/// refused in either order: at the door when the record is held, at the
-/// reading when it lands after.
-async fn a_device_row_whose_identity_record_arrives_later_is_refused_the_same(dsn: &str) {
-    // The record first: refused at the door.
-    let p1 = person(dsn, &["user"]).await;
-    let d1 = person(dsn, &["user"]).await;
-    put_ok(&p1.engine, &p1.record).await;
-    put_ok(&p1.engine, &device_record(&d1, &p1).await).await;
-    let (a1, _) = signed_device_row(&p1, &d1, "transport_destination").await;
-    let e1 = p1
-        .engine
-        .put_edition2_statement(&a1, None)
-        .await
-        .expect_err("refused at the door");
-    assert!(is_refusal(&e1), "{e1:?}");
-
-    // The row first: it waits, then the record lands and the reading refuses.
-    let p2 = person(dsn, &["user"]).await;
-    let d2 = person(dsn, &["user"]).await;
-    put_ok(&p2.engine, &device_record(&d2, &p2).await).await;
-    let (a2, _) = signed_device_row(&p2, &d2, "transport_destination").await;
-    let waits = p2.engine.put_edition2_statement(&a2, None).await;
+/// A device row with an address whose person's record arrives later: the
+/// door held it while the record was missing, and a stored statement is read
+/// again without the door's check, so it stays the voice it was.
+async fn a_device_row_held_before_its_record_stays_a_voice(dsn: &str) {
+    let p = person(dsn, &["user"]).await;
+    let d = person(dsn, &["user"]).await;
+    put_ok(&p.engine, &device_record(&d, &p).await).await;
+    let (a, _) = signed_device_row(&p, &d, "transport_destination").await;
+    let waits = p.engine.put_edition2_statement(&a, None).await;
     assert!(
         waits.is_ok(),
         "the row waits for its identity record: {waits:?}"
     );
-    put_ok(&p2.engine, &p2.record).await;
-    let (sid2, _) = ids_of(&a2).unwrap();
-    let e2 = recheck(
-        p2.engine.federation_directory().as_ref(),
-        &sid2,
+    put_ok(&p.engine, &p.record).await;
+    let (sid, _) = ids_of(&a).unwrap();
+    let read = recheck(
+        p.engine.federation_directory().as_ref(),
+        &sid,
         &NothingConcluded,
         NOW_MS,
     )
-    .await
-    .expect_err("refused when the record lands");
-    assert!(is_refusal(&e2), "{e2:?}");
+    .await;
+    assert!(
+        read.is_ok(),
+        "a stored statement is not refused again: {read:?}"
+    );
+}
+
+/// A device row that carries an address and is stored without the door (as a
+/// store written before the rule holds it) is still listed as the person's
+/// device, and states no route.
+async fn a_stored_device_row_with_an_address_is_still_listed(dsn: &str) {
+    use ciris_persist::ask::rows::decode_statement;
+    use ciris_persist::federation::FederationDirectory;
+    let p = person(dsn, &["user"]).await;
+    let d = person(dsn, &["user"]).await;
+    let store = p.engine.clone();
+    put_ok(&store, &p.record).await;
+    put_ok(&store, &device_record(&d, &p).await).await;
+    let (by_p, by_d) = signed_device_row(&p, &d, "transport_destination").await;
+    let dir = store.federation_directory();
+    for st in [&by_p, &by_d] {
+        let a = decode_statement(st).expect("decode");
+        FederationDirectory::put_edition2_statement(dir.as_ref(), &a)
+            .await
+            .expect("stored below the door");
+    }
+    let live = ciris_persist::ask::seats::devices_of(dir.as_ref(), &p.pen.iss, false)
+        .await
+        .expect("devices_of");
+    assert!(
+        live.iter().any(|x| x.key == d.pen.iss),
+        "the stored device is listed: {live:?}"
+    );
+    let directory = store
+        .person_directory(&p.pen.iss)
+        .await
+        .expect("person_directory");
+    assert!(
+        directory.devices.iter().any(|x| x.device.key == d.pen.iss),
+        "the stored device is in the directory: {:?}",
+        directory.devices
+    );
+    assert!(
+        !directory.routes.iter().any(|r| r.device == d.pen.iss),
+        "its address is no route: {:?}",
+        directory.routes
+    );
+}
+
+// ---- the list a contact is owed, and what of it still waits ------------------
+
+struct Panics;
+impl ciris_persist::ask::list_owed::OwedRule for Panics {
+    fn owed(
+        &self,
+        _: &ciris_persist::ask::list_owed::OwedInput,
+    ) -> ciris_persist::ask::list_owed::OwedAnswer {
+        panic!("the rule is not asked");
+    }
+}
+
+/// With no rule connected nothing is owed; and a peer that may receive none of
+/// the person's rows never reaches the rule.
+async fn no_rule_serves_nothing(dsn: &str) {
+    use ciris_persist::ask::list_owed::{list_owed, NoRule};
+    let p = person(dsn, &["user"]).await;
+    let d = person(dsn, &["user"]).await;
+    let c = person(dsn, &["user"]).await;
+    let store = p.engine.clone();
+    put_ok(&store, &p.record).await;
+    put_ok(&store, &device_record(&d, &p).await).await;
+    let head = RowId::of_statement(&p.record).unwrap();
+    let draft = occurrence(
+        &p.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &d.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("draft");
+    let by_p = p.engine.sign_draft(&draft).await.expect("sign");
+    let by_d = d
+        .engine
+        .sign_draft(&further_voice(&by_p, &d.pen).expect("voice"))
+        .await
+        .expect("sign");
+    put_ok(&store, &by_p).await;
+    put_ok(&store, &by_d).await;
+    let dir = store.federation_directory();
+    let none = list_owed(dir.as_ref(), &p.pen.iss, &c.pen.iss, &p.pen.iss, &NoRule)
+        .await
+        .expect("list_owed");
+    assert!(none.owed.is_empty() && none.not_giveable.is_empty());
+    // A row at `self` is no one's claim: the stranger reaches no rule.
+    let none = list_owed(dir.as_ref(), &p.pen.iss, &c.pen.iss, &p.pen.iss, &Panics)
+        .await
+        .expect("list_owed");
+    assert!(none.owed.is_empty());
+    // A server that is not the person's own owes nothing.
+    let none = list_owed(dir.as_ref(), &p.pen.iss, &c.pen.iss, &c.pen.iss, &Panics)
+        .await
+        .expect("list_owed");
+    assert!(none.owed.is_empty());
+}
+
+/// A device row naming a record this node does not hold waits and lacks it;
+/// an id the rule lists as never giveable is not reported as lacking.
+async fn a_waiting_list_row_is_reported(dsn: &str) {
+    use ciris_persist::ask::list_owed::list_waiting;
+    let p = person(dsn, &["user"]).await;
+    let d = person(dsn, &["user"]).await;
+    let store = p.engine.clone();
+    put_ok(&store, &p.record).await;
+    let head = RowId::of_statement(&p.record).unwrap();
+    let missing = RowId([9; 32]);
+    let draft = occurrence(
+        &p.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &d.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[missing.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("draft");
+    let by_p = p.engine.sign_draft(&draft).await.expect("sign");
+    put_ok(&store, &by_p).await;
+    let row = RowId::of_statement(&by_p).unwrap();
+    let dir = store.federation_directory();
+    let w = list_waiting(dir.as_ref(), &p.pen.iss, &[])
+        .await
+        .expect("list_waiting");
+    assert!(w.waiting.contains(&row), "{w:?}");
+    assert!(w.lacks.contains(&missing), "{w:?}");
+    assert!(!w.is_complete());
+    let w = list_waiting(dir.as_ref(), &p.pen.iss, &[missing])
+        .await
+        .expect("list_waiting");
+    assert!(!w.lacks.contains(&missing), "{w:?}");
+    assert_eq!(w.not_giveable, vec![missing]);
 }
 
 fn big<F, Fut>(f: F)
@@ -536,6 +689,15 @@ both!(
     a_route_whose_identity_record_arrives_later_ends_as_if_it_came_first
 );
 both!(
-    a_device_row_with_a_late_record_is_refused_the_same,
-    a_device_row_whose_identity_record_arrives_later_is_refused_the_same
+    a_device_row_held_before_its_record_stays_a_voice_case,
+    a_device_row_held_before_its_record_stays_a_voice
+);
+both!(
+    a_stored_device_row_with_an_address_is_listed,
+    a_stored_device_row_with_an_address_is_still_listed
+);
+both!(no_rule_serves_nothing_case, no_rule_serves_nothing);
+both!(
+    a_waiting_list_row_is_reported_case,
+    a_waiting_list_row_is_reported
 );

@@ -25,6 +25,17 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   once the record lands refuses it. `ask::produce::occurrence` refuses to draft
   a `DeviceUnderPerson` row that carries a transport or dial hints.
   `tests/occurrence_transport_node.rs` is the witness, on both backends.
+  The check is the door's alone: a statement already stored is read again
+  without it and stays the voice it was, and `person_directory` lists no
+  route for a device (`PersonDirectory::routes` is empty).
+
+- **`ask::list_owed`: a person's device list as a contact is owed it, and what
+  of it still waits (CC 3.3.6.4).** `list_owed` gathers, per device of the
+  person, the first row it signed as the person that the peer may receive and
+  that is not placed for everyone, and passes them to an `OwedRule` (the
+  delivery rule lives in the Kernel; `NoRule` owes nothing). `list_waiting`
+  lists the person's list rows that still wait and the ids they lack, and
+  keeps the ids the rule says can never be given apart from both.
 
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link

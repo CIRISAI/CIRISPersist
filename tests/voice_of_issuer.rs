@@ -50,6 +50,10 @@ struct Person {
 }
 
 async fn person(dsn: &str) -> Person {
+    person_as(dsn, &["user"]).await
+}
+
+async fn person_as(dsn: &str, types: &[&str]) -> Person {
     let seed: [u8; 32] = fresh();
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "voice-issuer").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
@@ -63,7 +67,7 @@ async fn person(dsn: &str) -> Person {
         .expect("engine");
     let (kid, iss) = signer_identity(&signer).await.expect("identity");
     let key = composite_public_key(&signer).await.expect("key");
-    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let rec: Draft = key_record_draft(&key, types, 0, None, None).expect("record draft");
     let record = engine.sign_draft(&rec).await.expect("sign record");
     Person {
         engine,
@@ -1223,7 +1227,7 @@ async fn route_readings(e: &Engine, node: &str, dest: [u8; 16]) -> Readings {
 
 /// A node N with one real route; its destination hash and the route row.
 async fn node_with_route(dsn: &str) -> (Person, Person, RowId, [u8; 16]) {
-    let n = person(dsn).await;
+    let n = person_as(dsn, &["node"]).await;
     let s = person(dsn).await;
     let store = n.engine.clone();
     put(&store, &n.record).await;
@@ -1353,6 +1357,35 @@ async fn w4_forged_revocation(dsn: &str) {
     let after = route_readings(&store, &n.pen.iss, dest).await;
     let f = compare("w4 a revocation of N by N", backend(dsn), &before, &after);
     finish(f.into_iter().collect());
+}
+
+/// w5: the route-change feed reports a node's own route once what completes
+/// its proof lands: the route is held before the node's key record, and the
+/// feed reports nothing until the record arrives.
+async fn w5_route_change_after_the_key_record(dsn: &str) {
+    use ciris_persist::ask::reads::node_routes_changed_since;
+    let n = person_as(dsn, &["node"]).await;
+    let store = n.engine.clone();
+    let head = RowId::of_statement(&n.record).unwrap();
+    let route = put(&store, &sign(&n, &route_draft(&n.pen, &n, &head, 7)).await).await;
+    let dir = store.federation_directory();
+    let first = node_routes_changed_since(dir.as_ref(), None, 1000)
+        .await
+        .expect("first page");
+    assert!(
+        !first.changes.iter().any(|(id, _)| *id == route),
+        "no change is reported while the voice is not proven: {:?}",
+        first.changes
+    );
+    put(&store, &n.record).await;
+    let second = node_routes_changed_since(dir.as_ref(), first.next.as_ref(), 1000)
+        .await
+        .expect("second page");
+    assert!(
+        second.changes.iter().any(|(id, _)| *id == route),
+        "the route change is reported once the key record lands: {:?}",
+        second.changes
+    );
 }
 
 /// w7: a location proof is withdrawn by its SUBJECT only. A stranger with a
@@ -1549,6 +1582,10 @@ both!(
     w3_forged_row_naming_the_route
 );
 both!(w4_forged_revocation_of_the_node, w4_forged_revocation);
+both!(
+    w5_route_change_after_key_record,
+    w5_route_change_after_the_key_record
+);
 both!(
     w7_withdrawn_by_subject_only,
     w7_location_proof_withdrawn_by_the_subject_only

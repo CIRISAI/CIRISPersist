@@ -769,8 +769,8 @@ pub struct Contact {
     pub binding: RowId,
 }
 
-/// A route of a live device: its occurrence row's transport and dial hints,
-/// each CBOR-encoded as the row states it.
+/// A route of a device, its transport and dial hints each CBOR-encoded. No
+/// device row states one ([`PersonDirectory::routes`] is empty).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceRoute {
     /// The device key.
@@ -794,7 +794,8 @@ pub struct PersonDirectory {
     pub devices: Vec<DeviceEntry>,
     /// The nodes its live owner bindings bind.
     pub owned_nodes: Vec<OwnedNode>,
-    /// The routes its live devices' occurrence rows state.
+    /// Always empty: only a node carries an address (CC 3.3.6.2), so a
+    /// device's row states no route.
     pub routes: Vec<DeviceRoute>,
     /// v62.3.0 — its contacts ([`contacts_of`]).
     pub contacts: Vec<Contact>,
@@ -840,7 +841,9 @@ where
     };
     // the live devices
     let mut devices = Vec::new();
-    let mut routes = Vec::new();
+    // Only a node carries an address (CC 3.3.6.2): a device lists none, so
+    // `routes` stays empty and a stored device row's address is never read.
+    let routes: Vec<DeviceRoute> = Vec::new();
     for device in seats::devices_of(dir, identity, false).await? {
         let (mut scope, mut group, mut for_key_id) = (None, None, None);
         if let Some(row) = device.occurrence_row {
@@ -855,22 +858,6 @@ where
                 scope = text("cohort_scope");
                 group = text("family_id").or_else(|| text("community_id"));
                 for_key_id = text("for_key_id");
-                let enc = |m: &str| {
-                    r.payload
-                        .as_ref()
-                        .and_then(|p| p.get_text(m))
-                        .map(ciris_verify_core::cde::encode)
-                };
-                let (transport_destination, dial_hints) =
-                    (enc("transport_destination"), enc("dial_hints"));
-                if transport_destination.is_some() || dial_hints.is_some() {
-                    routes.push(DeviceRoute {
-                        device: device.key.clone(),
-                        occurrence_row: row,
-                        transport_destination,
-                        dial_hints,
-                    });
-                }
             }
         }
         devices.push(DeviceEntry {

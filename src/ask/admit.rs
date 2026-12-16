@@ -802,7 +802,14 @@ where
     // CC 3.3.6.2: only a node carries a transport binding. A node's identity
     // type is read from its held record; with none held (or records that
     // disagree) the row is held, never refused and never admitted unchecked.
-    match occurrence_transport_reading(dir, statement).await? {
+    // The door alone applies it: a statement already stored is read again
+    // (`recheck`) without it, and stays the voice it was.
+    let transport = if store {
+        occurrence_transport_reading(dir, statement).await?
+    } else {
+        TransportReading::Allowed
+    };
+    match transport {
         TransportReading::Allowed => {}
         TransportReading::NotNode(member) => {
             return Err(refuse(
