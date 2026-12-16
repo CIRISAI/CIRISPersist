@@ -1213,6 +1213,47 @@ async fn two_nodes(dsn_x: &str, dsn_y: &str) {
     );
 }
 
+/// Another holder's copy of a leaf vouch survives its signer's withdrawal:
+/// the cut its admission runs there stands and the row stays held.
+async fn withdrawn_vouch_kept_elsewhere(dsn_x: &str, dsn_y: &str) {
+    let p = person(dsn_x, "user").await;
+    let a = person(dsn_x, "user").await;
+    let y = person(dsn_y, "user").await;
+    let (ex, ey) = (&p.engine, &y.engine);
+    for x in [&p, &a] {
+        for e in [ex, ey] {
+            e.put_edition2_statement(&x.record, None)
+                .await
+                .expect("record");
+        }
+    }
+    let r = found_in(&[ex, ey], &p, &a, "K").await;
+    let v = make_vouch(
+        &p,
+        &p.pen,
+        &[ex, ey],
+        &[],
+        [0x55u8; 32],
+        &[&r.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    let wd = leaf_vouch_withdraw(&p.pen, &v.id.0, room_of(&r.group), 3_000).expect("withdraw");
+    let wd = p.engine.sign_draft(&wd).await.expect("sign");
+    for e in [ex, ey] {
+        put(e, &wd).await;
+    }
+    let dir = ey.federation_directory();
+    assert!(
+        matches!(
+            ciris_persist::ask::rows::load_row(dir.as_ref(), &v.id).await,
+            Ok(ciris_persist::ask::rows::Loaded::Row(_))
+        ),
+        "assert the vouch stays held"
+    );
+}
+
 macro_rules! both {
     ($name:ident, $f:ident) => {
         mod $name {
@@ -1382,4 +1423,8 @@ both2!(
 both2!(
     an_opening_held_outside_the_tree_changes_no_reading,
     two_nodes
+);
+both2!(
+    a_withdrawn_vouch_stays_held_by_another_holder,
+    withdrawn_vouch_kept_elsewhere
 );

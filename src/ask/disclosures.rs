@@ -218,7 +218,7 @@ where
         }
         Presenter::Unknown => return Ok(KeepOutcome::NotInAudience),
     }
-    if cutting_withdrawal(dir, row).await?.is_some() {
+    if withdrawn_here(dir, row).await? {
         return Ok(KeepOutcome::Withdrawn);
     }
     let claims: Vec<Value> = set
@@ -500,7 +500,7 @@ where
     // An admitted withdrawal ends serving: where the crate keeps the copy
     // (the signer's or a named party's own, `erasure::may_erase` `Keeps`)
     // its disclosures stay at `self` and are served to no one (CC 2.4.1.1).
-    if admitted_withdrawal(dir, row).await?.is_some() {
+    if withdrawn_here(dir, row).await? {
         return Ok(Fetched::Disclosed(DisclosureSet::default()));
     }
     Ok(Fetched::Disclosed(held_disclosures(dir, payload).await?))
@@ -591,7 +591,7 @@ async fn presented_to<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    if cutting_withdrawal(dir, row).await?.is_some() {
+    if withdrawn_here(dir, row).await? {
         return Ok(bare);
     }
     let Fetched::Disclosed(set) = fetch(dir, peer, row).await? else {
@@ -726,7 +726,7 @@ where
             missing = true;
         }
     }
-    if !missing || cutting_withdrawal(dir, row).await?.is_some() {
+    if !missing || withdrawn_here(dir, row).await? {
         return Ok(Some(false));
     }
     Ok(Some(matches!(
@@ -892,6 +892,16 @@ where
                 .collect()
         })
         .unwrap_or_default();
+    // An `mls:*` row is kept by the holders it was sent to: its signer's
+    // withdrawal drops nothing at another holder.
+    let kept_elsewhere = [
+        crate::present::mls::P_COMMIT,
+        crate::present::mls::P_KEY_PACKAGE,
+        crate::present::mls::P_LEAF_VOUCH,
+        crate::present::mls::P_WELCOME,
+    ]
+    .iter()
+    .any(|p| crate::present::mls::is_family(&t, p));
     let target = WRow {
         id: *row,
         signer: t.signer.clone(),
@@ -963,7 +973,8 @@ where
                     &parties,
                     n,
                     false,
-                    false,
+                    // remove when the kernel pin carries the mls:* cells (0.7.4)
+                    kept_elsewhere,
                 )
             });
             return Ok(Some((id, w.signer.clone(), erase)));
@@ -1069,19 +1080,23 @@ where
     )
 }
 
-/// [`admitted_withdrawal`] where it drops the row's disclosures here: the
-/// row's family does not descend `nothing` ([`descent_of`]).
-async fn cutting_withdrawal<D>(
-    dir: &D,
-    row: &RowId,
-) -> Result<Option<(RowId, Key)>, DisclosureError>
+/// Whether a node holding an admitted withdrawal of `row` presents no
+/// disclosure set for it and keeps none presented to it (CC 2.6.1.10), the
+/// family's descent notwithstanding. The withdrawal is read by
+/// [`crate::ask::withdrawals`] (the Kernel's `copy::withdrawn_by`, the owner's
+/// withdrawal included) and by [`admitted_withdrawal`]; a reading that waits
+/// presents no set. What is erased is [`cut_if_withdrawn`]'s alone.
+async fn withdrawn_here<D>(dir: &D, row: &RowId) -> Result<bool, DisclosureError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let Some(w) = admitted_withdrawal(dir, row).await? else {
-        return Ok(None);
-    };
-    Ok((descent_of(dir, row).await? != WithdrawalDescent::Nothing).then_some(w))
+    if let Loaded::Row(p) = rows::load_row(dir, row).await? {
+        match crate::ask::withdrawals::withdrawn_held(dir, &p).await? {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => return Ok(true),
+        }
+    }
+    Ok(admitted_withdrawal(dir, row).await?.is_some())
 }
 
 /// **Drop what an admitted withdrawal of row `row` takes from this holder**

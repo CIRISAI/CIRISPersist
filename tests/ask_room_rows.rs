@@ -13,7 +13,8 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::may_receive;
 use ciris_persist::ask::disclosures::Fetched;
 use ciris_persist::ask::produce::{
-    accept_invitation, counted_removal, counted_widening, propose_member,
+    accept_invitation, content_withdraw, counted_removal, counted_widening, propose_member,
+    Retraction,
 };
 use ciris_persist::ask::produce::{
     content_row, found_room, further_voice, key_record, owner_binding, BindingScope, Change,
@@ -282,6 +283,19 @@ struct Chat {
 
 /// A chat row authored by room key `by` (voiced by `head`) in the pair's room.
 async fn chat(w: &Pair, by: &Person, head: &RowId, at: u64) -> Chat {
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("hi".into()))]);
+    chat_of(w, by, head, at, "chat:message:v1", &body).await
+}
+
+/// A blind row of `dimension` authored by room key `by` in the pair's room.
+async fn chat_of(
+    w: &Pair,
+    by: &Person,
+    head: &RowId,
+    at: u64,
+    dimension: &str,
+    body: &Value,
+) -> Chat {
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: &w.group,
@@ -292,8 +306,7 @@ async fn chat(w: &Pair, by: &Person, head: &RowId, at: u64) -> Chat {
         voice: RoomVoice::Private(&head.0),
         asserted_at_ms: at,
     };
-    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("hi".into()))]);
-    let blind = content_row(&by.pen, "chat:message:v1", &body, &facts).expect("chat");
+    let blind = content_row(&by.pen, dimension, body, &facts).expect("blind row");
     let signed = by.engine.sign_draft(&blind.draft).await.expect("sign");
     let presented = ciris_persist::federation::erasable::with_disclosures(
         &signed,
@@ -697,6 +710,105 @@ async fn late_binding_set_is_fetched(dsn: &str, dsn_b: &str) {
     assert!(!wanted.contains(&c.row), "nothing left to want");
 }
 
+/// A row of a family whose withdrawal drops nothing, with a blind member,
+/// withdrawn by its signer: the statement is served bare, a presented set is
+/// not kept, and the row is not wanted.
+async fn withdrawn_row_presents_no_set(dsn: &str, dsn_b: &str) {
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let body = Value::Map(vec![(Value::Text("note".into()), Value::Text("hi".into()))]);
+    let c = chat_of(
+        &w,
+        &w.ra,
+        &w.head_a,
+        3_000,
+        "partner_role:advisor:v1",
+        &body,
+    )
+    .await;
+    assert!(c.minted > 0, "assert the row is blind");
+    w.store_a
+        .put_edition2_statement(&c.presented, None)
+        .await
+        .unwrap_or_else(|e| panic!("assert a put: {e:?}"));
+    w.store_b
+        .put_edition2_statement(&c.signed, None)
+        .await
+        .unwrap_or_else(|e| panic!("assert b put: {e:?}"));
+    let Fetched::Disclosed(set) = w
+        .store_a
+        .fetch_disclosures(&w.nb.pen.iss, &c.row)
+        .await
+        .expect("fetch")
+    else {
+        panic!("assert the sender does not serve the set before the withdrawal");
+    };
+    assert!(!set.disclosures.is_empty(), "assert a set before");
+    let (wanted, _) = w
+        .store_b
+        .disclosures_wanted_since(&w.nb.pen.iss, None, 1_000)
+        .await
+        .expect("wanted");
+    assert!(
+        wanted.contains(&c.row),
+        "assert wanted before the withdrawal"
+    );
+    let wd = content_withdraw(
+        &w.ra.pen,
+        &Retraction {
+            target_statement: &c.signed,
+            head: &w.founding.0,
+            voice: RoomVoice::Private(&w.head_a.0),
+            asserted_at_ms: 4_000,
+        },
+    )
+    .expect("withdraw draft");
+    let wd = w.ra.engine.sign_draft(&wd).await.expect("sign");
+    for e in [&w.store_a, &w.store_b] {
+        e.put_edition2_statement(&wd, None)
+            .await
+            .unwrap_or_else(|e| panic!("assert withdrawal put: {e:?}"));
+    }
+    match w
+        .store_a
+        .fetch_disclosures(&w.nb.pen.iss, &c.row)
+        .await
+        .expect("fetch")
+    {
+        Fetched::Disclosed(s) => assert!(s.disclosures.is_empty(), "assert fetch serves no set"),
+        other => panic!("assert fetch: {other:?}"),
+    }
+    let sent = w
+        .store_a
+        .statement_for_peer(&w.nb.pen.iss, &c.row)
+        .await
+        .expect("statement_for_peer")
+        .expect("held");
+    assert_eq!(
+        sent.len(),
+        c.signed.len(),
+        "assert the statement is served bare"
+    );
+    let kept = w
+        .store_b
+        .put_disclosures(&w.na.pen.iss, &c.row, &set)
+        .await
+        .expect("keep");
+    assert!(
+        matches!(
+            kept,
+            ciris_persist::ask::disclosures::KeepOutcome::Withdrawn
+        ),
+        "assert no set is kept: {kept:?}"
+    );
+    let (wanted, _) = w
+        .store_b
+        .disclosures_wanted_since(&w.nb.pen.iss, None, 1_000)
+        .await
+        .expect("wanted");
+    assert!(!wanted.contains(&c.row), "assert not wanted after");
+}
+
 macro_rules! both {
     ($name:ident, $body:ident) => {
         mod $name {
@@ -730,3 +842,4 @@ both!(binding_decides, binding_makes_the_node);
 both!(later_joiner, later_member_is_served);
 both!(evicted, evicted_member_is_not_served);
 both!(late_binding, late_binding_set_is_fetched);
+both!(withdrawn_no_set, withdrawn_row_presents_no_set);
