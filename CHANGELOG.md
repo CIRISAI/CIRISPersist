@@ -145,7 +145,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   (`family_table::row_types_allowed`, `VERB_ROW_TYPES`), not written by hand.
   The rule runs where a statement arrives (`ingest::put_statement`) and nowhere
   a stored row is read, so a row of another type stored by an earlier version
-  is read as it was. A refused row is that row's refusal alone.
+  is read as it was. A refused row is that row's refusal alone. `replace` is
+  not claimed for ownership: the table mirrors the family model, but Verify's
+  owner-binding shape rule refuses a `supersedes` (it carries `refs.target`) as
+  `malformed:refs`, and no producer of ours writes one.
 
 - A room row signed by a key on a device list names the head of that list.
   The producers that take a `RoomAct` (`quarantine_withhold`,

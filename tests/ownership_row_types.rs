@@ -1,5 +1,7 @@
 //! The ownership family takes the row types of its verbs (`delegates_to`,
-//! `supersedes`, `withdraws`) at the door, and no other; one test per row type. A
+//! `supersedes`, `withdraws`) at the door, and no other; one test per row type.
+//! A `supersedes` (replace) is still refused by Verify's owner-binding shape
+//! rule (`malformed:refs`). A
 //! refused row leaves the next row to be kept, and a row of another type
 //! already stored is read as it was. Runs on sqlite; postgres when
 //! `CIRIS_PERSIST_TEST_PG_URL` is set.
@@ -184,19 +186,34 @@ async fn scores(dsn: &str) {
     refused(&s, &other(&s, "scores", false).await, "scores").await;
 }
 
-/// `replace` is a verb of the family: a `supersedes` naming the binding it
-/// replaces is kept.
-async fn supersedes(dsn: &str) {
+/// `replace` is a verb of the family model, but Verify's shape rule for an
+/// owner binding (`check_owner_binding`) refuses any `refs` on an ownership row
+/// that is no `on_behalf_of` row, and `refs.target` there, so a `supersedes`
+/// naming the binding it replaces is refused today as `malformed:refs`. It is
+/// Verify's shape rule, not ours, and no producer of ours writes such a row.
+/// The same holds for a `delegates_to` that carries `refs.target`.
+async fn supersedes_is_refused_by_the_shape_rule(dsn: &str) {
     let s = scene(dsn).await;
     s.store
         .put_edition2_statement(&s.binding, None)
         .await
         .expect("binding");
-    let st = other(&s, "supersedes", true).await;
+    for row_type in ["supersedes", "delegates_to"] {
+        let st = other(&s, row_type, true).await;
+        let err = s
+            .store
+            .put_edition2_statement(&st, None)
+            .await
+            .expect_err(row_type);
+        assert!(
+            format!("{err:?}").contains("malformed:refs"),
+            "{row_type} with refs.target: {err:?}"
+        );
+    }
     s.store
-        .put_edition2_statement(&st, None)
+        .put_edition2_statement(&s.binding, None)
         .await
-        .expect("a replacement is kept");
+        .expect("the next row is kept");
 }
 
 /// Persist holds no bulk statement door: a host feeds rows one by one through
@@ -316,9 +333,9 @@ both!(
 );
 both!(sqlite_scores_is_refused, postgres_scores_is_refused, scores);
 both!(
-    sqlite_supersedes_is_kept,
-    postgres_supersedes_is_kept,
-    supersedes
+    sqlite_supersedes_is_refused_by_the_shape_rule,
+    postgres_supersedes_is_refused_by_the_shape_rule,
+    supersedes_is_refused_by_the_shape_rule
 );
 both!(
     sqlite_a_refused_row_between_two_kept,
