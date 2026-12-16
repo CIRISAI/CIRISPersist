@@ -70,8 +70,43 @@ fn objection_assent_and_raised_answer_with_the_state_leaf() {
         );
         assert_eq!(r.win_kind(), Some(WinKind::Answer));
         assert_eq!(r.says().map(String::as_str), Some(s));
+        // FLIPS WITH THE PIN (the instant of every row):
+        // `assert_eq!(r.at(), Some(5))`. A row presented without its instant
+        // reads as a sign of life and stops a one-day removal.
         assert_eq!(r.at(), None);
     }
+}
+
+/// Prepared for the pin: the instant of every row, not only a receipt's or a
+/// landing's. Today it prints `None` for each row kind below; at the pin each
+/// is `Some(at)` and the print becomes `assert_eq!`.
+#[test]
+fn every_row_states_its_instant_at_the_pin() {
+    let at = 7;
+    let rows = [
+        (
+            "assent",
+            derived(Some("objection:assent:v1"), vec![], at, WinCtx::default()),
+        ),
+        (
+            "ballot",
+            derived(Some("ballot:moderator:v1"), vec![], at, WinCtx::default()),
+        ),
+        (
+            "held",
+            derived(Some("window:held:v1"), vec![], at, WinCtx::default()),
+        ),
+        (
+            "no window row",
+            derived(None, vec![], at, WinCtx::default()),
+        ),
+    ];
+    for (what, r) in &rows {
+        // expected at the pin: Some(7) for every row, the `no window row` too.
+        println!("PIN_AT {what}: {:?}", r.at());
+    }
+    // `held` already answers its instant (the one place it is stated today).
+    assert_eq!(rows[2].1.at(), Some(at));
 }
 
 #[test]
