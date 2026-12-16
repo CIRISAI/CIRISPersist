@@ -219,7 +219,7 @@ async fn run(dsn: &str) {
             assert_eq!(row, own, "the room names the revocation that ended the key");
         }
         other => panic!(
-            "a seated key that ended is not a decided room: {:?}",
+            "assert a seated key that ended is not a decided room: {:?}",
             other.map(|r| r.roster().clone())
         ),
     }

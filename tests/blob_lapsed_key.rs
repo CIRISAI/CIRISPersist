@@ -35,8 +35,8 @@ struct Person {
     record: Vec<u8>,
 }
 
-/// A person whose key record runs from `from` to `until` (no end when `None`).
-async fn person(seed: u8, dsn: &str, from: u64, until: Option<u64>) -> Person {
+/// A person whose key record runs from `from`, with no end.
+async fn person(seed: u8, dsn: &str, from: u64) -> Person {
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "blob-lapsed").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
         SigningKey::from_bytes(&[seed; 32]),
@@ -51,7 +51,7 @@ async fn person(seed: u8, dsn: &str, from: u64, until: Option<u64>) -> Person {
     let key = ciris_persist::federation::edition2::produce::composite_public_key(&signer)
         .await
         .expect("key");
-    let rec: Draft = key_record_draft(&key, &["user"], from, until, None).expect("record draft");
+    let rec: Draft = key_record_draft(&key, &["user"], from, None, None).expect("record draft");
     let record = engine.sign_draft(&rec).await.expect("sign record");
     Person {
         engine,
@@ -98,13 +98,11 @@ fn link(to: &str, whole_size: u64) -> LinkFacts<String> {
     }
 }
 
-/// One backend. The file's signer `a` holds a key record that ends at
-/// `base + 10_000` (`ended`) or runs on (`!ended`); every row is stated inside
-/// the record. The words the gates answer follow the key's end.
+/// One backend. The file's signer `a` ends its own key after every row it
+/// stated (`ended`), or keeps it live (`!ended`). The words the gates answer follow the key's end.
 async fn run(dsn: &str, ended: bool, seed: u8, base: u64) {
-    let until = ended.then_some(base + 10_000);
-    let a = person(seed, dsn, base - 1, until).await;
-    let b = person(seed + 1, dsn, 0, None).await;
+    let a = person(seed, dsn, base - 1).await;
+    let b = person(seed + 1, dsn, 0).await;
     let mut kd = KeyRecordDirectory::new();
     for p in [&a, &b] {
         kd.insert(p.record.clone()).expect("record filed");
@@ -209,6 +207,24 @@ async fn run(dsn: &str, ended: bool, seed: u8, base: u64) {
     e.put_edition2_statement(&here, None)
         .await
         .expect("here kept");
+    if ended {
+        let rev = ciris_persist::ask::produce::revoke_key(
+            &a.pen,
+            &ciris_persist::ask::produce::KeyRevocation {
+                revoked_key: &a.pen.iss,
+                revoked_after_ms: Some(base + 5_000),
+                placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+                trusted_through: &[],
+                asserted_at_ms: base + 6_000,
+            },
+        )
+        .expect("revocation draft");
+        let rev = sign(&a, &rev).await;
+        verdict("revocation", &rev, &kd);
+        e.put_edition2_statement(&rev, None)
+            .await
+            .unwrap_or_else(|x| panic!("assert revocation refused: {x:?}"));
+    }
     let offer = may_offer_blob(
         dir,
         &a.pen.iss,
@@ -218,13 +234,21 @@ async fn run(dsn: &str, ended: bool, seed: u8, base: u64) {
         true,
     )
     .await
-    .unwrap();
+    .unwrap_or_else(|x| panic!("assert offer errored: {x:?}"));
     let receive = may_receive_blob(dir, &b.pen.iss, &a.pen.iss, &sha, &link(&a.pen.iss, size))
         .await
-        .unwrap();
+        .unwrap_or_else(|x| panic!("assert receive errored: {x:?}"));
     let want = if ended { "lapsed" } else { "go" };
-    assert_eq!(offer.word(), want, "offer, key ended: {ended}");
-    assert_eq!(receive.word(), want, "receive, key ended: {ended}");
+    assert!(
+        offer.word() == want,
+        "assert offer word {} wanted {want}, key ended: {ended}",
+        offer.word()
+    );
+    assert!(
+        receive.word() == want,
+        "assert receive word {} wanted {want}, key ended: {ended}",
+        receive.word()
+    );
 }
 
 fn fresh_base() -> u64 {
