@@ -411,6 +411,20 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
         row_concluded(dir_s.as_ref(), &add_row).await
     );
 
+    println!(
+        "S: D3's add has landed: {:?}",
+        row_concluded(dir_s.as_ref(), &add3_row).await
+    );
+    match devices_of(dir_s.as_ref(), &p.pen.iss, false).await {
+        Ok(v) => println!(
+            "S: devices_of(P) = {} devices, D2 listed {}, D3 listed {}",
+            v.len(),
+            v.iter().any(|d| d.key == d2.pen.iss),
+            v.iter().any(|d| d.key == d3.pen.iss)
+        ),
+        Err(e) => println!("S: devices_of(P) failed: {e:?}"),
+    }
+
     // The household: P and M found a family; N3 is bound at it.
     let founders = [
         Founder {
