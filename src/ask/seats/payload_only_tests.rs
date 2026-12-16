@@ -177,9 +177,15 @@ async fn a_payload_only_conferral_is_selected_over_its_room_or_refused_at_the_do
         .await
         .expect("sign");
     let by_founder_kept = engine.put_edition2_statement(&by_founder, None).await;
-    let holds = crate::ask::in_force::duty_holders(dir.as_ref(), &founded.group).await;
-    panic!(
-        "OBSERVED stranger's row: {by_x_kept:?}; founder's row naming X: {by_founder_kept:?}; duty holders: {holds:?}; X = {}; founder = {iss}",
-        x.pen.iss
+    assert!(
+        by_x_kept.is_ok() && by_founder_kept.is_ok(),
+        "both rows are held"
+    );
+    let holds = crate::ask::in_force::duty_holders(dir.as_ref(), &founded.group)
+        .await
+        .expect("duty holders");
+    assert!(
+        !holds.values().any(|h| h.contains(&x.pen.iss)),
+        "a key a payload-only conferral names holds no duty by it, whoever signed it: {holds:?}"
     );
 }
