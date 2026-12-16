@@ -216,8 +216,16 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
     )
     .await
     .expect("plan");
-    println!("[{backend}] the removal plan: {:?}", plan.withdrawals);
-    let cites = [p_row.0];
+    println!(
+        "[{backend}] the removal plan: {} withdrawal(s), answers named {:?}",
+        plan.withdrawals.len(),
+        plan.withdrawals
+            .iter()
+            .map(|w| w.answers.len())
+            .collect::<Vec<_>>()
+    );
+    // the caller's cites: each voice's key record; the plan adds the answers
+    let cites = [p_row.0, row(&r2).0, row(&r3).0];
     let t = Eviction {
         placement: GrantPlacement::SelfScope,
         identity_key_id: &p.pen.iss,
