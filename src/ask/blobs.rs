@@ -626,8 +626,14 @@ where
             return Ok(MayServe::Undecided("chunked files are not served in 62.0"))
         }
     }
-    if withdrawn(dir, row).await? {
-        return Ok(MayServe::No);
+    if let Loaded::Row(target) = rows::load_row(dir, row).await? {
+        match crate::ask::withdrawals::withdrawn_held(dir, &target).await? {
+            Ok(Some(_)) => return Ok(MayServe::No),
+            // A withdrawal by a possible party that cannot be read yet: the
+            // file is not served, and nothing is deleted.
+            Err(w) => return Ok(MayServe::Waiting(vec![w.0])),
+            Ok(None) => {}
+        }
     }
     // v62.0.3 (CC 4.5.3) — bytes a standing takedown tombstone names are
     // never served (`purge_withheld`, read now).

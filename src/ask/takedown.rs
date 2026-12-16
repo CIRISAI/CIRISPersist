@@ -917,6 +917,7 @@ where
         Loaded::Row(r) => r.family == family_id(P_TAKEDOWN),
         _ => true,
     };
+    let members_action = !is_notice;
     let content_row: Option<RowId> = if !is_notice {
         // A members' action names its proposal, not a duty holder's notice:
         // the proposal's own state is read again here.
@@ -929,10 +930,26 @@ where
                 return Ok(out);
             }
             ReportState::Open | ReportState::TakenDown => {
-                return Err(not_decided(&notice_id, "the report is not decided yet"));
+                return Err(waiting_on(
+                    &notice_id,
+                    &[*notice],
+                    "the report is not decided yet",
+                ));
             }
         }
     } else {
+        // A held membership row about the notice's signer that cannot be
+        // presented yet leaves the signer's standing open.
+        let stalled = seats::stalled_membership_about_signer(dir, notice)
+            .await
+            .map_err(|e| ask_err(notice, e))?;
+        if !stalled.is_empty() {
+            return Err(waiting_on(
+                &notice_id,
+                &stalled,
+                "a membership row about the notice's signer is not presentable yet",
+            ));
+        }
         match seats::takedown_reading(dir, notice).await {
             Ok(r) if r.in_force => r.of,
             Ok(r) if r.concluded => {
@@ -940,7 +957,13 @@ where
                 dir.purge_mark_finalized(&notice_id, now).await?;
                 return Ok(out);
             }
-            Ok(_) => return Err(not_decided(&notice_id, "the notice is not concluded yet")),
+            Ok(_) => {
+                return Err(waiting_on(
+                    &notice_id,
+                    &[*notice],
+                    "the notice is not concluded yet",
+                ))
+            }
             Err(err) => return Err(ask_err(notice, err)),
         }
     };
@@ -957,7 +980,22 @@ where
         {
             out.blobs_evicted += 1;
         }
-        if let Some(row) = &content_row {
+        // A members' action names the flagged item among its rows: each row
+        // it names whose in-row bytes are this digest is cut like a file row.
+        let mut targets: Vec<RowId> = content_row.iter().copied().collect();
+        if members_action {
+            if let Loaded::Row(p) = rows::load_row(dir, notice)
+                .await
+                .map_err(|e| ask_err(notice, AskError::Gather(e)))?
+            {
+                for n in &p.names {
+                    if small_file_digest(dir, n).await? == Some(sha) {
+                        targets.push(*n);
+                    }
+                }
+            }
+        }
+        for row in &targets {
             // CC ruling C26: the cut reaches EVERY bytes-plane object the row
             // commits to. Its disclosures first (read off the row while it is
             // held). A file whose bytes are a blob keeps its row (Kernel K30:
@@ -993,12 +1031,12 @@ where
     Ok(out)
 }
 
-fn not_decided(notice_id: &str, reason: &str) -> Error {
+fn waiting_on(notice_id: &str, lacks: &[RowId], reason: &str) -> Error {
     refused(
         token::WAITING,
         serde_json::json!({
             "notice_id": notice_id,
-            "lacks": [],
+            "lacks": lacks.iter().map(hex_id).collect::<Vec<_>>(),
             "reason": reason,
             "retryable": true,
         }),

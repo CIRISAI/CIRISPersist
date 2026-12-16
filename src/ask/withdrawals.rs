@@ -333,12 +333,17 @@ where
     if parties.contains(signer) {
         return true;
     }
-    let Ok(Some(mine)) = crate::ask::seats::person_of_key(dir, signer).await else {
-        return false;
+    // A place that cannot be read yet is "may": the answer waits.
+    let mine = match crate::ask::seats::person_of_key(dir, signer).await {
+        Ok(Some(m)) => m,
+        Ok(None) => return false,
+        Err(_) => return true,
     };
     for p in &parties {
-        if matches!(crate::ask::seats::person_of_key(dir, p).await, Ok(Some(q)) if q == mine) {
-            return true;
+        match crate::ask::seats::person_of_key(dir, p).await {
+            Ok(Some(q)) if q == mine => return true,
+            Err(_) => return true,
+            _ => {}
         }
     }
     false
