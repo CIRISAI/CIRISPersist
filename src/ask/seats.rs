@@ -132,6 +132,8 @@ use ciris_verify_core::namespace_match::family_id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+mod window_rows;
+
 // ---------------------------------------------------------------------------
 // Wire spellings (family prefixes of the registry, as `present::seat` and
 // `present::keys` spell them; payload members the wire map names).
@@ -622,6 +624,11 @@ where
     // CC 3.3.6 — the build an occurrence names never gates its seat: it is read
     // as if it cited no build row, and never waits on that row.
     strip_build_cites(&mut set, &roots);
+    // A window row that can conclude nothing is not part of the reading, and
+    // the rows only it names are not waited on. `over` was taken above, so a
+    // later landing still changes the key.
+    let gone = window_rows::left_out(dir, &set.rows, law()?, &asked).await?;
+    window_rows::leave_out(&mut set, &gone, &asked);
     let founding_stalls = seed.founding.is_some_and(|f| {
         set.lacks.contains(&f) || set.not_presentable.iter().any(|(id, _)| *id == f)
     });
@@ -1472,19 +1479,21 @@ fn is_lane(r: &PRow) -> bool {
     .any(|p| fam(r, p))
 }
 
+/// A window row of a moderation report: its opener is a `content_class` row.
+fn is_moderation_window(raw: &BTreeMap<RowId, PRow>, r: &PRow) -> bool {
+    names_of(r, &[ROLE_TARGET])
+        .first()
+        .and_then(|t| raw.get(t))
+        .is_some_and(|o| fam(o, P_CONTENT_CLASS))
+}
+
 fn present_rows(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Vec<PRow>, AskError> {
     // A window row of a moderation report (its opener a `content_class`
     // row) is presented (v62.0.3, CC 4.5.13); any other bears on a roster's
     // lone path, which is not presented here yet.
-    let moderation_window = |r: &PRow| {
-        names_of(r, &[ROLE_TARGET])
-            .first()
-            .and_then(|t| raw.get(t))
-            .is_some_and(|o| fam(o, P_CONTENT_CLASS))
-    };
     if let Some(w) = raw
         .values()
-        .find(|r| fam(r, P_WINDOW) && !moderation_window(r))
+        .find(|r| fam(r, P_WINDOW) && !is_moderation_window(raw, r))
     {
         return Err(AskError::UndecidedAt {
             what: WHAT_LONE_PATH,
@@ -1670,7 +1679,83 @@ fn present_rows(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Vec<PRow>,
     for id in &order {
         out.push(done[id].clone());
     }
+    withdrawals_of_occurrences(&mut out, law)?;
     Ok(out)
+}
+
+const WHAT_WITHDRAWAL_ANSWERED: &str =
+    "an assent to an occurrence has a withdrawal of that occurrence in its own past";
+
+/// A withdrawal of an `identity:occurrence` ends where it is placed, never a
+/// seat. Where the occurrence stands as a landed or an unchanged roster
+/// change, read without any such withdrawal, the withdrawal is presented as
+/// no seat act and names no target; its id and every row it names stay. An
+/// occurrence that is still open keeps its withdrawal as a proposer's.
+///
+/// An interim reading: it is removed when the kernel reads these withdrawals.
+fn withdrawals_of_occurrences(out: &mut [PRow], law: &SeatLaw) -> Result<(), AskError> {
+    let occurrences: BTreeSet<RowId> = out
+        .iter()
+        .filter(|r| fam(r, P_OCCURRENCE))
+        .map(|r| r.id)
+        .collect();
+    let ws: Vec<usize> = out
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            r.seat.kind == SeatKind::Withdraw
+                && r.seat.target.is_some_and(|t| occurrences.contains(&t))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if ws.is_empty() {
+        return Ok(());
+    }
+    let mut variant = out.to_vec();
+    for &i in &ws {
+        variant[i].seat.kind = SeatKind::Other;
+        variant[i].seat.target = None;
+    }
+    let ends: Vec<bool> = with_concluded(&variant, law, |c, spec| {
+        ws.iter()
+            .map(|&i| {
+                let Some(t) = out[i].seat.target else {
+                    return Ok(false);
+                };
+                let Some(ti) = c.g.idx(&t) else {
+                    return Ok(false);
+                };
+                if !matches!(
+                    seat::quorum_standing(c, law, spec, None, ti),
+                    seat::Quorum::Landed | seat::Quorum::NoChange
+                ) {
+                    return Ok(false);
+                }
+                if let Some(wi) = c.g.idx(&out[i].id) {
+                    let answered = (0..c.g.len()).any(|k| {
+                        let a = c.g.row(k);
+                        a.seat.kind == SeatKind::Answer
+                            && a.seat.answers == Some(t)
+                            && c.g.in_past(wi, k)
+                    });
+                    if answered {
+                        return Err(AskError::UndecidedAt {
+                            what: WHAT_WITHDRAWAL_ANSWERED,
+                            row: out[i].id,
+                        });
+                    }
+                }
+                Ok(true)
+            })
+            .collect::<Result<Vec<bool>, AskError>>()
+    })?;
+    for (&i, end) in ws.iter().zip(ends) {
+        if end {
+            out[i].seat.kind = SeatKind::Other;
+            out[i].seat.target = None;
+        }
+    }
+    Ok(())
 }
 
 fn k5_covers(from: i64, until: Option<i64>, at: i64) -> bool {
