@@ -174,7 +174,13 @@ struct World {
 /// the device voice the occurrence), into `store`. With `concluded` false the
 /// device's key record is not held, so the add does not conclude and the key
 /// speaks for no person.
-async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64, concluded: bool) {
+async fn add_device(
+    store: &Engine,
+    p: &Person,
+    dev: &Person,
+    at_ms: u64,
+    concluded: bool,
+) -> RowId {
     let rec = key_record(&KeyRecord {
         key: &dev.key,
         identity_types: &["user"],
@@ -231,6 +237,7 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64, conclu
             .await
             .expect("device add held");
     }
+    RowId::of_statement(&by_p).expect("row id")
 }
 
 /// The device ends its own key (the key lane): its EVICTION from the roster as
@@ -659,6 +666,48 @@ async fn withdrawn_revoke(dsn: &str) {
     let _ = wid;
 }
 
+/// Consent the person gave from its first device, withdrawn from its SECOND
+/// device (a seated key signing as the person, its head the seat's own row),
+/// the second device's list held and nothing else naming the second device:
+/// the withdrawal counts and the consent no longer stands.
+async fn withdrawn_from_the_second_device(dsn: &str) {
+    second_device_withdraws(dsn, true).await;
+}
+
+/// The same, the withdrawal naming only the consent it withdraws (no head):
+/// the second device's list is found only if the reading asks for it.
+async fn withdrawn_from_the_second_device_no_head(dsn: &str) {
+    second_device_withdraws(dsn, false).await;
+}
+
+async fn second_device_withdraws(dsn: &str, with_head: bool) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    let occ = add_device(e, &w.w, &w.d, 600, true).await;
+    let gst = state(&w, &w.w, &grant("analyze", Some(k), 3000)).await;
+    put(e, &gst).await;
+    let before = ask(e, &w.scorer, k, None, None).await;
+    println!("before the withdrawal: {:?}", before.stance);
+    assert_eq!(before.stance, ConsentState::Granted, "the consent stands");
+    let pen = Pen {
+        kid: w.d.pen.kid,
+        iss: w.w.pen.iss.clone(),
+    };
+    let wd = claim_withdraw(&pen, &gst, with_head.then_some(&occ.0), 4000).expect("withdraw");
+    put(e, &w.d.engine.sign_draft(&wd).await.expect("sign")).await;
+    let after = ask(e, &w.scorer, k, None, None).await;
+    println!(
+        "after the withdrawal from the second device (head: {with_head}): {:?}",
+        after.stance
+    );
+    assert_ne!(
+        after.stance,
+        ConsentState::Granted,
+        "a consent withdrawn from the person's second device no longer stands"
+    );
+}
+
 /// Run a test body on a big stack (ML-DSA overflows 2 MiB test threads).
 fn big<F, Fut>(f: F)
 where
@@ -714,6 +763,14 @@ both!(evicted_revoker, evicted_revoker_then_grant);
 both!(evicted_revoke_still_blocks, evicted_revoke_blocks);
 both!(unresolved_keys, unresolved);
 both!(withdrawn_revokes, withdrawn_revoke);
+both!(
+    withdrawn_from_second_device,
+    withdrawn_from_the_second_device
+);
+both!(
+    withdrawn_from_second_device_no_head,
+    withdrawn_from_the_second_device_no_head
+);
 
 // ------------------------------------------------ CC pre13 rulings R2 and R3
 
