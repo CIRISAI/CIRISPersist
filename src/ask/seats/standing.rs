@@ -734,7 +734,9 @@ mod tests {
             &[v(1, 7, 5), v(2, 8, 6)],
         );
         assert!(ks(&[Held::of(&r, None)], &real_asked(5)).contains(&key(6)));
-        assert!(!ks(&[Held::of(&r, None)], &real_asked(6)).contains(&key(5)));
+        // The owner's own binding names the node in a seat-giving place.
+        assert!(ks(&[Held::of(&r, None)], &real_asked(6)).contains(&key(5)));
+        assert!(!ks(&[Held::of(&r, None)], &real_asked(9)).contains(&key(5)));
     }
 
     #[test]
