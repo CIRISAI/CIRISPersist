@@ -406,7 +406,7 @@ async fn file_follows_the_row(size: Size, s: u8, dsn_n: &str, scan: Scan, keys: 
         .set_local_device_keys(keys_of(&sc, keys))
         .await
         .expect("the sweep the keys start");
-    let (row, w) = put_file(&sc, size, &mark, 110 + s).await;
+    let (row, w) = put_file(&sc, size, &mark, s.wrapping_add(110)).await;
     let (_, before) = scan.count(mark.as_bytes()).await;
     assert!(before > 0, "{size:?}: the file's bytes are held");
     let asked =

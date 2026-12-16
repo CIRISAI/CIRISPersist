@@ -97,8 +97,13 @@ async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
         "withdrawn",
         "step 11: one admitted withdrawal is enough, whatever else waits"
     );
+    let swept = x
+        .engine
+        .withdrawal_sweep()
+        .await
+        .expect("step 11b: the sweep runs");
     let (_, after) = scan.count(mark.as_bytes()).await;
-    assert_eq!(after, 0, "step 12: the copy is cut");
+    assert_eq!(after, 0, "step 12: the copy is cut ({swept:?})");
 }
 
 #[cfg(feature = "sqlite")]
