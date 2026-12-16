@@ -38,8 +38,8 @@
 //! and a pass that leaves out nothing new ends it.
 
 use super::{
-    fam, is_moderation_window, present_rows, with_concluded, AskError, Key, PRow, RowId, RowSet,
-    SeatLaw, POLICY_JSON, P_WINDOW,
+    fam, is_moderation_window, present_rows_with, with_concluded, AskError, Key, PRow, RowId,
+    RowSet, SeatLaw, POLICY_JSON, P_WINDOW,
 };
 use crate::federation::edition2::names::single;
 use crate::federation::FederationDirectory;
@@ -126,7 +126,7 @@ fn classify(raw: &BTreeMap<RowId, PRow>) -> BTreeMap<RowId, Win<'_>> {
 }
 
 /// `from` and every row they name, transitively, where every one is held.
-fn closure(raw: &BTreeMap<RowId, PRow>, from: &[RowId]) -> Option<BTreeSet<RowId>> {
+pub(super) fn closure(raw: &BTreeMap<RowId, PRow>, from: &[RowId]) -> Option<BTreeSet<RowId>> {
     let mut seen: BTreeSet<RowId> = BTreeSet::new();
     let mut todo: Vec<RowId> = from.to_vec();
     while let Some(id) = todo.pop() {
@@ -219,24 +219,40 @@ pub(super) async fn left_out<D>(
     raw: &BTreeMap<RowId, PRow>,
     law: &'static SeatLaw,
     asked: &BTreeSet<RowId>,
-    rosters: &BTreeSet<Obj<RowId, Key>>,
+    reading: &super::stalled_rows::Reading,
 ) -> Result<BTreeSet<RowId>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
+    let rosters = &reading.rosters;
     let wins = classify(raw);
+    // A window row that states no state (a withdrawal or a recantation of a
+    // window row) is judged by its signer: read only where a key that signed
+    // it holds a live seat in a roster the reading reads.
+    let loose: BTreeSet<RowId> = raw
+        .iter()
+        .filter(|(i, r)| {
+            fam(r, P_WINDOW)
+                && !is_moderation_window(raw, r)
+                && !wins.contains_key(*i)
+                && !asked.contains(*i)
+                && !r.voices.iter().any(|v| reading.live.contains(&v.key))
+        })
+        .map(|(i, _)| *i)
+        .collect();
     if wins.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(loose);
     }
-    // The set the rules read: every row but the window rows read here. A set
-    // that does not present is answered by the reading itself.
+    // The set the rules read: every row but the window rows. A defective row
+    // is read as a row of no kind.
     let base: BTreeMap<RowId, PRow> = raw
         .iter()
-        .filter(|(i, _)| !wins.contains_key(i))
+        .filter(|(_, r)| !(fam(r, P_WINDOW) && !is_moderation_window(raw, r)))
         .map(|(i, r)| (*i, r.clone()))
         .collect();
-    let Ok(presented) = present_rows(&base, law) else {
-        return Ok(BTreeSet::new());
+    let standins: BTreeSet<RowId> = reading.defects.keys().copied().collect();
+    let Ok(presented) = present_rows_with(&base, law, &standins) else {
+        return Ok(loose);
     };
     let by: BTreeMap<RowId, &PRow> = presented.iter().map(|r| (r.id, r)).collect();
     let bad = |e: String| AskError::Law(e);
@@ -433,6 +449,8 @@ where
         }
         out
     });
+    let mut out = out;
+    out.extend(loose);
     Ok(out)
 }
 

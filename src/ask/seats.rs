@@ -172,7 +172,6 @@ const POLICY_JSON: &str = include_str!("../federation/namespace/governance_polic
 const ACTS_TSV: &str = include_str!("../federation/namespace/governance_policy_acts.tsv");
 
 const WHAT_ROW_CHOICE: &str = "the act takes one of several policy rows (acts table choice `row`) and the row is not a counted one that may take cosigned_act: KERNEL_ANSWERS_SEAT section 32";
-const WHAT_OBJECT_NAMED: &str = "a presented row names a signed object that is not a row (a genesis bundle): the root lane is not part of this ask";
 const WHAT_TWO_FIRST: &str = "two first key records (naming no earlier record of the key) of one genesis key: which one founds the self roster is not decided";
 const WHAT_AFFILIATION: &str =
     "the body an affiliation's counted act is counted over (officers) is not produced here";
@@ -635,18 +634,8 @@ where
     // A window row that can conclude nothing is not part of the reading, and
     // the rows only it names are not waited on. `over` was taken above, so a
     // later landing still changes the key.
-    let unread =
-        !(set.lacks.is_empty() && set.not_presentable.is_empty() && set.objects.is_empty());
-    let windows = set
-        .rows
-        .values()
-        .any(|r| fam(r, P_WINDOW) && !is_moderation_window(&set.rows, r));
-    let reading = if unread || windows {
-        stalled_rows::reading(&set, seed, law()?)?
-    } else {
-        stalled_rows::Reading::default()
-    };
-    let gone = window_rows::left_out(dir, &set.rows, law()?, &asked, &reading.rosters).await?;
+    let reading = stalled_rows::reading(&set, seed, law()?)?;
+    let gone = window_rows::left_out(dir, &set.rows, law()?, &asked, &reading).await?;
     window_rows::leave_out(&mut set, &gone, &asked);
     // A row whose past is not all held waits the reading only where the
     // reading stands behind it.
@@ -729,16 +718,30 @@ where
             stalled.extend(prune_stalled(&mut set, true));
         }
     }
-    // A row naming a signed object (a genesis bundle) is a root-lane matter:
-    // the crate would silently leave it out of its kept set.
-    if set
-        .rows
-        .values()
-        .any(|r| r.names.iter().any(|n| set.objects.contains(n)))
-    {
-        return Err(AskError::Undecided {
-            what: WHAT_OBJECT_NAMED,
-        });
+    // A row naming a held signed object (a genesis bundle) is read without
+    // that one name; the root lane reads the object itself.
+    if !set.objects.is_empty() {
+        let objects = set.objects.clone();
+        for r in set.rows.values_mut() {
+            r.names.retain(|n| !objects.contains(n));
+            r.refs.retain(|n| !objects.contains(&n.row));
+        }
+    }
+    // A row that cannot be presented is read as a row of no kind, unless the
+    // reading stands behind it: asked for by id, the room's founding row, or
+    // (a shape the text gives a meaning this crate cannot express) one a
+    // seated key signed or a held end of its signer reaches.
+    for (id, class) in &reading.defects {
+        if asked.contains(id) || seed.founding == Some(*id) || !set.rows.contains_key(id) {
+            continue;
+        }
+        let r = &set.rows[id];
+        let stands = *class == Class::B
+            && (r.voices.iter().any(|v| reading.live.contains(&v.key))
+                || stalled_rows::end_reaches(&set, r));
+        if !stands {
+            set.standins.insert(*id);
+        }
     }
     stalled.extend(dropped);
     Ok((GatheredSet { set, over }, stalled))
@@ -1474,6 +1477,77 @@ fn is_moderation_window(raw: &BTreeMap<RowId, PRow>, r: &PRow) -> bool {
 }
 
 fn present_rows(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Vec<PRow>, AskError> {
+    present_rows_with(raw, law, &BTreeSet::new())
+}
+
+/// The row a defective row is read as: its id, signer, instant and names,
+/// and no kind.
+fn stand_in(raw: &PRow) -> PRow {
+    raw.clone()
+}
+
+/// The row a presentation error names, where one row alone causes it.
+fn defect_of(e: &AskError) -> Option<RowId> {
+    match e {
+        AskError::Present { row, .. } => Some(*row),
+        AskError::UndecidedAt { what, row }
+            if [WHAT_SPLIT, WHAT_ROW_CHOICE, WHAT_TWO_FIRST, WHAT_RECALL].contains(what) =>
+        {
+            Some(*row)
+        }
+        _ => None,
+    }
+}
+
+/// The two classes of a row that cannot be presented. A: the text gives the
+/// shape no effect, so it is always read as a row of no kind. B: the text
+/// gives it a meaning this crate cannot express, so a reading that rests on
+/// its signer is undecided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    A,
+    B,
+}
+
+/// The one table: shape to class.
+fn class_of(e: &AskError) -> Class {
+    match e {
+        AskError::Present {
+            error: PresentFault::Seat(SeatPresentError::NoOccurrenceKey),
+            ..
+        } => Class::A,
+        AskError::Present {
+            error: PresentFault::Key(_),
+            ..
+        } => Class::A,
+        _ => Class::B,
+    }
+}
+
+/// Every row that fails to present alone, with what it fails with: each is
+/// read as a stand-in in turn, so one never hides another. `skip` rows are
+/// not looked at.
+fn defects(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> BTreeMap<RowId, AskError> {
+    let mut standins: BTreeSet<RowId> = BTreeSet::new();
+    let mut found: BTreeMap<RowId, AskError> = BTreeMap::new();
+    loop {
+        match present_rows_with(raw, law, &standins) {
+            Ok(_) => return found,
+            Err(e) => match defect_of(&e) {
+                Some(id) if raw.contains_key(&id) && standins.insert(id) => {
+                    found.insert(id, e);
+                }
+                _ => return found,
+            },
+        }
+    }
+}
+
+fn present_rows_with(
+    raw: &BTreeMap<RowId, PRow>,
+    law: &SeatLaw,
+    standins: &BTreeSet<RowId>,
+) -> Result<Vec<PRow>, AskError> {
     // A window row of a moderation report (its opener a `content_class`
     // row) is presented (v62.0.3, CC 4.5.13); any other bears on a roster's
     // lone path, which is not presented here yet.
@@ -1526,6 +1600,11 @@ fn present_rows(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Vec<PRow>,
     let mut order: Vec<RowId> = Vec::with_capacity(raw.len());
     for id in topo(raw) {
         let mut row = raw[&id].clone();
+        if standins.contains(&id) {
+            done.insert(id, stand_in(&raw[&id]));
+            order.push(id);
+            continue;
+        }
 
         // The key lane's inputs.
         let mut kctx = KeyCtx::default();
@@ -1680,20 +1759,37 @@ const WHAT_WITHDRAWAL_ANSWERED: &str =
 ///
 /// An interim reading: it is removed when the kernel reads these withdrawals.
 fn withdrawals_of_occurrences(out: &mut [PRow], law: &SeatLaw) -> Result<(), AskError> {
-    let occurrences: BTreeSet<RowId> = out
-        .iter()
-        .filter(|r| fam(r, P_OCCURRENCE))
-        .map(|r| r.id)
-        .collect();
-    let ws: Vec<usize> = out
+    let occurrences: BTreeMap<RowId, usize> = out
         .iter()
         .enumerate()
-        .filter(|(_, r)| {
-            r.seat.kind == SeatKind::Withdraw
-                && r.seat.target.is_some_and(|t| occurrences.contains(&t))
-        })
-        .map(|(i, _)| i)
+        .filter(|(_, r)| fam(r, P_OCCURRENCE))
+        .map(|(i, r)| (r.id, i))
         .collect();
+    // Only the key that signed the proposal can withdraw it: a withdrawal
+    // signed by another is a row of no seat act.
+    let mut ws: Vec<usize> = Vec::new();
+    for i in 0..out.len() {
+        if out[i].seat.kind != SeatKind::Withdraw {
+            continue;
+        }
+        let Some(t) = out[i].seat.target else {
+            continue;
+        };
+        let Some(&ti) = occurrences.get(&t) else {
+            continue;
+        };
+        let proposer = &out[ti].voices;
+        if out[i]
+            .voices
+            .iter()
+            .any(|v| proposer.iter().any(|p| p.key == v.key))
+        {
+            ws.push(i);
+        } else {
+            out[i].seat.kind = SeatKind::Other;
+            out[i].seat.target = None;
+        }
+    }
     if ws.is_empty() {
         return Ok(());
     }
@@ -1702,43 +1798,69 @@ fn withdrawals_of_occurrences(out: &mut [PRow], law: &SeatLaw) -> Result<(), Ask
         variant[i].seat.kind = SeatKind::Other;
         variant[i].seat.target = None;
     }
-    let ends: Vec<bool> = with_concluded(&variant, law, |c, spec| {
+    type Verdict = Result<(bool, Vec<RowId>), AskError>;
+    let ends: Vec<(bool, Vec<RowId>)> = with_concluded(&variant, law, |c, spec| {
+        let live: BTreeMap<Obj<RowId, Key>, BTreeSet<Key>> = Seats::new(c, law, spec, None)
+            .recs()
+            .iter()
+            .fold(BTreeMap::new(), |mut m, l| {
+                m.entry(l.obj.clone()).or_default().insert(l.k.clone());
+                m
+            });
         ws.iter()
-            .map(|&i| {
+            .map(|&i| -> Verdict {
                 let Some(t) = out[i].seat.target else {
-                    return Ok(false);
+                    return Ok((false, Vec::new()));
                 };
                 let Some(ti) = c.g.idx(&t) else {
-                    return Ok(false);
+                    return Ok((false, Vec::new()));
                 };
+                let roster = out[occurrences[&t]]
+                    .seat
+                    .obj
+                    .as_ref()
+                    .and_then(|o| live.get(o));
+                let is_live =
+                    |r: &PRow| roster.is_some_and(|m| r.voices.iter().any(|v| m.contains(&v.key)));
+                if !is_live(&out[i]) {
+                    return Ok((true, Vec::new()));
+                }
                 if !matches!(
                     seat::quorum_standing(c, law, spec, None, ti),
                     seat::Quorum::Landed | seat::Quorum::NoChange
                 ) {
-                    return Ok(false);
+                    return Ok((false, Vec::new()));
                 }
+                let mut neutral: Vec<RowId> = Vec::new();
                 if let Some(wi) = c.g.idx(&out[i].id) {
-                    let answered = (0..c.g.len()).any(|k| {
+                    for k in 0..c.g.len() {
                         let a = c.g.row(k);
-                        a.seat.kind == SeatKind::Answer
+                        if a.seat.kind == SeatKind::Answer
                             && a.seat.answers == Some(t)
                             && c.g.in_past(wi, k)
-                    });
-                    if answered {
-                        return Err(AskError::UndecidedAt {
-                            what: WHAT_WITHDRAWAL_ANSWERED,
-                            row: out[i].id,
-                        });
+                        {
+                            if is_live(a) {
+                                return Err(AskError::UndecidedAt {
+                                    what: WHAT_WITHDRAWAL_ANSWERED,
+                                    row: out[i].id,
+                                });
+                            }
+                            neutral.push(a.id);
+                        }
                     }
                 }
-                Ok(true)
+                Ok((true, neutral))
             })
-            .collect::<Result<Vec<bool>, AskError>>()
+            .collect::<Result<Vec<_>, AskError>>()
     })?;
-    for (&i, end) in ws.iter().zip(ends) {
+    for (&i, (end, neutral)) in ws.iter().zip(ends) {
         if end {
             out[i].seat.kind = SeatKind::Other;
             out[i].seat.target = None;
+            for r in out.iter_mut().filter(|r| neutral.contains(&r.id)) {
+                r.seat.kind = SeatKind::Other;
+                r.seat.answers = None;
+            }
         }
     }
     Ok(())
@@ -2162,7 +2284,7 @@ where
 {
     let law = law()?;
     let (GatheredSet { set, over }, stalled) = gather(dir, seed).await?;
-    let rows = present_rows(&set.rows, law)?;
+    let rows = present_rows_with(&set.rows, law, &set.standins)?;
     // Held, not presented: a device's (or a further room key's) own record
     // whose add has not concluded, with the one drop of names Kernel rules.
     let unproven = unproven_devices(&rows, law);

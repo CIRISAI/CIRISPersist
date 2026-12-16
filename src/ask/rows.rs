@@ -2493,6 +2493,10 @@ pub struct RowSet {
     /// unheld row); one a reader asked for by id is put in `lacks` by that
     /// reader.
     pub unproven: BTreeSet<RowId>,
+    /// Held rows that are presented as a row of no kind (same id, signer,
+    /// instant and names): the ask layer decides which, and a reader
+    /// presents the set with them.
+    pub standins: BTreeSet<RowId>,
 }
 
 impl RowSet {

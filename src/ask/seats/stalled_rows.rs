@@ -20,9 +20,9 @@
 //! over itself alone, never in a roster of the reading.
 
 use super::{
-    fam, is_moderation_window, names_of, present_rows, prune_stalled, with_concluded, AskError,
-    Key, Obj, PRow, RowId, RowSet, SeatLaw, Seats, Seed, Stalled, P_KEY_RECORD, P_KEY_REVOCATION,
-    P_OCCURRENCE_REVOCATION, P_WINDOW, ROLE_TARGET,
+    class_of, defects, fam, is_moderation_window, names_of, present_rows_with, prune_stalled,
+    with_concluded, AskError, Class, Key, Obj, PRow, RowId, RowSet, SeatLaw, Seats, Seed, Stalled,
+    P_KEY_RECORD, P_KEY_REVOCATION, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_WINDOW, ROLE_TARGET,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Reading {
     pub rosters: BTreeSet<Obj<RowId, Key>>,
     pub live: BTreeSet<Key>,
+    /// The rows that cannot be presented alone, with their class.
+    pub defects: BTreeMap<RowId, Class>,
 }
 
 /// The reading's rosters and live seats, over the rows of `set` whose past is
@@ -48,7 +50,9 @@ pub(super) fn reading(
         .filter(|(_, r)| !fam(r, P_WINDOW) || is_moderation_window(&probe.rows, r))
         .map(|(i, r)| (*i, r.clone()))
         .collect();
-    let presented = present_rows(&complete, law)?;
+    let defs = defects(&complete, law);
+    let standins: BTreeSet<RowId> = defs.keys().copied().collect();
+    let presented = present_rows_with(&complete, law, &standins)?;
     let recs: Vec<(Key, Obj<RowId, Key>)> = with_concluded(&presented, law, |c, spec| {
         Seats::new(c, law, spec, None)
             .recs()
@@ -72,12 +76,38 @@ pub(super) fn reading(
             rosters.insert(Obj::Row(r.id));
         }
     }
-    let live = recs
+    let recs_all = recs;
+    // A self roster whose addition of a key the reading is about carries that
+    // key's own verified signature on the same row is read.
+    for r in &presented {
+        if !fam(r, P_OCCURRENCE) {
+            continue;
+        }
+        let Some(k) = r
+            .payload
+            .as_ref()
+            .and_then(|p| p.get_text("occurrence_key_id"))
+            .and_then(|v| v.as_text().map(str::to_owned))
+        else {
+            continue;
+        };
+        if seed.keys.contains(&k) && r.voices.iter().any(|v| v.key == k) {
+            if let Some(o) = r.seat.obj.clone() {
+                rosters.insert(o);
+            }
+        }
+    }
+    let live = recs_all
         .into_iter()
         .filter(|(_, o)| rosters.contains(o))
         .map(|(k, _)| k)
         .collect();
-    Ok(Reading { rosters, live })
+    let defects = defs.iter().map(|(i, e)| (*i, class_of(e))).collect();
+    Ok(Reading {
+        rosters,
+        live,
+        defects,
+    })
 }
 
 /// Leave out of `set` every row whose past reaches a missing row and that the
@@ -124,4 +154,29 @@ pub(super) fn leave_out(
     }
     super::window_rows::leave_out(set, &gone, asked);
     dropped
+}
+
+/// A held end of a key that signed `r` has `r` in its causal past or under
+/// `refs.trusted_through`.
+pub(super) fn end_reaches(set: &RowSet, r: &PRow) -> bool {
+    set.rows
+        .values()
+        .filter(|e| fam(e, P_KEY_REVOCATION) || fam(e, P_OCCURRENCE_REVOCATION))
+        .filter(|e| {
+            r.voices.iter().any(|v| {
+                v.key == e.sub
+                    || e.payload
+                        .as_ref()
+                        .and_then(|p| p.get_text("occurrence_key_id"))
+                        .and_then(|k| k.as_text())
+                        == Some(v.key.as_str())
+            })
+        })
+        .any(|e| {
+            e.refs
+                .iter()
+                .any(|n| n.role == "trusted_through" && n.row == r.id)
+                || super::window_rows::closure(&set.rows, &[e.id])
+                    .is_some_and(|c| c.contains(&r.id))
+        })
 }
