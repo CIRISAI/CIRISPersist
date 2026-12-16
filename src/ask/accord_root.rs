@@ -34,7 +34,9 @@ use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::composite_verify::{
     verify_composite_via_directory, CompositeVerifyError, LiveSigner,
 };
-use crate::federation::edition2::emit::family_of_dimension;
+use crate::federation::edition2::emit::{
+    family_of_dimension, family_of_statement, is_of_target_family,
+};
 use crate::federation::edition2::genesis::{reader_anchor, Anchor, PlacedHolder};
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
@@ -856,6 +858,12 @@ where
     let in_past = |i: &RowId| allowed.is_none_or(|a| a.contains(i));
     let reading = owner_of_in(dir, key, allowed).await?;
     let grant_statements = dir.edition2_voices(grant).await?;
+    // A withdrawal counts under the family its target's statement states.
+    let of_family = |w: &crate::present::PRow, target: Option<&Vec<u8>>| {
+        target
+            .and_then(|st| family_of_statement(st))
+            .is_some_and(|(family, _)| is_of_target_family(&w.row_type, &w.family, &family))
+    };
     // The rows that name the grant: the owner's answers, and the withdrawals.
     let mut answers: Vec<Vec<u8>> = Vec::new();
     let mut grant_withdrawals: Vec<Vec<u8>> = Vec::new();
@@ -871,7 +879,9 @@ where
         let voices = dir.edition2_voices(&id).await?;
         match (row.row_type.as_str(), row.author.is_some()) {
             ("scores", _) => answers.extend(voices),
-            ("withdraws", false) => grant_withdrawals.extend(voices),
+            ("withdraws", false) if of_family(&row, grant_statements.first()) => {
+                grant_withdrawals.extend(voices);
+            }
             _ => {}
         }
     }
@@ -885,7 +895,7 @@ where
                 continue;
             }
             if let Loaded::Row(row) = rows::load_row(dir, &id).await.map_err(gather)? {
-                if row.row_type == "withdraws" && row.author.is_some() {
+                if row.row_type == "withdraws" && row.author.is_some() && of_family(&row, Some(a)) {
                     answer_withdrawals.extend(dir.edition2_voices(&id).await?);
                 }
             }

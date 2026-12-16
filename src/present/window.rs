@@ -6,6 +6,7 @@
 //! CWT `sub`. What a window's opener is comes from the acts table (**T**), so
 //! the caller supplies it in [`WinCtx`].
 
+use super::k5::seat::{Act, ScopeClass};
 use super::k5::window::WinKind;
 use super::{Id, Key, Ms, PRow, Word};
 
@@ -33,6 +34,10 @@ pub struct WinFacts {
     pub receipt: Option<Id>,
     /// `WindowRow::at`: a receipt's or landing's `asserted_at`.
     pub at: Option<Ms>,
+    /// `WindowRow::proposes`: an opener's act and its scope class, as the
+    /// kernel's `seat::act_of` reads them over the held rows (the caller
+    /// states it; the row alone does not carry it).
+    pub proposes: Option<(Act, ScopeClass)>,
 }
 
 /// The identity-reference prefix a key `sub` carries.
@@ -120,5 +125,8 @@ impl super::k5::window::WindowRow for PRow {
     }
     fn at(&self) -> Option<Ms> {
         self.win.at
+    }
+    fn proposes(&self) -> Option<(Act, ScopeClass)> {
+        self.win.proposes
     }
 }

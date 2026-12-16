@@ -17,6 +17,7 @@
 use crate::ask::accord_root::{grant_bytes, held_bundles};
 use crate::ask::root::RootError;
 use crate::ask::rows::{self, Loaded};
+use crate::federation::edition2::emit::is_of_target_family;
 use crate::federation::edition2::names::RowId;
 use crate::federation::{BlobStorage, FederationDirectory};
 use crate::present::root::GRANT_FAMILY;
@@ -491,7 +492,9 @@ where
             let Ok(c) = rows::decode_statement(&b) else {
                 continue;
             };
-            if c.row_type != "withdraws" {
+            if c.row_type != "withdraws"
+                || !is_of_target_family(&c.row_type, &c.family, &row.family)
+            {
                 continue;
             }
             if !proven(dir, row, &c, &mut keys, &mut probed).await? {

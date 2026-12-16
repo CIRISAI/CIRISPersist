@@ -260,6 +260,19 @@ pub fn carries_no_dimension(row_type: &str) -> bool {
     ciris_verify_core::edition2::is_composer(row_type)
 }
 
+/// **Whether a row naming a target belongs to that target's family** (CC
+/// 2.4.1.1: a composer takes its target's family id). A `withdraws` or a
+/// `recants` ([`carries_no_dimension`]) counts only for a target of the
+/// family it states; one that states another has no effect on it. Every other
+/// row type keeps a family of its own and is answered `true`.
+///
+/// The one definition: the seat reading, `ask::withdrawals`, consent and the
+/// other readers of a retraction all ask it, and a host asks it too.
+#[must_use]
+pub fn is_of_target_family(row_type: &str, family: &str, target_family: &str) -> bool {
+    !carries_no_dimension(row_type) || family == target_family
+}
+
 /// v62.0.0 (FS-step1) — **the row types that NAME a target** (`refs.target`):
 /// the two retractions ([`carries_no_dimension`]) and a `supersedes` (CC
 /// 2.4.1: a full replacement statement, judged by its own family, that names
