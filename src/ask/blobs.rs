@@ -1337,7 +1337,13 @@ where
         // A lane the crate cannot read is no verdict of lapse.
         Err(_) => return Ok(false),
     }
-    held.insert(f.id, f.clone());
+    // The lane's own copy of `f` (a key row is in its signer's lane, key
+    // facts derived); else `f` with its key facts derived.
+    held.entry(f.id).or_insert_with(|| {
+        let mut own = f.clone();
+        let _ = crate::present::keys::derive(&mut own, &crate::present::keys::KeyCtx::default());
+        own
+    });
     // `f`'s past, then (only where `f` is not already kept by its own key)
     // the rows above it.
     close_names(dir, &mut held).await?;

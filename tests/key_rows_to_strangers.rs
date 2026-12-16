@@ -102,7 +102,7 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64) -> Row
             cites: &[],
             room_binding_xwing_pubkey: None,
             for_key_id: None,
-            at: BindingScope::SelfScope,
+            at: BindingScope::Federation,
         },
     )
     .expect("device add");
