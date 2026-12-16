@@ -11,9 +11,10 @@
 //! - [`list_owed`] gathers the input and asks an [`OwedRule`] which list rows
 //!   the peer is owed. The rule is not written here: it is the Kernel's
 //!   function, behind the trait. [`NoRule`] answers nothing, so until the real
-//!   rule is connected nothing is served. The input is one row per device: the
-//!   first row of that device's signing the peer may receive. A row placed for
-//!   everyone gives no claim and is never input.
+//!   rule is connected nothing is served. The input is every row a device
+//!   signed as the person that the peer may receive. A row placed for
+//!   everyone gives no claim and is never input. The answer is always the FULL
+//!   set owed, whatever the asker holds or lacks.
 //! - [`list_waiting`] says which rows about the person still wait, and what
 //!   they lack, so a device list is not read as complete while another
 //!   device's row waits. Ids the rule says the peer can never be given are
@@ -41,8 +42,9 @@ pub struct OwedInput {
     pub person: Key,
     /// The contact that asks.
     pub peer: Key,
-    /// Per device of the person, the first row it signed as the person that
-    /// the peer may receive and that is not placed for everyone.
+    /// Every row a device of the person (the person's first key included)
+    /// signed as the person that the peer may receive and that is not placed
+    /// for everyone, as `(device, row)`, in row-id order per device.
     pub device_rows: Vec<(Key, RowId)>,
 }
 
@@ -98,9 +100,11 @@ where
 /// Answers only when `serving` is the person's own node or key: any other
 /// server owes nothing. Nothing is owed to the person's own keys and nodes
 /// (they read the person's whole key set). For each device of the person, the
-/// device's signed rows are read in id order and the read stops at the first
-/// the peer may receive by name ([`may_receive_named_in`]: a row placed for
-/// everyone answers `No`).
+/// device's signed rows are read in id order and every one the peer may
+/// receive by name ([`may_receive_named_in`]: a row placed for everyone
+/// answers `No`) is input. The answer is always the FULL set owed: it does not
+/// depend on what the asker holds or is missing, so a contact that holds the
+/// old list and waits for nothing is owed a later change too.
 ///
 /// # Errors
 /// [`PersonError`].
@@ -165,7 +169,6 @@ where
             }
             if may_receive_named_in(dir, &ctx, &id, peer).await? == MayReceive::Yes {
                 device_rows.push((key.clone(), id));
-                break;
             }
         }
     }
@@ -279,4 +282,143 @@ where
         lacks: lacks.into_iter().collect(),
         not_giveable: never.into_iter().collect(),
     })
+}
+
+/// One person whose list is missing rows on this node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListMissing {
+    /// The person (first key).
+    pub person: Key,
+    /// The ids lacking, in id order.
+    pub lacks: Vec<RowId>,
+}
+
+/// **The persons whose list is missing on this node**, each with the ids
+/// lacking, over the whole store, no person named. A person is every
+/// `identity_key_id` an `identity:occurrence` or
+/// `identity:occurrence_revocation` row held here names; one whose
+/// [`list_waiting`] is complete is left out. Ordered by person.
+///
+/// # Errors
+/// [`PersonError`].
+pub async fn lists_missing_here<D>(dir: &D) -> Result<Vec<ListMissing>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held(dir, Box::pin(lists_missing_read(dir))).await
+}
+
+async fn lists_missing_read<D>(dir: &D) -> Result<Vec<ListMissing>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut persons: BTreeSet<Key> = BTreeSet::new();
+    for fam in ["identity:occurrence", "identity:occurrence_revocation"] {
+        for id in
+            rows::rows_by_family(dir, &ciris_verify_core::namespace_match::family_id(fam)).await?
+        {
+            let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+                continue;
+            };
+            if let Some(k) = r
+                .payload
+                .as_ref()
+                .and_then(|p| p.get_text("identity_key_id"))
+                .and_then(|v| v.as_text())
+            {
+                persons.insert(k.to_owned());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for person in persons {
+        let w = list_waiting(dir, &person, &[]).await?;
+        if !w.is_complete() {
+            let mut lacks = w.lacks;
+            lacks.extend(w.waiting);
+            lacks.sort_unstable();
+            lacks.dedup();
+            out.push(ListMissing { person, lacks });
+        }
+    }
+    Ok(out)
+}
+
+/// **A mark of the list of the person `node` belongs to**: `None` when `node`
+/// belongs to no person. Otherwise `(person, mark)`, the mark a hash over the
+/// sorted ids of every row of the person's list (the adds and removals
+/// naming the person, the rows naming those, and the key rows of the
+/// devices they name) with the ids of every held statement of each. It
+/// changes whenever such a row or a voice on one is added; it may change more
+/// often than the list does, never less. The delivery rule is not asked.
+///
+/// # Errors
+/// [`PersonError`].
+pub async fn own_list_mark<D>(dir: &D, node: &Key) -> Result<Option<(Key, [u8; 32])>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held(dir, Box::pin(own_list_mark_read(dir, node))).await
+}
+
+async fn own_list_mark_read<D>(dir: &D, node: &Key) -> Result<Option<(Key, [u8; 32])>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use sha2::{Digest, Sha256};
+    let Some(person) = person_of_node(dir, node).await? else {
+        return Ok(None);
+    };
+    let mut ids: BTreeSet<RowId> = BTreeSet::new();
+    let mut devices: BTreeSet<Key> = BTreeSet::new();
+    for id in rows::select(dir, &RowSelector::OccurrenceKey(person.clone())).await? {
+        ids.insert(id);
+        if let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            if let Some(k) = r
+                .payload
+                .as_ref()
+                .and_then(|p| p.get_text("occurrence_key_id"))
+                .and_then(|v| v.as_text())
+            {
+                devices.insert(k.to_owned());
+            }
+        }
+    }
+    let base: Vec<RowId> = ids.iter().copied().collect();
+    for id in base {
+        ids.extend(rows::select(dir, &RowSelector::Naming(id)).await?);
+    }
+    for k in devices.iter().chain(std::iter::once(&person)) {
+        ids.extend(rows::select(dir, &RowSelector::LaneRows(k.clone())).await?);
+    }
+    let mut h = Sha256::new();
+    h.update(person.as_bytes());
+    for id in &ids {
+        h.update(id.0);
+        let mut sids: Vec<[u8; 32]> = Vec::new();
+        for bytes in dir.edition2_voices(id).await? {
+            if let Ok((sid, _)) = admit::ids_of(&bytes) {
+                sids.push(sid);
+            }
+        }
+        sids.sort_unstable();
+        for sid in sids {
+            h.update(sid);
+        }
+    }
+    Ok(Some((person, h.finalize().into())))
+}
+
+/// The person `node` belongs to: its own identity as an owner binding or an
+/// occurrence names it, `None` when `node` is nobody's.
+async fn person_of_node<D>(dir: &D, node: &Key) -> Result<Option<Key>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match seats::person_of_key(dir, node).await {
+        Ok(Some(p)) if p != *node => Ok(Some(p)),
+        Ok(_) => Ok(None),
+        Err(AskError::Waiting { .. }) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
