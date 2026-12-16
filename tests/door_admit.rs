@@ -1172,11 +1172,14 @@ mod built {
         )
     }
 
-    /// N1: a walk that hits its bound can never Keep. (a) the examined
-    /// statement's own payload names 70 keys; (b) a stored record about the
-    /// signer names them. Controls without the extra members are Kept.
+    /// N1: the directory of a statement reads the keys that statement needs,
+    /// and no key a payload only names: (a) the statement's own payload
+    /// naming 70 keys and (b) a stored record about the signer naming them
+    /// leave the statement Kept. A walk that reaches its bound still never
+    /// Keeps: (c) a rotation chain of 66 keys below the signer is Held,
+    /// `key_walk_truncated`, and (d) a chain inside the bound is Kept.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_truncated_walk_is_never_kept() {
+    async fn a_row_names_keys_without_spending_the_walk_and_a_long_chain_is_held() {
         let big = |seed: &str| {
             key_record_with(
                 seed,
@@ -1188,20 +1191,6 @@ mod built {
                 },
             )
         };
-        let plain = key_record_with(
-            "bound-a",
-            &["user"],
-            &KeyRecordOptions {
-                asserted_at_ms: Some(0),
-                ..Default::default()
-            },
-        );
-        let e = engine().await;
-        let dirc = e.federation_directory();
-        let a = admit(dirc.as_ref(), &plain, None, &NothingConcluded, NOW_MS)
-            .await
-            .expect("plain");
-        assert!(matches!(a, Admitted::Kept { .. }), "control: {a:?}");
         // (a) the statement's own payload.
         let e = engine().await;
         let dirc = e.federation_directory();
@@ -1212,15 +1201,13 @@ mod built {
             &NothingConcluded,
             NOW_MS,
         )
-        .await;
-        match a {
-            Ok(Admitted::Held {
-                key_walk_truncated, ..
-            }) => assert!(key_walk_truncated),
-            other => panic!("own payload naming 70 keys must be Held, truncated: {other:?}"),
-        }
-        // (b) a stored record about the signer names them: the record is
-        // stored first (itself Held), then a statement signed by that key.
+        .await
+        .expect("own payload");
+        assert!(
+            matches!(a, Admitted::Kept { .. }),
+            "own payload naming 70 keys: {a:?}"
+        );
+        // (b) a stored record about the signer names them.
         let e = engine().await;
         let dirc = e.federation_directory();
         let d = dirc.as_ref();
@@ -1234,12 +1221,58 @@ mod built {
                 ..Default::default()
             },
         );
-        let a = admit(d, &s, None, &NothingConcluded, NOW_MS).await;
-        match a {
-            Ok(Admitted::Held {
-                key_walk_truncated, ..
-            }) => assert!(key_walk_truncated),
-            other => panic!("a stored record naming 70 keys must hold the walk: {other:?}"),
+        let a = admit(d, &s, None, &NothingConcluded, NOW_MS)
+            .await
+            .expect("stored record");
+        assert!(
+            matches!(a, Admitted::Kept { .. }),
+            "a stored record naming 70 keys: {a:?}"
+        );
+        // (c), (d) a rotation chain: key 0, then each key renewing the one
+        // before, every link voiced by both keys.
+        let chain = |n: usize| {
+            let mut rows: Vec<Vec<u8>> = vec![rec("ch-0", None, None, 0)];
+            let mut prev = row_of(&rows[0]);
+            for i in 1..=n {
+                // The renewal states the first key's issuer; the new key and
+                // the key it renews both voice it.
+                let t = rec(
+                    &format!("ch-{i}"),
+                    Some("ch-0"),
+                    Some(prev),
+                    u64::try_from(i).unwrap() * 10,
+                );
+                prev = row_of(&t);
+                rows.push(voice(&t, &format!("ch-{i}")));
+                rows.push(voice(&t, &format!("ch-{}", i - 1)));
+            }
+            rows
+        };
+        for (n, kept) in [(2usize, true), (66, false)] {
+            let e = engine().await;
+            let dirc = e.federation_directory();
+            let d = dirc.as_ref();
+            let rows = chain(n);
+            for st in &rows {
+                let _ = admit(d, st, None, &NothingConcluded, NOW_MS).await;
+            }
+            let s = voice(
+                &rec("ch-x", Some("ch-0"), None, 100_000),
+                &format!("ch-{n}"),
+            );
+            let a = admit(d, &s, None, &NothingConcluded, NOW_MS)
+                .await
+                .expect("chain statement");
+            if kept {
+                assert!(matches!(a, Admitted::Kept { .. }), "chain of {n}: {a:?}");
+            } else {
+                match a {
+                    Admitted::Held {
+                        key_walk_truncated, ..
+                    } => assert!(key_walk_truncated, "chain of {n}"),
+                    other => panic!("a chain of {n} keys must be Held, truncated: {other:?}"),
+                }
+            }
         }
     }
 
