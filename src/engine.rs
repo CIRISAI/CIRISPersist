@@ -6158,7 +6158,11 @@ impl Engine {
         // v63.1.0 -- a list row that arrives late (a device added, a device's
         // key record) lets the rows of that ONE key conclude: the held grants
         // are projected again and the held withdrawals cut again.
-        if let Some((device, person)) = cg::late_list_of(&p) {
+        let late = match cg::late_list_of(&p) {
+            Some(l) => Some(l),
+            None => cg::late_list_of_target(directory.as_ref(), &p).await,
+        };
+        if let Some((device, person)) = late {
             self.after_late_list(&device, &person).await;
         }
         let Some(cohort) = cg::cohort_touched(&p) else {
@@ -6170,7 +6174,8 @@ impl Engine {
     }
 
     /// v63.1.0 -- the rows of ONE device key that a late list row may let
-    /// conclude, tried again once per arriving row: the held content grants
+    /// conclude, tried again once per arriving row, and only where the list
+    /// now holds the key for its person: the held content grants
     /// signed by `device` or about `person` are projected
     /// ([`crate::ask::content_grants::project_grant_row`], which concludes
     /// nothing a reading refuses), and the held withdrawals signed by `device`
@@ -6181,6 +6186,17 @@ impl Engine {
     async fn after_late_list(&self, device: &str, person: &str) {
         use crate::ask::content_grants as cg;
         let directory = self.federation_directory();
+        // Ask first, with one person read: does the list now really hold
+        // this key for this person? A row that does not complete that (a
+        // stranger's occurrence naming a busy device) reads nothing more.
+        let holds = matches!(
+            crate::ask::seats::person_of_key(directory.as_ref(), &device.to_owned()).await,
+            Ok(Some(ref found)) if found == person
+        );
+        if !holds {
+            return;
+        }
+        crate::ask::counters::bump(&crate::ask::counters::LATE_LIST_RETRIES);
         let late = match cg::late_rows_of(
             directory.as_ref(),
             &device.to_owned(),
@@ -6224,6 +6240,9 @@ impl Engine {
             {
                 self.cut_retracted_file_bytes(&statement).await;
             }
+            // One of three places that carry out a withdrawal (admission,
+            // the sweep, this): at the merge with erase they become ONE
+            // function that takes the device keys explicitly.
             let mut rows = vec![*row];
             rows.extend(w.refs.iter().filter(|n| n.role == "target").map(|n| n.row));
             for r in &rows {

@@ -904,6 +904,33 @@ pub fn late_list_of(row: &PRow) -> Option<(Key, Key)> {
     None
 }
 
+/// [`late_list_of`] for a row that completes a list by naming the add: an
+/// assent or a window landing (an `objection:*` or `window:*` row) whose
+/// `answers` or `target` is an occurrence row. From the third device on an
+/// add lands only with another device's assent, so the occurrence may have
+/// arrived long before the row that completes it.
+pub async fn late_list_of_target<D>(dir: &D, row: &PRow) -> Option<(Key, Key)>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use ciris_verify_core::namespace_match::family_id;
+    if row.family != family_id("objection:{state}") && row.family != family_id("window:{state}") {
+        return None;
+    }
+    for n in row
+        .refs
+        .iter()
+        .filter(|n| n.role == "answers" || n.role == "target")
+    {
+        if let Ok(Loaded::Row(t)) = rows::load_row(dir, &n.row).await {
+            if let Some(found) = late_list_of(&t) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
 /// The held rows a late list row may now let conclude.
 #[derive(Clone, Debug, Default)]
 pub struct LateRows {

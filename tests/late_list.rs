@@ -77,8 +77,7 @@ async fn device_record(p: &Person, dev: &Person) -> Vec<u8> {
 
 /// The statements of `dev` added to `p` at `self`: the person's, then the
 /// device's own voice. Nothing is put.
-async fn add_of(p: &Person, dev: &Person) -> [Vec<u8>; 2] {
-    let head = RowId::of_statement(&p.record).unwrap();
+async fn add_of(p: &Person, dev: &Person, head: &RowId, at: u64) -> [Vec<u8>; 2] {
     let occ = occurrence(
         &p.pen,
         &Occurrence {
@@ -88,7 +87,7 @@ async fn add_of(p: &Person, dev: &Person) -> [Vec<u8>; 2] {
             identity_key_id: &p.pen.iss,
             occurrence_key_id: &dev.pen.iss,
             device_class: "phone",
-            asserted_at_ms: 2_000,
+            asserted_at_ms: at,
             valid_until_ms: None,
             hardware_attestation: None,
             encryption_pubkeys: None,
@@ -141,7 +140,8 @@ async fn late_grant(dsn: &str) {
         .put_edition2_statement(&device_record(&p, &dev).await, None)
         .await
         .expect("the device's record");
-    let [add_p, add_d] = add_of(&p, &dev).await;
+    let first = RowId::of_statement(&p.record).unwrap();
+    let [add_p, add_d] = add_of(&p, &dev, &first, 2_000).await;
     let add = RowId::of_statement(&add_p).unwrap();
     // The grant cites the add, which is not held yet.
     let n = 7u8;
@@ -183,11 +183,25 @@ async fn late_grant(dsn: &str) {
         slot(store, &sha, &dev.pen.iss).await.is_none(),
         "the grant waits for the add it cites"
     );
-    // A stranger's list row that names the same device projects nothing.
-    let [s_p, s_d] = add_of(&stranger, &dev).await;
-    for st in [&s_p, &s_d] {
-        store.put_edition2_statement(st, None).await.expect("held");
-    }
+    // A stranger's list row that names the same device completes nothing:
+    // nothing is read again, and no slot appears.
+    let before = ciris_persist::ask::counters::counters().late_list_retries;
+    let [s_p, _s_d] = add_of(
+        &stranger,
+        &dev,
+        &RowId::of_statement(&stranger.record).unwrap(),
+        2_000,
+    )
+    .await;
+    store
+        .put_edition2_statement(&s_p, None)
+        .await
+        .expect("held");
+    assert_eq!(
+        ciris_persist::ask::counters::counters().late_list_retries,
+        before,
+        "a stranger's row that completes no list reads nothing again"
+    );
     assert!(
         slot(store, &sha, &dev.pen.iss).await.is_none(),
         "a stranger's list row does not let the grant conclude"
@@ -205,29 +219,114 @@ async fn late_grant(dsn: &str) {
     );
 }
 
-macro_rules! both {
-    ($name:ident, $f:ident) => {
-        mod $name {
-            use super::*;
-            #[tokio::test(flavor = "multi_thread")]
-            async fn sqlite() {
-                $f("sqlite::memory:").await;
-            }
-            #[cfg(feature = "postgres")]
-            #[tokio::test(flavor = "multi_thread")]
-            async fn postgres() {
-                let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
-                    eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-                    return;
-                };
-                $f(&dsn).await;
-                fresh_pg::drop_pg(&base, &name).await;
-            }
-        }
-    };
+/// A list of three: the third device's add lands only with the second
+/// device's assent. The add is held, the grant to the third device is held,
+/// and the assent arrives last: the slot exists.
+async fn late_assent(dsn: &str) {
+    use ciris_persist::ask::moderation::{roster_vote, VoteState};
+    let p = person(dsn).await;
+    let d2 = person(dsn).await;
+    let d3 = person(dsn).await;
+    let store = &p.engine;
+    store
+        .put_edition2_statement(&p.record, None)
+        .await
+        .expect("record");
+    for rec in [device_record(&p, &d2).await, device_record(&p, &d3).await] {
+        store
+            .put_edition2_statement(&rec, None)
+            .await
+            .expect("device record");
+    }
+    let first = RowId::of_statement(&p.record).unwrap();
+    let [a2_p, a2_d] = add_of(&p, &d2, &first, 2_000).await;
+    for st in [&a2_p, &a2_d] {
+        store
+            .put_edition2_statement(st, None)
+            .await
+            .expect("second device");
+    }
+    let tip = RowId::of_statement(&a2_p).unwrap();
+    let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
+    let [a3_p, a3_d] = add_of(&p, &d3, &tip, now).await;
+    for st in [&a3_p, &a3_d] {
+        store
+            .put_edition2_statement(st, None)
+            .await
+            .expect("third add");
+    }
+    let add3 = RowId::of_statement(&a3_p).unwrap();
+    let n = 9u8;
+    let sha = [n; 32];
+    store
+        .federation_directory()
+        .put_disclosure_seal(&[n ^ 0xA5; 32], &sha, &first.hex(), "self-wrap", "self")
+        .await
+        .expect("the seal");
+    let g = key_grant(
+        &p.pen,
+        &GrantTo {
+            voice: &p.pen.iss,
+            key: &d3.pen.iss,
+            roster: std::slice::from_ref(&add3),
+        },
+        &GrantAxis::Content {
+            at_rest_sha256: sha,
+            owner: &p.pen.iss,
+        },
+        &GrantAt::SelfScope,
+        "xwing_hpke_aes256_gcm_hkdf_sha256",
+        b"a wrap",
+        3_000 + u64::from(n),
+    )
+    .expect("grant draft");
+    let g = p.engine.sign_draft(&g).await.expect("the owner signs");
+    store
+        .put_edition2_statement(&g, None)
+        .await
+        .expect("the grant is held");
+    assert!(
+        slot(store, &sha, &d3.pen.iss).await.is_none(),
+        "the third device is not in the list without an assent"
+    );
+    let dir = store.federation_directory();
+    let vote = roster_vote(
+        dir.as_ref(),
+        &d2.pen,
+        VoteState::Assent,
+        &p.pen.iss,
+        &add3.0,
+        &p.pen.iss,
+        None,
+        now + 1_000,
+    )
+    .await
+    .expect("vote draft");
+    let vote = d2.engine.sign_draft(&vote).await.expect("D2 assents");
+    store
+        .put_edition2_statement(&vote, None)
+        .await
+        .expect("assent held");
+    assert!(
+        slot(store, &sha, &d3.pen.iss).await.is_some(),
+        "the assent landed last and the held grant is projected"
+    );
 }
 
-both!(
-    a_grant_before_the_add_is_projected_when_the_add_lands,
-    late_grant
-);
+/// One test: the retry counter is the process's, so the cases run one after
+/// another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_list_row_lets_held_rows_conclude() {
+    late_grant("sqlite::memory:").await;
+    late_assent("sqlite::memory:").await;
+    #[cfg(feature = "postgres")]
+    {
+        if let Some((dsn, base, name)) = fresh_pg::fresh_pg().await {
+            late_grant(&dsn).await;
+            late_assent(&dsn).await;
+            fresh_pg::drop_pg(&base, &name).await;
+        } else {
+            eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        }
+    }
+}

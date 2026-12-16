@@ -39,6 +39,9 @@ pub(crate) static PROOFS_UNPROVEN: AtomicU64 = AtomicU64::new(0);
 /// after-admission steps ran again when the proof landed.
 pub(crate) static AWAITING_PROOF_DROPPED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static AWAITING_PROOF_RERUN: AtomicU64 = AtomicU64::new(0);
+/// v63.1.0 — late-list retries run: a list row that arrived and left its
+/// device in its person's list made the rows of that key conclude again.
+pub(crate) static LATE_LIST_RETRIES: AtomicU64 = AtomicU64::new(0);
 
 /// v62.6.1 (CIRISPersist#1330) — gauges: what is held now, not a count.
 pub(crate) static SCAN_ROWS: AtomicU64 = AtomicU64::new(0);
@@ -170,6 +173,9 @@ pub struct Counters {
     /// v62.8.0 — statements whose after-admission steps ran again because
     /// the row that proves their signer landed after them.
     pub awaiting_proof_rerun: u64,
+    /// v63.1.0 — late-list retries run (a list row that really completed a
+    /// device's place in its person's list).
+    pub late_list_retries: u64,
 }
 
 /// The counts so far in this process.
@@ -211,5 +217,6 @@ pub fn counters() -> Counters {
         proofs_unproven: get(&PROOFS_UNPROVEN),
         awaiting_proof_dropped: get(&AWAITING_PROOF_DROPPED),
         awaiting_proof_rerun: get(&AWAITING_PROOF_RERUN),
+        late_list_retries: get(&LATE_LIST_RETRIES),
     }
 }
