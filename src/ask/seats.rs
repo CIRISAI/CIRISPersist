@@ -4746,7 +4746,7 @@ mod first_record_tests {
             sub,
             Some(author),
             payload,
-            &[v(id, voice, voice)],
+            &[v(id, sub, author)],
         )
     }
 
