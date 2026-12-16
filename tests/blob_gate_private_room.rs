@@ -1153,7 +1153,7 @@ async fn a_persons_two_devices_hold_by_key(dsn: &str, dsn_b: &str) {
         .expect("the new key signs");
     let occ_row = RowId::of_statement(&by_voice).expect("row id");
     let bd = owner_binding(
-        &pen2,
+        &d2.pen,
         &nb2.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::Community(&w.group),
@@ -1372,10 +1372,8 @@ async fn add_room_key(
 /// `dev` (a key of the voice RB) owns `node` in the room: the owner's
 /// statement as the voice with the device's own key, and the node's.
 async fn bind_in_room(w: &Pair, dev: &Person, node: &Person, at: u64) -> (Vec<Vec<u8>>, RowId) {
-    let pen = Pen {
-        kid: dev.pen.kid,
-        iss: w.rb.pen.iss.clone(),
-    };
+    // A device's own binding is its own statement: the key signs as itself.
+    let pen = dev.pen.clone();
     let bd = owner_binding(
         &pen,
         &node.pen.iss,
