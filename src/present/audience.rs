@@ -191,7 +191,7 @@ pub(crate) fn registry_pattern(family_id: &str) -> String {
 }
 
 // is the family id's registry pattern a `follows` family of the crate's table?
-pub(crate) fn follows_family(family_id: &str) -> bool {
+fn follows_family(family_id: &str) -> bool {
     use super::k5::audience::{family_of, FOLLOWS};
     family_of(&registry_pattern(family_id)).is_some_and(|f| FOLLOWS.iter().any(|(p, _)| *p == f.0))
 }

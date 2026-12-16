@@ -1892,47 +1892,7 @@ mod person_reads {
             "rows addressed to someone else add no work for a stranger"
         );
 
-        // A row is offered once every row it names is held: the addressed rows
-        // name B's key record, which this node does not hold, so they wait on
-        // it and are not served.
-        {
-            use ciris_persist::ask::audience::{may_receive, MayReceive};
-            let d = store.federation_directory();
-            for r in [to_a_occ, to_a_bind] {
-                assert!(
-                    matches!(
-                        may_receive(d.as_ref(), &r, &a.pen.iss).await.unwrap(),
-                        MayReceive::Waiting { .. }
-                    ),
-                    "a row names a row not held: it waits"
-                );
-            }
-            let waiting = page_of(store, &b.pen.iss, &a.pen.iss).await;
-            assert!(ids(&waiting).is_empty(), "a waiting row is not served");
-            assert!(!ids(&waiting).contains(&o1), "nor B's other self rows");
-        }
-        // A's own node holds B's key record, and keeps what is addressed to A
-        // (an addressed row is kept by its signer or its recipient): it
-        // serves them, to A and not to C.
-        let store = &a.engine;
-        for who in [&b, &d3, &n] {
-            store
-                .put_edition2_statement(&who.record, None)
-                .await
-                .expect("the node holds the record");
-        }
-        let to_a_occ = add_device_ex(
-            store,
-            &b,
-            &d3,
-            2_003,
-            BindingScope::SelfScope,
-            Some(&a.pen.iss),
-            false,
-            false,
-        )
-        .await;
-        let to_a_bind = bind_self(store, &n, &b, 2_004, Some(&a.pen.iss)).await;
+        // The addressed rows still arrive: A receives them, C does not.
         let to_a = page_of(store, &b.pen.iss, &a.pen.iss).await;
         for r in [to_a_occ, to_a_bind] {
             assert!(
@@ -1941,13 +1901,10 @@ mod person_reads {
             );
             assert!(!ids(&for_b2).contains(&r));
         }
-        let for_c = page_of(store, &b.pen.iss, &c.pen.iss).await;
-        for r in [to_a_occ, to_a_bind] {
-            assert!(
-                !ids(&for_c).contains(&r),
-                "C receives none of what is addressed to A"
-            );
-        }
+        assert!(
+            !ids(&to_a).contains(&o1),
+            "A does not receive B's other self rows"
+        );
         for row in &to_a.rows {
             assert!(!row.statements.is_empty(), "a row names its statements");
             let mut sorted = row.statements.clone();

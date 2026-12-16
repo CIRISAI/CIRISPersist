@@ -151,27 +151,11 @@ pub struct AudienceContext {
     /// v62.3.1 — each peer's standing, read once per context (see
     /// `PeerStanding`). Shared by clones of the context.
     peers: Arc<std::sync::Mutex<BTreeMap<Key, KeptStanding>>>,
-    /// The readings of a KEY the copy route asks per row (a node's live
-    /// owner, the person a key speaks for, a person's live keys), read once
-    /// per key per context: they depend on the held statements and nothing
-    /// else, and the context is valid until the next statement is stored.
-    keys_read: Arc<std::sync::Mutex<KeyReadings>>,
     /// v62.5.1 — the store's kept state of this context's generation
     /// (`rows::Kept`): each audience read runs over it, so a row is loaded
     /// once however many peers are asked about it. `None` for a directory
     /// that keeps no generation.
     held: Option<Arc<rows::Kept>>,
-}
-
-/// What a context has read of keys ([`AudienceContext::owner_of`],
-/// [`AudienceContext::voice_of`], [`AudienceContext::keys_of`]).
-#[derive(Debug, Default)]
-struct KeyReadings {
-    owner: BTreeMap<Key, Option<Key>>,
-    voice: BTreeMap<Key, Option<Key>>,
-    keys: BTreeMap<Key, BTreeSet<Key>>,
-    /// Whether a row is held (a statement carries it as its row id).
-    held: BTreeMap<RowId, bool>,
 }
 
 /// The contexts [`AudienceContext::load`] keeps, newest first, by generation.
@@ -210,7 +194,6 @@ impl AudienceContext {
                 counted,
                 cited,
                 peers: Arc::default(),
-                keys_read: Arc::default(),
                 held: rows::Scan::kept(dir).await?,
             })
         };
@@ -364,8 +347,36 @@ where
         };
         derive(&mut p, &ctx).map_err(unresolved)?;
     }
+    // The rooms of every held record of a revoked key: the gatherer's duty.
+    let rooms: Option<Vec<Option<Id>>> = if p.family == "key:revocation" {
+        let mut rooms = Vec::new();
+        for rec in rows::rows_about_in_family(dir, "key:record", &p.sub).await? {
+            match rows::load_row(dir, &rec).await? {
+                Loaded::Row(r) => {
+                    rooms.push(key_record_room(&r, room_of_group).map_err(unresolved)?)
+                }
+                Loaded::Absent | Loaded::NotPresentable { .. } => {
+                    return Err(AudienceError::Waiting { lacks: vec![rec] })
+                }
+                // v62.8.0 — an unproven key record found by the index is not
+                // a voice yet: skipped.
+                Loaded::Object { .. } | Loaded::Unproven { .. } => {}
+            }
+        }
+        Some(rooms)
+    } else {
+        None
+    };
     let cited = ctx.cited.contains(row);
-    present_key_facts(dir, &mut p, cited, room_of_group).await?;
+    derive_key(
+        &mut p,
+        &AudKeyCtx {
+            room_of_group,
+            revoked_key_record_rooms: rooms.as_deref(),
+            cited_by_bundle: cited,
+        },
+    )
+    .map_err(unresolved)?;
     // A `follows` family's row (a custody receipt) is placed ONLY by
     // following its followed row's answer (the crate's `audiences`, the
     // follows rule), never by `place` alone (Kernel K16/K17). Read here,
@@ -399,60 +410,6 @@ where
             .unwrap_or_else(|| place(&p, &roster, &person, &joins)));
     }
     Ok(place(&p, &roster, &person, &joins))
-}
-
-/// Present what a key row and a bundle-cited row say beyond their own text
-/// (`derive_key`): a record's own `room`, the rooms of every held record of a
-/// revoked key, and whether a held bundle cites the row (`cited`). The one
-/// presentation of these facts: the audience read and the copy route's row
-/// ([`crate::ask::blobs::route_for_peer`]) both take it from here.
-///
-/// # Errors
-/// [`AudienceError::RoomUnresolved`] for a room `room_of_group` does not
-/// resolve; [`AudienceError::Waiting`] for a held record of the revoked key
-/// that is not presentable; [`AudienceError::Gather`].
-pub(crate) async fn present_key_facts<D>(
-    dir: &D,
-    p: &mut crate::present::PRow,
-    cited: bool,
-    room_of_group: &(dyn Fn(&str) -> Option<Id> + Sync),
-) -> Result<(), AudienceError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let row = p.id;
-    let unresolved = |e: ContentError| match e {
-        ContentError::RoomUnresolved(room) => AudienceError::RoomUnresolved { row, room },
-    };
-    // The rooms of every held record of a revoked key: the gatherer's duty.
-    let rooms: Option<Vec<Option<Id>>> = if p.family == "key:revocation" {
-        let mut rooms = Vec::new();
-        for rec in rows::rows_about_in_family(dir, "key:record", &p.sub).await? {
-            match rows::load_row(dir, &rec).await? {
-                Loaded::Row(r) => {
-                    rooms.push(key_record_room(&r, room_of_group).map_err(unresolved)?)
-                }
-                Loaded::Absent | Loaded::NotPresentable { .. } => {
-                    return Err(AudienceError::Waiting { lacks: vec![rec] })
-                }
-                // v62.8.0 — an unproven key record found by the index is not
-                // a voice yet: skipped.
-                Loaded::Object { .. } | Loaded::Unproven { .. } => {}
-            }
-        }
-        Some(rooms)
-    } else {
-        None
-    };
-    derive_key(
-        p,
-        &AudKeyCtx {
-            room_of_group,
-            revoked_key_record_rooms: rooms.as_deref(),
-            cited_by_bundle: cited,
-        },
-    )
-    .map_err(unresolved)
 }
 
 /// The custody family's registry pattern.
@@ -554,18 +511,13 @@ pub const NO_RULE_FOR_OBJECT: &str = "no rule read for a signed object";
 /// Why a row naming a room is not answered.
 pub const ROOM_NOT_RESOLVED: &str = "the row names a room this read does not resolve";
 
-/// May `peer` be served `row`? The Kernel's copy route answers
-/// (`copy::route`, `Party::Peer`, an attributed link; every other reading is
-/// presented from the held rows): `Yes` iff the route offers the row to `peer`.
-/// A row withdrawn, under a takedown notice in force, or placed for an
-/// audience `peer` is not in (its own key, or a key of the one live owner of
-/// the node, `audience::receives`) is `No`. A row that names a row not held,
-/// or whose placement waits on one, is `Waiting`; a placement the crate leaves
-/// undecided or refuses is `Undecided`. An addressed row (CC 2.1, CC 6.1.9) is
-/// placed at its signer's self and its one `for_key_id` recipient. A row of a
-/// `follows` family is placed by the row it follows, and a signed object by
-/// `bundle_placed`. Inside the audience the row's consent class is not read
-/// (`Sending::NotReplicated`).
+/// May `peer` be served `row`? `Yes` iff the crate places the row at
+/// commons for everyone, or for an audience `peer` is in: `peer` itself, or a
+/// key of the one live owner of the node `peer` (`peer_holds_one_of`). An
+/// addressed row (CC 2.1, CC 6.1.9) is placed at its signer's self and its one
+/// `for_key_id` recipient, so it is `Yes` for the recipient and the
+/// recipient's nodes, and `No` for any other peer. A placement the crate
+/// leaves undecided or refuses is `Undecided`.
 ///
 /// # Errors
 /// [`AudienceError::Gather`] only; every other case is a [`MayReceive`].
@@ -744,13 +696,6 @@ where
 }
 
 /// `everyone`: the answer for a row placed for everyone.
-///
-/// The Kernel's copy route answers for every row it places on its own
-/// ([`crate::ask::blobs::route_for_peer`]: `copy::route`, `Party::Peer`, an
-/// attributed link, `Want::Row`): withdrawn, taken down, a row it names not
-/// held, the placement, the peer's audience over its live owner. A row of a
-/// `follows` family is placed by what it follows ([`may_receive_following`]);
-/// a signed object is placed by `bundle_placed` where a bundle counts here.
 async fn may_receive_read<D>(
     dir: &D,
     ctx: &AudienceContext,
@@ -761,10 +706,9 @@ async fn may_receive_read<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    use crate::ask::blobs::{route_for_peer, BlobPlaneError, Routed};
-    use crate::present::k5::copy::{Route, Want};
-    // v62.0.3 (CC 4.5.3, CC 5.3) — this node's own tombstone of a row (a
-    // steward purge) or of a small file's digest: the row is withheld whole.
+    let _ = peer;
+    // v62.0.3 (CC 4.5.3, CC 5.3) — a small file's row IS its bytes: while a
+    // standing takedown tombstone names its digest it is withheld whole.
     if crate::ask::takedown::withheld_row(dir, row)
         .await
         .map_err(|e| AudienceError::Seats(Box::new(e.into())))?
@@ -772,79 +716,6 @@ where
     {
         return Ok(MayReceive::No);
     }
-    match rows::load_row_as_stored(dir, row).await? {
-        Loaded::Row(_) => {}
-        Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
-            return Ok(MayReceive::Waiting { lacks: vec![*row] })
-        }
-        // A bundle that counts on this node is a signed object the crate
-        // places (commons); any other object has no placement.
-        Loaded::Object { .. } => {
-            return Ok(if ctx.counted.contains(row) {
-                everyone
-            } else {
-                MayReceive::Undecided {
-                    why: NO_RULE_FOR_OBJECT,
-                }
-            })
-        }
-    }
-    let me = dir.node_key_id().unwrap_or_default();
-    let routed = match route_for_peer(dir, ctx, &me, peer, row, Want::Row, 0).await {
-        Ok(r) => r,
-        Err(BlobPlaneError::Waiting { lacks }) => return Ok(MayReceive::Waiting { lacks }),
-        Err(BlobPlaneError::RoomUnresolved(_)) => {
-            return Ok(MayReceive::Undecided {
-                why: ROOM_NOT_RESOLVED,
-            })
-        }
-        Err(BlobPlaneError::Audience(AudienceError::RoomUnresolved { .. })) => {
-            return Ok(MayReceive::Undecided {
-                why: ROOM_NOT_RESOLVED,
-            })
-        }
-        Err(BlobPlaneError::Audience(AudienceError::Waiting { lacks })) => {
-            return Ok(MayReceive::Waiting { lacks })
-        }
-        Err(e) => return Err(e.into_audience(*row)),
-    };
-    Ok(match routed {
-        None => MayReceive::Waiting { lacks: vec![*row] },
-        Some(Routed::Following) => may_receive_following(dir, ctx, row, peer, everyone).await?,
-        Some(Routed::Row {
-            route,
-            for_everyone,
-        }) => match route {
-            Route::Offer | Route::Serve => {
-                if for_everyone {
-                    everyone
-                } else {
-                    MayReceive::Yes
-                }
-            }
-            Route::Park(w) => MayReceive::Waiting { lacks: vec![w.0] },
-            Route::Discard(crate::present::k5::copy::Reason::Unplaced(_)) => {
-                MayReceive::Undecided { why: ONLY_COMMONS }
-            }
-            _ => MayReceive::No,
-        },
-    })
-}
-
-/// A row of a `follows` family (a custody receipt, a stream head, a duty, a
-/// view consent) is placed by the row it follows: the crate's `audiences`
-/// over both ([`placement_with_roster_in`]), then the peer's standing.
-/// `everyone` as [`may_receive_read`].
-async fn may_receive_following<D>(
-    dir: &D,
-    ctx: &AudienceContext,
-    row: &RowId,
-    peer: &Key,
-    everyone: MayReceive,
-) -> Result<MayReceive, AudienceError>
-where
-    D: FederationDirectory + ?Sized,
-{
     // CC 2.1 + CC 3.1.3 (part_3:1998), joint CC+Kernel ruling 2026-12-02: an
     // occurrence's audience is its STATED scope, read by `place` like any
     // row. Persist derives nothing from the owner's bindings.
@@ -920,7 +791,7 @@ where
 }
 
 /// A row names at most this many rooms before the read stops resolving.
-pub(crate) const MAX_ROOMS_PER_ROW: usize = 4;
+const MAX_ROOMS_PER_ROW: usize = 4;
 
 /// What a peer node receives for, read once per peer per [`AudienceContext`]
 /// (v62.3.1): every answer in it is the same for every row the context is
@@ -951,85 +822,6 @@ impl PeerStanding {
 }
 
 impl AudienceContext {
-    /// The one live owner of the node `k` ([`live_owner_of`]), read once per
-    /// context.
-    pub(crate) async fn owner_of<D>(&self, dir: &D, k: &Key) -> Result<Option<Key>, AudienceError>
-    where
-        D: FederationDirectory + ?Sized,
-    {
-        if let Some(v) = self.read_keys().owner.get(k) {
-            return Ok(v.clone());
-        }
-        let v = live_owner_of(dir, k).await?;
-        self.read_keys().owner.insert(k.clone(), v.clone());
-        Ok(v)
-    }
-
-    /// The person the key `k` speaks for (`seats::person_of_key`), read once
-    /// per context.
-    pub(crate) async fn voice_of<D>(&self, dir: &D, k: &Key) -> Result<Option<Key>, AudienceError>
-    where
-        D: FederationDirectory + ?Sized,
-    {
-        if let Some(v) = self.read_keys().voice.get(k) {
-            return Ok(v.clone());
-        }
-        let v = crate::ask::seats::person_of_key(dir, k).await?;
-        self.read_keys().voice.insert(k.clone(), v.clone());
-        Ok(v)
-    }
-
-    /// The live keys of the person `p` (`seats::person_keys`), read once per
-    /// context.
-    pub(crate) async fn keys_of<D>(&self, dir: &D, p: &Key) -> Result<BTreeSet<Key>, AudienceError>
-    where
-        D: FederationDirectory + ?Sized,
-    {
-        if let Some(v) = self.read_keys().keys.get(p) {
-            return Ok(v.clone());
-        }
-        let v = crate::ask::seats::person_keys(dir, p).await?;
-        self.read_keys().keys.insert(p.clone(), v.clone());
-        Ok(v)
-    }
-
-    /// The first row the held statement of `row` names that this node does
-    /// not hold (`admit::lacks`, the first), each named row's presence read
-    /// once per context.
-    pub(crate) async fn first_lacked<D>(
-        &self,
-        dir: &D,
-        row: &RowId,
-    ) -> Result<Option<RowId>, AudienceError>
-    where
-        D: FederationDirectory + ?Sized,
-    {
-        let Some(names) = crate::ask::admit::names_of_held(dir, row).await? else {
-            return Ok(None);
-        };
-        for n in names {
-            let known = self.read_keys().held.get(&n.row).copied();
-            let held = match known {
-                Some(h) => h,
-                None => {
-                    let h = !dir.edition2_voices(&n.row).await?.is_empty();
-                    self.read_keys().held.insert(n.row, h);
-                    h
-                }
-            };
-            if !held {
-                return Ok(Some(n.row));
-            }
-        }
-        Ok(None)
-    }
-
-    fn read_keys(&self) -> std::sync::MutexGuard<'_, KeyReadings> {
-        self.keys_read
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     /// The peer's standing, read on the first ask in this context and kept
     /// for its life (the context is valid only until the next statement is
     /// stored). A failed read is not kept.

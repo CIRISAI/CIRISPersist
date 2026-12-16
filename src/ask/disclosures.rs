@@ -543,10 +543,8 @@ where
     // The Kernel's copy route says whether the row is sent to this peer at
     // all; the disclosure set is presented only to one it offers the row to.
     let me = dir.node_key_id().unwrap_or_default();
-    let ctx = crate::ask::audience::AudienceContext::load(dir).await?;
     let routed = crate::ask::blobs::route_for_peer(
         dir,
-        &ctx,
         &me,
         peer,
         row,
@@ -556,25 +554,13 @@ where
     .await
     .map_err(blob_plane_error)?;
     match routed {
-        Some(crate::ask::blobs::Routed::Row {
-            route: crate::present::k5::copy::Route::Offer,
-            ..
-        }) => {}
-        Some(crate::ask::blobs::Routed::Row {
-            route: crate::present::k5::copy::Route::Discard(why),
-            ..
-        }) => return Err(DisclosureError::NotSent(why.as_str())),
-        Some(crate::ask::blobs::Routed::Row {
-            route: crate::present::k5::copy::Route::Park(w),
-            ..
-        }) => return Err(DisclosureError::Waiting(vec![w.0])),
-        // A row of a `follows` family is placed by the row it follows.
-        Some(crate::ask::blobs::Routed::Following) => match may_receive(dir, row, peer).await? {
-            MayReceive::Yes => {}
-            MayReceive::No => return Err(DisclosureError::NotSent("not_audience")),
-            MayReceive::Waiting { lacks } => return Err(DisclosureError::Waiting(lacks)),
-            MayReceive::Undecided { .. } => return Err(DisclosureError::NotSent("unplaced")),
-        },
+        Some(crate::present::k5::copy::Route::Offer) => {}
+        Some(crate::present::k5::copy::Route::Discard(why)) => {
+            return Err(DisclosureError::NotSent(why.as_str()))
+        }
+        Some(crate::present::k5::copy::Route::Park(w)) => {
+            return Err(DisclosureError::Waiting(vec![w.0]))
+        }
         Some(_) => return Err(DisclosureError::NotSent("not_offered")),
         None => return Ok(None),
     }

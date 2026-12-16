@@ -376,7 +376,7 @@ pub enum ShowError {
 /// audience function's ([`crate::ask::audience::may_receive_in`]) over `me`'s
 /// standing route rows: `Yes` where one of them is `Yes` for `peer` (an
 /// announced node at `federation`: anyone; a room: its co-members; an
-/// addressed row: its contact; `self`: its signer's self). No second
+/// addressed row: its contact; `self`: the person's own nodes). No second
 /// audience rule lives here, and a contact is one-sided: `me`'s rows reach
 /// whom `me`'s owner addressed, whatever the other side did.
 ///
@@ -386,7 +386,7 @@ pub enum ShowError {
 /// `No` (including a node that holds no route row at all).
 ///
 /// `ctx` is the caller's, valid until the next statement is stored; the
-/// keys each answer reads are read once per context.
+/// peer's standing is read once per context.
 ///
 /// # Errors
 /// [`ShowError`].

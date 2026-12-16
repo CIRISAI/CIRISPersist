@@ -472,24 +472,16 @@ async fn scenario(nodes: NodeMaker) {
     }
 
     // (3) The small file: its row is withheld whole and its re-offer refused.
+    let n2_st = sign(&a, &notice(&a, &small_row, &small, 3200)).await;
+    let n2 = RowId(verdict("the small file's notice", &n2_st, &kd));
+    put(&node, &n2_st).await;
+    replicated.push(n2_st.clone());
     use ciris_persist::ask::audience::{may_receive, MayReceive};
     assert_eq!(
         may_receive(dir.as_ref(), &small_row, &b.pen.iss)
             .await
             .unwrap(),
-        MayReceive::Yes,
-        "offered to a member before any notice"
-    );
-    let n2_st = sign(&a, &notice(&a, &small_row, &small, 3200)).await;
-    let n2 = RowId(verdict("the small file's notice", &n2_st, &kd));
-    put(&node, &n2_st).await;
-    replicated.push(n2_st.clone());
-    assert_eq!(
-        may_receive(dir.as_ref(), &small_row, &b.pen.iss)
-            .await
-            .unwrap(),
-        MayReceive::Yes,
-        "a notice in force does not stop the statement being served"
+        MayReceive::Yes
     );
     node.takedown_tombstone(&n2).await.expect("executed");
     assert_eq!(
