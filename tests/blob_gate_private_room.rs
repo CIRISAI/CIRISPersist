@@ -1084,14 +1084,24 @@ async fn a_binding_by_a_key_outside_the_room_changes_nothing(dsn: &str, dsn_b: &
 /// whose in-room binding the receipt's own key signed; both nodes may
 /// receive the room's content.
 async fn a_persons_two_devices_hold_by_key(dsn: &str, dsn_b: &str) {
-    two_devices_in(dsn, dsn_b, false).await;
+    two_devices_in(dsn, dsn_b, false, false).await;
 }
 
 async fn a_persons_two_devices_hold_by_key_as_the_voice(dsn: &str, dsn_b: &str) {
-    two_devices_in(dsn, dsn_b, true).await;
+    two_devices_in(dsn, dsn_b, true, false).await;
 }
 
-async fn two_devices_in(dsn: &str, dsn_b: &str, voice: bool) {
+async fn second_devices_receipt_alone(dsn: &str, dsn_b: &str) {
+    two_devices_in(dsn, dsn_b, false, true).await;
+}
+
+async fn second_devices_receipt_alone_as_the_voice(dsn: &str, dsn_b: &str) {
+    two_devices_in(dsn, dsn_b, true, true).await;
+}
+
+/// `second_alone`: only the second device writes a receipt; it names its own
+/// node and not the first device's.
+async fn two_devices_in(dsn: &str, dsn_b: &str, voice: bool, second_alone: bool) {
     use ciris_persist::ask::audience::{may_receive, MayReceive};
     let w = pair(dsn, dsn_b).await;
     seed(&w).await;
@@ -1266,6 +1276,29 @@ async fn two_devices_in(dsn: &str, dsn_b: &str, voice: bool) {
         v.sort();
         v
     };
+    if second_alone {
+        let second = own_receipt(
+            dir_a.as_ref(),
+            &pen2,
+            &p.file,
+            CustodyState::Here,
+            RoomVoice::Private(&occ_row.0),
+            4_200,
+        )
+        .await
+        .expect("here draft");
+        let second = d2.engine.sign_draft(&second).await.expect("sign");
+        w.store_a
+            .put_edition2_statement(&second, None)
+            .await
+            .expect("the second device's receipt");
+        assert_eq!(
+            holders(&w.nx).await,
+            sorted(vec![w.na.pen.iss.clone(), nb2.pen.iss.clone()]),
+            "the second device's receipt alone names its node, not the first's"
+        );
+        return;
+    }
     // The first device's receipt names the first device's node only.
     let first = own_receipt(
         dir_a.as_ref(),
@@ -1934,3 +1967,8 @@ both!(removal_1_voice, removal_1_as_the_voice);
 both!(removal_1b_voice, removal_11_as_the_voice);
 both!(removal_2_voice, removal_2_as_the_voice);
 both!(removal_3_voice, removal_3_as_the_voice);
+both!(second_receipt_alone, second_devices_receipt_alone);
+both!(
+    second_receipt_alone_voice,
+    second_devices_receipt_alone_as_the_voice
+);
