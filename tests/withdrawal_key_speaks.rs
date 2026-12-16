@@ -242,26 +242,16 @@ impl Listed {
     /// its past, `trusted` the rows of D1 it names as held good. The removal and
     /// D2's assent.
     async fn remove_d1(&self, past: &[RowId], trusted: &[RowId]) -> [RowId; 2] {
-        let rows = self.send_removal(past, trusted).await;
-        self.d1_is_removed().await;
-        rows
-    }
-
-    /// As [`Self::remove_d1`], where the reader need not hold all of `past` yet.
-    async fn send_removal(&self, past: &[RowId], trusted: &[RowId]) -> [RowId; 2] {
         let st = self.removal(past, trusted).await;
         let ev = self.keep(&st, "A removes D1").await;
         let assent = self.w.vote(&self.w.d2, VoteState::Assent, &ev).await;
         let assent = self.keep(&assent, "D2's assent").await;
-        [ev, assent]
-    }
-
-    async fn d1_is_removed(&self) {
         assert_eq!(
             self.live().await,
             BTreeSet::from([self.w.a.pen.iss.clone(), self.w.d2.pen.iss.clone()]),
             "D1 is removed"
         );
+        [ev, assent]
     }
 
     /// A's removal of D1, drafted and signed.
@@ -830,8 +820,8 @@ async fn the_authors_copy_of_a_removed_devices_row(dsn: &str) {
 }
 
 /// Case 22: D1 withdraws A's file under its own name, naming A's list, and is
-/// removed by a removal that has the withdrawal in its past; the removal arrives
-/// first. It counts as A's: D2's copy stays, and one at a server goes.
+/// removed by a removal that names the withdrawal as held good; the removal
+/// arrives first. It counts as A's: D2's copy stays, and one at a server goes.
 async fn the_authors_copy_under_the_devices_own_name(dsn: &str) {
     for d2 in [true, false] {
         let (l, _) = listed(dsn).await;
@@ -839,9 +829,9 @@ async fn the_authors_copy_under_the_devices_own_name(dsn: &str) {
         let [f, _] = files(&l).await;
         let w = l.as_itself(&l.w.b, &f.st, Some(&l.w.d1_add), 5_000).await;
         let w_id = put(&l.w.a.engine, &w, "D1 withdraws at A's").await;
-        l.send_removal(&[w_id], &[]).await;
+        l.remove_d1(&[], &[w_id]).await;
         put(&l.reader, &w, "the withdrawal arrives").await;
-        l.d1_is_removed().await;
+        assert!(!l.live().await.contains(&l.w.b.pen.iss), "D1 is off");
         let swept = l.reader.withdrawal_sweep().await.expect("sweep");
         let held = row_held(&l, &f.id).await;
         assert_eq!(held, d2, "D2's key {d2}: the copy: {swept:?}");
@@ -879,6 +869,20 @@ async fn only_one_that_counts_waits_for_the_keys(dsn: &str) {
         after.waiting_for_device_keys - before.waiting_for_device_keys,
     );
     assert_eq!(grew, (1, 0, 1), "read, not settled: {before:?} {after:?}");
+}
+
+/// Case 24, printed only: at a server D1's withdrawal of a small file drops the
+/// file's row whole; a removal then cites that withdrawal. What A's list reads:
+/// the dropped row leaves no record, so the list may wait on it.
+async fn a_removal_that_cites_a_carried_out_withdrawal(dsn: &str) {
+    let (l, _) = listed(dsn).await;
+    let [f, _] = files(&l).await;
+    let w = l.keep(&l.by_d1(&f.st, 5_000).await, "D1 withdraws").await;
+    assert!(!row_held(&l, &f.id).await, "the file's row is dropped");
+    l.keep(&l.removal(&[w], &[]).await, "A removes D1").await;
+    let dir = l.reader.federation_directory();
+    let list = person_keys(dir.as_ref(), &l.w.a.pen.iss).await;
+    println!("the file {:?}, the list {list:?}", f.id);
 }
 
 /// Case 11: The key is in another person's list only, and signs as A: no
@@ -1143,4 +1147,9 @@ alone!(
     sqlite_only_a_withdrawal_that_counts_waits_for_the_keys,
     postgres_only_a_withdrawal_that_counts_waits_for_the_keys,
     only_one_that_counts_waits_for_the_keys
+);
+both!(
+    sqlite_a_removal_that_cites_a_carried_out_withdrawal,
+    postgres_a_removal_that_cites_a_carried_out_withdrawal,
+    a_removal_that_cites_a_carried_out_withdrawal
 );
