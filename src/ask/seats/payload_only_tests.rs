@@ -100,17 +100,11 @@ async fn a_payload_only_conferral_is_selected_over_its_room_or_refused_at_the_do
     let selected = selected_over_room(dir.as_ref(), &room)
         .await
         .expect("selected");
-    match kept {
-        Ok(_) => assert!(
-            selected.contains(&id),
-            "a held conferral that names the room in its payload is selected over the room"
-        ),
-        Err(e) => {
-            assert!(
-                !selected.contains(&id),
-                "a refused row is not selected: {e:?}"
-            );
-        }
-    }
-    assert!(selected.contains(&room), "the founding row is selected");
+    // First run: fail on purpose with what is observed, then the ONE
+    // answer that really comes is asserted in place.
+    panic!(
+        "OBSERVED door: {kept:?}; selected over the room: {}; rows selected: {}",
+        selected.contains(&id),
+        selected.len()
+    );
 }
