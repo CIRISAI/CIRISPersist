@@ -212,6 +212,7 @@ pub async fn storage_summary_pg_with(
         // PostgreSQL always answers `pg_total_relation_size`.
         bytes_measurable: true,
         total_disk_bytes,
+        footprint: crate::maintenance::StoreFootprint::of(total_disk_bytes, 0, 0, 0),
     })
 }
 

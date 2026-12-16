@@ -29,7 +29,7 @@ use chrono::{DateTime, Utc};
 use super::service::MaintenanceService;
 use super::types::{
     ArchiveReport, ArchiveWindow, MaintenanceReport, PruneReport, RetentionPolicy,
-    RetentionPolicyRow, RetentionReport, VacuumReport,
+    RetentionPolicyRow, RetentionReport, StoreFootprint, VacuumReport,
 };
 use super::Error;
 use crate::store::postgres::PostgresBackend;
@@ -47,6 +47,23 @@ impl PostgresMaintenanceBackend {
     /// Construct from a shared [`PostgresBackend`] arc.
     pub fn new(backend: Arc<PostgresBackend>) -> Self {
         Self { backend }
+    }
+
+    /// CIRISPersist#1319 — the database's size (`pg_database_size`) as the
+    /// footprint; Postgres has no -wal or -shm of the node's to count.
+    /// Zero when the size cannot be read: a report is not worth a failed
+    /// maintain.
+    async fn footprint(&self) -> StoreFootprint {
+        let Ok(client) = self.backend.checkout().await else {
+            return StoreFootprint::default();
+        };
+        match client
+            .query_one("SELECT pg_database_size(current_database())", &[])
+            .await
+        {
+            Ok(row) => StoreFootprint::of(row.get::<_, i64>(0).max(0) as u64, 0, 0, 0),
+            Err(_) => StoreFootprint::default(),
+        }
     }
 }
 
@@ -220,12 +237,14 @@ impl MaintenanceService for PostgresMaintenanceBackend {
         let archive = self
             .archive_expired(ArchiveWindow::SubstrateDefault)
             .await?;
+        let footprint = self.footprint().await;
         let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
         Ok(MaintenanceReport {
             vacuum,
             archive,
             started_at,
             elapsed_ms,
+            footprint,
         })
     }
 
@@ -371,6 +390,7 @@ impl MaintenanceService for PostgresMaintenanceBackend {
                 rows_deleted,
                 db_size_bytes: db_size,
                 exhausted,
+                footprint: StoreFootprint::of(db_size, 0, 0, 0),
             });
         }
         Ok(reports)

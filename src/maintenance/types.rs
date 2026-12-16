@@ -35,6 +35,52 @@ pub enum ArchiveWindow {
     },
 }
 
+/// CIRISPersist#1319 — **the store's full footprint on disk, by file.**
+///
+/// `page_count * page_size` is the database's logical size and leaves out
+/// the -wal and -shm beside it, which on a node that filled its disk were
+/// 18 times the database. SQLite fills every field from the files; an
+/// in-memory database reports all zeros; Postgres reports its database size
+/// and zeros for the rest. Absent on an older payload, which decodes as zeros.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreFootprint {
+    /// The main database file.
+    #[serde(default)]
+    pub database_bytes: u64,
+    /// The write-ahead log (`-wal`).
+    #[serde(default)]
+    pub wal_bytes: u64,
+    /// The wal-index (`-shm`).
+    #[serde(default)]
+    pub shm_bytes: u64,
+    /// SQLite temporary files that can be seen (`etilqs_*` in the temporary
+    /// directory): a best reading, not a promise. Most platforms unlink a
+    /// temporary file the moment it is opened, so a VACUUM in flight does not
+    /// show here. Zero where the caller asked for the cheap reading.
+    #[serde(default)]
+    pub temp_bytes: u64,
+    /// The sum of the four.
+    #[serde(default)]
+    pub total_bytes: u64,
+}
+
+impl StoreFootprint {
+    /// The footprint of the four parts, with their sum.
+    #[must_use]
+    pub fn of(database_bytes: u64, wal_bytes: u64, shm_bytes: u64, temp_bytes: u64) -> Self {
+        Self {
+            database_bytes,
+            wal_bytes,
+            shm_bytes,
+            temp_bytes,
+            total_bytes: database_bytes
+                .saturating_add(wal_bytes)
+                .saturating_add(shm_bytes)
+                .saturating_add(temp_bytes),
+        }
+    }
+}
+
 /// v1.2.0 (CIRISPersist#48) — result of
 /// [`MaintenanceService::vacuum_substrate`](super::MaintenanceService::vacuum_substrate).
 ///
@@ -167,6 +213,9 @@ pub struct MaintenanceReport {
     /// milliseconds. Sum of the VACUUM + archive phases plus the
     /// per-call orchestration overhead.
     pub elapsed_ms: u32,
+    /// CIRISPersist#1319 — the store's footprint on disk when the run ended.
+    #[serde(default)]
+    pub footprint: StoreFootprint,
 }
 
 // ── Retention (CIRISPersist#209) ───────────────────────────────────
@@ -234,6 +283,13 @@ pub struct RetentionReport {
     /// precise until-target reclaim awaits the `drop_chunks`/partition
     /// path (deferred per #209).
     pub exhausted: bool,
+    /// CIRISPersist#1319 — the store's footprint on disk at the start of the
+    /// pass. **A sweep never reads it:** the pressure trigger compares
+    /// `db_size_bytes` (the database's own size, which deleting rows can
+    /// reduce), not this sum, because a -wal is not reduced by deleting rows
+    /// and a sweep must never delete rows because the log is big.
+    #[serde(default)]
+    pub footprint: StoreFootprint,
 }
 
 /// Reject anything that isn't a strict `snake_case` SQL identifier

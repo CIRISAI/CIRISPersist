@@ -251,7 +251,7 @@ pub(crate) fn main_file(conn: &Connection) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(p))
 }
 
-fn sibling(path: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+pub(crate) fn sibling(path: &std::path::Path, suffix: &str) -> std::path::PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
     s.into()

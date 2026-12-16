@@ -390,3 +390,125 @@ async fn an_unreadable_free_space_skips_the_vacuum() {
     );
     assert_eq!(rep.vacuum.space_free_bytes, None);
 }
+
+// ---- the full footprint (CIRISPersist#1319) -------------------------------
+
+use ciris_persist::maintenance::{MaintenanceReport, RetentionPolicy};
+
+fn size_of(p: &Path, suffix: &str) -> u64 {
+    let mut s = p.as_os_str().to_owned();
+    s.push(suffix);
+    std::fs::metadata(PathBuf::from(s))
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
+/// The report lists the database, the -wal and the -shm separately and their
+/// sum; the files agree with the disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_maintenance_report_carries_the_footprint_by_file() {
+    let f = fixture().await;
+    let rep = f.svc.maintain_with(false).await.unwrap();
+    let fp = rep.footprint;
+    assert_eq!(fp.database_bytes, size_of(&f.db, ""));
+    assert_eq!(fp.wal_bytes, size_of(&f.db, "-wal"));
+    assert_eq!(fp.shm_bytes, size_of(&f.db, "-shm"));
+    assert!(fp.database_bytes > 10 * 1024 * 1024, "{fp:?}");
+    assert!(fp.shm_bytes > 0, "the wal-index is a file: {fp:?}");
+    assert_eq!(
+        fp.total_bytes,
+        fp.database_bytes + fp.wal_bytes + fp.shm_bytes + fp.temp_bytes
+    );
+    assert_eq!(f.svc.footprint(false).temp_bytes, 0, "the cheap reading");
+}
+
+/// An in-memory database has no files: zeros, no error.
+#[tokio::test]
+async fn an_in_memory_database_reports_a_zero_footprint() {
+    init();
+    let backend = SqliteBackend::open_in_memory().await.unwrap();
+    backend.run_migrations().await.unwrap();
+    let svc = SqliteMaintenanceBackend::new(backend.conn_handle());
+    let rep = svc.maintain_with(false).await.unwrap();
+    assert_eq!(rep.footprint, Default::default());
+    assert_eq!(rep.footprint.total_bytes, 0);
+}
+
+/// A payload from before the footprint decodes: every new field defaults.
+#[test]
+fn an_older_maintenance_payload_still_decodes() {
+    let old = r#"{"vacuum":{"dialect":"sqlite","elapsed_ms":3},
+        "archive":{"per_module":{},"total_removed":0},
+        "started_at":"2026-01-01T00:00:00Z","elapsed_ms":3}"#;
+    let rep: MaintenanceReport = serde_json::from_str(old).unwrap();
+    assert_eq!(rep.footprint.total_bytes, 0);
+    assert!(rep.vacuum.vacuumed, "an old payload always vacuumed");
+    assert!(rep.vacuum.skipped_reason.is_none());
+    assert_eq!(rep.vacuum.wal_truncation, "");
+    assert_eq!(rep.vacuum.wal_bytes_before, 0);
+    assert_eq!(rep.vacuum.space_needed_bytes, 0);
+}
+
+/// **A big -wal never makes a sweep delete rows.** The pressure trigger reads
+/// the database's own size; a reader's snapshot lets the log grow to the size
+/// of the database, the footprint passes the trigger, and the sweep does not
+/// fire.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_big_wal_does_not_make_the_retention_sweep_delete_rows() {
+    let f = fixture().await;
+    let conn = f.backend.conn_handle();
+    conn.lock()
+        .execute_batch(
+            "CREATE TABLE ret_wal (ts TEXT NOT NULL); \
+             INSERT INTO ret_wal VALUES ('2000-01-01T00:00:00Z');",
+        )
+        .unwrap();
+    let held = reader(&f.db);
+    let snap = held.unchecked_transaction().unwrap();
+    let _: i64 = snap
+        .query_row("SELECT count(*) FROM junk", [], |r| r.get(0))
+        .unwrap();
+    // Rewrites every row's page: the log grows by about the database's size.
+    conn.lock()
+        .execute("UPDATE junk SET k = k + 1", [])
+        .unwrap();
+    let (pc, ps): (i64, i64) = {
+        let g = conn.lock();
+        (
+            g.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap(),
+            g.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap(),
+        )
+    };
+    let db_size = (pc * ps) as u64;
+    let trigger = db_size + 1024 * 1024;
+    f.svc
+        .set_retention(
+            "ret_wal".into(),
+            RetentionPolicy {
+                min_keep_secs: 0,
+                time_column: "ts".into(),
+                pressure_trigger_bytes: Some(trigger),
+                pressure_target_bytes: Some(trigger / 2),
+                interval_secs: 60,
+            },
+        )
+        .await
+        .unwrap();
+    let reports = f.svc.run_retention(chrono::Utc::now()).await.unwrap();
+    let r = reports.iter().find(|r| r.table_name == "ret_wal").unwrap();
+    assert!(
+        r.footprint.total_bytes > trigger,
+        "the files on disk pass the trigger ({:?} vs {trigger})",
+        r.footprint
+    );
+    assert!(r.footprint.wal_bytes > 1024 * 1024);
+    assert_eq!(r.db_size_bytes, db_size);
+    assert!(!r.swept, "the database is under the trigger: no sweep");
+    let left: i64 = conn
+        .lock()
+        .query_row("SELECT count(*) FROM ret_wal", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 1, "no row was deleted because the log was big");
+    drop(snap);
+    drop(held);
+}

@@ -40,7 +40,7 @@ use crate::federation::FreeBytesSource;
 use super::service::MaintenanceService;
 use super::types::{
     ArchiveReport, ArchiveWindow, MaintenanceReport, PruneReport, RetentionPolicy,
-    RetentionPolicyRow, RetentionReport, VacuumReport,
+    RetentionPolicyRow, RetentionReport, StoreFootprint, VacuumReport,
 };
 use super::Error;
 
@@ -89,13 +89,21 @@ impl SqliteMaintenanceBackend {
         let archive = self
             .archive_expired(ArchiveWindow::SubstrateDefault)
             .await?;
+        let footprint = self.footprint(true);
         let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
         Ok(MaintenanceReport {
             vacuum,
             archive,
             started_at,
             elapsed_ms,
+            footprint,
         })
+    }
+
+    /// CIRISPersist#1319 — the store's footprint on disk now. `with_temp`
+    /// also lists the temporary directory for SQLite's `etilqs_*` files.
+    pub fn footprint(&self, with_temp: bool) -> StoreFootprint {
+        store_footprint(&self.conn.lock(), with_temp)
     }
 
     async fn optimize_or_vacuum(&self, force_vacuum: bool) -> Result<VacuumReport, Error> {
@@ -289,6 +297,38 @@ impl VacuumRun {
             space_free_bytes: self.space_free,
         }
     }
+}
+
+/// CIRISPersist#1319 — the database, -wal and -shm files of `conn`'s main
+/// database, and (when asked) the temporary files SQLite left visible. An
+/// in-memory database has no files: all zeros.
+pub(crate) fn store_footprint(conn: &Connection, with_temp: bool) -> StoreFootprint {
+    use crate::store::sqlite_erasure_floor::{file_bytes, main_file, sibling};
+    let Some(db) = main_file(conn) else {
+        return StoreFootprint::default();
+    };
+    let temp = if with_temp { temp_files_bytes() } else { 0 };
+    StoreFootprint::of(
+        file_bytes(&db),
+        file_bytes(&sibling(&db, "-wal")),
+        file_bytes(&sibling(&db, "-shm")),
+        temp,
+    )
+}
+
+/// The bytes of `etilqs_*` files in the temporary directory. Another SQLite
+/// process's files count too: the directory is shared, and the number is a
+/// best reading.
+fn temp_files_bytes() -> u64 {
+    let Ok(dir) = std::fs::read_dir(temp_dir_guess()) else {
+        return 0;
+    };
+    dir.flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("etilqs_"))
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .fold(0, u64::saturating_add)
 }
 
 /// The free-space source a build has without being told: the host ABI's
@@ -714,6 +754,11 @@ impl MaintenanceService for SqliteMaintenanceBackend {
         let conn = self.conn.clone();
         (move || -> Result<Vec<RetentionReport>, rusqlite::Error> {
             let g = conn.lock();
+            // CIRISPersist#1319 — the files on disk, reported beside the
+            // database size. The pressure trigger below reads the
+            // DATABASE's size only: deleting rows cannot shrink a -wal, so
+            // a big log must never make a sweep delete rows.
+            let footprint = store_footprint(&g, false);
             let mut reports = Vec::with_capacity(policies.len());
             for row in policies {
                 // Defense in depth — these reach DELETE SQL un-bindable.
@@ -758,6 +803,7 @@ impl MaintenanceService for SqliteMaintenanceBackend {
                     rows_deleted,
                     db_size_bytes: db_size,
                     exhausted,
+                    footprint,
                 });
             }
             Ok(reports)
