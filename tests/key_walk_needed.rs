@@ -114,6 +114,14 @@ async fn put(d: &dyn ciris_persist::federation::FederationDirectory, st: &[u8]) 
     );
 }
 
+/// A stranger's row (its own key record is held first): held or kept at the
+/// door, and PROVEN before any read.
+async fn put_stranger(d: &dyn ciris_persist::federation::FederationDirectory, st: &[u8]) {
+    put(d, st).await;
+    let r = voice_reading(d, st).await.expect("reading");
+    assert_eq!(r, VoiceReading::Proven, "the stranger's row is proven");
+}
+
 /// The statement is Kept at the door and reads proven.
 async fn assert_proven(
     d: &dyn ciris_persist::federation::FederationDirectory,
@@ -187,9 +195,9 @@ async fn run(dsn: &str) {
         assert_proven(d, &r.statement, &NothingConcluded, "control").await;
         put(d, &rec("kw1-z", None, None, 0)).await;
         let noise = occurrence_by("kw1-z", "kw1-k", vec![("members", many_keys(65, "kw1"))]);
-        put(d, &noise).await;
+        put_stranger(d, &noise).await;
         let noise2 = occurrence_by("kw1-z", "kw1-p", vec![("members", many_keys(80, "kw1b"))]);
-        put(d, &noise2).await;
+        put_stranger(d, &noise2).await;
         assert_proven(d, &r.statement, &NothingConcluded, "65 references").await;
         drop(e);
         reopened(
@@ -211,7 +219,7 @@ async fn run(dsn: &str) {
         }
         for i in 0..70 {
             put(d, &rec(&format!("kw2-z{i}"), None, None, 0)).await;
-            put(d, &occurrence_by(&format!("kw2-z{i}"), "kw2-k", vec![])).await;
+            put_stranger(d, &occurrence_by(&format!("kw2-z{i}"), "kw2-k", vec![])).await;
         }
         assert_proven(d, &r.statement, &NothingConcluded, "70 occurrences").await;
         drop(e);
@@ -265,9 +273,10 @@ async fn run(dsn: &str) {
         assert_proven(d, &statement, &concluded, "device, control").await;
         for i in 0..70 {
             put(d, &rec(&format!("kw4-z{i}"), None, None, 0)).await;
-            put(d, &occurrence_by(&format!("kw4-z{i}"), dev, vec![])).await;
+            put_stranger(d, &occurrence_by(&format!("kw4-z{i}"), dev, vec![])).await;
         }
-        put(
+        put(d, &rec("kw4-zz", None, None, 0)).await;
+        put_stranger(
             d,
             &occurrence_by("kw4-zz", dev, vec![("members", many_keys(70, "kw4"))]),
         )
