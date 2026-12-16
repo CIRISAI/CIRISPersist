@@ -714,18 +714,19 @@ async fn late_binding_set_is_fetched(dsn: &str, dsn_b: &str) {
 /// withdrawn by its signer: the statement is served bare, a presented set is
 /// not kept, and the row is not wanted.
 async fn withdrawn_row_presents_no_set(dsn: &str, dsn_b: &str) {
+    withdrawn_of(dsn, dsn_b, "partner_role:advisor:v1", "note").await;
+}
+
+/// The same for a chat row (its withdrawal descends to its bytes).
+async fn withdrawn_chat_presents_no_set(dsn: &str, dsn_b: &str) {
+    withdrawn_of(dsn, dsn_b, "chat:message:v1", "text").await;
+}
+
+async fn withdrawn_of(dsn: &str, dsn_b: &str, dimension: &str, field: &str) {
     let w = pair(dsn, dsn_b).await;
     seed(&w).await;
-    let body = Value::Map(vec![(Value::Text("note".into()), Value::Text("hi".into()))]);
-    let c = chat_of(
-        &w,
-        &w.ra,
-        &w.head_a,
-        3_000,
-        "partner_role:advisor:v1",
-        &body,
-    )
-    .await;
+    let body = Value::Map(vec![(Value::Text(field.into()), Value::Text("hi".into()))]);
+    let c = chat_of(&w, &w.ra, &w.head_a, 3_000, dimension, &body).await;
     assert!(c.minted > 0, "assert the row is blind");
     w.store_a
         .put_edition2_statement(&c.presented, None)
@@ -844,3 +845,4 @@ both!(later_joiner, later_member_is_served);
 both!(evicted, evicted_member_is_not_served);
 both!(late_binding, late_binding_set_is_fetched);
 both!(withdrawn_no_set, withdrawn_row_presents_no_set);
+both!(withdrawn_chat_no_set, withdrawn_chat_presents_no_set);

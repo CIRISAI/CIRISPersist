@@ -1094,7 +1094,7 @@ where
     )
 }
 
-/// Whether a node holding an admitted withdrawal of `row` presents no
+/// Whether a node holding an admitted withdrawal, recant, notice or purge of `row` presents no
 /// disclosure set for it and keeps none presented to it (CC 2.6.1.10), the
 /// family's descent notwithstanding. The withdrawal is read by
 /// [`crate::ask::withdrawals`] (the Kernel's `copy::withdrawn_by`, the owner's
@@ -1108,18 +1108,16 @@ where
         match crate::ask::withdrawals::withdrawn_held(dir, &p).await? {
             Ok(None) => {}
             // a reading that waits presents no set
-            Err(_) => return Ok(true),
-            // a recant is no withdrawal: only a `withdraws` row counts
-            Ok(Some(gone)) => {
-                for id in gone.by.keys() {
-                    if let Loaded::Row(w) = rows::load_row(dir, id).await? {
-                        if w.row_type == "withdraws" {
-                            return Ok(true);
-                        }
-                    }
-                }
-            }
+            Err(_) | Ok(Some(_)) => return Ok(true),
         }
+    }
+    // A notice or purge naming the row withholds its set as well.
+    if !dir
+        .purge_tombstone_notices(PurgePlane::Attestation.as_str(), &hex::encode(row.0))
+        .await?
+        .is_empty()
+    {
+        return Ok(true);
     }
     Ok(admitted_withdrawal(dir, row).await?.is_some())
 }
