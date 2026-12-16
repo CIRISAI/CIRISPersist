@@ -661,7 +661,10 @@ mod tests {
         let payload = map(vec![
             (
                 "members",
-                Value::Array(vec![map(vec![("key", text(&key(2)))])]),
+                Value::Array(vec![
+                    map(vec![("key", text(&key(1)))]),
+                    map(vec![("key", text(&key(2)))]),
+                ]),
             ),
             (
                 "duty_holders",
