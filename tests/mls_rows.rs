@@ -375,7 +375,7 @@ async fn fork_and_welcome(dsn: &str) {
     let wl = welcome(
         &w.p.pen,
         &WelcomeFacts {
-            joiner: &w.b.pen.iss,
+            member: &w.b.pen.iss,
             message: &welcome_message(),
             commit: &c1.0,
             voice: RoomVoice::Public,

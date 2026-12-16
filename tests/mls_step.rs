@@ -327,7 +327,7 @@ async fn world(dsn: &str) -> World {
         let w = welcome(
             &p.pen,
             &WelcomeFacts {
-                joiner: &joiner.pen.iss,
+                member: &joiner.pen.iss,
                 message: &welcome_message(),
                 commit: &cited,
                 voice: RoomVoice::Public,
@@ -589,7 +589,7 @@ async fn welcome_counts_through_the_kernel(dsn: &str) {
     let off = welcome(
         &w.a.pen,
         &WelcomeFacts {
-            joiner: &w.b.pen.iss,
+            member: &w.b.pen.iss,
             message: &welcome_message(),
             commit: &w.feed.id("c1").0,
             voice: RoomVoice::Public,
@@ -607,7 +607,7 @@ async fn welcome_counts_through_the_kernel(dsn: &str) {
     let nokp = welcome(
         &w.p.pen,
         &WelcomeFacts {
-            joiner: &w.b.pen.iss,
+            member: &w.b.pen.iss,
             message: &welcome_message(),
             commit: &w.feed.id("c0").0,
             voice: RoomVoice::Public,
@@ -635,7 +635,7 @@ async fn welcome_counts_through_the_kernel(dsn: &str) {
     let early = welcome(
         &w.p.pen,
         &WelcomeFacts {
-            joiner: &w.b.pen.iss,
+            member: &w.b.pen.iss,
             message: &welcome_message(),
             commit: &ghost.0,
             voice: RoomVoice::Public,

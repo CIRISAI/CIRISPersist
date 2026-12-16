@@ -16,7 +16,7 @@
 //! |---|---|---|---|
 //! | `mls:key_package` | `targeted_room` | the member's device key | the member |
 //! | `mls:commit` | `targeted_room` | the committing member's device | the committer |
-//! | `mls:welcome` | `addressed` (`cohort_scope: self`) | the committer's device | the one joiner |
+//! | `mls:welcome` | `addressed` (`cohort_scope: self`) | the committer's device | the one member |
 //! | `mls:leaf_vouch` | `self_collective \| targeted_room` | the member's device key | the member |
 //!
 //! The group ids of the MLS groups (`SHA-256(CDE(["CEG-mls-group/3", room,
@@ -345,9 +345,11 @@ pub fn commit(pen: &Pen, f: &CommitFacts<'_>) -> Result<Draft, Error> {
 /// A Welcome row.
 #[derive(Clone, Copy, Debug)]
 pub struct WelcomeFacts<'a> {
-    /// The one joiner's identity reference: the row's CWT `sub`. The row is
-    /// addressed to it and to the committer's own nodes, no one else.
-    pub joiner: &'a str,
+    /// The one member the Welcome is for: the row's CWT `sub`. It is the
+    /// person, the agent, or in a private room the voice, never a device's
+    /// key. The row is addressed to it and to the committer's own nodes, no
+    /// one else.
+    pub member: &'a str,
     /// The deterministic encoding of `[enc, ct]` (CC 5.4.4): `enc` the X-Wing
     /// encapsulation, exactly 1120 bytes, `ct` the AEAD ciphertext. Verify's
     /// `room::seal_mls_welcome` makes it. Sealed, never blind.
@@ -362,8 +364,8 @@ pub struct WelcomeFacts<'a> {
 
 /// **A WELCOME** (`mls:welcome:v1`, CC 5.1, CC 5.4.4): authored by the
 /// committer (`author` is `pen.iss`; the row signature is the Welcome's
-/// sender authentication), `sub` the one joiner. Placed at `self` with the
-/// joiner named: `cohort_scope` is `self`. It names the one Commit it follows
+/// sender authentication), `sub` the one member. Placed at `self` with the
+/// member named: `cohort_scope` is `self`. It names the one Commit it follows
 /// under `also.cites` and no head.
 ///
 /// # Errors
@@ -390,7 +392,7 @@ pub fn welcome(pen: &Pen, f: &WelcomeFacts<'_>) -> Result<Draft, Error> {
     ];
     finish(
         pen,
-        f.joiner,
+        f.member,
         attestation_type::SCORES,
         &family(DIM_WELCOME)?,
         m,
