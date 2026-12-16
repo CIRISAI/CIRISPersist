@@ -328,6 +328,18 @@ fn same_fact(a: &PRow, b: &PRow) -> bool {
     }
 }
 
+/// The reason a row waits: the rows named and not held, AND the held rows
+/// that cannot be presented yet with their reasons.
+fn waits_on(lacks: &[RowId], not_presentable: &[(RowId, crate::present::PresentError)]) -> Judged {
+    let held: Vec<String> = not_presentable
+        .iter()
+        .map(|(id, e)| format!("{id:?}: {e:?}"))
+        .collect();
+    Judged::Waiting(format!(
+        "not held: {lacks:?}; held but not presentable: {held:?}"
+    ))
+}
+
 async fn judge<D>(
     dir: &D,
     targets: &RowSet,
@@ -338,7 +350,7 @@ async fn judge<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let waits = |lacks: &[RowId]| Judged::Waiting(format!("waits on {lacks:?}"));
+    let waits = |lacks: &[RowId]| waits_on(lacks, &[]);
     if is_withdrawal(r) {
         let Some(t) = target_of(r) else {
             return Ok(Judged::Waiting("it names no target".into()));
@@ -374,7 +386,10 @@ where
         return match seats::owner_reading(dir, &r.sub, &ids).await {
             Ok(rd) if rd.live.contains(&r.id) => Ok(Judged::Live),
             Ok(_) => Ok(Judged::NotLive),
-            Err(AskError::Waiting { lacks, .. }) => Ok(waits(&lacks)),
+            Err(AskError::Waiting {
+                lacks,
+                not_presentable,
+            }) => Ok(waits_on(&lacks, &not_presentable)),
             Err(e) => Err(e),
         };
     }
@@ -390,7 +405,10 @@ where
     match ended(dir, r).await {
         Ok(true) => Ok(Judged::NotLive),
         Ok(false) => Ok(Judged::Live),
-        Err(AskError::Waiting { lacks, .. }) => Ok(waits(&lacks)),
+        Err(AskError::Waiting {
+            lacks,
+            not_presentable,
+        }) => Ok(waits_on(&lacks, &not_presentable)),
         Err(e) => Err(e),
     }
 }

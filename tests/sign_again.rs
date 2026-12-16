@@ -623,38 +623,44 @@ async fn withdraw_row(w: &World, id: &RowId, at: u64) {
     put(w.store(), &w.p.engine.sign_draft(&wd).await.expect("sign")).await;
 }
 
-async fn two_rows_report(dsn: &str) -> String {
-    let mut out = String::new();
+/// A person with one contact accepted on two nodes: two rows of one contact.
+async fn two_rows(dsn: &str) -> (World, Person, RowId, RowId) {
     let w = world(dsn).await;
     let ne = person(dsn, "node").await;
     put(w.store(), &ne.record).await;
     let (_, a) = bind(&w, &w.p, &w.nd, Some(&w.c1), 1_000).await;
     let (_, b) = bind(&w, &w.p, &ne, Some(&w.c1), 1_100).await;
-    let pairs = contact_pairs(&w).await;
-    assert_eq!(pairs.iter().filter(|(c, _)| *c == w.c1.pen.iss).count(), 2);
-    // The rows of a device-signed contact: today a device-signed addressed
-    // binding is not read as the person's.
-    let (_, dd) = bind(&w, &w.d, &w.m, Some(&w.c2), 1_200).await;
-    let pairs = contact_pairs(&w).await;
-    let c2 = pairs.iter().filter(|(c, _)| *c == w.c2.pen.iss).count();
-    out.push_str(&format!(
-        "device-signed contact rows read: {c2} (flips with Kernel's release: 1); row {dd:?}"
-    ));
-    out.push('\n');
-    assert_eq!(c2, 0);
-    // Which row ends an addressed binding? Printed: the withdrawal of each row,
-    // then the owner's revocation of each, read at the person's own store.
+    let n = contact_pairs(&w)
+        .await
+        .iter()
+        .filter(|(c, _)| *c == w.c1.pen.iss)
+        .count();
+    assert_eq!(n, 2, "one contact, two rows");
+    (w, ne, a, b)
+}
+
+async fn rows_of_c1(w: &World) -> usize {
+    contact_pairs(w)
+        .await
+        .iter()
+        .filter(|(c, _)| *c == w.c1.pen.iss)
+        .count()
+}
+
+/// The owner's withdrawal of a binding ends it: after the first the contact
+/// stays through the other row, after the second it is gone.
+async fn one_contact_two_rows(dsn: &str) {
+    let (w, _ne, a, b) = two_rows(dsn).await;
     withdraw_row(&w, &a, 1_300).await;
-    let one = contact_pairs(&w).await;
-    out.push_str(&format!(
-        "after ONE claim_withdraw of two rows of one contact: {one:?}"
-    ));
-    out.push('\n');
+    assert_eq!(rows_of_c1(&w).await, 1, "the other row keeps the contact");
     withdraw_row(&w, &b, 1_310).await;
-    let both = contact_pairs(&w).await;
-    out.push_str(&format!("after BOTH claim_withdraw: {both:?}"));
-    out.push('\n');
-    for (id, node, at) in [(a, &w.nd, 1_400u64), (b, &ne, 1_410)] {
+    assert_eq!(rows_of_c1(&w).await, 0, "both rows ended");
+}
+
+/// The owner's revocation naming a binding ends it, once per row.
+async fn contact_ended_by_revocation(dsn: &str) {
+    let (w, ne, a, b) = two_rows(dsn).await;
+    for (id, node, at, left) in [(a, &w.nd, 1_400u64, 1usize), (b, &ne, 1_410, 0)] {
         let d = ciris_persist::ask::produce::revoke_owner_binding(
             &as_person(&w.p, &w.p),
             &ciris_persist::ask::produce::KeyRevocation {
@@ -668,20 +674,25 @@ async fn two_rows_report(dsn: &str) -> String {
         )
         .expect("revocation draft");
         let st = w.p.engine.sign_draft(&d).await.expect("sign");
-        let kept = w.store().put_edition2_statement(&st, None).await;
-        out.push_str(&format!(
-            "revoke_owner_binding of {id:?}: {:?}",
-            kept.map(|_| "kept")
-        ));
-        out.push('\n');
-        out.push_str(&format!("  contacts: {:?}", contact_pairs(&w).await));
-        out.push('\n');
+        w.store()
+            .put_edition2_statement(&st, None)
+            .await
+            .expect("kept");
+        assert_eq!(rows_of_c1(&w).await, left, "after revoking {id:?}");
     }
-    out
 }
 
-async fn one_contact_two_rows(dsn: &str) {
-    let _ = two_rows_report(dsn).await;
+/// A binding signed by a second device has no effect today.
+async fn second_device_contact(dsn: &str) {
+    let w = world(dsn).await;
+    let _ = bind(&w, &w.d, &w.m, Some(&w.c2), 1_200).await;
+    let c2 = contact_pairs(&w)
+        .await
+        .iter()
+        .filter(|(c, _)| *c == w.c2.pen.iss)
+        .count();
+    // Flips with Kernel's release: 1.
+    assert_eq!(c2, 0);
 }
 
 async fn ended_contact_after_removal(dsn: &str) {
@@ -773,6 +784,14 @@ both!(each_kind_is_listed_and_drafted, listing_and_drafts);
 both!(more_than_sixty_four_all_come_back, more_than_sixty_four);
 both!(first_key_contact_is_listed, first_key_control);
 both!(one_contact_two_rows_end_together, one_contact_two_rows);
+both!(
+    contact_ended_by_revocation_once_per_row,
+    contact_ended_by_revocation
+);
+both!(
+    second_device_contact_has_no_effect_today,
+    second_device_contact
+);
 both!(removal_leaves_the_new_signatures, after_removal);
 both!(ended_contact_stays_ended, ended_contact_after_removal);
 
@@ -809,10 +828,148 @@ async fn binding_report(w: &World) -> String {
     out
 }
 
+// ---- the printed removal ----------------------------------------------------
+
+/// The removed device's key record: the row its place on the person's list
+/// rests on.
+async fn key_record_of(w: &World) -> RowId {
+    use ciris_persist::ask::rows::{load_row, select, Loaded};
+    use ciris_persist::federation::edition2::index_reads::RowSelector;
+    let dir = w.store().federation_directory();
+    let ids = select(dir.as_ref(), &RowSelector::Signer(w.d.pen.iss.clone()))
+        .await
+        .expect("select");
+    for id in ids {
+        if let Ok(Loaded::Row(r)) = load_row(dir.as_ref(), &id).await {
+            if r.family.contains("key:record") {
+                return id;
+            }
+        }
+    }
+    panic!("no key record of the device is held");
+}
+
+/// A removal (`key:revocation`) by the device naming `head`, citing `cited`
+/// and trusting `through`, as a signed statement.
+async fn removal_row(
+    w: &World,
+    head: &RowId,
+    cited: &RowId,
+    through: &[RowId],
+    at: u64,
+) -> Vec<u8> {
+    use ciris_persist::federation::edition2::emit::{draft_row, sorted_map};
+    use ciris_verify_core::cde::Value;
+    use ciris_verify_core::edition2::row_ref;
+    let t = |x: &str| Value::Text(x.to_owned());
+    let set = |ids: &[RowId]| Value::Array(ids.iter().map(|i| row_ref(&i.0)).collect());
+    let refs = sorted_map(vec![
+        (t("head"), row_ref(&head.0)),
+        (t("trusted_through"), set(through)),
+        (
+            t("also"),
+            sorted_map(vec![(t("cites"), set(std::slice::from_ref(cited)))]),
+        ),
+    ]);
+    let m = sorted_map(vec![
+        (t("author"), t(&w.d.pen.iss)),
+        (t("dimension"), t("key:revocation:v1")),
+        (t("asserted_at"), Value::Uint(at)),
+        (t("cohort_scope"), t("federation")),
+        (t("refs"), refs),
+    ]);
+    let d = draft_row(
+        &w.d.pen.kid,
+        &w.d.pen.iss,
+        &w.d.pen.iss,
+        "scores",
+        "key:revocation",
+        &m,
+    )
+    .expect("removal draft");
+    w.d.engine.sign_draft(&d).await.expect("device signs")
+}
+
+/// What the readings hold of one removal: `names()`, `trusted_through()`, the
+/// `refs` with the role of each id, the instant of every cited row, the
+/// door's answer, and whether the removal takes effect.
+async fn print_removal(w: &World, label: &str, st: &[u8], roles: &[(&str, RowId)]) -> String {
+    use ciris_persist::ask::rows::{load_row, Loaded};
+    let dir = w.store().federation_directory();
+    let dir = dir.as_ref();
+    let mut out = format!("== {label}\n");
+    for (r, id) in roles {
+        let held = match load_row(dir, id).await {
+            Ok(Loaded::Row(x)) => format!("held: family {} at {}", x.family, x.asserted_at_ms),
+            Ok(Loaded::Absent) => "not held".to_owned(),
+            Ok(_) => "held, not presentable".to_owned(),
+            Err(e) => format!("read error {e:?}"),
+        };
+        out.push_str(&format!("  {r}: {id:?}: {held}\n"));
+    }
+    let answer = w.store().put_edition2_statement(st, None).await;
+    out.push_str(&format!("  door: {answer:?}\n"));
+    let id = RowId::of_statement(st).expect("id");
+    match load_row(dir, &id).await {
+        Ok(Loaded::Row(x)) => {
+            out.push_str(&format!("  names(): {:?}\n", x.names));
+            out.push_str(&format!(
+                "  trusted_through(): {:?}\n",
+                x.seat.trusted_through
+            ));
+            for n in &x.refs {
+                out.push_str(&format!("  refs: {} -> {:?}\n", n.role, n.row));
+            }
+        }
+        other => out.push_str(&format!("  the removal row: {:?}\n", other.map(|_| ()))),
+    }
+    let l = list(w, &w.d).await;
+    out.push_str(&format!(
+        "  D listing after: {} entries, {} waiting, {} not in force\n",
+        l.entries.len(),
+        l.waiting.len(),
+        l.not_in_force.len()
+    ));
+    out
+}
+
+/// Fails on purpose so the printed answers show in CI (`-f expect=fail`).
 #[test]
-fn zz_which_row_ends_a_binding() {
+fn zz_the_printed_removal() {
     big(|| async {
-        panic!("{}", two_rows_report("sqlite::memory:").await);
+        let mut out = String::new();
+        // Both trusted rows held: the key record first, then the occurrence.
+        let w = world("sqlite::memory:").await;
+        let r = d_signs(&w).await;
+        let record = key_record_of(&w).await;
+        let st = removal_row(
+            &w,
+            &r.own_binding,
+            &r.consent,
+            &[record, w.d_occurrence],
+            3_000,
+        )
+        .await;
+        let roles = [
+            ("head", r.own_binding),
+            ("cited", r.consent),
+            ("trusted 1 (key record)", record),
+            ("trusted 2 (occurrence)", w.d_occurrence),
+        ];
+        out.push_str(&print_removal(&w, "both trusted rows held", &st, &roles).await);
+        // Neither held.
+        let w2 = world("sqlite::memory:").await;
+        let r2 = d_signs(&w2).await;
+        let (g1, g2) = (RowId([0x11; 32]), RowId([0x22; 32]));
+        let st2 = removal_row(&w2, &r2.own_binding, &r2.consent, &[g1, g2], 3_000).await;
+        let roles2 = [
+            ("head", r2.own_binding),
+            ("cited", r2.consent),
+            ("trusted 1", g1),
+            ("trusted 2", g2),
+        ];
+        out.push_str(&print_removal(&w2, "neither trusted row held", &st2, &roles2).await);
+        panic!("{out}");
     });
 }
 
