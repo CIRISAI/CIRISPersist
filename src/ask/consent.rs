@@ -447,9 +447,36 @@ where
             // waited on only where the party's own keys signed it.
             match withdrawals::withdrawn_over(dir, &target, std::slice::from_ref(&w)).await? {
                 Ok(Some(_)) => {}
-                Ok(None) => continue,
-                Err(_) if party_keys.contains(&w.signer) => {}
-                Err(_) => continue,
+                Ok(None) => {
+                    #[cfg(feature = "test-anchor")]
+                    eprintln!(
+                        "CONSENT DIAG: withdrawal {} of {}: does not count",
+                        hex::encode(&w.id.0[..6]),
+                        hex::encode(&id.0[..6])
+                    );
+                    continue;
+                }
+                Err(x) if party_keys.contains(&w.signer) => {
+                    let _ = &x;
+                    #[cfg(feature = "test-anchor")]
+                    eprintln!(
+                        "CONSENT DIAG: withdrawal {} of {}: waits on {} (party's own key)",
+                        hex::encode(&w.id.0[..6]),
+                        hex::encode(&id.0[..6]),
+                        hex::encode(&x.0 .0[..6])
+                    );
+                }
+                Err(x) => {
+                    let _ = &x;
+                    #[cfg(feature = "test-anchor")]
+                    eprintln!(
+                        "CONSENT DIAG: withdrawal {} of {}: waits on {}, left out",
+                        hex::encode(&w.id.0[..6]),
+                        hex::encode(&id.0[..6]),
+                        hex::encode(&x.0 .0[..6])
+                    );
+                    continue;
+                }
             }
             cand.insert(w.id, w);
         }
