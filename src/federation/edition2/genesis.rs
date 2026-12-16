@@ -2517,8 +2517,18 @@ pub fn check_baked_bundle(
 pub fn bootstrap_hints(
     g: &GenesisInForce,
 ) -> Vec<(String, ciris_verify_core::edition2::fedcode::Hint)> {
+    hints_of_seats(g.seats())
+}
+
+/// The dialable hints of `seats`, `(identity_ref, hint)`, in the order the
+/// seats are given and, per seat, as signed (most preferred first). An
+/// `Unknown` hint is skipped.
+#[must_use]
+pub fn hints_of_seats(
+    seats: &[PlacedSeat],
+) -> Vec<(String, ciris_verify_core::edition2::fedcode::Hint)> {
     use ciris_verify_core::edition2::fedcode::Hint;
-    g.seats()
+    seats
         .iter()
         .flat_map(|s| {
             s.dial_hints
@@ -2527,6 +2537,72 @@ pub fn bootstrap_hints(
                 .map(move |h| (s.identity_ref.clone(), h.clone()))
         })
         .collect()
+}
+
+/// The serve seats in force for `reader` (`None` reads at the anchor), each as
+/// Verify places it in the bundle in force for that reader, in the order the
+/// root lane gives them. The one read behind
+/// [`Engine::seats_in_force_for_node`](crate::Engine::seats_in_force_for_node)
+/// and [`bootstrap_hints_for`].
+///
+/// # Errors
+/// The root lane's read ([`crate::ask::root::RootError`]).
+pub async fn placed_seats_in_force_for<D>(
+    dir: &D,
+    reader: Option<&crate::ask::root::ReaderAcks>,
+) -> Result<Vec<PlacedSeat>, crate::ask::root::RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let r = crate::ask::root::in_force(dir, reader, None).await?;
+    let placed = |key: &str| {
+        r.valid()
+            .iter()
+            .filter(|p| r.heads.contains(&RowId(p.object_id)))
+            .flat_map(|p| p.seats.iter())
+            .find(|s| s.identity_ref == key)
+            .cloned()
+    };
+    Ok(r.seats.iter().filter_map(|s| placed(&s.key)).collect())
+}
+
+/// [`bootstrap_hints_for`] for the node `dir` belongs to: the reader is the
+/// directory's own ([`crate::ask::accord_root::directory_reader`], the one
+/// `list_canonical_servers` reads at). The host surface's door.
+///
+/// # Errors
+/// Directory read failures.
+pub async fn canonical_bootstrap_hints_of<D>(
+    dir: &D,
+) -> Result<Vec<(String, ciris_verify_core::edition2::fedcode::Hint)>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let reader = crate::ask::accord_root::directory_reader(dir)
+        .await
+        .map_err(|e| Error::Backend(format!("canonical_bootstrap_hints: {e}")))?;
+    bootstrap_hints_for(dir, reader.as_ref()).await
+}
+
+/// The bootstrap dial set for `reader`: the signed dial hints of the seats in
+/// force for that reader ([`placed_seats_in_force_for`]), `(identity_ref,
+/// hint)`, most preferred first per seat, an `Unknown` hint skipped. A reader
+/// that has accepted a bundle is given that bundle's seats; the seats of a
+/// bundle that is held and not accepted are not given.
+///
+/// # Errors
+/// Directory read failures.
+pub async fn bootstrap_hints_for<D>(
+    dir: &D,
+    reader: Option<&crate::ask::root::ReaderAcks>,
+) -> Result<Vec<(String, ciris_verify_core::edition2::fedcode::Hint)>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let seats = placed_seats_in_force_for(dir, reader)
+        .await
+        .map_err(|e| Error::Backend(format!("canonical_bootstrap_hints: {e}")))?;
+    Ok(hints_of_seats(&seats))
 }
 
 /// v62.0.0 (CE-fix3) — one bootstrap hint as the host surface's JSON:

@@ -303,6 +303,19 @@ impl From<Incomplete> for AskError {
 // Small readers over a raw row (no rule: a member read as the wire states it)
 // ---------------------------------------------------------------------------
 
+/// Whether an authored conferral over a room is the room's founders': the
+/// founding row's own signer signed it, or its proven author is a person the
+/// founding record lists as a founder, whichever of that person's devices
+/// signed it. A row with no proven author counts by its signer alone.
+fn founds_room(
+    signer: &str,
+    author: Option<&str>,
+    founding_signer: &str,
+    founders: &[Key],
+) -> bool {
+    founding_signer == signer || author.is_some_and(|a| founders.iter().any(|f| f == a))
+}
+
 fn fam(row: &PRow, prefix: &str) -> bool {
     row.family == family_id(prefix)
 }
@@ -4878,5 +4891,25 @@ mod first_record_tests {
                 ..
             })
         )));
+    }
+}
+
+#[cfg(test)]
+mod founds_room_tests {
+    use super::founds_room;
+
+    #[test]
+    fn a_listed_founders_conferral_is_the_rooms_on_any_of_its_devices() {
+        let founders = vec!["lead".to_owned(), "co".to_owned()];
+        // the lead founder's own key
+        assert!(founds_room("lead", Some("lead"), "lead", &founders));
+        // a co-founder's first device and its second device
+        assert!(founds_room("co", Some("co"), "lead", &founders));
+        assert!(founds_room("co-phone", Some("co"), "lead", &founders));
+        // the lead founder's second device
+        assert!(founds_room("lead-phone", Some("lead"), "lead", &founders));
+        // a key whose author is no founder, and a row with no proven author
+        assert!(!founds_room("x", Some("other"), "lead", &founders));
+        assert!(!founds_room("x", None, "lead", &founders));
     }
 }

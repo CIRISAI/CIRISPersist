@@ -424,6 +424,7 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     .await
     .expect("D2's assent to D3's add");
     let yes3 = sign(&d2, &yes3).await;
+    let yes3_row = row_of(&yes3);
     put_s(s, &mut items, "D3's add at self, D2's assent", true, yes3).await;
     let dir_s = s.federation_directory();
     println!(
@@ -628,7 +629,14 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
             effective_at_ms: 6_000,
             head: &add3_row.0,
             further_heads: &[],
-            cites: &[p_rec.0, d2_rec_row.0, add_row.0, d3_rec_row.0, add3_row.0],
+            cites: &[
+                p_rec.0,
+                d2_rec_row.0,
+                add_row.0,
+                d3_rec_row.0,
+                add3_row.0,
+                yes3_row.0,
+            ],
             trusted_through: &[],
             asserted_at_ms: 6_000,
         },
