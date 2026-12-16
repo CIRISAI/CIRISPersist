@@ -747,7 +747,7 @@ where
         };
         if crate::ask::verdict_log::enabled() {
             let ids: Vec<RowId> = basis.iter().map(|b| b.row_id).collect();
-            crate::ask::verdict_log::verdict(
+            crate::ask::verdict_log::verdict_on(
                 "consent",
                 at,
                 match stance {
@@ -757,6 +757,7 @@ where
                 },
                 "the parties are the subject and its owner as one identity; the answer is the stance over their rows",
                 &ids,
+                &[],
             );
         }
         Ok(CapacityConsent {

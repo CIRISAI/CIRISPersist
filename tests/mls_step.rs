@@ -11,6 +11,8 @@
 #[cfg(feature = "postgres")]
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
+#[path = "common/verdict_log.rs"]
+mod verdict_log;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::mls::{MlsError, MlsGroup, MlsState, Trees};
@@ -46,6 +48,7 @@ struct Person {
 }
 
 async fn person(seed: u8, dsn: &str) -> Person {
+    verdict_log::init();
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "mls-step").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
         SigningKey::from_bytes(&[seed; 32]),

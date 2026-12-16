@@ -1313,21 +1313,66 @@ where
         .flat_map(|r| r.mls.cites.iter().copied())
         .collect();
     let mut out: Vec<VouchWithdrawal> = Vec::new();
-    for r in g
-        .rows
-        .iter()
-        .filter(|r| same_group(r, &g.room_text) && !cited.contains(&r.id))
-    {
+    for r in g.rows.iter().filter(|r| r.mls.withdraws.is_some()) {
+        use crate::ask::verdict_log::verdict;
+        if !same_group(r, &g.room_text) {
+            verdict(
+                "withdrawal_listed",
+                Some(&r.id),
+                "left_out",
+                "the withdrawal is not placed at this room's scope",
+                &[],
+            );
+            continue;
+        }
+        if cited.contains(&r.id) {
+            verdict(
+                "withdrawal_listed",
+                Some(&r.id),
+                "no_effect",
+                "a Commit that counts already cites the withdrawal",
+                &[],
+            );
+            continue;
+        }
         let Some(v) = r.mls.withdraws else { continue };
         let Some(vouch) = vouches.get(&v) else {
+            verdict(
+                "withdrawal_listed",
+                Some(&r.id),
+                "left_out",
+                "the vouch it withdraws is not in the reading",
+                &[v],
+            );
             continue;
         };
         let Some(member) = vouch.mls.member.clone() else {
+            verdict(
+                "withdrawal_listed",
+                Some(&r.id),
+                "left_out",
+                "the vouch it withdraws names no member",
+                &[],
+            );
             continue;
         };
         if !speaks_for_member(dir, r, &member).await? {
+            verdict(
+                "withdrawal_listed",
+                Some(&r.id),
+                "left_out",
+                "its signer does not speak for the vouch's member",
+                &[],
+            );
             continue;
         }
+        verdict(
+            "withdrawal_listed",
+            Some(&r.id),
+            "counts",
+            "the signer speaks for the vouch's member and no Commit that counts cites it",
+            &[],
+        );
         out.push(VouchWithdrawal {
             id: r.id,
             vouch: v,
@@ -1356,14 +1401,51 @@ where
     if r.author.as_deref() != Some(member.as_str()) {
         return Ok(false);
     }
+    use crate::ask::verdict_log::verdict;
     match crate::ask::party::statement_voice_at(dir, &r.id, &r.signer, member, false).await {
-        Ok(StatementVoice::SpeaksFor(p)) => Ok(p == *member),
-        Ok(StatementVoice::KidNotOfIss) => {
-            Ok(crate::ask::withdrawals::held_proof_of_iss(dir, r, false)
-                .await?
-                .is_some_and(|i| i == *member))
+        Ok(StatementVoice::SpeaksFor(p)) => {
+            verdict(
+                "signer_speaks_for",
+                Some(&r.id),
+                if p == *member { "counts" } else { "no_effect" },
+                "the Kernel reads the signer as speaking for a person",
+                &[],
+            );
+            Ok(p == *member)
         }
-        Ok(_) | Err(AskError::Undecided { .. } | AskError::UndecidedAt { .. }) => Ok(false),
+        Ok(StatementVoice::KidNotOfIss) => {
+            let proven = crate::ask::withdrawals::held_proof_of_iss(dir, r, false)
+                .await?
+                .is_some_and(|i| i == *member);
+            verdict(
+                "signer_speaks_for",
+                Some(&r.id),
+                if proven { "counts" } else { "no_effect" },
+                "the Kernel reads the key as not of its iss over the row's past; the held rows decide",
+                &[],
+            );
+            Ok(proven)
+        }
+        Ok(_) => {
+            verdict(
+                "signer_speaks_for",
+                Some(&r.id),
+                "no_effect",
+                "the Kernel reads the signer as speaking for no one here",
+                &[],
+            );
+            Ok(false)
+        }
+        Err(AskError::Undecided { .. } | AskError::UndecidedAt { .. }) => {
+            verdict(
+                "signer_speaks_for",
+                Some(&r.id),
+                "left_out",
+                "the row did not conclude",
+                &[],
+            );
+            Ok(false)
+        }
         Err(e) => Err(e.into()),
     }
 }

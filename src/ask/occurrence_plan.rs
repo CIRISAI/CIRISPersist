@@ -449,7 +449,7 @@ pub fn plan(f: &PlanFacts) -> Plan {
         } else {
             ("no_effect", "nothing is owed at the landed heads")
         };
-        crate::ask::verdict_log::verdict("plan_heads", None, answer, reason, &heads);
+        crate::ask::verdict_log::verdict_on("plan_heads", None, answer, reason, &heads, &[]);
     }
     p
 }
