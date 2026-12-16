@@ -1358,6 +1358,9 @@ async fn voice_head_shows_the_signers_seating(dsn: &str) {
         let d = person(dsn, "user").await;
         let rd = put(&store, &device_record(&d, &a).await).await;
         let occ_d = occurrence_joining(&store, &a, &d, 4_000, &[occ_b, occ_c], &[rd]).await;
+        // The roster counts the add: B and C assent.
+        assent(&store, &a, &b, &occ_d, 5_000).await;
+        assent(&store, &a, &c, &occ_d, 5_100).await;
         for (who, name) in [(&a, "the first key"), (&b, "B"), (&c, "C"), (&d, "D")] {
             assert_eq!(
                 voice_of(who).await,

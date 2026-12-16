@@ -966,6 +966,30 @@ where
             }
         }
     }
+    // Only a binding by a key or voice of the room's wrap set is the room's
+    // own: a binding by a key outside it is no part of the reading.
+    if !ids.is_empty() {
+        let Some(gid) = crate::ask::seats::group_id32(group) else {
+            return Ok(Vec::new());
+        };
+        let room = match crate::ask::seats::concluded_room(dir, &gid).await {
+            Ok(r) => r,
+            Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut members = room.wrap_keys();
+        members.extend(room.keys_of().keys().cloned());
+        let mut kept = Vec::new();
+        for id in ids {
+            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+                let author = r.author.clone().unwrap_or_else(|| r.signer.clone());
+                if members.contains(&author) {
+                    kept.push(id);
+                }
+            }
+        }
+        ids = kept;
+    }
     // The seat lane keeps live the bindings of the node's one owner: a
     // binding something ended, re-bound or rivalled is not among them. A
     // reading that waits answers nobody yet.
@@ -974,19 +998,17 @@ where
         Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
-    let Some(owner) = reading.owner else {
+    if reading.owner.is_none() {
         return Ok(Vec::new());
-    };
+    }
     let mut out = Vec::new();
     for id in reading.live {
         if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
             let author = r.author.clone().unwrap_or_else(|| r.signer.clone());
-            if author == owner {
-                // The key of the owner's statement (the voice whose `iss` is
-                // the author); a binding with none, or two, names no holder.
-                let key = crate::present::seat::owner_statement_key(&r).ok();
-                out.push((author, key));
-            }
+            // The key of the owner's statement (the voice whose `iss` is the
+            // author); a binding with none, or two, names no holder.
+            let key = crate::present::seat::owner_statement_key(&r).ok();
+            out.push((author, key));
         }
     }
     Ok(out)
