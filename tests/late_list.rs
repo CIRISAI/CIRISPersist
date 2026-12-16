@@ -215,6 +215,19 @@ async fn late_grant(dsn: &str, device_voice_first: bool) {
     };
     for st in order {
         let answered = store.put_edition2_statement(st, None).await;
+        let dir = store.federation_directory();
+        let c = ciris_persist::ask::counters::counters();
+        println!(
+            "TRACE voice_first={device_voice_first} door {answered:?}; person_of_key {:?}; retries {} unjudged {} unprojected {}; slot {}; devices_of {:?}",
+            ciris_persist::ask::seats::person_of_key(dir.as_ref(), &dev.pen.iss).await,
+            c.late_list_retries,
+            c.late_list_unjudged,
+            c.content_grants_unprojected,
+            slot(store, &sha, &dev.pen.iss).await.is_some(),
+            ciris_persist::ask::seats::devices_of(dir.as_ref(), &p.pen.iss, false)
+                .await
+                .map(|d| d.into_iter().map(|x| x.key).collect::<Vec<_>>())
+        );
         answered.expect("add held");
     }
     assert!(
