@@ -24,6 +24,7 @@ use super::{
     with_concluded, AskError, Class, Key, Obj, PRow, RowId, RowSet, SeatLaw, Seats, Seed, Stalled,
     P_KEY_RECORD, P_KEY_REVOCATION, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_WINDOW, ROLE_TARGET,
 };
+use crate::federation::edition2::emit::is_of_target_family;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The rosters a reading reads and the keys that hold a live seat in them.
@@ -57,6 +58,7 @@ impl Reading {
                     .filter_map(|n| raw.get(&n.row))
                     .any(|a| {
                         by_target(a)
+                            && is_of_target_family(&r.row_type, &r.family, &a.family)
                             && a.voices
                                 .iter()
                                 .any(|v| r.voices.iter().any(|w| w.key == v.key))

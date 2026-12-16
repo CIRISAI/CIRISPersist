@@ -148,19 +148,6 @@ enum Who {
     Stranger,
 }
 
-// ---------------------------------------------------------------------------
-// What the pinned kernel reads when a founder withdraws the founding record.
-// The one place these expectations are stated.
-// ---------------------------------------------------------------------------
-
-/// A listed founder who withdraws the record ends that founder's own seat:
-/// the founders who stay.
-fn founders_after_a_founder_withdraws(founders: &[&Person], leaver: &Person) -> BTreeSet<String> {
-    let mut stay = keys(founders);
-    stay.remove(&leaver.pen.iss);
-    stay
-}
-
 /// The people of one leg, over one store.
 struct World {
     signer: Arc<LocalSigner>,
@@ -658,9 +645,10 @@ async fn an_unlisted_voice(dsn: &str, shape: Shape) {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// A listed founder withdraws the record: that founder's own stay ends, and
-/// nobody else's.
-async fn a_listed_founder_withdraws(dsn: &str, shape: Shape) {
+/// A listed founder's `withdraws` of the record under another family than the
+/// record's is no withdrawal of it: the room reads as before. A founder leaves
+/// by a resignation.
+async fn a_listed_founders_withdrawal_of_another_family(dsn: &str, shape: Shape) {
     let w = world(dsn).await;
     let e = &w.store;
     for f in WITHDRAWN_UNDER {
@@ -672,29 +660,27 @@ async fn a_listed_founder_withdraws(dsn: &str, shape: Shape) {
         };
         let r = found(shape, &founders, &w.a.pen.iss).await;
         land_room(e, &r).await;
-        let leaver = *founders.last().unwrap();
+        let by = *founders.last().unwrap();
         let before = reading(e, &r.group).await;
         assert_eq!(
             before.members.as_ref().ok(),
             Some(&keys(&founders)),
             "{shape:?}: the founders are the members: {before:?}"
         );
-        let d = withdrawal(e, &r, &leaver.pen, f).await;
-        land(e, "the founder's withdrawal", &sign(leaver, &d).await).await;
-        let stay = founders_after_a_founder_withdraws(&founders, leaver);
-        let now = reading(e, &r.group).await;
+        let d = withdrawal(e, &r, &by.pen, f).await;
+        land(e, "the founder's row", &sign(by, &d).await).await;
         assert_eq!(
-            now.members.as_ref().ok(),
-            Some(&stay),
-            "{shape:?}: the founder who withdrew is no member, every other is: {now:?}"
+            reading(e, &r.group).await,
+            before,
+            "{shape:?}: a withdrawal under {f} changes nothing"
         );
-        if shape != Shape::Family {
-            assert_eq!(
-                now.moderators.as_ref().ok(),
-                Some(&stay),
-                "{shape:?}: the founder who withdrew moderates no more: {now:?}"
-            );
-        }
+        let own_head = r.head.as_deref().map(|h| row(h).0);
+        leave(e, shape, &r, by, own_head.as_ref(), FOUNDED + 4_000).await;
+        let now = reading(e, &r.group).await;
+        assert!(
+            now.members.as_ref().is_ok_and(|m| !m.contains(&by.pen.iss)),
+            "{shape:?}: the founder leaves by a resignation: {now:?}"
+        );
     }
 }
 
@@ -806,11 +792,10 @@ async fn a_founder_signs_from_a_second_device(dsn: &str, shape: Shape) {
         let wd = sign(&dev, &d).await;
         land(e, "the second device's withdrawal", &wd).await;
         assert_proven(e, "the second device's withdrawal", &wd).await;
-        // Printed, not asserted: asserted with Kernel's 63.1.0 release.
-        let now = reading(e, &r.group).await;
-        eprintln!(
-            "{shape:?} / least id {least}: members after the second device's withdrawal: {:?}",
-            now.members
+        assert_eq!(
+            reading(e, &r.group).await,
+            before,
+            "{shape:?} / least id {least}: a withdrawal of another family changes nothing"
         );
     }
 }
@@ -1362,7 +1347,7 @@ macro_rules! both {
 
 both! {
     private_an_unlisted_voice => an_unlisted_voice, Shape::Private;
-    private_a_listed_founder_withdraws => a_listed_founder_withdraws, Shape::Private;
+    private_a_listed_founders_withdrawal_of_another_family => a_listed_founders_withdrawal_of_another_family, Shape::Private;
     private_a_founder_signs_from_a_second_device => a_founder_signs_from_a_second_device, Shape::Private;
     private_a_record_no_member_voiced => a_record_no_member_voiced, Shape::Private;
     private_a_withdrawal_under_the_records_own_family => a_withdrawal_under_the_records_own_family, Shape::Private;
@@ -1372,7 +1357,7 @@ both! {
     private_the_room_goes_on => the_room_goes_on, Shape::Private;
     private_a_store_opened_again => a_store_opened_again, Shape::Private;
     community_an_unlisted_voice => an_unlisted_voice, Shape::Community;
-    community_a_listed_founder_withdraws => a_listed_founder_withdraws, Shape::Community;
+    community_a_listed_founders_withdrawal_of_another_family => a_listed_founders_withdrawal_of_another_family, Shape::Community;
     community_a_founder_signs_from_a_second_device => a_founder_signs_from_a_second_device, Shape::Community;
     community_a_founding_record_states_no_author => a_founding_record_states_no_author, Shape::Community;
     family_a_founding_record_states_no_author => a_founding_record_states_no_author, Shape::Family;
@@ -1384,7 +1369,7 @@ both! {
     community_the_room_goes_on => the_room_goes_on, Shape::Community;
     community_a_store_opened_again => a_store_opened_again, Shape::Community;
     family_an_unlisted_voice => an_unlisted_voice, Shape::Family;
-    family_a_listed_founder_withdraws => a_listed_founder_withdraws, Shape::Family;
+    family_a_listed_founders_withdrawal_of_another_family => a_listed_founders_withdrawal_of_another_family, Shape::Family;
     family_a_founder_signs_from_a_second_device => a_founder_signs_from_a_second_device, Shape::Family;
     family_a_record_no_member_voiced => a_record_no_member_voiced, Shape::Family;
     family_a_withdrawal_under_the_records_own_family => a_withdrawal_under_the_records_own_family, Shape::Family;

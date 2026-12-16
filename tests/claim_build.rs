@@ -321,6 +321,17 @@ async fn build_ex(
     .expect("manifest");
     let blob = encode(&m).expect("encode");
     let hash: [u8; 32] = Sha256::digest(&blob).into();
+    let earlier = match supersedes {
+        Some(r) => Some(
+            w.node
+                .federation_directory()
+                .edition2_voices(r)
+                .await
+                .expect("read")
+                .remove(0),
+        ),
+        None => None,
+    };
     let d = build_manifest(
         &w.pen,
         &BuildManifest {
@@ -331,7 +342,7 @@ async fn build_ex(
             manifest_size: u64::try_from(blob.len()).unwrap(),
             head: &w.bundle,
             stands_on: Some(&w.answer.0),
-            supersedes: supersedes.map(|r| &r.0),
+            supersedes: earlier.as_deref(),
             cites: &[],
             asserted_at_ms: w.at(),
         },

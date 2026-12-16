@@ -598,6 +598,49 @@ async fn ledger_body(store: &Store) {
     let mut kinds: Vec<&str> = t1.named_by.iter().map(|n| n.row_type.as_str()).collect();
     kinds.sort_unstable();
     assert_eq!(kinds, ["recants", "withdraws"]);
+
+    // A retraction that states another family than its target's retracts
+    // nothing: it is in no ledger and names no row as retracted.
+    let out = node
+        .engine
+        .state_capacity_score(&score(subject, dims[0], 0.6, T0 + 200, &g))
+        .await
+        .expect("row");
+    let standing = out.row_id().to_owned();
+    let d = node
+        .engine
+        .statement_draft(
+            "withdraws",
+            &serde_json::json!({}),
+            &node.pen.iss,
+            &hex::encode(node.pen.kid),
+            subject,
+            T0 + 201,
+            Some(&standing),
+        )
+        .await
+        .expect("draft");
+    let other = draft_row(
+        &node.pen.kid,
+        &node.pen.iss,
+        subject,
+        "withdraws",
+        &ciris_verify_core::namespace_match::family_id("self:delegates_to"),
+        &ciris_verify_core::cde::decode(&d.payload).expect("payload"),
+    )
+    .expect("row");
+    let signed = node.engine.sign_draft(&other).await.expect("sign");
+    node.engine.submit_voice(&signed).await.expect("door");
+    let now = retraction_ledger(dir.as_ref(), &node.pen.iss, 0)
+        .await
+        .expect("ledger");
+    assert_eq!((now.withdraws, now.recants), (1, 2), "{now:?}");
+    let rows = capacity_rows_about(dir.as_ref(), subject).await.unwrap();
+    let r = rows
+        .iter()
+        .find(|r| r.row_id == row_id(&standing))
+        .expect("held");
+    assert!(r.named_by.is_empty(), "{:?}", r.named_by);
 }
 
 #[tokio::test(flavor = "multi_thread")]

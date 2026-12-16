@@ -27,7 +27,7 @@ use ciris_verify_core::namespace_match::family_id;
 
 use super::rows::{self, RowSet};
 use super::seats::{self, AskError};
-use crate::federation::edition2::emit::family_of_dimension;
+use crate::federation::edition2::emit::{family_of_dimension, is_of_target_family};
 use crate::federation::edition2::names::RowId;
 use crate::federation::types::attestation_type;
 use crate::federation::FederationDirectory;
@@ -575,7 +575,7 @@ impl<'a> CRow<'a> {
                 .unwrap_or_default()
         };
         let grant_shaped = row.family == grant_family;
-        let kind = if grant_shaped && ends(row) {
+        let kind = if ends(row) && is_of_target_family(&row.row_type, &row.family, grant_family) {
             CKind::Withdrawal
         } else if grant_shaped && text(row, "dimension").is_some() {
             CKind::Grant

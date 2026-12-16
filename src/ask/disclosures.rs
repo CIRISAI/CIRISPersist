@@ -803,10 +803,8 @@ where
         family: Some(crate::present::audience::registry_pattern(&t.family)),
         selectors: crate::present::selectors::selectors_of(&t),
     };
-    for id in dir.edition2_rows_naming(row, "target").await? {
-        let Loaded::Row(w) = rows::load_row(dir, &id).await? else {
-            continue;
-        };
+    for w in crate::ask::withdrawals::withdrawals_naming(dir, row).await? {
+        let id = w.id;
         if w.row_type != "withdraws" {
             continue;
         }

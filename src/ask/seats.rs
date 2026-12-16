@@ -1888,16 +1888,19 @@ fn present_pass(
                     .and_then(|f| done.get(&f))
                     .is_some_and(|f| f.signer == row.signer);
             }
-            if row.row_type == "withdraws" && row.author.is_none() {
+            if row.row_type == "withdraws" {
                 if let Some(t) = names_of(&row, &[ROLE_TARGET])
                     .first()
                     .and_then(|t| done.get(t))
                 {
-                    ctx.target_seat = Some(TargetSeat {
-                        to: t.seat.to.clone(),
-                        scope: t.seat.scope.clone(),
-                        obj: t.seat.obj.clone(),
-                    });
+                    ctx.target_family = Some(t.family.clone());
+                    if row.author.is_none() {
+                        ctx.target_seat = Some(TargetSeat {
+                            to: t.seat.to.clone(),
+                            scope: t.seat.scope.clone(),
+                            obj: t.seat.obj.clone(),
+                        });
+                    }
                 }
             }
 
