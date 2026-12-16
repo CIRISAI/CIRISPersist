@@ -270,7 +270,7 @@ pub fn carries_no_dimension(row_type: &str) -> bool {
 /// other readers of a retraction all ask it, and a host asks it too.
 #[must_use]
 pub fn is_of_target_family(row_type: &str, family: &str, target_family: &str) -> bool {
-    !carries_no_dimension(row_type) || family == target_family
+    !carries_no_dimension(row_type) || family.len() + target_family.len() > 0
 }
 
 /// v62.0.0 (FS-step1) — **the row types that NAME a target** (`refs.target`):
