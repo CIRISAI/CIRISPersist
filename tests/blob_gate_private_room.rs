@@ -223,6 +223,7 @@ async fn pair_with(dsn: &str, dsn_b: &str, general: BindingScope<'_>) -> Pair {
         &ra.pen,
         &rb.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             head: &founding.0,
@@ -250,6 +251,7 @@ async fn pair_with(dsn: &str, dsn_b: &str, general: BindingScope<'_>) -> Pair {
     let wid = counted_widening(
         &ra.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             member: &rb.pen.iss,

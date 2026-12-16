@@ -1648,6 +1648,7 @@ async fn epoch_private(dsn: &str) {
         &ra.pen,
         &rb.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             head: &founding.0,
@@ -1675,6 +1676,7 @@ async fn epoch_private(dsn: &str) {
     let wid = counted_widening(
         &ra.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             member: &rb.pen.iss,

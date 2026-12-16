@@ -2120,6 +2120,7 @@ async fn agent_removal_body(dsn: &str) {
         &a.pen,
         &agent.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             head: &founding.0,
@@ -2143,6 +2144,7 @@ async fn agent_removal_body(dsn: &str) {
     .unwrap();
     let acceptance = put(e, &sign(agent, &acc).await).await;
     let change = |member: &str, head: &RowId, at: u64| Change {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind: GroupKind::Community,
         group: &group,
         member: member.to_owned().leak(),
@@ -2406,6 +2408,7 @@ async fn former_member_body(dsn: &str) {
     let (group, head) = room_n(&ps, &[0]).await;
     let gid = group_id32(&group).expect("group id");
     let change = Change {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind: GroupKind::Community,
         group: &group,
         member: &b.pen.iss,
@@ -2916,6 +2919,7 @@ async fn tombstone_ballot_body(dsn: &str) {
     // b is removed afterwards; the removal names the head, and b's ballot is
     // not in its past, so the Kernel reads it as late.
     let change = Change {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind: GroupKind::Community,
         group: &group,
         member: &b.pen.iss,
@@ -2996,6 +3000,7 @@ async fn removed_body(dsn: &str) {
         .expect("vote");
     // b is removed after the proposal opened.
     let change = Change {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind: GroupKind::Community,
         group: &group,
         member: &b.pen.iss,
@@ -3406,6 +3411,7 @@ async fn stranger_step_over_proposal_body(dsn: &str) {
         &a.pen,
         &invitee.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             head: &head.0,

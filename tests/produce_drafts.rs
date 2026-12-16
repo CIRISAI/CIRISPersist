@@ -364,6 +364,7 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
     let rm = counted_removal(
         &a.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             member: &c.pen.iss,
@@ -416,6 +417,7 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
     let wd = counted_widening(
         &a.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             member: &c.pen.iss,
@@ -1185,6 +1187,7 @@ async fn a_device_voice_on_a_counted_row_is_what_verify_says() {
         &counted_removal(
             &a.pen,
             &Change {
+                voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
                 kind: GroupKind::Community,
                 group: GROUP,
                 member: &a.pen.iss,
@@ -1398,6 +1401,7 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
     // public arm states none. The private rows draft; the targets' checks
     // below refuse a mismatch.
     let change = |voice| Change {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind: GroupKind::Community,
         group: GROUP,
         member: &a.pen.iss,
@@ -2247,6 +2251,7 @@ async fn proposal_and_decline_drafts_pass_verify() {
     let kd = keys_of(&[&a, &d]);
     let head = hash(0xD1);
     let p = Proposal {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind: GroupKind::Community,
         group: GROUP,
         head: &head,
@@ -3104,6 +3109,7 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on
     let change = roster_version(
         &a.pen,
         &RecordChange {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             head_statement: &g_st,
             members: &members,
             name: Some("household two"),
@@ -3125,7 +3131,15 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on
     );
 
     // THE SIGNED DISSOLUTION: terminal, `dissolved_at`, nothing else changed.
-    let diss = dissolve_room(&a.pen, &c_st, 3000, 3000, &RoomVoice::Public).expect("dissolve");
+    let diss = dissolve_room(
+        &a.pen,
+        &c_st,
+        3000,
+        3000,
+        &RoomVoice::Public,
+        &ciris_persist::ask::produce::VoiceEntries::NoneCited,
+    )
+    .expect("dissolve");
     let dp = cde::decode(&diss.payload).unwrap();
     assert_eq!(dp.get_text("version").and_then(Value::as_u64), Some(3));
     assert_eq!(
@@ -3155,7 +3169,15 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on
         "the crate reads it dissolved"
     );
     assert!(
-        dissolve_room(&a.pen, &d_st, 4000, 4000, &RoomVoice::Public).is_err(),
+        dissolve_room(
+            &a.pen,
+            &d_st,
+            4000,
+            4000,
+            &RoomVoice::Public,
+            &ciris_persist::ask::produce::VoiceEntries::NoneCited
+        )
+        .is_err(),
         "nothing extends a dissolution"
     );
 }
@@ -3246,6 +3268,7 @@ async fn a_plain_community_rename_concludes_on(dsn: &str) {
     let change = roster_version(
         &a.pen,
         &RecordChange {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             head_statement: &g_st,
             members: &members,
             name: Some("club two"),
@@ -3329,6 +3352,7 @@ async fn a_founder_only_family_seats_by_its_founder_on(dsn: &str) {
         &a.pen,
         &c.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Family,
             group: &founded.group,
             head: &founding,
@@ -3354,6 +3378,7 @@ async fn a_founder_only_family_seats_by_its_founder_on(dsn: &str) {
     let wd = counted_widening(
         &a.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Family,
             group: &founded.group,
             member: &c.pen.iss,

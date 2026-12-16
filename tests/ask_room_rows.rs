@@ -177,6 +177,7 @@ async fn pair(dsn: &str, dsn_b: &str) -> Pair {
         &ra.pen,
         &rb.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             head: &founding.0,
@@ -204,6 +205,7 @@ async fn pair(dsn: &str, dsn_b: &str) -> Pair {
     let wid = counted_widening(
         &ra.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             member: &rb.pen.iss,
@@ -466,6 +468,7 @@ async fn joiner(w: &Pair, dsn: &str) -> Joiner {
         &w.ra.pen,
         &rc.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &w.group,
             head: &w.founding.0,
@@ -493,6 +496,7 @@ async fn joiner(w: &Pair, dsn: &str) -> Joiner {
     let wid = counted_widening(
         &w.ra.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &w.group,
             member: &rc.pen.iss,
@@ -589,6 +593,7 @@ async fn evicted_member_is_not_served(dsn: &str, dsn_b: &str) {
         ciris_persist::ask::audience::MayReceive::Yes
     );
     let change = Change {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind: GroupKind::Community,
         group: &w.group,
         member: &w.rb.pen.iss,
