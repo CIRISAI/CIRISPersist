@@ -885,6 +885,9 @@ struct BlobRows {
     keys: BTreeMap<Key, BTreeSet<Key>>,
     /// The takedown notices in force against each row.
     taken: BTreeMap<Id, Vec<Id>>,
+    /// The file rows the Kernel's `key_end::retained` does not keep at the
+    /// instant the gates were asked.
+    lapsed: BTreeSet<Id>,
 }
 
 /// The room a row names (`community_id`, else `family_id`), as text.
@@ -1224,6 +1227,13 @@ where
         }
         taken.insert(f.id, in_force);
     }
+    let now_ms = crate::host::clock::now().timestamp_millis();
+    let mut lapsed = BTreeSet::new();
+    for f in &files {
+        if row_lapsed(dir, f, now_ms).await? {
+            lapsed.insert(f.id);
+        }
+    }
     let mut owners = BTreeMap::new();
     let mut read: BTreeSet<Key> = files.iter().map(|f| f.signer.clone()).collect();
     for k in parties {
@@ -1261,7 +1271,111 @@ where
         voices,
         keys,
         taken,
+        lapsed,
     })
+}
+
+/// Whether the Kernel's `key_end::retained` at `now_ms` does not keep `f`: a
+/// row of a key that has ended is kept only where a live row has it in its
+/// past. The graph is the signer's key lane, `f` with the rows it names, and
+/// the rows that name `f` (transitively) with their signers' key lanes. A row
+/// the graph cannot hold (a named row not held) is not judged here: the
+/// gates wait on it.
+async fn row_lapsed<D>(dir: &D, f: &PRow, now_ms: i64) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::route_read::{key_lane_rows, RouteReadError};
+    use crate::present::k5;
+    let mut held: BTreeMap<RowId, PRow> = BTreeMap::new();
+    match key_lane_rows(dir, &f.signer).await {
+        Ok(rs) => {
+            for r in rs {
+                held.insert(r.id, r);
+            }
+        }
+        Err(RouteReadError::Waiting { lacks }) => return Err(BlobPlaneError::Waiting { lacks }),
+        Err(RouteReadError::Gather(e)) => return Err(BlobPlaneError::Rows(e)),
+        // A lane the crate cannot read is no verdict of lapse.
+        Err(_) => return Ok(false),
+    }
+    held.insert(f.id, f.clone());
+    // `f`'s past, then (only where `f` is not already kept by its own key)
+    // the rows above it.
+    close_names(dir, &mut held).await?;
+    let verdict = |held: &BTreeMap<RowId, PRow>| -> Option<bool> {
+        let all: Vec<PRow> = held.values().cloned().collect();
+        let kept = k5::layers::kept(&all, |_| true);
+        let c = k5::layers::conclude(kept, k5::key_end::conclude_rule_with_seat, None);
+        let i = c.g.idx(&f.id)?;
+        Some(!k5::key_end::retained(&c, now_ms).contains(&i))
+    };
+    match verdict(&held) {
+        Some(true) => {}
+        other => return Ok(other.unwrap_or(false)),
+    }
+    let mut above: BTreeSet<RowId> = BTreeSet::new();
+    let mut todo = vec![f.id];
+    while let Some(x) = todo.pop() {
+        if above.len() > crate::ask::route_read::PAST_LIMIT {
+            break;
+        }
+        for d in rows::rows_naming(dir, &x).await? {
+            if above.insert(d) {
+                todo.push(d);
+            }
+        }
+    }
+    let ids: Vec<RowId> = above.into_iter().collect();
+    let set = rows::RowSet::gather(dir, &ids).await?;
+    let mut signers: BTreeSet<Key> = BTreeSet::new();
+    for (id, mut r) in set.rows {
+        if crate::present::keys::derive(&mut r, &crate::present::keys::KeyCtx::default()).is_ok() {
+            signers.insert(r.signer.clone());
+            held.insert(id, r);
+        }
+    }
+    for k in signers {
+        if let Ok(rs) = key_lane_rows(dir, &k).await {
+            for r in rs {
+                held.entry(r.id).or_insert(r);
+            }
+        }
+    }
+    close_names(dir, &mut held).await?;
+    Ok(verdict(&held).unwrap_or(false))
+}
+
+/// Add to `held` every row the rows of `held` name, transitively, as far as
+/// they are held and presentable.
+async fn close_names<D>(dir: &D, held: &mut BTreeMap<RowId, PRow>) -> Result<(), BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut asked: BTreeSet<RowId> = held.keys().copied().collect();
+    loop {
+        let want: Vec<RowId> = held
+            .values()
+            .flat_map(|r| r.names.iter().copied())
+            .filter(|n| !asked.contains(n))
+            .collect();
+        let want: Vec<RowId> = want
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if want.is_empty() || asked.len() > crate::ask::route_read::PAST_LIMIT {
+            return Ok(());
+        }
+        asked.extend(want.iter().copied());
+        for (id, mut r) in rows::RowSet::gather(dir, &want).await?.rows {
+            if crate::present::keys::derive(&mut r, &crate::present::keys::KeyCtx::default())
+                .is_ok()
+            {
+                held.insert(id, r);
+            }
+        }
+    }
 }
 
 /// The row `row` alone, presented, with what the Kernel's copy route reads of
@@ -1534,7 +1648,7 @@ impl BlobRows {
     /// persons reading, the live owner, the withdrawals (the Kernel's
     /// `withdrawn_by`), the first row a file row lacks. NOT presented at
     /// 62.0.3, for want of a v62 read: takedown notices (none in force),
-    /// retention (nothing lapsed), the trust set, the required set, the
+    /// the trust set, the required set, the
     /// stranger set, and consent grants (`Sending::NotReplicated`).
     fn readings<T>(&self, me: &Key, f: impl FnOnce(&Readings<'_, PRow>) -> T) -> T {
         let roster = |r: &Id| self.rooms.get(r).cloned().unwrap_or_default();
@@ -1556,12 +1670,14 @@ impl BlobRows {
         let withdrawn = |i: &Id| self.withdrawn.get(i).cloned().unwrap_or(Ok(None));
         let taken_down = |i: &Id| self.taken.get(i).cloned().unwrap_or_default();
         let settled = |_: &Id| -> Result<bool, Wait<Id>> { Ok(true) };
-        let lapsed = |_: &Id| false;
+        let lapsed = |i: &Id| self.lapsed.contains(i);
         let lacks = |r: &PRow| self.lacks.get(&r.id).map(|x| Wait(*x));
         let trusted = |_: &Key| false;
         let named_by_trusted = |_: &Id| false;
         let required = |_: &PRow| false;
         let stranger_public = |_: &PRow| false;
+        // Inside the audience `NotReplicated` is the answer: a consent grant
+        // arm reads here when the Kernel carries one.
         let sending = |_: &Key, _: &PRow| Sending::NotReplicated;
         f(&Readings {
             me,

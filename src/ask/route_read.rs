@@ -180,26 +180,19 @@ where
     }
 }
 
-/// How `key` stands at `at_ms`, from the key lane, by the crate's own
-/// functions (`key_end::revoked_at`, `key_end::live`):
-/// `Revoked` where the key's own revocation takes effect at or before `at_ms`
-/// (its `revoked_after`), else `Live` where a
-/// record of the key covers the instant, else `Lapsed`.
-///
-/// `at_ms` is the caller's stated instant (POSIX ms); no clock is read. A key
-/// with no record held at all is `Lapsed` (no record covers the instant and it
-/// has not revoked itself).
+/// The key lane of `key`, closed, presented and derived for the key view:
+/// every `key:record` and `key:revocation` row of the lane and the rows they
+/// name.
 ///
 /// # Errors
 /// [`RouteReadError::Waiting`] where a row the lane names is not held or not
 /// yet presentable; [`RouteReadError::Undecided`] where the lane names a
 /// signed object or is past the read bound; [`RouteReadError::Present`].
-pub async fn key_state_of<D>(dir: &D, key: &str, at_ms: i64) -> Result<KeyState, RouteReadError>
+pub(crate) async fn key_lane_rows<D>(dir: &D, key: &Key) -> Result<Vec<PRow>, RouteReadError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let key: Key = key.to_owned();
-    let set = key_lane_set(dir, &key).await?;
+    let set = key_lane_set(dir, key).await?;
     if !set.objects.is_empty() {
         return Err(undecided("a key-lane row names a signed object"));
     }
@@ -227,6 +220,29 @@ where
         derive(&mut p, &ctx).map_err(|e| not_presentable(Some(p.id), format!("{e:?}")))?;
         rows_v.push(p);
     }
+    Ok(rows_v)
+}
+
+/// How `key` stands at `at_ms`, from the key lane, by the crate's own
+/// functions (`key_end::revoked_at`, `key_end::live`):
+/// `Revoked` where the key's own revocation takes effect at or before `at_ms`
+/// (its `revoked_after`), else `Live` where a
+/// record of the key covers the instant, else `Lapsed`.
+///
+/// `at_ms` is the caller's stated instant (POSIX ms); no clock is read. A key
+/// with no record held at all is `Lapsed` (no record covers the instant and it
+/// has not revoked itself).
+///
+/// # Errors
+/// [`RouteReadError::Waiting`] where a row the lane names is not held or not
+/// yet presentable; [`RouteReadError::Undecided`] where the lane names a
+/// signed object or is past the read bound; [`RouteReadError::Present`].
+pub async fn key_state_of<D>(dir: &D, key: &str, at_ms: i64) -> Result<KeyState, RouteReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let key: Key = key.to_owned();
+    let rows_v = key_lane_rows(dir, &key).await?;
     let kept = k5::layers::kept(&rows_v, |_| true);
     let c = k5::layers::conclude(kept, k5::key_end::conclude_rule_with_seat, None);
     Ok(if k5::key_end::revoked_at(&c, &key, Some(at_ms)) {
