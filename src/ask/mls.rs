@@ -731,9 +731,9 @@ pub enum VouchStatus {
     NotLive,
 }
 
-/// The suite a leaf vouch entry discloses on the pinned Verify (23.13), which
-/// reads exactly `[leaf_key, room, 77]`. The MLS step reads it from the entry
-/// once Verify's entry carries a suite (61517 is the second).
+/// The suite a leaf vouch entry is taken to name where its opened entry's suite
+/// does not fit a `u16` (never on a valid entry: Verify reads 77 or 61517).
+/// A vouch's suite is the one its entry states.
 const ENTRY_SUITE: u16 = 77;
 
 /// The widths a leaf key takes: 32 bytes (suite 77), 1984 bytes (suite 61517).
@@ -748,7 +748,7 @@ pub struct LeafVouchAt {
     pub signer: Key,
     /// How it reads.
     pub status: VouchStatus,
-    /// The suite its entry discloses (77 on the pinned Verify).
+    /// The suite its opened entry names (Verify's `LeafVouchEntry.suite`: 77 or 61517).
     pub suite: u16,
 }
 
@@ -769,6 +769,8 @@ struct Credential {
     vouch: RowId,
     leaf_key: Vec<u8>,
     room: String,
+    /// The suite the opened entry names (Verify's `LeafVouchEntry.suite`).
+    suite: u16,
 }
 
 /// Read every presented vouch (CC pre17): the statement must decode to a held
@@ -821,6 +823,7 @@ where
             vouch: id,
             leaf_key: entry.leaf_key.to_vec(),
             room: entry.room,
+            suite: u16::try_from(entry.suite).unwrap_or(ENTRY_SUITE),
         });
     }
     Ok(out)
@@ -1002,17 +1005,21 @@ where
     let anchor = Anchor::Row(at);
     let (mut g, creds) = prepare(dir, room, anchor, presented).await?;
     let group = group_text(room);
-    let named: BTreeSet<RowId> = creds
+    let named: BTreeMap<RowId, u16> = creds
         .iter()
         .filter(|c| c.leaf_key == leaf_key)
-        .map(|c| c.vouch)
+        .map(|c| (c.vouch, c.suite))
         .collect();
     let out = g.ask(None, Trees::Unstated, |c, spec, law, who, obj, _| {
         let (base, t) = seat_side(c, anchor, &group)?;
         let mut found = Vec::new();
         // each vouch is read as held: added to the past alone, so no other
         // vouch outside the past ends it
-        for &v in c.cs().iter().filter(|&&q| named.contains(&c.g.row(q).id)) {
+        for &v in c
+            .cs()
+            .iter()
+            .filter(|&&q| named.contains_key(&c.g.row(q).id))
+        {
             let r = c.g.row(v);
             let rows: Vec<&PRow> = base
                 .iter()
@@ -1035,7 +1042,7 @@ where
                 vouch: r.id,
                 signer: r.signer.clone(),
                 status,
-                suite: ENTRY_SUITE,
+                suite: named.get(&r.id).copied().unwrap_or(ENTRY_SUITE),
             });
         }
         Some(found)
@@ -1070,11 +1077,13 @@ pub struct VouchEnd {
     pub signer: Key,
     /// Why it is at its end. `Withdrawn` wins where both hold, then `Lapsed`.
     pub how: VouchEndHow,
-    /// The row that ended it: for [`VouchEndHow::KeyEnded`] the key's own
-    /// revocation (the Kernel's `key_end::key_ends`). `None` where the Kernel
+    /// The row that ended it: for [`VouchEndHow::Withdrawn`] the withdrawal
+    /// row (the one whose removal makes the Kernel read the vouch live); for
+    /// [`VouchEndHow::KeyEnded`] the key's own revocation (the Kernel's
+    /// `key_end::key_ends`). `None` where the Kernel
     /// names no row: a removal from the person's list is read through
     /// `seat::key_evicted`, which answers yes or no (a Kernel 0.7.4 ask), and
-    /// for `Lapsed`.
+    /// a `Lapsed` end.
     pub by: Option<RowId>,
 }
 
@@ -1092,6 +1101,25 @@ fn key_ended(
     use crate::present::k5::{key_end, seat};
     let sub = Concluded::with(Graph::new(rows.iter().copied()), None);
     key_end::revoked_at(&sub, k, Some(t)) || seat::key_evicted(&sub, law, spec, k)
+}
+
+/// The withdrawal row that ends `vouch` among `rows`: a withdrawal of it whose
+/// removal makes the Kernel read the vouch live at `from` again (the least id
+/// where several do). The Kernel's `leaf_vouch_live` decides which one counts.
+fn withdrawal_row(
+    rows: &[&PRow],
+    vouch: &PRow,
+    from: i64,
+    live: &dyn Fn(&[&PRow], i64) -> bool,
+) -> Option<RowId> {
+    rows.iter()
+        .filter(|x| x.mls.withdraws == Some(vouch.id))
+        .filter(|x| {
+            let rest: Vec<&PRow> = rows.iter().copied().filter(|y| y.id != x.id).collect();
+            live(&rest, from)
+        })
+        .map(|x| x.id)
+        .min()
 }
 
 /// The row of `k`'s own revocation among `rows`, by the Kernel's
@@ -1171,9 +1199,13 @@ where
                 None
             };
             if let Some(how) = how {
-                let by = (how == VouchEndHow::KeyEnded)
-                    .then(|| key_revocation_row(&with, &r.signer))
-                    .flatten();
+                let by = match how {
+                    VouchEndHow::KeyEnded => key_revocation_row(&with, &r.signer),
+                    VouchEndHow::Withdrawn => {
+                        r.mls.from.and_then(|f| withdrawal_row(&with, r, f, &live))
+                    }
+                    VouchEndHow::Lapsed => None,
+                };
                 found.push(VouchEnd {
                     vouch: r.id,
                     leaf_key: leaf_of[&r.id].clone(),
