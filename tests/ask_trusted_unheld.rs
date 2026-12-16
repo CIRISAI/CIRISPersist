@@ -217,6 +217,10 @@ fn zz_today() {
                         let (missing_st, missing) = grant_of_d2(&w, None, 3_100).await;
                         let ev = evict(&w, &yes_id, &w.prop, &[held.0, missing.0]).await;
                         land(&w, &ev).await;
+                        out.push_str(&format!(
+                            "held = {held:?}, missing = {missing:?}, eviction = {ev:?}, yes = {yes_id:?}, prop = {:?}\n",
+                            w.prop
+                        ));
                         out.push_str(&format!("unheld trusted row: {:?}\n", read(&w).await));
                         put(&w.a.engine, &missing_st, "arrives").await;
                         out.push_str(&format!("  after it arrives: {:?}\n", read(&w).await));
@@ -229,7 +233,7 @@ fn zz_today() {
                         let ev = evict(&w, &yes_id, &w.prop, &[row.0]).await;
                         land(&w, &ev).await;
                         out.push_str(&format!(
-                            "held trusted row, its past not held: {:?}\n",
+                            "gone = {gone:?}, row = {row:?}, eviction = {ev:?}\nheld trusted row, its past not held: {:?}\n",
                             read(&w).await
                         ));
                     }
