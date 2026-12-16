@@ -8,7 +8,7 @@
 #[path = "common/erase_scene.rs"]
 mod erase_scene;
 
-use ciris_persist::ask::produce::{further_voice, owner_binding, BindingScope};
+use ciris_persist::ask::produce::{claim_withdraw, further_voice, owner_binding, BindingScope};
 use ciris_persist::federation::edition2::names::RowId;
 use erase_scene::*;
 
@@ -20,6 +20,10 @@ enum Case {
     Stranger,
     /// The owner, a head that is not a row the agent's row stands on.
     OwnerOtherHead,
+    /// The owner, whose binding of the agent has ended.
+    OwnerEnded,
+    /// The owner's second device signing as the owner.
+    OwnerSecondDevice,
 }
 
 async fn body(dsn_x: &str, scan: Scan, case: Case) {
@@ -60,16 +64,38 @@ async fn body(dsn_x: &str, scan: Scan, case: Case) {
     }
     let held = || async { scan.count(b"AGENT-OWNER-MARK").await.1 };
     assert!(held().await > 0, "the words are here");
+    let ow2 = person(0xD6, m).await;
+    if matches!(case, Case::OwnerEnded) {
+        let end = claim_withdraw(&ow.pen, &by_owner, Some(&binding.0), 900).expect("draft");
+        let end = ow.engine.sign_draft(&end).await.expect("owner signs");
+        x.engine
+            .put_edition2_statement(&end, None)
+            .await
+            .expect("the owner ends the binding");
+    }
+    if matches!(case, Case::OwnerSecondDevice) {
+        add_device_at(&x.engine, &ow, &ow2, 600, true, None).await;
+    }
     let (by, at_head) = match case {
+        Case::OwnerSecondDevice => (&ow2, binding.0),
+        Case::OwnerEnded => (&ow, binding.0),
         Case::Owner => (&ow, binding.0),
         Case::Stranger => (&z, binding.0),
         Case::OwnerOtherHead => (&ow, head),
     };
-    let w = withdraw_chat_as(by, &by.pen, &chat, &at_head).await;
-    x.engine
-        .put_edition2_statement(&w, None)
-        .await
-        .unwrap_or_else(|e| panic!("{case:?}: the withdrawal is held: {e:?}"));
+    let pen = if matches!(case, Case::OwnerSecondDevice) {
+        pen_of(&ow2, &ow)
+    } else {
+        by.pen.clone()
+    };
+    let w = withdraw_chat_as(by, &pen, &chat, &at_head).await;
+    let put = x.engine.put_edition2_statement(&w, None).await;
+    if matches!(case, Case::OwnerSecondDevice) {
+        // Refused at the door or read as waiting: either way nothing is deleted.
+        println!("{case:?}: the door answers {put:?}");
+    } else {
+        put.unwrap_or_else(|e| panic!("{case:?}: the withdrawal is held: {e:?}"));
+    }
     let swept = x.engine.withdrawal_sweep().await.expect("sweep");
     println!("{case:?}: held {} after the sweep {swept:?}", held().await);
     match case {
@@ -84,11 +110,8 @@ async fn body(dsn_x: &str, scan: Scan, case: Case) {
             assert!(held().await > 0, "a stranger deletes nothing ({swept:?})");
             assert_eq!(swept.waiting, 0, "and nothing waits ({swept:?})");
         }
-        Case::OwnerOtherHead => {
-            assert!(
-                held().await > 0,
-                "a head that is not the owning binding deletes nothing ({swept:?})"
-            );
+        Case::OwnerOtherHead | Case::OwnerEnded | Case::OwnerSecondDevice => {
+            assert!(held().await > 0, "{case:?}: nothing is deleted ({swept:?})");
         }
     }
 }
@@ -96,7 +119,13 @@ async fn body(dsn_x: &str, scan: Scan, case: Case) {
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agents_owner_deletes_the_agents_row_on_sqlite() {
-    for case in [Case::Owner, Case::Stranger, Case::OwnerOtherHead] {
+    for case in [
+        Case::Owner,
+        Case::Stranger,
+        Case::OwnerOtherHead,
+        Case::OwnerEnded,
+        Case::OwnerSecondDevice,
+    ] {
         let home = tempfile::tempdir().expect("home");
         body(
             &format!("sqlite:///{}", home.path().join("other.db").display()),
@@ -110,7 +139,13 @@ async fn an_agents_owner_deletes_the_agents_row_on_sqlite() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agents_owner_deletes_the_agents_row_on_postgres() {
-    for case in [Case::Owner, Case::Stranger, Case::OwnerOtherHead] {
+    for case in [
+        Case::Owner,
+        Case::Stranger,
+        Case::OwnerOtherHead,
+        Case::OwnerEnded,
+        Case::OwnerSecondDevice,
+    ] {
         let Some((admin, names, d)) = pg_dbs(1).await else {
             eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
             return;

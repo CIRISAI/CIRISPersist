@@ -1048,6 +1048,15 @@ where
         }
     }
     if let Some(e) = first_wait {
+        // The answer is the unreadable person; the rows the other withdrawals
+        // lack are said here, so a later reader sees what the row waited for.
+        crate::ask::verdict_log::verdict(
+            "withdrawn",
+            Some(row),
+            "waits",
+            "a withdrawal's person cannot be read; the rows other withdrawals lack are listed",
+            &lacks,
+        );
         return Err(e);
     }
     Ok(if lacks.is_empty() {
