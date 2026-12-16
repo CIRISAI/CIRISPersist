@@ -706,7 +706,9 @@ fn from_disclosure_error(e: crate::ask::disclosures::DisclosureError) -> BlobPla
         De::Audience(e) => BlobPlaneError::Audience(e),
         De::Store(e) => BlobPlaneError::Store(e),
         De::Directory(e) => BlobPlaneError::Directory(e),
-        De::AtRest(s) => BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(s)),
+        De::AtRest(s) | De::Person(s) => {
+            BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(s))
+        }
     }
 }
 
@@ -827,14 +829,18 @@ where
         if id == *except {
             continue;
         }
-        if let Some(FileRow {
-            address: FileAddress::Digest(d),
-            ..
-        }) = file_row_of(dir, &id).await?
-        {
-            if d == *sha && cutting_withdrawal(dir, &id, node).await?.is_none() {
-                return Ok(true);
+        match file_row_of(dir, &id).await? {
+            Some(FileRow {
+                address: FileAddress::Digest(d),
+                ..
+            }) => {
+                if d == *sha && cutting_withdrawal(dir, &id, node).await?.is_none() {
+                    return Ok(true);
+                }
             }
+            Some(_) => {}
+            // A row at the address that cannot be presented yet is kept.
+            None => return Ok(true),
         }
     }
     let want = at;

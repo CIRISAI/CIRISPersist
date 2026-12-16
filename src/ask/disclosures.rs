@@ -80,6 +80,10 @@ pub enum DisclosureError {
     /// Sealing or opening a disclosure at rest failed.
     #[error("disclosures: at rest: {0}")]
     AtRest(String),
+    /// The person a node's key speaks for cannot be read: nothing is cut
+    /// until it can.
+    #[error("disclosures: the node's person is not readable: {0}")]
+    Person(String),
 }
 
 /// Who presents a disclosure set.
@@ -821,11 +825,21 @@ where
         let mut keys: BTreeSet<Key> = subjects.iter().cloned().collect();
         keys.insert(t.signer.clone());
         keys.insert(w.signer.clone());
+        // The holder's own key is read too: a copy on another device of the
+        // person who signed is that person's own copy.
+        if let Some(n) = node {
+            keys.insert(n.clone());
+        }
         let mut person: BTreeMap<Key, Key> = BTreeMap::new();
         let mut not_aff: BTreeMap<Key, bool> = BTreeMap::new();
         for k in &keys {
-            if let Ok(Some(p)) = crate::ask::seats::person_of_key(dir, k).await {
-                person.insert(k.clone(), p);
+            match crate::ask::seats::person_of_key(dir, k).await {
+                Ok(Some(p)) => {
+                    person.insert(k.clone(), p);
+                }
+                Ok(None) => {}
+                Err(e) if node == Some(k) => return Err(DisclosureError::Person(e.to_string())),
+                Err(_) => {}
             }
             let types = crate::ask::admit::identity_types_of(dir, k)
                 .await
@@ -1029,6 +1043,14 @@ where
         .as_ref()
         .is_some_and(|v| !erasable::digests(v).is_empty());
     let node: Key = executed_by.to_owned();
+    // The withdrawal is read as the file path reads it first: a held row,
+    // every held withdrawal naming it, the Kernel's answer. A wait cuts
+    // nothing and is asked again.
+    match crate::ask::withdrawals::withdrawn_held(dir, &p).await? {
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok(Cut::NotWithdrawn),
+        Err(_) => return Ok(Cut::Stands),
+    }
     let Some((w, signer, Some(erase))) = withdrawal_reading(dir, row, Some(&node)).await? else {
         return Ok(Cut::NotWithdrawn);
     };
