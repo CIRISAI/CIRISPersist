@@ -13,6 +13,19 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **Only a node carries a transport binding (CC 3.3.6.2).** An
+  `identity:occurrence` that carries `transport_destination`,
+  `transit_xwing_pubkey`, `onion_hop_xwing_pubkey`, `onion_relay` or
+  `dial_hints` is admitted only where the `identity_type` set of its
+  `identity_key_id`, read from that key's held record, contains `node`. Any
+  other occurrence carrying one is refused at admission with
+  `occurrence_transport_not_node`
+  (`malformed_row::OCCURRENCE_TRANSPORT_NOT_NODE`). While the identity's record
+  is not held the row waits, as for any row whose key is not held; a re-read
+  once the record lands refuses it. `ask::produce::occurrence` refuses to draft
+  a `DeviceUnderPerson` row that carries a transport or dial hints.
+  `tests/occurrence_transport_node.rs` is the witness, on both backends.
+
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link
   module, `link_slot` or an item of either
