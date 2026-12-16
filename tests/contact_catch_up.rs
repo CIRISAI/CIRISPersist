@@ -417,6 +417,24 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
     let plan2 = plan_occurrences(dir.as_ref(), &p.pen.iss, &[])
         .await
         .expect("plan");
+    note!(
+        notes,
+        "[{backend}] after the removal the planner owes {} occurrence(s) and {} withdrawal(s): {:?}",
+        plan2.owed.len(),
+        plan2.withdrawals.len(),
+        plan2
+            .withdrawals
+            .iter()
+            .map(|w| format!("{:?}", w.scope))
+            .collect::<Vec<_>>()
+    );
+    for (what, r) in &planned {
+        note!(
+            notes,
+            "[{backend}] at S, {what}: concluded {:?}",
+            row_concluded(dir.as_ref(), r).await
+        );
+    }
     for w in &plan2.withdrawals {
         let in_force = w.heads.first().copied().unwrap_or(ev_row.0);
         let cites2 = [p_row.0];
