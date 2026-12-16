@@ -456,7 +456,11 @@ impl World {
     async fn seals(&self) -> usize {
         let o = self
             .store
-            .owed_by(&self.ra.pen.iss, std::slice::from_ref(&self.ra.pen.iss))
+            .owed_by(
+                &self.ra.pen.iss,
+                std::slice::from_ref(&self.ra.pen.iss),
+                &[],
+            )
             .await
             .expect("owed_by");
         assert!(o.waiting.is_empty(), "owed_by waits on {:?}", o.waiting);
