@@ -33,6 +33,35 @@ pub(super) struct Reading {
     pub live: BTreeSet<Key>,
     /// The rows that cannot be presented alone, with their class.
     pub defects: BTreeMap<RowId, Class>,
+    /// The keys each presented proposal targets (`seat.to`).
+    pub targets: BTreeMap<RowId, Vec<Key>>,
+}
+
+impl Reading {
+    /// An answer to a proposal, signed by the very key the proposal
+    /// targets, or the withdrawal of that key's own answer: it reaches the
+    /// reading although the key holds no live seat.
+    pub(super) fn answer_of_target(&self, raw: &BTreeMap<RowId, PRow>, r: &PRow) -> bool {
+        let by_target = |x: &PRow| {
+            x.refs.iter().filter(|n| n.role == "answers").any(|n| {
+                self.targets
+                    .get(&n.row)
+                    .is_some_and(|to| x.voices.iter().any(|v| to.contains(&v.key)))
+            })
+        };
+        by_target(r)
+            || (r.row_type == "withdraws"
+                && r.refs
+                    .iter()
+                    .filter(|n| n.role == "target")
+                    .filter_map(|n| raw.get(&n.row))
+                    .any(|a| {
+                        by_target(a)
+                            && a.voices
+                                .iter()
+                                .any(|v| r.voices.iter().any(|w| w.key == v.key))
+                    }))
+    }
 }
 
 /// The reading's rosters and live seats, over the rows of `set` whose past is
@@ -103,10 +132,16 @@ pub(super) fn reading(
         .map(|(k, _)| k)
         .collect();
     let defects = defs.iter().map(|(i, e)| (*i, class_of(e))).collect();
+    let targets = presented
+        .iter()
+        .filter(|r| !r.seat.to.is_empty())
+        .map(|r| (r.id, r.seat.to.clone()))
+        .collect();
     Ok(Reading {
         rosters,
         live,
         defects,
+        targets,
     })
 }
 
@@ -145,6 +180,7 @@ pub(super) fn leave_out(
         let stands = asked.contains(&id)
             || seed.founding == Some(id)
             || trusted.contains(&id)
+            || reading.answer_of_target(&set.rows, &s.row)
             || (s.row.names.iter().any(|n| missing.contains(n))
                 && s.row.voices.iter().any(|v| reading.live.contains(&v.key)));
         if !stands {

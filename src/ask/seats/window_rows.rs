@@ -236,6 +236,7 @@ where
                 && !is_moderation_window(raw, r)
                 && !wins.contains_key(*i)
                 && !asked.contains(*i)
+                && !reading.answer_of_target(raw, r)
                 && !r.voices.iter().any(|v| reading.live.contains(&v.key))
         })
         .map(|(i, _)| *i)

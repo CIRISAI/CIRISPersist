@@ -1533,6 +1533,10 @@ fn class_of(e: &AskError) -> Class {
             error: PresentFault::Key(_),
             ..
         } => Class::A,
+        AskError::Present {
+            error: PresentFault::Seat(SeatPresentError::NoSelfRosterFounding),
+            ..
+        } => Class::A,
         _ => Class::B,
     }
 }
