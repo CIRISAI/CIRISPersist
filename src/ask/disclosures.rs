@@ -1093,7 +1093,18 @@ where
     if let Loaded::Row(p) = rows::load_row(dir, row).await? {
         match crate::ask::withdrawals::withdrawn_held(dir, &p).await? {
             Ok(None) => {}
-            Ok(Some(_)) | Err(_) => return Ok(true),
+            // a reading that waits presents no set
+            Err(_) => return Ok(true),
+            // a recant is no withdrawal: only a `withdraws` row counts
+            Ok(Some(gone)) => {
+                for id in gone.by.keys() {
+                    if let Loaded::Row(w) = rows::load_row(dir, id).await? {
+                        if w.row_type == "withdraws" {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(admitted_withdrawal(dir, row).await?.is_some())

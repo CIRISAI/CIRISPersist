@@ -1159,9 +1159,9 @@ where
             assert!(
                 matches!(
                     keep_set(d, &row, &set, Presenter::Local).await.unwrap(),
-                    KeepOutcome::Kept { .. }
+                    KeepOutcome::Withdrawn
                 ),
-                "{dimension}: a later presentation is kept"
+                "{dimension}: a later presentation is not kept"
             );
             // A duty holder's notice reaches the bytes whatever the cell.
             let notice_id = "ef".repeat(32);
