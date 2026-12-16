@@ -1132,6 +1132,47 @@ fn is_candidate(r: &PRow) -> bool {
     })
 }
 
+/// The one test of a founding row for the room under `gid`: a founding row
+/// whose id recomputes from its own members, time and nonce, and that is
+/// held under `gid` or declares it. Who signed it is asked only of these.
+fn founding_candidate(r: &PRow, gid: &Id) -> bool {
+    is_founding(r) && is_candidate(r) && (r.id == *gid || r.seat.group_id.as_ref() == Some(gid))
+}
+
+/// Whether a held row that cannot be presented is the first founding row of
+/// the room under `gid`, by the group its own payload declares.
+async fn unpresentable_founding_of<D>(dir: &D, id: &RowId, gid: &Id) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if id == gid {
+        return Ok(true);
+    }
+    for bytes in dir.edition2_voices(id).await? {
+        let Ok(v) = rows::decode_statement(&bytes) else {
+            continue;
+        };
+        let first = v
+            .payload
+            .get_text("refs")
+            .and_then(|r| r.get_text("head"))
+            .is_none();
+        let declared = v
+            .payload
+            .get_text("group")
+            .and_then(Value::as_text)
+            .and_then(group_id_bytes);
+        if first
+            && declared.as_ref() == Some(gid)
+            && crate::federation::edition2::group_id::check_group_roster_founding(&v.payload)
+                .is_ok()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A founding row counts for its room only where a verified signature of it
 /// is a listed member's, or a key the kernel says speaks for one (a device
 /// held rows bind to a listed person). `Err(row)`: a row that answer reads
@@ -1623,12 +1664,7 @@ fn present_rows_with(
         }
     }
     let resolve = |gid: &Id| -> Option<Id> {
-        match seat::group_of(
-            founding
-                .iter()
-                .filter(|r| is_founding(r) && is_candidate(r)),
-            gid,
-        ) {
+        match seat::group_of(founding.iter().filter(|r| founding_candidate(r, gid)), gid) {
             Ok(Some(Obj::Row(i))) => Some(i),
             _ => None,
         }
@@ -2415,13 +2451,15 @@ where
     // The founding row is its group's object by its own digest.
     cands.insert(RowId(*gid));
     let set = RowSet::gather(dir, &cands.into_iter().collect::<Vec<_>>()).await?;
-    // Only the row held under the asked id is a candidate that can wait the
-    // read; a roster row of another id that cannot be presented is skipped.
-    if set.not_presentable.iter().any(|(id, _)| id.0 == *gid) {
-        return Err(AskError::Waiting {
-            lacks: Vec::new(),
-            not_presentable: set.not_presentable,
-        });
+    // Only a founding row of the asked group can wait the read; a roster row
+    // of another group that cannot be presented is skipped.
+    for (id, _) in &set.not_presentable {
+        if unpresentable_founding_of(dir, id, &RowId(*gid)).await? {
+            return Err(AskError::Waiting {
+                lacks: Vec::new(),
+                not_presentable: set.not_presentable.clone(),
+            });
+        }
     }
     let mut derived: Vec<PRow> = Vec::new();
     for (id, r) in &set.rows {
@@ -2438,7 +2476,10 @@ where
         derived.push(c);
     }
     let mut candidates: Vec<&PRow> = Vec::new();
-    for r in derived.iter().filter(|r| is_founding(r) && is_candidate(r)) {
+    for r in derived
+        .iter()
+        .filter(|r| founding_candidate(r, &RowId(*gid)))
+    {
         match founding_signed_by_a_listed_person(dir, r).await? {
             Ok(true) => candidates.push(r),
             Ok(false) => {}
