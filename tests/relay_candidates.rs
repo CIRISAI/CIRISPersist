@@ -652,7 +652,14 @@ fn only_a_route_in_force_or_pinned_is_listed_and_a_seat_is_labelled() {
         ("None", Ok(A::None), false),
         ("Contested", Ok(A::Contested(BTreeSet::from([row]))), false),
         ("Undecided", Ok(A::Undecided(row)), false),
-        ("Waiting", Err(E::Waiting { lacks: vec![row] }), false),
+        (
+            "Waiting",
+            Err(E::Waiting {
+                lacks: vec![row],
+                not_presentable: vec![],
+            }),
+            false,
+        ),
         (
             "Undecided error",
             Err(E::Undecided {
@@ -702,8 +709,12 @@ fn answer_clone(
     use ciris_persist::ask::route_read::RouteReadError as E;
     match a {
         Ok(x) => Ok(x.clone()),
-        Err(E::Waiting { lacks }) => Err(E::Waiting {
+        Err(E::Waiting {
+            lacks,
+            not_presentable,
+        }) => Err(E::Waiting {
             lacks: lacks.clone(),
+            not_presentable: not_presentable.clone(),
         }),
         Err(E::Undecided { what, row }) => Err(E::Undecided {
             what: what.clone(),

@@ -13,6 +13,38 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **`owed_by` lists the owner binding a node still owes to an accepted contact** (CIRISServer#1020; CC 5.4.6). **Breaking signature:** `owed_by` (`ask::owed::owed_by`, `owed_by_with`, `Engine::owed_by`) takes `contacts: &[(Key, u64)]`, the contacts the caller accepted with the instant each was accepted (an acceptance is no signed row, so the caller states it); an empty list owes no binding. New duty `OwedAct::AddressedBinding { node, contact, binding: Option<RowId> }`, signed by the person and voiced by the node: the node has no live binding addressed to the contact. Not owed where the owner ended the node's binding to the contact after it was accepted; a binding held in the owner's name that is not live and not ended is put in `waiting` with its row id, never owed again; a node with a binding that does not read yet is put in `waiting`. **Server:** a `match` over `OwedAct` has to name the new variant, and every `owed_by` call passes the list.
+
+- **`ask::seats::counted_cites` and `produce::VoiceEntries`: a counted room row
+  names the places of its voices' room keys.** A second device's vote on a
+  widening, a removal or a record change counts only where its place on its
+  voice's key list is in the row's own past. For a private room,
+  `counted_cites(dir, room, heads)` answers the newest landed entry of every
+  member voice's list (several where a list has more than one newest entry),
+  less any entry the row's own heads already have in their past, and lists the
+  rows it left out because their own past is not all held. A room that lists
+  persons directly answers an empty list (a person's device list is placed at
+  `self`; the other members are not given it). `Change`, `Proposal`,
+  `RecordChange` and `dissolve_room` take a required `VoiceEntries` (`NoneCited`
+  or `Cite(&[..])`) that `counted_widening`, `counted_removal`, `propose_member`,
+  `roster_version` and `dissolve_room` write under `refs.also.cites`; there is
+  no default; `duty_conferral` (`DutyConferral.voice_entries`) and
+  `counted_withdraw` take it too. Witness: `tests/counted_voice_entries.rs`, a
+  private room of five where removing a member takes three of the four voices
+  left and a second device's vote is the third.
+
+- **`ask::seats::restart_pending`: a pending counted change drafted again after
+  a voice's room key is removed.** It takes the old row's id, reads its content
+  and drafts the same change over the newest head, naming the voices' key list
+  entries and every landed removal of a voice's room key the old row's past
+  lacks; nobody's old signature is carried over, everyone signs again. It
+  answers `NotPending`, `NoRemovedKey` or `SeveralHeads` where it cannot. The
+  old row, if it concludes after all, counts as always: the restart changes only
+  `pending_of`, which leaves out a held row only when a held row of the same
+  change (leaf, member and, for a widening, acceptance) has such a removal in
+  its past that the old row lacks.
+
+- **A wait names a held statement that is not proven.** `present::PresentError` has a new variant, `VoiceUnproven`: an owner binding with a statement held but not proven is reported as such, where it was reported as not held in both voices. A match on the enum adds the arm.
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link
   module, `link_slot` or an item of either
@@ -29,6 +61,47 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   node's door.
 
 ### Changed
+
+- A room's founding record is read with its listed members' signatures only (CC
+  3.1.3.2). `PresentError::NoMemberStatement` names one held with none of them.
+
+- A `withdraws` or `recants` counts only under its target's own family (CC
+  2.4.1.1). One that states another family has no effect in any reading: seats,
+  consent, grants, posts, builds, flags and the retraction ledger.
+  `federation::edition2::emit::is_of_target_family` is the one definition.
+  `ask::withdrawals::withdrawals_naming` returns a held row's own withdrawals.
+  A founder leaves a room by a resignation (`produce::resign`).
+
+- **Breaking signatures:** four producers take the earlier row's statement in
+  place of its row id, and refuse one of another family with `InvalidArgument`:
+  `produce::build_manifest` and `produce::file_manifest` (`supersedes:
+  Option<&[u8]>`), `moderation::quarantine_release` (`withhold: &[u8]`),
+  `produce::mls::leaf_vouch_withdraw` (`vouch: &[u8]`).
+  `present::seat::SeatCtx` has a new field `target_family`.
+
+- **An owner's or a node's withdrawal of its binding ends the binding.** A
+  `withdraws` or `recants` in the ownership family is read as a withdrawal and
+  no longer as a half-signed owner binding, so a node that ends its own
+  binding, or an owner that ends theirs, is answered as unowned and the owner
+  reading no longer waits on nothing.
+- **A withdrawal whose past is not all held makes the owner reading wait
+  only when its signer may withdraw the binding.** The owner's or the node's
+  own withdrawal waits and names the missing row; a withdrawal by anyone else
+  changes nothing and nothing waits, so a stranger cannot hold up a node. The
+  rule is the one `ask::withdrawals` already answers by.
+- **A wait names the held rows that do not present, with why.**
+  `RootError::Waiting`, `RouteReadError::Waiting` and `ClaimBuild::Waiting`
+  carry a new field, `not_presentable: Vec<(RowId, String)>`, and print it.
+  API change (breaking): a match on one of these variants names the field or
+  ends with `..`.
+
+- **A node's settings are read by the person who signed them.**
+  `ask::claims::live_config` and `ask::claims::config_value` group and compare
+  a row by its proven `author` and not by the key that signed it, so a
+  setting written on one of a person's devices is replaced or withdrawn from
+  another, and a row whose author is not proven counts for no one. API
+  change: `ConfigClaim.signer` now holds the person (the same value as the
+  claim's `author`) and no longer the signing key.
 
 - **A build or file-tree manifest names the bundle in force when it is signed
   (CC 2.6.1.4, CC 3.1.2.1).** For a grant that names one bundle `g` and a

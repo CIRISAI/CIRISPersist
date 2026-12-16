@@ -105,8 +105,9 @@ pub enum RoomVoice<'a> {
     /// head.
     Private(&'a Digest32),
     /// v62.0.5 (CC M10): a DEVICE key of a person's self roster signs (an MLS
-    /// row, in a public room too): the newest head of that self's key roster
-    /// in which the signing key is seated, `refs.also.voice`. The caller
+    /// row, in a public room too): a head of that self's key roster that is
+    /// the signing key's own seating row or has it in its past (the newest by
+    /// causal past), `refs.also.voice`. The caller
     /// gets it from [`crate::Engine::mls_signer_voice`]. An agent (a key in
     /// no roster) signs with [`RoomVoice::Public`], and speaks for no party.
     Roster(&'a Digest32),
@@ -117,6 +118,30 @@ impl RoomVoice<'_> {
         match self {
             RoomVoice::Public => None,
             RoomVoice::Private(h) | RoomVoice::Roster(h) => Some(set_of(&[**h])),
+        }
+    }
+}
+
+/// The places of the voices' room keys a counted room row names under
+/// `refs.also.cites`, so that a second device's vote counts: its place on its
+/// voice's key list is then in the row's own past. A private room's row takes
+/// the answer of [`crate::ask::seats::counted_cites`]; a row of any other room
+/// states `NoneCited` and says so. There is no default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceEntries<'a> {
+    /// The row names no voice key list entry: a public room, a room whose
+    /// members are persons listed directly, or a private room read for it by
+    /// [`crate::ask::seats::counted_cites`] that answered none.
+    NoneCited,
+    /// The entries to name, as [`crate::ask::seats::counted_cites`] returns them.
+    Cite(&'a [Digest32]),
+}
+
+impl<'a> VoiceEntries<'a> {
+    fn ids(&self) -> &'a [Digest32] {
+        match self {
+            VoiceEntries::NoneCited => &[],
+            VoiceEntries::Cite(ids) => ids,
         }
     }
 }
@@ -292,6 +317,9 @@ pub struct Change<'a> {
     pub asserted_at_ms: u64,
     /// The room's privacy and, if private, the voice head: required.
     pub voice: RoomVoice<'a>,
+    /// The voices' key list entries the row names under `refs.also.cites`
+    /// ([`VoiceEntries`]): required, no default.
+    pub voice_entries: VoiceEntries<'a>,
 }
 
 /// The room a founding draft founds: the id its members derive and the first
@@ -530,6 +558,9 @@ pub struct Proposal<'a> {
     pub expires_at_ms: u64,
     /// The room's privacy and, in a private room, its voice head.
     pub voice: RoomVoice<'a>,
+    /// The voices' key list entries the row names under `refs.also.cites`
+    /// ([`VoiceEntries`]): required, no default.
+    pub voice_entries: VoiceEntries<'a>,
 }
 
 fn proposal_members(pen: &Pen, p: &Proposal<'_>, invitees: &[&str]) -> Vec<(Value, Value)> {
@@ -549,6 +580,7 @@ fn proposal_members(pen: &Pen, p: &Proposal<'_>, invitees: &[&str]) -> Vec<(Valu
         Refs {
             head: Some(p.head),
             voice: p.voice.value(),
+            cites: p.voice_entries.ids(),
             ..Refs::default()
         }
         .value(),
@@ -655,6 +687,7 @@ pub fn counted_removal(
             head: Some(head),
             trusted_through,
             voice: change.voice.value(),
+            cites: change.voice_entries.ids(),
             ..Refs::default()
         }
         .value(),
@@ -809,7 +842,9 @@ pub fn counted_widening(
         (
             t("also"),
             sorted_map({
-                let mut a = vec![(t("cites"), set_of(&[*acceptance]))];
+                let mut cited = vec![*acceptance];
+                cited.extend_from_slice(change.voice_entries.ids());
+                let mut a = vec![(t("cites"), set_of(&cited))];
                 if let Some(v) = change.voice.value() {
                     a.push((t("voice"), v));
                 }
@@ -881,6 +916,9 @@ pub struct RecordChange<'a> {
     pub asserted_at_ms: u64,
     /// The room's privacy and, if private, the signer's voice head.
     pub voice: RoomVoice<'a>,
+    /// The voices' key list entries the row names under `refs.also.cites`
+    /// ([`VoiceEntries`]): required, no default.
+    pub voice_entries: VoiceEntries<'a>,
 }
 
 /// The head roster version a change extends, read from its statement.
@@ -922,10 +960,11 @@ fn carried(head: &TargetRow) -> Vec<(Value, Value)> {
         .collect()
 }
 
-fn head_refs(head: &Digest32, voice: &RoomVoice<'_>) -> Value {
+fn head_refs(head: &Digest32, voice: &RoomVoice<'_>, entries: &VoiceEntries<'_>) -> Value {
     Refs {
         head: Some(head),
         voice: voice.value(),
+        cites: entries.ids(),
         ..Refs::default()
     }
     .value()
@@ -988,14 +1027,19 @@ pub fn roster_version(pen: &Pen, change: &RecordChange<'_>) -> Result<Draft, Err
     }
     put(&mut m, "version", Value::Uint(version + 1));
     put(&mut m, "asserted_at", Value::Uint(change.asserted_at_ms));
-    put(&mut m, "refs", head_refs(&head.id, &change.voice));
+    put(
+        &mut m,
+        "refs",
+        head_refs(&head.id, &change.voice, &change.voice_entries),
+    );
     finish(pen, &head.sub, &head.row_type, "group:roster", m)
 }
 
 /// **A SIGNED DISSOLUTION**: a terminal `group:roster` version that carries
 /// `dissolved_at` and changes nothing else (CC 2.6.1.4): the head's members
 /// restated as they are, `version` one greater, the head in `refs.head`, no
-/// `nonce`. Counted and voiced as [`roster_version`]. An UNSIGNED dissolution
+/// `nonce`. Counted and voiced as [`roster_version`] (`voice_entries` as
+/// there). An UNSIGNED dissolution
 /// (the room's lapse) is the rule crate's reading; persist produces nothing
 /// for it.
 ///
@@ -1007,13 +1051,14 @@ pub fn dissolve_room(
     dissolved_at_ms: u64,
     asserted_at_ms: u64,
     voice: &RoomVoice<'_>,
+    voice_entries: &VoiceEntries<'_>,
 ) -> Result<Draft, Error> {
     let (head, version) = roster_head(head_statement)?;
     let mut m = carried(&head);
     put(&mut m, "dissolved_at", Value::Uint(dissolved_at_ms));
     put(&mut m, "version", Value::Uint(version + 1));
     put(&mut m, "asserted_at", Value::Uint(asserted_at_ms));
-    put(&mut m, "refs", head_refs(&head.id, voice));
+    put(&mut m, "refs", head_refs(&head.id, voice, voice_entries));
     finish(pen, &head.sub, &head.row_type, "group:roster", m)
 }
 
@@ -1368,16 +1413,16 @@ pub fn content_edit(
 }
 
 /// A held target statement, decoded: what a retraction or an edit copies.
-struct TargetRow {
+pub(super) struct TargetRow {
     family: String,
     row_type: String,
     sub: String,
     payload: Value,
-    id: Digest32,
+    pub(super) id: Digest32,
 }
 
 impl TargetRow {
-    fn read(statement: &[u8]) -> Result<Self, Error> {
+    pub(super) fn read(statement: &[u8]) -> Result<Self, Error> {
         let bad = |m: &str| Error::InvalidArgument(format!("target statement: {m}"));
         let (family, row_type) =
             family_of_statement(statement).ok_or_else(|| bad("not a row statement"))?;
@@ -1398,6 +1443,19 @@ impl TargetRow {
             payload,
             id,
         })
+    }
+
+    /// [`TargetRow::read`], refused where the target is not of `family`, the
+    /// family the new row states (CC 2.4.1).
+    pub(super) fn read_of(statement: &[u8], family: &str) -> Result<Self, Error> {
+        let target = Self::read(statement)?;
+        if target.family != family {
+            return Err(Error::InvalidArgument(format!(
+                "target statement: its family {} is not the row's family {family}",
+                target.family
+            )));
+        }
+        Ok(target)
     }
 
     /// The signer must be the target's author (a one-row comparison).
@@ -2611,8 +2669,9 @@ pub struct BuildManifest<'a> {
     /// stands on, where known.
     pub stands_on: Option<&'a Digest32>,
     /// A later row of the same (project, version, target) by the same
-    /// signer: the earlier row it supersedes (`refs.target`).
-    pub supersedes: Option<&'a Digest32>,
+    /// signer: the statement of the earlier row it supersedes (`refs.target`
+    /// is its row id). Refused where that row is of another family.
+    pub supersedes: Option<&'a [u8]>,
     /// `refs.also.cites` (CC 3.1.2.1, "Builds that compose"): the manifest
     /// rows of the builds this one is made of; each must stand for this row
     /// to. New in 62.8.0: a compile-time change for a struct literal.
@@ -2634,7 +2693,8 @@ pub struct BuildManifest<'a> {
 ///
 /// # Errors
 /// `edition2_payload_invalid` for a `manifest_size` of 0 or an unregistered
-/// dimension; what persist's own check refuses.
+/// dimension; `InvalidArgument` for a `supersedes` that is no row statement of
+/// this row's family; what persist's own check refuses.
 pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> {
     if b.manifest_size == 0 {
         return Err(Error::InvalidArgument(
@@ -2642,6 +2702,11 @@ pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> 
         ));
     }
     let dim = format!("provenance:build_manifest:{}:v1", b.target);
+    let family = stage_family(&dim)?;
+    let earlier = b
+        .supersedes
+        .map(|st| TargetRow::read_of(st, &family))
+        .transpose()?;
     let digest = ciris_verify_core::edition2::hash_digest_value(b.manifest_hash);
     let build = sorted_map(vec![
         (t("project"), t(b.project)),
@@ -2664,7 +2729,7 @@ pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> 
             t("refs"),
             Refs {
                 head: Some(b.head),
-                target: b.supersedes,
+                target: earlier.as_ref().map(|e| &e.id),
                 stands_on: &stands_on,
                 cites: b.cites,
                 ..Refs::default()
@@ -2672,12 +2737,12 @@ pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> 
             .value(),
         ),
     ];
-    let row_type = if b.supersedes.is_some() {
+    let row_type = if earlier.is_some() {
         attestation_type::SUPERSEDES
     } else {
         attestation_type::SCORES
     };
-    finish(pen, &pen.iss, row_type, &stage_family(&dim)?, m)
+    finish(pen, &pen.iss, row_type, &family, m)
 }
 
 /// v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1) — what a file-tree manifest
@@ -2705,8 +2770,9 @@ pub struct FileManifest<'a> {
     /// build it bundles" (CC rc24, 3.1.2.1, "Builds that compose").
     pub cites: &'a [Digest32],
     /// A later row of the same (project, version, target) by the same
-    /// signer: the earlier row it supersedes (`refs.target`).
-    pub supersedes: Option<&'a Digest32>,
+    /// signer: the statement of the earlier row it supersedes (`refs.target`
+    /// is its row id). Refused where that row is of another family.
+    pub supersedes: Option<&'a [u8]>,
     /// `asserted_at`, POSIX ms: the manifest's signed instant, which the blob
     /// does not state.
     pub asserted_at_ms: u64,
@@ -2725,7 +2791,8 @@ pub struct FileManifest<'a> {
 ///
 /// # Errors
 /// `edition2_payload_invalid` for a `manifest_size` of 0 or an unregistered
-/// dimension; what persist's own check refuses.
+/// dimension; `InvalidArgument` for a `supersedes` that is no row statement of
+/// this row's family; what persist's own check refuses.
 pub fn file_manifest(pen: &Pen, f: &FileManifest<'_>) -> Result<Draft, Error> {
     if f.manifest_size == 0 {
         return Err(Error::InvalidArgument(
@@ -2733,6 +2800,11 @@ pub fn file_manifest(pen: &Pen, f: &FileManifest<'_>) -> Result<Draft, Error> {
         ));
     }
     let dim = format!("provenance:file_manifest:{}:v1", f.target);
+    let family = stage_family(&dim)?;
+    let earlier = f
+        .supersedes
+        .map(|st| TargetRow::read_of(st, &family))
+        .transpose()?;
     let digest = ciris_verify_core::edition2::hash_digest_value(f.manifest_hash);
     let tree = sorted_map(vec![
         (t("project"), t(f.project)),
@@ -2752,7 +2824,7 @@ pub fn file_manifest(pen: &Pen, f: &FileManifest<'_>) -> Result<Draft, Error> {
             t("refs"),
             Refs {
                 head: Some(f.head),
-                target: f.supersedes,
+                target: earlier.as_ref().map(|e| &e.id),
                 stands_on: &stands_on,
                 cites: f.cites,
                 ..Refs::default()
@@ -2760,12 +2832,12 @@ pub fn file_manifest(pen: &Pen, f: &FileManifest<'_>) -> Result<Draft, Error> {
             .value(),
         ),
     ];
-    let row_type = if f.supersedes.is_some() {
+    let row_type = if earlier.is_some() {
         attestation_type::SUPERSEDES
     } else {
         attestation_type::SCORES
     };
-    finish(pen, &pen.iss, row_type, &stage_family(&dim)?, m)
+    finish(pen, &pen.iss, row_type, &family, m)
 }
 
 /// v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1, CC#279) — what an
@@ -4495,7 +4567,7 @@ pub fn claim_withdraw(
     head: Option<&Digest32>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
-    withdraw_of(pen, target_statement, head, asserted_at_ms, true)
+    withdraw_of(pen, target_statement, head, asserted_at_ms, true, &[])
 }
 
 /// **WITHDRAW A COUNTED ROW** (v62.10.0; CC 2.7.5): [`claim_withdraw`] with
@@ -4520,8 +4592,16 @@ pub fn counted_withdraw(
     target_statement: &[u8],
     head: Option<&Digest32>,
     asserted_at_ms: u64,
+    voice_entries: &VoiceEntries<'_>,
 ) -> Result<Draft, Error> {
-    withdraw_of(pen, target_statement, head, asserted_at_ms, false)
+    withdraw_of(
+        pen,
+        target_statement,
+        head,
+        asserted_at_ms,
+        false,
+        voice_entries.ids(),
+    )
 }
 
 fn withdraw_of(
@@ -4530,6 +4610,7 @@ fn withdraw_of(
     head: Option<&Digest32>,
     asserted_at_ms: u64,
     authored: bool,
+    cites: &[Digest32],
 ) -> Result<Draft, Error> {
     let target = TargetRow::read(target_statement)?;
     // A counted withdrawal states the counted head it stands on; unstated, it
@@ -4562,6 +4643,7 @@ fn withdraw_of(
         Refs {
             head,
             target: Some(&target.id),
+            cites,
             ..Refs::default()
         }
         .value(),
@@ -5359,6 +5441,9 @@ pub struct SessionClaimFacts<'a> {
 /// for at most [`SESSION_LEASE_MAX_MS`]; the family refuses a claim that
 /// states neither. It names no head: the occurrence's own report.
 ///
+/// The claim is signed with the key's own reference (`pen.kid`), whatever
+/// identity `pen.iss` names.
+///
 /// WAY BACK. A renewal is a `supersedes` ([`SessionClaimFacts::replaces`]);
 /// an end is [`claim_withdraw`], by the author or the subject (the same key).
 /// Which occurrence handles a session is the earliest place, ties on the
@@ -5374,6 +5459,14 @@ pub struct SessionClaimFacts<'a> {
 /// when persist's payload check refuses it.
 pub fn session_claim(pen: &Pen, c: &SessionClaimFacts<'_>) -> Result<Draft, Error> {
     use crate::federation::session_claim::SESSION_CLAIM_DIMENSION as DIM;
+    // A claim is the occurrence's own report (CC 3.4.3): it is signed with the
+    // key's own reference, whatever identity the pen signs as, so a seated
+    // device's claim names the device and not its person.
+    let own = Pen {
+        kid: pen.kid,
+        iss: ciris_verify_core::edition2::identity_ref(&pen.kid),
+    };
+    let pen = &own;
     let bad = |m: &str| Error::InvalidArgument(format!("session_claim: {m}"));
     if c.session_id.is_empty() {
         return Err(bad("a claim names its session"));
@@ -5572,6 +5665,9 @@ pub struct DutyConferral<'a> {
     pub head: &'a Digest32,
     /// `asserted_at`, POSIX ms.
     pub asserted_at_ms: u64,
+    /// The voices' key list entries the row names under `refs.also.cites`
+    /// ([`VoiceEntries`]): required, no default.
+    pub voice_entries: VoiceEntries<'a>,
 }
 
 /// **A DUTY SEAT CONFERRAL** (v62.10.0; CC 2.7.5, CC 4.5.4 line (iv), CC
@@ -5641,6 +5737,7 @@ pub fn duty_conferral(pen: &Pen, d: &DutyConferral<'_>) -> Result<Draft, Error> 
         t("refs"),
         Refs {
             head: Some(d.head),
+            cites: d.voice_entries.ids(),
             ..Refs::default()
         }
         .value(),

@@ -26,7 +26,8 @@ use std::sync::Arc;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
-    age_self_declared, further_voice, owner_binding, BindingScope, Pen,
+    age_self_declared, further_voice, key_record, occurrence, owner_binding, BindingScope,
+    KeyRecord, Occurrence, OccurrenceKind, Pen,
 };
 use ciris_persist::federation::admission::DimensionAdmissionPolicy;
 use ciris_persist::federation::age::AgeBandFine;
@@ -95,9 +96,16 @@ struct Person {
     engine: Engine,
     pen: Pen,
     record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
 }
 
 async fn person(dsn: &str, ty: &str) -> Person {
+    person_at(dsn, ty, 0).await
+}
+
+/// A person whose key record is asserted at `at_ms`: a node or agent record
+/// ends a bounded time after its `asserted_at`.
+async fn person_at(dsn: &str, ty: &str, at_ms: u64) -> Person {
     let seed = fresh();
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "age-band").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
@@ -111,12 +119,13 @@ async fn person(dsn: &str, ty: &str) -> Person {
         .expect("engine");
     let (kid, iss) = signer_identity(&signer).await.expect("identity");
     let key = composite_public_key(&signer).await.expect("key");
-    let rec: Draft = key_record_draft(&key, &[ty], 0, None, None).expect("record draft");
+    let rec: Draft = key_record_draft(&key, &[ty], at_ms, None, None).expect("record draft");
     let record = engine.sign_draft(&rec).await.expect("sign record");
     Person {
         engine,
         pen: Pen { kid, iss },
         record,
+        key,
     }
 }
 
@@ -150,7 +159,13 @@ fn now_ms() -> u64 {
 }
 
 async fn world(store: &Store) -> (Person, Person, Person) {
-    let k = person(&store.dsn, "agent").await;
+    world_at(store, now_ms() - 3_600_000, now_ms() - 60_000).await
+}
+
+/// The scene with the node's record asserted at `record_at` and the binding
+/// made at `bound_at`.
+async fn world_at(store: &Store, record_at: u64, bound_at: u64) -> (Person, Person, Person) {
+    let k = person_at(&store.dsn, "agent", record_at).await;
     let owner = person("sqlite::memory:", "user").await;
     let other = person("sqlite::memory:", "user").await;
     for p in [&k, &owner, &other] {
@@ -159,7 +174,7 @@ async fn world(store: &Store) -> (Person, Person, Person) {
             .await
             .expect("record held");
     }
-    bind(&k.engine, &owner, &k, now_ms() - 60_000).await;
+    bind(&k.engine, &owner, &k, bound_at).await;
     (k, owner, other)
 }
 
@@ -289,5 +304,261 @@ async fn age_self_declared_postgres() {
         return;
     };
     body(&s).await;
+    drop_store(s).await;
+}
+
+/// The owner's second device, seated by the owner's own occurrence row.
+async fn second_device(k: &Person, owner: &Person) -> Person {
+    // The owner's second device, seated by the owner's own occurrence row.
+    let dev = person("sqlite::memory:", "user").await;
+    let rec = key_record(&KeyRecord {
+        key: &dev.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&owner.pen.iss),
+    })
+    .expect("device record draft");
+    let rec = dev.engine.sign_draft(&rec).await.expect("device signs");
+    let held = |st: Vec<u8>| async move {
+        k.engine
+            .put_edition2_statement(&st, None)
+            .await
+            .expect("held");
+    };
+    held(rec.clone()).await;
+    let rec_row = ciris_persist::federation::edition2::names::RowId::of_statement(&rec).unwrap();
+    let head =
+        ciris_persist::federation::edition2::names::RowId::of_statement(&owner.record).unwrap();
+    let occ = occurrence(
+        &owner.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &owner.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[rec_row.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft");
+    let by_owner = owner.engine.sign_draft(&occ).await.expect("owner signs");
+    let by_dev = dev
+        .engine
+        .sign_draft(&further_voice(&by_owner, &dev.pen).expect("voice"))
+        .await
+        .expect("device signs");
+    held(by_owner).await;
+    held(by_dev).await;
+    dev
+}
+
+/// A person's second device declares the band as the person (the pen's `iss`
+/// is the person, its `kid` the device's own key): the band is read. A key
+/// that only claims the person is not read.
+async fn device_body(store: &Store) {
+    let (k, owner, _other) = world(store).await;
+    let me = owner.pen.iss.clone();
+    let now = now_ms();
+    let dev = second_device(&k, &owner).await;
+    let held = |st: Vec<u8>| {
+        let k = &k;
+        async move {
+            k.engine
+                .put_edition2_statement(&st, None)
+                .await
+                .expect("held");
+        }
+    };
+    let as_person = |key: &Person| Pen {
+        kid: key.pen.kid,
+        iss: me.clone(),
+    };
+    // The owner's first band, then the second device's newer minor band.
+    declare(&k, &owner, "16_17", now - 5_000, None).await;
+    let d = age_self_declared(&as_person(&dev), "under_13", now - 3_000, None).expect("draft");
+    held(dev.engine.sign_draft(&d).await.expect("sign")).await;
+    assert_eq!(
+        k.engine.age_band_fine(&me, &me).await.unwrap(),
+        AgeBandFine::Under13,
+        "a band the second device declares as the person is read"
+    );
+    // A key that only claims the person declares nothing.
+    let stranger = person("sqlite::memory:", "user").await;
+    held(stranger.record.clone()).await;
+    let d = age_self_declared(&as_person(&stranger), "adult", now - 1_000, None).expect("draft");
+    held(stranger.engine.sign_draft(&d).await.expect("sign")).await;
+    assert_eq!(
+        k.engine.age_band_fine(&me, &me).await.unwrap(),
+        AgeBandFine::Under13,
+        "a band a key declares by claiming the person is not read"
+    );
+}
+
+/// Two devices of one person state different bands: the answer follows the
+/// rule for two bands from one key (the newest `asserted_at` wins), whichever
+/// device's row arrives first.
+async fn two_bands_body(store: &Store, device_newer: bool, device_first: bool) {
+    let (k, owner, _other) = world(store).await;
+    let me = owner.pen.iss.clone();
+    let now = now_ms();
+    let dev = second_device(&k, &owner).await;
+    let as_dev = Pen {
+        kid: dev.pen.kid,
+        iss: me.clone(),
+    };
+    let (owner_at, dev_at) = if device_newer {
+        (now - 5_000, now - 3_000)
+    } else {
+        (now - 3_000, now - 5_000)
+    };
+    let d = age_self_declared(&as_dev, "under_13", dev_at, None).expect("draft");
+    let dev_row = dev.engine.sign_draft(&d).await.expect("sign");
+    let put_dev = || async {
+        k.engine
+            .put_edition2_statement(&dev_row, None)
+            .await
+            .expect("held");
+    };
+    if device_first {
+        put_dev().await;
+    }
+    declare(&k, &owner, "16_17", owner_at, None).await;
+    if !device_first {
+        put_dev().await;
+    }
+    let want = if device_newer {
+        AgeBandFine::Under13
+    } else {
+        AgeBandFine::OlderTeen16_17
+    };
+    assert_eq!(
+        k.engine.age_band_fine(&me, &me).await.unwrap(),
+        want,
+        "the newest band of the person's devices is read (device newer: {device_newer}, device first: {device_first})"
+    );
+}
+
+#[tokio::test]
+async fn age_two_device_bands_sqlite() {
+    for (newer, first) in [(true, true), (true, false), (false, true), (false, false)] {
+        two_bands_body(&sqlite(), newer, first).await;
+    }
+}
+
+#[tokio::test]
+async fn age_two_device_bands_postgres() {
+    for (newer, first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let Some(s) = postgres("age_two_device_bands").await else {
+            return;
+        };
+        two_bands_body(&s, newer, first).await;
+        drop_store(s).await;
+    }
+}
+
+#[tokio::test]
+async fn age_second_device_sqlite() {
+    device_body(&sqlite()).await;
+}
+
+#[tokio::test]
+async fn age_second_device_postgres() {
+    let Some(s) = postgres("age_second_device").await else {
+        return;
+    };
+    device_body(&s).await;
+    drop_store(s).await;
+}
+
+const DAY_MS: u64 = 86_400_000;
+
+/// A node record that had already lapsed when the binding was made leaves the
+/// node's voice unheld: the owner read waits, and the wait names the row and
+/// the reason.
+async fn lapsed_record_body(store: &Store) {
+    let (k, owner, _other) = world_at(store, now_ms() - 800 * DAY_MS, now_ms() - 60_000).await;
+    let me = owner.pen.iss.clone();
+    let e = k
+        .engine
+        .age_band_fine(&me, &me)
+        .await
+        .expect_err("the owner read waits");
+    let text = e.to_string();
+    assert!(text.contains("waiting on"), "{text}");
+    assert!(
+        text.contains("held but not proven"),
+        "the wait names the reason: {text}"
+    );
+}
+
+#[tokio::test]
+async fn age_lapsed_record_waits_and_names_the_reason_sqlite() {
+    lapsed_record_body(&sqlite()).await;
+}
+
+#[tokio::test]
+async fn age_lapsed_record_waits_and_names_the_reason_postgres() {
+    let Some(s) = postgres("age_lapsed_record").await else {
+        return;
+    };
+    lapsed_record_body(&s).await;
+    drop_store(s).await;
+}
+
+/// The owner reading of the node `k`, printed as its owner and live bindings.
+async fn owner_printed(k: &Person) -> String {
+    let dir = k.engine.federation_directory();
+    match ciris_persist::ask::accord_root::owner_of(dir.as_ref(), &k.pen.iss).await {
+        Ok(r) => format!("owner {:?}, live {}", r.owner, r.live.len()),
+        Err(e) => format!("waits: {e}"),
+    }
+}
+
+/// Printed: the node's record was valid when it bound, and lapsed a year or
+/// so later without a renewal (record 400 days old, bound 399 days ago),
+/// beside the same scene with a record that has not lapsed (30 days old).
+/// The owner reading is printed, not asserted.
+async fn lapsed_after_binding_body(store: &Store) {
+    let (k, owner, _other) =
+        world_at(store, now_ms() - 400 * DAY_MS, now_ms() - 399 * DAY_MS).await;
+    println!(
+        "record lapsed after the binding: {}; owner is {:?}",
+        owner_printed(&k).await,
+        owner.pen.iss
+    );
+    let (k, owner, _other) = world_at(store, now_ms() - 30 * DAY_MS, now_ms() - 29 * DAY_MS).await;
+    println!(
+        "record not lapsed: {}; owner is {:?}",
+        owner_printed(&k).await,
+        owner.pen.iss
+    );
+}
+
+#[tokio::test]
+async fn age_record_lapsed_after_binding_is_printed_sqlite() {
+    lapsed_after_binding_body(&sqlite()).await;
+}
+
+#[tokio::test]
+async fn age_record_lapsed_after_binding_is_printed_postgres() {
+    let Some(s) = postgres("age_lapsed_after").await else {
+        return;
+    };
+    lapsed_after_binding_body(&s).await;
     drop_store(s).await;
 }

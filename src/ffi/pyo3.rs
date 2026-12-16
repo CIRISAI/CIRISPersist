@@ -2016,6 +2016,12 @@ impl PyEngine {
                         }
                     })
                 })
+                .map_err(|e| {
+                    tracing::warn!(
+                        error = %e,
+                        "the node's key id could not be read from its signer; the backend is not told which node it is"
+                    );
+                })
                 .ok();
             // v50.0.0 (CIRISPersist#916 review, N1) — tell the backend who
             // this node is, exactly as the `Engine` constructors do
@@ -4223,7 +4229,7 @@ impl PyEngine {
         })
     }
 
-    /// v62.0.0 (CE-fix3) — the trust-root bootstrap dial set (the genesis in force's seats' signed dial hints) as a compact JSON list edge consumes directly:
+    /// v62.0.0 (CE-fix3) — the trust-root bootstrap dial set (the signed dial hints of the seats of the bundle this node accepted; the seats of a bundle held and not accepted are not given) as a compact JSON list edge consumes directly:
     ///
     /// ```json
     /// [{"identity_ref": "urn:ietf:params:oauth:ckt:sha-256:…", "kind": "tcp",
@@ -4242,31 +4248,34 @@ impl PyEngine {
         self.ensure_usable()?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
-            let g = py
+            let seats = py
                 .detach(move || match &self.backend {
                     #[cfg(feature = "postgres")]
                     BackendDispatch::Postgres(pg) => {
                         let backend = pg.clone();
                         runtime.block_on(async move {
-                            crate::federation::edition2::genesis::genesis_in_force(backend.as_ref())
-                                .await
+                            crate::federation::edition2::genesis::canonical_bootstrap_hints_of(
+                                backend.as_ref(),
+                            )
+                            .await
                         })
                     }
                     #[cfg(feature = "sqlite")]
                     BackendDispatch::Sqlite(sq) => {
                         let backend = sq.clone();
                         runtime.block_on(async move {
-                            crate::federation::edition2::genesis::genesis_in_force(backend.as_ref())
-                                .await
+                            crate::federation::edition2::genesis::canonical_bootstrap_hints_of(
+                                backend.as_ref(),
+                            )
+                            .await
                         })
                     }
                 })
                 .map_err(federation_err_to_py)?;
-            let hints: Vec<serde_json::Value> =
-                crate::federation::edition2::genesis::bootstrap_hints(&g)
-                    .iter()
-                    .map(|(iref, h)| crate::federation::edition2::genesis::dial_hint_json(iref, h))
-                    .collect();
+            let hints: Vec<serde_json::Value> = seats
+                .iter()
+                .map(|(iref, h)| crate::federation::edition2::genesis::dial_hint_json(iref, h))
+                .collect();
             serde_json::to_string(&hints).map_err(|e| {
                 PyRuntimeError::new_err(format!("canonical bootstrap hints JSON encode: {e}"))
             })
@@ -4468,23 +4477,34 @@ impl PyEngine {
     }
 
     /// v62.0.0 (v62 P8-fix5) — **a held row's voice, drafted** for a hardware
-    /// or remote second signer (`signer_iss`, its identity-ref): JSON
+    /// or remote second signer (`signer_kid`: its key's identity-ref;
+    /// `signer_iss`: the identity it signs as): JSON
     /// `{protected, payload, sig_structure}` (hex). Sign `sig_structure` with
     /// the signer's composite key, assemble the `COSE_Sign1`, and submit it
     /// with `submit_voice`.
-    fn voice_draft(&self, py: Python<'_>, row_id: &str, signer_iss: &str) -> PyResult<String> {
+    fn voice_draft(
+        &self,
+        py: Python<'_>,
+        row_id: &str,
+        signer_kid: &str,
+        signer_iss: &str,
+    ) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
             let backend = self.engine_backend();
             let signer = self.signer.clone();
             let local_signer = self.local_signer.clone();
-            let (id, iss) = (row_id.to_owned(), signer_iss.to_owned());
+            let (id, kid, iss) = (
+                row_id.to_owned(),
+                signer_kid.to_owned(),
+                signer_iss.to_owned(),
+            );
             let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
                 runtime.block_on(async move {
                     engine
-                        .voice_draft(&id, &iss)
+                        .voice_draft(&id, &kid, &iss)
                         .await
                         .map(|d| d.to_json().to_string())
                         .map_err(federation_err_to_py)

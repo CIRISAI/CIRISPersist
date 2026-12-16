@@ -1052,6 +1052,45 @@ fn single_withdraws_is_a_withdraw_with_a_target() {
     assert_eq!(r.scope(), Some(&s("slash")));
 }
 
+/// A `withdraws` counts for a target of the family it states; under another
+/// it is a row of no seat act, authored or counted.
+#[test]
+fn a_withdraws_of_another_family_than_its_targets_is_no_seat_act() {
+    for author in [Some(key(5)), None] {
+        for (target, kind) in [
+            ("self:delegates_to", SeatKind::Other),
+            (
+                "membership:{stage}",
+                if author.is_some() {
+                    SeatKind::Withdraw
+                } else {
+                    SeatKind::Unseat
+                },
+            ),
+        ] {
+            let ctx = SeatCtx {
+                target_family: Some(family_id(target)),
+                ..Default::default()
+            };
+            let r = derived(
+                row(
+                    "withdraws",
+                    "membership:{stage}",
+                    &key(5),
+                    author.as_deref(),
+                    m(vec![]),
+                    &[("target", 4)],
+                    &[5],
+                ),
+                &ctx,
+            );
+            assert_eq!(r.seat_kind(), kind, "{author:?} {target}");
+            let named = (kind != SeatKind::Other).then(|| rid(4));
+            assert_eq!(r.target(), named.as_ref(), "{author:?} {target}");
+        }
+    }
+}
+
 #[test]
 fn counted_withdraws_unseats_with_the_targets_cells() {
     let ctx = SeatCtx {

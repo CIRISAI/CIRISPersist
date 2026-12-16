@@ -37,7 +37,7 @@ use super::produce::Pen;
 use super::rows::{self, load_row, past_of, rows_about_in_family, Loaded, Scan};
 use crate::federation::consent_by_humans::ConsentPrincipalPath;
 use crate::federation::edition2::emit::{
-    draft_row, family_of_dimension, produce_error, sorted_map, Draft,
+    draft_row, family_of_dimension, is_of_target_family, produce_error, sorted_map, Draft,
 };
 use crate::federation::edition2::names::RowId;
 use crate::federation::types::attestation_type;
@@ -268,7 +268,9 @@ pub fn capacity_score(pen: &Pen, s: &CapacityScore<'_>) -> Result<Draft, Error> 
             s.dimension
         )));
     }
-    if s.subject == pen.iss {
+    // The signer is the key that signs and the identity it signs as: a seated
+    // device may not score its own key or its person.
+    if s.subject == pen.iss || s.subject == ciris_verify_core::edition2::identity_ref(&pen.kid) {
         return Err(invalid(
             "a capacity score is about another key: the signer may not score itself (CC 3.4.5)",
         ));
@@ -500,7 +502,8 @@ pub fn capacity_score(pen: &Pen, s: &CapacityScore<'_>) -> Result<Draft, Error> 
 
 /// A held row that names another under `refs.target`: a retraction
 /// (`withdraws`, `recants`) or a replacement (`supersedes`). A fact; whether
-/// it ends the row is the crate's.
+/// it ends the row is the crate's. A retraction that states another family
+/// than the row's is none of it and is not listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedBy {
     /// Its row id.
@@ -546,7 +549,7 @@ pub struct CapacityRow {
     pub asserted_at_ms: i64,
     /// `expires_at`, POSIX ms.
     pub expires_at_ms: Option<u64>,
-    /// Every held row naming this one under `refs.target`.
+    /// The held rows naming this one under `refs.target` ([`NamedBy`]).
     pub named_by: Vec<NamedBy>,
 }
 
@@ -631,13 +634,16 @@ fn consent_basis_of(p: &Value) -> Vec<ConsentBasisEntry> {
     out
 }
 
-async fn named_by<D>(dir: &D, id: &RowId) -> Result<Vec<NamedBy>, rows::Error>
+async fn named_by<D>(dir: &D, target: &PRow) -> Result<Vec<NamedBy>, rows::Error>
 where
     D: FederationDirectory + ?Sized,
 {
     let mut out = Vec::new();
-    for n in rows::rows_naming_role(dir, id, "target").await? {
+    for n in rows::rows_naming_role(dir, &target.id, "target").await? {
         if let Loaded::Row(r) = load_row(dir, &n).await? {
+            if !is_of_target_family(&r.row_type, &r.family, &target.family) {
+                continue;
+            }
             out.push(NamedBy {
                 row_id: r.id,
                 row_type: r.row_type.clone(),
@@ -700,7 +706,7 @@ where
         },
         asserted_at_ms: r.asserted_at_ms,
         expires_at_ms: p.get_text("expires_at").and_then(Value::as_u64),
-        named_by: named_by(dir, &r.id).await?,
+        named_by: named_by(dir, &r).await?,
     }))
 }
 
@@ -1062,7 +1068,15 @@ where
         }
         if let Loaded::Row(p) = load_row(dir, id).await? {
             if rank(&p) > 0 && p.signer == attester && p.asserted_at_ms >= since_ms {
-                ids.push(*id);
+                // One that states another family than its held target's
+                // retracts nothing.
+                let family = match target_of(&p) {
+                    Some(t) => super::withdrawals::held_family(dir, &t).await?,
+                    None => None,
+                };
+                if family.is_none_or(|f| is_of_target_family(&p.row_type, &p.family, &f)) {
+                    ids.push(*id);
+                }
             }
         }
     }
