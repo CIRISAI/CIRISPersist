@@ -291,10 +291,18 @@ pub(super) fn decide(
     // A row left out that a row read, or a stand-in, names is read as a
     // stand-in: it keeps its names, so the order among held rows holds.
     let by_id: BTreeMap<RowId, &Item> = items.iter().map(|i| (i.id, i)).collect();
-    let mut stack: Vec<RowId> = out
+    // Only a row the reading stands behind starts the walk: a row read that
+    // a key of S or a live key signed, or that was asked for.
+    let mut stack: Vec<RowId> = items
         .iter()
-        .filter(|(_, d)| matches!(d, Decision::Read | Decision::StandIn))
-        .map(|(i, _)| *i)
+        .filter(|i| out.get(&i.id) == Some(&Decision::Read))
+        .filter(|i| {
+            live_row(i, live, ask)
+                || i.signers.iter().any(|k| s.contains(k))
+                || ask.rows.contains(&i.id)
+                || ask.founding == Some(i.id)
+        })
+        .map(|i| i.id)
         .collect();
     let mut seen: BTreeSet<RowId> = stack.iter().copied().collect();
     let mut missing_links: BTreeSet<RowId> = BTreeSet::new();

@@ -413,7 +413,7 @@ mod tests {
     fn id(n: u8) -> RowId {
         RowId([n; 32])
     }
-    fn row(n: u8, voices: &[u8], seats: &[u8]) -> Held {
+    fn held_row(n: u8, voices: &[u8], seats: &[u8]) -> Held {
         Held {
             id: id(n),
             names: Vec::new(),
@@ -452,10 +452,10 @@ mod tests {
 
     #[test]
     fn it_starts_a_row_asked_by_id_from_its_voices_seats_and_held_past() {
-        let mut top = row(1, &[10], &[11]);
+        let mut top = held_row(1, &[10], &[11]);
         top.names = vec![id(2), id(9)];
-        let past = row(2, &[12], &[13]);
-        let other = row(3, &[14], &[15]);
+        let past = held_row(2, &[12], &[13]);
+        let other = held_row(3, &[14], &[15]);
         let st = Start {
             rows: [id(1)].into(),
             ..Start::default()
@@ -466,71 +466,75 @@ mod tests {
 
     #[test]
     fn a_row_not_asked_for_gives_nothing_to_a_key_outside_s() {
-        let s = grow(&[row(1, &[10], &[11])], &Start::default());
+        let s = grow(&[held_row(1, &[10], &[11])], &Start::default());
         assert!(!has(&s, 10) && !has(&s, 11));
     }
 
     #[test]
     fn a_key_named_in_a_seat_place_of_a_row_of_s_enters() {
-        let s = grow(&[row(1, &[1], &[2])], &from(&[1]));
+        let s = grow(&[held_row(1, &[1], &[2])], &from(&[1]));
         assert!(has(&s, 2));
     }
 
     #[test]
     fn a_key_named_in_a_seat_place_of_a_row_signed_outside_s_stays_out() {
-        let s = grow(&[row(1, &[9], &[2])], &from(&[1]));
+        let s = grow(&[held_row(1, &[9], &[2])], &from(&[1]));
         assert!(!has(&s, 2) && !has(&s, 9));
     }
 
     #[test]
     fn it_grows_through_a_chain_to_a_fixpoint_whatever_the_order() {
-        let rows = [row(3, &[3], &[4]), row(2, &[2], &[3]), row(1, &[1], &[2])];
+        let rows = [
+            held_row(3, &[3], &[4]),
+            held_row(2, &[2], &[3]),
+            held_row(1, &[1], &[2]),
+        ];
         let s = grow(&rows, &from(&[1]));
         assert!((1..=4).all(|n| has(&s, n)));
     }
 
     #[test]
     fn a_cosigner_named_in_the_seat_place_enters() {
-        let s = grow(&[row(1, &[1, 2], &[2])], &from(&[1]));
+        let s = grow(&[held_row(1, &[1, 2], &[2])], &from(&[1]));
         assert!(has(&s, 2));
     }
 
     #[test]
     fn a_cosigner_the_row_does_not_name_stays_out() {
-        let s = grow(&[row(1, &[1, 2], &[3])], &from(&[1]));
+        let s = grow(&[held_row(1, &[1, 2], &[3])], &from(&[1]));
         assert!(has(&s, 3) && !has(&s, 2));
     }
 
     #[test]
     fn a_voice_added_to_a_row_of_a_stranger_does_not_enter_the_stranger() {
-        let s = grow(&[row(1, &[8, 1], &[])], &from(&[1]));
+        let s = grow(&[held_row(1, &[8, 1], &[])], &from(&[1]));
         assert!(!has(&s, 8));
     }
 
     #[test]
     fn the_keys_of_a_person_of_s_enter() {
-        let mut r = row(1, &[2], &[]);
+        let mut r = held_row(1, &[2], &[]);
         r.keys_of = Some((k(1), k(2)));
         assert!(has(&grow(&[r], &from(&[1])), 2));
     }
 
     #[test]
     fn the_person_of_a_key_of_s_does_not_enter_by_its_key_record() {
-        let mut r = row(1, &[2], &[]);
+        let mut r = held_row(1, &[2], &[]);
         r.keys_of = Some((k(1), k(2)));
         assert!(!has(&grow(&[r], &from(&[2])), 1));
     }
 
     #[test]
     fn the_keys_of_a_person_outside_s_stay_out() {
-        let mut r = row(1, &[2], &[]);
+        let mut r = held_row(1, &[2], &[]);
         r.keys_of = Some((k(7), k(2)));
         assert!(!has(&grow(&[r], &from(&[1])), 2));
     }
 
     #[test]
     fn a_rotation_is_followed_both_ways() {
-        let mut r = row(1, &[1], &[]);
+        let mut r = held_row(1, &[1], &[]);
         r.rotation = Some((k(1), k(2)));
         assert!(has(&grow(&[r.clone()], &from(&[1])), 2));
         assert!(has(&grow(&[r], &from(&[2])), 1));
@@ -538,7 +542,7 @@ mod tests {
 
     #[test]
     fn a_rotation_without_the_old_keys_voice_stays_out_either_way() {
-        let mut r = row(1, &[2], &[]);
+        let mut r = held_row(1, &[2], &[]);
         r.rotation = Some((k(1), k(2)));
         assert!(!has(&grow(&[r.clone()], &from(&[1])), 2));
         assert!(!has(&grow(&[r], &from(&[2])), 1));
@@ -546,37 +550,37 @@ mod tests {
 
     #[test]
     fn an_occurrence_brings_in_its_device_only_where_the_device_signed_it() {
-        let mut r = row(1, &[1, 2], &[]);
+        let mut r = held_row(1, &[1, 2], &[]);
         r.device = Some(k(2));
         assert!(has(&grow(&[r], &from(&[1])), 2));
-        let mut r = row(1, &[1], &[]);
+        let mut r = held_row(1, &[1], &[]);
         r.device = None;
         assert!(!has(&grow(&[r], &from(&[1])), 2));
     }
 
     #[test]
     fn a_device_signed_occurrence_of_an_outsider_stays_out() {
-        let mut r = row(1, &[8, 2], &[]);
+        let mut r = held_row(1, &[8, 2], &[]);
         r.device = Some(k(2));
         assert!(!has(&grow(&[r], &from(&[1])), 2));
     }
 
     #[test]
     fn a_cosigner_of_an_outsiders_row_stays_out_though_named() {
-        let s = grow(&[row(1, &[8, 2], &[2])], &from(&[1]));
+        let s = grow(&[held_row(1, &[8, 2], &[2])], &from(&[1]));
         assert!(!has(&s, 2) && !has(&s, 8));
     }
 
     #[test]
     fn a_row_of_an_outsider_that_names_no_seat_adds_nothing() {
-        let s = grow(&[row(1, &[9], &[])], &from(&[1]));
+        let s = grow(&[held_row(1, &[9], &[])], &from(&[1]));
         assert_eq!(s.len(), 1);
     }
 
     #[test]
     fn s_holds_the_accord_holders_the_earlier_key_and_the_recovery_key() {
-        let roster = row(1, &[1], &[2, 3]);
-        let mut rot = row(2, &[4], &[]);
+        let roster = held_row(1, &[1], &[2, 3]);
+        let mut rot = held_row(2, &[4], &[]);
         rot.rotation = Some((k(4), k(1)));
         let st = Start {
             bundle: [k(5)].into(),
@@ -588,7 +592,7 @@ mod tests {
 
     #[test]
     fn a_rotation_between_two_keys_outside_s_stays_out() {
-        let mut r = row(1, &[], &[]);
+        let mut r = held_row(1, &[], &[]);
         r.rotation = Some((k(7), k(8)));
         let s = grow(&[r], &from(&[1]));
         assert!(!has(&s, 7) && !has(&s, 8));
@@ -596,43 +600,43 @@ mod tests {
 
     #[test]
     fn the_owner_of_a_node_of_s_enters_through_a_binding_the_node_signed() {
-        let mut r = row(1, &[1, 5], &[]);
+        let mut r = held_row(1, &[1, 5], &[]);
         r.binding = Some((k(1), k(5)));
         assert!(has(&grow(&[r], &from(&[1])), 5));
     }
 
     #[test]
     fn a_binding_the_node_did_not_sign_gives_no_owner() {
-        let mut r = row(1, &[5], &[]);
+        let mut r = held_row(1, &[5], &[]);
         r.binding = Some((k(1), k(5)));
         assert!(!has(&grow(&[r], &from(&[1])), 5));
     }
 
     #[test]
     fn the_owner_of_a_node_outside_s_stays_out() {
-        let mut r = row(1, &[7, 5], &[]);
+        let mut r = held_row(1, &[7, 5], &[]);
         r.binding = Some((k(7), k(5)));
         assert!(!has(&grow(&[r], &from(&[1])), 5));
     }
 
     #[test]
     fn the_identity_of_an_occurrence_about_an_asked_key_enters_with_its_voice() {
-        let mut r = row(1, &[6], &[]);
+        let mut r = held_row(1, &[6], &[]);
         r.about = Some((k(1), k(6)));
         assert!(has(&grow(&[r], &from(&[1])), 6));
     }
 
     #[test]
     fn the_identity_of_an_occurrence_without_its_voice_stays_out() {
-        let mut r = row(1, &[9], &[]);
+        let mut r = held_row(1, &[9], &[]);
         r.about = Some((k(1), k(6)));
         assert!(!has(&grow(&[r], &from(&[1])), 6));
     }
 
     #[test]
     fn the_identity_of_an_occurrence_about_a_key_that_is_in_s_but_not_asked_stays_out() {
-        let a = row(1, &[1], &[2]);
-        let mut o = row(2, &[6], &[]);
+        let a = held_row(1, &[1], &[2]);
+        let mut o = held_row(2, &[6], &[]);
         o.about = Some((k(2), k(6)));
         let s = grow(&[a, o], &from(&[1]));
         assert!(has(&s, 2) && !has(&s, 6));
@@ -645,7 +649,7 @@ mod tests {
     fn ks(held: &[Held], start: &Start) -> BTreeSet<Key> {
         grow(held, start)
     }
-    fn asked(n: u8) -> Start {
+    fn real_asked(n: u8) -> Start {
         Start {
             asked: [key(n)].into(),
             ..Start::default()
@@ -665,9 +669,9 @@ mod tests {
             ),
         ]);
         let r = row(1, "group:roster", 1, None, payload, &[v(1, 1, 1)]);
-        let s = ks(&[Held::of(&r, None)], &asked(1));
+        let s = ks(&[Held::of(&r, None)], &real_asked(1));
         assert!(s.contains(&key(2)) && s.contains(&key(3)));
-        let s = ks(&[Held::of(&r, None)], &asked(9));
+        let s = ks(&[Held::of(&r, None)], &real_asked(9));
         assert!(!s.contains(&key(2)));
     }
 
@@ -683,8 +687,8 @@ mod tests {
             &[v(1, 1, 1), v(2, 2, 1)],
         );
         let alone = row(2, "identity:occurrence", 1, None, p, &[v(3, 1, 1)]);
-        assert!(ks(&[Held::of(&both, None)], &asked(1)).contains(&key(2)));
-        assert!(!ks(&[Held::of(&alone, None)], &asked(1)).contains(&key(2)));
+        assert!(ks(&[Held::of(&both, None)], &real_asked(1)).contains(&key(2)));
+        assert!(!ks(&[Held::of(&alone, None)], &real_asked(1)).contains(&key(2)));
     }
 
     #[test]
@@ -703,7 +707,7 @@ mod tests {
             p,
             &[v(1, 2, 1)],
         );
-        let s = ks(&[Held::of(&r, None)], &asked(4));
+        let s = ks(&[Held::of(&r, None)], &real_asked(4));
         assert!(s.contains(&key(1)));
         let stranger = row(
             2,
@@ -716,7 +720,7 @@ mod tests {
             ]),
             &[v(2, 9, 9)],
         );
-        assert!(!ks(&[Held::of(&stranger, None)], &asked(4)).contains(&key(1)));
+        assert!(!ks(&[Held::of(&stranger, None)], &real_asked(4)).contains(&key(1)));
     }
 
     #[test]
@@ -729,18 +733,18 @@ mod tests {
             map(vec![]),
             &[v(1, 7, 5), v(2, 8, 6)],
         );
-        assert!(ks(&[Held::of(&r, None)], &asked(5)).contains(&key(6)));
-        assert!(!ks(&[Held::of(&r, None)], &asked(6)).contains(&key(5)));
+        assert!(ks(&[Held::of(&r, None)], &real_asked(5)).contains(&key(6)));
+        assert!(!ks(&[Held::of(&r, None)], &real_asked(6)).contains(&key(5)));
     }
 
     #[test]
     fn a_key_record_gives_a_person_its_device_and_a_rotation_needs_the_old_voice() {
         let rec = row(1, "key:record", 2, Some(1), map(vec![]), &[v(1, 2, 1)]);
-        assert!(ks(&[Held::of(&rec, None)], &asked(1)).contains(&key(2)));
+        assert!(ks(&[Held::of(&rec, None)], &real_asked(1)).contains(&key(2)));
         let rot = row(2, "key:record", 3, Some(3), map(vec![]), &[v(2, 3, 3)]);
         let old = key(2);
         let with_old = Held::of(&rot, Some(&old));
-        assert!(!ks(&[with_old], &asked(3)).contains(&old));
+        assert!(!ks(&[with_old], &real_asked(3)).contains(&old));
     }
 
     #[test]
@@ -757,19 +761,19 @@ mod tests {
         );
         assert!(PRow::from_voices(&vs, &[None]).is_err());
         let h = Held::of_statements(&vs).expect("held");
-        assert!(grow(&[h.clone()], &asked(2)).contains(&key(3)));
-        assert!(!grow(&[h], &asked(9)).contains(&key(3)));
+        assert!(grow(&[h.clone()], &real_asked(2)).contains(&key(3)));
+        assert!(!grow(&[h], &real_asked(9)).contains(&key(3)));
     }
 
     #[test]
     fn rows_signed_only_by_strangers_change_nothing_in_s() {
         // Strangers 40.. sign rows that name every kind of seat; S is the
         // same with and without them.
-        let members = [row(1, &[1], &[2]), row(2, &[2], &[3])];
+        let members = [held_row(1, &[1], &[2]), held_row(2, &[2], &[3])];
         let before = grow(&members, &from(&[1]));
         let mut more: Vec<Held> = members.to_vec();
         for n in 3..9 {
-            let mut r = row(n, &[40 + n], &[1, 2, 3, 41 + n]);
+            let mut r = held_row(n, &[40 + n], &[1, 2, 3, 41 + n]);
             r.keys_of = Some((k(40 + n), k(1)));
             r.rotation = Some((k(1), k(60 + n)));
             r.binding = Some((k(1), k(70 + n)));
