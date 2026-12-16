@@ -380,6 +380,22 @@ async fn withdrawal_with_unheld_past_waits(dsn: &str) {
     );
 }
 
+/// A withdrawal of V's grant by a key that names another person (here U) as its
+/// issuer, with a past that is not held, makes nothing wait: only the target's
+/// signer, its keys and its author's own devices can.
+async fn a_strangers_withdrawal_with_unheld_past_makes_nothing_wait(dsn: &str) {
+    let w = world(dsn).await;
+    let dir = w.store.federation_directory();
+    let (t, r, _) = withdrawal_by_d(&w, &w.u.pen.iss, Some([0x5a; 32])).await;
+    let got = withdrawn_over(dir.as_ref(), &t, std::slice::from_ref(&r))
+        .await
+        .expect("read");
+    assert!(
+        matches!(got, Ok(None)),
+        "panicked-detail a stranger's unheld past makes nothing wait: {got:?}"
+    );
+}
+
 /// A row with an ERASURE RECORD stands in by id at ANY depth of the
 /// withdrawal's past: the target T names E (its `refs.head`), E is dropped with
 /// a purge tombstone and a kept stub, and the withdrawal of T by the seated key
@@ -680,6 +696,10 @@ both!(no_voice, voice_no_voice);
 both!(waits_on_unheld_past, voice_waits_on_an_unheld_past);
 both!(withdrawal_seated, withdrawal_by_a_seated_key);
 both!(withdrawal_waits, withdrawal_with_unheld_past_waits);
+both!(
+    strangers_withdrawal_waits_for_nothing,
+    a_strangers_withdrawal_with_unheld_past_makes_nothing_wait
+);
 both!(
     withdrawal_erased_deep,
     withdrawal_with_an_erased_row_two_deep
