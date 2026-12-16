@@ -128,6 +128,16 @@ impl Reading {
 /// content. A past that is not held
 /// is [`Reading::NotHeld`]; a row that did not conclude speaks for no one; a
 /// read failure is an error, never an answer.
+pub(crate) async fn speaks_for<D>(dir: &D, r: &PRow) -> Result<Result<Option<Key>, Id>, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(match kernel_voice(dir, r, &[]).await? {
+        Reading::NotHeld(m) => Err(m),
+        v => Ok(v.party().cloned()),
+    })
+}
+
 async fn kernel_voice<D>(dir: &D, r: &PRow, standing: &[RowId]) -> Result<Reading, rows::Error>
 where
     D: FederationDirectory + ?Sized,

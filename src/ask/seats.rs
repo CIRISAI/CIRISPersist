@@ -1124,17 +1124,39 @@ fn is_founding(r: &PRow) -> bool {
     r.seat.kind == SeatKind::Offer && r.seat.obj == Some(Obj::Row(r.id))
 }
 
-/// A founding row is a candidate for its room's id only where the id
-/// recomputes from the row's own members, time and nonce, and a key it lists
-/// as a member verifiably signed it.
+/// A founding row whose id recomputes from the row's own members, time and
+/// nonce. Who signed it is decided by [`founding_signed_by_a_listed_person`].
 fn is_candidate(r: &PRow) -> bool {
+    r.payload.as_ref().is_some_and(|p| {
+        crate::federation::edition2::group_id::check_group_roster_founding(p).is_ok()
+    })
+}
+
+/// A founding row counts for its room only where a verified signature of it
+/// is a listed member's, or a key the kernel says speaks for one (a device
+/// held rows bind to a listed person). `Err(row)`: a row that answer reads
+/// is not held yet, so the read waits.
+async fn founding_signed_by_a_listed_person<D>(
+    dir: &D,
+    r: &PRow,
+) -> Result<Result<bool, RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let Some(p) = r.payload.as_ref() else {
-        return false;
+        return Ok(Ok(false));
     };
-    crate::federation::edition2::group_id::check_group_roster_founding(p).is_ok()
-        && crate::present::seat::roster_keys(p)
-            .iter()
-            .any(|k| r.voices.iter().any(|v| &v.key == k))
+    let listed = crate::present::seat::roster_keys(p);
+    if r.voices.iter().any(|v| listed.contains(&v.key)) {
+        return Ok(Ok(true));
+    }
+    match crate::ask::withdrawals::speaks_for(dir, r)
+        .await
+        .map_err(AskError::Gather)?
+    {
+        Err(m) => Ok(Err(m)),
+        Ok(party) => Ok(Ok(party.is_some_and(|k| listed.contains(&k)))),
+    }
 }
 
 fn key_record_role(
@@ -2415,10 +2437,20 @@ where
         })?;
         derived.push(c);
     }
-    match seat::group_of(
-        derived.iter().filter(|r| is_founding(r) && is_candidate(r)),
-        &RowId(*gid),
-    ) {
+    let mut candidates: Vec<&PRow> = Vec::new();
+    for r in derived.iter().filter(|r| is_founding(r) && is_candidate(r)) {
+        match founding_signed_by_a_listed_person(dir, r).await? {
+            Ok(true) => candidates.push(r),
+            Ok(false) => {}
+            Err(missing) => {
+                return Err(AskError::Waiting {
+                    lacks: vec![missing],
+                    not_presentable: Vec::new(),
+                })
+            }
+        }
+    }
+    match seat::group_of(candidates, &RowId(*gid)) {
         Ok(Some(Obj::Row(f))) => Ok(f),
         Ok(_) => Err(AskError::NoRoom),
         Err(seat::Rivals(v)) => Err(AskError::Rivals(v)),
