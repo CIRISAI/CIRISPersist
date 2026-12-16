@@ -3963,14 +3963,21 @@ where
     let membership = family_id(P_MEMBERSHIP);
     // The row is about the signer's key or about the person the signer
     // speaks for; where the person cannot be read the answer waits.
-    let person = person_of_key(dir, &n.signer).await?;
+    let mut speaks_for: BTreeSet<Key> = BTreeSet::new();
+    speaks_for.insert(n.signer.clone());
+    speaks_for.extend(person_of_key(dir, &n.signer).await?);
+    // A room key speaks for the member whose voice it is: the seated key
+    // whose keys hold it. A room that cannot be read waits.
+    let room = concluded_room(dir, &gid).await?;
+    for (seated, keys) in room.keys_of() {
+        if keys.contains(&n.signer) {
+            speaks_for.insert(seated.clone());
+        }
+    }
     Ok(presented
         .stalled
         .iter()
-        .filter(|s| {
-            s.row.family == membership
-                && (s.row.sub == n.signer || person.as_ref().is_some_and(|p| s.row.sub == *p))
-        })
+        .filter(|s| s.row.family == membership && speaks_for.contains(&s.row.sub))
         .map(|s| s.row.id)
         .collect())
 }

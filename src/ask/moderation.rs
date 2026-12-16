@@ -1753,7 +1753,9 @@ pub struct ActStanding {
 }
 
 /// The instant this node first held the row, ms: the earliest of its
-/// statements, whether it is held in one statement or several.
+/// statements, whether it is held in one statement or several. (The door
+/// takes a second statement of a flag only from the author's own device, so
+/// the several-statements arm is the author's second device.)
 async fn first_held_ms<D>(dir: &D, id: &RowId) -> Result<Option<i64>, AskError>
 where
     D: FederationDirectory + ?Sized,
