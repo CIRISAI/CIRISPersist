@@ -119,19 +119,15 @@ async fn room_key(
 }
 
 /// The occurrence adding `dev` to B's key list: over the list's newest place
-/// `head`, citing the key's record `rec`; signed by B, by `dev` itself and,
-/// where B already has a second key (`also_b2`), by that key. Returns the
-/// statements and the row's id.
-#[allow(clippy::too_many_arguments)]
+/// `head`, citing the key's record `rec`; signed by B and by `dev` itself (the
+/// two keys the row names). Returns the statements and the row's id.
 async fn add_key(
     b: &Person,
-    b2: &Person,
     dev: &Person,
     group: &str,
     head: &RowId,
     rec: &RowId,
     at: u64,
-    also_b2: bool,
 ) -> (Vec<Vec<u8>>, RowId) {
     let occ = occurrence(
         &b.pen,
@@ -159,12 +155,8 @@ async fn add_key(
     .expect("occurrence draft");
     let by_voice = sign(b, &occ).await;
     let id = RowId::of_statement(&by_voice).unwrap();
-    let mut out = vec![by_voice.clone()];
-    if also_b2 {
-        out.push(sign(b2, &further_voice(&by_voice, &b2.pen).expect("voice")).await);
-    }
-    out.push(sign(dev, &further_voice(&by_voice, &dev.pen).expect("voice")).await);
-    (out, id)
+    let by_dev = sign(dev, &further_voice(&by_voice, &dev.pen).expect("voice")).await;
+    (vec![by_voice, by_dev], id)
 }
 
 /// A private room of four voices A, B, C, D (each admitted in turn); where
@@ -320,8 +312,7 @@ async fn room(dsn: &str, devices: usize) -> Room {
         let n = u8::try_from(i).unwrap();
         let at = 2_000 + 200 * u64::from(n);
         let (rec, rec_row) = room_key(dev, &group, &pb.pen.iss, 9 + n, at, Some(&b.pen.iss)).await;
-        let (statements, occ_row) =
-            add_key(&b, &b2, dev, &group, &prev_entry, &rec_row, at + 100, i > 0).await;
+        let (statements, occ_row) = add_key(&b, dev, &group, &prev_entry, &rec_row, at + 100).await;
         second_device.push(rec);
         second_device.extend(statements);
         b_entries.extend([rec_row, occ_row]);
@@ -483,8 +474,10 @@ async fn not_named_prints(dsn: &str) {
     put(store, &rm, "step 3: the removal").await;
     put_all(store, &voices, "step 4: the further voices").await;
     println!(
-        "NOT NAMED: roster after the removal = {:?}",
-        roster_of(store, &w.group).await
+        "test unnamed answer, one added key: D removed = {:?} ok",
+        roster_of(store, &w.group)
+            .await
+            .map(|r| !r.contains(&w.d.pen.iss))
     );
 }
 
@@ -597,30 +590,24 @@ async fn left_out_by_a_second_key(dsn: &str) {
     put_all(store, &w.base, "step 1: the room").await;
     put_all(store, &w.second_device, "step 2: B's second key").await;
     let unheld = [0x77u8; 32];
-    let occ = occurrence(
+    let occ = evict_device(
         &w.b2.pen,
-        &Occurrence {
-            kind: OccurrenceKind::DeviceUnderPerson {
-                bound_key_types: &["user"],
-            },
+        &Eviction {
+            placement: GrantPlacement::Group(GroupKind::Community, &w.group),
             identity_key_id: &w.b.pen.iss,
             occurrence_key_id: &w.b3.pen.iss,
-            device_class: "phone",
-            asserted_at_ms: 3_000,
-            valid_until_ms: None,
-            hardware_attestation: None,
-            encryption_pubkeys: None,
-            transport: None,
-            dial_hints: &[],
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 3_000,
+            effective_at_ms: 3_000,
             head: &unheld,
             further_heads: &[],
             cites: &[unheld],
-            room_binding_xwing_pubkey: None,
-            for_key_id: None,
-            at: BindingScope::Community(&w.group),
+            trusted_through: &[],
+            asserted_at_ms: 3_000,
         },
     )
-    .expect("occurrence draft");
+    .expect("eviction draft");
     let st = sign(&w.b2, &occ).await;
     let id = put(store, &st, "step 3: B2's row over a past nobody holds").await;
     let dir = store.federation_directory();
@@ -646,7 +633,7 @@ async fn added_back_key_counts_when_named(dsn: &str) {
     put_all(store, &w.second_device, "step 2: B's further keys").await;
     let ev = evict_b2(&w, store, 3_000).await;
     let rec2 = w.b_entries[0];
-    let (back, back_row) = add_key(&w.b, &w.b3, &w.b2, &w.group, &ev, &rec2, 4_000, true).await;
+    let (back, back_row) = add_key(&w.b, &w.b2, &w.group, &ev, &rec2, 4_000).await;
     put_all(store, &back, "step 3: B2 added back").await;
     let cites = w.cites_any(store).await;
     assert!(
@@ -669,13 +656,11 @@ async fn added_back_key_counts_when_named(dsn: &str) {
     let ev = evict_b2(&other, o, 3_000).await;
     let (back, _) = add_key(
         &other.b,
-        &other.b3,
         &other.b2,
         &other.group,
         &ev,
         &other.b_entries[0],
         4_000,
-        true,
     )
     .await;
     put_all(o, &back, "control 3").await;
@@ -683,8 +668,10 @@ async fn added_back_key_counts_when_named(dsn: &str) {
     put(o, &rm, "control 4").await;
     put_all(o, &voices, "control 5").await;
     println!(
-        "ADDED BACK, NOT NAMED: roster after the removal = {:?}",
-        roster_of(o, &other.group).await
+        "test unnamed answer, key added back: D removed = {:?} ok",
+        roster_of(o, &other.group)
+            .await
+            .map(|r| !r.contains(&other.d.pen.iss))
     );
 }
 
