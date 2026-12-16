@@ -2192,3 +2192,72 @@ async fn postgres_a_lone_removal_stands_only_for_an_agent_seat() {
     };
     agent_removal_body(&dsn).await;
 }
+
+// ------------------------------- a device votes by its key, as its person
+
+/// A vote on a roster change is one answer per KEY. A device signing as its
+/// person votes, though the person proposed or another device of the person
+/// already answered; the proposing key and a key that already answered are
+/// refused, and a statement that only claims the person blocks nobody.
+async fn device_votes_go_by_key_body(dsn: &str) {
+    use ciris_persist::ask::moderation::roster_vote;
+    let w = roster_world(dsn).await;
+    let dir = w.a.engine.federation_directory();
+    let at = u64::try_from(now_ms()).unwrap() + 1_000;
+    let as_person = |dev: &Person| Pen {
+        kid: dev.pen.kid,
+        iss: w.a.pen.iss.clone(),
+    };
+    let draft = |pen: Pen| {
+        let dir = dir.clone();
+        let (fed, prop, proposer) = (w.a.pen.iss.clone(), w.prop, w.a.pen.iss.clone());
+        async move {
+            roster_vote(
+                dir.as_ref(),
+                &pen,
+                VoteState::Assent,
+                &fed,
+                &prop.0,
+                &proposer,
+                None,
+                at,
+            )
+            .await
+        }
+    };
+    // A stranger that only claims the person answers nobody's behalf.
+    let stranger = person(dsn).await;
+    let claim = draft(as_person(&stranger)).await.expect("drafts");
+    put(&w.a.engine, &sign(&stranger, &claim).await).await;
+    // The first device votes as the person, though the person proposed.
+    let d1 = draft(as_person(&w.b))
+        .await
+        .expect("a device votes as its person");
+    put(&w.a.engine, &sign(&w.b, &d1).await).await;
+    // The same key answering again is refused.
+    assert!(draft(as_person(&w.b)).await.is_err(), "one answer per key");
+    // Another device of the person answers.
+    draft(as_person(&w.d2))
+        .await
+        .expect("another device of the person answers");
+    // The proposing key is refused.
+    assert!(
+        draft(as_person(&w.a)).await.is_err(),
+        "the proposing key does not vote"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_device_votes_by_its_key() {
+    device_votes_go_by_key_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_device_votes_by_its_key() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    device_votes_go_by_key_body(&dsn).await;
+}
