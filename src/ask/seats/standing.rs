@@ -760,4 +760,21 @@ mod tests {
         assert!(grow(&[h.clone()], &asked(2)).contains(&key(3)));
         assert!(!grow(&[h], &asked(9)).contains(&key(3)));
     }
+
+    #[test]
+    fn rows_signed_only_by_strangers_change_nothing_in_s() {
+        // Strangers 40.. sign rows that name every kind of seat; S is the
+        // same with and without them.
+        let members = [row(1, &[1], &[2]), row(2, &[2], &[3])];
+        let before = grow(&members, &from(&[1]));
+        let mut more: Vec<Held> = members.to_vec();
+        for n in 3..9 {
+            let mut r = row(n, &[40 + n], &[1, 2, 3, 41 + n]);
+            r.keys_of = Some((k(40 + n), k(1)));
+            r.rotation = Some((k(1), k(60 + n)));
+            r.binding = Some((k(1), k(70 + n)));
+            more.push(r);
+        }
+        assert_eq!(grow(&more, &from(&[1])), before);
+    }
 }

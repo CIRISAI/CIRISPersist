@@ -811,4 +811,60 @@ mod tests {
         assert_eq!(kind_of(&r("self:delegates_to", "x")), Kind::Add);
         assert_eq!(kind_of(&r("act:ack", "x")), Kind::Other);
     }
+
+    // Property: rows signed only by strangers change no answer.
+    fn lcg(x: &mut u64) -> u64 {
+        *x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *x >> 33
+    }
+
+    fn random_item(x: &mut u64, n: u8, signers: &[u8], pool: u8) -> Item {
+        let kind = [Kind::End, Kind::Add, Kind::Other][(lcg(x) % 3) as usize];
+        let mut i = item(n, signers[(lcg(x) as usize) % signers.len()], kind);
+        i.over_roster = lcg(x) % 4 != 0;
+        i.found = lcg(x) % 2 == 0;
+        i.seat_family = lcg(x) % 3 != 0;
+        if lcg(x) % 3 == 0 {
+            i.lacks.insert(id(200));
+        }
+        if lcg(x) % 5 == 0 {
+            i.shape = Shape::Cannot(if lcg(x) % 2 == 0 { Class::A } else { Class::B });
+        }
+        for _ in 0..(lcg(x) % 3) {
+            let m = (lcg(x) % u64::from(pool)) as u8 + 1;
+            if m != n {
+                i.names.push(id(m));
+                if lcg(x) % 2 == 0 {
+                    i.seat_names.insert(id(m));
+                }
+            }
+        }
+        i
+    }
+
+    #[test]
+    fn rows_signed_only_by_strangers_change_no_answer() {
+        let mut x = 7u64;
+        for _ in 0..300 {
+            // Members 1 and 2 sign the original rows 1..=8; strangers 3 and 4
+            // sign rows 20.., which only name the original rows.
+            let members: Vec<Item> = (1..=8)
+                .map(|n| random_item(&mut x, n, &[1, 2], 8))
+                .collect();
+            let (s, live) = world();
+            let ask = Ask::default();
+            let before = decide(&members, &s, &live, &ask);
+            let mut more = members.clone();
+            for n in 20..26 {
+                more.push(random_item(&mut x, n, &[3, 4], 8));
+            }
+            let after = decide(&more, &s, &live, &ask);
+            for m in &members {
+                assert_eq!(before.rows[&m.id], after.rows[&m.id], "row {:?}", m.id);
+            }
+            assert_eq!(before.missing_links, after.missing_links);
+        }
+    }
 }
