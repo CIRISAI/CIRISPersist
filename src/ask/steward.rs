@@ -445,8 +445,18 @@ where
         .await
         .map_err(rows_err)?
     {
-        let Loaded::Row(r) = rows::load_row(dir, &id).await.map_err(rows_err)? else {
-            continue;
+        let r = match rows::load_row(dir, &id).await.map_err(rows_err)? {
+            Loaded::Row(r) => r,
+            // A held ruling naming the purge that cannot be presented yet
+            // (its voices not all proven here) may reverse it.
+            Loaded::NotPresentable { names, .. } if names.contains(notice) => {
+                open = open.or(Some(format!(
+                    "the ruling {} is not presentable yet",
+                    hex_id(&id)
+                )));
+                continue;
+            }
+            _ => continue,
         };
         let names_it = r
             .refs
@@ -460,6 +470,17 @@ where
             == Some("reversed");
         if !(names_it && reverses) {
             continue;
+        }
+        // The bundle the ruling names must be held: a count over a bundle
+        // not held here cannot be read yet.
+        if let Some(head) = r.refs.iter().find(|n| n.role == "head").map(|n| n.row) {
+            if !matches!(
+                rows::load_row(dir, &head).await.map_err(rows_err)?,
+                Loaded::Row(_) | Loaded::Object { .. }
+            ) {
+                open = open.or(Some(format!("the bundle {} is not held", hex_id(&head))));
+                continue;
+            }
         }
         match steward_purge_counted(dir, &id).await? {
             StewardCount::Counted => return Ok(Reversal::Reversed),
