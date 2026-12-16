@@ -1,0 +1,1385 @@
+//! The table of "Persons and devices: what should happen" (section 7, rows 1
+//! to 18) against three acts of R1: accept an invitation, vote, withdraw
+//! one's own post. Each cell states the page's answer, builds the rows with
+//! the producers Persist has, puts them into a node's store once in causal
+//! order and once reversed (separate stores), and reads the answer through
+//! the public reads. A cell runs by itself and prints
+//! `row / act [backend, order]: expected X, got Y`; the test lists every cell
+//! that differs at the end and fails once. The expected answers come from the
+//! page, never from what the code does. Acts and rows that have no producer
+//! or no public read are listed as "not testable yet", with the reason.
+//!
+//! Both backends: postgres runs on databases of its own when
+//! `CIRIS_PERSIST_TEST_PG_URL` is set.
+//!
+//! The reads, per act:
+//! - accept an invitation: the person is seated in the room after the
+//!   founders' counted widening cites the acceptance (`concluded_room`);
+//! - vote: the person's voice on a counted removal decides whether the
+//!   removal lands, in a room where the person's one voice is the deciding
+//!   one (`concluded_room`);
+//! - withdraw one's own post: the post is withdrawn (`withdrawn_held`).
+#![cfg(feature = "sqlite")]
+#![allow(clippy::too_many_lines, clippy::too_many_arguments)]
+
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::moderation::{roster_vote, VoteState};
+use ciris_persist::ask::produce::{
+    accept_invitation, content_row, content_withdraw, counted_removal, counted_widening,
+    decline_invitation, evict_device, found_room, further_voice, key_record, occurrence,
+    owner_binding, propose_member, revoke_key, BindingScope, Change, ContentFacts, Eviction,
+    Founder, Founding, GrantPlacement, GroupKind, KeyRecord, KeyRevocation, Occurrence,
+    OccurrenceKind, Pen, Proposal, Retraction, RoomVoice,
+};
+use ciris_persist::ask::rows::{load_row, Loaded};
+use ciris_persist::ask::seats::{concluded_room, group_id32, AskError};
+use ciris_persist::ask::withdrawals::withdrawn_held;
+use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::ingest::StatementOutcome;
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ciris_verify_core::cde::Value;
+use ed25519_dalek::SigningKey;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+// ------------------------------------------------------------------ people
+
+fn fresh() -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b
+}
+
+/// One key with an engine of its own (used to sign only) and its record.
+struct Person {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
+}
+
+async fn person(ty: &str) -> Person {
+    person_at("sqlite::memory:", ty).await
+}
+
+async fn person_at(dsn: &str, ty: &str) -> Person {
+    let seed = fresh();
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "table").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&seed),
+        format!("table-{}", hex::encode(&seed[..4])),
+        Some(Arc::new(mldsa)),
+        Some("table".into()),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+    let key = composite_public_key(&signer).await.expect("key");
+    let rec: Draft = key_record_draft(&key, &[ty], 0, None, None).expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Person {
+        engine,
+        pen: Pen { kid, iss },
+        record,
+        key,
+    }
+}
+
+async fn sign(p: &Person, d: &Draft) -> Result<Vec<u8>, Fail> {
+    p.engine
+        .sign_draft(d)
+        .await
+        .map_err(|e| Fail::Setup(format!("sign: {e:?}")))
+}
+
+fn row_of(st: &[u8]) -> Result<RowId, Fail> {
+    RowId::of_statement(st).ok_or_else(|| Fail::Setup("no row id".into()))
+}
+
+fn setup<T, E: std::fmt::Debug>(what: &str, r: Result<T, E>) -> Result<T, Fail> {
+    r.map_err(|e| Fail::Setup(format!("{what}: {e:?}")))
+}
+
+/// Why a cell could not be built as stated.
+enum Fail {
+    /// The fixture or a producer failed: the cell says nothing of the page.
+    Setup(String),
+    /// A producer refused the act itself at draft time.
+    Refused(String),
+}
+
+// ----------------------------------------------------------- the list rows
+
+/// Who may sign an act.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Who {
+    A,
+    B,
+    G,
+}
+
+/// What the act names as the list head it stands on.
+#[derive(Clone, Debug)]
+enum Voice {
+    Public,
+    Roster(RowId),
+}
+
+fn rv(v: &Voice) -> RoomVoice<'_> {
+    match v {
+        Voice::Public => RoomVoice::Public,
+        Voice::Roster(r) => RoomVoice::Roster(&r.0),
+    }
+}
+
+/// The people of one cell.
+struct Cast {
+    a: Person,
+    b: Person,
+    f1: Person,
+    f2: Person,
+    x: Person,
+    y: Person,
+    g: Option<Person>,
+    q: Option<Person>,
+}
+
+impl Cast {
+    fn who(&self, w: Who) -> &Person {
+        match w {
+            Who::A => &self.a,
+            Who::B => &self.b,
+            Who::G => self.g.as_ref().expect("an agent in this cell"),
+        }
+    }
+}
+
+struct Add {
+    rows: Vec<Vec<u8>>,
+    row: RowId,
+    record_row: Option<RowId>,
+}
+
+/// `dev` is added under `p`: the device's record issued by `p` (with
+/// `issue_record`), then P's voice and the device's own voice over one
+/// `identity:occurrence` row at `self`, standing on `head`.
+async fn add_device(
+    p: &Person,
+    dev: &Person,
+    head: &RowId,
+    cites: &[RowId],
+    at: u64,
+    issue_record: bool,
+) -> Result<Add, Fail> {
+    let mut rows = Vec::new();
+    let mut record_row = None;
+    if issue_record {
+        let rec = setup(
+            "device record",
+            key_record(&KeyRecord {
+                key: &dev.key,
+                identity_types: &["user"],
+                asserted_at_ms: 1_000,
+                valid_until_ms: None,
+                evidence: None,
+                room: None,
+                issuer: Some(&p.pen.iss),
+            }),
+        )?;
+        let st = sign(dev, &rec).await?;
+        record_row = Some(row_of(&st)?);
+        rows.push(st);
+    }
+    let cites: Vec<[u8; 32]> = cites.iter().map(|r| r.0).collect();
+    let occ = setup(
+        "device add",
+        occurrence(
+            &p.pen,
+            &Occurrence {
+                kind: OccurrenceKind::DeviceUnderPerson {
+                    bound_key_types: &["user"],
+                },
+                identity_key_id: &p.pen.iss,
+                occurrence_key_id: &dev.pen.iss,
+                device_class: "phone",
+                asserted_at_ms: at,
+                valid_until_ms: None,
+                hardware_attestation: None,
+                encryption_pubkeys: None,
+                transport: None,
+                dial_hints: &[],
+                head: &head.0,
+                further_heads: &[],
+                cites: &cites,
+                room_binding_xwing_pubkey: None,
+                for_key_id: None,
+                at: BindingScope::SelfScope,
+            },
+        ),
+    )?;
+    let by_p = sign(p, &occ).await?;
+    let voice = setup(
+        "device voice",
+        ciris_persist::ask::produce::further_voice(&by_p, &dev.pen),
+    )?;
+    let by_d = sign(dev, &voice).await?;
+    let row = row_of(&by_p)?;
+    rows.push(by_p);
+    rows.push(by_d);
+    Ok(Add {
+        rows,
+        row,
+        record_row,
+    })
+}
+
+struct Evict {
+    rows: Vec<Vec<u8>>,
+    row: RowId,
+    vote_row: RowId,
+}
+
+/// `target` is removed from `p`'s list: `proposer` signs the counted
+/// eviction at `self`, `voter` assents (a list of two: both are the count).
+async fn evict(
+    p: &Person,
+    proposer: &Person,
+    voter: &Person,
+    target: &Person,
+    head: &RowId,
+    cites: &[RowId],
+    trusted: &[RowId],
+    at: u64,
+) -> Result<Evict, Fail> {
+    let cites: Vec<[u8; 32]> = cites.iter().map(|r| r.0).collect();
+    let trusted: Vec<[u8; 32]> = trusted.iter().map(|r| r.0).collect();
+    let d = setup(
+        "eviction",
+        evict_device(
+            &proposer.pen,
+            &Eviction {
+                placement: GrantPlacement::SelfScope,
+                identity_key_id: &p.pen.iss,
+                occurrence_key_id: &target.pen.iss,
+                author: None,
+                for_key_id: None,
+                revoked_at_ms: at,
+                effective_at_ms: at,
+                head: &head.0,
+                further_heads: &[],
+                cites: &cites,
+                trusted_through: &trusted,
+                asserted_at_ms: at,
+            },
+        ),
+    )?;
+    let proposal = sign(proposer, &d).await?;
+    let row = row_of(&proposal)?;
+    let dir = voter.engine.federation_directory();
+    let v = setup(
+        "assent",
+        roster_vote(
+            dir.as_ref(),
+            &voter.pen,
+            VoteState::Assent,
+            &p.pen.iss,
+            &row.0,
+            &proposer.pen.iss,
+            None,
+            at + 1,
+        )
+        .await,
+    )?;
+    let vote = sign(voter, &v).await?;
+    let vote_row = row_of(&vote)?;
+    Ok(Evict {
+        rows: vec![proposal, vote],
+        row,
+        vote_row,
+    })
+}
+
+/// A key ends itself (the key plane), naming `trusted` as the rows it holds good.
+async fn self_revoke(who: &Person, trusted: &[RowId], at: u64) -> Result<Vec<u8>, Fail> {
+    let trusted: Vec<[u8; 32]> = trusted.iter().map(|r| r.0).collect();
+    let d = setup(
+        "revocation",
+        revoke_key(
+            &who.pen,
+            &KeyRevocation {
+                revoked_key: &who.pen.iss,
+                revoked_after_ms: None,
+                placement: GrantPlacement::Federation,
+                trusted_through: &trusted,
+                asserted_at_ms: at,
+            },
+        ),
+    )?;
+    sign(who, &d).await
+}
+
+// -------------------------------------------------------------- the table
+
+/// What an act amounts to, read through the public read of its act.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Class {
+    /// The act took effect, as the person's.
+    Effect,
+    /// The act took no effect.
+    NoEffect,
+    /// The reader waits.
+    Waiting,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Act {
+    Accept,
+    Vote,
+    Withdraw,
+}
+
+impl Act {
+    fn name(self) -> &'static str {
+        match self {
+            Act::Accept => "accept an invitation",
+            Act::Vote => "vote",
+            Act::Withdraw => "withdraw one's own post",
+        }
+    }
+}
+
+/// The rows of section 7: id, the list, who signs, the page's answer in
+/// words, its class.
+const TABLE: &[(&str, &str, &str, &str, Class)] = &[
+    ("1", "A", "A", "is the person's", Class::Effect),
+    ("2", "A, B", "A", "is the person's", Class::Effect),
+    ("3", "A, B", "B", "is the person's", Class::Effect),
+    (
+        "4",
+        "A, B; B removed before the act",
+        "B",
+        "no authority",
+        Class::NoEffect,
+    ),
+    (
+        "5",
+        "A, B; A removed before the act",
+        "A",
+        "no authority",
+        Class::NoEffect,
+    ),
+    (
+        "6",
+        "A, B; A removed before the act",
+        "B",
+        "is the person's",
+        Class::Effect,
+    ),
+    (
+        "7",
+        "A, B; A revoked itself before the act",
+        "B",
+        "is the person's",
+        Class::Effect,
+    ),
+    (
+        "8",
+        "A, B; B removed after the act, the act in the removal's past",
+        "B",
+        "stands",
+        Class::Effect,
+    ),
+    (
+        "8a",
+        "A, B; B removed beside the act, the removal names the act as trusted",
+        "B",
+        "stands",
+        Class::Effect,
+    ),
+    (
+        "8b",
+        "A, B; B removed beside the act, the removal does not name it",
+        "B",
+        "no authority",
+        Class::NoEffect,
+    ),
+    (
+        "9",
+        "A, B; B removed, then added back, the act names the new place",
+        "B",
+        "is the person's",
+        Class::Effect,
+    ),
+    (
+        "9a",
+        "A, B; B removed, then added back, the act does not name it",
+        "B",
+        "no authority",
+        Class::NoEffect,
+    ),
+    (
+        "10",
+        "A, B; B removed, the act, then B added back",
+        "B",
+        "no authority",
+        Class::NoEffect,
+    ),
+    (
+        "11",
+        "B on two persons' lists, the act names one of them",
+        "B",
+        "is that person's",
+        Class::Effect,
+    ),
+    (
+        "11a",
+        "B on two persons' lists, the act names only the key itself",
+        "B",
+        "nobody's",
+        Class::NoEffect,
+    ),
+    (
+        "12",
+        "A, B; an agent the person owns signs",
+        "an agent",
+        "nobody's but the agent's own",
+        Class::NoEffect,
+    ),
+    (
+        "13",
+        "A, B; A signs and B signs the same act again",
+        "A and B",
+        "once, not twice",
+        Class::Effect,
+    ),
+    (
+        "14",
+        "A, B; A says yes, B says no, neither after the other",
+        "A and B",
+        "as one key saying both",
+        Class::Effect,
+    ),
+    (
+        "15",
+        "A, B; B removed by a one-day request that still stands",
+        "B",
+        "no authority",
+        Class::NoEffect,
+    ),
+    (
+        "16",
+        "A, B; B removed by a one-day request that no longer stands",
+        "B",
+        "is the person's",
+        Class::Effect,
+    ),
+    (
+        "17",
+        "A, B; B revoked its own key after the act",
+        "B",
+        "stands",
+        Class::Effect,
+    ),
+    (
+        "18",
+        "the reader holds nothing that links B to anyone",
+        "B",
+        "waits",
+        Class::Waiting,
+    ),
+];
+
+/// Why a cell cannot be built at all, if so.
+fn not_testable(id: &str, act: Act) -> Option<&'static str> {
+    match (id, act) {
+        ("15" | "16", _) => Some(
+            "the one-day path: Persist has no producer for the request, the waiting row or the landing (window rows)",
+        ),
+        ("14", Act::Vote | Act::Withdraw) => Some(
+            "R5 is two answers to one act (accept and decline); this act has no second answer to write",
+        ),
+        ("4" | "5" | "6" | "7" | "8" | "8a" | "8b" | "9" | "9a" | "10" | "17", Act::Vote) => Some(
+            "the voices of a counted row share one payload, so a voice cannot name the list head it stands on, and no producer parameter cites one: before and after cannot be stated",
+        ),
+        _ => None,
+    }
+}
+
+/// One signature of the act.
+#[derive(Clone)]
+struct ActSigner {
+    who: Who,
+    /// The statement names the person (`iss` the person's), else the key itself.
+    as_person: bool,
+    voice: Voice,
+    at: u64,
+    yes: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Post {
+    None,
+    /// B removed after the act: whether the removal's past holds the act, and
+    /// whether it names the act as trusted.
+    RemoveB {
+        cite_act: bool,
+        trust_act: bool,
+    },
+    /// B added again after the act.
+    ReaddB,
+    /// B revokes its own key, naming the act as trusted.
+    BRevokes,
+}
+
+struct Plan {
+    /// The list rows, in causal order, before the act.
+    pre: Vec<Vec<u8>>,
+    signers: Vec<ActSigner>,
+    post: Post,
+    /// The voice the person's post is made at (withdrawing).
+    post_voice: Voice,
+    p_rec: RowId,
+    b_rec: Option<RowId>,
+    add_row: Option<RowId>,
+}
+
+fn signer(who: Who, as_person: bool, voice: Voice, at: u64) -> ActSigner {
+    ActSigner {
+        who,
+        as_person,
+        voice,
+        at,
+        yes: true,
+    }
+}
+
+async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
+    let p_rec = row_of(&c.a.record)?;
+    let mut pre: Vec<Vec<u8>> = Vec::new();
+    let mut b_rec = None;
+    let mut add_row = None;
+    let mut post = Post::None;
+    let mut post_voice = Voice::Public;
+    let mut signers: Vec<ActSigner> = Vec::new();
+    let at = 5_000u64;
+    if id == "1" {
+        signers.push(signer(Who::A, true, Voice::Public, at));
+        return Ok(Plan {
+            pre,
+            signers,
+            post,
+            post_voice,
+            p_rec,
+            b_rec,
+            add_row,
+        });
+    }
+    if id == "18" {
+        signers.push(signer(Who::B, true, Voice::Public, at));
+        return Ok(Plan {
+            pre,
+            signers,
+            post,
+            post_voice,
+            p_rec,
+            b_rec,
+            add_row,
+        });
+    }
+    // Every other row has B on A's list.
+    let add = add_device(&c.a, &c.b, &p_rec, &[], 2_000, true).await?;
+    let add_head = add.row;
+    b_rec = add.record_row;
+    add_row = Some(add_head);
+    pre.extend(add.rows);
+    post_voice = Voice::Roster(add_head);
+    let base_cites = vec![p_rec, b_rec.expect("B's record")];
+    let named = |head: RowId, who: Who, as_person: bool| -> ActSigner {
+        signer(who, as_person, Voice::Roster(head), at)
+    };
+    match id {
+        "2" => signers.push(named(add_head, Who::A, true)),
+        "3" => signers.push(named(add_head, Who::B, true)),
+        "4" | "5" | "6" => {
+            let (proposer, voter, target) = if id == "4" {
+                (&c.a, &c.b, &c.b)
+            } else {
+                (&c.b, &c.a, &c.a)
+            };
+            let mut cites = base_cites.clone();
+            cites.push(add_head);
+            let ev = evict(&c.a, proposer, voter, target, &add_head, &cites, &[], 3_000).await?;
+            pre.extend(ev.rows);
+            post_voice = Voice::Roster(add_head);
+            let who = if id == "5" { Who::A } else { Who::B };
+            signers.push(named(ev.row, who, true));
+        }
+        "7" => {
+            let rev = self_revoke(&c.a, &[], 3_000).await?;
+            let rev_row = row_of(&rev)?;
+            pre.push(rev);
+            signers.push(named(rev_row, Who::B, true));
+        }
+        "8" | "8a" | "8b" => {
+            signers.push(named(add_head, Who::B, true));
+            post = Post::RemoveB {
+                cite_act: id == "8",
+                trust_act: id == "8a",
+            };
+        }
+        "9" | "9a" | "10" => {
+            let mut cites = base_cites.clone();
+            cites.push(add_head);
+            let ev = evict(&c.a, &c.a, &c.b, &c.b, &add_head, &cites, &[], 3_000).await?;
+            let ev_row = ev.row;
+            pre.extend(ev.rows);
+            if id == "10" {
+                // the act names where B stood when it was removed; the add
+                // back comes after it
+                signers.push(ActSigner {
+                    at: 4_000,
+                    ..named(ev_row, Who::B, true)
+                });
+                post = Post::ReaddB;
+                // the add back needs the eviction's rows to stand on
+                return Ok(Plan {
+                    pre,
+                    signers,
+                    post,
+                    post_voice: Voice::Roster(add_head),
+                    p_rec,
+                    b_rec,
+                    add_row: Some(ev_row),
+                });
+            }
+            let back = add_device(&c.a, &c.b, &ev_row, &[ev.vote_row], 4_000, false).await?;
+            let back_row = back.row;
+            pre.extend(back.rows);
+            let named_head = if id == "9" { back_row } else { ev_row };
+            signers.push(named(named_head, Who::B, true));
+        }
+        "11" | "11a" => {
+            let q = c.q.as_ref().expect("a second person");
+            let q_rec = row_of(&q.record)?;
+            let on_q =
+                add_device(q, &c.b, &q_rec, &[b_rec.expect("B's record")], 2_100, false).await?;
+            pre.extend(on_q.rows);
+            if id == "11" {
+                signers.push(named(add_head, Who::B, true));
+            } else {
+                signers.push(signer(Who::B, false, Voice::Public, at));
+            }
+        }
+        "12" => {
+            let g = c.g.as_ref().expect("an agent");
+            let bd = setup(
+                "owner binding",
+                owner_binding(
+                    &c.a.pen,
+                    &g.pen.iss,
+                    &["infra:serve".to_owned()],
+                    &BindingScope::SelfScope,
+                    3_000,
+                ),
+            )?;
+            let by_a = sign(&c.a, &bd).await?;
+            let v = setup("agent voice", further_voice(&by_a, &g.pen))?;
+            let by_g = sign(g, &v).await?;
+            pre.extend([by_a, by_g]);
+            signers.push(signer(Who::G, false, Voice::Public, at));
+        }
+        "13" => {
+            signers.push(named(add_head, Who::A, true));
+            signers.push(named(add_head, Who::B, true));
+        }
+        "14" => {
+            signers.push(named(add_head, Who::A, true));
+            signers.push(ActSigner {
+                yes: false,
+                ..named(add_head, Who::B, true)
+            });
+        }
+        "14c" => {
+            signers.push(named(add_head, Who::A, true));
+            signers.push(ActSigner {
+                yes: false,
+                ..named(add_head, Who::A, true)
+            });
+        }
+        "17" => {
+            signers.push(named(add_head, Who::B, true));
+            post = Post::BRevokes;
+        }
+        other => return Err(Fail::Setup(format!("no such row: {other}"))),
+    }
+    Ok(Plan {
+        pre,
+        signers,
+        post,
+        post_voice,
+        p_rec,
+        b_rec,
+        add_row,
+    })
+}
+
+/// The rows that follow the act.
+async fn post_rows(c: &Cast, plan: &Plan, act_ids: &[RowId]) -> Result<Vec<Vec<u8>>, Fail> {
+    match plan.post {
+        Post::None => Ok(Vec::new()),
+        Post::RemoveB {
+            cite_act,
+            trust_act,
+        } => {
+            let add = plan.add_row.expect("the add");
+            let mut cites = vec![plan.p_rec, plan.b_rec.expect("B's record"), add];
+            if cite_act {
+                cites.extend(act_ids);
+            }
+            let trusted: Vec<RowId> = if trust_act {
+                act_ids.to_vec()
+            } else {
+                Vec::new()
+            };
+            let ev = evict(&c.a, &c.a, &c.b, &c.b, &add, &cites, &trusted, 6_000).await?;
+            Ok(ev.rows)
+        }
+        Post::ReaddB => {
+            let ev_row = plan.add_row.expect("the eviction");
+            let back = add_device(&c.a, &c.b, &ev_row, &[], 5_000, false).await?;
+            Ok(back.rows)
+        }
+        Post::BRevokes => Ok(vec![self_revoke(&c.b, act_ids, 6_000).await?]),
+    }
+}
+
+// ----------------------------------------------------------------- rooms
+
+struct Founded {
+    group: String,
+    rows: Vec<Vec<u8>>,
+    row: RowId,
+}
+
+async fn found(founders: &[&Person]) -> Result<Founded, Fail> {
+    let fs: Vec<Founder> = founders
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: None,
+        })
+        .collect();
+    let nonce = fresh();
+    let f = setup(
+        "found_room",
+        found_room(
+            &founders[0].pen,
+            &Founding {
+                kind: GroupKind::Community,
+                name: "table",
+                founders: &fs,
+                duty_holders: &[],
+                consensus_protocol: "majority",
+                founded_at_ms: 1_000,
+                nonce: &nonce,
+                membership: None,
+                cites: &[],
+                voice: None,
+            },
+        ),
+    )?;
+    let first = sign(founders[0], &f.draft).await?;
+    let row = row_of(&first)?;
+    let mut rows = vec![first.clone()];
+    for p in &founders[1..] {
+        let d = setup("founding voice", further_voice(&first, &p.pen))?;
+        rows.push(sign(p, &d).await?);
+    }
+    Ok(Founded {
+        group: f.group,
+        rows,
+        row,
+    })
+}
+
+/// What an act is read through.
+enum Read {
+    /// The person is seated in the room.
+    Seated { group: String, person: String },
+    /// The member is out of the room (the removal landed).
+    Removed { group: String, member: String },
+    /// The post is withdrawn.
+    Withdrawn { target: RowId },
+}
+
+struct Scene {
+    room: Vec<Vec<u8>>,
+    act: Vec<Vec<u8>>,
+    act_ids: Vec<RowId>,
+    after: Vec<Vec<u8>>,
+    read: Read,
+}
+
+fn pen_of(c: &Cast, s: &ActSigner) -> Pen {
+    let who = c.who(s.who);
+    Pen {
+        kid: who.pen.kid,
+        iss: if s.as_person {
+            c.a.pen.iss.clone()
+        } else {
+            who.pen.iss.clone()
+        },
+    }
+}
+
+async fn accept_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
+    let fo = found(&[&c.f1, &c.f2]).await?;
+    let prop = setup(
+        "proposal",
+        propose_member(
+            &c.f1.pen,
+            &c.a.pen.iss,
+            &Proposal {
+                kind: GroupKind::Community,
+                group: &fo.group,
+                head: &fo.row.0,
+                role: None,
+                asserted_at_ms: 2_500,
+                expires_at_ms: 9_000_000_000_000,
+                voice: RoomVoice::Public,
+            },
+        ),
+    )?;
+    let prop_st = sign(&c.f1, &prop).await?;
+    let prop_row = row_of(&prop_st)?;
+    let mut room = fo.rows.clone();
+    room.push(prop_st);
+    let mut act = Vec::new();
+    let mut act_ids = Vec::new();
+    let mut first_yes: Option<RowId> = None;
+    for s in &plan.signers {
+        let pen = pen_of(c, s);
+        let d = if s.yes {
+            setup(
+                "acceptance",
+                accept_invitation(
+                    &pen,
+                    GroupKind::Community,
+                    &fo.group,
+                    &prop_row.0,
+                    None,
+                    &rv(&s.voice),
+                    s.at,
+                ),
+            )?
+        } else {
+            setup(
+                "decline",
+                decline_invitation(
+                    &pen,
+                    GroupKind::Community,
+                    &fo.group,
+                    &prop_row.0,
+                    &rv(&s.voice),
+                    s.at,
+                ),
+            )?
+        };
+        let st = sign(c.who(s.who), &d).await?;
+        let r = row_of(&st)?;
+        if s.yes && first_yes.is_none() {
+            first_yes = Some(r);
+        }
+        act_ids.push(r);
+        act.push(st);
+    }
+    let cited = first_yes.unwrap_or(act_ids[0]);
+    let wd = setup(
+        "widening",
+        counted_widening(
+            &c.f1.pen,
+            &Change {
+                kind: GroupKind::Community,
+                group: &fo.group,
+                member: &c.a.pen.iss,
+                head: &fo.row.0,
+                effective_at_ms: 7_000,
+                asserted_at_ms: 7_000,
+                voice: RoomVoice::Public,
+            },
+            &cited.0,
+            None,
+            7_000,
+        ),
+    )?;
+    let w1 = sign(&c.f1, &wd).await?;
+    let w2d = setup("widening voice", further_voice(&w1, &c.f2.pen))?;
+    let w2 = sign(&c.f2, &w2d).await?;
+    Ok(Scene {
+        room,
+        act,
+        act_ids,
+        after: vec![w1, w2],
+        read: Read::Seated {
+            group: fo.group,
+            person: c.a.pen.iss.clone(),
+        },
+    })
+}
+
+/// A removal of X, in a room where F1 and the person's one voice are the
+/// deciding two of three (of four, with Y, for the case that counts twice).
+async fn vote_scene(id: &str, c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
+    let four = id == "13";
+    let mut founders: Vec<&Person> = vec![&c.f1, &c.a, &c.x];
+    if four {
+        founders.push(&c.y);
+    }
+    let fo = found(&founders).await?;
+    let rm = setup(
+        "removal",
+        counted_removal(
+            &c.f1.pen,
+            &Change {
+                kind: GroupKind::Community,
+                group: &fo.group,
+                member: &c.x.pen.iss,
+                head: &fo.row.0,
+                effective_at_ms: 5_500,
+                asserted_at_ms: 5_500,
+                voice: RoomVoice::Public,
+            },
+            5_500,
+            &[],
+            None,
+        ),
+    )?;
+    let first = sign(&c.f1, &rm).await?;
+    let mut act = vec![first.clone()];
+    let mut act_ids = Vec::new();
+    for s in &plan.signers {
+        let pen = pen_of(c, s);
+        let d = setup("vote", further_voice(&first, &pen))?;
+        let st = sign(c.who(s.who), &d).await?;
+        act_ids.push(row_of(&st)?);
+        act.push(st);
+    }
+    Ok(Scene {
+        room: fo.rows,
+        act,
+        act_ids,
+        after: Vec::new(),
+        read: Read::Removed {
+            group: fo.group,
+            member: c.x.pen.iss.clone(),
+        },
+    })
+}
+
+async fn withdraw_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
+    let fo = found(&[&c.f1, &c.a]).await?;
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &fo.group,
+        head: &fo.row.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: rv(&plan.post_voice),
+        asserted_at_ms: 2_100,
+    };
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("hi".into()))]);
+    let blind = setup(
+        "post",
+        content_row(&c.a.pen, "chat:message:v1", &body, &facts),
+    )?;
+    let signed = sign(&c.a, &blind.draft).await?;
+    let presented = ciris_persist::federation::erasable::with_disclosures(
+        &signed,
+        &blind.disclosures.disclosures,
+    )
+    .ok_or_else(|| Fail::Setup("post disclosures: none".into()))?;
+    let target = row_of(&signed)?;
+    let mut room = fo.rows.clone();
+    room.push(presented);
+    let mut act = Vec::new();
+    let mut act_ids = Vec::new();
+    for s in &plan.signers {
+        let pen = pen_of(c, s);
+        let d = content_withdraw(
+            &pen,
+            &Retraction {
+                target_statement: &signed,
+                head: &fo.row.0,
+                voice: rv(&s.voice),
+                asserted_at_ms: s.at,
+            },
+        )
+        .map_err(|e| Fail::Refused(format!("the producer refuses the withdrawal: {e:?}")))?;
+        let st = sign(c.who(s.who), &d).await?;
+        act_ids.push(row_of(&st)?);
+        act.push(st);
+    }
+    Ok(Scene {
+        room,
+        act,
+        act_ids,
+        after: Vec::new(),
+        read: Read::Withdrawn { target },
+    })
+}
+
+/// Every statement of a cell, in causal order, and where the act's are.
+struct Cell {
+    rows: Vec<Vec<u8>>,
+    act_idx: Vec<usize>,
+    read: Read,
+}
+
+async fn build(id: &str, act: Act) -> Result<Cell, Fail> {
+    let needs_agent = id == "12";
+    let needs_q = id == "11" || id == "11a";
+    let c = Cast {
+        a: person("user").await,
+        b: person("user").await,
+        f1: person("user").await,
+        f2: person("user").await,
+        x: person("user").await,
+        y: person("user").await,
+        g: if needs_agent {
+            Some(person("agent").await)
+        } else {
+            None
+        },
+        q: if needs_q {
+            Some(person("user").await)
+        } else {
+            None
+        },
+    };
+    let plan = plan(id, &c).await?;
+    let scene = match act {
+        Act::Accept => accept_scene(&c, &plan).await?,
+        Act::Vote => vote_scene(id, &c, &plan).await?,
+        Act::Withdraw => withdraw_scene(&c, &plan).await?,
+    };
+    let post = post_rows(&c, &plan, &scene.act_ids).await?;
+    let mut rows: Vec<Vec<u8>> = Vec::new();
+    for p in [&c.a, &c.b, &c.f1, &c.f2, &c.x, &c.y] {
+        rows.push(p.record.clone());
+    }
+    for p in [c.g.as_ref(), c.q.as_ref()].into_iter().flatten() {
+        rows.push(p.record.clone());
+    }
+    rows.extend(plan.pre.iter().cloned());
+    rows.extend(scene.room);
+    let start = rows.len();
+    let n = scene.act.len();
+    rows.extend(scene.act);
+    let act_idx: Vec<usize> = (start..start + n).collect();
+    rows.extend(scene.after);
+    rows.extend(post);
+    Ok(Cell {
+        rows,
+        act_idx,
+        read: scene.read,
+    })
+}
+
+// ----------------------------------------------------------- put and read
+
+fn named(r: &Result<StatementOutcome, ciris_persist::federation::Error>) -> (String, bool) {
+    match r {
+        Ok(StatementOutcome::KeyPlane { .. } | StatementOutcome::Row { .. }) => {
+            ("kept".to_owned(), true)
+        }
+        Ok(StatementOutcome::Voice { .. }) => ("voice kept".to_owned(), true),
+        Ok(StatementOutcome::Pending { .. }) => ("pending".to_owned(), true),
+        Ok(StatementOutcome::Dropped { .. }) => ("dropped".to_owned(), false),
+        Err(e) => (format!("refused: {e}"), false),
+    }
+}
+
+/// Put `rows` in `order`; the outcome of each, by index of `rows`.
+async fn put_rows(store: &Engine, rows: &[Vec<u8>], order: &[usize]) -> Vec<(usize, String, bool)> {
+    let mut out = Vec::new();
+    for &i in order {
+        let r = store.put_edition2_statement(&rows[i], None).await;
+        let (w, ok) = named(&r);
+        out.push((i, w, ok));
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
+struct Got {
+    class: Option<Class>,
+    text: String,
+}
+
+async fn read(store: &Engine, r: &Read) -> Got {
+    let dir = store.federation_directory();
+    let d = dir.as_ref();
+    match r {
+        Read::Seated { group, person }
+        | Read::Removed {
+            group,
+            member: person,
+        } => {
+            let Some(gid) = group_id32(group) else {
+                return Got {
+                    class: None,
+                    text: "no group id".into(),
+                };
+            };
+            let seated = matches!(r, Read::Seated { .. });
+            match concluded_room(d, &gid).await {
+                Ok(cr) => {
+                    let has = cr.roster().contains(person);
+                    // seated: the person is in; removed: the member is out
+                    let effect = if seated { has } else { !has };
+                    Got {
+                        class: Some(if effect {
+                            Class::Effect
+                        } else {
+                            Class::NoEffect
+                        }),
+                        text: format!(
+                            "{} (roster of {})",
+                            if effect { "took effect" } else { "no effect" },
+                            cr.roster().len()
+                        ),
+                    }
+                }
+                Err(AskError::Waiting { lacks, .. }) => Got {
+                    class: Some(Class::Waiting),
+                    text: format!("waits on {} rows", lacks.len()),
+                },
+                Err(e) => Got {
+                    class: None,
+                    text: format!("the read failed: {e:?}"),
+                },
+            }
+        }
+        Read::Withdrawn { target } => {
+            let Ok(Loaded::Row(row)) = load_row(d, target).await else {
+                return Got {
+                    class: Some(Class::Waiting),
+                    text: "the post is not held as a row".into(),
+                };
+            };
+            match withdrawn_held(d, &row).await {
+                Ok(Ok(Some(_))) => Got {
+                    class: Some(Class::Effect),
+                    text: "withdrawn".into(),
+                },
+                Ok(Ok(None)) => Got {
+                    class: Some(Class::NoEffect),
+                    text: "not withdrawn".into(),
+                },
+                Ok(Err(_)) => Got {
+                    class: Some(Class::Waiting),
+                    text: "the withdrawal waits".into(),
+                },
+                Err(e) => Got {
+                    class: None,
+                    text: format!("the read failed: {e:?}"),
+                },
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------------- the run
+
+/// What a backend's run found.
+struct Report {
+    backend: &'static str,
+    cells: usize,
+    differs: Vec<String>,
+}
+
+impl Report {
+    fn assert(&self) {
+        assert!(
+            self.differs.is_empty(),
+            "{}: {} of {} cells differ from the page:\n{}",
+            self.backend,
+            self.differs.len(),
+            self.cells,
+            self.differs.join("\n")
+        );
+    }
+}
+
+async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
+    let in_order = person_at(dsn_in, "node").await.engine;
+    let reversed = person_at(dsn_rev, "node").await.engine;
+    let mut differs: Vec<String> = Vec::new();
+    let mut untestable: Vec<String> = Vec::new();
+    // (row, act, order) -> the answer, for the rows that compare two cells
+    let mut got_of: BTreeMap<(String, &'static str, &'static str), Got> = BTreeMap::new();
+    let mut cells = 0usize;
+    for act in [Act::Accept, Act::Vote, Act::Withdraw] {
+        for (id, list, signs, words, exp) in TABLE {
+            if let Some(why) = not_testable(id, act) {
+                untestable.push(format!("row {id} / {}: {why}", act.name()));
+                continue;
+            }
+            let mut ids = vec![*id];
+            if *id == "14" {
+                ids.push("14c");
+            }
+            for cell_id in ids {
+                let built = build(cell_id, act).await;
+                for (order, store) in [("in order", &in_order), ("reverse", &reversed)] {
+                    let tag = format!("row {cell_id} / {} [{backend}, {order}]", act.name());
+                    let got = match &built {
+                        Err(Fail::Setup(s)) => {
+                            let line = format!("{tag}: COULD NOT BUILD: {s}");
+                            println!("{line}");
+                            differs.push(line);
+                            continue;
+                        }
+                        Err(Fail::Refused(s)) => Got {
+                            class: Some(Class::NoEffect),
+                            text: format!("refused at draft: {s}"),
+                        },
+                        Ok(cell) => {
+                            let n = cell.rows.len();
+                            let seq: Vec<usize> = if order == "in order" {
+                                (0..n).collect()
+                            } else {
+                                (0..n).rev().collect()
+                            };
+                            let outcomes = put_rows(store, &cell.rows, &seq).await;
+                            let refused: Vec<String> = outcomes
+                                .iter()
+                                .filter(|(_, _, ok)| !ok)
+                                .map(|(i, w, _)| {
+                                    format!(
+                                        "{} {i}: {w}",
+                                        if cell.act_idx.contains(i) {
+                                            "act row"
+                                        } else {
+                                            "SETUP row"
+                                        }
+                                    )
+                                })
+                                .collect();
+                            let mut g = read(store, &cell.read).await;
+                            if !refused.is_empty() {
+                                g.text = format!("{}; not kept: {}", g.text, refused.join(", "));
+                            }
+                            g
+                        }
+                    };
+                    if cell_id == "14c" {
+                        println!("{tag}: control, got {}", got.text);
+                        got_of.insert(("14c".to_owned(), act.name(), order), got);
+                        continue;
+                    }
+                    cells += 1;
+                    if cell_id == "14" {
+                        got_of.insert(("14".to_owned(), act.name(), order), got.clone());
+                    }
+                    let (ok, expected) = if cell_id == "14" {
+                        let ctl = got_of.get(&("14c".to_owned(), act.name(), order)).cloned();
+                        let expected_text = format!(
+                            "{words} (as the control of one key, {})",
+                            ctl.as_ref()
+                                .map_or("unknown".to_owned(), |g| format!("{:?}", g.class))
+                        );
+                        (
+                            ctl.as_ref().map(|g| g.class) == Some(got.class),
+                            expected_text,
+                        )
+                    } else {
+                        (got.class == Some(*exp), format!("{words} ({exp:?})"))
+                    };
+                    let line = format!(
+                        "{tag}: list [{list}], signs [{signs}]: expected {expected}, got {} ({:?}){}",
+                        got.text,
+                        got.class,
+                        if ok { "" } else { "  <-- DIFFERS" }
+                    );
+                    println!("{line}");
+                    if !ok {
+                        differs.push(line);
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "--- {backend}: {cells} cells read, {} differ",
+        differs.len()
+    );
+    println!("--- not testable yet ({backend}):");
+    for u in &untestable {
+        println!("  {u}");
+    }
+    println!("  the whole stories (section 7, second table) need the window rows (the request, the waiting row, the landing) and the private-room device lists; not built in this file yet");
+    Report {
+        backend,
+        cells,
+        differs,
+    }
+}
+
+fn big<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
+#[test]
+fn sqlite_persons_and_devices_table() {
+    big(|| async {
+        run("sqlite::memory:", "sqlite::memory:", "sqlite")
+            .await
+            .assert();
+    });
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn postgres_persons_and_devices_table() {
+    big(|| async {
+        let Some((d1, b1, n1)) = fresh_pg::fresh_pg().await else {
+            eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        let Some((d2, b2, n2)) = fresh_pg::fresh_pg().await else {
+            fresh_pg::drop_pg(&b1, &n1).await;
+            return;
+        };
+        let report = run(&d1, &d2, "postgres").await;
+        fresh_pg::drop_pg(&b1, &n1).await;
+        fresh_pg::drop_pg(&b2, &n2).await;
+        report.assert();
+    });
+}
