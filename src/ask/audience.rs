@@ -986,10 +986,16 @@ where
         let Some(gid) = crate::ask::seats::group_id32(group) else {
             return Ok(Vec::new());
         };
+        // What a room cannot answer (not held, rivals, waiting, undecided)
+        // gives nothing for THIS room and never stops the rest of the node's
+        // standing; only a store failure is passed on.
         let room = match crate::ask::seats::concluded_room(dir, &gid).await {
             Ok(r) => r,
-            Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
-            Err(e) => return Err(e.into()),
+            Err(
+                e @ (crate::ask::seats::AskError::Directory(_)
+                | crate::ask::seats::AskError::Gather(_)),
+            ) => return Err(e.into()),
+            Err(_) => return Ok(Vec::new()),
         };
         let mut members = room.wrap_keys();
         members.extend(room.keys_of().keys().cloned());
@@ -1013,9 +1019,16 @@ where
     let reading =
         match crate::ask::seats::owner_reading_leaving_out(dir, node, &ids, left_out).await {
             Ok(r) => r,
-            Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
-            Err(e) => return Err(e.into()),
+            Err(
+                e @ (crate::ask::seats::AskError::Directory(_)
+                | crate::ask::seats::AskError::Gather(_)),
+            ) => return Err(e.into()),
+            Err(_) => return Ok(Vec::new()),
         };
+    eprintln!(
+        "PRINT in_room_bindings {node:?} room {group}: owner {:?} live {:?}",
+        reading.owner, reading.live
+    ); // PRINT
     if reading.owner.is_none() {
         return Ok(Vec::new());
     }

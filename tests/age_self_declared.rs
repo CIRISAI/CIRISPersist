@@ -501,7 +501,7 @@ async fn lapsed_record_body(store: &Store) {
     let text = e.to_string();
     assert!(text.contains("waiting on"), "{text}");
     assert!(
-        text.contains("owner binding is not held in both voices"),
+        text.contains("held but not proven"),
         "the wait names the reason: {text}"
     );
 }
@@ -520,16 +520,32 @@ async fn age_lapsed_record_waits_and_names_the_reason_postgres() {
     drop_store(s).await;
 }
 
+/// The owner reading of the node `k`, printed as its owner and live bindings.
+async fn owner_printed(k: &Person) -> String {
+    let dir = k.engine.federation_directory();
+    match ciris_persist::ask::accord_root::owner_of(dir.as_ref(), &k.pen.iss).await {
+        Ok(r) => format!("owner {:?}, live {}", r.owner, r.live.len()),
+        Err(e) => format!("waits: {e}"),
+    }
+}
+
 /// Printed: the node's record was valid when it bound, and lapsed a year or
-/// so later without a renewal. Does the node keep its owner? The answer is
-/// printed, not asserted.
+/// so later without a renewal (record 400 days old, bound 399 days ago),
+/// beside the same scene with a record that has not lapsed (30 days old).
+/// The owner reading is printed, not asserted.
 async fn lapsed_after_binding_body(store: &Store) {
     let (k, owner, _other) =
         world_at(store, now_ms() - 400 * DAY_MS, now_ms() - 399 * DAY_MS).await;
-    let me = owner.pen.iss.clone();
     println!(
-        "record lapsed after the binding: owner read {:?}",
-        k.engine.age_band_fine(&me, &me).await
+        "record lapsed after the binding: {}; owner is {:?}",
+        owner_printed(&k).await,
+        owner.pen.iss
+    );
+    let (k, owner, _other) = world_at(store, now_ms() - 30 * DAY_MS, now_ms() - 29 * DAY_MS).await;
+    println!(
+        "record not lapsed: {}; owner is {:?}",
+        owner_printed(&k).await,
+        owner.pen.iss
     );
 }
 

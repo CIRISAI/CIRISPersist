@@ -981,6 +981,7 @@ async fn accept_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
             &c.f1.pen,
             &c.a.pen.iss,
             &Proposal {
+                voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
                 kind: GroupKind::Community,
                 group: &fo.group,
                 head: &fo.row.0,
@@ -1040,6 +1041,7 @@ async fn accept_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
         counted_widening(
             &c.f1.pen,
             &Change {
+                voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
                 kind: GroupKind::Community,
                 group: &fo.group,
                 member: &c.a.pen.iss,
@@ -1080,6 +1082,7 @@ async fn vote_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
         counted_removal(
             &c.f1.pen,
             &Change {
+                voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
                 kind: GroupKind::Community,
                 group: &fo.group,
                 member: &c.x.pen.iss,
