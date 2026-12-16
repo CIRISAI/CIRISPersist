@@ -1893,8 +1893,8 @@ mod person_reads {
         );
 
         // A row is offered once every row it names is held: the addressed rows
-        // name B's key record, which this node does not hold yet, so they wait
-        // on it. Once it is held, A receives them and C does not.
+        // name B's key record, which this node does not hold, so they wait on
+        // it and are not served.
         {
             use ciris_persist::ask::audience::{may_receive, MayReceive};
             let d = store.federation_directory();
@@ -1910,10 +1910,39 @@ mod person_reads {
             let waiting = page_of(store, &b.pen.iss, &a.pen.iss).await;
             assert!(ids(&waiting).is_empty(), "a waiting row is not served");
         }
-        store
-            .put_edition2_statement(&b.record, None)
-            .await
-            .expect("B's key record");
+        // A node that holds B's key record serves them: A receives what is
+        // addressed to it, and C does not.
+        let held = person(0xBA, "sqlite::memory:").await;
+        let store = &held.engine;
+        for who in [&b, &d1, &d3, &n] {
+            store
+                .put_edition2_statement(&who.record, None)
+                .await
+                .expect("the node holds the record");
+        }
+        let o1 = add_device_ex(
+            store,
+            &b,
+            &d1,
+            2_000,
+            BindingScope::SelfScope,
+            None,
+            true,
+            false,
+        )
+        .await;
+        let to_a_occ = add_device_ex(
+            store,
+            &b,
+            &d3,
+            2_003,
+            BindingScope::SelfScope,
+            Some(&a.pen.iss),
+            false,
+            false,
+        )
+        .await;
+        let to_a_bind = bind_self(store, &n, &b, 2_004, Some(&a.pen.iss)).await;
         let to_a = page_of(store, &b.pen.iss, &a.pen.iss).await;
         for r in [to_a_occ, to_a_bind] {
             assert!(
@@ -1925,6 +1954,11 @@ mod person_reads {
         assert!(
             !ids(&to_a).contains(&o1),
             "A does not receive B's other self rows"
+        );
+        let for_c = page_of(store, &b.pen.iss, &c.pen.iss).await;
+        assert!(
+            ids(&for_c).is_empty(),
+            "C receives none of what is addressed to A"
         );
         for row in &to_a.rows {
             assert!(!row.statements.is_empty(), "a row names its statements");
