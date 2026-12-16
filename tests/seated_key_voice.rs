@@ -380,16 +380,27 @@ async fn withdrawal_with_unheld_past_waits(dsn: &str) {
     );
 }
 
-/// A withdrawal of V's grant by a key that names another person (here U) as its
-/// issuer, with a past that is not held, makes nothing wait: only the target's
-/// signer, its keys and its author's own devices can.
+/// A withdrawal of V's grant by a person the grant does not name, with a past
+/// that is not held, makes nothing wait: only the author, the keys that signed
+/// the grant and the subjects it names can.
 async fn a_strangers_withdrawal_with_unheld_past_makes_nothing_wait(dsn: &str) {
     let w = world(dsn).await;
     let dir = w.store.federation_directory();
-    let (t, r, _) = withdrawal_by_d(&w, &w.u.pen.iss, Some([0x5a; 32])).await;
-    let got = withdrawn_over(dir.as_ref(), &t, std::slice::from_ref(&r))
-        .await
-        .expect("read");
+    let (t, _, _) = withdrawal_by_d(&w, &dref(&w.d), Some(w.occ.0)).await;
+    let held = dir.edition2_voices(&t.id).await.expect("read");
+    let x = person(dsn, "user").await;
+    put(&w.store, &x.record).await;
+    let before = withdrawals_naming(dir.as_ref(), &t.id).await.expect("read");
+    let wd = claim_withdraw(&x.pen, &held[0], Some(&[0x5a; 32]), 6_000).expect("draft");
+    let st = x.engine.sign_draft(&wd).await.expect("sign");
+    put(&w.store, &st).await;
+    let after = withdrawals_naming(dir.as_ref(), &t.id).await.expect("read");
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "panicked-detail the stranger's withdrawal is read"
+    );
+    let got = withdrawn_held(dir.as_ref(), &t).await.expect("read");
     assert!(
         matches!(got, Ok(None)),
         "panicked-detail a stranger's unheld past makes nothing wait: {got:?}"
