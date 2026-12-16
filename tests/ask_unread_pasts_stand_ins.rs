@@ -16,26 +16,27 @@
 mod uw;
 
 use ciris_persist::ask::produce::{
-    claim_withdraw, evict_device, key_record, occurrence, Eviction, GrantPlacement, KeyRecord,
+    evict_device, key_record, occurrence, Eviction, GrantPlacement, KeyRecord,
 };
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_verify_core::edition2::row_ref;
 use uw::*;
 
-/// X's occurrence naming `dev`'s key with no head, signed by `who`.
-async fn headless_occurrence(w: &World, who: &Person, dev: &Person) -> Vec<u8> {
+/// X's occurrence naming `dev`'s key with no head, as the drafter answers it.
+fn headless_occurrence(
+    who: &Person,
+    dev: &Person,
+) -> Result<ciris_persist::federation::edition2::emit::Draft, String> {
     let head = RowId::of_statement(&who.record).unwrap();
     let d = occurrence(&who.pen, &add_at(who, &head, dev, 2_000)).unwrap();
-    let d = redraft(
+    try_redraft(
         &who.pen,
         &d,
         &dev.pen.iss,
         "scores",
         ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY,
         |m| without_ref(m, "head"),
-    );
-    let _ = w;
-    sign(who, &d).await
+    )
 }
 
 /// Put `st` and require the readings to answer as they did.
@@ -47,14 +48,10 @@ async fn reads_as_before(w: &World, st: &[u8], step: &str, what: &str) {
 
 async fn headless_occurrence_body(dsn: &str) {
     let w = world(dsn).await;
-    let st = headless_occurrence(&w, &w.x, &w.p.a).await;
-    reads_as_before(
-        &w,
-        &st,
-        "step 1: X's occurrence naming P's key, no head",
-        "an occurrence naming no head is a row of no kind",
-    )
-    .await;
+    assert_head_required(
+        headless_occurrence(&w.x, &w.p.a),
+        "an occurrence naming no head cannot be drafted",
+    );
 }
 
 async fn headless_revocation_body(dsn: &str) {
@@ -78,35 +75,31 @@ async fn headless_revocation_body(dsn: &str) {
         },
     )
     .unwrap();
-    let d = redraft(
-        &w.x.pen,
-        &d,
-        &w.p.a.pen.iss,
-        "scores",
-        &ciris_verify_core::namespace_match::family_id("identity:occurrence_revocation"),
-        |m| without_ref(m, "head"),
+    assert_head_required(
+        try_redraft(
+            &w.x.pen,
+            &d,
+            &w.p.a.pen.iss,
+            "scores",
+            &ciris_verify_core::namespace_match::family_id("identity:occurrence_revocation"),
+            |m| without_ref(m, "head"),
+        ),
+        "an occurrence revocation naming no head cannot be drafted",
     );
-    let st = sign(&w.x, &d).await;
-    reads_as_before(
-        &w,
-        &st,
-        "step 1: X's revocation about P, no head",
-        "an occurrence revocation naming no head is a row of no kind",
-    )
-    .await;
 }
 
 async fn two_scope_delegation_body(dsn: &str) {
     let w = world(dsn).await;
     let st = two_scope_delegation(&w, &w.x).await;
+    let before = w.both().await;
+    w.put(&st, "step 1: X's delegation of two scopes naming the room")
+        .await;
     assert_proven(w.engine(), &st, "X's delegation of two scopes").await;
-    reads_as_before(
-        &w,
-        &st,
-        "step 1: X's delegation of two scopes naming the room",
-        "a delegation of two scopes by a key outside the roster is a row of no kind",
-    )
-    .await;
+    assert_eq!(
+        w.both().await,
+        before,
+        "a delegation of two scopes by a key outside the roster is a row of no kind"
+    );
 }
 
 async fn ack_over_two_acts_body(dsn: &str) {
@@ -166,22 +159,12 @@ async fn key_record_naming_a_room_row_body(dsn: &str) {
 
 async fn withdrawal_of_a_window_row_body(dsn: &str) {
     let w = world(dsn).await;
-    let before = w.both().await;
     let held = sign(&w.x, &held_naming(&w, &w.x, &NOBODY)).await;
-    w.put(&held, "step 1: X's window row naming an unheld row")
-        .await;
-    assert_eq!(w.both().await, before, "step 2: the window row alone");
-    let wd = sign(
-        &w.x,
-        &claim_withdraw(&w.x.pen, &held, None, T0 + 1).unwrap(),
-    )
-    .await;
-    w.put(&wd, "step 3: X's withdrawal of its own window row")
-        .await;
-    assert_eq!(
-        w.both().await,
-        before,
-        "a withdrawal of a window row by its signer, beside the row, is no part of the reading"
+    let out = door(w.engine(), &held).await;
+    let why = format!("{out:?}");
+    assert!(
+        out.is_err() && why.contains("malformed:refs"),
+        "a window row naming a row that is nowhere is refused at the door: {why}"
     );
 }
 
@@ -200,14 +183,10 @@ async fn member_two_scope_delegation_body(dsn: &str) {
 
 async fn member_headless_occurrence_body(dsn: &str) {
     let w = world(dsn).await;
-    let st = headless_occurrence(&w, &w.rb, &w.p.a).await;
-    reads_as_before(
-        &w,
-        &st,
-        "step 1: a member's occurrence naming P's key, no head",
-        "an occurrence naming no head stops no reading whoever signed it",
-    )
-    .await;
+    assert_head_required(
+        headless_occurrence(&w.rb, &w.p.a),
+        "an occurrence naming no head cannot be drafted, whoever signs it",
+    );
 }
 
 async fn eviction_of_a_never_seated_key_body(dsn: &str) {
@@ -245,13 +224,13 @@ async fn eviction_of_a_never_seated_key_body(dsn: &str) {
 }
 
 both!(
-    sqlite_an_occurrence_naming_no_head_is_a_row_of_no_kind,
-    postgres_an_occurrence_naming_no_head_is_a_row_of_no_kind,
+    sqlite_an_occurrence_naming_no_head_cannot_be_drafted,
+    postgres_an_occurrence_naming_no_head_cannot_be_drafted,
     headless_occurrence_body
 );
 both!(
-    sqlite_an_occurrence_revocation_naming_no_head_is_a_row_of_no_kind,
-    postgres_an_occurrence_revocation_naming_no_head_is_a_row_of_no_kind,
+    sqlite_an_occurrence_revocation_naming_no_head_cannot_be_drafted,
+    postgres_an_occurrence_revocation_naming_no_head_cannot_be_drafted,
     headless_revocation_body
 );
 both!(
@@ -275,8 +254,8 @@ both!(
     key_record_naming_a_room_row_body
 );
 both!(
-    sqlite_a_withdrawal_of_a_window_row_beside_the_row_is_no_part_of_the_reading,
-    postgres_a_withdrawal_of_a_window_row_beside_the_row_is_no_part_of_the_reading,
+    sqlite_a_window_row_naming_a_row_that_is_nowhere_is_refused,
+    postgres_a_window_row_naming_a_row_that_is_nowhere_is_refused,
     withdrawal_of_a_window_row_body
 );
 both!(
@@ -285,8 +264,8 @@ both!(
     member_two_scope_delegation_body
 );
 both!(
-    sqlite_an_occurrence_naming_no_head_stops_no_reading_whoever_signed_it,
-    postgres_an_occurrence_naming_no_head_stops_no_reading_whoever_signed_it,
+    sqlite_an_occurrence_naming_no_head_cannot_be_drafted_whoever_signs_it,
+    postgres_an_occurrence_naming_no_head_cannot_be_drafted_whoever_signs_it,
     member_headless_occurrence_body
 );
 both!(
