@@ -123,6 +123,18 @@ async fn evict_further(
     further: &[[u8; 32]],
     trusted: &[[u8; 32]],
 ) -> RowId {
+    evict_cites(w, &[yes_id.0], head, further, trusted).await
+}
+
+async fn evict_cites(
+    w: &RosterWorld,
+    answers: &[[u8; 32]],
+    head: &RowId,
+    further: &[[u8; 32]],
+    trusted: &[[u8; 32]],
+) -> RowId {
+    let mut cites = vec![RowId::of_statement(&w.a.record).unwrap().0];
+    cites.extend_from_slice(answers);
     let at = u64::try_from(now_ms()).unwrap() + 5_000;
     let st = sign(
         &w.a,
@@ -138,7 +150,7 @@ async fn evict_further(
                 effective_at_ms: at,
                 head: &head.0,
                 further_heads: further,
-                cites: &[RowId::of_statement(&w.a.record).unwrap().0, yes_id.0],
+                cites: &cites,
                 trusted_through: trusted,
                 asserted_at_ms: at,
             },
@@ -208,14 +220,51 @@ async fn held_trusted_row_only(dsn: &str) {
 
 // ---- what is still waited for ------------------------------------------------
 
-/// An unheld HEAD still waits.
+/// The removal's head is a real list place (a counted add of a fourth device)
+/// that is not held yet: the removal is left out by itself and reported, D2
+/// stays; once the place is held the removal counts.
 async fn unheld_head(dsn: &str) {
+    use ciris_persist::ask::produce::{further_voice, occurrence};
     let (w, yes_id) = three_devices(dsn).await;
-    let st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
-    let missing = RowId::of_statement(&st).unwrap();
-    let ev = evict_further(&w, &yes_id, &w.prop, &[missing.0], &[]).await;
+    let d4 = person(dsn).await;
+    put(&w.a.engine, &d4_record(&w, &d4).await, "D4's record").await;
+    let at = u64::try_from(now_ms()).unwrap() + 2_000;
+    let add = sign(
+        &w.a,
+        &occurrence(&w.a.pen, &add_at(&w.a, &w.prop, &d4, at)).unwrap(),
+    )
+    .await;
+    let add_id = RowId::of_statement(&add).unwrap();
+    let cosign = sign(&d4, &further_voice(&add, &d4.pen).unwrap()).await;
+    let yes4 = w.vote(&w.b, VoteState::Assent, &add_id).await;
+    let yes4_id = RowId::of_statement(&yes4).unwrap();
+    let ev = evict_cites(&w, &[yes_id.0, yes4_id.0], &add_id, &[], &[]).await;
     land(&w, &ev).await;
-    removal_waits_by_itself(&w, &ev, &missing, &st, false).await;
+    let d4_yes = w.vote(&d4, VoteState::Assent, &ev).await;
+    put(&w.a.engine, &d4_yes, "D4's assent to the removal").await;
+    let got = read_with_left_out(&w).await;
+    assert_eq!(
+        got.keys,
+        keys(&[&w.a, &w.b, &w.d2]),
+        "D2 stays on the list until the place is held"
+    );
+    assert!(
+        got.left_out
+            .iter()
+            .any(|l| l.row == ev && l.lacks.contains(&add_id)),
+        "the removal is reported with the row it waits on: {:?}",
+        got.left_out
+    );
+    put(&w.a.engine, &add, "the add arrives").await;
+    put(&w.a.engine, &cosign, "D4 cosigns").await;
+    put(&w.a.engine, &yes4, "D1 assents to the add").await;
+    let got = read_with_left_out(&w).await;
+    assert_eq!(got.keys, keys(&[&w.a, &w.b, &d4]), "the removal counts");
+    assert!(
+        got.left_out.iter().all(|l| l.row != ev),
+        "nothing is left out: {:?}",
+        got.left_out
+    );
 }
 
 /// An id named under `trusted_through` AND under another role still waits.
@@ -594,10 +643,12 @@ enum Bad {
     AddPrev,
     Removal,
     KeyEnd,
+    AddCite,
+    StrangerCite,
 }
 
 /// A row D2 signs in the person's name that names an id nobody holds.
-async fn bad_row(w: &RosterWorld, dsn: &str, kind: Bad) -> Vec<u8> {
+async fn bad_row(w: &RosterWorld, dsn: &str, kind: Bad) -> Option<Vec<u8>> {
     use ciris_persist::ask::produce::{revoke_owner_binding, KeyRevocation};
     let invented = RowId([0xB7; 32]);
     let pen = Pen {
@@ -605,8 +656,8 @@ async fn bad_row(w: &RosterWorld, dsn: &str, kind: Bad) -> Vec<u8> {
         iss: w.a.pen.iss.clone(),
     };
     match kind {
-        Bad::AddHead => row_with_unheld_parent(w, dsn, Names::Head).await.unwrap(),
-        Bad::AddPrev => row_with_unheld_parent(w, dsn, Names::Prev).await.unwrap(),
+        Bad::AddHead => row_with_unheld_parent(w, dsn, Names::Head).await,
+        Bad::AddPrev => row_with_unheld_parent(w, dsn, Names::Prev).await,
         Bad::Removal => {
             let at = u64::try_from(now_ms()).unwrap() + 4_000;
             let d = evict_device(
@@ -627,7 +678,7 @@ async fn bad_row(w: &RosterWorld, dsn: &str, kind: Bad) -> Vec<u8> {
                 },
             )
             .unwrap();
-            sign(&w.d2, &d).await
+            Some(sign(&w.d2, &d).await)
         }
         Bad::KeyEnd => {
             let d = revoke_owner_binding(
@@ -642,8 +693,14 @@ async fn bad_row(w: &RosterWorld, dsn: &str, kind: Bad) -> Vec<u8> {
                 &invented.0,
             )
             .unwrap();
-            sign(&w.d2, &d).await
+            Some(sign(&w.d2, &d).await)
         }
+        Bad::AddCite => {
+            let d4 = person(dsn).await;
+            put(&w.a.engine, &d4_record(w, &d4).await, "D4's record").await;
+            Some(add_citing(w, &d4, &pen, &w.d2, 4_000).await)
+        }
+        Bad::StrangerCite => stranger_add(w, dsn).await,
     }
 }
 
@@ -652,9 +709,12 @@ async fn bad_row(w: &RosterWorld, dsn: &str, kind: Bad) -> Vec<u8> {
 /// removal at a head we hold, and the removal counts.
 async fn lost_device_before_removal(dsn: &str, kind: Bad) {
     let (w, yes_id) = three_devices(dsn).await;
-    let row = bad_row(&w, dsn, kind).await;
-    let out = door(&w.a.engine, &row).await;
-    assert!(out.is_ok(), "the door keeps the row: {out:?}");
+    if let Some(row) = bad_row(&w, dsn, kind).await {
+        let out = door(&w.a.engine, &row).await;
+        if !matches!(kind, Bad::StrangerCite) {
+            assert!(out.is_ok(), "the door keeps the row: {out:?}");
+        }
+    }
     let dir = w.a.engine.federation_directory();
     let devices = devices_of(dir.as_ref(), &w.a.pen.iss, false)
         .await
@@ -662,7 +722,7 @@ async fn lost_device_before_removal(dsn: &str, kind: Bad) {
     assert_eq!(devices.len(), 3, "three devices: {devices:?}");
     let got = read_with_left_out(&w).await;
     assert_eq!(got.keys, keys(&[&w.a, &w.b, &w.d2]), "three devices");
-    if matches!(kind, Bad::Removal) {
+    if !matches!(kind, Bad::StrangerCite) {
         assert!(
             !got.left_out.is_empty(),
             "the row is reported as missing something"
@@ -768,16 +828,14 @@ async fn add_citing(w: &RosterWorld, d4: &Person, pen: &Pen, signer: &Person, at
 }
 
 /// A stranger signs with their own key and their own `iss`, writes the person
-/// as author and cites a row nobody holds: the list reads as without it.
-async fn a_strangers_row(dsn: &str) {
+/// as author and cites a row nobody holds. `None` where the drafter refuses.
+async fn stranger_add(w: &RosterWorld, dsn: &str) -> Option<Vec<u8>> {
     use ciris_persist::ask::produce::{occurrence, Occurrence};
     use ciris_verify_core::cde::Value;
-    let (w, _yes) = three_devices(dsn).await;
-    let before = read(&w).await.expect("the list reads");
     let stranger = person(dsn).await;
     put(&w.a.engine, &stranger.record, "the stranger's record").await;
     let d4 = person(dsn).await;
-    put(&w.a.engine, &d4_record(&w, &d4).await, "D4's record").await;
+    put(&w.a.engine, &d4_record(w, &d4).await, "D4's record").await;
     let real = RowId::of_statement(&w.a.record).unwrap();
     let claims = Pen {
         kid: stranger.pen.kid,
@@ -791,21 +849,28 @@ async fn a_strangers_row(dsn: &str) {
         },
     )
     .unwrap();
-    let own = try_redraft(
+    let d = try_redraft(
         &stranger.pen,
         &base,
         &d4.pen.iss,
         "scores",
         ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY,
         |m| set_member(m, "author", Value::Text(w.a.pen.iss.clone())),
-    );
-    if let Ok(d) = own {
-        let st = sign(&stranger, &d).await;
+    )
+    .ok()?;
+    Some(sign(&stranger, &d).await)
+}
+
+async fn a_strangers_row(dsn: &str) {
+    let (w, _yes) = three_devices(dsn).await;
+    let before = read(&w).await.expect("the list reads");
+    if let Some(st) = stranger_add(&w, dsn).await {
         let _ = door(&w.a.engine, &st).await;
     }
-    let got = read(&w).await;
     assert_eq!(
-        got.expect("a stranger's row does not make the list wait"),
+        read(&w)
+            .await
+            .expect("a stranger's row does not make the list wait"),
         before,
         "the list reads as without the row"
     );
@@ -833,38 +898,49 @@ async fn a_removed_devices_row(dsn: &str) {
 }
 
 /// The person's own add cites the new key's record, not yet held: the list
-/// waits on it and names it; once the record is held it reads.
+/// answers without the device, the add is reported with the record it lacks;
+/// once the record is held the device is on the list.
 async fn the_persons_own_add_waits_for_its_record(dsn: &str) {
+    use ciris_persist::ask::produce::{further_voice, occurrence, Occurrence};
     let (w, _yes) = three_devices(dsn).await;
     let d4 = person(dsn).await;
     let rec = d4_record(&w, &d4).await;
     let rec_id = RowId::of_statement(&rec).unwrap();
-    let real = RowId::of_statement(&w.a.record).unwrap();
+    let at = u64::try_from(now_ms()).unwrap() + 2_000;
     let add = sign(
         &w.a,
-        &ciris_persist::ask::produce::occurrence(
+        &occurrence(
             &w.a.pen,
-            &ciris_persist::ask::produce::Occurrence {
+            &Occurrence {
                 cites: &[rec_id.0],
-                ..add_at(&w.a, &real, &d4, 4_000)
+                ..add_at(&w.a, &w.prop, &d4, at)
             },
         )
         .unwrap(),
     )
     .await;
-    put(&w.a.engine, &add, "the person's own add").await;
-    match read(&w).await {
-        Err(AskError::Waiting { lacks, .. }) => {
-            assert!(lacks.contains(&rec_id), "it names the record: {lacks:?}");
-        }
-        other => panic!("the list waits on the key record: {other:?}"),
-    }
-    put(&w.a.engine, &rec, "the record arrives").await;
-    let got = read(&w).await;
+    let add_id = put(&w.a.engine, &add, "the person's own add").await;
+    let got = read_with_left_out(&w).await;
+    assert_eq!(got.keys, keys(&[&w.a, &w.b, &w.d2]), "the list answers");
     assert!(
-        got.is_ok(),
-        "once the record is held the list reads: {got:?}"
+        got.left_out
+            .iter()
+            .any(|l| l.row == add_id && l.lacks.contains(&rec_id)),
+        "the add is reported with the record it lacks: {:?}",
+        got.left_out
     );
+    put(&w.a.engine, &rec, "the record arrives").await;
+    let cosign = sign(&d4, &further_voice(&add, &d4.pen).unwrap()).await;
+    put(&w.a.engine, &cosign, "D4 cosigns").await;
+    let yes = w.vote(&w.b, VoteState::Assent, &add_id).await;
+    put(&w.a.engine, &yes, "D1 assents").await;
+    let got = read_with_left_out(&w).await;
+    assert_eq!(
+        got.keys,
+        keys(&[&w.a, &w.b, &w.d2, &d4]),
+        "the device is on the list"
+    );
+    assert!(got.left_out.is_empty(), "{:?}", got.left_out);
 }
 
 both!(
@@ -881,4 +957,21 @@ both!(
     sqlite_the_persons_own_add_waits_for_the_record_it_cites,
     postgres_the_persons_own_add_waits_for_the_record_it_cites,
     the_persons_own_add_waits_for_its_record
+);
+
+async fn before_add_cite(dsn: &str) {
+    lost_device_before_removal(dsn, Bad::AddCite).await;
+}
+async fn before_stranger_cite(dsn: &str) {
+    lost_device_before_removal(dsn, Bad::StrangerCite).await;
+}
+both!(
+    sqlite_a_lost_devices_add_with_an_invented_key_record_does_not_block_its_removal,
+    postgres_a_lost_devices_add_with_an_invented_key_record_does_not_block_its_removal,
+    before_add_cite
+);
+both!(
+    sqlite_a_strangers_add_with_an_invented_key_record_does_not_block_a_removal,
+    postgres_a_strangers_add_with_an_invented_key_record_does_not_block_a_removal,
+    before_stranger_cite
 );

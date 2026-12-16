@@ -714,49 +714,9 @@ where
         let mut probe = set.clone();
         prune_stalled(&mut probe, false)
     };
-    // An occurrence in the OWN voice of an identity this reading is about
-    // that waits on a row it names in a role other than a head (`head`,
-    // `further_heads`, `prev`: the places of the list) is that identity's own
-    // act in flight: the reading waits on it, and a reader with a waiting
-    // list (`owed_by`) names what it lacks. One that waits only on a head is
-    // left out by itself and reported, like any other row of the list.
-    let own_voiced = |s: &Stalled| {
-        s.row.author.is_some()
-            && s.row.author.as_deref()
-                == s.row
-                    .payload
-                    .as_ref()
-                    .and_then(|p| p.get_text("identity_key_id"))
-                    .and_then(Value::as_text)
-            && s.row.author.as_ref().is_some_and(|a| seed.keys.contains(a))
-            // A proven voice of the row speaks for the identity and is a key
-            // this reading has live: the identity's own key, or a key on its
-            // list. A row of a removed key, or of a key not on the list, is
-            // left out by itself.
-            && s.row.author.as_ref().is_some_and(|a| {
-                s.row.voices.iter().any(|v| {
-                    v.iss == *a && (v.key == *a || reading.live.contains(&v.key))
-                })
-            })
-            && s.row.refs.iter().any(|n| {
-                s.lacks.contains(&n.row)
-                    && !matches!(n.role.as_str(), "head" | "further_heads" | "prev")
-            })
-    };
     let may_leave_out = |s: &Stalled| {
-        (s.row.family == occurrence && !asked.contains(&s.row.id) && {
-            let own = own_voiced(s);
-            if own {
-                crate::ask::verdict_log::verdict(
-                    "list_waits",
-                    Some(&s.row.id),
-                    "waits",
-                    "own act in flight",
-                    &s.lacks,
-                );
-            }
-            !own
-        }) || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
+        (s.row.family == occurrence && !asked.contains(&s.row.id))
+            || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
     };
     let leave_out_stalled = !stalled_rows.is_empty() && stalled_rows.iter().all(may_leave_out);
     let mut stalled = if leave_out_stalled {
@@ -3496,12 +3456,55 @@ where
     let p = present_for(dir, &seed).await?;
     let law = p.law;
     let keys = p.read(|sc, spec| seat::person_keys(sc, law, spec, person));
-    let left_out = p
-        .stalled
-        .iter()
-        .map(|s| LeftOutRow {
-            row: s.row.id,
-            lacks: s.lacks.clone(),
+    let mut left: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
+    for s in &p.stalled {
+        left.entry(s.row.id)
+            .or_default()
+            .extend(s.lacks.iter().copied());
+    }
+    // Every held row of the person's list whose past is not all held, with
+    // what it waits on: an add, a removal, the end of a key of the person.
+    // A removal does not wait on a row it names only as trusted.
+    let mut cand: Vec<(RowId, BTreeSet<RowId>)> = Vec::new();
+    for fam_prefix in [P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_KEY_REVOCATION] {
+        for id in rows::rows_by_family(dir, &family_id(fam_prefix)).await? {
+            let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+                continue;
+            };
+            let about = if fam_prefix == P_KEY_REVOCATION {
+                r.sub == *person || keys.contains(&r.sub)
+            } else {
+                r.payload
+                    .as_ref()
+                    .and_then(|pl| pl.get_text("identity_key_id"))
+                    .and_then(Value::as_text)
+                    == Some(person.as_str())
+            };
+            if !about {
+                continue;
+            }
+            let names: BTreeSet<RowId> = row_names_without_build(dir, &r)
+                .await?
+                .into_iter()
+                .filter(|n| trusted_names::must_be_held_alone(&r, n))
+                .collect();
+            cand.push((id, names));
+        }
+    }
+    let ids: BTreeSet<RowId> = cand.iter().flat_map(|(_, n)| n.iter().copied()).collect();
+    let waits = waits_among(dir, &ids, &BTreeMap::new()).await?;
+    for (id, names) in cand {
+        for n in names {
+            if let Some(w) = waits.get(&n) {
+                left.entry(id).or_default().extend(w.iter().copied());
+            }
+        }
+    }
+    let left_out = left
+        .into_iter()
+        .map(|(row, lacks)| LeftOutRow {
+            row,
+            lacks: lacks.into_iter().collect(),
         })
         .collect();
     Ok(PersonKeys { keys, left_out })
