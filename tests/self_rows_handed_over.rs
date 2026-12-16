@@ -196,7 +196,19 @@ async fn hand_over(
     out
 }
 
+/// Record a difference and go on: the test fails once, at its end, listing all.
+macro_rules! check {
+    ($fails:expr, $cond:expr, $($msg:tt)+) => {
+        if !$cond {
+            let m = format!($($msg)+);
+            println!("DIFFERS: {m}");
+            $fails.push(m);
+        }
+    };
+}
+
 async fn a_self_row_of_another_person_handed_over(dsns: [String; 3]) {
+    let mut fails: Vec<String> = Vec::new();
     let c1 = person(&dsns[0], "node").await;
     let c2 = person(&dsns[1], "node").await;
     let c3 = person(&dsns[2], "node").await;
@@ -217,17 +229,68 @@ async fn a_self_row_of_another_person_handed_over(dsns: [String; 3]) {
         } else {
             "kept"
         };
-        assert_eq!(*answer, expected, "in order: {step}");
+        check!(
+            fails,
+            *answer == expected,
+            "in order: {step}: expected {expected}, got {answer}"
+        );
     }
-    // After the last row D2's key record is no longer pending: put again, it
-    // is kept as a key-plane row.
+    // Put again after D2 has its place: printed, not asserted (the answer of
+    // a second put and whether the key is usable are read below).
     let again = c1.engine.put_edition2_statement(&c.rows[1].1, None).await;
     println!("in order: D2's key record, put again: {}", named(&again));
-    assert_eq!(
-        class(&again),
-        "kept",
-        "in order: D2's key record, once D2 has its place, is no longer pending"
+    // A row D2 signs for P, put after D2's place is held: a claim of a node
+    // (owner binding, P as the signer's person, D2's key as the pen).
+    let n3 = person("sqlite::memory:", "node").await;
+    let d2_as_p = Pen {
+        kid: c.d2.pen.kid,
+        iss: c.p.pen.iss.clone(),
+    };
+    let bd3 = owner_binding(
+        &d2_as_p,
+        &n3.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::SelfScope,
+        4_000,
+    )
+    .expect("binding");
+    let b3_d2 = c.d2.engine.sign_draft(&bd3).await.expect("D2 signs");
+    let b3_n3 = n3
+        .engine
+        .sign_draft(&further_voice(&b3_d2, &n3.pen).expect("voice"))
+        .await
+        .expect("N3 signs");
+    let r = c1.engine.put_edition2_statement(&n3.record, None).await;
+    println!("in order: N3's key record: {}", named(&r));
+    let r = c1.engine.put_edition2_statement(&b3_d2, None).await;
+    println!(
+        "in order: a node claimed by D2 for P, D2's voice: {}",
+        named(&r)
     );
+    check!(
+        fails,
+        class(&r) == "kept",
+        "in order: a row D2 signs for P is kept: {}",
+        named(&r)
+    );
+    let r = c1.engine.put_edition2_statement(&b3_n3, None).await;
+    println!(
+        "in order: a node claimed by D2 for P, N3's voice: {}",
+        named(&r)
+    );
+    {
+        let dir = c1.engine.federation_directory();
+        let owned = owned_nodes(dir.as_ref(), &c.p.pen.iss)
+            .await
+            .expect("owned");
+        let has = owned.iter().any(|o| o.node == n3.pen.iss);
+        println!("in order: the node claimed by D2 is read as P's: {has}");
+        check!(
+            fails,
+            has,
+            "in order: a node claimed by D2 for P is read as P's"
+        );
+    }
     // In reverse, on a store of its own: the outcomes are printed; the state
     // after is asserted to be the one in order (GUESS).
     let reversed: Vec<_> = c.rows.iter().rev().collect();
@@ -249,18 +312,19 @@ async fn a_self_row_of_another_person_handed_over(dsns: [String; 3]) {
             "{label}: devices of P = {:?}",
             devices.iter().map(|d| d.key.clone()).collect::<Vec<_>>()
         );
-        assert!(
+        check!(
+            fails,
             devices.iter().any(|d| d.key == c.d2.pen.iss),
-            "{label}: D2 is read as P's device (GUESS)"
+            "{label}: D2 is read as P's device"
         );
         let person = person_of_key(dir.as_ref(), &c.d2.pen.iss)
             .await
             .expect("person");
         println!("{label}: person of D2 = {person:?}");
-        assert_eq!(
-            person.as_deref(),
-            Some(c.p.pen.iss.as_str()),
-            "{label}: D2 is P's (GUESS)"
+        check!(
+            fails,
+            person.as_deref() == Some(c.p.pen.iss.as_str()),
+            "{label}: D2 is P's: {person:?}"
         );
         // 3. N2 is P's node (GUESS).
         let owned = owned_nodes(dir.as_ref(), &c.p.pen.iss)
@@ -270,9 +334,10 @@ async fn a_self_row_of_another_person_handed_over(dsns: [String; 3]) {
             "{label}: nodes of P = {:?}",
             owned.iter().map(|o| o.node.clone()).collect::<Vec<_>>()
         );
-        assert!(
+        check!(
+            fails,
             owned.iter().any(|o| o.node == c.n2.pen.iss),
-            "{label}: N2 is listed as P's node (GUESS)"
+            "{label}: N2 is listed as P's node"
         );
         // 4. C's node passes none of it on: No for a third person's node and
         // for a contact of C's own.
@@ -283,7 +348,8 @@ async fn a_self_row_of_another_person_handed_over(dsns: [String; 3]) {
             for (who, peer) in [("a third person's node", &t), ("another contact", &other)] {
                 let m = may_receive(dir.as_ref(), &row, &peer.pen.iss).await;
                 println!("{label}: may_receive {what} to {who} = {m:?}");
-                assert!(
+                check!(
+                    fails,
                     matches!(m, Ok(ciris_persist::ask::audience::MayReceive::No)),
                     "{label}: {what} is not passed to {who}: {m:?}"
                 );
@@ -299,6 +365,12 @@ async fn a_self_row_of_another_person_handed_over(dsns: [String; 3]) {
         "stranger: {} of {} puts kept",
         got.iter().filter(|(_, k)| *k == "kept").count(),
         got.len()
+    );
+    assert!(
+        fails.is_empty(),
+        "{} differences:\n{}",
+        fails.len(),
+        fails.join("\n")
     );
 }
 
