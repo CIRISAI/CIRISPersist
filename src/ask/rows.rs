@@ -385,6 +385,12 @@ where
     let loaded = match PRow::from_voices(&voices, &first_held) {
         Ok(p) => Loaded::Row(Box::new(p)),
         Err(error) => {
+            // A voice held and not proven is the reason a binding lacks a
+            // voice; the wait says so.
+            let error = match error {
+                PresentError::Incomplete if partial => PresentError::VoiceUnproven,
+                e => e,
+            };
             let mut names = BTreeSet::new();
             for v in &voices {
                 names.extend(v.names.iter().map(|n| n.row));

@@ -321,6 +321,7 @@ async fn target(e: &Engine, kind: Kind, a: &Person, b: &Person, c: &Person) -> T
                 &a.pen,
                 &b.pen.iss,
                 &Proposal {
+                    voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
                     kind: GroupKind::Community,
                     group: &group,
                     head: &head,
@@ -348,6 +349,7 @@ async fn target(e: &Engine, kind: Kind, a: &Person, b: &Person, c: &Person) -> T
             let wid = counted_widening(
                 &a.pen,
                 &Change {
+                    voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
                     kind: GroupKind::Community,
                     group: &group,
                     member: &b.pen.iss,

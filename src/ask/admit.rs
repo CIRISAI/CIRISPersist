@@ -41,7 +41,7 @@ use ciris_verify_core::edition2::{
     identity_ref, identity_ref_thumbprint, verify_row_statement, Digest32, Invalid, MissingKey,
     Verdict,
 };
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::federation::admission::NamespaceConformanceReason;
 use crate::federation::edition2::door::{
@@ -886,8 +886,8 @@ where
 /// v62.8.0 (CC 2.6.1.7, CC 2.6.1.8 step 8) — **is this held statement a
 /// voice of its `iss`?** Verify's own statement reading
 /// (`verify_row_statement`) over the key directory the door gathers for it:
-/// the held key records, the genesis bundles' placed rows, and EVERY held
-/// occurrence of the keys involved. True only when that reading is Valid:
+/// the held key records, the genesis bundles' placed rows, and every held
+/// occurrence that binds a key involved to an identity involved. True only when that reading is Valid:
 /// the signature verifies under the key of `kid`, and `kid` is a key of
 /// `iss` (the key `iss` names, a record or rotation of it, a bundle's seat,
 /// or an occurrence whose two voices Verify itself checks one level deeper,
@@ -1061,6 +1061,15 @@ struct OwnRecord<'a> {
 }
 
 impl<'a> OwnRecord<'a> {
+    /// The view for a statement signed by `own`, whose key is `key`.
+    fn under(
+        own: Digest32,
+        key: ciris_crypto::composite::CompositePublicKey,
+        keys: &'a KeyRecordDirectory,
+    ) -> Self {
+        Self { keys, own, key }
+    }
+
     /// `Some` where `statement` is a `key:record` signed by the key its
     /// payload records.
     fn of(statement: &[u8], keys: &'a KeyRecordDirectory) -> Option<Self> {
@@ -1268,28 +1277,8 @@ where
 /// The most keys one directory gathers.
 const MAX_DIRECTORY_KEYS: usize = 64;
 
-/// The identity references a payload's top-level text members (and arrays of
-/// text) carry: the keys a row names (`author`, `occurrence_key_id`,
-/// `identity_key_id`, `member`, `subject_key_ids`, ...).
-fn keys_named_by(payload: &Value) -> Vec<Digest32> {
-    let mut out = Vec::new();
-    if let Some(map) = payload.as_map() {
-        for (_, v) in map {
-            if let Some(t) = v.as_text() {
-                out.extend(identity_ref_thumbprint(t));
-            } else if let Some(a) = v.as_array() {
-                out.extend(
-                    a.iter()
-                        .filter_map(Value::as_text)
-                        .filter_map(identity_ref_thumbprint),
-                );
-            }
-        }
-    }
-    out
-}
-
 /// One held key-record statement, ready to insert.
+#[derive(Clone)]
 struct RecordToInsert {
     /// The key it records.
     key: Digest32,
@@ -1318,20 +1307,355 @@ impl RecordToInsert {
     }
 }
 
-/// **The key directory for one statement**: every held `key:record` and
-/// `identity:occurrence` statement about the keys the statement involves (its
-/// `kid`, `iss`, `sub` and the keys its payload names), and about every key
-/// that signed one of those; the records a rotation names by `refs.target`
-/// (all voices); and, for every record row walked, the rows that NAME it by
-/// `refs.target` (a rival rotation has another key as its `sub`, so no walk
-/// by `sub` reaches it) and the keys those introduce. Occurrences enter only
-/// when `concluded` says so. Never a revocation.
+/// The most keys one statement's directory walks, and (separately) the most
+/// keys proposed by a row's voices or rotations that are tried and proved.
+const MAX_CANDIDATES_TRIED: usize = 16 * MAX_DIRECTORY_KEYS;
+
+/// A key some held row offers as a key of an identity: a rotation successor
+/// of a needed key, or the signer of another voice of an occurrence row. It
+/// joins the needed keys only when the directory proves it that identity's.
+#[derive(Clone)]
+struct Candidate {
+    key: Digest32,
+    /// The identity the key is asked about.
+    iss: Digest32,
+    /// The instant it is asked at.
+    at: u64,
+}
+
+/// One statement's key walk: the keys its verdict can ask the directory
+/// about, and the rows those answers are read from.
+#[derive(Clone, Default)]
+struct Walk {
+    records: Vec<RecordToInsert>,
+    occurrences: Vec<(RowId, Vec<u8>)>,
+    /// Keys whose own records and occurrences have been read.
+    needed: BTreeSet<Digest32>,
+    pending: VecDeque<Digest32>,
+    /// Occurrence statements found by their occurrence key, with the identity
+    /// and the key they state: admitted once that identity is a needed key.
+    raw_occurrences: Vec<(Digest32, Digest32, Vec<u8>)>,
+    candidates: VecDeque<Candidate>,
+    /// The statements held in `records`, `occurrences` and `raw_occurrences`,
+    /// by their bytes, so that none is searched for in a list.
+    seen_records: HashSet<Vec<u8>>,
+    seen_occurrences: HashSet<Vec<u8>>,
+    seen_raw: HashSet<Vec<u8>>,
+    /// Whether a voice's signature verifies under a given key's record, by
+    /// the voice and the key: each is verified once in a walk.
+    signed: HashMap<(Vec<u8>, Digest32), bool>,
+    truncated: bool,
+    /// The statement's issuer and instant, for a rotation successor.
+    iss: Option<Digest32>,
+    at: u64,
+}
+
+/// A key record that renews an earlier one (names it under `refs.target`) and
+/// is not among `allowed` is a later end of the key it replaces, and is not
+/// read. A key's first record is read whatever the set.
+fn later_renewal(allowed: Option<&BTreeSet<RowId>>, st: &[u8]) -> bool {
+    let Some(a) = allowed else { return false };
+    let Some(row) = RowId::of_statement(st) else {
+        return false;
+    };
+    if a.contains(&row) {
+        return false;
+    }
+    statement_parts(st)
+        .and_then(|(_, p)| names_of(&p).ok())
+        .is_some_and(|ns| ns.iter().any(|n| n.role == "target"))
+}
+
+/// Does `st`, a key record, verify under the key it records, signed by that
+/// key itself? The possession proof asks the directory nothing of any other
+/// key.
+fn possession_proven(st: &[u8], placed: &[Digest32]) -> bool {
+    let mut empty = KeyRecordDirectory::new();
+    empty.hold_genesis_placed_rows(placed.iter().copied());
+    OwnRecord::of(st, &empty)
+        .is_some_and(|own| matches!(verify_row_statement(st, &own), Verdict::Valid(_)))
+}
+
+impl Walk {
+    fn need(&mut self, key: Digest32) {
+        if !self.needed.contains(&key) && !self.pending.contains(&key) {
+            self.pending.push_back(key);
+        }
+    }
+
+    /// Hold a key record; the key it records.
+    fn add_record(&mut self, st: Vec<u8>) -> Option<Digest32> {
+        let r = RecordToInsert::of(st)?;
+        let key = r.key;
+        if self.seen_records.insert(r.statement.clone()) {
+            self.records.push(r);
+        }
+        Some(key)
+    }
+
+    /// Hold an occurrence statement once; true when it is new.
+    fn add_occurrence(&mut self, st: Vec<u8>) -> bool {
+        let Some(row) = RowId::of_statement(&st) else {
+            return false;
+        };
+        if !self.seen_occurrences.insert(st.clone()) {
+            return false;
+        }
+        self.occurrences.push((row, st));
+        true
+    }
+
+    /// Whether `voice`, a statement whose kid is `key`, carries a signature
+    /// that verifies under a held record of `key`. Only the signature is
+    /// asked: the issuer question is the directory's, and a key the walk
+    /// holds no record of verifies nothing.
+    fn voice_signed_by(&mut self, voice: &[u8], key: &Digest32) -> bool {
+        if let Some(known) = self.signed.get(&(voice.to_vec(), *key)) {
+            return *known;
+        }
+        let mut empty = KeyRecordDirectory::new();
+        empty.hold_genesis_placed_rows(std::iter::empty());
+        let mut ok = false;
+        for r in self.records.iter().filter(|r| r.key == *key) {
+            let Some(rec) = statement_parts(&r.statement)
+                .and_then(|(_, p)| ciris_verify_core::edition2::keys::check_key_record(&p).ok())
+            else {
+                continue;
+            };
+            let under = OwnRecord::under(rec.kid, rec.key, &empty);
+            if !matches!(verify_row_statement(voice, &under), Verdict::Invalid(_)) {
+                ok = true;
+                break;
+            }
+        }
+        self.signed.insert((voice.to_vec(), *key), ok);
+        ok
+    }
+
+    /// Read the needed keys named in `pending`, and what each one's lookups
+    /// reach, until none is left.
+    async fn drain<D>(
+        &mut self,
+        dir: &D,
+        allowed: Option<&BTreeSet<RowId>>,
+        placed: &[Digest32],
+    ) -> Result<(), Error>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        while let Some(key) = self.pending.pop_front() {
+            if !self.needed.insert(key) {
+                continue;
+            }
+            if self.needed.len() > MAX_DIRECTORY_KEYS {
+                self.truncated = true;
+                continue;
+            }
+            self.read_key(dir, &key, allowed, placed).await?;
+            self.admit_occurrences();
+        }
+        Ok(())
+    }
+
+    /// What a verdict reads of one needed key: the records that record it;
+    /// for each record it signed itself, the record that record renews
+    /// (and that record's key, which is then needed) and the rows that renew
+    /// it in turn; and the occurrences that bind it.
+    async fn read_key<D>(
+        &mut self,
+        dir: &D,
+        key: &Digest32,
+        allowed: Option<&BTreeSet<RowId>>,
+        placed: &[Digest32],
+    ) -> Result<(), Error>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let subject = identity_ref(key);
+        for st in dir
+            .edition2_statements_about(KEY_RECORD_FAMILY, &subject)
+            .await?
+        {
+            if recorded_kid(&st) != Some(*key) || later_renewal(allowed, &st) {
+                continue;
+            }
+            let Some(row) = RowId::of_statement(&st) else {
+                continue;
+            };
+            let own = statement_kid(&st) == Some(*key) && possession_proven(&st, placed);
+            let names = statement_parts(&st).and_then(|(_, p)| names_of(&p).ok());
+            self.add_record(st);
+            if !own {
+                continue;
+            }
+            // The record it renews, every voice, and the key of that record.
+            for n in names.iter().flatten().filter(|n| n.role == "target") {
+                for v in dir.edition2_voices(&n.row).await? {
+                    if let Some(prev) = self.add_record(v) {
+                        self.need(prev);
+                    }
+                }
+            }
+            // The rows that renew this record: a rotation of the key to
+            // another key, rivals included (all voices). A row the key itself
+            // voiced offers its signer as a key of the identity.
+            for rival in dir.edition2_rows_naming(&row, "target").await? {
+                let voices = dir.edition2_voices(&rival).await?;
+                let mut voiced_by_key = false;
+                for v in &voices {
+                    if statement_kid(v) == Some(*key) && self.voice_signed_by(v, key) {
+                        voiced_by_key = true;
+                        break;
+                    }
+                }
+                for v in voices {
+                    if !family_of_statement(&v).is_some_and(|(f, _)| f == KEY_RECORD_FAMILY)
+                        || later_renewal(allowed, &v)
+                    {
+                        continue;
+                    }
+                    if let Some(next) = self.add_record(v) {
+                        if let (true, true, Some(iss)) = (voiced_by_key, next != *key, self.iss) {
+                            self.candidates.push_back(Candidate {
+                                key: next,
+                                iss,
+                                at: self.at,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        for st in dir
+            .edition2_statements_about(OCCURRENCE_FAMILY, &subject)
+            .await?
+        {
+            let Some((_, p)) = statement_parts(&st) else {
+                continue;
+            };
+            let thumb = |m: &str| {
+                p.get_text(m)
+                    .and_then(Value::as_text)
+                    .and_then(identity_ref_thumbprint)
+            };
+            if let (Some(identity), Some(bound)) =
+                (thumb("identity_key_id"), thumb("occurrence_key_id"))
+            {
+                if bound == *key && self.seen_raw.insert(st.clone()) {
+                    self.raw_occurrences.push((identity, bound, st));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// An occurrence enters when the identity it states is a needed key and
+    /// one of its voices is a needed key's own, with a signature that
+    /// verifies under that key's record: a row nobody of the walk has signed
+    /// links no key. Once it enters, the signers of its other voices are
+    /// offered as keys of the identity.
+    fn admit_occurrences(&mut self) {
+        let raw = std::mem::take(&mut self.raw_occurrences);
+        let mut rows: std::collections::BTreeMap<RowId, Vec<(Digest32, Digest32, Vec<u8>)>> =
+            std::collections::BTreeMap::new();
+        for (identity, bound, st) in raw {
+            match RowId::of_statement(&st) {
+                Some(row) => rows.entry(row).or_default().push((identity, bound, st)),
+                None => self.raw_occurrences.push((identity, bound, st)),
+            }
+        }
+        for (_, voices) in rows {
+            let identity = voices[0].0;
+            let linked = self.needed.contains(&identity)
+                && voices.iter().any(|(_, _, st)| {
+                    statement_kid(st).is_some_and(|w| self.needed.contains(&w))
+                        && statement_kid(st).is_some_and(|w| self.voice_signed_by(st, &w))
+                });
+            if !linked {
+                self.raw_occurrences.extend(voices);
+                continue;
+            }
+            for (identity, bound, st) in voices {
+                let at = statement_parts(&st)
+                    .and_then(|(_, p)| p.get_text("asserted_at").and_then(Value::as_u64))
+                    .unwrap_or(u64::MAX);
+                if let Some(w) = statement_kid(&st) {
+                    if w != bound && !self.needed.contains(&w) {
+                        self.candidates.push_back(Candidate {
+                            key: w,
+                            iss: identity,
+                            at,
+                        });
+                    }
+                }
+                self.add_occurrence(st);
+            }
+        }
+    }
+
+    /// The key records in Verify's insert order and the genesis rows.
+    fn gathered(&self, placed: &[Digest32], at: Option<u64>, truncated: bool) -> Gathered {
+        // INTERIM(Verify 23.8.x): order-dependent resolve; delete at the
+        // release that fixes it. Verify 23.8.x's `KeyRecordDirectory::resolve`
+        // judges coverage on a key's LATEST-INSERTED own record only. So per
+        // key the records go in ascending (asserted_at, row id), and the
+        // record that covers the EXAMINED statement's `asserted_at` goes in
+        // LAST (the greatest asserted_at, then row id, among several). It
+        // reads one record's own interval against one instant: not a rule
+        // over rows.
+        let mut by_key: std::collections::BTreeMap<Digest32, Vec<&RecordToInsert>> =
+            std::collections::BTreeMap::new();
+        for r in &self.records {
+            by_key.entry(r.key).or_default().push(r);
+        }
+        let mut ordered: Vec<&RecordToInsert> = Vec::new();
+        for (_, mut recs) in by_key {
+            recs.sort_by_key(|a| (a.asserted_at, a.row_id));
+            if let Some(at) = at {
+                // EVERY voice (statement) of the covering row goes last.
+                if let Some(i) = recs.iter().rposition(|r| r.covers(at)) {
+                    let row = recs[i].row_id;
+                    let (last, mut rest): (Vec<_>, Vec<_>) =
+                        recs.into_iter().partition(|r| r.row_id == row);
+                    rest.extend(last);
+                    recs = rest;
+                }
+            }
+            ordered.extend(recs);
+        }
+        Gathered {
+            records: ordered.into_iter().map(|r| r.statement.clone()).collect(),
+            occurrences: self.occurrences.clone(),
+            truncated,
+            genesis_placed: placed.to_vec(),
+        }
+    }
+}
+
+/// **The key directory for one statement**: what Verify's reading of the
+/// statement can ask of a directory, and nothing else.
+///
+/// A verdict asks about the statement's `kid` and `iss` only (the signer's
+/// key, whether it is a key of the issuer, the signer's roles, the genesis
+/// placement). The directory holds, for each key those answers need: the
+/// `key:record`s that record it; for each record the key signed itself, the
+/// record it renews by `refs.target` (all voices) and that record's key, and
+/// the rows that renew the record in turn (a rival rotation has another key
+/// as its `sub`, so no walk by `sub` reaches it); and the
+/// `identity:occurrence`s that bind it to an identity that is itself a needed
+/// key. A key a row only names is not followed: a rotation successor or the
+/// signer of another voice of an occurrence row joins the needed keys when
+/// the directory proves it a key of the identity asked about. Occurrences
+/// enter only when `concluded` says so. Never a revocation.
 ///
 /// The bound of [`MAX_DIRECTORY_KEYS`] holds statements back and never
-/// admits one: when it drops a key the walk reports `truncated`, and the
-/// statement is Held whatever Verify answered over the partial directory
-/// (a missing rival rotation turns No into Yes). Keys named by payloads count
-/// toward the bound even though their sources are unverified.
+/// admits one: when it drops a needed key, or the keys offered by rows pass
+/// [`MAX_CANDIDATES_TRIED`] (which ends the offers and drops no needed key,
+/// so holds back only a statement the keys read do not prove), the walk
+/// reports `truncated`, and the statement
+/// is Held whatever Verify answered over the partial directory (a missing
+/// rival rotation turns No into Yes). The needed keys are read before any
+/// offered one.
 // DRY(lead): ask::rows
 // SLOW(lead): cache the directory per engine
 async fn gather_keys<D>(
@@ -1342,149 +1666,6 @@ async fn gather_keys<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    // v62.8.0 — with `allowed`, a key record that renews an earlier one (names
-    // it under `refs.target`) and is not among those rows is a later end of
-    // the key it replaces, and is not read. A key's first record is read
-    // whatever the set (the key's existence is no end).
-    let later_renewal = |st: &[u8]| -> bool {
-        let Some(a) = allowed else { return false };
-        let Some(row) = RowId::of_statement(st) else {
-            return false;
-        };
-        if a.contains(&row) {
-            return false;
-        }
-        statement_parts(st)
-            .and_then(|(_, p)| names_of(&p).ok())
-            .is_some_and(|ns| ns.iter().any(|n| n.role == "target"))
-    };
-    let mut records: Vec<RecordToInsert> = Vec::new();
-    let mut seen_rows: BTreeSet<Digest32> = BTreeSet::new();
-    let mut occurrences: Vec<(RowId, Vec<u8>)> = Vec::new();
-    let mut queue: VecDeque<Digest32> = VecDeque::new();
-    let mut add_record = |st: Vec<u8>, queue: &mut VecDeque<Digest32>| -> bool {
-        let Some(r) = RecordToInsert::of(st) else {
-            return false;
-        };
-        if !seen_rows.insert(r.row_id) && records.iter().any(|x| x.statement == r.statement) {
-            return false;
-        }
-        queue.extend(statement_kid(&r.statement));
-        queue.push_back(r.key);
-        if let Some((_, p)) = statement_parts(&r.statement) {
-            queue.extend(keys_named_by(&p));
-        }
-        if !records.iter().any(|x| x.statement == r.statement) {
-            records.push(r);
-        }
-        true
-    };
-    if let Some(k) = statement_kid(statement) {
-        queue.push_back(k);
-    }
-    if let Some((protected, payload)) = statement_parts(statement) {
-        for member in [1, 2] {
-            if let Some(k) = protected
-                .get_int(15)
-                .and_then(|c| c.get_int(member))
-                .and_then(Value::as_text)
-                .and_then(identity_ref_thumbprint)
-            {
-                queue.push_back(k);
-            }
-        }
-        queue.extend(keys_named_by(&payload));
-    }
-    let mut seen: BTreeSet<Digest32> = BTreeSet::new();
-    let mut truncated = false;
-    while let Some(kid) = queue.pop_front() {
-        if !seen.insert(kid) {
-            continue;
-        }
-        if seen.len() > MAX_DIRECTORY_KEYS {
-            truncated = true;
-            continue;
-        }
-        let subject = identity_ref(&kid);
-        for st in dir
-            .edition2_statements_about(KEY_RECORD_FAMILY, &subject)
-            .await?
-        {
-            let Some(row) = RowId::of_statement(&st) else {
-                continue;
-            };
-            if later_renewal(&st) {
-                continue;
-            }
-            if let Some((_, p)) = statement_parts(&st) {
-                if let Ok(names) = names_of(&p) {
-                    for n in names.iter().filter(|n| n.role == "target") {
-                        for v in dir.edition2_voices(&n.row).await? {
-                            add_record(v, &mut queue);
-                        }
-                    }
-                }
-            }
-            // The rows that name this record as their predecessor: its
-            // rotations, rivals included (all voices).
-            for rival in dir.edition2_rows_naming(&row, "target").await? {
-                for v in dir.edition2_voices(&rival).await? {
-                    if family_of_statement(&v).is_some_and(|(f, _)| f == KEY_RECORD_FAMILY)
-                        && !later_renewal(&v)
-                    {
-                        add_record(v, &mut queue);
-                    }
-                }
-            }
-            add_record(st, &mut queue);
-        }
-        for st in dir
-            .edition2_statements_about(OCCURRENCE_FAMILY, &subject)
-            .await?
-        {
-            queue.extend(statement_kid(&st));
-            if let Some((_, p)) = statement_parts(&st) {
-                queue.extend(keys_named_by(&p));
-            }
-            // Only a CONCLUDED occurrence proves belonging: it enters the
-            // directory only when the trait says so ([`Gathered::directory`]).
-            if let Some(r) = RowId::of_statement(&st) {
-                occurrences.push((r, st));
-            }
-        }
-    }
-    // The statement itself, when it is a key record: its own key source.
-    add_record(statement.to_vec(), &mut VecDeque::new());
-
-    // INTERIM(Verify 23.8.x): order-dependent resolve; delete at the release
-    // that fixes it. Verify 23.8.x's `KeyRecordDirectory::resolve` judges
-    // coverage on a key's LATEST-INSERTED own record only. So per key the
-    // records go in ascending (asserted_at, row id), and the record that
-    // covers the EXAMINED statement's `asserted_at` goes in LAST (the
-    // greatest asserted_at, then row id, among several). It reads one
-    // record's own interval against one instant: not a rule over rows.
-    let at = statement_parts(statement)
-        .and_then(|(_, p)| p.get_text("asserted_at").and_then(Value::as_u64));
-    let mut by_key: std::collections::BTreeMap<Digest32, Vec<RecordToInsert>> =
-        std::collections::BTreeMap::new();
-    for r in records {
-        by_key.entry(r.key).or_default().push(r);
-    }
-    let mut ordered: Vec<RecordToInsert> = Vec::new();
-    for (_, mut recs) in by_key {
-        recs.sort_by_key(|a| (a.asserted_at, a.row_id));
-        if let Some(at) = at {
-            // EVERY voice (statement) of the covering row goes last.
-            if let Some(i) = recs.iter().rposition(|r| r.covers(at)) {
-                let row = recs[i].row_id;
-                let (last, mut rest): (Vec<_>, Vec<_>) =
-                    recs.into_iter().partition(|r| r.row_id == row);
-                rest.extend(last);
-                recs = rest;
-            }
-        }
-        ordered.extend(recs);
-    }
     // v62.0.3 (CC 2.6.1.11, pre12): a key record or seat binding that states
     // no `cohort_scope` is placed at `federation` only by a genesis bundle
     // Valid under the anchor that names it, else it waits
@@ -1497,12 +1678,121 @@ where
     for p in &held.valid {
         genesis_placed.extend(p.placing_rows());
     }
-    Ok(Gathered {
-        records: ordered.into_iter().map(|r| r.statement).collect(),
-        occurrences,
-        truncated,
-        genesis_placed,
-    })
+    let at = statement_parts(statement)
+        .and_then(|(_, p)| p.get_text("asserted_at").and_then(Value::as_u64));
+    let mut walk = Walk {
+        at: at.unwrap_or(u64::MAX),
+        ..Walk::default()
+    };
+    if let Some(k) = statement_kid(statement) {
+        walk.need(k);
+    }
+    if let Some((protected, _)) = statement_parts(statement) {
+        let claim = |member: i64| {
+            protected
+                .get_int(15)
+                .and_then(|c| c.get_int(member))
+                .and_then(Value::as_text)
+                .and_then(identity_ref_thumbprint)
+        };
+        walk.iss = claim(1);
+        // The subject is asked of the directory only by a key record, whose
+        // own key it is (a rotation reads the record's key); no other
+        // verdict asks about it, so another row's subject is not walked.
+        let is_record = family_of_statement(statement).is_some_and(|(f, _)| f == KEY_RECORD_FAMILY);
+        if let Some(k) = claim(1) {
+            walk.need(k);
+        }
+        if let (true, Some(k)) = (is_record, claim(2)) {
+            walk.need(k);
+        }
+    }
+    walk.drain(dir, allowed, &genesis_placed).await?;
+
+    // Keys the held rows offer, tried after every needed key is read; one
+    // joins when the directory built so far proves it the identity's. A
+    // candidate not proven yet is put aside, and tried again whenever the
+    // walk gains a key; the keys its own trial offered are queued either way
+    // (a device several steps from the genesis key is proven through the
+    // ones before it). Reaching the bound ends the offers and drops no
+    // needed key, so it holds nothing back.
+    let mut tried_keys: BTreeSet<Digest32> = BTreeSet::new();
+    let mut attempts = 0usize;
+    let mut offers_cut = false;
+    let mut deferred: Vec<Candidate> = Vec::new();
+    let mut seen: BTreeSet<(Digest32, Digest32, u64)> = BTreeSet::new();
+    while let Some(c) = walk.candidates.pop_front() {
+        if walk.needed.contains(&c.key) || !seen.insert((c.key, c.iss, c.at)) {
+            continue;
+        }
+        if dir
+            .edition2_statements_about(KEY_RECORD_FAMILY, &identity_ref(&c.key))
+            .await?
+            .is_empty()
+        {
+            // No record of it is held: nothing to read, and the verdict waits
+            // on it by itself.
+            continue;
+        }
+        // Each key counts once, however often it is tried again, and the
+        // number of trials has a bound of its own.
+        tried_keys.insert(c.key);
+        attempts += 1;
+        // The bound is reported, not silent. A key that signs a voice of an
+        // honest row can still be offered by a stranger, so the offers can be
+        // used up. The reading of v63.1-standing grows its set of keys forward
+        // from the identity (strangers cost it nothing); the walk is to use it
+        // after the merge, and this bound goes then.
+        if tried_keys.len() > MAX_CANDIDATES_TRIED || attempts > 4 * MAX_CANDIDATES_TRIED {
+            offers_cut = true;
+            break;
+        }
+        let base = walk.candidates.len();
+        let mut trial = walk.clone();
+        trial.need(c.key);
+        trial.drain(dir, allowed, &genesis_placed).await?;
+        let proven = {
+            let g = trial.gathered(&genesis_placed, at, false);
+            let every: BTreeSet<RowId> = g.occurrences.iter().map(|(r, _)| *r).collect();
+            matches!(
+                ciris_verify_core::edition2::KeyDirectory::key_of_at(
+                    &g.directory(&every),
+                    &c.key,
+                    &c.iss,
+                    c.at
+                ),
+                ciris_verify_core::edition2::KeyOf::Yes
+            )
+        };
+        if proven {
+            walk = trial;
+            for d in deferred.drain(..) {
+                seen.remove(&(d.key, d.iss, d.at));
+                walk.candidates.push_back(d);
+            }
+        } else {
+            for n in trial.candidates.into_iter().skip(base) {
+                if !seen.contains(&(n.key, n.iss, n.at)) {
+                    walk.candidates.push_back(n);
+                }
+            }
+            deferred.push(c);
+        }
+    }
+    // The statement itself, when it is a key record: its own key source.
+    walk.add_record(statement.to_vec());
+    let mut truncated = walk.truncated;
+    // Offers that were cut hold a statement back only where the keys read
+    // do not prove it: a Valid answer cannot change with another key.
+    if offers_cut && !truncated {
+        let g = walk.gathered(&genesis_placed, at, false);
+        let every: BTreeSet<RowId> = g.occurrences.iter().map(|(r, _)| *r).collect();
+        truncated = !matches!(
+            verify_row_statement(statement, &g.directory(&every)),
+            Verdict::Valid(_)
+        );
+    }
+    Ok(walk.gathered(&genesis_placed, at, truncated))
 }
 
 /// What the walk found: the key records in insert order, every occurrence

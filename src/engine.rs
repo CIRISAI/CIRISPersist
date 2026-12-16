@@ -2574,6 +2574,26 @@ impl Engine {
 
         // v62.0.0 (CE-fix1) — the same draft the offline ceremony hands its
         // hardware signer, signed here by the engine's composite signer.
+        // A person's key founds a device list with its FIRST record; a later own
+        // record of the same key names the held ones it renews
+        // (`refs.also.cites`), or the key would have two first records and the
+        // person's whole device list would be undecided.
+        let payload = if roles.contains(&"user") {
+            let mut own: Vec<Vec<u8>> = Vec::new();
+            for held_statement in dir.edition2_statements_about("key:record", &iref).await? {
+                if crate::federation::edition2::ingest::statement_kid(&held_statement) == Some(kid)
+                {
+                    own.push(held_statement);
+                }
+            }
+            crate::federation::edition2::emit::key_record_naming(
+                payload,
+                &crate::federation::edition2::emit::key_record_renewal_tips(&own),
+            )
+            .map_err(|e| produce_error(PRODUCER, e))?
+        } else {
+            payload
+        };
         let draft =
             key_record_statement_draft(&key, &payload).map_err(|e| produce_error(PRODUCER, e))?;
         let signature = signer

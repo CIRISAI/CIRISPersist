@@ -543,6 +543,7 @@ async fn family_body(
         &a.pen,
         &c.pen.iss,
         &Proposal {
+            voice_entries: crate::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Family,
             group: &group,
             head: &founding.0,
@@ -573,6 +574,7 @@ async fn family_body(
     let wid = counted_widening(
         &a.pen,
         &Change {
+            voice_entries: crate::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Family,
             group: &group,
             member: &c.pen.iss,
@@ -640,6 +642,7 @@ async fn family_body(
     let rm = counted_removal(
         &a.pen,
         &Change {
+            voice_entries: crate::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Family,
             group: &group,
             member: &c.pen.iss,
