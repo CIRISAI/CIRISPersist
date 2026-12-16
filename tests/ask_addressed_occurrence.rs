@@ -2892,7 +2892,7 @@ async fn a_node_owes_its_binding_to_each_accepted_contact(dsn: &str) {
     {
         let dir = store.federation_directory();
         let o = ciris_persist::ask::audience::owned_nodes(dir.as_ref(), &p.pen.iss).await;
-        println!("OWNED after NX's end: {:?}", o.map(|v| v.len()));
+        println!("OWNED after NX's end: {o:?}; on_nx={on_nx:?} on_nb={on_nb:?}");
     }
     let r = owed("NX ended after accepting", accepted(1_000)).await;
     assert!(binding_duties(&r).is_empty(), "an end is not undone: {r:?}");
