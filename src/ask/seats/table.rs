@@ -153,6 +153,9 @@ pub(super) struct Decided {
     pub unplaced_ends: BTreeSet<RowId>,
     /// The unheld names that stand-ins in the past of a row read cut.
     pub missing_links: BTreeSet<RowId>,
+    /// The rows decided pending, also where a row read names one and it is
+    /// read as a stand-in.
+    pub pending: BTreeSet<RowId>,
 }
 
 /// A row without an author is counted: its voices are the keys that stand
@@ -252,6 +255,11 @@ fn decide_one(i: &Item, gap: bool, s: &BTreeSet<Key>, live: &BTreeSet<Key>, ask:
         return Decision::StandIn;
     }
     let by_live = live_row(i, live, ask);
+    // A live key's row this reading's selectors did not find stands in where
+    // it has a gap: it never stops the reading by itself.
+    if by_live && gap && !i.found {
+        return Decision::StandIn;
+    }
     if by_live && (i.kind != Kind::Other || i.over_roster) {
         return match (gap, cannot, i.kind) {
             (true, _, Kind::Add) => match &i.own_voice_of {
@@ -288,8 +296,14 @@ pub(super) fn decide(
         .iter()
         .map(|i| (i.id, decide_one(i, gap.contains(&i.id), s, live, ask)))
         .collect();
-    // A row left out that a row read, or a stand-in, names is read as a
-    // stand-in: it keeps its names, so the order among held rows holds.
+    let pending: BTreeSet<RowId> = out
+        .iter()
+        .filter(|(_, d)| **d == Decision::Pending)
+        .map(|(i, _)| *i)
+        .collect();
+    // A row left out, or pending, that a row read, or a stand-in, names is
+    // read as a stand-in: it keeps its names, so the order among held rows
+    // holds. A pending row stays on the pending list.
     let by_id: BTreeMap<RowId, &Item> = items.iter().map(|i| (i.id, i)).collect();
     // Only a row the reading stands behind starts the walk: a row read that
     // a key of S or a live key signed, or that was asked for.
@@ -312,7 +326,7 @@ pub(super) fn decide(
             missing_links.extend(i.lacks.iter().filter(|l| Some(**l) != i.act_on).copied());
         }
         for n in i.names.iter().filter(|n| Some(**n) != i.act_on) {
-            if out.get(n) == Some(&Decision::LeftOut) {
+            if matches!(out.get(n), Some(Decision::LeftOut | Decision::Pending)) {
                 out.insert(*n, Decision::StandIn);
             }
             if out.get(n) == Some(&Decision::StandIn) && seen.insert(*n) {
@@ -330,6 +344,7 @@ pub(super) fn decide(
         rows: out,
         unplaced_ends,
         missing_links,
+        pending,
     }
 }
 
@@ -613,6 +628,20 @@ mod tests {
         assert_eq!(d.rows[&id(2)], Decision::Wait);
         m.found = false;
         let d = all(&[naming(item(2, 1, Kind::Other), &[1]), m], &Ask::default());
+        assert_eq!(d.rows[&id(2)], Decision::Read);
+        assert_eq!(d.rows[&id(1)], Decision::StandIn);
+    }
+
+    #[test]
+    fn a_pending_row_that_a_row_read_names_is_a_stand_in_and_stays_pending() {
+        let mut half = item(1, 1, Kind::Other);
+        half.half_binding = true;
+        let d = all(
+            &[naming(item(2, 1, Kind::Other), &[1]), half],
+            &Ask::default(),
+        );
+        assert_eq!(d.rows[&id(1)], Decision::StandIn);
+        assert!(d.pending.contains(&id(1)));
         assert_eq!(d.rows[&id(2)], Decision::Read);
     }
 
