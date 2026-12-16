@@ -326,6 +326,10 @@ where
 /// The Kernel's answer for the held row `target` over the held withdrawals
 /// naming it.
 ///
+/// Not for an owner binding: a binding ends by the owner reading
+/// (`seats::owner_reading`). Whoever wants to know whether it stands asks that,
+/// never `withdrawn_held`.
+///
 /// # Errors
 /// A read failure.
 pub async fn withdrawn_held<D>(dir: &D, target: &PRow) -> Result<Withdrawn, rows::Error>
