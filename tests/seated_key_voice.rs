@@ -1598,6 +1598,15 @@ both!(founded_by_a_second_device, a_second_device_founds_a_room);
 /// lists, on the device's own store and on a third member's store that holds
 /// the founding and the key records but not the seat.
 async fn a_listed_persons_second_device_founds_with_another(dsn: &str) {
+    second_device_founds_with_another(dsn, false).await;
+}
+
+/// As above, the founding citing the seating of the device in its own past.
+async fn a_listed_persons_second_device_founds_citing_its_seat(dsn: &str) {
+    second_device_founds_with_another(dsn, true).await;
+}
+
+async fn second_device_founds_with_another(dsn: &str, cited: bool) {
     use ciris_persist::ask::produce::{found_room, Founder, Founding, GroupKind};
     let v = person(dsn, "user").await;
     let d = person(dsn, "user").await;
@@ -1609,7 +1618,8 @@ async fn a_listed_persons_second_device_founds_with_another(dsn: &str) {
     }
     let v_head = RowId::of_statement(&v.record).unwrap();
     let rec = put(&d.engine, &device_record(&d, &v).await).await;
-    occurrence_of(&d.engine, &v, &d, 2_000, v_head, &[rec]).await;
+    let seat = occurrence_of(&d.engine, &v, &d, 2_000, v_head, &[rec]).await;
+    let cites: Vec<[u8; 32]> = if cited { vec![seat.0] } else { Vec::new() };
     let pen = Pen {
         kid: d.pen.kid,
         iss: v.pen.iss.clone(),
@@ -1630,7 +1640,7 @@ async fn a_listed_persons_second_device_founds_with_another(dsn: &str) {
             founded_at_ms: 1000,
             nonce: &nonce,
             membership: None,
-            cites: &[],
+            cites: &cites,
             voice: None,
         },
     )
@@ -1667,4 +1677,8 @@ async fn a_listed_persons_second_device_founds_with_another(dsn: &str) {
 both!(
     founding_with_another,
     a_listed_persons_second_device_founds_with_another
+);
+both!(
+    founding_citing_its_seat,
+    a_listed_persons_second_device_founds_citing_its_seat
 );
