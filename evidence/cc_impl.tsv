@@ -102,7 +102,7 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 3.1.3.3	CLM-custody-receipt	CIRISPersist	src/ask/blobs.rs#may_receive_blob	ciris-persist@63.1.0	26a1440605a7c9846ad5b436ea0cfc2242c3f577aa8d0b78ad9affea8e4c11c0
 3.1.9.4	CLM-composer-convergent-rank	CIRISPersist	src/federation/attestation_query.rs#lifecycle_predicate	ciris-persist@63.1.0	d89ad18116c076da0d2adce0b01344da73edd476682130b3b07600ddda133344
 4.5.13	CLM-vote-once-per-person	CIRISPersist	src/federation/key_person.rs#PersonsAt::voice	ciris-persist@63.1.0	e5033d48fa680a63db2ed4717ca11e9ffea76100883001e65c650b17c373dddc
-4.5.3	CLM-one-tombstone-row	CIRISPersist	src/ask/takedown.rs#execute	ciris-persist@63.1.0	3b94326e08130aa6c3efe1b9875c61407ef2b8340b52e750440a3530133587ee
+4.5.3	CLM-one-tombstone-row	CIRISPersist	src/ask/takedown.rs#execute	ciris-persist@63.1.0	78b09344c9fdc8f8cd4c62e45e0c7668d541468a0c0d683f4911e4c2973b7612
 4.5.3	CLM-one-tombstone-row	CIRISPersist	src/federation/steward_purge.rs#refuse_tombstoned_at_write	ciris-persist@63.1.0	cb875e64b616dd38e53a1522842eaeb1da22b47072a8398e33a250a140f8eb12
 2.4.1.1	CLM-derived-rows-follow-reason	CIRISPersist	src/federation/steward_purge.rs#resolve_selection	ciris-persist@63.1.0	619f42b1c02bf91588977f0b8ef1f8a231f2b8eb95ecf1a88076334ba46895a2
 2.4.1.1	CLM-derived-rows-follow-reason	CIRISPersist	src/federation/steward_purge.rs#withhold_orphaned_derivatives	ciris-persist@63.1.0	1134da59e778379a2c1752deefd897bd1b22142a6d5a0f5e85bc55ba617bf9c9
