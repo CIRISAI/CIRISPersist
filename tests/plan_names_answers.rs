@@ -101,6 +101,17 @@ async fn add_planned(
         ));
         return None;
     };
+    println!(
+        "plan for {what}: heads {:?}, answers {:?}, devices known {:?}",
+        owed.heads
+            .iter()
+            .map(|h| hex::encode(&h[..6]))
+            .collect::<Vec<_>>(),
+        owed.answers.len(),
+        devices_of(dir.as_ref(), &p.pen.iss, true)
+            .await
+            .map(|v| v.len())
+    );
     let cites = [row(dev_rec).0];
     let t = Occurrence {
         kind: OccurrenceKind::DeviceUnderPerson {
