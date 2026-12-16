@@ -306,6 +306,12 @@ async fn body(dsn_d: &str, dsn_x: &str, dsn_n: &str, sdsn: &str, scan: Scan) -> 
     let d = person(0xD2, &dsn_d).await;
     let x = person(0xD3, &dsn_x).await;
     let n = person(0xD4, &dsn_n).await;
+    // Every engine runs under its own key; the device holds a key of the
+    // author's device list, the stranger and the owned home server none.
+    d.engine
+        .set_local_device_keys([d.pen.iss.clone()].into_iter().collect());
+    x.engine.set_local_device_keys(Default::default());
+    n.engine.set_local_device_keys(Default::default());
     // The device proves the author's signature: it holds the author's own
     // record before its own record and the occurrence.
     d.engine

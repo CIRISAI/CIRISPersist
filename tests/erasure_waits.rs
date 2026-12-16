@@ -15,6 +15,7 @@ async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
     let _a = person(0xE1, dsn_a).await;
     let d = person(0xE2, dsn_d).await;
     let x = person(0xE3, dsn_x).await;
+    x.engine.set_local_device_keys(Default::default());
     let mark = "WAITING-WITHDRAWAL-MARK";
     let (fa, chat, head, _) = chat_in_room(&d, &d, mark, 7).await;
     let w = withdraw_chat(&d, &chat, &head).await;
@@ -107,6 +108,7 @@ async fn two_body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
     let _a = person(0xE4, dsn_a).await;
     let d = person(0xE5, dsn_d).await; // its record never arrives here
     let x = person(0xE6, dsn_x).await;
+    x.engine.set_local_device_keys(Default::default());
     let e = person(0xE7, "sqlite::memory:").await; // a second author, complete
     let (fa, chat_d, head_d, _) = chat_in_room(&d, &d, "STUCK-ONE-MARK", 31).await;
     let (fe, chat_e, head_e, _) = chat_in_room(&e, &e, "GOES-THROUGH-MARK", 32).await;

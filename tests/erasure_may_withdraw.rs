@@ -28,6 +28,7 @@ async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
     let s = person(0xE7, "sqlite::memory:").await; // a stranger, readable
     let u = person(0xE8, "sqlite::memory:").await; // a device whose person is not readable
     let x = person(0xE9, dsn_x).await;
+    x.engine.set_local_device_keys(Default::default());
     for r in [&d.record, &s.record] {
         x.engine
             .put_edition2_statement(r, None)
