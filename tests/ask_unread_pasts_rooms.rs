@@ -15,8 +15,12 @@
 #[path = "common/unread_world.rs"]
 mod uw;
 
-use ciris_persist::ask::produce::{found_room, further_voice, Founder, Founding, GroupKind, Pen};
+use ciris_persist::ask::produce::{
+    accept_invitation, counted_widening, found_room, further_voice, propose_member, Change,
+    Founder, Founding, GroupKind, Pen, Proposal, RoomVoice,
+};
 use ciris_persist::ask::seats::{concluded_room, group_id32, AskError};
+use ciris_persist::federation::edition2::names::RowId;
 use uw::*;
 
 /// A copy of the founding with the name changed, signed by `signer` under
@@ -52,7 +56,9 @@ async fn rival_by_member_body(dsn: &str) {
     );
 }
 
-async fn second_device_founds_body(dsn: &str) {
+/// P's seated second device D1 (`b`) and a second founder R1: the drafting
+/// pen for P signing with D1's key.
+async fn device_pen_world(dsn: &str) -> (RosterWorld, Person, Pen) {
     let p = roster_world(dsn).await;
     let r1 = person(dsn).await;
     put(
@@ -61,45 +67,201 @@ async fn second_device_founds_body(dsn: &str) {
         "step 1: the second founder's record",
     )
     .await;
-    // D1 (`b`) is P's seated second device: it signs the founding for P.
     let pen = Pen {
         kid: p.b.pen.kid,
         iss: p.a.pen.iss.clone(),
     };
+    (p, r1, pen)
+}
+
+fn founding_of<'a>(founders: &'a [Founder], nonce: &'a [u8; 32]) -> Founding<'a> {
+    Founding {
+        kind: GroupKind::Community,
+        name: "by-a-device",
+        founders,
+        duty_holders: &[],
+        consensus_protocol: "majority",
+        founded_at_ms: 1000,
+        nonce,
+        membership: None,
+        cites: &[],
+        voice: None,
+    }
+}
+
+/// The producer refuses to found a room for P with a later device's key.
+async fn second_device_founding_is_refused_body(dsn: &str) {
+    let (p, r1, pen) = device_pen_world(dsn).await;
     let founders = [&p.a, &r1].map(|q| Founder {
         key: q.pen.iss.clone(),
         role: None,
     });
-    let founded = found_room(
-        &pen,
-        &Founding {
-            kind: GroupKind::Community,
-            name: "by-a-device",
-            founders: &founders,
-            duty_holders: &[],
-            consensus_protocol: "majority",
-            founded_at_ms: 1000,
-            nonce: &fresh(),
-            membership: None,
-            cites: &[],
-            voice: None,
-        },
+    let err = found_room(&pen, &founding_of(&founders, &fresh()))
+        .expect_err("a founder is listed by their own key's signature");
+    let text = format!("{err}");
+    assert!(
+        text.contains("first key") && text.contains("invite"),
+        "the refusal says what to do: {text}"
+    );
+}
+
+/// P's first key signs the founding, D1 and R1 voice it: both founders are
+/// listed.
+async fn second_device_founds_with_the_first_key_body(dsn: &str) {
+    let (p, r1, _) = device_pen_world(dsn).await;
+    let founders = [&p.a, &r1].map(|q| Founder {
+        key: q.pen.iss.clone(),
+        role: None,
+    });
+    let founded = found_room(&p.a.pen, &founding_of(&founders, &fresh()))
+        .expect("step 2: the founding drafts");
+    let fa = sign(&p.a, &founded.draft).await;
+    let fd = sign(
+        &p.b,
+        &further_voice(
+            &fa,
+            &Pen {
+                kid: p.b.pen.kid,
+                iss: p.a.pen.iss.clone(),
+            },
+        )
+        .unwrap(),
     )
-    .expect("step 2: the founding drafts");
-    let fa = sign(&p.b, &founded.draft).await;
+    .await;
     let fb = sign(&r1, &further_voice(&fa, &r1.pen).unwrap()).await;
-    put(&p.a.engine, &fa, "step 3: the device's founding for P").await;
-    put(&p.a.engine, &fb, "step 4: the other founder's voice").await;
+    for (st, step) in [
+        (&fa, "step 3: P's first key's founding"),
+        (&fd, "step 4: the second device's voice"),
+        (&fb, "step 5: the other founder's voice"),
+    ] {
+        put(&p.a.engine, st, step).await;
+    }
     let dir = p.a.engine.federation_directory();
     let gid = group_id32(&founded.group).expect("group id");
     let room = concluded_room(dir.as_ref(), &gid)
         .await
-        .expect("step 5: a room founded by a listed person's second device reads");
+        .expect("step 6: the room reads");
     assert_eq!(
         room.roster().clone(),
         [p.a.pen.iss.clone(), r1.pen.iss.clone()].into(),
-        "the roster lists the founders"
+        "the roster lists both founders"
     );
+}
+
+/// A row someone else finished: the second device alone signed for P. The
+/// room reads, and P is not listed.
+async fn second_device_founds_alone_body(dsn: &str) {
+    let (p, r1, pen) = device_pen_world(dsn).await;
+    let founders = [&p.a, &r1].map(|q| Founder {
+        key: q.pen.iss.clone(),
+        role: None,
+    });
+    // The producer refuses this pen, so the row is drafted by P's own pen
+    // and drafted again for the device's.
+    let nonce = fresh();
+    let founded = found_room(&p.a.pen, &founding_of(&founders, &nonce)).expect("founding drafts");
+    let d = redraft(
+        &pen,
+        &founded.draft,
+        &founded.group,
+        "scores",
+        "group:roster",
+        |_| {},
+    );
+    let fa = sign(&p.b, &d).await;
+    let fb = sign(&r1, &further_voice(&fa, &r1.pen).unwrap()).await;
+    put(&p.a.engine, &fa, "step 1: the device's founding for P").await;
+    put(&p.a.engine, &fb, "step 2: the other founder's voice").await;
+    let dir = p.a.engine.federation_directory();
+    let gid = group_id32(&founded.group).expect("group id");
+    let room = concluded_room(dir.as_ref(), &gid)
+        .await
+        .expect("step 3: the room reads");
+    assert_eq!(
+        room.roster().clone(),
+        [r1.pen.iss.clone()].into(),
+        "the person whose later device signed is not listed"
+    );
+}
+
+/// R1 founds the room and invites P; P's second device D1 accepts for P and
+/// R1 counts the widening. Printed: what the read lists.
+async fn invited_person_accepts_on_a_later_device_body(dsn: &str) {
+    let (p, r1, pen) = device_pen_world(dsn).await;
+    let founders = [Founder {
+        key: r1.pen.iss.clone(),
+        role: None,
+    }];
+    let founded = found_room(&r1.pen, &founding_of(&founders, &fresh())).expect("founding drafts");
+    let fa = sign(&r1, &founded.draft).await;
+    let founding = RowId::of_statement(&fa).unwrap();
+    put(&p.a.engine, &fa, "step 1: R1's founding").await;
+    let prop = propose_member(
+        &r1.pen,
+        &p.a.pen.iss,
+        &Proposal {
+            kind: GroupKind::Community,
+            group: &founded.group,
+            head: &founding.0,
+            role: None,
+            asserted_at_ms: 1_200,
+            expires_at_ms: 9_000_000,
+            voice: RoomVoice::Public,
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+        },
+    )
+    .expect("proposal");
+    let prop_st = sign(&r1, &prop).await;
+    let prop_row = RowId::of_statement(&prop_st).unwrap();
+    put(&p.a.engine, &prop_st, "step 2: R1's invitation").await;
+    let acc = accept_invitation(
+        &pen,
+        GroupKind::Community,
+        &founded.group,
+        &prop_row.0,
+        None,
+        &RoomVoice::Public,
+        1_300,
+    )
+    .expect("acceptance");
+    let acc_st = sign(&p.b, &acc).await;
+    let acc_row = RowId::of_statement(&acc_st).unwrap();
+    put(
+        &p.a.engine,
+        &acc_st,
+        "step 3: the later device's acceptance for P",
+    )
+    .await;
+    let wid = counted_widening(
+        &r1.pen,
+        &Change {
+            kind: GroupKind::Community,
+            group: &founded.group,
+            member: &p.a.pen.iss,
+            head: &founding.0,
+            effective_at_ms: 1_400,
+            asserted_at_ms: 1_400,
+            voice: RoomVoice::Public,
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+        },
+        &acc_row.0,
+        None,
+        1_400,
+    )
+    .expect("widening");
+    let wid_st = sign(&r1, &wid).await;
+    put(&p.a.engine, &wid_st, "step 4: R1's counted widening").await;
+    let dir = p.a.engine.federation_directory();
+    let gid = group_id32(&founded.group).expect("group id");
+    match concluded_room(dir.as_ref(), &gid).await {
+        Ok(room) => println!(
+            "PRINT invited, accepted on a later device: the room lists {:?} (P is {}, R1 is {})",
+            room.roster(),
+            p.a.pen.iss,
+            r1.pen.iss
+        ),
+        Err(e) => println!("PRINT invited, accepted on a later device: no room: {e:?}"),
+    }
 }
 
 async fn mismatched_id_body(dsn: &str) {
@@ -160,12 +322,27 @@ both!(
     rival_by_member_body
 );
 both!(
-    sqlite_a_room_founded_by_a_listed_persons_second_device_reads,
-    postgres_a_room_founded_by_a_listed_persons_second_device_reads,
-    second_device_founds_body
+    sqlite_a_founding_for_a_person_by_a_later_device_is_refused,
+    postgres_a_founding_for_a_person_by_a_later_device_is_refused,
+    second_device_founding_is_refused_body
+);
+both!(
+    sqlite_a_room_founded_with_the_persons_first_key_lists_both_founders,
+    postgres_a_room_founded_with_the_persons_first_key_lists_both_founders,
+    second_device_founds_with_the_first_key_body
+);
+both!(
+    sqlite_a_room_founded_by_a_later_device_alone_lists_the_other_founder,
+    postgres_a_room_founded_by_a_later_device_alone_lists_the_other_founder,
+    second_device_founds_alone_body
 );
 both!(
     sqlite_a_founding_whose_id_does_not_recompute_is_no_candidate,
     postgres_a_founding_whose_id_does_not_recompute_is_no_candidate,
     mismatched_id_body
+);
+both!(
+    sqlite_an_invited_person_accepts_on_a_later_device,
+    postgres_an_invited_person_accepts_on_a_later_device,
+    invited_person_accepts_on_a_later_device_body
 );

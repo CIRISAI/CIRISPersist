@@ -358,6 +358,13 @@ pub struct FoundedRoom {
 /// [`Founding`]). `duty_holders` is admitted by persist's `group:roster` table
 /// (first version of a community only).
 ///
+/// EACH FOUNDER'S FIRST KEY SIGNS. A founder is listed by the signature of
+/// their own key (`pen.kid` is the key `pen.iss` names): a signature from a
+/// later device of the founder changes nothing, so this refuses a `pen` that
+/// signs for a listed founder with another key. Found the room with the
+/// person's first key, or let another founder found it and invite the person
+/// (an acceptance from a later device seats them).
+///
 /// SHAPE ORACLE: the minted founding rows `g/A`, `g/B`, `g/C` of
 /// `seat.duty.three_founders` (public) and `g/m1` of
 /// `seat.private.removed_room_key_not_reseated` (private). The optional
@@ -367,7 +374,8 @@ pub struct FoundedRoom {
 ///
 /// # Errors
 /// `edition2_payload_invalid` when the row fails persist's own payload
-/// check; `InvalidArgument` for no founder or `pen` not among them.
+/// check; `InvalidArgument` for no founder, `pen` not among them, or `pen`
+/// signing for a founder with a key that is not the founder's own.
 pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Error> {
     let Founding {
         kind,
@@ -384,6 +392,13 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
     if !founders.iter().any(|f| f.key == pen.iss) {
         return Err(Error::InvalidArgument(
             "found_room: the signer is not a listed founder".into(),
+        ));
+    }
+    if ciris_verify_core::edition2::identity_ref(&pen.kid) != pen.iss {
+        return Err(Error::InvalidArgument(
+            "found_room: a founder is listed by their own key's signature; found the room with \
+             the person's first key, or let another founder found it and invite the person"
+                .into(),
         ));
     }
     // `family_payloads_v2.cddl` line 17: `members` is "the roster at this
