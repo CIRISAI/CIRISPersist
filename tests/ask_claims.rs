@@ -405,9 +405,19 @@ async fn config_filter_body(dsn: &str) {
         .await
         .expect("slot");
     // The stranger's renewal of a row of its own that this node does not hold.
+    // A row of a key that is not the node writes `refs.head` (an owner binding
+    // it stands on); this one names a row nobody holds.
+    let unheld = [0x74u8; 32];
     let s1 = sign(
         stranger,
-        &config_set(&stranger.pen, &set("load", v2, 2000)).unwrap(),
+        &config_set(
+            &stranger.pen,
+            &ConfigSet {
+                head: Some(&unheld),
+                ..set("load", v2, 2000)
+            },
+        )
+        .unwrap(),
     )
     .await;
     let s2 = sign(
@@ -415,6 +425,7 @@ async fn config_filter_body(dsn: &str) {
         &config_set(
             &stranger.pen,
             &ConfigSet {
+                head: Some(&unheld),
                 replaces: Some(&s1),
                 ..set("load", v2, 3000)
             },

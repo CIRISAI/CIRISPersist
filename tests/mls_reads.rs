@@ -82,6 +82,17 @@ async fn put(e: &Engine, st: &[u8]) -> RowId {
     }
 }
 
+/// [`put`], and a row the door holds pending (its past not all held) too: a
+/// vouch that names a roster row not held is kept, and not yet admitted.
+async fn put_held(e: &Engine, st: &[u8]) -> RowId {
+    match e.put_edition2_statement(st, None).await.expect("door") {
+        StatementOutcome::Row { row_id, .. }
+        | StatementOutcome::KeyPlane { row_id, .. }
+        | StatementOutcome::Pending { row_id, .. } => row_id,
+        other => panic!("the door did not keep the row: {other:?}"),
+    }
+}
+
 /// Add `dev` under `p` (the person issues the device's record; the person and
 /// the device voice the occurrence), into `store`.
 async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64) -> RowId {
@@ -588,10 +599,10 @@ async fn make_vouch(
     let presented = with_disclosures(&signed, &bd.disclosures.disclosures).expect("present");
     let mut id = None;
     for e in with {
-        id = Some(put(e, &presented).await);
+        id = Some(put_held(e, &presented).await);
     }
     for e in without {
-        id = Some(put(e, &signed).await);
+        id = Some(put_held(e, &signed).await);
     }
     // the disclosures come in the order of the rooms (the padding is not here)
     let creds = bd

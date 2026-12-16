@@ -53,7 +53,7 @@
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{row_ref, Digest32};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::produce::{config_set, ClaimScope, ConfigSet, GroupKind, Pen, RoomVoice};
 use super::rows::{self, Scan};
@@ -1020,6 +1020,25 @@ where
     Ok((kept, left))
 }
 
+/// What a kept row waits on: a row the read keeps whose past is not all held
+/// makes the read wait for what it lacks. `waits` is [`seats::waits_among`]'s
+/// answer over the rows asked about.
+fn wait_for_kept(waits: &BTreeMap<RowId, BTreeSet<RowId>>, kept: &[RowId]) -> Result<(), AskError> {
+    let lacks: BTreeSet<RowId> = kept
+        .iter()
+        .filter_map(|i| waits.get(i))
+        .flatten()
+        .copied()
+        .collect();
+    if lacks.is_empty() {
+        return Ok(());
+    }
+    Err(AskError::Waiting {
+        lacks: lacks.into_iter().collect(),
+        not_presentable: Vec::new(),
+    })
+}
+
 /// The key that signed a held row.
 async fn signer_of<D>(dir: &D, id: &RowId) -> Result<Option<Key>, AskError>
 where
@@ -1093,11 +1112,8 @@ where
     }
     let mut asked: BTreeSet<RowId> = ballots.iter().chain(steps.iter()).copied().collect();
     asked.extend(withdrawals.iter().map(|(_, w)| *w));
-    let incomplete = if standing.is_some() {
-        seats::incomplete_among(dir, &asked).await?
-    } else {
-        BTreeSet::new()
-    };
+    let waits = seats::waits_among(dir, &asked).await?;
+    let incomplete: BTreeSet<RowId> = waits.keys().copied().collect();
     // The Kernel counts no ballot of a key that is not seated at the
     // proposal's head (the proposal's own signer apart): such a ballot is
     // left out, complete or not.
@@ -1121,6 +1137,8 @@ where
     let all_ballots = ballots.clone();
     let (ballots, _) = keep_counting(dir, &standing, &incomplete, ballots).await?;
     let (steps, _) = keep_counting(dir, &standing, &incomplete, steps).await?;
+    wait_for_kept(&waits, &ballots)?;
+    wait_for_kept(&waits, &steps)?;
     // Every proven ballot is counted against the seating at the proposal's
     // head, before any is left out: a ballot of a key seated there holds a
     // removal back whether or not the key has left since, and a ballot that
@@ -1142,6 +1160,7 @@ where
         .map(|(_, w)| *w)
         .collect();
     let (own, _) = keep_counting(dir, &standing, &incomplete, own).await?;
+    wait_for_kept(&waits, &own)?;
     seed.extend(own);
     Ok(ProposalRows { seed, counted })
 }
@@ -1507,7 +1526,8 @@ where
     let moderate = [DUTY_MODERATE.to_owned()];
     let both = ["member".to_owned(), DUTY_MODERATE.to_owned()];
     let asked: BTreeSet<RowId> = flag_ids.iter().copied().collect();
-    let incomplete = seats::incomplete_among(dir, &asked).await?;
+    let flag_waits = seats::waits_among(dir, &asked).await?;
+    let incomplete: BTreeSet<RowId> = flag_waits.keys().copied().collect();
     let mut left_out: Vec<RowId> = Vec::new();
     let mut kept_flags: Vec<RowId> = Vec::new();
     for f in flag_ids {
@@ -1536,6 +1556,7 @@ where
         );
     }
     let flag_ids = kept_flags;
+    wait_for_kept(&flag_waits, &flag_ids)?;
     // Rows that answer a flag: retractions (`refs.target`), reconsiderations
     // and ballots naming it, and no other family. One whose past is not all
     // held stays only where its signer is a member or a moderator at the
@@ -1559,7 +1580,8 @@ where
         }
     }
     let asked: BTreeSet<RowId> = answers.iter().map(|(_, i)| *i).collect();
-    let incomplete = seats::incomplete_among(dir, &asked).await?;
+    let answer_waits = seats::waits_among(dir, &asked).await?;
+    let incomplete: BTreeSet<RowId> = answer_waits.keys().copied().collect();
     let mut answer_ids: Vec<RowId> = Vec::new();
     let mut left_answers: Vec<RowId> = Vec::new();
     for (f, i) in answers {
@@ -1578,6 +1600,7 @@ where
             left_answers.push(i);
         }
     }
+    wait_for_kept(&answer_waits, &answer_ids)?;
     // The item is in each flag's past; it is not seeded itself, so an item
     // no flag names asks nothing it does not hold.
     let mut seed = flag_ids.clone();
@@ -1825,8 +1848,10 @@ where
         st.present = st.seated.clone();
     }
     let asked: BTreeSet<RowId> = objection_ids.iter().copied().collect();
-    let incomplete = seats::incomplete_among(dir, &asked).await?;
+    let waits = seats::waits_among(dir, &asked).await?;
+    let incomplete: BTreeSet<RowId> = waits.keys().copied().collect();
     let (objection_ids, _) = keep_counting(dir, &standing, &incomplete, objection_ids).await?;
+    wait_for_kept(&waits, &objection_ids)?;
     let mut seed = vec![*act];
     seed.extend(objection_ids.iter().copied());
     let cr = seats::concluded_room_with(dir, room, seed).await?;
@@ -2026,13 +2051,8 @@ where
     // The viewer's own consent, or a row of the viewer's naming it, whose
     // past is not all held: the view waits for it.
     let own: BTreeSet<RowId> = seed.iter().copied().filter(|i| i != item).collect();
-    let gaps = seats::incomplete_among(dir, &own).await?;
-    if !gaps.is_empty() {
-        return Err(AskError::Waiting {
-            lacks: gaps.into_iter().collect(),
-            not_presentable: Vec::new(),
-        });
-    }
+    let gaps = seats::waits_among(dir, &own).await?;
+    wait_for_kept(&gaps, &own.iter().copied().collect::<Vec<_>>())?;
     let cr = seats::concluded_room_with(dir, room, seed).await?;
     let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
         return Err(AskError::Waiting {

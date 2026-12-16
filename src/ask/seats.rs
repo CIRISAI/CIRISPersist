@@ -588,7 +588,28 @@ where
     // reading sees the votes (a row that is no self-roster change is read as
     // before, its answers an `Other` row).
     let answers = family_id(P_OBJECTION);
-    let below = rows::over_in(dir, &all, &BTreeSet::from([windows, answers])).await?;
+    let mut below = rows::over_in(dir, &all, &BTreeSet::from([windows, answers])).await?;
+    // A window step names an opener; one over a ballot has none: it is no step
+    // of any window and bears on no roster, so it is not gathered.
+    let ballot = family_id("ballot:moderation_action");
+    let mut over_ballots: BTreeSet<RowId> = BTreeSet::new();
+    for id in &below {
+        let rows::Loaded::Row(p) = rows::load_row(dir, id).await? else {
+            continue;
+        };
+        if !fam(&p, P_WINDOW) {
+            continue;
+        }
+        for t in names_of(&p, &[ROLE_TARGET]) {
+            if matches!(
+                rows::load_row(dir, &t).await?,
+                rows::Loaded::Row(o) if o.family == ballot
+            ) {
+                over_ballots.insert(*id);
+            }
+        }
+    }
+    below.retain(|i| !over_ballots.contains(i));
     all.extend(below);
     let all = without_unproven(dir, all, &asked_by_id).await?;
     let roots = all.clone();
@@ -756,45 +777,73 @@ where
     Ok((GatheredSet { set, over }, stalled))
 }
 
-/// The rows of `ids` whose causal past is not all held: the reader's own test
-/// (the room read's gather, a takedown stub standing for a dropped row, and
-/// [`prune_stalled`] over the set), made once over every row asked about.
-/// A row held and not presentable is among them.
+/// The most rows [`waits_among`] reads in one call.
+const WAITS_LIMIT: usize = 50_000;
+
+/// The rows of `ids` whose causal past is not all held, each with the rows it
+/// waits on (lacking, or held and not presentable; itself when it is held and
+/// not presentable). The past is walked by the names of each statement as
+/// held ([`rows::load_row`]), so a row held and not yet admitted (its past
+/// not all held) is followed too. A row dropped whole by a takedown is
+/// present as its stub, as the reader has it.
 ///
 /// # Errors
-/// [`AskError::Gather`] and the directory's.
-pub(crate) async fn incomplete_among<D>(
+/// The directory's; [`rows::Error::PastLimit`] past [`WAITS_LIMIT`] rows.
+pub(crate) async fn waits_among<D>(
     dir: &D,
     ids: &BTreeSet<RowId>,
-) -> Result<BTreeSet<RowId>, AskError>
+) -> Result<BTreeMap<RowId, BTreeSet<RowId>>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
     if ids.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(BTreeMap::new());
     }
-    let all = rows::past(dir, ids).await?;
-    let mut set = RowSet::gather(dir, &all.into_iter().collect::<Vec<_>>()).await?;
-    for id in set.lacks.clone() {
-        if let Some(stub) = crate::ask::takedown::stub_row(dir, &id).await? {
-            set.rows.insert(id, stub);
-            set.lacks.remove(&id);
+    let mut names: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
+    let mut bad: BTreeSet<RowId> = BTreeSet::new();
+    let mut queue: Vec<RowId> = ids.iter().copied().collect();
+    while let Some(id) = queue.pop() {
+        if names.contains_key(&id) || bad.contains(&id) {
+            continue;
+        }
+        if names.len() + bad.len() > WAITS_LIMIT {
+            return Err(rows::Error::PastLimit { limit: WAITS_LIMIT }.into());
+        }
+        let followed: BTreeSet<RowId> = match rows::load_row(dir, &id).await? {
+            rows::Loaded::Row(p) => p.names.iter().copied().collect(),
+            rows::Loaded::Object { names: n, .. } => n,
+            rows::Loaded::NotPresentable { names: n, .. } => {
+                bad.insert(id);
+                n
+            }
+            rows::Loaded::Absent | rows::Loaded::Unproven { .. } => {
+                if crate::ask::takedown::stub_row(dir, &id).await?.is_none() {
+                    bad.insert(id);
+                }
+                BTreeSet::new()
+            }
+        };
+        queue.extend(followed.iter().copied());
+        names.insert(id, followed);
+    }
+    let mut out = BTreeMap::new();
+    for id in ids {
+        let (mut seen, mut stack) = (BTreeSet::from([*id]), vec![*id]);
+        let mut waits: BTreeSet<RowId> = BTreeSet::new();
+        while let Some(n) = stack.pop() {
+            if bad.contains(&n) {
+                waits.insert(n);
+            }
+            for m in names.get(&n).into_iter().flatten() {
+                if seen.insert(*m) {
+                    stack.push(*m);
+                }
+            }
+        }
+        if !waits.is_empty() {
+            out.insert(*id, waits);
         }
     }
-    // The reader strips an occurrence's build cites before it looks for gaps.
-    strip_build_cites(&mut set, ids);
-    let mut out: BTreeSet<RowId> = set
-        .not_presentable
-        .iter()
-        .map(|(id, _)| *id)
-        .filter(|id| ids.contains(id))
-        .collect();
-    out.extend(
-        prune_stalled(&mut set, false)
-            .into_iter()
-            .map(|s| s.row.id)
-            .filter(|id| ids.contains(id)),
-    );
     Ok(out)
 }
 
