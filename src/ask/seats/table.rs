@@ -1108,4 +1108,32 @@ mod tests {
         a.names_both = false;
         assert_eq!(waits(&a, device_end(), false), None);
     }
+
+    // A stranger can hold up nothing: the two cases of the lists.
+    #[test]
+    fn a_strangers_remove_of_a_member_is_left_out_and_waits_for_nothing() {
+        // Key 3 is outside S and "removes" key 2, a key of S. The member's
+        // own row is read; the END is left out and only listed.
+        let mut end = item(1, 3, Kind::End);
+        end.ends = [k(2)].into();
+        let member = item(2, 2, Kind::Add);
+        let d = all(&[end, member], &Ask::default());
+        assert_eq!(d.rows[&id(1)], Decision::LeftOut);
+        assert_eq!(d.rows[&id(2)], Decision::Read);
+        assert!(d.unplaced_ends.contains(&id(1)));
+        assert!(d.rows.values().all(|x| *x != Decision::Wait));
+    }
+
+    #[test]
+    fn a_members_reply_to_a_strangers_gapped_row_is_read_and_deletes_stay_open() {
+        let reply = naming(item(1, 1, Kind::Other), &[2]);
+        let theirs = gap(item(2, 3, Kind::Other));
+        let d = all(&[reply, theirs], &Ask::default());
+        assert_eq!(d.rows[&id(1)], Decision::Read);
+        assert_ne!(d.rows[&id(2)], Decision::Wait);
+        // The cut link is listed behind the reply, for information only.
+        assert!(d
+            .missing_behind(&BTreeSet::from([id(1)]))
+            .contains(&id(200)));
+    }
 }

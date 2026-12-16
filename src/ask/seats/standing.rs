@@ -17,7 +17,13 @@
 //!   key where the device signed it too, the node of an owner binding, a conferral's or grant's grantee). A
 //!   verified cosigner enters only where the row also names it there;
 //! - it is a key of a person of S, by a key record the person has a proven
-//!   voice on by another key;
+//!   voice on by another key. (A device's record, and a voice's FURTHER room
+//!   key's, is signed by the key itself and only claims the person in `iss`
+//!   and `author`: such a key enters through a row of S that names it, an
+//!   occurrence both voices signed, a roster or a membership, never through
+//!   the record alone. Read in `ask::produce::RoomKeyFacts` and
+//!   `key_record`; whether every room key comes with such a row is not
+//!   checked against the door rule.);
 //! - it is on the other end of a rotation, either way, where the old key
 //!   has a verified voice on the rotation;
 //! - it owns a node or agent of S, through a binding the node itself signed;
