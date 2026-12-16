@@ -1280,8 +1280,11 @@ where
                     .filter(|&q| c.g.in_past(q, x))
                     .collect();
                 let p = Past::new(&c.g, x, &anc);
-                kseat::members_at(&p, law, spec, &room_obj, &heads, DUTY_MODERATE)
-                    .contains(&r.signer)
+                let holders = kseat::members_at(&p, law, spec, &room_obj, &heads, DUTY_MODERATE);
+                // The seats are persons: a device flags for the person its
+                // voice proves.
+                holders.contains(&r.signer)
+                    || r.author.as_ref().is_some_and(|a| holders.contains(a))
             });
         let naming: Vec<&PRow> = answer_ids
             .iter()

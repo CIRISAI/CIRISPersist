@@ -10,8 +10,8 @@
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::moderation::{
-    act_standing, content_class_flag, members_window_step, quarantine_withhold, Flag, RoomAct,
-    WindowStep,
+    act_standing, content_class_flag, content_class_flags, members_window_step,
+    quarantine_withhold, Flag, RoomAct, WindowStep,
 };
 use ciris_persist::ask::produce::{
     content_row, found_room, further_voice, key_record, occurrence, BindingScope, ContentFacts,
@@ -383,6 +383,55 @@ async fn act_author_body(dsn: &str) {
     );
 }
 
+// ---- 9: a moderator's flag from a second device is a moderator's
+
+/// A flag by the moderator's second device reads as the moderator's, as its
+/// first device's does; a member's flag reads as a member's; a stranger that
+/// names the moderator flags nothing.
+async fn by_moderator_body(dsn: &str) {
+    let w = world(dsn, 0).await;
+    let (a, b, c, s) = (&w.ps[0], &w.ps[1], &w.ps[2], &w.ps[3]);
+    let flag_by = |pen: &Pen, at: u64| {
+        content_class_flag(
+            pen,
+            &act(&w.group, &w.head, at),
+            &Flag {
+                item: &w.item.0,
+                author: &c.pen.iss,
+                class: "infohazard",
+            },
+        )
+        .unwrap()
+    };
+    let by_first = put(w.e(), &sign(a, &flag_by(&a.pen, 1700)).await).await;
+    let by_second = put(w.e(), &sign(&w.d, &flag_by(&w.pen_d(0), 1710)).await).await;
+    let by_member = put(w.e(), &sign(b, &flag_by(&b.pen, 1720)).await).await;
+    let pen_s = Pen {
+        kid: s.pen.kid,
+        iss: a.pen.iss.clone(),
+    };
+    let theirs = sign(s, &flag_by(&pen_s, 1730)).await;
+    let theirs_id = RowId::of_statement(&theirs).unwrap();
+    let _ = w.e().put_edition2_statement(&theirs, None).await;
+    let dir = w.e().federation_directory();
+    let flags = content_class_flags(dir.as_ref(), &w.gid, &w.item)
+        .await
+        .expect("flags");
+    let by = |id: &RowId| flags.flags.iter().find(|f| f.flag == *id);
+    assert!(by(&by_first).expect("first").by_moderator, "{flags:?}");
+    assert!(
+        by(&by_second)
+            .expect("second device's flag is read")
+            .by_moderator,
+        "{flags:?}"
+    );
+    assert!(!by(&by_member).expect("member").by_moderator, "{flags:?}");
+    assert!(
+        by(&theirs_id).is_none_or(|f| !f.by_moderator),
+        "a stranger naming the moderator flags as no moderator: {flags:?}"
+    );
+}
+
 macro_rules! on_both {
     ($sq:ident, $pg:ident, $body:ident) => {
         #[tokio::test(flavor = "multi_thread")]
@@ -410,4 +459,9 @@ on_both!(
     sqlite_a_second_devices_act_sets_its_person_apart,
     postgres_a_second_devices_act_sets_its_person_apart,
     act_author_body
+);
+on_both!(
+    sqlite_a_moderators_flag_from_a_second_device_is_a_moderators,
+    postgres_a_moderators_flag_from_a_second_device_is_a_moderators,
+    by_moderator_body
 );
