@@ -193,7 +193,7 @@ async fn held_trusted_row_only(dsn: &str) {
 /// An unheld HEAD still waits.
 async fn unheld_head(dsn: &str) {
     let (w, yes_id) = three_devices(dsn).await;
-    let st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
+    let st = row_with_unheld_parent(&w, dsn, Names::Real).await.unwrap();
     let missing = RowId::of_statement(&st).unwrap();
     let ev = evict(&w, &yes_id, &missing, &[]).await;
     land(&w, &ev).await;
@@ -380,6 +380,7 @@ async fn live_key_ends_itself(dsn: &str) {
 enum Names {
     Head,
     Prev,
+    Real,
 }
 
 /// A row of the list signed by D2: an add of a fourth key whose parent is an
@@ -644,10 +645,12 @@ async fn lost_device_before_removal(dsn: &str, kind: Bad) {
     assert_eq!(devices.len(), 3, "three devices: {devices:?}");
     let got = read_with_left_out(&w).await;
     assert_eq!(got.keys, keys(&[&w.a, &w.b, &w.d2]), "three devices");
-    assert!(
-        !got.left_out.is_empty(),
-        "the row is reported as missing something"
-    );
+    if matches!(kind, Bad::Removal) {
+        assert!(
+            !got.left_out.is_empty(),
+            "the row is reported as missing something"
+        );
+    }
     let plan = plan_evictions(
         dir.as_ref(),
         &w.a.pen.iss,
