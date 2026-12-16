@@ -872,7 +872,6 @@ where
     }
     for g in &rooms {
         let owners = in_room_bindings(dir, peer, g).await?;
-        eprintln!("PRINT standing {peer:?} room {g}: {owners:?}"); // PRINT
         keys.extend(owners.into_iter().map(|(author, _)| author));
     }
     let Some(owner) = live_owner_of(dir, peer).await? else {
