@@ -1523,3 +1523,72 @@ both!(
     key_directory_concluded,
     key_directory_offers_the_concluded_occurrence
 );
+
+/// A person's second device founds a community. Another member holds the
+/// founding row and the person's key records, but none of the person's `self`
+/// rows (the seating). Printed: whether that member reads the room, and what
+/// it waits on.
+async fn a_second_device_founds_a_room(dsn: &str) {
+    use ciris_persist::federation::edition2::ingest::StatementOutcome;
+    use ciris_persist::federation::types::CommunityMember;
+    let v = person(dsn, "user").await;
+    let d = person(dsn, "user").await;
+    let b = person(dsn, "user").await;
+    // The device's own store holds the person's records and the seating.
+    put(&d.engine, &v.record).await;
+    let v_head = RowId::of_statement(&v.record).unwrap();
+    let r = put(&d.engine, &device_record(&d, &v).await).await;
+    occurrence_of(&d.engine, &v, &d, 2_000, v_head, &[r]).await;
+    let at = chrono::Utc::now() + chrono::Duration::seconds(1);
+    let landed = d
+        .engine
+        .state_community_founding(
+            ciris_persist::federation::edition2::group::CommunityFounding {
+                name: "founded by a second device".into(),
+                members: vec![CommunityMember {
+                    key_id: v.pen.iss.clone(),
+                    joined_at: at,
+                    role: Some("founder".into()),
+                }],
+                founded_at: at,
+                consensus_protocol: "majority".into(),
+                policy_blob: None,
+                charter_digest: String::new(),
+            },
+        )
+        .await
+        .expect("founding");
+    println!(
+        "the founding landed on the device's store: {:?}",
+        landed.outcome
+    );
+    let StatementOutcome::Row { row_id, .. } = landed.outcome else {
+        panic!("the founding is a row on the device's store");
+    };
+    let voices = d
+        .engine
+        .federation_directory()
+        .edition2_voices(&row_id)
+        .await
+        .expect("voices");
+    // Another member's store: the founding and the person's key records.
+    put(&b.engine, &v.record).await;
+    put(&b.engine, &device_record(&d, &v).await).await;
+    for st in &voices {
+        let out = b.engine.put_edition2_statement(st, None).await;
+        println!("the founding on the other member's store: {out:?}");
+    }
+    let gid = ciris_persist::ask::seats::group_id32(&landed.group_id).expect("a group id");
+    let room =
+        ciris_persist::ask::seats::concluded_room(b.engine.federation_directory().as_ref(), &gid)
+            .await;
+    match room {
+        Ok(room) => println!(
+            "the other member reads the room: wrap keys {:?}",
+            room.wrap_keys()
+        ),
+        Err(e) => println!("the other member cannot read the room: {e:?}"),
+    }
+}
+
+both!(founded_by_a_second_device, a_second_device_founds_a_room);
