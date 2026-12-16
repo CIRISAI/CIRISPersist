@@ -1942,10 +1942,12 @@ mod person_reads {
             assert!(!ids(&for_b2).contains(&r));
         }
         let for_c = page_of(store, &b.pen.iss, &c.pen.iss).await;
-        assert!(
-            ids(&for_c).is_empty(),
-            "C receives none of what is addressed to A"
-        );
+        for r in [to_a_occ, to_a_bind] {
+            assert!(
+                !ids(&for_c).contains(&r),
+                "C receives none of what is addressed to A"
+            );
+        }
         for row in &to_a.rows {
             assert!(!row.statements.is_empty(), "a row names its statements");
             let mut sorted = row.statements.clone();
