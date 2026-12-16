@@ -6463,8 +6463,23 @@ impl Engine {
                     continue;
                 }
             };
-            let crate::ask::rows::Loaded::Row(r) = loaded else {
-                continue;
+            let r = match loaded {
+                crate::ask::rows::Loaded::Row(r) => r,
+                crate::ask::rows::Loaded::Absent => continue,
+                // A held row that cannot be presented is counted and logged:
+                // a withdrawal the sweep cannot read is one it cannot carry out.
+                other => {
+                    tracing::warn!(
+                        row = %hex::encode(id.0),
+                        reading = %match other {
+                            crate::ask::rows::Loaded::NotPresentable { .. } => "not presentable",
+                            crate::ask::rows::Loaded::Unproven { .. } => "unproven",
+                            _ => "not a row",
+                        },
+                        "withdrawal sweep: a row that names a target was skipped"
+                    );
+                    continue;
+                }
             };
             if r.row_type != "withdraws" {
                 continue;

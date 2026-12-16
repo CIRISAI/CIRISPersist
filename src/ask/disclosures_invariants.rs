@@ -1118,6 +1118,50 @@ where
         "withdrawal sweep: nothing is cut before the sweep runs"
     );
     let read = e.withdrawal_sweep().await.expect("sweep");
+    if read == 0 {
+        // What the sweep sees: the ids Targeting lists, and how each loads.
+        let dir = e.federation_directory();
+        let ids = crate::ask::rows::select(
+            dir.as_ref(),
+            &crate::federation::edition2::index_reads::RowSelector::Targeting,
+        )
+        .await;
+        eprintln!("SWEEP DIAG: Targeting lists {ids:?}");
+        eprintln!(
+            "SWEEP DIAG: the withdrawal is {}",
+            hex::encode(crate::ask::rows::decode_statement(&ws).unwrap().row_id.0)
+        );
+        for id in ids.unwrap_or_default() {
+            let l = crate::ask::rows::load_row(dir.as_ref(), &id).await;
+            eprintln!(
+                "SWEEP DIAG: {} loads as {}",
+                hex::encode(id.0),
+                match &l {
+                    Ok(crate::ask::rows::Loaded::Row(r)) => format!("Row({})", r.row_type),
+                    Ok(crate::ask::rows::Loaded::Absent) => "Absent".into(),
+                    Ok(crate::ask::rows::Loaded::NotPresentable { error, .. }) =>
+                        format!("NotPresentable({error:?})"),
+                    Ok(crate::ask::rows::Loaded::Unproven { .. }) => "Unproven".into(),
+                    Ok(_) => "another variant".into(),
+                    Err(e) => format!("error {e}"),
+                }
+            );
+        }
+        let w_id = crate::ask::rows::decode_statement(&ws).unwrap().row_id;
+        let l = crate::ask::rows::load_row(dir.as_ref(), &w_id).await;
+        eprintln!(
+            "SWEEP DIAG: the withdrawal itself loads as {}",
+            match &l {
+                Ok(crate::ask::rows::Loaded::Row(r)) => format!("Row({})", r.row_type),
+                Ok(crate::ask::rows::Loaded::Absent) => "Absent".into(),
+                Ok(crate::ask::rows::Loaded::NotPresentable { error, .. }) =>
+                    format!("NotPresentable({error:?})"),
+                Ok(crate::ask::rows::Loaded::Unproven { .. }) => "Unproven".into(),
+                Ok(_) => "another variant".into(),
+                Err(e) => format!("error {e}"),
+            }
+        );
+    }
     assert!(read >= 1, "withdrawal sweep: the withdrawal is read");
     assert!(
         held_disclosures(d, &sealed).await.unwrap().is_empty(),
