@@ -144,7 +144,7 @@ async fn grant(store: &Engine, p: &Person, to: &GrantTo<'_>, n: u8) -> GrantRead
             owner: &p.pen.iss,
         },
         &GrantAt::SelfScope,
-        "xwing_hpke_aes256_gcm_hkdf_sha256",
+        ciris_persist::federation::at_rest_cascade::WRAP_ALGORITHM_V2,
         b"a wrap",
         3_000 + u64::from(n),
     )
