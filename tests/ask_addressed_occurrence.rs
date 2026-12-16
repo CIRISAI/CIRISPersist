@@ -1436,6 +1436,7 @@ async fn a_later_invitee_device_is_owed_the_seal(dsn: &str) {
         &a.pen,
         &inv.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &f.group,
             head: &founding.0,
@@ -1565,6 +1566,7 @@ async fn join_room(
         &a.pen,
         &m.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group,
             head: &head.0,
@@ -1590,6 +1592,7 @@ async fn join_room(
     let wid = counted_widening(
         &a.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group,
             member: &m.pen.iss,
@@ -2081,6 +2084,7 @@ async fn private_world(dsn: &str) -> PrivateWorld {
         &ra.pen,
         &rb.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             head: &founding.0,
@@ -2108,6 +2112,7 @@ async fn private_world(dsn: &str) -> PrivateWorld {
     let wid = counted_widening(
         &ra.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             member: &rb.pen.iss,

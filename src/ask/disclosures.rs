@@ -820,17 +820,22 @@ where
         // One question first, the one every reading of a withdrawal asks: does
         // it count ([`crate::ask::withdrawals::withdrawn_over`])? One that does
         // not deletes nothing; one that cannot be told yet is waited on.
-        let between =
-            match crate::ask::withdrawals::read_over(dir, &t, std::slice::from_ref(&w)).await? {
-                Ok(Some((_, between))) => between,
-                Ok(None) => continue,
-                Err(wait) => {
-                    if !lacks.contains(&wait.0) {
-                        lacks.push(wait.0);
-                    }
-                    continue;
+        let between = match Box::pin(crate::ask::withdrawals::read_over(
+            dir,
+            &t,
+            std::slice::from_ref(&w),
+        ))
+        .await?
+        {
+            Ok(Some((_, between))) => between,
+            Ok(None) => continue,
+            Err(wait) => {
+                if !lacks.contains(&wait.0) {
+                    lacks.push(wait.0);
                 }
-            };
+                continue;
+            }
+        };
         let wr = WRow {
             id,
             signer: w.signer.clone(),

@@ -227,6 +227,7 @@ async fn world(dsn: &str) -> World {
         &ra.pen,
         &rb.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             head: &founding.0,
@@ -254,6 +255,7 @@ async fn world(dsn: &str) -> World {
     let wid = counted_widening(
         &ra.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             member: &rb.pen.iss,

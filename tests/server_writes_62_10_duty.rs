@@ -157,6 +157,7 @@ fn conferral(
             room,
             head,
             asserted_at_ms: at,
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         },
     )
     .map_err(|e| e.to_string())
@@ -201,7 +202,14 @@ async fn run_counts(dsn: &str) {
     let (room_id, _head, st) = confer(&[&a, &b, &k, &l, &m], &k, at).await;
 
     // (d) one member's voice meets neither count.
-    let w = counted_withdraw(&l.pen, &st, Some(&conferral_row(&st)), at + 10).expect("draft");
+    let w = counted_withdraw(
+        &l.pen,
+        &st,
+        Some(&conferral_row(&st)),
+        at + 10,
+        &ciris_persist::ask::produce::VoiceEntries::NoneCited,
+    )
+    .expect("draft");
     let wl = sign(&l, &w).await;
     put(e, &wl, "L's withdrawal").await;
     must!(
@@ -298,7 +306,14 @@ async fn run_person(dsn: &str) {
     put(e, &add_voice, "the device's voice on its add").await;
 
     // A withdraws K's seat; K's other key voices it: that is no voice.
-    let w = counted_withdraw(&a.pen, &st, Some(&conferral_row(&st)), at + 10).expect("draft");
+    let w = counted_withdraw(
+        &a.pen,
+        &st,
+        Some(&conferral_row(&st)),
+        at + 10,
+        &ciris_persist::ask::produce::VoiceEntries::NoneCited,
+    )
+    .expect("draft");
     let wa = sign(&a, &w).await;
     put(e, &wa, "A's withdrawal").await;
     let wd = sign(&d, &further_voice(&wa, &d.pen).unwrap()).await;
@@ -394,8 +409,14 @@ async fn run(dsn: &str) {
     //    holders (A and B; K holds too, and is the one concerned). A's single
     //    voice ends nothing and leaves the duty read decided; A's and B's
     //    voices end K's seat; A and B are unchanged.
-    let w =
-        counted_withdraw(&a.pen, &st, Some(&conferral_row(&st)), at + 10).expect("withdraw draft");
+    let w = counted_withdraw(
+        &a.pen,
+        &st,
+        Some(&conferral_row(&st)),
+        at + 10,
+        &ciris_persist::ask::produce::VoiceEntries::NoneCited,
+    )
+    .expect("withdraw draft");
     let wa = sign(&a, &w).await;
     put(e, &wa, "A's withdrawal").await;
     must!(
@@ -498,9 +519,22 @@ async fn run_none_head(dsn: &str) {
     let e = &a.engine;
     let at = now_ms();
     let (room_id, _head, st) = confer(&[&a, &b, &k, &l], &k, at).await;
-    let implicit = counted_withdraw(&a.pen, &st, None, at + 10).expect("draft");
-    let explicit =
-        counted_withdraw(&a.pen, &st, Some(&conferral_row(&st)), at + 10).expect("draft");
+    let implicit = counted_withdraw(
+        &a.pen,
+        &st,
+        None,
+        at + 10,
+        &ciris_persist::ask::produce::VoiceEntries::NoneCited,
+    )
+    .expect("draft");
+    let explicit = counted_withdraw(
+        &a.pen,
+        &st,
+        Some(&conferral_row(&st)),
+        at + 10,
+        &ciris_persist::ask::produce::VoiceEntries::NoneCited,
+    )
+    .expect("draft");
     let wa = sign(&a, &implicit).await;
     assert_eq!(
         conferral_row(&wa),

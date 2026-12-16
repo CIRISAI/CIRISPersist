@@ -15,7 +15,9 @@ mod uw;
 
 use ciris_persist::ask::produce::{accept_root_citing, occurrence, BindingScope};
 use ciris_persist::federation::edition2::fixture_genesis::{bundle_v2, FAMILY_KEY_ID};
-use ciris_persist::federation::edition2::genesis::{is_canonical_by_bundle, put_genesis_bundle};
+use ciris_persist::federation::edition2::genesis::{
+    is_canonical_by_bundle, put_genesis_bundle, Anchor,
+};
 use ciris_persist::federation::edition2::names::RowId;
 use uw::*;
 
@@ -26,7 +28,8 @@ fn mock_root() {
     );
 }
 
-/// The first bundle, imported through the door with no anchor supplied.
+/// The first bundle, imported through the door under its own object id as the
+/// anchor (the store of these people names no node, so it anchors nothing).
 async fn import_bundle(w: &World) {
     mock_root();
     let c = bundle_v2();
@@ -37,7 +40,8 @@ async fn import_bundle(w: &World) {
         .collect();
     statements.extend(c.voices.iter().cloned());
     let dir = w.engine().federation_directory();
-    put_genesis_bundle(dir.as_ref(), &statements, None)
+    let anchor = Anchor::ObjectId(c.object_id);
+    put_genesis_bundle(dir.as_ref(), &statements, Some(&anchor))
         .await
         .expect("step 1: the door takes the bundle");
     for seat in &c.seats {
@@ -92,31 +96,22 @@ async fn seat_reads_without_a_head_body(dsn: &str) {
         canonical(&w, &seat).await,
         "step 3: the bundle's seat reads"
     );
-    let before = w.both().await;
     let head = RowId::of_statement(&w.x.record).unwrap();
     let mut o = add_at(&w.x, &head, &w.p.b, 2_000);
     o.occurrence_key_id = &seat;
     let d = occurrence(&w.x.pen, &o).expect("step 4: the occurrence drafts");
-    let d = redraft(
-        &w.x.pen,
-        &d,
-        &seat,
-        "scores",
-        ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY,
-        |m| without_ref(m, "head"),
+    assert_head_required(
+        try_redraft(
+            &w.x.pen,
+            &d,
+            &seat,
+            "scores",
+            ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY,
+            |m| without_ref(m, "head"),
+        ),
+        "an occurrence of the seat's key with no head cannot be drafted",
     );
-    let st = sign(&w.x, &d).await;
-    w.put(&st, "step 5: X's occurrence of the seat's key, no head")
-        .await;
-    assert!(
-        canonical(&w, &seat).await,
-        "the bundle's seat reads with a row naming its key and no head held"
-    );
-    assert_eq!(
-        w.both().await,
-        before,
-        "the room and the person read as before"
-    );
+    assert!(canonical(&w, &seat).await, "the bundle's seat still reads");
 }
 
 both!(
@@ -125,7 +120,7 @@ both!(
     names_bundle_and_room_row_body
 );
 both!(
-    sqlite_a_bundles_seat_reads_beside_an_occurrence_of_its_key_with_no_head,
-    postgres_a_bundles_seat_reads_beside_an_occurrence_of_its_key_with_no_head,
+    sqlite_a_bundles_seat_reads_and_an_occurrence_of_its_key_with_no_head_cannot_be_drafted,
+    postgres_a_bundles_seat_reads_and_an_occurrence_of_its_key_with_no_head_cannot_be_drafted,
     seat_reads_without_a_head_body
 );

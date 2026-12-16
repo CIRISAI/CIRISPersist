@@ -126,10 +126,15 @@ use crate::present::tables::seat_law;
 use crate::present::{Id, Key, PRow, PresentError, Word};
 
 use super::rows::{self, Incomplete, RowSet};
+
+mod counted_cites;
+mod restart;
 use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{identity_ref, identity_ref_thumbprint};
 use ciris_verify_core::namespace_match::family_id;
+pub use counted_cites::{counted_cites, CountedCites};
+pub use restart::{restart_pending, RestartError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -791,6 +796,139 @@ where
     }
     stalled.extend(dropped);
     Ok((GatheredSet { set, over }, stalled))
+}
+
+/// The most rows [`waits_among`] reads in one call.
+const WAITS_LIMIT: usize = 50_000;
+
+/// The rows of `ids` whose causal past is not all held, each with the rows it
+/// waits on (lacking, or held and not presentable; itself when it is held and
+/// not presentable). The past is walked by the names of each statement as
+/// held ([`rows::load_row`]), so a row held and not yet admitted (its past
+/// not all held) is followed too. A row dropped whole by a takedown is
+/// present as its stub, as the reader has it.
+///
+/// # Errors
+/// The directory's; [`rows::Error::PastLimit`] past [`WAITS_LIMIT`] rows.
+pub(crate) async fn waits_among<D>(
+    dir: &D,
+    ids: &BTreeSet<RowId>,
+    counting: &BTreeMap<RowId, BTreeSet<Key>>,
+) -> Result<BTreeMap<RowId, BTreeSet<RowId>>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut names: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
+    let mut signers: BTreeMap<RowId, Key> = BTreeMap::new();
+    let mut bad: BTreeSet<RowId> = BTreeSet::new();
+    let mut queue: Vec<RowId> = ids.iter().copied().collect();
+    while let Some(id) = queue.pop() {
+        if names.contains_key(&id) || bad.contains(&id) {
+            continue;
+        }
+        if names.len() + bad.len() > WAITS_LIMIT {
+            return Err(rows::Error::PastLimit { limit: WAITS_LIMIT }.into());
+        }
+        let followed: BTreeSet<RowId> = match rows::load_row(dir, &id).await? {
+            rows::Loaded::Row(p) => {
+                signers.insert(id, p.signer.clone());
+                row_names_without_build(dir, &p).await?
+            }
+            rows::Loaded::Object { names: n, .. } => n,
+            rows::Loaded::NotPresentable { names: n, .. } => {
+                bad.insert(id);
+                n
+            }
+            rows::Loaded::Absent | rows::Loaded::Unproven { .. } => {
+                if crate::ask::takedown::stub_row(dir, &id).await?.is_none() {
+                    bad.insert(id);
+                }
+                BTreeSet::new()
+            }
+        };
+        queue.extend(followed.iter().copied());
+        names.insert(id, followed);
+    }
+    let mut out = BTreeMap::new();
+    for id in ids {
+        let present = counting.get(id);
+        let (mut seen, mut stack) = (BTreeSet::from([*id]), vec![*id]);
+        let mut waits: BTreeSet<RowId> = BTreeSet::new();
+        while let Some(n) = stack.pop() {
+            if bad.contains(&n) {
+                waits.insert(n);
+            }
+            // A row that is not the kept row itself is followed only where
+            // its signer counts: a gap behind a row of someone who does not
+            // count is no gap of the read. Where the standing could not be
+            // read (`present` absent) or the signer is not known, every
+            // name is followed.
+            if n != *id {
+                if let (Some(present), Some(by)) = (present, signers.get(&n)) {
+                    if !present.contains(by) {
+                        continue;
+                    }
+                }
+            }
+            for m in names.get(&n).into_iter().flatten() {
+                if seen.insert(*m) {
+                    stack.push(*m);
+                }
+            }
+        }
+        if !waits.is_empty() {
+            out.insert(*id, waits);
+        }
+    }
+    Ok(out)
+}
+
+/// The names of a presented row, an occurrence's build cites left out (CC
+/// 3.3.6: a build never gates): a cite held as a build row, and the one cite
+/// not held of an occurrence that states a build manifest hash and cites no
+/// held build.
+async fn row_names_without_build<D>(
+    dir: &D,
+    p: &crate::present::PRow,
+) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out: BTreeSet<RowId> = p.names.iter().copied().collect();
+    if p.family != family_id(P_OCCURRENCE) {
+        return Ok(out);
+    }
+    let mut unheld: Vec<RowId> = Vec::new();
+    let mut held_build = false;
+    let mut builds: Vec<RowId> = Vec::new();
+    for n in p.refs.iter().filter(|n| n.role == ROLE_CITES) {
+        match rows::load_row(dir, &n.row).await? {
+            rows::Loaded::Row(b) if rows::is_build_family(&b.family) => {
+                held_build = true;
+                builds.push(n.row);
+            }
+            rows::Loaded::Absent => unheld.push(n.row),
+            _ => {}
+        }
+    }
+    let states_build = p
+        .payload
+        .as_ref()
+        .is_some_and(|x| x.get_text("build_manifest_hash").is_some());
+    if !held_build && states_build && unheld.len() == 1 {
+        builds.push(unheld[0]);
+    }
+    for b in builds {
+        // Dropped only where nothing but the cite names it.
+        let other = p.refs.iter().any(|m| m.row == b && m.role != ROLE_CITES);
+        if !other {
+            out.remove(&b);
+        }
+    }
+    Ok(out)
 }
 
 /// v62.8.0 — `ids` without the rows that are no row yet: those no statement
@@ -1721,6 +1859,15 @@ fn stand_in(raw: &PRow) -> PRow {
 /// its one id: a malformed row, and not a reading that is not decided yet.
 pub(crate) fn is_split(e: &AskError, row: &RowId) -> bool {
     matches!(e, AskError::UndecidedAt { what, row: r } if *what == WHAT_SPLIT && r == row)
+}
+
+/// The record of a device that is in no list yet, where `e` says a row of the
+/// set names it: the set is read without it.
+pub(super) fn unlisted_record(e: &AskError) -> Option<RowId> {
+    match e {
+        AskError::UndecidedAt { what, row } if *what == WHAT_UNPROVEN_DEVICE => Some(*row),
+        _ => None,
+    }
 }
 
 /// The row a presentation error names, where one row alone causes it.
@@ -4072,6 +4219,7 @@ where
 {
     let cr = concluded_room(dir, room).await?;
     let rows = cr.presented().rows();
+    let superseded = cr.read(|_, c| restarted_rows(rows, c, cr.roster()));
     Ok(cr
         .read(|_, c| {
             rows.iter()
@@ -4089,6 +4237,7 @@ where
                 .collect::<Vec<_>>()
         })
         .into_iter()
+        .filter(|p| !superseded.contains(&p.row))
         .chain(cr.presented().stalled.iter().filter_map(|st| {
             if !fam(&st.row, P_MEMBERSHIP) {
                 return None;
@@ -4102,6 +4251,86 @@ where
             })
         }))
         .collect())
+}
+
+/// The leaf, the member and the acceptances of a membership change.
+type SameChange = (String, String, Vec<RowId>);
+
+/// What makes two membership rows the same change: the leaf, the member and,
+/// for a widening, the acceptances it cites. No stated time is read.
+fn change_of(row: &PRow, rows: &[PRow]) -> Option<SameChange> {
+    let leaf = membership_leaf(row)?;
+    if !matches!(leaf.as_str(), "widening" | "removal") {
+        return None;
+    }
+    let member = text_member(row, "member")?;
+    let mut acceptances: Vec<RowId> = if leaf == "widening" {
+        names_of(row, &[ROLE_CITES])
+            .into_iter()
+            .filter(|id| {
+                rows.iter().any(|r| {
+                    r.id == *id
+                        && fam(r, P_MEMBERSHIP)
+                        && membership_leaf(r).as_deref() == Some("acceptance")
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    acceptances.sort();
+    Some((leaf, member, acceptances))
+}
+
+/// The indexes of the concluded removals of a member voice's room key (an
+/// `identity:occurrence_revocation` of a voice that is on the roster).
+fn landed_removals(c: &Concluded<'_, PRow>, roster: &BTreeSet<Key>) -> Vec<usize> {
+    c.cs()
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let r = c.g.row(i);
+            fam(r, P_OCCURRENCE_REVOCATION)
+                && text_member(r, "identity_key_id").is_some_and(|k| roster.contains(&k))
+        })
+        .collect()
+}
+
+/// The rows a held restart of the same change replaces in the list of pending
+/// changes: a held row of the same change whose past holds a landed removal of
+/// a voice's room key that the row's past does not. A change proposed again
+/// with nothing of the kind behind it hides nothing.
+fn restarted_rows(
+    rows: &[PRow],
+    c: &Concluded<'_, PRow>,
+    roster: &BTreeSet<Key>,
+) -> BTreeSet<RowId> {
+    let removals = landed_removals(c, roster);
+    let mut out = BTreeSet::new();
+    if removals.is_empty() {
+        return out;
+    }
+    let keyed: Vec<(&PRow, SameChange)> = rows
+        .iter()
+        .filter(|r| fam(r, P_MEMBERSHIP))
+        .filter_map(|r| change_of(r, rows).map(|k| (r, k)))
+        .collect();
+    for (old, key) in &keyed {
+        let Some(o) = c.g.idx(&old.id) else { continue };
+        for (new, other) in &keyed {
+            if new.id == old.id || other != key {
+                continue;
+            }
+            let Some(n) = c.g.idx(&new.id) else { continue };
+            if removals
+                .iter()
+                .any(|&r| c.g.in_past(r, n) && !c.g.in_past(r, o) && r != o)
+            {
+                out.insert(old.id);
+            }
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------

@@ -537,7 +537,7 @@ pub async fn withdrawn_over<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(read_over(dir, target, ws)
+    Ok(Box::pin(read_over(dir, target, ws))
         .await?
         .map(|r| r.map(|(gone, _)| gone)))
 }

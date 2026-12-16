@@ -335,6 +335,14 @@ where
             vec![row.id]
         };
         let res = seats::presented_over_leaving_out(dir, over, keys.clone(), dropped.clone()).await;
+        // A row of the set (a key's own revocation) may name the record of a
+        // device no list has. The record links no key: the set is read without
+        // it, so the rows that end the key are.
+        if let Some(record) = res.as_ref().err().and_then(seats::unlisted_record) {
+            if dropped.insert(record) {
+                continue;
+            }
+        }
         let Err(AskError::Waiting { lacks, .. }) = &res else {
             return Ok(res);
         };
@@ -382,7 +390,7 @@ where
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         out.push(match r.voices.first() {
-            Some(v) => speaks_for(dir, r, &v.key, &v.iss, standing).await?,
+            Some(v) => Box::pin(speaks_for(dir, r, &v.key, &v.iss, standing)).await?,
             None => Speaks::No,
         });
     }
