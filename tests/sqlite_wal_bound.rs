@@ -273,7 +273,16 @@ async fn an_idle_maintain_does_no_wal_work() {
         assert!(!rep.vacuum.vacuumed);
         assert!(rep.vacuum.skipped_reason.is_none());
         assert_eq!(rep.vacuum.wal_truncation, "", "no checkpoint was asked for");
-        assert_eq!(rep.vacuum.wal_bytes_before, rep.vacuum.wal_bytes_after);
+        // PRAGMA optimize writes the statistics tables, so the log may grow
+        // by a page or two; it is never a truncation and never a VACUUM's worth.
+        assert!(
+            rep.vacuum
+                .wal_bytes_after
+                .abs_diff(rep.vacuum.wal_bytes_before)
+                < 256 * 1024,
+            "{:?}",
+            rep.vacuum
+        );
     }
     assert!(
         started.elapsed() < Duration::from_secs(20),
@@ -314,7 +323,7 @@ impl FreeBytesSource for Unreadable {
 fn leave_a_freelist(f: &Fixture) {
     let g = f.backend.conn_handle();
     let g = g.lock();
-    g.execute("DELETE FROM junk WHERE id % 2 = 0", []).unwrap();
+    g.execute("DELETE FROM junk WHERE id <= 12000", []).unwrap();
 }
 
 /// Too little room for the temporary copy and the log: no VACUUM, the reason
@@ -531,7 +540,7 @@ async fn store_space_reports_the_pages_deletes_freed_and_does_not_wait_for_the_w
     assert!(before.free_inside_bytes < 1024 * 1024, "{before:?}");
 
     f.backend
-        .write(|c| c.execute("DELETE FROM junk WHERE id % 2 = 0", []))
+        .write(|c| c.execute("DELETE FROM junk WHERE id <= 12000", []))
         .await
         .unwrap();
     let engine_view = f
