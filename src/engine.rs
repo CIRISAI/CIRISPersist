@@ -6440,9 +6440,10 @@ impl Engine {
     /// the cuts it may make are asked again (disclosures, a file's bytes, a
     /// chunked file), so a withdrawal that waited on a row that has since
     /// arrived cuts now. Idempotent. The withdrawals are found by the rows
-    /// that name a target, so a host may run it on a tick; one row that
-    /// cannot be read is logged and skipped. Returns how many withdrawals were
-    /// read.
+    /// that name a target, so the read is one indexed query; one row that
+    /// cannot be read is logged and skipped. A host (CIRISServer) calls it at
+    /// startup and once a day: it reads every withdrawal held. Returns how
+    /// many withdrawals were read.
     ///
     /// # Errors
     /// Directory errors listing the rows.
