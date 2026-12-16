@@ -8,9 +8,13 @@
 #[path = "common/erase_scene.rs"]
 mod erase_scene;
 
-use ciris_persist::ask::produce::{claim_withdraw, further_voice, owner_binding, BindingScope};
+use ciris_persist::ask::produce::{
+    claim_withdraw, file_row, further_voice, owner_binding, BindingScope, ContentFacts,
+    FileAddress, FileBody, GroupKind, RoomVoice,
+};
 use ciris_persist::federation::edition2::names::RowId;
 use erase_scene::*;
+use sha2::Digest as _;
 
 #[derive(Clone, Copy, Debug)]
 enum Case {
@@ -52,7 +56,7 @@ async fn body(dsn_x: &str, scan: Scan, case: Case) {
         .expect("agent signs");
     let binding = RowId::of_statement(&by_agent).unwrap();
     // The agent founds a room whose founding stands on the binding, and writes.
-    let (fa, chat, head, _) =
+    let (fa, chat, head, founded) =
         chat_in_room_citing(&ag, &ag, "AGENT-OWNER-MARK", 31, &[binding.0]).await;
     for st in [
         &ow.record, &ag.record, &z.record, &by_owner, &by_agent, &fa, &chat,
@@ -62,6 +66,46 @@ async fn body(dsn_x: &str, scan: Scan, case: Case) {
             .await
             .expect("held");
     }
+    // A file of the agent's in the same room, its bytes held here.
+    let bytes: Vec<u8> = b"agent owner file "
+        .iter()
+        .copied()
+        .cycle()
+        .take(64 * 1024)
+        .collect();
+    let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    let fd = file_row(
+        &ag.pen,
+        FileAddress::Digest(&format!("sha256:{}", hex::encode(sha))),
+        bytes.len() as u64,
+        None,
+        &FileBody::Public {
+            format: "application/octet-stream",
+            name: "a file",
+            codec: None,
+        },
+        &ContentFacts {
+            kind: GroupKind::Community,
+            group: &founded.group,
+            head: &head,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 2500,
+        },
+    )
+    .expect("file row");
+    let file_st = ag.engine.sign_blind_draft(&fd).await.expect("agent signs");
+    x.engine
+        .put_edition2_statement(&file_st, None)
+        .await
+        .expect("the file row is held");
+    let file_id = RowId::of_statement(&file_st).unwrap();
+    x.engine
+        .put_file_bytes(&file_id, &bytes)
+        .await
+        .expect("the bytes are kept");
     let held = || async { scan.count(b"AGENT-OWNER-MARK").await.1 };
     assert!(held().await > 0, "the words are here");
     let ow2 = person(0xD6, m).await;
@@ -89,7 +133,10 @@ async fn body(dsn_x: &str, scan: Scan, case: Case) {
         by.pen.clone()
     };
     let w = withdraw_chat_as(by, &pen, &chat, &at_head).await;
+    let wf = withdraw_chat_as(by, &pen, &file_st, &at_head).await;
     let put = x.engine.put_edition2_statement(&w, None).await;
+    let _ = x.engine.put_edition2_statement(&wf, None).await;
+    let bytes_held = || async { x.engine.file_bytes(&sha).await.expect("read").is_some() };
     if matches!(case, Case::OwnerSecondDevice) {
         // Refused at the door or read as waiting: either way nothing is deleted.
         println!("{case:?}: the door answers {put:?}");
@@ -108,10 +155,21 @@ async fn body(dsn_x: &str, scan: Scan, case: Case) {
         }
         Case::Stranger => {
             assert!(held().await > 0, "a stranger deletes nothing ({swept:?})");
+            assert!(bytes_held().await, "not the bytes either ({swept:?})");
             assert_eq!(swept.waiting, 0, "and nothing waits ({swept:?})");
         }
         Case::OwnerOtherHead | Case::OwnerEnded | Case::OwnerSecondDevice => {
-            assert!(held().await > 0, "{case:?}: nothing is deleted ({swept:?})");
+            assert!(
+                held().await > 0 && bytes_held().await,
+                "{case:?}: nothing is deleted ({swept:?})"
+            );
+            if matches!(case, Case::OwnerOtherHead) {
+                // Rule 5 (CC 2.4.1.1) admits an owner only where the withdrawal's
+                // head IS one of the owner's binding rows of the agent; any other
+                // head is a plain "not admitted", so the answer is no and
+                // nothing waits.
+                assert_eq!(swept.waiting, 0, "a wrong head is a clear no ({swept:?})");
+            }
         }
     }
 }
