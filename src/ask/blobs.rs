@@ -1339,11 +1339,9 @@ where
     }
     // The lane's own copy of `f` (a key row is in its signer's lane, key
     // facts derived); else `f` with its key facts derived.
-    held.entry(f.id).or_insert_with(|| {
-        let mut own = f.clone();
-        let _ = crate::present::keys::derive(&mut own, &crate::present::keys::KeyCtx::default());
-        own
-    });
+    if let std::collections::btree_map::Entry::Vacant(v) = held.entry(f.id) {
+        v.insert(derived(dir, f.clone()).await?);
+    }
     // `f`'s past, then (only where `f` is not already kept by its own key)
     // the rows above it.
     close_names(dir, &mut held).await?;
@@ -1373,11 +1371,10 @@ where
     let ids: Vec<RowId> = above.into_iter().collect();
     let set = rows::RowSet::gather(dir, &ids).await?;
     let mut signers: BTreeSet<Key> = BTreeSet::new();
-    for (id, mut r) in set.rows {
-        if crate::present::keys::derive(&mut r, &crate::present::keys::KeyCtx::default()).is_ok() {
-            signers.insert(r.signer.clone());
-            held.insert(id, r);
-        }
+    for (id, r) in set.rows {
+        let r = derived(dir, r).await?;
+        signers.insert(r.signer.clone());
+        held.insert(id, r);
     }
     for k in signers {
         if let Ok(rs) = key_lane_rows(dir, &k).await {
@@ -1388,6 +1385,29 @@ where
     }
     close_names(dir, &mut held).await?;
     Ok(verdict(&held).unwrap_or(false))
+}
+
+/// `r` with its key facts derived. A key record that names a predecessor
+/// (`refs.target`) is derived over that record's key; a predecessor not held
+/// is waited on, never read as a lapse.
+async fn derived<D>(dir: &D, mut r: PRow) -> Result<PRow, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut ctx = crate::present::keys::KeyCtx::default();
+    if r.family == "key:record" {
+        if let Some(t) = r.refs.iter().find(|n| n.role == "target") {
+            let target = rows::RowSet::gather(dir, &[t.row]).await?;
+            match target.rows.get(&t.row) {
+                Some(x) if x.family == "key:record" => ctx.predecessor_key = Some(x.sub.clone()),
+                _ => return Err(BlobPlaneError::Waiting { lacks: vec![t.row] }),
+            }
+        }
+    }
+    let id = r.id;
+    crate::present::keys::derive(&mut r, &ctx)
+        .map_err(|_| BlobPlaneError::Waiting { lacks: vec![id] })?;
+    Ok(r)
 }
 
 /// Add to `held` every row the rows of `held` name, transitively, as far as
@@ -1412,12 +1432,8 @@ where
             return Ok(());
         }
         asked.extend(want.iter().copied());
-        for (id, mut r) in rows::RowSet::gather(dir, &want).await?.rows {
-            if crate::present::keys::derive(&mut r, &crate::present::keys::KeyCtx::default())
-                .is_ok()
-            {
-                held.insert(id, r);
-            }
+        for (id, r) in rows::RowSet::gather(dir, &want).await?.rows {
+            held.insert(id, derived(dir, r).await?);
         }
     }
 }
