@@ -857,6 +857,18 @@ async fn run(dsn: &str, base: u64) {
         .unwrap(),
     )
     .await;
+    // The file row is the room's: a member's node is offered it until an
+    // admitted withdrawal retracts it; then the Kernel's copy route refuses
+    // it to the member, at the signer's node and at any other.
+    {
+        use ciris_persist::ask::audience::{may_receive, MayReceive};
+        let d = e.federation_directory();
+        assert_eq!(
+            may_receive(d.as_ref(), &file, &b.pen.iss).await.unwrap(),
+            MayReceive::Yes,
+            "a room member's node is offered the file row"
+        );
+    }
     // CC 2.4: the signer keeps their own file bytes (kept at self, served to
     // nobody): the signer's own node cuts nothing.
     e.put_edition2_statement(&wd, None)
@@ -889,6 +901,18 @@ async fn run(dsn: &str, base: u64) {
         eb.put_edition2_statement(&wd, None)
             .await
             .expect("withdrawal at b");
+        {
+            use ciris_persist::ask::audience::{may_receive, MayReceive};
+            for node in [e, eb] {
+                assert_eq!(
+                    may_receive(node.federation_directory().as_ref(), &file, &b.pen.iss)
+                        .await
+                        .unwrap(),
+                    MayReceive::No,
+                    "a withdrawn row is refused to a member's node"
+                );
+            }
+        }
         let _ = eb.cut_withdrawn_file_chunks(&file).await.unwrap();
         for (i, c) in plan.chunks.iter().enumerate() {
             assert_eq!(
