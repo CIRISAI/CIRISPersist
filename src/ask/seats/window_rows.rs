@@ -354,7 +354,15 @@ where
                     continue;
                 }
                 if let Opener::Opens(o) = op {
-                    if seating(o, &out, &mut cache).is_some_and(|m| !m.contains(&w.row.signer)) {
+                    // Seats of a device list are keys; seats of a room are
+                    // persons, and a device signs for its person (the author
+                    // its voice proves).
+                    let seated = |m: &BTreeSet<Key>| {
+                        m.contains(&w.row.signer)
+                            || (!o.self_roster()
+                                && w.row.author.as_ref().is_some_and(|a| m.contains(a)))
+                    };
+                    if seating(o, &out, &mut cache).is_some_and(|m| !seated(&m)) {
                         gone.push(*id);
                         continue;
                     }
