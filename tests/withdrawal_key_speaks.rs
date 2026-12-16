@@ -975,9 +975,9 @@ async fn an_undecided_list_waits(dsn: &str) {
 }
 
 /// Case 14: The grant names a device of S as its subject, and a removal of that
-/// device cites a row that is not held, so whose key the subject is cannot be
-/// told: S's withdrawal waits.
-async fn a_subject_whose_person_is_not_read_yet(dsn: &str) {
+/// device cites a row that is not held. Such a removal has not taken effect, so
+/// the device is still S's, and S's withdrawal counts.
+async fn a_subject_whose_removal_is_not_read_yet(dsn: &str) {
     let l = unread(dsn).await;
     carry(&l, &l.reader, &l.list()).await;
     let v = person("sqlite::memory:").await;
@@ -1003,10 +1003,7 @@ async fn a_subject_whose_person_is_not_read_yet(dsn: &str) {
     put(&l.reader, &removal, "a removal, its past not held").await;
     put(&l.reader, &sign(&l.w.a, &w(5_000)).await, "A withdraws").await;
     let got = l.answer(&id).await;
-    assert!(
-        matches!(got, Err(ref wait) if wait.0 .0 == NOBODY),
-        "it waits on the missing row: {got:?}"
-    );
+    assert!(counts(&got), "D1 is still a device of A: {got:?}");
     // A stranger's withdrawal of the same grant makes nothing wait.
     let d = device_grant(
         &v.pen,
@@ -1098,9 +1095,9 @@ both!(
     an_undecided_list_waits
 );
 both!(
-    sqlite_a_withdrawal_for_a_subject_not_read_yet,
-    postgres_a_withdrawal_for_a_subject_not_read_yet,
-    a_subject_whose_person_is_not_read_yet
+    sqlite_a_withdrawal_for_a_subject_whose_removal_is_not_read_yet,
+    postgres_a_withdrawal_for_a_subject_whose_removal_is_not_read_yet,
+    a_subject_whose_removal_is_not_read_yet
 );
 both!(
     sqlite_a_withdrawal_by_a_key_added_again,

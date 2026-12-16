@@ -2765,6 +2765,14 @@ where
     let unproven = unproven_devices(&rows, law);
     let mut rows = rows;
     drop_held_record_cites(&mut rows, &unproven);
+    // One the caller leaves out ([`unlisted_record`]) is found again by the rows
+    // that name it: they are read as if they named nothing there.
+    if let Some(out) = &seed.left_out {
+        for r in &mut rows {
+            r.names
+                .retain(|n| !(out.contains(n) && unproven.contains(n)));
+        }
+    }
     if let Some(n) = rows
         .iter()
         .flat_map(|r| r.names.iter())
