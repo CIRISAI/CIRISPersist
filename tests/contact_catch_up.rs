@@ -229,8 +229,17 @@ fn template<'a>(
     }
 }
 
+macro_rules! note {
+    ($n:ident, $($a:tt)*) => {{
+        let line = format!($($a)*);
+        println!("{line}");
+        $n.push(line);
+    }};
+}
+
 async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
     let mut fails = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     let s_node = person_at(dsn_s, "node").await;
     let store = &s_node.engine;
     let c = person_at(dsn_c, "user").await;
@@ -397,7 +406,7 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
     let v = d3.engine.sign_draft(&v).await.expect("sign");
     put(store, &v, "the removal: D3's assent", &mut fails).await;
     let landed = row_concluded(dir.as_ref(), &ev_row).await;
-    println!("[{backend}] the removal landed at S: {landed:?}");
+    note!(notes, "[{backend}] the removal landed at S: {landed:?}");
     if !matches!(landed, Ok(true)) {
         fails.push(format!(
             "[{backend}] SET-UP: the removal did not land: {landed:?}"
@@ -436,7 +445,11 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
         }
     }
     let _ = evict_device;
-    println!("[{backend}] addressed rows planned: {}", planned.len());
+    note!(
+        notes,
+        "[{backend}] addressed rows planned: {}",
+        planned.len()
+    );
     // C comes back: the catch-up, page by page.
     let mut listed: Vec<RowId> = Vec::new();
     let mut cursor: Option<RowId> = None;
@@ -451,7 +464,8 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
                 match store.statement_for_peer_by_statement(&c.pen.iss, sid).await {
                     Ok(Some(b)) => {
                         let o = c.engine.put_edition2_statement(&b, None).await;
-                        println!(
+                        note!(
+                            notes,
                             "[{backend}] C takes {}: {}",
                             hex::encode(&r.row.0[..4]),
                             match &o {
@@ -477,21 +491,32 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
     for (what, r) in &planned {
         let listed_it = listed.contains(r);
         let concluded = row_concluded(c_dir.as_ref(), r).await;
-        println!("[{backend}] {what}: listed for C {listed_it}, concluded at C {concluded:?}");
+        note!(
+            notes,
+            "[{backend}] {what}: listed for C {listed_it}, concluded at C {concluded:?}"
+        );
         if !listed_it {
             fails.push(format!("[{backend}] {what} is not listed for the contact"));
         }
+        if !matches!(concluded, Ok(true)) {
+            fails.push(format!(
+                "[{backend}] {what} does not conclude at the contact: {concluded:?}"
+            ));
+        }
     }
-    println!(
+    note!(
+        notes,
         "[{backend}] C reads: devices_of(P) {:?}; person_of_key(D2) {:?}",
         devices_of(c_dir.as_ref(), &p.pen.iss, false)
             .await
             .map(|v| v.len()),
         person_of_key(c_dir.as_ref(), &d2.pen.iss).await
     );
+    if !fails.is_empty() {
+        fails.extend(notes);
+    }
     fails
 }
-
 #[test]
 fn sqlite_contact_catch_up() {
     big(|| async {
