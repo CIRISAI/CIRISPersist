@@ -712,28 +712,8 @@ where
         let mut probe = set.clone();
         prune_stalled(&mut probe, false)
     };
-    // An occurrence in the OWN voice of an identity THIS READING IS ABOUT (a
-    // proven statement whose issuer is the identity the row names: the loader
-    // presents no other; and that identity is one of the keys the reading was
-    // asked about) whose past is not all held is that identity's own act in
-    // flight: the reading WAITS on it, as it always did, and a reader with a
-    // waiting list (`owed_by`) names what it lacks. Any other occurrence is
-    // left out alone: one without its identity's voice, and one in the voice
-    // of an identity the reading was not asked about (another identity that
-    // names a key of this reading as its occurrence key decides nothing here
-    // until its row can conclude).
-    let own_voiced = |s: &Stalled| {
-        s.row.author.is_some()
-            && s.row.author.as_deref()
-                == s.row
-                    .payload
-                    .as_ref()
-                    .and_then(|p| p.get_text("identity_key_id"))
-                    .and_then(Value::as_text)
-            && s.row.author.as_ref().is_some_and(|a| seed.keys.contains(a))
-    };
     let may_leave_out = |s: &Stalled| {
-        (s.row.family == occurrence && !asked.contains(&s.row.id) && !own_voiced(s))
+        (s.row.family == occurrence && !asked.contains(&s.row.id))
             || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
     };
     let leave_out_stalled = !stalled_rows.is_empty() && stalled_rows.iter().all(may_leave_out);

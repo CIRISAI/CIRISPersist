@@ -12,9 +12,11 @@
 mod uw;
 
 use ciris_persist::ask::moderation::VoteState;
+use ciris_persist::ask::occurrence_plan::plan_evictions;
 use ciris_persist::ask::produce::{
     device_grant, evict_device, BindingScope, DeviceGrant, Eviction, GrantPlacement, Pen,
 };
+use ciris_persist::ask::seats::devices_of;
 use ciris_persist::ask::seats::{person_keys, person_keys_read, AskError, PersonKeys};
 use ciris_persist::federation::edition2::names::RowId;
 use std::collections::BTreeSet;
@@ -564,4 +566,145 @@ both!(
     sqlite_an_id_a_removal_trusts_and_cites_is_waited_for_by_that_removal_only,
     postgres_an_id_a_removal_trusts_and_cites_is_waited_for_by_that_removal_only,
     trusted_and_cited
+);
+
+// ---- before the removal: the lost device is still on the list ----------------
+
+#[derive(Clone, Copy)]
+enum Bad {
+    AddHead,
+    AddPrev,
+    Removal,
+    KeyEnd,
+}
+
+/// A row D2 signs in the person's name that names an id nobody holds.
+async fn bad_row(w: &RosterWorld, dsn: &str, kind: Bad) -> Vec<u8> {
+    use ciris_persist::ask::produce::{revoke_owner_binding, KeyRevocation};
+    let invented = RowId([0xB7; 32]);
+    let pen = Pen {
+        kid: w.d2.pen.kid,
+        iss: w.a.pen.iss.clone(),
+    };
+    match kind {
+        Bad::AddHead => row_with_unheld_parent(w, dsn, Names::Head).await.unwrap(),
+        Bad::AddPrev => row_with_unheld_parent(w, dsn, Names::Prev).await.unwrap(),
+        Bad::Removal => {
+            let at = u64::try_from(now_ms()).unwrap() + 4_000;
+            let d = evict_device(
+                &pen,
+                &Eviction {
+                    placement: GrantPlacement::SelfScope,
+                    identity_key_id: &w.a.pen.iss,
+                    occurrence_key_id: &w.b.pen.iss,
+                    author: None,
+                    for_key_id: None,
+                    revoked_at_ms: at,
+                    effective_at_ms: at,
+                    head: &invented.0,
+                    further_heads: &[],
+                    cites: &[RowId::of_statement(&w.a.record).unwrap().0],
+                    trusted_through: &[],
+                    asserted_at_ms: at,
+                },
+            )
+            .unwrap();
+            sign(&w.d2, &d).await
+        }
+        Bad::KeyEnd => {
+            let d = revoke_owner_binding(
+                &pen,
+                &KeyRevocation {
+                    revoked_key: &w.b.pen.iss,
+                    revoked_after_ms: Some(T0),
+                    placement: GrantPlacement::SelfScope,
+                    trusted_through: &[],
+                    asserted_at_ms: T0 + 2_000,
+                },
+                &invented.0,
+            )
+            .unwrap();
+            sign(&w.d2, &d).await
+        }
+    }
+}
+
+/// The lost device is still on the list and has signed a row that names an id
+/// nobody holds. The list reads, the row is reported, the planner drafts the
+/// removal at a head we hold, and the removal counts.
+async fn lost_device_before_removal(dsn: &str, kind: Bad) {
+    let (w, yes_id) = three_devices(dsn).await;
+    let row = bad_row(&w, dsn, kind).await;
+    let out = door(&w.a.engine, &row).await;
+    assert!(out.is_ok(), "the door keeps the row: {out:?}");
+    let dir = w.a.engine.federation_directory();
+    let devices = devices_of(dir.as_ref(), &w.a.pen.iss, false)
+        .await
+        .unwrap_or_else(|e| panic!("the devices read: {e:?}"));
+    assert_eq!(devices.len(), 3, "three devices: {devices:?}");
+    let got = read_with_left_out(&w).await;
+    assert_eq!(got.keys, keys(&[&w.a, &w.b, &w.d2]), "three devices");
+    assert!(
+        !got.left_out.is_empty(),
+        "the row is reported as missing something"
+    );
+    let plan = plan_evictions(
+        dir.as_ref(),
+        &w.a.pen.iss,
+        &[],
+        std::slice::from_ref(&w.d2.pen.iss),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("the plan: {e:?}"));
+    let wd = plan
+        .withdrawals
+        .iter()
+        .find(|x| x.device == w.d2.pen.iss)
+        .expect("a withdrawal of D2");
+    assert!(!wd.heads.is_empty(), "the plan names a head");
+    assert!(
+        wd.heads.iter().all(|h| *h != [0xB7; 32]),
+        "the head is one we hold"
+    );
+    let ev = evict(&w, &yes_id, &RowId(wd.heads[0]), &[]).await;
+    land(&w, &ev).await;
+    assert_eq!(
+        read(&w).await.expect("the list reads"),
+        keys(&[&w.a, &w.b]),
+        "the removal counts"
+    );
+}
+
+async fn before_add_head(dsn: &str) {
+    lost_device_before_removal(dsn, Bad::AddHead).await;
+}
+async fn before_add_prev(dsn: &str) {
+    lost_device_before_removal(dsn, Bad::AddPrev).await;
+}
+async fn before_removal_row(dsn: &str) {
+    lost_device_before_removal(dsn, Bad::Removal).await;
+}
+async fn before_key_end(dsn: &str) {
+    lost_device_before_removal(dsn, Bad::KeyEnd).await;
+}
+
+both!(
+    sqlite_a_lost_devices_add_with_an_unheld_head_does_not_block_its_removal,
+    postgres_a_lost_devices_add_with_an_unheld_head_does_not_block_its_removal,
+    before_add_head
+);
+both!(
+    sqlite_a_lost_devices_add_with_an_unheld_prev_does_not_block_its_removal,
+    postgres_a_lost_devices_add_with_an_unheld_prev_does_not_block_its_removal,
+    before_add_prev
+);
+both!(
+    sqlite_a_lost_devices_removal_with_an_unheld_head_does_not_block_its_removal,
+    postgres_a_lost_devices_removal_with_an_unheld_head_does_not_block_its_removal,
+    before_removal_row
+);
+both!(
+    sqlite_a_lost_devices_key_end_with_an_unheld_head_does_not_block_its_removal,
+    postgres_a_lost_devices_key_end_with_an_unheld_head_does_not_block_its_removal,
+    before_key_end
 );
