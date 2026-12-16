@@ -321,8 +321,14 @@ async fn run_more(dsn: &str) {
         };
         let mut rows: Vec<Vec<Vec<u8>>> = Vec::new();
         for (i, dv) in devs.iter().enumerate() {
-            let author = if i == 0 { &g } else { &devs[i - 1] };
-            rows.push(occurrence_bind_voices(author, &g, dv, "phone", &opts));
+            // The author of every bind is the identity; for a later device the
+            // identity's voice is the previous device's signature over it.
+            let mut voices = occurrence_bind_voices(&g, &g, dv, "phone", &opts);
+            if i > 0 {
+                let last = voices.pop().expect("a voice");
+                voices.push(voice(&last, &devs[i - 1]));
+            }
+            rows.push(voices);
         }
         let mut conc = BTreeSet::new();
         for r in &rows {

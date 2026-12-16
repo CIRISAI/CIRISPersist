@@ -1626,7 +1626,8 @@ impl Walk {
 /// The bound of [`MAX_DIRECTORY_KEYS`] holds statements back and never
 /// admits one: when it drops a needed key, or the keys offered by rows pass
 /// [`MAX_CANDIDATES_TRIED`] (which ends the offers and drops no needed key,
-/// so holds nothing back), the walk reports `truncated`, and the statement
+/// so holds back only a statement the keys read do not prove), the walk
+/// reports `truncated`, and the statement
 /// is Held whatever Verify answered over the partial directory (a missing
 /// rival rotation turns No into Yes). The needed keys are read before any
 /// offered one.
@@ -1690,7 +1691,9 @@ where
     // (a device several steps from the genesis key is proven through the
     // ones before it). Reaching the bound ends the offers and drops no
     // needed key, so it holds nothing back.
-    let mut tried = 0usize;
+    let mut tried_keys: BTreeSet<Digest32> = BTreeSet::new();
+    let mut attempts = 0usize;
+    let mut offers_cut = false;
     let mut deferred: Vec<Candidate> = Vec::new();
     let mut seen: BTreeSet<(Digest32, Digest32, u64)> = BTreeSet::new();
     while let Some(c) = walk.candidates.pop_front() {
@@ -1706,8 +1709,12 @@ where
             // on it by itself.
             continue;
         }
-        tried += 1;
-        if tried > MAX_CANDIDATES_TRIED {
+        // Each key counts once, however often it is tried again, and the
+        // number of trials has a bound of its own.
+        tried_keys.insert(c.key);
+        attempts += 1;
+        if tried_keys.len() > MAX_CANDIDATES_TRIED || attempts > 4 * MAX_CANDIDATES_TRIED {
+            offers_cut = true;
             break;
         }
         let base = walk.candidates.len();
@@ -1744,7 +1751,17 @@ where
     }
     // The statement itself, when it is a key record: its own key source.
     walk.add_record(statement.to_vec());
-    let truncated = walk.truncated;
+    let mut truncated = walk.truncated;
+    // Offers that were cut hold a statement back only where the keys read
+    // do not prove it: a Valid answer cannot change with another key.
+    if offers_cut && !truncated {
+        let g = walk.gathered(&genesis_placed, at, false);
+        let every: BTreeSet<RowId> = g.occurrences.iter().map(|(r, _)| *r).collect();
+        truncated = !matches!(
+            verify_row_statement(statement, &g.directory(&every)),
+            Verdict::Valid(_)
+        );
+    }
     Ok(walk.gathered(&genesis_placed, at, truncated))
 }
 
