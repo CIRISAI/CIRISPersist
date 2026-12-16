@@ -70,7 +70,7 @@ fn objection_assent_and_raised_answer_with_the_state_leaf() {
         );
         assert_eq!(r.win_kind(), Some(WinKind::Answer));
         assert_eq!(r.says().map(String::as_str), Some(s));
-        assert_eq!(r.at(), None);
+        assert_eq!(r.at(), Some(5));
     }
 }
 

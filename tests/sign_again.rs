@@ -946,7 +946,11 @@ async fn removal_row(
     use ciris_verify_core::cde::Value;
     use ciris_verify_core::edition2::row_ref;
     let t = |x: &str| Value::Text(x.to_owned());
-    let set = |ids: &[RowId]| Value::Array(ids.iter().map(|i| row_ref(&i.0)).collect());
+    let set = |ids: &[RowId]| {
+        let mut v: Vec<Value> = ids.iter().map(|i| row_ref(&i.0)).collect();
+        v.sort_by_key(ciris_verify_core::cde::encode);
+        Value::Array(v)
+    };
     let refs = sorted_map(vec![
         (t("head"), row_ref(&head.0)),
         (t("trusted_through"), set(through)),
