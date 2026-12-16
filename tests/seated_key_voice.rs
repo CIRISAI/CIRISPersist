@@ -1389,3 +1389,33 @@ async fn lone_device_voice_head(dsn: &str) {
 both!(lone_voice_head, lone_device_voice_head);
 
 both!(voice_head_seating, voice_head_shows_the_signers_seating);
+
+/// A voice drafted for a seated device names the device's own key and the
+/// person it signs as, and is a statement of the row it covers.
+async fn drafted_voice_names_the_key_and_the_person(dsn: &str) {
+    use ciris_persist::ask::rows::decode_statement;
+    use ciris_persist::federation::edition2::second_signer_voice::voice_draft;
+    let a = person(dsn, "user").await;
+    let b = person(dsn, "user").await;
+    let store = a.engine.clone();
+    put(&store, &a.record).await;
+    let a_head = RowId::of_statement(&a.record).unwrap();
+    let rb = put(&store, &device_record(&b, &a).await).await;
+    let occ = occurrence_of(&store, &a, &b, 2_000, a_head, &[rb]).await;
+    let voices = store
+        .federation_directory()
+        .edition2_voices(&occ)
+        .await
+        .expect("voices");
+    let draft = voice_draft(&voices[0], &dref(&b), &a.pen.iss).expect("voice draft");
+    let signed = b.engine.sign_draft(&draft).await.expect("the device signs");
+    let row = decode_statement(&signed).expect("a statement");
+    assert_eq!(row.kid, b.pen.kid, "the draft names the device's own key");
+    assert_eq!(row.iss, a.pen.iss, "and the person it signs as");
+    assert_eq!(row.row_id, occ, "and covers the same row");
+}
+
+both!(
+    drafted_voice_key_and_person,
+    drafted_voice_names_the_key_and_the_person
+);
