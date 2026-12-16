@@ -78,6 +78,50 @@ where
     Ok(set)
 }
 
+/// Load the rows about `node` and the rows they name, completed, where only
+/// a row authored by `node` or by `owner` is required to be complete. A row
+/// about the node by any other author is read, listed in the second answer,
+/// and waited on only where a row of the node or its owner names it.
+async fn gather_counted<D>(
+    dir: &D,
+    family: &str,
+    node: &str,
+    owner: Option<&Key>,
+    ids: Vec<RowId>,
+) -> Result<(RowSet, BTreeSet<RowId>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let first = RowSet::gather(dir, &ids).await?;
+    let may_set = |r: &PRow| {
+        r.author
+            .as_deref()
+            .is_some_and(|a| a == node || owner.map(String::as_str) == Some(a))
+    };
+    let mut kept: Vec<RowId> = Vec::new();
+    let mut apart: BTreeSet<RowId> = BTreeSet::new();
+    for id in &ids {
+        match first.rows.get(id) {
+            Some(r) if r.family == family && !may_set(r) => {
+                apart.insert(*id);
+            }
+            _ => kept.push(*id),
+        }
+    }
+    // The rows a counted row names come too: a withdrawn row its family drops
+    // whole (`config` descends to `row`, CC 6.1.5) is no longer about the
+    // node, and is read from its kept set through the withdrawal naming it.
+    let named_ids: Vec<RowId> = kept
+        .iter()
+        .filter_map(|id| first.rows.get(id))
+        .flat_map(|r| r.refs.iter().map(|n| n.row))
+        .filter(|id| !kept.contains(id))
+        .collect();
+    kept.extend(named_ids);
+    let set = gather(dir, &kept).await?;
+    Ok((set, apart))
+}
+
 /// The crate's owner of `node` over its held owner bindings
 /// (`seats::owner_reading`, the seat lane's one owner reading).
 async fn owner_of<D>(dir: &D, node: &str) -> Result<Option<Key>, AskError>
@@ -214,19 +258,7 @@ where
     if ids.is_empty() {
         return Ok(out);
     }
-    // The rows a held row names come too: a withdrawn row its family drops
-    // whole (`config` descends to `row`, CC 6.1.5) is no longer about the
-    // node, and is read from its kept set through the withdrawal naming it.
-    let mut ids = ids;
-    let first = RowSet::gather(dir, &ids).await?;
-    let named_ids: Vec<RowId> = first
-        .rows
-        .values()
-        .flat_map(|r| r.refs.iter().map(|n| n.row))
-        .filter(|id| !ids.contains(id))
-        .collect();
-    ids.extend(named_ids);
-    let set = gather(dir, &ids).await?;
+    let (set, apart) = gather_counted(dir, &family, node, owner.as_ref(), ids).await?;
     let rows: Vec<&PRow> = set.rows.values().filter(|r| r.family == family).collect();
     let may_set = |r: &PRow| {
         r.author
@@ -249,7 +281,9 @@ where
                 .and_then(|d| leaf(&d)),
         }
     };
-    out.not_counted = rows.iter().filter(|r| !may_set(r)).map(|r| r.id).collect();
+    let mut not_counted: BTreeSet<RowId> = apart;
+    not_counted.extend(rows.iter().filter(|r| !may_set(r)).map(|r| r.id));
+    out.not_counted = not_counted.into_iter().collect();
     // No conclusion rule of the crate for `config:{scope}`: every row held
     // (Valid at the door) concludes. NEEDS FROM KERNEL.
     let spoken: Vec<PRow> = rows.iter().map(|r| as_speaker(r)).collect();
@@ -348,19 +382,10 @@ where
     D: FederationDirectory + ?Sized,
 {
     let family = fam("config:x:v1")?;
-    let mut ids = rows::rows_about_in_family(dir, &family, node).await?;
+    let ids = rows::rows_about_in_family(dir, &family, node).await?;
     if ids.is_empty() {
         return Ok(ConfigSlot::Unset);
     }
-    let first = RowSet::gather(dir, &ids).await?;
-    let named_ids: Vec<RowId> = first
-        .rows
-        .values()
-        .flat_map(|r| r.refs.iter().map(|n| n.row))
-        .filter(|id| !ids.contains(id))
-        .collect();
-    ids.extend(named_ids);
-    let set = gather(dir, &ids).await?;
     // The owner reading: the one owner and its live binding rows of the node.
     let bindings = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), node).await?;
     let (owner, live_bindings): (Option<Key>, BTreeSet<RowId>) = if bindings.is_empty() {
@@ -369,6 +394,7 @@ where
         let o = seats::owner_reading(dir, &node.to_owned(), &bindings).await?;
         (o.owner, o.live.into_iter().collect())
     };
+    let (set, _) = gather_counted(dir, &family, node, owner.as_ref(), ids).await?;
     // Only the node's and its owner's rows count (family model `signer_rule`:
     // self | owner_of_subject, a one-row fact against the crate's owner
     // reading); a stranger's row is read and counts for nothing. The rows

@@ -12,6 +12,7 @@
 #![cfg(feature = "sqlite")]
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::claims::{
     config_value, consent_may_send, consent_peers_by_principals, file_heads, live_config,
     ConfigLive, ConfigSlot,
@@ -559,6 +560,236 @@ async fn postgres_a_persons_other_device_replaces_and_withdraws_its_settings() {
         return;
     };
     config_devices_body(&dsn).await;
+}
+
+/// A config row about the node by a key that is neither the node nor its
+/// owner changes no answer, and is not waited on whatever it names; a row of
+/// the node that names a row not held still waits.
+async fn config_filter_body(dsn: &str) {
+    use ciris_persist::ask::seats::AskError;
+    let ps = people(dsn, 2).await;
+    let (node, stranger) = (&ps[0], &ps[1]);
+    let e = &node.engine;
+    let dir = e.federation_directory();
+    let v = |n: u64| Value::Map(vec![(Value::Text("level".into()), Value::Uint(n))]);
+    let (v1, v2) = (v(1), v(2));
+    let set = |key: &'static str, value: &'static Value, at: u64| ConfigSet {
+        node: &node.pen.iss,
+        key,
+        value,
+        scope: ClaimScope::SelfCollective,
+        head: None,
+        replaces: None,
+        asserted_at_ms: at,
+    };
+    let v1: &'static Value = Box::leak(Box::new(v1));
+    let v2: &'static Value = Box::leak(Box::new(v2));
+    let own = sign(
+        node,
+        &config_set(&node.pen, &set("load", v1, 1000)).unwrap(),
+    )
+    .await;
+    put(e, &own).await;
+    let live_before = live_config(dir.as_ref(), &node.pen.iss)
+        .await
+        .expect("live");
+    let slot_before = config_value(dir.as_ref(), &node.pen.iss, "load")
+        .await
+        .expect("slot");
+    // The stranger's renewal of a row of its own that this node does not hold.
+    // A row of a key that is not the node writes `refs.head` (an owner binding
+    // it stands on); this one names a row nobody holds.
+    let unheld = [0x74u8; 32];
+    let s1 = sign(
+        stranger,
+        &config_set(
+            &stranger.pen,
+            &ConfigSet {
+                head: Some(&unheld),
+                ..set("load", v2, 2000)
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let s2 = sign(
+        stranger,
+        &config_set(
+            &stranger.pen,
+            &ConfigSet {
+                head: Some(&unheld),
+                replaces: Some(&s1),
+                ..set("load", v2, 3000)
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let s2_id = put(e, &s2).await;
+    assert_eq!(
+        voice_reading(dir.as_ref(), &s2).await.expect("reading"),
+        VoiceReading::Proven,
+        "the stranger's row is proven before the read"
+    );
+    let live_after = live_config(dir.as_ref(), &node.pen.iss)
+        .await
+        .expect("a stranger's row is not waited on");
+    assert_eq!(live_after.live, live_before.live);
+    assert_eq!(live_after.claims, live_before.claims);
+    assert!(live_after.not_counted.contains(&s2_id));
+    assert_eq!(
+        config_value(dir.as_ref(), &node.pen.iss, "load")
+            .await
+            .expect("slot"),
+        slot_before
+    );
+    // The node's own renewal of a row not held waits.
+    let n1 = sign(
+        node,
+        &config_set(&node.pen, &set("mode", v1, 4000)).unwrap(),
+    )
+    .await;
+    let n2 = sign(
+        node,
+        &config_set(
+            &node.pen,
+            &ConfigSet {
+                replaces: Some(&n1),
+                ..set("mode", v1, 5000)
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    put(e, &n2).await;
+    assert!(matches!(
+        live_config(dir.as_ref(), &node.pen.iss).await,
+        Err(AskError::Waiting { .. })
+    ));
+    assert!(matches!(
+        config_value(dir.as_ref(), &node.pen.iss, "mode").await,
+        Err(AskError::Waiting { .. })
+    ));
+}
+
+/// The same for the node's FORMER owner: after the owner ends its binding, a
+/// config row it writes (naming a row not held) is listed, not counted, and
+/// not waited on.
+async fn config_former_owner_body(dsn: &str) {
+    let ps = people(dsn, 2).await;
+    let (node, owner) = (&ps[0], &ps[1]);
+    let e = &node.engine;
+    let dir = e.federation_directory();
+    let v1: &'static Value = Box::leak(Box::new(Value::Map(vec![(
+        Value::Text("level".into()),
+        Value::Uint(1),
+    )])));
+    let bd = owner_binding(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        500,
+    )
+    .expect("binding");
+    let o = sign(owner, &bd).await;
+    let n = sign(node, &further_voice(&o, &node.pen).expect("voice")).await;
+    let binding = put(e, &o).await;
+    put(e, &n).await;
+    let set = |at: u64| ConfigSet {
+        node: &node.pen.iss,
+        key: "load",
+        value: v1,
+        scope: ClaimScope::SelfCollective,
+        head: Some(&binding.0),
+        replaces: None,
+        asserted_at_ms: at,
+    };
+    let first = sign(owner, &config_set(&owner.pen, &set(1000)).unwrap()).await;
+    put(e, &first).await;
+    // The owner ends its binding with the owner's revocation of it.
+    let end = ciris_persist::ask::produce::revoke_owner_binding(
+        &owner.pen,
+        &ciris_persist::ask::produce::KeyRevocation {
+            revoked_key: &node.pen.iss,
+            revoked_after_ms: Some(2000),
+            placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            trusted_through: &[],
+            asserted_at_ms: 2000,
+        },
+        &binding.0,
+    )
+    .expect("draft");
+    put(e, &sign(owner, &end).await).await;
+    // The owner reading first: the binding is ended, so the renewal below
+    // is by a former owner and not by the owner.
+    let reading = ciris_persist::ask::accord_root::owner_of(dir.as_ref(), &node.pen.iss)
+        .await
+        .expect("owner reading");
+    assert!(
+        reading.owner.is_none(),
+        "the owner's binding is ended before the main assertion: {reading:?}"
+    );
+    let before = live_config(dir.as_ref(), &node.pen.iss)
+        .await
+        .expect("live");
+    let unheld_prev = sign(owner, &config_set(&owner.pen, &set(2500)).unwrap()).await;
+    let renewal = sign(
+        owner,
+        &config_set(
+            &owner.pen,
+            &ConfigSet {
+                replaces: Some(&unheld_prev),
+                ..set(3000)
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let id = put(e, &renewal).await;
+    assert_eq!(
+        voice_reading(dir.as_ref(), &renewal)
+            .await
+            .expect("reading"),
+        VoiceReading::Proven,
+        "the former owner's row is proven before the read"
+    );
+    let after = live_config(dir.as_ref(), &node.pen.iss)
+        .await
+        .expect("a former owner's row is not waited on");
+    assert_eq!(after.live, before.live);
+    assert_eq!(after.claims, before.claims);
+    assert!(after.not_counted.contains(&id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_former_owners_config_row_is_not_waited_on() {
+    config_former_owner_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_former_owners_config_row_is_not_waited_on() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    config_former_owner_body(&dsn).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_config_row_by_a_key_without_standing_is_not_waited_on() {
+    config_filter_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_config_row_by_a_key_without_standing_is_not_waited_on() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    config_filter_body(&dsn).await;
 }
 
 // -------------------------------------------------------------------- files
