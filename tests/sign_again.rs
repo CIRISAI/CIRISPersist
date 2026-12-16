@@ -793,6 +793,7 @@ both!(
     second_device_contact
 );
 both!(removal_leaves_the_new_signatures, after_removal);
+both!(removal_names_the_record_first, named_through);
 both!(ended_contact_stays_ended, ended_contact_after_removal);
 
 /// What the readings say of a binding of D's own node, addressed to a contact,
@@ -826,6 +827,89 @@ async fn binding_report(w: &World) -> String {
         ciris_persist::ask::seats::person_keys(dir, &w.p.pen.iss).await
     ));
     out
+}
+
+// ---- the rows a removal names -----------------------------------------------
+
+async fn named_through(dsn: &str) {
+    use ciris_persist::ask::named_through::{NamedError, NamedKind};
+    let w = world(dsn).await;
+    let record = key_record_of(&w).await;
+    let ask = |kept: Vec<RowId>| {
+        let store = w.store().clone();
+        let (p, d, nd) = (
+            w.p.pen.iss.clone(),
+            w.d.pen.iss.clone(),
+            w.nd.pen.iss.clone(),
+        );
+        async move {
+            store
+                .trusted_through_for_removal(&p, &d, std::slice::from_ref(&nd), &kept, NOW)
+                .await
+        }
+    };
+    // Nothing kept: the key record alone.
+    let none = ask(vec![]).await.expect("answer");
+    assert_eq!(none.to_name, vec![(record, NamedKind::KeyRecord)]);
+    assert!(none.left_out.is_empty());
+
+    // 66 kept bindings: the record first, 63 of them, 3 reported as left out.
+    let mut kept = Vec::new();
+    for i in 0..66u64 {
+        let node = person(dsn, "node").await;
+        put(w.store(), &node.record).await;
+        let (_, id) = bind(&w, &w.p, &node, None, 2_000 + i).await;
+        kept.push(id);
+    }
+    let all = ask(kept.clone()).await.expect("answer");
+    assert_eq!(all.to_name.len(), 64);
+    assert_eq!(all.to_name[0], (record, NamedKind::KeyRecord));
+    assert_eq!(all.left_out.len(), 3);
+    assert!(all
+        .left_out
+        .iter()
+        .all(|(id, k)| *id != record && *k == NamedKind::Binding));
+    let mut every: Vec<RowId> = all
+        .to_name
+        .iter()
+        .chain(all.left_out.iter())
+        .map(|(i, _)| *i)
+        .filter(|i| *i != record)
+        .collect();
+    every.sort();
+    let mut want = kept.clone();
+    want.sort();
+    assert_eq!(every, want, "every kept binding is named or reported");
+
+    // The door keeps a removal that names the 64.
+    let ids: Vec<[u8; 32]> = all.to_name.iter().map(|(i, _)| i.0).collect();
+    let rev = ciris_persist::ask::produce::revoke_key(
+        &w.d.pen,
+        &ciris_persist::ask::produce::KeyRevocation {
+            revoked_key: &w.d.pen.iss,
+            revoked_after_ms: None,
+            placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            trusted_through: &ids,
+            asserted_at_ms: 9_000,
+        },
+    )
+    .expect("removal draft");
+    let st = w.d.engine.sign_draft(&rev).await.expect("device signs");
+    put(w.store(), &st).await;
+
+    // The own node's binding is refused by name; a row that is no binding too.
+    let (_, own) = bind(&w, &w.p, &w.nd, None, 3_000).await;
+    let refused = ask(vec![own]).await;
+    assert!(
+        matches!(refused, Err(NamedError::OwnNode(x)) if x == own),
+        "{refused:?}"
+    );
+    let (_, consent) = consent_by(&w, &w.d, &w.nd.pen.iss, 3_100).await;
+    let refused = ask(vec![consent]).await;
+    assert!(
+        matches!(refused, Err(NamedError::NotABinding(x)) if x == consent),
+        "{refused:?}"
+    );
 }
 
 // ---- the printed removal ----------------------------------------------------

@@ -241,7 +241,7 @@ async fn end_key(store: &Engine, dev: &Person, at: u64) {
     // newest rows of the ended key it holds good (named fixture change: the
     // bare revocation this wrote before is refused by Verify 23.15).
     let tips: Vec<[u8; 32]> = store
-        .trusted_through_of(&dev.pen.iss)
+        .held_tips_of(&dev.pen.iss)
         .await
         .expect("the tips")
         .iter()

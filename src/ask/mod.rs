@@ -53,6 +53,7 @@ pub mod in_force;
 pub mod key_grants;
 pub mod mls;
 pub mod moderation;
+pub mod named_through;
 pub mod occurrence_plan;
 pub mod owed;
 pub mod party;

@@ -780,10 +780,7 @@ async fn a_joiner_reads_from_its_welcome(dsn: &str, dsn2: &str) {
 async fn ends_name_trusted_through(dsn: &str) {
     let w = world(dsn).await;
     let e = &w.p.engine;
-    let tips = e
-        .trusted_through_of(&w.a.pen.iss)
-        .await
-        .expect("trusted_through_of");
+    let tips = e.held_tips_of(&w.a.pen.iss).await.expect("held_tips_of");
     // a signed rows: its record, its further voice, its vouch, two KeyPackages (the rest it
     // signed after are tips: nothing of a's names another of a's)
     assert!(!tips.is_empty() && tips.len() <= 64);

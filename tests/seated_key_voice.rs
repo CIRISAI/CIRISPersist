@@ -885,7 +885,7 @@ async fn a_revoked_rotated_key_speaks_for_no_one(dsn: &str) {
     let dir = w.store.federation_directory();
     let tips: Vec<[u8; 32]> = w
         .store
-        .trusted_through_of(&rot.pen.iss)
+        .held_tips_of(&rot.pen.iss)
         .await
         .expect("tips")
         .iter()
@@ -966,7 +966,7 @@ async fn roster(dsn: &str) -> Roster {
     let prop = occurrence_of(&store, &a, &k, base, add_b, &[rk]).await;
     let vote = assent(&store, &a, &b, &prop, base + 1_000).await;
     let tips = store
-        .trusted_through_of(&k.pen.iss)
+        .held_tips_of(&k.pen.iss)
         .await
         .expect("tips")
         .iter()
@@ -1041,7 +1041,7 @@ async fn a_self_revoked_keys_withdrawal_counts_for_no_one(dsn: &str) {
     let w = world(dsn).await;
     let tips: Vec<[u8; 32]> = w
         .store
-        .trusted_through_of(&w.d.pen.iss)
+        .held_tips_of(&w.d.pen.iss)
         .await
         .expect("tips")
         .iter()

@@ -202,6 +202,16 @@ enum Judged {
     Waiting(String),
 }
 
+/// A withdrawal or a recant row.
+pub(crate) fn is_withdrawal_row(r: &PRow) -> bool {
+    is_withdrawal(r)
+}
+
+/// Is the family a binding of an agent or a node (an ownership row)?
+pub(crate) fn is_binding_family(family: &str) -> bool {
+    registry_pattern(family).starts_with("ownership:")
+}
+
 fn is_withdrawal(r: &PRow) -> bool {
     r.row_type == attestation_type::WITHDRAWS || r.row_type == attestation_type::RECANTS
 }
@@ -409,6 +419,29 @@ where
             lacks,
             not_presentable,
         }) => Ok(waits_on(&lacks, &not_presentable)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Is a plain row (no ownership row, no withdrawal) still in force: not
+/// replaced, within its term, not ended. A row whose reading waits is read as
+/// in force (it is named, never dropped).
+pub(crate) async fn plain_row_in_force<D>(dir: &D, r: &PRow, now_ms: i64) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let namers = rows::rows_naming_role(dir, &r.id, "target").await?;
+    let nset = RowSet::gather(dir, &namers).await?;
+    if superseded_authored(&nset, r) {
+        return Ok(false);
+    }
+    let until = uint(r, "valid_until").or_else(|| uint(r, "delegation_valid_until"));
+    if until.is_some_and(|u| u64::try_from(now_ms).unwrap_or(0) >= u) {
+        return Ok(false);
+    }
+    match ended(dir, r).await {
+        Ok(e) => Ok(!e),
+        Err(AskError::Waiting { .. }) => Ok(true),
         Err(e) => Err(e),
     }
 }

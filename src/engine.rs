@@ -5250,19 +5250,50 @@ impl Engine {
         .await
     }
 
-    /// v62.0.5 (CC R1, M10.6) — **the rows to name in `refs.trusted_through`**
-    /// when ending `key` (an eviction, a revocation, a resignation): the tips of
-    /// the rows `key` signed that this node holds, at most 64. See
-    /// [`ask::party::trusted_through_of`](crate::ask::party::trusted_through_of).
+    /// v63.1.0 — **every tip of the rows `key` signed that this node holds**,
+    /// never shortened (it replaces `trusted_through_of`, which kept the
+    /// newest 64 and dropped the rest without a word). See
+    /// [`ask::party::held_tips_of`](crate::ask::party::held_tips_of).
     ///
     /// # Errors
-    /// As [`ask::party::trusted_through_of`](crate::ask::party::trusted_through_of).
+    /// As [`ask::party::held_tips_of`](crate::ask::party::held_tips_of).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn trusted_through_of(
+    pub async fn held_tips_of(
         &self,
         key: &crate::present::Key,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::ask::seats::AskError> {
-        crate::ask::party::trusted_through_of(self.federation_directory().as_ref(), key).await
+        crate::ask::party::held_tips_of(self.federation_directory().as_ref(), key).await
+    }
+
+    /// v63.1.0 (CC 3.3.6.4) — **the rows a removal of `device` names in
+    /// `refs.trusted_through`**: at most 64, the device's key record first,
+    /// then the bindings the person keeps, then the newest good rows of the
+    /// rooms the person decides in alone, then of every other room; what does
+    /// not fit comes back in `left_out` with its kind. The binding of the
+    /// device's own node is never named and choosing it is refused. See
+    /// [`ask::named_through::trusted_through_for_removal`](crate::ask::named_through::trusted_through_for_removal).
+    ///
+    /// # Errors
+    /// [`crate::ask::named_through::NamedError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn trusted_through_for_removal(
+        &self,
+        person: &crate::present::Key,
+        device: &crate::present::Key,
+        own_nodes: &[crate::present::Key],
+        kept_bindings: &[crate::federation::edition2::names::RowId],
+        now_ms: i64,
+    ) -> Result<crate::ask::named_through::NamedThrough, crate::ask::named_through::NamedError>
+    {
+        crate::ask::named_through::trusted_through_for_removal(
+            self.federation_directory().as_ref(),
+            person,
+            device,
+            own_nodes,
+            kept_bindings,
+            now_ms,
+        )
+        .await
     }
 
     /// v63.1.0 (CC 3.3.6.4) — **what `device` signed for `person` and is still

@@ -712,7 +712,7 @@ pub fn counted_removal(
 /// `seat.duty.r5_resignation_ends_duty_seats`. `reason` is a code CC's
 /// vocabulary states; persist writes the number it is given and reads none.
 /// `refs.trusted_through` (M10.6): the leaver's newest rows held good, at
-/// most 64 ([`crate::Engine::trusted_through_of`]).
+/// most 64 ([`crate::ask::named_through::trusted_through_for_removal`]).
 ///
 /// # Errors
 /// `edition2_payload_invalid` when the row fails persist's own payload check.
@@ -2293,7 +2293,7 @@ pub struct KeyRevocation<'a> {
 /// decides none of it.
 ///
 /// `refs.trusted_through` (M10.6): the revoked key's newest rows held good,
-/// from [`crate::Engine::trusted_through_of`] (from the rows held, as
+/// from [`crate::ask::named_through::trusted_through_for_removal`] (from the rows held, as
 /// `consent_refs` is). Persist had no producer for this row before 62.0.5.
 ///
 /// # Errors
@@ -2400,7 +2400,7 @@ pub struct Eviction<'a> {
     /// evicted key held good, at most 64 ([`TRUSTED_THROUGH_MAX`]; 65 is
     /// `trusted_through_too_many`). A row of the key this does not reach (and
     /// that is not in the end's past) speaks for no party for a reader that
-    /// holds the eviction. [`crate::Engine::trusted_through_of`] computes it
+    /// holds the eviction. [`crate::ask::named_through::trusted_through_for_removal`] computes it
     /// from the rows held; empty states none (the eviction holds no row of
     /// the key good).
     pub trusted_through: &'a [Digest32],

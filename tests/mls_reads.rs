@@ -152,7 +152,7 @@ async fn end_key(store: &Engine, dev: &Person, at: u64) -> RowId {
     // a row it does not reach speaks for no party. The fixture's end used to
     // name none (a bare revocation); it now names what production names.
     let tips: Vec<[u8; 32]> = store
-        .trusted_through_of(&dev.pen.iss)
+        .held_tips_of(&dev.pen.iss)
         .await
         .expect("the tips")
         .iter()

@@ -27,16 +27,40 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `sign_again_drafts(person, device, own_nodes, rows, pen, now_ms)` returns the
   drafts of the new signatures by the calling device: withdrawals first, then
   the rest by row id, each a NEW row: the same payload stated at `now_ms`; a
-  vote is a further voice. The answer is `AgainOutcome`: `drafts`, `to_name`
-  (bindings of agents and nodes are named by the removal, never signed again)
-  and `already` (a row another live device signed again drafts nothing, so a
+  vote is a further voice; a consent is a successor in its series with its own
+  refs. The answer is `AgainOutcome`: `drafts` and `already` (a row another live device signed again drafts nothing, so a
   second call does no harm). Each entry also carries `first_held_us` (when this
-  node first held it) and the device that signed it again. It refuses by name the removed device's own node binding
+  node first held it) and the device that signed it again. A binding of an agent or a node is
+  never signed again: the removal names it, and choosing it is
+  `AgainError::NamedInstead`. A row the readings say is not in force is listed
+  in `not_in_force` (ended apart from lost), and a row that waits carries its
+  kind and says both what it lacks and what is held but not presentable yet.
+  It refuses by name the removed device's own node binding
   (`AgainError::OwnNode`), a seat or duty, a decided vote and a row not in the
   listing. The calls sign and send nothing. Whether a row is in force is the
   readings the crate already asks: the Kernel's withdrawal reading, the owner
   reading of a node, replacement, the stated term and the seat lane's reading
   of a counted row (`ask::sign_again`, `tests/sign_again.rs`).
+
+- **`Engine::trusted_through_for_removal`: the rows a removal names, with what
+  did not fit (CC 3.3.6.4).** `trusted_through_for_removal(person, device,
+  own_nodes, kept_bindings, now_ms)` answers with `to_name`, at most 64, in
+  this order: the removed device's key record (the one held for the device
+  key; where several are held, the one the person issued; more than one of
+  those is `NamedError::TwoRecords`), the bindings of agents and nodes the
+  person keeps, the newest good rows of each room where the person decides
+  alone (the only founder or the only moderator, asked of the seat and duty
+  readings), then of every other room, newest room first. Every row that does
+  not fit is in `left_out` with its kind; nothing is dropped without a line.
+  The binding of the device's own node is never named and choosing it is
+  `NamedError::OwnNode`. **API change:** `Engine::trusted_through_of` (and
+  `ask::party::trusted_through_of`) is removed: it kept the newest 64 tips and
+  dropped the rest without a word. `Engine::held_tips_of` returns every tip,
+  never shortened, for a caller that needs them all.
+
+- **`WindowRow::at` gives the stated instant of every row.** A rule that reads
+  the instant of the row a removal cites (a key record, a post, an occurrence)
+  finds it; `WinFacts::at`, which held it for window rows only, is removed.
 
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link
