@@ -1303,7 +1303,7 @@ fn key_record_role(
     }
     if recs
         .iter()
-        .filter(|k| k.key == row.sub && k.self_issued && !k.renews)
+        .filter(|k| k.key == row.sub && !k.renews)
         .count()
         > 1
     {
