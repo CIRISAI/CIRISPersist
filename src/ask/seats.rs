@@ -2329,27 +2329,33 @@ impl ConcludedRoom {
             let removals = seat::room_removals(&seats, &obj);
             // The crate's `key_end::revoked_at`: a seated own key that has
             // ended itself (a revocation its own authority stands behind), at
-            // no instant (the whole set).
-            let ended: BTreeSet<Key> = own
+            // no instant (the whole set). The row named is the least of the
+            // key's ends the crate counts (`key_end::key_ends`), never a
+            // held revocation the crate does not conclude.
+            let ended: BTreeMap<Key, RowId> = own
                 .iter()
                 .filter(|k| key_end::revoked_at(sc, k, None))
-                .cloned()
+                .filter_map(|k| {
+                    let ends = key_end::key_ends(sc, k, &BTreeSet::new());
+                    let rows = |revocations: bool| {
+                        ends.iter()
+                            .map(|(e, _)| sc.g.row(*e))
+                            .filter(move |r| !revocations || r.key.revocation.is_some())
+                            .map(|r| r.id)
+                            .min()
+                    };
+                    rows(true).or_else(|| rows(false)).map(|r| (k.clone(), r))
+                })
                 .collect();
             (roster, keys_of, removals, own, ended)
         });
         // A seated agent's or node's own key that the crate reads as ended:
         // `Seats::holders` reads no revocation, so the room is undecided.
-        for k in &ended {
-            if let Some(r) = presented
-                .rows()
-                .iter()
-                .find(|r| r.key.revocation.as_ref().is_some_and(|(rk, _)| rk == k))
-            {
-                return Err(AskError::UndecidedAt {
-                    what: WHAT_OWN_KEY_END,
-                    row: r.id,
-                });
-            }
+        if let Some(row) = ended.values().next() {
+            return Err(AskError::UndecidedAt {
+                what: WHAT_OWN_KEY_END,
+                row: *row,
+            });
         }
         Ok(ConcludedRoom {
             room,
