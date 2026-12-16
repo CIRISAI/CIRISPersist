@@ -4603,7 +4603,35 @@ pub fn claim_withdraw(
     head: Option<&Digest32>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
-    withdraw_of(pen, target_statement, head, asserted_at_ms, true, &[])
+    withdraw_of(pen, target_statement, head, None, asserted_at_ms, true, &[])
+}
+
+/// [`claim_withdraw`] that also names the signer's voice head
+/// (`refs.also.voice`), as a consent grant does (`consent_refs`): a
+/// withdrawal that names its signer's roster head has the signer's seat in
+/// its own causal past, so the party it is read as is the person, not the
+/// bare key. An owner withdrawing its node's consent passes the owner binding
+/// as `head` and its roster head as `voice`
+/// (`ask::consent::community_trust_refs`).
+///
+/// # Errors
+/// As [`claim_withdraw`].
+pub fn claim_withdraw_voiced(
+    pen: &Pen,
+    target_statement: &[u8],
+    head: Option<&Digest32>,
+    voice: Option<&Digest32>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    withdraw_of(
+        pen,
+        target_statement,
+        head,
+        voice,
+        asserted_at_ms,
+        true,
+        &[],
+    )
 }
 
 /// **WITHDRAW A COUNTED ROW** (v62.10.0; CC 2.7.5): [`claim_withdraw`] with
@@ -4634,6 +4662,7 @@ pub fn counted_withdraw(
         pen,
         target_statement,
         head,
+        None,
         asserted_at_ms,
         false,
         voice_entries.ids(),
@@ -4644,6 +4673,7 @@ fn withdraw_of(
     pen: &Pen,
     target_statement: &[u8],
     head: Option<&Digest32>,
+    voice: Option<&Digest32>,
     asserted_at_ms: u64,
     authored: bool,
     cites: &[Digest32],
@@ -4680,6 +4710,7 @@ fn withdraw_of(
             head,
             target: Some(&target.id),
             cites,
+            voice: voice.map(|v| set_of(&[*v])),
             ..Refs::default()
         }
         .value(),
