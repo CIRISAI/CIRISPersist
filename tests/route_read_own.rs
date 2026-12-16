@@ -57,23 +57,46 @@ async fn import(node: &Engine, c: &TestCeremonyV2) {
         .expect("the door takes the bundle");
 }
 
-/// The node accepts `v2` (its `trust:accepts:v1` edge naming it).
+/// The node accepts `v2`: its own key record (dated before the acceptance) is
+/// held, so the acceptance is proven, then its `trust:accepts:v1` edge naming
+/// `v2`. Both are admitted and none is left pending.
 async fn accept(node: &Engine, seed: u8, v2: &TestCeremonyV2) {
+    use ciris_persist::federation::edition2::emit::key_record_draft;
+    use ciris_persist::federation::edition2::ingest::StatementOutcome;
+    use ciris_persist::federation::edition2::produce::composite_public_key;
+    let admitted = |o: &StatementOutcome| {
+        matches!(
+            o,
+            StatementOutcome::KeyPlane { .. }
+                | StatementOutcome::Row { .. }
+                | StatementOutcome::Voice { .. }
+        )
+    };
+    let key = composite_public_key(&signer(seed)).await.expect("node key");
+    let at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() - 600_000;
+    let rec = key_record_draft(&key, &["node"], at, None, None).expect("record draft");
+    let rec = node.sign_draft(&rec).await.expect("sign record");
+    let out = node
+        .put_edition2_statement(&rec, None)
+        .await
+        .expect("the node's key record");
+    assert!(admitted(&out), "the node's key record is admitted: {out:?}");
     let (kid, iss) = signer_identity(&signer(seed)).await.expect("identity");
-    let at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
     let draft = accept_root(
         &Pen { kid, iss },
         FAMILY_KEY_ID,
         Some(&v2.object_id),
         &[],
-        at + 5_000,
+        at + 300_000,
         &BindingScope::SelfScope,
     )
     .expect("acceptance draft");
     let edge = node.sign_draft(&draft).await.expect("sign acceptance");
-    node.put_edition2_statement(&edge, None)
+    let out = node
+        .put_edition2_statement(&edge, None)
         .await
         .expect("the acceptance is held");
+    assert!(admitted(&out), "the acceptance is admitted: {out:?}");
 }
 
 /// What the node's own read answers for `key` at `at`: the pinned binding row
@@ -114,12 +137,24 @@ async fn world(dsn: &str) {
 
     // Two held, the node has accepted nothing: it reads at its anchor.
     import(&node, &v2).await;
+    // The seats' own key records, as the seat-add witness holds them.
+    for seat in v2.seats.iter() {
+        node.put_edition2_statement(&seat.record.statement, None)
+            .await
+            .expect("the seat's key record");
+    }
     assert_eq!(read(&node, &seat, at).await, (Some(seat_binding), true));
     assert_eq!(read(&node, &stranger, at).await, (None, false));
     assert_eq!(read(&node, &added, at).await.0, None);
 
     // Two held, the second accepted: the seat the second bundle adds is read.
     accept(&node, 0xD1, &v2).await;
+    let reader = node.node_root_reader().await.expect("reader");
+    assert_eq!(
+        reader.as_ref().map(|r| r.acks.clone()),
+        Some(vec![RowId(v2.object_id)]),
+        "the node's reader carries the acceptance"
+    );
     assert_eq!(read(&node, &seat, at).await, (Some(seat_binding), true));
     assert_eq!(read(&node, &stranger, at).await, (None, false));
     assert_eq!(read(&node, &added, at).await, (Some(added_binding), true));

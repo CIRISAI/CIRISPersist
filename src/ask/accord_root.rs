@@ -694,6 +694,8 @@ pub(crate) struct KernelAsked {
     pub(crate) reader: Option<Result<Option<ReaderAcks>, String>>,
     /// Per grant: the reason the kernel ends its standing, if it does.
     pub(crate) ends: std::collections::BTreeMap<RowId, Option<String>>,
+    /// How many times the kernel was asked of a grant in this read.
+    pub(crate) asks: usize,
 }
 
 impl bs::BundleLookup for HeldBundles {
