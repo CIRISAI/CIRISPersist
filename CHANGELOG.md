@@ -64,7 +64,12 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   waits on a person's record that is not held), `failed`, `skipped` (a row that
   names a target and is not presentable or not proven) and
   `waiting_for_device_keys`. One row that cannot be read or cut is logged with
-  its id and counted, and the sweep goes on with the next.
+  its id and counted, and the sweep goes on with the next. A withdrawal that
+  waits in any way is not in `settled`, one that waits for the device's keys
+  included.
+
+- **An agent's owner's withdrawal deletes the agent's row** (CC 2.4.1.1, rule
+  5). It counted, and the cut was never made.
 
 - **The author's own copy stays (CC 2.4.1.1).** The host reports the keys the
   node holds with `Engine::set_local_device_keys(keys)`, in Python
@@ -72,7 +77,9 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   here") and `local_device_keys()` tells it from `NeverTold`. The call runs
   `withdrawal_sweep` at once and returns its counts. When the author withdraws,
   the copy stays on a node that holds a key of the author's person's device
-  list now, or the engine's own key; an owner binding does not count. While the
+  list now, or the engine's own key; an owner binding does not count. A row a
+  device signed under its own name is its person's, also once the device has
+  left the list. While the
   keys were never reported, a copy its author withdrew waits (counted in
   `waiting_for_device_keys`); a withdrawal by the person it is about or by a
   moderator is never delayed. A device list that cannot be read keeps the row.

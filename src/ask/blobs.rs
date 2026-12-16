@@ -705,7 +705,14 @@ where
         Some(&node),
     ))
     .await
-    .map_err(from_disclosure_error)?;
+    .map_err(|e| match e {
+        // A person that cannot be read yet is a wait, as for the disclosures.
+        crate::ask::disclosures::DisclosureError::Person(why) => {
+            tracing::warn!(row = %row.hex(), why, "a withdrawn file's cut waits on a person");
+            BlobPlaneError::Waiting { lacks: vec![*row] }
+        }
+        e => from_disclosure_error(e),
+    })?;
     match read {
         Ok(Some((w, signer, Some(crate::present::k5::erasure::Erase::Erase(_))))) => {
             Ok(Some((w, signer)))

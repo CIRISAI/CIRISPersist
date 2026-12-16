@@ -13,6 +13,39 @@
 #[path = "common/unread_world.rs"]
 mod uw;
 
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
+/// [`both!`] on a postgres database of the test's own: a sweep carries out
+/// every withdrawal a store holds, so these cases share none.
+macro_rules! alone {
+    ($sq:ident, $pg:ident, $body:ident) => {
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $sq() {
+            $body("sqlite::memory:").await;
+        }
+
+        #[cfg(feature = "postgres")]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $pg() {
+            let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                return;
+            };
+            let out = tokio::task::LocalSet::new()
+                .run_until(async move {
+                    tokio::task::spawn_local(async move { $body(&dsn).await }).await
+                })
+                .await;
+            fresh_pg::drop_pg(&base, &name).await;
+            if let Err(e) = out {
+                std::panic::resume_unwind(e.into_panic());
+            }
+        }
+    };
+}
+
 use ciris_persist::ask::disclosures::{admitted_withdrawal, cut_if_withdrawn, Cut};
 use ciris_persist::ask::moderation::VoteState;
 use ciris_persist::ask::produce::{
@@ -25,7 +58,7 @@ use ciris_persist::ask::seats::person_keys;
 use ciris_persist::ask::withdrawals::{withdrawn_held, Withdrawn};
 use ciris_persist::federation::edition2::emit::family_of_statement;
 use ciris_persist::federation::edition2::names::RowId;
-use ciris_persist::{BackendDispatch, Engine};
+use ciris_persist::{BackendDispatch, Engine, OwnCopyReading};
 use sha2::Digest as _;
 use std::collections::BTreeSet;
 use uw::*;
@@ -209,16 +242,26 @@ impl Listed {
     /// its past, `trusted` the rows of D1 it names as held good. The removal and
     /// D2's assent.
     async fn remove_d1(&self, past: &[RowId], trusted: &[RowId]) -> [RowId; 2] {
+        let rows = self.send_removal(past, trusted).await;
+        self.d1_is_removed().await;
+        rows
+    }
+
+    /// As [`Self::remove_d1`], where the reader need not hold all of `past` yet.
+    async fn send_removal(&self, past: &[RowId], trusted: &[RowId]) -> [RowId; 2] {
         let st = self.removal(past, trusted).await;
         let ev = self.keep(&st, "A removes D1").await;
         let assent = self.w.vote(&self.w.d2, VoteState::Assent, &ev).await;
         let assent = self.keep(&assent, "D2's assent").await;
+        [ev, assent]
+    }
+
+    async fn d1_is_removed(&self) {
         assert_eq!(
             self.live().await,
             BTreeSet::from([self.w.a.pen.iss.clone(), self.w.d2.pen.iss.clone()]),
             "D1 is removed"
         );
-        [ev, assent]
     }
 
     /// A's removal of D1, drafted and signed.
@@ -312,6 +355,11 @@ struct AFile {
 /// Two files of A in a room of A's: one with its bytes in its row, one with
 /// its bytes beside it.
 async fn files(l: &Listed) -> [AFile; 2] {
+    files_by(l, &l.w.a).await
+}
+
+/// [`files`], each written by `who` under its own name.
+async fn files_by(l: &Listed, who: &Person) -> [AFile; 2] {
     let a = &l.w.a;
     let founded = found_room(
         &a.pen,
@@ -341,7 +389,7 @@ async fn files(l: &Listed) -> [AFile; 2] {
         let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
         let in_row = (n == 0).then_some(bytes.as_slice());
         let d = file_row(
-            &a.pen,
+            &who.pen,
             FileAddress::Digest(&format!("sha256:{}", hex::encode(sha))),
             len as u64,
             in_row,
@@ -362,8 +410,8 @@ async fn files(l: &Listed) -> [AFile; 2] {
             },
         )
         .expect("file row");
-        let st = a.engine.sign_blind_draft(&d).await.expect("signs");
-        let id = l.keep(&st, "A's file").await;
+        let st = who.engine.sign_blind_draft(&d).await.expect("signs");
+        let id = l.keep(&st, "a file").await;
         l.reader
             .put_file_bytes(&id, &bytes)
             .await
@@ -727,6 +775,112 @@ async fn a_cut_waits(dsn: &str) {
     );
 }
 
+/// Case 20: D1 signs a grant under its own name and is then removed from A's
+/// list, the grant in the removal's past or not. The grant stays A's: any live
+/// device of A withdraws it, and it counts.
+async fn a_row_of_a_removed_device(dsn: &str) {
+    for reached in [true, false] {
+        for by in ["A", "D2 as A", "D2 as itself"] {
+            let (l, u) = listed(dsn).await;
+            let d1_rec = RowId::of_statement(&l.w.b_record).unwrap();
+            let (st, id) = l.grant_by(&l.w.b, &u, &d1_rec, 4_500).await;
+            let past = if reached { vec![id] } else { Vec::new() };
+            l.remove_d1(&past, &[]).await;
+            let what = format!("reached {reached}, by {by}");
+            let got = l.answer(&id).await;
+            assert!(stands(&got), "{what}: it stands before: {got:?}");
+            let later = u64::try_from(now_ms()).unwrap() + 8_000;
+            let w = match by {
+                "A" => l.as_a(&l.w.a, &st, Some(&l.w.prop), later).await,
+                "D2 as A" => l.as_a(&l.w.d2, &st, Some(&l.w.prop), later).await,
+                _ => l.as_itself(&l.w.d2, &st, None, later).await,
+            };
+            l.keep(&w, "the grant is withdrawn").await;
+            l.counts_in_both(&id, &what).await;
+        }
+    }
+}
+
+/// The keys the reader holds in the own-copy cases: D2's, or none of A's.
+async fn tell_keys(l: &Listed, d2: bool) {
+    let keys = d2.then(|| l.w.d2.pen.iss.clone()).into_iter().collect();
+    let told = l.reader.set_local_device_keys(keys).await;
+    told.expect("keys told");
+}
+
+/// Case 21: A file D1 wrote under its own name is A's, also after D1's removal.
+/// When A withdraws it, D2's copy of it stays, and one at a server goes.
+async fn the_authors_copy_of_a_removed_devices_row(dsn: &str) {
+    for d2 in [true, false] {
+        let (l, _) = listed(dsn).await;
+        tell_keys(&l, d2).await;
+        let [f, _] = files_by(&l, &l.w.b).await;
+        l.remove_d1(&[f.id], &[]).await;
+        let asked = l.reader.own_copy_after_withdrawal(&f.id).await;
+        let asked = asked.expect("read");
+        let stays = matches!(asked, OwnCopyReading::Stays { .. });
+        assert_eq!(stays, d2, "D2's key {d2}: asked beforehand: {asked:?}");
+        let later = u64::try_from(now_ms()).unwrap() + 8_000;
+        let w = l.as_a(&l.w.a, &f.st, Some(&l.w.prop), later).await;
+        l.keep(&w, "A withdraws").await;
+        let swept = l.reader.withdrawal_sweep().await.expect("sweep");
+        let held = row_held(&l, &f.id).await;
+        assert_eq!(held, d2, "D2's key {d2}: the copy: {swept:?}");
+    }
+}
+
+/// Case 22: D1 withdraws A's file under its own name, naming A's list, and is
+/// removed by a removal that has the withdrawal in its past; the removal arrives
+/// first. It counts as A's: D2's copy stays, and one at a server goes.
+async fn the_authors_copy_under_the_devices_own_name(dsn: &str) {
+    for d2 in [true, false] {
+        let (l, _) = listed(dsn).await;
+        tell_keys(&l, d2).await;
+        let [f, _] = files(&l).await;
+        let w = l.as_itself(&l.w.b, &f.st, Some(&l.w.d1_add), 5_000).await;
+        let w_id = put(&l.w.a.engine, &w, "D1 withdraws at A's").await;
+        l.send_removal(&[w_id], &[]).await;
+        put(&l.reader, &w, "the withdrawal arrives").await;
+        l.d1_is_removed().await;
+        let swept = l.reader.withdrawal_sweep().await.expect("sweep");
+        let held = row_held(&l, &f.id).await;
+        assert_eq!(held, d2, "D2's key {d2}: the copy: {swept:?}");
+        if held {
+            l.counts_in_both(&f.id, "the removal reaches it").await;
+        }
+    }
+}
+
+/// Case 23: The reader was never told its keys. A withdrawal that has no effect
+/// waits for no keys and asks nobody; A's own waits, and is not settled.
+async fn only_one_that_counts_waits_for_the_keys(dsn: &str) {
+    let mut l = unread(dsn).await;
+    l.reader = person(dsn).await.engine;
+    carry(&l, &l.reader, &l.list()).await;
+    let [f, _] = files(&l).await;
+    l.remove_d1(&[], &[]).await;
+    let w = l.by_d1(&f.st, 5_000).await;
+    l.keep(&w, "the removed key withdraws").await;
+    let rows_waiting = || async {
+        let waiting = l.reader.own_copies_waiting().await.expect("read");
+        waiting.iter().filter(|w| w.row == f.id).count()
+    };
+    assert_eq!(rows_waiting().await, 0, "it has no effect: nobody is asked");
+    let before = l.reader.withdrawal_sweep().await.expect("sweep");
+    let later = u64::try_from(now_ms()).unwrap() + 8_000;
+    let w = l.as_a(&l.w.a, &f.st, Some(&l.w.prop), later).await;
+    l.keep(&w, "A withdraws").await;
+    assert_eq!(rows_waiting().await, 1, "A's own waits for the keys");
+    assert!(row_held(&l, &f.id).await, "the copy stays for now");
+    let after = l.reader.withdrawal_sweep().await.expect("sweep");
+    let grew = (
+        after.read - before.read,
+        after.settled - before.settled,
+        after.waiting_for_device_keys - before.waiting_for_device_keys,
+    );
+    assert_eq!(grew, (1, 0, 1), "read, not settled: {before:?} {after:?}");
+}
+
 /// Case 11: The key is in another person's list only, and signs as A: no
 /// effect, and nothing waits.
 async fn a_key_of_another_persons_list_has_no_effect(dsn: &str) {
@@ -972,4 +1126,24 @@ both!(
     sqlite_the_cut_of_a_withdrawal_not_told_yet_waits,
     postgres_the_cut_of_a_withdrawal_not_told_yet_waits,
     a_cut_waits
+);
+both!(
+    sqlite_a_row_of_a_removed_device_stays_the_persons,
+    postgres_a_row_of_a_removed_device_stays_the_persons,
+    a_row_of_a_removed_device
+);
+alone!(
+    sqlite_the_authors_copy_of_a_removed_devices_row_stays,
+    postgres_the_authors_copy_of_a_removed_devices_row_stays,
+    the_authors_copy_of_a_removed_devices_row
+);
+alone!(
+    sqlite_the_authors_copy_stays_under_the_devices_own_name,
+    postgres_the_authors_copy_stays_under_the_devices_own_name,
+    the_authors_copy_under_the_devices_own_name
+);
+alone!(
+    sqlite_only_a_withdrawal_that_counts_waits_for_the_keys,
+    postgres_only_a_withdrawal_that_counts_waits_for_the_keys,
+    only_one_that_counts_waits_for_the_keys
 );

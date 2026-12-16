@@ -61,7 +61,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub type Withdrawn = Result<Option<Gone<Id>>, Wait<Id>>;
 
 /// The most rows one past is read over.
-const PAST_LIMIT: usize = 4096;
+pub(super) const PAST_LIMIT: usize = 4096;
 
 /// A row as `withdraws::WithdrawRow` reads it.
 #[derive(Clone, Debug)]

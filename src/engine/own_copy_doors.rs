@@ -201,8 +201,20 @@ impl Engine {
                         else {
                             continue;
                         };
-                        let d = own_copy::decide(b, &n.row, &own_copy::author_of(&t), &own_copy::author_of(&w), &node, false)
-                            .await?;
+                        // A withdrawal that does not count asks nobody
+                        // anything; one not told yet is the sweep's wait.
+                        let read = Box::pin(crate::ask::withdrawals::read_over(
+                            b,
+                            &t,
+                            std::slice::from_ref(&*w),
+                        ))
+                        .await
+                        .map_err(|e| Error::Backend(format!("own_copy_scan: {e}")))?;
+                        let Ok(Some((_, between))) = read else {
+                            continue;
+                        };
+                        let (author, by) = own_copy::persons(&t, &w, &between);
+                        let d = own_copy::decide(b, &n.row, &author, &by, &node, false).await?;
                         let since =
                             crate::federation::FederationDirectory::edition2_first_held_us(b, &id)
                                 .await
@@ -321,7 +333,13 @@ impl Engine {
                     ));
                     continue;
                 };
-                let author = own_copy::author_of(&t);
+                let author = match own_copy::person_of_row(b, &t).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        out.push((*row, OwnCopyReading::NotKnownYet(e)));
+                        continue;
+                    }
+                };
                 if !asked.contains_key(&author) {
                     let r = own_copy::holds(b, mine, &author).await;
                     asked.insert(author.clone(), r);
