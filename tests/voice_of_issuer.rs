@@ -841,6 +841,47 @@ async fn p_device_row_waits_for_its_occurrence(dsn: &str) {
     }
 }
 
+/// An owner binding whose node voice is held and not proven (the node's key
+/// record is not held) is reported as that, no longer as a voice not held;
+/// once the record lands the binding is presented.
+async fn p_an_unproven_voice_is_named(dsn: &str) {
+    use ciris_persist::ask::rows::{load_row, Loaded};
+    use ciris_persist::present::PresentError;
+    let owner = person(dsn).await;
+    let node = person(dsn).await;
+    let store = owner.engine.clone();
+    put(&store, &owner.record).await;
+    let d = owner_binding(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        500,
+    )
+    .expect("binding");
+    let o = sign(&owner, &d).await;
+    let n = sign(&node, &further_voice(&o, &node.pen).expect("voice")).await;
+    let id = put(&store, &o).await;
+    put(&store, &n).await;
+    let dir = store.federation_directory();
+    match load_row(dir.as_ref(), &id).await.expect("load") {
+        Loaded::NotPresentable { error, .. } => assert_eq!(
+            error,
+            PresentError::VoiceUnproven,
+            "the node's statement is held and not proven"
+        ),
+        other => panic!("one voice held, one not proven: {other:?}"),
+    }
+    put(&store, &node.record).await;
+    assert!(
+        matches!(
+            load_row(dir.as_ref(), &id).await.expect("load"),
+            Loaded::Row(_)
+        ),
+        "the record landed: the binding is presented"
+    );
+}
+
 /// A row with one proven voice and one foreign voice (the same payload, S's
 /// key under the node's `iss`) is presented from the proven ones: the foreign
 /// key is absent from `PRow::voices`, and the owner binding keeps its two.
@@ -1549,6 +1590,7 @@ both!(e_forged_owner_binding, e_issuer_o);
 both_ignored!(e_strangers_half_voiced_binding, e_stranger);
 both!(f_consent_refs, f_consent);
 both!(p_device_row_waits, p_device_row_waits_for_its_occurrence);
+both!(p_unproven_voice_named, p_an_unproven_voice_is_named);
 both!(p_foreign_voice, p_a_foreign_voice_is_not_in_the_row);
 both!(p_listing_proven, p_the_listing_serves_proven_statements);
 
