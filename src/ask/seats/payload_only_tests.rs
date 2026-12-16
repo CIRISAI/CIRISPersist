@@ -190,8 +190,9 @@ async fn a_payload_only_conferral_is_selected_over_its_room_or_refused_at_the_do
     );
 }
 
-/// The same room with NO conferral of the founder's: the founder holds
-/// `moderate` and nobody holds the other duties.
+/// The same room with NO conferral of the founder's: a founding record signed
+/// by one person with no `duty_holders` map gives the lone signer the
+/// moderation duty (CC 4.5.4), and nobody holds the other duties.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_founding_that_names_no_duty_holders_leaves_moderate_with_its_founder() {
     let f = who(0xE5).await;
