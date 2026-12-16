@@ -24,7 +24,12 @@ fn name_of<E: std::fmt::Debug>(l: &Result<Loaded, E>) -> String {
     }
 }
 
-async fn stage(label: &str, x: &Person, chat: &RowId, out: &mut Vec<String>) {
+async fn stage(
+    label: &str,
+    (a, d, x): (&Person, &Person, &Person),
+    chat: &RowId,
+    out: &mut Vec<String>,
+) {
     let dir = x.engine.federation_directory();
     let ids = rows::select(dir.as_ref(), &RowSelector::Targeting).await;
     out.push(format!("[{label}] Targeting lists {ids:?}"));
@@ -58,6 +63,15 @@ async fn stage(label: &str, x: &Person, chat: &RowId, out: &mut Vec<String>) {
     )
     .await;
     out.push(format!("[{label}] cut_if_withdrawn says {cut:?}"));
+    for (n, p) in [("a", a), ("d", d), ("x", x)] {
+        let pk = ciris_persist::ask::seats::person_of_key(dir.as_ref(), &p.pen.iss).await;
+        let rec = rows::load_row(dir.as_ref(), &RowId::of_statement(&p.record).unwrap()).await;
+        out.push(format!(
+            "[{label}]   {n} = {}: person_of_key {pk:?}; its own record loads as {}",
+            p.pen.iss,
+            name_of(&rec)
+        ));
+    }
     out.push(format!(
         "[{label}] withdrawal_sweep read {:?}",
         x.engine.withdrawal_sweep().await
@@ -82,7 +96,7 @@ async fn zz_show_the_waiting_withdrawal() {
         ));
     }
     let chat_id = RowId::of_statement(&chat).unwrap();
-    stage("before the record", &x, &chat_id, &mut out).await;
+    stage("before the record", (&a, &d, &x), &chat_id, &mut out).await;
     out.push(format!(
         "put the person's record: {:?}",
         x.engine
@@ -90,6 +104,6 @@ async fn zz_show_the_waiting_withdrawal() {
             .await
             .map(|_| ())
     ));
-    stage("after the record", &x, &chat_id, &mut out).await;
+    stage("after the record", (&a, &d, &x), &chat_id, &mut out).await;
     panic!("DIAG REPORT\n{}", out.join("\n"));
 }
