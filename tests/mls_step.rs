@@ -1277,9 +1277,9 @@ async fn vouch_withdrawals_and_the_commit_that_follows_them(dsn: &str) {
     );
     // ... and the read drops them once cited
     let mut after = state(&w);
-    after
-        .trees
-        .insert(fid, vec![pk.clone(), a.clone(), b.clone()]);
+    // the Commit that follows two withdrawals carries neither leaf: its tree
+    // is the one the Kernel lets stand over them
+    after.trees.insert(fid, vec![pk.clone()]);
     let ta = Trees::Stated(&after);
     assert!(
         e.mls_uncited_withdrawals(&w.gid, std::slice::from_ref(&a), chat, ta)
@@ -1621,6 +1621,94 @@ both!(
 both!(
     a_second_device_withdraws_its_leaf_vouch_before_the_first,
     a_second_device_withdraws_its_leaf_vouch_first
+);
+
+// ── a withdrawal is answered only on the branch the committer extends ──────
+
+async fn an_answer_on_a_losing_fork_answers_nothing(dsn: &str) {
+    let w = world(dsn).await;
+    let e = &w.p.engine;
+    let (a, b, pk) = (
+        w.a.pen.iss.clone(),
+        w.b.pen.iss.clone(),
+        w.p.pen.iss.clone(),
+    );
+    let vouch_a = w.feed.bytes("vouch_a")[0].clone();
+    let d = w.feed.id("d");
+    let chat = MlsGroup::Chat { gen: 0 };
+    let wa_d = e
+        .mls_leaf_vouch_withdrawal(&w.a.pen, &vouch_a, room_of(&w.group), 8_000)
+        .await
+        .expect("a's withdrawal");
+    let wa_st = w.a.engine.sign_draft(&wa_d).await.expect("sign");
+    let wa = admitted(&e.put_edition2_statement(&wa_st, None).await.expect("door"));
+    // two Commits over `d`: x cites the withdrawal, y does not
+    let fork = |message: &'static [u8], follows: &[[u8; 32]]| {
+        commit(
+            &w.p.pen,
+            &CommitFacts {
+                room: room_of(&w.group),
+                message,
+                head: &w.head,
+                prev: Some(&d.0),
+                further_prev: &[],
+                spends: &[],
+                follows,
+                mls: CommitMls { gen: 0, suite: 77 },
+                call: None,
+                tree: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 9_000,
+            },
+        )
+        .expect("draft")
+    };
+    let x_st =
+        w.p.engine
+            .sign_draft(&fork(b"fork-x", &[wa.0]))
+            .await
+            .expect("sign");
+    let xid = admitted(&e.put_edition2_statement(&x_st, None).await.expect("door"));
+    let y_st =
+        w.p.engine
+            .sign_draft(&fork(b"fork-y", &[]))
+            .await
+            .expect("sign");
+    let yid = admitted(&e.put_edition2_statement(&y_st, None).await.expect("door"));
+    let listed = |st: &MlsState| {
+        let st = st.clone();
+        async move {
+            e.mls_uncited_withdrawals(&w.gid, &[], chat, Trees::Stated(&st))
+                .await
+                .expect("read")
+                .iter()
+                .map(|x| x.id)
+                .collect::<Vec<_>>()
+        }
+    };
+    // the committer extends y: x's tree is not the one it states
+    let mut on_y = state(&w);
+    on_y.trees
+        .insert(yid, vec![pk.clone(), a.clone(), b.clone()]);
+    assert_eq!(
+        listed(&on_y).await,
+        vec![wa],
+        "a cite on the fork the committer does not extend answers nothing"
+    );
+    // the committer extends x: it cites the withdrawal and carries a's leaf no
+    // more, so it stands and answers it
+    let mut on_x = state(&w);
+    on_x.trees.insert(xid, vec![pk.clone(), b.clone()]);
+    assert_eq!(
+        listed(&on_x).await,
+        Vec::<RowId>::new(),
+        "a cite on the branch the committer extends, that stands, answers it"
+    );
+}
+
+both!(
+    a_cite_on_a_losing_fork_does_not_answer_a_withdrawal,
+    an_answer_on_a_losing_fork_answers_nothing
 );
 
 both!(the_roster_states_its_mls_group, roster_states_mls);

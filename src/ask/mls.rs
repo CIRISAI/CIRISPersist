@@ -731,9 +731,9 @@ pub enum VouchStatus {
     NotLive,
 }
 
-/// The suite a leaf vouch entry discloses on the pinned Verify (23.13), which
-/// reads exactly `[leaf_key, room, 77]`. The MLS step reads it from the entry
-/// once Verify's entry carries a suite (61517 is the second).
+/// The suite a leaf vouch entry is taken to name where its opened entry's suite
+/// does not fit a `u16` (never on a valid entry: Verify reads 77 or 61517).
+/// A vouch's suite is the one its entry states.
 const ENTRY_SUITE: u16 = 77;
 
 /// The widths a leaf key takes: 32 bytes (suite 77), 1984 bytes (suite 61517).
@@ -748,7 +748,7 @@ pub struct LeafVouchAt {
     pub signer: Key,
     /// How it reads.
     pub status: VouchStatus,
-    /// The suite its entry discloses (77 on the pinned Verify).
+    /// The suite its opened entry names (Verify's `LeafVouchEntry.suite`: 77 or 61517).
     pub suite: u16,
 }
 
@@ -769,6 +769,8 @@ struct Credential {
     vouch: RowId,
     leaf_key: Vec<u8>,
     room: String,
+    /// The suite the opened entry names (Verify's `LeafVouchEntry.suite`).
+    suite: u16,
 }
 
 /// Read every presented vouch (CC pre17): the statement must decode to a held
@@ -821,6 +823,7 @@ where
             vouch: id,
             leaf_key: entry.leaf_key.to_vec(),
             room: entry.room,
+            suite: u16::try_from(entry.suite).unwrap_or(ENTRY_SUITE),
         });
     }
     Ok(out)
@@ -1002,17 +1005,21 @@ where
     let anchor = Anchor::Row(at);
     let (mut g, creds) = prepare(dir, room, anchor, presented).await?;
     let group = group_text(room);
-    let named: BTreeSet<RowId> = creds
+    let named: BTreeMap<RowId, u16> = creds
         .iter()
         .filter(|c| c.leaf_key == leaf_key)
-        .map(|c| c.vouch)
+        .map(|c| (c.vouch, c.suite))
         .collect();
     let out = g.ask(None, Trees::Unstated, |c, spec, law, who, obj, _| {
         let (base, t) = seat_side(c, anchor, &group)?;
         let mut found = Vec::new();
         // each vouch is read as held: added to the past alone, so no other
         // vouch outside the past ends it
-        for &v in c.cs().iter().filter(|&&q| named.contains(&c.g.row(q).id)) {
+        for &v in c
+            .cs()
+            .iter()
+            .filter(|&&q| named.contains_key(&c.g.row(q).id))
+        {
             let r = c.g.row(v);
             let rows: Vec<&PRow> = base
                 .iter()
@@ -1035,7 +1042,7 @@ where
                 vouch: r.id,
                 signer: r.signer.clone(),
                 status,
-                suite: ENTRY_SUITE,
+                suite: named.get(&r.id).copied().unwrap_or(ENTRY_SUITE),
             });
         }
         Some(found)
@@ -1070,11 +1077,13 @@ pub struct VouchEnd {
     pub signer: Key,
     /// Why it is at its end. `Withdrawn` wins where both hold, then `Lapsed`.
     pub how: VouchEndHow,
-    /// The row that ended it: for [`VouchEndHow::KeyEnded`] the key's own
-    /// revocation (the Kernel's `key_end::key_ends`). `None` where the Kernel
+    /// The row that ended it: for [`VouchEndHow::Withdrawn`] the withdrawal
+    /// row (the one whose removal makes the Kernel read the vouch live); for
+    /// [`VouchEndHow::KeyEnded`] the key's own revocation (the Kernel's
+    /// `key_end::key_ends`). `None` where the Kernel
     /// names no row: a removal from the person's list is read through
     /// `seat::key_evicted`, which answers yes or no (a Kernel 0.7.4 ask), and
-    /// for `Lapsed`.
+    /// a `Lapsed` end.
     pub by: Option<RowId>,
 }
 
@@ -1092,6 +1101,25 @@ fn key_ended(
     use crate::present::k5::{key_end, seat};
     let sub = Concluded::with(Graph::new(rows.iter().copied()), None);
     key_end::revoked_at(&sub, k, Some(t)) || seat::key_evicted(&sub, law, spec, k)
+}
+
+/// The withdrawal row that ends `vouch` among `rows`: a withdrawal of it whose
+/// removal makes the Kernel read the vouch live at `from` again (the least id
+/// where several do). The Kernel's `leaf_vouch_live` decides which one counts.
+fn withdrawal_row(
+    rows: &[&PRow],
+    vouch: &PRow,
+    from: i64,
+    live: &dyn Fn(&[&PRow], i64) -> bool,
+) -> Option<RowId> {
+    rows.iter()
+        .filter(|x| x.mls.withdraws == Some(vouch.id))
+        .filter(|x| {
+            let rest: Vec<&PRow> = rows.iter().copied().filter(|y| y.id != x.id).collect();
+            live(&rest, from)
+        })
+        .map(|x| x.id)
+        .min()
 }
 
 /// The row of `k`'s own revocation among `rows`, by the Kernel's
@@ -1171,9 +1199,13 @@ where
                 None
             };
             if let Some(how) = how {
-                let by = (how == VouchEndHow::KeyEnded)
-                    .then(|| key_revocation_row(&with, &r.signer))
-                    .flatten();
+                let by = match how {
+                    VouchEndHow::KeyEnded => key_revocation_row(&with, &r.signer),
+                    VouchEndHow::Withdrawn => {
+                        r.mls.from.and_then(|f| withdrawal_row(&with, r, f, &live))
+                    }
+                    VouchEndHow::Lapsed => None,
+                };
                 found.push(VouchEnd {
                     vouch: r.id,
                     leaf_key: leaf_of[&r.id].clone(),
@@ -1254,11 +1286,16 @@ pub struct VouchWithdrawal {
     pub asserted_at_ms: i64,
 }
 
-/// The room's withdrawals of leaf vouches that no held Commit of the room
-/// cites, oldest first (`asserted_at`, then id), each with its row. A
+/// The room's withdrawals of leaf vouches that no Commit that counts cites
+/// (`answering`: the Commits whose cites answer; `None`: any held Commit of the
+/// room), oldest first (`asserted_at`, then id), each with its row. A
 /// withdrawal is listed where its signer speaks for the vouch's member
 /// ([`speaks_for_member`]): any key of the person ends the vouch.
-async fn uncited<D>(dir: &D, g: &Gathered) -> Result<Vec<VouchWithdrawal>, MlsError>
+async fn uncited<D>(
+    dir: &D,
+    g: &Gathered,
+    answering: Option<&BTreeSet<RowId>>,
+) -> Result<Vec<VouchWithdrawal>, MlsError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -1272,6 +1309,7 @@ where
         .rows
         .iter()
         .filter(|r| r.mls.is_commit && g.commits.contains_key(&r.id))
+        .filter(|r| answering.is_none_or(|a| a.contains(&r.id)))
         .flat_map(|r| r.mls.cites.iter().copied())
         .collect();
     let mut out: Vec<VouchWithdrawal> = Vec::new();
@@ -1354,7 +1392,7 @@ pub async fn uncited_withdrawals<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees)).await?;
+    let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees)).await?;
     let gid = g.id_of(group)?;
     // The tree a committer is on: the stated trees of the group's TIP
     // Commits (those no other Commit of the group names as `prev` or
@@ -1370,13 +1408,66 @@ where
         .iter()
         .flat_map(|r| r.mls.prev.iter().chain(r.mls.further_prev.iter()).copied())
         .collect();
+    // owned copies, so the Kernel can be asked with `g` borrowed mutably
+    let ids: Vec<RowId> = in_group.iter().map(|r| r.id).collect();
+    let edges: BTreeMap<RowId, Vec<RowId>> = in_group
+        .iter()
+        .map(|r| {
+            (
+                r.id,
+                r.mls
+                    .prev
+                    .iter()
+                    .chain(r.mls.further_prev.iter())
+                    .copied()
+                    .collect(),
+            )
+        })
+        .collect();
+    let tips_stated: Vec<RowId> = match trees {
+        Trees::Stated(m) => ids
+            .iter()
+            .filter(|id| !named.contains(id) && m.trees.contains_key(id))
+            .copied()
+            .collect(),
+        Trees::Unstated => Vec::new(),
+    };
     let mut leaves: BTreeSet<Key> = adds.iter().cloned().collect();
     if let Trees::Stated(m) = trees {
         for r in in_group.iter().filter(|r| !named.contains(&r.id)) {
             leaves.extend(m.trees.get(&r.id).into_iter().flatten().cloned());
         }
     }
-    Ok(uncited(dir, &g)
+    // A withdrawal is ANSWERED only by a Commit that stands, on the branch the
+    // committer extends: a tip with a stated tree, or a Commit in such a tip's
+    // past. A cite on a Commit that stands on no such line (a losing fork)
+    // answers nothing. With no tree stated nothing can be told to stand, and a
+    // cite by any held Commit of the room answers, as before.
+    let answering: Option<BTreeSet<RowId>> = match trees {
+        Trees::Unstated => None,
+        Trees::Stated(_) => {
+            let mut branch: BTreeSet<RowId> = BTreeSet::new();
+            let mut todo: Vec<RowId> = tips_stated.clone();
+            while let Some(id) = todo.pop() {
+                if branch.insert(id) {
+                    todo.extend(edges.get(&id).into_iter().flatten().copied());
+                }
+            }
+            let standing: BTreeSet<RowId> = g.ask(Some(gid), trees, |c, spec, law, who, obj, _| {
+                ids.iter()
+                    .filter(|id| {
+                        matches!(
+                            mls::branch_standing_from(c, law, spec, who, obj, &[], id),
+                            Ok(true)
+                        )
+                    })
+                    .copied()
+                    .collect()
+            });
+            Some(branch.intersection(&standing).copied().collect())
+        }
+    };
+    Ok(uncited(dir, &g, answering.as_ref())
         .await?
         .into_iter()
         .filter(|w| leaves.contains(&w.vouch_signer))
@@ -1398,7 +1489,9 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let g = gather_with_withdrawn_vouches(dir, room, &BTreeSet::new()).await?;
-    Ok(uncited(dir, &g)
+    // The guard has no tree to state, so no Commit's standing can be read: any
+    // held Commit of the room that cites a withdrawal answers it.
+    Ok(uncited(dir, &g, None)
         .await?
         .into_iter()
         .filter(|w| &w.signer == device)

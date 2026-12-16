@@ -591,14 +591,30 @@ async fn make_vouch(
     without: &[&Engine],
     leaf: [u8; 32],
     rooms: &[&str],
+    when: (u64, u64, u64),
+    voice: RoomVoice<'_>,
+) -> Made {
+    make_vouch_suite(signer, pen, with, without, &leaf, 77, rooms, when, voice).await
+}
+
+/// [`make_vouch`] for a leaf key of any width and the suite its entry names.
+#[allow(clippy::too_many_arguments)]
+async fn make_vouch_suite(
+    signer: &Person,
+    pen: &Pen,
+    with: &[&Engine],
+    without: &[&Engine],
+    leaf: &[u8],
+    suite: u64,
+    rooms: &[&str],
     (from, until, asserted): (u64, u64, u64),
     voice: RoomVoice<'_>,
 ) -> Made {
-    let entries: Vec<(&[u8], &str)> = rooms.iter().map(|r| (&leaf[..], *r)).collect();
+    let entries: Vec<(&[u8], &str)> = rooms.iter().map(|r| (leaf, *r)).collect();
     let bd = leaf_vouch(
         pen,
         &LeafVouchFacts {
-            suite: 77,
+            suite,
             rooms: &entries,
             valid_from_ms: from,
             valid_until_ms: until,
@@ -856,6 +872,15 @@ async fn vouch_cases(dsn: &str) {
     assert_eq!(
         end_of(&ends_at(&w, &at_w).await, wd),
         Some(VouchEndHow::Withdrawn)
+    );
+    assert_eq!(
+        ends_at(&w, &at_w)
+            .await
+            .iter()
+            .find(|e| e.vouch == wd)
+            .and_then(|e| e.by),
+        Some(wid),
+        "ends: a withdrawn vouch names the withdrawal row"
     );
     assert_eq!(
         end_of(&ends_at(&w, &at_wl).await, wl),
@@ -1381,6 +1406,53 @@ async fn ended_key_cases(dsn: &str) {
 }
 
 both!(a_vouch_of_an_ended_key_is_at_its_end, ended_key_cases);
+
+/// A vouch's suite is the one its opened entry names: 77 for a 32-byte leaf key,
+/// 61517 for the 1984-byte composite.
+async fn suite_of_the_entry(dsn: &str) {
+    let w = world(dsn).await;
+    let small = vouch(
+        &w,
+        [0x51; 32],
+        500,
+        500 + 10 * DAY,
+        2_000,
+        RoomVoice::Public,
+    )
+    .await;
+    let big_key = vec![0x52u8; 1984];
+    let big = make_vouch_suite(
+        &w.p,
+        &w.p.pen,
+        &[&w.p.engine],
+        &[],
+        &big_key,
+        61_517,
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    w.pres.borrow_mut().extend(big.creds.clone());
+    let got = read(&w, [0x51; 32]).await;
+    assert_eq!(
+        got.iter().map(|v| (v.vouch, v.suite)).collect::<Vec<_>>(),
+        vec![(small, 77)]
+    );
+    let pres = w.pres.borrow().clone();
+    let got =
+        w.p.engine
+            .mls_leaf_vouches(&w.gid, &big_key, &w.at, &pres)
+            .await
+            .expect("mls_leaf_vouches");
+    assert_eq!(
+        got.iter().map(|v| (v.vouch, v.suite)).collect::<Vec<_>>(),
+        vec![(big.id, 61_517)],
+        "the suite is the entry's, not a constant"
+    );
+}
+
+both!(a_vouchs_suite_is_its_entrys, suite_of_the_entry);
 
 /// A room's reading holds only the leaf vouches a held opening places at that
 /// room: a vouch for another room, whatever it names, changes no answer and is
