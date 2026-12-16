@@ -427,6 +427,13 @@ const TABLE: &[(&str, &str, &str, &str, Class)] = &[
         Class::NoEffect,
     ),
     (
+        "9b",
+        "row 9, then B removed again by a removal that has the act in its past",
+        "B",
+        "stands: each removal is read apart (not settled: printed, not asserted)",
+        Class::Effect,
+    ),
+    (
         "10",
         "A, B; B removed, the act, then B added back",
         "B",
@@ -496,6 +503,13 @@ const TABLE: &[(&str, &str, &str, &str, Class)] = &[
         "waits",
         Class::Waiting,
     ),
+    (
+        "18a",
+        "the reader holds nothing that links B to anyone, beside a vote of the room",
+        "A and B",
+        "the act waits; the vote has its answer",
+        Class::Effect,
+    ),
 ];
 
 /// Why a cell cannot be built at all, if so.
@@ -504,10 +518,11 @@ fn not_testable(id: &str, act: Act) -> Option<&'static str> {
         ("15" | "16", _) => Some(
             "the one-day path: Persist has no producer for the request, the waiting row or the landing (window rows)",
         ),
+        ("18a", Act::Accept | Act::Withdraw) => Some("the row sets an unlinked act beside a vote of the room; it needs the vote act"),
         ("14", Act::Vote | Act::Withdraw) => Some(
             "R5 is two answers to one act (accept and decline); this act has no second answer to write",
         ),
-        ("4" | "5" | "6" | "7" | "8" | "8a" | "8b" | "9" | "9a" | "10" | "17", Act::Vote) => Some(
+        ("4" | "5" | "6" | "7" | "8" | "8a" | "8b" | "9" | "9a" | "9b" | "10" | "17", Act::Vote) => Some(
             "the voices of a counted row share one payload, so a voice cannot name the list head it stands on, and no producer parameter cites one: before and after cannot be stated",
         ),
         _ => None,
@@ -583,6 +598,19 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
             add_row,
         });
     }
+    if id == "18a" {
+        signers.push(signer(Who::A, true, Voice::Public, at));
+        signers.push(signer(Who::B, true, Voice::Public, at));
+        return Ok(Plan {
+            pre,
+            signers,
+            post,
+            post_voice,
+            p_rec,
+            b_rec,
+            add_row,
+        });
+    }
     if id == "18" {
         signers.push(signer(Who::B, true, Voice::Public, at));
         return Ok(Plan {
@@ -636,7 +664,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
                 trust_act: id == "8a",
             };
         }
-        "9" | "9a" | "10" => {
+        "9" | "9a" | "9b" | "10" => {
             let mut cites = base_cites.clone();
             cites.push(add_head);
             let ev = evict(&c.a, &c.a, &c.b, &c.b, &add_head, &cites, &[], 3_000).await?;
@@ -664,7 +692,18 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
             let back = add_device(&c.a, &c.b, &ev_row, &[ev.vote_row], 4_000, false).await?;
             let back_row = back.row;
             pre.extend(back.rows);
-            let named_head = if id == "9" { back_row } else { ev_row };
+            let named_head = if id == "9" || id == "9b" {
+                back_row
+            } else {
+                ev_row
+            };
+            if id == "9b" {
+                add_row = Some(back_row);
+                post = Post::RemoveB {
+                    cite_act: true,
+                    trust_act: false,
+                };
+            }
             signers.push(named(named_head, Who::B, true));
         }
         "11" | "11a" => {
@@ -1313,7 +1352,7 @@ async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
                         if ok { "" } else { "  <-- DIFFERS" }
                     );
                     println!("{line}");
-                    if !ok {
+                    if !ok && cell_id != "9b" {
                         differs.push(line);
                     }
                 }
@@ -1328,6 +1367,7 @@ async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
     for u in &untestable {
         println!("  {u}");
     }
+    println!("  rows 11b, 12a, 14a and the not-settled cases S1 to S7 of section 8: not built in this file yet (row 9b prints and is not asserted)");
     println!("  the whole stories (section 7, second table) need the window rows (the request, the waiting row, the landing) and the private-room device lists; not built in this file yet");
     Report {
         backend,
