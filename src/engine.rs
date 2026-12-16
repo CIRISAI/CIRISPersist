@@ -1461,12 +1461,15 @@ impl Engine {
             local_signer: Some(node),
             replication_config: None,
             disk_pressure_config: None,
-            local_device_keys: Arc::default(),
+            // One store, one host: what the host told this engine about its
+            // device keys, the parked file bytes and the statements awaiting
+            // a proof hold for the split engine too.
+            local_device_keys: self.local_device_keys.clone(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
-            file_park: Arc::default(),
-            awaiting_proof: Arc::default(),
+            file_park: self.file_park.clone(),
+            awaiting_proof: self.awaiting_proof.clone(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
