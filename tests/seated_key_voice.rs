@@ -1592,3 +1592,79 @@ async fn a_second_device_founds_a_room(dsn: &str) {
 }
 
 both!(founded_by_a_second_device, a_second_device_founds_a_room);
+
+/// A person V and another founder R1 found a room through V's second device D
+/// (D signs for V, R1 voices the same row). Printed: which founders the room
+/// lists, on the device's own store and on a third member's store that holds
+/// the founding and the key records but not the seat.
+async fn a_listed_persons_second_device_founds_with_another(dsn: &str) {
+    use ciris_persist::ask::produce::{found_room, Founder, Founding, GroupKind};
+    let v = person(dsn, "user").await;
+    let d = person(dsn, "user").await;
+    let r1 = person(dsn, "user").await;
+    let m = person(dsn, "user").await;
+    for e in [&d.engine, &m.engine] {
+        put(e, &v.record).await;
+        put(e, &r1.record).await;
+    }
+    let v_head = RowId::of_statement(&v.record).unwrap();
+    let rec = put(&d.engine, &device_record(&d, &v).await).await;
+    occurrence_of(&d.engine, &v, &d, 2_000, v_head, &[rec]).await;
+    let pen = Pen {
+        kid: d.pen.kid,
+        iss: v.pen.iss.clone(),
+    };
+    let founders = [&v, &r1].map(|q| Founder {
+        key: q.pen.iss.clone(),
+        role: None,
+    });
+    let nonce = fresh();
+    let founded = found_room(
+        &pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "by-a-device",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &nonce,
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("founding drafts");
+    let fa = d.engine.sign_draft(&founded.draft).await.expect("D signs");
+    let fb = r1
+        .engine
+        .sign_draft(&further_voice(&fa, &r1.pen).expect("voice"))
+        .await
+        .expect("R1 voices");
+    println!(
+        "V {} D {} R1 {} M {}",
+        v.pen.iss, d.pen.iss, r1.pen.iss, m.pen.iss
+    );
+    let gid = ciris_persist::ask::seats::group_id32(&founded.group).expect("a group id");
+    for (what, e) in [
+        ("the device's store", &d.engine),
+        ("a member's store", &m.engine),
+    ] {
+        for st in [&fa, &fb] {
+            let out = e.put_edition2_statement(st, None).await;
+            println!("{what}: founding statement: {out:?}");
+        }
+        let room =
+            ciris_persist::ask::seats::concluded_room(e.federation_directory().as_ref(), &gid)
+                .await;
+        match room {
+            Ok(r) => println!("{what}: the room lists {:?}", r.roster()),
+            Err(e) => println!("{what}: no room: {e:?}"),
+        }
+    }
+}
+
+both!(
+    founding_with_another,
+    a_listed_persons_second_device_founds_with_another
+);
