@@ -45,6 +45,16 @@ pub struct OwnCopyWaiting {
     pub since_us: Option<i64>,
 }
 
+/// What the host has told this node about the keys it holds. An empty set
+/// is an answer ("no person's device here"); it is never "never told".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalDeviceKeys {
+    /// The host has not reported yet: withdrawn copies of an author wait.
+    NeverTold,
+    /// The host reported this set (empty: none of the author's keys here).
+    Told(BTreeSet<Key>),
+}
+
 /// What [`Engine::own_copy_answer`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnCopyAnswered {
@@ -87,16 +97,48 @@ impl Engine {
     /// **Report the keys this device holds** (the author's device keys that
     /// live on it). Replaces the set; callable at any time; an empty set is
     /// an answer (a home server that holds no key of the author's).
-    pub fn set_local_device_keys(&self, keys: BTreeSet<Key>) {
+    ///
+    /// The call **carries out the withdrawals that waited**: it runs
+    /// [`Self::withdrawal_sweep`] at once and returns its result, so a
+    /// withdrawn message does not stay on other people's nodes until the
+    /// next daily run, after a first start or after the set changes.
+    ///
+    /// # Errors
+    /// The sweep's directory errors; the keys are reported either way.
+    pub async fn set_local_device_keys(
+        &self,
+        keys: BTreeSet<Key>,
+    ) -> Result<super::WithdrawalSweep, Error> {
         if let Ok(mut g) = self.local_device_keys.write() {
             *g = Some(keys);
         }
+        self.withdrawal_sweep().await
     }
 
-    /// The keys last reported, `None` until the host reports.
+    /// What the host has reported: [`LocalDeviceKeys::NeverTold`] until it
+    /// does, and [`LocalDeviceKeys::Told`] after, an empty set included.
     #[must_use]
-    pub fn local_device_keys(&self) -> Option<BTreeSet<Key>> {
+    pub fn local_device_keys(&self) -> LocalDeviceKeys {
+        match self.reported_keys() {
+            Some(k) => LocalDeviceKeys::Told(k),
+            None => LocalDeviceKeys::NeverTold,
+        }
+    }
+
+    /// The reported keys, `None` while never reported.
+    pub(super) fn reported_keys(&self) -> Option<BTreeSet<Key>> {
         self.local_device_keys.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Shares the cell the reported keys live in with another view of the
+    /// same node (the Python surface builds a view per call).
+    #[must_use]
+    pub(crate) fn with_device_keys_cell(
+        mut self,
+        cell: std::sync::Arc<std::sync::RwLock<Option<BTreeSet<Key>>>>,
+    ) -> Self {
+        self.local_device_keys = cell;
+        self
     }
 
     /// Runs `f` with the reported keys in scope, so every cut asks the one
@@ -109,7 +151,7 @@ impl Engine {
         F: std::future::Future + 'a,
         F::Output: 'a,
     {
-        let keys = self.local_device_keys();
+        let keys = self.reported_keys();
         Box::pin(own_copy::with_device_keys(keys, f))
     }
 
@@ -254,7 +296,7 @@ impl Engine {
         rows: &[RowId],
     ) -> Result<Vec<(RowId, OwnCopyReading)>, Error> {
         let node = self.local_derived_key_id().await.unwrap_or_default();
-        let reported = self.local_device_keys();
+        let reported = self.reported_keys();
         on_backend!(self, b => {
             let mut lists: BTreeMap<Key, Result<(Key, BTreeSet<Key>), String>> = BTreeMap::new();
             let mut out = Vec::with_capacity(rows.len());

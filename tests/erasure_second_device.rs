@@ -309,9 +309,17 @@ async fn body(dsn_d: &str, dsn_x: &str, dsn_n: &str, sdsn: &str, scan: Scan) -> 
     // Every engine runs under its own key; the device holds a key of the
     // author's device list, the stranger and the owned home server none.
     d.engine
-        .set_local_device_keys([d.pen.iss.clone()].into_iter().collect());
-    x.engine.set_local_device_keys(Default::default());
-    n.engine.set_local_device_keys(Default::default());
+        .set_local_device_keys([d.pen.iss.clone()].into_iter().collect())
+        .await
+        .expect("the sweep the keys start");
+    x.engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
+    n.engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     // The device proves the author's signature: it holds the author's own
     // record before its own record and the occurrence.
     d.engine
@@ -455,23 +463,4 @@ async fn body(dsn_d: &str, dsn_x: &str, dsn_n: &str, sdsn: &str, scan: Scan) -> 
         "a node the author owns cuts its copy on the author's withdrawal: {line}"
     );
     line
-}
-
-/// Fails on purpose (probe it with `-f expect=fail`) so the names of the
-/// node, its owner and `person_of_key(node)` show in the log.
-#[cfg(feature = "sqlite")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn zz_show_the_owned_node_names() {
-    let home = tempfile::tempdir().expect("home");
-    let signers = tempfile::tempdir().expect("signers");
-    let f = |d: &std::path::Path, n: &str| format!("sqlite:///{}", d.join(n).display());
-    let line = body(
-        &f(home.path(), "device.db"),
-        &f(home.path(), "other.db"),
-        &f(home.path(), "owned.db"),
-        &f(signers.path(), "s.db"),
-        Scan::Disk(home.path().to_path_buf()),
-    )
-    .await;
-    panic!("{line}");
 }

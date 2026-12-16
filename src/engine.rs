@@ -108,7 +108,9 @@ mod person_doors;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod own_copy_doors;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub use own_copy_doors::{GoneBecause, OwnCopyAnswered, OwnCopyReading, OwnCopyWaiting};
+pub use own_copy_doors::{
+    GoneBecause, LocalDeviceKeys, OwnCopyAnswered, OwnCopyReading, OwnCopyWaiting,
+};
 
 // v62.0.3 — the MLS reads.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]

@@ -117,7 +117,10 @@ async fn one_case(c: &Case, s: u8, dsn_n: &str, scan: Scan) {
     let sc = scene(s, dsn_n).await;
     let mark = format!("OWN-COPY-MARK-{s}");
     let (row, w) = put_row(&sc, &mark, 40 + s).await;
-    sc.n.engine.set_local_device_keys(keys_of(&sc, c.keys));
+    sc.n.engine
+        .set_local_device_keys(keys_of(&sc, c.keys))
+        .await
+        .expect("the sweep the keys start");
     // Ask first: the read-only answer, then withdraw, then compare.
     let asked =
         sc.n.engine
@@ -190,8 +193,16 @@ async fn never_given(s: u8, dsn_n: &str, scan: Scan, then: &'static [K], kept: b
         "never given: the row is listed with since when"
     );
     assert!(waiting[0].since_us.is_some(), "listed with an instant");
-    sc.n.engine.set_local_device_keys(keys_of(&sc, then));
-    sc.n.engine.withdrawal_sweep().await.expect("sweep");
+    // The call itself carries out the waiting withdrawals: no second sweep.
+    let started =
+        sc.n.engine
+            .set_local_device_keys(keys_of(&sc, then))
+            .await
+            .expect("the sweep the keys start");
+    assert_eq!(
+        started.waiting_for_device_keys, 0,
+        "once the keys are given nothing waits for them"
+    );
     let (_, after) = scan.count(mark.as_bytes()).await;
     if kept {
         assert!(after > 0, "given {then:?}: the copy stays");
@@ -210,7 +221,10 @@ async fn decided_once(s: u8, dsn_n: &str, scan: Scan) {
     let sc = scene(s, dsn_n).await;
     let mark = format!("DECIDED-ONCE-MARK-{s}");
     let (row, w) = put_row(&sc, &mark, 80 + s).await;
-    sc.n.engine.set_local_device_keys(keys_of(&sc, &[K::D]));
+    sc.n.engine
+        .set_local_device_keys(keys_of(&sc, &[K::D]))
+        .await
+        .expect("the sweep the keys start");
     sc.n.engine
         .put_edition2_statement(&w, None)
         .await
@@ -218,7 +232,10 @@ async fn decided_once(s: u8, dsn_n: &str, scan: Scan) {
     let (_, kept) = scan.count(mark.as_bytes()).await;
     assert!(kept > 0, "on the list: the copy stays");
     // The device no longer holds a key of the list: the decision stands.
-    sc.n.engine.set_local_device_keys(BTreeSet::new());
+    sc.n.engine
+        .set_local_device_keys(BTreeSet::new())
+        .await
+        .expect("the sweep the keys start");
     sc.n.engine.withdrawal_sweep().await.expect("sweep");
     let (_, still) = scan.count(mark.as_bytes()).await;
     assert!(

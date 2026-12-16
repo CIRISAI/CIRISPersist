@@ -221,7 +221,10 @@ async fn person(seed: u8) -> Person {
     let engine = Engine::with_signer_pre_genesis(signer.clone(), "sqlite::memory:")
         .await
         .expect("engine");
-    engine.set_local_device_keys(Default::default());
+    engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     let (kid, iss) = signer_identity(&signer).await.expect("identity");
     let key = composite_public_key(&signer).await.expect("key");
     // The person's own key record: a `user`, asserted at 0, before every row

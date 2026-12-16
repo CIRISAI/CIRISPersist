@@ -99,7 +99,10 @@ async fn body(dsn: &str, sdsn: &str) {
     let a = person(0xE1, sdsn).await;
     let c = person(0xE2, sdsn).await;
     let n = person(0xE3, dsn).await;
-    n.engine.set_local_device_keys(Default::default());
+    n.engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     let e = &n.engine;
     e.put_edition2_statement(&a.record, None)
         .await

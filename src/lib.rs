@@ -204,7 +204,9 @@ pub use engine::{
     BackendDispatch, Engine, EngineError, RootAcceptance, RootStanding, RootedThrough,
 };
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub use engine::{GoneBecause, OwnCopyAnswered, OwnCopyReading, OwnCopyWaiting, WithdrawalSweep};
+pub use engine::{
+    GoneBecause, LocalDeviceKeys, OwnCopyAnswered, OwnCopyReading, OwnCopyWaiting, WithdrawalSweep,
+};
 // v11.9.0 (CIRISPersist#337) — CC 0.7 wire-vocabulary range-steward surface
 // at the crate root so consumers `use ciris_persist::{TRACE_BATCH_KIND,
 // WIRE_VOCABULARY_HASH}` alongside `Engine`. CIRISServer/lens-core repins its

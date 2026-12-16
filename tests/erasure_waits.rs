@@ -15,7 +15,10 @@ async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
     let a = person(0xE1, dsn_a).await;
     let d = person(0xE2, dsn_d).await; // a device of `a`
     let x = person(0xE3, dsn_x).await;
-    x.engine.set_local_device_keys(Default::default());
+    x.engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     // The node holds the device's record as the person issued it, and not
     // the device's own record: it cannot yet say what kind of key signed.
     add_device_at(&x.engine, &a, &d, 600, true, None).await;
@@ -111,7 +114,10 @@ async fn two_body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
     let a = person(0xE4, dsn_a).await;
     let d = person(0xE5, dsn_d).await; // a device of `a`; its own record never arrives here
     let x = person(0xE6, dsn_x).await;
-    x.engine.set_local_device_keys(Default::default());
+    x.engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     add_device_at(&x.engine, &a, &d, 600, true, None).await;
     let e = person(0xE7, "sqlite::memory:").await; // a second author, complete
     let (fa, chat_d, head_d, _) = chat_in_room(&d, &d, "STUCK-ONE-MARK", 31).await;

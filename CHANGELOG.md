@@ -13,6 +13,29 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **`Engine::withdrawal_sweep` returns a `WithdrawalSweep`.** A host calls it at
+  startup and once a day. The counts are `read`, `settled`, `waiting` (a cut
+  waits on a person's record that is not held), `failed`, `skipped` (a row that
+  names a target and is not presentable or not proven) and
+  `waiting_for_device_keys`. One row that cannot be read or cut is logged with
+  its id and counted, and the sweep goes on with the next.
+
+- **The author's own copy stays (CC 2.4.1.1).** The host reports the keys the
+  node holds with `Engine::set_local_device_keys(keys)`, in Python
+  `set_local_device_keys(keys)`; an empty set is an answer ("no person's device
+  here") and `local_device_keys()` tells it from `NeverTold`. The call runs
+  `withdrawal_sweep` at once and returns its counts. When the author withdraws,
+  the copy stays on a node that holds a key of the author's person's device
+  list now, or the engine's own key; an owner binding does not count. While the
+  keys were never reported, a copy its author withdrew waits (counted in
+  `waiting_for_device_keys`); a withdrawal by the person it is about or by a
+  moderator is never delayed. A device list that cannot be read keeps the row.
+  A kept copy is decided once and recorded; `own_copies_waiting()` lists the
+  rows that wait and `own_copy_answer(rows, Keep | Delete)` is the person's
+  answer, and serves a device removed from the list.
+  `own_copy_after_withdrawal(row)` and `_many` read, without cutting, whether
+  the copy would stay (`Stays`, `Gone`, `NotKnownYet`).
+
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link
   module, `link_slot` or an item of either
