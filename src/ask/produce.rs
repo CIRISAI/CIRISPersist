@@ -3423,8 +3423,9 @@ pub struct Occurrence<'a> {
 /// `occurrence::bind_payload` (CC 3.3.6).
 ///
 /// # Errors
-/// `InvalidArgument` for a self route whose three keys are not one, or a device
-/// add that binds a machine to a person; `edition2_payload_invalid` for an
+/// `InvalidArgument` for a self route whose three keys are not one, a device
+/// add that binds a machine to a person, or a device add that carries a
+/// transport member (`occurrence_transport_not_node`); `edition2_payload_invalid` for an
 /// X-Wing key that is not 1216 bytes, hints Verify will not write, a
 /// destination hash that does not derive, or what persist's check refuses.
 pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
@@ -3450,6 +3451,17 @@ pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
                      person (CC 3.3.6)"
                         .into(),
                 ));
+            }
+            // CC 3.3.6.2: only a node carries a transport binding; a device
+            // under a person states no address (`occurrence_transport_not_node`).
+            if o.transport.is_some() || !o.dial_hints.is_empty() {
+                return Err(Error::InvalidArgument(format!(
+                    "identity:occurrence: {}: a device under a person carries no transport \
+                     member (`transport_destination`, `transit_xwing_pubkey`, \
+                     `onion_hop_xwing_pubkey`, `onion_relay`, `dial_hints`); only a node carries \
+                     a transport binding (CC 3.3.6.2)",
+                    crate::federation::malformed_row::OCCURRENCE_TRANSPORT_NOT_NODE
+                )));
             }
         }
     }
@@ -4603,7 +4615,35 @@ pub fn claim_withdraw(
     head: Option<&Digest32>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
-    withdraw_of(pen, target_statement, head, asserted_at_ms, true, &[])
+    withdraw_of(pen, target_statement, head, None, asserted_at_ms, true, &[])
+}
+
+/// [`claim_withdraw`] that also names the signer's voice head
+/// (`refs.also.voice`), as a consent grant does (`consent_refs`): a
+/// withdrawal that names its signer's roster head has the signer's seat in
+/// its own causal past, so the party it is read as is the person, not the
+/// bare key. An owner withdrawing its node's consent passes the owner binding
+/// as `head` and its roster head as `voice`
+/// (`ask::consent::community_trust_refs`).
+///
+/// # Errors
+/// As [`claim_withdraw`].
+pub fn claim_withdraw_voiced(
+    pen: &Pen,
+    target_statement: &[u8],
+    head: Option<&Digest32>,
+    voice: Option<&Digest32>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    withdraw_of(
+        pen,
+        target_statement,
+        head,
+        voice,
+        asserted_at_ms,
+        true,
+        &[],
+    )
 }
 
 /// **WITHDRAW A COUNTED ROW** (v62.10.0; CC 2.7.5): [`claim_withdraw`] with
@@ -4634,6 +4674,7 @@ pub fn counted_withdraw(
         pen,
         target_statement,
         head,
+        None,
         asserted_at_ms,
         false,
         voice_entries.ids(),
@@ -4644,6 +4685,7 @@ fn withdraw_of(
     pen: &Pen,
     target_statement: &[u8],
     head: Option<&Digest32>,
+    voice: Option<&Digest32>,
     asserted_at_ms: u64,
     authored: bool,
     cites: &[Digest32],
@@ -4680,6 +4722,7 @@ fn withdraw_of(
             head,
             target: Some(&target.id),
             cites,
+            voice: voice.map(|v| set_of(&[*v])),
             ..Refs::default()
         }
         .value(),

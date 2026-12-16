@@ -3928,3 +3928,45 @@ async fn file_revisions_pass_verify() {
     verdict("move: placed", &sign(&a, &mv.placed.draft).await, &kd, None);
     verdict("move: withdrawn", &sign(&a, &mv.withdrawn).await, &kd, None);
 }
+
+/// A content grant is kept in a table that takes one wrap algorithm: the
+/// draft of a content grant under the other algorithm is refused, naming it;
+/// the epoch and stream axes take both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_content_grant_takes_one_wrap_algorithm() {
+    let a = person(0x41).await;
+    let b = person(0x42).await;
+    let b_roster = RowId(hash(0x5b));
+    let to_b = GrantTo {
+        voice: &b.pen.iss,
+        key: &b.pen.iss,
+        roster: std::slice::from_ref(&b_roster),
+    };
+    let roster = hash(0x33);
+    let room = GrantAt::Room {
+        kind: GroupKind::Family,
+        id: GROUP,
+        head: &roster,
+    };
+    let content = GrantAxis::Content {
+        at_rest_sha256: hash(9),
+        owner: &a.pen.iss,
+    };
+    let e = key_grant(&a.pen, &to_b, &content, &room, XWING, b"w", 2000)
+        .expect_err("a content grant under the other algorithm is refused");
+    assert!(
+        format!("{e:?}").contains(XWING) && format!("{e:?}").contains(V2),
+        "refused naming both algorithms: {e:?}"
+    );
+    key_grant(&a.pen, &to_b, &content, &room, V2, b"w", 2000)
+        .expect("a content grant under the one algorithm is drafted");
+    let stream = GrantAxis::Stream {
+        stream_id: "s1",
+        epoch: 1,
+        owner: &a.pen.iss,
+    };
+    for alg in [V2, XWING] {
+        key_grant(&a.pen, &to_b, &stream, &GrantAt::SelfScope, alg, b"w", 2000)
+            .unwrap_or_else(|e| panic!("a stream grant takes {alg}: {e:?}"));
+    }
+}

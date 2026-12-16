@@ -15,8 +15,8 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
-    claim_withdraw, community_trust_grant, further_voice, owner_binding, BindingScope, ClaimScope,
-    ConsentStatement, Pen,
+    claim_withdraw, claim_withdraw_voiced, community_trust_grant, further_voice, owner_binding,
+    BindingScope, ClaimScope, ConsentStatement, Pen,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
@@ -171,6 +171,21 @@ async fn withdraw(by: &Person, st: &[u8], at: u64) -> Vec<u8> {
     by.engine.sign_draft(&d).await.expect("sign")
 }
 
+/// `by` withdraws `st` as the owner of the node does: it names the owner
+/// binding as `head` and its roster head as `voice`, as its grants do.
+async fn withdraw_voiced(w: &World, by: &Person, st: &[u8], at: u64) -> Vec<u8> {
+    let refs =
+        w.k.engine
+            .community_trust_refs(&by.pen.iss, &w.k.pen.iss)
+            .await
+            .expect("the refs");
+    let head = refs.head.map(|h| h.0);
+    let voice = refs.voice.map(|h| h.0);
+    let d =
+        claim_withdraw_voiced(&by.pen, st, head.as_ref(), voice.as_ref(), at).expect("withdraw");
+    by.engine.sign_draft(&d).await.expect("sign")
+}
+
 /// The standing grant's row id as the read names it, or `None`.
 async fn standing(w: &World) -> Option<String> {
     w.k.engine
@@ -295,6 +310,28 @@ async fn owner_withdraws_node_grant(dsn: &str) {
 /// of the node's grant (the owner is a party to it), so the grant that
 /// follows has the withdrawal in its causal past; a stranger's withdrawal
 /// is named by nobody.
+/// The owner withdraws the node's grant naming its binding and its roster
+/// head; the party of the withdrawal is the owner, so the owner's later grant
+/// that names it stands, and so does the node's own (the Kernel's model: all
+/// of these stand).
+async fn a_voiced_owner_withdrawal_is_the_owners(dsn: &str) {
+    let w = world(dsn).await;
+    let gs = grant(&w, &w.k, 1000, None).await;
+    put(&w.k.engine, &gs).await;
+    let wd = put(&w.k.engine, &withdraw_voiced(&w, &w.w, &gs, 2000).await).await;
+    assert_eq!(standing(&w).await, None, "withdrawn: nothing stands");
+    let g2 = put(
+        &w.k.engine,
+        &grant_with(&w, &w.w, 3000, None, true, None).await,
+    )
+    .await;
+    assert_eq!(
+        standing(&w).await,
+        Some(g2.hex()),
+        "the owner's grant after its voiced withdrawal {wd:?} stands"
+    );
+}
+
 async fn refs_see_the_owners_withdrawal(dsn: &str) {
     let w = world(dsn).await;
     let gs = grant(&w, &w.k, 1000, None).await;
@@ -477,3 +514,7 @@ both!(owner_withdraws, owner_withdraws_node_grant);
 both!(fresh_by_refs, fresh_grant_by_refs);
 both!(subjects, subjects_must_name_node_and_owner);
 both!(refs_owner_withdrawal, refs_see_the_owners_withdrawal);
+both!(
+    voiced_owner_withdrawal,
+    a_voiced_owner_withdrawal_is_the_owners
+);

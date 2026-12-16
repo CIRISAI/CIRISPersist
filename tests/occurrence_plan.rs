@@ -1644,7 +1644,7 @@ mod person_reads {
         let d2 = person(0xA3, "sqlite::memory:").await;
         let n1 = person(0xA4, "sqlite::memory:").await;
         let n2 = person(0xA5, "sqlite::memory:").await;
-        let _occ1 = add_device(store, &p, &d1, 2_000, BindingScope::Federation, None, true).await;
+        let _occ1 = add_device(store, &p, &d1, 2_000, BindingScope::Federation, None, false).await;
         let _occ2 = add_device(store, &p, &d2, 2_001, BindingScope::Federation, None, false).await;
         for n in [&n1, &n2] {
             // A node record ends a year after it begins: it begins before the
@@ -1675,14 +1675,6 @@ mod person_reads {
             .find(|d| d.device.key == d1.pen.iss)
             .unwrap();
         assert_eq!(d1e.scope.as_deref(), Some("federation"));
-        assert!(
-            before
-                .routes
-                .iter()
-                .any(|r| r.device == d1.pen.iss && r.transport_destination.is_some()),
-            "the live occurrence's route: {:?}",
-            before.routes
-        );
 
         // A withdrawn owner binding is absent.
         let w = claim_withdraw(&p.pen, &b2, None, base + 100).expect("withdraw draft");
@@ -1838,7 +1830,7 @@ mod person_reads {
             2_000,
             BindingScope::SelfScope,
             None,
-            true,
+            false,
             false,
         )
         .await;
@@ -1849,7 +1841,7 @@ mod person_reads {
             2_001,
             BindingScope::SelfScope,
             None,
-            true,
+            false,
             false,
         )
         .await;
@@ -1982,7 +1974,7 @@ mod person_reads {
             .put_edition2_statement(&n.record, None)
             .await
             .expect("the node's own record");
-        let o1 = add_device(store, &b, &d1, 2_000, BindingScope::SelfScope, None, true).await;
+        let o1 = add_device(store, &b, &d1, 2_000, BindingScope::SelfScope, None, false).await;
         let own_self = bind_self(store, &n, &b, 2_001, None).await;
         // announce B: its owner binding of `n` at federation
         let fed = RowId::of_statement(&bind_in(store, &n, &b, 2_002).await).unwrap();
