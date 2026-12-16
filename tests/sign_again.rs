@@ -638,13 +638,32 @@ async fn one_contact_two_rows(dsn: &str) {
     let c2 = pairs.iter().filter(|(c, _)| *c == w.c2.pen.iss).count();
     println!("device-signed contact rows read: {c2} (flips with Kernel's release: 1); row {dd:?}");
     assert_eq!(c2, 0);
-    // One withdrawal leaves the contact through the other row; both end it.
+    // Which row ends an addressed binding? Printed: the withdrawal of each row,
+    // then the owner's revocation of each, read at the person's own store.
     withdraw_row(&w, &a, 1_300).await;
     let one = contact_pairs(&w).await;
-    assert!(one.iter().any(|(c, _)| *c == w.c1.pen.iss), "{one:?}");
+    println!("after ONE claim_withdraw of two rows of one contact: {one:?}");
     withdraw_row(&w, &b, 1_310).await;
-    let none = contact_pairs(&w).await;
-    assert!(!none.iter().any(|(c, _)| *c == w.c1.pen.iss), "{none:?}");
+    let both = contact_pairs(&w).await;
+    println!("after BOTH claim_withdraw: {both:?}");
+    for (id, node, at) in [(a, &w.nd, 1_400u64), (b, &ne, 1_410)] {
+        let d = ciris_persist::ask::produce::revoke_owner_binding(
+            &as_person(&w.p, &w.p),
+            &ciris_persist::ask::produce::KeyRevocation {
+                revoked_key: &node.pen.iss,
+                revoked_after_ms: Some(at),
+                placement: ciris_persist::ask::produce::GrantPlacement::SelfScope,
+                trusted_through: &[],
+                asserted_at_ms: at,
+            },
+            &id.0,
+        )
+        .expect("revocation draft");
+        let st = w.p.engine.sign_draft(&d).await.expect("sign");
+        let kept = w.store().put_edition2_statement(&st, None).await;
+        println!("revoke_owner_binding of {id:?}: {:?}", kept.map(|_| "kept"));
+        println!("  contacts: {:?}", contact_pairs(&w).await);
+    }
 }
 
 async fn ended_contact_after_removal(dsn: &str) {

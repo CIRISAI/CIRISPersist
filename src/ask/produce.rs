@@ -215,7 +215,7 @@ pub(crate) fn consent_refs_value(
         Refs {
             head,
             prev,
-            voice: voice.map(row_ref),
+            voice: voice.map(|v| set_of(&[*v])),
             cites,
             ..Refs::default()
         }
