@@ -802,6 +802,7 @@ async fn withdrawn_of(dsn: &str, dsn_b: &str, dimension: &str, field: &str) {
         matches!(
             kept,
             ciris_persist::ask::disclosures::KeepOutcome::Withdrawn
+                | ciris_persist::ask::disclosures::KeepOutcome::NotInAudience
         ),
         "assert no set is kept: {kept:?}"
     );

@@ -359,11 +359,14 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person, own: bool) {
     ));
 
     // A later presentation is not kept: the withdrawal is held.
-    assert_eq!(
-        node.put_disclosures(&b.pen.iss, &row, &blind.disclosures)
-            .await
-            .expect("member presents"),
-        KeepOutcome::Withdrawn
+    // (a withdrawn row is refused to a member, so the audience answers first)
+    let kept = node
+        .put_disclosures(&b.pen.iss, &row, &blind.disclosures)
+        .await
+        .expect("member presents");
+    assert!(
+        matches!(kept, KeepOutcome::Withdrawn | KeepOutcome::NotInAudience),
+        "{kept:?}"
     );
     node.put_edition2_statement(&st, None)
         .await
