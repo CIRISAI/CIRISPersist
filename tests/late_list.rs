@@ -145,11 +145,11 @@ async fn late_grant(dsn: &str, device_voice_first: bool) {
     let add = RowId::of_statement(&add_p).unwrap();
     // The grant cites the add, which is not held yet.
     let n = 7u8;
-    let sha = [n; 32];
+    let sha = fresh();
     store
         .federation_directory()
         .put_disclosure_seal(
-            &[n ^ 0xA5; 32],
+            &fresh(),
             &sha,
             &RowId::of_statement(&p.record).unwrap().hex(),
             "self-wrap",
@@ -261,10 +261,10 @@ async fn late_assent(dsn: &str) {
     }
     let add3 = RowId::of_statement(&a3_p).unwrap();
     let n = 9u8;
-    let sha = [n; 32];
+    let sha = fresh();
     store
         .federation_directory()
-        .put_disclosure_seal(&[n ^ 0xA5; 32], &sha, &first.hex(), "self-wrap", "self")
+        .put_disclosure_seal(&fresh(), &sha, &first.hex(), "self-wrap", "self")
         .await
         .expect("the seal");
     let dir = store.federation_directory();
