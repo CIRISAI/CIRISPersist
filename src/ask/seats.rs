@@ -4655,3 +4655,60 @@ mod error_row_tests {
         assert_eq!(error_row(&AskError::NoRoom), None);
     }
 }
+
+#[cfg(test)]
+mod founding_tests {
+    use super::fixtures::{key, map, row, text, v, V};
+    use super::*;
+
+    fn founding(listed: &[u8], voices: &[V]) -> PRow {
+        let keys: Vec<String> = listed.iter().map(|n| key(*n)).collect();
+        let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let nonce = [7u8; 32];
+        let group = crate::federation::edition2::group_id::derive_group_id(
+            "community",
+            &refs,
+            1000,
+            &nonce,
+        );
+        let members = Value::Array(keys.iter().map(|k| map(vec![("key", text(k))])).collect());
+        let payload = map(vec![
+            ("group_kind", text("community")),
+            ("founded_at", Value::Uint(1000)),
+            ("members", members),
+            ("group", text(&group)),
+            ("nonce", Value::Bytes(nonce.to_vec())),
+        ]);
+        let mut r = row(1, "group:roster", listed[0], None, payload, voices);
+        crate::present::seat::derive(&mut r, &SeatCtx::default()).expect("derive");
+        r
+    }
+
+    fn gid(r: &PRow) -> Id {
+        r.seat.group_id.expect("declared group")
+    }
+
+    #[test]
+    fn a_founding_record_signed_by_a_listed_person_is_a_candidate() {
+        let r = founding(&[1, 2], &[v(1, 1, 1)]);
+        assert!(founding_candidate(&r, &gid(&r)));
+    }
+
+    #[test]
+    fn a_founding_record_signed_by_a_device_of_a_listed_person_is_a_candidate() {
+        let r = founding(&[1, 2], &[v(1, 9, 2)]);
+        assert!(founding_candidate(&r, &gid(&r)));
+    }
+
+    #[test]
+    fn a_copy_of_a_founding_record_signed_by_anyone_else_is_no_candidate() {
+        let r = founding(&[1, 2], &[v(1, 8, 8)]);
+        assert!(!founding_candidate(&r, &gid(&r)));
+    }
+
+    #[test]
+    fn a_founding_record_is_a_candidate_for_its_own_group_only() {
+        let r = founding(&[1, 2], &[v(1, 1, 1)]);
+        assert!(!founding_candidate(&r, &RowId([0; 32])));
+    }
+}
