@@ -134,6 +134,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 mod stalled_rows;
+// Connected to the readings with the table (see `standing`).
+#[allow(dead_code)]
+mod standing;
 mod window_rows;
 
 // ---------------------------------------------------------------------------
