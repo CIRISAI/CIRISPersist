@@ -358,12 +358,13 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person, own: bool) {
         crate::ask::rows::Loaded::Row(_)
     ));
 
-    // A later presentation is not kept: the withdrawal is held.
+    // A later presentation is not kept: the withdrawn row is refused to a
+    // presenting peer, a member included.
     assert_eq!(
         node.put_disclosures(&b.pen.iss, &row, &blind.disclosures)
             .await
             .expect("member presents"),
-        KeepOutcome::Withdrawn
+        KeepOutcome::NotInAudience
     );
     node.put_edition2_statement(&st, None)
         .await

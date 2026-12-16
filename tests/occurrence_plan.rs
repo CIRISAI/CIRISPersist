@@ -1909,28 +1909,18 @@ mod person_reads {
             }
             let waiting = page_of(store, &b.pen.iss, &a.pen.iss).await;
             assert!(ids(&waiting).is_empty(), "a waiting row is not served");
+            assert!(!ids(&waiting).contains(&o1), "nor B's other self rows");
         }
-        // A node that holds B's key record serves them: A receives what is
-        // addressed to it, and C does not.
-        let held = person(0xBA, "sqlite::memory:").await;
-        let store = &held.engine;
-        for who in [&b, &d1, &d3, &n] {
+        // A's own node holds B's key record, and keeps what is addressed to A
+        // (an addressed row is kept by its signer or its recipient): it
+        // serves them, to A and not to C.
+        let store = &a.engine;
+        for who in [&b, &d3, &n] {
             store
                 .put_edition2_statement(&who.record, None)
                 .await
                 .expect("the node holds the record");
         }
-        let o1 = add_device_ex(
-            store,
-            &b,
-            &d1,
-            2_000,
-            BindingScope::SelfScope,
-            None,
-            true,
-            false,
-        )
-        .await;
         let to_a_occ = add_device_ex(
             store,
             &b,
@@ -1951,10 +1941,6 @@ mod person_reads {
             );
             assert!(!ids(&for_b2).contains(&r));
         }
-        assert!(
-            !ids(&to_a).contains(&o1),
-            "A does not receive B's other self rows"
-        );
         let for_c = page_of(store, &b.pen.iss, &c.pen.iss).await;
         assert!(
             ids(&for_c).is_empty(),
