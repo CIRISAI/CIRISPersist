@@ -2179,7 +2179,11 @@ where
         .collect();
     // The founding row is its group's object by its own digest.
     cands.insert(RowId(*gid));
-    let set = RowSet::gather(dir, &cands.into_iter().collect::<Vec<_>>()).await?;
+    // v63.1.0 — a record that is no row yet (unproven, or a founding record
+    // no listed member has voiced) founds no room and holds up no other's
+    // reading.
+    let cands = rows::drop_unproven(dir, cands).await?;
+    let set = RowSet::gather(dir, &cands).await?;
     if !set.not_presentable.is_empty() {
         return Err(AskError::Waiting {
             lacks: Vec::new(),

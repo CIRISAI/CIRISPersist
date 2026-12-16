@@ -30,6 +30,14 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- **The voices of a founding `group:roster` are its listed members' (CC
+  3.1.3.2).** A founding record is presented with the voices whose key, or
+  proven issuer, is a member the record lists. The signer is the one among
+  them with the least statement id, and the cosigners are the rest. A record
+  no listed member has voiced founds no room, and every other room reads as
+  before. Every statement is still stored and carried. Witnessed on both
+  backends (`tests/founding_record_voices.rs`).
+
 - **A build or file-tree manifest names the bundle in force when it is signed
   (CC 2.6.1.4, CC 3.1.2.1).** For a grant that names one bundle `g` and a
   manifest that names `m`: `m` not held waits; `m` is `g`, or `g` is behind

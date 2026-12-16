@@ -19,7 +19,8 @@ pub enum PresentError {
     /// `first_held_us` is not one entry per statement.
     #[error("first-held list does not match the statements")]
     HeldLength,
-    /// An authored row with no held statement whose `iss` is the author.
+    /// An authored row with no held statement whose `iss` is the author, or a
+    /// founding `group:roster` with no voice of a member it lists.
     #[error("no statement by the author")]
     NoAuthorStatement,
     /// `asserted_at` does not fit a signed millisecond count.
@@ -31,6 +32,9 @@ pub enum PresentError {
     #[error("owner binding is not held in both voices")]
     Incomplete,
 }
+
+/// The family id of a group's roster (CC 3.1.3).
+const ROSTER_FAMILY: &str = "group:roster";
 
 /// The family id prefix of an owner binding.
 const OWNERSHIP_PREFIX: &str = "ownership:";
@@ -104,11 +108,38 @@ impl PRow {
     ///
     /// # Errors
     /// [`PresentError`]: no statements, mixed row ids, a held list of the
-    /// wrong length, an authored row without its author's statement, or an
-    /// owner binding held in fewer than both voices.
+    /// wrong length, an authored row without its author's statement, an
+    /// owner binding held in fewer than both voices, or a founding
+    /// `group:roster` with no voice of a member it lists.
+    ///
+    /// v63.1.0 (CC 3.1.3.2) — the voices of a founding `group:roster` are
+    /// those whose key, or issuer, is a member the record lists
+    /// ([`is_members_voice`]). The issuer is read as proven, so the caller
+    /// passes proven statements only.
     pub fn from_voices(
         voices: &[AdmittedRow],
         first_held_us: &[Option<i64>],
+    ) -> Result<PRow, PresentError> {
+        Self::build(voices, first_held_us, true)
+    }
+
+    /// v63.1.0 — [`PRow::from_voices`] with every statement given kept as a
+    /// voice: for CARRYING the statements of a row, whose issuers are not
+    /// proven here. Never for a reading.
+    ///
+    /// # Errors
+    /// As [`PRow::from_voices`], the founding `group:roster` case excepted.
+    pub(crate) fn from_voices_as_stored(
+        voices: &[AdmittedRow],
+        first_held_us: &[Option<i64>],
+    ) -> Result<PRow, PresentError> {
+        Self::build(voices, first_held_us, false)
+    }
+
+    fn build(
+        voices: &[AdmittedRow],
+        first_held_us: &[Option<i64>],
+        members_only: bool,
     ) -> Result<PRow, PresentError> {
         let first = voices.first().ok_or(PresentError::Empty)?;
         if first_held_us.len() != voices.len() {
@@ -121,6 +152,13 @@ impl PRow {
         let mut idx: Vec<usize> = (0..voices.len()).collect();
         idx.sort_by_key(|&i| voices[i].statement_id);
         idx.dedup_by_key(|&mut i| voices[i].statement_id);
+        if members_only && is_founding_roster(first) {
+            let members = super::seat::roster_keys(&first.payload);
+            idx.retain(|&i| is_members_voice(&voices[i], &members));
+            if idx.is_empty() {
+                return Err(PresentError::NoAuthorStatement);
+            }
+        }
 
         let owner_binding = first.family.starts_with(OWNERSHIP_PREFIX);
         let presenting = if owner_binding {
@@ -218,6 +256,21 @@ impl PRow {
             mls: Default::default(),
         })
     }
+}
+
+/// Whether the row is the first record of a group: a `group:roster` that
+/// names no `refs.head`. A composer (`withdraws`, `recants`) carries its
+/// target's family and is no record of its own.
+fn is_founding_roster(v: &AdmittedRow) -> bool {
+    v.family == ROSTER_FAMILY
+        && !ciris_verify_core::edition2::is_composer(&v.row_type)
+        && v.names.iter().all(|n| n.role != "head")
+}
+
+/// Whether the voice is a listed member's: signed by the member's key, or by
+/// a further key of theirs (`iss` is the member).
+fn is_members_voice(v: &AdmittedRow, members: &std::collections::BTreeSet<Key>) -> bool {
+    members.contains(&v.iss) || members.contains(&identity_ref(&v.kid))
 }
 
 /// A `hash-digest` (`[-16, bytes32]`, or the bare 32 bytes).
