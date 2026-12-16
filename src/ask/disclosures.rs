@@ -819,7 +819,10 @@ where
         family: Some(crate::present::audience::registry_pattern(&t.family)),
         selectors: crate::present::selectors::selectors_of(&t),
     };
-    for id in dir.edition2_rows_naming(row, "target").await? {
+    // A withdrawal whose parties cannot be read yet does not stop the reading
+    // of the others: one admitted withdrawal is enough, whatever else waits.
+    let mut first_wait: Option<DisclosureError> = None;
+    'withdrawals: for id in dir.edition2_rows_naming(row, "target").await? {
         let Loaded::Row(w) = rows::load_row(dir, &id).await? else {
             continue;
         };
@@ -852,7 +855,10 @@ where
                 Ok(None) => {}
                 // A key whose person cannot be read leaves the answer open:
                 // nothing is cut until it can be.
-                Err(e) => return Err(DisclosureError::Person(e.to_string())),
+                Err(e) => {
+                    first_wait.get_or_insert(DisclosureError::Person(e.to_string()));
+                    continue 'withdrawals;
+                }
             }
             // The type of the identity the key speaks for: the person's when
             // the key is a device of one (a device added the normal way has
@@ -861,16 +867,20 @@ where
             for who in person.get(k).into_iter().chain(std::iter::once(k)) {
                 types = match crate::ask::admit::identity_types_of(dir, who).await {
                     Ok(t) => t,
-                    Err(e) => return Err(DisclosureError::Person(e.to_string())),
+                    Err(e) => {
+                        first_wait.get_or_insert(DisclosureError::Person(e.to_string()));
+                        continue 'withdrawals;
+                    }
                 };
                 if types.is_some() {
                     break;
                 }
             }
             if types.is_none() && node != Some(k) {
-                return Err(DisclosureError::Person(format!(
+                first_wait.get_or_insert(DisclosureError::Person(format!(
                     "the identity record of {k} is not held"
                 )));
+                continue 'withdrawals;
             }
             not_aff.insert(
                 k.clone(),
@@ -933,6 +943,9 @@ where
             }
             return Ok(Some((id, w.signer.clone(), erase)));
         }
+    }
+    if let Some(e) = first_wait {
+        return Err(e);
     }
     Ok(None)
 }
