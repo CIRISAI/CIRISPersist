@@ -1,6 +1,7 @@
 //! A change of a device list does not wait for rows it only names as trusted.
 //!
-//! The rows a removal of a device (`identity:occurrence_revocation`) names
+//! The rows a removal of a device (`identity:occurrence_revocation`), or a
+//! key's end signed by that key itself, names
 //! under `refs.trusted_through`, and the rows a window step over that removal
 //! cites, are references: the reader that does not hold such a row, or holds it
 //! with its past incomplete, does not wait for it. The id stays in the row's
@@ -10,15 +11,22 @@
 //!
 //! Which rows are list changes is decided in [`is_list_change`], one line.
 
-use super::{fam, prune_stalled, PRow, RowId, RowSet, P_OCCURRENCE_REVOCATION, P_WINDOW};
+use super::{
+    fam, prune_stalled, PRow, RowId, RowSet, P_KEY_REVOCATION, P_OCCURRENCE_REVOCATION, P_WINDOW,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 const TRUSTED: &str = "trusted_through";
 const CITES: &str = "also:cites";
 
 /// A change of a device list: the one place that says which rows these are.
-fn is_list_change(r: &PRow) -> bool {
-    fam(r, P_OCCURRENCE_REVOCATION)
+pub(super) fn is_list_change(r: &PRow) -> bool {
+    fam(r, P_OCCURRENCE_REVOCATION) || (fam(r, P_KEY_REVOCATION) && ends_itself(r))
+}
+
+/// A key's end signed by the key it ends.
+fn ends_itself(r: &PRow) -> bool {
+    r.voices.iter().any(|v| v.key == r.sub)
 }
 
 /// A window step over a list change: it names a list change of the set.
