@@ -931,45 +931,45 @@ where
         let expired = |i: usize| -> bool {
             valid_until(c.g.row(i)).is_some_and(|u| now_ms.is_some_and(|n| u <= n))
         };
-        eprintln!(
-            "CONSENT2_PASSED principals {principals:?}; held {}; withdrawing {}; counted {:?}; waiting {:?}; rows_in {}; owner_now {owner_now:?}",
+        let mut line = format!(
+            "panicked CONSENT2 principals {principals:?}; held {}; withdrawing {}; counted {:?}; waiting {:?}; rows_in {}; owner_now {owner_now:?}; HELD:",
             held.len(),
             withdrawing.len(),
-            counted,
-            waiting,
+            counted.iter().map(|i| i.hex()[..8].to_owned()).collect::<Vec<_>>(),
+            waiting.iter().map(|i| i.hex()[..8].to_owned()).collect::<Vec<_>>(),
             rows_in.len()
         );
         for (id, r) in held.iter().chain(withdrawing.iter()) {
-            eprintln!(
-                "CONSENT2_HELD id {id:?} type {} signer {} ends {} names_both {} counted {} in_rows_in {}",
+            line.push_str(&format!(
+                " [{} {} ends={} names_both={} counted={} in={}]",
+                &id.hex()[..8],
                 r.row_type,
-                r.signer,
                 ends(r),
                 names_both(r),
                 counted.contains(id),
                 rows_in.iter().any(|x| x.id == *id)
-            );
+            ));
         }
+        line.push_str("; PASSED:");
         for &i in &all {
             let r = c.g.row(i);
             let party = match party_of(&rd, &r.signer, &r.id) {
-                Party::Person(p) => format!("Person({p})"),
-                Party::Unresolved(p) => format!("Unresolved({p})"),
+                Party::Person(p) => format!("Person({})", &p[p.len().saturating_sub(6)..]),
+                Party::Unresolved(p) => format!("Unresolved({})", &p[p.len().saturating_sub(6)..]),
             };
-            eprintln!(
-                "CONSENT2_ROW id {:?} type {} signer {} party {} ends {} stance {} at {} dimension {:?} refs {:?} for_key {:?}",
+            line.push_str(&format!(
+                " [{:?} signer=..{} party={} {} at={} dim={:?} refs={:?} for_key={:?}]",
                 r.id,
-                r.row_type,
-                r.signer,
+                &r.signer[r.signer.len().saturating_sub(6)..],
                 party,
-                ends(r),
                 if ends(r) { "Revoked" } else { "Granted" },
                 r.asserted_at_ms,
                 r.payload.as_ref().and_then(|p| p.get_text("dimension")),
                 r.refs,
                 for_key_of(r),
-            );
+            ));
         }
+        eprintln!("{line}");
         // `at` is `None` on every row: the fold orders by causal past alone.
         let got = consent_read_why(
             &c,

@@ -494,6 +494,9 @@ async fn show_sequences(dsn: &str) {
             standing(&w).await
         ));
     }
+    for l in &out {
+        eprintln!("panicked SEQ {l}");
+    }
     panic!("SEQUENCES\n{}", out.join("\n"));
 }
 
