@@ -453,3 +453,40 @@ pub async fn chat_as(
         .await
         .expect("device signs")
 }
+
+/// What the two cuts answer for `row` now, under an empty set of device keys
+/// (for the log of a red assertion; the cuts it asks may delete).
+pub async fn cut_report(e: &Engine, row: &RowId) -> String {
+    use ciris_persist::ask::own_copy::with_device_keys;
+    let node = e.local_derived_key_id().await.expect("node key");
+    let at = chrono::Utc::now();
+    let none = || Some(std::collections::BTreeSet::new());
+    if let Some(b) = e.sqlite_backend() {
+        let d = with_device_keys(
+            none(),
+            ciris_persist::ask::disclosures::cut_if_withdrawn(b.as_ref(), row, &node, at),
+        )
+        .await;
+        let f = with_device_keys(
+            none(),
+            ciris_persist::ask::blobs::cut_if_withdrawn(b.as_ref(), row, &node),
+        )
+        .await;
+        return format!("disclosures: {d:?}; bytes: {f:?}");
+    }
+    #[cfg(feature = "postgres")]
+    if let Some(b) = e.postgres_backend() {
+        let d = with_device_keys(
+            none(),
+            ciris_persist::ask::disclosures::cut_if_withdrawn(b.as_ref(), row, &node, at),
+        )
+        .await;
+        let f = with_device_keys(
+            none(),
+            ciris_persist::ask::blobs::cut_if_withdrawn(b.as_ref(), row, &node),
+        )
+        .await;
+        return format!("disclosures: {d:?}; bytes: {f:?}");
+    }
+    "no backend".into()
+}

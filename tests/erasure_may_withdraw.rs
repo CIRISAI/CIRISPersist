@@ -102,7 +102,10 @@ async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
         let places = scan.places(mark.as_bytes()).await;
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         let (_, later) = scan.count(mark.as_bytes()).await;
-        eprintln!("step 12: still held in {places}; two seconds later: {later}");
+        let report = cut_report(&x.engine, &RowId::of_statement(&chat).unwrap()).await;
+        eprintln!(
+            "step 12: still held in {places}; two seconds later: {later}; the cuts asked now: {report}"
+        );
     }
     assert_eq!(after, 0, "step 12: the copy is cut, with no sweep");
 }

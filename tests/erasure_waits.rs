@@ -9,6 +9,7 @@
 #[path = "common/erase_scene.rs"]
 mod erase_scene;
 
+use ciris_persist::federation::edition2::names::RowId;
 use erase_scene::*;
 
 /// `x` is a stranger's node. `a1` writes a row and its second device `d1`
@@ -165,6 +166,10 @@ async fn other_body(dsn_x: &str, scan: Scan, case: Case) {
         .await
         .expect("the withdrawal is held");
     let swept = x.engine.withdrawal_sweep().await.expect("the sweep runs");
+    if matches!(case, Case::Own) && held().await > 0 {
+        let report = cut_report(&x.engine, &RowId::of_statement(&chat).unwrap()).await;
+        eprintln!("both records: the cuts asked now: {report}");
+    }
     match case {
         Case::Own => assert_eq!(
             held().await,
