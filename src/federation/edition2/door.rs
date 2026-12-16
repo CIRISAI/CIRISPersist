@@ -450,6 +450,42 @@ pub fn pure_statement_gates(bytes: &[u8], keys: &dyn KeyDirectory) -> Result<(),
     Ok(())
 }
 
+/// The row types the ownership family takes at the door: a binding or a
+/// device grant (`delegates_to`) and the withdrawal of one (`withdraws`).
+pub const OWNERSHIP_ROW_TYPES: [&str; 2] = ["delegates_to", "withdraws"];
+
+/// The ownership family takes only [`OWNERSHIP_ROW_TYPES`]: a statement of any
+/// other row type in it is refused when it arrives. Read from the bytes
+/// alone, and run by the arrival door only: a row of another type already
+/// stored is read as it was.
+///
+/// # Errors
+/// `edition2_payload_invalid` for another row type in the ownership family.
+pub fn check_ownership_row_type(bytes: &[u8]) -> Result<(), Error> {
+    let Some((protected, _)) = statement_parts(bytes) else {
+        return Ok(());
+    };
+    let in_ownership = protected
+        .get_int(-70002)
+        .and_then(Value::as_text)
+        .and_then(ciris_verify_core::namespace_match::prefix_of_family_id)
+        .is_some_and(|p| p.starts_with("ownership:"));
+    let row_type = protected
+        .get_int(-70001)
+        .and_then(Value::as_text)
+        .unwrap_or_default();
+    if in_ownership && !OWNERSHIP_ROW_TYPES.contains(&row_type) {
+        return Err(refuse(
+            crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+            format!(
+                "a `{row_type}` row in the ownership family: it takes `delegates_to` and \
+                 `withdraws` only"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// v62.0.0 (wave V1b) — the role a member of the affiliation an owner
 /// binding names fills when it voices the binding (CC 3.2 ruling (a)).
 /// CC's count cell names the door `cosigned_act@subject_group`; this role
