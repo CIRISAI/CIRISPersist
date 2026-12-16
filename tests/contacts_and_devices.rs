@@ -505,17 +505,35 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
         .expect("the plan");
     println!("PLAN owed: {:?}", plan.owed);
     println!("PLAN withdrawals: {:?}", plan.withdrawals);
-    let t = template(&p, &d2, &p_rec);
     for owed in &plan.owed {
-        let label = format!("planned occurrence at {:?}", owed.scope);
+        let dev = if owed.device == d3.pen.iss {
+            (&d3, "D3")
+        } else if owed.device == d2.pen.iss {
+            (&d2, "D2")
+        } else {
+            println!(
+                "PLAN: owed for a device that is neither D2 nor D3: {}",
+                owed.device
+            );
+            continue;
+        };
+        let t = template(&p, dev.0, &p_rec);
+        let label = format!("planned occurrence of {} at {:?}", dev.1, owed.scope);
         let d = match owed.draft(&p.pen, &t).expect("the draft") {
             PlannedDraft::Row(d) => d,
             PlannedDraft::Addressed { draft, .. } => draft,
         };
         let by_p = sign(&p, &d).await;
-        let by_d = sign(&d2, &further_voice(&by_p, &d2.pen).expect("voice")).await;
+        let by_d = sign(dev.0, &further_voice(&by_p, &dev.0.pen).expect("voice")).await;
         put_s(s, &mut items, &format!("{label}, P's voice"), false, by_p).await;
-        put_s(s, &mut items, &format!("{label}, D2's voice"), false, by_d).await;
+        put_s(
+            s,
+            &mut items,
+            &format!("{label}, {}'s voice", dev.1),
+            false,
+            by_d,
+        )
+        .await;
     }
     let mut names: BTreeMap<RowId, String> = BTreeMap::new();
     for it in &items {
