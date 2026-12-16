@@ -606,7 +606,7 @@ async fn gates_read_tree_rows(dsn: &str, other_signer: u8) {
     // A stranger link (no attributed key) is refused as a file row's is: the
     // tree row has no more standing than the file row it is read as.
     {
-        let (row, blob, hash) = tree(&w, "t-stranger", &["bin/x"]).await;
+        let (_row, blob, hash) = tree(&w, "t-stranger", &["bin/x"]).await;
         let _ = (&blob, hash);
         let mut l = link(&b, blob.len() as u64);
         l.attributed = None;
