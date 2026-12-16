@@ -606,6 +606,15 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
         c2_person == Some(Some(p.pen.iss.clone())),
     );
 
+    match devices_of(dir_s.as_ref(), &p.pen.iss, false).await {
+        Ok(v) => println!(
+            "S: before the removal, after the placed occurrences: devices_of(P) = {} devices, D2 {}, D3 {}",
+            v.len(),
+            v.iter().any(|d| d.key == d2.pen.iss),
+            v.iter().any(|d| d.key == d3.pen.iss)
+        ),
+        Err(e) => println!("S: before the removal: devices_of(P) failed: {e:?}"),
+    }
     // 3. D2 leaves the list at `self` (P proposes, D2 assents) and lands.
     let ev = evict_device(
         &p.pen,
