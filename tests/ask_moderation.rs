@@ -3445,9 +3445,8 @@ async fn stranger_step_over_proposal_body(dsn: &str) {
     );
 }
 
-/// A stranger's objection with a COMPLETE past is read, and counted for
-/// nothing: the standing is as it was, and the objection is not among the
-/// ones counted.
+/// A stranger's objection with a COMPLETE past is read and listed, and counted
+/// for nothing: the standing, and who is still to be heard, are as they were.
 async fn complete_stranger_objection_body(dsn: &str) {
     let ps = people(dsn, 4).await;
     let (a, s) = (&ps[0], &ps[3]);
@@ -3480,8 +3479,16 @@ async fn complete_stranger_objection_body(dsn: &str) {
         .await
         .expect("a stranger's complete objection is read");
     assert_eq!(after.standing, before.standing);
-    assert_eq!(after.objections.len(), 0, "{after:?}");
+    // `objections` lists every held objection, counted or not: this one is
+    // listed as its signer's, who is no member.
+    assert_eq!(after.objections.len(), 1, "{after:?}");
+    assert_eq!(after.objections[0].signer, s.pen.iss, "{after:?}");
+    assert!(
+        !after.members.contains(&after.objections[0].member),
+        "{after:?}"
+    );
     assert_eq!(after.missing.needed, before.missing.needed);
+    assert_eq!(after.missing.unheard, before.missing.unheard);
 }
 
 macro_rules! on_both {
