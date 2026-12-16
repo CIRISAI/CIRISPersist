@@ -669,8 +669,7 @@ async fn withdrawn_revoke(dsn: &str) {
 /// Consent the person gave from its first device, withdrawn from its SECOND
 /// device (a seated key signing as the person, its head the seat's own row),
 /// the second device's list held and nothing else naming the second device:
-/// the withdrawal counts and the consent no longer stands. This test SHOWS
-/// the reading; it fixes nothing.
+/// the withdrawal counts and the consent no longer stands.
 async fn withdrawn_from_the_second_device(dsn: &str) {
     second_device_withdraws(dsn, true).await;
 }
