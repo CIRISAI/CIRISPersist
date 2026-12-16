@@ -8745,6 +8745,12 @@ pub mod malformed_row {
     /// neither the signer's own nor the contact's: its audience is the
     /// signer's self and that contact, and no other node holds it.
     pub const FEDERATION_ADDRESSED_NOT_RECIPIENT: &str = "federation_addressed_not_recipient";
+    /// CC 3.3.6.2 — an `identity:occurrence` that carries a transport member
+    /// (`transport_destination`, `transit_xwing_pubkey`,
+    /// `onion_hop_xwing_pubkey`, `onion_relay`, `dial_hints`) under an
+    /// `identity_key_id` whose `identity_type` set does not contain `node`:
+    /// only a node carries a transport binding.
+    pub const OCCURRENCE_TRANSPORT_NOT_NODE: &str = "occurrence_transport_not_node";
     /// Every token, for the from-disk witnesses and adopters' tables.
     pub const ALL: &[&str] = &[
         NO_SIGNER,
@@ -8845,6 +8851,8 @@ pub mod malformed_row {
         ROOM_BINDING_X25519_REUSE,
         // v62.0.3 (CC 5.4.6, 6.1.9) — appended.
         FEDERATION_ADDRESSED_NOT_RECIPIENT,
+        // CC 3.3.6.2 — appended.
+        OCCURRENCE_TRANSPORT_NOT_NODE,
     ];
 }
 

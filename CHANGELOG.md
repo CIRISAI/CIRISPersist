@@ -90,6 +90,35 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   answer, and serves a device removed from the list.
   `own_copy_after_withdrawal(row)` and `_many` read, without cutting, whether
   the copy would stay (`Stays`, `Gone`, `NotKnownYet`).
+- **Only a node carries a transport binding (CC 3.3.6.2).** An
+  `identity:occurrence` that carries `transport_destination`,
+  `transit_xwing_pubkey`, `onion_hop_xwing_pubkey`, `onion_relay` or
+  `dial_hints` is admitted only where the `identity_type` set of its
+  `identity_key_id`, read from that key's held record, contains `node`. Any
+  other occurrence carrying one is refused at admission with
+  `occurrence_transport_not_node`
+  (`malformed_row::OCCURRENCE_TRANSPORT_NOT_NODE`). The door refuses only
+  where the identity's record is already held. A row that arrives first waits, as
+  for any row whose key is not held; once the record lands it is read again
+  without this check and stays a voice, and its address is never used. `ask::produce::occurrence` refuses to draft
+  a `DeviceUnderPerson` row that carries a transport or dial hints.
+  `tests/occurrence_transport_node.rs` is the witness, on both backends.
+  The check is the door's alone: a statement already stored is read again
+  without it and stays the voice it was.
+  **API change:** `PersonDirectory::routes`, `DeviceRoute` and
+  `seats::Device::transit_xwing_pubkey` / `onion_hop_xwing_pubkey` are removed:
+  only a node carries an address, so a device row's address is never read.
+  A route row of a key whose held record is not a `node` is never read as a
+  route (`reads::node_routes`, `node_route`, `node_at`, the route-change
+  feed).
+
+- **`ask::list_owed`: a person's device list as a contact is owed it, and what
+  of it still waits (CC 3.3.6.4).** `list_owed` gathers, per device of the
+  person, the first row it signed as the person that the peer may receive and
+  that is not placed for everyone, and passes them to an `OwedRule` (the
+  delivery rule lives in the Kernel; `NoRule` owes nothing). `list_waiting`
+  lists the person's list rows that still wait and the ids they lack, and
+  keeps the ids the rule says can never be given apart from both.
 
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link

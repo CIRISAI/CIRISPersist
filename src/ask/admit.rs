@@ -799,6 +799,31 @@ where
         }
     };
 
+    // CC 3.3.6.2: only a node carries a transport binding. A node's identity
+    // type is read from its held record; with none held (or records that
+    // disagree) the row is held, never refused and never admitted unchecked.
+    // The door alone applies it: a statement already stored is read again
+    // (`recheck`) without it, and stays the voice it was.
+    let transport = if store {
+        occurrence_transport_reading(dir, statement).await?
+    } else {
+        TransportReading::Allowed
+    };
+    match transport {
+        TransportReading::Allowed => {}
+        TransportReading::NotNode(member) => {
+            return Err(refuse(
+                crate::federation::malformed_row::OCCURRENCE_TRANSPORT_NOT_NODE,
+                format!(
+                    "`{member}` is a transport member and the `identity_type` set of the \
+                     occurrence's `identity_key_id` does not contain `node`: only a node \
+                     carries a transport binding (CC 3.3.6.2)"
+                ),
+            ));
+        }
+        TransportReading::Undetermined => undetermined = true,
+    }
+
     // Store: the statement as received, this node's first-held instant and
     // admission position (the store's), and the names it carries.
     let d = decode(statement)?;
@@ -1272,6 +1297,68 @@ where
         }
     }
     Ok(found.map_or(TypesState::Absent, TypesState::Agreed))
+}
+
+/// The transport members of an `identity:occurrence` (CC 3.3.6.2).
+const TRANSPORT_MEMBERS: [&str; 5] = [
+    "transport_destination",
+    "transit_xwing_pubkey",
+    "onion_hop_xwing_pubkey",
+    "onion_relay",
+    "dial_hints",
+];
+
+/// What CC 3.3.6.2 says of one statement's transport members.
+#[derive(Debug, PartialEq, Eq)]
+enum TransportReading {
+    /// The statement is no occurrence, carries no transport member, or its
+    /// `identity_key_id` is a node.
+    Allowed,
+    /// It carries this member and its identity is not a node.
+    NotNode(&'static str),
+    /// It carries a member and the identity's type is not held (or its
+    /// records disagree): the row waits for it.
+    Undetermined,
+}
+
+/// **Only a node carries a transport binding** (CC 3.3.6.2): an
+/// `identity:occurrence` that carries a transport member is admitted only where
+/// the held, self-signed `key:record` of its `identity_key_id` gives an
+/// `identity_type` set containing `node`.
+///
+/// The door refuses only where the identity's record is already held when the
+/// row arrives. A row that arrives first is held, and is read again without
+/// this check once the record lands (`recheck`), so it stays the voice it was.
+///
+/// # Errors
+/// Directory read failures.
+async fn occurrence_transport_reading<D>(
+    dir: &D,
+    statement: &[u8],
+) -> Result<TransportReading, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if family_of_statement(statement).map(|(f, _)| f).as_deref() != Some(OCCURRENCE_FAMILY) {
+        return Ok(TransportReading::Allowed);
+    }
+    let Some((_, payload)) = statement_parts(statement) else {
+        return Ok(TransportReading::Allowed);
+    };
+    let Some(member) = TRANSPORT_MEMBERS
+        .into_iter()
+        .find(|m| payload.get_text(m).is_some())
+    else {
+        return Ok(TransportReading::Allowed);
+    };
+    let Some(identity) = payload.get_text("identity_key_id").and_then(Value::as_text) else {
+        return Ok(TransportReading::Undetermined);
+    };
+    Ok(match types_state(dir, identity).await? {
+        TypesState::Agreed(t) if t.iter().any(|x| x == "node") => TransportReading::Allowed,
+        TypesState::Agreed(_) => TransportReading::NotNode(member),
+        TypesState::Absent | TypesState::Disagree => TransportReading::Undetermined,
+    })
 }
 
 /// The most keys one directory gathers.
