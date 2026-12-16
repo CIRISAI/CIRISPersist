@@ -58,6 +58,14 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   API change (breaking): a match on one of these variants names the field or
   ends with `..`.
 
+- **A node's settings are read by the person who signed them.**
+  `ask::claims::live_config` and `ask::claims::config_value` group and compare
+  a row by its proven `author` and not by the key that signed it, so a
+  setting written on one of a person's devices is replaced or withdrawn from
+  another, and a row whose author is not proven counts for no one. API
+  change: `ConfigClaim.signer` now holds the person (the same value as the
+  claim's `author`) and no longer the signing key.
+
 - **A build or file-tree manifest names the bundle in force when it is signed
   (CC 2.6.1.4, CC 3.1.2.1).** For a grant that names one bundle `g` and a
   manifest that names `m`: `m` not held waits; `m` is `g`, or `g` is behind

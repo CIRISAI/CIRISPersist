@@ -1420,6 +1420,16 @@ both!(
 /// vouch's device, an unanswered withdrawal of the first device does not block
 /// it, and a key that only claims `a` ends nothing.
 async fn a_second_device_withdraws_its_leaf_vouch(dsn: &str) {
+    both_orders(dsn, false).await;
+}
+
+/// The same, the second device's withdrawal first: it does not block the
+/// first device's.
+async fn a_second_device_withdraws_its_leaf_vouch_first(dsn: &str) {
+    both_orders(dsn, true).await;
+}
+
+async fn both_orders(dsn: &str, second_first: bool) {
     use ciris_persist::ask::produce::{
         key_record, occurrence, BindingScope, KeyRecord, Occurrence, OccurrenceKind,
     };
@@ -1513,26 +1523,43 @@ async fn a_second_device_withdraws_its_leaf_vouch(dsn: &str) {
             .expect("vouch"),
     );
     let _ = v2;
-    // The first device's withdrawal is unanswered; a2's is still drafted.
+    // One device's withdrawal is unanswered; the other device's is still drafted.
     let vouch_a = w.feed.bytes("vouch_a")[0].clone();
-    let wa_d = e
-        .mls_leaf_vouch_withdrawal(&w.a.pen, &vouch_a, room_of(&w.group), 8_000)
-        .await
-        .expect("a's withdrawal");
-    let wa = admitted(
-        &e.put_edition2_statement(&w.a.engine.sign_draft(&wa_d).await.expect("sign"), None)
-            .await
-            .expect("door"),
-    );
-    let w2_d = e
-        .mls_leaf_vouch_withdrawal(&as_a(&a2), &vouch2, room_of(&w.group), 8_100)
-        .await
-        .expect("the second device's withdrawal is not blocked by the first's");
-    let w2 = admitted(
-        &e.put_edition2_statement(&a2.engine.sign_draft(&w2_d).await.expect("sign"), None)
-            .await
-            .expect("door"),
-    );
+    let first_dev = |at: u64| {
+        let (e, w, vouch_a) = (e, &w, &vouch_a);
+        async move {
+            let d = e
+                .mls_leaf_vouch_withdrawal(&w.a.pen, vouch_a, room_of(&w.group), at)
+                .await
+                .expect("a's withdrawal");
+            admitted(
+                &e.put_edition2_statement(&w.a.engine.sign_draft(&d).await.expect("sign"), None)
+                    .await
+                    .expect("door"),
+            )
+        }
+    };
+    let second_dev = |at: u64| {
+        let (e, a2, vouch2, as_a_pen, group) = (e, &a2, &vouch2, as_a(&a2), &w.group);
+        async move {
+            let d = e
+                .mls_leaf_vouch_withdrawal(&as_a_pen, vouch2, room_of(group), at)
+                .await
+                .expect("one device's withdrawal is not blocked by the other's");
+            admitted(
+                &e.put_edition2_statement(&a2.engine.sign_draft(&d).await.expect("sign"), None)
+                    .await
+                    .expect("door"),
+            )
+        }
+    };
+    let (wa, w2) = if second_first {
+        let w2 = second_dev(8_000).await;
+        (first_dev(8_100).await, w2)
+    } else {
+        let wa = first_dev(8_000).await;
+        (wa, second_dev(8_100).await)
+    };
     // a key that only claims a: held, ends nothing
     let claim = ciris_persist::ask::produce::mls::leaf_vouch_withdrawal(
         &as_a(&stranger),
@@ -1581,6 +1608,10 @@ async fn a_second_device_withdraws_its_leaf_vouch(dsn: &str) {
 both!(
     a_second_device_withdraws_its_leaf_vouch_as_its_person,
     a_second_device_withdraws_its_leaf_vouch
+);
+both!(
+    a_second_device_withdraws_its_leaf_vouch_before_the_first,
+    a_second_device_withdraws_its_leaf_vouch_first
 );
 
 both!(the_roster_states_its_mls_group, roster_states_mls);
