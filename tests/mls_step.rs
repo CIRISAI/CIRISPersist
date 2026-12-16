@@ -422,6 +422,7 @@ async fn roster_states_mls(dsn: &str) {
     let v2 = roster_version(
         &w.p.pen,
         &RecordChange {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             head_statement: &founding,
             members: &members,
             name: Some("renamed"),

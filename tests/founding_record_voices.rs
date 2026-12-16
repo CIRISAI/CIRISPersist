@@ -414,6 +414,7 @@ async fn invite(
         &a.pen,
         &p.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind,
             group: &r.group,
             head: &record,
@@ -432,6 +433,7 @@ async fn invite(
         .expect("acceptance");
     let acc = land(e, "the acceptance", &sign(p, &acc).await).await;
     let change = Change {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind,
         group: &r.group,
         member: &p.pen.iss,
@@ -825,8 +827,14 @@ async fn a_withdrawal_under_the_records_own_family(dsn: &str, shape: Shape) {
             matches!(&out, Err(x) if x.to_string().contains("author_column")),
             "{shape:?}: an authored withdrawal is refused: {out:?}"
         );
-        let d =
-            counted_withdraw(&by.pen, &r.voices[0], Some(&head), FOUNDED + 1_000).expect("draft");
+        let d = counted_withdraw(
+            &by.pen,
+            &r.voices[0],
+            Some(&head),
+            FOUNDED + 1_000,
+            &ciris_persist::ask::produce::VoiceEntries::NoneCited,
+        )
+        .expect("draft");
         let st = sign(by, &d).await;
         // Both signers voice one payload: one row, a further voice the second time.
         land(e, "the counted withdrawal", &st).await;
@@ -908,6 +916,7 @@ async fn a_member_confers_no_duty(dsn: &str, shape: Shape) {
     let d = duty_conferral(
         &m.pen,
         &DutyConferral {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             delegate: &m.pen.iss,
             duty: "moderate",
             valid_until_ms: None,
@@ -949,6 +958,7 @@ async fn own_conferral(e: &Engine, r: &Room<'_>, by: &Person, to: &Person) -> Ve
     let d = duty_conferral(
         &by.pen,
         &DutyConferral {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             delegate: &to.pen.iss,
             duty: "moderate",
             valid_until_ms: None,
@@ -1095,6 +1105,7 @@ async fn the_room_goes_on(dsn: &str, shape: Shape) {
     let rm = counted_removal(
         &founders[0].pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: shape.kind(),
             group: &r.group,
             member: &d.pen.iss,

@@ -340,6 +340,97 @@ where
     withdrawn_over(dir, target, &ws).await
 }
 
+/// The keys a row names in `subject_key_ids`.
+fn subjects_of(target: &PRow) -> Vec<Key> {
+    target
+        .payload
+        .as_ref()
+        .and_then(|p| p.get_text("subject_key_ids"))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_text)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The keys whose withdrawal of `target` can count: its author, the keys that
+/// signed it, and the subjects it names with the persons they are keys of
+/// (`person` maps a subject to its person).
+fn may_withdraw_of<'a>(
+    target: &'a PRow,
+    subjects: &'a [Key],
+    person: &'a BTreeMap<Key, Option<Key>>,
+) -> BTreeSet<&'a Key> {
+    target
+        .author
+        .iter()
+        .chain([&target.signer])
+        .chain(target.voices.iter().map(|v| &v.key))
+        .chain(subjects)
+        .chain(
+            subjects
+                .iter()
+                .filter_map(|k| person.get(k).and_then(Option::as_ref)),
+        )
+        .collect()
+}
+
+/// Whether `w` is signed by one of `may_withdraw`, or by the proven author
+/// of a row that is.
+fn counts(may_withdraw: &BTreeSet<&Key>, w: &PRow) -> bool {
+    may_withdraw.contains(&w.signer) || w.author.as_ref().is_some_and(|a| may_withdraw.contains(a))
+}
+
+/// Whether `w`, signed by its own key, is by a person who may withdraw
+/// `target` (the one rule [`withdrawn_over`] waits by): its author, a key that
+/// signed it, or a subject it names.
+///
+/// # Errors
+/// A read failure.
+pub(crate) async fn withdrawal_may_count<D>(
+    dir: &D,
+    target: &PRow,
+    w: &PRow,
+) -> Result<bool, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let subjects = subjects_of(target);
+    let mut person: BTreeMap<Key, Option<Key>> = BTreeMap::new();
+    for k in &subjects {
+        let p = crate::ask::seats::person_of_key(dir, k)
+            .await
+            .ok()
+            .flatten();
+        person.insert(k.clone(), p);
+    }
+    Ok(counts(&may_withdraw_of(target, &subjects, &person), w))
+}
+
+/// Whether the past of `w` is not all held: a row it names is absent (and not
+/// erased), or held and not presentable.
+///
+/// # Errors
+/// A read failure.
+pub(crate) async fn past_not_held<D>(dir: &D, w: &PRow) -> Result<bool, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let past = match rows::past_of(dir, &w.id, PAST_LIMIT).await {
+        Ok(p) => p,
+        Err(rows::Error::PastLimit { .. }) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let mut open = !past.not_presentable.is_empty();
+    for l in &past.lacks {
+        open = open || !erased(dir, l).await?;
+    }
+    Ok(open)
+}
+
 /// Whether `w` could be the withdrawal, by its owner, of a row an agent's key
 /// signed (rule 5): its head is an owner binding in the target's own past, and
 /// the owner read at that head is `w`'s signer or the person it signs for. It
@@ -424,18 +515,7 @@ where
             }
         }
     }
-    let subjects: Vec<Key> = target
-        .payload
-        .as_ref()
-        .and_then(|p| p.get_text("subject_key_ids"))
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_text)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+    let subjects = subjects_of(target);
     // Persons of the subjects and the withdrawals' signers (rule 2).
     let mut person: BTreeMap<Key, Option<Key>> = BTreeMap::new();
     for k in subjects.iter().chain(ws.iter().map(|w| &w.signer)) {
@@ -465,22 +545,8 @@ where
     // read as no withdrawal of this row. A row's author is proven where it is
     // presented: a statement of the author's own identity stands behind it, so
     // a key that only names the person is no author.
-    let may_withdraw: BTreeSet<&Key> = target
-        .author
-        .iter()
-        .chain([&target.signer])
-        .chain(target.voices.iter().map(|v| &v.key))
-        .chain(&subjects)
-        .chain(
-            subjects
-                .iter()
-                .filter_map(|k| person.get(k).and_then(Option::as_ref)),
-        )
-        .collect();
-    let may_count = |w: &PRow| {
-        may_withdraw.contains(&w.signer)
-            || w.author.as_ref().is_some_and(|a| may_withdraw.contains(a))
-    };
+    let may_withdraw = may_withdraw_of(target, &subjects, &person);
+    let may_count = |w: &PRow| counts(&may_withdraw, w);
     for &w in &ws {
         match kernel_voice(dir, w, &[target.id]).await? {
             Reading::NotHeld(missing) => {

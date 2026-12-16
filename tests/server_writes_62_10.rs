@@ -1110,7 +1110,13 @@ async fn run_withdraw_placement(dsn: &str, sd: [u8; 32]) {
         let target = holder.engine.sign_draft(&d).await.unwrap();
         for counted in [false, true] {
             let w = if counted {
-                counted_withdraw(&holder.pen, &target, None, now_ms())
+                counted_withdraw(
+                    &holder.pen,
+                    &target,
+                    None,
+                    now_ms(),
+                    &ciris_persist::ask::produce::VoiceEntries::NoneCited,
+                )
             } else {
                 claim_withdraw(&holder.pen, &target, None, now_ms())
             };
