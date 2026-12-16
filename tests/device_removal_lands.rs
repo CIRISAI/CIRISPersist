@@ -82,7 +82,7 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
     let mut fails = Vec::new();
     // form: 0 separate roster_vote, 1 further_voice own iss, 2 further_voice person iss
     for form in 0..3usize {
-        for trusted in [false, true] {
+        for (trusted, with_yes) in [(false, true), (false, false), (true, false)] {
             let p = person_at("sqlite::memory:", "user").await;
             let d2 = person_at("sqlite::memory:", "user").await;
             let d3 = person_at("sqlite::memory:", "user").await;
@@ -181,13 +181,17 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
             } else {
                 Vec::new()
             };
-            let cites = [
+            let mut cites = vec![
                 p_row.0,
                 row(&d2_rec).0,
                 add2_row.0,
                 row(&d3_rec).0,
                 add3_row.0,
             ];
+            // the answer through which D3's add landed
+            if with_yes {
+                cites.push(row(&yes).0);
+            }
             let ev = evict_device(
                 &p.pen,
                 &Eviction {
@@ -253,7 +257,7 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
                 .map(|v| v.iter().any(|d| d.key == d2.pen.iss))
                 .ok();
             println!(
-                "[{backend}] {name}, trusted_through {}: list before {before:?}; removal {} / second yes {}; removal reads {:?}, lacks {:?}; second yes reads {:?}, lacks {:?}; list after {:?}, D2 listed {d2_listed:?}",
+                "[{backend}] {name}, trusted_through {}, names the assent to the add {with_yes}: list before {before:?}; removal {} / second yes {}; removal reads {:?}, lacks {:?}; second yes reads {:?}, lacks {:?}; list after {:?}, D2 listed {d2_listed:?}",
                 if trusted { "D2's rows" } else { "none" },
                 word(&r1),
                 word(&r2),
@@ -265,7 +269,7 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
             );
             if d2_listed != Some(false) {
                 fails.push(format!(
-                    "[{backend}] {name}, trusted_through {}: D2 is still on the list after its removal by two of three devices",
+                    "[{backend}] {name}, trusted_through {}, names the assent {with_yes}: D2 is still on the list after its removal by two of three devices",
                     if trusted { "D2's rows" } else { "none" }
                 ));
             }
