@@ -1067,6 +1067,7 @@ where
     ) {
         crate::ask::addressed::refuse_not_recipient(dir, bytes).await?;
     }
+    super::door::check_ownership_row_type(bytes)?;
     let admitted = crate::ask::admit::admit(dir, bytes, offered_id, &concluded, now_ms).await?;
     let family = super::emit::family_of_statement(bytes)
         .map(|(f, _)| f)

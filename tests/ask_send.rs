@@ -146,3 +146,28 @@ fn root_reads(
     assert_send(root::in_force(dir, reader, anchor));
     assert_send(root::in_force_with_halts(dir, reader, anchor));
 }
+
+/// The node's own doors: a host awaits them inside `#[async_trait]` methods
+/// too. Every put, every replicated arrival, the cuts of withdrawn rows and
+/// files, and the sweep.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[allow(dead_code)]
+fn engine_doors(
+    e: &'static ciris_persist::Engine,
+    bytes: &'static [u8],
+    sid: &'static [u8; 32],
+    row: &'static RowId,
+    rows: &'static [RowId],
+    peer: &'static Key,
+    keys: BTreeSet<Key>,
+) {
+    assert_send(e.put_edition2_statement(bytes, None));
+    assert_send(e.apply_replicated_statement(bytes, sid));
+    assert_send(e.apply_replicated_statement_from(bytes, sid, peer));
+    assert_send(e.cut_withdrawn_file_chunks(row));
+    assert_send(e.withdrawal_sweep());
+    assert_send(e.set_local_device_keys(keys));
+    assert_send(e.own_copy_answer(rows, ciris_persist::ask::own_copy::Answer::Keep));
+    assert_send(e.own_copy_after_withdrawal(row));
+    assert_send(e.own_copy_after_withdrawal_many(rows));
+}

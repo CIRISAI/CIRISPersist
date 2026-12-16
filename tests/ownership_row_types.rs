@@ -1,14 +1,24 @@
-//! The ownership family takes the row types its registry names: a binding is a
-//! `delegates_to`; a `supersedes` or a `scores` in that family is refused at
-//! the door. Runs on sqlite; postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
+//! The ownership family takes the row types of its verbs (`delegates_to`,
+//! `supersedes`, `withdraws`) at the door, and no other; one test per row type. A
+//! refused row leaves the next row to be kept, and a row of another type
+//! already stored is read as it was. Runs on sqlite; postgres when
+//! `CIRIS_PERSIST_TEST_PG_URL` is set.
 
 #![cfg(feature = "sqlite")]
 
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::produce::{owner_binding, BindingScope, Pen};
+use ciris_persist::ask::produce::{
+    claim_withdraw, device_grant, owner_binding, BindingScope, DeviceGrant, Pen,
+};
 use ciris_persist::federation::edition2::emit::{
     draft_row, family_of_statement, key_record_draft, Draft,
 };
+use ciris_persist::federation::edition2::emit::{refs_target, with_member};
+use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::signer_identity;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
@@ -48,7 +58,16 @@ async fn person(dsn: &str) -> Person {
     }
 }
 
-async fn other_row_types_are_refused(dsn: &str) {
+struct Scene {
+    owner: Person,
+    node: Person,
+    store: Engine,
+    draft: Draft,
+    binding: Vec<u8>,
+    family: String,
+}
+
+async fn scene(dsn: &str) -> Scene {
     let owner = person(dsn).await;
     let node = person(dsn).await;
     let store = node.engine.clone();
@@ -58,7 +77,7 @@ async fn other_row_types_are_refused(dsn: &str) {
             .await
             .expect("a key record");
     }
-    let d = owner_binding(
+    let draft = owner_binding(
         &owner.pen,
         &node.pen.iss,
         &["infra:serve".to_owned()],
@@ -66,69 +85,258 @@ async fn other_row_types_are_refused(dsn: &str) {
         500,
     )
     .expect("binding");
-    let binding = owner.engine.sign_draft(&d).await.expect("sign");
+    let binding = owner.engine.sign_draft(&draft).await.expect("sign");
     let (family, _) = family_of_statement(&binding).expect("family");
-    let id =
-        ciris_persist::federation::edition2::names::RowId::of_statement(&binding).expect("row id");
-    let payload = ciris_persist::federation::edition2::emit::with_member(
-        ciris_verify_core::cde::decode(&d.payload).expect("payload"),
-        "refs",
-        ciris_persist::federation::edition2::emit::refs_target(&id.0),
-    )
-    .expect("payload with refs.target");
-    // Controls, printed: the binding's own type with and without the target.
-    let plain = ciris_verify_core::cde::decode(&d.payload).expect("payload");
-    for (label, pl) in [("with target", &payload), ("as drafted", &plain)] {
-        let d = draft_row(
-            &owner.pen.kid,
-            &owner.pen.iss,
-            &node.pen.iss,
-            "delegates_to",
-            &family,
-            pl,
-        )
-        .expect("draft");
-        let st = owner.engine.sign_draft(&d).await.expect("sign");
-        let out = store.put_edition2_statement(&st, None).await;
-        println!("delegates_to {label}: {:?}", out.as_ref().map(|_| ()));
-    }
-    // `scores` as drafted for the binding (no `refs.target`, which the family
-    // refuses for any row type): the row type alone is what differs. A
-    // `supersedes` states `refs.target` and so is refused there.
-    for (row_type, pl) in [("supersedes", &payload), ("scores", &plain)] {
-        let d = draft_row(
-            &owner.pen.kid,
-            &owner.pen.iss,
-            &node.pen.iss,
-            row_type,
-            &family,
-            pl,
-        )
-        .expect("draft");
-        let st = owner.engine.sign_draft(&d).await.expect("sign");
-        let out = store.put_edition2_statement(&st, None).await;
-        println!(
-            "{row_type} in the ownership family: {:?}",
-            out.as_ref().map(|_| ())
-        );
-        assert!(
-            out.is_err(),
-            "{row_type} in the ownership family is refused"
-        );
+    Scene {
+        owner,
+        node,
+        store,
+        draft,
+        binding,
+        family,
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn sqlite_other_row_types_in_the_ownership_family_are_refused() {
-    other_row_types_are_refused("sqlite::memory:").await;
-}
+const REFUSAL: &str = "in the ownership family";
 
-#[cfg(feature = "postgres")]
-#[tokio::test(flavor = "multi_thread")]
-async fn postgres_other_row_types_in_the_ownership_family_are_refused() {
-    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
-        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-        return;
+/// A row of `row_type` over the binding's own payload, signed by the owner.
+async fn other(s: &Scene, row_type: &str, with_target: bool) -> Vec<u8> {
+    let payload = ciris_verify_core::cde::decode(&s.draft.payload).expect("payload");
+    let payload = if with_target {
+        let id = RowId::of_statement(&s.binding).expect("row id");
+        with_member(payload, "refs", refs_target(&id.0)).expect("refs.target")
+    } else {
+        payload
     };
-    other_row_types_are_refused(&dsn).await;
+    let d = draft_row(
+        &s.owner.pen.kid,
+        &s.owner.pen.iss,
+        &s.node.pen.iss,
+        row_type,
+        &s.family,
+        &payload,
+    )
+    .expect("draft");
+    s.owner.engine.sign_draft(&d).await.expect("sign")
 }
+
+/// The row is refused for its type, and the next row is still kept.
+async fn refused(s: &Scene, st: &[u8], what: &str) {
+    let err = s
+        .store
+        .put_edition2_statement(st, None)
+        .await
+        .expect_err(what);
+    assert!(format!("{err:?}").contains(REFUSAL), "{what}: {err:?}");
+    s.store
+        .put_edition2_statement(&s.binding, None)
+        .await
+        .expect("the next row is kept");
+}
+
+async fn delegates_to_a_binding(dsn: &str) {
+    let s = scene(dsn).await;
+    s.store
+        .put_edition2_statement(&s.binding, None)
+        .await
+        .expect("a binding is kept");
+}
+
+async fn delegates_to_a_device_grant(dsn: &str) {
+    let s = scene(dsn).await;
+    let d = device_grant(
+        &s.owner.pen,
+        &DeviceGrant {
+            delegate: &s.node.pen.iss,
+            scope: &["message_io"],
+            purpose: Some("a device"),
+            valid_from_ms: None,
+            valid_until_ms: 4_000_000_000_000,
+            at: BindingScope::SelfScope,
+            head: None,
+            asserted_at_ms: 600,
+        },
+    )
+    .expect("grant");
+    let st = s.owner.engine.sign_draft(&d).await.expect("sign");
+    s.store
+        .put_edition2_statement(&st, None)
+        .await
+        .expect("a device grant is kept");
+}
+
+async fn withdraws(dsn: &str) {
+    let s = scene(dsn).await;
+    s.store
+        .put_edition2_statement(&s.binding, None)
+        .await
+        .expect("binding");
+    let d = claim_withdraw(&s.owner.pen, &s.binding, None, 900).expect("draft");
+    let st = s.owner.engine.sign_draft(&d).await.expect("sign");
+    s.store
+        .put_edition2_statement(&st, None)
+        .await
+        .expect("a withdrawal is kept");
+}
+
+async fn scores(dsn: &str) {
+    let s = scene(dsn).await;
+    refused(&s, &other(&s, "scores", false).await, "scores").await;
+}
+
+/// `replace` is a verb of the family: a `supersedes` naming the binding it
+/// replaces is kept.
+async fn supersedes(dsn: &str) {
+    let s = scene(dsn).await;
+    s.store
+        .put_edition2_statement(&s.binding, None)
+        .await
+        .expect("binding");
+    let st = other(&s, "supersedes", true).await;
+    s.store
+        .put_edition2_statement(&st, None)
+        .await
+        .expect("a replacement is kept");
+}
+
+/// Persist holds no bulk statement door: a host feeds rows one by one through
+/// the replicated door. A refusal there is that row's alone: the rows before
+/// and after it are kept.
+async fn a_refused_row_between_two_kept(dsn: &str) {
+    let s = scene(dsn).await;
+    let feed = ciris_persist::federation::edition2::accord_rescan::FeedPosition {
+        plane: "statements".into(),
+        peer: "a-peer".into(),
+        position: "1".into(),
+    };
+    let first = s.binding.clone();
+    let middle = other(&s, "scores", false).await;
+    let d = claim_withdraw(&s.owner.pen, &s.binding, None, 900).expect("draft");
+    let last = s.owner.engine.sign_draft(&d).await.expect("sign");
+    let mut kept = 0;
+    let mut refused = 0;
+    for st in [&first, &middle, &last] {
+        let id = RowId::of_statement(st).expect("row id");
+        match s
+            .store
+            .apply_replicated_statement_at_feed(st, &id.0, &feed)
+            .await
+        {
+            Ok(_) => kept += 1,
+            Err(_) => refused += 1,
+        }
+    }
+    assert_eq!((kept, refused), (2, 1), "only the middle row is refused");
+}
+
+/// The row types follow the family model's verbs, not a list of their own.
+async fn the_types_are_the_verbs(_dsn: &str) {
+    let fam = ciris_verify_core::namespace_match::family_id(
+        "ownership:{relation}:{target_kind}:{version}",
+    );
+    let got = ciris_persist::federation::namespace::family_table::row_types_allowed(&fam)
+        .expect("the table carries the family");
+    assert_eq!(got, ["delegates_to", "supersedes", "withdraws"]);
+}
+
+async fn recants(dsn: &str) {
+    let s = scene(dsn).await;
+    s.store
+        .put_edition2_statement(&s.binding, None)
+        .await
+        .expect("binding");
+    let d = claim_withdraw(&s.owner.pen, &s.binding, None, 900).expect("draft");
+    let payload = ciris_verify_core::cde::decode(&d.payload).expect("payload");
+    let r = draft_row(
+        &s.owner.pen.kid,
+        &s.owner.pen.iss,
+        &s.node.pen.iss,
+        "recants",
+        &s.family,
+        &payload,
+    )
+    .expect("draft");
+    let st = s.owner.engine.sign_draft(&r).await.expect("sign");
+    refused(&s, &st, "recants").await;
+}
+
+/// A row of another type stored before the rule is read as it was.
+async fn a_stored_scores_row_is_read(dsn: &str) {
+    let s = scene(dsn).await;
+    let st = other(&s, "scores", false).await;
+    let dir = s.store.federation_directory();
+    let concluded = ciris_persist::ask::concluded::SeatsConcluded::new(dir.as_dyn_directory());
+    ciris_persist::ask::admit::admit(dir.as_ref(), &st, None, &concluded, 1_000_000)
+        .await
+        .expect("stored as an earlier version stored it");
+    let id = RowId::of_statement(&st).expect("row id");
+    match ciris_persist::ask::rows::load_row(dir.as_ref(), &id)
+        .await
+        .expect("read")
+    {
+        ciris_persist::ask::rows::Loaded::Row(_) => {}
+        other => panic!("a stored row is read as a row: {other:?}"),
+    }
+}
+
+macro_rules! both {
+    ($sq:ident, $pg:ident, $body:ident) => {
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $sq() {
+            $body("sqlite::memory:").await;
+        }
+
+        #[cfg(feature = "postgres")]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $pg() {
+            let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                return;
+            };
+            $body(&dsn).await;
+            fresh_pg::drop_pg(&base, &name).await;
+        }
+    };
+}
+
+both!(
+    sqlite_delegates_to_a_binding_is_kept,
+    postgres_delegates_to_a_binding_is_kept,
+    delegates_to_a_binding
+);
+both!(
+    sqlite_delegates_to_a_device_grant_is_kept,
+    postgres_delegates_to_a_device_grant_is_kept,
+    delegates_to_a_device_grant
+);
+both!(
+    sqlite_withdraws_is_kept,
+    postgres_withdraws_is_kept,
+    withdraws
+);
+both!(sqlite_scores_is_refused, postgres_scores_is_refused, scores);
+both!(
+    sqlite_supersedes_is_kept,
+    postgres_supersedes_is_kept,
+    supersedes
+);
+both!(
+    sqlite_a_refused_row_between_two_kept,
+    postgres_a_refused_row_between_two_kept,
+    a_refused_row_between_two_kept
+);
+both!(
+    sqlite_the_row_types_are_the_verbs,
+    postgres_the_row_types_are_the_verbs,
+    the_types_are_the_verbs
+);
+both!(
+    sqlite_recants_is_refused,
+    postgres_recants_is_refused,
+    recants
+);
+both!(
+    sqlite_a_stored_scores_row_is_read,
+    postgres_a_stored_scores_row_is_read,
+    a_stored_scores_row_is_read
+);

@@ -526,6 +526,24 @@ macro_rules! both {
             $body(&dsn).await;
         }
     };
+    ($sq:ident, $pg:ident, $body:ident, ignore = $why:literal) => {
+        #[ignore = $why]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $sq() {
+            $body("sqlite::memory:").await;
+        }
+
+        #[cfg(feature = "postgres")]
+        #[ignore = $why]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $pg() {
+            let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                return;
+            };
+            $body(&dsn).await;
+        }
+    };
 }
 
 // ------------------------------------------------- shapes with no producer

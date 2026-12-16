@@ -291,6 +291,52 @@ pub fn subject_may_withdraw(family_id: &str) -> Option<bool> {
     cells.get(family_id).copied()
 }
 
+/// The row type each verb of the family model is written as: `attest` rides a
+/// `scores` row, `authorize` a `delegates_to`, `replace` a `supersedes`,
+/// `withdraw` a `withdraws` and `recant` a `recants` (the five row types of
+/// CC 2.4 are the verbs).
+pub const VERB_ROW_TYPES: [(&str, &str); 5] = [
+    ("attest", "scores"),
+    ("authorize", "delegates_to"),
+    ("replace", "supersedes"),
+    ("withdraw", "withdraws"),
+    ("recant", "recants"),
+];
+
+/// The row types the family model's `verbs` cell lets a family take
+/// ([`VERB_ROW_TYPES`]); `None` for a family the table does not carry or whose
+/// `verbs` cell is no list.
+#[must_use]
+pub fn row_types_allowed(family_id: &str) -> Option<&'static [&'static str]> {
+    static CELLS: OnceLock<BTreeMap<String, Vec<&'static str>>> = OnceLock::new();
+    let cells = CELLS.get_or_init(|| {
+        let doc: serde_json::Value = serde_json::from_str(FAMILY_MODEL_JSON).unwrap_or_default();
+        doc["rows"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|r| {
+                        let prefix = r["family"].as_str()?;
+                        let verbs = r["verbs"]["value"].as_array()?;
+                        let types: Vec<&'static str> = verbs
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .filter_map(|v| {
+                                VERB_ROW_TYPES
+                                    .iter()
+                                    .find(|(verb, _)| *verb == v)
+                                    .map(|(_, t)| *t)
+                            })
+                            .collect();
+                        Some((ciris_verify_core::namespace_match::family_id(prefix), types))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    cells.get(family_id).map(Vec::as_slice)
+}
+
 /// The vendored table, built once.
 ///
 /// # Panics

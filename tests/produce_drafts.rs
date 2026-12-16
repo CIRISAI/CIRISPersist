@@ -169,9 +169,48 @@ fn without(v: Value, skip: &[&str]) -> Value {
 }
 
 fn assert_same_shape(what: &str, mine: &[u8], real_statement: &[u8], skip: &[&str]) {
+    assert_same_shape_with(what, mine, real_statement, skip, |v| v);
+}
+
+/// The minted `refs` plus exactly `also: {voice: {one head}}`: the vector was
+/// minted before a resignation named the voice head. When it is minted again
+/// the addition goes. The vector must carry no `also` of its own.
+fn with_voice_head(v: Value) -> Value {
+    let Value::Map(mut m) = v else {
+        panic!("the vector's payload is a map");
+    };
+    let refs = m
+        .iter_mut()
+        .find(|(k, _)| k.as_text() == Some("refs"))
+        .map(|(_, r)| r)
+        .expect("the vector has refs");
+    let Value::Map(r) = refs else {
+        panic!("refs is a map");
+    };
+    assert!(
+        !r.iter().any(|(k, _)| k.as_text() == Some("also")),
+        "the vector already names an `also`: the addition goes"
+    );
+    r.push((
+        Value::Text("also".into()),
+        Value::Map(vec![(
+            Value::Text("voice".into()),
+            Value::Array(vec![Value::Array(vec![Value::Uint(0)])]),
+        )]),
+    ));
+    Value::Map(m)
+}
+
+fn assert_same_shape_with(
+    what: &str,
+    mine: &[u8],
+    real_statement: &[u8],
+    skip: &[&str],
+    expected: impl Fn(Value) -> Value,
+) {
     let (mp, my) = parts(mine);
     let (rp, ry) = parts(real_statement);
-    let (my, ry) = (without(my, skip), without(ry, skip));
+    let (my, ry) = (without(my, skip), expected(without(ry, skip)));
     println!(
         "SHAPE {what}\n  real payload {}\n  mine payload {}",
         shape(&ry),
@@ -411,11 +450,12 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
     )
     .expect("resign");
     let rs_st = sign(&c, &rs).await;
-    assert_same_shape(
+    assert_same_shape_with(
         "resign",
         &rs_st,
         &real("seat.duty.r5_resignation_ends_duty_seats", "wd/D"),
         &[],
+        with_voice_head,
     );
     verdict("resign", &rs_st, &kd, None);
 
@@ -3887,4 +3927,46 @@ async fn file_revisions_pass_verify() {
     .expect("move");
     verdict("move: placed", &sign(&a, &mv.placed.draft).await, &kd, None);
     verdict("move: withdrawn", &sign(&a, &mv.withdrawn).await, &kd, None);
+}
+
+/// A content grant is kept in a table that takes one wrap algorithm: the
+/// draft of a content grant under the other algorithm is refused, naming it;
+/// the epoch and stream axes take both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_content_grant_takes_one_wrap_algorithm() {
+    let a = person(0x41).await;
+    let b = person(0x42).await;
+    let b_roster = RowId(hash(0x5b));
+    let to_b = GrantTo {
+        voice: &b.pen.iss,
+        key: &b.pen.iss,
+        roster: std::slice::from_ref(&b_roster),
+    };
+    let roster = hash(0x33);
+    let room = GrantAt::Room {
+        kind: GroupKind::Family,
+        id: GROUP,
+        head: &roster,
+    };
+    let content = GrantAxis::Content {
+        at_rest_sha256: hash(9),
+        owner: &a.pen.iss,
+    };
+    let e = key_grant(&a.pen, &to_b, &content, &room, XWING, b"w", 2000)
+        .expect_err("a content grant under the other algorithm is refused");
+    assert!(
+        format!("{e:?}").contains(XWING) && format!("{e:?}").contains(V2),
+        "refused naming both algorithms: {e:?}"
+    );
+    key_grant(&a.pen, &to_b, &content, &room, V2, b"w", 2000)
+        .expect("a content grant under the one algorithm is drafted");
+    let stream = GrantAxis::Stream {
+        stream_id: "s1",
+        epoch: 1,
+        owner: &a.pen.iss,
+    };
+    for alg in [V2, XWING] {
+        key_grant(&a.pen, &to_b, &stream, &GrantAt::SelfScope, alg, b"w", 2000)
+            .unwrap_or_else(|e| panic!("a stream grant takes {alg}: {e:?}"));
+    }
 }

@@ -450,6 +450,44 @@ pub fn pure_statement_gates(bytes: &[u8], keys: &dyn KeyDirectory) -> Result<(),
     Ok(())
 }
 
+/// The ownership family takes the row types the family model's `verbs` cell
+/// gives it (`authorize`, `replace`, `withdraw`: `delegates_to`, `supersedes`,
+/// `withdraws`; [`crate::federation::namespace::family_table::VERB_ROW_TYPES`]):
+/// a statement of any other row type in it is refused when it arrives. Read
+/// from the bytes alone, and run by the arrival door only: a row of another
+/// type already stored is read as it was.
+///
+/// # Errors
+/// `edition2_payload_invalid` for another row type in the ownership family.
+pub fn check_ownership_row_type(bytes: &[u8]) -> Result<(), Error> {
+    let Some((protected, _)) = statement_parts(bytes) else {
+        return Ok(());
+    };
+    let Some(family) = protected.get_int(-70002).and_then(Value::as_text) else {
+        return Ok(());
+    };
+    let in_ownership = ciris_verify_core::namespace_match::prefix_of_family_id(family)
+        .is_some_and(|p| p.starts_with("ownership:"));
+    let row_type = protected
+        .get_int(-70001)
+        .and_then(Value::as_text)
+        .unwrap_or_default();
+    if !in_ownership {
+        return Ok(());
+    }
+    let Some(allowed) = crate::federation::namespace::family_table::row_types_allowed(family)
+    else {
+        return Ok(());
+    };
+    if !allowed.contains(&row_type) {
+        return Err(refuse(
+            crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+            format!("a `{row_type}` row in the ownership family: its verbs allow {allowed:?} only"),
+        ));
+    }
+    Ok(())
+}
+
 /// v62.0.0 (wave V1b) — the role a member of the affiliation an owner
 /// binding names fills when it voices the binding (CC 3.2 ruling (a)).
 /// CC's count cell names the door `cosigned_act@subject_group`; this role

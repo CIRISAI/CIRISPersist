@@ -47,6 +47,12 @@ impl std::fmt::Display for One<'_> {
     }
 }
 
+/// Whether the verdict target is on: for a caller that would build its `lacks`.
+#[inline]
+pub fn enabled() -> bool {
+    tracing::enabled!(target: TARGET, tracing::Level::DEBUG)
+}
+
 /// Say what a reading decided about `row` (where it is about one): the
 /// `question`, the `answer` and the fixed-sentence `reason`, with the ids it
 /// `lacks`. All four words are `'static`: a line cannot carry anything the
@@ -59,7 +65,7 @@ pub fn verdict(
     reason: &'static str,
     lacks: &[RowId],
 ) {
-    if !tracing::enabled!(target: TARGET, tracing::Level::DEBUG) {
+    if !enabled() {
         return;
     }
     tracing::debug!(
