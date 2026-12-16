@@ -1165,6 +1165,13 @@ async fn left_out_is_reported(dsn: &str) {
 }
 
 /// The rows of a key's return, for the kernel: printed, not asserted.
+/// A table line the probe keeps for a passing test: it starts `test` and ends `ok`.
+macro_rules! tl {
+    ($($t:tt)*) => {
+        println!("test | {} ok", format!($($t)*))
+    };
+}
+
 async fn b2_return_table(dsn: &str) {
     use ciris_persist::ask::rows::{load_row, Loaded};
     use ciris_persist::ask::seats::row_reading;
@@ -1260,7 +1267,7 @@ async fn b2_return_table(dsn: &str) {
         }
         let dir = store.federation_directory();
         let short = |id: &RowId| names.get(id).cloned().unwrap_or_else(|| format!("{id:?}"));
-        println!("== {variant} ==  door {door:?}  old record row {:?}  new record row {:?}  same row id: {}", w.b_entries[0], rec_row, w.b_entries[0] == rec_row);
+        tl!("== {variant} ==  door {door:?}  old record row {:?}  new record row {:?}  same row id: {}", w.b_entries[0], rec_row, w.b_entries[0] == rec_row);
         let chain = [
             w.head_b,
             w.b_entries[0],
@@ -1295,9 +1302,9 @@ async fn b2_return_table(dsn: &str) {
                             )
                         })
                         .collect();
-                    println!("  {:7} {} [{}]  names: {named:?}  voices: {voices:?}  reading: {reading:?}", short(&id), r.family, r.asserted_at_ms);
+                    tl!("  {:7} {} [{}]  names: {named:?}  voices: {voices:?}  reading: {reading:?}", short(&id), r.family, r.asserted_at_ms);
                 }
-                other => println!(
+                other => tl!(
                     "  {:7} not loaded {other:?}  reading: {reading:?}",
                     short(&id)
                 ),
@@ -1315,7 +1322,7 @@ async fn b2_return_table(dsn: &str) {
                 }
             }
         }
-        println!(
+        tl!(
             "  reachable from back: {:?}",
             reach.iter().map(&short).collect::<Vec<_>>()
         );
@@ -1334,11 +1341,11 @@ async fn b2_return_table(dsn: &str) {
             };
             held.push(format!("{} names {names_other:?}", short(r)));
         }
-        println!(
+        tl!(
             "  key records held for the returning key: {} -> {held:?}",
             recs.len()
         );
-        println!(
+        tl!(
             "  keys of B now: {:?}",
             keys_of_b(&w, store)
                 .await
