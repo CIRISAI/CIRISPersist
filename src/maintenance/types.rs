@@ -65,7 +65,9 @@ pub struct VacuumReport {
     pub statistics: String,
     /// CIRISPersist#1319 — why a VACUUM that was due did not run, or `None`
     /// when nothing was skipped. SQLite: `"wal_over_ceiling"` (the -wal is
-    /// past the ceiling and a truncation did not clear it), `"busy"`
+    /// past the ceiling and a truncation did not clear it),
+    /// `"free_space_low"` / `"free_space_unknown"` (the temporary copy and the
+    /// -wal would not fit, or the free space could not be read), `"busy"`
     /// (another connection held the database; try again at the next
     /// maintain). The optional work (`PRAGMA optimize`, archiving) ran
     /// either way. A skipped VACUUM reports `vacuumed = false`.
@@ -83,6 +85,17 @@ pub struct VacuumReport {
     /// CIRISPersist#1319 — the -wal's size in bytes when this call ended.
     #[serde(default)]
     pub wal_bytes_after: u64,
+    /// CIRISPersist#1319 — the free space a VACUUM was estimated to need, in
+    /// bytes, when the check ran (a database's live bytes plus a margin, for
+    /// the temporary copy and for the -wal; summed when both sit on one
+    /// filesystem). `0` when no check ran.
+    #[serde(default)]
+    pub space_needed_bytes: u64,
+    /// CIRISPersist#1319 — the free bytes the check read on the filesystem
+    /// it was short on (or the tightest one, when it passed). `None` when no
+    /// check ran or the free space could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_free_bytes: Option<u64>,
 }
 
 impl VacuumReport {
@@ -106,6 +119,8 @@ impl VacuumReport {
             wal_truncation: String::new(),
             wal_bytes_before: 0,
             wal_bytes_after: 0,
+            space_needed_bytes: 0,
+            space_free_bytes: None,
         }
     }
 }

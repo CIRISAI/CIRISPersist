@@ -297,3 +297,96 @@ async fn an_in_memory_database_reports_no_wal() {
         (0, 0)
     );
 }
+
+// ---- free space before a VACUUM (CIRISPersist#1319) -----------------------
+
+use ciris_persist::federation::{FreeBytesSource, StubFreeBytes};
+use ciris_persist::maintenance::MaintenanceService;
+
+/// A source that cannot read the volume.
+struct Unreadable;
+impl FreeBytesSource for Unreadable {
+    fn free_bytes(&self, _p: &Path) -> std::io::Result<u64> {
+        Err(std::io::Error::other("no reading"))
+    }
+}
+
+fn leave_a_freelist(f: &Fixture) {
+    let g = f.backend.conn_handle();
+    let g = g.lock();
+    g.execute("DELETE FROM junk WHERE id % 2 = 0", []).unwrap();
+}
+
+/// Too little room for the temporary copy and the log: no VACUUM, the reason
+/// and the numbers are in the report, and `PRAGMA optimize` and archiving
+/// still ran. `force_vacuum` does not override it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn too_little_free_space_skips_the_vacuum_and_the_rest_runs() {
+    let f = fixture().await;
+    leave_a_freelist(&f);
+    let free_pages_before: i64 = f
+        .backend
+        .conn_handle()
+        .lock()
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap();
+    assert!(free_pages_before > 100);
+    let low = Arc::new(StubFreeBytes::new(1024 * 1024));
+    let svc =
+        SqliteMaintenanceBackend::new(f.backend.conn_handle()).with_free_bytes_source(low.clone());
+    for force in [false, true] {
+        let rep = svc.maintain_with(force).await.unwrap();
+        assert!(!rep.vacuum.vacuumed, "force={force}: no room, no VACUUM");
+        assert_eq!(
+            rep.vacuum.skipped_reason.as_deref(),
+            Some("free_space_low"),
+            "force={force}: {:?}",
+            rep.vacuum
+        );
+        assert!(rep.vacuum.space_needed_bytes > 1024 * 1024);
+        assert_eq!(rep.vacuum.space_free_bytes, Some(1024 * 1024));
+        assert!(!rep.vacuum.statistics.is_empty(), "statistics still ran");
+        assert!(
+            rep.archive.per_module.contains_key("telemetry"),
+            "archiving still ran"
+        );
+        assert_eq!(rep.vacuum.wal_truncation, "", "no VACUUM, no truncation");
+    }
+    let after: i64 = f
+        .backend
+        .conn_handle()
+        .lock()
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(after, free_pages_before, "the file was not rebuilt");
+
+    // Room again: the same call VACUUMs.
+    low.set(u64::MAX / 2);
+    let rep = svc.maintain_with(false).await.unwrap();
+    assert!(rep.vacuum.vacuumed, "{:?}", rep.vacuum);
+    assert!(rep.vacuum.skipped_reason.is_none());
+    assert!(rep.vacuum.space_needed_bytes > 0);
+
+    // The explicit door applies the same check.
+    leave_a_freelist(&f);
+    low.set(1024);
+    let r = svc.vacuum_substrate().await.unwrap();
+    assert!(!r.vacuumed);
+    assert_eq!(r.skipped_reason.as_deref(), Some("free_space_low"));
+}
+
+/// A free-space read that fails is treated as not enough: the VACUUM is
+/// optional and its failure mode is a full disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_free_space_skips_the_vacuum() {
+    let f = fixture().await;
+    let svc = SqliteMaintenanceBackend::new(f.backend.conn_handle())
+        .with_free_bytes_source(Arc::new(Unreadable));
+    let rep = svc.maintain_with(true).await.unwrap();
+    assert!(!rep.vacuum.vacuumed);
+    assert_eq!(
+        rep.vacuum.skipped_reason.as_deref(),
+        Some("free_space_unknown")
+    );
+    assert_eq!(rep.vacuum.space_free_bytes, None);
+}
