@@ -270,6 +270,11 @@ impl VacuumRun {
 
     /// Truncate the log after a VACUUM.
     fn truncate(&mut self, key: usize, conn: &Connection) {
+        // RED PROBE (throwaway): the truncation after a VACUUM is taken out.
+        let _ = (key, conn);
+        if true {
+            return;
+        }
         // An in-memory database has no log to reset.
         if crate::store::sqlite_erasure_floor::main_file(conn).is_none() {
             return;
