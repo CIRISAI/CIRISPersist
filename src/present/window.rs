@@ -31,8 +31,6 @@ pub struct WinFacts {
     pub says: Option<Word>,
     /// `WindowRow::receipt`: a landing's `refs.prev`.
     pub receipt: Option<Id>,
-    /// `WindowRow::at`: a receipt's or landing's `asserted_at`.
-    pub at: Option<Ms>,
 }
 
 /// The identity-reference prefix a key `sub` carries.
@@ -71,19 +69,16 @@ pub fn derive(row: &mut PRow, ctx: &WinCtx) {
         }
         ["window", "held", _] => {
             f.kind = Some(WinKind::Receipt);
-            f.at = Some(row.asserted_at_ms);
         }
         ["window", "landed", _] => {
             f.kind = Some(WinKind::Landing);
             f.says = Some("landed".into());
             f.receipt = refs_prev(row);
-            f.at = Some(row.asserted_at_ms);
         }
         ["window", "refused", _] => {
             f.kind = Some(WinKind::Landing);
             f.says = Some("refused".into());
             f.receipt = refs_prev(row);
-            f.at = Some(row.asserted_at_ms);
         }
         _ => {}
     }
@@ -118,7 +113,8 @@ impl super::k5::window::WindowRow for PRow {
     fn receipt(&self) -> Option<&Id> {
         self.win.receipt.as_ref()
     }
+    /// The stated instant of every row.
     fn at(&self) -> Option<Ms> {
-        self.win.at
+        Some(self.asserted_at_ms)
     }
 }

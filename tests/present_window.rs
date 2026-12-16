@@ -417,3 +417,21 @@ fn the_real_acts_file_decodes_after_its_notes_and_a_headerless_one_is_refused() 
     assert_eq!(acts_rows(ACTS).unwrap().len(), 49);
     assert!(acts_rows("# note\nadmit\tmember\n").is_err());
 }
+
+#[test]
+fn every_row_gives_its_stated_instant() {
+    use ciris_persist::present::k5::Dated;
+    for dim in [
+        Some("key:record:v1"),
+        Some("post:v1"),
+        Some("identity:occurrence:v1"),
+        Some("self:removal:v1"),
+        Some("window:held:v1"),
+        Some("window:landed:v1"),
+        None,
+    ] {
+        let r = derived(dim, vec![], 4_242, WinCtx::default());
+        assert_eq!(r.at(), Some(4_242), "{dim:?}");
+        assert_eq!(r.at(), r.asserted_at(), "{dim:?}");
+    }
+}

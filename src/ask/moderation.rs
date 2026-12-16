@@ -1923,7 +1923,6 @@ where
             kind: Some(KWinKind::Landing),
             says: Some(word.to_owned()),
             receipt: Some(held_id),
-            at: Some(now_ms),
             ..Default::default()
         };
         cand.seat.of_row = Some(*proposal);
