@@ -70,21 +70,12 @@ async fn other_row_types_are_refused(dsn: &str) {
     let (family, _) = family_of_statement(&binding).expect("family");
     let id =
         ciris_persist::federation::edition2::names::RowId::of_statement(&binding).expect("row id");
-    let ciris_verify_core::cde::Value::Map(mut m) =
-        ciris_verify_core::cde::decode(&d.payload).expect("payload")
-    else {
-        panic!("payload is a map");
-    };
-    m.retain(|(k, _)| k != &ciris_verify_core::cde::Value::Text("refs".into()));
-    m.push((
-        ciris_verify_core::cde::Value::Text("refs".into()),
-        ciris_verify_core::cde::Value::Map(vec![(
-            ciris_verify_core::cde::Value::Text("target".into()),
-            ciris_verify_core::edition2::row_ref(&id.0),
-        )]),
-    ));
-    m.sort_by_key(|(k, _)| ciris_verify_core::cde::encode(k));
-    let payload = ciris_verify_core::cde::Value::Map(m);
+    let payload = ciris_persist::federation::edition2::emit::with_member(
+        ciris_verify_core::cde::decode(&d.payload).expect("payload"),
+        "refs",
+        ciris_persist::federation::edition2::emit::refs_target(&id.0),
+    )
+    .expect("payload with refs.target");
     for row_type in ["supersedes", "scores"] {
         let d = draft_row(
             &owner.pen.kid,
