@@ -11,6 +11,7 @@
 mod unread_world;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::accord_root::owner_of;
 use ciris_persist::ask::produce::{
     claim_withdraw, device_grant, further_voice, key_record, occurrence, owner_binding,
     BindingScope, DeviceGrant, KeyRecord, Occurrence, OccurrenceKind, Pen,
@@ -31,6 +32,11 @@ const UNHELD: [u8; 32] = [0x5a; 32];
 
 /// A fresh agent key and its own record.
 async fn agent(dsn: &str) -> Person {
+    typed(dsn, "agent").await
+}
+
+/// A fresh key and its own record, of one identity type.
+async fn typed(dsn: &str, identity_type: &str) -> Person {
     let seed: [u8; 32] = fresh();
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "waits-for").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
@@ -44,7 +50,7 @@ async fn agent(dsn: &str) -> Person {
         .expect("engine");
     let (kid, iss) = signer_identity(&signer).await.expect("identity");
     let key = composite_public_key(&signer).await.expect("key");
-    let rec = key_record_draft(&key, &["agent"], 0, None, None).expect("record draft");
+    let rec = key_record_draft(&key, &[identity_type], 0, None, None).expect("record draft");
     let record = engine.sign_draft(&rec).await.expect("sign record");
     Person {
         engine,
@@ -285,6 +291,38 @@ async fn a_stranger_holds_up_no_agents_row(dsn: &str) {
     }
 }
 
+/// The owner's second device ends a binding the first one made: what the owner
+/// reading of the node answers, its owner and its live bindings, is printed.
+/// The expected answer, no owner and no live binding, comes with the next
+/// kernel release.
+async fn the_owners_second_device(dsn: &str) {
+    let n = typed(dsn, "node").await;
+    let store = n.engine.clone();
+    put(&store, &n.record, "the node's record").await;
+    let (owner, dev, occ) = with_device(&store, dsn).await;
+    let d = owner_binding(
+        &owner.pen,
+        &n.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        3_000,
+    )
+    .expect("binding");
+    let by_owner = sign(&owner, &d).await;
+    let by_node = sign(&n, &further_voice(&by_owner, &n.pen).expect("voice")).await;
+    put(&store, &by_owner, "the owner's binding").await;
+    let binding = put(&store, &by_node, "the node's voice").await;
+    let dir = store.federation_directory();
+    let before = owner_of(dir.as_ref(), &n.pen.iss).await.expect("read");
+    assert_eq!(before.owner.as_ref(), Some(&owner.pen.iss), "owned before");
+    assert_eq!(before.live, vec![binding], "one live binding");
+    let d = claim_withdraw(&as_person(&owner, &dev), &by_owner, Some(&occ.0), 4_000)
+        .expect("withdraw draft");
+    put(&store, &sign(&dev, &d).await, "the second device ends it").await;
+    let after = owner_of(dir.as_ref(), &n.pen.iss).await;
+    println!("after the second device ended it: {after:?}");
+}
+
 both!(
     sqlite_a_subjects_other_device_can_make_the_answer_wait,
     postgres_a_subjects_other_device_can_make_the_answer_wait,
@@ -299,4 +337,9 @@ both!(
     sqlite_a_stranger_holds_up_no_agents_row,
     postgres_a_stranger_holds_up_no_agents_row,
     a_stranger_holds_up_no_agents_row
+);
+both!(
+    sqlite_an_owners_second_device_ends_a_binding,
+    postgres_an_owners_second_device_ends_a_binding,
+    the_owners_second_device
 );
