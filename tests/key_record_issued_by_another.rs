@@ -11,8 +11,9 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{key_record, KeyRecord, Pen};
-use ciris_persist::ask::seats::person_of_key;
+use ciris_persist::ask::seats::row_reading;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
@@ -71,10 +72,24 @@ fn record_of(p: &Person, at: u64, issuer: Option<&str>) -> Draft {
     .expect("record draft")
 }
 
+/// What the seat lane reads of a key's own first record: concluded or not.
+async fn reading_of(store: &Engine, record: &[u8]) -> String {
+    let id = RowId::of_statement(record).expect("row id");
+    let dir = store.federation_directory();
+    format!("{:?}", row_reading(dir.as_ref(), &id).await)
+}
+
 async fn run(dsn: &str, backend: &str) -> Vec<String> {
     let mut fails = Vec::new();
     let store = person_at(dsn, "node").await.engine;
-    let two_firsts = |who: &str| who.contains("two first key records");
+    // The reading of a key's own first record with nothing beside it.
+    let alone = person_at("sqlite::memory:", "user").await;
+    store
+        .put_edition2_statement(&alone.record, None)
+        .await
+        .expect("held");
+    let base = reading_of(&store, &alone.record).await;
+    println!("[{backend}] a key's own first record alone reads {base}");
     for order in [
         [0usize, 1, 2],
         [0, 2, 1],
@@ -96,16 +111,16 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
                 fails.push(format!("[{backend}] order {order:?}: put {i} refused: {e}"));
             }
         }
-        let dir = store.federation_directory();
-        let who = format!("{:?}", person_of_key(dir.as_ref(), &b.pen.iss).await);
-        println!("[{backend}] order {order:?}: person_of_key(B) = {who}");
-        if two_firsts(&who) {
+        let got = reading_of(&store, &b.record).await;
+        println!("[{backend}] order {order:?}: B's own record reads {got}");
+        if got != base {
             fails.push(format!(
-                "[{backend}] order {order:?}: a record issued by another key counts as a first record: {who}"
+                "[{backend}] order {order:?}: with an issued record beside it B's own record reads {got}, alone it reads {base}"
             ));
         }
     }
-    // Two first records the key issued for itself stay undecided.
+    // Two first records the key issued for itself: reported, never asserted
+    // equal to the single record's reading.
     let b = person_at("sqlite::memory:", "user").await;
     let second = b
         .engine
@@ -117,12 +132,12 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
             fails.push(format!("[{backend}] two own records: put refused: {e}"));
         }
     }
-    let dir = store.federation_directory();
-    let who = format!("{:?}", person_of_key(dir.as_ref(), &b.pen.iss).await);
-    println!("[{backend}] two own first records: person_of_key(B) = {who}");
-    if !two_firsts(&who) {
+    let first = reading_of(&store, &b.record).await;
+    let later = reading_of(&store, &second).await;
+    println!("[{backend}] two own first records read {first} and {later}; one alone reads {base}");
+    if first == base && later == base {
         fails.push(format!(
-            "[{backend}] two own first records are not undecided: {who}"
+            "[{backend}] two own first records both read as one alone does: {first} / {later}"
         ));
     }
     fails
