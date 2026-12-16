@@ -2290,7 +2290,7 @@ async fn stranger_body(dsn: &str) {
     .await;
     let flag = sign(s, &flag_of(s, &unheld, 1900)).await;
     let flag_id = put(e, &flag).await;
-    put(e, &ballot).await;
+    let ballot_id = put(e, &ballot).await;
     // A stranger's proven window step over the proposal changes nothing.
     let at = WindowAt {
         cohort_scope: "community",
@@ -2322,7 +2322,14 @@ async fn stranger_body(dsn: &str) {
         .await
         .expect("a stranger's flag is not waited on");
     assert_eq!(after.flags, flags_before.flags);
-    assert_eq!(after.waiting, vec![flag_id], "the flag is listed, left out");
+    let mut listed = after.waiting.clone();
+    listed.sort();
+    let mut left_out = vec![flag_id, ballot_id];
+    left_out.sort();
+    assert_eq!(
+        listed, left_out,
+        "the flag and the ballot are listed, left out"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2818,15 +2825,6 @@ async fn counts_body(dsn: &str) {
             .expect("a stranger's ballot is not waited on"),
         before
     );
-    // ... a member's is.
-    let by_b = sign(b, &ballot_on(b, &unheld, &proposal, 1710)).await;
-    put(e, &by_b).await;
-    let r = members_vote(dir.as_ref(), &gid, &proposal).await;
-    assert!(
-        matches!(r, Err(AskError::Waiting { .. })),
-        "a member's incomplete ballot waits: {r:?}"
-    );
-
     // The answers to a flag: a stranger's incomplete ballot on the moderator's
     // flag is left out; a member's waits.
     let flag2 = put(e, &sign(a, &flag_by(a, 1800)).await).await;
@@ -2851,6 +2849,15 @@ async fn counts_body(dsn: &str) {
     assert!(
         matches!(r, Err(AskError::Waiting { .. })),
         "a member's incomplete answer waits: {r:?}"
+    );
+
+    // ... a member's is.
+    let by_b = sign(b, &ballot_on(b, &unheld, &proposal, 1710)).await;
+    put(e, &by_b).await;
+    let r = members_vote(dir.as_ref(), &gid, &proposal).await;
+    assert!(
+        matches!(r, Err(AskError::Waiting { .. })),
+        "a member's incomplete ballot waits: {r:?}"
     );
 }
 
