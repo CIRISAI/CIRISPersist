@@ -1764,8 +1764,10 @@ async fn the_general_binding_ends(dsn: &str, dsn_b: &str) {
         "the member's node after its general binding ends",
     )
     .await;
-    // Shown as a failure so a probe prints it.
-    panic!("RESULT general binding ended: room audience {row}, offer {go}");
+    // The everyday ending has no force in a private room: the node keeps its
+    // own binding there.
+    assert!(row, "the room's audience still holds the node");
+    assert_eq!(go, "go", "the node is still offered the file");
 }
 
 macro_rules! both {
