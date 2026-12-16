@@ -185,7 +185,7 @@ pub(super) fn leave_out(
                 || seed.founding == Some(id)
                 || trusted.contains(&id)
                 || reading.answer_of_target(&set.rows, &s.row)
-                || (!super::trusted_names::is_list_row(&s.row)
+                || ((!super::trusted_names::is_list_row(&s.row) || waits_beyond_heads(&s))
                     && s.row.names.iter().any(|n| missing.contains(n))
                     && s.row.voices.iter().any(|v| reading.live.contains(&v.key))));
         if !stands {
@@ -195,6 +195,16 @@ pub(super) fn leave_out(
     }
     super::window_rows::leave_out(set, &gone, asked);
     dropped
+}
+
+/// An add of a device that waits on a row it names in a role other than a
+/// head (`head`, `further_heads`, `prev`): the key record of the new key.
+fn waits_beyond_heads(s: &Stalled) -> bool {
+    fam(&s.row, super::P_OCCURRENCE)
+        && s.row.refs.iter().any(|n| {
+            s.lacks.contains(&n.row)
+                && !matches!(n.role.as_str(), "head" | "further_heads" | "prev")
+        })
 }
 
 /// A held end of a key that signed `r` has `r` in its causal past or under

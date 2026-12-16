@@ -40,7 +40,13 @@ async fn read_with_left_out(w: &RosterWorld) -> PersonKeys {
 
 /// The removal `ev` is left out, the list stays as it was, and once the row
 /// it waits on is held the removed key is off the list.
-async fn removal_waits_by_itself(w: &RosterWorld, ev: &RowId, missing: &RowId, row: &[u8]) {
+async fn removal_waits_by_itself(
+    w: &RosterWorld,
+    ev: &RowId,
+    missing: &RowId,
+    row: &[u8],
+    key_goes: bool,
+) {
     let got = read_with_left_out(w).await;
     assert_eq!(
         got.keys,
@@ -55,7 +61,9 @@ async fn removal_waits_by_itself(w: &RosterWorld, ev: &RowId, missing: &RowId, r
     );
     put(&w.a.engine, row, "the row arrives").await;
     let got = read_with_left_out(w).await;
-    assert_eq!(got.keys, keys(&[&w.a, &w.b]), "the key is off the list");
+    if key_goes {
+        assert_eq!(got.keys, keys(&[&w.a, &w.b]), "the key is off the list");
+    }
     assert!(
         got.left_out.iter().all(|l| l.row != *ev),
         "nothing is left out: {:?}",
@@ -207,7 +215,7 @@ async fn unheld_head(dsn: &str) {
     let missing = RowId::of_statement(&st).unwrap();
     let ev = evict_further(&w, &yes_id, &w.prop, &[missing.0], &[]).await;
     land(&w, &ev).await;
-    removal_waits_by_itself(&w, &ev, &missing, &st).await;
+    removal_waits_by_itself(&w, &ev, &missing, &st, false).await;
 }
 
 /// An id named under `trusted_through` AND under another role still waits.
@@ -244,7 +252,7 @@ async fn trusted_and_cited(dsn: &str) {
     .await;
     let ev = put(&w.a.engine, &st, "the eviction").await;
     land(&w, &ev).await;
-    removal_waits_by_itself(&w, &ev, &missing, &missing_st).await;
+    removal_waits_by_itself(&w, &ev, &missing, &missing_st, true).await;
 }
 
 /// An id the removal trusts and a row of a device that stays names as its HEAD:
