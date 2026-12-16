@@ -881,6 +881,72 @@ where
     Ok(true)
 }
 
+/// **The device key and the person an arriving list row names**: an
+/// `identity:occurrence` (the device it adds and the identity it adds it
+/// to), or a `key:record` of a device key another key issued (the key and its
+/// issuer). `None` for any other row. A hint for which rows to try again,
+/// never an answer.
+#[must_use]
+pub fn late_list_of(row: &PRow) -> Option<(Key, Key)> {
+    let payload = row.payload.as_ref()?;
+    if row.family == crate::federation::edition2::occurrence::OCCURRENCE_FAMILY
+        || text_of(payload, "occurrence_key_id").is_some()
+    {
+        return Some((
+            text_of(payload, "occurrence_key_id")?.to_owned(),
+            text_of(payload, "identity_key_id")?.to_owned(),
+        ));
+    }
+    if row.family == crate::federation::edition2::emit::KEY_RECORD_FAMILY {
+        let issuer = row.author.clone()?;
+        return (issuer != row.sub).then(|| (row.sub.clone(), issuer));
+    }
+    None
+}
+
+/// The held rows a late list row may now let conclude.
+#[derive(Clone, Debug, Default)]
+pub struct LateRows {
+    /// Content grants signed by the device, or about the person (a grant's
+    /// `sub` is its recipient's voice).
+    pub grants: Vec<RowId>,
+    /// Other rows the device signed that name a target: withdrawal
+    /// candidates.
+    pub withdrawals: Vec<RowId>,
+}
+
+/// The rows of ONE device key (and its person) a late list row may change:
+/// three reads, whatever the store holds: the rows signed by `device`, the
+/// content grants about `person`, and the heads of both sets.
+///
+/// # Errors
+/// [`GrantError`].
+pub async fn late_rows_of<D>(dir: &D, device: &Key, person: &Key) -> Result<LateRows, GrantError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let grant_family =
+        crate::federation::edition2::emit::family_of_dimension(CONTENT_GRANT_DIMENSION)
+            .unwrap_or_default();
+    let mut ids: BTreeSet<RowId> = rows::rows_by_signer(dir, device)
+        .await?
+        .into_iter()
+        .collect();
+    ids.extend(rows::rows_about_in_family(dir, &grant_family, person).await?);
+    let ids: Vec<RowId> = ids.into_iter().collect();
+    let heads = rows::heads(dir, &ids).await?;
+    let mut out = LateRows::default();
+    for id in ids {
+        let Some(h) = heads.get(&id) else { continue };
+        if h.family == grant_family {
+            out.grants.push(id);
+        } else if !h.targets.is_empty() {
+            out.withdrawals.push(id);
+        }
+    }
+    Ok(out)
+}
+
 /// **The cohort whose recipients an admitted row may have changed**, by its
 /// family: an `identity:occurrence` (a device added) or
 /// `identity:occurrence_revocation` names its `identity_key_id`; a

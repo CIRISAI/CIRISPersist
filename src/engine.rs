@@ -6155,11 +6155,92 @@ impl Engine {
                 return;
             }
         }
+        // v63.1.0 -- a list row that arrives late (a device added, a device's
+        // key record) lets the rows of that ONE key conclude: the held grants
+        // are projected again and the held withdrawals cut again.
+        if let Some((device, person)) = cg::late_list_of(&p) {
+            self.after_late_list(&device, &person).await;
+        }
         let Some(cohort) = cg::cohort_touched(&p) else {
             return;
         };
         if let Err(e) = self.regrant_content(Some(&cohort)).await {
             tracing::warn!(error = %e, ?cohort, "re-granting a cohort's content failed");
+        }
+    }
+
+    /// v63.1.0 -- the rows of ONE device key that a late list row may let
+    /// conclude, tried again once per arriving row: the held content grants
+    /// signed by `device` or about `person` are projected
+    /// ([`crate::ask::content_grants::project_grant_row`], which concludes
+    /// nothing a reading refuses), and the held withdrawals signed by `device`
+    /// run the same cuts a withdrawal's admission runs. Reads: the signer
+    /// index, the grants-about index and one head read, then one row load per
+    /// candidate. Best effort, logged.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn after_late_list(&self, device: &str, person: &str) {
+        use crate::ask::content_grants as cg;
+        let directory = self.federation_directory();
+        let late = match cg::late_rows_of(
+            directory.as_ref(),
+            &device.to_owned(),
+            &person.to_owned(),
+        )
+        .await
+        {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!(error = %e, "reading a late list's rows failed");
+                return;
+            }
+        };
+        for row in &late.grants {
+            let projected = match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => cg::project_grant_row(b.as_ref(), row).await,
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => cg::project_grant_row(b.as_ref(), row).await,
+            };
+            if let Err(e) = projected {
+                tracing::warn!(error = %e, "projecting a held grant again failed");
+            }
+        }
+        let node = self.local_derived_key_id().await.unwrap_or_default();
+        let at = crate::host::clock::now();
+        for row in &late.withdrawals {
+            let Ok(crate::ask::rows::Loaded::Row(w)) =
+                crate::ask::rows::load_row(directory.as_ref(), row).await
+            else {
+                continue;
+            };
+            if !matches!(w.row_type.as_str(), "withdraws" | "recants") {
+                continue;
+            }
+            if let Some(statement) = directory
+                .edition2_voices(row)
+                .await
+                .ok()
+                .and_then(|v| v.into_iter().next())
+            {
+                self.cut_retracted_file_bytes(&statement).await;
+            }
+            let mut rows = vec![*row];
+            rows.extend(w.refs.iter().filter(|n| n.role == "target").map(|n| n.row));
+            for r in &rows {
+                let cut = match &self.backend {
+                    #[cfg(feature = "sqlite")]
+                    BackendDispatch::Sqlite(b) => {
+                        crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at).await
+                    }
+                    #[cfg(feature = "postgres")]
+                    BackendDispatch::Postgres(b) => {
+                        crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at).await
+                    }
+                };
+                if let Err(e) = cut {
+                    tracing::warn!(error = %e, "cutting a withdrawn row's disclosures again failed");
+                }
+            }
         }
     }
 
