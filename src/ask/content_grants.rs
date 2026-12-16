@@ -842,8 +842,11 @@ where
     // before the sealer's cannot be told from it; the sealer's is the one
     // served). A wait is fail-closed; the owner's own walk re-grants what is missing
     // ([`regrant`] skips a key only where the table holds its grant).
-    let key = match crate::ask::key_grants::grant_reading_of(dir, &p).await {
-        Ok(crate::ask::key_grants::GrantReading::Concludes { key, .. }) => key,
+    let (key, by_sealer) = match crate::ask::key_grants::grant_reading_of(dir, &p).await {
+        Ok(crate::ask::key_grants::GrantReading::Concludes { key, by, .. }) => (
+            key,
+            matches!(by, crate::ask::key_grants::ConcludedBy::Sealer),
+        ),
         Ok(_) | Err(AskError::Waiting { .. }) => return Ok(false),
         Err(e) => return Err(e.into()),
     };
@@ -863,13 +866,26 @@ where
                 .map(RowId)
             {
                 Some(id) => match rows::load_row(dir, &id).await? {
-                    // The same writer: a key in common, or the same proven
-                    // author, whichever of its devices signed.
+                    // The same writer: a key in common, or both rows conclude
+                    // through the sealer and name the same writer (`owner`),
+                    // whichever of the writer's devices signed either. The
+                    // row in the slot is read again, not trusted. The Kernel's
+                    // answer also knows when a device has ended; this rule does not.
                     Loaded::Row(q) => {
                         q.voices
                             .iter()
                             .any(|v| p.voices.iter().any(|w| w.key == v.key))
-                            || (q.author.is_some() && q.author == p.author)
+                            || (by_sealer
+                                && text_of(payload, "owner").is_some()
+                                && q.payload.as_ref().and_then(|x| text_of(x, "owner"))
+                                    == text_of(payload, "owner")
+                                && matches!(
+                                    crate::ask::key_grants::grant_reading_of(dir, &q).await,
+                                    Ok(crate::ask::key_grants::GrantReading::Concludes {
+                                        by: crate::ask::key_grants::ConcludedBy::Sealer,
+                                        ..
+                                    })
+                                ))
                     }
                     _ => false,
                 },
