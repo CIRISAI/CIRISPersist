@@ -17,6 +17,8 @@ mod fresh_pg;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::moderation::{roster_vote, VoteState};
 use ciris_persist::ask::party::statement_voice_at;
+use ciris_persist::ask::produce::mls::{leaf_vouch, LeafVouchFacts, VouchPlacement};
+use ciris_persist::ask::produce::RoomVoice;
 use ciris_persist::ask::produce::{
     claim_withdraw, device_grant, evict_device, further_voice, key_record, occurrence, revoke_key,
     BindingScope, DeviceGrant, Eviction, GrantPlacement, KeyRecord, KeyRevocation, Occurrence,
@@ -102,6 +104,79 @@ async fn device_record(dev: &Person, issuer: &Person) -> Vec<u8> {
 }
 
 /// `p` adds `dev` as a device (both voices stored); the person's row id.
+/// An occurrence row seating `dev`, its causal past joining the branches
+/// `heads` (the person's roster rows).
+async fn occurrence_joining(
+    store: &Engine,
+    p: &Person,
+    dev: &Person,
+    at_ms: u64,
+    heads: &[RowId],
+    cites: &[RowId],
+) -> RowId {
+    let cites: Vec<[u8; 32]> = cites.iter().map(|c| c.0).collect();
+    let further: Vec<[u8; 32]> = heads[1..].iter().map(|c| c.0).collect();
+    let occ = occurrence(
+        &p.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at_ms,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &heads[0].0,
+            further_heads: &further,
+            cites: &cites,
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft");
+    let by_p = p.engine.sign_draft(&occ).await.expect("person signs");
+    let by_d = dev
+        .engine
+        .sign_draft(&further_voice(&by_p, &dev.pen).expect("voice"))
+        .await
+        .expect("device signs");
+    let id = put(store, &by_p).await;
+    put(store, &by_d).await;
+    id
+}
+
+/// A row `dev` signs as `person`, naming the voice head `head`: a leaf vouch.
+async fn row_naming_head(store: &Engine, dev: &Person, person: &Person, head: RowId) -> RowId {
+    let leaf = [0x45u8; 32];
+    let bd = leaf_vouch(
+        &Pen {
+            kid: dev.pen.kid,
+            iss: person.pen.iss.clone(),
+        },
+        &LeafVouchFacts {
+            suite: 77,
+            rooms: &[(&leaf[..], "voice-head-room")],
+            valid_from_ms: 500,
+            valid_until_ms: 500 + 86_400_000,
+            placement: VouchPlacement::SelfCollective,
+            voice: RoomVoice::Roster(&head.0),
+            asserted_at_ms: 9_000,
+        },
+    )
+    .expect("leaf_vouch draft");
+    let signed = dev.engine.sign_draft(&bd.draft).await.expect("sign vouch");
+    let st =
+        ciris_persist::federation::erasable::with_disclosures(&signed, &bd.disclosures.disclosures)
+            .expect("present");
+    put(store, &st).await
+}
+
 async fn occurrence_of(
     store: &Engine,
     p: &Person,
@@ -1252,7 +1327,59 @@ async fn voice_head_shows_the_signers_seating(dsn: &str) {
             Some(occ_c),
             "the first key names the newest tip (B first: {b_first})"
         );
+        // The Kernel reads the row B signs with the chosen head as the
+        // person's; the newest tip alone does not show B's seating.
+        let own_head = voice_of(&b).await.expect("b has a voice head");
+        let good = row_naming_head(&store, &b, &a, own_head).await;
+        let kid_b = dref(&b);
+        assert_eq!(
+            statement_voice_at(dir.as_ref(), &good, &kid_b, &a.pen.iss, false)
+                .await
+                .expect("answer"),
+            Voice::SpeaksFor(a.pen.iss.clone()),
+            "B's row naming its own seating speaks for the person (B first: {b_first})"
+        );
+        let tip = row_naming_head(&store, &b, &a, occ_c).await;
+        assert_ne!(
+            statement_voice_at(dir.as_ref(), &tip, &kid_b, &a.pen.iss, false)
+                .await
+                .ok(),
+            Some(Voice::SpeaksFor(a.pen.iss.clone())),
+            "B's row naming only C's seating names B alone (B first: {b_first})"
+        );
+        // A third device seated by a row that joins both branches: everyone
+        // names the joining row.
+        let d = person(dsn, "user").await;
+        let rd = put(&store, &device_record(&d, &a).await).await;
+        let occ_d = occurrence_joining(&store, &a, &d, 4_000, &[occ_b, occ_c], &[rd]).await;
+        for (who, name) in [(&a, "the first key"), (&b, "B"), (&c, "C"), (&d, "D")] {
+            assert_eq!(
+                voice_of(who).await,
+                Some(occ_d),
+                "{name} names the row that joins both branches (B first: {b_first})"
+            );
+        }
     }
 }
+
+/// A lone device names its own seating row.
+async fn lone_device_voice_head(dsn: &str) {
+    use ciris_persist::ask::consent::consent_refs;
+    let a = person(dsn, "user").await;
+    let store = a.engine.clone();
+    put(&store, &a.record).await;
+    let a_head = RowId::of_statement(&a.record).unwrap();
+    let dir = store.federation_directory();
+    assert_eq!(
+        consent_refs(dir.as_ref(), &a.pen.iss, &a.pen.iss)
+            .await
+            .expect("refs")
+            .voice,
+        Some(a_head),
+        "a lone device names its own seating row"
+    );
+}
+
+both!(lone_voice_head, lone_device_voice_head);
 
 both!(voice_head_seating, voice_head_shows_the_signers_seating);

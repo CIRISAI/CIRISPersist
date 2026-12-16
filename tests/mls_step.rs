@@ -1443,7 +1443,9 @@ async fn a_second_device_withdraws_its_leaf_vouch(dsn: &str) {
     })
     .expect("device record draft");
     let rec = a2.engine.sign_draft(&rec).await.expect("device signs");
-    let rec_row = admitted(&e.put_edition2_statement(&rec, None).await.expect("record"));
+    // The record is issued by `a`: the door holds it until the seat arrives.
+    let rec_row = RowId::of_statement(&rec).expect("row id");
+    e.put_edition2_statement(&rec, None).await.expect("record");
     let a_head = RowId::of_statement(&w.a.record).unwrap();
     let occ = occurrence(
         &w.a.pen,
@@ -1479,6 +1481,15 @@ async fn a_second_device_withdraws_its_leaf_vouch(dsn: &str) {
     e.put_edition2_statement(&by_a2, None)
         .await
         .expect("seat voice");
+    // The seat holds: a2 is a device of a.
+    let dir = e.federation_directory();
+    assert_eq!(
+        ciris_persist::ask::seats::person_of_key(dir.as_ref(), &a2.pen.iss)
+            .await
+            .expect("person of key"),
+        Some(w.a.pen.iss.clone()),
+        "a2 is seated under a"
+    );
     // a2's leaf vouch, signed as a.
     let leaf = [0x44u8; 32];
     let bd = leaf_vouch(

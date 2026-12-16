@@ -315,12 +315,22 @@ where
         let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
             continue;
         };
-        let past = rows::past_of(dir, &id, VOICE_PAST_LIMIT).await?;
+        // The signer's own seating row is always a correct answer: another
+        // device's row whose past is not fully held, or too long to read, is
+        // not a candidate; only the signer's own row must be readable.
+        let past = match rows::past_of(dir, &id, VOICE_PAST_LIMIT).await {
+            Ok(p) => p,
+            Err(e) if id == own => return Err(e.into()),
+            Err(_) => continue,
+        };
         if !past.lacks.is_empty() {
-            return Err(AskError::Waiting {
-                lacks: past.lacks.iter().copied().collect(),
-                not_presentable: Vec::new(),
-            });
+            if id == own {
+                return Err(AskError::Waiting {
+                    lacks: past.lacks.iter().copied().collect(),
+                    not_presentable: Vec::new(),
+                });
+            }
+            continue;
         }
         if id == own || past.rows.contains_key(&own) || past.objects.contains(&own) {
             qualifying.push((r.asserted_at_ms, id, past));
