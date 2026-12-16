@@ -171,8 +171,14 @@ fn named(r: &Result<StatementOutcome, ciris_persist::federation::Error>) -> Stri
     }
 }
 
-fn kept(r: &Result<StatementOutcome, ciris_persist::federation::Error>) -> bool {
-    named(r).starts_with("kept")
+/// The class of an answer: kept, pending, dropped or refused.
+fn class(r: &Result<StatementOutcome, ciris_persist::federation::Error>) -> &'static str {
+    match r {
+        Ok(StatementOutcome::Pending { .. }) => "pending",
+        Ok(StatementOutcome::Dropped { .. }) => "dropped",
+        Ok(_) => "kept",
+        Err(_) => "refused",
+    }
 }
 
 /// Put `rows` into `store` in the given order, printing each outcome.
@@ -180,12 +186,12 @@ async fn hand_over(
     store: &Engine,
     label: &str,
     rows: &[&(&'static str, Vec<u8>)],
-) -> Vec<(&'static str, bool)> {
+) -> Vec<(&'static str, &'static str)> {
     let mut out = Vec::new();
     for (step, st) in rows {
         let r = store.put_edition2_statement(st, None).await;
         println!("{label}: {step}: {}", named(&r));
-        out.push((*step, kept(&r)));
+        out.push((*step, class(&r)));
     }
     out
 }
@@ -203,9 +209,25 @@ async fn a_self_row_of_another_person_handed_over(dsns: [String; 3]) {
     // refuses a `self` row of another person.)
     let in_order: Vec<_> = c.rows.iter().collect();
     let got = hand_over(&c1.engine, "in order", &in_order).await;
-    for (step, was_kept) in &got {
-        assert!(*was_kept, "in order: {step} is kept (GUESS)");
+    // A device's key record issued by its person waits until the device has
+    // its place: pending at that step, every other step kept.
+    for (step, answer) in &got {
+        let expected = if *step == "D2's key record" {
+            "pending"
+        } else {
+            "kept"
+        };
+        assert_eq!(*answer, expected, "in order: {step}");
     }
+    // After the last row D2's key record is no longer pending: put again, it
+    // is kept as a key-plane row.
+    let again = c1.engine.put_edition2_statement(&c.rows[1].1, None).await;
+    println!("in order: D2's key record, put again: {}", named(&again));
+    assert_eq!(
+        class(&again),
+        "kept",
+        "in order: D2's key record, once D2 has its place, is no longer pending"
+    );
     // In reverse, on a store of its own: the outcomes are printed; the state
     // after is asserted to be the one in order (GUESS).
     let reversed: Vec<_> = c.rows.iter().rev().collect();
@@ -275,7 +297,7 @@ async fn a_self_row_of_another_person_handed_over(dsns: [String; 3]) {
     let got = hand_over(&c3.engine, "stranger", &s_rows).await;
     println!(
         "stranger: {} of {} puts kept",
-        got.iter().filter(|(_, k)| *k).count(),
+        got.iter().filter(|(_, k)| *k == "kept").count(),
         got.len()
     );
 }
