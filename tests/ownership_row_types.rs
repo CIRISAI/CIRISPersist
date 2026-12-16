@@ -76,14 +76,33 @@ async fn other_row_types_are_refused(dsn: &str) {
         ciris_persist::federation::edition2::emit::refs_target(&id.0),
     )
     .expect("payload with refs.target");
-    for row_type in ["supersedes", "scores"] {
+    // Controls, printed: the binding's own type with and without the target.
+    let plain = ciris_verify_core::cde::decode(&d.payload).expect("payload");
+    for (label, pl) in [("with target", &payload), ("as drafted", &plain)] {
+        let d = draft_row(
+            &owner.pen.kid,
+            &owner.pen.iss,
+            &node.pen.iss,
+            "delegates_to",
+            &family,
+            pl,
+        )
+        .expect("draft");
+        let st = owner.engine.sign_draft(&d).await.expect("sign");
+        let out = store.put_edition2_statement(&st, None).await;
+        println!("delegates_to {label}: {:?}", out.as_ref().map(|_| ()));
+    }
+    // `scores` as drafted for the binding (no `refs.target`, which the family
+    // refuses for any row type): the row type alone is what differs. A
+    // `supersedes` states `refs.target` and so is refused there.
+    for (row_type, pl) in [("supersedes", &payload), ("scores", &plain)] {
         let d = draft_row(
             &owner.pen.kid,
             &owner.pen.iss,
             &node.pen.iss,
             row_type,
             &family,
-            &payload,
+            pl,
         )
         .expect("draft");
         let st = owner.engine.sign_draft(&d).await.expect("sign");
