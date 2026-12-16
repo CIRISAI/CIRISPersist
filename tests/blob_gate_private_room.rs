@@ -132,6 +132,8 @@ struct Pair {
     store_b: Engine,
     group: String,
     founding: RowId,
+    /// The roster version after the invitee joined.
+    widening: RowId,
     head_a: RowId,
     head_b: RowId,
     /// The person behind the invitee's room key (a seat commitment's input).
@@ -266,6 +268,7 @@ async fn pair_with(dsn: &str, dsn_b: &str, general: BindingScope<'_>) -> Pair {
     )
     .expect("widening");
     let wid_st = ra.engine.sign_draft(&wid).await.expect("sign");
+    let widening = RowId::of_statement(&wid_st).unwrap();
     let mut background: Vec<Vec<u8>> = [&na, &nb, &nx, &pa, &pb]
         .iter()
         .map(|p| p.record.clone())
@@ -282,6 +285,7 @@ async fn pair_with(dsn: &str, dsn_b: &str, general: BindingScope<'_>) -> Pair {
         store_b,
         group,
         founding,
+        widening,
         head_a,
         head_b,
         pb_iss,
@@ -1605,11 +1609,13 @@ async fn voice_keys(w: &Pair, what: &str, ev: &[Vec<u8>], signers: &[&Person]) -
 /// A voice of three room keys (F the first, A, B), a node for each, and a
 /// file in the room. Cases:
 /// 1. A signed N's binding; A is removed by F and B, the removal naming
-///    that binding as trusted; N still receives (11: not named, printed).
+///    that binding as trusted; N still receives (11: not named: N receives
+///    nothing).
 /// 2. B (a lost phone) has its node M; B is removed by F and A, the removal
-///    leaving M's binding out: printed.
+///    leaving M's binding out: M receives nothing.
 /// 3. B is removed naming M's binding: M still receives; then A ends M's
 ///    owner binding: M receives nothing, N still does.
+/// 4. As 1, then the voice leaves the room: neither node receives.
 async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool) {
     use ciris_persist::ask::produce::{revoke_owner_binding, GrantPlacement, KeyRevocation};
     let w = pair(dsn, dsn_b).await;
@@ -1669,10 +1675,11 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
 
     let at = 5_000;
     match case {
-        1 | 11 => {
-            // A's removal names N's binding as trusted (case 1): that is
-            // what N's receiving rests on. Case 11 leaves it out: printed,
-            // and "N no longer receives" with the Kernel's 63.1.0 release.
+        1 | 11 | 4 => {
+            // A's removal names N's binding as trusted (cases 1 and 4): that
+            // is what N's receiving rests on. Case 11 leaves it out: N does
+            // not receive. Case 4: then the voice itself leaves the room, and
+            // neither node receives.
             let all: Vec<[u8; 32]> = w
                 .store_a
                 .trusted_through_of(&a.pen.iss)
@@ -1683,7 +1690,7 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
                 .collect();
             let (without, had) = tips_of(&w, &a, &bind_a_row).await;
             println!("trusted_through_of(A) holds N's binding: {had}");
-            let tt = if case == 1 {
+            let tt = if case != 11 {
                 assert!(had, "the tips of A's rows name the binding A signed");
                 all
             } else {
@@ -1703,9 +1710,35 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
                     .map(|r| (r.owner, r.live));
             println!("owner_reading(N, [its binding]) after A's removal: {reading:?}");
             let (n, go) = look(&w, &p, &n_a, "N after A is removed").await;
-            if case == 1 {
+            if case == 1 || case == 4 {
                 assert!(n, "N still receives: the removal names its binding");
                 assert_eq!(go, "go", "and is offered the file");
+            } else {
+                assert!(
+                    !n && go != "go",
+                    "N receives nothing: the removal does not name its binding"
+                );
+            }
+            if case == 4 {
+                let leave = ciris_persist::ask::produce::resign(
+                    &w.rb.pen,
+                    GroupKind::Community,
+                    &w.group,
+                    &ciris_persist::ask::produce::ResignRefs::PrivateRoom {
+                        head: &w.widening.0,
+                        voice: &occ_b.0,
+                        trusted_through: &[],
+                    },
+                    None,
+                    at + 500,
+                )
+                .expect("resignation");
+                let st = w.rb.engine.sign_draft(&leave).await.expect("voice signs");
+                keep_everywhere(&w, "the voice's resignation", &[st]).await;
+                let (n, go) = look(&w, &p, &n_a, "N after the voice left").await;
+                assert!(!n && go != "go", "N receives nothing: its voice left");
+                let (m, go) = look(&w, &p, &n_b, "M after the voice left").await;
+                assert!(!m && go != "go", "M receives nothing: its voice left");
             }
         }
         2 | 3 => {
@@ -1737,7 +1770,13 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
                     .await
                     .map(|r| (r.owner, r.live));
             println!("owner_reading(M, [its binding]) after B's removal: {reading:?}");
-            let (m, _) = look(&w, &p, &n_b, "M after B is removed, binding standing").await;
+            let (m, go) = look(&w, &p, &n_b, "M after B is removed, binding standing").await;
+            if case == 2 {
+                assert!(
+                    !m && go != "go",
+                    "M receives nothing: the removal does not name its binding"
+                );
+            }
             if case == 3 {
                 assert!(m, "M receives: the removal names its binding");
                 let pen_a = Pen {
@@ -1767,7 +1806,7 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
                 assert!(n && go == "go", "N still receives");
             }
         }
-        _ => unreachable!("the cases are 1, 11, 2 and 3"),
+        _ => unreachable!("the cases are 1, 11, 4, 2 and 3"),
     }
 }
 
@@ -1785,6 +1824,10 @@ async fn a_removed_phones_node_receives_until_its_binding_ends(dsn: &str, dsn_b:
 
 async fn a_removed_phones_node_stops_when_its_binding_ends(dsn: &str, dsn_b: &str) {
     a_removed_room_keys_node(dsn, dsn_b, 3, false).await;
+}
+
+async fn a_voice_that_left_the_room_leaves_its_nodes_unserved(dsn: &str, dsn_b: &str) {
+    a_removed_room_keys_node(dsn, dsn_b, 4, false).await;
 }
 
 async fn removal_1_as_the_voice(dsn: &str, dsn_b: &str) {
@@ -1961,6 +2004,10 @@ both!(
 );
 both!(removal_3, a_removed_phones_node_stops_when_its_binding_ends);
 both!(removal_1b, a_removal_that_does_not_name_the_binding);
+both!(
+    removal_4,
+    a_voice_that_left_the_room_leaves_its_nodes_unserved
+);
 both!(general_for_everyone, a_general_binding_for_everyone);
 both!(general_ended, the_general_binding_ends);
 both!(ended_in_room, an_ended_in_room_binding_receives_nothing);
