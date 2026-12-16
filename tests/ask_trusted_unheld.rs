@@ -108,7 +108,8 @@ async fn land(w: &RosterWorld, ev: &RowId) {
 async fn unheld_trusted_row(dsn: &str) {
     let (w, yes_id) = three_devices(dsn).await;
     let held = RowId::of_statement(&w.d2_record).unwrap();
-    let (missing_st, missing) = grant_of_d2(&w, None, 3_100).await;
+    let missing_st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
+    let missing = RowId::of_statement(&missing_st).unwrap();
     let ev = evict(&w, &yes_id, &w.prop, &[held.0, missing.0]).await;
     land(&w, &ev).await;
     let got = read(&w).await;
@@ -225,7 +226,8 @@ fn zz_today() {
                     {
                         let (w, yes_id) = three_devices("sqlite::memory:").await;
                         let held = RowId::of_statement(&w.d2_record).unwrap();
-                        let (missing_st, missing) = grant_of_d2(&w, None, 3_100).await;
+                        let missing_st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
+                        let missing = RowId::of_statement(&missing_st).unwrap();
                         let ev = evict(&w, &yes_id, &w.prop, &[held.0, missing.0]).await;
                         land(&w, &ev).await;
                         out.push_str(&format!(
