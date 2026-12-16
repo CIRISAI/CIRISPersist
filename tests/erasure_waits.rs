@@ -1,6 +1,8 @@
-//! A withdrawal cuts nothing while the identity record of the key that
-//! signed the row is not held; once the record arrives, the sweep cuts.
-//! SQLite and PostgreSQL.
+//! A withdrawal signed by an author's second device cuts nothing while that
+//! device is not on the author's list; once the add arrives, the next sweep
+//! cuts, without the withdrawal being delivered again. The same when the
+//! words arrive only after the withdrawal and the add. A sweep goes on past a
+//! withdrawal it cannot carry out. SQLite and PostgreSQL.
 
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
 
@@ -9,170 +11,118 @@ mod erase_scene;
 
 use erase_scene::*;
 
-/// `d` writes a row in a room and withdraws it; `x` is a stranger's node
-/// that holds the room, the row and the withdrawal, and not `d`'s record yet.
-async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
-    let a = person(0xE1, dsn_a).await;
-    let d = person(0xE2, dsn_d).await; // a device of `a`
-    let x = person(0xE3, dsn_x).await;
+/// `x` is a stranger's node. `a1` writes a row and its second device `d1`
+/// withdraws it; `a2` writes a row and withdraws it itself.
+async fn body(dsn_x: &str, scan: Scan) {
+    let m = "sqlite::memory:";
+    let a1 = person(0xE1, m).await;
+    let d1 = person(0xE2, m).await; // a second device of `a1`
+    let a2 = person(0xE3, m).await;
+    let x = person(0xE4, dsn_x).await;
     x.engine
         .set_local_device_keys(Default::default())
         .await
         .expect("the sweep the keys start");
-    // The node holds the device's record as the person issued it, and not
-    // the device's own record: it cannot yet say what kind of key signed.
-    add_device_at(&x.engine, &a, &d, 600, true, None).await;
-    let mark = "WAITING-WITHDRAWAL-MARK";
-    let (fa, chat, head, _) = chat_in_room(&d, &d, mark, 7).await;
-    let w = withdraw_chat(&d, &chat, &head).await;
-    x.engine
-        .put_edition2_statement(&fa, None)
-        .await
-        .expect("step 1: the founding is held");
-    x.engine
-        .put_edition2_statement(&chat, None)
-        .await
-        .expect("step 2: the row is held");
-    let (_, before) = scan.count(mark.as_bytes()).await;
-    assert!(
-        before > 0,
-        "step 4: the stranger's node holds the text: {before}"
-    );
-    x.engine
-        .put_edition2_statement(&w, None)
-        .await
-        .expect("step 5: the withdrawal is held");
-    x.engine
-        .withdrawal_sweep()
-        .await
-        .expect("step 6: the sweep runs");
-    let (_, waiting) = scan.count(mark.as_bytes()).await;
-    assert!(
-        waiting > 0,
-        "step 6b: the signing key's own record is not held, so nothing is cut: {waiting}"
-    );
-    x.engine
-        .put_edition2_statement(&d.record, None)
-        .await
-        .expect("step 6c: the signing key's own record is held");
-    x.engine
-        .withdrawal_sweep()
-        .await
-        .expect("step 6d: the sweep runs again");
-    let (_, after) = scan.count(mark.as_bytes()).await;
-    assert_eq!(
-        after, 0,
-        "step 7: the author's record is read, the stranger's node cuts its copy"
-    );
-}
-
-#[cfg(feature = "sqlite")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_withdrawal_waits_for_the_person_then_cuts() {
-    let home = tempfile::tempdir().expect("home");
-    let f = |n: &str| format!("sqlite:///{}", home.path().join(n).display());
-    body(
-        &f("a.db"),
-        &f("device.db"),
-        &f("other.db"),
-        Scan::Disk(home.path().to_path_buf()),
-    )
-    .await;
-}
-
-#[cfg(feature = "postgres")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_withdrawal_waits_for_the_person_then_cuts_on_postgres() {
-    let Some((admin, names, d)) = pg_dbs(3).await else {
-        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-        return;
+    let held = |mark: &'static str| {
+        let scan = &scan;
+        async move { scan.count(mark.as_bytes()).await.1 }
     };
-    let out = tokio::task::LocalSet::new()
-        .run_until({
-            let d = d.clone();
-            async move {
-                tokio::task::spawn_local(async move {
-                    body(
-                        &d[0],
-                        &d[1],
-                        &d[2],
-                        Scan::Tables(d[1].clone(), d[2].clone()),
-                    )
-                    .await
-                })
-                .await
-            }
-        })
-        .await;
-    drop_dbs(&admin, names).await;
-    out.expect("the postgres leg ran");
-}
-
-/// Two withdrawals, the first stuck on a record that is not held, the
-/// second complete: the sweep carries out the second and says what it left.
-async fn two_body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
-    let a = person(0xE4, dsn_a).await;
-    let d = person(0xE5, dsn_d).await; // a device of `a`; its own record never arrives here
-    let x = person(0xE6, dsn_x).await;
-    x.engine
-        .set_local_device_keys(Default::default())
-        .await
-        .expect("the sweep the keys start");
-    add_device_at(&x.engine, &a, &d, 600, true, None).await;
-    let e = person(0xE7, "sqlite::memory:").await; // a second author, complete
-    let (fa, chat_d, head_d, _) = chat_in_room(&d, &d, "STUCK-ONE-MARK", 31).await;
-    let (fe, chat_e, head_e, _) = chat_in_room(&e, &e, "GOES-THROUGH-MARK", 32).await;
-    let (w_d, w_e) = (
-        withdraw_chat(&d, &chat_d, &head_d).await,
-        withdraw_chat(&e, &chat_e, &head_e).await,
-    );
-    x.engine
-        .put_edition2_statement(&e.record, None)
-        .await
-        .expect("step 1: the second author's record is held");
-    for (st, step) in [
-        (&fa, "step 2: the first room"),
-        (&chat_d, "step 3: the first row"),
-        (&w_d, "step 4: the first withdrawal"),
-        (&fe, "step 5: the second room"),
-        (&chat_e, "step 6: the second row"),
-        (&w_e, "step 7: the second withdrawal"),
+    // 1. The authors' records, their rooms and their rows are held.
+    for r in [&a1.record, &a2.record] {
+        x.engine
+            .put_edition2_statement(r, None)
+            .await
+            .expect("step 1: an author's record is held");
+    }
+    let (fa1, chat1, head1, _) = chat_in_room(&a1, &a1, "WAIT-MARK-FIRST", 7).await;
+    let (fa2, chat2, head2, _) = chat_in_room(&a2, &a2, "WAIT-MARK-SECOND", 8).await;
+    let w1 = withdraw_chat(&d1, &chat1, &head1).await;
+    let w2 = withdraw_chat(&a2, &chat2, &head2).await;
+    for (st, what) in [
+        (&fa1, "the first room"),
+        (&chat1, "the first row"),
+        (&fa2, "the second room"),
+        (&chat2, "the second row"),
     ] {
         x.engine
             .put_edition2_statement(st, None)
             .await
-            .unwrap_or_else(|er| panic!("{step} is held: {er:?}"));
+            .unwrap_or_else(|e| panic!("step 2: {what} is held: {e:?}"));
+    }
+    assert!(
+        held("WAIT-MARK-FIRST").await > 0,
+        "step 3: the first words are here"
+    );
+    assert!(
+        held("WAIT-MARK-SECOND").await > 0,
+        "step 3: the second words are here"
+    );
+    // 2. The second device's withdrawal arrives before its add: nothing of
+    // the first is cut, not even after a sweep; the second author's own
+    // withdrawal is carried out, and the sweep goes on past the first.
+    for w in [&w1, &w2] {
+        x.engine
+            .put_edition2_statement(w, None)
+            .await
+            .expect("step 4: a withdrawal is held");
     }
     let swept = x
         .engine
         .withdrawal_sweep()
         .await
-        .expect("step 8: the sweep runs");
-    let (_, stuck) = scan.count(b"STUCK-ONE-MARK").await;
-    let (_, through) = scan.count(b"GOES-THROUGH-MARK").await;
+        .expect("step 5: the sweep runs");
+    assert_eq!(swept.failed, 0, "step 5: nothing failed: {swept:?}");
     assert!(
-        stuck > 0,
-        "step 9: the withdrawal that waits cuts nothing: {stuck} ({swept:?})"
+        swept.settled >= 1,
+        "step 5: the second withdrawal is carried out: {swept:?}"
+    );
+    assert!(
+        held("WAIT-MARK-FIRST").await > 0,
+        "step 6: the device is not on the list yet, so the first words stay"
     );
     assert_eq!(
-        through, 0,
-        "step 10: one stuck withdrawal does not stop the next ({swept:?})"
+        held("WAIT-MARK-SECOND").await,
+        0,
+        "step 6: the second author's own withdrawal cut its words"
     );
-    assert!(
-        swept.read >= 2 && swept.settled >= 1 && swept.waiting >= 1,
-        "step 11: the sweep says what it carried out and what waits: {swept:?}"
+    // 3. The add arrives; the next sweep cuts, with no second delivery.
+    add_device_at(&x.engine, &a1, &d1, 600, true, None).await;
+    x.engine
+        .withdrawal_sweep()
+        .await
+        .expect("step 7: the sweep runs");
+    assert_eq!(
+        held("WAIT-MARK-FIRST").await,
+        0,
+        "step 8: the device is on the list now, the sweep cuts the first words"
+    );
+    // 4. Words that arrive only after the withdrawal and the add are never kept.
+    let (fa3, chat3, head3, _) = chat_in_room(&a1, &a1, "WAIT-MARK-LATE", 9).await;
+    let w3 = withdraw_chat(&d1, &chat3, &head3).await;
+    for (st, what) in [(&fa3, "the late room"), (&w3, "the late withdrawal")] {
+        x.engine
+            .put_edition2_statement(st, None)
+            .await
+            .unwrap_or_else(|e| panic!("step 9: {what} is held: {e:?}"));
+    }
+    let _ = x.engine.put_edition2_statement(&chat3, None).await;
+    x.engine
+        .withdrawal_sweep()
+        .await
+        .expect("step 10: the sweep runs");
+    assert_eq!(
+        held("WAIT-MARK-LATE").await,
+        0,
+        "step 11: words that arrive after their withdrawal are not kept"
     );
 }
 
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn one_stuck_withdrawal_does_not_stop_the_next() {
+async fn a_second_devices_withdrawal_cuts_once_its_add_arrives() {
     let home = tempfile::tempdir().expect("home");
-    let f = |n: &str| format!("sqlite:///{}", home.path().join(n).display());
-    two_body(
-        &f("a.db"),
-        &f("device.db"),
-        &f("other.db"),
+    body(
+        &format!("sqlite:///{}", home.path().join("other.db").display()),
         Scan::Disk(home.path().to_path_buf()),
     )
     .await;
@@ -180,8 +130,8 @@ async fn one_stuck_withdrawal_does_not_stop_the_next() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn one_stuck_withdrawal_does_not_stop_the_next_on_postgres() {
-    let Some((admin, names, d)) = pg_dbs(3).await else {
+async fn a_second_devices_withdrawal_cuts_once_its_add_arrives_on_postgres() {
+    let Some((admin, names, d)) = pg_dbs(1).await else {
         eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
@@ -190,13 +140,7 @@ async fn one_stuck_withdrawal_does_not_stop_the_next_on_postgres() {
             let d = d.clone();
             async move {
                 tokio::task::spawn_local(async move {
-                    two_body(
-                        &d[0],
-                        &d[1],
-                        &d[2],
-                        Scan::Tables(d[1].clone(), d[2].clone()),
-                    )
-                    .await
+                    body(&d[0], Scan::Tables(d[0].clone(), d[0].clone())).await
                 })
                 .await
             }

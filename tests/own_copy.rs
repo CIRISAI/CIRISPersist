@@ -10,7 +10,11 @@
 #[path = "common/erase_scene.rs"]
 mod erase_scene;
 
+use ciris_persist::ask::chunks::plan_file;
 use ciris_persist::ask::own_copy::Answer;
+use ciris_persist::ask::produce::{
+    file_row, ContentFacts, FileAddress, FileBody, GroupKind, RoomVoice,
+};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::{GoneBecause, OwnCopyReading};
 use erase_scene::*;
@@ -263,6 +267,183 @@ async fn decided_once(s: u8, dsn_n: &str, scan: Scan) {
     assert_eq!(after, 0, "withdrawn after the removal: cut at once");
 }
 
+/// How big the file is, and so where its bytes live.
+#[derive(Clone, Copy, Debug)]
+enum Size {
+    /// 8 KB: in the row.
+    InRow,
+    /// 200 KB: one blob.
+    OneBlob,
+    /// 3 MB: six chunks.
+    Chunks,
+}
+
+fn stream_id(producer: &str, nonce: &[u8; 32]) -> String {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(b"ciris:file-stream:v1");
+    h.update((producer.len() as u16).to_be_bytes());
+    h.update(producer.as_bytes());
+    h.update(nonce);
+    format!("file-{}", hex::encode(h.finalize()))
+}
+
+/// The author's file of `size`, whose bytes carry `mark`, held on the node
+/// with its bytes; returns (the file row, the author's withdrawal of it).
+async fn put_file(sc: &Scene, size: Size, mark: &str, nonce: u8) -> (RowId, Vec<u8>) {
+    use sha2::Digest as _;
+    let (fa, _chat, head, founded) = chat_in_room(&sc.a, &sc.a, "the room", nonce).await;
+    let len = match size {
+        Size::InRow => 8 * 1024,
+        Size::OneBlob => 200 * 1024,
+        Size::Chunks => 3 * 1024 * 1024,
+    };
+    let bytes: Vec<u8> = format!("{mark} ")
+        .into_bytes()
+        .into_iter()
+        .cycle()
+        .take(len)
+        .collect();
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &founded.group,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2500,
+    };
+    let body = FileBody::Public {
+        format: "application/octet-stream",
+        name: "f.bin",
+        codec: None,
+    };
+    let digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(&bytes)));
+    let sid = stream_id(&sc.a.pen.iss, &[nonce; 32]);
+    let plan = matches!(size, Size::Chunks)
+        .then(|| plan_file(&sid, &bytes, 512 * 1024, None).expect("plan"));
+    let draft = match (&size, &plan) {
+        (Size::InRow, _) => file_row(
+            &sc.a.pen,
+            FileAddress::Digest(&digest),
+            len as u64,
+            Some(&bytes),
+            &body,
+            &facts,
+        ),
+        (Size::OneBlob, _) => file_row(
+            &sc.a.pen,
+            FileAddress::Digest(&digest),
+            len as u64,
+            None,
+            &body,
+            &facts,
+        ),
+        (Size::Chunks, Some(p)) => file_row(
+            &sc.a.pen,
+            FileAddress::Stream(&sid),
+            p.size,
+            None,
+            &body,
+            &facts,
+        ),
+        (Size::Chunks, None) => unreachable!("a plan is made for chunks"),
+    }
+    .expect("file row");
+    let st = sc.a.engine.sign_draft(&draft.draft).await.expect("sign");
+    let row = RowId::of_statement(&st).unwrap();
+    let w = withdraw_chat(&sc.a, &st, &head).await;
+    for (x, what) in [(&fa, "the founding"), (&st, "the file row")] {
+        sc.n.engine
+            .put_edition2_statement(x, None)
+            .await
+            .unwrap_or_else(|e| panic!("{what} is held: {e:?}"));
+    }
+    match (size, plan) {
+        (Size::InRow, _) => {}
+        (Size::OneBlob, _) => {
+            let out =
+                sc.n.engine
+                    .put_file_bytes(&row, &bytes)
+                    .await
+                    .expect("bytes");
+            assert!(
+                matches!(out, ciris_persist::ask::blobs::PutOutcome::Stored(_)),
+                "the blob is held: {out:?}"
+            );
+        }
+        (Size::Chunks, Some(p)) => {
+            let n = p.chunks.len() as u64;
+            assert_eq!(n, 6, "3 MB in six chunks");
+            let sth =
+                sc.a.engine
+                    .sign_stream_sth(&sid, &p.leaves(), n)
+                    .await
+                    .expect("the producer's head");
+            sc.n.engine
+                .put_file_manifest(&row, &p.manifest, &sth)
+                .await
+                .expect("manifest");
+            for (i, c) in p.chunks.iter().enumerate() {
+                sc.n.engine
+                    .put_file_chunk(&row, i as u64, c)
+                    .await
+                    .expect("chunk");
+            }
+        }
+        (Size::Chunks, None) => unreachable!("a plan is made for chunks"),
+    }
+    (row, w)
+}
+
+/// A file's bytes follow the one rule, whatever their size: they stay with
+/// the author's own copy and are cut everywhere else.
+async fn file_follows_the_row(size: Size, s: u8, dsn_n: &str, scan: Scan, keys: &[K], kept: bool) {
+    let sc = scene(s, dsn_n).await;
+    let mark = format!("OWN-FILE-MARK-{s}");
+    sc.n.engine
+        .set_local_device_keys(keys_of(&sc, keys))
+        .await
+        .expect("the sweep the keys start");
+    let (row, w) = put_file(&sc, size, &mark, 110 + s).await;
+    let (_, before) = scan.count(mark.as_bytes()).await;
+    assert!(before > 0, "{size:?}: the file's bytes are held");
+    let asked =
+        sc.n.engine
+            .own_copy_after_withdrawal(&row)
+            .await
+            .expect("ask");
+    sc.n.engine
+        .put_edition2_statement(&w, None)
+        .await
+        .expect("the withdrawal is held");
+    sc.n.engine.withdrawal_sweep().await.expect("sweep");
+    let (_, after) = scan.count(mark.as_bytes()).await;
+    if kept {
+        assert!(
+            after > 0,
+            "{size:?}: the author's copy of the bytes stays ({asked:?})"
+        );
+        assert!(
+            matches!(asked, OwnCopyReading::Stays { .. }),
+            "{size:?}: asked first, it would stay: {asked:?}"
+        );
+    } else {
+        assert_eq!(
+            after, 0,
+            "{size:?}: every other node cuts the bytes ({asked:?})"
+        );
+        assert_eq!(
+            asked,
+            OwnCopyReading::Gone(GoneBecause::NotADeviceOfTheAuthor),
+            "{size:?}: asked first, nothing would stay"
+        );
+    }
+}
+
+const SIZES: [Size; 3] = [Size::InRow, Size::OneBlob, Size::Chunks];
+
 #[cfg(feature = "sqlite")]
 fn disk(n: &str) -> (tempfile::TempDir, String, Scan) {
     let home = tempfile::tempdir().expect("home");
@@ -345,4 +526,32 @@ async fn a_withdrawal_waits_while_the_keys_were_never_given_on_postgres() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_kept_copy_is_decided_once_on_postgres() {
     on_pg(|dsn, scan| async move { decided_once(120, &dsn, scan).await }).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_files_bytes_follow_the_one_rule_at_every_size_on_sqlite() {
+    for (i, size) in SIZES.into_iter().enumerate() {
+        let i = u8::try_from(i).unwrap();
+        let (_h, dsn, scan) = disk("other.db");
+        file_follows_the_row(size, 140 + 4 * i, &dsn, scan, &[K::A], true).await;
+        let (_h, dsn, scan) = disk("other.db");
+        file_follows_the_row(size, 142 + 4 * i, &dsn, scan, &[K::Z], false).await;
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_files_bytes_follow_the_one_rule_at_every_size_on_postgres() {
+    for (i, size) in SIZES.into_iter().enumerate() {
+        let i = u8::try_from(i).unwrap();
+        on_pg(move |dsn, scan| async move {
+            file_follows_the_row(size, 140 + 4 * i, &dsn, scan, &[K::A], true).await;
+        })
+        .await;
+        on_pg(move |dsn, scan| async move {
+            file_follows_the_row(size, 142 + 4 * i, &dsn, scan, &[K::Z], false).await;
+        })
+        .await;
+    }
 }
