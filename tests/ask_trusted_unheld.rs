@@ -105,6 +105,16 @@ async fn three_devices(dsn: &str) -> (RosterWorld, RowId) {
 
 /// The person's eviction of D2 naming `head` and `trusted`, put (not landed).
 async fn evict(w: &RosterWorld, yes_id: &RowId, head: &RowId, trusted: &[[u8; 32]]) -> RowId {
+    evict_further(w, yes_id, head, &[], trusted).await
+}
+
+async fn evict_further(
+    w: &RosterWorld,
+    yes_id: &RowId,
+    head: &RowId,
+    further: &[[u8; 32]],
+    trusted: &[[u8; 32]],
+) -> RowId {
     let at = u64::try_from(now_ms()).unwrap() + 5_000;
     let st = sign(
         &w.a,
@@ -119,7 +129,7 @@ async fn evict(w: &RosterWorld, yes_id: &RowId, head: &RowId, trusted: &[[u8; 32
                 revoked_at_ms: at,
                 effective_at_ms: at,
                 head: &head.0,
-                further_heads: &[],
+                further_heads: further,
                 cites: &[RowId::of_statement(&w.a.record).unwrap().0, yes_id.0],
                 trusted_through: trusted,
                 asserted_at_ms: at,
@@ -193,9 +203,9 @@ async fn held_trusted_row_only(dsn: &str) {
 /// An unheld HEAD still waits.
 async fn unheld_head(dsn: &str) {
     let (w, yes_id) = three_devices(dsn).await;
-    let st = row_with_unheld_parent(&w, dsn, Names::Real).await.unwrap();
+    let st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
     let missing = RowId::of_statement(&st).unwrap();
-    let ev = evict(&w, &yes_id, &missing, &[]).await;
+    let ev = evict_further(&w, &yes_id, &w.prop, &[missing.0], &[]).await;
     land(&w, &ev).await;
     removal_waits_by_itself(&w, &ev, &missing, &st).await;
 }
@@ -380,7 +390,6 @@ async fn live_key_ends_itself(dsn: &str) {
 enum Names {
     Head,
     Prev,
-    Real,
 }
 
 /// A row of the list signed by D2: an add of a fourth key whose parent is an

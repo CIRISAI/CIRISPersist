@@ -712,8 +712,28 @@ where
         let mut probe = set.clone();
         prune_stalled(&mut probe, false)
     };
+    // An occurrence in the OWN voice of an identity this reading is about
+    // that waits on a row it names in a role other than a head (`head`,
+    // `further_heads`, `prev`: the places of the list) is that identity's own
+    // act in flight: the reading waits on it, and a reader with a waiting
+    // list (`owed_by`) names what it lacks. One that waits only on a head is
+    // left out by itself and reported, like any other row of the list.
+    let own_voiced = |s: &Stalled| {
+        s.row.author.is_some()
+            && s.row.author.as_deref()
+                == s.row
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.get_text("identity_key_id"))
+                    .and_then(Value::as_text)
+            && s.row.author.as_ref().is_some_and(|a| seed.keys.contains(a))
+            && s.row.refs.iter().any(|n| {
+                s.lacks.contains(&n.row)
+                    && !matches!(n.role.as_str(), "head" | "further_heads" | "prev")
+            })
+    };
     let may_leave_out = |s: &Stalled| {
-        (s.row.family == occurrence && !asked.contains(&s.row.id))
+        (s.row.family == occurrence && !asked.contains(&s.row.id) && !own_voiced(s))
             || (s.row.family == membership && seed.prune_stalled && !founding_stalls)
     };
     let leave_out_stalled = !stalled_rows.is_empty() && stalled_rows.iter().all(may_leave_out);
