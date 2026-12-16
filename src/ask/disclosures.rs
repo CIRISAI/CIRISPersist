@@ -924,10 +924,22 @@ where
         if let Some(n) = node {
             keys.insert(n.clone());
         }
+        // The target and the withdrawal are of the persons the reading above
+        // found, also where a key has left that person's list since.
         let mut person: BTreeMap<Key, Key> = BTreeMap::new();
+        if let Some(p) = between.by.get(&id) {
+            person.insert(w.signer.clone(), p.clone());
+        }
+        if let Some(p) = between.target.as_ref().or(t.author.as_ref()) {
+            person.insert(t.signer.clone(), p.clone());
+        }
         let mut not_aff: BTreeMap<Key, bool> = BTreeMap::new();
         for k in &keys {
-            match crate::ask::seats::person_of_key(dir, k).await {
+            let read = match person.get(k) {
+                Some(p) => Ok(Some(p.clone())),
+                None => crate::ask::seats::person_of_key(dir, k).await,
+            };
+            match read {
                 Ok(Some(p)) => {
                     person.insert(k.clone(), p);
                 }
@@ -965,16 +977,6 @@ where
                 k.clone(),
                 types.is_some_and(|ts| !ts.iter().any(|x| x == "affiliation")),
             );
-        }
-        // The target and the withdrawal are of the persons the reading above
-        // found, also where a key has left that person's list since.
-        if let Some(p) = between.target.as_ref() {
-            person.insert(t.signer.clone(), p.clone());
-        } else if let Some(a) = &t.author {
-            person.entry(t.signer.clone()).or_insert_with(|| a.clone());
-        }
-        if let Some(p) = between.by.get(&id) {
-            person.insert(w.signer.clone(), p.clone());
         }
         let same = |a: &Key, b: &Key| {
             a == b || matches!((person.get(a), person.get(b)), (Some(x), Some(y)) if x == y)
