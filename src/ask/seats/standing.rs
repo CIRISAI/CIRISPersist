@@ -26,11 +26,14 @@
 //! growing.
 
 use super::{
-    fam, member, names_of, rows, seat_families, text_member, texts, AskError, Key, PRow, RowId,
-    RowSet, P_DELEGATES, P_KEY_RECORD, P_MEMBERSHIP, P_OCCURRENCE, P_OCCURRENCE_REVOCATION,
-    P_OWNERSHIP, P_ROSTER, ROLE_TARGET,
+    fam, names_of, rows, seat_families, texts, AskError, Key, PRow, RowId, RowSet, P_DELEGATES,
+    P_KEY_RECORD, P_MEMBERSHIP, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_OWNERSHIP, P_ROSTER,
+    ROLE_TARGET,
 };
-use ciris_verify_core::edition2::identity_ref_thumbprint;
+use crate::federation::edition2::door::AdmittedRow;
+use crate::federation::FederationDirectory;
+use ciris_verify_core::cde::Value;
+use ciris_verify_core::edition2::{identity_ref, identity_ref_thumbprint};
 use ciris_verify_core::namespace_match::family_id;
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,25 +81,47 @@ fn is_key(t: &str) -> bool {
     identity_ref_thumbprint(t).is_some()
 }
 
+/// A held row as far as S reads it: from a presented row, or from the
+/// decoded proven statements of a row that cannot be presented.
+struct Parts<'a> {
+    id: RowId,
+    names: Vec<RowId>,
+    /// (key, `iss`) of each verified voice.
+    voices: Vec<(Key, Key)>,
+    family: &'a str,
+    sub: &'a str,
+    author: Option<&'a str>,
+    payload: Option<&'a Value>,
+}
+
+fn is_family(family: &str, prefix: &str) -> bool {
+    family == family_id(prefix)
+}
+
+fn ptext(p: Option<&Value>, name: &str) -> Option<Key> {
+    p?.get_text(name)?.as_text().map(str::to_owned)
+}
+
 /// The keys a row names in a seat-giving place.
-fn seats_of(r: &PRow) -> BTreeSet<Key> {
+fn seats_in(x: &Parts<'_>) -> BTreeSet<Key> {
     let mut out: BTreeSet<Key> = BTreeSet::new();
-    if let Some(p) = r.payload.as_ref() {
-        if fam(r, P_ROSTER) {
+    let p = x.payload;
+    if is_family(x.family, P_ROSTER) {
+        if let Some(p) = p {
             out.extend(crate::present::seat::roster_keys(p));
-            if let Some(m) = member(r, "duty_holders").and_then(|v| v.as_map()) {
+            if let Some(m) = p.get_text("duty_holders").and_then(|v| v.as_map()) {
                 out.extend(m.iter().flat_map(|(_, ks)| texts(ks)).map(str::to_owned));
             }
         }
     }
-    if fam(r, P_MEMBERSHIP) {
-        out.extend(text_member(r, "member"));
-        if let Some(v) = member(r, "subject_key_ids") {
+    if is_family(x.family, P_MEMBERSHIP) {
+        out.extend(ptext(p, "member"));
+        if let Some(v) = p.and_then(|p| p.get_text("subject_key_ids")) {
             out.extend(texts(v).into_iter().map(str::to_owned));
         }
     }
-    if fam(r, P_DELEGATES) || fam(r, P_OWNERSHIP) {
-        out.insert(r.sub.clone());
+    if is_family(x.family, P_DELEGATES) || is_family(x.family, P_OWNERSHIP) {
+        out.insert(x.sub.to_owned());
     }
     out.retain(|k| is_key(k));
     out
@@ -105,49 +130,93 @@ fn seats_of(r: &PRow) -> BTreeSet<Key> {
 impl Held {
     /// `target_sub`: the key of the record `refs.target` names.
     pub(super) fn of(r: &PRow, target_sub: Option<&Key>) -> Held {
-        let record = fam(r, P_KEY_RECORD);
+        Held::from_parts(
+            &Parts {
+                id: r.id,
+                names: r.names.clone(),
+                voices: r
+                    .voices
+                    .iter()
+                    .map(|v| (v.key.clone(), v.iss.clone()))
+                    .collect(),
+                family: &r.family,
+                sub: &r.sub,
+                author: r.author.as_deref(),
+                payload: r.payload.as_ref(),
+            },
+            target_sub,
+        )
+    }
+
+    /// A row that cannot be presented as one row, from its PROVEN statements
+    /// (the same payload under each): what it names and who signed it count
+    /// for S, so no row held in a voice of a key of S is invisible to it.
+    pub(super) fn of_statements(vs: &[AdmittedRow]) -> Option<Held> {
+        let f = vs.first()?;
+        Some(Held::from_parts(
+            &Parts {
+                id: f.row_id,
+                names: vs
+                    .iter()
+                    .flat_map(|v| v.names.iter().map(|n| n.row))
+                    .collect(),
+                voices: vs
+                    .iter()
+                    .map(|v| (identity_ref(&v.kid), v.iss.clone()))
+                    .collect(),
+                family: &f.family,
+                sub: &f.sub,
+                author: f.author.as_deref(),
+                payload: Some(&f.payload),
+            },
+            None,
+        ))
+    }
+
+    fn from_parts(x: &Parts<'_>, target_sub: Option<&Key>) -> Held {
+        let record = is_family(x.family, P_KEY_RECORD);
+        let occurrence = is_family(x.family, P_OCCURRENCE);
+        let own = x.sub.to_owned();
+        let author = x.author.map(str::to_owned).filter(|a| is_key(a));
         Held {
-            id: r.id,
-            names: r.names.clone(),
-            voices: r.voices.iter().map(|v| v.key.clone()).collect(),
-            signers: r
+            id: x.id,
+            names: x.names.clone(),
+            voices: x.voices.iter().map(|(k, _)| k.clone()).collect(),
+            signers: x
                 .voices
                 .iter()
-                .flat_map(|v| [v.key.clone(), v.iss.clone()])
+                .flat_map(|(k, i)| [k.clone(), i.clone()])
                 .filter(|k| is_key(k))
                 .collect(),
-            seats: seats_of(r),
-            device: if fam(r, P_OCCURRENCE) {
-                text_member(r, "occurrence_key_id")
-                    .filter(|k| is_key(k) && r.voices.iter().any(|v| v.key == *k))
+            seats: seats_in(x),
+            device: if occurrence {
+                ptext(x.payload, "occurrence_key_id")
+                    .filter(|k| is_key(k) && x.voices.iter().any(|(v, _)| v == k))
             } else {
                 None
             },
             keys_of: if record {
-                r.author
+                author
                     .clone()
-                    .filter(|a| *a != r.sub && is_key(a))
-                    .map(|a| (a, r.sub.clone()))
+                    .filter(|a| *a != own)
+                    .map(|a| (a, own.clone()))
             } else {
                 None
             },
             rotation: if record {
                 target_sub
-                    .filter(|t| **t != r.sub)
-                    .map(|t| (t.clone(), r.sub.clone()))
+                    .filter(|t| **t != own)
+                    .map(|t| (t.clone(), own.clone()))
             } else {
                 None
             },
-            binding: if fam(r, P_OWNERSHIP) {
-                r.author
-                    .clone()
-                    .filter(|a| is_key(a))
-                    .map(|a| (r.sub.clone(), a))
+            binding: if is_family(x.family, P_OWNERSHIP) {
+                author.map(|a| (own, a))
             } else {
                 None
             },
-            about: if fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION) {
-                text_member(r, "occurrence_key_id").zip(text_member(r, "identity_key_id"))
+            about: if occurrence || is_family(x.family, P_OCCURRENCE_REVOCATION) {
+                ptext(x.payload, "occurrence_key_id").zip(ptext(x.payload, "identity_key_id"))
             } else {
                 None
             },
@@ -239,6 +308,21 @@ where
         .flat_map(|r| names_of(r, &[ROLE_TARGET]))
         .collect();
     let heads = rows::heads(dir, &targets).await?;
+    let state = rows::proof_state(dir).await;
+    for (id, _) in &set.not_presentable {
+        let mut proven: Vec<AdmittedRow> = Vec::new();
+        for bytes in dir.edition2_voices(id).await? {
+            let Ok(v) = rows::decode_statement(&bytes) else {
+                continue;
+            };
+            if crate::ask::voice_gate::is_proven(dir, state.as_deref(), &v).await? {
+                proven.push(v);
+            }
+        }
+        if let Some(h) = Held::of_statements(&proven) {
+            out.insert(*id, h);
+        }
+    }
     for (id, r) in &set.rows {
         let target_sub = names_of(r, &[ROLE_TARGET])
             .first()
@@ -555,7 +639,7 @@ mod tests {
     }
 
     // Rows as the loader presents them.
-    use super::super::fixtures::{key, map, row, text, v};
+    use super::super::fixtures::{admitted, key, map, row, text, v};
     use ciris_verify_core::cde::Value;
 
     fn ks(held: &[Held], start: &Start) -> BTreeSet<Key> {
@@ -657,5 +741,23 @@ mod tests {
         let old = key(2);
         let with_old = Held::of(&rot, Some(&old));
         assert!(!ks(&[with_old], &asked(3)).contains(&old));
+    }
+
+    #[test]
+    fn a_row_held_only_in_a_cosigners_voice_still_gives_its_seats_to_that_voice() {
+        // An authored add held only in the added device's own voice cannot be
+        // presented (no statement by its author); its proven voice counts.
+        let vs = admitted(
+            1,
+            "membership:{stage}",
+            2,
+            Some(1),
+            map(vec![("member", text(&key(3)))]),
+            &[v(1, 2, 2)],
+        );
+        assert!(PRow::from_voices(&vs, &[None]).is_err());
+        let h = Held::of_statements(&vs).expect("held");
+        assert!(grow(&[h.clone()], &asked(2)).contains(&key(3)));
+        assert!(!grow(&[h], &asked(9)).contains(&key(3)));
     }
 }

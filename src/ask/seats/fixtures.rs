@@ -32,16 +32,17 @@ pub(super) fn v(stmt: u8, kid: u8, iss: u8) -> V {
     V { stmt, kid, iss }
 }
 
-/// A row of family `prefix`, about `sub`, with `author` where it has one.
-pub(super) fn row(
+/// The proven statements of a row of family `prefix`, about `sub`, with
+/// `author` where it has one.
+pub(super) fn admitted(
     id: u8,
     prefix: &str,
     sub: u8,
     author: Option<u8>,
     payload: Value,
     voices: &[V],
-) -> PRow {
-    let admitted: Vec<AdmittedRow> = voices
+) -> Vec<AdmittedRow> {
+    voices
         .iter()
         .map(|x| AdmittedRow {
             row_id: RowId([id; 32]),
@@ -58,6 +59,18 @@ pub(super) fn row(
             role: None,
             bytes: Vec::new(),
         })
-        .collect();
-    PRow::from_voices(&admitted, &vec![None; admitted.len()]).expect("a presentable row")
+        .collect()
+}
+
+/// A row, presented as the loader presents it.
+pub(super) fn row(
+    id: u8,
+    prefix: &str,
+    sub: u8,
+    author: Option<u8>,
+    payload: Value,
+    voices: &[V],
+) -> PRow {
+    let vs = admitted(id, prefix, sub, author, payload, voices);
+    PRow::from_voices(&vs, &vec![None; vs.len()]).expect("a presentable row")
 }
