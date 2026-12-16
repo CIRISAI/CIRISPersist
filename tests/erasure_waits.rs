@@ -87,14 +87,15 @@ async fn body(dsn_x: &str, scan: Scan) {
     );
     // 3. The add arrives; the next sweep cuts, with no second delivery.
     add_device_at(&x.engine, &a1, &d1, 600, true, None).await;
-    x.engine
+    let swept = x
+        .engine
         .withdrawal_sweep()
         .await
         .expect("step 7: the sweep runs");
     assert_eq!(
         held("WAIT-MARK-FIRST").await,
         0,
-        "step 8: the device is on the list now, the sweep cuts the first words"
+        "step 8: the device is on the list now, the sweep cuts the first words ({swept:?})"
     );
     // 4. Words that arrive only after the withdrawal and the add are never kept.
     let (fa3, chat3, head3, _) = chat_in_room(&a1, &a1, "WAIT-MARK-LATE", 9).await;

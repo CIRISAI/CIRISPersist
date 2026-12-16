@@ -103,6 +103,12 @@ async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
         .await
         .expect("step 11b: the sweep runs");
     let (_, after) = scan.count(mark.as_bytes()).await;
+    if after != 0 {
+        let places = scan.places(mark.as_bytes()).await;
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let (_, later) = scan.count(mark.as_bytes()).await;
+        eprintln!("step 12: still held in {places}; two seconds later: {later}");
+    }
     assert_eq!(after, 0, "step 12: the copy is cut ({swept:?})");
 }
 

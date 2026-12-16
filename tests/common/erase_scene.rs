@@ -160,6 +160,21 @@ pub enum Scan {
 }
 
 impl Scan {
+    /// Where the marker is held now, as text (files, or `table.column: rows`).
+    pub async fn places(&self, mark: &[u8]) -> String {
+        match self {
+            Scan::Disk(root) => format!("{:?}", found_on_disk(root, &[mark.to_vec()])),
+            #[cfg(feature = "postgres")]
+            Scan::Tables(d, x) => format!(
+                "device {:?}; stranger {:?}",
+                table_places(d, mark).await,
+                table_places(x, mark).await
+            ),
+            #[cfg(not(feature = "postgres"))]
+            Scan::Tables(..) => unreachable!("tables are scanned only with postgres"),
+        }
+    }
+
     /// Rows holding the marker: (on the author's other device, on the
     /// stranger's node).
     pub async fn count(&self, mark: &[u8]) -> (usize, usize) {
@@ -179,6 +194,12 @@ impl Scan {
 
 #[cfg(feature = "postgres")]
 pub async fn table_hits(dsn: &str, mark: &[u8]) -> usize {
+    table_places(dsn, mark).await.iter().map(|(_, n)| n).sum()
+}
+
+/// Where the marker is held: (`schema.table.column`, rows), non-empty ones.
+#[cfg(feature = "postgres")]
+pub async fn table_places(dsn: &str, mark: &[u8]) -> Vec<(String, usize)> {
     let (c, conn) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
         .await
         .expect("connect to the node's database");
@@ -196,7 +217,7 @@ pub async fn table_hits(dsn: &str, mark: &[u8]) -> usize {
         .await
         .expect("list the columns");
     assert!(!cols.is_empty(), "the column listing finds the tables");
-    let mut total = 0usize;
+    let mut places: Vec<(String, usize)> = Vec::new();
     for r in cols {
         let (sch, tab, col, ty): (String, String, String, String) =
             (r.get(0), r.get(1), r.get(2), r.get(3));
@@ -219,9 +240,11 @@ pub async fn table_hits(dsn: &str, mark: &[u8]) -> usize {
         }
         .unwrap_or_else(|e| panic!("search {sch}.{tab}.{col}: {e}"))
         .get(0);
-        total += n as usize;
+        if n > 0 {
+            places.push((format!("{sch}.{tab}.{col}"), n as usize));
+        }
     }
-    total
+    places
 }
 
 /// Founds a community by `by` and puts a chat row carrying `text` from
