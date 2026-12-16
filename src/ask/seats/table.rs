@@ -754,8 +754,11 @@ mod tests {
             ],
             &Ask::default(),
         );
-        assert_eq!(d.missing_behind(&[id(1)].into()), [id(200)].into());
-        assert!(d.missing_behind(&[id(2)].into()).is_empty());
+        assert_eq!(
+            d.missing_behind(&BTreeSet::from([id(1)])),
+            BTreeSet::from([id(200)])
+        );
+        assert!(d.missing_behind(&BTreeSet::from([id(2)])).is_empty());
     }
 
     #[test]
