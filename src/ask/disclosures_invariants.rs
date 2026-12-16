@@ -58,6 +58,7 @@ async fn person(seed: u8) -> Person {
     let engine = Engine::with_signer_pre_genesis(signer.clone(), "sqlite::memory:")
         .await
         .expect("engine");
+    engine.set_local_device_keys(Default::default());
     let (kid, iss) = signer_identity(&signer).await.expect("identity");
     let key = composite_public_key(&signer).await.expect("key");
     let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
@@ -386,6 +387,7 @@ async fn i2610_postgres_a_blind_note_is_held_fetched_by_audience_and_erased() {
     let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default());
     run(&node, &a, &b, &x, true).await;
     let Some(dsn) = crate::test_pg::isolated_dsn() else {
         return;
@@ -394,6 +396,7 @@ async fn i2610_postgres_a_blind_note_is_held_fetched_by_audience_and_erased() {
     let node = Engine::with_signer_pre_genesis(b.signer.clone(), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default());
     run(&node, &a, &b, &x, false).await;
 }
 
@@ -816,6 +819,7 @@ async fn i2610_postgres_a_chat_messages_words_are_minted_blind_and_travel_to_mem
     let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default());
     chat_body(&node, &a, &b, &x).await;
 }
 
@@ -1056,6 +1060,7 @@ async fn i2610_postgres_a_self_rows_disclosure_is_sealed_at_rest() {
     let node = Engine::with_signer_pre_genesis(signer_of(0x95), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default());
     sealed_body(node.postgres_backend().expect("postgres").as_ref()).await;
 }
 
@@ -1203,6 +1208,7 @@ async fn postgres_the_withdrawal_sweep_cuts_a_held_withdrawal() {
     let node = Engine::with_signer_pre_genesis(signer_of(0x97), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default());
     withdrawal_sweep_body(node.postgres_backend().expect("postgres").as_ref(), &node).await;
 }
 
@@ -1417,6 +1423,7 @@ async fn i2610_postgres_a_withdrawal_drops_what_its_familys_descent_names() {
     let node = Engine::with_signer_pre_genesis(signer_of(0x97), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default());
     Box::pin(descent_body(
         node.postgres_backend().expect("postgres").as_ref(),
     ))
@@ -1641,6 +1648,7 @@ async fn i2610_postgres_edge_asks_statements_by_id_and_a_large_set() {
     let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default());
     edge_asks_body(&node, &a.pen.iss, &a, &b, &x).await;
 }
 
@@ -1714,5 +1722,6 @@ async fn i2610_postgres_edge_asks_a_key_record_by_statement_id() {
     let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default());
     key_record_by_id_body(&node, &a, &x).await;
 }
