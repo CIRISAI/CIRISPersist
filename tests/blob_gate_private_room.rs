@@ -1538,6 +1538,15 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
     }
     let p = post(&w).await;
     let cites = [w.head_b.0, rec_a.0, occ_a.0, rec_b.0, occ_b.0];
+    voice_keys(&w, "before any removal", &st_b, &[&a, &b]).await;
+    println!(
+        "keys: A {} B {} F {} (N {}, M {})",
+        ciris_verify_core::edition2::identity_ref(&a.pen.kid),
+        ciris_verify_core::edition2::identity_ref(&b.pen.kid),
+        w.rb.pen.iss,
+        n_a.pen.iss,
+        n_b.pen.iss
+    );
     let (n_ok, n_go) = look(&w, &p, &n_a, "N before any removal").await;
     let (m_ok, m_go) = look(&w, &p, &n_b, "M before any removal").await;
     assert!(n_ok && m_ok, "both nodes receive before any removal");
