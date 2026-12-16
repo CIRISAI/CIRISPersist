@@ -1111,10 +1111,13 @@ where
         ("chat:*", WithdrawalDescent::BytesAndWords),
         ("config:{scope}", WithdrawalDescent::Row),
         ("consent:scope:{kind}", WithdrawalDescent::Nothing),
+        // the same family, its row under a purge notice and no withdrawal
+        ("consent:scope:{kind}", WithdrawalDescent::Nothing),
     ]
     .into_iter()
     .enumerate()
     {
+        let purged = i == 3;
         let family = ciris_verify_core::namespace_match::family_id(dimension);
         let at = 7_000 + 100 * i as u64;
         let payload = Value::Map(vec![
@@ -1123,7 +1126,7 @@ where
             (t("cohort_scope"), t("community")),
             (
                 t("body"),
-                Value::Map(vec![(t("note"), t(&format!("a note on {dimension}")))]),
+                Value::Map(vec![(t("note"), t(&format!("a note on {dimension} {i}")))]),
             ),
         ]);
         let (sealed, set) = erasable::seal(&payload, &["body.note"]).unwrap();
@@ -1140,6 +1143,45 @@ where
             ),
             "{dimension}"
         );
+        if purged {
+            // A notice naming the row on the attestation plane: no set is
+            // presented, kept or asked for; the row and its set stay.
+            let now = chrono::Utc::now();
+            let notice = "cd".repeat(32);
+            let exec = crate::federation::steward_purge::PurgeExecution {
+                notice_id: notice.clone(),
+                selection_digest: "ef".repeat(32),
+                claimant_key_id: me.clone(),
+                legal_basis: "community_standards".into(),
+                record_count: 1,
+                notice_jcs: "{}".into(),
+                cosignatures_json: "[]".into(),
+                executed_by: "node".into(),
+                origin: "local".into(),
+                executed_at: now,
+                admitted_at: now,
+                finalized_at: None,
+            };
+            let tomb = crate::federation::steward_purge::PurgeTombstone {
+                notice_id: notice,
+                ordinal: 0,
+                plane: crate::federation::steward_purge::PurgePlane::Attestation,
+                record_ref: row.hex(),
+                derived_from: None,
+            };
+            d.purge_put_execution(&exec, &[tomb]).await.unwrap();
+            assert_eq!(
+                keep_set(d, &row, &set, Presenter::Local).await.unwrap(),
+                KeepOutcome::Withdrawn,
+                "{dimension}: a row under a notice keeps no presented set"
+            );
+            assert_eq!(
+                held_disclosures(d, &sealed).await.unwrap(),
+                set,
+                "{dimension}: the set held before stays"
+            );
+            continue;
+        }
         let w = Value::Map(vec![
             (t("asserted_at"), Value::Uint(at + 50)),
             (t("author"), t(&me)),

@@ -776,6 +776,8 @@ async fn withdrawn_of(dsn: &str, dsn_b: &str, dimension: &str, field: &str) {
         .await
         .expect("fetch")
     {
+        // a withdrawn row is refused to a member: the fetch serves no set
+        Fetched::No => {}
         Fetched::Disclosed(s) => assert!(s.disclosures.is_empty(), "assert fetch serves no set"),
         other => panic!("assert fetch: {other:?}"),
     }

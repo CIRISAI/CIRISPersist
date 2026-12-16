@@ -987,7 +987,7 @@ where
                     &parties,
                     n,
                     false,
-                    // remove when the kernel pin carries the mls:* cells (0.7.4)
+                    // removed when the kernel's own cells for these families are pinned (kernel 0.7.3 carries them)
                     kept_elsewhere,
                 )
             });
