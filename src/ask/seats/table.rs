@@ -26,8 +26,11 @@
 //! act of a takedown, a flag or an author's deletion of content ignores a gap
 //! behind its TARGET and nothing else does.
 //!
-//! A row left out that a row read names is read as a stand-in, which keeps the
-//! names of held rows. The unheld names a stand-in cuts are `missing_links`.
+//! A row left out, or pending, that a row read names is read as a stand-in,
+//! which keeps the names of held rows. The unheld names a stand-in cuts are
+//! `missing_links` for the whole reading and `missing_behind(rows)` for the
+//! rows an answer rests on. Both lists, and `unplaced_ends`, are for
+//! information: the row's own table decision is what a reading waits on.
 
 use super::{
     fam, membership_leaf, names_of, Class, Key, PRow, RowId, P_DELEGATES, P_KEY_RECORD,
@@ -151,11 +154,29 @@ pub(super) struct Decided {
     pub rows: BTreeMap<RowId, Decision>,
     /// Ends of a key of S by a key outside S: reported, never waited on.
     pub unplaced_ends: BTreeSet<RowId>,
-    /// The unheld names that stand-ins in the past of a row read cut.
+    /// The unheld names that stand-ins in the past of a row read cut. For
+    /// information; an act that depends on rows asks [`Decided::missing_behind`].
     pub missing_links: BTreeSet<RowId>,
+    /// Per row read: the unheld names cut by the stand-ins behind it.
+    behind: BTreeMap<RowId, BTreeSet<RowId>>,
     /// The rows decided pending, also where a row read names one and it is
     /// read as a stand-in.
     pub pending: BTreeSet<RowId>,
+}
+
+impl Decided {
+    /// The unheld names cut behind THESE rows: the links the answer that rests
+    /// on them is missing. `missing_links` and `unplaced_ends` are for
+    /// information: a caller that deletes or hands out keys refuses only
+    /// where a held row signed by a live key names the unknown signer, and
+    /// only for the key concerned.
+    pub(super) fn missing_behind(&self, rows: &BTreeSet<RowId>) -> BTreeSet<RowId> {
+        rows.iter()
+            .filter_map(|r| self.behind.get(r))
+            .flatten()
+            .copied()
+            .collect()
+    }
 }
 
 /// A row without an author is counted: its voices are the keys that stand
@@ -334,6 +355,30 @@ pub(super) fn decide(
             }
         }
     }
+    let behind: BTreeMap<RowId, BTreeSet<RowId>> = items
+        .iter()
+        .filter(|i| out.get(&i.id) == Some(&Decision::Read))
+        .map(|i| {
+            let mut links: BTreeSet<RowId> = BTreeSet::new();
+            let mut seen: BTreeSet<RowId> = BTreeSet::new();
+            let mut stack: Vec<RowId> = i
+                .names
+                .iter()
+                .filter(|n| Some(**n) != i.act_on)
+                .copied()
+                .collect();
+            while let Some(n) = stack.pop() {
+                if out.get(&n) != Some(&Decision::StandIn) || !seen.insert(n) {
+                    continue;
+                }
+                if let Some(m) = by_id.get(&n) {
+                    links.extend(m.lacks.iter().filter(|l| Some(**l) != m.act_on).copied());
+                    stack.extend(m.names.iter().filter(|x| Some(**x) != m.act_on).copied());
+                }
+            }
+            (i.id, links)
+        })
+        .collect();
     let unplaced_ends = items
         .iter()
         .filter(|i| i.kind == Kind::End && !i.signers.iter().any(|k| s.contains(k)))
@@ -344,6 +389,7 @@ pub(super) fn decide(
         rows: out,
         unplaced_ends,
         missing_links,
+        behind,
         pending,
     }
 }
@@ -630,6 +676,24 @@ mod tests {
         let d = all(&[naming(item(2, 1, Kind::Other), &[1]), m], &Ask::default());
         assert_eq!(d.rows[&id(2)], Decision::Read);
         assert_eq!(d.rows[&id(1)], Decision::StandIn);
+    }
+
+    #[test]
+    fn the_links_missing_behind_a_row_are_those_of_the_stand_ins_it_rests_on() {
+        // Row 1 (a member's reply) rests on stand-in 3 (cut link 200); row 2
+        // rests on nothing. A stranger's row 4, naming row 2, adds nothing.
+        let mut stranger = gap(item(3, 3, Kind::Other));
+        stranger.lacks = [id(200)].into();
+        let d = all(
+            &[
+                naming(item(1, 1, Kind::Other), &[3]),
+                item(2, 1, Kind::Other),
+                stranger,
+            ],
+            &Ask::default(),
+        );
+        assert_eq!(d.missing_behind(&[id(1)].into()), [id(200)].into());
+        assert!(d.missing_behind(&[id(2)].into()).is_empty());
     }
 
     #[test]
