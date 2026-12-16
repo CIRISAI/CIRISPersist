@@ -1032,12 +1032,6 @@ fn rank(r: &PRow) -> u8 {
     }
 }
 
-/// Whether `r` is `attester`'s own act: signed by the attester's key, or by
-/// any device of the person the row's proven author names.
-fn speaks_for_attester(r: &PRow, attester: &str) -> bool {
-    r.signer == attester || r.author.as_deref() == Some(attester)
-}
-
 fn target_of(r: &PRow) -> Option<RowId> {
     r.refs.iter().find(|n| n.role == "target").map(|n| n.row)
 }
@@ -1063,29 +1057,17 @@ where
     let scan = Scan::shared(dir).await?;
     let mut ids = Vec::new();
     for (id, r) in &scan.rows {
-        if !(r.keys.contains(attester) || r.author.as_deref() == Some(attester))
-            || r.targets.is_empty()
-        {
+        if !r.keys.contains(attester) || r.targets.is_empty() {
             continue;
         }
         if let Loaded::Row(p) = load_row(dir, id).await? {
-            if rank(&p) > 0 && speaks_for_attester(&p, attester) && p.asserted_at_ms >= since_ms {
+            if rank(&p) > 0 && p.signer == attester && p.asserted_at_ms >= since_ms {
                 ids.push(*id);
             }
         }
     }
     let (set, waiting) = with_pasts(dir, &ids).await?;
-    // Each row is read as its proven author's own, so one person's chain of
-    // retractions is one chain across that person's devices.
-    let rows_v: Vec<PRow> = set
-        .into_values()
-        .map(|mut r| {
-            if let Some(a) = r.author.clone() {
-                r.signer = a;
-            }
-            r
-        })
-        .collect();
+    let rows_v: Vec<PRow> = set.into_values().collect();
     let kept = k5::layers::kept(&rows_v, |_| true);
     let c = k5::layers::conclude(kept, |_| true, None);
     let idx: Vec<usize> = ids
