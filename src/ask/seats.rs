@@ -137,6 +137,9 @@ mod stalled_rows;
 // Connected to the readings with the table (see `standing`).
 #[allow(dead_code)]
 mod standing;
+// Connected to the readings with `standing` (see `decide`).
+#[allow(dead_code)]
+mod table;
 mod window_rows;
 
 // ---------------------------------------------------------------------------
@@ -1641,7 +1644,7 @@ fn present_rows_with(
 
 /// The rows of a set that cannot be presented alone, each with its error,
 /// read in ONE pass: a row that fails is read as a stand-in from there on.
-// Connected to the readings with the table (see `table`).
+// Connected to the readings with the table (see `table::decide`).
 #[allow(dead_code)]
 struct Collected {
     rows: Vec<PRow>,
