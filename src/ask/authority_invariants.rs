@@ -73,10 +73,12 @@ async fn the_lists_held_beside_the_row(dsn: &str) {
     let target = sign(&w.a, &d).await;
     put(&w.a.engine, &target, "A's grant").await;
 
+    let party = w.a.pen.iss.clone();
+    let yes = Speaks::Yes { party };
     let (got, _) = ask(&w, &target, &w.a).await;
-    assert_eq!(got, Speaks::Yes, "the person's own first key");
+    assert_eq!(got, yes, "the person's own first key");
     let (got, _) = ask(&w, &target, &w.b).await;
-    assert_eq!(got, Speaks::Yes, "in this person's list");
+    assert_eq!(got, yes, "in this person's list");
     let (got, _) = ask(&w, &target, &x.b).await;
     assert_eq!(got, Speaks::No, "in another person's list only");
     let (got, row) = ask(&w, &target, &z).await;

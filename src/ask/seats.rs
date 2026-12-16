@@ -3706,13 +3706,30 @@ where
 
 /// The identities the occurrence rows (an add or its revocation) held in `p`
 /// name for `key`: the persons it is, or was, a device of.
-pub(crate) fn identities_named(p: &Presented, key: &Key) -> BTreeSet<Key> {
-    let mut cands: BTreeSet<Key> = BTreeSet::new();
-    for r in p
-        .rows()
+fn identities_named(p: &Presented, key: &Key) -> BTreeSet<Key> {
+    identities_where(p, key, |r| {
+        fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION)
+    })
+}
+
+/// The identities the adds held in `p` name for `key` that `key` signed too: an
+/// add counts with the added key's own voice alone.
+pub(super) fn identities_accepted(p: &Presented, key: &Key) -> BTreeSet<Key> {
+    identities_where(p, key, |r| {
+        fam(r, P_OCCURRENCE) && r.voices.iter().any(|v| v.key == *key)
+    })
+}
+
+/// Whether `key` signed the founding record of a list of its own held in `p`.
+pub(super) fn founded_a_list(p: &Presented, key: &Key) -> bool {
+    p.rows()
         .iter()
-        .filter(|r| fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION))
-    {
+        .any(|r| fam(r, P_KEY_RECORD) && r.signer == *key && is_founding(r))
+}
+
+fn identities_where(p: &Presented, key: &Key, keep: impl Fn(&PRow) -> bool) -> BTreeSet<Key> {
+    let mut cands: BTreeSet<Key> = BTreeSet::new();
+    for r in p.rows().iter().filter(|r| keep(r)) {
         if text_member(r, "occurrence_key_id").as_deref() == Some(key.as_str()) {
             cands.extend(text_member(r, "identity_key_id"));
         }

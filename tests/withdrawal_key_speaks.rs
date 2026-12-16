@@ -706,12 +706,11 @@ async fn a_cut_waits(dsn: &str) {
     let w = l.by_d2_unread(&st, &u, later).await;
     l.keep(&w, "D2 withdraws, its past not held").await;
     let got = cut(&l, &id).await;
-    assert_ne!(got, Cut::NotWithdrawn, "the cut waits");
-    println!("the cut: {got:?}");
+    assert_eq!(got, Cut::Waits(vec![RowId(NOBODY)]), "the cut waits");
     l.keep(&l.by_d1(&st, 5_000).await, "D1 withdraws").await;
     let got = cut(&l, &id).await;
     assert!(
-        !matches!(got, Cut::NotWithdrawn) && !format!("{got:?}").starts_with("Waits"),
+        !matches!(got, Cut::NotWithdrawn | Cut::Waits(_)),
         "one that counts wins: {got:?}"
     );
 }

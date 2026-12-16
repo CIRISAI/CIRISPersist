@@ -447,6 +447,29 @@ pub async fn withdrawn_over<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(read_over(dir, target, ws)
+        .await?
+        .map(|r| r.map(|(gone, _)| gone)))
+}
+
+/// The parties a withdrawal was read between.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Between {
+    /// The person the target is of; `None` for a row of no one's.
+    pub(crate) target: Option<Key>,
+    /// The person each withdrawal that has a voice speaks for.
+    pub(crate) by: BTreeMap<Id, Key>,
+}
+
+/// [`withdrawn_over`], and the persons it was read between.
+pub(crate) async fn read_over<D>(
+    dir: &D,
+    target: &PRow,
+    ws: &[PRow],
+) -> Result<Result<Option<(Gone<Id>, Between)>, Wait<Id>>, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
     let ws: Vec<&PRow> = ws
         .iter()
         .filter(|w| is_of_target_family(&w.row_type, &w.family, &target.family))
@@ -457,11 +480,23 @@ where
     // The target counts for the party the Kernel says its statement speaks for
     // over its own past, never the raw `iss`. Where the Kernel reads the
     // statement's key as not of its `iss` over the row's past, the rows held
-    // decide ([`held_proof_of_iss`]). A past not held waits.
-    let target_party: Option<Key> = match kernel_voice(dir, target).await? {
-        Reading::NotHeld(missing) => return Ok(Err(Wait(missing))),
-        Reading::Voice(StatementVoice::KidNotOfIss) => held_proof_of_iss(dir, target, true).await?,
-        r => r.party().cloned(),
+    // decide ([`held_proof_of_iss`]). A past not held waits. A target signed
+    // under its key's own name is the person's whose list has the key
+    // ([`authority::author_of`]).
+    let own_name = target.voices.first().filter(|v| v.iss == v.key);
+    let target_party: Option<Key> = match (kernel_voice(dir, target).await?, own_name) {
+        (Reading::NotHeld(missing), _) => return Ok(Err(Wait(missing))),
+        (
+            Reading::Voice(StatementVoice::SpeaksFor(_) | StatementVoice::SeatedKeySignsAsItself),
+            Some(v),
+        ) => match authority::author_of(dir, target, &v.key).await? {
+            Ok(party) => party,
+            Err(missing) => return Ok(Err(Wait(missing))),
+        },
+        (Reading::Voice(StatementVoice::KidNotOfIss), _) => {
+            held_proof_of_iss(dir, target, true).await?
+        }
+        (r, _) => r.party().cloned(),
     };
     let subjects: Vec<Key> = target
         .payload
@@ -498,7 +533,8 @@ where
     // Only a withdrawal that could count waits. The persons who may withdraw
     // this row: its author, the keys that signed it, and the subjects it names
     // with the persons they are keys of. One comparison, by the withdrawal's
-    // signing key or by its PROVEN author (the same person on another device);
+    // signing key, by its PROVEN author (the same person on another device), or
+    // by the person whose list has the key, where it signs under its own name;
     // an agent's row may be withdrawn by the agent's owner as well
     // ([`owner_may_count`]). Any other withdrawal whose past is not held is
     // read as no withdrawal of this row. A row's author is proven where it is
@@ -508,6 +544,7 @@ where
         .author
         .iter()
         .chain([&target.signer])
+        .chain(&target_party)
         .chain(target.voices.iter().map(|v| &v.key))
         .chain(&subjects)
         .chain(
@@ -516,20 +553,25 @@ where
                 .filter_map(|k| person.get(k)?.as_ref().ok()?.as_ref()),
         )
         .collect();
+    let behind = |w: &PRow| -> Option<&Key> {
+        let v = w.voices.first().filter(|v| v.iss == v.key)?;
+        person.get(&v.key)?.as_ref().ok()?.as_ref()
+    };
     let may_count = |w: &PRow| {
         may_withdraw.contains(&w.signer)
             || w.author.as_ref().is_some_and(|a| may_withdraw.contains(a))
+            || behind(w).is_some_and(|p| may_withdraw.contains(p))
     };
     // A withdrawal counts while its key speaks for the person
     // ([`authority`]), asked per ROW: two withdrawals by one key can differ. One
     // that cannot be told yet holds up no other: its wait is the answer only
     // where none is admitted.
     let mut wait: Option<Wait<Id>> = None;
-    let mut counting: Vec<(&PRow, &Key)> = Vec::with_capacity(ws.len());
+    let mut counting: Vec<(&PRow, Key)> = Vec::with_capacity(ws.len());
     let speaks = authority::speak_for_authors(dir, &ws, &[target.id]).await?;
     for (&w, speaks) in ws.iter().zip(speaks) {
         match speaks {
-            Speaks::Yes => counting.extend(w.voices.first().map(|v| (w, &v.iss))),
+            Speaks::Yes { party } => counting.push((w, party)),
             Speaks::No => {}
             Speaks::NotYet { waits_on } => {
                 let Some(iss) = w.voices.first().map(|v| &v.iss) else {
@@ -537,7 +579,7 @@ where
                 };
                 if may_count(w)
                     || (agent && owner_may_count(dir, target, w).await?)
-                    || speaks_as_a_subject(dir, target, &subjects, &person, iss, None)
+                    || speaks_as_a_subject(dir, target, &subjects, &person, iss, behind(w))
                         .await?
                         .unwrap_or(true)
                 {
@@ -548,7 +590,7 @@ where
     }
     // A signer whose own key record types it a person's or an agent's.
     let mut not_affiliation: BTreeMap<Key, bool> = BTreeMap::new();
-    for &(_, party) in &counting {
+    for (_, party) in &counting {
         if not_affiliation.contains_key(party) {
             continue;
         }
@@ -566,7 +608,7 @@ where
     type AtHead = Result<Option<(Key, BTreeSet<Id>)>, Id>;
     let mut at_head: BTreeMap<Id, AtHead> = BTreeMap::new();
     if agent {
-        for &(w, _) in &counting {
+        for (w, _) in &counting {
             if let Some(h) = w.refs.iter().find(|n| n.role == "head").map(|n| n.row) {
                 if let std::collections::btree_map::Entry::Vacant(e) = at_head.entry(h) {
                     let read = match crate::ask::seats::live_binding_at_head(
@@ -632,7 +674,7 @@ where
     // synchronously): whether its party is a subject's, and the row the owner
     // at its head waits on, where the withdrawal could count by that owner.
     let mut read = Vec::with_capacity(counting.len());
-    for (w, party) in counting {
+    for (w, party) in &counting {
         let signer = person
             .get(&w.signer)
             .and_then(|p| p.as_ref().ok()?.as_ref());
@@ -643,7 +685,7 @@ where
             Some(x) if owner_may_count(dir, target, w).await? => Some(x),
             _ => None,
         };
-        read.push((w, party, as_subject, owner));
+        read.push((*w, party, as_subject, owner));
     }
     // The Kernel is asked one withdrawal at a time, because the party a key
     // signs for is read per row: every one it admits is in the answer, and the
@@ -685,8 +727,12 @@ where
             }
         }
     }
+    let between = Between {
+        target: target_party.clone(),
+        by: counting.iter().map(|(w, p)| (w.id, p.clone())).collect(),
+    };
     Ok(match (by.is_empty(), wait) {
-        (false, _) => Ok(Some(Gone { by })),
+        (false, _) => Ok(Some((Gone { by }, between))),
         (true, Some(x)) => Err(x),
         (true, None) => Ok(None),
     })
