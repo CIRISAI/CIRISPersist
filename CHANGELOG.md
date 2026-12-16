@@ -31,7 +31,21 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 ### Changed
 
 - A room's founding record is read with its listed members' signatures only (CC
-  3.1.3.2).
+  3.1.3.2). `PresentError::NoMemberStatement` names one held with none of them.
+
+- A `withdraws` or `recants` counts only under its target's own family (CC
+  2.4.1.1). One that states another family has no effect in any reading: seats,
+  consent, grants, posts, builds, flags and the retraction ledger.
+  `federation::edition2::emit::is_of_target_family` is the one definition.
+  `ask::withdrawals::withdrawals_naming` returns a held row's own withdrawals.
+  A founder leaves a room by a resignation (`produce::resign`).
+
+- **Breaking signatures:** four producers take the earlier row's statement in
+  place of its row id, and refuse one of another family with `InvalidArgument`:
+  `produce::build_manifest` and `produce::file_manifest` (`supersedes:
+  Option<&[u8]>`), `moderation::quarantine_release` (`withhold: &[u8]`),
+  `produce::mls::leaf_vouch_withdraw` (`vouch: &[u8]`).
+  `present::seat::SeatCtx` has a new field `target_family`.
 
 - **A build or file-tree manifest names the bundle in force when it is signed
   (CC 2.6.1.4, CC 3.1.2.1).** For a grant that names one bundle `g` and a
