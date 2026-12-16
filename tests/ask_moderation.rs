@@ -146,6 +146,20 @@ fn act<'a>(group: &'a str, head: &'a RowId, at: u64) -> RoomAct<'a> {
     }
 }
 
+/// [`act`] at `h`; where `h` is not the room's `head`, the row names `h` as
+/// its voice head (`refs.also.voice`), a row not held. A ballot and an
+/// objection name no head: the voice head is the one place they can name a
+/// row that is missing, so their past is not all held.
+fn act_or_gap<'a>(group: &'a str, h: &'a RowId, head: &'a RowId, at: u64) -> RoomAct<'a> {
+    if h == head {
+        return act(group, head, at);
+    }
+    RoomAct {
+        voice: RoomVoice::Private(&h.0),
+        ..act(group, head, at)
+    }
+}
+
 // ------------------------------------------------------------- quarantine
 
 async fn ladder_body(dsn: &str) {
@@ -2265,7 +2279,13 @@ async fn stranger_body(dsn: &str) {
     // The stranger's rows: proven, held, and each names a head not held.
     let ballot = sign(
         s,
-        &moderation_ballot(&s.pen, &act(&group, &unheld, 1800), &proposal.0, "against").unwrap(),
+        &moderation_ballot(
+            &s.pen,
+            &act_or_gap(&group, &unheld, &head, 1800),
+            &proposal.0,
+            "against",
+        )
+        .unwrap(),
     )
     .await;
     let flag = sign(s, &flag_of(s, &unheld, 1900)).await;
@@ -2345,7 +2365,13 @@ async fn act_stranger_body(dsn: &str) {
     let at = u64::try_from(now).unwrap();
     let st = sign(
         s,
-        &objection_raised(&s.pen, &act(&group, &RowId([0x73; 32]), at), &w_id.0, None).unwrap(),
+        &objection_raised(
+            &s.pen,
+            &act_or_gap(&group, &RowId([0x73; 32]), &head, at),
+            &w_id.0,
+            None,
+        )
+        .unwrap(),
     )
     .await;
     put(&a.engine, &st).await;
@@ -2436,7 +2462,7 @@ async fn former_member_body(dsn: &str) {
         b,
         &moderation_ballot(
             &b.pen,
-            &act(&group, &RowId([0x74; 32]), 1800),
+            &act_or_gap(&group, &RowId([0x74; 32]), &head, 1800),
             &proposal.0,
             "against",
         )
@@ -2487,8 +2513,8 @@ async fn postgres_a_former_members_ballot_does_not_stop_the_vote() {
     former_member_body(&dsn).await;
 }
 
-/// A consent of a key that is not the viewer, with a past not held, is no
-/// part of the viewer's read; the viewer's own still waits.
+/// A consent of a key that is not the viewer is no part of the viewer's read;
+/// the viewer's own is honoured.
 async fn consent_signer_body(dsn: &str) {
     let ps = people(dsn, 5).await;
     let (a, b, d, s) = (&ps[0], &ps[1], &ps[3], &ps[4]);
@@ -2577,20 +2603,22 @@ async fn consent_signer_body(dsn: &str) {
         now,
     )
     .await;
+    // A consent row names no head and no voice: it is complete as soon as it
+    // is held, so the viewer's own consent is honoured, not waited for.
     assert!(
-        matches!(r, Err(AskError::Waiting { .. })),
-        "the viewer's own incomplete consent waits: {r:?}"
+        matches!(r, Ok(Some(Viewer::ShownByChoice))),
+        "the viewer's own consent is honoured: {r:?}"
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sqlite_only_the_viewers_own_consent_makes_the_view_wait() {
+async fn sqlite_only_the_viewers_own_consent_counts_for_the_view() {
     consent_signer_body("sqlite::memory:").await;
 }
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
-async fn postgres_only_the_viewers_own_consent_makes_the_view_wait() {
+async fn postgres_only_the_viewers_own_consent_counts_for_the_view() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
         eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
@@ -2685,7 +2713,13 @@ async fn second_device_body(dsn: &str) {
     put(e, &add).await;
     put(e, &voice).await;
     let ballot_on = |p: &Person, at: u64| {
-        moderation_ballot(&p.pen, &act(&group, &unheld, at), &proposal.0, "for").unwrap()
+        moderation_ballot(
+            &p.pen,
+            &act_or_gap(&group, &unheld, &head, at),
+            &proposal.0,
+            "for",
+        )
+        .unwrap()
     };
     // A stranger's incomplete ballot is not waited for ...
     let by_s = sign(s, &ballot_on(s, 1700)).await;
@@ -2766,7 +2800,7 @@ async fn counts_body(dsn: &str) {
     };
     let proposal = put(e, &sign(c, &flag_by(c, 1600)).await).await;
     let ballot_on = |p: &Person, h: &RowId, on: &RowId, at: u64| {
-        moderation_ballot(&p.pen, &act(&group, h, at), &on.0, "for").unwrap()
+        moderation_ballot(&p.pen, &act_or_gap(&group, h, &head, at), &on.0, "for").unwrap()
     };
     let before = members_vote(dir.as_ref(), &gid, &proposal)
         .await
@@ -2941,7 +2975,13 @@ async fn removed_body(dsn: &str) {
     };
     let proposal = put(e, &sign(c, &flag_on(c, &item, 1600)).await).await;
     let ballot = |p: &Person, h: &RowId, at: u64| {
-        moderation_ballot(&p.pen, &act(&group, h, at), &proposal.0, "for").unwrap()
+        moderation_ballot(
+            &p.pen,
+            &act_or_gap(&group, h, &head, at),
+            &proposal.0,
+            "for",
+        )
+        .unwrap()
     };
     put(e, &sign(a, &ballot(a, &head, 1700)).await).await;
     let before = members_vote(dir.as_ref(), &gid, &proposal)
@@ -3171,7 +3211,12 @@ async fn act_member_waits_body(dsn: &str) {
         &ps[1],
         &objection_raised(
             &ps[1].pen,
-            &act(&group, &RowId([0x7c; 32]), u64::try_from(now).unwrap()),
+            &act_or_gap(
+                &group,
+                &RowId([0x7c; 32]),
+                &head,
+                u64::try_from(now).unwrap(),
+            ),
             &w_id.0,
             None,
         )
