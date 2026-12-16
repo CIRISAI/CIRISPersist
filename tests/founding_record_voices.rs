@@ -36,6 +36,7 @@ use ciris_persist::present::PRow;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::{self, Value};
+use ciris_verify_core::namespace_match::family_id;
 use ed25519_dalek::SigningKey;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -435,23 +436,34 @@ async fn invite(e: &Engine, shape: Shape, r: &Room<'_>, p: &Person, joins: bool)
     land(e, "the resignation", &sign(p, &out).await).await;
 }
 
-/// `by` withdraws the founding record, naming the room's newest head.
-async fn withdrawal(e: &Engine, r: &Room<'_>, by: &Person, pen: &Pen) -> Draft {
-    let head = newest_head(e, &r.group).await;
-    claim_withdraw(pen, &r.voices[0], Some(&head), FOUNDED + 1_000)
-        .unwrap_or_else(|err| panic!("withdrawal draft by {}: {err}", by.pen.iss))
-}
+/// The families an authored `withdraws` of the record is landed under here.
+/// The record's own family is counted, so its door takes no authored one.
+const WITHDRAWN_UNDER: [&str; 2] = ["self:delegates_to", "membership:{stage}"];
 
-/// The same withdrawal, stating a `scope`.
-fn scoped(r: &Room<'_>, pen: &Pen, d: &Draft, scope: &str) -> Draft {
-    let rec = decode_statement(&r.voices[0]).expect("decodes");
-    let p = with_member(
-        cde::decode(&d.payload).expect("payload"),
-        "scope",
-        Value::Text(scope.to_owned()),
+/// `pen`'s own withdrawal of the founding record, naming the room's newest
+/// head, under `family`; stating `scope` where one is given.
+async fn withdrawal(
+    e: &Engine,
+    r: &Room<'_>,
+    pen: &Pen,
+    family: &str,
+    scope: Option<&str>,
+) -> Draft {
+    let head = newest_head(e, &r.group).await;
+    let d = claim_withdraw(pen, &r.voices[0], Some(&head), FOUNDED + 1_000).expect("draft");
+    let mut p = cde::decode(&d.payload).expect("payload");
+    if let Some(s) = scope {
+        p = with_member(p, "scope", Value::Text(s.to_owned())).expect("member");
+    }
+    draft_row(
+        &pen.kid,
+        &pen.iss,
+        &r.group,
+        "withdraws",
+        &family_id(family),
+        &p,
     )
-    .expect("member");
-    draft_row(&pen.kid, &pen.iss, &rec.sub, "withdraws", &rec.family, &p).expect("scoped draft")
+    .expect("withdrawal draft")
 }
 
 /// The members and moderators of a room read the same whatever a key its
@@ -496,15 +508,20 @@ async fn an_unlisted_voice(dsn: &str, shape: Shape) {
                     );
                 }
 
-                let d = withdrawal(e, &r, other, &other.pen).await;
-                let wd = sign(other, &d).await;
-                let steps: [(&str, &[u8]); 2] = if withdrawal_first {
-                    [("the withdrawal", &wd), ("the further voice", &v)]
+                let mut ends: Vec<(String, Vec<u8>)> = Vec::new();
+                for f in WITHDRAWN_UNDER {
+                    let d = withdrawal(e, &r, &other.pen, f, None).await;
+                    ends.push((format!("the withdrawal under {f}"), sign(other, &d).await));
+                }
+                let further = ("the further voice".to_owned(), v.clone());
+                let steps: Vec<(String, Vec<u8>)> = if withdrawal_first {
+                    ends.into_iter().chain([further]).collect()
                 } else {
-                    [("the further voice", &v), ("the withdrawal", &wd)]
+                    std::iter::once(further).chain(ends).collect()
                 };
-                for (step, st) in steps {
+                for (step, st) in &steps {
                     land(e, &format!("{label}: {step}"), st).await;
+                    assert_proven(e, &format!("{label}: {step}"), st).await;
                     let now = reading(e, &r.group).await;
                     if now != before {
                         failed.push(format!(
@@ -512,14 +529,12 @@ async fn an_unlisted_voice(dsn: &str, shape: Shape) {
                         ));
                     }
                 }
-                assert_proven(e, &format!("{label}: the further voice"), &v).await;
-                assert_proven(e, &format!("{label}: the withdrawal"), &wd).await;
 
                 // A withdrawal states no `scope`: the door refuses one that
                 // does, and the room reads as before.
                 for s in ["member", "moderate"] {
-                    let st = sign(other, &scoped(&r, &other.pen, &d, s)).await;
-                    let out = e.put_edition2_statement(&st, None).await;
+                    let d = withdrawal(e, &r, &other.pen, WITHDRAWN_UNDER[0], Some(s)).await;
+                    let out = e.put_edition2_statement(&sign(other, &d).await, None).await;
                     assert!(
                         out.is_err(),
                         "{label}: a withdrawal stating scope {s} is refused: {out:?}"
@@ -550,36 +565,38 @@ async fn an_unlisted_voice(dsn: &str, shape: Shape) {
 async fn a_listed_founder_withdraws(dsn: &str, shape: Shape) {
     let w = world(dsn).await;
     let e = &w.store;
-    let ra = person().await;
-    let founders: Vec<&Person> = if shape == Shape::Private {
-        vec![&ra]
-    } else {
-        vec![&w.a, &w.b]
-    };
-    let r = found(shape, &founders, &w.a.pen.iss).await;
-    land_room(e, &r).await;
-    let leaver = *founders.last().unwrap();
-    let before = reading(e, &r.group).await;
-    assert_eq!(
-        before.members.as_ref().ok(),
-        Some(&keys(&founders)),
-        "{shape:?}: the founders are the members: {before:?}"
-    );
-    let d = withdrawal(e, &r, leaver, &leaver.pen).await;
-    land(e, "the founder's withdrawal", &sign(leaver, &d).await).await;
-    let stay = keys(&founders[..founders.len() - 1]);
-    let now = reading(e, &r.group).await;
-    assert_eq!(
-        now.members.as_ref().ok(),
-        Some(&stay),
-        "{shape:?}: the founder who withdrew is no member, every other is: {now:?}"
-    );
-    if shape != Shape::Family {
+    for f in WITHDRAWN_UNDER {
+        let ra = person().await;
+        let founders: Vec<&Person> = if shape == Shape::Private {
+            vec![&ra]
+        } else {
+            vec![&w.a, &w.b]
+        };
+        let r = found(shape, &founders, &w.a.pen.iss).await;
+        land_room(e, &r).await;
+        let leaver = *founders.last().unwrap();
+        let before = reading(e, &r.group).await;
         assert_eq!(
-            now.moderators.as_ref().ok(),
-            Some(&stay),
-            "{shape:?}: the founder who withdrew moderates no more: {now:?}"
+            before.members.as_ref().ok(),
+            Some(&keys(&founders)),
+            "{shape:?}: the founders are the members: {before:?}"
         );
+        let d = withdrawal(e, &r, &leaver.pen, f, None).await;
+        land(e, "the founder's withdrawal", &sign(leaver, &d).await).await;
+        let stay = keys(&founders[..founders.len() - 1]);
+        let now = reading(e, &r.group).await;
+        assert_eq!(
+            now.members.as_ref().ok(),
+            Some(&stay),
+            "{shape:?}: the founder who withdrew is no member, every other is: {now:?}"
+        );
+        if shape != Shape::Family {
+            assert_eq!(
+                now.moderators.as_ref().ok(),
+                Some(&stay),
+                "{shape:?}: the founder who withdrew moderates no more: {now:?}"
+            );
+        }
     }
 }
 
@@ -733,7 +750,8 @@ async fn a_record_no_member_voiced(dsn: &str, shape: Shape) {
     let got = concluded_room(dir.as_ref(), &gid).await;
     assert!(
         matches!(got, Err(AskError::NoRoom)),
-        "{shape:?}: no listed member has founded it: {got:?}"
+        "{shape:?}: no listed member has founded it: {:?}",
+        got.map(|c| c.roster().clone())
     );
     land(e, "the listed founder's voice", &r.voices[0]).await;
     let now = reading(e, &r.group).await;
