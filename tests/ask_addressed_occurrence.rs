@@ -525,15 +525,15 @@ async fn a_later_devices_node_receives_the_addressed_binding(dsn: &str) {
     );
 }
 
-/// A row at `self` is placed for its signer's self (the Kernel's `place`): an
-/// owner binding is signed by the bound NODE, so a binding at `self` is that
-/// node's self and the owner binding addressed to a contact is that node's
-/// self and the contact. On P's first node NB, the rows P wrote at `self`
-/// about that node are served by the Kernel's copy route as follows to the
-/// node ND of P's later device, which P owns by a binding at `federation`:
-/// the device's occurrence at `self` (signed by P) is `Yes`; the owner binding
-/// at `self` and the one addressed to a contact are `No`, and
-/// `person_rows(P, ND)` lists the occurrence alone.
+/// v62.3.0 (CIRISServer#942) — the SENDING side of the same question, in the
+/// row shape Server's harness holds (there the binding reached the contact
+/// and never the owner's later device: the presenting signer of an owner
+/// binding is the bound node, and the audience read did not count a second
+/// node of the same owner as that node's self): on P's first node NB, the rows P wrote at
+/// `self` about that node (its owner binding at `self`, and the one addressed
+/// to a contact) are served to the node ND of P's later device, which P owns
+/// by a binding at `federation`. `may_receive` answers `Yes` for ND, and
+/// `person_rows(P, ND)` lists them.
 async fn the_first_node_serves_a_later_devices_node(dsn: &str) {
     let a = person(dsn, "user").await;
     let b = person(dsn, "user").await;
@@ -644,22 +644,14 @@ async fn the_first_node_serves_a_later_devices_node(dsn: &str) {
         listed.contains(&occ)
     );
     for (what, m) in &answers {
-        let yes = what.starts_with("the device occurrence");
-        assert_eq!(matches!(m, MayReceive::Yes), yes, "{what}: {m:?}");
-        assert!(yes || matches!(m, MayReceive::No), "{what}: {m:?}");
+        assert!(matches!(m, MayReceive::Yes), "{what}: {m:?}");
     }
-    assert!(
-        listed.contains(&occ),
-        "person_rows(P, ND) lists the occurrence"
-    );
     for (what, row) in [
         ("self binding", &at_self),
         ("addressed binding", &addressed),
+        ("occurrence", &occ),
     ] {
-        assert!(
-            !listed.contains(row),
-            "person_rows(P, ND) does not list the {what}"
-        );
+        assert!(listed.contains(row), "person_rows(P, ND) lists the {what}");
     }
 }
 
@@ -799,9 +791,9 @@ async fn route_of_node(
 /// v62.5.0 (CC 5.4.6; Edge's direct links): may a node's address be shown to
 /// a peer? P owns NB (announced: bound at `federation`, its route there) and
 /// NS (bound at `self` only, its route at `self`); NA is A's node, NC is C's.
-/// NB's address is shown to anyone; NS's to no peer (a route at `self` is its
-/// node's self). Once NS's route is also addressed to A, NA sees it and NC
-/// does not. A node with no route row shows nothing. The store is NS's own.
+/// NB's address is shown to anyone; NS's to P's own node NB and to no
+/// stranger. Once NS's route is also addressed to A, NA sees it and NC does
+/// not. A node with no route row shows nothing. The store is NS's own.
 async fn a_nodes_address_follows_its_route_rows(dsn: &str) {
     let p = person(dsn, "user").await;
     let nb = person(dsn, "node").await;
@@ -851,7 +843,7 @@ async fn a_nodes_address_follows_its_route_rows(dsn: &str) {
         (
             "NS (self only) to P's own node NB",
             show(&ns, &nb).await,
-            false,
+            true,
         ),
         (
             "NS (self only) to a stranger's node NA",

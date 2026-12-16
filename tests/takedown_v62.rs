@@ -488,8 +488,8 @@ async fn scenario(nodes: NodeMaker) {
         may_receive(dir.as_ref(), &small_row, &b.pen.iss)
             .await
             .unwrap(),
-        MayReceive::No,
-        "a row under a takedown notice in force is refused to a member, executed or not"
+        MayReceive::Yes,
+        "a notice in force does not stop the statement being served"
     );
     node.takedown_tombstone(&n2).await.expect("executed");
     assert_eq!(

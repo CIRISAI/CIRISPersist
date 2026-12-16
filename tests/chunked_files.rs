@@ -857,9 +857,8 @@ async fn run(dsn: &str, base: u64) {
         .unwrap(),
     )
     .await;
-    // The file row is the room's: a member's node is offered it until an
-    // admitted withdrawal retracts it; then the Kernel's copy route refuses
-    // it to the member, at the signer's node and at any other.
+    // The file row is the room's: withdrawing it never stops its statement
+    // from going to the room's members.
     {
         use ciris_persist::ask::audience::{may_receive, MayReceive};
         let d = e.federation_directory();
@@ -908,8 +907,8 @@ async fn run(dsn: &str, base: u64) {
                     may_receive(node.federation_directory().as_ref(), &file, &b.pen.iss)
                         .await
                         .unwrap(),
-                    MayReceive::No,
-                    "a withdrawn row is refused to a member's node"
+                    MayReceive::Yes,
+                    "a withdrawn row's statement is still offered to a member's node"
                 );
             }
         }

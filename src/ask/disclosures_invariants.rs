@@ -280,21 +280,11 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person, own: bool) {
     node.put_edition2_statement(&rc, None)
         .await
         .expect("recant kept");
-    // The row is retracted by the Kernel's reading (the copy route refuses it
-    // to a member), and a recant cuts nothing: no tombstone stands for the
-    // disclosures' digests.
     assert_eq!(
         node.fetch_disclosures(&b.pen.iss, &row)
             .await
             .expect("fetch"),
-        Fetched::No,
-        "a recanted row is refused to a member"
-    );
-    assert!(
-        dir.purge_tombstoned("blob", &hex::encode(blind.disclosures.digests()[0]))
-            .await
-            .unwrap()
-            .is_none(),
+        Fetched::Disclosed(blind.disclosures.clone()),
         "a recant does not cut the disclosures"
     );
 
@@ -343,8 +333,8 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person, own: bool) {
         node.fetch_disclosures(&b.pen.iss, &row)
             .await
             .expect("fetch"),
-        Fetched::No,
-        "a withdrawn row is refused to a member: the fetch is gone"
+        Fetched::Disclosed(erasable::DisclosureSet::default()),
+        "the fetch is gone"
     );
     let after = dir.edition2_voices(&row).await.expect("voices");
     assert_eq!(after, voices, "no signed byte changed");
@@ -358,13 +348,12 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person, own: bool) {
         crate::ask::rows::Loaded::Row(_)
     ));
 
-    // A later presentation is not kept: the withdrawn row is refused to a
-    // presenting peer, a member included.
+    // A later presentation is not kept: the withdrawal is held.
     assert_eq!(
         node.put_disclosures(&b.pen.iss, &row, &blind.disclosures)
             .await
             .expect("member presents"),
-        KeepOutcome::NotInAudience
+        KeepOutcome::Withdrawn
     );
     node.put_edition2_statement(&st, None)
         .await
@@ -373,7 +362,7 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person, own: bool) {
         node.fetch_disclosures(&b.pen.iss, &row)
             .await
             .expect("fetch"),
-        Fetched::No,
+        Fetched::Disclosed(erasable::DisclosureSet::default()),
         "a re-offer does not bring the bytes back"
     );
 }

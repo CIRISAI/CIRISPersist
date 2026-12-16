@@ -1406,26 +1406,50 @@ where
         wants,
         whole_size,
     };
-    Ok(Some(g.readings(me, |rd| {
-        let route = crate::present::k5::copy::route(
-            f,
-            &crate::present::k5::copy::Party::Peer(peer.clone()),
-            &link,
-            rd,
-        )
-        .0;
-        let for_everyone = matches!(
-            crate::present::k5::audience::place(f, rd.roster, rd.person, rd.joins),
-            crate::present::k5::audience::Placed::Placed(
-                _,
-                crate::present::k5::audience::Audience::Everyone
+    let routed = g.readings_for(
+        me,
+        matches!(wants, crate::present::k5::copy::Want::Row),
+        |rd| {
+            let route = crate::present::k5::copy::route(
+                f,
+                &crate::present::k5::copy::Party::Peer(peer.clone()),
+                &link,
+                rd,
             )
-        );
-        Routed::Row {
-            route,
-            for_everyone,
-        }
-    })))
+            .0;
+            let for_everyone = matches!(
+                crate::present::k5::audience::place(f, rd.roster, rd.person, rd.joins),
+                crate::present::k5::audience::Placed::Placed(
+                    _,
+                    crate::present::k5::audience::Audience::Everyone
+                )
+            );
+            let at_self = matches!(
+                crate::present::k5::audience::place(f, rd.roster, rd.person, rd.joins),
+                crate::present::k5::audience::Placed::Placed(
+                    crate::present::k5::audience::Placement::SelfCollective
+                        | crate::present::k5::audience::Placement::Addressed,
+                    _
+                )
+            );
+            (route, for_everyone, at_self)
+        },
+    );
+    let (route, for_everyone, at_self) = routed;
+    // Until the Kernel's `place` reads an owner binding's owner at `self`
+    // (CIRISServer#942): an owner binding or a route row placed at `self`,
+    // addressed or not, is held by the whole self of its signing node, so a
+    // refusal of it is answered by the person's other nodes' standing.
+    if at_self
+        && matches!(route, crate::present::k5::copy::Route::Discard(_))
+        && (f.family.starts_with("ownership:") || f.family == "identity:occurrence")
+    {
+        return Ok(Some(Routed::Following));
+    }
+    Ok(Some(Routed::Row {
+        route,
+        for_everyone,
+    }))
 }
 
 /// The keys a blob of one file row is held under, by the receipts in force.
@@ -1648,6 +1672,18 @@ impl BlobRows {
     /// retention (nothing lapsed), the trust set, the required set, the
     /// stranger set, and consent grants (`Sending::NotReplicated`).
     fn readings<T>(&self, me: &Key, f: impl FnOnce(&Readings<'_, PRow>) -> T) -> T {
+        self.readings_for(me, false, f)
+    }
+
+    /// [`Self::readings`], with `statement` set when the question is whether a
+    /// row's STATEMENT goes to its audience: withdrawing or taking a row down
+    /// never stops its statement being served, so neither is presented.
+    fn readings_for<T>(
+        &self,
+        me: &Key,
+        statement: bool,
+        f: impl FnOnce(&Readings<'_, PRow>) -> T,
+    ) -> T {
         let roster = |r: &Id| self.rooms.get(r).cloned().unwrap_or_default();
         let voice = |k: &Key| self.voices.get(k).cloned().flatten();
         let keys = |p: &Key| self.keys.get(p).cloned().unwrap_or_default();
@@ -1664,8 +1700,18 @@ impl BlobRows {
             at_head: &at_head,
         };
         let owner_of = |k: &Key| self.owners.get(k).cloned().flatten();
-        let withdrawn = |i: &Id| self.withdrawn.get(i).cloned().unwrap_or(Ok(None));
-        let taken_down = |i: &Id| self.taken.get(i).cloned().unwrap_or_default();
+        let withdrawn = |i: &Id| {
+            if statement {
+                return Ok(None);
+            }
+            self.withdrawn.get(i).cloned().unwrap_or(Ok(None))
+        };
+        let taken_down = |i: &Id| {
+            if statement {
+                return Default::default();
+            }
+            self.taken.get(i).cloned().unwrap_or_default()
+        };
         let settled = |_: &Id| -> Result<bool, Wait<Id>> { Ok(true) };
         let lapsed = |_: &Id| false;
         let lacks = |r: &PRow| self.lacks.get(&r.id).map(|x| Wait(*x));

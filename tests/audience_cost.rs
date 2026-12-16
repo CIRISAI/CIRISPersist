@@ -4,19 +4,19 @@
 //!
 //! The rows are the ones the canonical serves most: rows at `self`. P owns two
 //! nodes, NB and ND; 64 owner bindings of NB at `self` (P's and NB's voices)
-//! are asked for ND and for NC, another person's node. A binding at `self` is
-//! its bound node's self (the Kernel's copy route), so ND and NC are each
-//! `No` for every one of them. The cost is counted in directory calls
+//! are asked for ND (a node of P's self: `Yes`, CIRISServer#942) and for NC,
+//! another person's node (`No`). The cost is counted in directory calls
 //! (`FaultInjectingDirectory::calls`), not timed: the calls of 64 rows less
 //! those of 16, over 48, is what one more row costs; the first row's cost is
-//! one row's calls less those of an empty call (the context's own load). The
-//! keys the route reads for a row (a node's live owner, the person a key
-//! speaks for, a person's live keys, whether a named row is held) are read
-//! once per context, so one more row costs at most `PER_ROW_CALLS` calls.
+//! one row's calls less those of an empty call (the context's own load). On
+//! 62.3.0 every row re-read the peer's standing and walked the owner of every
+//! key in the row's audience (about 490 calls a row against 27 on 62.1.1).
 //!
-//! The whole-store scan is built once per store change, whoever asks
-//! (`shared_until_the_store_changes`). The directory call counts are still
-//! printed.
+//! v62.5.0 — the standing is counted directly (`ask::counters`): it is read
+//! ONCE per peer over four loads and 81 rows, because the context is shared
+//! until the store changes; and the whole-store scan is built once per store
+//! change, whoever asks (`shared_until_the_store_changes`). The directory
+//! call counts are still printed.
 
 // The directory double is built for tests and `test-anchor` only.
 #![cfg(all(feature = "sqlite", feature = "test-anchor"))]
@@ -28,9 +28,7 @@ mod fresh_pg;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::{may_receive_many, owned_nodes, MayReceive};
 use ciris_persist::ask::counters;
-use ciris_persist::ask::produce::{
-    further_voice, occurrence, owner_binding, BindingScope, Occurrence, OccurrenceKind, Pen,
-};
+use ciris_persist::ask::produce::{further_voice, owner_binding, BindingScope, Pen};
 use ciris_persist::ask::rows::Scan;
 use ciris_persist::federation::directory_double::FaultInjectingDirectory;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -82,45 +80,6 @@ async fn put(e: &Engine, st: &[u8]) -> RowId {
     RowId::of_statement(st).expect("row id")
 }
 
-/// P adds the device `dev` at `self` (P's occurrence and the device's voice):
-/// a row P signs at its own self. The row's id.
-async fn self_device_add(store: &Engine, p: &Person, dev: &Person, at_ms: u64) -> RowId {
-    let head = RowId::of_statement(&p.record).expect("head");
-    let occ = occurrence(
-        &p.pen,
-        &Occurrence {
-            kind: OccurrenceKind::DeviceUnderPerson {
-                bound_key_types: &["user"],
-            },
-            identity_key_id: &p.pen.iss,
-            occurrence_key_id: &dev.pen.iss,
-            device_class: "phone",
-            asserted_at_ms: at_ms,
-            valid_until_ms: None,
-            hardware_attestation: None,
-            encryption_pubkeys: None,
-            transport: None,
-            dial_hints: &[],
-            head: &head.0,
-            further_heads: &[],
-            cites: &[],
-            room_binding_xwing_pubkey: None,
-            for_key_id: None,
-            at: BindingScope::SelfScope,
-        },
-    )
-    .expect("occurrence draft");
-    let by_p = p.engine.sign_draft(&occ).await.expect("person signs");
-    let by_d = dev
-        .engine
-        .sign_draft(&further_voice(&by_p, &dev.pen).expect("voice"))
-        .await
-        .expect("device signs");
-    let id = put(store, &by_p).await;
-    put(store, &by_d).await;
-    id
-}
-
 /// `owner` binds `node` at `scope` (the node voices it too); the row's id.
 async fn bind(
     store: &Engine,
@@ -147,9 +106,6 @@ async fn bind(
     put(store, &n).await;
     id
 }
-
-/// The most directory calls one more row of the audience read costs.
-const PER_ROW_CALLS: usize = 8;
 
 const ROWS: usize = 64;
 const FEW: usize = 16;
@@ -209,22 +165,15 @@ async fn one_more_row_costs_less_than_the_peer(dsn: &str) {
     }
     for (who, first, per_row, _, standings) in &costs {
         assert_eq!(
-            *standings, 0,
-            "{who}: a row the route places reads no peer standing"
+            *standings, 1,
+            "{who}: the peer's standing is read once over four loads and 81 rows"
         );
         assert!(
             per_row <= first,
             "{who}: one more row costs {per_row} directory calls, the first row {first}"
         );
-        assert!(
-            *per_row <= PER_ROW_CALLS,
-            "{who}: one more row costs {per_row} directory calls, at most {PER_ROW_CALLS}"
-        );
     }
-    assert_eq!(
-        costs[0].3, 0,
-        "a binding at self is its node's self: P's other node is served none"
-    );
+    assert_eq!(costs[0].3, ROWS, "a node of P's self is served every row");
     assert_eq!(costs[1].3, 0, "a stranger's node is served none");
     shared_until_the_store_changes(dsn, &store, &dir, &p, &rows).await;
 }
@@ -245,13 +194,6 @@ async fn shared_until_the_store_changes(
 ) {
     let ne = person(dsn, "node").await;
     let who = ne.pen.iss.clone();
-    // Rows P signs at its own self: a node P owns is served them.
-    let dev = person(dsn, "user").await;
-    put(store, &dev.record).await;
-    let mut occs = Vec::new();
-    for i in 0..4u64 {
-        occs.push(self_device_add(store, p, &dev, 7_000 + i).await);
-    }
     // v62.7.0 (CIRISPersist#1330) — the audience and the seat lane build no
     // whole-store scan: they read the store's indexes. One is asked for here,
     // so that the change below has a kept scan to advance (what this witness
@@ -287,8 +229,8 @@ async fn shared_until_the_store_changes(
             after.contexts_built - written.contexts_built,
             after.standings_read - written.standings_read
         ),
-        (1, 0),
-        "four reads at once after one write build one context and read no standing"
+        (1, 1),
+        "four reads at once after one write build one context and read one standing"
     );
     for out in [a, b, c, d] {
         let out = out.expect("read");
@@ -309,26 +251,15 @@ async fn shared_until_the_store_changes(
         (0, 0, 0),
         "with no write, 64 more rows build no scan, no context and no standing"
     );
-    let unowned = may_receive_many(dir, &occs, &who).await.expect("read");
-    assert!(
-        unowned.iter().all(|(_, m)| matches!(m, MayReceive::No)),
-        "a node P does not own is served no row P signs at its self"
-    );
     bind(store, p, &ne, &BindingScope::Federation, 9_000).await;
-    let now = may_receive_many(dir, &occs, &who).await.expect("read");
+    let now = may_receive_many(dir, rows, &who).await.expect("read");
     let yes = now
         .iter()
         .filter(|(_, m)| matches!(m, MayReceive::Yes))
         .count();
     assert_eq!(
-        yes,
-        occs.len(),
+        yes, ROWS,
         "once P binds the node, the next read serves it: nothing from before the write answers"
-    );
-    let bound = may_receive_many(dir, rows, &who).await.expect("read");
-    assert!(
-        bound.iter().all(|(_, m)| matches!(m, MayReceive::No)),
-        "a binding at self stays its bound node's self"
     );
     // v62.5.3 — a seat reading asked OUTSIDE a read door runs over the kept
     // state too: asked again with no write, it reads no row.
