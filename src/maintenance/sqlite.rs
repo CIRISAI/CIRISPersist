@@ -170,8 +170,10 @@ impl SqliteMaintenanceBackend {
                     "analyze_bounded"
                 }
             };
-            if vacuum {
-                // CIRISPersist#1319 — the VACUUM wrote the whole database
+            if vacuum || run.skipped.is_some_and(|r| r.starts_with("free_space")) {
+                // CIRISPersist#1319 — a skipped VACUUM for want of space still
+                // truncates: the log is the one thing maintain can give back.
+                // The VACUUM wrote the whole database
                 // into the -wal; reset it now, not at some later quiet moment.
                 run.truncate(key, &guard);
             }
@@ -541,8 +543,9 @@ impl MaintenanceService for SqliteMaintenanceBackend {
             // VACUUM rebuilds the file; ANALYZE refreshes the stat1
             // tables; the -wal the rebuild filled is then truncated
             // (CIRISPersist#1319).
-            if run.admit_vacuum(&guard, free_src.as_deref())?
-                && vacuum_and_analyze(&guard, &mut run)?
+            if (run.admit_vacuum(&guard, free_src.as_deref())?
+                && vacuum_and_analyze(&guard, &mut run)?)
+                || run.skipped.is_some_and(|r| r.starts_with("free_space"))
             {
                 run.truncate(key, &guard);
             }

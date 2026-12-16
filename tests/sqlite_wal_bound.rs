@@ -350,7 +350,10 @@ async fn too_little_free_space_skips_the_vacuum_and_the_rest_runs() {
             rep.archive.per_module.contains_key("telemetry"),
             "archiving still ran"
         );
-        assert_eq!(rep.vacuum.wal_truncation, "", "no VACUUM, no truncation");
+        assert_eq!(
+            rep.vacuum.wal_truncation, "truncated",
+            "no room for a VACUUM, but the log is still truncated"
+        );
     }
     let after: i64 = f
         .backend
