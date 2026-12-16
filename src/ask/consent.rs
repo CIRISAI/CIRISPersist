@@ -321,7 +321,8 @@ where
         let past = match rows::past_of(dir, &id, VOICE_PAST_LIMIT).await {
             Ok(p) => p,
             Err(e) if id == own => return Err(e.into()),
-            Err(_) => continue,
+            Err(rows::Error::PastLimit { .. }) => continue,
+            Err(e) => return Err(e.into()),
         };
         if !past.lacks.is_empty() {
             if id == own {
