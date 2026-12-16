@@ -2598,6 +2598,131 @@ async fn postgres_only_the_viewers_own_consent_makes_the_view_wait() {
     consent_signer_body(&dsn).await;
 }
 
+/// A member's incomplete ballot from a SECOND DEVICE of the member is waited
+/// for (the seat is the person's; a key of the person speaks for it); a
+/// stranger's is not.
+async fn second_device_body(dsn: &str) {
+    use ciris_persist::ask::produce::{
+        key_record, occurrence, BindingScope, KeyRecord, Occurrence, OccurrenceKind,
+    };
+    let ps = people(dsn, 4).await;
+    let (a, b, c, s) = (&ps[0], &ps[1], &ps[2], &ps[3]);
+    let d = person(dsn).await;
+    let e = &a.engine;
+    let dir = e.federation_directory();
+    let (group, head) = room_n(&ps[..3], &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    let unheld = RowId([0x79; 32]);
+    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 1500,
+    };
+    let msg = sign(
+        c,
+        &content_row(&c.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft,
+    )
+    .await;
+    let item = put(e, &msg).await;
+    let flag = content_class_flag(
+        &c.pen,
+        &act(&group, &head, 1600),
+        &Flag {
+            item: &item.0,
+            author: &c.pen.iss,
+            class: "reported",
+        },
+    )
+    .unwrap();
+    let proposal = put(e, &sign(c, &flag).await).await;
+    // D is a second device of B: its record is issued by B, and B adds it.
+    let rec = key_record(&KeyRecord {
+        key: &d.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&b.pen.iss),
+    })
+    .unwrap();
+    put(e, &sign(&d, &rec).await).await;
+    let b_head = RowId::of_statement(&b.record).unwrap();
+    let add = occurrence(
+        &b.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &b.pen.iss,
+            occurrence_key_id: &d.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &b_head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .unwrap();
+    let add = sign(b, &add).await;
+    let voice = sign(&d, &further_voice(&add, &d.pen).unwrap()).await;
+    put(e, &add).await;
+    put(e, &voice).await;
+    let ballot_on = |p: &Person, at: u64| {
+        moderation_ballot(&p.pen, &act(&group, &unheld, at), &proposal.0, "for").unwrap()
+    };
+    // A stranger's incomplete ballot is not waited for ...
+    let by_s = sign(s, &ballot_on(s, 1700)).await;
+    put(e, &by_s).await;
+    members_vote(dir.as_ref(), &gid, &proposal)
+        .await
+        .expect("a stranger's ballot is not waited on");
+    // ... the member's second device's is.
+    let by_d = sign(&d, &ballot_on(&d, 1710)).await;
+    put(e, &by_d).await;
+    assert_eq!(
+        voice_reading(dir.as_ref(), &by_d).await.expect("reading"),
+        VoiceReading::Proven,
+        "the device's ballot is proven before the read"
+    );
+    let r = members_vote(dir.as_ref(), &gid, &proposal).await;
+    assert!(
+        matches!(r, Err(AskError::Waiting { .. })),
+        "a member's second device's incomplete ballot waits: {r:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_members_second_device_incomplete_ballot_waits() {
+    second_device_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_members_second_device_incomplete_ballot_waits() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    second_device_body(&dsn).await;
+}
+
 /// The honest side of the vote: a member's incomplete ballot is waited for,
 /// a stranger's is not; and the answers to a flag keep the same rule.
 async fn counts_body(dsn: &str) {

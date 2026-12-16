@@ -872,7 +872,7 @@ fn counting_scopes(spec: &WindowSpec<i64>) -> Vec<String> {
 }
 
 /// Who counts at some heads: `seated`, the keys that hold any of the scopes
-/// there (each seated key with its other keys), and `present`, those of them
+/// there (each seated key with its other keys and the live keys of its person), and `present`, those of them
 /// whose seat is on the room's roster now (not removed, not left; seated
 /// again counts).
 #[derive(Clone, Debug, Default)]
@@ -928,6 +928,10 @@ where
         if let Some(ks) = cr.keys_of().get(m) {
             keys.extend(ks.iter().cloned());
         }
+        // The seat is the person's (or a voice's): a key of that person, a
+        // second device included, speaks for the seat. Where the person's
+        // keys cannot be read the count cannot be read: every row stays.
+        keys.extend(seats::person_keys(dir, m).await.ok()?);
         if cr.roster().contains(m) {
             out.present.extend(keys.iter().cloned());
         }
