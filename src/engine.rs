@@ -6326,7 +6326,7 @@ impl Engine {
     /// local grant stands). Best effort, logged.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn emit_content_grants(&self, granted: &[crate::ask::content_grants::NewGrant]) {
-        use crate::ask::content_grants::Cohort;
+        use crate::ask::content_grants::{self as cg, Cohort};
         use crate::ask::produce::{key_grant_signed, GrantAt, GrantAxis, GroupKind};
         if granted.is_empty() {
             return;
@@ -6364,7 +6364,16 @@ impl Engine {
                 }
                 _ => Vec::new(),
             };
+        // The roster heads the grants cite carry the held answers their rows
+        // stand on, so a device added by another device's assent is landed in
+        // the grant's own past.
+        let signer_roster = cg::heads_with_answers(directory.as_ref(), &signer_roster)
+            .await
+            .unwrap_or(signer_roster);
         for g in granted {
+            let to_roster = cg::heads_with_answers(directory.as_ref(), &g.to.roster_heads)
+                .await
+                .unwrap_or_else(|_| g.to.roster_heads.clone());
             let head = match &g.cohort {
                 Cohort::Person(_) => None,
                 Cohort::Family(f) => {
@@ -6394,7 +6403,11 @@ impl Engine {
             let draft = match key_grant_signed(
                 &pen,
                 &signer_roster,
-                &g.to.grant_to(),
+                &crate::ask::produce::GrantTo {
+                    voice: &g.to.voice,
+                    key: &g.to.key,
+                    roster: &to_roster,
+                },
                 &GrantAxis::Content {
                     at_rest_sha256: g.at_rest_sha256,
                     owner: g.cohort.owner(),

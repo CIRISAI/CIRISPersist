@@ -45,8 +45,9 @@ pub(crate) static LATE_LIST_RETRIES: AtomicU64 = AtomicU64::new(0);
 /// v63.1.0 — late-list rows whose list could not be judged yet (it waits on
 /// a missing row, or the read failed); nothing asks again for those rows.
 pub(crate) static LATE_LIST_UNJUDGED: AtomicU64 = AtomicU64::new(0);
-/// v63.1.0 — held content grants the at-rest grant table refused (a wrap
-/// algorithm or shape it does not take): held, never usable.
+/// v63.1.0 — held content grants that could not be projected into the
+/// at-rest grant table, for whatever reason (a wrap algorithm the table does
+/// not take, a store failure): held, not usable until projected.
 pub(crate) static CONTENT_GRANTS_UNPROJECTED: AtomicU64 = AtomicU64::new(0);
 
 /// v62.6.1 (CIRISPersist#1330) — gauges: what is held now, not a count.
@@ -184,7 +185,8 @@ pub struct Counters {
     pub late_list_retries: u64,
     /// v63.1.0 — late-list rows whose list could not be judged yet.
     pub late_list_unjudged: u64,
-    /// v63.1.0 — held content grants the at-rest grant table refused.
+    /// v63.1.0 — held content grants that could not be projected, for
+    /// whatever reason.
     pub content_grants_unprojected: u64,
 }
 

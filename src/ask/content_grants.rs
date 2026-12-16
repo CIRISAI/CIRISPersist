@@ -1022,3 +1022,29 @@ pub fn cohort_touched(row: &PRow) -> Option<Cohort> {
         || row.family.starts_with("group:");
     is_roster.then(|| Cohort::Family(family.to_owned()))
 }
+
+/// A voice's roster heads with the held answers (assents) its rows stand on:
+/// a grant to a device that landed by another device's assent names the assent
+/// beside the heads, so the add is landed in the grant's own past (the
+/// planner's rule, [`crate::ask::occurrence_plan::answers_standing_on`]).
+///
+/// # Errors
+/// [`GrantError`] from the store's reads.
+pub async fn heads_with_answers<D>(dir: &D, heads: &[RowId]) -> Result<Vec<RowId>, GrantError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if heads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let seeds: std::collections::BTreeSet<RowId> = heads.iter().copied().collect();
+    let mut below = rows::past(dir, &seeds).await?;
+    below.extend(seeds);
+    let ids: Vec<RowId> = below.iter().copied().collect();
+    let answers = crate::ask::occurrence_plan::answers_standing_on(dir, &ids, &below).await?;
+    let mut out: Vec<RowId> = heads.to_vec();
+    out.extend(answers.into_iter().map(RowId));
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}

@@ -267,12 +267,30 @@ async fn late_assent(dsn: &str) {
         .put_disclosure_seal(&[n ^ 0xA5; 32], &sha, &first.hex(), "self-wrap", "self")
         .await
         .expect("the seal");
+    let dir = store.federation_directory();
+    let vote = roster_vote(
+        dir.as_ref(),
+        &d2.pen,
+        VoteState::Assent,
+        &p.pen.iss,
+        &add3.0,
+        &p.pen.iss,
+        None,
+        now + 1_000,
+    )
+    .await
+    .expect("vote draft");
+    let vote = d2.engine.sign_draft(&vote).await.expect("D2 assents");
+    let vote_id = RowId::of_statement(&vote).expect("row id");
+    // The sender holds the assent when it writes the grant: the grant names it
+    // beside the add, so the add is landed in the grant's own past.
+    let roster = [add3, vote_id];
     let g = key_grant(
         &p.pen,
         &GrantTo {
             voice: &p.pen.iss,
             key: &d3.pen.iss,
-            roster: std::slice::from_ref(&add3),
+            roster: &roster,
         },
         &GrantAxis::Content {
             at_rest_sha256: sha,
@@ -293,25 +311,20 @@ async fn late_assent(dsn: &str) {
         slot(store, &sha, &d3.pen.iss).await.is_none(),
         "the third device is not in the list without an assent"
     );
-    let dir = store.federation_directory();
-    let vote = roster_vote(
-        dir.as_ref(),
-        &d2.pen,
-        VoteState::Assent,
-        &p.pen.iss,
-        &add3.0,
-        &p.pen.iss,
-        None,
-        now + 1_000,
-    )
-    .await
-    .expect("vote draft");
-    let vote = d2.engine.sign_draft(&vote).await.expect("D2 assents");
     let answered = store.put_edition2_statement(&vote, None).await;
     answered.expect("assent held");
     assert!(
         slot(store, &sha, &d3.pen.iss).await.is_some(),
         "the assent landed last and the held grant is projected"
+    );
+    // What the host path cites for a grant to the third device: the roster
+    // heads with the assent they stand on.
+    let cited = ciris_persist::ask::content_grants::heads_with_answers(dir.as_ref(), &[add3])
+        .await
+        .expect("the heads with their answers");
+    assert!(
+        cited.contains(&add3) && cited.contains(&vote_id),
+        "a grant to the third device names the add and the assent it landed by: {cited:?}"
     );
 }
 
