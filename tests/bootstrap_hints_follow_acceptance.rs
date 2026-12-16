@@ -227,29 +227,26 @@ async fn postgres_the_hints_of_a_bundle_accepted_and_not_held() {
 }
 
 /// A directory that was never told which node it belongs to, with two bundles
-/// held: the host door's answer (printed) and that it is an error.
+/// held: the host door's answer is an error that names the cause; told an
+/// earlier-form key id it reads at the anchor (printed).
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_a_directory_with_no_node_identity_and_two_bundles() {
-    use ciris_persist::store::{Backend, SqliteBackend};
+    use ciris_persist::federation::FederationDirectory;
     mock_root();
-    let home = tempfile::tempdir().unwrap();
-    let path = home.path().join("unknown.db").display().to_string();
-    let b = SqliteBackend::open(path).await.expect("open");
-    b.run_migrations().await.expect("migrations");
+    let path =
+        std::env::temp_dir().join(format!("hints_noid_{}.db", uuid::Uuid::new_v4().simple()));
+    let dsn = format!("sqlite:///{}", path.display());
+    let node = Engine::with_signer_test_genesis(signer(0xE3), &dsn)
+        .await
+        .expect("engine");
     let v1 = bundle_v2();
     let v2 = later_v2(v1, &[1, 2, 3], &[11, 12, 13], &[1, 2]);
-    for c in [v1, &v2] {
-        let mut statements: Vec<Vec<u8>> = c
-            .rows_in_put_order()
-            .into_iter()
-            .map(|r| r.statement.clone())
-            .collect();
-        statements.extend(c.voices.iter().cloned());
-        put_genesis_bundle(&b, &statements, None)
-            .await
-            .expect("the door takes the bundle");
-    }
+    import(&node, &v2).await;
+    let b = ciris_persist::store::SqliteBackend::open(path.display().to_string())
+        .await
+        .expect("a second handle");
+    assert!(b.node_key_id().is_none());
     let r = ciris_persist::federation::edition2::genesis::canonical_bootstrap_hints_of(&b).await;
     eprintln!("NO-NODE-IDENTITY door result: {r:?}");
     let e = r.expect_err("several bundles and no node identity: no hints");
@@ -257,4 +254,11 @@ async fn sqlite_a_directory_with_no_node_identity_and_two_bundles() {
         e.to_string().contains("node_identity_unknown"),
         "the error names the cause: {e}"
     );
+    b.set_node_key_id("earlier-form-key-id");
+    let r = ciris_persist::federation::edition2::genesis::canonical_bootstrap_hints_of(&b).await;
+    eprintln!(
+        "EARLIER-FORM door result: {:?}",
+        r.map(|h| h.into_iter().map(|(i, _)| i).collect::<Vec<_>>())
+    );
+    let _ = std::fs::remove_file(&path);
 }
