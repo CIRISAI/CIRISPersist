@@ -159,7 +159,13 @@ fn now_ms() -> u64 {
 }
 
 async fn world(store: &Store) -> (Person, Person, Person) {
-    let k = person_at(&store.dsn, "agent", now_ms() - 3_600_000).await;
+    world_at(store, now_ms() - 3_600_000, now_ms() - 60_000).await
+}
+
+/// The scene with the node's record asserted at `record_at` and the binding
+/// made at `bound_at`.
+async fn world_at(store: &Store, record_at: u64, bound_at: u64) -> (Person, Person, Person) {
+    let k = person_at(&store.dsn, "agent", record_at).await;
     let owner = person("sqlite::memory:", "user").await;
     let other = person("sqlite::memory:", "user").await;
     for p in [&k, &owner, &other] {
@@ -168,7 +174,7 @@ async fn world(store: &Store) -> (Person, Person, Person) {
             .await
             .expect("record held");
     }
-    bind(&k.engine, &owner, &k, now_ms() - 60_000).await;
+    bind(&k.engine, &owner, &k, bound_at).await;
     (k, owner, other)
 }
 
@@ -476,5 +482,67 @@ async fn age_second_device_postgres() {
         return;
     };
     device_body(&s).await;
+    drop_store(s).await;
+}
+
+const DAY_MS: u64 = 86_400_000;
+
+/// A node record that had already lapsed when the binding was made leaves the
+/// node's voice unheld: the owner read waits, and the wait names the row and
+/// the reason.
+async fn lapsed_record_body(store: &Store) {
+    let (k, owner, _other) = world_at(store, now_ms() - 800 * DAY_MS, now_ms() - 60_000).await;
+    let me = owner.pen.iss.clone();
+    let e = k
+        .engine
+        .age_band_fine(&me, &me)
+        .await
+        .expect_err("the owner read waits");
+    let text = e.to_string();
+    assert!(text.contains("waiting on"), "{text}");
+    assert!(
+        text.contains("owner binding is not held in both voices"),
+        "the wait names the reason: {text}"
+    );
+}
+
+#[tokio::test]
+async fn age_lapsed_record_waits_and_names_the_reason_sqlite() {
+    lapsed_record_body(&sqlite()).await;
+}
+
+#[tokio::test]
+async fn age_lapsed_record_waits_and_names_the_reason_postgres() {
+    let Some(s) = postgres("age_lapsed_record").await else {
+        return;
+    };
+    lapsed_record_body(&s).await;
+    drop_store(s).await;
+}
+
+/// Printed: the node's record was valid when it bound, and lapsed a year or
+/// so later without a renewal. Does the node keep its owner? The answer is
+/// printed, not asserted.
+async fn lapsed_after_binding_body(store: &Store) {
+    let (k, owner, _other) =
+        world_at(store, now_ms() - 400 * DAY_MS, now_ms() - 399 * DAY_MS).await;
+    let me = owner.pen.iss.clone();
+    println!(
+        "record lapsed after the binding: owner read {:?}",
+        k.engine.age_band_fine(&me, &me).await
+    );
+}
+
+#[tokio::test]
+async fn age_record_lapsed_after_binding_is_printed_sqlite() {
+    lapsed_after_binding_body(&sqlite()).await;
+}
+
+#[tokio::test]
+async fn age_record_lapsed_after_binding_is_printed_postgres() {
+    let Some(s) = postgres("age_lapsed_after").await else {
+        return;
+    };
+    lapsed_after_binding_body(&s).await;
     drop_store(s).await;
 }
