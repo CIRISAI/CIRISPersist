@@ -1148,6 +1148,10 @@ where
             );
         }
         let w_id = crate::ask::rows::decode_statement(&ws).unwrap().row_id;
+        eprintln!(
+            "SWEEP DIAG: the withdrawal's voice reading: {:?}",
+            crate::ask::voice_gate::why(dir.as_ref(), &w_id).await
+        );
         let l = crate::ask::rows::load_row(dir.as_ref(), &w_id).await;
         eprintln!(
             "SWEEP DIAG: the withdrawal itself loads as {}",
