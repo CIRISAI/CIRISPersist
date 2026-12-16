@@ -107,8 +107,7 @@ async fn land(w: &RosterWorld, ev: &RowId) {
 /// The removal names one held row and one the reader does not hold.
 async fn unheld_trusted_row(dsn: &str) {
     let (w, yes_id) = three_devices(dsn).await;
-    let (held_st, held) = grant_of_d2(&w, None, 3_000).await;
-    put(&w.a.engine, &held_st, "a held row of D2").await;
+    let held = RowId::of_statement(&w.d2_record).unwrap();
     let (missing_st, missing) = grant_of_d2(&w, None, 3_100).await;
     let ev = evict(&w, &yes_id, &w.prop, &[held.0, missing.0]).await;
     land(&w, &ev).await;
@@ -130,9 +129,22 @@ async fn unheld_trusted_row(dsn: &str) {
 async fn held_row_with_unheld_past(dsn: &str) {
     let (w, yes_id) = three_devices(dsn).await;
     let (_, gone) = grant_of_d2(&w, None, 3_000).await;
-    let (st, row) = grant_of_d2(&w, Some(gone.0), 3_100).await;
-    put(&w.a.engine, &st, "a row of D2 whose head is not held").await;
+    let st = w.vote(&w.d2, VoteState::Assent, &gone).await;
+    let row = put(&w.a.engine, &st, "a row of D2 naming a row not held").await;
     let ev = evict(&w, &yes_id, &w.prop, &[row.0]).await;
+    land(&w, &ev).await;
+    assert_eq!(
+        read(&w).await.expect("the list reads"),
+        keys(&[&w.a, &w.b]),
+        "two devices"
+    );
+}
+
+/// The same removal naming only a held row lands: the list has two devices.
+async fn held_trusted_row_only(dsn: &str) {
+    let (w, yes_id) = three_devices(dsn).await;
+    let held = RowId::of_statement(&w.d2_record).unwrap();
+    let ev = evict(&w, &yes_id, &w.prop, &[held.0]).await;
     land(&w, &ev).await;
     assert_eq!(
         read(&w).await.expect("the list reads"),
@@ -212,8 +224,7 @@ fn zz_today() {
                     let mut out = String::new();
                     {
                         let (w, yes_id) = three_devices("sqlite::memory:").await;
-                        let (held_st, held) = grant_of_d2(&w, None, 3_000).await;
-                        put(&w.a.engine, &held_st, "held").await;
+                        let held = RowId::of_statement(&w.d2_record).unwrap();
                         let (missing_st, missing) = grant_of_d2(&w, None, 3_100).await;
                         let ev = evict(&w, &yes_id, &w.prop, &[held.0, missing.0]).await;
                         land(&w, &ev).await;
@@ -228,8 +239,8 @@ fn zz_today() {
                     {
                         let (w, yes_id) = three_devices("sqlite::memory:").await;
                         let (_, gone) = grant_of_d2(&w, None, 3_000).await;
-                        let (st, row) = grant_of_d2(&w, Some(gone.0), 3_100).await;
-                        put(&w.a.engine, &st, "row").await;
+                        let st = w.vote(&w.d2, VoteState::Assent, &gone).await;
+                        let row = put(&w.a.engine, &st, "row").await;
                         let ev = evict(&w, &yes_id, &w.prop, &[row.0]).await;
                         land(&w, &ev).await;
                         out.push_str(&format!(
@@ -261,6 +272,11 @@ both!(
     sqlite_a_removal_counts_though_a_trusted_row_has_an_unheld_past,
     postgres_a_removal_counts_though_a_trusted_row_has_an_unheld_past,
     held_row_with_unheld_past
+);
+both!(
+    sqlite_a_removal_naming_a_held_row_lands,
+    postgres_a_removal_naming_a_held_row_lands,
+    held_trusted_row_only
 );
 both!(
     sqlite_an_unheld_head_still_waits,
