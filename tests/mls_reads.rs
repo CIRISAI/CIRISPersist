@@ -707,6 +707,48 @@ fn end_of(v: &[VouchEnd], id: RowId) -> Option<VouchEndHow> {
     v.iter().find(|e| e.vouch == id).map(|e| e.how)
 }
 
+/// A vouch never held, a live one and a withdrawn one read three ways: the
+/// withdrawn one is an end that names its withdrawal, the live one is no end,
+/// the one never held is not read.
+async fn withdrawn_is_not_never_held(dsn: &str) {
+    let w = world(dsn).await;
+    let l = |b: u8| [b; 32];
+    // never held: the statement is presented, no node stored it
+    let ghost = make_vouch(
+        &w.p,
+        &w.p.pen,
+        &[],
+        &[],
+        l(0x31),
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    let got = w.p.engine.mls_vouch_ends(&w.gid, &w.at, &ghost.creds).await;
+    assert!(
+        matches!(&got, Err(MlsError::PresentedVouch { vouch: Some(v), .. }) if *v == ghost.id),
+        "never held is not read: {got:?}"
+    );
+    // live: no end
+    let live = vouch(&w, l(0x32), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
+    // withdrawn: an end naming the withdrawal, at a row with it in its past
+    let gone = vouch(&w, l(0x33), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
+    let wid = withdraw_at(&w, &gone, &w.group, 3_000).await;
+    let before = ends_at(&w, &w.at).await;
+    assert_eq!(
+        end_of(&before, gone),
+        None,
+        "no end where the past lacks it"
+    );
+    let at_w = commit_naming(&w, &[wid], 5_100).await;
+    let after = ends_at(&w, &at_w).await;
+    assert_eq!(end_of(&after, live), None, "a live vouch ends nothing");
+    assert_eq!(end_of(&after, gone), Some(VouchEndHow::Withdrawn));
+    let e = after.iter().find(|e| e.vouch == gone).expect("the end");
+    assert_eq!(e.withdrawals, vec![wid], "the end names its withdrawal");
+}
+
 async fn vouch_cases(dsn: &str) {
     let w = world(dsn).await;
     let me = w.p.pen.iss.clone();
@@ -1196,6 +1238,10 @@ macro_rules! both {
 both!(party_at_each_row_its_own_person, party_cases);
 both!(a_room_key_speaks_for_its_voice, room_key_case);
 both!(a_leafs_vouches_read_at_a_row, vouch_cases);
+both!(
+    a_withdrawn_vouch_is_not_a_vouch_never_held,
+    withdrawn_is_not_never_held
+);
 
 macro_rules! both2 {
     ($name:ident, $f:ident) => {

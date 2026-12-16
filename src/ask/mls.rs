@@ -746,8 +746,18 @@ where
         let Some(id) = RowId::of_statement(&p.statement) else {
             return Err(bad(None, "the statement does not decode"));
         };
-        let Loaded::Row(row) = rows::load_row(dir, &id).await? else {
-            return Err(bad(Some(id), "the vouch row is not held"));
+        // A vouch dropped whole under its withdrawal is read by the kept set
+        // this node holds of it; a vouch nobody held is not held.
+        let row = match rows::load_row(dir, &id).await? {
+            Loaded::Row(row) => row,
+            Loaded::Absent => match crate::ask::takedown::stub_row(dir, &id)
+                .await
+                .map_err(|e| rows::Error::Directory(Box::new(e)))?
+            {
+                Some(stub) => Box::new(stub),
+                None => return Err(bad(Some(id), "the vouch row is not held")),
+            },
+            _ => return Err(bad(Some(id), "the vouch row is not held")),
         };
         if row.family != family_id(P_LEAF_VOUCH) {
             return Err(bad(Some(id), "the row is not an mls:leaf_vouch"));
@@ -1020,6 +1030,10 @@ pub struct VouchEnd {
     pub signer: Key,
     /// Why it is at its end. `Withdrawn` wins where both hold.
     pub how: VouchEndHow,
+    /// For [`VouchEndHow::Withdrawn`]: the withdrawal rows that end it, each
+    /// one the Kernel's `leaf_vouch_live` reads the vouch live without and
+    /// not live with, sorted by id (none is picked). Empty for `Lapsed`.
+    pub withdrawals: Vec<RowId>,
 }
 
 /// The ends of the presented vouches of `room` at an anchor: ONE gather, one
@@ -1085,11 +1099,25 @@ where
                 None
             };
             if let Some(how) = how {
+                let mut withdrawals: Vec<RowId> = Vec::new();
+                if how == VouchEndHow::Withdrawn {
+                    let f = r.mls.from.unwrap_or_default();
+                    for w in with.iter().filter(|x| x.mls.withdraws == Some(r.id)) {
+                        let mut only: Vec<&PRow> = without.clone();
+                        only.push(w);
+                        if live(&without, f) && !live(&only, f) {
+                            withdrawals.push(w.id);
+                        }
+                    }
+                    withdrawals.sort();
+                    withdrawals.dedup();
+                }
                 found.push(VouchEnd {
                     vouch: r.id,
                     leaf_key: leaf_of[&r.id].clone(),
                     signer: r.signer.clone(),
                     how,
+                    withdrawals,
                 });
             }
         }
