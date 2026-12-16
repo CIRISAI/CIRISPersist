@@ -194,6 +194,8 @@ struct Room {
     b_entries: Vec<RowId>,
     /// B's own key record (the first place of its list).
     head_b: RowId,
+    /// The person B's room keys are seated for.
+    pb_iss: String,
 }
 
 async fn room(dsn: &str, devices: usize) -> Room {
@@ -352,6 +354,7 @@ async fn room(dsn: &str, devices: usize) -> Room {
         second_device,
         b_entries,
         head_b,
+        pb_iss: pb.pen.iss.clone(),
     }
 }
 
@@ -644,9 +647,17 @@ async fn added_back_key_counts_when_named(dsn: &str) {
         "set-up: B has three keys"
     );
     let ev = evict_b2(&w, store, 3_000).await;
-    let rec2 = w.b_entries[0];
-    let (back, back_row) = add_key(&w.b, &[&w.b3], &w.b2, &w.group, &ev, &rec2, 4_000).await;
+    // B2 comes back on a fresh record of its own: a new place on the list.
+    let (rec_new, rec_new_row) =
+        room_key(&w.b2, &w.group, &w.pb_iss, 20, 3_900, Some(&w.b.pen.iss)).await;
+    put(store, &rec_new, "step 3: B2's new key record").await;
+    let (back, back_row) = add_key(&w.b, &[&w.b3], &w.b2, &w.group, &ev, &rec_new_row, 4_000).await;
     put_all(store, &back, "step 3: B2 added back").await;
+    let keys = keys_of_b(&w, store).await;
+    assert!(
+        keys.contains(&w.b2.pen.iss) && keys.len() == 3,
+        "set-up: B2 is on B's list again: {keys:?}"
+    );
     let cites = w.cites_any(store).await;
     assert!(
         cites.contains(&back_row.0),
@@ -678,6 +689,10 @@ async fn added_back_key_counts_when_named(dsn: &str) {
     )
     .await;
     put_all(o, &back, "control 3").await;
+    println!(
+        "test re-add on the OLD key record: B2 on the list again = {} ok",
+        keys_of_b(&other, o).await.contains(&other.b2.pen.iss)
+    );
     let (rm, voices) = other.removal(VoiceEntries::NoneCited, &other.b2).await;
     put(o, &rm, "control 4").await;
     put_all(o, &voices, "control 5").await;
