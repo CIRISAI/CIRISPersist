@@ -1643,6 +1643,12 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
                 !keys.contains(&a.pen.iss) && keys.contains(&b.pen.iss),
                 "A left the voice's keys and B stays: {keys:?}"
             );
+            let dir = w.store_a.federation_directory();
+            let reading =
+                ciris_persist::ask::seats::owner_reading(dir.as_ref(), &n_a.pen.iss, &[bind_a_row])
+                    .await
+                    .map(|r| (r.owner, r.live));
+            println!("owner_reading(N, [its binding]) after A's removal: {reading:?}");
             let (n, go) = look(&w, &p, &n_a, "N after A is removed").await;
             if case == 1 {
                 assert!(n, "N still receives: the removal names its binding");
@@ -1672,6 +1678,12 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
                 !keys.contains(&b.pen.iss) && keys.contains(&a.pen.iss),
                 "B left the voice's keys and A stays: {keys:?}"
             );
+            let dir = w.store_a.federation_directory();
+            let reading =
+                ciris_persist::ask::seats::owner_reading(dir.as_ref(), &n_b.pen.iss, &[bind_b_row])
+                    .await
+                    .map(|r| (r.owner, r.live));
+            println!("owner_reading(M, [its binding]) after B's removal: {reading:?}");
             let (m, _) = look(&w, &p, &n_b, "M after B is removed, binding standing").await;
             if case == 3 {
                 assert!(m, "M receives: the removal names its binding");

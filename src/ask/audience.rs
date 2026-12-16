@@ -1016,6 +1016,10 @@ where
             Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
         };
+    eprintln!(
+        "PRINT in_room_bindings {node:?} room {group}: owner {:?} live {:?}",
+        reading.owner, reading.live
+    ); // PRINT
     if reading.owner.is_none() {
         return Ok(Vec::new());
     }
