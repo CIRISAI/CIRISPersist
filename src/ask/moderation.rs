@@ -576,11 +576,13 @@ pub fn view_consent(
     word(class, "view_consent: class")?;
     let dimension = format!("view_consent:{class}:v1");
     let mut m = act.members(pen, &dimension);
-    let mut also = vec![(t("cites"), set_of(&[*item]))];
-    if let Some(v) = act.voice.value() {
-        also.push((t("voice"), v));
-    }
-    m.push((t("refs"), sorted_map(vec![(t("also"), sorted_map(also))])));
+    m.push((
+        t("refs"),
+        sorted_map(vec![(
+            t("also"),
+            sorted_map(vec![(t("cites"), set_of(&[*item]))]),
+        )]),
+    ));
     finish(
         pen,
         &pen.iss,
