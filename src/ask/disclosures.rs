@@ -978,45 +978,54 @@ where
                 types.is_some_and(|ts| !ts.iter().any(|x| x == "affiliation")),
             );
         }
-        let same = |a: &Key, b: &Key| {
-            a == b || matches!((person.get(a), person.get(b)), (Some(x), Some(y)) if x == y)
+        // Asked in a block of its own: the closures it is asked through are
+        // not `Sync`, and none may live across an await (hosts need this
+        // future to be `Send`).
+        let admitted = {
+            let same = |a: &Key, b: &Key| {
+                a == b || matches!((person.get(a), person.get(b)), (Some(x), Some(y)) if x == y)
+            };
+            let not_affiliation = |k: &Key| not_aff.get(k).copied().unwrap_or(false);
+            let no_row = |_: &Key, _: &Key| -> Option<RowId> { None };
+            let owner_at_head = |h: &RowId, a: &Key| -> Option<(Key, BTreeSet<RowId>)> {
+                if *a != t.signer || head != Some(*h) {
+                    return None;
+                }
+                owner_binding.clone()
+            };
+            let competing = |_: &Key| false;
+            // The kept list is the Kernel's table, read through the target's family
+            // and selectors (`withdraws::kept`); persist keeps no list of its own.
+            let kept_list = |_: &RowId| false;
+            let parties = withdraws::Parties {
+                not_affiliation: &not_affiliation,
+                same_person: &same,
+                same_author: &same,
+                proxy_live: &no_row,
+                delegate_live: &no_row,
+                owner_recovery: &no_row,
+                owner_at_head: &owner_at_head,
+                competing: &competing,
+                kept: &kept_list,
+            };
+            withdraws::admits(&wr, &target, &past, &parties)
+                .is_ok()
+                .then(|| {
+                    node.map(|n| {
+                        erasure::may_erase(
+                            &target,
+                            &erasure::Act::Withdraws(&wr),
+                            erasure::Plane::Row,
+                            &past,
+                            &parties,
+                            n,
+                            false,
+                            false,
+                        )
+                    })
+                })
         };
-        let not_affiliation = |k: &Key| not_aff.get(k).copied().unwrap_or(false);
-        let no_row = |_: &Key, _: &Key| -> Option<RowId> { None };
-        let owner_at_head = |h: &RowId, a: &Key| -> Option<(Key, BTreeSet<RowId>)> {
-            if *a != t.signer || head != Some(*h) {
-                return None;
-            }
-            owner_binding.clone()
-        };
-        let competing = |_: &Key| false;
-        // The kept list is the Kernel's table, read through the target's family
-        // and selectors (`withdraws::kept`); persist keeps no list of its own.
-        let kept_list = |_: &RowId| false;
-        let parties = withdraws::Parties {
-            not_affiliation: &not_affiliation,
-            same_person: &same,
-            same_author: &same,
-            proxy_live: &no_row,
-            delegate_live: &no_row,
-            owner_recovery: &no_row,
-            owner_at_head: &owner_at_head,
-            competing: &competing,
-            kept: &kept_list,
-        };
-        if withdraws::admits(&wr, &target, &past, &parties).is_ok() {
-            let mut erase = node.map(|n| {
-                erasure::may_erase(
-                    &target,
-                    &erasure::Act::Withdraws(&wr),
-                    erasure::Plane::Row,
-                    &past,
-                    &parties,
-                    n,
-                    false,
-                    false,
-                )
-            });
+        if let Some(mut erase) = admitted {
             // The author's own copy (CC 3.3.6.4): one rule for the rows, the
             // files and the chunks, which all read the withdrawal here.
             if let (Some(n), Some(erasure::Erase::Erase(_))) = (node, &erase) {
