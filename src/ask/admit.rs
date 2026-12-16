@@ -1713,6 +1713,11 @@ where
         // number of trials has a bound of its own.
         tried_keys.insert(c.key);
         attempts += 1;
+        // The bound is reported, not silent. A key that signs a voice of an
+        // honest row can still be offered by a stranger, so the offers can be
+        // used up. The reading of v63.1-standing grows its set of keys forward
+        // from the identity (strangers cost it nothing); the walk is to use it
+        // after the merge, and this bound goes then.
         if tried_keys.len() > MAX_CANDIDATES_TRIED || attempts > 4 * MAX_CANDIDATES_TRIED {
             offers_cut = true;
             break;

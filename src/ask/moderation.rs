@@ -1098,6 +1098,26 @@ where
     } else {
         BTreeSet::new()
     };
+    // The Kernel counts no ballot of a key that is not seated at the
+    // proposal's head (the proposal's own signer apart): such a ballot is
+    // left out, complete or not.
+    let ballots = match &standing {
+        Some(st) => {
+            let reporter = signer_of(dir, proposal).await?;
+            let mut mine = Vec::new();
+            for b in ballots {
+                let by = signer_of(dir, &b).await?;
+                if by
+                    .as_ref()
+                    .is_none_or(|k| st.seated.contains(k) || Some(k) == reporter.as_ref())
+                {
+                    mine.push(b);
+                }
+            }
+            mine
+        }
+        None => ballots,
+    };
     let all_ballots = ballots.clone();
     let (ballots, _) = keep_counting(dir, &standing, &incomplete, ballots).await?;
     let (steps, _) = keep_counting(dir, &standing, &incomplete, steps).await?;
@@ -1541,6 +1561,7 @@ where
     let asked: BTreeSet<RowId> = answers.iter().map(|(_, i)| *i).collect();
     let incomplete = seats::incomplete_among(dir, &asked).await?;
     let mut answer_ids: Vec<RowId> = Vec::new();
+    let mut left_answers: Vec<RowId> = Vec::new();
     for (f, i) in answers {
         let stays = if incomplete.contains(&i) {
             let heads = heads_of(dir, &f).await?;
@@ -1553,6 +1574,8 @@ where
         };
         if stays {
             answer_ids.push(i);
+        } else {
+            left_answers.push(i);
         }
     }
     // The item is in each flag's past; it is not seeded itself, so an item
@@ -1638,6 +1661,7 @@ where
         .filter(|i| held(i).is_none())
         .copied()
         .chain(left_out)
+        .chain(left_answers)
         .collect();
     Ok(out)
 }

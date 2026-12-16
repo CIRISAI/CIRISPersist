@@ -3027,3 +3027,55 @@ async fn postgres_only_a_ballot_that_counts_holds_the_removal_back() {
     };
     ballot_counts_body(&dsn).await;
 }
+
+/// A member's own incomplete objection to an act is waited for.
+async fn act_member_waits_body(dsn: &str) {
+    let ps = people(dsn, 3).await;
+    let a = &ps[0];
+    let dir = a.engine.federation_directory();
+    let (group, head) = room_n(&ps, &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    let w = sign(
+        a,
+        &quarantine_withhold(&a.pen, &act(&group, &head, 2000), &ps[2].pen.iss).unwrap(),
+    )
+    .await;
+    let w_id = put(&a.engine, &w).await;
+    let now = now_ms();
+    let st = sign(
+        &ps[1],
+        &objection_raised(
+            &ps[1].pen,
+            &act(&group, &RowId([0x7c; 32]), u64::try_from(now).unwrap()),
+            &w_id.0,
+            None,
+        )
+        .unwrap(),
+    )
+    .await;
+    put(&a.engine, &st).await;
+    assert_eq!(
+        voice_reading(dir.as_ref(), &st).await.expect("reading"),
+        VoiceReading::Proven
+    );
+    let r = act_standing(dir.as_ref(), &gid, &w_id, now).await;
+    assert!(
+        matches!(r, Err(AskError::Waiting { .. })),
+        "a member's incomplete objection waits: {r:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_members_incomplete_objection_waits() {
+    act_member_waits_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_members_incomplete_objection_waits() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    act_member_waits_body(&dsn).await;
+}

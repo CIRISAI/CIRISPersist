@@ -781,6 +781,8 @@ where
             set.lacks.remove(&id);
         }
     }
+    // The reader strips an occurrence's build cites before it looks for gaps.
+    strip_build_cites(&mut set, ids);
     let mut out: BTreeSet<RowId> = set
         .not_presentable
         .iter()
