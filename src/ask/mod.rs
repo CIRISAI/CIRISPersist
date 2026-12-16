@@ -54,6 +54,7 @@ mod disclosures_invariants;
 pub mod hello;
 pub mod in_force;
 pub mod key_grants;
+pub mod list_owed;
 pub mod mls;
 pub mod moderation;
 pub mod occurrence_plan;

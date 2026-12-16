@@ -335,6 +335,16 @@ pub trait FreeBytesSource: Send + Sync {
     /// Free bytes available to an unprivileged writer on the filesystem
     /// containing `path` (`statvfs` `f_bavail × f_frsize`).
     fn free_bytes(&self, path: &Path) -> std::io::Result<u64>;
+
+    /// Do `a` and `b` share one volume (so what is free on one is what is
+    /// free on the other)? A source answers `false` only where it is
+    /// CERTAIN they do not; the default is `true`, the side where a caller
+    /// sums two needs instead of checking each alone. Two free-byte readings
+    /// taken one after the other say nothing about this, since anything
+    /// writing in between makes the numbers differ on one volume too.
+    fn same_volume(&self, _a: &Path, _b: &Path) -> bool {
+        true
+    }
 }
 
 /// v62.0.0 (slice D, P2): a NATIVE host's source, behind `host` (fs4). A

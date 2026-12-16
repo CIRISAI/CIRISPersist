@@ -13,6 +13,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **`produce::claim_withdraw_voiced`: a withdrawal names its signer's voice head.** An owner withdrawing its node's consent passes the owner binding as `head` and its roster head as `voice` (`community_trust_refs`), as a grant does, so the withdrawal has the owner's seat in its own causal past and is read as the owner's, not as a bare key.
 - **The SQLite -wal is bounded; `maintain` checks free space and reports the whole footprint** (CIRISPersist#1319). A full VACUUM writes the whole database into the -wal, and under short overlapping reads the log was never reset, so it grew by a database per maintain. Now: `maintain` and `vacuum_substrate` run `PRAGMA wal_checkpoint(TRUNCATE)` after every VACUUM (also when a VACUUM was skipped for want of space); the write door reads the -wal's size on every 64th write and truncates past 128 MiB (`CIRIS_PERSIST_SQLITE_WAL_CEILING_BYTES`), retrying a blocked truncation at most every 5 s; a due VACUUM is skipped while the log is over the ceiling and cannot be truncated, or when the free space (read through `FreeBytesSource`; `SqliteMaintenanceBackend::with_free_bytes_source`) cannot hold the temporary copy plus the log, or cannot be read. `force_vacuum` overrides none of these. A checkpoint that hits a full disk is reported (`wal_truncation = "full"`), never a panic. **New report fields (all `#[serde(default)]`):** `VacuumReport.{skipped_reason, wal_truncation, wal_bytes_before, wal_bytes_after, space_needed_bytes, space_free_bytes}`; `StoreFootprint {database_bytes, wal_bytes, shm_bytes, temp_bytes, total_bytes, free_inside_bytes}` on `MaintenanceReport`, `RetentionReport` and `StorageSummary`. The retention sweep still compares the database's own size with its pressure trigger, never the footprint. **`Engine::store_space() -> Result<Option<StoreFootprint>>`** (Python `Engine.store_space()`): a cheap read over the reader pool that gives up after 250 ms when every reader is busy; `None` on Postgres. The doc comments that promised disk-pressure eviction and refusal now say what the tiers do today (classify, publish, log).
 
 - **A content grant takes one wrap algorithm.** `produce::key_grant` refuses `GrantAxis::Content` with a `wrap_algorithm` other than `x25519_mlkem768_aes256_gcm_hkdf_sha256` (`InvalidArgument` naming it); the epoch and stream axes take both. A held content grant that could not be projected into the at-rest table, for whatever reason, is counted (`counters().content_grants_unprojected`). A content grant to a device that landed by another device's assent names the assent beside the roster heads (`content_grants::heads_with_answers`).
@@ -90,6 +91,35 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   answer, and serves a device removed from the list.
   `own_copy_after_withdrawal(row)` and `_many` read, without cutting, whether
   the copy would stay (`Stays`, `Gone`, `NotKnownYet`).
+- **Only a node carries a transport binding (CC 3.3.6.2).** An
+  `identity:occurrence` that carries `transport_destination`,
+  `transit_xwing_pubkey`, `onion_hop_xwing_pubkey`, `onion_relay` or
+  `dial_hints` is admitted only where the `identity_type` set of its
+  `identity_key_id`, read from that key's held record, contains `node`. Any
+  other occurrence carrying one is refused at admission with
+  `occurrence_transport_not_node`
+  (`malformed_row::OCCURRENCE_TRANSPORT_NOT_NODE`). The door refuses only
+  where the identity's record is already held. A row that arrives first waits, as
+  for any row whose key is not held; once the record lands it is read again
+  without this check and stays a voice, and its address is never used. `ask::produce::occurrence` refuses to draft
+  a `DeviceUnderPerson` row that carries a transport or dial hints.
+  `tests/occurrence_transport_node.rs` is the witness, on both backends.
+  The check is the door's alone: a statement already stored is read again
+  without it and stays the voice it was.
+  **API change:** `PersonDirectory::routes`, `DeviceRoute` and
+  `seats::Device::transit_xwing_pubkey` / `onion_hop_xwing_pubkey` are removed:
+  only a node carries an address, so a device row's address is never read.
+  A route row of a key whose held record is not a `node` is never read as a
+  route (`reads::node_routes`, `node_route`, `node_at`, the route-change
+  feed).
+
+- **`ask::list_owed`: a person's device list as a contact is owed it, and what
+  of it still waits (CC 3.3.6.4).** `list_owed` gathers, per device of the
+  person, the first row it signed as the person that the peer may receive and
+  that is not placed for everyone, and passes them to an `OwedRule` (the
+  delivery rule lives in the Kernel; `NoRule` owes nothing). `list_waiting`
+  lists the person's list rows that still wait and the ids they lack, and
+  keeps the ids the rule says can never be given apart from both.
 
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link
@@ -107,6 +137,15 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   node's door.
 
 ### Changed
+
+- The ownership family takes the row types of the verbs the family model gives
+  it (`authorize`, `replace`, `withdraw`: `delegates_to`, `supersedes`,
+  `withdraws`) at the door, and no other: a `scores` or `recants` row in it is
+  refused as `edition2_payload_invalid`. The list is read from the table
+  (`family_table::row_types_allowed`, `VERB_ROW_TYPES`), not written by hand.
+  The rule runs where a statement arrives (`ingest::put_statement`) and nowhere
+  a stored row is read, so a row of another type stored by an earlier version
+  is read as it was. A refused row is that row's refusal alone.
 
 - A room row signed by a key on a device list names the head of that list.
   The producers that take a `RoomAct` (`quarantine_withhold`,
