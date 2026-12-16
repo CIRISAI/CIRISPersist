@@ -402,6 +402,8 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     let mut t3 = template(&p, &d3, &add_row);
     // the newest place of the list, later than D2's
     t3.asserted_at_ms = 3_500;
+    let c3 = [d3_rec_row.0];
+    t3.cites = &c3;
     let add3 = occurrence(&p.pen, &t3).expect("D3's add");
     let add3_p = sign(&p, &add3).await;
     let add3_d = sign(&d3, &further_voice(&add3_p, &d3.pen).expect("voice")).await;
@@ -534,9 +536,11 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
             );
             continue;
         };
+        let cc = [d3_rec_row.0];
         let mut t = template(&p, dev.0, &p_rec);
         if dev.1 == "D3" {
             t.asserted_at_ms = 3_500;
+            t.cites = &cc;
         }
         let label = format!("planned occurrence of {} at {:?}", dev.1, owed.scope);
         let d = match owed.draft(&p.pen, &t).expect("the draft") {

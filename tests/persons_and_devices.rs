@@ -202,7 +202,9 @@ async fn add_device(
         record_row = Some(row_of(&st)?);
         rows.push(st);
     }
-    let cites: Vec<[u8; 32]> = cites.iter().map(|r| r.0).collect();
+    // the add cites the device's key record it issued, as Server's does
+    let mut cites: Vec<[u8; 32]> = cites.iter().map(|r| r.0).collect();
+    cites.extend(record_row.iter().map(|r| r.0));
     let occ = setup(
         "device add",
         occurrence(
