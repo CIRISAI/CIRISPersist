@@ -114,7 +114,10 @@ pub enum RoomVoice<'a> {
 }
 
 impl RoomVoice<'_> {
-    fn value(&self) -> Option<Value> {
+    /// `refs.also.voice`: a set of the one head, for a [`RoomVoice::Private`]
+    /// and a [`RoomVoice::Roster`] voice alike; none for [`RoomVoice::Public`].
+    /// The one place a producer asks the question.
+    pub(crate) fn value(&self) -> Option<Value> {
         match self {
             RoomVoice::Public => None,
             RoomVoice::Private(h) | RoomVoice::Roster(h) => Some(set_of(&[**h])),
@@ -725,9 +728,10 @@ pub fn counted_removal(
 ///
 /// INPUTS THE CALLER SUPPLIES. [`ResignRefs`]: in a public room `head`, the
 /// roster version the member acts from (`refs.head`; the rule crate's head
-/// for the room); in a private room that head and the leaver's voice head
-/// (`refs.also.voice`) AND the same `refs.head`, both required. The caller
-/// says which; nothing is inferred. The stay being ended is not named by the row.
+/// for the room) and the head of the leaver's own device list
+/// (`refs.also.voice`); in a private room the same two, the voice head being
+/// the leaver's room voice. Both required in both. The caller says which;
+/// nothing is inferred. The stay being ended is not named by the row.
 ///
 /// THE MEMBERS stated are those of `membership-resignation`
 /// (`family_payloads_v2.cddl`, pre14: `author`, `member`, `group_kind`,
@@ -759,11 +763,13 @@ pub fn resign(
     let refs = match refs {
         ResignRefs::PublicRoom {
             head,
+            voice,
             trusted_through,
         } => {
             check_trusted_through("resign", trusted_through)?;
             Refs {
                 head: Some(head),
+                voice: Some(set_of(&[**voice])),
                 trusted_through,
                 ..Refs::default()
             }
@@ -796,10 +802,14 @@ pub fn resign(
 #[derive(Clone, Copy, Debug)]
 pub enum ResignRefs<'a> {
     /// A public room: `refs.head` the roster version the member acts from
-    /// (as the minted `wd/D`).
+    /// (as the minted `wd/D`) and `refs.also.voice` the head of the signer's
+    /// own device list (a set of exactly one).
     PublicRoom {
         /// The roster head (the rule crate's answer).
         head: &'a Digest32,
+        /// The head of the signer's own device list, `refs.also.voice`: always
+        /// written.
+        voice: &'a Digest32,
         /// `refs.trusted_through`: the leaver's newest rows held good, at
         /// most 64. Empty names none.
         trusted_through: &'a [Digest32],

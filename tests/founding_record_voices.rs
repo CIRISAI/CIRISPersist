@@ -473,6 +473,11 @@ async fn leave(
     at: u64,
 ) {
     let head = newest_head(e, &r.group).await;
+    let own_voice = e
+        .mls_signer_voice(&p.pen.iss)
+        .await
+        .expect("voice")
+        .expect("a person's key has a voice head");
     let refs = match voice_head {
         Some(v) => ResignRefs::PrivateRoom {
             head: &head,
@@ -481,6 +486,7 @@ async fn leave(
         },
         None => ResignRefs::PublicRoom {
             head: &head,
+            voice: &own_voice.0,
             trusted_through: &[],
         },
     };
