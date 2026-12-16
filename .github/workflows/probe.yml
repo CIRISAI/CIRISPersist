@@ -109,6 +109,11 @@ jobs:
             rc=$?
             if [ "$rc" = 0 ]; then passed="$passed $t"; else failed="$failed $t"; fi
             grep -E "^test .*(ok|FAILED|ignored)$|^test result|panicked" "t-$t.log" | tail -60
+            # A failing file prints its whole output: a panic's message and what
+            # the test printed are the result, not only its name.
+            if [ "$rc" != 0 ]; then
+              echo "::group::output of $t"; tail -n 3000 "t-$t.log"; echo "::endgroup::"
+            fi
           done
           {
             echo "## probe \`${{ inputs.ref }}\` (expect $EXPECT)"
