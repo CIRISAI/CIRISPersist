@@ -22,8 +22,8 @@
 # CC asked for this file because 53 testimonial rows living only in a gated TSV
 # is itself a testimonial-class state: the class should not exemplify its own wrong.
 #
-# Counts at this revision: empirical=70 deontic=31 procedural=17 structural=16 ontological=15 testimonial=11 epistemic=5 nomological=5 pragmatic=4 axiomatic=2
-# Counts at this revision: empirical=70 deontic=31 procedural=17 structural=16 ontological=15 testimonial=11 epistemic=5 nomological=5 pragmatic=4 axiomatic=2
+# Counts at this revision: empirical=70 deontic=31 procedural=18 structural=16 ontological=15 testimonial=11 epistemic=5 nomological=5 pragmatic=4 axiomatic=2
+# Counts at this revision: empirical=70 deontic=31 procedural=18 structural=16 ontological=15 testimonial=11 epistemic=5 nomological=5 pragmatic=4 axiomatic=2
 #
 class	binding	class_count	owner	symbol	frame
 axiomatic	binding	2	MODULE	namespace_manifest_version	
@@ -158,23 +158,24 @@ pragmatic	descriptive	4	Engine	dial_hints_for_json
 pragmatic	descriptive	4	Engine	list_dial_hints_json	
 pragmatic	descriptive	4	Engine	remove_dial_hints	
 pragmatic	descriptive	4	Engine	secrets_encrypt	
-procedural	descriptive	17	Engine	accord_rescan_needed_json	
-procedural	descriptive	17	Engine	ack_accord_rescan	
-procedural	descriptive	17	Engine	audit_seal_entry	
-procedural	descriptive	17	Engine	detection_draft	
-procedural	descriptive	17	Engine	maintain	
-procedural	descriptive	17	Engine	run_legacy_graph_migration	
-procedural	descriptive	17	Engine	sign_draft	
-procedural	descriptive	17	Engine	task_try_claim_shared	
-procedural	descriptive	17	Engine	telemetry_consolidate_period	
-procedural	descriptive	17	Engine	tsdb_consolidate_audit	
-procedural	descriptive	17	Engine	tsdb_consolidate_conversations	
-procedural	descriptive	17	Engine	tsdb_consolidate_tasks	
-procedural	descriptive	17	Engine	tsdb_consolidate_traces	
-procedural	descriptive	17	Engine	voice_draft	
-procedural	descriptive	17	MODULE	dimension_rejection_is_retryable	
-procedural	descriptive	17	MODULE	jcs_canonicalize	
-procedural	descriptive	17	MODULE	key_grant_refusal_is_retryable	
+procedural	descriptive	18	Engine	accord_rescan_needed_json	
+procedural	descriptive	18	Engine	ack_accord_rescan	
+procedural	descriptive	18	Engine	audit_seal_entry	
+procedural	descriptive	18	Engine	detection_draft	
+procedural	descriptive	18	Engine	maintain	
+procedural	descriptive	18	Engine	run_legacy_graph_migration	
+procedural	descriptive	18	Engine	sign_draft	
+procedural	descriptive	18	Engine	store_space	
+procedural	descriptive	18	Engine	task_try_claim_shared	
+procedural	descriptive	18	Engine	telemetry_consolidate_period	
+procedural	descriptive	18	Engine	tsdb_consolidate_audit	
+procedural	descriptive	18	Engine	tsdb_consolidate_conversations	
+procedural	descriptive	18	Engine	tsdb_consolidate_tasks	
+procedural	descriptive	18	Engine	tsdb_consolidate_traces	
+procedural	descriptive	18	Engine	voice_draft	
+procedural	descriptive	18	MODULE	dimension_rejection_is_retryable	
+procedural	descriptive	18	MODULE	jcs_canonicalize	
+procedural	descriptive	18	MODULE	key_grant_refusal_is_retryable	
 structural	binding	16	Engine	__init__	
 structural	binding	16	Engine	close	
 structural	binding	16	Engine	is_closed	

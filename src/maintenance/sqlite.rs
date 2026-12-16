@@ -306,16 +306,37 @@ impl VacuumRun {
 /// in-memory database has no files: all zeros.
 pub(crate) fn store_footprint(conn: &Connection, with_temp: bool) -> StoreFootprint {
     use crate::store::sqlite_erasure_floor::{file_bytes, main_file, sibling};
-    let Some(db) = main_file(conn) else {
-        return StoreFootprint::default();
+    let pragma = |name: &str| -> u64 {
+        conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0))
+            .map_or(0, |v| v.max(0) as u64)
     };
-    let temp = if with_temp { temp_files_bytes() } else { 0 };
-    StoreFootprint::of(
-        file_bytes(&db),
-        file_bytes(&sibling(&db, "-wal")),
-        file_bytes(&sibling(&db, "-shm")),
-        temp,
-    )
+    let free_inside = pragma("freelist_count").saturating_mul(pragma("page_size"));
+    let mut fp = match main_file(conn) {
+        None => StoreFootprint::default(),
+        Some(db) => StoreFootprint::of(
+            file_bytes(&db),
+            file_bytes(&sibling(&db, "-wal")),
+            file_bytes(&sibling(&db, "-shm")),
+            if with_temp { temp_files_bytes() } else { 0 },
+        ),
+    };
+    fp.free_inside_bytes = free_inside;
+    fp
+}
+
+/// CIRISPersist#1319 — the cheap space read (`Engine::store_space`): the
+/// footprint without the temporary directory listing, over a READER, giving
+/// up after a short wait when every reader is busy.
+pub(crate) async fn store_space(
+    b: &crate::store::sqlite::SqliteBackend,
+) -> Result<StoreFootprint, Error> {
+    b.read_within(std::time::Duration::from_millis(250), |c| {
+        store_footprint(c, false)
+    })
+    .await
+    .ok_or_else(|| {
+        Error::Backend("store_space: every reader is busy; try again shortly".to_owned())
+    })
 }
 
 /// The bytes of `etilqs_*` files in the temporary directory. Another SQLite

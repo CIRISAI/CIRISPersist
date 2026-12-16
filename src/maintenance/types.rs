@@ -59,9 +59,16 @@ pub struct StoreFootprint {
     /// show here. Zero where the caller asked for the cheap reading.
     #[serde(default)]
     pub temp_bytes: u64,
-    /// The sum of the four.
+    /// The sum of the four. Does not include
+    /// [`free_inside_bytes`](Self::free_inside_bytes): those bytes are inside
+    /// the database file already.
     #[serde(default)]
     pub total_bytes: u64,
+    /// `freelist_count * page_size`: pages deletes freed inside the file,
+    /// which the next writes reuse. The file does not shrink until a VACUUM.
+    /// In-memory databases report it too (the pages count).
+    #[serde(default)]
+    pub free_inside_bytes: u64,
 }
 
 impl StoreFootprint {
@@ -77,6 +84,7 @@ impl StoreFootprint {
                 .saturating_add(wal_bytes)
                 .saturating_add(shm_bytes)
                 .saturating_add(temp_bytes),
+            free_inside_bytes: 0,
         }
     }
 }

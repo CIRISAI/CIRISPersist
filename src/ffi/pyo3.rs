@@ -10163,6 +10163,30 @@ impl PyEngine {
         })
     }
 
+    /// CIRISPersist#1319 — the cheap space read (`Engine::store_space`): a
+    /// JSON `StoreFootprint` (database, -wal, -shm, free-inside bytes) read
+    /// over the reader pool, or `None` on Postgres. Raises a transient error
+    /// when every reader is busy.
+    fn store_space(&self, py: Python<'_>) -> PyResult<Option<String>> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let runtime = self.runtime.clone();
+            py.detach(move || match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(_) => Ok(None),
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(sq) => runtime.block_on(async move {
+                    let fp = crate::maintenance::sqlite::store_space(sq)
+                        .await
+                        .map_err(|e| translate_error_kind(e.kind(), e.to_string()))?;
+                    serde_json::to_string(&fp)
+                        .map(Some)
+                        .map_err(|e| PyRuntimeError::new_err(format!("StoreFootprint encode: {e}")))
+                }),
+            })
+        })
+    }
+
     // ── v6.0.1 (CIRISPersist#218) retention FFI surface ──────────
     //
     // Lane E exposes the v5.9.0 (#209) retention primitive
