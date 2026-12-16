@@ -6136,9 +6136,17 @@ impl Engine {
             return;
         };
         let directory = self.federation_directory();
-        let Ok(crate::ask::rows::Loaded::Row(p)) =
-            crate::ask::rows::load_row(directory.as_ref(), &row).await
-        else {
+        let loaded = crate::ask::rows::load_row(directory.as_ref(), &row).await;
+        eprintln!(
+            "LATE_TRACE grants-step row {} load: {}",
+            row.hex(),
+            match &loaded {
+                Ok(crate::ask::rows::Loaded::Row(_)) => "Row".to_owned(),
+                Ok(other) => format!("{other:?}"),
+                Err(e) => format!("Err {e}"),
+            }
+        );
+        let Ok(crate::ask::rows::Loaded::Row(p)) = loaded else {
             return;
         };
         let projected = match &self.backend {
@@ -6162,6 +6170,7 @@ impl Engine {
             Some(l) => Some(l),
             None => cg::late_list_of_target(directory.as_ref(), &p).await,
         };
+        eprintln!("LATE_TRACE row {} late_list_of: {late:?}", row.hex());
         if let Some((device, person)) = late {
             self.after_late_list(&device, &person).await;
         }
@@ -6189,7 +6198,12 @@ impl Engine {
         // Ask first, with one person read: does the list now really hold
         // this key for this person? A row that does not complete that (a
         // stranger's occurrence naming a busy device) reads nothing more.
-        match crate::ask::seats::person_of_key(directory.as_ref(), &device.to_owned()).await {
+        let said = crate::ask::seats::person_of_key(directory.as_ref(), &device.to_owned()).await;
+        eprintln!(
+            "LATE_TRACE person_of_key({device}) = {said:?}, expected {person}; retries {}",
+            crate::ask::counters::counters().late_list_retries
+        );
+        match said {
             Ok(Some(ref found)) if found == person => {}
             Ok(_) => return,
             Err(e) => {
@@ -6222,6 +6236,10 @@ impl Engine {
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(b) => cg::project_grant_row(b.as_ref(), row).await,
             };
+            eprintln!(
+                "LATE_TRACE project_grant_row({}) = {projected:?}",
+                row.hex()
+            );
             if let Err(e) = projected {
                 tracing::warn!(error = %e, "projecting a held grant again failed");
             }

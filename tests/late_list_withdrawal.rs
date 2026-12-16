@@ -109,12 +109,36 @@ async fn late_withdrawal(dsn: &str) {
         "D2's list is not held: the bytes stay"
     );
     // D2's rows arrive, its add before the assent that completes it.
+    let dir = reader.federation_directory();
+    let trace = |what: &'static str| {
+        let dir = dir.clone();
+        let d2 = w.d2.pen.iss.clone();
+        async move {
+            println!(
+                "TRACE {what}: person_of_key(D2) = {:?}; retries {}",
+                ciris_persist::ask::seats::person_of_key(dir.as_ref(), &d2).await,
+                ciris_persist::ask::counters::counters().late_list_retries
+            );
+        }
+    };
+    trace("before D2's rows").await;
     carry(&w.a, &reader, &[d2_rec, w.prop]).await;
+    trace("after D2's record and add").await;
     assert!(
         reader.file_bytes(&sha).await.expect("read").is_some(),
         "the add alone does not complete the list: the bytes stay"
     );
     carry(&w.a, &reader, &[yes]).await;
+    trace("after the assent").await;
+    {
+        use ciris_persist::ask::rows::{load_row, Loaded};
+        if let Ok(Loaded::Row(r)) = load_row(dir.as_ref(), &fid).await {
+            println!(
+                "TRACE withdrawn_held(file) = {:?}",
+                ciris_persist::ask::withdrawals::withdrawn_held(dir.as_ref(), &r).await
+            );
+        }
+    }
     assert!(
         reader.file_bytes(&sha).await.expect("read").is_none(),
         "the assent landed last: the bytes are cut, with no other event"
