@@ -208,6 +208,7 @@ async fn world_with(dsn: &str, expires_at_ms: Option<u64>, device_at: u64) -> Wo
         &ra.pen,
         &rb.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             head: &founding.0,
@@ -373,6 +374,7 @@ impl World {
 
     fn change(&self) -> Change<'_> {
         Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &self.group,
             member: &self.rb.pen.iss,

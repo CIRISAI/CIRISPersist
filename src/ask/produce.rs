@@ -121,6 +121,30 @@ impl RoomVoice<'_> {
     }
 }
 
+/// The places of the voices' room keys a counted room row names under
+/// `refs.also.cites`, so that a second device's vote counts: its place on its
+/// voice's key list is then in the row's own past. A private room's row takes
+/// the answer of [`crate::ask::seats::counted_cites`]; a row of any other room
+/// states `NoneCited` and says so. There is no default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceEntries<'a> {
+    /// The row names no voice key list entry: a public room, a room whose
+    /// members are persons listed directly, or a private room read for it by
+    /// [`crate::ask::seats::counted_cites`] that answered none.
+    NoneCited,
+    /// The entries to name, as [`crate::ask::seats::counted_cites`] returns them.
+    Cite(&'a [Digest32]),
+}
+
+impl<'a> VoiceEntries<'a> {
+    fn ids(&self) -> &'a [Digest32] {
+        match self {
+            VoiceEntries::NoneCited => &[],
+            VoiceEntries::Cite(ids) => ids,
+        }
+    }
+}
+
 /// A founder of a room as its first roster version lists them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Founder {
@@ -292,6 +316,9 @@ pub struct Change<'a> {
     pub asserted_at_ms: u64,
     /// The room's privacy and, if private, the voice head: required.
     pub voice: RoomVoice<'a>,
+    /// The voices' key list entries the row names under `refs.also.cites`
+    /// ([`VoiceEntries`]): required, no default.
+    pub voice_entries: VoiceEntries<'a>,
 }
 
 /// The room a founding draft founds: the id its members derive and the first
@@ -530,6 +557,9 @@ pub struct Proposal<'a> {
     pub expires_at_ms: u64,
     /// The room's privacy and, in a private room, its voice head.
     pub voice: RoomVoice<'a>,
+    /// The voices' key list entries the row names under `refs.also.cites`
+    /// ([`VoiceEntries`]): required, no default.
+    pub voice_entries: VoiceEntries<'a>,
 }
 
 fn proposal_members(pen: &Pen, p: &Proposal<'_>, invitees: &[&str]) -> Vec<(Value, Value)> {
@@ -549,6 +579,7 @@ fn proposal_members(pen: &Pen, p: &Proposal<'_>, invitees: &[&str]) -> Vec<(Valu
         Refs {
             head: Some(p.head),
             voice: p.voice.value(),
+            cites: p.voice_entries.ids(),
             ..Refs::default()
         }
         .value(),
@@ -655,6 +686,7 @@ pub fn counted_removal(
             head: Some(head),
             trusted_through,
             voice: change.voice.value(),
+            cites: change.voice_entries.ids(),
             ..Refs::default()
         }
         .value(),
@@ -809,7 +841,9 @@ pub fn counted_widening(
         (
             t("also"),
             sorted_map({
-                let mut a = vec![(t("cites"), set_of(&[*acceptance]))];
+                let mut cited = vec![*acceptance];
+                cited.extend_from_slice(change.voice_entries.ids());
+                let mut a = vec![(t("cites"), set_of(&cited))];
                 if let Some(v) = change.voice.value() {
                     a.push((t("voice"), v));
                 }
@@ -881,6 +915,9 @@ pub struct RecordChange<'a> {
     pub asserted_at_ms: u64,
     /// The room's privacy and, if private, the signer's voice head.
     pub voice: RoomVoice<'a>,
+    /// The voices' key list entries the row names under `refs.also.cites`
+    /// ([`VoiceEntries`]): required, no default.
+    pub voice_entries: VoiceEntries<'a>,
 }
 
 /// The head roster version a change extends, read from its statement.
@@ -922,10 +959,11 @@ fn carried(head: &TargetRow) -> Vec<(Value, Value)> {
         .collect()
 }
 
-fn head_refs(head: &Digest32, voice: &RoomVoice<'_>) -> Value {
+fn head_refs(head: &Digest32, voice: &RoomVoice<'_>, entries: &VoiceEntries<'_>) -> Value {
     Refs {
         head: Some(head),
         voice: voice.value(),
+        cites: entries.ids(),
         ..Refs::default()
     }
     .value()
@@ -988,14 +1026,19 @@ pub fn roster_version(pen: &Pen, change: &RecordChange<'_>) -> Result<Draft, Err
     }
     put(&mut m, "version", Value::Uint(version + 1));
     put(&mut m, "asserted_at", Value::Uint(change.asserted_at_ms));
-    put(&mut m, "refs", head_refs(&head.id, &change.voice));
+    put(
+        &mut m,
+        "refs",
+        head_refs(&head.id, &change.voice, &change.voice_entries),
+    );
     finish(pen, &head.sub, &head.row_type, "group:roster", m)
 }
 
 /// **A SIGNED DISSOLUTION**: a terminal `group:roster` version that carries
 /// `dissolved_at` and changes nothing else (CC 2.6.1.4): the head's members
 /// restated as they are, `version` one greater, the head in `refs.head`, no
-/// `nonce`. Counted and voiced as [`roster_version`]. An UNSIGNED dissolution
+/// `nonce`. Counted and voiced as [`roster_version`] (`voice_entries` as
+/// there). An UNSIGNED dissolution
 /// (the room's lapse) is the rule crate's reading; persist produces nothing
 /// for it.
 ///
@@ -1007,13 +1050,14 @@ pub fn dissolve_room(
     dissolved_at_ms: u64,
     asserted_at_ms: u64,
     voice: &RoomVoice<'_>,
+    voice_entries: &VoiceEntries<'_>,
 ) -> Result<Draft, Error> {
     let (head, version) = roster_head(head_statement)?;
     let mut m = carried(&head);
     put(&mut m, "dissolved_at", Value::Uint(dissolved_at_ms));
     put(&mut m, "version", Value::Uint(version + 1));
     put(&mut m, "asserted_at", Value::Uint(asserted_at_ms));
-    put(&mut m, "refs", head_refs(&head.id, voice));
+    put(&mut m, "refs", head_refs(&head.id, voice, voice_entries));
     finish(pen, &head.sub, &head.row_type, "group:roster", m)
 }
 

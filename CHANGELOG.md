@@ -13,6 +13,22 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **`ask::seats::counted_cites` and `produce::VoiceEntries`: a counted room row
+  names the places of its voices' room keys.** A second device's vote on a
+  widening, a removal or a record change counts only where its place on its
+  voice's key list is in the row's own past. For a private room,
+  `counted_cites(dir, room, heads)` answers the newest landed entry of every
+  member voice's list (several where a list has more than one newest entry),
+  less any entry the row's own heads already have in their past, and lists the
+  rows it left out because their own past is not all held. A room that lists
+  persons directly answers an empty list (a person's device list is placed at
+  `self`; the other members are not given it). `Change`, `Proposal`,
+  `RecordChange` and `dissolve_room` take a required `VoiceEntries` (`NoneCited`
+  or `Cite(&[..])`) that `counted_widening`, `counted_removal`, `propose_member`,
+  `roster_version` and `dissolve_room` write under `refs.also.cites`; there is
+  no default. Witness: `tests/counted_voice_entries.rs`, a private room of four
+  where three must agree and a second device's vote is the third.
+
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link
   module, `link_slot` or an item of either

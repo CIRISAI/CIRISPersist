@@ -447,6 +447,7 @@ async fn join_room(
         &a.pen,
         &m.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group,
             head: &founding.0,
@@ -472,6 +473,7 @@ async fn join_room(
     let wid = counted_widening(
         &a.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group,
             member: &m.pen.iss,

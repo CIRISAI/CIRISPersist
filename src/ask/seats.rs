@@ -126,10 +126,13 @@ use crate::present::tables::seat_law;
 use crate::present::{Id, Key, PRow, PresentError, Word};
 
 use super::rows::{self, Incomplete, RowSet};
+
+mod counted_cites;
 use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{identity_ref, identity_ref_thumbprint};
 use ciris_verify_core::namespace_match::family_id;
+pub use counted_cites::{counted_cites, CountedCites};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 

@@ -2100,6 +2100,7 @@ async fn agent_removal_body(dsn: &str) {
         &a.pen,
         &agent.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             head: &founding.0,
@@ -2123,6 +2124,7 @@ async fn agent_removal_body(dsn: &str) {
     .unwrap();
     let acceptance = put(e, &sign(agent, &acc).await).await;
     let change = |member: &str, head: &RowId, at: u64| Change {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind: GroupKind::Community,
         group: &group,
         member: member.to_owned().leak(),
