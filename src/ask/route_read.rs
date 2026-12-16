@@ -69,10 +69,12 @@ pub enum RouteReadError {
     /// The answer cannot be told until these rows are held (a named row not
     /// held, or held and not presentable until a voice lands). Ask again
     /// when one lands.
-    #[error("waiting on {lacks:?}")]
+    #[error("waiting on {lacks:?} (not presentable: {not_presentable:?})")]
     Waiting {
         /// The rows the answer waits on.
         lacks: Vec<RowId>,
+        /// Held rows that cannot be presented yet, each with why.
+        not_presentable: Vec<(RowId, String)>,
     },
     /// The crate cannot conclude it with what is held, and no row to wait
     /// on is named.
@@ -205,7 +207,14 @@ where
     if let Err(inc) = set.complete() {
         let mut lacks = inc.lacks;
         lacks.extend(inc.not_presentable.iter().map(|(i, _)| *i));
-        return Err(RouteReadError::Waiting { lacks });
+        return Err(RouteReadError::Waiting {
+            lacks,
+            not_presentable: inc
+                .not_presentable
+                .iter()
+                .map(|(i, e)| (*i, e.to_string()))
+                .collect(),
+        });
     }
     let mut rows_v: Vec<PRow> = Vec::with_capacity(set.rows.len());
     for row in set.rows.values() {
@@ -278,7 +287,10 @@ where
         return Err(undecided("the bundle in force is not one bundle"));
     }
     if !r.lacks.is_empty() {
-        return Err(RouteReadError::Waiting { lacks: r.lacks });
+        return Err(RouteReadError::Waiting {
+            lacks: r.lacks,
+            not_presentable: Vec::new(),
+        });
     }
     Ok(seat.binding)
 }
@@ -480,7 +492,13 @@ impl From<root::RootError> for RouteReadError {
             root::RootError::Gather(g) => RouteReadError::Gather(*g),
             root::RootError::Present { id, why } => RouteReadError::Present { row: id, why },
             root::RootError::Undecided { what, row } => RouteReadError::Undecided { what, row },
-            root::RootError::Waiting { lacks, .. } => RouteReadError::Waiting { lacks },
+            root::RootError::Waiting {
+                lacks,
+                not_presentable,
+            } => RouteReadError::Waiting {
+                lacks,
+                not_presentable,
+            },
         }
     }
 }

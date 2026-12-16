@@ -62,6 +62,8 @@ pub enum ClaimBuild {
     Waiting {
         /// The rows waited on.
         lacks: Vec<RowId>,
+        /// Held rows that cannot be presented yet, each with why.
+        not_presentable: Vec<(RowId, String)>,
     },
     /// The claim cites several occurrence rows of its signer that name
     /// different builds (a fork): never a pass, and never a pick of one.
@@ -197,6 +199,7 @@ where
     let Loaded::Row(c) = rows::load_row(dir, claim).await? else {
         return Ok(ClaimBuild::Waiting {
             lacks: vec![*claim],
+            not_presentable: Vec::new(),
         });
     };
     let signers: BTreeSet<String> = rows::heads(dir, &[*claim])
@@ -250,12 +253,15 @@ fn combine(occurrences: Vec<RowId>, mut answers: Vec<ClaimBuild>) -> ClaimBuild 
     let lacks: Vec<RowId> = answers
         .iter()
         .flat_map(|a| match a {
-            ClaimBuild::Waiting { lacks } => lacks.clone(),
+            ClaimBuild::Waiting { lacks, .. } => lacks.clone(),
             _ => Vec::new(),
         })
         .collect();
     if !lacks.is_empty() {
-        return ClaimBuild::Waiting { lacks };
+        return ClaimBuild::Waiting {
+            lacks,
+            not_presentable: Vec::new(),
+        };
     }
     if answers.iter().all(|a| matches!(a, ClaimBuild::NoBuild)) {
         return ClaimBuild::NoBuild;
@@ -282,6 +288,7 @@ where
     let Loaded::Row(occ) = rows::load_row(dir, &occurrence).await? else {
         return Ok(ClaimBuild::Waiting {
             lacks: vec![occurrence],
+            not_presentable: Vec::new(),
         });
     };
     let named: Option<[u8; 32]> = occ
@@ -303,7 +310,10 @@ where
         .copied()
         .collect();
     if !lacks.is_empty() {
-        return Ok(ClaimBuild::Waiting { lacks });
+        return Ok(ClaimBuild::Waiting {
+            lacks,
+            not_presentable: Vec::new(),
+        });
     }
     let builds: Vec<(RowId, BuildFamily)> = cited
         .iter()
@@ -319,7 +329,10 @@ where
         // the `agent_files:build:{target}` row that approves its build, and
         // `build_manifest_hash` is the digest of the file list that row
         // cites. That row's standing is not built yet: the claim waits on it.
-        Pick::Approval(r) | Pick::Missing(r) => Ok(ClaimBuild::Waiting { lacks: vec![r] }),
+        Pick::Approval(r) | Pick::Missing(r) => Ok(ClaimBuild::Waiting {
+            lacks: vec![r],
+            not_presentable: Vec::new(),
+        }),
         Pick::Ambiguous => Ok(ClaimBuild::Unnamed { occurrence }),
         Pick::Mismatch(build_row, published) => Ok(ClaimBuild::HashMismatch {
             occurrence,
@@ -331,7 +344,13 @@ where
             let mut as_of = past_within(dir, &BTreeSet::from([occurrence])).await?;
             as_of.remove(&occurrence);
             let wait = |e: RootError| match e {
-                RootError::Waiting { lacks, .. } => Ok(ClaimBuild::Waiting { lacks }),
+                RootError::Waiting {
+                    lacks,
+                    not_presentable,
+                } => Ok(ClaimBuild::Waiting {
+                    lacks,
+                    not_presentable,
+                }),
                 e => Err(e),
             };
             let at_registration =

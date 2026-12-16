@@ -35,6 +35,16 @@ pub enum PresentError {
 /// The family id prefix of an owner binding.
 const OWNERSHIP_PREFIX: &str = "ownership:";
 
+/// **Whether a row is an owner binding**: a row of the ownership family that
+/// is not the withdrawal of one. A `withdraws` or `recants` in that family
+/// carries the voice of whoever ends the binding, is never left out as a
+/// half-signed binding, and presents like any other row. The one place the
+/// question is asked.
+#[must_use]
+pub fn is_owner_binding(row_type: &str, family: &str) -> bool {
+    family.starts_with(OWNERSHIP_PREFIX) && !matches!(row_type, "withdraws" | "recants")
+}
+
 /// One verified statement over a row's payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PVoice {
@@ -122,11 +132,7 @@ impl PRow {
         idx.sort_by_key(|&i| voices[i].statement_id);
         idx.dedup_by_key(|&mut i| voices[i].statement_id);
 
-        // A binding is a row of its family that is not the withdrawal of one:
-        // a `withdraws` or `recants` in the ownership family carries the
-        // voice of whoever ends the binding, and presents like any row.
-        let owner_binding = first.family.starts_with(OWNERSHIP_PREFIX)
-            && !matches!(first.row_type.as_str(), "withdraws" | "recants");
+        let owner_binding = is_owner_binding(&first.row_type, &first.family);
         let presenting = if owner_binding {
             // The bound node presents; the owner's statement is the second
             // consent. Both must be held.

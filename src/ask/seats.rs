@@ -938,7 +938,7 @@ where
             .collect();
         if decoded
             .iter()
-            .any(|v| matches!(v.row_type.as_str(), "withdraws" | "recants"))
+            .any(|v| !crate::present::row::is_owner_binding(&v.row_type, &v.family))
         {
             continue;
         }
@@ -3669,17 +3669,17 @@ where
     let p = present_for(dir, &seed).await?;
     let law = p.law;
     let mut reading = p.read(|sc, spec| {
-        let owner = Seats::new(sc, law, spec, None).owner(node);
+        // The Kernel's own answer: the one owner and every binding row of
+        // it still in force (withdrawals, re-bindings and the owner's
+        // revocation applied), cut down to the bindings asked for.
+        let (owner, in_force) = match Seats::new(sc, law, spec, None).owner_binding(node) {
+            Some((o, ids)) => (Some(o), ids),
+            None => (None, BTreeSet::new()),
+        };
         let live: Vec<RowId> = p
             .rows()
             .iter()
-            .filter(|r| {
-                bindings.contains(&r.id)
-                    && r.seat.kind == SeatKind::Offer
-                    && r.seat.obj == Some(Obj::Key(node.clone()))
-                    && sc.concluded_id(&r.id)
-                    && owner.as_ref().is_some_and(|o| r.seat.to.contains(o))
-            })
+            .filter(|r| bindings.contains(&r.id) && in_force.contains(&r.id))
             .map(|r| r.id)
             .collect();
         let mut keys: BTreeSet<Key> = BTreeSet::new();
