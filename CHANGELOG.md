@@ -5,6 +5,16 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.10.1] - Unreleased
+
+- **The voices of a founding `group:roster` are its listed members' (CC
+  3.1.3.2).** A founding record is presented with the voices whose key, or
+  proven issuer, is a member the record lists. The signer is the one among
+  them with the least statement id, and the cosigners are the rest. A record
+  no listed member has voiced founds no room, and every other room reads as
+  before. Every statement is still stored and carried. Witnessed on both
+  backends (`tests/founding_record_voices.rs`).
+
 ## [62.10.0] - 2026-12-13
 
 **Kernel 0.6.25 (CIRISKernel#121, #114).** `ciris-kernel` re-pinned to
