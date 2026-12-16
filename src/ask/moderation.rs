@@ -1280,11 +1280,8 @@ where
                     .filter(|&q| c.g.in_past(q, x))
                     .collect();
                 let p = Past::new(&c.g, x, &anc);
-                let holders = kseat::members_at(&p, law, spec, &room_obj, &heads, DUTY_MODERATE);
-                // The seats are persons: a device flags for the person its
-                // voice proves.
-                holders.contains(&r.signer)
-                    || r.author.as_ref().is_some_and(|a| holders.contains(a))
+                kseat::members_at(&p, law, spec, &room_obj, &heads, DUTY_MODERATE)
+                    .contains(&r.signer)
             });
         let naming: Vec<&PRow> = answer_ids
             .iter()
@@ -1394,9 +1391,7 @@ pub struct ActStanding {
     pub standing: Standing,
     /// The voices the lift still needs, and the members not yet heard.
     pub missing: Missing<Key>,
-    /// Every held objection naming the act (counted or not). One counts only
-    /// where its [`ObjectionReading::member`] is among [`Self::members`]; a
-    /// reader that shows who objected shows the others as no member's.
+    /// Every held objection naming the act (counted or not).
     pub objections: Vec<ObjectionReading>,
     /// The instant this node first held the act, ms: the window opens there.
     pub act_held_ms: i64,
@@ -1499,7 +1494,7 @@ where
             what: "the act names no head: the members seated at it are not read",
         });
     }
-    let author_key = a.signer.clone();
+    let author = a.signer.clone();
     let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
     let (members, in_force) = cr.ask(|c, spec, law| {
         let Some(x) = c.g.idx(act) else {
@@ -1532,9 +1527,6 @@ where
             .find(|(_, ks)| ks.contains(signer))
             .map_or_else(|| signer.clone(), |(m, _)| m.clone())
     };
-    // The members are persons: the act's author is the seat its signer speaks
-    // for, so a duty holder's second device sets its person apart.
-    let author = seat_of(&author_key);
     let mut readings: Vec<ObjectionReading> = Vec::new();
     for id in &objection_ids {
         let Some(r) = rows.iter().find(|r| r.id == *id) else {
@@ -1687,24 +1679,8 @@ where
         },
         now_ms,
     );
-    let keys = cr.keys_of().clone();
     Ok(Some(pres.read(|c, _| {
-        // The viewer and the signer of a consent are the same person when
-        // they are one seat's keys: a consent taken back on another device
-        // of the viewer is taken back.
-        let seat_of = |k: &Key| -> Key {
-            keys.iter()
-                .find(|(_, ks)| ks.contains(k))
-                .map_or_else(|| k.clone(), |(m, _)| m.clone())
-        };
-        held_for(
-            c,
-            &|a: &Key, b: &Key| a == b || seat_of(a) == seat_of(b),
-            state,
-            viewer,
-            item,
-            class,
-        )
+        held_for(c, &|a: &Key, b: &Key| a == b, state, viewer, item, class)
     })))
 }
 
