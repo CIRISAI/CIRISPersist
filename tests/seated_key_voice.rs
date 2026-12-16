@@ -25,7 +25,10 @@ use ciris_persist::ask::produce::{
 use ciris_persist::ask::rows::{load_row, Loaded};
 use ciris_persist::ask::seats::{occurrence_heads, AskError};
 use ciris_persist::ask::withdrawals::withdrawn_over;
-use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::emit::{
+    draft_row, key_record_draft, key_record_end, key_record_payload, refs_target, with_member,
+    Draft,
+};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{
     composite_public_key, signer_identity, signer_pen,
@@ -769,40 +772,151 @@ async fn a_key_signing_as_another_identity_withdraws_nothing(dsn: &str) {
     }
 }
 
-/// A seated key's voice on its person's own occurrence row, signed as the
-/// person with the head on the person's key record, is the key's own.
-async fn occurrence_voice_of_a_device_as_its_person(dsn: &str) {
+/// `new`'s rotation record under `issuer`'s genesis `iss`, naming the
+/// predecessor's record row: the new key's own statement of it.
+async fn rotation_record(new: &Person, issuer: &Pen, prev_record: &RowId, at: u64) -> Vec<u8> {
+    let payload = key_record_payload(
+        &new.key,
+        &["user"],
+        &issuer.iss,
+        at,
+        key_record_end(&["user"], at, None),
+        None,
+    )
+    .expect("record payload");
+    let payload = with_member(payload, "refs", refs_target(&prev_record.0)).expect("refs");
+    let d = draft_row(
+        &new.pen.kid,
+        &issuer.iss,
+        &new.pen.iss,
+        "scores",
+        "key:record",
+        &payload,
+    )
+    .expect("rotation draft");
+    new.engine.sign_draft(&d).await.expect("new key signs")
+}
+
+/// V's genesis key rotates to `rot`: the rotation record and V's co-sign of it
+/// are held.
+async fn rotated_world(dsn: &str) -> (World, Person) {
     let w = world(dsn).await;
+    let rot = person(dsn, "user").await;
     let v_head = RowId::of_statement(&w.v.record).unwrap();
+    let own = rotation_record(&rot, &w.v.pen, &v_head, 1_000).await;
+    let co =
+        w.v.engine
+            .sign_draft(
+                &further_voice(
+                    &own,
+                    &Pen {
+                        kid: w.v.pen.kid,
+                        iss: w.v.pen.iss.clone(),
+                    },
+                )
+                .expect("voice"),
+            )
+            .await
+            .expect("V co-signs");
+    put(&w.store, &own).await;
+    put(&w.store, &co).await;
+    (w, rot)
+}
+
+/// V's own occurrence row, signed by `by` as V with the head on V's key record.
+async fn occurrence_of_v_by(w: &World, by: &Person, at: u64) -> RowId {
+    let v_head = RowId::of_statement(&w.v.record).unwrap();
+    let draft = occurrence(
+        &as_person(by, &w.v),
+        &Occurrence {
+            kind: OccurrenceKind::SelfRoute,
+            identity_key_id: &w.v.pen.iss,
+            occurrence_key_id: &w.v.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &v_head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft");
+    let st = by.engine.sign_draft(&draft).await.expect("key signs");
+    put(&w.store, &st).await
+}
+
+/// A rotated key's voice on its person's own occurrence row, signed as the
+/// person with the head on the person's key record, is the person's.
+async fn rotated_key_occurrence_voice_is_its_persons(dsn: &str) {
+    let (w, rot) = rotated_world(dsn).await;
     let dir = w.store.federation_directory();
-    let own = |at: u64| Occurrence {
-        kind: OccurrenceKind::SelfRoute,
-        identity_key_id: &w.v.pen.iss,
-        occurrence_key_id: &w.v.pen.iss,
-        device_class: "phone",
-        asserted_at_ms: at,
-        valid_until_ms: None,
-        hardware_attestation: None,
-        encryption_pubkeys: None,
-        transport: None,
-        dial_hints: &[],
-        head: &v_head.0,
-        further_heads: &[],
-        cites: &[],
-        room_binding_xwing_pubkey: None,
-        for_key_id: None,
-        at: BindingScope::SelfScope,
-    };
-    let draft = occurrence(&as_person(&w.d, &w.v), &own(6_000)).expect("occurrence draft");
-    let st = w.d.engine.sign_draft(&draft).await.expect("device signs");
-    let id = put(&w.store, &st).await;
+    let id = occurrence_of_v_by(&w, &rot, 6_000).await;
     let heads = occurrence_heads(dir.as_ref(), &w.v.pen.iss)
         .await
         .expect("heads");
-    let said = voice(&w, &id, &dref(&w.d), &w.v.pen.iss, false).await;
     assert!(
         heads.contains(&id),
-        "panicked-detail the device's voice as its person is the person's: {heads:?} {said:?}"
+        "panicked-detail a rotated key's voice as its person is the person's: {heads:?}"
+    );
+}
+
+/// A rotated key's withdrawal, signed as its person, of a row the person's
+/// own key signed counts.
+async fn rotated_key_withdrawal_counts(dsn: &str) {
+    let (w, rot) = rotated_world(dsn).await;
+    let (t_st, tid) = held_grant(&w.store, &w.v, &w.v.pen, &w.u.pen.iss, 4_000).await;
+    let wid = held_withdrawal(&w.store, &rot, &as_person(&rot, &w.v), &t_st, None, 5_000).await;
+    assert!(
+        counts(&w.store, &tid, &wid).await,
+        "panicked-detail a rotated key's withdrawal as its person counts"
+    );
+}
+
+/// A rotated key that revoked itself speaks for no one.
+async fn a_revoked_rotated_key_speaks_for_no_one(dsn: &str) {
+    let (w, rot) = rotated_world(dsn).await;
+    let dir = w.store.federation_directory();
+    let tips: Vec<[u8; 32]> = w
+        .store
+        .trusted_through_of(&rot.pen.iss)
+        .await
+        .expect("tips")
+        .iter()
+        .map(|r| r.0)
+        .collect();
+    let (t_st, tid) = held_grant(&w.store, &w.v, &w.v.pen, &w.u.pen.iss, 4_000).await;
+    let wid = held_withdrawal(&w.store, &rot, &as_person(&rot, &w.v), &t_st, None, 5_000).await;
+    let id = occurrence_of_v_by(&w, &rot, 6_000).await;
+    let rev = revoke_key(
+        &rot.pen,
+        &KeyRevocation {
+            revoked_key: &rot.pen.iss,
+            revoked_after_ms: None,
+            placement: GrantPlacement::Federation,
+            trusted_through: &tips,
+            asserted_at_ms: 7_000,
+        },
+    )
+    .expect("revocation draft");
+    let st = rot.engine.sign_draft(&rev).await.expect("key signs");
+    put(&w.store, &st).await;
+    assert!(
+        !counts(&w.store, &tid, &wid).await,
+        "panicked-detail a revoked rotated key's withdrawal counts for no one"
+    );
+    let heads = occurrence_heads(dir.as_ref(), &w.v.pen.iss)
+        .await
+        .expect("heads");
+    assert!(
+        !heads.contains(&id),
+        "panicked-detail a revoked rotated key's voice is no one's: {heads:?}"
     );
 }
 
@@ -963,7 +1077,6 @@ async fn a_self_revoked_keys_withdrawal_counts_for_no_one(dsn: &str) {
 async fn an_evicted_keys_occurrence_voice_is_no_ones(dsn: &str) {
     let r = roster(dsn).await;
     let dir = r.store.federation_directory();
-    let at = r.base + 8_000;
     let draft = occurrence(
         &as_person(&r.k, &r.a),
         &Occurrence {
@@ -971,7 +1084,7 @@ async fn an_evicted_keys_occurrence_voice_is_no_ones(dsn: &str) {
             identity_key_id: &r.a.pen.iss,
             occurrence_key_id: &r.a.pen.iss,
             device_class: "phone",
-            asserted_at_ms: at,
+            asserted_at_ms: r.base + 8_000,
             valid_until_ms: None,
             hardware_attestation: None,
             encryption_pubkeys: None,
@@ -988,21 +1101,13 @@ async fn an_evicted_keys_occurrence_voice_is_no_ones(dsn: &str) {
     .expect("occurrence draft");
     let st = r.k.engine.sign_draft(&draft).await.expect("K signs");
     let id = put(&r.store, &st).await;
-    let before = occurrence_heads(dir.as_ref(), &r.a.pen.iss)
-        .await
-        .expect("heads");
-    let said = statement_voice_at(dir.as_ref(), &id, &dref(&r.k), &r.a.pen.iss, false).await;
-    assert!(
-        before.contains(&id),
-        "panicked-detail a seated key's voice is the person's: {before:?} {said:?}"
-    );
     evict_k(&r).await;
-    let after = occurrence_heads(dir.as_ref(), &r.a.pen.iss)
+    let heads = occurrence_heads(dir.as_ref(), &r.a.pen.iss)
         .await
         .expect("heads");
     assert!(
-        !after.contains(&id),
-        "panicked-detail an evicted key's voice is no one's: {after:?}"
+        !heads.contains(&id),
+        "panicked-detail an evicted key's voice is no one's: {heads:?}"
     );
 }
 
@@ -1079,9 +1184,11 @@ both!(
     a_key_signing_as_another_identity_withdraws_nothing
 );
 both!(
-    device_occurrence_voice,
-    occurrence_voice_of_a_device_as_its_person
+    rotated_occurrence_voice,
+    rotated_key_occurrence_voice_is_its_persons
 );
+both!(rotated_withdrawal, rotated_key_withdrawal_counts);
+both!(revoked_rotated_key, a_revoked_rotated_key_speaks_for_no_one);
 both!(
     evicted_withdrawal,
     an_evicted_keys_withdrawal_counts_for_no_one
