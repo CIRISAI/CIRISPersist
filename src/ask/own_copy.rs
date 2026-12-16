@@ -226,11 +226,22 @@ where
             Err(e) => open = Some(format!("a key of this device cannot be assigned: {e}")),
         }
     }
+    // Then each of my keys' person's own list (a list this holder has): the
+    // author's key on one of them keeps the copy.
+    for (k, p) in &mine.keys {
+        let Ok(p) = p else { continue };
+        let who = p.as_ref().unwrap_or(k);
+        match crate::ask::seats::person_keys(dir, who).await {
+            Ok(list) if list.contains(author) => return Ok(true),
+            Ok(_) => {}
+            Err(e) => open = Some(format!("the device list of {who} cannot be read: {e}")),
+        }
+    }
+    // Only a key of mine that cannot be assigned leaves it open; an author
+    // whose person cannot be read does not stop a holder none of whose keys
+    // is on any list of the author's.
     if let Some(e) = open {
         return Err(e);
-    }
-    if let Err(e) = ap {
-        return Err(format!("the author's person cannot be read: {e}"));
     }
     Ok(false)
 }

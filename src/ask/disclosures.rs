@@ -86,6 +86,18 @@ pub enum DisclosureError {
     Person(String),
 }
 
+/// Test hook: the next `n` calls of [`cut_if_withdrawn`] fail.
+#[cfg(any(test, feature = "test-anchor"))]
+static FAIL_NEXT_CUTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Makes the next `n` calls of [`cut_if_withdrawn`] fail, so a test can show
+/// that a withdrawal still deletes when the first cut fails.
+#[cfg(any(test, feature = "test-anchor"))]
+#[doc(hidden)]
+pub fn fail_next_cuts(n: u32) {
+    FAIL_NEXT_CUTS.store(n, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Who presents a disclosure set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presenter<'a> {
@@ -842,10 +854,19 @@ where
                 // nothing is cut until it can be.
                 Err(e) => return Err(DisclosureError::Person(e.to_string())),
             }
-            let types = match crate::ask::admit::identity_types_of(dir, k).await {
-                Ok(t) => t,
-                Err(e) => return Err(DisclosureError::Person(e.to_string())),
-            };
+            // The type of the identity the key speaks for: the person's when
+            // the key is a device of one (a device added the normal way has
+            // only the record its person issued), else the key's own.
+            let mut types = None;
+            for who in person.get(k).into_iter().chain(std::iter::once(k)) {
+                types = match crate::ask::admit::identity_types_of(dir, who).await {
+                    Ok(t) => t,
+                    Err(e) => return Err(DisclosureError::Person(e.to_string())),
+                };
+                if types.is_some() {
+                    break;
+                }
+            }
             if types.is_none() && node != Some(k) {
                 return Err(DisclosureError::Person(format!(
                     "the identity record of {k} is not held"
@@ -1061,6 +1082,19 @@ pub async fn cut_if_withdrawn<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
+    #[cfg(any(test, feature = "test-anchor"))]
+    if FAIL_NEXT_CUTS
+        .fetch_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |n| n.checked_sub(1),
+        )
+        .is_ok()
+    {
+        return Err(DisclosureError::Directory(
+            crate::federation::Error::Backend("injected failure".into()),
+        ));
+    }
     let Loaded::Row(p) = rows::load_row(dir, row).await? else {
         return Ok(Cut::Nothing);
     };

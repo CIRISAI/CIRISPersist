@@ -6419,8 +6419,21 @@ impl Engine {
     /// A failure is logged; the next [`Self::withdrawal_sweep`] asks again.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn cut_disclosures_of_withdrawn(&self, statement: &[u8]) -> SweepTally {
-        self.with_own_copy_keys(self.cut_disclosures_of_withdrawn_inner(statement))
-            .await
+        let mut tally = SweepTally::default();
+        for attempt in 1..=CUT_ATTEMPTS {
+            tally = self
+                .with_own_copy_keys(self.cut_disclosures_of_withdrawn_inner(statement))
+                .await;
+            if tally.failed == 0 {
+                break;
+            }
+            tracing::warn!(
+                attempt,
+                of = CUT_ATTEMPTS,
+                "a withdrawn row's disclosures failed to cut"
+            );
+        }
+        tally
     }
 
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -6726,8 +6739,21 @@ impl Engine {
     /// read's check, which refuses to serve them.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn cut_retracted_file_bytes(&self, statement: &[u8]) -> SweepTally {
-        self.with_own_copy_keys(self.cut_retracted_file_bytes_inner(statement))
-            .await
+        let mut tally = SweepTally::default();
+        for attempt in 1..=CUT_ATTEMPTS {
+            tally = self
+                .with_own_copy_keys(self.cut_retracted_file_bytes_inner(statement))
+                .await;
+            if tally.failed == 0 {
+                break;
+            }
+            tracing::warn!(
+                attempt,
+                of = CUT_ATTEMPTS,
+                "a withdrawn file's bytes failed to cut"
+            );
+        }
+        tally
     }
 
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -8190,6 +8216,12 @@ pub struct WithdrawalSweep {
     /// the keys this device holds ([`Engine::set_local_device_keys`]).
     pub waiting_for_device_keys: u64,
 }
+
+/// How many times a cut that failed is asked again at once (a `waiting` is
+/// not an error and is not repeated); after that it is counted and the
+/// next sweep asks.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+const CUT_ATTEMPTS: u32 = 3;
 
 /// The cuts one withdrawal's pass found waiting or failed.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]

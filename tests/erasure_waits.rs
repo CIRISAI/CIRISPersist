@@ -118,6 +118,104 @@ async fn body(dsn_x: &str, scan: Scan) {
     );
 }
 
+/// `Own`: the device also holds its own record; `Nobody`: a key on no list
+/// with no record at all signs the withdrawal.
+#[derive(Clone, Copy)]
+enum Case {
+    Own,
+    Nobody,
+}
+
+async fn other_body(dsn_x: &str, scan: Scan, case: Case) {
+    let m = "sqlite::memory:";
+    let a = person(0xE5, m).await;
+    let d = person(0xE6, m).await;
+    let z = person(0xE7, m).await;
+    let x = person(0xE8, dsn_x).await;
+    x.engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
+    x.engine
+        .put_edition2_statement(&a.record, None)
+        .await
+        .expect("the author's record is held");
+    let (fa, chat, head, _) = chat_in_room(&a, &a, "OTHER-WAIT-MARK", 12).await;
+    for st in [&fa, &chat] {
+        x.engine
+            .put_edition2_statement(st, None)
+            .await
+            .expect("the room and the row are held");
+    }
+    let held = || async { scan.count(b"OTHER-WAIT-MARK").await.1 };
+    assert!(held().await > 0, "the words are here");
+    let w = match case {
+        Case::Own => {
+            add_device_at(&x.engine, &a, &d, 600, true, None).await;
+            x.engine
+                .put_edition2_statement(&d.record, None)
+                .await
+                .expect("the device's own record is held too");
+            withdraw_chat_as(&d, &pen_of(&d, &a), &chat, &head).await
+        }
+        Case::Nobody => withdraw_by_hand(&z, &a, &chat, &head).await,
+    };
+    x.engine
+        .put_edition2_statement(&w, None)
+        .await
+        .expect("the withdrawal is held");
+    let swept = x.engine.withdrawal_sweep().await.expect("the sweep runs");
+    match case {
+        Case::Own => assert_eq!(
+            held().await,
+            0,
+            "a device with both records: the words are gone ({swept:?})"
+        ),
+        Case::Nobody => assert!(
+            held().await > 0,
+            "a key on no list with no record deletes nothing ({swept:?})"
+        ),
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_with_both_records_and_a_key_with_none_on_sqlite() {
+    for case in [Case::Own, Case::Nobody] {
+        let home = tempfile::tempdir().expect("home");
+        other_body(
+            &format!("sqlite:///{}", home.path().join("other.db").display()),
+            Scan::Disk(home.path().to_path_buf()),
+            case,
+        )
+        .await;
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_with_both_records_and_a_key_with_none_on_postgres() {
+    for case in [Case::Own, Case::Nobody] {
+        let Some((admin, names, d)) = pg_dbs(1).await else {
+            eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        let out = tokio::task::LocalSet::new()
+            .run_until({
+                let d = d.clone();
+                async move {
+                    tokio::task::spawn_local(async move {
+                        other_body(&d[0], Scan::Tables(d[0].clone(), d[0].clone()), case).await
+                    })
+                    .await
+                }
+            })
+            .await;
+        drop_dbs(&admin, names).await;
+        out.expect("the postgres leg ran");
+    }
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_devices_withdrawal_cuts_once_its_add_arrives() {

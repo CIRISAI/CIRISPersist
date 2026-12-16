@@ -97,11 +97,6 @@ async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
         "withdrawn",
         "step 11: one admitted withdrawal is enough, whatever else waits"
     );
-    let swept = x
-        .engine
-        .withdrawal_sweep()
-        .await
-        .expect("step 11b: the sweep runs");
     let (_, after) = scan.count(mark.as_bytes()).await;
     if after != 0 {
         let places = scan.places(mark.as_bytes()).await;
@@ -109,7 +104,7 @@ async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
         let (_, later) = scan.count(mark.as_bytes()).await;
         eprintln!("step 12: still held in {places}; two seconds later: {later}");
     }
-    assert_eq!(after, 0, "step 12: the copy is cut ({swept:?})");
+    assert_eq!(after, 0, "step 12: the copy is cut, with no sweep");
 }
 
 #[cfg(feature = "sqlite")]
@@ -152,4 +147,36 @@ async fn a_stranger_holds_nothing_an_unreadable_key_waits_one_admitted_is_enough
         .await;
     drop_dbs(&admin, names).await;
     out.expect("the postgres leg ran");
+}
+
+/// The same case twenty times with a new scene each, to see how often a
+/// deletion that is slower than the admission shows.
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_admission_deletes_at_once_twenty_times_on_postgres() {
+    for _ in 0..20 {
+        let Some((admin, names, d)) = pg_dbs(3).await else {
+            eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        let out = tokio::task::LocalSet::new()
+            .run_until({
+                let d = d.clone();
+                async move {
+                    tokio::task::spawn_local(async move {
+                        body(
+                            &d[0],
+                            &d[1],
+                            &d[2],
+                            Scan::Tables(d[1].clone(), d[2].clone()),
+                        )
+                        .await
+                    })
+                    .await
+                }
+            })
+            .await;
+        drop_dbs(&admin, names).await;
+        out.expect("the postgres leg ran");
+    }
 }
