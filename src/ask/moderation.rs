@@ -1685,8 +1685,24 @@ where
         },
         now_ms,
     );
+    let keys = cr.keys_of().clone();
     Ok(Some(pres.read(|c, _| {
-        held_for(c, &|a: &Key, b: &Key| a == b, state, viewer, item, class)
+        // The viewer and the signer of a consent are the same person when
+        // they are one seat's keys: a consent taken back on another device
+        // of the viewer is taken back.
+        let seat_of = |k: &Key| -> Key {
+            keys.iter()
+                .find(|(_, ks)| ks.contains(k))
+                .map_or_else(|| k.clone(), |(m, _)| m.clone())
+        };
+        held_for(
+            c,
+            &|a: &Key, b: &Key| a == b || seat_of(a) == seat_of(b),
+            state,
+            viewer,
+            item,
+            class,
+        )
     })))
 }
 

@@ -10,17 +10,19 @@
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::moderation::{
-    act_standing, content_class_flag, content_class_flags, members_window_step,
-    quarantine_withhold, Flag, RoomAct, WindowStep,
+    act_standing, content_class_flag, content_class_flags, lifted_item_view, members_window_step,
+    objection_raised, quarantine_withhold, view_consent, Flag, RoomAct, WindowStep,
 };
 use ciris_persist::ask::produce::{
-    content_row, found_room, further_voice, key_record, occurrence, BindingScope, ContentFacts,
-    Founder, Founding, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen, RoomVoice,
+    content_row, content_withdraw, found_room, further_voice, key_record, occurrence, BindingScope,
+    ContentFacts, Founder, Founding, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen,
+    Retraction, RoomVoice,
 };
 use ciris_persist::ask::seats::group_id32;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::present::k5::moderation::Viewer;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ed25519_dalek::SigningKey;
@@ -432,6 +434,112 @@ async fn by_moderator_body(dsn: &str) {
     );
 }
 
+// ---- 10: a consent to view, taken back from another device of the viewer
+
+/// The viewer agrees to see a restored item on one device and takes the
+/// agreement back on another: the item is behind the interstitial again,
+/// whichever device did which. A stranger that names the viewer takes nothing
+/// back.
+async fn consent_back_body(dsn: &str) {
+    let w = world(dsn, 1).await;
+    let (a, b, c, s) = (&w.ps[0], &w.ps[1], &w.ps[2], &w.ps[3]);
+    let dir = w.e().federation_directory();
+    let now = now_ms();
+    let withheld = sign(
+        a,
+        &quarantine_withhold(&a.pen, &act(&w.group, &w.head, 2000), &c.pen.iss).unwrap(),
+    )
+    .await;
+    let act_id = put(w.e(), &withheld).await;
+    for p in [b, c] {
+        let st = sign(
+            p,
+            &objection_raised(
+                &p.pen,
+                &act(&w.group, &w.head, u64::try_from(now).unwrap()),
+                &act_id.0,
+                None,
+            )
+            .unwrap(),
+        )
+        .await;
+        put(w.e(), &st).await;
+    }
+    let view = || async {
+        lifted_item_view(
+            dir.as_ref(),
+            &w.gid,
+            &act_id,
+            &w.item,
+            &b.pen.iss,
+            "reported",
+            now,
+        )
+        .await
+        .expect("ask")
+    };
+    assert_eq!(view().await, Some(Viewer::Held), "lifted: held for b");
+    let at = u64::try_from(now).unwrap();
+    let take_back = |pen: &Pen, consent: &[u8], at: u64| {
+        content_withdraw(
+            pen,
+            &Retraction {
+                target_statement: consent,
+                head: &w.head.0,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+        )
+        .unwrap()
+    };
+    // Agreed on the first device.
+    let agree = sign(
+        b,
+        &view_consent(&b.pen, &act(&w.group, &w.head, at), "reported", &w.item.0).unwrap(),
+    )
+    .await;
+    put(w.e(), &agree).await;
+    assert_eq!(view().await, Some(Viewer::ShownByChoice), "b agreed");
+    // A stranger that names b takes nothing back.
+    let pen_s = Pen {
+        kid: s.pen.kid,
+        iss: b.pen.iss.clone(),
+    };
+    let theirs = sign(s, &take_back(&pen_s, &agree, at + 10)).await;
+    let _ = w.e().put_edition2_statement(&theirs, None).await;
+    assert_eq!(
+        view().await,
+        Some(Viewer::ShownByChoice),
+        "a stranger's withdrawal takes nothing back"
+    );
+    // Taken back on the second device.
+    let back = sign(&w.d, &take_back(&w.pen_d(1), &agree, at + 20)).await;
+    put(w.e(), &back).await;
+    assert_eq!(
+        view().await,
+        Some(Viewer::Held),
+        "taken back on the second device: held again"
+    );
+    // The other way round, printed: agreed on the second device, taken back
+    // on the first (the agreement is the Kernel's reading).
+    let agree_d = sign(
+        &w.d,
+        &view_consent(
+            &w.pen_d(1),
+            &act(&w.group, &w.head, at + 30),
+            "reported",
+            &w.item.0,
+        )
+        .unwrap(),
+    )
+    .await;
+    put(w.e(), &agree_d).await;
+    eprintln!("AGREED ON D2: {:?}", view().await);
+    let back_b = sign(b, &take_back(&b.pen, &agree_d, at + 40)).await;
+    put(w.e(), &back_b).await;
+    eprintln!("AGREED ON D2, TAKEN BACK ON D1: {:?}", view().await);
+}
+
 macro_rules! on_both {
     ($sq:ident, $pg:ident, $body:ident) => {
         #[tokio::test(flavor = "multi_thread")]
@@ -464,4 +572,9 @@ on_both!(
     sqlite_a_moderators_flag_from_a_second_device_is_a_moderators,
     postgres_a_moderators_flag_from_a_second_device_is_a_moderators,
     by_moderator_body
+);
+on_both!(
+    sqlite_a_consent_taken_back_on_another_device_is_taken_back,
+    postgres_a_consent_taken_back_on_another_device_is_taken_back,
+    consent_back_body
 );
