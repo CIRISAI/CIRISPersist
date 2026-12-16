@@ -1,0 +1,111 @@
+//! A change of a device list does not wait for rows it only names as trusted.
+//!
+//! The rows a removal of a device (`identity:occurrence_revocation`) names
+//! under `refs.trusted_through`, and the rows a window step over that removal
+//! cites, are references: the reader that does not hold such a row, or holds it
+//! with its past incomplete, does not wait for it. The id stays in the row's
+//! `refs`, so the kernel still reads the trusted rows from there; it leaves
+//! the row's `names` (what the reading waits for) only where nothing else
+//! names it.
+//!
+//! Which rows are list changes is decided in [`is_list_change`], one line.
+
+use super::{fam, prune_stalled, PRow, RowId, RowSet, P_OCCURRENCE_REVOCATION, P_WINDOW};
+use std::collections::{BTreeMap, BTreeSet};
+
+const TRUSTED: &str = "trusted_through";
+const CITES: &str = "also:cites";
+
+/// A change of a device list: the one place that says which rows these are.
+fn is_list_change(r: &PRow) -> bool {
+    fam(r, P_OCCURRENCE_REVOCATION)
+}
+
+/// A window step over a list change: it names a list change of the set.
+fn is_step_over(set: &RowSet, r: &PRow) -> bool {
+    fam(r, P_WINDOW)
+        && r.names
+            .iter()
+            .any(|n| set.rows.get(n).is_some_and(is_list_change))
+}
+
+/// The role under which `r` names `id` as a reference only, where it may.
+fn reference_role(set: &RowSet, r: &PRow) -> Option<&'static str> {
+    if is_list_change(r) {
+        Some(TRUSTED)
+    } else if is_step_over(set, r) {
+        Some(CITES)
+    } else {
+        None
+    }
+}
+
+/// Take out of the `names` of list changes and of the steps over them the ids
+/// they name only as references and the reader does not hold, or holds with
+/// its past incomplete. The `refs` keep every id. Nothing else is changed.
+pub(super) fn strip(set: &mut RowSet) {
+    // The candidates: row -> ids it names only under its reference role.
+    let mut cand: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
+    for (id, r) in &set.rows {
+        let Some(role) = reference_role(set, r) else {
+            continue;
+        };
+        let only: BTreeSet<RowId> = r
+            .refs
+            .iter()
+            .filter(|n| n.role == role)
+            .map(|n| n.row)
+            .filter(|n| !r.refs.iter().any(|m| m.row == *n && m.role != role))
+            .collect();
+        if !only.is_empty() {
+            cand.insert(*id, only);
+        }
+    }
+    if cand.is_empty() {
+        return;
+    }
+    // An id is a reference only where every row that names it names it so.
+    let mut ids: BTreeSet<RowId> = cand.values().flatten().copied().collect();
+    ids.retain(|i| {
+        set.rows
+            .iter()
+            .filter(|(_, o)| o.names.contains(i))
+            .all(|(oid, _)| cand.get(oid).is_some_and(|c| c.contains(i)))
+    });
+    // Which of them the reader cannot read: not held, not presentable, or
+    // held with a past that is not all held (read with every reference name
+    // taken out, so a removal is not stalled by the rows it trusts).
+    let mut probe = set.clone();
+    for (rid, c) in &cand {
+        if let Some(r) = probe.rows.get_mut(rid) {
+            r.names.retain(|n| !(ids.contains(n) && c.contains(n)));
+        }
+    }
+    let stalled: BTreeSet<RowId> = prune_stalled(&mut probe, true)
+        .into_iter()
+        .map(|s| s.row.id)
+        .collect();
+    let unread = |i: &RowId| {
+        set.lacks.contains(i)
+            || set.not_presentable.iter().any(|(n, _)| n == i)
+            || stalled.contains(i)
+    };
+    ids.retain(|i| unread(i));
+    if ids.is_empty() {
+        return;
+    }
+    for (rid, c) in &cand {
+        if let Some(r) = set.rows.get_mut(rid) {
+            r.names.retain(|n| !(ids.contains(n) && c.contains(n)));
+        }
+    }
+    // An id nothing names any more is not waited for.
+    let named: BTreeSet<RowId> = set
+        .rows
+        .values()
+        .flat_map(|r| r.names.iter().copied())
+        .collect();
+    set.lacks.retain(|i| !ids.contains(i) || named.contains(i));
+    set.not_presentable
+        .retain(|(i, _)| !ids.contains(i) || named.contains(i));
+}

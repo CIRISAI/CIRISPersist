@@ -5,8 +5,8 @@
 //!
 //! 1. a key that signed the row holds a live seat in a roster the reading
 //!    reads, and the row itself names the missing row;
-//! 2. a held end (a key revocation, an occurrence revocation) names the row
-//!    under `refs.trusted_through`; or
+//! 2. a held key revocation names the row under `refs.trusted_through` (a
+//!    change of a device list does not: see `trusted_names`); or
 //! 3. the row was asked for by id, or is the founding row of the room.
 //!
 //! Every other row whose past reaches a missing, not presentable or signed
@@ -170,7 +170,7 @@ pub(super) fn leave_out(
     let trusted: BTreeSet<RowId> = set
         .rows
         .values()
-        .filter(|r| fam(r, P_KEY_REVOCATION) || fam(r, P_OCCURRENCE_REVOCATION))
+        .filter(|r| fam(r, P_KEY_REVOCATION))
         .flat_map(|r| r.refs.iter())
         .filter(|n| n.role == "trusted_through")
         .map(|n| n.row)
