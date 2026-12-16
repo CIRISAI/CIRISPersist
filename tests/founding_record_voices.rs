@@ -1231,6 +1231,30 @@ async fn a_record_no_member_voiced(dsn: &str, shape: Shape) {
         before,
         "{shape:?}: every other room reads as before"
     );
+    // A row over the held room that names this record as its head changes
+    // nothing there, and makes nothing wait.
+    let d = claim_withdraw(
+        &w.other.pen,
+        &held.voices[0],
+        Some(&r.id().0),
+        FOUNDED + 1_000,
+    )
+    .expect("draft");
+    let d = draft_row(
+        &w.other.pen.kid,
+        &w.other.pen.iss,
+        &decode_statement(&held.voices[0]).expect("decodes").sub,
+        "withdraws",
+        &family_of_dimension(WITHDRAWN_UNDER[0]).expect("a family"),
+        &cde::decode(&d.payload).expect("payload"),
+    )
+    .expect("row");
+    land(e, "a row naming the record", &sign(&w.other, &d).await).await;
+    assert_eq!(
+        reading(e, &held.group).await,
+        before,
+        "{shape:?}: the held room reads as before beside a row naming the record"
+    );
     let dir = e.federation_directory();
     let gid = group_id32(&r.group).expect("group id");
     let got = concluded_room(dir.as_ref(), &gid).await;
@@ -1245,6 +1269,46 @@ async fn a_record_no_member_voiced(dsn: &str, shape: Shape) {
         now.members.as_ref().ok(),
         Some(&keys(&lone)),
         "{shape:?}: its founder's voice founds it: {now:?}"
+    );
+}
+
+/// A founding record states no author (it is counted): the door refuses one
+/// that does, by its author or by another founder, and the room is none.
+async fn a_founding_record_states_no_author(dsn: &str, shape: Shape) {
+    let w = world(dsn).await;
+    let e = &w.store;
+    let r = found(shape, &[&w.a, &w.b], "").await;
+    let rec = decode_statement(&r.voices[0]).expect("decodes");
+    let p = with_member(
+        rec.payload.clone(),
+        "author",
+        Value::Text(w.a.pen.iss.clone()),
+    )
+    .expect("author");
+    for by in [&w.b, &w.a] {
+        let d = draft_row(
+            &by.pen.kid,
+            &by.pen.iss,
+            &rec.sub,
+            &rec.row_type,
+            &rec.family,
+            &p,
+        )
+        .expect("draft");
+        let got = e.put_edition2_statement(&sign(by, &d).await, None).await;
+        assert!(
+            got.as_ref()
+                .is_err_and(|x| x.to_string().contains("author_column")),
+            "{shape:?}: refused: {got:?}"
+        );
+    }
+    let dir = e.federation_directory();
+    let gid = group_id32(&r.group).expect("group id");
+    let got = concluded_room(dir.as_ref(), &gid).await;
+    assert!(
+        matches!(got, Err(AskError::NoRoom)),
+        "{shape:?}: nothing founds the room: {:?}",
+        got.map(|c| c.roster().clone())
     );
 }
 
@@ -1310,6 +1374,8 @@ both! {
     community_an_unlisted_voice => an_unlisted_voice, Shape::Community;
     community_a_listed_founder_withdraws => a_listed_founder_withdraws, Shape::Community;
     community_a_founder_signs_from_a_second_device => a_founder_signs_from_a_second_device, Shape::Community;
+    community_a_founding_record_states_no_author => a_founding_record_states_no_author, Shape::Community;
+    family_a_founding_record_states_no_author => a_founding_record_states_no_author, Shape::Family;
     community_a_record_no_member_voiced => a_record_no_member_voiced, Shape::Community;
     community_a_withdrawal_under_the_records_own_family => a_withdrawal_under_the_records_own_family, Shape::Community;
     community_a_lone_founder_moderates => a_lone_founder_moderates, Shape::Community;

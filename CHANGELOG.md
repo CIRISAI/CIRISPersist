@@ -31,7 +31,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 ### Changed
 
 - A room's founding record is read with its listed members' signatures only (CC
-  3.1.3.2).
+  3.1.3.2). `PresentError::NoMemberStatement` names one held with none of them.
 
 - **A build or file-tree manifest names the bundle in force when it is signed
   (CC 2.6.1.4, CC 3.1.2.1).** For a grant that names one bundle `g` and a

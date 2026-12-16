@@ -401,8 +401,9 @@ where
 }
 
 /// v62.8.0 -- of `ids`, those that are a row yet: not [`Loaded::Unproven`] and
-/// not held only as a voice whose author has stated nothing here
-/// ([`crate::present::PresentError::NoAuthorStatement`]).
+/// not held only as a voice whose author, or for a founding record whose
+/// listed members, have stated nothing here
+/// ([`crate::present::PresentError::is_no_row_yet`]).
 ///
 /// A reader that collects row ids by a SELECTOR (a scan by family, an index
 /// by `sub`, the rows naming X) must not hand the seat lane a row no
@@ -424,14 +425,11 @@ where
 {
     let mut kept = Vec::new();
     for id in ids {
-        let no_row_yet = matches!(
-            load_row(dir, &id).await?,
-            Loaded::Unproven { .. }
-                | Loaded::NotPresentable {
-                    error: crate::present::PresentError::NoAuthorStatement,
-                    ..
-                }
-        );
+        let no_row_yet = match load_row(dir, &id).await? {
+            Loaded::Unproven { .. } => true,
+            Loaded::NotPresentable { error, .. } => error.is_no_row_yet(),
+            _ => false,
+        };
         if !no_row_yet {
             kept.push(id);
         }
@@ -2572,7 +2570,8 @@ impl RowSet {
     }
 
     /// v62.1.1 (CIRISPersist#1315) — leave out every held entry that has no
-    /// statement by its author ([`PresentError::NoAuthorStatement`]), unless
+    /// statement by its author, or is a founding record with none by a
+    /// member it lists ([`PresentError::is_no_row_yet`]), unless
     /// it was asked for by id (`asked`) or a presented row of this set names
     /// it. The ids left out are returned.
     ///
@@ -2595,9 +2594,7 @@ impl RowSet {
             .collect();
         let mut left = Vec::new();
         self.not_presentable.retain(|(id, error)| {
-            let out = *error == PresentError::NoAuthorStatement
-                && !asked.contains(id)
-                && !named.contains(id);
+            let out = error.is_no_row_yet() && !asked.contains(id) && !named.contains(id);
             if out {
                 left.push(*id);
             }

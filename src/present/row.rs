@@ -19,10 +19,13 @@ pub enum PresentError {
     /// `first_held_us` is not one entry per statement.
     #[error("first-held list does not match the statements")]
     HeldLength,
-    /// An authored row with no held statement whose `iss` is the author, or a
-    /// founding `group:roster` with no voice of a member it lists.
+    /// An authored row with no held statement whose `iss` is the author.
     #[error("no statement by the author")]
     NoAuthorStatement,
+    /// v63.1.0 (CC 3.1.3.2) — a founding `group:roster` with no voice of a
+    /// member it lists: it founds no room.
+    #[error("no statement by a member the record lists")]
+    NoMemberStatement,
     /// `asserted_at` does not fit a signed millisecond count.
     #[error("asserted_at out of range")]
     BadInstant,
@@ -31,6 +34,21 @@ pub enum PresentError {
     /// each signed.
     #[error("owner binding is not held in both voices")]
     Incomplete,
+}
+
+impl PresentError {
+    /// Whether nobody who could state the row has stated it here: its author
+    /// ([`PresentError::NoAuthorStatement`]), or, for a founding record, a
+    /// member it lists ([`PresentError::NoMemberStatement`]). It is no row
+    /// yet: a reading that found it by a selector leaves it out, and one that
+    /// asked for it by id waits.
+    #[must_use]
+    pub fn is_no_row_yet(&self) -> bool {
+        matches!(
+            self,
+            PresentError::NoAuthorStatement | PresentError::NoMemberStatement
+        )
+    }
 }
 
 /// The family id of a group's roster (CC 3.1.3).
@@ -156,7 +174,7 @@ impl PRow {
             let members = super::seat::roster_keys(&first.payload);
             idx.retain(|&i| is_members_voice(&voices[i], &members));
             if idx.is_empty() {
-                return Err(PresentError::NoAuthorStatement);
+                return Err(PresentError::NoMemberStatement);
             }
         }
 

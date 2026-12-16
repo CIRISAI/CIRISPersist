@@ -760,8 +760,9 @@ where
 
 /// v62.8.0 — `ids` without the rows that are no row yet: those no statement
 /// of which is proven ([`rows::Loaded::Unproven`]), and those held only as a
-/// voice whose author has stated nothing here (`NoAuthorStatement`: a key's
-/// voice over a row it names another as the author of). Such a row is not
+/// voice whose author, or for a founding record whose listed members, have
+/// stated nothing here ([`PresentError::is_no_row_yet`]: a key's voice over
+/// a row it names another as the author of). Such a row is not
 /// part of the reading and is not followed, so a row it names that is not
 /// held does not make the reading wait. Those in `asked` stay (a row asked
 /// for by id still waits by name), and one a row of the reading names is
@@ -776,16 +777,13 @@ where
 {
     let mut out = BTreeSet::new();
     for id in ids {
-        if asked.contains(&id)
-            || !matches!(
-                rows::load_row(dir, &id).await?,
-                rows::Loaded::Unproven { .. }
-                    | rows::Loaded::NotPresentable {
-                        error: crate::present::PresentError::NoAuthorStatement,
-                        ..
-                    }
-            )
-        {
+        let no_row_yet = !asked.contains(&id)
+            && match rows::load_row(dir, &id).await? {
+                rows::Loaded::Unproven { .. } => true,
+                rows::Loaded::NotPresentable { error, .. } => error.is_no_row_yet(),
+                _ => false,
+            };
+        if !no_row_yet {
             out.insert(id);
         }
     }
@@ -1177,6 +1175,30 @@ where
             && declared.as_ref() == Some(gid)
             && crate::federation::edition2::group_id::check_group_roster_founding(&v.payload)
                 .is_ok()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a row of `not_presentable` makes the reading of the room under
+/// `gid` wait: a founding row of that group that cannot be presented yet. A
+/// roster row of another group is passed over, and so is a founding record
+/// no member it lists has voiced ([`PresentError::NoMemberStatement`]): it
+/// founds no room. One whose AUTHOR's statement is not here
+/// ([`PresentError::NoAuthorStatement`]) waits.
+async fn founding_waits<D>(
+    dir: &D,
+    not_presentable: &[(RowId, PresentError)],
+    gid: &Id,
+) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    for (id, error) in not_presentable {
+        if *error != PresentError::NoMemberStatement
+            && unpresentable_founding_of(dir, id, gid).await?
         {
             return Ok(true);
         }
@@ -2583,19 +2605,11 @@ where
     // The founding row is its group's object by its own digest.
     cands.insert(RowId(*gid));
     let set = RowSet::gather(dir, &cands.into_iter().collect::<Vec<_>>()).await?;
-    // Only a founding row of the asked group can wait the read; a roster row
-    // of another group that cannot be presented is skipped, and so is a
-    // founding record no listed member has voiced: it founds no room yet.
-    for (id, error) in &set.not_presentable {
-        if *error == PresentError::NoAuthorStatement {
-            continue;
-        }
-        if unpresentable_founding_of(dir, id, &RowId(*gid)).await? {
-            return Err(AskError::Waiting {
-                lacks: Vec::new(),
-                not_presentable: set.not_presentable.clone(),
-            });
-        }
+    if founding_waits(dir, &set.not_presentable, &RowId(*gid)).await? {
+        return Err(AskError::Waiting {
+            lacks: Vec::new(),
+            not_presentable: set.not_presentable.clone(),
+        });
     }
     let mut derived: Vec<PRow> = Vec::new();
     for (id, r) in &set.rows {
@@ -4657,6 +4671,10 @@ mod founding_tests {
     use super::*;
 
     fn presented(listed: &[u8], voices: &[V]) -> Result<PRow, PresentError> {
+        presented_by(listed, None, voices)
+    }
+
+    fn presented_by(listed: &[u8], author: Option<u8>, voices: &[V]) -> Result<PRow, PresentError> {
         let keys: Vec<String> = listed.iter().map(|n| key(*n)).collect();
         let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
         let nonce = [7u8; 32];
@@ -4674,7 +4692,7 @@ mod founding_tests {
             ("group", text(&group)),
             ("nonce", Value::Bytes(nonce.to_vec())),
         ]);
-        let vs = admitted(1, "group:roster", listed[0], None, payload, voices);
+        let vs = admitted(1, "group:roster", listed[0], author, payload, voices);
         let mut r = PRow::from_voices(&vs, &vec![None; vs.len()])?;
         crate::present::seat::derive(&mut r, &SeatCtx::default()).expect("derive");
         Ok(r)
@@ -4704,8 +4722,35 @@ mod founding_tests {
     fn a_copy_of_a_founding_record_signed_by_anyone_else_is_not_presented() {
         assert_eq!(
             presented(&[1, 2], &[v(1, 8, 8)]).unwrap_err(),
-            PresentError::NoAuthorStatement
+            PresentError::NoMemberStatement
         );
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_founding_record_lacking_its_author_waits_and_one_lacking_a_member_does_not() {
+        let dir = crate::store::sqlite::SqliteBackend::open_in_memory()
+            .await
+            .expect("open");
+        let id = RowId([1; 32]);
+        // Key 1 is the author and has stated nothing here; the listed key 2 has.
+        let no_author = presented_by(&[1, 2], Some(1), &[v(1, 2, 2)]).unwrap_err();
+        assert_eq!(no_author, PresentError::NoAuthorStatement);
+        let no_member = presented_by(&[1, 2], Some(1), &[v(1, 8, 8)]).unwrap_err();
+        assert_eq!(no_member, PresentError::NoMemberStatement);
+        for (held, waits) in [
+            (vec![(id, no_author.clone())], true),
+            (vec![(id, no_member.clone())], false),
+            // Another row's missing member does not stop the wait.
+            (vec![(RowId([2; 32]), no_member), (id, no_author)], true),
+            (vec![(id, PresentError::Incomplete)], true),
+        ] {
+            assert_eq!(
+                founding_waits(&dir, &held, &id).await.expect("read"),
+                waits,
+                "{held:?}"
+            );
+        }
     }
 
     #[test]
