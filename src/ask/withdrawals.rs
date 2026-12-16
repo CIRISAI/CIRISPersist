@@ -298,12 +298,17 @@ where
             }
         }
     }
-    // Only a withdrawal a key could count for waits: the key that signed the
-    // target, a key it names as a subject, or another key that signed the
-    // target. A withdrawal of any other key whose past is not held is read
-    // as no withdrawal of this row.
+    // Only a withdrawal a key could count for waits: one signed by the key
+    // that signed the target, by a key it names as a subject, or by another
+    // key that signed the target; or one whose PROVEN author is the target's
+    // author (the same person, on another device). A withdrawal of any other key whose
+    // past is not held is read as no withdrawal of this row. A row's author
+    // is proven where it is presented: a statement of the author's own
+    // identity stands behind it, so a key that only names the person is no
+    // author.
     let may_count = |w: &PRow| {
-        w.signer == target.signer
+        (w.author.is_some() && w.author == target.author)
+            || w.signer == target.signer
             || target.voices.iter().any(|v| v.key == w.signer)
             || target
                 .payload
