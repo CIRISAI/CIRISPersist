@@ -102,6 +102,8 @@ mod chunk_doors;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod claim_doors;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod list_doors;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod person_doors;
 
 // The author's own copy: the keys this device holds and what stays.

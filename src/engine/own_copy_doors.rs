@@ -30,6 +30,7 @@ macro_rules! on_backend {
 type ScanFuture<'a> = std::pin::Pin<
     Box<
         dyn std::future::Future<Output = Result<Vec<(RowId, RowId, Decision, Option<i64>)>, Error>>
+            + Send
             + 'a,
     >,
 >;
@@ -146,10 +147,10 @@ impl Engine {
     pub(super) fn with_own_copy_keys<'a, F>(
         &'a self,
         f: F,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + 'a>>
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>>
     where
-        F: std::future::Future + 'a,
-        F::Output: 'a,
+        F: std::future::Future + Send + 'a,
+        F::Output: Send + 'a,
     {
         let keys = self.reported_keys();
         Box::pin(own_copy::with_device_keys(keys, f))

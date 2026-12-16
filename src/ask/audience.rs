@@ -565,11 +565,43 @@ where
 {
     // v62.5.1 — over the context's kept state: a row is loaded once
     // however many peers are asked about it, until it changes.
-    rows::held_in(
+    let got = rows::held_in(
         ctx.held.as_ref(),
         Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::Yes)),
     )
-    .await
+    .await;
+    log_may_receive("may_receive", row, &got);
+    got
+}
+
+/// One verdict line for a `may_receive` answer ([`crate::ask::verdict_log`]).
+fn log_may_receive(question: &'static str, row: &RowId, got: &Result<MayReceive, AudienceError>) {
+    use crate::ask::verdict_log::verdict;
+    match got {
+        Ok(MayReceive::Yes) => verdict(
+            question,
+            Some(row),
+            "counts",
+            "the peer is in the row's audience",
+            &[],
+        ),
+        Ok(MayReceive::No) => verdict(
+            question,
+            Some(row),
+            "no_effect",
+            "the peer is not in the row's audience",
+            &[],
+        ),
+        Ok(MayReceive::Undecided { why }) => verdict(question, Some(row), "left_out", why, &[]),
+        Ok(MayReceive::Waiting { lacks }) => verdict(
+            question,
+            Some(row),
+            "waits",
+            "a row the audience needs is not held",
+            lacks,
+        ),
+        Err(_) => {}
+    }
 }
 
 /// v62.5.2 — [`may_receive_in`] where a row placed for EVERYONE answers
@@ -585,11 +617,13 @@ pub(crate) async fn may_receive_named_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    rows::held_in(
+    let got = rows::held_in(
         ctx.held.as_ref(),
         Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::No)),
     )
-    .await
+    .await;
+    log_may_receive("may_receive_named", row, &got);
+    got
 }
 
 /// A live owner binding of one of a person's nodes that is addressed to one
@@ -982,6 +1016,7 @@ where
     // binding stands).
     let this_room = ids;
     let mut candidates: Vec<Vec<RowId>> = Vec::new();
+    let mut room_now = None;
     if !this_room.is_empty() {
         let Some(gid) = crate::ask::seats::group_id32(group) else {
             return Ok(Vec::new());
@@ -1014,6 +1049,10 @@ where
         if kept.len() != this_room.len() {
             candidates.push(this_room);
         }
+        room_now = Some((
+            room.keys_of().keys().cloned().collect::<Vec<Key>>(),
+            members,
+        ));
     }
     // The seat lane reads this room's bindings on their own: the node's
     // general binding and its bindings in other rooms are left out, so they
@@ -1040,6 +1079,9 @@ where
     let Some(reading) = found else {
         return Ok(Vec::new());
     };
+    let Some((voices, members)) = room_now else {
+        return Ok(Vec::new());
+    };
     let mut out = Vec::new();
     for id in reading.live {
         if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
@@ -1047,7 +1089,63 @@ where
             // The key of the owner's statement (the voice whose `iss` is the
             // author); a binding with none, or two, names no holder.
             let key = crate::present::seat::owner_statement_key(&r).ok();
-            out.push((author, key));
+            if members.contains(&author) {
+                out.push((author, key));
+                continue;
+            }
+            // A binding whose author is no longer a key of the room is the
+            // voice's that the author speaks for on this row: the kernel's
+            // answer, asked of each voice in the room now. Exactly one yes
+            // names the voice; none names no one; two name no one; a voice
+            // that cannot be told yet makes the room wait.
+            let mut yes: Vec<Key> = Vec::new();
+            let mut waits: Vec<RowId> = Vec::new();
+            for voice in &voices {
+                match crate::ask::authority::speaks_for(dir, &r, &author, voice, &[]).await? {
+                    crate::ask::authority::Speaks::Yes { party } if party == *voice => {
+                        yes.push(voice.clone());
+                    }
+                    crate::ask::authority::Speaks::Yes { .. }
+                    | crate::ask::authority::Speaks::No => {}
+                    crate::ask::authority::Speaks::NotYet { waits_on } => waits.push(waits_on),
+                }
+            }
+            if !waits.is_empty() {
+                crate::ask::verdict_log::verdict(
+                    "in_room",
+                    Some(&id),
+                    "waits",
+                    "the key that bound the node has left the room and whose it is cannot be told yet",
+                    &waits,
+                );
+                return Ok(Vec::new());
+            }
+            match yes.as_slice() {
+                [voice] => {
+                    crate::ask::verdict_log::verdict(
+                        "in_room",
+                        Some(&id),
+                        "counts",
+                        "the key that bound the node has left the room and speaks for one voice of it on this row",
+                        &[],
+                    );
+                    out.push((voice.clone(), key));
+                }
+                [] => crate::ask::verdict_log::verdict(
+                    "in_room",
+                    Some(&id),
+                    "no_effect",
+                    "the key that bound the node speaks for no voice of the room on this row",
+                    &[],
+                ),
+                _ => crate::ask::verdict_log::verdict(
+                    "in_room",
+                    Some(&id),
+                    "no_effect",
+                    "the key that bound the node speaks for more than one voice of the room",
+                    &[],
+                ),
+            }
         }
     }
     Ok(out)
