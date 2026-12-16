@@ -387,6 +387,56 @@ async fn too_little_free_space_skips_the_vacuum_and_the_rest_runs() {
     assert_eq!(r.skipped_reason.as_deref(), Some("free_space_low"));
 }
 
+/// Readings taken one after the other that fall by 3 MiB each call, as
+/// when something else writes to the volume between them. `volumes_differ`:
+/// the source is CERTAIN the database and the temporary directory are two
+/// volumes; otherwise it keeps the trait default (one volume).
+struct Draining {
+    next: std::sync::atomic::AtomicU64,
+    volumes_differ: bool,
+}
+impl FreeBytesSource for Draining {
+    fn free_bytes(&self, _p: &Path) -> std::io::Result<u64> {
+        let step = 3 * 1024 * 1024;
+        let v = self.next.load(std::sync::atomic::Ordering::Relaxed);
+        self.next
+            .store(v.saturating_sub(step), std::sync::atomic::Ordering::Relaxed);
+        Ok(v)
+    }
+    fn same_volume(&self, _a: &Path, _b: &Path) -> bool {
+        !self.volumes_differ
+    }
+}
+
+/// One volume whose second reading is a few MB smaller than the first: the
+/// two needs are SUMMED (each would fit alone, both do not), so no VACUUM.
+/// Where the source is certain of two volumes, each is checked alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_reading_a_few_mb_smaller_is_still_one_volume() {
+    let f = fixture().await;
+    let mib = 1024 * 1024;
+    let one = Arc::new(Draining {
+        next: (70 * mib).into(),
+        volumes_differ: false,
+    });
+    let svc = SqliteMaintenanceBackend::new(f.backend.conn_handle()).with_free_bytes_source(one);
+    let rep = svc.maintain_with(true).await.unwrap();
+    assert!(!rep.vacuum.vacuumed, "{:?}", rep.vacuum);
+    assert_eq!(
+        rep.vacuum.skipped_reason.as_deref(),
+        Some("free_space_low"),
+        "{:?}",
+        rep.vacuum
+    );
+    let two = Arc::new(Draining {
+        next: (70 * mib).into(),
+        volumes_differ: true,
+    });
+    let svc = SqliteMaintenanceBackend::new(f.backend.conn_handle()).with_free_bytes_source(two);
+    let rep = svc.maintain_with(true).await.unwrap();
+    assert!(rep.vacuum.vacuumed, "{:?}", rep.vacuum);
+}
+
 /// A free-space read that fails is treated as not enough: the VACUUM is
 /// optional and its failure mode is a full disk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
