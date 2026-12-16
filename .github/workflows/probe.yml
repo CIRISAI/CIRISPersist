@@ -104,7 +104,7 @@ jobs:
           export RUST_BACKTRACE=1
           failed=""; passed=""; empty=""
           for t in $TESTS; do
-            timeout 1500 cargo test --features "$FEATURES" --test "$t" -- $FILTER --test-threads=2 \
+            timeout 1500 cargo test --features "$FEATURES" --test "$t" -- $FILTER --test-threads=2 --show-output \
               > "t-$t.log" 2>&1
             rc=$?
             # A file whose features are not given compiles to no test at all and
@@ -119,6 +119,12 @@ jobs:
             # the test printed are the result, not only its name.
             if [ "$rc" != 0 ]; then
               echo "::group::output of $t"; tail -n 3000 "t-$t.log"; echo "::endgroup::"
+            else
+              # A passing file prints what its tests printed (a printed case is
+              # a result too), without the long logs around it.
+              echo "::group::printed by $t"
+              sed -n '/^successes:$/,$p' "t-$t.log" | cut -c1-600 | head -n 600
+              echo "::endgroup::"
             fi
           done
           {
