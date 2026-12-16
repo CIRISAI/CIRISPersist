@@ -766,24 +766,33 @@ where
 {
     Ok(withdrawal_reading(dir, row, None)
         .await?
+        .unwrap_or_default()
         .map(|(w, signer, _)| (w, signer)))
 }
+
+/// What [`withdrawal_reading`] answers: the withdrawal that counts with its
+/// signer and the crate's erasure answer; `None` where none does; `Err` names
+/// the rows it lacks to tell.
+pub(crate) type WithdrawalReading =
+    Result<Option<(RowId, Key, Option<erasure::Erase<RowId>>)>, Vec<RowId>>;
 
 /// [`admitted_withdrawal`], and with `node` (this holder's key) the crate's
 /// `erasure::may_erase` for that withdrawal at `node`'s copy (CC 2.4.1.1,
 /// CC 6.1.5; kernel 0.6.10): the family's descent, or `Keeps` for the
-/// signer's or a named party's own copy.
+/// signer's or a named party's own copy. One withdrawal that counts is the
+/// answer, whatever another waits on.
 pub(crate) async fn withdrawal_reading<D>(
     dir: &D,
     row: &RowId,
     node: Option<&Key>,
-) -> Result<Option<(RowId, Key, Option<erasure::Erase<RowId>>)>, DisclosureError>
+) -> Result<WithdrawalReading, DisclosureError>
 where
     D: FederationDirectory + ?Sized,
 {
     let Loaded::Row(t) = rows::load_row(dir, row).await? else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
+    let mut lacks: Vec<RowId> = Vec::new();
     let subjects: Vec<Key> = t
         .payload
         .as_ref()
@@ -808,6 +817,25 @@ where
         if w.row_type != "withdraws" {
             continue;
         }
+        // One question first, the one every reading of a withdrawal asks: does
+        // it count ([`crate::ask::withdrawals::withdrawn_over`])? One that does
+        // not deletes nothing; one that cannot be told yet is waited on.
+        let between = match Box::pin(crate::ask::withdrawals::read_over(
+            dir,
+            &t,
+            std::slice::from_ref(&w),
+        ))
+        .await?
+        {
+            Ok(Some((_, between))) => between,
+            Ok(None) => continue,
+            Err(wait) => {
+                if !lacks.contains(&wait.0) {
+                    lacks.push(wait.0);
+                }
+                continue;
+            }
+        };
         let wr = WRow {
             id,
             signer: w.signer.clone(),
@@ -833,6 +861,16 @@ where
                 k.clone(),
                 types.is_some_and(|ts| !ts.iter().any(|x| x == "affiliation")),
             );
+        }
+        // The target and the withdrawal are of the persons the reading above
+        // found, also where a key has left that person's list since.
+        if let Some(p) = between.target.as_ref() {
+            person.insert(t.signer.clone(), p.clone());
+        } else if let Some(a) = &t.author {
+            person.entry(t.signer.clone()).or_insert_with(|| a.clone());
+        }
+        if let Some(p) = between.by.get(&id) {
+            person.insert(w.signer.clone(), p.clone());
         }
         let same = |a: &Key, b: &Key| {
             a == b || matches!((person.get(a), person.get(b)), (Some(x), Some(y)) if x == y)
@@ -868,10 +906,14 @@ where
                     false,
                 )
             });
-            return Ok(Some((id, w.signer.clone(), erase)));
+            return Ok(Ok(Some((id, w.signer.clone(), erase))));
         }
     }
-    Ok(None)
+    Ok(if lacks.is_empty() {
+        Ok(None)
+    } else {
+        Err(lacks)
+    })
 }
 
 /// What [`cut_if_withdrawn`] and [`cut_disclosures_for`] did.
@@ -881,6 +923,9 @@ pub enum Cut {
     Nothing,
     /// No admitted withdrawal of the row is held.
     NotWithdrawn,
+    /// Whether a held withdrawal counts cannot be told yet: the rows it lacks.
+    /// Nothing is dropped, and the cut is asked again once they are held.
+    Waits(Vec<RowId>),
     /// An admitted withdrawal of the row is held, and the row's family
     /// descends `nothing` on withdrawal (its `descends_on_withdrawal`
     /// cell, or a family the table does not carry): the withdrawal changes
@@ -1027,8 +1072,10 @@ where
         .as_ref()
         .is_some_and(|v| !erasable::digests(v).is_empty());
     let node: Key = executed_by.to_owned();
-    let Some((w, signer, Some(erase))) = withdrawal_reading(dir, row, Some(&node)).await? else {
-        return Ok(Cut::NotWithdrawn);
+    let (w, signer, erase) = match withdrawal_reading(dir, row, Some(&node)).await? {
+        Ok(Some((w, signer, Some(erase)))) => (w, signer, erase),
+        Ok(_) => return Ok(Cut::NotWithdrawn),
+        Err(lacks) => return Ok(Cut::Waits(lacks)),
     };
     let act = CutAct::Withdrawal { row: w, signer };
     match erase {

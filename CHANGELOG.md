@@ -73,6 +73,18 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `ask::withdrawals::withdrawals_naming` returns a held row's own withdrawals.
   A founder leaves a room by a resignation (`produce::resign`).
 
+- A withdrawal counts while its key speaks for the person it signs as: the
+  person's list names the key, and a removal of the key reaches the withdrawal
+  (it is in the removal's past, or under its `refs.trusted_through`). Two
+  withdrawals by one key are read one by one (`ask::withdrawals`). The list is
+  read from every row held; the withdrawal need not name it. A device on one
+  person's list that signs under its own name is read as that person's, for the
+  withdrawal and for the row withdrawn.
+  Where that cannot be told yet the answer waits, unless another withdrawal
+  counts. Rows and file bytes are deleted on the same answer.
+  **Breaking:** `ask::disclosures::Cut` has a new variant `Waits`, the rows a
+  cut lacks; a `match` over it has to name it.
+
 - **Breaking signatures:** four producers take the earlier row's statement in
   place of its row id, and refuse one of another family with `InvalidArgument`:
   `produce::build_manifest` and `produce::file_manifest` (`supersedes:

@@ -696,10 +696,13 @@ where
     let read = crate::ask::disclosures::withdrawal_reading(dir, row, Some(&node))
         .await
         .map_err(from_disclosure_error)?;
-    Ok(match read {
-        Some((w, signer, Some(crate::present::k5::erasure::Erase::Erase(_)))) => Some((w, signer)),
-        _ => None,
-    })
+    match read {
+        Ok(Some((w, signer, Some(crate::present::k5::erasure::Erase::Erase(_))))) => {
+            Ok(Some((w, signer)))
+        }
+        Ok(_) => Ok(None),
+        Err(lacks) => Err(BlobPlaneError::Waiting { lacks }),
+    }
 }
 
 fn from_disclosure_error(e: crate::ask::disclosures::DisclosureError) -> BlobPlaneError {
