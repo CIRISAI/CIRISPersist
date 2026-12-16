@@ -77,6 +77,7 @@ async fn put(e: &Engine, st: &[u8]) -> RowId {
 }
 
 struct RosterWorld {
+    prop_st: Vec<u8>,
     a: Person,
     b: Person,
     d2: Person,
@@ -146,7 +147,13 @@ async fn roster_world(dsn: &str) -> RosterWorld {
     let d2_voice = sign(&d2, &further_voice(&prop_st, &d2.pen).unwrap()).await;
     let prop = put(&a.engine, &prop_st).await;
     put(&a.engine, &d2_voice).await;
-    RosterWorld { a, b, d2, prop }
+    RosterWorld {
+        prop_st,
+        a,
+        b,
+        d2,
+        prop,
+    }
 }
 
 impl RosterWorld {
@@ -231,6 +238,12 @@ struct World {
 }
 
 async fn world(dsn: &str) -> World {
+    world_with(dsn, true).await
+}
+
+/// `x_first`: X's own `key:record` is held before X's rows (otherwise it
+/// arrives last, so the test puts it after the row).
+async fn world_with(dsn: &str, x_first: bool) -> World {
     let p = roster_world(dsn).await;
     let (ra, rb, rc, x) = (
         person(dsn).await,
@@ -238,8 +251,11 @@ async fn world(dsn: &str) -> World {
         person(dsn).await,
         person(dsn).await,
     );
-    for q in [&ra, &rb, &rc, &x] {
+    for q in [&ra, &rb, &rc] {
         put(&p.a.engine, &q.record).await;
+    }
+    if x_first {
+        put(&p.a.engine, &x.record).await;
     }
     let founders = [&ra, &rb, &rc].map(|q| Founder {
         key: q.pen.iss.clone(),
@@ -584,4 +600,78 @@ both!(
     sqlite_a_row_an_end_names_under_trusted_through_leaves_the_reading_waiting,
     postgres_a_row_an_end_names_under_trusted_through_leaves_the_reading_waiting,
     trusted_through_body
+);
+
+async fn record_last_body(dsn: &str) {
+    let w = world_with(dsn, false).await;
+    let before = w.both().await;
+    let st = sign(&w.x, &held_naming(&w, &w.x, &NOBODY)).await;
+    w.put(&st).await;
+    assert_eq!(
+        w.both().await,
+        before,
+        "a row whose signer has no record yet is no part of the reading"
+    );
+    w.put(&w.x.record).await;
+    assert_eq!(
+        w.both().await,
+        before,
+        "the record landing last leaves the reading as it was"
+    );
+}
+
+async fn cosigned_addition_body(dsn: &str) {
+    let w = world(dsn).await;
+    let head = RowId::of_statement(&w.x.record).unwrap();
+    let own = sign(
+        &w.x,
+        &occurrence(&w.x.pen, &add_at(&w.x, &head, &w.p.a, 2_000)).unwrap(),
+    )
+    .await;
+    let cosign = sign(&w.p.a, &further_voice(&own, &w.p.a.pen).unwrap()).await;
+    let own_id = w.put(&own).await;
+    w.put(&cosign).await;
+    let at = WindowAt {
+        cohort_scope: "self",
+        group: None,
+    };
+    let held = sign(&w.x, &window_held(&w.x.pen, &at, &own_id.0, T0).unwrap()).await;
+    w.put(&held).await;
+    assert!(
+        w.keys().await.is_err(),
+        "a roster that carries the key's own signature on its addition is read"
+    );
+}
+
+async fn withdrawal_by_another_key_body(dsn: &str) {
+    use ciris_persist::ask::produce::claim_withdraw;
+    let w = world(dsn).await;
+    let before = w.both().await;
+    let st = sign(
+        &w.x,
+        &claim_withdraw(&w.x.pen, &w.p.prop_st, None, T0).unwrap(),
+    )
+    .await;
+    w.put(&st).await;
+    assert_eq!(
+        w.both().await,
+        before,
+        "a withdrawal signed by a key that did not sign the proposal withdraws nothing"
+    );
+}
+
+both!(
+    sqlite_a_row_whose_signer_record_lands_last_leaves_the_reading_as_it_was,
+    postgres_a_row_whose_signer_record_lands_last_leaves_the_reading_as_it_was,
+    record_last_body
+);
+both!(
+    sqlite_a_roster_that_carries_the_keys_own_signature_on_its_addition_is_read,
+    postgres_a_roster_that_carries_the_keys_own_signature_on_its_addition_is_read,
+    cosigned_addition_body
+);
+both!(
+    sqlite_a_withdrawal_signed_by_a_key_that_did_not_sign_the_proposal_withdraws_nothing,
+    postgres_a_withdrawal_signed_by_a_key_that_did_not_sign_the_proposal_withdraws_nothing,
+    withdrawal_by_another_key_body
 );

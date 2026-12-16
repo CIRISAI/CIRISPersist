@@ -1121,6 +1121,19 @@ fn is_founding(r: &PRow) -> bool {
     r.seat.kind == SeatKind::Offer && r.seat.obj == Some(Obj::Row(r.id))
 }
 
+/// A founding row is a candidate for its room's id only where the id
+/// recomputes from the row's own members, time and nonce, and a key it lists
+/// as a member verifiably signed it.
+fn is_candidate(r: &PRow) -> bool {
+    let Some(p) = r.payload.as_ref() else {
+        return false;
+    };
+    crate::federation::edition2::group_id::check_group_roster_founding(p).is_ok()
+        && crate::present::seat::roster_keys(p)
+            .iter()
+            .any(|k| r.voices.iter().any(|v| &v.key == k))
+}
+
 fn key_record_role(
     row: &PRow,
     raw: &BTreeMap<RowId, PRow>,
@@ -1581,7 +1594,12 @@ fn present_rows_with(
         }
     }
     let resolve = |gid: &Id| -> Option<Id> {
-        match seat::group_of(founding.iter().filter(|r| is_founding(r)), gid) {
+        match seat::group_of(
+            founding
+                .iter()
+                .filter(|r| is_founding(r) && is_candidate(r)),
+            gid,
+        ) {
             Ok(Some(Obj::Row(i))) => Some(i),
             _ => None,
         }
@@ -2390,7 +2408,10 @@ where
         })?;
         derived.push(c);
     }
-    match seat::group_of(derived.iter().filter(|r| is_founding(r)), &RowId(*gid)) {
+    match seat::group_of(
+        derived.iter().filter(|r| is_founding(r) && is_candidate(r)),
+        &RowId(*gid),
+    ) {
         Ok(Some(Obj::Row(f))) => Ok(f),
         Ok(_) => Err(AskError::NoRoom),
         Err(seat::Rivals(v)) => Err(AskError::Rivals(v)),
