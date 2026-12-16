@@ -4539,7 +4539,7 @@ pub fn claim_withdraw(
     head: Option<&Digest32>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
-    withdraw_of(pen, target_statement, head, asserted_at_ms, true)
+    withdraw_of(pen, target_statement, head, asserted_at_ms, true, &[])
 }
 
 /// **WITHDRAW A COUNTED ROW** (v62.10.0; CC 2.7.5): [`claim_withdraw`] with
@@ -4564,8 +4564,16 @@ pub fn counted_withdraw(
     target_statement: &[u8],
     head: Option<&Digest32>,
     asserted_at_ms: u64,
+    voice_entries: &VoiceEntries<'_>,
 ) -> Result<Draft, Error> {
-    withdraw_of(pen, target_statement, head, asserted_at_ms, false)
+    withdraw_of(
+        pen,
+        target_statement,
+        head,
+        asserted_at_ms,
+        false,
+        voice_entries.ids(),
+    )
 }
 
 fn withdraw_of(
@@ -4574,6 +4582,7 @@ fn withdraw_of(
     head: Option<&Digest32>,
     asserted_at_ms: u64,
     authored: bool,
+    cites: &[Digest32],
 ) -> Result<Draft, Error> {
     let target = TargetRow::read(target_statement)?;
     // A counted withdrawal states the counted head it stands on; unstated, it
@@ -4606,6 +4615,7 @@ fn withdraw_of(
         Refs {
             head,
             target: Some(&target.id),
+            cites,
             ..Refs::default()
         }
         .value(),
@@ -5616,6 +5626,9 @@ pub struct DutyConferral<'a> {
     pub head: &'a Digest32,
     /// `asserted_at`, POSIX ms.
     pub asserted_at_ms: u64,
+    /// The voices' key list entries the row names under `refs.also.cites`
+    /// ([`VoiceEntries`]): required, no default.
+    pub voice_entries: VoiceEntries<'a>,
 }
 
 /// **A DUTY SEAT CONFERRAL** (v62.10.0; CC 2.7.5, CC 4.5.4 line (iv), CC
@@ -5685,6 +5698,7 @@ pub fn duty_conferral(pen: &Pen, d: &DutyConferral<'_>) -> Result<Draft, Error> 
         t("refs"),
         Refs {
             head: Some(d.head),
+            cites: d.voice_entries.ids(),
             ..Refs::default()
         }
         .value(),

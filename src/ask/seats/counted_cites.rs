@@ -33,7 +33,7 @@ pub struct CountedCites {
 /// Only entries that landed count, never an open request, and no stated time is
 /// read. An entry that `heads` already have in their past is left out, as is
 /// an entry whose own past is not all held ([`CountedCites::left_out`] lists
-/// such rows).
+/// such rows, whichever of the voice's keys signed them).
 ///
 /// A room that lists persons directly (a community or a household) answers an
 /// empty list: a person's own device list is placed at `self` and the other
@@ -87,12 +87,19 @@ where
             lacks: vec![lacks],
             not_presentable: Vec::new(),
         })?;
+    // Every live key of every member voice, not only the voice's own name: a
+    // row of a voice's second room key is a row of that voice.
+    let speaking: std::collections::BTreeSet<_> = voices
+        .iter()
+        .cloned()
+        .chain(cr.keys_of().values().flatten().cloned())
+        .collect();
     let left_out = cr
         .presented()
         .stalled
         .iter()
         .filter(|st| {
-            voices.contains(&st.row.signer)
+            speaking.contains(&st.row.signer)
                 && (fam(&st.row, P_KEY_RECORD)
                     || fam(&st.row, P_OCCURRENCE)
                     || fam(&st.row, P_OCCURRENCE_REVOCATION))

@@ -15,12 +15,14 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
-    accept_invitation, counted_removal, counted_widening, found_room, further_voice, key_record,
-    occurrence, propose_member, BindingScope, Change, Founder, Founding, GroupKind, KeyRecord,
-    Occurrence, OccurrenceKind, Pen, Proposal, RoomKeyFacts, RoomVoice, VoiceEntries,
+    accept_invitation, counted_removal, counted_widening, evict_device, found_room, further_voice,
+    key_record, occurrence, propose_member, BindingScope, Change, Eviction, Founder, Founding,
+    GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen, Proposal, RoomKeyFacts,
+    RoomVoice, VoiceEntries,
 };
 use ciris_persist::ask::seats::{
-    concluded_room, counted_cites, group_id32, roster_heads, AskError,
+    concluded_room, counted_cites, group_id32, pending_of, restart_pending, roster_heads, AskError,
+    RestartError,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
@@ -116,6 +118,55 @@ async fn room_key(
     (st, id)
 }
 
+/// The occurrence adding `dev` to B's key list: over the list's newest place
+/// `head`, citing the key's record `rec`; signed by B, by `dev` itself and,
+/// where B already has a second key (`also_b2`), by that key. Returns the
+/// statements and the row's id.
+#[allow(clippy::too_many_arguments)]
+async fn add_key(
+    b: &Person,
+    b2: &Person,
+    dev: &Person,
+    group: &str,
+    head: &RowId,
+    rec: &RowId,
+    at: u64,
+    also_b2: bool,
+) -> (Vec<Vec<u8>>, RowId) {
+    let occ = occurrence(
+        &b.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &b.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[rec.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::Community(group),
+        },
+    )
+    .expect("occurrence draft");
+    let by_voice = sign(b, &occ).await;
+    let id = RowId::of_statement(&by_voice).unwrap();
+    let mut out = vec![by_voice.clone()];
+    if also_b2 {
+        out.push(sign(b2, &further_voice(&by_voice, &b2.pen).expect("voice")).await);
+    }
+    out.push(sign(dev, &further_voice(&by_voice, &dev.pen).expect("voice")).await);
+    (out, id)
+}
+
 /// A private room of four voices A, B, C, D (each admitted in turn); where
 /// `second` is set, B has a second room key B2.
 struct Room {
@@ -124,18 +175,26 @@ struct Room {
     c: Person,
     d: Person,
     b2: Person,
+    b3: Person,
     group: String,
     head_a: RowId,
     /// The roster's newest row (D's widening).
     tip: RowId,
     /// Everything but B2's rows, in the order that makes the room.
     base: Vec<Vec<u8>>,
-    /// B2's key record and its two statements of the occurrence adding it.
+    /// B's further keys' rows: each key's record and the statements of the
+    /// occurrence adding it, in order.
     second_device: Vec<Vec<u8>>,
+    /// The places of B's key list after its first key: each further key's
+    /// record and the occurrence adding it (ids), in order.
+    b_entries: Vec<RowId>,
+    /// B's own key record (the first place of its list).
+    head_b: RowId,
 }
 
-async fn room(dsn: &str, second: bool) -> Room {
-    let (a, b, c, d, b2) = (
+async fn room(dsn: &str, devices: usize) -> Room {
+    let (a, b, c, d, b2, b3) = (
+        person(dsn).await,
         person(dsn).await,
         person(dsn).await,
         person(dsn).await,
@@ -255,35 +314,18 @@ async fn room(dsn: &str, second: bool) -> Room {
         prev = wid_row;
     }
     let mut second_device = Vec::new();
-    if second {
-        let (rec2, rec2_row) = room_key(&b2, &group, &pb.pen.iss, 9, 2_000, Some(&b.pen.iss)).await;
-        let occ = occurrence(
-            &b.pen,
-            &Occurrence {
-                kind: OccurrenceKind::DeviceUnderPerson {
-                    bound_key_types: &["user"],
-                },
-                identity_key_id: &b.pen.iss,
-                occurrence_key_id: &b2.pen.iss,
-                device_class: "phone",
-                asserted_at_ms: 2_100,
-                valid_until_ms: None,
-                hardware_attestation: None,
-                encryption_pubkeys: None,
-                transport: None,
-                dial_hints: &[],
-                head: &head_b.0,
-                further_heads: &[],
-                cites: &[rec2_row.0],
-                room_binding_xwing_pubkey: None,
-                for_key_id: None,
-                at: BindingScope::Community(&group),
-            },
-        )
-        .expect("occurrence draft");
-        let by_voice = sign(&b, &occ).await;
-        let by_new = sign(&b2, &further_voice(&by_voice, &b2.pen).expect("voice")).await;
-        second_device = vec![rec2, by_voice, by_new];
+    let mut b_entries: Vec<RowId> = Vec::new();
+    let mut prev_entry = head_b;
+    for (i, dev) in [&b2, &b3].into_iter().take(devices).enumerate() {
+        let n = u8::try_from(i).unwrap();
+        let at = 2_000 + 200 * u64::from(n);
+        let (rec, rec_row) = room_key(dev, &group, &pb.pen.iss, 9 + n, at, Some(&b.pen.iss)).await;
+        let (statements, occ_row) =
+            add_key(&b, &b2, dev, &group, &prev_entry, &rec_row, at + 100, i > 0).await;
+        second_device.push(rec);
+        second_device.extend(statements);
+        b_entries.extend([rec_row, occ_row]);
+        prev_entry = occ_row;
     }
     Room {
         a,
@@ -291,11 +333,14 @@ async fn room(dsn: &str, second: bool) -> Room {
         c,
         d,
         b2,
+        b3,
         group,
         head_a,
         tip: prev,
         base,
         second_device,
+        b_entries,
+        head_b,
     }
 }
 
@@ -330,6 +375,22 @@ impl Room {
             voices.push(sign(v, &further_voice(&rm, &v.pen).expect("voice")).await);
         }
         (rm, voices)
+    }
+
+    /// The entries a drafter names over the roster's heads, whatever they are.
+    async fn cites_any(&self, store: &Engine) -> Vec<[u8; 32]> {
+        let dir = store.federation_directory();
+        let gid = group_id32(&self.group).unwrap();
+        let heads = roster_heads(dir.as_ref(), &gid)
+            .await
+            .expect("step: the roster heads read");
+        counted_cites(dir.as_ref(), &gid, &heads.heads)
+            .await
+            .expect("step: the entries read")
+            .cites
+            .into_iter()
+            .map(|r| r.0)
+            .collect()
     }
 
     /// The entries a drafter names, from a store that holds the room.
@@ -386,7 +447,7 @@ async fn arrive(w: &Room, dsn: &str, groups: &[Vec<Vec<u8>>; 3], order: [usize; 
 
 async fn named_in_every_order(dsn: &str) {
     for order in permutations() {
-        let w = room(dsn, true).await;
+        let w = room(dsn, 1).await;
         let store = &w.a.engine;
         put_all(store, &w.base, "step 1: the room").await;
         put_all(store, &w.second_device, "step 2: B's second key").await;
@@ -414,7 +475,7 @@ async fn named_in_every_order(dsn: &str) {
 
 /// CC is still deciding this case: the answer is printed, not asserted.
 async fn not_named_prints(dsn: &str) {
-    let w = room(dsn, true).await;
+    let w = room(dsn, 1).await;
     let store = &w.a.engine;
     put_all(store, &w.base, "step 1: the room").await;
     put_all(store, &w.second_device, "step 2: B's second key").await;
@@ -430,7 +491,7 @@ async fn not_named_prints(dsn: &str) {
 /// Everyone has one device: the removal reads as it does when it names none.
 async fn one_device_reads_as_before(dsn: &str) {
     for named in [false, true] {
-        let w = room(dsn, false).await;
+        let w = room(dsn, 0).await;
         let store = &w.a.engine;
         put_all(store, &w.base, "step 1: the room").await;
         let cites = w.cites(store).await;
@@ -489,6 +550,264 @@ async fn public_room_names_none(dsn: &str) {
         got.cites.is_empty() && got.left_out.is_empty(),
         "a room that lists persons directly names no key list entry: {got:?}"
     );
+}
+
+/// B's key B2 is evicted from B's key list by B and B3 (a counted row over
+/// the list's newest place); returns the eviction's id.
+async fn evict_b2(w: &Room, store: &Engine, at: u64) -> RowId {
+    let tips: Vec<[u8; 32]> = store
+        .trusted_through_of(&w.b2.pen.iss)
+        .await
+        .expect("step: B2's rows held good")
+        .iter()
+        .map(|r| r.0)
+        .collect();
+    let mut cites: Vec<[u8; 32]> = vec![w.head_b.0];
+    cites.extend(w.b_entries.iter().map(|r| r.0));
+    let ev = evict_device(
+        &w.b.pen,
+        &Eviction {
+            placement: GrantPlacement::Group(GroupKind::Community, &w.group),
+            identity_key_id: &w.b.pen.iss,
+            occurrence_key_id: &w.b2.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: at,
+            effective_at_ms: at,
+            head: &w.b_entries.last().expect("B has further keys").0,
+            further_heads: &[],
+            cites: &cites,
+            trusted_through: &tips,
+            asserted_at_ms: at,
+        },
+    )
+    .expect("eviction draft");
+    let st = sign(&w.b, &ev).await;
+    let id = put(store, &st, "the eviction of B2 (B's statement)").await;
+    let more = sign(&w.b3, &further_voice(&st, &w.b3.pen).expect("voice")).await;
+    put(store, &more, "the eviction of B2 (B3's statement)").await;
+    id
+}
+
+/// A row signed by a voice's SECOND room key whose past is not held is
+/// reported, not read.
+async fn left_out_by_a_second_key(dsn: &str) {
+    let w = room(dsn, 1).await;
+    let store = &w.a.engine;
+    put_all(store, &w.base, "step 1: the room").await;
+    put_all(store, &w.second_device, "step 2: B's second key").await;
+    let unheld = [0x77u8; 32];
+    let occ = occurrence(
+        &w.b2.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &w.b.pen.iss,
+            occurrence_key_id: &w.b3.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 3_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &unheld,
+            further_heads: &[],
+            cites: &[unheld],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::Community(&w.group),
+        },
+    )
+    .expect("occurrence draft");
+    let st = sign(&w.b2, &occ).await;
+    let id = put(store, &st, "step 3: B2's row over a past nobody holds").await;
+    let dir = store.federation_directory();
+    let gid = group_id32(&w.group).unwrap();
+    let heads = roster_heads(dir.as_ref(), &gid)
+        .await
+        .expect("step 4: heads");
+    let got = counted_cites(dir.as_ref(), &gid, &heads.heads)
+        .await
+        .expect("step 5: the entries read");
+    assert!(
+        got.left_out.contains(&id),
+        "a row of B's second key with an unheld past is reported: {got:?}"
+    );
+}
+
+/// A key removed and added back: the place that adds it back is named, and
+/// its vote counts.
+async fn added_back_key_counts_when_named(dsn: &str) {
+    let w = room(dsn, 2).await;
+    let store = &w.a.engine;
+    put_all(store, &w.base, "step 1: the room").await;
+    put_all(store, &w.second_device, "step 2: B's further keys").await;
+    let ev = evict_b2(&w, store, 3_000).await;
+    let rec2 = w.b_entries[0];
+    let (back, back_row) = add_key(&w.b, &w.b3, &w.b2, &w.group, &ev, &rec2, 4_000, true).await;
+    put_all(store, &back, "step 3: B2 added back").await;
+    let cites = w.cites_any(store).await;
+    assert!(
+        cites.contains(&back_row.0),
+        "the place that adds B2 back is the newest and is named: {cites:?}"
+    );
+    let (rm, voices) = w.removal(VoiceEntries::Cite(&cites), &w.b2).await;
+    put(store, &rm, "step 4: the removal").await;
+    put_all(store, &voices, "step 5: the further voices").await;
+    assert_eq!(
+        roster_of(store, &w.group).await.expect("step 6: reads"),
+        w.expected_after_removal(),
+        "B2's vote counts once its new place is named"
+    );
+    // Not named: printed, not asserted (CC is deciding).
+    let other = room(dsn, 2).await;
+    let o = &other.a.engine;
+    put_all(o, &other.base, "control 1").await;
+    put_all(o, &other.second_device, "control 2").await;
+    let ev = evict_b2(&other, o, 3_000).await;
+    let (back, _) = add_key(
+        &other.b,
+        &other.b3,
+        &other.b2,
+        &other.group,
+        &ev,
+        &other.b_entries[0],
+        4_000,
+        true,
+    )
+    .await;
+    put_all(o, &back, "control 3").await;
+    let (rm, voices) = other.removal(VoiceEntries::NoneCited, &other.b2).await;
+    put(o, &rm, "control 4").await;
+    put_all(o, &voices, "control 5").await;
+    println!(
+        "ADDED BACK, NOT NAMED: roster after the removal = {:?}",
+        roster_of(o, &other.group).await
+    );
+}
+
+/// The restart: B2 voted on the open change, B2 is removed, the change is
+/// drafted again naming the removal; B2's old signature does not help.
+async fn restart_after_a_removed_key(dsn: &str) {
+    let w = room(dsn, 2).await;
+    let store = &w.a.engine;
+    put_all(store, &w.base, "step 1: the room").await;
+    put_all(store, &w.second_device, "step 2: B's further keys").await;
+    let cites = w.cites_any(store).await;
+    let (old, old_voices) = w.removal(VoiceEntries::Cite(&cites), &w.b2).await;
+    // Only A and B2 sign the open change: two of the three it needs.
+    let old_id = put(store, &old, "step 3: the open change").await;
+    put(store, &old_voices[1], "step 4: B2 signs the open change").await;
+    let dir = store.federation_directory();
+    let gid = group_id32(&w.group).unwrap();
+    let pending = pending_of(dir.as_ref(), &gid).await.expect("step 5");
+    assert_eq!(
+        pending.iter().map(|p| p.row).collect::<Vec<_>>(),
+        vec![old_id],
+        "the open change is pending"
+    );
+    let early = restart_pending(
+        dir.as_ref(),
+        &gid,
+        &old_id,
+        &w.a.pen,
+        RoomVoice::Private(&w.head_a.0),
+        5_500,
+    )
+    .await;
+    assert!(
+        matches!(early, Err(RestartError::NoRemovedKey)),
+        "with no key removed there is nothing to restart over: {early:?}"
+    );
+    let not_pending = restart_pending(
+        dir.as_ref(),
+        &gid,
+        &RowId([0x55; 32]),
+        &w.a.pen,
+        RoomVoice::Private(&w.head_a.0),
+        5_500,
+    )
+    .await;
+    assert!(
+        matches!(not_pending, Err(RestartError::NotPending(_))),
+        "a row that is not pending is refused: {not_pending:?}"
+    );
+    evict_b2(&w, store, 5_000).await;
+    let draft = restart_pending(
+        dir.as_ref(),
+        &gid,
+        &old_id,
+        &w.a.pen,
+        RoomVoice::Private(&w.head_a.0),
+        6_000,
+    )
+    .await
+    .expect("step 6: the restart drafts");
+    let new = sign(&w.a, &draft).await;
+    let new_id = put(store, &new, "step 7: the restarted change").await;
+    assert_ne!(new_id, old_id, "the restart is a new row");
+    let pending = pending_of(dir.as_ref(), &gid).await.expect("step 8");
+    assert_eq!(
+        pending.iter().map(|p| p.row).collect::<Vec<_>>(),
+        vec![new_id],
+        "the list of pending changes shows the new row only"
+    );
+    // B2's old signature is not carried; a new one from B2 does not count.
+    let by_b2 = sign(&w.b2, &further_voice(&new, &w.b2.pen).expect("voice")).await;
+    put(store, &by_b2, "step 9: B2 signs the new row").await;
+    let by_c = sign(&w.c, &further_voice(&new, &w.c.pen).expect("voice")).await;
+    put(store, &by_c, "step 10: C signs the new row").await;
+    assert!(
+        roster_of(store, &w.group)
+            .await
+            .expect("step 11")
+            .contains(&w.d.pen.iss),
+        "A, C and the removed key's signature are two valid voices: not enough"
+    );
+    let by_b3 = sign(&w.b3, &further_voice(&new, &w.b3.pen).expect("voice")).await;
+    put(store, &by_b3, "step 12: B3 signs the new row").await;
+    assert_eq!(
+        roster_of(store, &w.group).await.expect("step 13"),
+        w.expected_after_removal(),
+        "three valid voices land the change"
+    );
+}
+
+/// Proposing the same change again with no key removed hides nothing.
+async fn a_repeat_with_no_removal_hides_nothing(dsn: &str) {
+    let w = room(dsn, 0).await;
+    let store = &w.a.engine;
+    put_all(store, &w.base, "step 1: the room").await;
+    let mut ids = Vec::new();
+    for at in [5_000u64, 5_001] {
+        let change = Change {
+            voice_entries: VoiceEntries::NoneCited,
+            kind: GroupKind::Community,
+            group: &w.group,
+            member: &w.d.pen.iss,
+            head: &w.tip.0,
+            effective_at_ms: at,
+            asserted_at_ms: at,
+            voice: RoomVoice::Private(&w.head_a.0),
+        };
+        let st = sign(
+            &w.a,
+            &counted_removal(&w.a.pen, &change, at, &[], None).expect("removal"),
+        )
+        .await;
+        ids.push(put(store, &st, "step 2: a removal of D").await);
+    }
+    let dir = store.federation_directory();
+    let gid = group_id32(&w.group).unwrap();
+    let got: BTreeSet<RowId> = pending_of(dir.as_ref(), &gid)
+        .await
+        .expect("step 3")
+        .iter()
+        .map(|p| p.row)
+        .collect();
+    assert_eq!(got, ids.into_iter().collect(), "both stay pending");
 }
 
 fn big<F, Fut>(f: F)
@@ -550,4 +869,20 @@ both!(
 both!(
     a_room_that_lists_persons_directly_names_no_key_list_entry,
     public_room_names_none
+);
+both!(
+    a_row_of_a_voices_second_key_with_an_unheld_past_is_reported_left_out,
+    left_out_by_a_second_key
+);
+both!(
+    a_key_removed_and_added_back_counts_when_its_new_place_is_named,
+    added_back_key_counts_when_named
+);
+both!(
+    a_restart_after_a_room_key_is_removed_does_not_count_its_old_signature,
+    restart_after_a_removed_key
+);
+both!(
+    the_same_change_proposed_again_with_no_key_removed_hides_nothing,
+    a_repeat_with_no_removal_hides_nothing
 );

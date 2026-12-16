@@ -128,11 +128,13 @@ use crate::present::{Id, Key, PRow, PresentError, Word};
 use super::rows::{self, Incomplete, RowSet};
 
 mod counted_cites;
+mod restart;
 use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{identity_ref, identity_ref_thumbprint};
 use ciris_verify_core::namespace_match::family_id;
 pub use counted_cites::{counted_cites, CountedCites};
+pub use restart::{restart_pending, RestartError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -3461,6 +3463,7 @@ where
 {
     let cr = concluded_room(dir, room).await?;
     let rows = cr.presented().rows();
+    let superseded = cr.read(|_, c| restarted_rows(rows, c, cr.roster()));
     Ok(cr
         .read(|_, c| {
             rows.iter()
@@ -3478,6 +3481,7 @@ where
                 .collect::<Vec<_>>()
         })
         .into_iter()
+        .filter(|p| !superseded.contains(&p.row))
         .chain(cr.presented().stalled.iter().filter_map(|st| {
             if !fam(&st.row, P_MEMBERSHIP) {
                 return None;
@@ -3491,6 +3495,86 @@ where
             })
         }))
         .collect())
+}
+
+/// The leaf, the member and the acceptances of a membership change.
+type SameChange = (String, String, Vec<RowId>);
+
+/// What makes two membership rows the same change: the leaf, the member and,
+/// for a widening, the acceptances it cites. No stated time is read.
+fn change_of(row: &PRow, rows: &[PRow]) -> Option<SameChange> {
+    let leaf = membership_leaf(row)?;
+    if !matches!(leaf.as_str(), "widening" | "removal") {
+        return None;
+    }
+    let member = text_member(row, "member")?;
+    let mut acceptances: Vec<RowId> = if leaf == "widening" {
+        names_of(row, &[ROLE_CITES])
+            .into_iter()
+            .filter(|id| {
+                rows.iter().any(|r| {
+                    r.id == *id
+                        && fam(r, P_MEMBERSHIP)
+                        && membership_leaf(r).as_deref() == Some("acceptance")
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    acceptances.sort();
+    Some((leaf, member, acceptances))
+}
+
+/// The indexes of the concluded removals of a member voice's room key (an
+/// `identity:occurrence_revocation` of a voice that is on the roster).
+fn landed_removals(c: &Concluded<'_, PRow>, roster: &BTreeSet<Key>) -> Vec<usize> {
+    c.cs()
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let r = c.g.row(i);
+            fam(r, P_OCCURRENCE_REVOCATION)
+                && text_member(r, "identity_key_id").is_some_and(|k| roster.contains(&k))
+        })
+        .collect()
+}
+
+/// The rows a held restart of the same change replaces in the list of pending
+/// changes: a held row of the same change whose past holds a landed removal of
+/// a voice's room key that the row's past does not. A change proposed again
+/// with nothing of the kind behind it hides nothing.
+fn restarted_rows(
+    rows: &[PRow],
+    c: &Concluded<'_, PRow>,
+    roster: &BTreeSet<Key>,
+) -> BTreeSet<RowId> {
+    let removals = landed_removals(c, roster);
+    let mut out = BTreeSet::new();
+    if removals.is_empty() {
+        return out;
+    }
+    let keyed: Vec<(&PRow, SameChange)> = rows
+        .iter()
+        .filter(|r| fam(r, P_MEMBERSHIP))
+        .filter_map(|r| change_of(r, rows).map(|k| (r, k)))
+        .collect();
+    for (old, key) in &keyed {
+        let Some(o) = c.g.idx(&old.id) else { continue };
+        for (new, other) in &keyed {
+            if new.id == old.id || other != key {
+                continue;
+            }
+            let Some(n) = c.g.idx(&new.id) else { continue };
+            if removals
+                .iter()
+                .any(|&r| c.g.in_past(r, n) && !c.g.in_past(r, o) && r != o)
+            {
+                out.insert(old.id);
+            }
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
