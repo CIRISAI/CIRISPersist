@@ -332,3 +332,46 @@ pub async fn drop_dbs(admin: &tokio_postgres::Client, names: Vec<String>) {
             .await;
     }
 }
+
+/// A withdrawal of `chat` signed by `by` although `by` did not author it:
+/// the producer refuses to write one, so the row is built from the author's
+/// draft with its `author` and `iss` replaced by `by`'s, and signed by
+/// `by`'s own key.
+pub async fn withdraw_by_hand(
+    by: &Person,
+    author: &Person,
+    chat: &[u8],
+    head: &[u8; 32],
+) -> Vec<u8> {
+    let d = content_withdraw(
+        &author.pen,
+        &Retraction {
+            target_statement: chat,
+            head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 3000,
+        },
+    )
+    .expect("the author's withdraw draft");
+    let Value::Map(mut m) = ciris_verify_core::cde::decode(&d.payload).expect("payload") else {
+        panic!("payload is a map")
+    };
+    for (k, v) in m.iter_mut() {
+        if k.as_text() == Some("author") {
+            *v = Value::Text(by.pen.iss.clone());
+        }
+    }
+    let protected = ciris_verify_core::cde::decode(&d.protected).expect("protected");
+    let text = |v: Option<&Value>| v.and_then(Value::as_text).expect("text").to_owned();
+    let claims = protected.get_int(15).expect("claims");
+    let draft = ciris_persist::federation::edition2::emit::draft_row(
+        &by.pen.kid,
+        &by.pen.iss,
+        &text(claims.get_int(2)),
+        &text(protected.get_int(-70001)),
+        &text(protected.get_int(-70002)),
+        &Value::Map(m),
+    )
+    .expect("hand-built draft");
+    by.engine.sign_draft(&draft).await.expect("by signs")
+}

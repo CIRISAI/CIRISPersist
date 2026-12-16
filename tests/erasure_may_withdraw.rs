@@ -57,7 +57,7 @@ async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
         "step 4: no withdrawal"
     );
 
-    let by_s = withdraw_chat(&s, &chat, &head).await;
+    let by_s = withdraw_by_hand(&s, &d, &chat, &head).await;
     x.engine
         .put_edition2_statement(&by_s, None)
         .await
@@ -67,7 +67,7 @@ async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
         "not withdrawn",
         "step 6: a stranger's withdrawal is read in full and holds nothing"
     );
-    let by_u = withdraw_chat(&u, &chat, &head).await;
+    let by_u = withdraw_by_hand(&u, &d, &chat, &head).await;
     x.engine
         .put_edition2_statement(&by_u, None)
         .await

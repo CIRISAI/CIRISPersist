@@ -321,6 +321,52 @@ async fn refs_see_the_owners_withdrawal(dsn: &str) {
     );
 }
 
+/// Prints, per case, what the read answers after a withdrawal and a fresh
+/// grant; fails on purpose so the lines show in the log.
+async fn show_who_may_regrant(dsn: &str) {
+    let mut out = Vec::new();
+    // (withdrawn by, regranted by)
+    for (label, withdrawer, regranter) in [
+        ("A: the node withdraws, the node regrants", 'k', 'k'),
+        ("B: the owner withdraws, the node regrants", 'w', 'k'),
+        ("C: the owner withdraws, the owner regrants", 'w', 'w'),
+        ("D: the node withdraws, the owner regrants", 'k', 'w'),
+    ] {
+        let w = world(dsn).await;
+        let gs = grant(&w, &w.k, 1000, None).await;
+        let g1 = put(&w.k.engine, &gs).await;
+        let by = if withdrawer == 'k' { &w.k } else { &w.w };
+        let wd = put(&w.k.engine, &withdraw(by, &gs, 2000).await).await;
+        let after_wd = standing(&w).await;
+        let re = if regranter == 'k' { &w.k } else { &w.w };
+        let refs =
+            w.k.engine
+                .community_trust_refs(&re.pen.iss, &w.k.pen.iss)
+                .await
+                .expect("refs");
+        let g2 = put(
+            &w.k.engine,
+            &grant_with(&w, re, 3000, None, true, None).await,
+        )
+        .await;
+        let dir = w.k.engine.federation_directory();
+        let read =
+            ciris_persist::ask::consent::community_trust_consent(dir.as_ref(), &w.k.pen.iss, None)
+                .await;
+        out.push(format!(
+            "{label}: grant {} withdrawal {} regrant {}; after the withdrawal: {after_wd:?}; \
+             the regrant's refs prev={:?} cites={:?}; after the regrant: standing {:?}; read {read:?}",
+            g1.hex(),
+            wd.hex(),
+            g2.hex(),
+            refs.prev.map(|p| p.hex()),
+            refs.cites.iter().map(|c| c.hex()).collect::<Vec<_>>(),
+            standing(&w).await,
+        ));
+    }
+    panic!("WHO MAY REGRANT\n{}", out.join("\n"));
+}
+
 /// A fresh grant built with the substrate's refs names the withdrawal it
 /// follows, with no row id threaded by the caller.
 async fn fresh_grant_by_refs(dsn: &str) {
@@ -477,3 +523,8 @@ both!(owner_withdraws, owner_withdraws_node_grant);
 both!(fresh_by_refs, fresh_grant_by_refs);
 both!(subjects, subjects_must_name_node_and_owner);
 both!(refs_owner_withdrawal, refs_see_the_owners_withdrawal);
+
+#[test]
+fn zz_show_who_may_regrant() {
+    big(|| show_who_may_regrant("sqlite::memory:"));
+}
