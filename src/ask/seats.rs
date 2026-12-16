@@ -139,6 +139,7 @@ mod fixtures;
 #[allow(dead_code)]
 mod items;
 mod stalled_rows;
+mod trusted_names;
 // Connected to the readings with the table (see `standing`).
 #[allow(dead_code)]
 mod standing;
@@ -673,6 +674,9 @@ where
     // CC 3.3.6 — the build an occurrence names never gates its seat: it is read
     // as if it cited no build row, and never waits on that row.
     strip_build_cites(&mut set, &roots);
+    // A change of a device list does not wait for the rows it only names as
+    // trusted, nor a window step over it for the rows it only cites.
+    trusted_names::strip(&mut set);
     // A window row that can conclude nothing is not part of the reading, and
     // the rows only it names are not waited on. `over` was taken above, so a
     // later landing still changes the key.
@@ -845,9 +849,10 @@ where
         )
         .await?,
     );
+    let strangers = unheld_withdrawals_that_cannot_count(dir, pool.iter()).await?;
     let cands = foreign_owner_bindings(dir, node, pool.iter()).await?;
     if cands.is_empty() {
-        return Ok(cands);
+        return Ok(strangers);
     }
     let rest: Vec<RowId> = seed
         .rows
@@ -855,11 +860,58 @@ where
         .copied()
         .filter(|i| !cands.contains(i))
         .collect();
-    match owner_reading_seeded(dir, node, &rest, seed.allowed.as_ref(), Some(cands.clone())).await {
-        Ok(r) if r.owner.is_some() && !r.live.is_empty() => Ok(cands),
-        Ok(_) | Err(AskError::Waiting { .. }) => Ok(BTreeSet::new()),
+    let mut left: BTreeSet<RowId> = cands.clone();
+    left.extend(strangers.iter().copied());
+    match owner_reading_seeded(dir, node, &rest, seed.allowed.as_ref(), Some(left)).await {
+        Ok(r) if r.owner.is_some() && !r.live.is_empty() => {
+            Ok(cands.union(&strangers).copied().collect())
+        }
+        Ok(_) | Err(AskError::Waiting { .. }) => Ok(strangers),
         Err(e) => Err(e),
     }
+}
+
+/// Of `pool`, the `withdraws` rows of an owner binding that are by neither a
+/// person who may withdraw that binding (its owner, or the node it binds:
+/// [`crate::ask::withdrawals::withdrawal_may_count`], the one rule) and whose
+/// past is not all held. Such a withdrawal changes nothing, and the owner
+/// reading does not wait on its past; one by the owner or the node waits.
+async fn unheld_withdrawals_that_cannot_count<'a, D, I>(
+    dir: &D,
+    pool: I,
+) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+    I: Iterator<Item = &'a RowId>,
+{
+    let mut out = BTreeSet::new();
+    for id in pool {
+        let rows::Loaded::Row(w) = rows::load_row(dir, id).await? else {
+            continue;
+        };
+        if w.row_type != "withdraws" || !crate::present::row::is_owner_binding("", &w.family) {
+            continue;
+        }
+        if !crate::ask::withdrawals::past_not_held(dir, &w).await? {
+            continue;
+        }
+        let mut targets = 0;
+        let mut counts = false;
+        for n in &w.names {
+            let rows::Loaded::Row(t) = rows::load_row(dir, n).await? else {
+                continue;
+            };
+            if !crate::present::row::is_owner_binding(&t.row_type, &t.family) {
+                continue;
+            }
+            targets += 1;
+            counts |= crate::ask::withdrawals::withdrawal_may_count(dir, &t, &w).await?;
+        }
+        if targets > 0 && !counts {
+            out.insert(*id);
+        }
+    }
+    Ok(out)
 }
 
 /// v62.8.0 -- of `bindings` (owner bindings found about `node` by the `sub`

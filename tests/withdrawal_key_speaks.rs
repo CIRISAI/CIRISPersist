@@ -18,7 +18,7 @@ use ciris_persist::ask::moderation::VoteState;
 use ciris_persist::ask::produce::{
     claim_withdraw, device_grant, evict_device, file_row, found_room, further_voice, occurrence,
     BindingScope, ContentFacts, DeviceGrant, Eviction, FileAddress, FileBody, Founder, Founding,
-    GrantPlacement, GroupKind, Pen, RoomVoice,
+    GrantPlacement, GroupKind, Occurrence, Pen, RoomVoice,
 };
 use ciris_persist::ask::rows::{load_row, Loaded};
 use ciris_persist::ask::seats::person_keys;
@@ -168,10 +168,15 @@ impl Listed {
         sign(who, &d).await
     }
 
-    /// A adds D1 to the list again, over the removal `ev`, with D2's assent.
-    async fn add_d1_again(&self, ev: &RowId) -> RowId {
+    /// A adds D1 to the list again, over the removal and its assent, with D2's
+    /// assent.
+    async fn add_d1_again(&self, [ev, assent]: [RowId; 2]) -> RowId {
         let at = u64::try_from(now_ms()).unwrap() + 10_000;
-        let d = occurrence(&self.w.a.pen, &add_at(&self.w.a, ev, &self.w.b, at)).expect("add");
+        let add = Occurrence {
+            cites: &[assent.0],
+            ..add_at(&self.w.a, &ev, &self.w.b, at)
+        };
+        let d = occurrence(&self.w.a.pen, &add).expect("add");
         let add = sign(&self.w.a, &d).await;
         let voice = sign(&self.w.b, &further_voice(&add, &self.w.b.pen).unwrap()).await;
         let id = self.keep(&add, "A adds D1 again").await;
@@ -201,18 +206,19 @@ impl Listed {
     }
 
     /// A and D2 remove D1 from the list: `past` are rows the removal has in
-    /// its past, `trusted` the rows of D1 it names as held good. The removal.
-    async fn remove_d1(&self, past: &[RowId], trusted: &[RowId]) -> RowId {
+    /// its past, `trusted` the rows of D1 it names as held good. The removal and
+    /// D2's assent.
+    async fn remove_d1(&self, past: &[RowId], trusted: &[RowId]) -> [RowId; 2] {
         let st = self.removal(past, trusted).await;
         let ev = self.keep(&st, "A removes D1").await;
         let assent = self.w.vote(&self.w.d2, VoteState::Assent, &ev).await;
-        self.keep(&assent, "D2's assent").await;
+        let assent = self.keep(&assent, "D2's assent").await;
         assert_eq!(
             self.live().await,
             BTreeSet::from([self.w.a.pen.iss.clone(), self.w.d2.pen.iss.clone()]),
             "D1 is removed"
         );
-        ev
+        [ev, assent]
     }
 
     /// A's removal of D1, drafted and signed.
@@ -598,8 +604,8 @@ async fn a_removed_keys_withdrawal_that_names_no_list(dsn: &str) {
 async fn a_key_added_again(dsn: &str) {
     let (l, u) = listed(dsn).await;
     let (st, id) = l.grant_over_no_list(&u).await;
-    let ev = l.remove_d1(&[], &[]).await;
-    let place = l.add_d1_again(&ev).await;
+    let removal = l.remove_d1(&[], &[]).await;
+    let place = l.add_d1_again(removal).await;
     l.keep(&l.by_d1_bare(&st, 5_000).await, "D1 withdraws")
         .await;
     let got = l.answer(&id).await;
