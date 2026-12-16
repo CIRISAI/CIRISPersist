@@ -185,7 +185,8 @@ pub(super) fn leave_out(
                 || seed.founding == Some(id)
                 || trusted.contains(&id)
                 || reading.answer_of_target(&set.rows, &s.row)
-                || (s.row.names.iter().any(|n| missing.contains(n))
+                || (!super::trusted_names::is_list_row(&s.row)
+                    && s.row.names.iter().any(|n| missing.contains(n))
                     && s.row.voices.iter().any(|v| reading.live.contains(&v.key))));
         if !stands {
             gone.insert(id);
