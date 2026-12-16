@@ -299,6 +299,47 @@ async fn key_revocation_names_an_unheld_row(dsn: &str) {
     );
 }
 
+/// A device on the list revokes its own key; it names `trusted` as trusted.
+async fn self_revocation(dsn: &str, trusted: &[[u8; 32]]) -> BTreeSet<String> {
+    use ciris_persist::ask::produce::{revoke_key, KeyRevocation};
+    let (w, _) = three_devices(dsn).await;
+    let at = u64::try_from(now_ms()).unwrap() + 5_000;
+    let rev = sign(
+        &w.d2,
+        &revoke_key(
+            &w.d2.pen,
+            &KeyRevocation {
+                revoked_key: &w.d2.pen.iss,
+                revoked_after_ms: None,
+                placement: GrantPlacement::Federation,
+                trusted_through: trusted,
+                asserted_at_ms: at,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    put(&w.a.engine, &rev, "D2 revokes its own key").await;
+    read(&w).await.unwrap_or_else(|e| panic!("the list: {e:?}"))
+}
+
+/// A key on the list ends itself, naming a row nobody holds: the key is gone.
+async fn live_key_ends_itself_naming_an_unheld_row(dsn: &str) {
+    let got = self_revocation(dsn, &[NOBODY]).await;
+    let (w, _) = three_devices(dsn).await;
+    assert!(
+        !got.contains(&w.d2.pen.iss) || got.len() == 2,
+        "the key that ended itself is off the list: {got:?}"
+    );
+    assert_eq!(got.len(), 2, "two devices remain: {got:?}");
+}
+
+/// The same end naming nothing: the control.
+async fn live_key_ends_itself(dsn: &str) {
+    let got = self_revocation(dsn, &[]).await;
+    assert_eq!(got.len(), 2, "two devices remain: {got:?}");
+}
+
 /// The person's list, the row's reading and the removal's conclusion say the
 /// same of a removal that trusts a row that never arrives.
 async fn three_readings_agree(dsn: &str) {
@@ -355,6 +396,16 @@ both!(
     sqlite_a_key_end_naming_an_unheld_row_stops_no_room_it_has_no_seat_in,
     postgres_a_key_end_naming_an_unheld_row_stops_no_room_it_has_no_seat_in,
     key_revocation_names_an_unheld_row
+);
+both!(
+    sqlite_a_live_key_that_ends_itself_naming_an_unheld_row_is_off_the_list,
+    postgres_a_live_key_that_ends_itself_naming_an_unheld_row_is_off_the_list,
+    live_key_ends_itself_naming_an_unheld_row
+);
+both!(
+    sqlite_a_live_key_that_ends_itself_is_off_the_list,
+    postgres_a_live_key_that_ends_itself_is_off_the_list,
+    live_key_ends_itself
 );
 both!(
     sqlite_an_unheld_head_still_waits,
