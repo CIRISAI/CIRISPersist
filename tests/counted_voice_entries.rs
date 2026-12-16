@@ -763,6 +763,73 @@ async fn a_repeat_with_no_removal_hides_nothing(dsn: &str) {
     assert_eq!(got, ids.into_iter().collect(), "both stay pending");
 }
 
+async fn diag_eviction(dsn: &str) {
+    for variant in 0..3 {
+        let w = room(dsn, 2).await;
+        let store = &w.a.engine;
+        put_all(store, &w.base, "d1").await;
+        put_all(store, &w.second_device, "d2").await;
+        let before = w.cites_any(store).await;
+        let mut cites: Vec<[u8; 32]> = vec![w.head_b.0];
+        cites.extend(w.b_entries.iter().map(|r| r.0));
+        let author = if variant == 0 {
+            None
+        } else {
+            Some(w.b.pen.iss.as_str())
+        };
+        let head = if variant == 2 {
+            w.b_entries[1].0
+        } else {
+            w.b_entries.last().unwrap().0
+        };
+        let ev = evict_device(
+            &w.b.pen,
+            &Eviction {
+                placement: GrantPlacement::Group(GroupKind::Community, &w.group),
+                identity_key_id: &w.b.pen.iss,
+                occurrence_key_id: &w.b2.pen.iss,
+                author,
+                for_key_id: None,
+                revoked_at_ms: 3_000,
+                effective_at_ms: 3_000,
+                head: &head,
+                further_heads: &[],
+                cites: &cites,
+                trusted_through: &[],
+                asserted_at_ms: 3_000,
+            },
+        )
+        .expect("eviction draft");
+        let st = sign(&w.b, &ev).await;
+        let id = put(store, &st, "d3").await;
+        if variant == 0 {
+            let more = sign(&w.b3, &further_voice(&st, &w.b3.pen).expect("voice")).await;
+            put(store, &more, "d4").await;
+        }
+        let after = w.cites_any(store).await;
+        let pos = |c: &[[u8; 32]]| -> Vec<String> {
+            c.iter()
+                .map(|x| {
+                    if *x == id.0 {
+                        "EVICTION".to_owned()
+                    } else if let Some(i) = w.b_entries.iter().position(|e| e.0 == *x) {
+                        format!("entry{i}")
+                    } else if *x == w.head_b.0 {
+                        "head_b".to_owned()
+                    } else {
+                        "other".to_owned()
+                    }
+                })
+                .collect()
+        };
+        println!(
+            "test diag variant {variant} (0 counted, 1 authored, 2 authored over entry1): before {:?} after {:?} ok",
+            pos(&before),
+            pos(&after)
+        );
+    }
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -835,3 +902,4 @@ both!(
     the_same_change_proposed_again_with_no_key_removed_hides_nothing,
     a_repeat_with_no_removal_hides_nothing
 );
+both!(diag_the_eviction_shapes, diag_eviction);
