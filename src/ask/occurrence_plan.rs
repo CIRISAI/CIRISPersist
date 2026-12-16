@@ -305,6 +305,11 @@ pub struct PlanFacts {
     /// `self` rows (empty before any has concluded: the caller's own head
     /// stands).
     pub landed: Vec<[u8; 32]>,
+    /// The held answers (assents) through which the concluded `self` rows
+    /// stand, except those the landed rows already name: a planned change
+    /// names them too (`refs.also.cites`), so that in its own past the
+    /// devices those answers admitted are on the list.
+    pub answers: Vec<[u8; 32]>,
 }
 
 /// An occurrence owed: `device`'s `identity:occurrence` at `scope`.
@@ -316,6 +321,8 @@ pub struct OwedOccurrence {
     pub scope: OwedScope,
     /// The heads the row names: the landed head (empty: the template's).
     pub heads: Vec<[u8; 32]>,
+    /// The answers the row also names ([`PlanFacts::answers`]).
+    pub answers: Vec<[u8; 32]>,
 }
 
 /// A withdrawal owed: `device`'s occurrence at `scope` is held and no binding
@@ -328,6 +335,8 @@ pub struct OwedWithdrawal {
     pub scope: OwedScope,
     /// The heads the row names: the landed head (empty: the template's).
     pub heads: Vec<[u8; 32]>,
+    /// The answers the row also names ([`PlanFacts::answers`]).
+    pub answers: Vec<[u8; 32]>,
 }
 
 /// What a person owes.
@@ -373,6 +382,7 @@ pub fn plan(f: &PlanFacts) -> Plan {
                     device: d.device.clone(),
                     scope: s.clone(),
                     heads: landed.clone(),
+                    answers: f.answers.clone(),
                 });
             }
             continue;
@@ -385,6 +395,7 @@ pub fn plan(f: &PlanFacts) -> Plan {
                     device: d.device.clone(),
                     scope: OwedScope::SelfScope,
                     heads: landed.clone(),
+                    answers: f.answers.clone(),
                 });
                 proposed = true;
             }
@@ -396,6 +407,7 @@ pub fn plan(f: &PlanFacts) -> Plan {
                 device: d.device.clone(),
                 scope: OwedScope::SelfScope,
                 heads: landed.clone(),
+                answers: f.answers.clone(),
             });
             proposed = true;
         }
@@ -407,6 +419,7 @@ pub fn plan(f: &PlanFacts) -> Plan {
                 device: d.device.clone(),
                 scope: s.clone(),
                 heads: landed.clone(),
+                answers: f.answers.clone(),
             });
         }
         for s in d.held.difference(&want) {
@@ -414,10 +427,22 @@ pub fn plan(f: &PlanFacts) -> Plan {
                 device: d.device.clone(),
                 scope: s.clone(),
                 heads: landed.clone(),
+                answers: f.answers.clone(),
             });
         }
     }
     p
+}
+
+/// The template's cites and the answers, each once.
+fn with_answers(cites: &[[u8; 32]], answers: &[[u8; 32]]) -> Vec<[u8; 32]> {
+    let mut out = cites.to_vec();
+    for a in answers {
+        if !out.contains(a) {
+            out.push(*a);
+        }
+    }
+    out
 }
 
 /// A draft owed, unsigned.
@@ -454,7 +479,9 @@ impl OwedOccurrence {
             ));
         }
         if let OwedScope::Addressed(c) = &self.scope {
+            let cites = with_answers(template.cites, &self.answers);
             let mut o = template.clone();
+            o.cites = &cites;
             if let Some((h, rest)) = self.heads.split_first() {
                 o.head = h;
                 o.further_heads = rest;
@@ -468,7 +495,9 @@ impl OwedOccurrence {
                 draft: occurrence(pen, &o)?,
             });
         }
+        let cites = with_answers(template.cites, &self.answers);
         let mut o = template.clone();
+        o.cites = &cites;
         o.for_key_id = None;
         if let Some((h, rest)) = self.heads.split_first() {
             o.head = h;
@@ -496,7 +525,9 @@ impl OwedWithdrawal {
             ));
         }
         if let OwedScope::Addressed(c) = &self.scope {
+            let cites = with_answers(template.cites, &self.answers);
             let mut e = *template;
+            e.cites = &cites;
             if let Some((h, rest)) = self.heads.split_first() {
                 e.head = h;
                 e.further_heads = rest;
@@ -510,7 +541,9 @@ impl OwedWithdrawal {
                 draft: evict_device(pen, &e)?,
             });
         }
+        let cites = with_answers(template.cites, &self.answers);
         let mut e = *template;
+        e.cites = &cites;
         if let Some((h, rest)) = self.heads.split_first() {
             e.head = h;
             e.further_heads = rest;
@@ -666,6 +699,18 @@ where
         .map(|(id, _)| id.0)
         .collect();
     landed.sort_unstable();
+    // The answers the concluded rows stand on: held rows that name one of
+    // them as `answers`, unless a concluded row's heads already name them.
+    let mut answers: Vec<[u8; 32]> = Vec::new();
+    for (id, _) in &selfs {
+        for a in dir.edition2_rows_naming(id, "answers").await? {
+            if !named.contains(&a) && !selfs.iter().any(|(s, _)| *s == a) && !answers.contains(&a.0)
+            {
+                answers.push(a.0);
+            }
+        }
+    }
+    answers.sort_unstable();
     for k in new_devices {
         by_key.entry(k.clone()).or_insert_with(|| DeviceFacts {
             device: k.clone(),
@@ -687,5 +732,6 @@ where
         bindings,
         devices: by_key.into_values().collect(),
         landed,
+        answers,
     })
 }
