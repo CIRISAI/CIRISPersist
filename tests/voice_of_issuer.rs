@@ -533,7 +533,7 @@ async fn grant_epoch(
 async fn owed_readings(e: &Engine, who: &[(&'static str, &Person)]) -> Readings {
     let mut out: Readings = Vec::new();
     for (name, p) in who {
-        let r = e.owed_by(&p.pen.iss, &[]).await;
+        let r = e.owed_by(&p.pen.iss, &[], &[]).await;
         out.push((
             name,
             match r {

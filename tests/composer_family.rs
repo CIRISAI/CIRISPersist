@@ -4,7 +4,8 @@
 //! binding, a root acceptance and a room acceptance are each withdrawn under
 //! their own family and under others, by the author, by the key the row is
 //! about and by another key; the host's read of the row and
-//! `ask::withdrawals` are both asked before and after, and agree.
+//! `ask::withdrawals` are both asked before and after, and agree. A binding is
+//! judged by the owner reading alone.
 //!
 //! On sqlite, and on postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
 #![cfg(feature = "sqlite")]
@@ -566,11 +567,11 @@ async fn table(dsn: &str) {
                 _ if ends => "ended",
                 _ => before.as_str(),
             };
-            // The withdrawal reading of a binding is by its presenting signer,
-            // the node; the owner's own withdrawal ends it in the seat reading,
-            // and the withdrawal column of that one cell is printed only.
-            let by_seat = kind == Kind::Binding && by == By::Author && own;
-            if after != want || (!by_seat && w != if ends { "withdrawn" } else { "stands" }) {
+            // A binding ends by the owner reading; whoever wants to know whether
+            // it stands asks that, never `withdrawn_held`. Its last column is
+            // printed and not judged.
+            let judged = kind != Kind::Binding;
+            if after != want || (judged && w != if ends { "withdrawn" } else { "stands" }) {
                 failed.push(case);
                 continue;
             }
@@ -592,7 +593,7 @@ async fn table(dsn: &str) {
                 let over = withdrawn_over(dir.as_ref(), &x, std::slice::from_ref(&*y))
                     .await
                     .expect("read");
-                if !by_seat && matches!(over, Ok(Some(_))) != ends {
+                if judged && matches!(over, Ok(Some(_))) != ends {
                     failed.push(format!("{case} | over it alone: {over:?}"));
                 }
             }

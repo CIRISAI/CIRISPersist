@@ -696,9 +696,13 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
             )
             .await,
         )?;
-        pre.push(sign(&c.b, &yes).await?);
+        let yes = sign(&c.b, &yes).await?;
+        // the removals name the answer through which H's add landed
+        let yes_row = row_of(&yes)?;
+        pre.push(yes);
         h_cites.push(ah.record_row.expect("H's record"));
         h_cites.push(ah.row);
+        h_cites.push(yes_row);
         rm_head = ah.row;
         add_row = Some(ah.row);
     }

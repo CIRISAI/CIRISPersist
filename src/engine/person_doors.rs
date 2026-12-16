@@ -59,7 +59,10 @@ impl Engine {
     /// v62.7.0 — **what `person` owes, and what the caller's own `voices`
     /// owe as inviters**, from the rows held
     /// ([`crate::ask::owed::owed_by`]): one list for every kind of state a
-    /// later device or contact must be brought.
+    /// later device or contact must be brought. `contacts` are the contacts
+    /// the caller accepted, each with the instant it accepted it (POSIX ms):
+    /// an acceptance is no signed row, so the caller states it. An empty list
+    /// owes no owner binding.
     ///
     /// # Errors
     /// [`PersonError`].
@@ -67,8 +70,9 @@ impl Engine {
         &self,
         person: &Key,
         voices: &[Key],
+        contacts: &[(Key, u64)],
     ) -> Result<crate::ask::owed::OwedReading, PersonError> {
-        on_backend!(self, b => crate::ask::owed::owed_by(b, person, voices).await)
+        on_backend!(self, b => crate::ask::owed::owed_by(b, person, voices, contacts).await)
     }
 
     /// (CIRISPersist#1331) — **how a room invitation stands** over
