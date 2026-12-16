@@ -26,7 +26,8 @@ use std::sync::Arc;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
-    age_self_declared, further_voice, owner_binding, BindingScope, Pen,
+    age_self_declared, further_voice, key_record, occurrence, owner_binding, BindingScope,
+    KeyRecord, Occurrence, OccurrenceKind, Pen,
 };
 use ciris_persist::federation::admission::DimensionAdmissionPolicy;
 use ciris_persist::federation::age::AgeBandFine;
@@ -95,6 +96,7 @@ struct Person {
     engine: Engine,
     pen: Pen,
     record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
 }
 
 async fn person(dsn: &str, ty: &str) -> Person {
@@ -117,6 +119,7 @@ async fn person(dsn: &str, ty: &str) -> Person {
         engine,
         pen: Pen { kid, iss },
         record,
+        key,
     }
 }
 
@@ -289,5 +292,109 @@ async fn age_self_declared_postgres() {
         return;
     };
     body(&s).await;
+    drop_store(s).await;
+}
+
+/// A person's second device declares the band as the person (the pen's `iss`
+/// is the person, its `kid` the device's own key): the band is read. A key
+/// that only claims the person is not read.
+async fn device_body(store: &Store) {
+    let (k, owner, _other) = world(store).await;
+    let me = owner.pen.iss.clone();
+    let now = now_ms();
+    // The owner's second device, seated by the owner's own occurrence row.
+    let dev = person("sqlite::memory:", "user").await;
+    let rec = key_record(&KeyRecord {
+        key: &dev.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&owner.pen.iss),
+    })
+    .expect("device record draft");
+    let rec = dev.engine.sign_draft(&rec).await.expect("device signs");
+    let held = |st: Vec<u8>| {
+        let k = &k;
+        async move {
+            k.engine
+                .put_edition2_statement(&st, None)
+                .await
+                .expect("held");
+        }
+    };
+    held(rec.clone()).await;
+    let rec_row = ciris_persist::federation::edition2::names::RowId::of_statement(&rec).unwrap();
+    let head =
+        ciris_persist::federation::edition2::names::RowId::of_statement(&owner.record).unwrap();
+    let occ = occurrence(
+        &owner.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &owner.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[rec_row.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft");
+    let by_owner = owner.engine.sign_draft(&occ).await.expect("owner signs");
+    let by_dev = dev
+        .engine
+        .sign_draft(&further_voice(&by_owner, &dev.pen).expect("voice"))
+        .await
+        .expect("device signs");
+    held(by_owner).await;
+    held(by_dev).await;
+    let as_person = |key: &Person| Pen {
+        kid: key.pen.kid,
+        iss: me.clone(),
+    };
+    // The owner's first band, then the second device's newer minor band.
+    declare(&k, &owner, "16_17", now - 5_000, None).await;
+    let d = age_self_declared(&as_person(&dev), "under_13", now - 3_000, None).expect("draft");
+    held(dev.engine.sign_draft(&d).await.expect("sign")).await;
+    assert_eq!(
+        k.engine.age_band_fine(&me, &me).await.unwrap(),
+        AgeBandFine::Under13,
+        "a band the second device declares as the person is read"
+    );
+    // A key that only claims the person declares nothing.
+    let stranger = person("sqlite::memory:", "user").await;
+    held(stranger.record.clone()).await;
+    let d = age_self_declared(&as_person(&stranger), "adult", now - 1_000, None).expect("draft");
+    held(stranger.engine.sign_draft(&d).await.expect("sign")).await;
+    assert_eq!(
+        k.engine.age_band_fine(&me, &me).await.unwrap(),
+        AgeBandFine::Under13,
+        "a band a key declares by claiming the person is not read"
+    );
+}
+
+#[tokio::test]
+async fn age_second_device_sqlite() {
+    device_body(&sqlite()).await;
+}
+
+#[tokio::test]
+async fn age_second_device_postgres() {
+    let Some(s) = postgres("age_second_device").await else {
+        return;
+    };
+    device_body(&s).await;
     drop_store(s).await;
 }
