@@ -23,6 +23,59 @@ fn t(s: &str) -> Value {
     Value::Text(s.to_owned())
 }
 
+struct Who {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+}
+
+async fn who(seed_byte: u8) -> Who {
+    let seed = [seed_byte; 32];
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "payload-only").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&seed),
+        format!("payload-only-{seed_byte}"),
+        Some(Arc::new(mldsa)),
+        Some("payload-only".into()),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), "sqlite::memory:")
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+    let key = composite_public_key(&signer).await.expect("key");
+    let rec = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Who {
+        engine,
+        pen: Pen { kid, iss },
+        record,
+    }
+}
+
+fn conferral(
+    by: &Pen,
+    sub: &str,
+    group: &str,
+    at: u64,
+) -> crate::federation::edition2::emit::Draft {
+    let payload = sorted_map(vec![
+        (t("dimension"), t("self:delegates_to:v1")),
+        (t("asserted_at"), Value::Uint(at)),
+        (t("scope"), Value::Array(vec![t("moderate")])),
+        (t("cohort_scope"), t("community")),
+        (t("community_id"), t(group)),
+    ]);
+    draft_row(
+        &by.kid,
+        &by.iss,
+        sub,
+        attestation_type::DELEGATES_TO,
+        DELEGATES_TO_FAMILY,
+        &payload,
+    )
+    .expect("draft")
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_payload_only_conferral_is_selected_over_its_room_or_refused_at_the_door() {
     let seed = [0xE3u8; 32];
@@ -100,11 +153,33 @@ async fn a_payload_only_conferral_is_selected_over_its_room_or_refused_at_the_do
     let selected = selected_over_room(dir.as_ref(), &room)
         .await
         .expect("selected");
-    // First run: fail on purpose with what is observed, then the ONE
-    // answer that really comes is asserted in place.
+    assert!(
+        kept.is_ok() && selected.contains(&id) && selected.contains(&room),
+        "the door keeps a payload-only conferral and the room's selector finds it: {kept:?}"
+    );
+
+    // Who holds the duty: a stranger's row naming the room, and a row of the
+    // founder's naming a stranger. First run: fail on purpose with what is
+    // observed, then the answer that really comes is asserted in place.
+    let x = who(0xE4).await;
+    engine
+        .put_edition2_statement(&x.record, None)
+        .await
+        .expect("X's key record");
+    let by_x = x
+        .engine
+        .sign_draft(&conferral(&x.pen, &x.pen.iss, &founded.group, 4_100))
+        .await
+        .expect("sign");
+    let by_x_kept = engine.put_edition2_statement(&by_x, None).await;
+    let by_founder = engine
+        .sign_draft(&conferral(&pen, &x.pen.iss, &founded.group, 4_200))
+        .await
+        .expect("sign");
+    let by_founder_kept = engine.put_edition2_statement(&by_founder, None).await;
+    let holds = crate::ask::in_force::duty_holders(dir.as_ref(), &founded.group).await;
     panic!(
-        "OBSERVED door: {kept:?}; selected over the room: {}; rows selected: {}",
-        selected.contains(&id),
-        selected.len()
+        "OBSERVED stranger's row: {by_x_kept:?}; founder's row naming X: {by_founder_kept:?}; duty holders: {holds:?}; X = {}; founder = {iss}",
+        x.pen.iss
     );
 }
