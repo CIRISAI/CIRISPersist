@@ -363,6 +363,38 @@ where
     Ok(g)
 }
 
+/// [`gather_with_vouches`] plus the vouches the room's held withdrawals
+/// target. A withdrawal placed at the room names its vouch, and the vouch
+/// itself carries no placement: it is gathered only where a caller presents it
+/// or a held disclosure names the room, so a device's withdrawal of a vouch no
+/// one presented would read as a withdrawal of nothing. The extra vouches are
+/// read by [`uncited`] alone, which lists a withdrawal only against a leaf the
+/// committer's tree holds.
+async fn gather_with_withdrawn_vouches<D>(
+    dir: &D,
+    room: &GroupId32,
+    presented: &BTreeSet<RowId>,
+) -> Result<Gathered, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let g = gather_with_vouches(dir, room, presented, &[]).await?;
+    let held: BTreeSet<RowId> = g.rows.iter().map(|r| r.id).collect();
+    let mut all = presented.clone();
+    let before = all.len();
+    all.extend(
+        g.rows
+            .iter()
+            .filter(|r| same_group(r, &g.room_text))
+            .filter_map(|r| r.mls.withdraws)
+            .filter(|v| !held.contains(v)),
+    );
+    if all.len() == before {
+        return Ok(g);
+    }
+    gather_with_vouches(dir, room, &all, &[]).await
+}
+
 impl Gathered {
     /// Set each Commit's tree, then ask the Kernel.
     /// The MLS group id `group` names in this room.
@@ -1278,7 +1310,7 @@ pub async fn uncited_withdrawals<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    let g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees)).await?;
     let gid = g.id_of(group)?;
     // The tree a committer is on: the stated trees of the group's TIP
     // Commits (those no other Commit of the group names as `prev` or
@@ -1321,7 +1353,7 @@ pub async fn unanswered_withdrawals<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let g = gather_with_vouches(dir, room, &BTreeSet::new(), &[]).await?;
+    let g = gather_with_withdrawn_vouches(dir, room, &BTreeSet::new()).await?;
     Ok(uncited(dir, &g)
         .await?
         .into_iter()
