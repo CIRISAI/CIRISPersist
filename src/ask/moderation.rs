@@ -963,6 +963,12 @@ where
             left.push(id);
         }
     }
+    if !left.is_empty() {
+        tracing::debug!(
+            rows = ?left.iter().map(|i| hex::encode(i.0)).collect::<Vec<_>>(),
+            "rows whose past is not all held and whose signer does not count are not read"
+        );
+    }
     Ok((kept, left))
 }
 
@@ -1435,6 +1441,12 @@ where
             } else {
                 left_out.push(f);
             }
+        }
+        if !left_out.is_empty() {
+            tracing::debug!(
+                rows = ?left_out.iter().map(|i| hex::encode(i.0)).collect::<Vec<_>>(),
+                "flags whose past is not all held and whose signer does not count are not read"
+            );
         }
         flag_ids = kept;
     }
