@@ -434,7 +434,6 @@ pub fn plan(f: &PlanFacts) -> Plan {
     p
 }
 
-/// The template's cites and the answers, each once.
 /// A template head that is not one of the heads in force is outdated: a
 /// proposal never names an older head than the planner knows. The error names
 /// the head in force. (No head in force: the template's stands.)
@@ -450,6 +449,7 @@ fn check_head(head: &[u8; 32], heads: &[[u8; 32]]) -> Result<(), PlanError> {
     Ok(())
 }
 
+/// The template's cites and the answers, each once.
 fn with_answers(cites: &[[u8; 32]], answers: &[[u8; 32]]) -> Vec<[u8; 32]> {
     let mut out = cites.to_vec();
     for a in answers {
