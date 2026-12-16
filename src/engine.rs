@@ -257,7 +257,16 @@ pub struct Engine {
     /// after-admission steps run again when the proof lands
     /// ([`Self::after_admission`]).
     awaiting_proof: Arc<std::sync::Mutex<AwaitingProof>>,
+    /// The answer of [`Engine::lists_missing_here`], kept per store generation.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    missing_cache: MissingCache,
 }
+
+/// The kept answer of [`Engine::lists_missing_here`]: the store generation
+/// token it was read at, and the answer.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+type MissingCache =
+    Arc<std::sync::Mutex<Option<([u8; 16], Vec<crate::ask::list_owed::ListMissing>)>>>;
 
 /// v62.8.0 — the steps an admission runs once the statement is held (each
 /// idempotent): cut a retracted file's bytes and adopt parked bytes
@@ -795,6 +804,8 @@ impl Engine {
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v30.2.0 (CIRISPersist#607) — a node knows who it IS at construction,
@@ -865,6 +876,8 @@ impl Engine {
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v30.2.0 (CIRISPersist#607) — a node knows who it IS at construction,
@@ -1153,6 +1166,8 @@ impl Engine {
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // CIRISPersist#848 (I66) — see `with_signer`.
@@ -1242,6 +1257,8 @@ impl Engine {
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // CIRISPersist#848 (I66) — see `with_signer`.
@@ -1341,6 +1358,8 @@ impl Engine {
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v62.0.0 (LF-fix2, P4) — an engine with no composite local signer
@@ -1388,6 +1407,8 @@ impl Engine {
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         engine.tell_shared_backend_its_node_key()?;
@@ -1420,6 +1441,8 @@ impl Engine {
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -1471,6 +1494,8 @@ impl Engine {
             withdrawn_sweep: Arc::default(),
             file_park: self.file_park.clone(),
             awaiting_proof: self.awaiting_proof.clone(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: self.missing_cache.clone(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -8579,6 +8604,8 @@ mod shared_node_key_tests {
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         lazy.ensure_backend_node_key().await;

@@ -141,7 +141,22 @@ where
     // of `list_waiting`.
     let devices = match seats::devices_of(dir, person, true).await {
         Ok(d) => d,
-        Err(AskError::Waiting { .. }) => return Ok(OwedAnswer::default()),
+        Err(AskError::Waiting {
+            lacks,
+            not_presentable,
+        }) => {
+            // The same answer as for a stranger; the cause is logged.
+            let mut ids = lacks;
+            ids.extend(not_presentable.into_iter().map(|(r, _)| r));
+            crate::ask::verdict_log::verdict(
+                "list_waits",
+                None,
+                "waits",
+                "the person's own list is not whole here, so nothing is owed yet",
+                &ids,
+            );
+            return Ok(OwedAnswer::default());
+        }
         Err(e) => return Err(e.into()),
     };
     let owned = audience::owned_nodes(dir, person).await?;
@@ -289,30 +304,40 @@ where
 pub struct ListMissing {
     /// The person (first key).
     pub person: Key,
-    /// The ids lacking, in id order.
+    /// The ids the person's rows name that are NOT held here: to be asked
+    /// for. In id order.
     pub lacks: Vec<RowId>,
+    /// Held rows of the person's list that wait (for a key or a record):
+    /// nothing to ask for, they are here. In id order.
+    pub waiting: Vec<RowId>,
 }
 
-/// **The persons whose list is missing on this node**, each with the ids
-/// lacking, over the whole store, no person named. A person is every
-/// `identity_key_id` an `identity:occurrence` or
-/// `identity:occurrence_revocation` row held here names; one whose
+/// **The persons whose list is missing on this node**, each with what is
+/// lacking, over the whole store, no person named, for the node `me`.
+///
+/// Only persons this node holds something from are read: a person with a row
+/// one of its devices signed as the person that `me` may receive by name (a
+/// row addressed to it, a room it is in). A stranger's rows naming a person
+/// that gave `me` nothing never make a person here. A person whose
 /// [`list_waiting`] is complete is left out. Ordered by person.
 ///
 /// # Errors
 /// [`PersonError`].
-pub async fn lists_missing_here<D>(dir: &D) -> Result<Vec<ListMissing>, PersonError>
+pub async fn lists_missing_here<D>(dir: &D, me: &Key) -> Result<Vec<ListMissing>, PersonError>
 where
     D: FederationDirectory + ?Sized,
 {
-    rows::held(dir, Box::pin(lists_missing_read(dir))).await
+    rows::held(dir, Box::pin(lists_missing_read(dir, me))).await
 }
 
-async fn lists_missing_read<D>(dir: &D) -> Result<Vec<ListMissing>, PersonError>
+async fn lists_missing_read<D>(dir: &D, me: &Key) -> Result<Vec<ListMissing>, PersonError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut persons: BTreeSet<Key> = BTreeSet::new();
+    // (person -> the keys that name themselves its devices), from the two
+    // occurrence families' index reads.
+    let mut named: std::collections::BTreeMap<Key, BTreeSet<Key>> =
+        std::collections::BTreeMap::new();
     for fam in ["identity:occurrence", "identity:occurrence_revocation"] {
         for id in
             rows::rows_by_family(dir, &ciris_verify_core::namespace_match::family_id(fam)).await?
@@ -320,25 +345,53 @@ where
             let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? else {
                 continue;
             };
-            if let Some(k) = r
-                .payload
-                .as_ref()
-                .and_then(|p| p.get_text("identity_key_id"))
-                .and_then(|v| v.as_text())
-            {
-                persons.insert(k.to_owned());
+            let text = |m: &str| {
+                r.payload
+                    .as_ref()
+                    .and_then(|p| p.get_text(m))
+                    .and_then(|v| v.as_text())
+                    .map(str::to_owned)
+            };
+            if let Some(person) = text("identity_key_id") {
+                let e = named.entry(person).or_default();
+                if let Some(d) = text("occurrence_key_id") {
+                    e.insert(d);
+                }
             }
         }
     }
+    let ctx = AudienceContext::load(dir).await?;
     let mut out = Vec::new();
-    for person in persons {
+    for (person, devices) in named {
+        let mut claim = false;
+        let mut keys: Vec<Key> = vec![person.clone()];
+        keys.extend(devices);
+        'claim: for key in &keys {
+            for id in rows::select(dir, &RowSelector::Signer(key.clone())).await? {
+                if signed_as_person(dir, &id, key, &person).await?
+                    && may_receive_named_in(dir, &ctx, &id, me).await? == MayReceive::Yes
+                {
+                    claim = true;
+                    break 'claim;
+                }
+            }
+        }
+        if !claim {
+            continue;
+        }
         let w = list_waiting(dir, &person, &[]).await?;
         if !w.is_complete() {
+            let mut waiting = w.waiting;
+            waiting.sort_unstable();
+            waiting.dedup();
             let mut lacks = w.lacks;
-            lacks.extend(w.waiting);
             lacks.sort_unstable();
             lacks.dedup();
-            out.push(ListMissing { person, lacks });
+            out.push(ListMissing {
+                person,
+                lacks,
+                waiting,
+            });
         }
     }
     Ok(out)
@@ -409,16 +462,20 @@ where
     Ok(Some((person, h.finalize().into())))
 }
 
-/// The person `node` belongs to: its own identity as an owner binding or an
-/// occurrence names it, `None` when `node` is nobody's.
+/// The person `node` belongs to: the owner of its live owner binding, taken
+/// to the person's first key by the device list. `None` when no live owner
+/// binding names the node. A wait on the owner's device list does NOT make the
+/// node nobody's: the owner key as named stands for the person then.
 async fn person_of_node<D>(dir: &D, node: &Key) -> Result<Option<Key>, PersonError>
 where
     D: FederationDirectory + ?Sized,
 {
-    match seats::person_of_key(dir, node).await {
-        Ok(Some(p)) if p != *node => Ok(Some(p)),
-        Ok(_) => Ok(None),
-        Err(AskError::Waiting { .. }) => Ok(None),
+    let Some(owner) = audience::live_owner_of(dir, node).await? else {
+        return Ok(None);
+    };
+    match seats::person_of_key(dir, &owner).await {
+        Ok(Some(p)) => Ok(Some(p)),
+        Ok(None) | Err(AskError::Waiting { .. }) => Ok(Some(owner)),
         Err(e) => Err(e.into()),
     }
 }
