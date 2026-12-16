@@ -829,6 +829,29 @@ where
         if id == *except {
             continue;
         }
+        // Only a row that states this digest itself, and is not a retraction,
+        // can keep the bytes: a row with no address of its own (a `withdraws`,
+        // a `recants`) keeps nothing.
+        let mut states = false;
+        let mut retraction = false;
+        for st in dir.edition2_voices(&id).await? {
+            if crate::federation::edition2::emit::family_of_statement(&st)
+                .is_some_and(|(_, row_type)| matches!(row_type.as_str(), "withdraws" | "recants"))
+            {
+                retraction = true;
+            }
+            if crate::federation::edition2::liveness::statement_parts(&st).is_some_and(|(_, p)| {
+                p.get_text("body")
+                    .and_then(|b| b.get_text("digest"))
+                    .and_then(Value::as_text)
+                    == Some(at.as_str())
+            }) {
+                states = true;
+            }
+        }
+        if retraction || !states {
+            continue;
+        }
         match file_row_of(dir, &id).await? {
             Some(FileRow {
                 address: FileAddress::Digest(d),
@@ -839,7 +862,7 @@ where
                 }
             }
             Some(_) => {}
-            // A row at the address that cannot be presented yet is kept.
+            // A row that states the digest and cannot be presented yet is kept.
             None => return Ok(true),
         }
     }
