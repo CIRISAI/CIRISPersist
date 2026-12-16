@@ -149,6 +149,7 @@ async fn add_planned(
         .await
         .expect("assent");
         let v = a.engine.sign_draft(&v).await.expect("sign");
+        println!("assent row {} for {what}", hex::encode(&row(&v).0[..6]));
         put(store, &v, &format!("{what}: the assent"), fails).await;
     }
     let landed = row_concluded(dir.as_ref(), &add_row).await;
@@ -225,6 +226,27 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
             .collect::<Vec<_>>()
     );
     // the caller's cites: each voice's key record; the plan adds the answers
+    println!(
+        "[{backend}] D2's add {:?}, D3's add {:?}; the removal's heads {:?}; its answers {:?}",
+        a2,
+        a3,
+        plan.withdrawals
+            .iter()
+            .map(|w| w
+                .heads
+                .iter()
+                .map(|h| hex::encode(&h[..6]))
+                .collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        plan.withdrawals
+            .iter()
+            .map(|w| w
+                .answers
+                .iter()
+                .map(|h| hex::encode(&h[..6]))
+                .collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    );
     let cites = [p_row.0, row(&r2).0, row(&r3).0];
     let t = Eviction {
         placement: GrantPlacement::SelfScope,
