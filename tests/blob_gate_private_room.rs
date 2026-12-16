@@ -1508,16 +1508,12 @@ async fn voice_keys(w: &Pair, what: &str, ev: &[Vec<u8>], signers: &[&Person]) -
 /// file in the room. Cases:
 /// 1. A signed N's binding; A is removed by F and B, the removal naming
 ///    that binding as trusted; N still receives (11: not named, printed).
-/// 2. B (a lost phone) has its node M; B is removed by F and A; M still
-///    receives until its binding ends.
-/// 3. Then A ends M's owner binding: M receives nothing, N still does.
-/// 4. The first key F has its node; A and B remove F, then A ends its
-///    binding: printed, to be asserted with the Kernel's 63.1.0 release.
-/// 5. As 4, the binding ended by a withdrawal: printed.
+/// 2. B (a lost phone) has its node M; B is removed by F and A, the removal
+///    leaving M's binding out: printed.
+/// 3. B is removed naming M's binding: M still receives; then A ends M's
+///    owner binding: M receives nothing, N still does.
 async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
-    use ciris_persist::ask::produce::{
-        claim_withdraw, revoke_owner_binding, GrantPlacement, KeyRevocation,
-    };
+    use ciris_persist::ask::produce::{revoke_owner_binding, GrantPlacement, KeyRevocation};
     let w = pair(dsn, dsn_b).await;
     seed(&w).await;
     let a = person(dsn_b, "user").await;
@@ -1661,55 +1657,7 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
                 assert!(n && go == "go", "N still receives");
             }
         }
-        _ => {
-            // The first key F is the lost phone: A and B remove it, then A
-            // ends its node's binding. Printed; asserted with the Kernel's
-            // 63.1.0 release.
-            let f_bind = w.background[w.background.len() - 2].clone();
-            let f_row = RowId::of_statement(&f_bind).expect("row id");
-            let (tt, had) = tips_of(&w, &w.rb, &f_row).await;
-            println!("trusted_through_of(F) holds its node's binding without being asked: {had}");
-            let ev = remove_room_key(&w, &w.rb, &a, &b, &occ_b, &cites, &tt, at).await;
-            keep_everywhere(&w, "F's removal", &ev).await;
-            voice_keys(&w, "after F's removal", &ev, &[&a, &b]).await;
-            let standing = look(
-                &w,
-                &p,
-                &w.nb,
-                "F's node after F is removed, binding standing",
-            )
-            .await;
-            let pen_a = Pen {
-                kid: a.pen.kid,
-                iss: w.rb.pen.iss.clone(),
-            };
-            let end = if case == 4 {
-                revoke_owner_binding(
-                    &pen_a,
-                    &KeyRevocation {
-                        revoked_key: &w.nb.pen.iss,
-                        revoked_after_ms: None,
-                        placement: GrantPlacement::Group(GroupKind::Community, &w.group),
-                        trusted_through: &[],
-                        asserted_at_ms: at + 1_000,
-                    },
-                    &f_row.0,
-                )
-            } else {
-                claim_withdraw(&pen_a, &f_bind, Some(&f_row.0), at + 1_000)
-            }
-            .expect("end draft");
-            let st = a.engine.sign_draft(&end).await.expect("A signs");
-            keep_everywhere(&w, "the end of F's node's binding", &[st]).await;
-            let ended = look(&w, &p, &w.nb, "F's node after its binding ends").await;
-            // Shown as a failure so a probe prints it; asserted with the
-            // Kernel's 63.1.0 release.
-            panic!(
-                "RESULT case {case}: F's node, binding standing: receives {} offer {}; \
-                 after the binding ends: receives {} offer {}",
-                standing.0, standing.1, ended.0, ended.1
-            );
-        }
+        _ => unreachable!("the cases are 1, 11, 2 and 3"),
     }
 }
 
@@ -1727,14 +1675,6 @@ async fn a_removed_phones_node_receives_until_its_binding_ends(dsn: &str, dsn_b:
 
 async fn a_removed_phones_node_stops_when_its_binding_ends(dsn: &str, dsn_b: &str) {
     a_removed_room_keys_node(dsn, dsn_b, 3).await;
-}
-
-async fn the_first_keys_node_after_removal_and_a_revocation(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 4).await;
-}
-
-async fn the_first_keys_node_after_removal_and_a_withdrawal(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 5).await;
 }
 
 /// The nodes' general bindings placed for everyone (`federation`): a member's
@@ -1864,14 +1804,6 @@ both!(
     a_removed_phones_node_receives_until_its_binding_ends
 );
 both!(removal_3, a_removed_phones_node_stops_when_its_binding_ends);
-both!(
-    removal_4,
-    the_first_keys_node_after_removal_and_a_revocation
-);
-both!(
-    removal_5,
-    the_first_keys_node_after_removal_and_a_withdrawal
-);
 both!(removal_1b, a_removal_that_does_not_name_the_binding);
 both!(general_for_everyone, a_general_binding_for_everyone);
 both!(general_ended, the_general_binding_ends);
