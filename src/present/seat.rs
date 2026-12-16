@@ -963,7 +963,7 @@ fn by_family(
 
 /// The key of the owner's statement on an owner binding: the one voice whose
 /// `iss` is the payload `author` (Kernel, 2026-11-29).
-fn owner_statement_key(row: &PRow) -> Result<Key, SeatPresentError> {
+pub(crate) fn owner_statement_key(row: &PRow) -> Result<Key, SeatPresentError> {
     let author = row
         .author
         .as_deref()

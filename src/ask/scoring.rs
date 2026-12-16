@@ -268,7 +268,9 @@ pub fn capacity_score(pen: &Pen, s: &CapacityScore<'_>) -> Result<Draft, Error> 
             s.dimension
         )));
     }
-    if s.subject == pen.iss {
+    // The signer is the key that signs and the identity it signs as: a seated
+    // device may not score its own key or its person.
+    if s.subject == pen.iss || s.subject == ciris_verify_core::edition2::identity_ref(&pen.kid) {
         return Err(invalid(
             "a capacity score is about another key: the signer may not score itself (CC 3.4.5)",
         ));
