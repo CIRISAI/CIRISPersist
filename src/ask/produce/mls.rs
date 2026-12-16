@@ -113,8 +113,9 @@ pub struct KeyPackageFacts<'a> {
     /// vouch names. A last-resort one carries RFC 9420's `last_resort`
     /// extension inside it. Sealed, never blind.
     pub message: &'a [u8],
-    /// Private room: the head of the signer's voice roster
-    /// (`refs.also.voice`), where a room key signs.
+    /// The signer's voice head (`refs.also.voice`): a private room's voice
+    /// roster where a room key signs, and, for a device key of a person's self
+    /// roster, [`RoomVoice::Roster`] in a room that lists people too.
     pub voice: RoomVoice<'a>,
     /// The ciphersuite of the KeyPackage inside `message`: 77 or 61517. REQUIRED
     /// (CC M9: a Commit stands only on KeyPackages whose suite is its own).
@@ -427,8 +428,9 @@ pub struct LeafVouchFacts<'a> {
     pub valid_until_ms: u64,
     /// Where the row is placed.
     pub placement: VouchPlacement<'a>,
-    /// Private room: the head of the signer's voice roster
-    /// (`refs.also.voice`), where a room key signs.
+    /// The signer's voice head (`refs.also.voice`): a private room's voice
+    /// roster where a room key signs, and, for a device key of a person's self
+    /// roster, [`RoomVoice::Roster`] in a room that lists people too.
     pub voice: RoomVoice<'a>,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,

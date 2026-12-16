@@ -1201,3 +1201,58 @@ both!(
     evicted_occurrence_voice,
     an_evicted_keys_occurrence_voice_is_no_ones
 );
+
+/// The voice head a device row names is the signer's own seating row or a row
+/// with it in its past: a device whose seating a later, concurrent row does not
+/// show names its own seating row, in either arrival order; the person's first
+/// key names the newest tip; one device alone names its own seating row.
+async fn voice_head_shows_the_signers_seating(dsn: &str) {
+    use ciris_persist::ask::consent::consent_refs;
+    for b_first in [true, false] {
+        let a = person(dsn, "user").await;
+        let b = person(dsn, "user").await;
+        let c = person(dsn, "user").await;
+        let store = a.engine.clone();
+        put(&store, &a.record).await;
+        let a_head = RowId::of_statement(&a.record).unwrap();
+        let rb = put(&store, &device_record(&b, &a).await).await;
+        let rc = put(&store, &device_record(&c, &a).await).await;
+        // B is seated first and C later, each on the person's key record.
+        let (occ_b, occ_c);
+        if b_first {
+            occ_b = occurrence_of(&store, &a, &b, 2_000, a_head, &[rb]).await;
+            occ_c = occurrence_of(&store, &a, &c, 3_000, a_head, &[rc]).await;
+        } else {
+            occ_c = occurrence_of(&store, &a, &c, 3_000, a_head, &[rc]).await;
+            occ_b = occurrence_of(&store, &a, &b, 2_000, a_head, &[rb]).await;
+        }
+        let dir = store.federation_directory();
+        let voice_of = |k: &Person| {
+            let dir = dir.clone();
+            let key = k.pen.iss.clone();
+            async move {
+                consent_refs(dir.as_ref(), &key, &key)
+                    .await
+                    .expect("refs")
+                    .voice
+            }
+        };
+        assert_eq!(
+            voice_of(&b).await,
+            Some(occ_b),
+            "B names its own seating row, not C's later one (B first: {b_first})"
+        );
+        assert_eq!(
+            voice_of(&c).await,
+            Some(occ_c),
+            "C names its own seating row (B first: {b_first})"
+        );
+        assert_eq!(
+            voice_of(&a).await,
+            Some(occ_c),
+            "the first key names the newest tip (B first: {b_first})"
+        );
+    }
+}
+
+both!(voice_head_seating, voice_head_shows_the_signers_seating);

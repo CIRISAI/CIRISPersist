@@ -142,8 +142,8 @@ impl Engine {
     }
 
     /// v62.0.5 (CC M10) — **the voice head an MLS row of `signer` names**
-    /// (`refs.also.voice`): the newest head of the signer's self key roster
-    /// in which the signer is seated, the computation `consent_refs` makes
+    /// (`refs.also.voice`): a head of the signer's self key roster that is
+    /// the signer's own seating row or has it in its past, the computation `consent_refs` makes
     /// (`ask::consent`), so no host assembles it. Pass it as
     /// [`crate::ask::produce::RoomVoice::Roster`] to the `mls:key_package`,
     /// `mls:commit`, `mls:welcome` and `mls:leaf_vouch` drafts. `None` for a

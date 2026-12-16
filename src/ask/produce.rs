@@ -105,8 +105,9 @@ pub enum RoomVoice<'a> {
     /// head.
     Private(&'a Digest32),
     /// v62.0.5 (CC M10): a DEVICE key of a person's self roster signs (an MLS
-    /// row, in a public room too): the newest head of that self's key roster
-    /// in which the signing key is seated, `refs.also.voice`. The caller
+    /// row, in a public room too): a head of that self's key roster that is
+    /// the signing key's own seating row or has it in its past (the newest by
+    /// causal past), `refs.also.voice`. The caller
     /// gets it from [`crate::Engine::mls_signer_voice`]. An agent (a key in
     /// no roster) signs with [`RoomVoice::Public`], and speaks for no party.
     Roster(&'a Digest32),
