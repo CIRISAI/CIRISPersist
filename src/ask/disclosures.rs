@@ -722,6 +722,10 @@ struct WRow {
     id: RowId,
     signer: Key,
     subjects: Vec<Key>,
+    /// A withdrawal's `refs.head` (rule 5); `None` on a target.
+    head: Option<RowId>,
+    /// The target's signer is an agent key (rule 5).
+    agent: bool,
     /// The target's family as held: presented so the crate reads the
     /// family model's descent and kept cells (`None` on a withdrawal).
     family: Option<String>,
@@ -741,6 +745,12 @@ impl withdraws::WithdrawRow for WRow {
     }
     fn subjects(&self) -> &[Key] {
         &self.subjects
+    }
+    fn agent(&self) -> bool {
+        self.agent
+    }
+    fn head(&self) -> Option<&RowId> {
+        self.head.as_ref()
     }
     fn family(&self) -> Option<&str> {
         self.family.as_deref()
@@ -821,10 +831,12 @@ where
                 .collect()
         })
         .unwrap_or_default();
-    let target = WRow {
+    let mut target = WRow {
         id: *row,
         signer: t.signer.clone(),
         subjects: subjects.clone(),
+        head: None,
+        agent: false,
         family: Some(crate::present::audience::registry_pattern(&t.family)),
         selectors: crate::present::selectors::selectors_of(&t),
     };
@@ -850,10 +862,35 @@ where
                     continue;
                 }
             };
+        // Rule 5: an agent's row may be withdrawn by its owner, read at the
+        // withdrawal's head as `withdrawn_over` reads it.
+        let target_identity = between.target.clone().unwrap_or_else(|| t.signer.clone());
+        target.agent = match crate::ask::admit::identity_types_of(dir, &target_identity).await {
+            Ok(types) => types.is_some_and(|ts| ts.iter().any(|x| x == "agent")),
+            Err(e) => {
+                first_wait.get_or_insert(DisclosureError::Person(e.to_string()));
+                continue 'withdrawals;
+            }
+        };
+        let head = w.refs.iter().find(|n| n.role == "head").map(|n| n.row);
+        let mut owner_binding: Option<(Key, BTreeSet<RowId>)> = None;
+        if target.agent {
+            if let Some(h) = head {
+                match crate::ask::seats::live_binding_at_head(dir, &h, &t.signer).await {
+                    Ok(read) => owner_binding = read,
+                    Err(e) => {
+                        first_wait.get_or_insert(DisclosureError::Person(e.to_string()));
+                        continue 'withdrawals;
+                    }
+                }
+            }
+        }
         let wr = WRow {
             id,
             signer: w.signer.clone(),
             subjects: Vec::new(),
+            head,
+            agent: false,
             family: None,
             selectors: Vec::new(),
         };
@@ -923,7 +960,12 @@ where
         };
         let not_affiliation = |k: &Key| not_aff.get(k).copied().unwrap_or(false);
         let no_row = |_: &Key, _: &Key| -> Option<RowId> { None };
-        let no_owner = |_: &RowId, _: &Key| -> Option<(Key, BTreeSet<RowId>)> { None };
+        let owner_at_head = |h: &RowId, a: &Key| -> Option<(Key, BTreeSet<RowId>)> {
+            if *a != t.signer || head != Some(*h) {
+                return None;
+            }
+            owner_binding.clone()
+        };
         let competing = |_: &Key| false;
         // The kept list is the Kernel's table, read through the target's family
         // and selectors (`withdraws::kept`); persist keeps no list of its own.
@@ -935,7 +977,7 @@ where
             proxy_live: &no_row,
             delegate_live: &no_row,
             owner_recovery: &no_row,
-            owner_at_head: &no_owner,
+            owner_at_head: &owner_at_head,
             competing: &competing,
             kept: &kept_list,
         };

@@ -6472,6 +6472,11 @@ impl Engine {
                 }
             };
             match cut {
+                // Whether a withdrawal counts cannot be told yet: a wait.
+                Ok(c @ crate::ask::disclosures::Cut::Waits(_)) => {
+                    tracing::warn!(cut = ?c, row = %hex::encode(row.0), "a withdrawn row's disclosures wait on rows not held yet");
+                    tally.waiting += 1;
+                }
                 Ok(c) => tracing::debug!(cut = ?c, "withdrawn row's disclosures"),
                 // A person whose record is not held yet is a wait: the next
                 // sweep asks again once it is.
@@ -6789,9 +6794,18 @@ impl Engine {
                     crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row, &node).await
                 }
             };
-            if let Err(e) = cut {
-                tracing::warn!(error = %e, row = %hex::encode(n.row.0), "cutting a retracted file's bytes failed; the read refuses them");
-                tally.failed += 1;
+            match cut {
+                Ok(_) => {}
+                // A row the reading lacks is a wait, not an error: asked again
+                // when it arrives.
+                Err(crate::ask::blobs::BlobPlaneError::Waiting { .. }) => {
+                    tracing::warn!(row = %hex::encode(n.row.0), "a retracted file's bytes wait on a row not held yet");
+                    tally.waiting += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, row = %hex::encode(n.row.0), "cutting a retracted file's bytes failed; the read refuses them");
+                    tally.failed += 1;
+                }
             }
             // v62.0.3 (CIRISPersist#1283) — a chunked file's manifest and
             // chunks, on the same answer.
