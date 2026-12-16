@@ -265,22 +265,29 @@ where
     Ok(authoring_statement(&voices).cloned())
 }
 
-/// **The voice drafted for `signer_iss`'s pen** over a held row's
-/// `statement` (the author's, or any voice: all share the payload): the same
-/// `sub`, row type, family and payload, in a protected header naming
-/// `signer_iss`. A hardware or remote signer signs `sig_structure` and
+/// **The voice drafted for a signer's pen** over a held row's `statement`
+/// (the author's, or any voice: all share the payload): the same `sub`, row
+/// type, family and payload, in a protected header whose key is `signer_kid`
+/// (the identity-ref of the key that signs) and whose `iss` is `signer_iss`
+/// (the identity it signs as: the key's own reference, or the person it is
+/// seated under). A hardware or remote signer signs `sig_structure` and
 /// submits `Draft::assemble(signature)` ([`submit_voice`]).
 ///
 /// # Errors
-/// `InvalidArgument` for bytes that are no row statement, or a `signer_iss`
-/// that is not an identity-ref.
-pub fn voice_draft(statement: &[u8], signer_iss: &str) -> Result<Draft, Error> {
+/// `InvalidArgument` for bytes that are no row statement, or a `signer_kid`
+/// or `signer_iss` that is not an identity-ref.
+pub fn voice_draft(statement: &[u8], signer_kid: &str, signer_iss: &str) -> Result<Draft, Error> {
     let (family, row_type, sub, payload) = row_parts(statement)?;
-    let kid = kid_of_identity_ref(signer_iss).ok_or_else(|| {
+    let kid = kid_of_identity_ref(signer_kid).ok_or_else(|| {
         Error::InvalidArgument(format!(
-            "second-signer voice: {signer_iss} is not an identity-ref"
+            "second-signer voice: {signer_kid} is not an identity-ref"
         ))
     })?;
+    if !ciris_verify_core::edition2::is_identity_ref(signer_iss) {
+        return Err(Error::InvalidArgument(format!(
+            "second-signer voice: {signer_iss} is not an identity-ref"
+        )));
+    }
     draft_row(&kid, signer_iss, &sub, &row_type, &family, &payload)
         .map_err(|e| produce_error("second_signer_voice", e))
 }

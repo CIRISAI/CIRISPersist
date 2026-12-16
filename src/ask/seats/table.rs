@@ -26,8 +26,11 @@
 //! act of a takedown, a flag or an author's deletion of content ignores a gap
 //! behind its TARGET and nothing else does.
 //!
-//! A row left out that a row read names is read as a stand-in, which keeps the
-//! names of held rows. The unheld names a stand-in cuts are `missing_links`.
+//! A row left out, or pending, that a row read names is read as a stand-in,
+//! which keeps the names of held rows. The unheld names a stand-in cuts are
+//! `missing_links` for the whole reading and `missing_behind(rows)` for the
+//! rows an answer rests on. Both lists, and `unplaced_ends`, are for
+//! information: the row's own table decision is what a reading waits on.
 
 use super::{
     fam, membership_leaf, names_of, Class, Key, PRow, RowId, P_DELEGATES, P_KEY_RECORD,
@@ -145,14 +148,97 @@ pub(super) fn kind_of(r: &PRow) -> Kind {
     }
 }
 
+/// A device's add held in the PERSON's proven voice only.
+#[derive(Clone, Debug)]
+pub(super) struct HeldAdd {
+    pub id: RowId,
+    /// A live key of `person` proves it.
+    pub proven_by_live: bool,
+    pub person: Key,
+    pub device: Key,
+    /// The add names both the device's key and the person.
+    pub names_both: bool,
+    /// The device's own voice on it is held.
+    pub device_voice_held: bool,
+}
+
+/// An END that claims the person (`iss`) and is signed by the device's key.
+#[derive(Clone, Debug)]
+pub(super) struct DeviceEnd {
+    pub id: RowId,
+    pub claimed_iss: Key,
+    /// Its signature checks under a held record of the device's key.
+    pub signature_checks: bool,
+    pub over_roster: bool,
+    pub ends: BTreeSet<Key>,
+}
+
+/// What a reading waits for where a device's END depends on an add held in
+/// the person's voice: the device's missing voice, never the END.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DeviceWait {
+    /// The key whose voice on the add is missing.
+    pub missing_voice_of: Key,
+    pub add: RowId,
+}
+
+/// A held add that lacks only a proof waits, and is not "not a device", when
+/// all of these hold: a live key of the person proves it and it names the
+/// device's key and the person; the device's END claims the person and its
+/// signature checks under a held record of the device's key; the END is over
+/// the roster being read and ends a key of S; no eviction of the device by
+/// the person is held.
+pub(super) fn device_voice_wait(
+    add: &HeldAdd,
+    ends: &[DeviceEnd],
+    evicted_by_person: bool,
+    s: &BTreeSet<Key>,
+) -> Option<DeviceWait> {
+    let waits = add.proven_by_live
+        && add.names_both
+        && !add.device_voice_held
+        && !evicted_by_person
+        && ends.iter().any(|e| {
+            e.claimed_iss == add.person
+                && e.signature_checks
+                && e.over_roster
+                && e.ends.iter().any(|k| s.contains(k))
+        });
+    waits.then(|| DeviceWait {
+        missing_voice_of: add.device.clone(),
+        add: add.id,
+    })
+}
+
 /// The table's answer.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Decided {
     pub rows: BTreeMap<RowId, Decision>,
     /// Ends of a key of S by a key outside S: reported, never waited on.
     pub unplaced_ends: BTreeSet<RowId>,
-    /// The unheld names that stand-ins in the past of a row read cut.
+    /// The unheld names that stand-ins in the past of a row read cut. For
+    /// information; an act that depends on rows asks [`Decided::missing_behind`].
     pub missing_links: BTreeSet<RowId>,
+    /// Per row read: the unheld names cut by the stand-ins behind it.
+    behind: BTreeMap<RowId, BTreeSet<RowId>>,
+    /// The rows decided pending, also where a row read names one and it is
+    /// read as a stand-in.
+    pub pending: BTreeSet<RowId>,
+}
+
+impl Decided {
+    /// The unheld names cut behind THESE rows: the links the answer that rests
+    /// on them is missing. `missing_links` and `unplaced_ends` are for
+    /// information: a caller that deletes or hands out keys refuses only
+    /// where a held row signed by a live key names the unknown signer, and
+    /// only for the key concerned.
+    pub(super) fn missing_behind(&self, rows: &BTreeSet<RowId>) -> BTreeSet<RowId> {
+        rows.iter()
+            .filter_map(|r| self.behind.get(r))
+            .flatten()
+            .copied()
+            .collect()
+    }
 }
 
 /// A row without an author is counted: its voices are the keys that stand
@@ -252,6 +338,11 @@ fn decide_one(i: &Item, gap: bool, s: &BTreeSet<Key>, live: &BTreeSet<Key>, ask:
         return Decision::StandIn;
     }
     let by_live = live_row(i, live, ask);
+    // A live key's row this reading's selectors did not find stands in where
+    // it has a gap: it never stops the reading by itself.
+    if by_live && gap && !i.found {
+        return Decision::StandIn;
+    }
     if by_live && (i.kind != Kind::Other || i.over_roster) {
         return match (gap, cannot, i.kind) {
             (true, _, Kind::Add) => match &i.own_voice_of {
@@ -288,8 +379,14 @@ pub(super) fn decide(
         .iter()
         .map(|i| (i.id, decide_one(i, gap.contains(&i.id), s, live, ask)))
         .collect();
-    // A row left out that a row read, or a stand-in, names is read as a
-    // stand-in: it keeps its names, so the order among held rows holds.
+    let pending: BTreeSet<RowId> = out
+        .iter()
+        .filter(|(_, d)| **d == Decision::Pending)
+        .map(|(i, _)| *i)
+        .collect();
+    // A row left out, or pending, that a row read, or a stand-in, names is
+    // read as a stand-in: it keeps its names, so the order among held rows
+    // holds. A pending row stays on the pending list.
     let by_id: BTreeMap<RowId, &Item> = items.iter().map(|i| (i.id, i)).collect();
     // Only a row the reading stands behind starts the walk: a row read that
     // a key of S or a live key signed, or that was asked for.
@@ -312,7 +409,7 @@ pub(super) fn decide(
             missing_links.extend(i.lacks.iter().filter(|l| Some(**l) != i.act_on).copied());
         }
         for n in i.names.iter().filter(|n| Some(**n) != i.act_on) {
-            if out.get(n) == Some(&Decision::LeftOut) {
+            if matches!(out.get(n), Some(Decision::LeftOut | Decision::Pending)) {
                 out.insert(*n, Decision::StandIn);
             }
             if out.get(n) == Some(&Decision::StandIn) && seen.insert(*n) {
@@ -320,6 +417,30 @@ pub(super) fn decide(
             }
         }
     }
+    let behind: BTreeMap<RowId, BTreeSet<RowId>> = items
+        .iter()
+        .filter(|i| out.get(&i.id) == Some(&Decision::Read))
+        .map(|i| {
+            let mut links: BTreeSet<RowId> = BTreeSet::new();
+            let mut seen: BTreeSet<RowId> = BTreeSet::new();
+            let mut stack: Vec<RowId> = i
+                .names
+                .iter()
+                .filter(|n| Some(**n) != i.act_on)
+                .copied()
+                .collect();
+            while let Some(n) = stack.pop() {
+                if out.get(&n) != Some(&Decision::StandIn) || !seen.insert(n) {
+                    continue;
+                }
+                if let Some(m) = by_id.get(&n) {
+                    links.extend(m.lacks.iter().filter(|l| Some(**l) != m.act_on).copied());
+                    stack.extend(m.names.iter().filter(|x| Some(**x) != m.act_on).copied());
+                }
+            }
+            (i.id, links)
+        })
+        .collect();
     let unplaced_ends = items
         .iter()
         .filter(|i| i.kind == Kind::End && !i.signers.iter().any(|k| s.contains(k)))
@@ -330,6 +451,8 @@ pub(super) fn decide(
         rows: out,
         unplaced_ends,
         missing_links,
+        behind,
+        pending,
     }
 }
 
@@ -614,6 +737,41 @@ mod tests {
         m.found = false;
         let d = all(&[naming(item(2, 1, Kind::Other), &[1]), m], &Ask::default());
         assert_eq!(d.rows[&id(2)], Decision::Read);
+        assert_eq!(d.rows[&id(1)], Decision::StandIn);
+    }
+
+    #[test]
+    fn the_links_missing_behind_a_row_are_those_of_the_stand_ins_it_rests_on() {
+        // Row 1 (a member's reply) rests on stand-in 3 (cut link 200); row 2
+        // rests on nothing. A stranger's row 4, naming row 2, adds nothing.
+        let mut stranger = gap(item(3, 3, Kind::Other));
+        stranger.lacks = [id(200)].into();
+        let d = all(
+            &[
+                naming(item(1, 1, Kind::Other), &[3]),
+                item(2, 1, Kind::Other),
+                stranger,
+            ],
+            &Ask::default(),
+        );
+        assert_eq!(
+            d.missing_behind(&BTreeSet::from([id(1)])),
+            BTreeSet::from([id(200)])
+        );
+        assert!(d.missing_behind(&BTreeSet::from([id(2)])).is_empty());
+    }
+
+    #[test]
+    fn a_pending_row_that_a_row_read_names_is_a_stand_in_and_stays_pending() {
+        let mut half = item(1, 1, Kind::Other);
+        half.half_binding = true;
+        let d = all(
+            &[naming(item(2, 1, Kind::Other), &[1]), half],
+            &Ask::default(),
+        );
+        assert_eq!(d.rows[&id(1)], Decision::StandIn);
+        assert!(d.pending.contains(&id(1)));
+        assert_eq!(d.rows[&id(2)], Decision::Read);
     }
 
     #[test]
@@ -874,5 +1032,108 @@ mod tests {
             }
             assert_eq!(before.missing_links, after.missing_links);
         }
+    }
+
+    // Case b: a device's add held in the person's voice only.
+    fn held_add() -> HeldAdd {
+        HeldAdd {
+            id: id(1),
+            proven_by_live: true,
+            person: k(1),
+            device: k(5),
+            names_both: true,
+            device_voice_held: false,
+        }
+    }
+    fn device_end() -> DeviceEnd {
+        DeviceEnd {
+            id: id(2),
+            claimed_iss: k(1),
+            signature_checks: true,
+            over_roster: true,
+            ends: [k(2)].into(),
+        }
+    }
+    fn waits(add: &HeldAdd, e: DeviceEnd, evicted: bool) -> Option<DeviceWait> {
+        let (s, _) = world();
+        device_voice_wait(add, &[e], evicted, &s)
+    }
+
+    #[test]
+    fn an_add_that_lacks_only_the_devices_voice_waits_for_that_voice() {
+        assert_eq!(
+            waits(&held_add(), device_end(), false),
+            Some(DeviceWait {
+                missing_voice_of: k(5),
+                add: id(1)
+            })
+        );
+    }
+
+    #[test]
+    fn an_add_in_a_strangers_voice_does_not_wait() {
+        let mut a = held_add();
+        a.proven_by_live = false;
+        assert_eq!(waits(&a, device_end(), false), None);
+    }
+
+    #[test]
+    fn an_end_with_a_bad_signature_does_not_make_the_add_wait() {
+        let mut e = device_end();
+        e.signature_checks = false;
+        assert_eq!(waits(&held_add(), e, false), None);
+    }
+
+    #[test]
+    fn an_evicted_device_does_not_make_the_add_wait() {
+        assert_eq!(waits(&held_add(), device_end(), true), None);
+    }
+
+    #[test]
+    fn an_end_of_no_key_of_s_or_over_another_roster_does_not_make_the_add_wait() {
+        let mut e = device_end();
+        e.ends = [k(9)].into();
+        assert_eq!(waits(&held_add(), e, false), None);
+        let mut e = device_end();
+        e.over_roster = false;
+        assert_eq!(waits(&held_add(), e, false), None);
+        let mut e = device_end();
+        e.claimed_iss = k(7);
+        assert_eq!(waits(&held_add(), e, false), None);
+    }
+
+    #[test]
+    fn an_add_that_names_only_one_of_the_two_does_not_wait() {
+        let mut a = held_add();
+        a.names_both = false;
+        assert_eq!(waits(&a, device_end(), false), None);
+    }
+
+    // A stranger can hold up nothing: the two cases of the lists.
+    #[test]
+    fn a_strangers_remove_of_a_member_is_left_out_and_waits_for_nothing() {
+        // Key 3 is outside S and "removes" key 2, a key of S. The member's
+        // own row is read; the END is left out and only listed.
+        let mut end = item(1, 3, Kind::End);
+        end.ends = [k(2)].into();
+        let member = item(2, 2, Kind::Add);
+        let d = all(&[end, member], &Ask::default());
+        assert_eq!(d.rows[&id(1)], Decision::LeftOut);
+        assert_eq!(d.rows[&id(2)], Decision::Read);
+        assert!(d.unplaced_ends.contains(&id(1)));
+        assert!(d.rows.values().all(|x| *x != Decision::Wait));
+    }
+
+    #[test]
+    fn a_members_reply_to_a_strangers_gapped_row_is_read_and_deletes_stay_open() {
+        let reply = naming(item(1, 1, Kind::Other), &[2]);
+        let theirs = gap(item(2, 3, Kind::Other));
+        let d = all(&[reply, theirs], &Ask::default());
+        assert_eq!(d.rows[&id(1)], Decision::Read);
+        assert_ne!(d.rows[&id(2)], Decision::Wait);
+        // The cut link is listed behind the reply, for information only.
+        assert!(d
+            .missing_behind(&BTreeSet::from([id(1)]))
+            .contains(&id(200)));
     }
 }

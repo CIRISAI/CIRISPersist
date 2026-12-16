@@ -88,10 +88,13 @@ pub enum RootError {
         row: Option<RowId>,
     },
     /// A row the read depends on is not held (or not yet presentable).
-    #[error("waiting on {lacks:?}")]
+    #[error("waiting on {lacks:?} (not presentable: {not_presentable:?})")]
     Waiting {
         /// The rows waited on.
         lacks: Vec<RowId>,
+        /// Held rows that cannot be presented as one row yet, each with the
+        /// reason it does not.
+        not_presentable: Vec<(RowId, String)>,
     },
 }
 
@@ -614,7 +617,10 @@ where
         }
     }
     if !lacks.is_empty() {
-        return Err(RootError::Waiting { lacks });
+        return Err(RootError::Waiting {
+            lacks,
+            not_presentable: Vec::new(),
+        });
     }
     Ok(if out.is_empty() {
         HolderRevocations::NoneHeld
@@ -703,6 +709,7 @@ where
         Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
             return Err(RootError::Waiting {
                 lacks: vec![*grant],
+                not_presentable: Vec::new(),
             })
         }
         Loaded::Object { .. } => {
@@ -867,7 +874,10 @@ where
                     PGrant::halt(&row).map_err(|e| not_presentable(Some(*id), format!("{e:?}")))?,
                 ),
                 Loaded::Absent | Loaded::NotPresentable { .. } => {
-                    return Err(RootError::Waiting { lacks: vec![*id] })
+                    return Err(RootError::Waiting {
+                        lacks: vec![*id],
+                        not_presentable: Vec::new(),
+                    })
                 }
                 // v62.8.0 — found by the family index: not a voice yet.
                 Loaded::Object { .. } | Loaded::Unproven { .. } => {}

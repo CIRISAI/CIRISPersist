@@ -474,7 +474,10 @@ pub async fn roster_vote<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    if pen.iss == proposer {
+    // A vote is per KEY: the signer is the key the pen's `kid` names, whatever
+    // identity the pen signs as.
+    let own = ciris_verify_core::edition2::identity_ref(&pen.kid);
+    if own == proposer {
         return Err(bad("roster_vote: the signer is the proposer"));
     }
     if fed_id.is_empty() {
@@ -489,9 +492,10 @@ where
             .await
             .map_err(|e| bad(&format!("roster_vote: a held answer is unreadable: {e}")))?
         {
-            if r.refs
-                .iter()
-                .any(|n| n.role == "answers" && n.row.0 == *proposal)
+            if r.signer == own
+                && r.refs
+                    .iter()
+                    .any(|n| n.role == "answers" && n.row.0 == *proposal)
             {
                 return Err(bad(
                     "roster_vote: this key already answered the proposal (one answer per key)",

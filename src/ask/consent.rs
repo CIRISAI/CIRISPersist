@@ -273,6 +273,84 @@ where
     refs_of(dir, signer, node, true).await
 }
 
+/// The most rows a voice head's causal past is read over.
+const VOICE_PAST_LIMIT: usize = 4096;
+
+/// **The voice head a device row names** (`refs.also.voice`): a live head of
+/// the person's self roster that is the signer's own seating row or has it in
+/// its causal past, so the Kernel reads the signer as the person at that head.
+/// The signer's own seating row is its concluded occurrence row, or, for the
+/// person's first key, the key record (`key_record`). Of the qualifying heads
+/// the tips stand: a head another qualifying head has in its past is dropped.
+/// Stated time, then row id, decides only between heads still tied. The
+/// signer's own seating row is always a correct answer, so another device's
+/// head whose past is not fully held, or runs past the read limit, is no
+/// candidate; only the signer's own seating row must be fully held. With no
+/// qualifying head the signer's own seating row is named.
+///
+/// # Errors
+/// [`AskError::Waiting`] where the signer's own seating row's past is not
+/// fully held; a read failure.
+async fn voice_head<D>(
+    dir: &D,
+    signer: &Key,
+    live: &[seats::Device],
+    key_record: Option<RowId>,
+) -> Result<Option<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let own = live
+        .iter()
+        .find(|d| d.key == *signer)
+        .and_then(|d| d.occurrence_row)
+        .or(key_record);
+    let Some(own) = own else {
+        return Ok(None);
+    };
+    // The candidates: the signer's own seating row and every live device's
+    // concluded occurrence row, each with its stated time and causal past.
+    let mut ids: BTreeSet<RowId> = live.iter().filter_map(|d| d.occurrence_row).collect();
+    ids.insert(own);
+    let mut qualifying: Vec<(i64, RowId, rows::Past)> = Vec::new();
+    for id in ids {
+        let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        // The signer's own seating row is always a correct answer: another
+        // device's row whose past is not fully held, or too long to read, is
+        // not a candidate; only the signer's own row must be readable.
+        let past = match rows::past_of(dir, &id, VOICE_PAST_LIMIT).await {
+            Ok(p) => p,
+            Err(e) if id == own => return Err(e.into()),
+            Err(rows::Error::PastLimit { .. }) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if !past.lacks.is_empty() {
+            if id == own {
+                return Err(AskError::Waiting {
+                    lacks: past.lacks.iter().copied().collect(),
+                    not_presentable: Vec::new(),
+                });
+            }
+            continue;
+        }
+        if id == own || past.rows.contains_key(&own) || past.objects.contains(&own) {
+            qualifying.push((r.asserted_at_ms, id, past));
+        }
+    }
+    let tips: Vec<(i64, RowId)> = qualifying
+        .iter()
+        .filter(|(_, h, _)| {
+            !qualifying
+                .iter()
+                .any(|(_, q, p)| q != h && (p.rows.contains_key(h) || p.objects.contains(h)))
+        })
+        .map(|(at, h, _)| (*at, *h))
+        .collect();
+    Ok(Some(tips.into_iter().max().map_or(own, |(_, h)| h)))
+}
+
 #[allow(clippy::too_many_lines)]
 async fn refs_of<D>(
     dir: &D,
@@ -302,27 +380,12 @@ where
     let pk = seats::presented_over(dir, Vec::new(), vec![signer.clone(), person.clone()]).await?;
     let is_user = pk.rows().iter().any(|r| is_person_record(r, signer));
     if is_user && live.iter().any(|d| d.key == *signer) {
-        // The newest concluded occurrence row (the landed roster head); else
-        // the identity's own key record (the roster's first head).
-        let mut best: Option<(i64, RowId)> = None;
-        for d in &live {
-            if let Some(o) = d.occurrence_row {
-                if let Loaded::Row(r) = rows::load_row(dir, &o).await? {
-                    let k = (r.asserted_at_ms, o);
-                    if best.is_none_or(|b| (b.0, b.1) < k) {
-                        best = Some(k);
-                    }
-                }
-            }
-        }
-        out.voice = match best {
-            Some((_, id)) => Some(id),
-            None => pk
-                .rows()
-                .iter()
-                .find(|r| r.key.record.is_some() && r.sub == person)
-                .map(|r| r.id),
-        };
+        let key_record = pk
+            .rows()
+            .iter()
+            .find(|r| r.key.record.is_some() && r.sub == person)
+            .map(|r| r.id);
+        out.voice = voice_head(dir, signer, &live, key_record).await?;
     }
 
     // The owner binding, where the signer's person owns the key: the binding

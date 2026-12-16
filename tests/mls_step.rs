@@ -42,6 +42,7 @@ struct Person {
     engine: Engine,
     pen: Pen,
     record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
 }
 
 async fn person(seed: u8, dsn: &str) -> Person {
@@ -65,6 +66,7 @@ async fn person(seed: u8, dsn: &str) -> Person {
         engine,
         pen: Pen { kid, iss },
         record,
+        key,
     }
 }
 
@@ -325,7 +327,7 @@ async fn world(dsn: &str) -> World {
         let w = welcome(
             &p.pen,
             &WelcomeFacts {
-                joiner: &joiner.pen.iss,
+                member: &joiner.pen.iss,
                 message: &welcome_message(),
                 commit: &cited,
                 voice: RoomVoice::Public,
@@ -587,7 +589,7 @@ async fn welcome_counts_through_the_kernel(dsn: &str) {
     let off = welcome(
         &w.a.pen,
         &WelcomeFacts {
-            joiner: &w.b.pen.iss,
+            member: &w.b.pen.iss,
             message: &welcome_message(),
             commit: &w.feed.id("c1").0,
             voice: RoomVoice::Public,
@@ -605,7 +607,7 @@ async fn welcome_counts_through_the_kernel(dsn: &str) {
     let nokp = welcome(
         &w.p.pen,
         &WelcomeFacts {
-            joiner: &w.b.pen.iss,
+            member: &w.b.pen.iss,
             message: &welcome_message(),
             commit: &w.feed.id("c0").0,
             voice: RoomVoice::Public,
@@ -633,7 +635,7 @@ async fn welcome_counts_through_the_kernel(dsn: &str) {
     let early = welcome(
         &w.p.pen,
         &WelcomeFacts {
-            joiner: &w.b.pen.iss,
+            member: &w.b.pen.iss,
             message: &welcome_message(),
             commit: &ghost.0,
             voice: RoomVoice::Public,
@@ -1410,6 +1412,177 @@ both!(
     a_device_withdraws_its_leaf_vouch_and_a_commit_follows,
     vouch_withdrawals_and_the_commit_that_follows_them
 );
+// ── a person's second device withdraws its leaf vouch, as the person ───────
+
+/// `a` has a second device `a2`, seated by `a`'s own occurrence row. `a2`
+/// vouches its own leaf and withdraws it, signing as `a` (the 63.1 pen: `iss`
+/// is the person, `kid` the device's key). The withdrawal is listed against the
+/// vouch's device, an unanswered withdrawal of the first device does not block
+/// it, and a key that only claims `a` ends nothing.
+async fn a_second_device_withdraws_its_leaf_vouch(dsn: &str) {
+    use ciris_persist::ask::produce::{
+        key_record, occurrence, BindingScope, KeyRecord, Occurrence, OccurrenceKind,
+    };
+    let w = world(dsn).await;
+    let e = &w.p.engine;
+    let a2 = person(0xF4, dsn).await;
+    let stranger = person(0xF5, dsn).await;
+    let as_a = |dev: &Person| Pen {
+        kid: dev.pen.kid,
+        iss: w.a.pen.iss.clone(),
+    };
+    // a2 is a device of a: its record issued by a, its seat added by a.
+    let rec = key_record(&KeyRecord {
+        key: &a2.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&w.a.pen.iss),
+    })
+    .expect("device record draft");
+    let rec = a2.engine.sign_draft(&rec).await.expect("device signs");
+    // The record is issued by `a`: the door holds it until the seat arrives.
+    let rec_row = RowId::of_statement(&rec).expect("row id");
+    e.put_edition2_statement(&rec, None).await.expect("record");
+    let a_head = RowId::of_statement(&w.a.record).unwrap();
+    let occ = occurrence(
+        &w.a.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &w.a.pen.iss,
+            occurrence_key_id: &a2.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_500,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &a_head.0,
+            further_heads: &[],
+            cites: &[rec_row.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft");
+    let by_a = w.a.engine.sign_draft(&occ).await.expect("a signs");
+    let by_a2 = a2
+        .engine
+        .sign_draft(&further_voice(&by_a, &a2.pen).expect("voice"))
+        .await
+        .expect("a2 signs");
+    e.put_edition2_statement(&by_a, None).await.expect("seat");
+    e.put_edition2_statement(&by_a2, None)
+        .await
+        .expect("seat voice");
+    // The seat holds: a2 is a device of a.
+    let dir = e.federation_directory();
+    assert_eq!(
+        ciris_persist::ask::seats::person_of_key(dir.as_ref(), &a2.pen.iss)
+            .await
+            .expect("person of key"),
+        Some(w.a.pen.iss.clone()),
+        "a2 is seated under a"
+    );
+    // a2's leaf vouch, signed as a.
+    let leaf = [0x44u8; 32];
+    let bd = leaf_vouch(
+        &as_a(&a2),
+        &LeafVouchFacts {
+            suite: 77,
+            rooms: &[(&leaf[..], &w.group)],
+            valid_from_ms: 500,
+            valid_until_ms: 500 + 10 * DAY,
+            placement: VouchPlacement::SelfCollective,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 2_600,
+        },
+    )
+    .expect("leaf_vouch draft");
+    let signed = a2.engine.sign_draft(&bd.draft).await.expect("sign vouch");
+    let vouch2 = with_disclosures(&signed, &bd.disclosures.disclosures).expect("present");
+    let v2 = admitted(
+        &e.put_edition2_statement(&vouch2, None)
+            .await
+            .expect("vouch"),
+    );
+    let _ = v2;
+    // The first device's withdrawal is unanswered; a2's is still drafted.
+    let vouch_a = w.feed.bytes("vouch_a")[0].clone();
+    let wa_d = e
+        .mls_leaf_vouch_withdrawal(&w.a.pen, &vouch_a, room_of(&w.group), 8_000)
+        .await
+        .expect("a's withdrawal");
+    let wa = admitted(
+        &e.put_edition2_statement(&w.a.engine.sign_draft(&wa_d).await.expect("sign"), None)
+            .await
+            .expect("door"),
+    );
+    let w2_d = e
+        .mls_leaf_vouch_withdrawal(&as_a(&a2), &vouch2, room_of(&w.group), 8_100)
+        .await
+        .expect("the second device's withdrawal is not blocked by the first's");
+    let w2 = admitted(
+        &e.put_edition2_statement(&a2.engine.sign_draft(&w2_d).await.expect("sign"), None)
+            .await
+            .expect("door"),
+    );
+    // a key that only claims a: held, ends nothing
+    let claim = ciris_persist::ask::produce::mls::leaf_vouch_withdrawal(
+        &as_a(&stranger),
+        &vouch_a,
+        room_of(&w.group),
+        8_200,
+    )
+    .expect("claim draft");
+    let claim_st = stranger.engine.sign_draft(&claim).await.expect("sign");
+    let claimed = e.put_edition2_statement(&claim_st, None).await;
+    let claimed = claimed.ok().and_then(|o| match o {
+        StatementOutcome::Row { row_id, .. } => Some(row_id),
+        _ => None,
+    });
+    // the committer's read
+    let mut st = state(&w);
+    let d = w.feed.id("d");
+    let a2_ref = a2.pen.iss.clone();
+    let mut tree = st.trees.get(&d).cloned().unwrap_or_default();
+    tree.push(a2_ref.clone());
+    st.trees.insert(d, tree);
+    let listed = e
+        .mls_uncited_withdrawals(&w.gid, &[], MlsGroup::Chat { gen: 0 }, Trees::Stated(&st))
+        .await
+        .expect("read");
+    let got: Vec<(RowId, String, String)> = listed
+        .iter()
+        .map(|x| (x.id, x.vouch_signer.clone(), x.signer.clone()))
+        .collect();
+    assert!(
+        got.contains(&(w2, a2_ref.clone(), a2_ref.clone())),
+        "the second device's withdrawal is listed against its own leaf: {got:?}"
+    );
+    assert!(
+        got.iter().any(|(id, ..)| *id == wa),
+        "the first device's withdrawal is listed: {got:?}"
+    );
+    if let Some(c) = claimed {
+        assert!(
+            !got.iter().any(|(id, ..)| *id == c),
+            "a key that only claims the person ends nothing: {got:?}"
+        );
+    }
+}
+
+both!(
+    a_second_device_withdraws_its_leaf_vouch_as_its_person,
+    a_second_device_withdraws_its_leaf_vouch
+);
+
 both!(the_roster_states_its_mls_group, roster_states_mls);
 both!(
     a_last_resort_package_is_served_through_the_kernel,
