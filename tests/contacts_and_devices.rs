@@ -185,6 +185,7 @@ async fn read_back(
     p: &Person,
     d2: &Person,
     names: &BTreeMap<RowId, String>,
+    waits: &[(String, Vec<RowId>)],
 ) -> (Option<BTreeSet<String>>, Option<Option<String>>) {
     let dir = r.federation_directory();
     let show = |ids: &[RowId]| -> String {
@@ -213,7 +214,15 @@ async fn read_back(
                     }
                 })
                 .collect();
-            println!("{who}: devices_of(P) = {names_of:?} (no sign of a missing row)");
+            if waits.is_empty() {
+                println!("{who}: devices_of(P) = {names_of:?} (no row of this reader waits)");
+            } else {
+                let on: Vec<&str> = waits.iter().map(|(l, _)| l.as_str()).collect();
+                println!(
+                    "{who}: devices_of(P) = {names_of:?}, a clean answer with no sign of a gap, \
+                     while these rows wait: {on:?}"
+                );
+            }
             Some(keys)
         }
         Err(ciris_persist::ask::seats::AskError::Waiting {
@@ -252,9 +261,20 @@ async fn read_back(
 }
 
 /// Hand `to` the rows of `items[from..]` that `may_receive` answers `Yes`
-/// for, plus (with `behind`) every `self` row of P's list, in order.
-async fn deliver(s: &Engine, items: &[Item], from: usize, to: &Person, who: &str, behind: bool) {
+/// for, plus (with `behind`) every `self` row of P's list, in order. Returns
+/// the rows now held that name a row `to` does not hold (`ask::admit::lacks`).
+async fn deliver(
+    s: &Engine,
+    items: &[Item],
+    from: usize,
+    to: &Person,
+    who: &str,
+    behind: bool,
+    names: &BTreeMap<RowId, String>,
+) -> Vec<(String, Vec<RowId>)> {
     let dir = s.federation_directory();
+    let to_dir = to.engine.federation_directory();
+    let mut waits = Vec::new();
     for it in &items[from..] {
         let m = may_receive(dir.as_ref(), &it.row, &to.pen.iss).await;
         let yes = matches!(m, Ok(MayReceive::Yes));
@@ -267,13 +287,27 @@ async fn deliver(s: &Engine, items: &[Item], from: usize, to: &Person, who: &str
                 if yes { "" } else { ", handed behind the head" },
                 word(&r)
             );
+            if let Ok(lacked) = ciris_persist::ask::admit::lacks(to_dir.as_ref(), &it.row).await {
+                if !lacked.is_empty() {
+                    let on: Vec<String> = lacked
+                        .iter()
+                        .map(|i| {
+                            names.get(i).cloned().unwrap_or_else(|| {
+                                format!("an unknown row {}", hex::encode(&i.0[..4]))
+                            })
+                        })
+                        .collect();
+                    println!("{who}: {}: WAITS, lacks [{}]", it.label, on.join(", "));
+                    waits.push((it.label.clone(), lacked));
+                }
+            }
         } else {
             println!("{who}: {}: may_receive {m:?}; not handed over", it.label);
         }
     }
+    waits
 }
 
-/// The failures of the asserted answers, empty when the reads are right.
 async fn run(dsns: [String; 4]) -> Vec<String> {
     let s_node = person_at(&dsns[0], "node").await;
     let s = &s_node.engine;
@@ -447,14 +481,14 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     }
 
     // Deliver: each reader what `may_receive` allows; C2 also the self rows.
-    deliver(s, &items, 0, &c, "C", false).await;
-    deliver(s, &items, 0, &c2, "C2", true).await;
-    deliver(s, &items, 0, &m, "M", false).await;
+    let mut w_c = deliver(s, &items, 0, &c, "C", false, &names).await;
+    let mut w_c2 = deliver(s, &items, 0, &c2, "C2", true, &names).await;
+    let mut w_m = deliver(s, &items, 0, &m, "M", false, &names).await;
     let mut seen = items.len();
     println!("=== with D2 landed ===");
-    let (_, _) = read_back("C", &c.engine, &p, &d2, &names).await;
-    let (c2_dev, c2_person) = read_back("C2", &c2.engine, &p, &d2, &names).await;
-    let (_, _) = read_back("M", &m.engine, &p, &d2, &names).await;
+    let (_, _) = read_back("C", &c.engine, &p, &d2, &names, &w_c).await;
+    let (c2_dev, c2_person) = read_back("C2", &c2.engine, &p, &d2, &names, &w_c2).await;
+    let (_, _) = read_back("M", &m.engine, &p, &d2, &names, &w_m).await;
     let both: BTreeSet<String> = [p.pen.iss.clone(), d2.pen.iss.clone()].into();
     let only_d1: BTreeSet<String> = [p.pen.iss.clone()].into();
     let c2_first = (
@@ -547,15 +581,15 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     for it in &items {
         names.entry(it.row).or_insert_with(|| it.label.clone());
     }
-    deliver(s, &items, seen, &c, "C", false).await;
-    deliver(s, &items, seen, &c2, "C2", true).await;
-    deliver(s, &items, seen, &m, "M", false).await;
+    w_c.extend(deliver(s, &items, seen, &c, "C", false, &names).await);
+    w_c2.extend(deliver(s, &items, seen, &c2, "C2", true, &names).await);
+    w_m.extend(deliver(s, &items, seen, &m, "M", false, &names).await);
     seen = items.len();
     let _ = seen;
     println!("=== with D2 removed ===");
-    let (_, _) = read_back("C", &c.engine, &p, &d2, &names).await;
-    let (c2_dev2, c2_person2) = read_back("C2", &c2.engine, &p, &d2, &names).await;
-    let (_, _) = read_back("M", &m.engine, &p, &d2, &names).await;
+    let (_, _) = read_back("C", &c.engine, &p, &d2, &names, &w_c).await;
+    let (c2_dev2, c2_person2) = read_back("C2", &c2.engine, &p, &d2, &names, &w_c2).await;
+    let (_, _) = read_back("M", &m.engine, &p, &d2, &names, &w_m).await;
 
     // What is asserted: the reader who is handed the self rows reads the list.
     let mut fails = Vec::new();

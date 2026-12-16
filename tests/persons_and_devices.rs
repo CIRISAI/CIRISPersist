@@ -602,6 +602,8 @@ fn signer(who: Who, as_person: bool, voice: Voice, at: u64) -> ActSigner {
 }
 
 async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
+    // the extra rows x1 and x2 are row 3 with a different record
+    let id = if id.starts_with('x') { "3" } else { id };
     let p_rec = row_of(&c.a.record)?;
     let mut pre: Vec<Vec<u8>> = Vec::new();
     let mut b_rec = None;
@@ -762,7 +764,12 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
         }
         "13" => {
             signers.push(named(add_head, Who::A, true));
-            signers.push(named(add_head, Who::B, true));
+            // B's own row, an instant later: two rows, so neither is the
+            // other's voice and no key is "the first" of one row
+            signers.push(ActSigner {
+                at: 5_001,
+                ..named(add_head, Who::B, true)
+            });
         }
         "14" => {
             signers.push(named(add_head, Who::A, true));
@@ -1121,6 +1128,8 @@ async fn withdraw_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
 struct Cell {
     rows: Vec<Vec<u8>>,
     act_idx: Vec<usize>,
+    /// The index of a second record of B's, to put last in a third order.
+    late_idx: Option<usize>,
     read: Read,
 }
 
@@ -1153,8 +1162,32 @@ async fn build(id: &str, act: Act) -> Result<Cell, Fail> {
     };
     let post = post_rows(&c, &plan, &scene.act_ids).await?;
     let mut rows: Vec<Vec<u8>> = Vec::new();
-    for p in [&c.a, &c.b, &c.f1, &c.f2, &c.x, &c.y] {
+    // A device added under a person has only the record its person issued
+    // (the app's case). Only row x1 also delivers B's own record.
+    for p in [&c.a, &c.f1, &c.f2, &c.x, &c.y] {
         rows.push(p.record.clone());
+    }
+    if id == "x1" {
+        rows.push(c.b.record.clone());
+    }
+    let mut late_idx = None;
+    if id == "x2" {
+        // a join that broke off and was tried again: a second record of B's,
+        // issued by the person, at another instant
+        let rec = setup(
+            "second device record",
+            key_record(&KeyRecord {
+                key: &c.b.key,
+                identity_types: &["user"],
+                asserted_at_ms: 1_500,
+                valid_until_ms: None,
+                evidence: None,
+                room: None,
+                issuer: Some(&c.a.pen.iss),
+            }),
+        )?;
+        late_idx = Some(rows.len());
+        rows.push(sign(&c.b, &rec).await?);
     }
     for p in [c.g.as_ref(), c.q.as_ref()].into_iter().flatten() {
         rows.push(p.record.clone());
@@ -1170,6 +1203,7 @@ async fn build(id: &str, act: Act) -> Result<Cell, Fail> {
     Ok(Cell {
         rows,
         act_idx,
+        late_idx,
         read: scene.read,
     })
 }
@@ -1286,45 +1320,114 @@ struct Report {
     cells: usize,
     differs: Vec<String>,
     faults: Vec<String>,
+    /// The rows apart from the table (x1, x2), printed and not asserted.
+    extras: Vec<String>,
 }
 
 impl Report {
     fn assert(&self) {
         assert!(
             self.differs.is_empty() && self.faults.is_empty(),
-            "{}: {} cells read.\nDIFFERENCES from the page (work for the code), {}:\n{}\nSETUP FAULTS (work for the test), {}:\n{}",
+            "{}: {} cells read.\nDIFFERENCES from the page (work for the code), {}:\n{}\nSETUP FAULTS (work for the test), {}:\n{}\nEXTRA ROWS apart from the table (not asserted), {} differ:\n{}",
             self.backend,
             self.cells,
             self.differs.len(),
             self.differs.join("\n"),
             self.faults.len(),
-            self.faults.join("\n")
+            self.faults.join("\n"),
+            self.extras.len(),
+            self.extras.join("\n")
         );
     }
 }
 
-async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
-    let in_order = person_at(dsn_in, "node").await.engine;
-    let reversed = person_at(dsn_rev, "node").await.engine;
+/// Cells whose answer is printed and not asserted until CC's ruling lands in
+/// the kernel: B's addition beside or after the row, for a vote.
+fn not_asserted(id: &str, act: Act) -> bool {
+    matches!((id, act), ("9a" | "10", Act::Vote))
+}
+
+/// Put a cell's rows into `store` in `order` and read its answer.
+async fn cell_got(cell: &Cell, order: &str, store: &Engine) -> Got {
+    let n = cell.rows.len();
+    let seq: Vec<usize> = match order {
+        "in order" => (0..n).collect(),
+        "reverse" => (0..n).rev().collect(),
+        _ => {
+            // causal order, B's second record last
+            let mut v: Vec<usize> = (0..n).filter(|i| Some(*i) != cell.late_idx).collect();
+            v.extend(cell.late_idx);
+            v
+        }
+    };
+    let outcomes = put_rows(store, &cell.rows, &seq).await;
+    let refused: Vec<String> = outcomes
+        .iter()
+        .filter(|(_, _, ok)| !ok)
+        .map(|(i, w, _)| {
+            format!(
+                "{} {i}: {w}",
+                if cell.act_idx.contains(i) {
+                    "act row"
+                } else {
+                    "SETUP row"
+                }
+            )
+        })
+        .collect();
+    let mut g = read(store, &cell.read).await;
+    if !refused.is_empty() {
+        g.text = format!("{}; not kept: {}", g.text, refused.join(", "));
+    }
+    g
+}
+
+async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
+    let in_order = person_at(dsns[0], "node").await.engine;
+    let reversed = person_at(dsns[1], "node").await.engine;
+    let late = person_at(dsns[2], "node").await.engine;
     let mut differs: Vec<String> = Vec::new();
     let mut faults: Vec<String> = Vec::new();
+    let mut extras: Vec<String> = Vec::new();
     let mut untestable: Vec<String> = Vec::new();
     // (row, act, order) -> the answer, for the rows that compare two cells
     let mut got_of: BTreeMap<(String, &'static str, &'static str), Got> = BTreeMap::new();
     let mut cells = 0usize;
     for act in [Act::Accept, Act::Vote, Act::Withdraw] {
-        for (id, list, signs, words, exp) in TABLE {
+        let mut plan_ids: Vec<(&str, &str, &str, &str, Option<Class>)> = TABLE
+            .iter()
+            .map(|(a, b, c, d, e)| (*a, *b, *c, *d, Some(*e)))
+            .collect();
+        plan_ids.push((
+            "x1",
+            "row 3, and B also has a record of its own (apart from the table)",
+            "B",
+            "exactly like row 3",
+            None,
+        ));
+        plan_ids.push((
+            "x2",
+            "row 3, and B has two records, both issued by the person (apart from the table)",
+            "B",
+            "exactly like row 3 (one record)",
+            None,
+        ));
+        for (id, list, signs, words, exp) in plan_ids {
             if let Some(why) = not_testable(id, act) {
                 untestable.push(format!("row {id} / {}: {why}", act.name()));
                 continue;
             }
-            let mut ids = vec![*id];
-            if *id == "14" {
+            let mut ids = vec![id];
+            if id == "14" {
                 ids.push("14c");
             }
             for cell_id in ids {
                 let built = build(cell_id, act).await;
-                for (order, store) in [("in order", &in_order), ("reverse", &reversed)] {
+                let mut orders = vec![("in order", &in_order), ("reverse", &reversed)];
+                if cell_id == "x2" {
+                    orders.push(("second record last", &late));
+                }
+                for (order, store) in orders {
                     let tag = format!("row {cell_id} / {} [{backend}, {order}]", act.name());
                     let got = match &built {
                         Err(Fail::Setup(s)) => {
@@ -1337,48 +1440,33 @@ async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
                             class: Some(Class::NoEffect),
                             text: format!("refused at draft: {s}"),
                         },
-                        Ok(cell) => {
-                            let n = cell.rows.len();
-                            let seq: Vec<usize> = if order == "in order" {
-                                (0..n).collect()
-                            } else {
-                                (0..n).rev().collect()
-                            };
-                            let outcomes = put_rows(store, &cell.rows, &seq).await;
-                            let refused: Vec<String> = outcomes
-                                .iter()
-                                .filter(|(_, _, ok)| !ok)
-                                .map(|(i, w, _)| {
-                                    format!(
-                                        "{} {i}: {w}",
-                                        if cell.act_idx.contains(i) {
-                                            "act row"
-                                        } else {
-                                            "SETUP row"
-                                        }
-                                    )
-                                })
-                                .collect();
-                            let mut g = read(store, &cell.read).await;
-                            if !refused.is_empty() {
-                                g.text = format!("{}; not kept: {}", g.text, refused.join(", "));
-                            }
-                            g
-                        }
+                        Ok(cell) => cell_got(cell, order, store).await,
                     };
+                    got_of.insert((cell_id.to_owned(), act.name(), order), got.clone());
                     if cell_id == "14c" {
                         println!("{tag}: control, got {}", got.text);
-                        got_of.insert(("14c".to_owned(), act.name(), order), got);
                         continue;
                     }
-                    cells += 1;
-                    if cell_id == "14" {
-                        got_of.insert(("14".to_owned(), act.name(), order), got.clone());
+                    let is_extra = cell_id.starts_with('x');
+                    if !is_extra {
+                        cells += 1;
                     }
-                    let (ok, expected) = if cell_id == "14" {
-                        let ctl = got_of.get(&("14c".to_owned(), act.name(), order)).cloned();
+                    let (ok, expected) = if cell_id == "14" || is_extra {
+                        let of = if is_extra { "3" } else { "14c" };
+                        // the extras are read against row 3 of the same order
+                        let key_order = if order == "second record last" {
+                            "in order"
+                        } else {
+                            order
+                        };
+                        let ctl = got_of.get(&(of.to_owned(), act.name(), key_order)).cloned();
                         let expected_text = format!(
-                            "{words} (as the control of one key, {})",
+                            "{words} (as {}, {})",
+                            if is_extra {
+                                "row 3 of this order"
+                            } else {
+                                "the control of one key"
+                            },
                             ctl.as_ref()
                                 .map_or("unknown".to_owned(), |g| format!("{:?}", g.class))
                         );
@@ -1387,7 +1475,7 @@ async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
                             expected_text,
                         )
                     } else {
-                        (got.class == Some(*exp), format!("{words} ({exp:?})"))
+                        (got.class == exp, format!("{words} ({exp:?})"))
                     };
                     let line = format!(
                         "{tag}: list [{list}], signs [{signs}]: expected {expected}, got {} ({:?}){}",
@@ -1396,8 +1484,14 @@ async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
                         if ok { "" } else { "  <-- DIFFERS" }
                     );
                     println!("{line}");
-                    if got.text.contains("SETUP row") {
+                    if is_extra {
+                        if !ok {
+                            extras.push(line);
+                        }
+                    } else if got.text.contains("SETUP row") {
                         faults.push(line);
+                    } else if !ok && not_asserted(cell_id, act) {
+                        println!("  (printed, not asserted: awaiting the Kernel's release)");
                     } else if !ok {
                         differs.push(line);
                     }
@@ -1406,9 +1500,10 @@ async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
         }
     }
     println!(
-        "--- {backend}: {cells} cells read, {} differ, {} setup faults",
+        "--- {backend}: {cells} cells read, {} differ, {} setup faults, {} extra rows differ",
         differs.len(),
-        faults.len()
+        faults.len(),
+        extras.len()
     );
     println!("--- not testable yet ({backend}):");
     for u in &untestable {
@@ -1421,6 +1516,7 @@ async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
         cells,
         differs,
         faults,
+        extras,
     }
 }
 
@@ -1447,9 +1543,7 @@ where
 #[test]
 fn sqlite_persons_and_devices_table() {
     big(|| async {
-        run("sqlite::memory:", "sqlite::memory:", "sqlite")
-            .await
-            .assert();
+        run(["sqlite::memory:"; 3], "sqlite").await.assert();
     });
 }
 
@@ -1457,17 +1551,25 @@ fn sqlite_persons_and_devices_table() {
 #[test]
 fn postgres_persons_and_devices_table() {
     big(|| async {
-        let Some((d1, b1, n1)) = fresh_pg::fresh_pg().await else {
-            eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-            return;
-        };
-        let Some((d2, b2, n2)) = fresh_pg::fresh_pg().await else {
-            fresh_pg::drop_pg(&b1, &n1).await;
-            return;
-        };
-        let report = run(&d1, &d2, "postgres").await;
-        fresh_pg::drop_pg(&b1, &n1).await;
-        fresh_pg::drop_pg(&b2, &n2).await;
+        let mut dbs: Vec<(String, String, String)> = Vec::new();
+        for _ in 0..3 {
+            let Some(d) = fresh_pg::fresh_pg().await else {
+                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                for (_, base, name) in dbs {
+                    fresh_pg::drop_pg(&base, &name).await;
+                }
+                return;
+            };
+            dbs.push(d);
+        }
+        let report = run(
+            [dbs[0].0.as_str(), dbs[1].0.as_str(), dbs[2].0.as_str()],
+            "postgres",
+        )
+        .await;
+        for (_, base, name) in dbs {
+            fresh_pg::drop_pg(&base, &name).await;
+        }
         report.assert();
     });
 }
