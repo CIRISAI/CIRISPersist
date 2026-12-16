@@ -32,6 +32,7 @@ use super::{
 };
 use ciris_verify_core::edition2::identity_ref_thumbprint;
 use ciris_verify_core::namespace_match::family_id;
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Where S starts.
@@ -57,6 +58,8 @@ pub(super) struct Held {
     pub names: Vec<RowId>,
     /// The keys with a verified voice on it.
     pub voices: BTreeSet<Key>,
+    /// The keys and the persons (`iss`) with a verified voice on it.
+    pub signers: BTreeSet<Key>,
     /// The keys it names in a seat-giving place.
     pub seats: BTreeSet<Key>,
     /// The device key an occurrence adds, where the device signed it too.
@@ -107,6 +110,12 @@ impl Held {
             id: r.id,
             names: r.names.clone(),
             voices: r.voices.iter().map(|v| v.key.clone()).collect(),
+            signers: r
+                .voices
+                .iter()
+                .flat_map(|v| [v.key.clone(), v.iss.clone()])
+                .filter(|k| is_key(k))
+                .collect(),
             seats: seats_of(r),
             device: if fam(r, P_OCCURRENCE) {
                 text_member(r, "occurrence_key_id")
@@ -148,11 +157,12 @@ impl Held {
 
 /// How one row lets keys into `s`.
 fn enter(h: &Held, s: &mut BTreeSet<Key>, asked: &BTreeSet<Key>) {
-    if h.voices.iter().any(|v| s.contains(v)) {
+    let by_s = h.signers.iter().any(|v| s.contains(v));
+    if by_s {
         s.extend(h.seats.iter().cloned());
     }
     if let Some(d) = &h.device {
-        if h.voices.iter().any(|v| s.contains(v)) {
+        if by_s {
             s.insert(d.clone());
         }
     }
@@ -168,20 +178,20 @@ fn enter(h: &Held, s: &mut BTreeSet<Key>, asked: &BTreeSet<Key>) {
         }
     }
     if let Some((node, owner)) = &h.binding {
-        if s.contains(node) && h.voices.contains(node) {
+        if s.contains(node) && h.signers.contains(node) {
             s.insert(owner.clone());
         }
     }
     if let Some((key, identity)) = &h.about {
-        if asked.contains(key) && h.voices.contains(identity) {
+        if asked.contains(key) && h.signers.contains(identity) {
             s.insert(identity.clone());
         }
     }
 }
 
 /// S over the held rows given: [`Start`], grown until nothing changes.
-pub(super) fn grow(held: &[Held], start: &Start) -> BTreeSet<Key> {
-    let by_id: BTreeMap<RowId, &Held> = held.iter().map(|h| (h.id, h)).collect();
+pub(super) fn grow<H: Borrow<Held>>(held: &[H], start: &Start) -> BTreeSet<Key> {
+    let by_id: BTreeMap<RowId, &Held> = held.iter().map(|h| (h.borrow().id, h.borrow())).collect();
     let mut s: BTreeSet<Key> = start
         .asked
         .iter()
@@ -197,14 +207,14 @@ pub(super) fn grow(held: &[Held], start: &Start) -> BTreeSet<Key> {
             continue;
         }
         if let Some(h) = by_id.get(&id) {
-            s.extend(h.voices.iter().chain(&h.seats).cloned());
+            s.extend(h.signers.iter().chain(&h.seats).cloned());
             stack.extend(h.names.iter().copied());
         }
     }
     loop {
         let before = s.len();
         for h in held {
-            enter(h, &mut s, &start.asked);
+            enter(h.borrow(), &mut s, &start.asked);
         }
         if s.len() == before {
             return s;
@@ -213,7 +223,11 @@ pub(super) fn grow(held: &[Held], start: &Start) -> BTreeSet<Key> {
 }
 
 /// Load `ids` as [`Held`] rows into `out`: verified voices only.
-async fn load<D>(dir: &D, ids: &[RowId], out: &mut BTreeMap<RowId, Held>) -> Result<(), AskError>
+async fn load<D>(
+    dir: &D,
+    ids: &[RowId],
+    out: &mut BTreeMap<RowId, Held>,
+) -> Result<BTreeSet<RowId>, AskError>
 where
     D: crate::federation::FederationDirectory + ?Sized,
 {
@@ -232,12 +246,21 @@ where
             .map(|h| h.sub.clone());
         out.insert(*id, Held::of(r, target_sub.as_ref()));
     }
-    Ok(())
+    Ok(set.unproven)
+}
+
+/// What [`standing`] found: S, and the picked rows no statement of which is
+/// proven yet (stored, no voice, and claiming a key of S).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Found {
+    pub keys: BTreeSet<Key>,
+    pub unproven: BTreeSet<RowId>,
 }
 
 /// S over the store, by its indexes: the rows over `rooms` (`OverIn`), the key
-/// lane of each key that enters (`LaneRows`), and the owner bindings, filtered
-/// by claimed signer on the heads before any row is loaded.
+/// lane of each key that enters (`LaneRows`), and the owner bindings of each
+/// node of S, filtered by claimed signer on the heads before any row is
+/// loaded. Each row is looked at once, whatever it loads as.
 ///
 /// # Errors
 /// [`AskError`] from the store's reads.
@@ -245,30 +268,36 @@ pub(super) async fn standing<D>(
     dir: &D,
     start: &Start,
     rooms: &BTreeSet<RowId>,
-) -> Result<BTreeSet<Key>, AskError>
+) -> Result<Found, AskError>
 where
     D: crate::federation::FederationDirectory + ?Sized,
 {
     let mut pool: BTreeSet<RowId> = rows::over_in(dir, rooms, &seat_families()).await?;
-    pool.extend(rows::rows_by_family(dir, &family_id(P_OWNERSHIP)).await?);
     let mut loaded: BTreeMap<RowId, Held> = BTreeMap::new();
+    let mut looked: BTreeSet<RowId> = BTreeSet::new();
+    let mut unproven: BTreeSet<RowId> = BTreeSet::new();
     let asked_past: Vec<RowId> = rows::past(dir, &start.rows).await?.into_iter().collect();
+    looked.extend(asked_past.iter().copied());
     load(dir, &asked_past, &mut loaded).await?;
     let record = family_id(P_KEY_RECORD);
+    let ownership = family_id(P_OWNERSHIP);
     let mut lane_done: BTreeSet<Key> = BTreeSet::new();
     loop {
-        let s = grow(&loaded.values().cloned().collect::<Vec<_>>(), start);
-        let fresh: Vec<Key> = s.difference(&lane_done).cloned().collect();
+        let keys = grow(&loaded.values().collect::<Vec<_>>(), start);
+        let fresh: Vec<Key> = keys.difference(&lane_done).cloned().collect();
         if !fresh.is_empty() {
             pool.extend(rows::key_lane(dir, &fresh).await?);
+            for k in &fresh {
+                pool.extend(rows::rows_about_in_family(dir, &ownership, k).await?);
+            }
             lane_done.extend(fresh.iter().cloned());
         }
         let unseen: Vec<RowId> = pool
             .iter()
             .copied()
-            .filter(|i| !loaded.contains_key(i))
+            .filter(|i| !looked.contains(i))
             .collect();
-        let claimed = |k: &String| s.contains(k);
+        let claimed = |k: &String| keys.contains(k);
         let pick: Vec<RowId> = rows::heads(dir, &unseen)
             .await?
             .into_iter()
@@ -283,9 +312,10 @@ where
             .map(|(i, _)| i)
             .collect();
         if pick.is_empty() && fresh.is_empty() {
-            return Ok(s);
+            return Ok(Found { keys, unproven });
         }
-        load(dir, &pick, &mut loaded).await?;
+        looked.extend(pick.iter().copied());
+        unproven.extend(load(dir, &pick, &mut loaded).await?);
     }
 }
 
@@ -304,6 +334,7 @@ mod tests {
             id: id(n),
             names: Vec::new(),
             voices: voices.iter().map(|v| k(*v)).collect(),
+            signers: voices.iter().map(|v| k(*v)).collect(),
             seats: seats.iter().map(|v| k(*v)).collect(),
             device: None,
             keys_of: None,
@@ -331,7 +362,7 @@ mod tests {
             bundle: [k(4)].into(),
             ..Start::default()
         };
-        let s = grow(&[], &st);
+        let s = grow::<Held>(&[], &st);
         assert!((1..=4).all(|n| has(&s, n)) && !has(&s, 5));
     }
 
@@ -521,5 +552,110 @@ mod tests {
         o.about = Some((k(2), k(6)));
         let s = grow(&[a, o], &from(&[1]));
         assert!(has(&s, 2) && !has(&s, 6));
+    }
+
+    // Rows as the loader presents them.
+    use super::super::fixtures::{key, map, row, text, v};
+    use ciris_verify_core::cde::Value;
+
+    fn ks(held: &[Held], start: &Start) -> BTreeSet<Key> {
+        grow(held, start)
+    }
+    fn asked(n: u8) -> Start {
+        Start {
+            asked: [key(n)].into(),
+            ..Start::default()
+        }
+    }
+
+    #[test]
+    fn a_roster_names_its_members_and_duty_holders_as_seats() {
+        let payload = map(vec![
+            (
+                "members",
+                Value::Array(vec![map(vec![("key", text(&key(2)))])]),
+            ),
+            (
+                "duty_holders",
+                map(vec![("moderate", Value::Array(vec![text(&key(3))]))]),
+            ),
+        ]);
+        let r = row(1, "group:roster", 1, None, payload, &[v(1, 1, 1)]);
+        let s = ks(&[Held::of(&r, None)], &asked(1));
+        assert!(s.contains(&key(2)) && s.contains(&key(3)));
+        let s = ks(&[Held::of(&r, None)], &asked(9));
+        assert!(!s.contains(&key(2)));
+    }
+
+    #[test]
+    fn an_occurrence_names_its_device_only_where_the_device_signed_it() {
+        let p = map(vec![("occurrence_key_id", text(&key(2)))]);
+        let both = row(
+            1,
+            "identity:occurrence",
+            1,
+            None,
+            p.clone(),
+            &[v(1, 1, 1), v(2, 2, 1)],
+        );
+        let alone = row(2, "identity:occurrence", 1, None, p, &[v(3, 1, 1)]);
+        assert!(ks(&[Held::of(&both, None)], &asked(1)).contains(&key(2)));
+        assert!(!ks(&[Held::of(&alone, None)], &asked(1)).contains(&key(2)));
+    }
+
+    #[test]
+    fn a_second_device_signing_as_its_person_brings_the_person_in() {
+        // D2 signs with its own key and the person's `iss`: the eviction of D
+        // is the person's, so the person enters S about D.
+        let p = map(vec![
+            ("occurrence_key_id", text(&key(4))),
+            ("identity_key_id", text(&key(1))),
+        ]);
+        let r = row(
+            1,
+            "identity:occurrence_revocation",
+            4,
+            None,
+            p,
+            &[v(1, 2, 1)],
+        );
+        let s = ks(&[Held::of(&r, None)], &asked(4));
+        assert!(s.contains(&key(1)));
+        let stranger = row(
+            2,
+            "identity:occurrence_revocation",
+            4,
+            None,
+            map(vec![
+                ("occurrence_key_id", text(&key(4))),
+                ("identity_key_id", text(&key(1))),
+            ]),
+            &[v(2, 9, 9)],
+        );
+        assert!(!ks(&[Held::of(&stranger, None)], &asked(4)).contains(&key(1)));
+    }
+
+    #[test]
+    fn a_node_that_signs_with_another_key_still_gives_its_owner() {
+        let r = row(
+            1,
+            "ownership:{relation}:{target_kind}:{version}",
+            5,
+            Some(6),
+            map(vec![]),
+            &[v(1, 7, 5), v(2, 8, 6)],
+        );
+        assert!(ks(&[Held::of(&r, None)], &asked(5)).contains(&key(6)));
+        assert!(!ks(&[Held::of(&r, None)], &asked(6)).contains(&key(5)));
+    }
+
+    #[test]
+    fn a_key_record_gives_a_person_its_device_and_a_rotation_needs_the_old_voice() {
+        let rec = row(1, "key:record", 2, Some(1), map(vec![]), &[v(1, 2, 1)]);
+        assert!(ks(&[Held::of(&rec, None)], &asked(1)).contains(&key(2)));
+        let rot = row(2, "key:record", 3, Some(3), map(vec![]), &[v(2, 3, 3)]);
+        let old = key(2);
+        let with_old = Held::of(&rot, Some(&old));
+        assert!(!ks(&[with_old], &asked(3)).contains(&old));
     }
 }

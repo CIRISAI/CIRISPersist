@@ -133,6 +133,8 @@ use ciris_verify_core::namespace_match::family_id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+#[cfg(test)]
+mod fixtures;
 mod stalled_rows;
 // Connected to the readings with the table (see `standing`).
 #[allow(dead_code)]
