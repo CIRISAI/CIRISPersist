@@ -30,6 +30,11 @@ pub enum PresentError {
     /// each signed.
     #[error("owner binding is not held in both voices")]
     Incomplete,
+    /// An owner binding with a statement that is held but not proven (as
+    /// [`PresentError::Incomplete`], with the voice held): not presentable
+    /// until both statements are proven.
+    #[error("a statement of the owner binding is held but not proven")]
+    VoiceUnproven,
 }
 
 /// The family id prefix of an owner binding.

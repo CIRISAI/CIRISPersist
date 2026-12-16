@@ -13,6 +13,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **A wait names a held statement that is not proven.** `present::PresentError` has a new variant, `VoiceUnproven`: an owner binding with a statement held but not proven is reported as such, where it was reported as not held in both voices. A match on the enum adds the arm.
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link
   module, `link_slot` or an item of either
