@@ -1647,15 +1647,30 @@ pub async fn lacks<D>(dir: &D, row_id: &RowId) -> Result<Vec<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
+    match names_of_held(dir, row_id).await? {
+        Some(names) => unheld(dir, &names).await,
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The rows the held statement of `row_id` names in its signed `refs`, in the
+/// order of the names; `None` when the row is not held or carries no payload.
+///
+/// # Errors
+/// Directory read failures; a `refs` that is no row-ref.
+pub(crate) async fn names_of_held<D>(dir: &D, row_id: &RowId) -> Result<Option<Vec<Name>>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
     let Some(first) = dir.edition2_voices(row_id).await?.into_iter().next() else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let Some((_, payload)) = statement_parts(&first) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
-    let names =
-        names_of(&payload).map_err(|e| refuse(token::STATEMENT_INVALID, format!("refs: {e:?}")))?;
-    unheld(dir, &names).await
+    Ok(Some(names_of(&payload).map_err(|e| {
+        refuse(token::STATEMENT_INVALID, format!("refs: {e:?}"))
+    })?))
 }
 
 /// The `refs` member paths a row names another by (`names.rs`): the plain members and the closed five `also` roles

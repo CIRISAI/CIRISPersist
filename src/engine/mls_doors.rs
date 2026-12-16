@@ -147,8 +147,8 @@ impl Engine {
     /// (`ask::consent`), so no host assembles it. Pass it as
     /// [`crate::ask::produce::RoomVoice::Roster`] to the `mls:key_package`,
     /// `mls:commit`, `mls:welcome` and `mls:leaf_vouch` drafts. `None` for a
-    /// key in no roster (an agent): the row names none and speaks for no
-    /// party. A room key's voice is its voice roster's head
+    /// key in no roster (an agent): the row names none, and an agent key speaks
+    /// for itself (CC 5.1; [`Engine::mls_row_voice`]). A room key's voice is its voice roster's head
     /// ([`crate::ask::produce::RoomVoice::Private`]).
     ///
     /// # Errors
@@ -162,6 +162,24 @@ impl Engine {
                 .await?
                 .voice,
         )
+    }
+
+    /// v63.2.0 (CC 5.1) — **what the signer of an `mls:*` row speaks for at
+    /// that row** (the Kernel's `seat::statement_voice_at` over the row's own
+    /// causal past). A person's roster key whose row names the roster head
+    /// that seats it speaks for that person; an agent key, naming none,
+    /// speaks for itself; a roster key whose row names no head speaks for no
+    /// party ([`crate::ask::mls_voice::MlsRowVoice::NoParty`]) and the row is
+    /// refused. See [`crate::ask::mls_voice::row_voice`].
+    ///
+    /// # Errors
+    /// [`MlsError::Waiting`] where the row or a row its past names is not
+    /// held; [`MlsError::NotRow`] for a row that is not an `mls:*` row.
+    pub async fn mls_row_voice(
+        &self,
+        row: &RowId,
+    ) -> Result<crate::ask::mls_voice::MlsRowVoice, MlsError> {
+        crate::ask::mls_voice::row_voice(self.federation_directory().as_ref(), row).await
     }
 
     /// v62.0.5 — **the presented vouches of a leaf key in a room, read at the

@@ -1,10 +1,9 @@
-//! v62.10.1 — a directory's gates read for the node it belongs to only where
-//! it matters. With several valid bundles held, a directory that names no node
-//! is refused (`node_identity_unknown`),
-//! never read at the anchor. An earlier-form key id names a node with no
-//! composite key, which cannot accept a bundle: it reads at its anchor. With
-//! one valid bundle the node's edges are not read and the gate answers as
-//! before. (`genesis_seat_add_reader` covers a node reading v2 once it accepts.)
+//! A directory's gates read for the node it belongs to, at any number of
+//! valid bundles: a directory that names no node is refused
+//! (`node_identity_unknown`), never read at the anchor. An earlier-form key id
+//! names a node with no composite key, which cannot accept a bundle: it reads
+//! at its anchor. (`genesis_seat_add_reader` covers a node reading v2 once it
+//! accepts.)
 //!
 //! Sqlite for the backend-level legs; both backends through an Engine.
 #![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
@@ -74,8 +73,9 @@ async fn sqlite_several_bundles_need_a_node_identity_ref() {
         .expect("a second handle");
     assert!(b.node_key_id().is_none());
 
-    // One valid bundle, no node key: answers as before, no node read.
-    assert!(is_canonical_by_bundle(&b, &seat).await.unwrap());
+    // One valid bundle, no node key: refused, as with several.
+    let e = is_canonical_by_bundle(&b, &seat).await.unwrap_err();
+    assert!(refused(&e), "no node key, one bundle: {e}");
 
     import(node.federation_directory().as_ref(), &v2).await;
     // Several valid bundles: no node key is refused.
@@ -110,7 +110,7 @@ async fn engine_world(dsn: &str, bad: impl Fn(&Engine, &str)) {
         dir.node_key_id().as_deref(),
         Some(signer(0xE2).federation_id().await.as_str())
     );
-    // One valid bundle: any node key answers (none is read).
+    // One valid bundle: an earlier-form node key reads at the anchor.
     for k in ["earlier-form-key-id"] {
         bad(&node, k);
         assert!(is_canonical_by_bundle(dir.as_ref(), &seat).await.unwrap());

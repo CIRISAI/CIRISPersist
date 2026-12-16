@@ -82,6 +82,7 @@ fn transport_of(binding: &[u8]) -> BindTransport {
             .collect(),
         transit_xwing_pubkey: Some(bytes(&p, "transit_xwing_pubkey")),
         onion_hop_xwing_pubkey: Some(bytes(&p, "onion_hop_xwing_pubkey")),
+        onion_relay_opt_out: false,
     }
 }
 

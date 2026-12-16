@@ -457,27 +457,10 @@ async fn withdrawal_with_an_erased_row_two_deep(dsn: &str) {
     dir.purge_put_execution(&exec, &[tomb])
         .await
         .expect("tombstone");
-    // The kept set a drop leaves (the shape `takedown::stub_and_drop_row` keeps).
-    let e_row = load(e_id).await;
-    let lead = e_row.voices.first().expect("E's voice");
-    let stub = serde_json::json!({
-        "statement_id": hex::encode(lead.statement_id),
-        "signer": e_row.signer,
-        "iss": lead.iss,
-        "row_type": e_row.row_type,
-        "family": e_row.family,
-        "sub": e_row.sub,
-        "author": e_row.author,
-        "asserted_at_ms": e_row.asserted_at_ms,
-        "refs": e_row.refs.iter().map(|n| (n.role.clone(), n.row.hex())).collect::<Vec<_>>(),
-        "names": e_row.names.iter().map(RowId::hex).collect::<Vec<_>>(),
-        "payload": hex::encode(ciris_verify_core::cde::encode(
-            e_row.payload.as_ref().unwrap_or(&ciris_verify_core::cde::Value::Null),
-        )),
-    })
-    .to_string();
+    // No stub is kept: the row reads as never held, and only its erasure
+    // record (the tombstone) says it is gone.
     let dropped = dir
-        .purge_drop_tombstoned_row(&e_id.0, "attestation", &hex_e, &notice, Some(&stub))
+        .purge_drop_tombstoned_row(&e_id.0, "attestation", &hex_e, &notice, None)
         .await
         .expect("drop");
     assert!(dropped > 0, "panicked-detail E is dropped");
@@ -583,6 +566,67 @@ async fn produced_rows_speak_for_the_identity(dsn: &str) {
     );
 }
 
+/// The `iss` a statement was signed under (its protected claims, -- 1).
+fn iss_of_statement(bytes: &[u8]) -> String {
+    use ciris_verify_core::cde::{decode, Value};
+    let Value::Tag(18, inner) = decode(bytes).expect("cose") else {
+        panic!("panicked-detail not a COSE_Sign1");
+    };
+    let parts = inner.as_array().expect("parts");
+    let protected = decode(parts[0].as_bytes().expect("protected")).expect("protected map");
+    protected
+        .get_int(15)
+        .and_then(|c| c.get_int(1))
+        .and_then(Value::as_text)
+        .expect("iss")
+        .to_owned()
+}
+
+/// A further voice on a HELD row: the key signs as its identity only where the
+/// seating is in the held row's past (the occurrence that seats it), and under
+/// its own reference where it is not (V's key record, whose past has no seat).
+async fn held_row_voice_by_seating(dsn: &str) {
+    let w = world(dsn).await;
+    let sdir = w.store.federation_directory();
+    let mut all: Vec<RowId> = w.records.clone();
+    all.push(w.occ);
+    for id in &all {
+        for st in sdir.edition2_voices(id).await.expect("voices") {
+            put(&w.d.engine, &st).await;
+        }
+    }
+    let ddir = w.d.engine.federation_directory();
+    let kid = dref(&w.d);
+    // The statements a voice adds to `row`, as the `iss` each was signed under.
+    let added = |row: RowId, before: Vec<Vec<u8>>, after: Vec<Vec<u8>>| {
+        let _ = row;
+        after
+            .iter()
+            .filter(|st| !before.contains(st))
+            .map(|st| iss_of_statement(st))
+            .collect::<Vec<_>>()
+    };
+    // The seating is in the occurrence's own past: signs as V.
+    let before = ddir.edition2_voices(&w.occ).await.expect("voices");
+    let seated = w.d.engine.voice_held_row(&w.occ.hex(), None).await;
+    let after = ddir.edition2_voices(&w.occ).await.expect("voices");
+    let seated_isses = added(w.occ, before, after);
+    assert!(
+        seated.is_ok() && seated_isses == vec![w.v.pen.iss.clone()],
+        "panicked-detail seated case: {seated:?} {seated_isses:?}"
+    );
+    // V's key record has no seat in its past: the key's own reference.
+    let v_rec = RowId::of_statement(&w.v.record).unwrap();
+    let before = ddir.edition2_voices(&v_rec).await.expect("voices");
+    let unseated = w.d.engine.voice_held_row(&v_rec.hex(), None).await;
+    let after = ddir.edition2_voices(&v_rec).await.expect("voices");
+    let unseated_isses = added(v_rec, before, after);
+    assert!(
+        unseated.is_ok() && unseated_isses == vec![kid.clone()],
+        "panicked-detail unseated case: {unseated:?} {unseated_isses:?}"
+    );
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -642,3 +686,4 @@ both!(
 );
 both!(bound_acceptance_read, bound_key_reads_its_own_acceptance);
 both!(produced_speak_for, produced_rows_speak_for_the_identity);
+both!(held_row_voice, held_row_voice_by_seating);

@@ -1874,6 +1874,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
             aspects: aspects.clone(),
             transit_xwing_pubkey: Some(tx.clone()),
             onion_hop_xwing_pubkey: Some(oh.clone()),
+            onion_relay_opt_out: false,
         }),
         head: Some(RowId(head)),
         dial_hints: hints.to_vec(),

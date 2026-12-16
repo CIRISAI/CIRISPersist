@@ -509,6 +509,19 @@ async fn commit_in(
     names: &[RowId],
     at_ms: u64,
 ) -> RowId {
+    commit_in_suite(stores, p, group, head, names, at_ms, 77).await
+}
+
+/// [`commit_in`] stating `mls = {gen: 0, suite}`.
+async fn commit_in_suite(
+    stores: &[&Engine],
+    p: &Person,
+    group: &str,
+    head: &[u8; 32],
+    names: &[RowId],
+    at_ms: u64,
+    suite: u64,
+) -> RowId {
     let cites: Vec<[u8; 32]> = names.iter().map(|n| n.0).collect();
     let c = commit(
         &p.pen,
@@ -520,7 +533,7 @@ async fn commit_in(
             further_prev: &[],
             spends: &cites,
             follows: &[],
-            mls: CommitMls { gen: 0, suite: 77 },
+            mls: CommitMls { gen: 0, suite },
             call: None,
             tree: None,
             voice: RoomVoice::Public,
@@ -562,14 +575,30 @@ async fn make_vouch(
     without: &[&Engine],
     leaf: [u8; 32],
     rooms: &[&str],
+    when: (u64, u64, u64),
+    voice: RoomVoice<'_>,
+) -> Made {
+    make_vouch_suite(signer, pen, with, without, &leaf, 77, rooms, when, voice).await
+}
+
+/// [`make_vouch`] for a leaf key of either width and either suite.
+#[allow(clippy::too_many_arguments)]
+async fn make_vouch_suite(
+    signer: &Person,
+    pen: &Pen,
+    with: &[&Engine],
+    without: &[&Engine],
+    leaf: &[u8],
+    suite: u64,
+    rooms: &[&str],
     (from, until, asserted): (u64, u64, u64),
     voice: RoomVoice<'_>,
 ) -> Made {
-    let entries: Vec<(&[u8], &str)> = rooms.iter().map(|r| (&leaf[..], *r)).collect();
+    let entries: Vec<(&[u8], &str)> = rooms.iter().map(|r| (leaf, *r)).collect();
     let bd = leaf_vouch(
         pen,
         &LeafVouchFacts {
-            suite: 77,
+            suite,
             rooms: &entries,
             valid_from_ms: from,
             valid_until_ms: until,
@@ -1283,6 +1312,70 @@ both!(
     a_withdrawn_vouch_is_not_a_vouch_never_held,
     withdrawn_is_not_never_held
 );
+
+/// 63.2.0 (P1): a vouch's suite is the one its entry states. A 1984-byte key
+/// vouched under 61517 reads Live with `suite` 61517 at a Commit that states
+/// 61517, and a 32-byte key under 77 with 77 at a Commit that states 77; read
+/// at a Commit that states the other suite, each is NotLive.
+async fn vouch_suite_cases(dsn: &str) {
+    let w = world(dsn).await;
+    let me = w.p.pen.iss.clone();
+    let wide = [0x21u8; 1984];
+    let narrow = [0x22u8; 32];
+    let mut ids = Vec::new();
+    for (leaf, suite) in [(&wide[..], 61517u64), (&narrow[..], 77u64)] {
+        let m = make_vouch_suite(
+            &w.p,
+            &w.p.pen,
+            &[&w.p.engine],
+            &[],
+            leaf,
+            suite,
+            &[&w.group],
+            (500, 500 + 10 * DAY, 2_000),
+            RoomVoice::Public,
+        )
+        .await;
+        w.pres.borrow_mut().extend(m.creds);
+        ids.push(m.id);
+    }
+    let pres = w.pres.borrow().clone();
+    let at = |key: &'static [u8], row: RowId| {
+        let (e, g, p) = (&w.p.engine, w.gid, pres.clone());
+        async move {
+            e.mls_leaf_vouches(&g, key, &row, &p)
+                .await
+                .expect("mls_leaf_vouches")
+        }
+    };
+    let want = |id: RowId, status, suite| {
+        vec![LeafVouchAt {
+            vouch: id,
+            signer: me.clone(),
+            status,
+            suite,
+        }]
+    };
+    let wide: &'static [u8] = Box::leak(wide.to_vec().into_boxed_slice());
+    let narrow: &'static [u8] = Box::leak(narrow.to_vec().into_boxed_slice());
+    // read at a Commit of each suite: only the vouch of its suite counts
+    let c77 = commit_in_suite(&[&w.p.engine], &w.p, &w.group, &w.head, &[], 5_000, 77).await;
+    let c61 = commit_in_suite(&[&w.p.engine], &w.p, &w.group, &w.head, &[], 5_001, 61517).await;
+    assert_eq!(at(narrow, c77).await, want(ids[1], VouchStatus::Live, 77));
+    assert_eq!(
+        at(wide, c77).await,
+        want(ids[0], VouchStatus::NotLive, 61517),
+        "a 61517 vouch does not count at a 77 Commit"
+    );
+    assert_eq!(at(wide, c61).await, want(ids[0], VouchStatus::Live, 61517));
+    assert_eq!(
+        at(narrow, c61).await,
+        want(ids[1], VouchStatus::NotLive, 77),
+        "a 77 vouch does not count at a 61517 Commit"
+    );
+}
+
+both!(a_vouchs_suite_is_its_entrys, vouch_suite_cases);
 
 macro_rules! both2 {
     ($name:ident, $f:ident) => {

@@ -2260,6 +2260,47 @@ impl Engine {
             .unwrap_or_default())
     }
 
+    /// v63.1.0 -- **the pen a further voice over the held row `rid` signs
+    /// with.** A further statement covers the held row's payload and refs and
+    /// has no past of its own, so a key's seating is read only in the HELD
+    /// row's causal past: `pen` signs as the identity it is bound under only
+    /// where a roster row that seats the key is in that past. Otherwise the
+    /// key signs under its own reference, which reads `SpeaksFor(K)`.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn pen_for_held_row(
+        &self,
+        rid: &crate::federation::edition2::names::RowId,
+        pen: crate::ask::produce::Pen,
+    ) -> Result<crate::ask::produce::Pen, crate::federation::Error> {
+        let own = ciris_verify_core::edition2::identity_ref(&pen.kid);
+        if own == pen.iss {
+            return Ok(pen);
+        }
+        let heads = self.seating_cites(&pen).await?;
+        let dir = self.federation_directory();
+        let seated = match crate::ask::rows::past_of(dir.as_ref(), rid, 4096).await {
+            Ok(past) => heads.iter().any(|h| {
+                let id = crate::federation::edition2::names::RowId(*h);
+                past.rows.contains_key(&id) || past.statements.contains_key(&id)
+            }),
+            // A past too large to read proves no seating.
+            Err(crate::ask::rows::Error::PastLimit { .. }) => false,
+            Err(e) => {
+                return Err(crate::federation::Error::Backend(format!(
+                    "voice_held_row: the held row's past: {e}"
+                )))
+            }
+        };
+        Ok(if seated {
+            pen
+        } else {
+            crate::ask::produce::Pen {
+                kid: pen.kid,
+                iss: own,
+            }
+        })
+    }
+
     /// v63.1.0 -- [`own_pen`](Self::own_pen) for a caller that has a sensible
     /// answer where the engine holds NO composite key (a classical-only or
     /// signerless engine): `Ok(None)` there and only there. A directory read
@@ -3095,6 +3136,7 @@ impl Engine {
         let signed = match signer {
             None => {
                 let pen = self.own_pen("voice_held_row").await?;
+                let pen = self.pen_for_held_row(&rid, pen).await?;
                 let draft = crate::ask::produce::further_voice(&held, &pen)?;
                 self.sign_draft(&draft).await.map_err(|e| {
                     crate::federation::Error::Backend(format!("voice_held_row: {e}"))
@@ -3113,10 +3155,10 @@ impl Engine {
                         &e.to_string(),
                     )
                 })?;
-                let draft = crate::ask::produce::further_voice(
-                    &held,
-                    &crate::ask::produce::Pen { kid, iss },
-                )?;
+                let pen = self
+                    .pen_for_held_row(&rid, crate::ask::produce::Pen { kid, iss })
+                    .await?;
+                let draft = crate::ask::produce::further_voice(&held, &pen)?;
                 let sig = s.sign_composite(&draft.sig_structure).await.map_err(|e| {
                     crate::federation::Error::Backend(format!("voice_held_row: {e}"))
                 })?;

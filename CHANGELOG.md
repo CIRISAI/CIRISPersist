@@ -7,8 +7,74 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.2.0] - unreleased
 
+**Summary.** MLS reads and drafts for Edge: a leaf vouch's suite is the one its entry states, a room roster version can state a later generation and either suite, and a person's roster key or an agent key speaks as the Constitution reads them. Work for 63.2.0 lands below as it is committed.
+
+### Added
+
+- **`Engine::mls_row_voice`: who an `mls:*` row's signer speaks for.** The
+  Kernel's `statement_voice_at`, read over the row's own causal past (CC 5.1,
+  *The handshake as rows*). A person's roster key whose row names the roster
+  head that seats it (`refs.also.voice`) speaks for the person. An agent key,
+  naming none, speaks for itself, and its row is admitted. A roster key whose
+  row names no head speaks for no party, and the row is refused
+  (`MlsRowVoice::NoParty`). `RoomVoice::Roster` and `mls_signer_voice` say the
+  same in their docs. `tests/mls_row_voice.rs` witnesses the three on both
+  backends.
+
+- **`produce::roster_successor`, `RosterMls`, `produce::found_room_suite`.**
+  A `group:roster` producer that states the room's MLS group (CC 5.1, *A
+  room's group and suite*). `roster_successor` is the next version stating
+  `mls = {gen, suite}`, `suite` 77 or 61517 and `gen` higher than the head's
+  for a successor group; it descends from its predecessor by `refs.head`,
+  which is the link between the two groups. The draft is refused for a
+  `gen` below the head's, the head's `gen` under another suite, and 77 once
+  the head states 61517. `found_room_suite` founds under either suite at
+  `gen` 0 (`found_room` is 77). `tests/mls_roster_successor.rs` witnesses a
+  gen-1 0xF04D roster admitted by the real door and an unsupported suite
+  refused, on both backends.
+
+- **`BindTransport.onion_relay_opt_out`: a bind can opt the node out of
+  relaying.** When true the bind states exactly `"onion_relay": {"opt_out":
+  true}` (CC 3.3.6.2, CC 5.4.6). The marker and the withdrawn hop key go on
+  one row, so the producer refuses `onion_relay_opt_out` together with an
+  `onion_hop_xwing_pubkey`. Every `BindTransport` literal names the new field
+  (`false` keeps today's row). `tests/bind_onion_opt_out.rs` witnesses a
+  produced, admitted opt-out bind read as opted out by the route read and the
+  relay facts, a bind without the marker, and the refused combination, on both
+  backends.
+
 ### Changed
 
+- **`LeafVouchAt.suite` is the suite the vouch's entry states.** The entry is
+  `[leaf_key, room, suite]` (77 or 61517); a 61517 vouch of a 1984-byte key
+  reads with `suite` 61517. A vouch counts for a group only where its suite
+  equals the suite of the group's roster version (CC 5.1), so read at a
+  Commit that states `mls = {gen, suite}`, a vouch of the other suite is
+  `NotLive`. `tests/mls_reads.rs` `a_vouchs_suite_is_its_entrys` witnesses both
+  suites and the mismatch on both backends.
+
+- `ask::audience::may_receive` (and `may_receive_in`, `may_receive_many`,
+  `may_receive_named_in`) answers by the Kernel's copy route: `copy::route`,
+  `Party::Peer`, an attributed link, `Want::Row`, over the row presented from
+  the held rows (`blobs::route_for_peer`, the one presentation the by-row
+  statement door and the file-bytes door share). A row withdrawn, a row under a
+  takedown notice in force, and a row placed for an audience the peer node is
+  not in (its own key, or a key of its one live owner, `audience::receives`)
+  are `No`; a row that names a row not held, or whose placement waits on one,
+  is `Waiting`; a placement the crate refuses or leaves undecided is
+  `Undecided`. A key record, a key revocation and a row a held bundle cites
+  are presented with the facts their placement reads (`present_key_facts`),
+  as the placement read presents them. A row of a `follows` family is placed
+  by the row it follows, and a signed object by `bundle_placed`. The public
+  signature is unchanged. The rules the route states for the audience read:
+  a row at `self` is placed for its signer's self, and an owner binding is
+  signed by its bound node, so a binding at `self` (and the one addressed to a
+  contact) is that node's self and its contact's, not the owner's other nodes';
+  a row placed at `self` by the person (a device's occurrence) is served to
+  every node the person owns; a row that names a row not held waits on it; a
+  recanted or withdrawn row is refused to every peer. The keys the route reads
+  for a row (a node's live owner, the person a key speaks for, a person's live
+  keys, whether a named row is held) are read once per audience context.
 - A recovery key is a key whose own record is under the holder that the reader's genesis line commits it for: the line is the reader's anchor and every held bundle descending from it whose holder count is met, in force or not (superseded, spent and contested bundles still count), and a bundle of another family counts for nothing.
 - A node's live config now reads each key through the kernel's `config::config_value` and each signer's claim through `derived::claims_withdrawn`: where the node and its owner state concurrent values, the owner's row is the one in force.
 - May-serve of a file's bytes now asks the kernel's `copy::route` for the bytes (`Want::Bytes`), and the blob gates are presented the takedown notices in force against each file row: bytes under a standing takedown notice are not offered or served.
@@ -46,6 +112,54 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- **A key bound under an identity signs as that identity.** Every row such a
+  key signs carries the identity's reference as `iss`, and the key's own
+  thumbprint as `kid`. The key's proof of possession on its
+  `identity:occurrence` row and its own revocation of itself keep the key's
+  own reference. A key bound under no identity signs as itself.
+  `produce::signer_pen(dir, signer, own_row)` names the `(kid, iss)` a signer's
+  next statement carries, from the directory's own verified state
+  (`ask::party::bound_identity`). `produce::sign_row` takes the `iss` it signs
+  as. `Engine`'s own pen and `voice_held_row` read the binding. A key record
+  keeps its own reference as `iss` and `author` unless a person issues it.
+- **A statement's voice is read with the Kernel's answer.**
+  `ask::party::statement_voice_at(dir, row, kid, iss, own_row)` is the
+  Kernel's `seat::statement_voice_at` over the row's own causal past: one of
+  `speaks_for`, `kid_not_of_iss`, `seated_key_signs_as_itself`, `own_row`,
+  `no_voice`. Where the row's past is not held it waits. Two readers route
+  through it: the identity each withdrawal's statement speaks for
+  (`ask::withdrawals`), and whether an occurrence row's statement is the
+  key's own (`ask::seats::occurrence_heads`). `speaks_for` counts as that
+  party; every other answer counts as no one, with no fallback to a key
+  record or to the statement's own `iss`. Where the row's past is not held
+  the reading waits (`withdrawn_over` returns `Wait`), except that a row with
+  an erasure record (a purge tombstone or a kept stub), and the target a
+  caller holds in hand, stand in by id: a voice never depends on their
+  content. A malformed reading (several crate rows under one id) counts as no
+  one. An owner's withdrawal is read over its own past, so one naming a head
+  this node does not hold waits until the head arrives. Every other reading
+  keeps reading `kid`.
+- **The wheel no longer declares a `ciris-verify` Python dependency; Verify's
+  code is compiled in.** `pyproject.toml` carries `dependencies = []`, and the
+  wheel lane no longer installs the Verify Python package.
+- **A file-tree manifest's blob goes through the receipt gates and custody
+  (CIRISEdge#1128).** `may_offer_blob` and `may_receive_blob` read a held
+  tree row as `file_row_of` plans and serves it, a file at its manifest digest
+  whose bytes are never in the row, whatever the manifest's size: a manifest
+  of at most 16 KiB is no longer `bytes_in_row`, and one over it no longer
+  `unsolicited_blob` or `no_file_row`. `own_receipt` drafts the holder's
+  `custody:ack:v1` for a tree row (`produce::tree_custody_ack`). Tree rows are
+  found by their family, not an address index. A tree row is presented to the
+  Kernel with `carries_bytes` false (Kernel 0.7.2, CC 3.1.2.1), at its true
+  size: a small manifest moves, on a shaped-only link too, and a small digest
+  no row names is still `bytes_in_row`.
+- **Behaviour change: until the Kernel reads rotations (0.7.3), a rotated
+  key's statement as its person counts for no one.** An occurrence voice or a
+  withdrawal signed by a rotated key (K2 signing as K) reads `KidNotOfIss`;
+  63.1.0 keeps that reading.
+- **A further voice on a held row signs as the identity only where the key's
+  seating is in that row's past**, and under the key's own reference
+  otherwise (`voice_held_row`).
 - **A key bound under an identity signs as that identity.** Every row such a
   key signs carries the identity's reference as `iss`, and the key's own
   thumbprint as `kid`. The key's proof of possession on its
