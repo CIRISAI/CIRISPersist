@@ -295,13 +295,8 @@ async fn age_self_declared_postgres() {
     drop_store(s).await;
 }
 
-/// A person's second device declares the band as the person (the pen's `iss`
-/// is the person, its `kid` the device's own key): the band is read. A key
-/// that only claims the person is not read.
-async fn device_body(store: &Store) {
-    let (k, owner, _other) = world(store).await;
-    let me = owner.pen.iss.clone();
-    let now = now_ms();
+/// The owner's second device, seated by the owner's own occurrence row.
+async fn second_device(k: &Person, owner: &Person) -> Person {
     // The owner's second device, seated by the owner's own occurrence row.
     let dev = person("sqlite::memory:", "user").await;
     let rec = key_record(&KeyRecord {
@@ -315,14 +310,11 @@ async fn device_body(store: &Store) {
     })
     .expect("device record draft");
     let rec = dev.engine.sign_draft(&rec).await.expect("device signs");
-    let held = |st: Vec<u8>| {
-        let k = &k;
-        async move {
-            k.engine
-                .put_edition2_statement(&st, None)
-                .await
-                .expect("held");
-        }
+    let held = |st: Vec<u8>| async move {
+        k.engine
+            .put_edition2_statement(&st, None)
+            .await
+            .expect("held");
     };
     held(rec.clone()).await;
     let rec_row = ciris_persist::federation::edition2::names::RowId::of_statement(&rec).unwrap();
@@ -360,6 +352,26 @@ async fn device_body(store: &Store) {
         .expect("device signs");
     held(by_owner).await;
     held(by_dev).await;
+    dev
+}
+
+/// A person's second device declares the band as the person (the pen's `iss`
+/// is the person, its `kid` the device's own key): the band is read. A key
+/// that only claims the person is not read.
+async fn device_body(store: &Store) {
+    let (k, owner, _other) = world(store).await;
+    let me = owner.pen.iss.clone();
+    let now = now_ms();
+    let dev = second_device(&k, &owner).await;
+    let held = |st: Vec<u8>| {
+        let k = &k;
+        async move {
+            k.engine
+                .put_edition2_statement(&st, None)
+                .await
+                .expect("held");
+        }
+    };
     let as_person = |key: &Person| Pen {
         kid: key.pen.kid,
         iss: me.clone(),
@@ -383,6 +395,68 @@ async fn device_body(store: &Store) {
         AgeBandFine::Under13,
         "a band a key declares by claiming the person is not read"
     );
+}
+
+/// Two devices of one person state different bands: the answer follows the
+/// rule for two bands from one key (the newest `asserted_at` wins), whichever
+/// device's row arrives first.
+async fn two_bands_body(store: &Store, device_newer: bool, device_first: bool) {
+    let (k, owner, _other) = world(store).await;
+    let me = owner.pen.iss.clone();
+    let now = now_ms();
+    let dev = second_device(&k, &owner).await;
+    let as_dev = Pen {
+        kid: dev.pen.kid,
+        iss: me.clone(),
+    };
+    let (owner_at, dev_at) = if device_newer {
+        (now - 5_000, now - 3_000)
+    } else {
+        (now - 3_000, now - 5_000)
+    };
+    let d = age_self_declared(&as_dev, "under_13", dev_at, None).expect("draft");
+    let dev_row = dev.engine.sign_draft(&d).await.expect("sign");
+    let put_dev = || async {
+        k.engine
+            .put_edition2_statement(&dev_row, None)
+            .await
+            .expect("held");
+    };
+    if device_first {
+        put_dev().await;
+    }
+    declare(&k, &owner, "16_17", owner_at, None).await;
+    if !device_first {
+        put_dev().await;
+    }
+    let want = if device_newer {
+        AgeBandFine::Under13
+    } else {
+        AgeBandFine::OlderTeen16_17
+    };
+    assert_eq!(
+        k.engine.age_band_fine(&me, &me).await.unwrap(),
+        want,
+        "the newest band of the person's devices is read (device newer: {device_newer}, device first: {device_first})"
+    );
+}
+
+#[tokio::test]
+async fn age_two_device_bands_sqlite() {
+    for (newer, first) in [(true, true), (true, false), (false, true), (false, false)] {
+        two_bands_body(&sqlite(), newer, first).await;
+    }
+}
+
+#[tokio::test]
+async fn age_two_device_bands_postgres() {
+    for (newer, first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let Some(s) = postgres("age_two_device_bands").await else {
+            return;
+        };
+        two_bands_body(&s, newer, first).await;
+        drop_store(s).await;
+    }
 }
 
 #[tokio::test]
