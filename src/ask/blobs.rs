@@ -16,7 +16,9 @@
 //! v62.0.3 (CIRISPersist#1283): a chunked file's manifest and chunks are kept,
 //! read, gated and cut through [`crate::ask::chunks`].
 
-use crate::ask::audience::{live_owner_of, room_keys_of, AudienceError};
+use crate::ask::audience::{
+    live_owner_of, room_keys_of, AudienceContext, AudienceError, MAX_ROOMS_PER_ROW,
+};
 use crate::ask::chunks::NamedDigests;
 use crate::ask::rows::{self, Loaded};
 use crate::ask::withdrawals::{withdrawn_held, Withdrawn};
@@ -643,10 +645,17 @@ where
     }
     // The Kernel's copy route for the bytes of the row, for this peer.
     let me = dir.node_key_id().unwrap_or_default();
+    let ctx = AudienceContext::load(dir).await?;
     Ok(
-        match route_for_peer(dir, &me, peer, row, Want::Bytes, f.size).await? {
-            Some(Route::Serve) => MayServe::Yes,
-            Some(Route::Park(w)) => MayServe::Waiting(vec![w.0]),
+        match route_for_peer(dir, &ctx, &me, peer, row, Want::Bytes, f.size).await? {
+            Some(Routed::Row {
+                route: Route::Serve,
+                ..
+            }) => MayServe::Yes,
+            Some(Routed::Row {
+                route: Route::Park(w),
+                ..
+            }) => MayServe::Waiting(vec![w.0]),
             Some(_) => MayServe::No,
             None => MayServe::Waiting(vec![*row]),
         },
@@ -958,23 +967,7 @@ where
             }
         }
         if let Some(g) = group_of(&r) {
-            if !rooms.contains_key(&g) {
-                let gid = crate::ask::seats::group_id32(&g)
-                    .ok_or_else(|| BlobPlaneError::RoomUnresolved(g.clone()))?;
-                match crate::ask::seats::concluded_room(dir, &gid).await {
-                    Ok(cr) => {
-                        rooms.insert(g.clone(), (cr.room(), cr.wrap_keys()));
-                    }
-                    Err(crate::ask::seats::AskError::Waiting {
-                        mut lacks,
-                        not_presentable,
-                    }) => {
-                        lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
-                        return Err(BlobPlaneError::Waiting { lacks });
-                    }
-                    Err(_) => return Err(BlobPlaneError::RoomUnresolved(g)),
-                }
-            }
+            conclude_room(dir, rooms, &g).await?;
         }
         {
             let rog = |g: &str| rooms.get(g).map(|(f, _)| *f);
@@ -994,6 +987,37 @@ where
         out.push(*r);
     }
     Ok(out)
+}
+
+/// The room `g` (a group id as text), concluded through the seat lane into
+/// `rooms` where it is not there yet: its founding row and its wrap set.
+async fn conclude_room<D>(
+    dir: &D,
+    rooms: &mut BTreeMap<String, (Id, BTreeSet<Key>)>,
+    g: &str,
+) -> Result<(), BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if rooms.contains_key(g) {
+        return Ok(());
+    }
+    let gid = crate::ask::seats::group_id32(g)
+        .ok_or_else(|| BlobPlaneError::RoomUnresolved(g.to_owned()))?;
+    match crate::ask::seats::concluded_room(dir, &gid).await {
+        Ok(cr) => {
+            rooms.insert(g.to_owned(), (cr.room(), cr.wrap_keys()));
+            Ok(())
+        }
+        Err(crate::ask::seats::AskError::Waiting {
+            mut lacks,
+            not_presentable,
+        }) => {
+            lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
+            Err(BlobPlaneError::Waiting { lacks })
+        }
+        Err(_) => Err(BlobPlaneError::RoomUnresolved(g.to_owned())),
+    }
 }
 
 /// The keys `node` holds the content of `files` under: in a private room (a
@@ -1265,39 +1289,101 @@ where
 }
 
 /// The row `row` alone, presented, with what the Kernel's copy route reads of
-/// it ([`finish`]): no receipt, no other row of its digest.
-async fn gather_row<D>(dir: &D, row: &RowId, parties: &[&Key]) -> Result<BlobRows, BlobPlaneError>
+/// it ([`finish`]): no receipt, no other row of its digest. A key row and a
+/// row a held bundle cites are presented with the facts their placement reads
+/// (`present_key_facts`), each room they name resolved through the seat lane.
+async fn gather_row<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+    parties: &[&Key],
+) -> Result<BlobRows, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
 {
     let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
-    let files = rows_for_with(dir, vec![*row], &mut rooms, |_| true, true).await?;
+    let mut files = rows_for_with(dir, vec![*row], &mut rooms, |_| true, true).await?;
+    let cited = ctx.cited.contains(row);
+    for f in &mut files {
+        loop {
+            let attempt = {
+                let rog = |g: &str| -> Option<Id> { rooms.get(g).map(|(x, _)| *x) };
+                crate::ask::audience::present_key_facts(dir, f, cited, &rog).await
+            };
+            match attempt {
+                Err(AudienceError::RoomUnresolved { room, .. })
+                    if !rooms.contains_key(&room) && rooms.len() < MAX_ROOMS_PER_ROW =>
+                {
+                    conclude_room(dir, &mut rooms, &room).await?;
+                }
+                Err(e) => return Err(e.into()),
+                Ok(()) => break,
+            }
+        }
+    }
     finish(dir, files, Vec::new(), rooms, parties).await
+}
+
+/// What the Kernel's copy route says of a held row for a peer.
+pub(crate) enum Routed {
+    /// The route's answer, and whether the row is placed for everyone (the
+    /// Kernel's `place`, over the same readings).
+    Row {
+        /// `copy::route`'s answer.
+        route: crate::present::k5::copy::Route<Id>,
+        /// The placement is `Audience::Everyone`.
+        for_everyone: bool,
+    },
+    /// A row of a `follows` family: it is placed by the row it follows, which
+    /// `copy::route` is not given ([`crate::ask::audience::may_receive`]
+    /// answers it through the crate's `audiences`).
+    Following,
+}
+
+impl BlobPlaneError {
+    /// This error as the audience read's.
+    pub(crate) fn into_audience(self, row: RowId) -> AudienceError {
+        use crate::ask::rows::Error as RowsError;
+        match self {
+            BlobPlaneError::Audience(e) => e,
+            BlobPlaneError::Rows(e) => AudienceError::Gather(e),
+            BlobPlaneError::Directory(e) => AudienceError::from(e),
+            BlobPlaneError::Store(e) => AudienceError::Gather(RowsError::Directory(Box::new(
+                crate::federation::Error::InvalidArgument(e.to_string()),
+            ))),
+            BlobPlaneError::Waiting { lacks } => AudienceError::Waiting { lacks },
+            BlobPlaneError::RoomUnresolved(room) => AudienceError::RoomUnresolved { row, room },
+        }
+    }
 }
 
 /// **What the Kernel's copy route does with the held row `row` for `peer`**
 /// (`copy::route`, `Party::Peer`, over an attributed link asking for `wants`,
 /// `whole_size` the row's encoded length or the file's declared size):
-/// `None` where the row is not held. Persist presents the rows and decides
-/// nothing.
+/// `None` where the row is not held as a row. Persist presents the rows and
+/// decides nothing.
 ///
 /// # Errors
 /// [`BlobPlaneError`].
 pub(crate) async fn route_for_peer<D>(
     dir: &D,
+    ctx: &AudienceContext,
     me: &Key,
     peer: &Key,
     row: &RowId,
     wants: crate::present::k5::copy::Want,
     whole_size: u64,
-) -> Result<Option<crate::present::k5::copy::Route<Id>>, BlobPlaneError>
+) -> Result<Option<Routed>, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let g = gather_row(dir, row, &[me, peer]).await?;
+    let g = gather_row(dir, ctx, row, &[me, peer]).await?;
     let Some(f) = g.files.first() else {
         return Ok(None);
     };
+    if crate::present::audience::follows_family(&f.family) {
+        return Ok(Some(Routed::Following));
+    }
     let link = LinkFacts {
         attributed: Some(peer.clone()),
         key_matches_row: true,
@@ -1307,13 +1393,24 @@ where
         whole_size,
     };
     Ok(Some(g.readings(me, |rd| {
-        crate::present::k5::copy::route(
+        let route = crate::present::k5::copy::route(
             f,
             &crate::present::k5::copy::Party::Peer(peer.clone()),
             &link,
             rd,
         )
-        .0
+        .0;
+        let for_everyone = matches!(
+            crate::present::k5::audience::place(f, rd.roster, rd.person, rd.joins),
+            crate::present::k5::audience::Placed::Placed(
+                _,
+                crate::present::k5::audience::Audience::Everyone
+            )
+        );
+        Routed::Row {
+            route,
+            for_everyone,
+        }
     })))
 }
 

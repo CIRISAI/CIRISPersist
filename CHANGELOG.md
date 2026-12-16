@@ -53,6 +53,20 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `NotLive`. `tests/mls_reads.rs` `a_vouchs_suite_is_its_entrys` witnesses both
   suites and the mismatch on both backends.
 
+- `ask::audience::may_receive` (and `may_receive_in`, `may_receive_many`,
+  `may_receive_named_in`) answers by the Kernel's copy route: `copy::route`,
+  `Party::Peer`, an attributed link, `Want::Row`, over the row presented from
+  the held rows (`blobs::route_for_peer`, the one presentation the by-row
+  statement door and the file-bytes door share). A row withdrawn, a row under a
+  takedown notice in force, and a row placed for an audience the peer node is
+  not in (its own key, or a key of its one live owner, `audience::receives`)
+  are `No`; a row that names a row not held, or whose placement waits on one,
+  is `Waiting`; a placement the crate refuses or leaves undecided is
+  `Undecided`. A key record, a key revocation and a row a held bundle cites
+  are presented with the facts their placement reads (`present_key_facts`),
+  as the placement read presents them. A row of a `follows` family is placed
+  by the row it follows, and a signed object by `bundle_placed`. The public
+  signature is unchanged.
 - A recovery key is a key whose own record is under the holder that the reader's genesis line commits it for: the line is the reader's anchor and every held bundle descending from it whose holder count is met, in force or not (superseded, spent and contested bundles still count), and a bundle of another family counts for nothing.
 - A node's live config now reads each key through the kernel's `config::config_value` and each signer's claim through `derived::claims_withdrawn`: where the node and its owner state concurrent values, the owner's row is the one in force.
 - May-serve of a file's bytes now asks the kernel's `copy::route` for the bytes (`Want::Bytes`), and the blob gates are presented the takedown notices in force against each file row: bytes under a standing takedown notice are not offered or served.
