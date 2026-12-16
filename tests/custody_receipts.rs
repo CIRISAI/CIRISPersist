@@ -964,6 +964,16 @@ async fn run_parties(dsn: &str, dsn_n: &str, base: u64) {
     )
     .await;
     let _ = e.put_edition2_statement(&ws, None).await;
+    // Why nothing is withdrawn: the statement's voice is `KidNotOfIss`, so it
+    // is no proven voice and the row never loads as a withdrawal of the file;
+    // rule 2 is never asked about it.
+    assert!(
+        ciris_persist::ask::withdrawals::withdrawals_naming(dir, &named2_row)
+            .await
+            .unwrap()
+            .is_empty(),
+        "panicked-detail a KidNotOfIss withdrawal is a withdrawal of nothing"
+    );
     assert!(
         !dir.edition2_voices(&named2_row).await.unwrap().is_empty(),
         "panicked-detail a key signing as an iss it does not speak for withdraws nothing"
