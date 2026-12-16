@@ -2710,7 +2710,7 @@ where
     } else {
         vec![None; voices.len()]
     };
-    Ok(match PRow::from_voices(&voices, &first_held) {
+    Ok(match PRow::from_voices_as_stored(&voices, &first_held) {
         Ok(p) => Loaded::Row(Box::new(p)),
         Err(error) => {
             let mut names = BTreeSet::new();

@@ -1133,7 +1133,8 @@ fn is_founding(r: &PRow) -> bool {
 }
 
 /// A founding row whose id recomputes from the row's own members, time and
-/// nonce. Who signed it is decided by [`founding_signed_by_a_listed_person`].
+/// nonce. Who signed it is decided where it is presented
+/// ([`crate::present::PRow::from_voices`]).
 fn is_candidate(r: &PRow) -> bool {
     r.payload.as_ref().is_some_and(|p| {
         crate::federation::edition2::group_id::check_group_roster_founding(p).is_ok()
@@ -1142,21 +1143,11 @@ fn is_candidate(r: &PRow) -> bool {
 
 /// The one test of a founding row for the room under `gid`: a founding row
 /// whose id recomputes from its own members, time and nonce, and that is
-/// held under `gid` or declares it, and that a person it lists signed: a
-/// verified voice of its own key or of a listed person's device (its proven
-/// `iss`). A copy of a founding record signed by anyone else is no candidate.
+/// held under `gid` or declares it. A presented founding row has a listed
+/// member's voice ([`crate::present::PRow::from_voices`]); a copy signed by
+/// anyone else is not presented, so it is no candidate.
 fn founding_candidate(r: &PRow, gid: &Id) -> bool {
-    let listed = r
-        .payload
-        .as_ref()
-        .map(crate::present::seat::roster_keys)
-        .unwrap_or_default();
-    is_founding(r)
-        && is_candidate(r)
-        && (r.id == *gid || r.seat.group_id.as_ref() == Some(gid))
-        && r.voices
-            .iter()
-            .any(|v| listed.contains(&v.key) || listed.contains(&v.iss))
+    is_founding(r) && is_candidate(r) && (r.id == *gid || r.seat.group_id.as_ref() == Some(gid))
 }
 
 /// Whether a held row that cannot be presented is the first founding row of
@@ -1224,7 +1215,7 @@ where
                 && (*id == *gid || declared.as_ref() == Some(gid))
                 && crate::federation::edition2::group_id::check_group_roster_founding(&v.payload)
                     .is_ok()
-                && (listed.contains(&v.iss) || listed.contains(&identity_ref(&v.kid)))
+                && crate::present::row::is_members_voice(&v, &listed)
                 && matches!(
                     crate::ask::admit::voice_reading(dir, &bytes).await?,
                     crate::ask::admit::VoiceReading::Waiting(_)
@@ -2595,8 +2586,12 @@ where
     cands.insert(RowId(*gid));
     let set = RowSet::gather(dir, &cands.into_iter().collect::<Vec<_>>()).await?;
     // Only a founding row of the asked group can wait the read; a roster row
-    // of another group that cannot be presented is skipped.
-    for (id, _) in &set.not_presentable {
+    // of another group that cannot be presented is skipped, and so is a
+    // founding record no listed member has voiced: it founds no room yet.
+    for (id, error) in &set.not_presentable {
+        if *error == PresentError::NoAuthorStatement {
+            continue;
+        }
         if unpresentable_founding_of(dir, id, &RowId(*gid)).await? {
             return Err(AskError::Waiting {
                 lacks: Vec::new(),
@@ -4660,10 +4655,10 @@ mod error_row_tests {
 
 #[cfg(test)]
 mod founding_tests {
-    use super::fixtures::{key, map, row, text, v, V};
+    use super::fixtures::{admitted, key, map, text, v, V};
     use super::*;
 
-    fn founding(listed: &[u8], voices: &[V]) -> PRow {
+    fn presented(listed: &[u8], voices: &[V]) -> Result<PRow, PresentError> {
         let keys: Vec<String> = listed.iter().map(|n| key(*n)).collect();
         let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
         let nonce = [7u8; 32];
@@ -4681,9 +4676,14 @@ mod founding_tests {
             ("group", text(&group)),
             ("nonce", Value::Bytes(nonce.to_vec())),
         ]);
-        let mut r = row(1, "group:roster", listed[0], None, payload, voices);
+        let vs = admitted(1, "group:roster", listed[0], None, payload, voices);
+        let mut r = PRow::from_voices(&vs, &vec![None; vs.len()])?;
         crate::present::seat::derive(&mut r, &SeatCtx::default()).expect("derive");
-        r
+        Ok(r)
+    }
+
+    fn founding(listed: &[u8], voices: &[V]) -> PRow {
+        presented(listed, voices).expect("a presentable founding record")
     }
 
     fn gid(r: &PRow) -> Id {
@@ -4703,9 +4703,22 @@ mod founding_tests {
     }
 
     #[test]
-    fn a_copy_of_a_founding_record_signed_by_anyone_else_is_no_candidate() {
-        let r = founding(&[1, 2], &[v(1, 8, 8)]);
-        assert!(!founding_candidate(&r, &gid(&r)));
+    fn a_copy_of_a_founding_record_signed_by_anyone_else_is_not_presented() {
+        assert_eq!(
+            presented(&[1, 2], &[v(1, 8, 8)]).unwrap_err(),
+            PresentError::NoAuthorStatement
+        );
+    }
+
+    #[test]
+    fn the_voices_of_a_founding_record_are_its_listed_members() {
+        // Key 8 is not listed and has the least statement id; key 9 signs
+        // for the listed key 2.
+        let r = founding(&[1, 2], &[v(1, 8, 8), v(2, 9, 2), v(3, 1, 1)]);
+        let voices: Vec<Key> = r.voices.iter().map(|x| x.key.clone()).collect();
+        assert_eq!(voices, [key(9), key(1)]);
+        assert_eq!(r.signer, key(9));
+        assert_eq!(r.seat.cosigners, [key(1)]);
     }
 
     #[test]
