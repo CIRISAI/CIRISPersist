@@ -143,6 +143,8 @@ mod fixtures;
 // Connected to the readings with `standing` (see `decide`).
 #[allow(dead_code)]
 mod items;
+#[cfg(all(test, feature = "sqlite"))]
+mod payload_only_tests;
 mod stalled_rows;
 mod trusted_names;
 // Connected to the readings with the table (see `standing`).
