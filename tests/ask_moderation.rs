@@ -212,7 +212,7 @@ async fn ladder_body(dsn: &str) {
     // The withholder's release lifts the withhold.
     let r = sign(
         a,
-        &quarantine_release(&a.pen, &act(&group, &head, 2400), &b.pen.iss, &w_id.0).unwrap(),
+        &quarantine_release(&a.pen, &act(&group, &head, 2400), &b.pen.iss, &w).unwrap(),
     )
     .await;
     put(e, &r).await;

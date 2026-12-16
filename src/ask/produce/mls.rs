@@ -533,45 +533,42 @@ pub fn leaf_vouch(pen: &Pen, f: &LeafVouchFacts<'_>) -> Result<BlindDraft, Error
 }
 
 /// **A WITHDRAWAL OF A LEAF VOUCH, placed at a room's scope** (CC pre17, CC
-/// 2.4.1.1): a `withdraws` of the vouch `vouch` (its row id), authored by the
+/// 2.4.1.1): a `withdraws` of the vouch `vouch` (its statement), authored by the
 /// vouch's member, whose placement (`cohort_scope` and the room member) names
 /// `room`. A vouch for several rooms is placed at `self`; a withdrawal ends it
 /// only for the room whose scope it is placed at, which a reader reads from
 /// this row alone.
 ///
-/// This form takes the vouch's ROW ID and checks no author: the Kernel's
+/// This form checks the target's family and no author: the Kernel's
 /// `withdraws::admits` decides whether it ends the vouch (a withdrawal by any
-/// other signer ends nothing). A host holding the vouch's statement uses
-/// [`leaf_vouch_withdrawal`], which refuses a non-author before signing.
+/// other signer ends nothing). [`leaf_vouch_withdrawal`] refuses a non-author
+/// before signing.
 ///
 /// # Errors
+/// `InvalidArgument` for a `vouch` that is no `mls:leaf_vouch` row statement;
 /// `edition2_payload_invalid` where persist's own payload check refuses it.
 pub fn leaf_vouch_withdraw(
     pen: &Pen,
-    vouch: &Digest32,
+    vouch: &[u8],
     room: MlsRoom<'_>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
+    let family = family(DIM_LEAF_VOUCH)?;
+    let target = super::TargetRow::read_of(vouch, &family)?;
     let mut m = vec![
         (t("author"), t(&pen.iss)),
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
         (
             t("refs"),
             Refs {
-                target: Some(vouch),
+                target: Some(&target.id),
                 ..Refs::default()
             }
             .value(),
         ),
     ];
     m.extend(room_placement(room.kind, room.group));
-    finish(
-        pen,
-        &pen.iss,
-        attestation_type::WITHDRAWS,
-        &family(DIM_LEAF_VOUCH)?,
-        m,
-    )
+    finish(pen, &pen.iss, attestation_type::WITHDRAWS, &family, m)
 }
 
 /// **A DEVICE'S WITHDRAWAL OF ITS LEAF VOUCH** (CC 5.1): a `withdraws` of an

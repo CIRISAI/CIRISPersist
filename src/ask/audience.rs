@@ -855,17 +855,28 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut keys: BTreeSet<Key> = BTreeSet::from([peer.clone()]);
+    // The room keys that own the node in-room: each room's bindings are read
+    // once, by the one reading `in_room_bindings` makes, so a binding that
+    // has ended names no one.
+    let mut rooms: BTreeSet<String> = BTreeSet::new();
     for id in &rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), peer).await? {
         if let Loaded::Row(r) = rows::load_row(dir, id).await? {
-            let in_room = r.payload.as_ref().is_some_and(|p| {
-                p.get_text("community_id").is_some() || p.get_text("family_id").is_some()
-            });
-            let concl = in_room && crate::ask::seats::row_concluded(dir, id).await?;
-            eprintln!("DIAG standing peer {peer:?} row {id:?} in_room {in_room} concluded {concl} author {:?} signer {:?}", r.author, r.signer); // DIAG
-            if concl {
-                keys.insert(r.author.clone().unwrap_or_else(|| r.signer.clone()));
+            if let Some(p) = r.payload.as_ref() {
+                for m in ["community_id", "family_id"] {
+                    if let Some(g) = p.get_text(m).and_then(|v| v.as_text()) {
+                        rooms.insert(g.to_owned());
+                    }
+                }
             }
         }
+    }
+    for g in &rooms {
+        keys.extend(
+            in_room_bindings(dir, peer, g)
+                .await?
+                .into_iter()
+                .map(|(author, _)| author),
+        );
     }
     let Some(owner) = live_owner_of(dir, peer).await? else {
         return Ok(PeerStanding {
@@ -969,13 +980,8 @@ where
             }
         }
     }
-    eprintln!(
-        "DIAG in_room_bindings node {node:?} all {} ids {}",
-        all.len(),
-        ids.len()
-    ); // DIAG
-       // Only a binding by a key or voice of the room's wrap set is the room's
-       // own: a binding by a key outside it is no part of the reading.
+    // Only a binding by a key or voice of the room's wrap set is the room's
+    // own: a binding by a key outside it is no part of the reading.
     if !ids.is_empty() {
         let Some(gid) = crate::ask::seats::group_id32(group) else {
             return Ok(Vec::new());
@@ -996,7 +1002,6 @@ where
                 }
             }
         }
-        eprintln!("DIAG kept {} members {members:?}", kept.len()); // DIAG
         ids = kept;
     }
     // The seat lane reads this room's bindings on their own: the node's
@@ -1011,7 +1016,6 @@ where
             Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
         };
-    eprintln!("DIAG owner {:?} live {}", reading.owner, reading.live.len()); // DIAG
     if reading.owner.is_none() {
         return Ok(Vec::new());
     }

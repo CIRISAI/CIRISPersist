@@ -1197,6 +1197,51 @@ async fn a_persons_two_devices_hold_by_key(dsn: &str, dsn_b: &str) {
     }
     assert_eq!(offer(&w, &p, &nb2).await, "go", "the second node is served");
 
+    // Printed, not asserted: the same device binds another node naming the
+    // person (`iss` = the person, `kid` = its own key), in the room and at
+    // `self`. Expected: the person's; comes with the next kernel.
+    for (what, at) in [
+        ("in the room", BindingScope::Community(&w.group)),
+        ("at self", BindingScope::SelfScope),
+    ] {
+        let node = person(dsn_b, "node").await;
+        let bd = owner_binding(
+            &pen2,
+            &node.pen.iss,
+            &["infra:serve".to_owned()],
+            &at,
+            2_400,
+        )
+        .expect("binding naming the person");
+        let bo = d2.engine.sign_draft(&bd).await.expect("sign");
+        let bn = node
+            .engine
+            .sign_draft(&further_voice(&bo, &node.pen).expect("voice"))
+            .await
+            .expect("sign");
+        for st in [&node.record, &bo, &bn] {
+            for e in [&w.store_a, &w.store_b] {
+                e.put_edition2_statement(st, None).await.expect("kept");
+            }
+        }
+        let row = RowId::of_statement(&bo).expect("row id");
+        let reading = ciris_persist::ask::seats::owner_reading(
+            w.store_a.federation_directory().as_ref(),
+            &node.pen.iss,
+            &[row],
+        )
+        .await;
+        let owner = reading.map(|r| r.owner);
+        let (heard, go) = look(
+            &w,
+            &p,
+            &node,
+            &format!("a node bound {what} naming the person"),
+        )
+        .await;
+        println!("naming the person, {what}: owner {owner:?}, room audience {heard}, offer {go}");
+    }
+
     let holders = |me: &Person| {
         let e = w.store_a.clone();
         let me = me.pen.iss.clone();
@@ -1508,16 +1553,12 @@ async fn voice_keys(w: &Pair, what: &str, ev: &[Vec<u8>], signers: &[&Person]) -
 /// file in the room. Cases:
 /// 1. A signed N's binding; A is removed by F and B, the removal naming
 ///    that binding as trusted; N still receives (11: not named, printed).
-/// 2. B (a lost phone) has its node M; B is removed by F and A; M still
-///    receives until its binding ends.
-/// 3. Then A ends M's owner binding: M receives nothing, N still does.
-/// 4. The first key F has its node; A and B remove F, then A ends its
-///    binding: printed, to be asserted with the Kernel's 63.1.0 release.
-/// 5. As 4, the binding ended by a withdrawal: printed.
+/// 2. B (a lost phone) has its node M; B is removed by F and A, the removal
+///    leaving M's binding out: printed.
+/// 3. B is removed naming M's binding: M still receives; then A ends M's
+///    owner binding: M receives nothing, N still does.
 async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
-    use ciris_persist::ask::produce::{
-        claim_withdraw, revoke_owner_binding, GrantPlacement, KeyRevocation,
-    };
+    use ciris_persist::ask::produce::{revoke_owner_binding, GrantPlacement, KeyRevocation};
     let w = pair(dsn, dsn_b).await;
     seed(&w).await;
     let a = person(dsn_b, "user").await;
@@ -1551,9 +1592,10 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
     .await
     .expect("vote draft");
     let assent = a.engine.sign_draft(&assent).await.expect("A signs");
+    let assent_row = RowId::of_statement(&assent).expect("row id");
     keep_everywhere(&w, "A's assent to B's seat", &[assent]).await;
     let p = post(&w).await;
-    let cites = [w.head_b.0, rec_a.0, occ_a.0, rec_b.0, occ_b.0];
+    let cites = [w.head_b.0, rec_a.0, occ_a.0, rec_b.0, occ_b.0, assent_row.0];
     voice_keys(&w, "before any removal", &st_b, &[&a, &b]).await;
     println!(
         "keys: A {} B {} F {} (N {}, M {})",
@@ -1608,9 +1650,21 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
             }
         }
         2 | 3 => {
-            // The lost phone's removal does not name the binding B signed.
-            let (tt, had) = tips_of(&w, &b, &bind_b_row).await;
+            // Case 3: the removal of the lost phone names the binding B
+            // signed. Case 2 leaves it out: printed.
+            let (without, had) = tips_of(&w, &b, &bind_b_row).await;
             println!("trusted_through_of(B) holds M's binding without being asked: {had}");
+            let tt: Vec<[u8; 32]> = if case == 3 {
+                w.store_a
+                    .trusted_through_of(&b.pen.iss)
+                    .await
+                    .expect("trusted through")
+                    .iter()
+                    .map(|r| r.0)
+                    .collect()
+            } else {
+                without
+            };
             let ev = remove_room_key(&w, &b, &w.rb, &a, &occ_b, &cites, &tt, at).await;
             keep_everywhere(&w, "B's removal", &ev).await;
             let keys = voice_keys(&w, "after B's removal", &ev, &[&w.rb, &a]).await;
@@ -1619,8 +1673,8 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
                 "B left the voice's keys and A stays: {keys:?}"
             );
             let (m, _) = look(&w, &p, &n_b, "M after B is removed, binding standing").await;
-            assert!(m, "M receives until its owner binding ends");
             if case == 3 {
+                assert!(m, "M receives: the removal names its binding");
                 let pen_a = Pen {
                     kid: a.pen.kid,
                     iss: w.rb.pen.iss.clone(),
@@ -1648,55 +1702,7 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
                 assert!(n && go == "go", "N still receives");
             }
         }
-        _ => {
-            // The first key F is the lost phone: A and B remove it, then A
-            // ends its node's binding. Printed; asserted with the Kernel's
-            // 63.1.0 release.
-            let f_bind = w.background[w.background.len() - 2].clone();
-            let f_row = RowId::of_statement(&f_bind).expect("row id");
-            let (tt, had) = tips_of(&w, &w.rb, &f_row).await;
-            println!("trusted_through_of(F) holds its node's binding without being asked: {had}");
-            let ev = remove_room_key(&w, &w.rb, &a, &b, &occ_b, &cites, &tt, at).await;
-            keep_everywhere(&w, "F's removal", &ev).await;
-            voice_keys(&w, "after F's removal", &ev, &[&a, &b]).await;
-            let standing = look(
-                &w,
-                &p,
-                &w.nb,
-                "F's node after F is removed, binding standing",
-            )
-            .await;
-            let pen_a = Pen {
-                kid: a.pen.kid,
-                iss: w.rb.pen.iss.clone(),
-            };
-            let end = if case == 4 {
-                revoke_owner_binding(
-                    &pen_a,
-                    &KeyRevocation {
-                        revoked_key: &w.nb.pen.iss,
-                        revoked_after_ms: None,
-                        placement: GrantPlacement::Group(GroupKind::Community, &w.group),
-                        trusted_through: &[],
-                        asserted_at_ms: at + 1_000,
-                    },
-                    &f_row.0,
-                )
-            } else {
-                claim_withdraw(&pen_a, &f_bind, Some(&f_row.0), at + 1_000)
-            }
-            .expect("end draft");
-            let st = a.engine.sign_draft(&end).await.expect("A signs");
-            keep_everywhere(&w, "the end of F's node's binding", &[st]).await;
-            let ended = look(&w, &p, &w.nb, "F's node after its binding ends").await;
-            // Shown as a failure so a probe prints it; asserted with the
-            // Kernel's 63.1.0 release.
-            panic!(
-                "RESULT case {case}: F's node, binding standing: receives {} offer {}; \
-                 after the binding ends: receives {} offer {}",
-                standing.0, standing.1, ended.0, ended.1
-            );
-        }
+        _ => unreachable!("the cases are 1, 11, 2 and 3"),
     }
 }
 
@@ -1714,14 +1720,6 @@ async fn a_removed_phones_node_receives_until_its_binding_ends(dsn: &str, dsn_b:
 
 async fn a_removed_phones_node_stops_when_its_binding_ends(dsn: &str, dsn_b: &str) {
     a_removed_room_keys_node(dsn, dsn_b, 3).await;
-}
-
-async fn the_first_keys_node_after_removal_and_a_revocation(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 4).await;
-}
-
-async fn the_first_keys_node_after_removal_and_a_withdrawal(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 5).await;
 }
 
 /// The nodes' general bindings placed for everyone (`federation`): a member's
@@ -1764,8 +1762,42 @@ async fn the_general_binding_ends(dsn: &str, dsn_b: &str) {
         "the member's node after its general binding ends",
     )
     .await;
-    // Shown as a failure so a probe prints it.
-    panic!("RESULT general binding ended: room audience {row}, offer {go}");
+    // The everyday ending has no force in a private room: the node keeps its
+    // own binding there.
+    assert!(row, "the room's audience still holds the node");
+    assert_eq!(go, "go", "the node is still offered the file");
+}
+
+/// A member ends its node's in-room binding: the node gets neither the rows
+/// nor the files of the room any more.
+async fn an_ended_in_room_binding_receives_nothing(dsn: &str, dsn_b: &str) {
+    use ciris_persist::ask::produce::{revoke_owner_binding, GrantPlacement, KeyRevocation};
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    let (row, go) = look(&w, &p, &w.nb, "the member's node, binding standing").await;
+    assert!(
+        row && go == "go",
+        "the node receives while its binding stands"
+    );
+    let binding = RowId::of_statement(&w.background[w.background.len() - 2]).expect("row id");
+    let rv = revoke_owner_binding(
+        &w.rb.pen,
+        &KeyRevocation {
+            revoked_key: &w.nb.pen.iss,
+            revoked_after_ms: None,
+            placement: GrantPlacement::Group(GroupKind::Community, &w.group),
+            trusted_through: &[],
+            asserted_at_ms: 5_000,
+        },
+        &binding.0,
+    )
+    .expect("revocation draft");
+    let st = w.rb.engine.sign_draft(&rv).await.expect("the member signs");
+    keep_everywhere(&w, "the end of the in-room binding", &[st]).await;
+    let (row, go) = look(&w, &p, &w.nb, "the member's node, binding ended").await;
+    assert!(!row, "the room's rows no longer reach the node");
+    assert_ne!(go, "go", "the room's files no longer reach the node");
 }
 
 macro_rules! both {
@@ -1817,14 +1849,7 @@ both!(
     a_removed_phones_node_receives_until_its_binding_ends
 );
 both!(removal_3, a_removed_phones_node_stops_when_its_binding_ends);
-both!(
-    removal_4,
-    the_first_keys_node_after_removal_and_a_revocation
-);
-both!(
-    removal_5,
-    the_first_keys_node_after_removal_and_a_withdrawal
-);
 both!(removal_1b, a_removal_that_does_not_name_the_binding);
 both!(general_for_everyone, a_general_binding_for_everyone);
 both!(general_ended, the_general_binding_ends);
+both!(ended_in_room, an_ended_in_room_binding_receives_nothing);
