@@ -1878,7 +1878,7 @@ where
     let own_held = rows.iter().find(|r| {
         r.family == fam_window
             && dimension_leaf(r, 1).as_deref() == Some("held")
-            && r.signer == pen.iss
+            && r.signer == ciris_verify_core::edition2::identity_ref(&pen.kid)
             && r.seat.of_row == Some(*proposal)
     });
     let ms = |n: i64| {
