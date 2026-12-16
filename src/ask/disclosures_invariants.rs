@@ -58,6 +58,10 @@ async fn person(seed: u8) -> Person {
     let engine = Engine::with_signer_pre_genesis(signer.clone(), "sqlite::memory:")
         .await
         .expect("engine");
+    engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     let (kid, iss) = signer_identity(&signer).await.expect("identity");
     let key = composite_public_key(&signer).await.expect("key");
     let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
@@ -386,6 +390,9 @@ async fn i2610_postgres_a_blind_note_is_held_fetched_by_audience_and_erased() {
     let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     run(&node, &a, &b, &x, true).await;
     let Some(dsn) = crate::test_pg::isolated_dsn() else {
         return;
@@ -394,6 +401,9 @@ async fn i2610_postgres_a_blind_note_is_held_fetched_by_audience_and_erased() {
     let node = Engine::with_signer_pre_genesis(b.signer.clone(), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     run(&node, &a, &b, &x, false).await;
 }
 
@@ -816,6 +826,9 @@ async fn i2610_postgres_a_chat_messages_words_are_minted_blind_and_travel_to_mem
     let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     chat_body(&node, &a, &b, &x).await;
 }
 
@@ -1016,9 +1029,12 @@ where
     d.put_edition2_statement(&crate::ask::rows::decode_statement(&ws).unwrap())
         .await
         .unwrap();
-    let cut = cut_if_withdrawn(d, &row, "node", chrono::Utc::now())
-        .await
-        .unwrap();
+    let cut = crate::ask::own_copy::with_device_keys(
+        Some(Default::default()),
+        cut_if_withdrawn(d, &row, "node", chrono::Utc::now()),
+    )
+    .await
+    .unwrap();
     assert!(
         matches!(cut, Cut::Tombstoned { deleted: 1, ref digests, .. } if digests == &vec![digest]),
         "{cut:?}"
@@ -1056,7 +1072,112 @@ async fn i2610_postgres_a_self_rows_disclosure_is_sealed_at_rest() {
     let node = Engine::with_signer_pre_genesis(signer_of(0x95), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     sealed_body(node.postgres_backend().expect("postgres").as_ref()).await;
+}
+
+/// A withdrawal held at the store, with no cut run at its admission, is cut
+/// by the withdrawal sweep: the row's disclosures are held before it and gone
+/// after it.
+async fn withdrawal_sweep_body<D>(d: &D, e: &Engine)
+where
+    D: crate::federation::blob_admit::BlobWriteStore,
+{
+    // The rows are written at the store, below the door, under a key the
+    // fixture holds the record of: they are read as stored.
+    crate::ask::voice_gate::fixture_voices_as_stored(withdrawal_sweep_inner(d, e)).await;
+}
+
+async fn withdrawal_sweep_inner<D>(d: &D, e: &Engine)
+where
+    D: crate::federation::blob_admit::BlobWriteStore,
+{
+    use crate::ask::disclosures::{held_disclosures, keep_set, Presenter};
+    use ciris_verify_core::edition2::{identity_ref, row_ref, sign_row_statement};
+    let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(&[0x46; 32], &[0x13; 32]);
+    let probe = sign_row_statement(
+        &key,
+        "urn:ietf:params:oauth:ckt:sha-256:x",
+        "urn:ietf:params:oauth:ckt:sha-256:x",
+        "scores",
+        "device:label",
+        &Value::Map(vec![(t("asserted_at"), Value::Uint(1))]),
+        vec![],
+    )
+    .unwrap();
+    let me = identity_ref(&crate::ask::rows::decode_statement(&probe).unwrap().kid);
+    hold_record_of(d, &key, &me).await;
+    let chat = ciris_verify_core::namespace_match::family_id("chat:*");
+    let payload = Value::Map(vec![
+        (t("asserted_at"), Value::Uint(5_000)),
+        (t("author"), t(&me)),
+        (t("cohort_scope"), t("self")),
+        (
+            t("body"),
+            Value::Map(vec![(t("note"), t("a note to sweep"))]),
+        ),
+    ]);
+    let (sealed, set) = erasable::seal(&payload, &["body.note"]).unwrap();
+    let st = sign_row_statement(&key, &me, &me, "scores", &chat, &sealed, vec![]).unwrap();
+    let a = crate::ask::rows::decode_statement(&st).unwrap();
+    let row = a.row_id;
+    d.put_edition2_statement(&a).await.unwrap();
+    assert!(
+        matches!(
+            keep_set(d, &row, &set, Presenter::Local).await.unwrap(),
+            KeepOutcome::Kept { .. }
+        ),
+        "withdrawal sweep: the disclosures are kept"
+    );
+    let w = Value::Map(vec![
+        (t("asserted_at"), Value::Uint(6_000)),
+        (t("author"), t(&me)),
+        (t("refs"), Value::Map(vec![(t("target"), row_ref(&row.0))])),
+    ]);
+    let ws = sign_row_statement(&key, &me, &me, "withdraws", &chat, &w, vec![]).unwrap();
+    d.put_edition2_statement(&crate::ask::rows::decode_statement(&ws).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        held_disclosures(d, &sealed).await.unwrap(),
+        set,
+        "withdrawal sweep: nothing is cut before the sweep runs"
+    );
+    let swept = e.withdrawal_sweep().await.expect("sweep");
+    let read = swept.read;
+    assert!(read >= 1, "withdrawal sweep: the withdrawal is read");
+    assert!(
+        held_disclosures(d, &sealed).await.unwrap().is_empty(),
+        "withdrawal sweep: the sweep cuts what the withdrawal takes"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_withdrawal_sweep_cuts_a_held_withdrawal() {
+    let p = person(0x96).await;
+    withdrawal_sweep_body(
+        p.engine.sqlite_backend().expect("sqlite").as_ref(),
+        &p.engine,
+    )
+    .await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_withdrawal_sweep_cuts_a_held_withdrawal() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let node = Engine::with_signer_pre_genesis(signer_of(0x97), &dsn)
+        .await
+        .expect("pg engine");
+    node.set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
+    withdrawal_sweep_body(node.postgres_backend().expect("postgres").as_ref(), &node).await;
 }
 
 /// CC 6.1.5: what an admitted withdrawal drops here is the target family's
@@ -1145,9 +1266,12 @@ where
                 .is_some(),
             "{dimension}: the withdrawal is admitted"
         );
-        let cut = cut_if_withdrawn(d, &row, "node", chrono::Utc::now())
-            .await
-            .unwrap();
+        let cut = crate::ask::own_copy::with_device_keys(
+            Some(Default::default()),
+            cut_if_withdrawn(d, &row, "node", chrono::Utc::now()),
+        )
+        .await
+        .unwrap();
         if want == WithdrawalDescent::Nothing {
             assert_eq!(cut, Cut::Stands, "{dimension}");
             assert_eq!(
@@ -1270,6 +1394,9 @@ async fn i2610_postgres_a_withdrawal_drops_what_its_familys_descent_names() {
     let node = Engine::with_signer_pre_genesis(signer_of(0x97), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     Box::pin(descent_body(
         node.postgres_backend().expect("postgres").as_ref(),
     ))
@@ -1494,6 +1621,9 @@ async fn i2610_postgres_edge_asks_statements_by_id_and_a_large_set() {
     let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     edge_asks_body(&node, &a.pen.iss, &a, &b, &x).await;
 }
 
@@ -1567,5 +1697,8 @@ async fn i2610_postgres_edge_asks_a_key_record_by_statement_id() {
     let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
         .await
         .expect("pg engine");
+    node.set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     key_record_by_id_body(&node, &a, &x).await;
 }

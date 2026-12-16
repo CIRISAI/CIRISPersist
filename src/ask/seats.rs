@@ -4785,6 +4785,60 @@ where
     })
 }
 
+/// The held `membership:{stage}` rows about the signer of takedown notice
+/// `notice` that the room read leaves out because their past is not all held
+/// (a removal not yet presentable). While there is one, the notice's standing
+/// is not settled and a delete waits. Read only.
+///
+/// # Errors
+/// As [`takedown_reading`].
+pub(crate) async fn stalled_membership_about_signer<D>(
+    dir: &D,
+    notice: &RowId,
+) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let rows::Loaded::Row(n) = rows::load_row(dir, notice).await? else {
+        return Err(AskError::Waiting {
+            lacks: vec![*notice],
+            not_presentable: Vec::new(),
+        });
+    };
+    let gid = text_member(&n, "community_id")
+        .or_else(|| text_member(&n, "family_id"))
+        .and_then(|g| group_id32(&g))
+        .ok_or(AskError::NoRoom)?;
+    let founding = find_room(dir, &gid).await?;
+    let seed = Seed {
+        founding: Some(founding),
+        rows: vec![*notice],
+        prune_stalled: true,
+        ..Seed::default()
+    };
+    let presented = present_for(dir, &seed).await?;
+    let membership = family_id(P_MEMBERSHIP);
+    // The row is about the signer's key or about the person the signer
+    // speaks for; where the person cannot be read the answer waits.
+    let mut speaks_for: BTreeSet<Key> = BTreeSet::new();
+    speaks_for.insert(n.signer.clone());
+    speaks_for.extend(person_of_key(dir, &n.signer).await?);
+    // A room key speaks for the member whose voice it is: the seated key
+    // whose keys hold it. A room that cannot be read waits.
+    let room = concluded_room(dir, &gid).await?;
+    for (seated, keys) in room.keys_of() {
+        if keys.contains(&n.signer) {
+            speaks_for.insert(seated.clone());
+        }
+    }
+    Ok(presented
+        .stalled
+        .iter()
+        .filter(|s| s.row.family == membership && speaks_for.contains(&s.row.sub))
+        .map(|s| s.row.id)
+        .collect())
+}
+
 /// v62.0.5 (CC ruling T1; CC 3.1.8.1) -- the owner-binding rows a row of the
 /// agent names: its `refs.head` (the newest live binding) and its
 /// `refs.further_heads` (the other live bindings of the same owner).

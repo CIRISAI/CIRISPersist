@@ -1208,10 +1208,7 @@ where
             what: "the row asked about is not a content_class proposal raised in this room",
         });
     }
-    let opened = match rows::load_row(dir, proposal).await? {
-        rows::Loaded::Row(p) => first_held_ms_of(&p),
-        _ => None,
-    };
+    let opened = first_held_ms(dir, proposal).await?;
     let spec = policy_window(FAMILY_ACTION)?;
     let tables = moderation_tables(&spec);
     // The Kernel's recount is over a landing's causal past plus what is
@@ -1332,6 +1329,32 @@ mod contested_tests {
     }
 }
 
+/// **The state a members' action is deleted on**: [`report_state`], and
+/// `Removed` only where no ballot is held without a concluded
+/// `window:refused` landing: "no vote carried" is not known until a member's
+/// landing states it (the Kernel's window reading, `window::outcome`). Where
+/// ballots are held and none concludes, the answer is `Open`. The tombstone
+/// ([`members_action_tombstone`]) and the delete both ask this one reading.
+///
+/// # Errors
+/// As [`report_state`].
+pub async fn members_report_removed<D>(
+    dir: &D,
+    room: &GroupId32,
+    proposal: &RowId,
+    now_ms: i64,
+) -> Result<ReportState, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let reading = vote_of(dir, room, proposal).await?;
+    let state = report_state(dir, room, proposal, None, now_ms).await?;
+    if state == ReportState::Removed && reading.ballots > 0 && !reading.refused {
+        return Ok(ReportState::Open);
+    }
+    Ok(state)
+}
+
 /// What [`members_action_tombstone`] wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MembersTombstone {
@@ -1383,18 +1406,11 @@ where
         return Err(bad("members_action_tombstone: the digest is 64 lowercase hex").into());
     }
     let reading = vote_of(dir, room, proposal).await?;
-    let state = report_state(dir, room, proposal, None, now.timestamp_millis()).await?;
-    if state != ReportState::Removed {
+    if members_report_removed(dir, room, proposal, now.timestamp_millis()).await?
+        != ReportState::Removed
+    {
         return Err(AskError::Undecided {
-            what: "members' action: the report is not removed (a keep-decision or a vote carried, or its window is open)",
-        });
-    }
-    if reading.ballots > 0 && !reading.refused {
-        // Ballots are held and no `window:refused` landing concludes: "no vote
-        // carried" is not known until a member's landing states it (the
-        // Kernel's window reading, `window::outcome`), so no removal is written.
-        return Err(AskError::Undecided {
-            what: "members' action: ballots are held and no landing has concluded that the count carried nothing",
+            what: "members' action: the report is not removed (a keep-decision or a vote carried, its window is open, or ballots are held with no concluded landing)",
         });
     }
     let days = crate::federation::takedown_tombstone::COUNTER_NOTICE_BASES
@@ -1803,6 +1819,27 @@ pub struct ActStanding {
     pub members: BTreeSet<Key>,
 }
 
+/// The instant this node first held the row, ms: the earliest of its
+/// statements, whether it is held in one statement or several. (The door
+/// takes a second statement of a flag only from the author's own device, so
+/// the several-statements arm is the author's second device.)
+async fn first_held_ms<D>(dir: &D, id: &RowId) -> Result<Option<i64>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let rows::Loaded::Row(p) = rows::load_row(dir, id).await? else {
+        return Ok(None);
+    };
+    if let Some(ms) = first_held_ms_of(&p) {
+        return Ok(Some(ms));
+    }
+    Ok(dir
+        .edition2_first_held_us(id)
+        .await
+        .map_err(|e| AskError::Directory(Box::new(e)))?
+        .map(|us| us.div_euclid(1000)))
+}
+
 fn first_held_ms_of(r: &PRow) -> Option<i64> {
     r.voices
         .iter()
@@ -1940,11 +1977,7 @@ where
     });
 
     // The first-held instants: the store's, per statement.
-    let act_held_ms = match rows::load_row(dir, act).await? {
-        rows::Loaded::Row(p) => first_held_ms_of(&p),
-        _ => None,
-    }
-    .ok_or(AskError::Undecided {
+    let act_held_ms = first_held_ms(dir, act).await?.ok_or(AskError::Undecided {
         what: "the instant this node first held the act is not known",
     })?;
     let seat_of = |signer: &Key| -> Key {
@@ -1966,10 +1999,7 @@ where
         if !raised || !answers_act {
             continue;
         }
-        let held = match rows::load_row(dir, id).await? {
-            rows::Loaded::Row(p) => first_held_ms_of(&p),
-            _ => None,
-        };
+        let held = first_held_ms(dir, id).await?;
         readings.push(ObjectionReading {
             row: r.id,
             signer: r.signer.clone(),

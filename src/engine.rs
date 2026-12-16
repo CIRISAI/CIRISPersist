@@ -104,6 +104,14 @@ mod claim_doors;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod person_doors;
 
+// The author's own copy: the keys this device holds and what stays.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod own_copy_doors;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use own_copy_doors::{
+    GoneBecause, LocalDeviceKeys, OwnCopyAnswered, OwnCopyReading, OwnCopyWaiting,
+};
+
 // v62.0.3 — the MLS reads.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod mls_doors;
@@ -208,6 +216,10 @@ pub struct Engine {
     /// force-evict-proxy-first classification can consult the
     /// local/family predicate. Cheaply clonable into spawned tasks.
     disk_pressure_config: Option<Arc<crate::federation::DiskPressureConfig>>,
+    /// The keys this device holds, as the host reported them
+    /// ([`Self::set_local_device_keys`]); `None` until it does.
+    local_device_keys:
+        Arc<std::sync::RwLock<Option<std::collections::BTreeSet<crate::present::Key>>>>,
     /// v6.8.0 (CIRISPersist#149) — live disk-pressure snapshot receiver,
     /// fed by the background monitor loop on the `EngineCell` /
     /// sovereign owner. The proxy-accept (`put_blob_signing`) and
@@ -776,6 +788,7 @@ impl Engine {
             local_signer,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -845,6 +858,7 @@ impl Engine {
             local_signer,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -1132,6 +1146,7 @@ impl Engine {
             local_signer: None,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -1220,6 +1235,7 @@ impl Engine {
             local_signer: Some(local),
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -1318,6 +1334,7 @@ impl Engine {
             // second sweeper; the singleton owns the JoinHandle.
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -1364,6 +1381,7 @@ impl Engine {
             local_signer,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -1395,6 +1413,7 @@ impl Engine {
             local_signer,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -1442,6 +1461,7 @@ impl Engine {
             local_signer: Some(node),
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
@@ -5138,13 +5158,13 @@ impl Engine {
         at: Option<&crate::federation::edition2::names::RowId>,
         now_ms: Option<i64>,
     ) -> Result<crate::ask::consent::CapacityConsent, crate::ask::seats::AskError> {
-        crate::ask::consent::capacity_consent(
+        Box::pin(crate::ask::consent::capacity_consent(
             self.federation_directory().as_ref(),
             scorer,
             subject,
             at,
             now_ms,
-        )
+        ))
         .await
     }
 
@@ -5301,11 +5321,11 @@ impl Engine {
         signer: &str,
         for_key: &str,
     ) -> Result<crate::ask::consent::ConsentRefs, crate::ask::seats::AskError> {
-        crate::ask::consent::consent_refs(
+        Box::pin(crate::ask::consent::consent_refs(
             self.federation_directory().as_ref(),
             &signer.to_owned(),
             &for_key.to_owned(),
-        )
+        ))
         .await
     }
 
@@ -5323,11 +5343,11 @@ impl Engine {
         signer: &str,
         node: &str,
     ) -> Result<crate::ask::consent::ConsentRefs, crate::ask::seats::AskError> {
-        crate::ask::consent::community_trust_refs(
+        Box::pin(crate::ask::consent::community_trust_refs(
             self.federation_directory().as_ref(),
             &signer.to_owned(),
             &node.to_owned(),
-        )
+        ))
         .await
     }
 
@@ -6535,9 +6555,35 @@ impl Engine {
                 }
             }
         }
-        // The rows a withdrawal now held may take: the statement's own row
-        // (its withdrawal may have arrived first), and, for a `withdraws`,
-        // each row it names as its target.
+        self.cut_disclosures_of_withdrawn(statement).await;
+    }
+
+    /// The cuts a withdrawal now held may make: the statement's own row (its
+    /// withdrawal may have arrived first), and, for a `withdraws`, each row
+    /// it names as its target ([`crate::ask::disclosures::cut_if_withdrawn`]).
+    /// A failure is logged; the next [`Self::withdrawal_sweep`] asks again.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn cut_disclosures_of_withdrawn(&self, statement: &[u8]) -> SweepTally {
+        let mut tally = SweepTally::default();
+        for attempt in 1..=CUT_ATTEMPTS {
+            tally = self
+                .with_own_copy_keys(self.cut_disclosures_of_withdrawn_inner(statement))
+                .await;
+            if tally.failed == 0 {
+                break;
+            }
+            tracing::warn!(
+                attempt,
+                of = CUT_ATTEMPTS,
+                "a withdrawn row's disclosures failed to cut"
+            );
+        }
+        tally
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn cut_disclosures_of_withdrawn_inner(&self, statement: &[u8]) -> SweepTally {
+        let mut tally = SweepTally::default();
         let mut rows: Vec<crate::federation::edition2::names::RowId> =
             crate::federation::edition2::names::RowId::of_statement(statement)
                 .into_iter()
@@ -6567,12 +6613,128 @@ impl Engine {
                 }
             };
             match cut {
+                // Whether a withdrawal counts cannot be told yet: a wait.
+                Ok(c @ crate::ask::disclosures::Cut::Waits(_)) => {
+                    tracing::warn!(cut = ?c, row = %hex::encode(row.0), "a withdrawn row's disclosures wait on rows not held yet");
+                    tally.waiting += 1;
+                }
                 Ok(c) => tracing::debug!(cut = ?c, "withdrawn row's disclosures"),
+                // A person whose record is not held yet is a wait: the next
+                // sweep asks again once it is.
+                Err(e @ crate::ask::disclosures::DisclosureError::Person(_)) => {
+                    tracing::warn!(error = %e, row = %hex::encode(row.0), "a withdrawn row's disclosures wait");
+                    tally.waiting += 1;
+                }
                 Err(e) => {
-                    tracing::warn!(error = %e, "cutting a withdrawn row's disclosures failed")
+                    tracing::warn!(error = %e, row = %hex::encode(row.0), "cutting a withdrawn row's disclosures failed");
+                    tally.failed += 1;
                 }
             }
         }
+        tally
+    }
+
+    /// **The withdrawal sweep**: every held `withdraws` row is read again and
+    /// the cuts it may make are asked again (disclosures, a file's bytes, a
+    /// chunked file), so a withdrawal that waited on a row that has since
+    /// arrived cuts now. Idempotent. The withdrawals are found by the rows
+    /// that name a target, so the read is one indexed query. One row that
+    /// cannot be read or cut is logged with its id and counted, and the sweep
+    /// goes on with the next. A host (CIRISServer) calls it at startup and
+    /// once a day: it reads every withdrawal held.
+    ///
+    /// # Errors
+    /// Directory errors listing the rows.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn withdrawal_sweep(&self) -> Result<WithdrawalSweep, crate::federation::Error> {
+        use crate::federation::edition2::index_reads::RowSelector;
+        let directory = self.federation_directory();
+        let ids = crate::ask::rows::select(directory.as_ref(), &RowSelector::Targeting)
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("withdrawal_sweep: {e}")))?;
+        let mut out = WithdrawalSweep::default();
+        for id in ids {
+            let loaded = match crate::ask::rows::load_row(directory.as_ref(), &id).await {
+                Ok(l) => l,
+                Err(e) => {
+                    tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a row could not be read");
+                    out.failed += 1;
+                    continue;
+                }
+            };
+            let r = match loaded {
+                crate::ask::rows::Loaded::Row(r) => r,
+                crate::ask::rows::Loaded::Absent => continue,
+                // A held row that cannot be presented is counted and logged:
+                // a withdrawal the sweep cannot read is one it cannot carry out.
+                other => {
+                    tracing::warn!(
+                        row = %hex::encode(id.0),
+                        reading = %match other {
+                            crate::ask::rows::Loaded::NotPresentable { .. } => "not presentable",
+                            crate::ask::rows::Loaded::Unproven { .. } => "unproven",
+                            _ => "not a row",
+                        },
+                        "withdrawal sweep: a row that names a target was skipped"
+                    );
+                    out.skipped += 1;
+                    continue;
+                }
+            };
+            if r.row_type != "withdraws" {
+                continue;
+            }
+            match directory.edition2_voices(&id).await {
+                Ok(v) => {
+                    if let Some(st) = v.first() {
+                        out.read += 1;
+                        let files = self.cut_retracted_file_bytes(st).await;
+                        let disclosures = self.cut_disclosures_of_withdrawn(st).await;
+                        let (waiting, failed) = (
+                            files.waiting + disclosures.waiting,
+                            files.failed + disclosures.failed,
+                        );
+                        if failed > 0 {
+                            out.failed += 1;
+                        } else if waiting > 0 {
+                            out.waiting += 1;
+                        } else {
+                            out.settled += 1;
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a withdrawal's statement could not be read");
+                    out.failed += 1;
+                }
+            }
+        }
+        match self.own_copy_scan().await {
+            Ok(v) => {
+                out.waiting_for_device_keys = v
+                    .iter()
+                    .filter(|(_, _, d, _)| {
+                        matches!(
+                            d,
+                            crate::ask::own_copy::Decision::Waits(
+                                crate::ask::own_copy::WaitsFor::DeviceKeys
+                            )
+                        )
+                    })
+                    .count() as u64;
+                if out.waiting_for_device_keys > 0 {
+                    tracing::warn!(
+                        rows = out.waiting_for_device_keys,
+                        "withdrawal sweep: rows their author withdrew are kept: this device's keys were never reported (set_local_device_keys)"
+                    );
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "withdrawal sweep: the own-copy reading failed");
+                out.failed += 1;
+            }
+        }
+        Ok(out)
     }
 
     /// v62.0.3 (CC 2.6.1.10) — row `row`'s disclosures for `peer` (a node
@@ -6726,20 +6888,40 @@ impl Engine {
     /// reads the copy as the signer's own). Best effort: a failure here leaves the bytes to the next
     /// read's check, which refuses to serve them.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn cut_retracted_file_bytes(&self, statement: &[u8]) {
+    async fn cut_retracted_file_bytes(&self, statement: &[u8]) -> SweepTally {
+        let mut tally = SweepTally::default();
+        for attempt in 1..=CUT_ATTEMPTS {
+            tally = self
+                .with_own_copy_keys(self.cut_retracted_file_bytes_inner(statement))
+                .await;
+            if tally.failed == 0 {
+                break;
+            }
+            tracing::warn!(
+                attempt,
+                of = CUT_ATTEMPTS,
+                "a withdrawn file's bytes failed to cut"
+            );
+        }
+        tally
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn cut_retracted_file_bytes_inner(&self, statement: &[u8]) -> SweepTally {
+        let mut tally = SweepTally::default();
         let Some((_, row_type)) = crate::federation::edition2::emit::family_of_statement(statement)
         else {
-            return;
+            return tally;
         };
         if !matches!(row_type.as_str(), "withdraws" | "recants") {
-            return;
+            return tally;
         }
         let Some((_, payload)) = crate::federation::edition2::liveness::statement_parts(statement)
         else {
-            return;
+            return tally;
         };
         let Ok(names) = crate::federation::edition2::names::names_of(&payload) else {
-            return;
+            return tally;
         };
         let node = self.local_derived_key_id().await.unwrap_or_default();
         for n in names.iter().filter(|n| n.role == "target") {
@@ -6753,15 +6935,27 @@ impl Engine {
                     crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row, &node).await
                 }
             };
-            if let Err(e) = cut {
-                tracing::warn!(error = %e, "cutting a retracted file's bytes failed; the read refuses them");
+            match cut {
+                Ok(_) => {}
+                // A row the reading lacks is a wait, not an error: asked again
+                // when it arrives.
+                Err(crate::ask::blobs::BlobPlaneError::Waiting { .. }) => {
+                    tracing::warn!(row = %hex::encode(n.row.0), "a retracted file's bytes wait on a row not held yet");
+                    tally.waiting += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, row = %hex::encode(n.row.0), "cutting a retracted file's bytes failed; the read refuses them");
+                    tally.failed += 1;
+                }
             }
             // v62.0.3 (CIRISPersist#1283) — a chunked file's manifest and
             // chunks, on the same answer.
             if let Err(e) = self.cut_withdrawn_file_chunks(&n.row).await {
-                tracing::warn!(error = %e, "cutting a retracted chunked file failed; its rows refuse it");
+                tracing::warn!(error = %e, row = %hex::encode(n.row.0), "cutting a retracted chunked file failed; its rows refuse it");
+                tally.failed += 1;
             }
         }
+        tally
     }
 
     /// v62.0.0 (wave G0; CC 2.7.3) — **why a held edition-2 row concludes
@@ -8156,6 +8350,42 @@ impl crate::federation::steward_purge::BytesEvictor for EngineBytesOwned {}
 #[async_trait::async_trait]
 impl crate::federation::steward_purge::BytesEvictor for EngineBytes<'_> {}
 
+/// What one [`Engine::withdrawal_sweep`] found: the withdrawals it read and,
+/// of those, how many it carried out, how many still wait on a row that is
+/// not held, and how many failed (each failure is logged with its row id).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WithdrawalSweep {
+    /// Withdrawals read.
+    pub read: u64,
+    /// Read, and every cut it may make went through.
+    pub settled: u64,
+    /// Read, and a cut waits on a person's record that is not held.
+    pub waiting: u64,
+    /// Rows that could not be read or cut because of an error.
+    pub failed: u64,
+    /// Rows that name a target and are held but not presentable or not
+    /// proven yet, so they were not read.
+    pub skipped: u64,
+    /// Withdrawn by their author and kept, because the host has not reported
+    /// the keys this device holds ([`Engine::set_local_device_keys`]).
+    pub waiting_for_device_keys: u64,
+}
+
+/// How many times a cut that failed is asked again at once (a `waiting` is
+/// not an error and is not repeated); after that it is counted and the
+/// next sweep asks.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+const CUT_ATTEMPTS: u32 = 3;
+
+/// The cuts one withdrawal's pass found waiting or failed.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[derive(Clone, Copy, Debug, Default)]
+struct SweepTally {
+    waiting: u64,
+    failed: u64,
+}
+
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
 mod shared_node_key_tests {
     //! v62.0.0 (LF-fix2, P4) — the node key a shared engine tells its
@@ -8309,6 +8539,7 @@ mod shared_node_key_tests {
             local_signer: Some(local.clone()),
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),

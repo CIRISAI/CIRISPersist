@@ -678,6 +678,225 @@ async fn tombstone_written_body(dsn: &str) {
         members_action_tombstone(dir.as_ref(), &gid, &kept, &sha, &a.pen.iss, later).await,
         Err(AskError::Undecided { .. })
     ));
+
+    // The bytes are deleted after the proposal's own state is read again.
+    let settled = later + chrono::Duration::days(31);
+    let record = |id: &RowId| {
+        use ciris_persist::federation::steward_purge::{
+            origin, selection_digest, PurgeExecution, PurgePlane, PurgeTombstone,
+        };
+        let notice_id = hex::encode(id.0);
+        let rec = format!("{}:{sha}", PurgePlane::Blob.as_str());
+        (
+            PurgeExecution {
+                notice_id: notice_id.clone(),
+                selection_digest: selection_digest(&[rec.as_str()]),
+                claimant_key_id: a.pen.iss.clone(),
+                legal_basis: MEMBERS_ACTION_BASIS.to_owned(),
+                record_count: 1,
+                notice_jcs: String::new(),
+                cosignatures_json: "[]".to_owned(),
+                executed_by: a.pen.iss.clone(),
+                origin: origin::LOCAL.to_owned(),
+                executed_at: later,
+                admitted_at: later,
+                finalized_at: None,
+            },
+            [PurgeTombstone {
+                notice_id,
+                ordinal: 0,
+                plane: PurgePlane::Blob,
+                record_ref: sha.clone(),
+                derived_from: None,
+            }],
+        )
+    };
+    // A proposal that is not held yet: the delete refuses, retryably, and
+    // the purge stays open.
+    let ghost = RowId(fresh());
+    let (exec, tombs) = record(&ghost);
+    dir.purge_put_execution(&exec, &tombs)
+        .await
+        .expect("recorded");
+    match members_finalize(&a.engine, &ghost, settled).await {
+        Err(ciris_persist::federation::Error::PurgeRefused { token, .. }) => {
+            assert_eq!(
+                token, "takedown_content_unbound",
+                "members' finalize: waiting"
+            );
+        }
+        other => panic!("members' finalize: a proposal not held refuses: {other:?}"),
+    }
+    assert!(
+        dir.purge_execution(&hex::encode(ghost.0))
+            .await
+            .expect("read")
+            .expect("held")
+            .finalized_at
+            .is_none(),
+        "members' finalize: a refused delete leaves the purge open"
+    );
+    // The removed proposal: the delete goes through and the purge closes.
+    let done = members_finalize(&a.engine, &proposal, settled)
+        .await
+        .expect("members' finalize: a removed report finalizes");
+    assert!(!done.voided, "members' finalize: removed is not voided");
+    assert!(
+        dir.purge_execution(&hex::encode(proposal.0))
+            .await
+            .expect("read")
+            .expect("held")
+            .finalized_at
+            .is_some(),
+        "members' finalize: the purge is closed once deleted"
+    );
+    // A report a keep-decision carried: nothing is deleted, the purge is void.
+    let (exec, tombs) = record(&kept);
+    dir.purge_put_execution(&exec, &tombs)
+        .await
+        .expect("recorded");
+    let done = members_finalize(&a.engine, &kept, settled)
+        .await
+        .expect("members' finalize: a kept report resolves");
+    assert!(
+        done.voided,
+        "members' finalize: a kept report deletes nothing"
+    );
+    assert!(
+        dir.purge_execution(&hex::encode(kept.0))
+            .await
+            .expect("read")
+            .expect("held")
+            .finalized_at
+            .is_none(),
+        "members' finalize: a kept report leaves the purge open"
+    );
+    let sha_bytes: [u8; 32] = hex::decode(&sha)
+        .expect("hex")
+        .try_into()
+        .expect("32 bytes");
+    assert_ne!(
+        a.engine.purge_withheld(&sha_bytes).await.expect("read"),
+        Some(hex::encode(kept.0)),
+        "members' finalize: a report the members kept is not withheld"
+    );
+}
+
+/// A members' action that removes a report about a small file cuts that
+/// file's row: the proposal names the row, and the row's in-row bytes are
+/// the digest the tombstone holds.
+async fn members_action_cuts_a_small_file_body(dsn: &str) {
+    use ciris_persist::ask::produce::{file_row, FileAddress, FileBody};
+    use sha2::Digest as _;
+    let ps = people(dsn, 2).await;
+    let (a, b) = (&ps[0], &ps[1]);
+    let (group, head) = room(a, b).await;
+    let dir = a.engine.federation_directory();
+    let bytes = b"a small file MEMBERS-ACTION-CUT".to_vec();
+    let digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(&bytes)));
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 1500,
+    };
+    let public = FileBody::Public {
+        format: "text/plain",
+        name: "f.txt",
+        codec: None,
+    };
+    let fd = file_row(
+        &b.pen,
+        FileAddress::Digest(&digest),
+        bytes.len() as u64,
+        Some(&bytes),
+        &public,
+        &facts,
+    )
+    .expect("file row");
+    let st = sign(b, &fd.draft).await;
+    let item = put(&a.engine, &st).await;
+    let flag = sign(
+        b,
+        &content_class_flag(
+            &b.pen,
+            &act(&group, &head, 1600),
+            &Flag {
+                item: &item.0,
+                author: &b.pen.iss,
+                class: "reported",
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let proposal = put(&a.engine, &flag).await;
+    let sha = hex::encode(sha2::Sha256::digest(&bytes));
+    let later = chrono::Utc::now() + chrono::Duration::days(3);
+    let gid = group_id32(&group).expect("group id");
+    members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
+        .await
+        .expect("step 1: the undefended report is removed and the tombstone written");
+    assert!(
+        matches!(
+            ciris_persist::ask::rows::load_row(dir.as_ref(), &item)
+                .await
+                .expect("load"),
+            ciris_persist::ask::rows::Loaded::Row(_)
+        ),
+        "step 2: the file row stands until the delete"
+    );
+    let done = members_finalize(&a.engine, &proposal, later + chrono::Duration::days(31))
+        .await
+        .expect("step 3: the removed report finalizes");
+    assert_eq!(
+        done.rows_dropped, 1,
+        "step 4: the small file the proposal names is cut: {done:?}"
+    );
+    assert!(
+        !matches!(
+            ciris_persist::ask::rows::load_row(dir.as_ref(), &item)
+                .await
+                .expect("load"),
+            ciris_persist::ask::rows::Loaded::Row(_)
+        ),
+        "step 5: its in-row bytes are gone from the store"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_removed_report_cuts_the_small_file_it_names() {
+    members_action_cuts_a_small_file_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_removed_report_cuts_the_small_file_it_names() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    members_action_cuts_a_small_file_body(&dsn).await;
+}
+
+/// `takedown::finalize` on whichever backend the engine runs.
+async fn members_finalize(
+    e: &Engine,
+    notice: &RowId,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<ciris_persist::ask::takedown::TakedownFinalized, ciris_persist::federation::Error> {
+    if let Some(b) = e.sqlite_backend() {
+        return ciris_persist::ask::takedown::finalize(b.as_ref(), notice, now).await;
+    }
+    #[cfg(feature = "postgres")]
+    if let Some(b) = e.postgres_backend() {
+        return ciris_persist::ask::takedown::finalize(b.as_ref(), notice, now).await;
+    }
+    panic!("no backend")
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -441,13 +441,15 @@ where
             continue;
         };
         for w in withdrawals::withdrawals_naming(dir, id).await? {
-            // A withdrawal whose signer may not withdraw this row (the
-            // crate's `withdraws::admits`) ends nothing and is not waited on.
-            if matches!(
-                withdrawals::withdrawn_over(dir, &target, std::slice::from_ref(&w)).await?,
-                Ok(None)
-            ) {
-                continue;
+            // A withdrawal the crate admits is cited, whoever signed it (the
+            // owner of a node withdraws the node's grant). One that ends
+            // nothing is not waited on; one that cannot be read yet is
+            // waited on only where the party's own keys signed it.
+            match withdrawals::withdrawn_over(dir, &target, std::slice::from_ref(&w)).await? {
+                Ok(Some(_)) => {}
+                Ok(None) => continue,
+                Err(_) if party_keys.contains(&w.signer) => {}
+                Err(_) => continue,
             }
             cand.insert(w.id, w);
         }

@@ -629,8 +629,14 @@ where
             return Ok(MayServe::Undecided("chunked files are not served in 62.0"))
         }
     }
-    if withdrawn(dir, row).await? {
-        return Ok(MayServe::No);
+    if let Loaded::Row(target) = rows::load_row(dir, row).await? {
+        match crate::ask::withdrawals::withdrawn_held(dir, &target).await? {
+            Ok(Some(_)) => return Ok(MayServe::No),
+            // A withdrawal by a possible party that cannot be read yet: the
+            // file is not served, and nothing is deleted.
+            Err(w) => return Ok(MayServe::Waiting(vec![w.0])),
+            Ok(None) => {}
+        }
     }
     // v62.0.3 (CC 4.5.3) — bytes a standing takedown tombstone names are
     // never served (`purge_withheld`, read now).
@@ -693,9 +699,13 @@ where
     D: FederationDirectory + ?Sized,
 {
     let node = node.to_owned();
-    let read = crate::ask::disclosures::withdrawal_reading(dir, row, Some(&node))
-        .await
-        .map_err(from_disclosure_error)?;
+    let read = Box::pin(crate::ask::disclosures::withdrawal_reading(
+        dir,
+        row,
+        Some(&node),
+    ))
+    .await
+    .map_err(from_disclosure_error)?;
     match read {
         Ok(Some((w, signer, Some(crate::present::k5::erasure::Erase::Erase(_))))) => {
             Ok(Some((w, signer)))
@@ -712,7 +722,9 @@ fn from_disclosure_error(e: crate::ask::disclosures::DisclosureError) -> BlobPla
         De::Audience(e) => BlobPlaneError::Audience(e),
         De::Store(e) => BlobPlaneError::Store(e),
         De::Directory(e) => BlobPlaneError::Directory(e),
-        De::AtRest(s) => BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(s)),
+        De::AtRest(s) | De::Person(s) => {
+            BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(s))
+        }
     }
 }
 
@@ -833,14 +845,41 @@ where
         if id == *except {
             continue;
         }
-        if let Some(FileRow {
-            address: FileAddress::Digest(d),
-            ..
-        }) = file_row_of(dir, &id).await?
-        {
-            if d == *sha && cutting_withdrawal(dir, &id, node).await?.is_none() {
-                return Ok(true);
+        // Only a row that states this digest itself, and is not a retraction,
+        // can keep the bytes: a row with no address of its own (a `withdraws`,
+        // a `recants`) keeps nothing.
+        let mut states = false;
+        let mut retraction = false;
+        for st in dir.edition2_voices(&id).await? {
+            if crate::federation::edition2::emit::family_of_statement(&st)
+                .is_some_and(|(_, row_type)| matches!(row_type.as_str(), "withdraws" | "recants"))
+            {
+                retraction = true;
             }
+            if crate::federation::edition2::liveness::statement_parts(&st).is_some_and(|(_, p)| {
+                p.get_text("body")
+                    .and_then(|b| b.get_text("digest"))
+                    .and_then(Value::as_text)
+                    == Some(at.as_str())
+            }) {
+                states = true;
+            }
+        }
+        if retraction || !states {
+            continue;
+        }
+        match file_row_of(dir, &id).await? {
+            Some(FileRow {
+                address: FileAddress::Digest(d),
+                ..
+            }) => {
+                if d == *sha && cutting_withdrawal(dir, &id, node).await?.is_none() {
+                    return Ok(true);
+                }
+            }
+            Some(_) => {}
+            // A row that states the digest and cannot be presented yet is kept.
+            None => return Ok(true),
         }
     }
     let want = at;
