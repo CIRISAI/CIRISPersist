@@ -472,9 +472,10 @@ impl SqliteBackend {
             // v62.0.5 — the erasure floor: a write through
             // [`Self::write_erasing`], or an earlier erasure whose truncation
             // a reader blocked, truncates the WAL once `f` has committed.
-            if super::sqlite_erasure_floor::owed(key) {
-                super::sqlite_erasure_floor::checkpoint(key, &guard);
-            }
+            // CIRISPersist#1319 — the same step bounds the -wal: it
+            // truncates a log past the ceiling (read on every 64th write)
+            // and retries a blocked truncation at most every few seconds.
+            super::sqlite_erasure_floor::after_write(key, &guard);
             out
         })
         .await

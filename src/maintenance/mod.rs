@@ -52,7 +52,7 @@ pub mod vocabulary;
 pub use service::MaintenanceService;
 pub use types::{
     validate_sql_identifier, ArchiveReport, ArchiveWindow, MaintenanceReport, PruneReport,
-    RetentionPolicy, RetentionPolicyRow, RetentionReport, VacuumReport,
+    RetentionPolicy, RetentionPolicyRow, RetentionReport, StoreFootprint, VacuumReport,
 };
 pub use vocabulary::{
     TighteningAction, TighteningFamily, TighteningOutcome, TighteningSkip, VocabularyTightening,
