@@ -1047,6 +1047,16 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
 /// such a key, still is: the reading takes the binding by a key of the wrap
 /// set, whichever sorts first.
 async fn a_binding_by_a_key_outside_the_room_changes_nothing(dsn: &str, dsn_b: &str) {
+    outside_key_binds(dsn, dsn_b, true).await;
+}
+
+/// The same, where nobody holds the outside key's own record: its binding
+/// waits, and only it: the member's node is still served.
+async fn a_binding_by_a_key_nobody_holds_leaves_the_others_standing(dsn: &str, dsn_b: &str) {
+    outside_key_binds(dsn, dsn_b, false).await;
+}
+
+async fn outside_key_binds(dsn: &str, dsn_b: &str, record_held: bool) {
     let w = pair(dsn, dsn_b).await;
     seed(&w).await;
     let p = post(&w).await;
@@ -1058,10 +1068,12 @@ async fn a_binding_by_a_key_outside_the_room_changes_nothing(dsn: &str, dsn_b: &
             break c;
         }
     };
-    for e in [&w.store_a, &w.store_b] {
-        e.put_edition2_statement(&rx.record, None)
-            .await
-            .expect("rx");
+    if record_held {
+        for e in [&w.store_a, &w.store_b] {
+            e.put_edition2_statement(&rx.record, None)
+                .await
+                .expect("rx");
+        }
     }
     for st in in_room_binding(&rx, &w.nx, &w.group).await {
         w.store_a
@@ -1069,11 +1081,13 @@ async fn a_binding_by_a_key_outside_the_room_changes_nothing(dsn: &str, dsn_b: &
             .await
             .expect("the stranger's binding");
     }
-    assert_eq!(
-        offer(&w, &p, &w.nx).await,
-        "not_audience",
-        "a node bound in the room by a non-member is not in the audience"
-    );
+    if record_held {
+        assert_eq!(
+            offer(&w, &p, &w.nx).await,
+            "not_audience",
+            "a node bound in the room by a non-member is not in the audience"
+        );
+    }
     for st in in_room_binding(&rx, &w.nb, &w.group).await {
         for e in [&w.store_a, &w.store_b] {
             e.put_edition2_statement(&st, None)
@@ -1992,6 +2006,10 @@ both!(
     a_binding_by_a_key_outside_the_room_changes_nothing
 );
 
+both!(
+    unheld_key,
+    a_binding_by_a_key_nobody_holds_leaves_the_others_standing
+);
 both!(two_devices, a_persons_two_devices_hold_by_key);
 
 both!(
