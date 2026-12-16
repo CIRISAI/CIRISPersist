@@ -5,8 +5,8 @@
 //! cites, are references: the reader that does not hold such a row, or holds it
 //! with its past incomplete, does not wait for it. The id stays in the row's
 //! `refs`, so the kernel still reads the trusted rows from there; it leaves
-//! the row's `names` (what the reading waits for) only where nothing else
-//! names it.
+//! the row's own `names` (what the reading waits for). Another row that names
+//! the id keeps its own name and is judged like any other row.
 //!
 //! Which rows are list changes is decided in [`is_list_change`], one line.
 
@@ -64,14 +64,10 @@ pub(super) fn strip(set: &mut RowSet) {
     if cand.is_empty() {
         return;
     }
-    // An id is a reference only where every row that names it names it so.
-    let mut ids: BTreeSet<RowId> = cand.values().flatten().copied().collect();
-    ids.retain(|i| {
-        set.rows
-            .iter()
-            .filter(|(_, o)| o.names.contains(i))
-            .all(|(oid, _)| cand.get(oid).is_some_and(|c| c.contains(i)))
-    });
+    // Decided per row: a list change that names an id only as trusted gives
+    // it up whatever other rows name it; those rows keep their own names and
+    // are judged like any other.
+    let ids: BTreeSet<RowId> = cand.values().flatten().copied().collect();
     // Which of them the reader cannot read: not held, not presentable, or
     // held with a past that is not all held (read with every reference name
     // taken out, so a removal is not stalled by the rows it trusts).
@@ -85,6 +81,7 @@ pub(super) fn strip(set: &mut RowSet) {
         .into_iter()
         .map(|s| s.row.id)
         .collect();
+    let mut ids = ids;
     let unread = |i: &RowId| {
         set.lacks.contains(i)
             || set.not_presentable.iter().any(|(n, _)| n == i)
