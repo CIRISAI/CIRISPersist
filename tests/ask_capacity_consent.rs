@@ -1120,7 +1120,7 @@ async fn withdrawal_by_a_former_owner(dsn: &str) {
     // A second node of the owner W: it binds the node, the node grants for
     // itself, then W withdraws the binding.
     let k = &w.x.pen.iss;
-    let (_, o) = bind_node_statement(e, &w.w, &w.x).await;
+    let (bound, _) = bind_node_statement(e, &w.w, &w.x).await;
     let owned = ciris_persist::ask::accord_root::owner_of(e.federation_directory().as_ref(), k)
         .await
         .expect("owner reading");
@@ -1130,7 +1130,19 @@ async fn withdrawal_by_a_former_owner(dsn: &str) {
     );
     let gst = state(&w, &w.x, &grant("analyze", Some(k), 1000)).await;
     put(e, &gst).await;
-    let end = claim_withdraw(&w.w.pen, &o, None, 1200).expect("draft");
+    // The owner ends its binding with the owner's revocation of it.
+    let end = ciris_persist::ask::produce::revoke_owner_binding(
+        &w.w.pen,
+        &ciris_persist::ask::produce::KeyRevocation {
+            revoked_key: k,
+            revoked_after_ms: Some(1200),
+            placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            trusted_through: &[],
+            asserted_at_ms: 1200,
+        },
+        &bound.0,
+    )
+    .expect("draft");
     put(e, &w.w.engine.sign_draft(&end).await.expect("sign")).await;
     let ended = ciris_persist::ask::accord_root::owner_of(e.federation_directory().as_ref(), k)
         .await

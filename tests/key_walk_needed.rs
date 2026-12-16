@@ -292,12 +292,132 @@ async fn run(dsn: &str) {
     }
 }
 
+/// Four steps from the identity's own key; a person's removal whose subject
+/// has seventy rotation records; and many unverified claims that name the
+/// needed identity.
+async fn run_more(dsn: &str) {
+    let e = engine(dsn).await;
+    let dirc = e.federation_directory();
+    let d = dirc.as_ref();
+
+    // A chain: g adds d1; d1 and d2 sign d2's add; d2 and d3 sign d3's add;
+    // d3 and d4 sign d4's add. The statement is d4's, in three arrival orders.
+    for (tag, order) in [
+        ("kw5a", [0usize, 1, 2, 3]),
+        ("kw5b", [3, 2, 1, 0]),
+        ("kw5c", [2, 0, 3, 1]),
+    ] {
+        let g = format!("{tag}-g");
+        let devs: Vec<String> = (1..=4).map(|i| format!("{tag}-d{i}")).collect();
+        let rg = rec(&g, None, None, 0);
+        put(d, &rg).await;
+        for dv in &devs {
+            put(d, &rec(dv, None, None, 0)).await;
+        }
+        let opts = BindOptions {
+            asserted_at_ms: 5,
+            head: Some(RowId(row_of(&rg))),
+            ..BindOptions::default()
+        };
+        let mut rows: Vec<Vec<Vec<u8>>> = Vec::new();
+        for (i, dv) in devs.iter().enumerate() {
+            // The author of every bind is the identity; for a later device the
+            // identity's voice is the previous device's signature over it.
+            let mut voices = occurrence_bind_voices(&g, &g, dv, "phone", &opts);
+            if i > 0 {
+                let last = voices.pop().expect("a voice");
+                voices.push(voice(&last, &devs[i - 1]));
+            }
+            rows.push(voices);
+        }
+        let mut conc = BTreeSet::new();
+        for r in &rows {
+            conc.insert(RowId(row_of(&r[0])));
+        }
+        for i in order {
+            for v in &rows[i] {
+                put(d, v).await;
+            }
+        }
+        let concluded = Concluded(conc);
+        let statement = voice(&rec(&format!("{tag}-x"), Some(&g), None, 20), &devs[3]);
+        assert_proven(d, &statement, &concluded, tag).await;
+    }
+
+    // A removal of a person with seventy rotation records: a statement whose
+    // subject is that key, voiced by another. The subject's chain is no part
+    // of the walk.
+    {
+        let a = "kw6-a";
+        let ra = rec(a, None, None, 0);
+        put(d, &ra).await;
+        let x0 = "kw6-x0".to_owned();
+        let mut prev = rec(&x0, None, None, 0);
+        put(d, &prev).await;
+        let mut last = x0.clone();
+        for i in 1..=70u64 {
+            let xi = format!("kw6-x{i}");
+            let r = rec(&xi, Some(&x0), Some(row_of(&prev)), i * 10);
+            put(d, &r).await;
+            put(d, &voice(&r, &xi)).await;
+            put(d, &voice(&r, &last)).await;
+            prev = r;
+            last = xi;
+        }
+        let opts = BindOptions {
+            asserted_at_ms: 5,
+            head: Some(RowId(row_of(&ra))),
+            ..BindOptions::default()
+        };
+        let voices = occurrence_bind_voices(a, a, &last, "phone", &opts);
+        let by_a = voices.last().expect("a voice").clone();
+        put(d, &by_a).await;
+        assert_eq!(
+            voice_reading(d, &by_a).await.expect("reading"),
+            VoiceReading::Proven,
+            "a subject with seventy rotation records does not cut the reading off"
+        );
+    }
+
+    // More than the bound of unverified claims that state the needed identity
+    // and the needed device: none of them is signed by a key of the walk.
+    {
+        let (p, dev) = ("kw7-p", "kw7-d");
+        let rp = rec(p, None, None, 0);
+        put(d, &rp).await;
+        put(d, &rec(dev, None, None, 0)).await;
+        let opts = BindOptions {
+            asserted_at_ms: 5,
+            head: Some(RowId(row_of(&rp))),
+            ..BindOptions::default()
+        };
+        let voices = occurrence_bind_voices(p, p, dev, "phone", &opts);
+        for v in &voices {
+            put(d, v).await;
+        }
+        let concluded = Concluded(BTreeSet::from([RowId(row_of(&voices[0]))]));
+        let statement = voice(&rec("kw7-x", Some(p), None, 20), dev);
+        assert_proven(d, &statement, &concluded, "device, control").await;
+        for i in 0..1030 {
+            let z = format!("kw7-z{i}");
+            put(d, &rec(&z, None, None, 0)).await;
+            let claim = occurrence_bind_voices(&z, p, dev, "phone", &opts)
+                .into_iter()
+                .last()
+                .expect("a voice");
+            put_stranger(d, &claim).await;
+        }
+        assert_proven(d, &statement, &concluded, "device, with claims").await;
+    }
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_the_directory_holds_what_the_reading_asks_and_no_more() {
     let home = tempfile::tempdir().expect("tempdir");
     let dsn = format!("sqlite:///{}", home.path().join("walk.db").display());
     run(&dsn).await;
+    run_more(&dsn).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -308,5 +428,6 @@ async fn postgres_the_directory_holds_what_the_reading_asks_and_no_more() {
         return;
     };
     run(&dsn).await;
+    run_more(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
 }

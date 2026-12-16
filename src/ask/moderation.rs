@@ -846,75 +846,124 @@ struct VoteReading {
     opened: Option<i64>,
     /// The proposal's signer: the reporter.
     reporter: Key,
-    /// How many ballots name the proposal (held, withdrawn or not).
+    /// How many ballots name the proposal (held, withdrawn or not) whose
+    /// signer counts at the proposal's head.
     ballots: usize,
     /// The Kernel's window reading over the proposal concluded a `refused`
     /// landing: the members' count was read at the close and carried nothing.
     refused: bool,
 }
 
-/// The most rows one causal past is read over when asking whether a row is
-/// complete.
-const PAST_PROBE_LIMIT: usize = 4096;
-
-/// Whether every row `id` names, to any depth, is held. A past that cannot be
-/// read is taken as complete: the row stays as it always did.
-async fn past_complete<D>(dir: &D, id: &RowId) -> bool
-where
-    D: FederationDirectory + ?Sized,
-{
-    match rows::past_of(dir, id, PAST_PROBE_LIMIT).await {
-        Ok(p) => p.lacks.is_empty() && p.not_presentable.is_empty() && p.objects.is_empty(),
-        Err(_) => true,
+/// The scopes whose holders count in a moderation window: `member` and
+/// `moderate` (an agent that moderates is on the roster as a holder of
+/// `moderate`), and the scopes the window's table names as counted and as the
+/// concluder, where each is a plain scope word.
+fn counting_scopes(spec: &WindowSpec<i64>) -> Vec<String> {
+    let mut v: Vec<String> = vec!["member".to_owned(), "moderate".to_owned()];
+    for w in [&spec.counted, &spec.concluder] {
+        let plain = !w.is_empty()
+            && w != "local"
+            && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if plain && !v.contains(w) {
+            v.push(w.clone());
+        }
     }
+    v
 }
 
-/// The keys that hold `duty` at `heads`, with the keys of each seated key:
-/// the crate's `seat::members_at` read at `anchor` (a row of the room whose
-/// past holds the heads), over the room concluded for those rows alone.
-/// `None` where it cannot be read (a row not held, no head named): every
-/// caller then answers as it did before.
-async fn standing_over<D>(
+/// Who counts at some heads: `seated`, the keys that hold any of the scopes
+/// there (each seated key with its other keys), and `present`, those of them
+/// whose seat is on the room's roster now (not removed, not left; seated
+/// again counts).
+#[derive(Clone, Debug, Default)]
+struct Counting {
+    seated: BTreeSet<Key>,
+    present: BTreeSet<Key>,
+}
+
+/// The keys that hold any of `scopes` at `heads` over `room`: the Kernel's
+/// `seat::members_in` over the whole room as held, at the heads themselves.
+/// No head named, or nobody seated in the scopes, is an empty answer. `None`
+/// only where a head cannot be read (the room does not read, or the head is
+/// not a row of it): a caller leaves such a row's reading to wait for the
+/// head, or leaves the row out, as its kind says.
+async fn counting_at<D>(
     dir: &D,
     room: &GroupId32,
-    anchor: &RowId,
     heads: &[RowId],
-    duty: &str,
-) -> Option<BTreeSet<Key>>
+    scopes: &[String],
+) -> Option<Counting>
 where
     D: FederationDirectory + ?Sized,
 {
     if heads.is_empty() {
+        return Some(Counting::default());
+    }
+    let cr = seats::concluded_room(dir, room).await.ok()?;
+    if !heads
+        .iter()
+        .all(|h| cr.presented().rows().iter().any(|r| r.id == *h))
+    {
         return None;
     }
-    let mut seed = vec![*anchor];
-    seed.extend(heads.iter().copied());
-    let cr = seats::concluded_room_with(dir, room, seed).await.ok()?;
     let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
-    let head_set = heads.to_vec();
-    let members = cr.ask(|c, spec, law| {
-        let x = c.g.idx(anchor)?;
-        let anc: Vec<usize> = c
-            .cs()
-            .iter()
-            .copied()
-            .filter(|&q| c.g.in_past(q, x))
-            .collect();
-        let p = Past::new(&c.g, x, &anc);
-        Some(
-            kseat::members_at(&p, law, spec, &room_obj, &head_set, duty)
-                .iter()
-                .cloned()
-                .collect::<BTreeSet<Key>>(),
-        )
-    })?;
-    let mut out = members.clone();
-    for (m, ks) in cr.keys_of().iter() {
-        if members.contains(m) {
-            out.extend(ks.iter().cloned());
+    let seated = cr.ask(|c, spec, law| {
+        let g = &c.g;
+        let rows: Vec<&PRow> = c.cs().iter().map(|&i| g.row(i)).collect();
+        let past = |a: &RowId, b: &RowId| match (g.idx(a), g.idx(b)) {
+            (Some(a), Some(b)) => g.in_past(a, b),
+            _ => false,
+        };
+        let mut seated: BTreeSet<Key> = BTreeSet::new();
+        for sc in scopes {
+            seated.extend(kseat::members_in(
+                &rows, &past, law, spec, &room_obj, heads, sc,
+            ));
         }
+        seated
+    });
+    let mut out = Counting::default();
+    for m in &seated {
+        let mut keys = BTreeSet::from([m.clone()]);
+        if let Some(ks) = cr.keys_of().get(m) {
+            keys.extend(ks.iter().cloned());
+        }
+        if cr.roster().contains(m) {
+            out.present.extend(keys.iter().cloned());
+        }
+        out.seated.extend(keys);
     }
     Some(out)
+}
+
+/// The heads and the scopes of one [`counting_at`] ask.
+type CountingAsk = (Vec<RowId>, Vec<String>);
+
+/// [`counting_at`], read once for each distinct set of heads and scopes.
+struct CountingCache<'a, D: ?Sized> {
+    dir: &'a D,
+    room: &'a GroupId32,
+    seen: std::collections::BTreeMap<CountingAsk, Option<Counting>>,
+}
+
+impl<'a, D: FederationDirectory + ?Sized> CountingCache<'a, D> {
+    fn new(dir: &'a D, room: &'a GroupId32) -> Self {
+        Self {
+            dir,
+            room,
+            seen: std::collections::BTreeMap::new(),
+        }
+    }
+
+    async fn at(&mut self, heads: &[RowId], scopes: &[String]) -> Option<Counting> {
+        let key = (heads.to_vec(), scopes.to_vec());
+        if let Some(got) = self.seen.get(&key) {
+            return got.clone();
+        }
+        let got = counting_at(self.dir, self.room, heads, scopes).await;
+        self.seen.insert(key, got.clone());
+        got
+    }
 }
 
 /// The `refs.head` rows of a held row.
@@ -933,31 +982,30 @@ where
     })
 }
 
-/// The rows of `ids` the read keeps: a row whose past is all held, or one
-/// whose verified signer is among `standing` (and, where `only_by` is given,
-/// is that key). The others are left out. Where `standing` could not be read
-/// every row stays, as it always did.
+/// The rows of `ids` the read keeps, and those it leaves out: a row whose past
+/// is all held (`incomplete` does not hold it) stays; one whose past is not
+/// all held stays only where a verified signer of it is `present` at the
+/// heads. Where the count could not be read every row stays.
 async fn keep_counting<D>(
     dir: &D,
-    standing: &Option<BTreeSet<Key>>,
+    standing: &Option<Counting>,
+    incomplete: &BTreeSet<RowId>,
     ids: Vec<RowId>,
-    only_by: Option<&Key>,
 ) -> Result<(Vec<RowId>, Vec<RowId>), AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let Some(set) = standing else {
+    let Some(st) = standing else {
         return Ok((ids, Vec::new()));
     };
     let (mut kept, mut left) = (Vec::new(), Vec::new());
     for id in ids {
-        let counts = match rows::load_row(dir, &id).await? {
-            rows::Loaded::Row(p) => {
-                set.contains(&p.signer) && only_by.is_none_or(|k| *k == p.signer)
-            }
-            _ => true,
-        };
-        if counts || past_complete(dir, &id).await {
+        let counts = !incomplete.contains(&id)
+            || match rows::load_row(dir, &id).await? {
+                rows::Loaded::Row(p) => st.present.contains(&p.signer),
+                _ => true,
+            };
+        if counts {
             kept.push(id);
         } else {
             left.push(id);
@@ -983,22 +1031,119 @@ where
     })
 }
 
-/// Who counts in a proposal's read: the members at the head the proposal
-/// (the opener) names. The Kernel counts a ballot against the roster at the
-/// opener's head (kernel-v0.7.2 `crates/ciris-kernel/src/window.rs:658`; the
-/// opener's head is `p.head()` at `window.rs:778`), so a key seated after it
-/// does not count and a window step names no other head. Where that head
-/// cannot be read the answer is `None` and every row stays.
-async fn members_for_proposal<D>(
+/// The rows a proposal's reading is seeded with, and the ballots among them.
+///
+/// Who counts is the set at the head the proposal (the opener) names: the
+/// Kernel counts a ballot against the roster at the opener's head
+/// (kernel-v0.7.2 `crates/ciris-kernel/src/window.rs:658`; the opener's head
+/// is `p.head()` at `window.rs:778`), so a key seated after it does not
+/// count, and a window step names no other head. The set is the holders of
+/// `member` and of `moderate` there, and of the scopes the window's table
+/// names. A ballot or step whose past is not all held stays only where its
+/// signer is in the set; the withdrawals taken are those the ballot's own
+/// signer wrote (`window.rs:520-546`: the Kernel reads no other). Where the
+/// head cannot be read every row stays.
+struct ProposalRows {
+    seed: Vec<RowId>,
+    /// How many of the ballots kept are by a signer who counts at the
+    /// proposal's head (all of them where that set cannot be read).
+    counted: usize,
+}
+
+async fn proposal_rows<D>(
     dir: &D,
     room: &GroupId32,
+    scan: &Scan,
     proposal: &RowId,
-) -> Result<Option<BTreeSet<Key>>, AskError>
+) -> Result<ProposalRows, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let heads = heads_of(dir, proposal).await?;
-    Ok(standing_over(dir, room, proposal, &heads, "member").await)
+    let fam_ballot = family_id("ballot:moderation_action");
+    let fam_window = family_id("window:{state}");
+    let spec = policy_window(FAMILY_ACTION)?;
+    let scopes = counting_scopes(&spec);
+    let proposal_heads = heads_of(dir, proposal).await?;
+    let standing = if proposal_heads.is_empty() {
+        None
+    } else {
+        CountingCache::new(dir, room)
+            .at(&proposal_heads, &scopes)
+            .await
+    };
+    let named = rows::drop_unproven(dir, scan.naming(proposal)).await?;
+    let (mut ballots, mut steps) = (Vec::new(), Vec::new());
+    for i in named {
+        match scan.rows.get(&i).map(|r| &r.family) {
+            Some(f) if *f == fam_ballot => ballots.push(i),
+            Some(f) if *f == fam_window => steps.push(i),
+            _ => {}
+        }
+    }
+    let mut withdrawals: Vec<(RowId, RowId)> = Vec::new();
+    for b in &ballots {
+        let by = signer_of(dir, b).await?;
+        for w in rows::drop_unproven(dir, scan.naming(b)).await? {
+            if let rows::Loaded::Row(p) = rows::load_row(dir, &w).await? {
+                if p.seat.kind == SeatKind::Withdraw && Some(&p.signer) == by.as_ref() {
+                    withdrawals.push((*b, w));
+                }
+            }
+        }
+    }
+    let mut asked: BTreeSet<RowId> = ballots.iter().chain(steps.iter()).copied().collect();
+    asked.extend(withdrawals.iter().map(|(_, w)| *w));
+    let incomplete = if standing.is_some() {
+        seats::incomplete_among(dir, &asked).await?
+    } else {
+        BTreeSet::new()
+    };
+    // The Kernel counts no ballot of a key that is not seated at the
+    // proposal's head (the proposal's own signer apart): such a ballot is
+    // left out, complete or not.
+    let ballots = match &standing {
+        Some(st) => {
+            let reporter = signer_of(dir, proposal).await?;
+            let mut mine = Vec::new();
+            for b in ballots {
+                let by = signer_of(dir, &b).await?;
+                if by
+                    .as_ref()
+                    .is_none_or(|k| st.seated.contains(k) || Some(k) == reporter.as_ref())
+                {
+                    mine.push(b);
+                }
+            }
+            mine
+        }
+        None => ballots,
+    };
+    let all_ballots = ballots.clone();
+    let (ballots, _) = keep_counting(dir, &standing, &incomplete, ballots).await?;
+    let (steps, _) = keep_counting(dir, &standing, &incomplete, steps).await?;
+    // Every proven ballot is counted against the seating at the proposal's
+    // head, before any is left out: a ballot of a key seated there holds a
+    // removal back whether or not the key has left since, and a ballot that
+    // cannot be read yet is not for that reason no ballot.
+    let mut counted = 0;
+    for b in &all_ballots {
+        let counts = match (&standing, signer_of(dir, b).await?) {
+            (Some(st), Some(signer)) => st.seated.contains(&signer),
+            _ => true,
+        };
+        counted += usize::from(counts);
+    }
+    let mut seed = vec![*proposal];
+    seed.extend(steps);
+    seed.extend(ballots.iter().copied());
+    let own: Vec<RowId> = withdrawals
+        .iter()
+        .filter(|(b, _)| ballots.contains(b))
+        .map(|(_, w)| *w)
+        .collect();
+    let (own, _) = keep_counting(dir, &standing, &incomplete, own).await?;
+    seed.extend(own);
+    Ok(ProposalRows { seed, counted })
 }
 
 async fn vote_of<D>(dir: &D, room: &GroupId32, proposal: &RowId) -> Result<VoteReading, AskError>
@@ -1006,43 +1151,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let scan = Scan::shared(dir).await?;
-    let fam_ballot = family_id("ballot:moderation_action");
-    let mut seed = vec![*proposal];
-    let fam_window = family_id("window:{state}");
-    // A row whose past is not all held stays in the read only where a
-    // verified signer of it is a member at the proposal's head; any other
-    // such row counts for nothing and is left out. Where the head cannot be
-    // read, every row stays.
-    let standing = members_for_proposal(dir, room, proposal).await?;
-    // v62.8.0: rows found by the naming index are no voice while no held
-    // statement of them is proven: they are left out of the reading, never a
-    // wait. The `proposal` the caller asked about stays as asked.
-    let ballots: Vec<RowId> = rows::drop_unproven(
-        dir,
-        scan.naming(proposal)
-            .into_iter()
-            .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_ballot)),
-    )
-    .await?;
-    let (ballots, _) = keep_counting(dir, &standing, ballots, None).await?;
-    // the window's own steps (a receipt, a landing) name the proposal too
-    let steps = rows::drop_unproven(
-        dir,
-        scan.naming(proposal)
-            .into_iter()
-            .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_window)),
-    )
-    .await?;
-    let (steps, _) = keep_counting(dir, &standing, steps, None).await?;
-    seed.extend(steps);
-    for b in &ballots {
-        // a ballot's withdrawal names it, and counts from the ballot's signer
-        let by = signer_of(dir, b).await?;
-        let named = rows::drop_unproven(dir, scan.naming(b)).await?;
-        let (named, _) = keep_counting(dir, &standing, named, by.as_ref()).await?;
-        seed.extend(named);
-    }
-    seed.extend(ballots.iter().copied());
+    let ProposalRows { seed, counted } = proposal_rows(dir, room, &scan, proposal).await?;
     let cr = seats::concluded_room_with(dir, room, seed).await?;
     let held = |i: &RowId| cr.presented().rows().iter().find(|r| r.id == *i);
     let Some(flag) = held(proposal) else {
@@ -1087,7 +1196,7 @@ where
         refused,
         opened,
         reporter: flag.signer.clone(),
-        ballots: ballots.len(),
+        ballots: counted,
     })
 }
 
@@ -1409,48 +1518,84 @@ where
     )
     .await?;
     // A flag whose past is not all held stays in the read only where its
-    // signer holds `moderate` at the head it names; any other such flag is
-    // left out and listed in `waiting`.
-    let mut flag_ids = flag_ids;
+    // signer holds `moderate` at the head it names and is on the roster (the
+    // Kernel's `seat::members_in`, over the heads themselves); any other such
+    // flag is left out and listed in `waiting`, a head that cannot be read
+    // included: the flag is listed, and the read is not held up by it.
+    let mut counting = CountingCache::new(dir, room);
+    let moderate = [DUTY_MODERATE.to_owned()];
+    let both = ["member".to_owned(), DUTY_MODERATE.to_owned()];
+    let asked: BTreeSet<RowId> = flag_ids.iter().copied().collect();
+    let incomplete = seats::incomplete_among(dir, &asked).await?;
     let mut left_out: Vec<RowId> = Vec::new();
-    {
-        let mut kept = Vec::new();
-        for f in flag_ids {
-            let stays = if past_complete(dir, &f).await {
-                true
-            } else {
-                let heads = heads_of(dir, &f).await?;
-                match signer_of(dir, &f).await? {
-                    // A signer who cannot be shown to hold `moderate` at a
-                    // head that can be read is not counted.
-                    Some(signer) => match heads.first() {
-                        Some(anchor) => standing_over(dir, room, anchor, &heads, DUTY_MODERATE)
-                            .await
-                            .is_some_and(|set| set.contains(&signer)),
-                        None => false,
-                    },
-                    None => true,
-                }
+    let mut kept_flags: Vec<RowId> = Vec::new();
+    for f in flag_ids {
+        let stays = if incomplete.contains(&f) {
+            let heads = heads_of(dir, &f).await?;
+            match (
+                counting.at(&heads, &moderate).await,
+                signer_of(dir, &f).await?,
+            ) {
+                (Some(st), Some(signer)) => st.present.contains(&signer),
+                _ => false,
+            }
+        } else {
+            true
+        };
+        if stays {
+            kept_flags.push(f);
+        } else {
+            left_out.push(f);
+        }
+    }
+    if !left_out.is_empty() {
+        tracing::debug!(
+            rows = ?left_out.iter().map(|i| hex::encode(i.0)).collect::<Vec<_>>(),
+            "flags whose past is not all held and whose signer does not count are not read"
+        );
+    }
+    let flag_ids = kept_flags;
+    // Rows that answer a flag: retractions (`refs.target`), reconsiderations
+    // and ballots naming it, and no other family. One whose past is not all
+    // held stays only where its signer is a member or a moderator at the
+    // flag's head and is on the roster.
+    let recon_fam = family_id("reconsideration:{grounds}");
+    let ballot_fam = family_id("ballot:moderation_action");
+    let mut answers: Vec<(RowId, RowId)> = Vec::new();
+    for f in &flag_ids {
+        for i in rows::drop_unproven(dir, scan.naming(f)).await? {
+            let Some(r) = scan.rows.get(&i) else { continue };
+            let wanted = r.family == recon_fam || r.family == ballot_fam || {
+                matches!(
+                    rows::load_row(dir, &i).await?,
+                    rows::Loaded::Row(p) if p.row_type == attestation_type::WITHDRAWS
+                        || p.row_type == attestation_type::RECANTS
+                )
             };
-            if stays {
-                kept.push(f);
-            } else {
-                left_out.push(f);
+            if wanted {
+                answers.push((*f, i));
             }
         }
-        if !left_out.is_empty() {
-            tracing::debug!(
-                rows = ?left_out.iter().map(|i| hex::encode(i.0)).collect::<Vec<_>>(),
-                "flags whose past is not all held and whose signer does not count are not read"
-            );
-        }
-        flag_ids = kept;
     }
-    // Rows that answer a flag: retractions (`refs.target`) and
-    // reconsiderations naming it.
+    let asked: BTreeSet<RowId> = answers.iter().map(|(_, i)| *i).collect();
+    let incomplete = seats::incomplete_among(dir, &asked).await?;
     let mut answer_ids: Vec<RowId> = Vec::new();
-    for f in &flag_ids {
-        answer_ids.extend(rows::drop_unproven(dir, scan.naming(f)).await?);
+    let mut left_answers: Vec<RowId> = Vec::new();
+    for (f, i) in answers {
+        let stays = if incomplete.contains(&i) {
+            let heads = heads_of(dir, &f).await?;
+            match (counting.at(&heads, &both).await, signer_of(dir, &i).await?) {
+                (Some(st), Some(signer)) => st.present.contains(&signer),
+                _ => false,
+            }
+        } else {
+            true
+        };
+        if stays {
+            answer_ids.push(i);
+        } else {
+            left_answers.push(i);
+        }
     }
     // The item is in each flag's past; it is not seeded itself, so an item
     // no flag names asks nothing it does not hold.
@@ -1535,6 +1680,7 @@ where
         .filter(|i| held(i).is_none())
         .copied()
         .chain(left_out)
+        .chain(left_answers)
         .collect();
     Ok(out)
 }
@@ -1682,13 +1828,24 @@ where
     // its verified signer is a member at the head the act names; any other
     // such objection counts for nothing and is left out. Where that head
     // cannot be read, every objection stays.
+    // The lift counts the members seated at the act's head, the act's author
+    // apart, and has no rule about who has left since: an objection of a key
+    // that has left stays as the Kernel counts it.
     let act_heads = heads_of(dir, act).await?;
-    let standing = if act_heads.is_empty() {
+    let mut standing = if act_heads.is_empty() {
         None
     } else {
-        standing_over(dir, room, act, &act_heads, "member").await
+        CountingCache::new(dir, room)
+            .at(&act_heads, &["member".to_owned()])
+            .await
     };
-    let (objection_ids, _) = keep_counting(dir, &standing, objection_ids, None).await?;
+    if let (Some(st), Some(author)) = (standing.as_mut(), signer_of(dir, act).await?) {
+        st.seated.remove(&author);
+        st.present = st.seated.clone();
+    }
+    let asked: BTreeSet<RowId> = objection_ids.iter().copied().collect();
+    let incomplete = seats::incomplete_among(dir, &asked).await?;
+    let (objection_ids, _) = keep_counting(dir, &standing, &incomplete, objection_ids).await?;
     let mut seed = vec![*act];
     seed.extend(objection_ids.iter().copied());
     let cr = seats::concluded_room_with(dir, room, seed).await?;
@@ -1885,6 +2042,16 @@ where
             }
         }
     }
+    // The viewer's own consent, or a row of the viewer's naming it, whose
+    // past is not all held: the view waits for it.
+    let own: BTreeSet<RowId> = seed.iter().copied().filter(|i| i != item).collect();
+    let gaps = seats::incomplete_among(dir, &own).await?;
+    if !gaps.is_empty() {
+        return Err(AskError::Waiting {
+            lacks: gaps.into_iter().collect(),
+            not_presentable: Vec::new(),
+        });
+    }
     let cr = seats::concluded_room_with(dir, room, seed).await?;
     let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
         return Err(AskError::Waiting {
@@ -2065,24 +2232,8 @@ where
     D: FederationDirectory + ?Sized,
 {
     let scan = Scan::shared(dir).await?;
-    let fam_ballot = family_id("ballot:moderation_action");
     let fam_window = family_id("window:{state}");
-    let mut seed = vec![*proposal];
-    let standing = members_for_proposal(dir, room, proposal).await?;
-    let named_by = rows::drop_unproven(dir, scan.naming(proposal)).await?;
-    let (named_by, _) = keep_counting(dir, &standing, named_by, None).await?;
-    for i in named_by {
-        let Some(r) = scan.rows.get(&i) else { continue };
-        if r.family == fam_window {
-            seed.push(i);
-        } else if r.family == fam_ballot {
-            seed.push(i);
-            let by = signer_of(dir, &i).await?;
-            let named = rows::drop_unproven(dir, scan.naming(&i)).await?;
-            let (named, _) = keep_counting(dir, &standing, named, by.as_ref()).await?;
-            seed.extend(named);
-        }
-    }
+    let ProposalRows { seed, .. } = proposal_rows(dir, room, &scan, proposal).await?;
     let cr = seats::concluded_room_with(dir, room, seed).await?;
     let rows = cr.presented().rows();
     let Some(flag) = rows.iter().find(|r| r.id == *proposal) else {

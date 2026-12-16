@@ -41,7 +41,7 @@ use ciris_verify_core::edition2::{
     identity_ref, identity_ref_thumbprint, verify_row_statement, Digest32, Invalid, MissingKey,
     Verdict,
 };
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::federation::admission::NamespaceConformanceReason;
 use crate::federation::edition2::door::{
@@ -1061,6 +1061,15 @@ struct OwnRecord<'a> {
 }
 
 impl<'a> OwnRecord<'a> {
+    /// The view for a statement signed by `own`, whose key is `key`.
+    fn under(
+        own: Digest32,
+        key: ciris_crypto::composite::CompositePublicKey,
+        keys: &'a KeyRecordDirectory,
+    ) -> Self {
+        Self { keys, own, key }
+    }
+
     /// `Some` where `statement` is a `key:record` signed by the key its
     /// payload records.
     fn of(statement: &[u8], keys: &'a KeyRecordDirectory) -> Option<Self> {
@@ -1302,6 +1311,14 @@ struct Walk {
     /// and the key they state: admitted once that identity is a needed key.
     raw_occurrences: Vec<(Digest32, Digest32, Vec<u8>)>,
     candidates: VecDeque<Candidate>,
+    /// The statements held in `records`, `occurrences` and `raw_occurrences`,
+    /// by their bytes, so that none is searched for in a list.
+    seen_records: HashSet<Vec<u8>>,
+    seen_occurrences: HashSet<Vec<u8>>,
+    seen_raw: HashSet<Vec<u8>>,
+    /// Whether a voice's signature verifies under a given key's record, by
+    /// the voice and the key: each is verified once in a walk.
+    signed: HashMap<(Vec<u8>, Digest32), bool>,
     truncated: bool,
     /// The statement's issuer and instant, for a rotation successor.
     iss: Option<Digest32>,
@@ -1345,7 +1362,7 @@ impl Walk {
     fn add_record(&mut self, st: Vec<u8>) -> Option<Digest32> {
         let r = RecordToInsert::of(st)?;
         let key = r.key;
-        if !self.records.iter().any(|x| x.statement == r.statement) {
+        if self.seen_records.insert(r.statement.clone()) {
             self.records.push(r);
         }
         Some(key)
@@ -1356,11 +1373,38 @@ impl Walk {
         let Some(row) = RowId::of_statement(&st) else {
             return false;
         };
-        if self.occurrences.iter().any(|(_, s)| *s == st) {
+        if !self.seen_occurrences.insert(st.clone()) {
             return false;
         }
         self.occurrences.push((row, st));
         true
+    }
+
+    /// Whether `voice`, a statement whose kid is `key`, carries a signature
+    /// that verifies under a held record of `key`. Only the signature is
+    /// asked: the issuer question is the directory's, and a key the walk
+    /// holds no record of verifies nothing.
+    fn voice_signed_by(&mut self, voice: &[u8], key: &Digest32) -> bool {
+        if let Some(known) = self.signed.get(&(voice.to_vec(), *key)) {
+            return *known;
+        }
+        let mut empty = KeyRecordDirectory::new();
+        empty.hold_genesis_placed_rows(std::iter::empty());
+        let mut ok = false;
+        for r in self.records.iter().filter(|r| r.key == *key) {
+            let Some(rec) = statement_parts(&r.statement)
+                .and_then(|(_, p)| ciris_verify_core::edition2::keys::check_key_record(&p).ok())
+            else {
+                continue;
+            };
+            let under = OwnRecord::under(rec.kid, rec.key, &empty);
+            if !matches!(verify_row_statement(voice, &under), Verdict::Invalid(_)) {
+                ok = true;
+                break;
+            }
+        }
+        self.signed.insert((voice.to_vec(), *key), ok);
+        ok
     }
 
     /// Read the needed keys named in `pending`, and what each one's lookups
@@ -1432,7 +1476,13 @@ impl Walk {
             // voiced offers its signer as a key of the identity.
             for rival in dir.edition2_rows_naming(&row, "target").await? {
                 let voices = dir.edition2_voices(&rival).await?;
-                let voiced_by_key = voices.iter().any(|v| statement_kid(v) == Some(*key));
+                let mut voiced_by_key = false;
+                for v in &voices {
+                    if statement_kid(v) == Some(*key) && self.voice_signed_by(v, key) {
+                        voiced_by_key = true;
+                        break;
+                    }
+                }
                 for v in voices {
                     if !family_of_statement(&v).is_some_and(|(f, _)| f == KEY_RECORD_FAMILY)
                         || later_renewal(allowed, &v)
@@ -1466,7 +1516,7 @@ impl Walk {
             if let (Some(identity), Some(bound)) =
                 (thumb("identity_key_id"), thumb("occurrence_key_id"))
             {
-                if bound == *key && !self.raw_occurrences.iter().any(|(_, _, s)| *s == st) {
+                if bound == *key && self.seen_raw.insert(st.clone()) {
                     self.raw_occurrences.push((identity, bound, st));
                 }
             }
@@ -1474,29 +1524,47 @@ impl Walk {
         Ok(())
     }
 
-    /// An occurrence of a needed key enters when the identity it states is a
-    /// needed key too; the signers of its other voices are offered as keys of
-    /// that identity.
+    /// An occurrence enters when the identity it states is a needed key and
+    /// one of its voices is a needed key's own, with a signature that
+    /// verifies under that key's record: a row nobody of the walk has signed
+    /// links no key. Once it enters, the signers of its other voices are
+    /// offered as keys of the identity.
     fn admit_occurrences(&mut self) {
         let raw = std::mem::take(&mut self.raw_occurrences);
+        let mut rows: std::collections::BTreeMap<RowId, Vec<(Digest32, Digest32, Vec<u8>)>> =
+            std::collections::BTreeMap::new();
         for (identity, bound, st) in raw {
-            if !self.needed.contains(&identity) {
-                self.raw_occurrences.push((identity, bound, st));
+            match RowId::of_statement(&st) {
+                Some(row) => rows.entry(row).or_default().push((identity, bound, st)),
+                None => self.raw_occurrences.push((identity, bound, st)),
+            }
+        }
+        for (_, voices) in rows {
+            let identity = voices[0].0;
+            let linked = self.needed.contains(&identity)
+                && voices.iter().any(|(_, _, st)| {
+                    statement_kid(st).is_some_and(|w| self.needed.contains(&w))
+                        && statement_kid(st).is_some_and(|w| self.voice_signed_by(st, &w))
+                });
+            if !linked {
+                self.raw_occurrences.extend(voices);
                 continue;
             }
-            let at = statement_parts(&st)
-                .and_then(|(_, p)| p.get_text("asserted_at").and_then(Value::as_u64))
-                .unwrap_or(u64::MAX);
-            if let Some(w) = statement_kid(&st) {
-                if w != bound && !self.needed.contains(&w) {
-                    self.candidates.push_back(Candidate {
-                        key: w,
-                        iss: identity,
-                        at,
-                    });
+            for (identity, bound, st) in voices {
+                let at = statement_parts(&st)
+                    .and_then(|(_, p)| p.get_text("asserted_at").and_then(Value::as_u64))
+                    .unwrap_or(u64::MAX);
+                if let Some(w) = statement_kid(&st) {
+                    if w != bound && !self.needed.contains(&w) {
+                        self.candidates.push_back(Candidate {
+                            key: w,
+                            iss: identity,
+                            at,
+                        });
+                    }
                 }
+                self.add_occurrence(st);
             }
-            self.add_occurrence(st);
         }
     }
 
@@ -1557,7 +1625,9 @@ impl Walk {
 ///
 /// The bound of [`MAX_DIRECTORY_KEYS`] holds statements back and never
 /// admits one: when it drops a needed key, or the keys offered by rows pass
-/// [`MAX_CANDIDATES_TRIED`], the walk reports `truncated`, and the statement
+/// [`MAX_CANDIDATES_TRIED`] (which ends the offers and drops no needed key,
+/// so holds back only a statement the keys read do not prove), the walk
+/// reports `truncated`, and the statement
 /// is Held whatever Verify answered over the partial directory (a missing
 /// rival rotation turns No into Yes). The needed keys are read before any
 /// offered one.
@@ -1601,18 +1671,33 @@ where
                 .and_then(identity_ref_thumbprint)
         };
         walk.iss = claim(1);
-        for k in [claim(1), claim(2)].into_iter().flatten() {
+        // The subject is asked of the directory only by a key record, whose
+        // own key it is (a rotation reads the record's key); no other
+        // verdict asks about it, so another row's subject is not walked.
+        let is_record = family_of_statement(statement).is_some_and(|(f, _)| f == KEY_RECORD_FAMILY);
+        if let Some(k) = claim(1) {
+            walk.need(k);
+        }
+        if let (true, Some(k)) = (is_record, claim(2)) {
             walk.need(k);
         }
     }
     walk.drain(dir, allowed, &genesis_placed).await?;
 
     // Keys the held rows offer, tried after every needed key is read; one
-    // joins when the directory built so far proves it the identity's.
-    let mut tried = 0usize;
+    // joins when the directory built so far proves it the identity's. A
+    // candidate not proven yet is put aside, and tried again whenever the
+    // walk gains a key; the keys its own trial offered are queued either way
+    // (a device several steps from the genesis key is proven through the
+    // ones before it). Reaching the bound ends the offers and drops no
+    // needed key, so it holds nothing back.
+    let mut tried_keys: BTreeSet<Digest32> = BTreeSet::new();
+    let mut attempts = 0usize;
+    let mut offers_cut = false;
     let mut deferred: Vec<Candidate> = Vec::new();
+    let mut seen: BTreeSet<(Digest32, Digest32, u64)> = BTreeSet::new();
     while let Some(c) = walk.candidates.pop_front() {
-        if walk.needed.contains(&c.key) {
+        if walk.needed.contains(&c.key) || !seen.insert((c.key, c.iss, c.at)) {
             continue;
         }
         if dir
@@ -1624,11 +1709,20 @@ where
             // on it by itself.
             continue;
         }
-        tried += 1;
-        if tried > MAX_CANDIDATES_TRIED {
-            walk.truncated = true;
+        // Each key counts once, however often it is tried again, and the
+        // number of trials has a bound of its own.
+        tried_keys.insert(c.key);
+        attempts += 1;
+        // The bound is reported, not silent. A key that signs a voice of an
+        // honest row can still be offered by a stranger, so the offers can be
+        // used up. The reading of v63.1-standing grows its set of keys forward
+        // from the identity (strangers cost it nothing); the walk is to use it
+        // after the merge, and this bound goes then.
+        if tried_keys.len() > MAX_CANDIDATES_TRIED || attempts > 4 * MAX_CANDIDATES_TRIED {
+            offers_cut = true;
             break;
         }
+        let base = walk.candidates.len();
         let mut trial = walk.clone();
         trial.need(c.key);
         trial.drain(dir, allowed, &genesis_placed).await?;
@@ -1647,14 +1741,32 @@ where
         };
         if proven {
             walk = trial;
-            walk.candidates.extend(deferred.drain(..));
+            for d in deferred.drain(..) {
+                seen.remove(&(d.key, d.iss, d.at));
+                walk.candidates.push_back(d);
+            }
         } else {
+            for n in trial.candidates.into_iter().skip(base) {
+                if !seen.contains(&(n.key, n.iss, n.at)) {
+                    walk.candidates.push_back(n);
+                }
+            }
             deferred.push(c);
         }
     }
     // The statement itself, when it is a key record: its own key source.
     walk.add_record(statement.to_vec());
-    let truncated = walk.truncated;
+    let mut truncated = walk.truncated;
+    // Offers that were cut hold a statement back only where the keys read
+    // do not prove it: a Valid answer cannot change with another key.
+    if offers_cut && !truncated {
+        let g = walk.gathered(&genesis_placed, at, false);
+        let every: BTreeSet<RowId> = g.occurrences.iter().map(|(r, _)| *r).collect();
+        truncated = !matches!(
+            verify_row_statement(statement, &g.directory(&every)),
+            Verdict::Valid(_)
+        );
+    }
     Ok(walk.gathered(&genesis_placed, at, truncated))
 }
 

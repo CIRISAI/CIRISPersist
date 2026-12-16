@@ -756,6 +756,48 @@ where
     Ok((GatheredSet { set, over }, stalled))
 }
 
+/// The rows of `ids` whose causal past is not all held: the reader's own test
+/// (the room read's gather, a takedown stub standing for a dropped row, and
+/// [`prune_stalled`] over the set), made once over every row asked about.
+/// A row held and not presentable is among them.
+///
+/// # Errors
+/// [`AskError::Gather`] and the directory's.
+pub(crate) async fn incomplete_among<D>(
+    dir: &D,
+    ids: &BTreeSet<RowId>,
+) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let all = rows::past(dir, ids).await?;
+    let mut set = RowSet::gather(dir, &all.into_iter().collect::<Vec<_>>()).await?;
+    for id in set.lacks.clone() {
+        if let Some(stub) = crate::ask::takedown::stub_row(dir, &id).await? {
+            set.rows.insert(id, stub);
+            set.lacks.remove(&id);
+        }
+    }
+    // The reader strips an occurrence's build cites before it looks for gaps.
+    strip_build_cites(&mut set, ids);
+    let mut out: BTreeSet<RowId> = set
+        .not_presentable
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| ids.contains(id))
+        .collect();
+    out.extend(
+        prune_stalled(&mut set, false)
+            .into_iter()
+            .map(|s| s.row.id)
+            .filter(|id| ids.contains(id)),
+    );
+    Ok(out)
+}
+
 /// v62.8.0 — `ids` without the rows that are no row yet: those no statement
 /// of which is proven ([`rows::Loaded::Unproven`]), and those held only as a
 /// voice whose author has stated nothing here (`NoAuthorStatement`: a key's
