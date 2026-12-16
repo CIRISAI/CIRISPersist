@@ -214,18 +214,7 @@ async fn late_grant(dsn: &str, device_voice_first: bool) {
         [&add_p, &add_d]
     };
     for st in order {
-        let before = ciris_persist::ask::counters::counters().late_list_retries;
         let answered = store.put_edition2_statement(st, None).await;
-        println!(
-            "TRACE add voice put: door {answered:?}; retries {before} -> {}; person_of_key(device) = {:?}; slot {}",
-            ciris_persist::ask::counters::counters().late_list_retries,
-            ciris_persist::ask::seats::person_of_key(
-                store.federation_directory().as_ref(),
-                &dev.pen.iss
-            )
-            .await,
-            slot(store, &sha, &dev.pen.iss).await.is_some()
-        );
         answered.expect("add held");
     }
     assert!(
@@ -318,13 +307,7 @@ async fn late_assent(dsn: &str) {
     .await
     .expect("vote draft");
     let vote = d2.engine.sign_draft(&vote).await.expect("D2 assents");
-    let before = ciris_persist::ask::counters::counters().late_list_retries;
     let answered = store.put_edition2_statement(&vote, None).await;
-    println!(
-        "TRACE assent put: door {answered:?}; retries {before} -> {}; person_of_key(D3) = {:?}",
-        ciris_persist::ask::counters::counters().late_list_retries,
-        ciris_persist::ask::seats::person_of_key(dir.as_ref(), &d3.pen.iss).await
-    );
     answered.expect("assent held");
     assert!(
         slot(store, &sha, &d3.pen.iss).await.is_some(),
