@@ -15,7 +15,7 @@ use ciris_persist::ask::moderation::VoteState;
 use ciris_persist::ask::produce::{
     device_grant, evict_device, BindingScope, DeviceGrant, Eviction, GrantPlacement, Pen,
 };
-use ciris_persist::ask::seats::{person_keys, AskError};
+use ciris_persist::ask::seats::{person_keys, person_keys_read, AskError, PersonKeys};
 use ciris_persist::federation::edition2::names::RowId;
 use std::collections::BTreeSet;
 use uw::*;
@@ -27,6 +27,38 @@ fn keys(ps: &[&Person]) -> BTreeSet<String> {
 async fn read(w: &RosterWorld) -> Result<BTreeSet<String>, AskError> {
     let dir = w.a.engine.federation_directory();
     person_keys(dir.as_ref(), &w.a.pen.iss).await
+}
+
+async fn read_with_left_out(w: &RosterWorld) -> PersonKeys {
+    let dir = w.a.engine.federation_directory();
+    person_keys_read(dir.as_ref(), &w.a.pen.iss)
+        .await
+        .unwrap_or_else(|e| panic!("the list reads: {e:?}"))
+}
+
+/// The removal `ev` is left out, the list stays as it was, and once the row
+/// it waits on is held the removed key is off the list.
+async fn removal_waits_by_itself(w: &RosterWorld, ev: &RowId, missing: &RowId, row: &[u8]) {
+    let got = read_with_left_out(w).await;
+    assert_eq!(
+        got.keys,
+        keys(&[&w.a, &w.b, &w.d2]),
+        "the removed key stays on the list until the row is held"
+    );
+    let left = got.left_out.iter().find(|l| l.row == *ev);
+    assert!(
+        left.is_some_and(|l| l.lacks.contains(missing)),
+        "the removal is reported with the row it waits on: {:?}",
+        got.left_out
+    );
+    put(&w.a.engine, row, "the row arrives").await;
+    let got = read_with_left_out(w).await;
+    assert_eq!(got.keys, keys(&[&w.a, &w.b]), "the key is off the list");
+    assert!(
+        got.left_out.iter().all(|l| l.row != *ev),
+        "nothing is left out: {:?}",
+        got.left_out
+    );
 }
 
 /// A grant D2 signs as the person, naming `head` where given: a row of the
@@ -159,20 +191,18 @@ async fn held_trusted_row_only(dsn: &str) {
 /// An unheld HEAD still waits.
 async fn unheld_head(dsn: &str) {
     let (w, yes_id) = three_devices(dsn).await;
-    let (_, missing) = grant_of_d2(&w, None, 3_000).await;
+    let st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
+    let missing = RowId::of_statement(&st).unwrap();
     let ev = evict(&w, &yes_id, &missing, &[]).await;
     land(&w, &ev).await;
-    let got = read(&w).await;
-    assert!(
-        matches!(got, Err(AskError::Waiting { .. })),
-        "an unheld head waits: {got:?}"
-    );
+    removal_waits_by_itself(&w, &ev, &missing, &st).await;
 }
 
 /// An id named under `trusted_through` AND under another role still waits.
 async fn trusted_and_cited(dsn: &str) {
     let (w, yes_id) = three_devices(dsn).await;
-    let (_, missing) = grant_of_d2(&w, None, 3_000).await;
+    let missing_st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
+    let missing = RowId::of_statement(&missing_st).unwrap();
     let at = u64::try_from(now_ms()).unwrap() + 5_000;
     let st = sign(
         &w.a,
@@ -202,15 +232,11 @@ async fn trusted_and_cited(dsn: &str) {
     .await;
     let ev = put(&w.a.engine, &st, "the eviction").await;
     land(&w, &ev).await;
-    let got = read(&w).await;
-    assert!(
-        matches!(got, Err(AskError::Waiting { .. })),
-        "an id named by a cite too still waits: {got:?}"
-    );
+    removal_waits_by_itself(&w, &ev, &missing, &missing_st).await;
 }
 
-/// An id the removal trusts and a row of a device that stays names as its HEAD
-/// still waits.
+/// An id the removal trusts and a row of a device that stays names as its HEAD:
+/// that row waits by itself, the removal counts.
 async fn trusted_and_named_by_another_row(dsn: &str) {
     use ciris_persist::ask::produce::{key_record, occurrence, KeyRecord};
     let (w, yes_id) = three_devices(dsn).await;
@@ -238,13 +264,20 @@ async fn trusted_and_named_by_another_row(dsn: &str) {
         &occurrence(&w.a.pen, &add_at(&w.a, &missing, &d4, 4_000)).unwrap(),
     )
     .await;
-    put(&w.a.engine, &add, "the person's add of a fourth device").await;
+    let add_id = put(&w.a.engine, &add, "the person's add of a fourth device").await;
     let ev = evict(&w, &yes_id, &w.prop, &[missing.0]).await;
     land(&w, &ev).await;
-    let got = read(&w).await;
+    let got = read_with_left_out(&w).await;
+    assert_eq!(
+        got.keys,
+        keys(&[&w.a, &w.b]),
+        "the removal counts: it names the id only as trusted"
+    );
+    let left = got.left_out.iter().find(|l| l.row == add_id);
     assert!(
-        matches!(got, Err(AskError::Waiting { .. })),
-        "a row that names the id as its head still waits: {got:?}"
+        left.is_some_and(|l| l.lacks.contains(&missing)),
+        "the row that names the id as its head waits by itself: {:?}",
+        got.left_out
     );
 }
 
@@ -299,6 +332,147 @@ async fn key_revocation_names_an_unheld_row(dsn: &str) {
     );
 }
 
+/// A device on the list revokes its own key; it names `trusted` as trusted.
+async fn self_revocation(dsn: &str, trusted: &[[u8; 32]]) -> BTreeSet<String> {
+    use ciris_persist::ask::produce::{revoke_key, KeyRevocation};
+    let (w, _) = three_devices(dsn).await;
+    let at = u64::try_from(now_ms()).unwrap() + 5_000;
+    let rev = sign(
+        &w.d2,
+        &revoke_key(
+            &w.d2.pen,
+            &KeyRevocation {
+                revoked_key: &w.d2.pen.iss,
+                revoked_after_ms: None,
+                placement: GrantPlacement::Federation,
+                trusted_through: trusted,
+                asserted_at_ms: at,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    put(&w.a.engine, &rev, "D2 revokes its own key").await;
+    read(&w).await.unwrap_or_else(|e| panic!("the list: {e:?}"))
+}
+
+/// A key on the list ends itself, naming a row nobody holds: the key is gone.
+async fn live_key_ends_itself_naming_an_unheld_row(dsn: &str) {
+    let got = self_revocation(dsn, &[NOBODY]).await;
+    let (w, _) = three_devices(dsn).await;
+    assert!(
+        !got.contains(&w.d2.pen.iss) || got.len() == 2,
+        "the key that ended itself is off the list: {got:?}"
+    );
+    assert_eq!(got.len(), 2, "two devices remain: {got:?}");
+}
+
+/// The same end naming nothing: the control.
+async fn live_key_ends_itself(dsn: &str) {
+    let got = self_revocation(dsn, &[]).await;
+    assert_eq!(got.len(), 2, "two devices remain: {got:?}");
+}
+
+/// How the removed device's row names the id nobody holds.
+#[derive(Clone, Copy)]
+enum Names {
+    Head,
+    Prev,
+}
+
+/// A row of the list signed by D2: an add of a fourth key whose parent is an
+/// id nobody holds, named as its head or under `refs.prev`.
+async fn row_with_unheld_parent(w: &RosterWorld, dsn: &str, how: Names) -> Option<Vec<u8>> {
+    use ciris_persist::ask::produce::{key_record, occurrence, KeyRecord};
+    let d4 = person(dsn).await;
+    let rec = sign(
+        &d4,
+        &key_record(&KeyRecord {
+            key: &d4.key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&w.a.pen.iss),
+        })
+        .unwrap(),
+    )
+    .await;
+    put(&w.a.engine, &rec, "the fourth key's record").await;
+    let pen = Pen {
+        kid: w.d2.pen.kid,
+        iss: w.a.pen.iss.clone(),
+    };
+    let invented = RowId([0xB7; 32]);
+    let real = RowId::of_statement(&w.a.record).unwrap();
+    let head = if matches!(how, Names::Head) {
+        &invented
+    } else {
+        &real
+    };
+    let d = occurrence(&pen, &add_at(&w.a, head, &d4, 4_000)).unwrap();
+    let d = if matches!(how, Names::Prev) {
+        try_redraft(
+            &pen,
+            &d,
+            &d4.pen.iss,
+            "scores",
+            ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY,
+            |m| {
+                use ciris_verify_core::cde::Value;
+                for (k, v) in m.iter_mut() {
+                    if matches!(k, Value::Text(t) if t == "refs") {
+                        if let Value::Map(r) = v {
+                            r.push((
+                                Value::Text("prev".into()),
+                                ciris_verify_core::edition2::row_ref(&invented.0),
+                            ));
+                            r.sort_by_key(|(a, _)| ciris_verify_core::cde::encode(a));
+                        }
+                    }
+                }
+            },
+        )
+        .ok()?
+    } else {
+        d
+    };
+    Some(sign(&w.d2, &d).await)
+}
+
+async fn lost_device_row(dsn: &str, how: Names, before: bool) {
+    let (w, yes_id) = three_devices(dsn).await;
+    let row = row_with_unheld_parent(&w, dsn, how).await;
+    let row = row.expect("the drafter takes this shape");
+    if before {
+        let out = door(&w.a.engine, &row).await;
+        assert!(out.is_ok(), "the door keeps the row: {out:?}");
+    }
+    let ev = evict(&w, &yes_id, &w.prop, &[]).await;
+    land(&w, &ev).await;
+    if !before {
+        let out = door(&w.a.engine, &row).await;
+        assert!(out.is_ok(), "the door keeps the row: {out:?}");
+    }
+    let got = read(&w).await;
+    let list = got.unwrap_or_else(|e| panic!("the list says: {e:?}"));
+    assert!(
+        !list.contains(&w.d2.pen.iss),
+        "a list row with an unheld parent does not hold up the other changes: {list:?}"
+    );
+}
+
+async fn unheld_head_before(dsn: &str) {
+    lost_device_row(dsn, Names::Head, true).await;
+}
+async fn unheld_head_after(dsn: &str) {
+    lost_device_row(dsn, Names::Head, false).await;
+}
+async fn unheld_prev_before(dsn: &str) {
+    lost_device_row(dsn, Names::Prev, true).await;
+}
+
 /// The person's list, the row's reading and the removal's conclusion say the
 /// same of a removal that trusts a row that never arrives.
 async fn three_readings_agree(dsn: &str) {
@@ -337,8 +511,8 @@ both!(
     held_trusted_row_only
 );
 both!(
-    sqlite_an_id_a_removal_trusts_and_a_row_names_as_head_still_waits,
-    postgres_an_id_a_removal_trusts_and_a_row_names_as_head_still_waits,
+    sqlite_an_id_a_removal_trusts_and_a_row_names_as_head_waits_by_itself,
+    postgres_an_id_a_removal_trusts_and_a_row_names_as_head_waits_by_itself,
     trusted_and_named_by_another_row
 );
 both!(
@@ -357,12 +531,37 @@ both!(
     key_revocation_names_an_unheld_row
 );
 both!(
-    sqlite_an_unheld_head_still_waits,
-    postgres_an_unheld_head_still_waits,
+    sqlite_a_live_key_that_ends_itself_naming_an_unheld_row_is_off_the_list,
+    postgres_a_live_key_that_ends_itself_naming_an_unheld_row_is_off_the_list,
+    live_key_ends_itself_naming_an_unheld_row
+);
+both!(
+    sqlite_a_live_key_that_ends_itself_is_off_the_list,
+    postgres_a_live_key_that_ends_itself_is_off_the_list,
+    live_key_ends_itself
+);
+both!(
+    sqlite_a_list_row_with_an_unheld_head_does_not_hold_up_the_other_changes_row_first,
+    postgres_a_list_row_with_an_unheld_head_does_not_hold_up_the_other_changes_row_first,
+    unheld_head_before
+);
+both!(
+    sqlite_a_list_row_with_an_unheld_head_does_not_hold_up_the_other_changes_row_last,
+    postgres_a_list_row_with_an_unheld_head_does_not_hold_up_the_other_changes_row_last,
+    unheld_head_after
+);
+both!(
+    sqlite_a_list_row_with_an_unheld_prev_does_not_hold_up_the_other_changes,
+    postgres_a_list_row_with_an_unheld_prev_does_not_hold_up_the_other_changes,
+    unheld_prev_before
+);
+both!(
+    sqlite_a_removal_with_an_unheld_head_is_left_out_by_itself,
+    postgres_a_removal_with_an_unheld_head_is_left_out_by_itself,
     unheld_head
 );
 both!(
-    sqlite_an_id_named_by_a_cite_too_still_waits,
-    postgres_an_id_named_by_a_cite_too_still_waits,
+    sqlite_an_id_a_removal_trusts_and_cites_is_waited_for_by_that_removal_only,
+    postgres_an_id_a_removal_trusts_and_cites_is_waited_for_by_that_removal_only,
     trusted_and_cited
 );
