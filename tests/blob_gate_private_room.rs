@@ -1536,6 +1536,22 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
     ] {
         keep_everywhere(&w, what, sts).await;
     }
+    // A third key joins by the roster's count: A assents to B's add.
+    let dir_a = w.store_a.federation_directory();
+    let assent = ciris_persist::ask::moderation::roster_vote(
+        dir_a.as_ref(),
+        &a.pen,
+        ciris_persist::ask::moderation::VoteState::Assent,
+        &w.rb.pen.iss,
+        &occ_b.0,
+        &w.rb.pen.iss,
+        None,
+        2_500,
+    )
+    .await
+    .expect("vote draft");
+    let assent = a.engine.sign_draft(&assent).await.expect("A signs");
+    keep_everywhere(&w, "A's assent to B's seat", &[assent]).await;
     let p = post(&w).await;
     let cites = [w.head_b.0, rec_a.0, occ_a.0, rec_b.0, occ_b.0];
     voice_keys(&w, "before any removal", &st_b, &[&a, &b]).await;
