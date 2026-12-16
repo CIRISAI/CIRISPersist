@@ -6390,9 +6390,15 @@ impl Engine {
                 }
             }
         }
-        // The rows a withdrawal now held may take: the statement's own row
-        // (its withdrawal may have arrived first), and, for a `withdraws`,
-        // each row it names as its target.
+        self.cut_disclosures_of_withdrawn(statement).await;
+    }
+
+    /// The cuts a withdrawal now held may make: the statement's own row (its
+    /// withdrawal may have arrived first), and, for a `withdraws`, each row
+    /// it names as its target ([`crate::ask::disclosures::cut_if_withdrawn`]).
+    /// A failure is logged; the next [`Self::withdrawal_sweep`] asks again.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn cut_disclosures_of_withdrawn(&self, statement: &[u8]) {
         let mut rows: Vec<crate::federation::edition2::names::RowId> =
             crate::federation::edition2::names::RowId::of_statement(statement)
                 .into_iter()
@@ -6428,6 +6434,49 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// **The withdrawal sweep**: every held `withdraws` row is read again and
+    /// the cuts it may make are asked again (disclosures, a file's bytes, a
+    /// chunked file), so a withdrawal that waited on a row that has since
+    /// arrived cuts now. Idempotent. A host runs it on a tick, as it runs
+    /// [`Self::takedown_sweep`]. Returns how many withdrawals were read.
+    ///
+    /// # Errors
+    /// Directory errors.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn withdrawal_sweep(&self) -> Result<u64, crate::federation::Error> {
+        use crate::federation::namespace::family_table::{table, WithdrawalDescent};
+        let directory = self.federation_directory();
+        let backend_err = |e: crate::ask::rows::Error| {
+            crate::federation::Error::Backend(format!("withdrawal_sweep: {e}"))
+        };
+        let mut read = 0u64;
+        for fam in table().rows() {
+            if fam.descends_on_withdrawal == WithdrawalDescent::Nothing {
+                continue;
+            }
+            let ids = crate::ask::rows::rows_by_family(directory.as_ref(), &fam.family_id)
+                .await
+                .map_err(backend_err)?;
+            for id in ids {
+                let loaded = crate::ask::rows::load_row(directory.as_ref(), &id)
+                    .await
+                    .map_err(backend_err)?;
+                let crate::ask::rows::Loaded::Row(r) = loaded else {
+                    continue;
+                };
+                if r.row_type != "withdraws" {
+                    continue;
+                }
+                if let Some(st) = directory.edition2_voices(&id).await?.first() {
+                    self.cut_retracted_file_bytes(st).await;
+                    self.cut_disclosures_of_withdrawn(st).await;
+                    read += 1;
+                }
+            }
+        }
+        Ok(read)
     }
 
     /// v62.0.3 (CC 2.6.1.10) — row `row`'s disclosures for `peer` (a node

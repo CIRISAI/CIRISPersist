@@ -1059,6 +1059,95 @@ async fn i2610_postgres_a_self_rows_disclosure_is_sealed_at_rest() {
     sealed_body(node.postgres_backend().expect("postgres").as_ref()).await;
 }
 
+/// A withdrawal held at the store, with no cut run at its admission, is cut
+/// by the withdrawal sweep: the row's disclosures are held before it and gone
+/// after it.
+async fn withdrawal_sweep_body<D>(d: &D, e: &Engine)
+where
+    D: crate::federation::blob_admit::BlobWriteStore,
+{
+    use crate::ask::disclosures::{held_disclosures, keep_set, Presenter};
+    use ciris_verify_core::edition2::{identity_ref, row_ref, sign_row_statement};
+    let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(&[0x46; 32], &[0x13; 32]);
+    let probe = sign_row_statement(
+        &key,
+        "urn:ietf:params:oauth:ckt:sha-256:x",
+        "urn:ietf:params:oauth:ckt:sha-256:x",
+        "scores",
+        "device:label",
+        &Value::Map(vec![(t("asserted_at"), Value::Uint(1))]),
+        vec![],
+    )
+    .unwrap();
+    let me = identity_ref(&crate::ask::rows::decode_statement(&probe).unwrap().kid);
+    hold_record_of(d, &key, &me).await;
+    let chat = ciris_verify_core::namespace_match::family_id("chat:*");
+    let payload = Value::Map(vec![
+        (t("asserted_at"), Value::Uint(5_000)),
+        (t("author"), t(&me)),
+        (t("cohort_scope"), t("self")),
+        (
+            t("body"),
+            Value::Map(vec![(t("note"), t("a note to sweep"))]),
+        ),
+    ]);
+    let (sealed, set) = erasable::seal(&payload, &["body.note"]).unwrap();
+    let st = sign_row_statement(&key, &me, &me, "scores", &chat, &sealed, vec![]).unwrap();
+    let a = crate::ask::rows::decode_statement(&st).unwrap();
+    let row = a.row_id;
+    d.put_edition2_statement(&a).await.unwrap();
+    assert!(
+        matches!(
+            keep_set(d, &row, &set, Presenter::Local).await.unwrap(),
+            KeepOutcome::Kept { .. }
+        ),
+        "withdrawal sweep: the disclosures are kept"
+    );
+    let w = Value::Map(vec![
+        (t("asserted_at"), Value::Uint(6_000)),
+        (t("author"), t(&me)),
+        (t("refs"), Value::Map(vec![(t("target"), row_ref(&row.0))])),
+    ]);
+    let ws = sign_row_statement(&key, &me, &me, "withdraws", &chat, &w, vec![]).unwrap();
+    d.put_edition2_statement(&crate::ask::rows::decode_statement(&ws).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        held_disclosures(d, &sealed).await.unwrap(),
+        set,
+        "withdrawal sweep: nothing is cut before the sweep runs"
+    );
+    let read = e.withdrawal_sweep().await.expect("sweep");
+    assert!(read >= 1, "withdrawal sweep: the withdrawal is read");
+    assert!(
+        held_disclosures(d, &sealed).await.unwrap().is_empty(),
+        "withdrawal sweep: the sweep cuts what the withdrawal takes"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_withdrawal_sweep_cuts_a_held_withdrawal() {
+    let p = person(0x96).await;
+    withdrawal_sweep_body(
+        p.engine.sqlite_backend().expect("sqlite").as_ref(),
+        &p.engine,
+    )
+    .await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_withdrawal_sweep_cuts_a_held_withdrawal() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let node = Engine::with_signer_pre_genesis(signer_of(0x97), &dsn)
+        .await
+        .expect("pg engine");
+    withdrawal_sweep_body(node.postgres_backend().expect("postgres").as_ref(), &node).await;
+}
+
 /// CC 6.1.5: what an admitted withdrawal drops here is the target family's
 /// `descends_on_withdrawal` cell. `bytes_and_words` (a chat row) drops the
 /// row's disclosures; `row` (a `config:` row) drops the whole row, keeps
