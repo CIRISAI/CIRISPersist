@@ -67,6 +67,7 @@ pub mod route_read;
 pub mod rows;
 pub mod scoring;
 pub mod seats;
+pub mod sign_again;
 pub mod steward;
 pub mod takedown;
 pub mod voice_gate;

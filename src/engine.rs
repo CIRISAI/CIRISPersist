@@ -5265,6 +5265,64 @@ impl Engine {
         crate::ask::party::trusted_through_of(self.federation_directory().as_ref(), key).await
     }
 
+    /// v63.1.0 (CC 3.3.6.4) — **what `device` signed for `person` and is still
+    /// in force**, by kind, for the person to keep when the device is removed:
+    /// the other party, the date, whether it binds the device's own node
+    /// (`own_nodes` are the nodes the person confirmed as the device's own),
+    /// and whether another live device already signed the same fact again. A
+    /// row that cannot be judged yet is listed as waiting. See
+    /// [`ask::sign_again::signed_by_device`](crate::ask::sign_again::signed_by_device).
+    ///
+    /// # Errors
+    /// [`crate::ask::seats::AskError`] for a failed read.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn signed_by_device(
+        &self,
+        person: &crate::present::Key,
+        device: &crate::present::Key,
+        own_nodes: &[crate::present::Key],
+        now_ms: i64,
+    ) -> Result<crate::ask::sign_again::SignedByDevice, crate::ask::seats::AskError> {
+        crate::ask::sign_again::signed_by_device(
+            self.federation_directory().as_ref(),
+            person,
+            device,
+            own_nodes,
+            now_ms,
+        )
+        .await
+    }
+
+    /// v63.1.0 (CC 3.3.6.4) — **the drafts of the new signatures** by the
+    /// calling device (`pen`) for the chosen rows of `device`, withdrawals
+    /// first, in the order they are stored. Nothing is signed or sent. It
+    /// refuses the removed device's own node binding by name. See
+    /// [`ask::sign_again::sign_again_drafts`](crate::ask::sign_again::sign_again_drafts).
+    ///
+    /// # Errors
+    /// [`crate::ask::sign_again::AgainError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn sign_again_drafts(
+        &self,
+        person: &crate::present::Key,
+        device: &crate::present::Key,
+        own_nodes: &[crate::present::Key],
+        rows: &[crate::federation::edition2::names::RowId],
+        pen: &crate::ask::produce::Pen,
+        now_ms: i64,
+    ) -> Result<Vec<crate::ask::sign_again::AgainDraft>, crate::ask::sign_again::AgainError> {
+        crate::ask::sign_again::sign_again_drafts(
+            self.federation_directory().as_ref(),
+            person,
+            device,
+            own_nodes,
+            rows,
+            pen,
+            now_ms,
+        )
+        .await
+    }
+
     /// v62.0.5 — the `refs` a consent row of `signer` for `for_key` must name
     /// (`head`, `also.voice`, `prev`, `also.cites`; CC C2). See
     /// [`ask::consent::consent_refs`](crate::ask::consent::consent_refs).

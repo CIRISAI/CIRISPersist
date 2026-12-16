@@ -39,7 +39,7 @@ use crate::federation::FederationDirectory;
 use crate::present::k5::seat::Obj;
 use crate::present::PRow;
 
-fn text(r: &PRow, member: &str) -> Option<String> {
+pub(crate) fn text(r: &PRow, member: &str) -> Option<String> {
     r.payload
         .as_ref()?
         .get_text(member)?
@@ -47,11 +47,11 @@ fn text(r: &PRow, member: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn uint(r: &PRow, member: &str) -> Option<u64> {
+pub(crate) fn uint(r: &PRow, member: &str) -> Option<u64> {
     r.payload.as_ref()?.get_text(member)?.as_u64()
 }
 
-fn target_of(r: &PRow) -> Option<RowId> {
+pub(crate) fn target_of(r: &PRow) -> Option<RowId> {
     r.refs.iter().find(|n| n.role == "target").map(|n| n.row)
 }
 
@@ -69,7 +69,7 @@ fn replaced_by(rows: &RowSet, by: &str) -> BTreeSet<RowId> {
 /// crate still WAITS on (a row of its past or its signer's record not held)
 /// decides neither way: the read answers [`AskError::Waiting`] naming the
 /// lacking row, so a not-yet-presentable row retires nothing.
-async fn ended<D>(dir: &D, r: &PRow) -> Result<bool, AskError>
+pub(crate) async fn ended<D>(dir: &D, r: &PRow) -> Result<bool, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -237,7 +237,7 @@ pub struct GrantInForce {
 
 /// Did a later row of the SAME attester replace `r` (`supersedes` naming it,
 /// authored by `r`'s author)?
-fn superseded_authored(set: &RowSet, r: &PRow) -> bool {
+pub(crate) fn superseded_authored(set: &RowSet, r: &PRow) -> bool {
     r.author.is_some()
         && set.rows.values().any(|s| {
             s.row_type == attestation_type::SUPERSEDES
