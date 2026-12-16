@@ -31,6 +31,7 @@ pub mod accord_root;
 pub mod addressed;
 pub mod admit;
 pub mod audience;
+pub(crate) mod authority;
 pub mod blobs;
 pub mod builds;
 pub mod chunks;

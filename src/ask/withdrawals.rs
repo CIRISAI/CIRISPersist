@@ -6,12 +6,14 @@
 //! withdrawal is admitted, persist only presents.
 //!
 //! Presented:
+//! - **which withdrawals**: one counts while its key speaks for the person it
+//!   signs as ([`crate::ask::authority`]), read before any rule; one whose key
+//!   does not is left out, and one for which that is not known yet makes the
+//!   answer wait where it could count.
 //! - **rule 1** (`same_author`): the two keys are keys of one identity: the
 //!   `iss` each statement speaks for (a statement's key is a key of its
 //!   `iss`, CC 2.6.1.7 step 8), or the same key. Matched by identity, not by
-//!   key. A withdrawal's `iss` counts only where Verify proves its key of it
-//!   ([`crate::ask::admit::recheck`] Kept, or held for nothing about its
-//!   key): an unproven claim to an identity is read as its bare key.
+//!   key.
 //! - **rule 2** (`subjects`, `same_person`, `not_affiliation`): the keys the
 //!   target names in `subject_key_ids`; a key and a key of the same person
 //!   (the seat lane's `person_of_key`, or a key whose statements are under
@@ -42,6 +44,7 @@
 //! stops rule 5 for a signer's own record) has no slot in the Kernel's
 //! `Parties` at 0.6.6.
 
+use crate::ask::authority::{self, Speaks};
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::emit::{family_of_statement, is_of_target_family};
 use crate::federation::edition2::names::RowId;
@@ -121,7 +124,7 @@ impl Reading {
     }
 }
 
-async fn kernel_voice<D>(dir: &D, r: &PRow, standing: &[RowId]) -> Result<Reading, rows::Error>
+async fn kernel_voice<D>(dir: &D, r: &PRow) -> Result<Reading, rows::Error>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -162,27 +165,41 @@ where
             over_names = true;
             continue;
         }
-        // A lacked row stands in when it has an erasure record, at ANY depth
-        // of the past, or is the target in hand (named directly by the row).
-        let mut progressed = false;
-        let mut missing = None;
-        for l in lacks {
-            if dropped.contains(l) {
-                continue;
-            }
-            if (r.names.contains(l) && standing.contains(l)) || erased(dir, l).await? {
-                dropped.insert(*l);
-                progressed = true;
-            } else if missing.is_none() {
-                missing = Some(*l);
-            }
-        }
-        if missing.is_some() || !progressed {
+        if !stand_in(dir, r, lacks, &[], &mut dropped).await? {
             break res;
         }
         over_names = true;
     };
     map_read(read, r.id)
+}
+
+/// One step over the rows a reading of `r` lacks: a lacked row stands in when
+/// it has an erasure record, at ANY depth of the past, or is one of `standing`
+/// (a row in the caller's hand) that `r` names directly; it is then `dropped`.
+/// `true` where every lacked row stands in and the reading is asked again
+/// without them; `false` where it waits.
+pub(super) async fn stand_in<D>(
+    dir: &D,
+    r: &PRow,
+    lacks: &[RowId],
+    standing: &[RowId],
+    dropped: &mut BTreeSet<RowId>,
+) -> Result<bool, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut progressed = false;
+    for l in lacks {
+        if dropped.contains(l) {
+            continue;
+        }
+        if !(r.names.contains(l) && standing.contains(l)) && !erased(dir, l).await? {
+            return Ok(false);
+        }
+        dropped.insert(*l);
+        progressed = true;
+    }
+    Ok(progressed)
 }
 
 /// The mapping of one reading: a voice is a voice; a past not held waits; a
@@ -357,19 +374,13 @@ where
     if ws.is_empty() {
         return Ok(Ok(None));
     }
-    // The identity each signing key spoke for: the Kernel's answer for the
-    // statement, never the raw `iss` and never a key-record proof.
-    let mut iss: BTreeMap<Key, String> = BTreeMap::new();
-    // Each statement counts for the party the Kernel says it speaks for over
-    // its row's own past, and for no one otherwise. A past not held waits.
-    match kernel_voice(dir, target, &[]).await? {
+    // The target counts for the party the Kernel says its statement speaks for
+    // over its own past, and for no one otherwise: never the raw `iss` and
+    // never a key-record proof. A past not held waits.
+    let target_party: Option<Key> = match kernel_voice(dir, target).await? {
         Reading::NotHeld(missing) => return Ok(Err(Wait(missing))),
-        r => {
-            if let Some(p) = r.party() {
-                iss.insert(target.signer.clone(), p.clone());
-            }
-        }
-    }
+        r => r.party().cloned(),
+    };
     let subjects: Vec<Key> = target
         .payload
         .as_ref()
@@ -394,9 +405,8 @@ where
         }
     }
     // Rule 5: is the target's signer an agent key.
-    let target_identity = iss
-        .get(&target.signer)
-        .cloned()
+    let target_identity = target_party
+        .clone()
         .unwrap_or_else(|| target.signer.clone());
     let agent = crate::ask::admit::identity_types_of(dir, &target_identity)
         .await
@@ -427,34 +437,32 @@ where
         may_withdraw.contains(&w.signer)
             || w.author.as_ref().is_some_and(|a| may_withdraw.contains(a))
     };
-    for &w in &ws {
-        match kernel_voice(dir, w, &[target.id]).await? {
-            Reading::NotHeld(missing) => {
+    // A withdrawal counts while its key speaks for the person
+    // ([`authority`]), asked per ROW: two withdrawals by one key can differ.
+    let mut counting: Vec<(&PRow, &Key)> = Vec::with_capacity(ws.len());
+    let speaks = authority::speak_for_authors(dir, &ws, &[target.id]).await?;
+    for (&w, speaks) in ws.iter().zip(speaks) {
+        match speaks {
+            Speaks::Yes => counting.extend(w.voices.first().map(|v| (w, &v.iss))),
+            Speaks::No => {}
+            Speaks::NotYet { waits_on } => {
                 if may_count(w) || (agent && owner_may_count(dir, target, w).await?) {
-                    return Ok(Err(Wait(missing)));
-                }
-            }
-            r => {
-                if let Some(p) = r.party() {
-                    iss.entry(w.signer.clone()).or_insert_with(|| p.clone());
+                    return Ok(Err(Wait(waits_on)));
                 }
             }
         }
     }
     // A signer whose own key record types it a person's or an agent's.
     let mut not_affiliation: BTreeMap<Key, bool> = BTreeMap::new();
-    for &w in &ws {
-        // The identity the Kernel says the statement speaks for; a statement
-        // that speaks for no one is read as its own key (never its raw `iss`).
-        let id = iss
-            .get(&w.signer)
-            .cloned()
-            .unwrap_or_else(|| w.signer.clone());
-        let types = crate::ask::admit::identity_types_of(dir, &id)
+    for &(_, party) in &counting {
+        if not_affiliation.contains_key(party) {
+            continue;
+        }
+        let types = crate::ask::admit::identity_types_of(dir, party)
             .await
             .map_err(|e| rows::Error::Directory(Box::new(e)))?;
         not_affiliation.insert(
-            w.signer.clone(),
+            party.clone(),
             types.is_some_and(|t| t.iter().any(|x| x == "user" || x == "agent")),
         );
     }
@@ -462,7 +470,7 @@ where
     // head's own past (Kernel K22: `seat::live_binding_at`), passed through.
     let mut at_head: BTreeMap<Id, Option<(Key, BTreeSet<Id>)>> = BTreeMap::new();
     if agent {
-        for &w in &ws {
+        for &(w, _) in &counting {
             if let Some(h) = w.refs.iter().find(|n| n.role == "head").map(|n| n.row) {
                 if let std::collections::btree_map::Entry::Vacant(e) = at_head.entry(h) {
                     let read = crate::ask::seats::live_binding_at_head(dir, &h, &target.signer)
@@ -476,7 +484,7 @@ where
     }
     // The pasts the rules read: the target's and each withdrawal's.
     let mut pasts: BTreeMap<Id, rows::Past> = BTreeMap::new();
-    for r in std::iter::once(target).chain(ws.iter().copied()) {
+    for r in std::iter::once(target).chain(counting.iter().map(|(w, _)| *w)) {
         match rows::past_of(dir, &r.id, PAST_LIMIT).await {
             Ok(p) => {
                 pasts.insert(r.id, p);
@@ -495,31 +503,6 @@ where
         family: Some(crate::present::audience::registry_pattern(&target.family)),
         selectors: crate::present::selectors::selectors_of(target),
     };
-    let w_rows: Vec<WRow> = ws
-        .iter()
-        .map(|w| WRow {
-            id: w.id,
-            signer: w.signer.clone(),
-            subjects: Vec::new(),
-            head: w.refs.iter().find(|n| n.role == "head").map(|n| n.row),
-            agent: false,
-            family: None,
-            selectors: Vec::new(),
-        })
-        .collect();
-
-    let same_author = |a: &Key, b: &Key| {
-        a == b || matches!((iss.get(a), iss.get(b)), (Some(x), Some(y)) if x == y)
-    };
-    let same_person = |n: &Key, s: &Key| {
-        n == s
-            || iss.get(s).is_some_and(|i| i == n)
-            || matches!(
-                (person.get(n).cloned().flatten(), person.get(s).cloned().flatten()),
-                (Some(x), Some(y)) if x == y
-            )
-    };
-    let not_aff = |s: &Key| not_affiliation.get(s).copied().unwrap_or(false);
     let no_row = |_: &Key, _: &Key| -> Option<Id> { None };
     let no = |_: &Key| false;
     // The kept list is the Kernel's table, read through the target's family
@@ -530,17 +513,6 @@ where
             return None;
         }
         at_head.get(head).cloned().flatten()
-    };
-    let parties = Parties {
-        not_affiliation: &not_aff,
-        same_person: &same_person,
-        same_author: &same_author,
-        proxy_live: &no_row,
-        delegate_live: &no_row,
-        owner_recovery: &no_row,
-        owner_at_head: &owner_at_head,
-        competing: &no,
-        kept: &not_kept,
     };
     let past = |a: &Id, b: &Id| -> Result<bool, Id> {
         let Some(p) = pasts.get(b) else {
@@ -554,12 +526,53 @@ where
             None => Ok(false),
         }
     };
-    Ok(copy::withdrawn_by(
-        &w_target,
-        w_rows.iter(),
-        &past,
-        &parties,
-    ))
+    // The Kernel is asked one withdrawal at a time, because the party a key
+    // signs for is read per row: every one it admits is in the answer, and the
+    // answer waits only where none is admitted.
+    let mut by: BTreeMap<Id, u8> = BTreeMap::new();
+    let mut wait: Option<Wait<Id>> = None;
+    for (w, party) in counting {
+        let same_author = |a: &Key, b: &Key| a == b || target_party.as_ref() == Some(party);
+        let same_person = |n: &Key, s: &Key| {
+            n == s
+                || n == party
+                || matches!(
+                    (person.get(n).cloned().flatten(), person.get(s).cloned().flatten()),
+                    (Some(x), Some(y)) if x == y
+                )
+        };
+        let not_aff = |_: &Key| not_affiliation.get(party).copied().unwrap_or(false);
+        let parties = Parties {
+            not_affiliation: &not_aff,
+            same_person: &same_person,
+            same_author: &same_author,
+            proxy_live: &no_row,
+            delegate_live: &no_row,
+            owner_recovery: &no_row,
+            owner_at_head: &owner_at_head,
+            competing: &no,
+            kept: &not_kept,
+        };
+        let w_row = WRow {
+            id: w.id,
+            signer: w.signer.clone(),
+            subjects: Vec::new(),
+            head: w.refs.iter().find(|n| n.role == "head").map(|n| n.row),
+            agent: false,
+            family: None,
+            selectors: Vec::new(),
+        };
+        match copy::withdrawn_by(&w_target, [&w_row], &past, &parties) {
+            Ok(Some(gone)) => by.extend(gone.by),
+            Ok(None) => {}
+            Err(x) => wait = wait.or(Some(x)),
+        }
+    }
+    Ok(match (by.is_empty(), wait) {
+        (false, _) => Ok(Some(Gone { by })),
+        (true, Some(x)) => Err(x),
+        (true, None) => Ok(None),
+    })
 }
 
 #[cfg(test)]
