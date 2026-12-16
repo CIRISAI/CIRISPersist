@@ -411,23 +411,16 @@ async fn row_with_unheld_parent(w: &RosterWorld, dsn: &str, how: Names) -> Optio
 async fn lost_device_row(dsn: &str, how: Names, before: bool) {
     let (w, yes_id) = three_devices(dsn).await;
     let row = row_with_unheld_parent(&w, dsn, how).await;
-    let Some(row) = row else {
-        eprintln!("the drafter refuses this shape");
-        return;
-    };
+    let row = row.expect("the drafter takes this shape");
     if before {
-        if let Err(e) = door(&w.a.engine, &row).await {
-            eprintln!("the door refuses the row: {e:?}");
-            return;
-        }
+        let out = door(&w.a.engine, &row).await;
+        assert!(out.is_ok(), "the door keeps the row: {out:?}");
     }
     let ev = evict(&w, &yes_id, &w.prop, &[]).await;
     land(&w, &ev).await;
     if !before {
-        if let Err(e) = door(&w.a.engine, &row).await {
-            eprintln!("the door refuses the row: {e:?}");
-            return;
-        }
+        let out = door(&w.a.engine, &row).await;
+        assert!(out.is_ok(), "the door keeps the row: {out:?}");
     }
     let got = read(&w).await;
     let list = got.unwrap_or_else(|e| panic!("the list says: {e:?}"));
