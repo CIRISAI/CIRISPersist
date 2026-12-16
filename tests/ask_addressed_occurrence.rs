@@ -1263,7 +1263,7 @@ async fn a_later_device_owes_its_occurrence_to_each_earlier_contact(dsn: &str) {
     let owed = |label: &'static str| {
         let (store, who) = (store.clone(), p.pen.iss.clone());
         async move {
-            let r = store.owed_by(&who, &[]).await.expect("read");
+            let r = store.owed_by(&who, &[], &[]).await.expect("read");
             println!("OWED {label}: {:?}", r);
             r
         }
@@ -1450,7 +1450,7 @@ async fn a_later_invitee_device_is_owed_the_seal(dsn: &str) {
     let owed = |label: &'static str| {
         let (store, who) = (store.clone(), a.pen.iss.clone());
         async move {
-            let r = store.owed_by(&who, &[]).await.expect("read");
+            let r = store.owed_by(&who, &[], &[]).await.expect("read");
             println!("OWED {label}: {:?}", r);
             r
         }
@@ -1713,7 +1713,7 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
     let owed = |label: &'static str, who: &Person| {
         let (store, who) = (store.clone(), who.pen.iss.clone());
         async move {
-            let r = store.owed_by(&who, &[]).await.expect("read");
+            let r = store.owed_by(&who, &[], &[]).await.expect("read");
             println!("OWED {label}: {:?}", r);
             assert!(r.waiting.is_empty(), "{label}: {r:?}");
             r
@@ -1852,11 +1852,11 @@ async fn the_holder_duty_follows_the_one_switch(dsn: &str) {
     )
     .await;
     let dir = store.federation_directory();
-    let off = owed_by_with(dir.as_ref(), &b.pen.iss, &[], false)
+    let off = owed_by_with(dir.as_ref(), &b.pen.iss, &[], &[], false)
         .await
         .expect("read");
     assert!(off.owed.is_empty(), "switch off: B owes nothing: {off:?}");
-    let on = owed_by_with(dir.as_ref(), &b.pen.iss, &[], true)
+    let on = owed_by_with(dir.as_ref(), &b.pen.iss, &[], &[], true)
         .await
         .expect("read");
     println!("OWED holder switch on: {on:?}");
@@ -1872,7 +1872,7 @@ async fn the_holder_duty_follows_the_one_switch(dsn: &str) {
     // minter still owes D and so does the holder.
     grant_epoch(&store, &b, &a, &group, &d.pen.iss, &wid_b, 1).await;
     for forward in [false, true] {
-        let r = owed_by_with(dir.as_ref(), &a.pen.iss, &[], forward)
+        let r = owed_by_with(dir.as_ref(), &a.pen.iss, &[], &[], forward)
             .await
             .expect("read");
         assert!(
@@ -1882,7 +1882,7 @@ async fn the_holder_duty_follows_the_one_switch(dsn: &str) {
             "a forward citing nothing reaches nothing (forward={forward}): {r:?}"
         );
     }
-    let still = owed_by_with(dir.as_ref(), &b.pen.iss, &[], true)
+    let still = owed_by_with(dir.as_ref(), &b.pen.iss, &[], &[], true)
         .await
         .expect("read");
     assert_eq!(still.owed.len(), 1, "the holder still owes D: {still:?}");
@@ -1927,7 +1927,7 @@ async fn the_holder_duty_follows_the_one_switch(dsn: &str) {
         !matches!(read_off, GrantReading::Concludes { .. }),
         "switch off: it does not: {read_off:?}"
     );
-    let after = owed_by_with(dir.as_ref(), &b.pen.iss, &[], true)
+    let after = owed_by_with(dir.as_ref(), &b.pen.iss, &[], &[], true)
         .await
         .expect("read");
     assert!(after.owed.is_empty(), "the duty cleared: {after:?}");
@@ -1956,7 +1956,7 @@ async fn owed_by_costs_linearly_in_the_grants(dsn: &str) {
         }
         let dbl = FaultInjectingDirectory::new(store.federation_directory());
         let before = dbl.calls();
-        let r = ciris_persist::ask::owed::owed_by(&dbl, &a.pen.iss, &[])
+        let r = ciris_persist::ask::owed::owed_by(&dbl, &a.pen.iss, &[], &[])
             .await
             .expect("read");
         let calls = dbl.calls() - before;
@@ -2202,7 +2202,7 @@ async fn a_founder_voice_owes_a_room_seat(dsn: &str) {
     let seats = |label: &'static str| {
         let (store, who, voice) = (w.store.clone(), pa.pen.iss.clone(), w.ra.pen.iss.clone());
         async move {
-            let r = store.owed_by(&who, &[voice]).await.expect("read");
+            let r = store.owed_by(&who, &[voice], &[]).await.expect("read");
             println!("OWED {label}: {:?}", r);
             assert!(r.waiting.is_empty(), "{label}: {r:?}");
             r.owed
@@ -2284,7 +2284,7 @@ async fn a_waiting_voice_roster_does_not_fail_the_read(dsn: &str) {
     }
     let r = w
         .store
-        .owed_by(&w.pb.pen.iss, std::slice::from_ref(&w.rb.pen.iss))
+        .owed_by(&w.pb.pen.iss, std::slice::from_ref(&w.rb.pen.iss), &[])
         .await
         .expect("a wait is not an error");
     println!("OWED waiting roster: {r:?}");
@@ -2386,7 +2386,7 @@ async fn a_private_voices_further_key_is_owed_the_epoch_grant(dsn: &str) {
     let owed = |label: &'static str, who: &Person, voices: Vec<String>| {
         let (store, who) = (w.store.clone(), who.pen.iss.clone());
         async move {
-            let r = store.owed_by(&who, &voices).await.expect("read");
+            let r = store.owed_by(&who, &voices, &[]).await.expect("read");
             println!("OWED {label}: {:?}", r);
             assert!(r.waiting.is_empty(), "{label}: {r:?}");
             r
@@ -2448,7 +2448,7 @@ async fn a_voice_with_fewer_room_keys_than_devices_owes_a_seat(dsn: &str) {
     let owed = |label: &'static str, voices: Vec<String>| {
         let (store, who) = (store.clone(), pb.pen.iss.clone());
         async move {
-            let r = store.owed_by(&who, &voices).await.expect("read");
+            let r = store.owed_by(&who, &voices, &[]).await.expect("read");
             println!("OWED {label}: {:?}", r);
             assert!(r.waiting.is_empty(), "{label}: {r:?}");
             r
@@ -2551,7 +2551,7 @@ async fn a_new_member_is_owed_only_the_current_epoch(dsn: &str) {
         e.sort_unstable();
         e
     };
-    let r = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+    let r = store.owed_by(&a.pen.iss, &[], &[]).await.expect("read");
     println!("OWED new member: {r:?}");
     assert!(r.waiting.is_empty(), "{r:?}");
     assert_eq!(epochs(&r, &c.pen.iss), vec![2], "C: the current epoch only");
@@ -2571,7 +2571,7 @@ async fn a_new_member_is_owed_only_the_current_epoch(dsn: &str) {
         },
     )
     .await;
-    let r = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+    let r = store.owed_by(&a.pen.iss, &[], &[]).await.expect("read");
     println!("OWED new device: {r:?}");
     assert_eq!(epochs(&r, &c.pen.iss), vec![2], "C still the current only");
     assert_eq!(epochs(&r, &d.pen.iss), vec![1, 2], "D: every epoch B holds");
@@ -2589,13 +2589,13 @@ async fn a_waiting_grant_is_not_owed_again(dsn: &str) {
     let (group, founding) = public_room(&store, &a).await;
     let wid_b = join_room(&store, &a, &b, &group, &founding, 1_200).await;
     grant_epoch(&store, &a, &a, &group, &a.pen.iss, &founding, 1).await;
-    let before = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+    let before = store.owed_by(&a.pen.iss, &[], &[]).await.expect("read");
     assert_eq!(before.owed.len(), 1, "B is unreached: {before:?}");
     // B's grant cites a roster head that is not held.
     let missing = RowId([0x77; 32]);
     grant_epoch(&store, &a, &a, &group, &b.pen.iss, &missing, 1).await;
     let _ = wid_b;
-    let after = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+    let after = store.owed_by(&a.pen.iss, &[], &[]).await.expect("read");
     println!("OWED waiting grant: {after:?}");
     assert!(
         after.owed.is_empty(),
@@ -2631,7 +2631,7 @@ async fn a_members_grant_of_the_mint_reaches_nothing_and_hides_nothing(dsn: &str
             .iter()
             .any(|o| matches!(&o.act, OwedAct::EpochGrant { to, .. } if to.key == c.pen.iss))
     };
-    let r = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+    let r = store.owed_by(&a.pen.iss, &[], &[]).await.expect("read");
     assert!(lists_c(&r), "C is unreached to begin with: {r:?}");
     let dir = store.federation_directory();
     let to = wrap_set_to(dir.as_ref(), &group_id32(&group).expect("gid"))
@@ -2666,12 +2666,12 @@ async fn a_members_grant_of_the_mint_reaches_nothing_and_hides_nothing(dsn: &str
         )
         .expect("grant draft");
         put(&store, &b.engine.sign_draft(&g).await.expect("sign")).await;
-        let r = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+        let r = store.owed_by(&a.pen.iss, &[], &[]).await.expect("read");
         println!("OWED member grant {name}: {r:?}");
         assert!(lists_c(&r), "{name}: a member's row hides C's key: {r:?}");
     }
     grant_epoch(&store, &a, &a, &group, &c.pen.iss, &wid_c, 1).await;
-    let r = store.owed_by(&a.pen.iss, &[]).await.expect("read");
+    let r = store.owed_by(&a.pen.iss, &[], &[]).await.expect("read");
     assert!(!lists_c(&r), "A's own grant clears it: {r:?}");
 }
 
@@ -2761,7 +2761,7 @@ async fn a_room_with_rivals_does_not_fail_the_read(dsn: &str) {
     )
     .await;
     let r = store
-        .owed_by(&p.pen.iss, &[])
+        .owed_by(&p.pen.iss, &[], &[])
         .await
         .expect("a room that cannot be judged is not an error");
     println!("OWED rivals: {r:?}");
@@ -2808,11 +2808,12 @@ async fn end_binding(store: &Engine, revoker: &Person, node: &Person, binding: &
     put(store, &revoker.engine.sign_draft(&d).await.expect("signs")).await;
 }
 
-/// CC 5.4.6 (CIRISServer#1020) -- `owed_by`: P owns two nodes, NB and NX, and
-/// has a live binding of NB addressed to contact C. NX owes a binding
-/// addressed to C: owed after C is accepted, gone once the binding is held,
-/// owed again after that binding ended, and not owed once C has no live
-/// binding left.
+/// CC 5.4.6 (CIRISServer#1020) -- `owed_by` over the contacts the caller
+/// accepted (an acceptance is no signed row). P owns two nodes, NB and NX.
+/// Accepted and no binding anywhere: owed for both nodes. One node has it:
+/// owed for the other. Not on the list: nothing, whatever the nodes hold.
+/// Ended by the owner after the acceptance: nothing; accepted again after the
+/// end: owed.
 async fn a_node_owes_its_binding_to_each_accepted_contact(dsn: &str) {
     let p = person(dsn, "user").await;
     let nb = person(dsn, "node").await;
@@ -2824,24 +2825,47 @@ async fn a_node_owes_its_binding_to_each_accepted_contact(dsn: &str) {
     }
     bind_node(&store, &p, &nb).await;
     bind_node_at(&store, &p, &nx, 600).await;
-    let owed = |label: &'static str| {
+    let owed = |label: &'static str, accepted: Vec<(String, u64)>| {
         let (store, who) = (store.clone(), p.pen.iss.clone());
         async move {
-            let r = store.owed_by(&who, &[]).await.expect("read");
+            let r = store.owed_by(&who, &[], &accepted).await.expect("read");
             println!("OWED {label}: {r:?}");
             r
         }
     };
-    let none = owed("no contact").await;
-    assert!(binding_duties(&none).is_empty(), "{none:?}");
+    let both = |r: &ciris_persist::ask::owed::OwedReading| {
+        let mut d = binding_duties(r);
+        d.sort();
+        d
+    };
+    let accepted = |at: u64| vec![(c.pen.iss.clone(), at)];
+
+    let r = owed("accepted, no binding", accepted(1_000)).await;
+    let mut want = vec![
+        (nb.pen.iss.clone(), c.pen.iss.clone()),
+        (nx.pen.iss.clone(), c.pen.iss.clone()),
+    ];
+    want.sort();
+    assert_eq!(both(&r), want, "owed for every node: {r:?}");
+    let duty = r
+        .owed
+        .iter()
+        .find(|o| {
+            matches!(
+                o.act,
+                ciris_persist::ask::owed::OwedAct::AddressedBinding { .. }
+            )
+        })
+        .expect("a duty");
+    assert_eq!(duty.signer, p.pen.iss, "P signs it");
+    assert_eq!(duty.with.len(), 1, "the node voices it");
 
     let on_nb = address_to(&store, &p, &nb, &c.pen.iss, 2_500).await;
-    let r = owed("C accepted").await;
-    assert!(r.waiting.is_empty(), "{r:?}");
+    let r = owed("NB bound", accepted(1_000)).await;
     assert_eq!(
         binding_duties(&r),
         vec![(nx.pen.iss.clone(), c.pen.iss.clone())],
-        "NX owes its binding to C: {r:?}"
+        "{r:?}"
     );
     let duty = r
         .owed
@@ -2852,32 +2876,36 @@ async fn a_node_owes_its_binding_to_each_accepted_contact(dsn: &str) {
                 ciris_persist::ask::owed::OwedAct::AddressedBinding { .. }
             )
         })
-        .expect("the duty");
-    assert_eq!(duty.signer, p.pen.iss, "P signs it");
-    assert_eq!(duty.with, vec![nx.pen.iss.clone()], "NX voices it");
-    assert!(duty.cites.contains(&on_nb), "it rests on NB's binding");
+        .expect("duty");
+    assert!(duty.cites.contains(&on_nb), "it cites NB's binding");
+
+    let r = owed("not on the list", Vec::new()).await;
+    assert!(binding_duties(&r).is_empty(), "{r:?}");
 
     let on_nx = address_to(&store, &p, &nx, &c.pen.iss, 3_000).await;
-    let r = owed("NX bound to C").await;
+    let r = owed("both bound", accepted(1_000)).await;
     assert!(binding_duties(&r).is_empty(), "settled: {r:?}");
     assert!(r.waiting.is_empty(), "{r:?}");
 
+    // Ended by the owner after the acceptance: not owed.
     end_binding(&store, &p, &nx, &on_nx, 4_000).await;
-    let r = owed("NX binding ended").await;
-    assert_eq!(
-        binding_duties(&r),
-        vec![(nx.pen.iss.clone(), c.pen.iss.clone())],
-        "owed again: {r:?}"
-    );
-
+    let r = owed("NX ended after accepting", accepted(1_000)).await;
+    assert!(binding_duties(&r).is_empty(), "an end is not undone: {r:?}");
+    // NB's binding ended too: still nothing.
     end_binding(&store, &p, &nb, &on_nb, 4_500).await;
-    let r = owed("C ended").await;
-    assert!(binding_duties(&r).is_empty(), "no contact left: {r:?}");
+    let r = owed("both ended", accepted(1_000)).await;
+    assert!(binding_duties(&r).is_empty(), "{r:?}");
+    // Accepted again after the ends: owed for both.
+    let r = owed("accepted again", accepted(5_000)).await;
+    assert_eq!(both(&r), want, "{r:?}");
 }
 
 /// The binding of NX addressed to C, signed by a SECOND DEVICE of P (`kid`
-/// the device, `iss` the person) and voiced by NX, settles the duty.
-async fn a_second_devices_binding_settles_the_owed_binding(dsn: &str) {
+/// the device, `iss` the person) and voiced by NX, is held in the owner's
+/// name. Today the Kernel does not count it (flips with the Kernel's release:
+/// then nothing is owed and nothing waits): it is waited on, never owed
+/// again, however often the list is read.
+async fn a_second_devices_binding_is_waited_on_not_owed_again(dsn: &str) {
     let p = person(dsn, "user").await;
     let nb = person(dsn, "node").await;
     let nx = person(dsn, "node").await;
@@ -2904,7 +2932,11 @@ async fn a_second_devices_binding_settles_the_owed_binding(dsn: &str) {
         },
     )
     .await;
-    let r = store.owed_by(&p.pen.iss, &[]).await.expect("read");
+    let accepted = vec![(c.pen.iss.clone(), 1_000u64)];
+    let r = store
+        .owed_by(&p.pen.iss, &[], &accepted)
+        .await
+        .expect("read");
     assert_eq!(
         binding_duties(&r),
         vec![(nx.pen.iss.clone(), c.pen.iss.clone())],
@@ -2932,13 +2964,22 @@ async fn a_second_devices_binding_settles_the_owed_binding(dsn: &str) {
         .sign_draft(&further_voice(&o, &nx.pen).expect("voice"))
         .await
         .expect("node signs");
-    put(&store, &o).await;
+    let held = put(&store, &o).await;
     put(&store, &v).await;
-    let r = store.owed_by(&p.pen.iss, &[]).await.expect("read");
-    assert!(
-        binding_duties(&r).is_empty(),
-        "settled by the device: {r:?}"
-    );
+    for round in 0..2 {
+        let r = store
+            .owed_by(&p.pen.iss, &[], &accepted)
+            .await
+            .expect("read");
+        assert!(
+            binding_duties(&r).is_empty(),
+            "round {round}: the held binding is not owed again: {r:?}"
+        );
+        assert!(
+            r.waiting.contains(&held),
+            "round {round}: its row is waited on: {r:?}"
+        );
+    }
 }
 
 fn big<F, Fut>(f: F)
@@ -2992,7 +3033,7 @@ both!(
 );
 both!(
     owed_binding_by_device,
-    a_second_devices_binding_settles_the_owed_binding
+    a_second_devices_binding_is_waited_on_not_owed_again
 );
 both!(node_addressee, addressed_to_a_node);
 both!(unaddressed_commons, unaddressed_and_commons);
