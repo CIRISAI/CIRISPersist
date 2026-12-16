@@ -32,6 +32,8 @@ pub mod addressed;
 pub mod admit;
 pub mod audience;
 pub(crate) mod authority;
+#[cfg(all(test, feature = "sqlite"))]
+mod authority_invariants;
 pub mod blobs;
 pub mod builds;
 pub mod chunks;

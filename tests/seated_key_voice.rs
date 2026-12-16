@@ -400,6 +400,13 @@ async fn a_strangers_withdrawal_with_unheld_past_makes_nothing_wait(dsn: &str) {
         before.len() + 1,
         "panicked-detail the stranger's withdrawal is read"
     );
+    let wid = RowId::of_statement(&st).expect("row id");
+    let read = after.iter().find(|r| r.id == wid).expect("the row is read");
+    assert!(
+        read.names.contains(&RowId([0x5a; 32])),
+        "panicked-detail the row names the unheld one: {:?}",
+        read.names
+    );
     let got = withdrawn_held(dir.as_ref(), &t).await.expect("read");
     assert!(
         matches!(got, Ok(None)),

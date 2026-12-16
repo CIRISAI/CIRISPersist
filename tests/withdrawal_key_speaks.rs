@@ -20,6 +20,7 @@ use ciris_persist::ask::produce::{
 use ciris_persist::ask::rows::{load_row, Loaded};
 use ciris_persist::ask::seats::person_keys;
 use ciris_persist::ask::withdrawals::{withdrawn_held, Withdrawn};
+use ciris_persist::federation::edition2::emit::{family_of_statement, key_record_draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::Engine;
 use sha2::Digest as _;
@@ -72,6 +73,16 @@ impl Listed {
     }
 
     async fn grant_at(&self, delegate: &Person, at: u64) -> (Vec<u8>, RowId) {
+        self.grant_over(delegate, &self.w.d1_add, at).await
+    }
+
+    /// A's grant headed at A's own record: its past names no row of A's list.
+    async fn grant_over_no_list(&self, delegate: &Person) -> (Vec<u8>, RowId) {
+        let head = RowId::of_statement(&self.w.a.record).unwrap();
+        self.grant_over(delegate, &head, 4_000).await
+    }
+
+    async fn grant_over(&self, delegate: &Person, head: &RowId, at: u64) -> (Vec<u8>, RowId) {
         let d = device_grant(
             &self.w.a.pen,
             &DeviceGrant {
@@ -81,7 +92,7 @@ impl Listed {
                 valid_from_ms: None,
                 valid_until_ms: 4_000_000_000_000,
                 at: BindingScope::SelfScope,
-                head: Some(&self.w.d1_add.0),
+                head: Some(&head.0),
                 asserted_at_ms: at,
             },
         )
@@ -97,17 +108,60 @@ impl Listed {
     }
 
     async fn by_d1_at(&self, target: &[u8], head: &RowId, at: u64) -> Vec<u8> {
-        let pen = Pen {
-            kid: self.w.b.pen.kid,
+        self.as_a(&self.w.b, target, Some(head), at).await
+    }
+
+    /// D1's withdrawal of `target` as A that names the target and nothing else.
+    async fn by_d1_bare(&self, target: &[u8], at: u64) -> Vec<u8> {
+        self.as_a(&self.w.b, target, None, at).await
+    }
+
+    /// `who` withdraws `target`, signing as A.
+    async fn as_a(&self, who: &Person, target: &[u8], head: Option<&RowId>, at: u64) -> Vec<u8> {
+        let d = claim_withdraw(&self.pen_as_a(who), target, head.map(|h| &h.0), at)
+            .expect("withdraw draft");
+        sign(who, &d).await
+    }
+
+    fn pen_as_a(&self, who: &Person) -> Pen {
+        Pen {
+            kid: who.pen.kid,
             iss: self.w.a.pen.iss.clone(),
-        };
-        let d = claim_withdraw(&pen, target, Some(&head.0), at).expect("withdraw draft");
-        sign(&self.w.b, &d).await
+        }
+    }
+
+    /// D2's withdrawal as A of a grant to `delegate`; it cites a row that is
+    /// not held.
+    async fn by_d2_unread(&self, target: &[u8], delegate: &Person, at: u64) -> Vec<u8> {
+        let pen = self.pen_as_a(&self.w.d2);
+        let d = claim_withdraw(&pen, target, Some(&self.w.prop.0), at).expect("withdraw draft");
+        let (family, _) = family_of_statement(target).expect("the target's family");
+        let d = redraft(&pen, &d, &delegate.pen.iss, "withdraws", &family, |m| {
+            with_also_cites(m, &[NOBODY]);
+        });
+        sign(&self.w.d2, &d).await
     }
 
     /// A and D2 remove D1 from the list: `past` are rows the removal has in
     /// its past, `trusted` the rows of D1 it names as held good.
     async fn remove_d1(&self, past: &[RowId], trusted: &[RowId]) {
+        let st = self.removal(past, trusted).await;
+        let ev = self.keep(&st, "A removes D1").await;
+        let assent = self.w.vote(&self.w.d2, VoteState::Assent, &ev).await;
+        self.keep(&assent, "D2's assent").await;
+        let dir = self.reader.federation_directory();
+        let live = person_keys(dir.as_ref(), &self.w.a.pen.iss)
+            .await
+            .expect("the list reads");
+        assert_eq!(
+            live,
+            BTreeSet::from([self.w.a.pen.iss.clone(), self.w.d2.pen.iss.clone()]),
+            "D1 is removed"
+        );
+    }
+
+    /// A's removal of D1, drafted and signed.
+    async fn removal(&self, past: &[RowId], trusted: &[RowId]) -> Vec<u8> {
         let at = u64::try_from(now_ms()).unwrap() + 5_000;
         let mut cites = vec![RowId::of_statement(&self.w.a.record).unwrap().0, self.yes.0];
         cites.extend(past.iter().map(|r| r.0));
@@ -130,19 +184,7 @@ impl Listed {
             },
         )
         .expect("removal draft");
-        let st = sign(&self.w.a, &d).await;
-        let ev = self.keep(&st, "A removes D1").await;
-        let assent = self.w.vote(&self.w.d2, VoteState::Assent, &ev).await;
-        self.keep(&assent, "D2's assent").await;
-        let dir = self.reader.federation_directory();
-        let live = person_keys(dir.as_ref(), &self.w.a.pen.iss)
-            .await
-            .expect("the list reads");
-        assert_eq!(
-            live,
-            BTreeSet::from([self.w.a.pen.iss.clone(), self.w.d2.pen.iss.clone()]),
-            "D1 is removed"
-        );
+        sign(&self.w.a, &d).await
     }
 
     async fn answer(&self, id: &RowId) -> Withdrawn {
@@ -193,9 +235,16 @@ async fn a_listed_key_counts(dsn: &str) {
     assert!(counts(&got), "a listed key's withdrawal counts: {got:?}");
 }
 
+struct AFile {
+    st: Vec<u8>,
+    id: RowId,
+    sha: [u8; 32],
+    bytes: Vec<u8>,
+}
+
 /// Two files of A in a room of A's: one with its bytes in its row, one with
-/// its bytes beside it. (statement, row, digest) of each.
-async fn files(l: &Listed) -> [(Vec<u8>, RowId, [u8; 32]); 2] {
+/// its bytes beside it.
+async fn files(l: &Listed) -> [AFile; 2] {
     let a = &l.w.a;
     let founded = found_room(
         &a.pen,
@@ -252,9 +301,9 @@ async fn files(l: &Listed) -> [(Vec<u8>, RowId, [u8; 32]); 2] {
             .put_file_bytes(&id, &bytes)
             .await
             .expect("the bytes are kept");
-        out.push((st, id, sha));
+        out.push(AFile { st, id, sha, bytes });
     }
-    out.try_into().expect("two files")
+    out.try_into().ok().expect("two files")
 }
 
 async fn bytes_held(l: &Listed, sha: &[u8; 32]) -> bool {
@@ -280,13 +329,13 @@ async fn a_removed_key_does_not_count(dsn: &str) {
         stands(&got),
         "a removed key's withdrawal has no effect: {got:?}"
     );
-    for (i, (fst, fid, _)) in files.iter().enumerate() {
-        let w = l.by_d1(fst, 6_000 + i as u64).await;
+    for (i, f) in files.iter().enumerate() {
+        let w = l.by_d1(&f.st, 6_000 + i as u64).await;
         put(&l.reader, &w, "the removed key withdraws a file").await;
-        assert!(row_held(&l, fid).await, "file {i}: the row stays");
-        assert!(stands(&l.answer(fid).await), "file {i}: it stands");
+        assert!(row_held(&l, &f.id).await, "file {i}: the row stays");
+        assert!(stands(&l.answer(&f.id).await), "file {i}: it stands");
     }
-    assert!(bytes_held(&l, &files[1].2).await, "the file's bytes stay");
+    assert!(bytes_held(&l, &files[1].sha).await, "the file's bytes stay");
 }
 
 /// Case 3: The removal has the withdrawal in its past: it counts.
@@ -393,37 +442,248 @@ async fn a_stranger_has_no_effect(dsn: &str) {
     }
 }
 
-/// Case 8: The removal arrives after the withdrawal was carried out: every reading
-/// answers without an error and no byte is held again. What each reading
-/// answers is printed.
+/// The content-address door's answer for file `i`'s bytes, offered again.
+async fn bytes_again(l: &Listed, id: &RowId, bytes: &[u8]) -> String {
+    format!("{:?}", l.reader.put_file_bytes(id, bytes).await)
+}
+
+/// Case 8: The removal arrives after the withdrawal was carried out. What was
+/// deleted stays deleted and no reading errs. A copy delivered later is read by
+/// what is held then: the removal does not reach the withdrawal, so the row and
+/// its bytes stay, also when the withdrawal is delivered again.
 async fn a_removal_after_the_fact(dsn: &str) {
     let (l, u) = listed(dsn).await;
     let (st, id) = l.grant(&u).await;
     let files = files(&l).await;
     put(&l.reader, &l.by_d1(&st, 5_000).await, "D1 withdraws").await;
-    for (i, (fst, ..)) in files.iter().enumerate() {
-        let w = l.by_d1(fst, 6_000 + i as u64).await;
+    let mut ws = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        let w = l.by_d1(&f.st, 6_000 + i as u64).await;
         put(&l.reader, &w, "D1 withdraws a file").await;
+        ws.push(w);
     }
     assert!(counts(&l.answer(&id).await), "it counted");
-    assert!(!bytes_held(&l, &files[1].2).await, "the bytes are cut");
-    let small_before = row_held(&l, &files[0].1).await;
-    l.remove_d1(&[], &[]).await;
+    let [small, large] = &files;
+    assert!(!row_held(&l, &small.id).await, "the small file is gone");
     assert!(
-        !bytes_held(&l, &files[1].2).await,
-        "the bytes do not come back"
+        !bytes_held(&l, &large.sha).await,
+        "the large file's bytes are"
     );
-    assert_eq!(
-        row_held(&l, &files[0].1).await,
-        small_before,
-        "the removal changes no held row"
+    l.remove_d1(&[], &[]).await;
+    assert!(!row_held(&l, &small.id).await, "the small file stays gone");
+    assert!(
+        !bytes_held(&l, &large.sha).await,
+        "the large file's bytes stay gone"
     );
-    println!("the grant after the removal: {:?}", l.answer(&id).await);
-    println!("the large file after it: {:?}", l.answer(&files[1].1).await);
-    println!("the small file's row held before and after: {small_before}");
-    let again = door(&l.reader, &files[0].0).await;
-    println!("the small file offered again: {again:?}");
-    println!("held after the offer: {}", row_held(&l, &files[0].1).await);
+    let got = l.answer(&id).await;
+    assert!(stands(&got), "the grant is read by what is held: {got:?}");
+    // The copies are delivered again.
+    let row = door(&l.reader, &small.st).await;
+    let small_row = row_held(&l, &small.id).await;
+    let large_row = door(&l.reader, &large.st).await;
+    let put_large = bytes_again(&l, &large.id, &large.bytes).await;
+    let large_bytes = bytes_held(&l, &large.sha).await;
+    let said = format!(
+        "the small row: {row:?}, held {small_row}; the large row: {large_row:?}; \
+         its bytes: {put_large}, held {large_bytes}"
+    );
+    println!("delivered again: {said}");
+    assert!(small_row, "the small file's copy stays: {said}");
+    assert!(large_bytes, "the large file's bytes stay: {said}");
+    for w in &ws {
+        put(&l.reader, w, "the withdrawal is delivered again").await;
+    }
+    l.reader.takedown_sweep().await.expect("a sweep");
+    assert!(row_held(&l, &small.id).await, "the small file still stays");
+    assert!(bytes_held(&l, &large.sha).await, "the bytes still stay");
+    for f in &files {
+        let got = l.answer(&f.id).await;
+        assert!(stands(&got), "the file stands: {got:?}");
+    }
+}
+
+/// Case 9: D1 is in A's list and its withdrawal names nothing of the list: the
+/// answer waits, and the row and its bytes stay. With the next kernel release
+/// the answer is that it counts.
+async fn a_withdrawal_that_names_no_list_waits(dsn: &str) {
+    let (l, u) = listed(dsn).await;
+    let (st, id) = l.grant_over_no_list(&u).await;
+    let w = l
+        .keep(&l.by_d1_bare(&st, 5_000).await, "D1 withdraws")
+        .await;
+    let got = l.answer(&id).await;
+    assert!(
+        matches!(got, Err(ref wait) if wait.0 == w),
+        "it waits: {got:?}"
+    );
+    for (i, f) in files(&l).await.iter().enumerate() {
+        let w = l.by_d1_bare(&f.st, 6_000 + i as u64).await;
+        put(&l.reader, &w, "D1 withdraws a file").await;
+        assert!(row_held(&l, &f.id).await, "file {i}: the row stays");
+        if i == 1 {
+            assert!(bytes_held(&l, &f.sha).await, "file {i}: the bytes stay");
+        }
+    }
+}
+
+/// Case 10: D1 is removed and its withdrawal names nothing of the list. Where
+/// the removal does not reach the withdrawal it has no effect and nothing
+/// waits; where the removal has it in its past the answer waits as in case 9.
+async fn a_removed_keys_withdrawal_that_names_no_list(dsn: &str) {
+    for reached in [false, true] {
+        let (l, u) = listed(dsn).await;
+        let (st, id) = l.grant_over_no_list(&u).await;
+        let w = l
+            .keep(&l.by_d1_bare(&st, 5_000).await, "D1 withdraws")
+            .await;
+        let past = if reached { vec![w] } else { Vec::new() };
+        l.remove_d1(&past, &[]).await;
+        let got = l.answer(&id).await;
+        if reached {
+            assert!(!counts(&got), "reached, not told yet: {got:?}");
+            println!("reached by the removal: {got:?}");
+        } else {
+            assert!(stands(&got), "no effect and no wait: {got:?}");
+        }
+    }
+}
+
+/// Case 11: The key is in another person's list only, and signs as A: no
+/// effect, and nothing waits.
+async fn a_key_of_another_persons_list_has_no_effect(dsn: &str) {
+    let (l, u) = listed(dsn).await;
+    let x = roster_world("sqlite::memory:").await;
+    let dir = x.a.engine.federation_directory();
+    let rec = |st: &[u8]| RowId::of_statement(st).expect("row id");
+    for id in [rec(&x.a.record), rec(&x.b_record), x.d1_add] {
+        for st in dir.edition2_voices(&id).await.expect("voices") {
+            l.keep(&st, "X's list").await;
+        }
+    }
+    let (st, id) = l.grant_over_no_list(&u).await;
+    for (i, head) in [None, Some(&x.d1_add)].into_iter().enumerate() {
+        let w = l.as_a(&x.b, &st, head, 5_000 + i as u64).await;
+        println!("head {i}: the door answers {:?}", door(&l.reader, &w).await);
+        let got = l.answer(&id).await;
+        assert!(stands(&got), "head {i}: the grant stands: {got:?}");
+    }
+}
+
+/// Case 12: One withdrawal is whole and another cites a row that is not held:
+/// the whole one counts, in either order of arrival and of row id.
+async fn an_unread_withdrawal_holds_up_no_other(dsn: &str) {
+    let (l, u) = listed(dsn).await;
+    let mut at = 4_000;
+    let alone = l.grant_at(&u, at).await;
+    let w = l.by_d2_unread(&alone.0, &u, 5_000).await;
+    l.keep(&w, "D2 withdraws, its past not held").await;
+    let got = l.answer(&alone.1).await;
+    assert!(
+        matches!(got, Err(ref wait) if wait.0 .0 == NOBODY),
+        "alone it waits on the missing row: {got:?}"
+    );
+    for (whole_first, whole_lower) in [(true, true), (true, false), (false, true), (false, false)] {
+        at += 1;
+        let (st, id) = l.grant_at(&u, at).await;
+        let unread = l.by_d2_unread(&st, &u, 5_000).await;
+        let unread_id = RowId::of_statement(&unread).unwrap();
+        let mut when = 5_000;
+        let whole = loop {
+            let w = l.by_d1(&st, when).await;
+            if (RowId::of_statement(&w).unwrap() < unread_id) == whole_lower {
+                break w;
+            }
+            when += 1;
+        };
+        let order = if whole_first {
+            [&whole, &unread]
+        } else {
+            [&unread, &whole]
+        };
+        for w in order {
+            l.keep(w, "a device withdraws").await;
+        }
+        let got = l.answer(&id).await;
+        assert!(
+            counts(&got),
+            "whole first {whole_first}, lower {whole_lower}: {got:?}"
+        );
+    }
+}
+
+/// Case 13: A's key has two first records, so A's list cannot be decided: A's
+/// own withdrawal is not dropped, the answer waits on one of the two.
+async fn an_undecided_list_waits(dsn: &str) {
+    let (l, u) = listed(dsn).await;
+    let (st, id) = l.grant_over_no_list(&u).await;
+    let first = RowId::of_statement(&l.w.a.record).unwrap();
+    let d = key_record_draft(&l.w.a.key, &["user"], 1, None, None).expect("record draft");
+    let second = put(&l.reader, &sign(&l.w.a, &d).await, "a second first record").await;
+    let d = claim_withdraw(&l.w.a.pen, &st, Some(&first.0), 5_000).expect("withdraw draft");
+    put(&l.reader, &sign(&l.w.a, &d).await, "A withdraws").await;
+    let got = l.answer(&id).await;
+    assert!(
+        matches!(got, Err(ref wait) if [first, second].contains(&wait.0)),
+        "it waits on the row that is not decided: {got:?}"
+    );
+}
+
+/// Case 14: The grant names a device of S as its subject, and a removal of that
+/// device cites a row that is not held, so whose key the subject is cannot be
+/// told: S's withdrawal waits.
+async fn a_subject_whose_person_is_not_read_yet(dsn: &str) {
+    let l = unread(dsn).await;
+    carry(&l, &l.reader, &l.list()).await;
+    let v = person("sqlite::memory:").await;
+    let head = l.keep(&v.record, "V's record").await;
+    let d = device_grant(
+        &v.pen,
+        &DeviceGrant {
+            delegate: &l.w.b.pen.iss,
+            scope: &["message_io"],
+            purpose: Some("whose key withdraws"),
+            valid_from_ms: None,
+            valid_until_ms: 4_000_000_000_000,
+            at: BindingScope::SelfScope,
+            head: Some(&head.0),
+            asserted_at_ms: 4_000,
+        },
+    )
+    .expect("grant draft");
+    let st = sign(&v, &d).await;
+    let id = l.keep(&st, "V's grant to D1").await;
+    let w = |n: u64| claim_withdraw(&l.w.a.pen, &st, Some(&l.w.d1_add.0), n).expect("draft");
+    let removal = l.removal(&[RowId(NOBODY)], &[]).await;
+    put(&l.reader, &removal, "a removal, its past not held").await;
+    put(&l.reader, &sign(&l.w.a, &w(5_000)).await, "A withdraws").await;
+    let got = l.answer(&id).await;
+    assert!(
+        matches!(got, Err(ref wait) if wait.0 .0 == NOBODY),
+        "it waits on the missing row: {got:?}"
+    );
+    // A stranger's withdrawal of the same grant makes nothing wait.
+    let d = device_grant(
+        &v.pen,
+        &DeviceGrant {
+            delegate: &l.w.b.pen.iss,
+            scope: &["message_io"],
+            purpose: Some("whose key withdraws"),
+            valid_from_ms: None,
+            valid_until_ms: 4_000_000_000_000,
+            at: BindingScope::SelfScope,
+            head: Some(&head.0),
+            asserted_at_ms: 4_500,
+        },
+    )
+    .expect("grant draft");
+    let st = sign(&v, &d).await;
+    let id = l.keep(&st, "V's second grant to D1").await;
+    let x = person("sqlite::memory:").await;
+    let own = l.keep(&x.record, "X's record").await;
+    let d = claim_withdraw(&x.pen, &st, Some(&own.0), 5_000).expect("draft");
+    l.keep(&sign(&x, &d).await, "a stranger withdraws").await;
+    let got = l.answer(&id).await;
+    assert!(stands(&got), "a stranger makes nothing wait: {got:?}");
 }
 
 both!(
@@ -465,4 +725,34 @@ both!(
     sqlite_a_removal_after_the_withdrawal_was_carried_out,
     postgres_a_removal_after_the_withdrawal_was_carried_out,
     a_removal_after_the_fact
+);
+both!(
+    sqlite_a_withdrawal_that_names_nothing_of_the_list_waits,
+    postgres_a_withdrawal_that_names_nothing_of_the_list_waits,
+    a_withdrawal_that_names_no_list_waits
+);
+both!(
+    sqlite_a_removed_keys_withdrawal_that_names_nothing_of_the_list,
+    postgres_a_removed_keys_withdrawal_that_names_nothing_of_the_list,
+    a_removed_keys_withdrawal_that_names_no_list
+);
+both!(
+    sqlite_a_key_of_another_persons_list,
+    postgres_a_key_of_another_persons_list,
+    a_key_of_another_persons_list_has_no_effect
+);
+both!(
+    sqlite_an_unread_withdrawal_beside_a_whole_one,
+    postgres_an_unread_withdrawal_beside_a_whole_one,
+    an_unread_withdrawal_holds_up_no_other
+);
+both!(
+    sqlite_a_withdrawal_by_a_person_whose_list_is_not_decided,
+    postgres_a_withdrawal_by_a_person_whose_list_is_not_decided,
+    an_undecided_list_waits
+);
+both!(
+    sqlite_a_withdrawal_for_a_subject_not_read_yet,
+    postgres_a_withdrawal_for_a_subject_not_read_yet,
+    a_subject_whose_person_is_not_read_yet
 );
