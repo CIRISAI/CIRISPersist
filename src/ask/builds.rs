@@ -171,7 +171,10 @@ where
 {
     let voices = dir.edition2_voices(row).await?;
     let Some(statement) = voices.first() else {
-        return Err(RootError::Waiting { lacks: vec![*row] });
+        return Err(RootError::Waiting {
+            lacks: vec![*row],
+            not_presentable: Vec::new(),
+        });
     };
     let decoded = rows::decode_statement(statement).map_err(|why| RootError::Present {
         id: Some(*row),
@@ -349,7 +352,10 @@ where
 {
     let voices = dir.edition2_voices(row).await?;
     let Some(statement) = voices.first() else {
-        return Err(RootError::Waiting { lacks: vec![*row] });
+        return Err(RootError::Waiting {
+            lacks: vec![*row],
+            not_presentable: Vec::new(),
+        });
     };
     let decoded = rows::decode_statement(statement).map_err(|why| RootError::Present {
         id: Some(*row),
@@ -775,7 +781,10 @@ where
     };
     let voices = dir.edition2_voices(row).await?;
     let Some(statement) = voices.first() else {
-        return Err(RootError::Waiting { lacks: vec![*row] });
+        return Err(RootError::Waiting {
+            lacks: vec![*row],
+            not_presentable: Vec::new(),
+        });
     };
     let decoded = rows::decode_statement(statement).map_err(|why| RootError::Present {
         id: Some(*row),
@@ -813,7 +822,10 @@ where
 {
     let voices = dir.edition2_voices(row).await?;
     let Some(statement) = voices.first() else {
-        return Err(RootError::Waiting { lacks: vec![*row] });
+        return Err(RootError::Waiting {
+            lacks: vec![*row],
+            not_presentable: Vec::new(),
+        });
     };
     let decoded = rows::decode_statement(statement).map_err(|why| RootError::Present {
         id: Some(*row),

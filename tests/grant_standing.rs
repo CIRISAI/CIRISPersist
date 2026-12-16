@@ -1090,7 +1090,7 @@ async fn sqlite_an_approval_nobody_holds_waits() {
         .await
         .expect_err("not held");
     assert!(
-        matches!(e, ciris_persist::ask::root::RootError::Waiting { ref lacks } if lacks == &[RowId([0x6B; 32])]),
+        matches!(e, ciris_persist::ask::root::RootError::Waiting { ref lacks, .. } if lacks == &[RowId([0x6B; 32])]),
         "{e:?}"
     );
 }
