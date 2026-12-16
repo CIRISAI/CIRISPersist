@@ -88,7 +88,8 @@ where
             not_presentable: Vec::new(),
         })?;
     // Every live key of every member voice, not only the voice's own name: a
-    // row of a voice's second room key is a row of that voice.
+    // row of a voice's second room key is a row of that voice. No producer
+    // makes such a stalled row today, so no test reaches it.
     let speaking: std::collections::BTreeSet<_> = voices
         .iter()
         .cloned()

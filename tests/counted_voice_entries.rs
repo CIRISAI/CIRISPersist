@@ -119,10 +119,12 @@ async fn room_key(
 }
 
 /// The occurrence adding `dev` to B's key list: over the list's newest place
-/// `head`, citing the key's record `rec`; signed by B and by `dev` itself (the
-/// two keys the row names). Returns the statements and the row's id.
+/// `head`, citing the key's record `rec`; signed by B, by every key already on
+/// B's list in `others` (as the voice B: their own key, `iss` = B) and by `dev`
+/// itself (the key being added). Returns the statements and the row's id.
 async fn add_key(
     b: &Person,
+    others: &[&Person],
     dev: &Person,
     group: &str,
     head: &RowId,
@@ -155,8 +157,16 @@ async fn add_key(
     .expect("occurrence draft");
     let by_voice = sign(b, &occ).await;
     let id = RowId::of_statement(&by_voice).unwrap();
-    let by_dev = sign(dev, &further_voice(&by_voice, &dev.pen).expect("voice")).await;
-    (vec![by_voice, by_dev], id)
+    let mut out = vec![by_voice.clone()];
+    for o in others {
+        let as_voice = Pen {
+            kid: o.pen.kid,
+            iss: b.pen.iss.clone(),
+        };
+        out.push(sign(o, &further_voice(&by_voice, &as_voice).expect("voice")).await);
+    }
+    out.push(sign(dev, &further_voice(&by_voice, &dev.pen).expect("voice")).await);
+    (out, id)
 }
 
 /// A private room of five voices A, B, C, D, E (each admitted in turn); B has
@@ -314,15 +324,18 @@ async fn room(dsn: &str, devices: usize) -> Room {
     let mut second_device = Vec::new();
     let mut b_entries: Vec<RowId> = Vec::new();
     let mut prev_entry = head_b;
+    let mut listed: Vec<&Person> = Vec::new();
     for (i, dev) in [&b2, &b3].into_iter().take(devices).enumerate() {
         let n = u8::try_from(i).unwrap();
         let at = 2_000 + 200 * u64::from(n);
         let (rec, rec_row) = room_key(dev, &group, &pb.pen.iss, 9 + n, at, Some(&b.pen.iss)).await;
-        let (statements, occ_row) = add_key(&b, dev, &group, &prev_entry, &rec_row, at + 100).await;
+        let (statements, occ_row) =
+            add_key(&b, &listed, dev, &group, &prev_entry, &rec_row, at + 100).await;
         second_device.push(rec);
         second_device.extend(statements);
         b_entries.extend([rec_row, occ_row]);
         prev_entry = occ_row;
+        listed.push(dev);
     }
     Room {
         a,
@@ -450,6 +463,11 @@ async fn named_in_every_order(dsn: &str) {
         put_all(store, &w.base, "step 1: the room").await;
         put_all(store, &w.second_device, "step 2: B's second key").await;
         assert_eq!(
+            keys_of_b(&w, store).await.len(),
+            2,
+            "set-up: B has two keys"
+        );
+        assert_eq!(
             roster_of(store, &w.group)
                 .await
                 .expect("step 3: the room reads")
@@ -552,8 +570,26 @@ async fn public_room_names_none(dsn: &str) {
     );
 }
 
-/// B's key B2 is evicted from B's key list by B and B3 (a counted row over
-/// the list's newest place); returns the eviction's id.
+/// The keys of B's voice the room reads.
+async fn keys_of_b(w: &Room, store: &Engine) -> BTreeSet<String> {
+    let dir = store.federation_directory();
+    let gid = group_id32(&w.group).unwrap();
+    let cr = concluded_room(dir.as_ref(), &gid)
+        .await
+        .expect("room reads");
+    cr.keys_of().get(&w.b.pen.iss).cloned().unwrap_or_default()
+}
+
+/// A voice's key signs as the voice: its own key, `iss` the voice's.
+fn as_b(w: &Room, p: &Person) -> Pen {
+    Pen {
+        kid: p.pen.kid,
+        iss: w.b.pen.iss.clone(),
+    }
+}
+
+/// B's key B2 is removed from B's key list by B and B3 (a counted row at the
+/// room over the list's newest place); returns the removal's id.
 async fn evict_b2(w: &Room, store: &Engine, at: u64) -> RowId {
     let tips: Vec<[u8; 32]> = store
         .trusted_through_of(&w.b2.pen.iss)
@@ -564,10 +600,11 @@ async fn evict_b2(w: &Room, store: &Engine, at: u64) -> RowId {
         .collect();
     let mut cites: Vec<[u8; 32]> = vec![w.head_b.0];
     cites.extend(w.b_entries.iter().map(|r| r.0));
+    let ignored = [0u8; 32];
     let ev = evict_device(
-        &w.b.pen,
+        &as_b(w, &w.b),
         &Eviction {
-            placement: GrantPlacement::Group(GroupKind::Community, &w.group),
+            placement: GrantPlacement::PrivateRoom(GroupKind::Community, &w.group, &ignored),
             identity_key_id: &w.b.pen.iss,
             occurrence_key_id: &w.b2.pen.iss,
             author: None,
@@ -583,9 +620,14 @@ async fn evict_b2(w: &Room, store: &Engine, at: u64) -> RowId {
     )
     .expect("eviction draft");
     let st = sign(&w.b, &ev).await;
-    let id = put(store, &st, "the eviction of B2 (B's statement)").await;
-    let more = sign(&w.b3, &further_voice(&st, &w.b3.pen).expect("voice")).await;
-    put(store, &more, "the eviction of B2 (B3's statement)").await;
+    let id = put(store, &st, "the removal of B2 (B's statement)").await;
+    let more = sign(&w.b3, &further_voice(&st, &as_b(w, &w.b3)).expect("voice")).await;
+    put(store, &more, "the removal of B2 (B3's statement)").await;
+    let keys = keys_of_b(w, store).await;
+    assert!(
+        !keys.contains(&w.b2.pen.iss) && keys.len() == 2,
+        "set-up: after the removal B's list is B and B3: {keys:?}"
+    );
     id
 }
 
@@ -596,9 +638,14 @@ async fn added_back_key_counts_when_named(dsn: &str) {
     let store = &w.a.engine;
     put_all(store, &w.base, "step 1: the room").await;
     put_all(store, &w.second_device, "step 2: B's further keys").await;
+    assert_eq!(
+        keys_of_b(&w, store).await.len(),
+        3,
+        "set-up: B has three keys"
+    );
     let ev = evict_b2(&w, store, 3_000).await;
     let rec2 = w.b_entries[0];
-    let (back, back_row) = add_key(&w.b, &w.b2, &w.group, &ev, &rec2, 4_000).await;
+    let (back, back_row) = add_key(&w.b, &[&w.b3], &w.b2, &w.group, &ev, &rec2, 4_000).await;
     put_all(store, &back, "step 3: B2 added back").await;
     let cites = w.cites_any(store).await;
     assert!(
@@ -622,6 +669,7 @@ async fn added_back_key_counts_when_named(dsn: &str) {
     let ev = evict_b2(&other, o, 3_000).await;
     let (back, _) = add_key(
         &other.b,
+        &[&other.b3],
         &other.b2,
         &other.group,
         &ev,
@@ -648,6 +696,11 @@ async fn restart_after_a_removed_key(dsn: &str) {
     let store = &w.a.engine;
     put_all(store, &w.base, "step 1: the room").await;
     put_all(store, &w.second_device, "step 2: B's further keys").await;
+    assert_eq!(
+        keys_of_b(&w, store).await.len(),
+        3,
+        "set-up: B has three keys"
+    );
     let cites = w.cites_any(store).await;
     let (old, old_voices) = w.removal(VoiceEntries::Cite(&cites), &w.b2).await;
     // Only A and B2 sign the open change: two of the three it needs.
@@ -763,90 +816,6 @@ async fn a_repeat_with_no_removal_hides_nothing(dsn: &str) {
     assert_eq!(got, ids.into_iter().collect(), "both stay pending");
 }
 
-async fn diag_eviction(dsn: &str) {
-    let w = room(dsn, 2).await;
-    let store = &w.a.engine;
-    put_all(store, &w.base, "d1").await;
-    put_all(store, &w.second_device, "d2").await;
-    let label = |k: &str| -> String {
-        [("B", &w.b), ("B2", &w.b2), ("B3", &w.b3)]
-            .iter()
-            .find(|(_, p)| p.pen.iss == k)
-            .map_or("?".to_owned(), |(n, _)| (*n).to_owned())
-    };
-    let snap = |store: &Engine| {
-        let dir = store.federation_directory();
-        let gid = group_id32(&w.group).unwrap();
-        let who = w.b.pen.iss.clone();
-        let w = &w;
-        async move {
-            let cr = concluded_room(dir.as_ref(), &gid).await.expect("read");
-            let keys: Vec<String> = cr
-                .keys_of()
-                .get(&who)
-                .map(|k| k.iter().map(|x| x.to_string()).collect())
-                .unwrap_or_default();
-            let heads = roster_heads(dir.as_ref(), &gid).await.expect("heads");
-            let named = counted_cites(dir.as_ref(), &gid, &heads.heads)
-                .await
-                .expect("cites")
-                .cites;
-            let pos: Vec<String> = named
-                .iter()
-                .map(|x| {
-                    w.b_entries
-                        .iter()
-                        .position(|e| e == x)
-                        .map_or("other".to_owned(), |i| format!("entry{i}"))
-                })
-                .collect();
-            (keys, pos)
-        }
-    };
-    let (k0, c0) = snap(store).await;
-    let mut cites: Vec<[u8; 32]> = vec![w.head_b.0];
-    cites.extend(w.b_entries.iter().map(|r| r.0));
-    let ev = evict_device(
-        &w.b.pen,
-        &Eviction {
-            placement: GrantPlacement::Group(GroupKind::Community, &w.group),
-            identity_key_id: &w.b.pen.iss,
-            occurrence_key_id: &w.b2.pen.iss,
-            author: None,
-            for_key_id: None,
-            revoked_at_ms: 3_000,
-            effective_at_ms: 3_000,
-            head: &w.b_entries.last().unwrap().0,
-            further_heads: &[],
-            cites: &cites,
-            trusted_through: &[],
-            asserted_at_ms: 3_000,
-        },
-    )
-    .expect("eviction draft");
-    let st = sign(&w.b, &ev).await;
-    let ev_id = put(store, &st, "d3").await;
-    let more = sign(&w.b3, &further_voice(&st, &w.b3.pen).expect("voice")).await;
-    put(store, &more, "d4").await;
-    let (k1, c1) = snap(store).await;
-    let (back, back_row) = add_key(&w.b, &w.b2, &w.group, &ev_id, &w.b_entries[0], 4_000).await;
-    let mut door = Vec::new();
-    for st in &back {
-        door.push(format!(
-            "{:?}",
-            store.put_edition2_statement(st, None).await.map(|_| ())
-        ));
-    }
-    let (k2, c2) = snap(store).await;
-    let l = |ks: &[String]| ks.iter().map(|k| label(k)).collect::<Vec<_>>();
-    println!(
-        "test diag: keys of B {:?} named {c0:?}; after the eviction {:?} named {c1:?}; re-add door {door:?} row {back_row:?}; after it {:?} named {c2:?} ok",
-        l(&k0),
-        l(&k1),
-        l(&k2)
-    );
-}
-
 /// An eviction in the room by a live key whose past is not held: the read
 /// waits for it and names it.
 async fn waits_for_an_insiders_unheld_row(dsn: &str) {
@@ -957,7 +926,6 @@ both!(
     the_same_change_proposed_again_with_no_key_removed_hides_nothing,
     a_repeat_with_no_removal_hides_nothing
 );
-both!(diag_the_eviction_shapes, diag_eviction);
 both!(
     a_live_keys_row_with_an_unheld_past_is_waited_for_and_named,
     waits_for_an_insiders_unheld_row
