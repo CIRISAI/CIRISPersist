@@ -2776,3 +2776,85 @@ async fn postgres_a_row_that_counts_is_waited_for_and_one_that_does_not_is_not()
     counts_body(&dsn).await;
     removed_body(&dsn).await;
 }
+
+/// A ballot on an undefended report by a key that does not count does not
+/// hold the removal back; a member's does.
+async fn ballot_counts_body(dsn: &str) {
+    let ps = people(dsn, 3).await;
+    let (a, b, s) = (&ps[0], &ps[1], &ps[2]);
+    let (group, head) = room(a, b).await;
+    let dir = a.engine.federation_directory();
+    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 1500,
+    };
+    let msg = sign(
+        b,
+        &content_row(&b.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft,
+    )
+    .await;
+    let item = put(&a.engine, &msg).await;
+    let gid = group_id32(&group).expect("group id");
+    let sha = hex::encode(fresh());
+    let later = chrono::Utc::now() + chrono::Duration::days(3);
+    for (voter, at, removed) in [(s, 1600u64, true), (b, 1650, false)] {
+        let flag = sign(
+            b,
+            &content_class_flag(
+                &b.pen,
+                &act(&group, &head, at),
+                &Flag {
+                    item: &item.0,
+                    author: &b.pen.iss,
+                    class: "reported",
+                },
+            )
+            .unwrap(),
+        )
+        .await;
+        let proposal = put(&a.engine, &flag).await;
+        let v = sign(
+            voter,
+            &moderation_ballot(
+                &voter.pen,
+                &act(&group, &head, at + 10),
+                &proposal.0,
+                "against",
+            )
+            .unwrap(),
+        )
+        .await;
+        put(&a.engine, &v).await;
+        assert_eq!(
+            voice_reading(dir.as_ref(), &v).await.expect("reading"),
+            VoiceReading::Proven
+        );
+        let r =
+            members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later).await;
+        assert_eq!(r.is_ok(), removed, "{r:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_only_a_ballot_that_counts_holds_the_removal_back() {
+    ballot_counts_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_only_a_ballot_that_counts_holds_the_removal_back() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    ballot_counts_body(&dsn).await;
+}

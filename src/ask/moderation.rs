@@ -846,7 +846,8 @@ struct VoteReading {
     opened: Option<i64>,
     /// The proposal's signer: the reporter.
     reporter: Key,
-    /// How many ballots name the proposal (held, withdrawn or not).
+    /// How many ballots name the proposal (held, withdrawn or not) whose
+    /// signer counts at the proposal's head.
     ballots: usize,
     /// The Kernel's window reading over the proposal concluded a `refused`
     /// landing: the members' count was read at the close and carried nothing.
@@ -1037,7 +1038,9 @@ where
 /// head cannot be read every row stays.
 struct ProposalRows {
     seed: Vec<RowId>,
-    ballots: Vec<RowId>,
+    /// How many of the ballots kept are by a signer who counts at the
+    /// proposal's head (all of them where that set cannot be read).
+    counted: usize,
 }
 
 async fn proposal_rows<D>(
@@ -1084,6 +1087,14 @@ where
     };
     let (ballots, _) = keep_counting(dir, &standing, &incomplete, ballots).await?;
     let (steps, _) = keep_counting(dir, &standing, &incomplete, steps).await?;
+    let mut counted = 0;
+    for b in &ballots {
+        let counts = match (&standing, signer_of(dir, b).await?) {
+            (Some(set), Some(signer)) => set.contains(&signer),
+            _ => true,
+        };
+        counted += usize::from(counts);
+    }
     let mut seed = vec![*proposal];
     seed.extend(steps);
     seed.extend(ballots.iter().copied());
@@ -1094,7 +1105,7 @@ where
         .collect();
     let (own, _) = keep_counting(dir, &standing, &incomplete, own).await?;
     seed.extend(own);
-    Ok(ProposalRows { seed, ballots })
+    Ok(ProposalRows { seed, counted })
 }
 
 async fn vote_of<D>(dir: &D, room: &GroupId32, proposal: &RowId) -> Result<VoteReading, AskError>
@@ -1102,7 +1113,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let scan = Scan::shared(dir).await?;
-    let ProposalRows { seed, ballots } = proposal_rows(dir, room, &scan, proposal).await?;
+    let ProposalRows { seed, counted } = proposal_rows(dir, room, &scan, proposal).await?;
     let cr = seats::concluded_room_with(dir, room, seed).await?;
     let held = |i: &RowId| cr.presented().rows().iter().find(|r| r.id == *i);
     let Some(flag) = held(proposal) else {
@@ -1147,7 +1158,7 @@ where
         refused,
         opened,
         reporter: flag.signer.clone(),
-        ballots: ballots.len(),
+        ballots: counted,
     })
 }
 
