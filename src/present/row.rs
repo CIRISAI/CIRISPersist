@@ -335,3 +335,43 @@ impl super::k5::Dated for PRow {
         Some(self.asserted_at_ms)
     }
 }
+
+#[cfg(test)]
+mod owner_binding_tests {
+    use super::is_owner_binding;
+    use crate::federation::types::attestation_type as t;
+
+    const OWNERSHIP: &str = "ownership:{relation}:{target_kind}:{version}";
+
+    /// Every row type the registry knows, in the ownership family: a withdrawal
+    /// or a recant is no binding; the rest are read as bindings (a binding is a
+    /// `delegates_to`; `scores` and `supersedes` in that family count as
+    /// bindings today).
+    #[test]
+    fn every_row_type_is_decided() {
+        // A new row type must be decided here.
+        assert_eq!(t::ALL.len(), 5, "{:?}", t::ALL);
+        for ty in t::ALL {
+            let want = !matches!(*ty, t::WITHDRAWS | t::RECANTS);
+            assert_eq!(is_owner_binding(ty, OWNERSHIP), want, "{ty}");
+        }
+        for ty in [t::DELEGATES_TO, t::SCORES, t::SUPERSEDES] {
+            assert!(is_owner_binding(ty, OWNERSHIP), "{ty}");
+        }
+    }
+
+    /// No row of another family is a binding, whatever its type.
+    #[test]
+    fn no_other_family_is_a_binding() {
+        for ty in t::ALL {
+            for fam in [
+                "self:delegates_to",
+                "identity:occurrence",
+                "config:x:v1",
+                "",
+            ] {
+                assert!(!is_owner_binding(ty, fam), "{ty} in {fam:?}");
+            }
+        }
+    }
+}
