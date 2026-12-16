@@ -191,11 +191,15 @@ enum Accepts {
     FirstKey,
     LaterDevicePublic,
     LaterDeviceRoster,
+    /// A later device accepts, then the person removes that device by a row
+    /// that does not have the acceptance in its past.
+    LaterDeviceThenRemoved,
 }
 
 /// R1 founds the room and invites P; P accepts as `how` and R1 counts the
-/// widening. Returns whether the room then lists P.
-async fn invited_person_accepts(dsn: &str, how: Accepts) -> bool {
+/// widening. Returns whether the room then lists P, and whether the room's
+/// reading presents the row that added the accepting device to P's list.
+async fn invited_person_accepts(dsn: &str, how: Accepts) -> (bool, bool) {
     let (p, r1, pen) = device_pen_world(dsn).await;
     let founders = [Founder {
         key: r1.pen.iss.clone(),
@@ -226,7 +230,9 @@ async fn invited_person_accepts(dsn: &str, how: Accepts) -> bool {
     let head = p.d1_add.0;
     let (accepting_pen, signer, voice) = match how {
         Accepts::FirstKey => (p.a.pen.clone(), &p.a, RoomVoice::Public),
-        Accepts::LaterDevicePublic => (pen, &p.b, RoomVoice::Public),
+        Accepts::LaterDevicePublic | Accepts::LaterDeviceThenRemoved => {
+            (pen, &p.b, RoomVoice::Public)
+        }
         Accepts::LaterDeviceRoster => (pen, &p.b, RoomVoice::Roster(&head)),
     };
     let acc = accept_invitation(
@@ -242,6 +248,34 @@ async fn invited_person_accepts(dsn: &str, how: Accepts) -> bool {
     let acc_st = sign(signer, &acc).await;
     let acc_row = RowId::of_statement(&acc_st).unwrap();
     put(&p.a.engine, &acc_st, "step 3: P's acceptance").await;
+    if matches!(how, Accepts::LaterDeviceThenRemoved) {
+        use ciris_persist::ask::produce::{evict_device, Eviction, GrantPlacement};
+        let ev = evict_device(
+            &p.a.pen,
+            &Eviction {
+                placement: GrantPlacement::SelfScope,
+                identity_key_id: &p.a.pen.iss,
+                occurrence_key_id: &p.b.pen.iss,
+                author: Some(&p.a.pen.iss),
+                for_key_id: None,
+                revoked_at_ms: 1_350,
+                effective_at_ms: 1_350,
+                head: &head,
+                further_heads: &[],
+                cites: &[],
+                trusted_through: &[],
+                asserted_at_ms: 1_350,
+            },
+        )
+        .expect("eviction");
+        let ev_st = sign(&p.a, &ev).await;
+        put(
+            &p.a.engine,
+            &ev_st,
+            "step 3b: P removes the device, acceptance not in its past",
+        )
+        .await;
+    }
     let wid = counted_widening(
         &r1.pen,
         &Change {
@@ -263,20 +297,23 @@ async fn invited_person_accepts(dsn: &str, how: Accepts) -> bool {
     put(&p.a.engine, &wid_st, "step 4: R1's counted widening").await;
     let dir = p.a.engine.federation_directory();
     let gid = group_id32(&founded.group).expect("group id");
-    let listed = match concluded_room(dir.as_ref(), &gid).await {
-        Ok(room) => room.roster().contains(&p.a.pen.iss),
+    let (listed, presents_add) = match concluded_room(dir.as_ref(), &gid).await {
+        Ok(room) => (
+            room.roster().contains(&p.a.pen.iss),
+            room.presented().rows().iter().any(|r| r.id == p.d1_add),
+        ),
         Err(e) => {
             println!("PRINT {how:?}: no room: {e:?}");
-            false
+            (false, false)
         }
     };
-    println!("PRINT {how:?}: the room lists the invited person: {listed}");
-    listed
+    println!("PRINT {how:?}: listed {listed}, presents the device's add {presents_add}");
+    (listed, presents_add)
 }
 
 async fn invited_first_key_body(dsn: &str) {
     assert!(
-        invited_person_accepts(dsn, Accepts::FirstKey).await,
+        invited_person_accepts(dsn, Accepts::FirstKey).await.0,
         "the person's first key accepts: listed"
     );
 }
@@ -286,16 +323,40 @@ async fn invited_first_key_body(dsn: &str) {
 // about an acceptance from a later device goes back in.
 async fn invited_later_device_public_body(dsn: &str) {
     assert!(
-        invited_person_accepts(dsn, Accepts::LaterDevicePublic).await,
+        invited_person_accepts(dsn, Accepts::LaterDevicePublic)
+            .await
+            .0,
         "a later device of the invited person accepts: listed"
     );
 }
 
 async fn invited_later_device_roster_body(dsn: &str) {
     assert!(
-        invited_person_accepts(dsn, Accepts::LaterDeviceRoster).await,
+        invited_person_accepts(dsn, Accepts::LaterDeviceRoster)
+            .await
+            .0,
         "a later device naming the roster head accepts: listed"
     );
+}
+
+async fn invited_later_device_removed_body(dsn: &str) {
+    assert!(
+        !invited_person_accepts(dsn, Accepts::LaterDeviceThenRemoved)
+            .await
+            .0,
+        "an acceptance the removal of its device does not have in its past: not listed"
+    );
+}
+
+/// The room's reading presents the row that added the accepting device to the
+/// person's list, whether the acceptance names a list head or none.
+async fn later_device_acceptance_presents_its_add_body(dsn: &str) {
+    for how in [Accepts::LaterDevicePublic, Accepts::LaterDeviceRoster] {
+        assert!(
+            invited_person_accepts(dsn, how).await.1,
+            "{how:?}: the reading presents the row that added the device"
+        );
+    }
 }
 
 async fn mismatched_id_body(dsn: &str) {
@@ -384,11 +445,22 @@ both!(
     sqlite_an_invited_person_accepting_on_a_later_device_naming_no_head,
     postgres_an_invited_person_accepting_on_a_later_device_naming_no_head,
     invited_later_device_public_body,
-    ignore = "needs Kernel 0.7.4: a later device accepts an invitation"
+    ignore = "needs Kernel 0.7.4: an acceptance signed by a later device"
 );
 both!(
     sqlite_an_invited_person_accepting_on_a_later_device_naming_the_roster_head,
     postgres_an_invited_person_accepting_on_a_later_device_naming_the_roster_head,
     invited_later_device_roster_body,
-    ignore = "needs Kernel 0.7.4: a later device accepts an invitation"
+    ignore = "needs Kernel 0.7.4: an acceptance signed by a later device"
+);
+both!(
+    sqlite_an_invited_person_whose_accepting_device_is_removed_is_not_listed,
+    postgres_an_invited_person_whose_accepting_device_is_removed_is_not_listed,
+    invited_later_device_removed_body,
+    ignore = "needs Kernel 0.7.4: an acceptance signed by a later device"
+);
+both!(
+    sqlite_a_later_devices_acceptance_presents_the_row_that_added_it,
+    postgres_a_later_devices_acceptance_presents_the_row_that_added_it,
+    later_device_acceptance_presents_its_add_body
 );
