@@ -284,6 +284,7 @@ fn storage_summary_blocking(
         dark_bytes,
         bytes_measurable: dbstat_ok,
         total_disk_bytes,
+        footprint: crate::maintenance::sqlite::store_footprint(&guard, false),
     })
 }
 

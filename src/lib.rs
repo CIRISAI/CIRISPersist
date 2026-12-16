@@ -55,6 +55,11 @@
 //! `FSD/PLATFORM_ARCHITECTURE.md` for the layered shape this module
 //! tree implements.
 
+// The shared test worlds under `tests/common` name the crate `ciris_persist`;
+// an in-crate test that uses one reads it by that name.
+#[cfg(test)]
+extern crate self as ciris_persist;
+
 /// v62.0.0 — the statement door and the reads on `ciris-kernel`.
 pub mod ask;
 #[cfg(feature = "cirisaudit")]
@@ -202,6 +207,10 @@ mod build_version_tests {
 pub use engine::AuditDispatch;
 pub use engine::{
     BackendDispatch, Engine, EngineError, RootAcceptance, RootStanding, RootedThrough,
+};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use engine::{
+    GoneBecause, LocalDeviceKeys, OwnCopyAnswered, OwnCopyReading, OwnCopyWaiting, WithdrawalSweep,
 };
 // v11.9.0 (CIRISPersist#337) — CC 0.7 wire-vocabulary range-steward surface
 // at the crate root so consumers `use ciris_persist::{TRACE_BATCH_KIND,

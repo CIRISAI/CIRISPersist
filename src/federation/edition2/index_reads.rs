@@ -107,6 +107,9 @@ pub enum RowSelector {
     Naming(RowId),
     /// The `key:record` rows that name this row under `refs.target`.
     TargetedByRecord(RowId),
+    /// Every held row that names a row under `refs.target` (a withdrawal, a
+    /// ruling, a notice, ...).
+    Targeting,
     /// These rows, and every row named by them or by a row they reach
     /// (the closure of "names", forward). A row named and not held is in it;
     /// it names nothing.
@@ -448,6 +451,14 @@ pub fn rows_where_sqlite(
              AND s.family = ?2",
             &[&&id.0[..], &record_family()],
         )?,
+        RowSelector::Targeting => ids_where_sqlite(
+            conn,
+            &format!(
+                "SELECT DISTINCT n.row_id FROM ceg_row_names n WHERE n.role = 'target' \
+                 AND {HELD_N}"
+            ),
+            &[],
+        )?,
         RowSelector::Past(seeds) => {
             let mut out: BTreeSet<RowId> = seeds.iter().copied().collect();
             for chunk in seeds.chunks(CHUNK) {
@@ -755,6 +766,17 @@ where
                  JOIN cirislens.ceg_statements s ON s.row_id = n.row_id \
                  WHERE n.named_row_id = $1 AND n.role = 'target' AND s.family = $2",
                 &[&&id.0[..], &record_family()],
+            )
+            .await?
+        }
+        RowSelector::Targeting => {
+            ids_where_postgres(
+                client,
+                &format!(
+                    "SELECT DISTINCT n.row_id FROM cirislens.ceg_row_names n \
+                     WHERE n.role = 'target' AND {HELD_N_PG}"
+                ),
+                &[],
             )
             .await?
         }

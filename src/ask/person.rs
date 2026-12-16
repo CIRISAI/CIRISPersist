@@ -966,8 +966,17 @@ where
     if node == key {
         return Ok(NodeAnswersFor::Yes);
     }
-    let Some(types) = crate::ask::admit::identity_types_of(dir, key).await? else {
-        return Ok(NodeAnswersFor::CannotSay);
+    let types = match crate::ask::admit::type_of_key_or_its_person(dir, key).await {
+        Ok(Some(t)) => t,
+        Ok(None) => return Ok(NodeAnswersFor::CannotSay),
+        Err(AskError::Waiting {
+            mut lacks,
+            not_presentable,
+        }) => {
+            lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
+            return wait(lacks);
+        }
+        Err(e) => return Err(e.into()),
     };
     // v62.6.1 (CIRISPersist#1326) — a node key is answered for by that node
     // alone: any other claimer is a No, whatever the store knows of the

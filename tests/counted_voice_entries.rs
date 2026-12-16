@@ -1164,6 +1164,7 @@ async fn left_out_is_reported(dsn: &str) {
     );
 }
 
+/// The rows of a key's return, for the kernel: printed, not asserted.
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,

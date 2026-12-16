@@ -163,8 +163,8 @@ impl RoomAct<'_> {
         if let Some(c) = cites {
             also.push((t("cites"), set_of(&[*c])));
         }
-        if let RoomVoice::Private(h) = self.voice {
-            also.push((t("voice"), set_of(&[*h])));
+        if let Some(v) = self.voice.value() {
+            also.push((t("voice"), v));
         }
         if !also.is_empty() {
             m.push((t("also"), sorted_map(also)));
@@ -368,8 +368,8 @@ pub fn moderation_ballot(
     let mut m = act.members(pen, dimension);
     m.push((t("choice"), t(choice)));
     let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(flag))];
-    if let RoomVoice::Private(h) = act.voice {
-        refs.push((t("also"), sorted_map(vec![(t("voice"), set_of(&[*h]))])));
+    if let Some(v) = act.voice.value() {
+        refs.push((t("also"), sorted_map(vec![(t("voice"), v)])));
     }
     m.push((t("refs"), sorted_map(refs)));
     finish(
@@ -404,10 +404,7 @@ pub fn objection_raised(
 ) -> Result<Draft, Error> {
     let (scope, _) = room_parts(act.kind);
     let members = act.members(pen, VoteState::Raised.dimension());
-    let voice = match act.voice {
-        RoomVoice::Private(h) | RoomVoice::Roster(h) => Some(h),
-        RoomVoice::Public => None,
-    };
+    let voice = act.voice.value();
     vote_row(
         pen,
         VoteState::Raised,
@@ -529,7 +526,7 @@ fn vote_row(
     cohort: (&str, &str),
     answers: &Digest32,
     grounds: Option<&str>,
-    voice: Option<&Digest32>,
+    voice: Option<Value>,
     producer: &'static str,
 ) -> Result<Draft, Error> {
     m.push((t("cohort"), t(cohort.0)));
@@ -543,8 +540,8 @@ fn vote_row(
         m.push((t("grounds"), t(g)));
     }
     let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(answers))];
-    if let Some(h) = voice {
-        refs.push((t("also"), sorted_map(vec![(t("voice"), set_of(&[*h]))])));
+    if let Some(v) = voice {
+        refs.push((t("also"), sorted_map(vec![(t("voice"), v)])));
     }
     m.push((t("refs"), sorted_map(refs)));
     let dimension = state.dimension();
@@ -1208,10 +1205,7 @@ where
             what: "the row asked about is not a content_class proposal raised in this room",
         });
     }
-    let opened = match rows::load_row(dir, proposal).await? {
-        rows::Loaded::Row(p) => first_held_ms_of(&p),
-        _ => None,
-    };
+    let opened = first_held_ms(dir, proposal).await?;
     let spec = policy_window(FAMILY_ACTION)?;
     let tables = moderation_tables(&spec);
     // The Kernel's recount is over a landing's causal past plus what is
@@ -1332,6 +1326,32 @@ mod contested_tests {
     }
 }
 
+/// **The state a members' action is deleted on**: [`report_state`], and
+/// `Removed` only where no ballot is held without a concluded
+/// `window:refused` landing: "no vote carried" is not known until a member's
+/// landing states it (the Kernel's window reading, `window::outcome`). Where
+/// ballots are held and none concludes, the answer is `Open`. The tombstone
+/// ([`members_action_tombstone`]) and the delete both ask this one reading.
+///
+/// # Errors
+/// As [`report_state`].
+pub async fn members_report_removed<D>(
+    dir: &D,
+    room: &GroupId32,
+    proposal: &RowId,
+    now_ms: i64,
+) -> Result<ReportState, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let reading = vote_of(dir, room, proposal).await?;
+    let state = report_state(dir, room, proposal, None, now_ms).await?;
+    if state == ReportState::Removed && reading.ballots > 0 && !reading.refused {
+        return Ok(ReportState::Open);
+    }
+    Ok(state)
+}
+
 /// What [`members_action_tombstone`] wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MembersTombstone {
@@ -1383,18 +1403,11 @@ where
         return Err(bad("members_action_tombstone: the digest is 64 lowercase hex").into());
     }
     let reading = vote_of(dir, room, proposal).await?;
-    let state = report_state(dir, room, proposal, None, now.timestamp_millis()).await?;
-    if state != ReportState::Removed {
+    if members_report_removed(dir, room, proposal, now.timestamp_millis()).await?
+        != ReportState::Removed
+    {
         return Err(AskError::Undecided {
-            what: "members' action: the report is not removed (a keep-decision or a vote carried, or its window is open)",
-        });
-    }
-    if reading.ballots > 0 && !reading.refused {
-        // Ballots are held and no `window:refused` landing concludes: "no vote
-        // carried" is not known until a member's landing states it (the
-        // Kernel's window reading, `window::outcome`), so no removal is written.
-        return Err(AskError::Undecided {
-            what: "members' action: ballots are held and no landing has concluded that the count carried nothing",
+            what: "members' action: the report is not removed (a keep-decision or a vote carried, its window is open, or ballots are held with no concluded landing)",
         });
     }
     let days = crate::federation::takedown_tombstone::COUNTER_NOTICE_BASES
@@ -1675,8 +1688,11 @@ where
                     .filter(|&q| c.g.in_past(q, x))
                     .collect();
                 let p = Past::new(&c.g, x, &anc);
-                kseat::members_at(&p, law, spec, &room_obj, &heads, DUTY_MODERATE)
-                    .contains(&r.signer)
+                let holders = kseat::members_at(&p, law, spec, &room_obj, &heads, DUTY_MODERATE);
+                // The seats are persons: a device flags for the person its
+                // voice proves.
+                holders.contains(&r.signer)
+                    || r.author.as_ref().is_some_and(|a| holders.contains(a))
             });
         let naming: Vec<&PRow> = answer_ids
             .iter()
@@ -1788,7 +1804,9 @@ pub struct ActStanding {
     pub standing: Standing,
     /// The voices the lift still needs, and the members not yet heard.
     pub missing: Missing<Key>,
-    /// Every held objection naming the act (counted or not).
+    /// Every held objection naming the act (counted or not). One counts only
+    /// where its [`ObjectionReading::member`] is among [`Self::members`]; a
+    /// reader that shows who objected shows the others as no member's.
     pub objections: Vec<ObjectionReading>,
     /// The instant this node first held the act, ms: the window opens there.
     pub act_held_ms: i64,
@@ -1796,6 +1814,27 @@ pub struct ActStanding {
     pub window_ms: i64,
     /// The members seated at the act's head.
     pub members: BTreeSet<Key>,
+}
+
+/// The instant this node first held the row, ms: the earliest of its
+/// statements, whether it is held in one statement or several. (The door
+/// takes a second statement of a flag only from the author's own device, so
+/// the several-statements arm is the author's second device.)
+async fn first_held_ms<D>(dir: &D, id: &RowId) -> Result<Option<i64>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let rows::Loaded::Row(p) = rows::load_row(dir, id).await? else {
+        return Ok(None);
+    };
+    if let Some(ms) = first_held_ms_of(&p) {
+        return Ok(Some(ms));
+    }
+    Ok(dir
+        .edition2_first_held_us(id)
+        .await
+        .map_err(|e| AskError::Directory(Box::new(e)))?
+        .map(|us| us.div_euclid(1000)))
 }
 
 fn first_held_ms_of(r: &PRow) -> Option<i64> {
@@ -1915,7 +1954,7 @@ where
             what: "the act names no head: the members seated at it are not read",
         });
     }
-    let author = a.signer.clone();
+    let author_key = a.signer.clone();
     let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
     let (members, in_force) = cr.ask(|c, spec, law| {
         let Some(x) = c.g.idx(act) else {
@@ -1935,11 +1974,7 @@ where
     });
 
     // The first-held instants: the store's, per statement.
-    let act_held_ms = match rows::load_row(dir, act).await? {
-        rows::Loaded::Row(p) => first_held_ms_of(&p),
-        _ => None,
-    }
-    .ok_or(AskError::Undecided {
+    let act_held_ms = first_held_ms(dir, act).await?.ok_or(AskError::Undecided {
         what: "the instant this node first held the act is not known",
     })?;
     let seat_of = |signer: &Key| -> Key {
@@ -1948,6 +1983,9 @@ where
             .find(|(_, ks)| ks.contains(signer))
             .map_or_else(|| signer.clone(), |(m, _)| m.clone())
     };
+    // The members are persons: the act's author is the seat its signer speaks
+    // for, so a duty holder's second device sets its person apart.
+    let author = seat_of(&author_key);
     let mut readings: Vec<ObjectionReading> = Vec::new();
     for id in &objection_ids {
         let Some(r) = rows.iter().find(|r| r.id == *id) else {
@@ -1958,10 +1996,7 @@ where
         if !raised || !answers_act {
             continue;
         }
-        let held = match rows::load_row(dir, id).await? {
-            rows::Loaded::Row(p) => first_held_ms_of(&p),
-            _ => None,
-        };
+        let held = first_held_ms(dir, id).await?;
         readings.push(ObjectionReading {
             row: r.id,
             signer: r.signer.clone(),
@@ -2065,6 +2100,11 @@ where
     // Only the viewer's own consent counts (`consented`: the row's signer is
     // the viewer): a consent of another signer, and a row naming a consent
     // that its signer did not write, are left out of the read.
+    // A key the viewer's person lists is the viewer's: a consent, and its
+    // taking back, from another device of the viewer count.
+    let mut viewer_keys = seats::person_keys(dir, viewer).await?;
+    viewer_keys.insert(viewer.clone());
+    let is_viewers = |k: Option<Key>| k.is_some_and(|k| viewer_keys.contains(&k));
     let mut consents: Vec<RowId> = Vec::new();
     for i in rows::drop_unproven(
         dir,
@@ -2074,7 +2114,7 @@ where
     )
     .await?
     {
-        if signer_of(dir, &i).await?.as_ref() == Some(viewer) {
+        if is_viewers(signer_of(dir, &i).await?) {
             consents.push(i);
         }
     }
@@ -2082,7 +2122,7 @@ where
     seed.extend(consents.iter().copied());
     for c in &consents {
         for i in rows::drop_unproven(dir, scan.naming(c)).await? {
-            if signer_of(dir, &i).await?.as_ref() == Some(viewer) {
+            if is_viewers(signer_of(dir, &i).await?) {
                 seed.push(i);
             }
         }
@@ -2118,8 +2158,24 @@ where
         },
         now_ms,
     );
+    let keys = cr.keys_of().clone();
     Ok(Some(pres.read(|c, _| {
-        held_for(c, &|a: &Key, b: &Key| a == b, state, viewer, item, class)
+        // The viewer and the signer of a consent are the same person when
+        // they are one seat's keys: a consent taken back on another device
+        // of the viewer is taken back.
+        let seat_of = |k: &Key| -> Key {
+            keys.iter()
+                .find(|(_, ks)| ks.contains(k))
+                .map_or_else(|| k.clone(), |(m, _)| m.clone())
+        };
+        held_for(
+            c,
+            &|a: &Key, b: &Key| a == b || seat_of(a) == seat_of(b),
+            state,
+            viewer,
+            item,
+            class,
+        )
     })))
 }
 
@@ -2307,7 +2363,7 @@ where
     let own_held = rows.iter().find(|r| {
         r.family == fam_window
             && dimension_leaf(r, 1).as_deref() == Some("held")
-            && r.signer == pen.iss
+            && r.signer == ciris_verify_core::edition2::identity_ref(&pen.kid)
             && r.seat.of_row == Some(*proposal)
     });
     let ms = |n: i64| {

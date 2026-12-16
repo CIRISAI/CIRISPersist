@@ -1189,6 +1189,31 @@ where
     })
 }
 
+/// The identity types a KEY states: its OWN self-signed record first
+/// ([`identity_types_of`]); where it holds none, the type of the person the
+/// key speaks for (`seats::person_of_key`, the device a person issued a
+/// record for). A key that is nobody's device and holds no record of its own
+/// is `None`. A list that waits on a row passes the wait up.
+///
+/// # Errors
+/// [`AskError::Waiting`] where the person cannot be read yet; the directory's
+/// failures.
+pub async fn type_of_key_or_its_person<D>(
+    dir: &D,
+    key: &str,
+) -> Result<Option<Vec<String>>, crate::ask::seats::AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if let Some(own) = identity_types_of(dir, key).await? {
+        return Ok(Some(own));
+    }
+    match crate::ask::seats::person_of_key(dir, &key.to_owned()).await? {
+        Some(person) if person != key => Ok(identity_types_of(dir, &person).await?),
+        _ => Ok(None),
+    }
+}
+
 enum TypesState {
     Absent,
     Agreed(Vec<String>),

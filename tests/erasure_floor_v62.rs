@@ -54,6 +54,10 @@ async fn person(seed: u8, dsn: &str) -> Person {
     let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
         .await
         .expect("engine");
+    engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     let (kid, iss) = signer_identity(&signer).await.expect("identity");
     let key = ciris_persist::federation::edition2::produce::composite_public_key(&signer)
         .await

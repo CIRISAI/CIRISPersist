@@ -431,10 +431,29 @@ pub fn plan(f: &PlanFacts) -> Plan {
             });
         }
     }
+    if crate::ask::verdict_log::enabled() {
+        let heads: Vec<crate::federation::edition2::names::RowId> = landed
+            .iter()
+            .map(|h| crate::federation::edition2::names::RowId(*h))
+            .collect();
+        let (answer, reason) = if !p.owed.is_empty() || !p.withdrawals.is_empty() {
+            (
+                "counts",
+                "the plan names the heads in force as the heads of what is owed",
+            )
+        } else if open_at_landed {
+            (
+                "waits",
+                "a roster change is open at the landed heads, no other is planned",
+            )
+        } else {
+            ("no_effect", "nothing is owed at the landed heads")
+        };
+        crate::ask::verdict_log::verdict("plan_heads", None, answer, reason, &heads);
+    }
     p
 }
 
-/// The template's cites and the answers, each once.
 /// A template head that is not one of the heads in force is outdated: a
 /// proposal never names an older head than the planner knows. The error names
 /// the head in force. (No head in force: the template's stands.)
@@ -450,6 +469,7 @@ fn check_head(head: &[u8; 32], heads: &[[u8; 32]]) -> Result<(), PlanError> {
     Ok(())
 }
 
+/// The template's cites and the answers, each once.
 fn with_answers(cites: &[[u8; 32]], answers: &[[u8; 32]]) -> Vec<[u8; 32]> {
     let mut out = cites.to_vec();
     for a in answers {
@@ -741,16 +761,8 @@ where
     landed.sort_unstable();
     // The answers the concluded rows stand on: held rows that name one of
     // them as `answers`, unless a concluded row's heads already name them.
-    let mut answers: Vec<[u8; 32]> = Vec::new();
-    for (id, _) in &selfs {
-        for a in dir.edition2_rows_naming(id, "answers").await? {
-            if !named.contains(&a) && !selfs.iter().any(|(s, _)| *s == a) && !answers.contains(&a.0)
-            {
-                answers.push(a.0);
-            }
-        }
-    }
-    answers.sort_unstable();
+    let ids: Vec<RowId> = selfs.iter().map(|(id, _)| *id).collect();
+    let answers = answers_standing_on(dir, &ids, &named).await?;
     for k in new_devices {
         by_key.entry(k.clone()).or_insert_with(|| DeviceFacts {
             device: k.clone(),
@@ -774,4 +786,32 @@ where
         landed,
         answers,
     })
+}
+
+/// The held answers (assents) through which `ids` stand: held rows that name
+/// one of them as `answers`, except those `named` already holds or `ids`
+/// themselves. Sorted. The planner names them in a planned change, and a
+/// content grant to a device names them beside its roster heads, so that in
+/// the row's own past the devices those answers admitted are on the list.
+///
+/// # Errors
+/// The directory's read failures.
+pub(crate) async fn answers_standing_on<D>(
+    dir: &D,
+    ids: &[RowId],
+    named: &BTreeSet<RowId>,
+) -> Result<Vec<[u8; 32]>, crate::federation::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut answers: Vec<[u8; 32]> = Vec::new();
+    for id in ids {
+        for a in dir.edition2_rows_naming(id, "answers").await? {
+            if !named.contains(&a) && !ids.contains(&a) && !answers.contains(&a.0) {
+                answers.push(a.0);
+            }
+        }
+    }
+    answers.sort_unstable();
+    Ok(answers)
 }

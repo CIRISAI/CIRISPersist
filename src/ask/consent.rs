@@ -441,13 +441,15 @@ where
             continue;
         };
         for w in withdrawals::withdrawals_naming(dir, id).await? {
-            // A withdrawal whose signer may not withdraw this row (the
-            // crate's `withdraws::admits`) ends nothing and is not waited on.
-            if matches!(
-                withdrawals::withdrawn_over(dir, &target, std::slice::from_ref(&w)).await?,
-                Ok(None)
-            ) {
-                continue;
+            // A withdrawal the crate admits is cited, whoever signed it (the
+            // owner of a node withdraws the node's grant). One that ends
+            // nothing is not waited on; one that cannot be read yet is
+            // waited on only where the party's own keys signed it.
+            match withdrawals::withdrawn_over(dir, &target, std::slice::from_ref(&w)).await? {
+                Ok(Some(_)) => {}
+                Ok(None) => continue,
+                Err(_) if party_keys.contains(&w.signer) => {}
+                Err(_) => continue,
             }
             cand.insert(w.id, w);
         }
@@ -547,6 +549,15 @@ where
         .filter(|i| !waiting.contains(i))
         .copied()
         .collect();
+    for id in waiting.iter() {
+        crate::ask::verdict_log::verdict(
+            "consent",
+            Some(id),
+            "waits",
+            "the row's past or a row it names is not all held",
+            &[],
+        );
+    }
     Ok((withdrawing, counted))
 }
 
@@ -734,6 +745,20 @@ where
             Err(Why::Expired(r)) => (ConsentState::Expired, basis_of(r)),
             Err(Why::Unspecified) => (ConsentState::Unspecified, Vec::new()),
         };
+        if crate::ask::verdict_log::enabled() {
+            let ids: Vec<RowId> = basis.iter().map(|b| b.row_id).collect();
+            crate::ask::verdict_log::verdict(
+                "consent",
+                at,
+                match stance {
+                    ConsentState::Granted => "counts",
+                    ConsentState::Unspecified => "no_effect",
+                    _ => "kept",
+                },
+                "the parties are the subject and its owner as one identity; the answer is the stance over their rows",
+                &ids,
+            );
+        }
         Ok(CapacityConsent {
             stance,
             basis,

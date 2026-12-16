@@ -38,12 +38,16 @@ pub async fn community_trust_consent_for(
     node: &str,
 ) -> Result<Option<Attestation>, Error> {
     let now_ms = crate::host::clock::now().timestamp_millis();
-    let read = crate::ask::consent::community_trust_consent(directory, node, Some(now_ms))
-        .await
-        .map_err(|e| match e {
-            crate::ask::seats::AskError::Directory(d) => *d,
-            other => Error::Backend(format!("community_trust_consent: {other}")),
-        })?;
+    let read = Box::pin(crate::ask::consent::community_trust_consent(
+        directory,
+        node,
+        Some(now_ms),
+    ))
+    .await
+    .map_err(|e| match e {
+        crate::ask::seats::AskError::Directory(d) => *d,
+        other => Error::Backend(format!("community_trust_consent: {other}")),
+    })?;
     let Some(id) = read.basis.first() else {
         return Ok(None);
     };

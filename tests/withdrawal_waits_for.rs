@@ -12,6 +12,7 @@ mod unread_world;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::accord_root::owner_of;
+use ciris_persist::ask::disclosures::{admitted_withdrawal, cut_if_withdrawn, Cut};
 use ciris_persist::ask::produce::{
     claim_withdraw, device_grant, further_voice, key_record, occurrence, owner_binding,
     BindingScope, DeviceGrant, KeyRecord, Occurrence, OccurrenceKind, Pen,
@@ -22,7 +23,7 @@ use ciris_persist::federation::edition2::emit::{family_of_statement, key_record_
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
-use ciris_persist::Engine;
+use ciris_persist::{BackendDispatch, Engine};
 use ed25519_dalek::SigningKey;
 use std::sync::Arc;
 use unread_world::{assert_proven, fresh, person, put, redraft, sign, with_also_cites, Person};
@@ -265,6 +266,24 @@ async fn an_agents_owner(dsn: &str) {
             assert!(waits(&got), "it waits on the missing row: {got:?}");
         } else {
             assert!(matches!(got, Ok(Some(_))), "it counts: {got:?}");
+        }
+        // The reading that deletes gives the same answer, and at a node that is
+        // neither the agent nor the owner the cut is made.
+        let dir = w.store.federation_directory();
+        let cuts = admitted_withdrawal(dir.as_ref(), &w.id).await;
+        let at = chrono::Utc::now();
+        let cut = match w.store.backend() {
+            BackendDispatch::Sqlite(b) => cut_if_withdrawn(b.as_ref(), &w.id, "n", at).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => cut_if_withdrawn(b.as_ref(), &w.id, "n", at).await,
+        }
+        .expect("the cut is read");
+        println!("gap {gap}: {cut:?}");
+        if gap {
+            assert_eq!(cut, Cut::Waits(vec![RowId(UNHELD)]), "the cut waits");
+        } else {
+            assert!(cuts.expect("read").is_some(), "it deletes");
+            assert_ne!(cut, Cut::NotWithdrawn, "the cut is made");
         }
     }
 }

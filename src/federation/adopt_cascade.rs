@@ -10,8 +10,10 @@
 //! `serve_blob_to_peer`, and like it contains no `open(` — the from-disk gate
 //! I45 holds that.
 //!
-//! The order is the FSD's: shape, tier, the WILL decision ([`would_hold`]),
-//! then the floor. Nothing is written before the decision.
+//! The order is the FSD's: shape, tier, the WILL decision (`would_hold`,
+//! which no longer exists as a function: no disk-pressure or party-to refusal
+//! runs here today), then the floor. Nothing is written before the checks that
+//! remain.
 //!
 //! # `aad` is carried, not recorded
 //!

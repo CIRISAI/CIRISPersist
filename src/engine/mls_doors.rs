@@ -157,11 +157,13 @@ impl Engine {
         &self,
         signer: &Key,
     ) -> Result<Option<RowId>, crate::ask::seats::AskError> {
-        Ok(
-            crate::ask::consent::consent_refs(self.federation_directory().as_ref(), signer, signer)
-                .await?
-                .voice,
-        )
+        Ok(Box::pin(crate::ask::consent::consent_refs(
+            self.federation_directory().as_ref(),
+            signer,
+            signer,
+        ))
+        .await?
+        .voice)
     }
 
     /// v62.0.5 — **the presented vouches of a leaf key in a room, read at the

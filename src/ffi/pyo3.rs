@@ -595,6 +595,9 @@ fn teardown_timeout(seconds: f64) -> std::time::Duration {
 /// the connection handle its in-flight `spawn_blocking` tasks are
 /// still using. Reversing these two reinstates the "Bus error"
 /// teardown crash. See [`crate::ffi::teardown`].
+type DeviceKeysCell =
+    Arc<std::sync::RwLock<Option<std::collections::BTreeSet<crate::present::Key>>>>;
+
 struct EngineCell {
     runtime: SharedRuntime,
     backend: BackendDispatch,
@@ -606,6 +609,8 @@ struct EngineCell {
     sqlite_audit: Option<Arc<crate::audit::sqlite::SqliteAuditBackend>>,
     /// v1.7.0 (CIRISPersist#80) — attached-consumer registry.
     consumers: ConsumerRegistry,
+    /// The keys the host reported this node holds ([`crate::Engine::set_local_device_keys`]); every view shares the cell.
+    device_keys: DeviceKeysCell,
     /// v1.9.0 (CIRISPersist#84) — change-feed subscription registry.
     subscriptions: SubscriptionRegistry,
     /// Identity of the construction config — DSN + key ids. A second
@@ -634,9 +639,10 @@ struct EngineCell {
     rust_engine: std::sync::OnceLock<Arc<crate::Engine>>,
     /// v3.4.0 (CIRISPersist#123) — replication config installed at
     /// construction; consulted by every `PyEngine` method that takes
-    /// a knob (set_trust_threshold, set_storage_budget_bytes,
-    /// sweep_evictions_once). Mutable through interior `RwLock` —
-    /// the three setters rebuild and re-install on each call.
+    /// a knob (set_trust_threshold, set_storage_budget_bytes). Mutable
+    /// through interior `RwLock` — the setters rebuild and re-install on
+    /// each call. (`sweep_evictions_once` was removed in 62.0: no eviction
+    /// pass reads it in this crate.)
     replication_config: std::sync::RwLock<Arc<crate::federation::ReplicationConfig>>,
     /// v3.4.0 (CIRISPersist#123) — singleton sweeper JoinHandle.
     /// Built when `replication_sweeper_enabled = true` AND the
@@ -850,6 +856,8 @@ pub struct PyEngine {
     /// v1.7.0 (CIRISPersist#80) — shared attached-consumer registry.
     /// Same `Arc` every handle holds.
     consumers: ConsumerRegistry,
+    /// The keys the host reported this node holds ([`crate::Engine::set_local_device_keys`]); every view shares the cell.
+    device_keys: DeviceKeysCell,
     /// v1.9.0 (CIRISPersist#84) — shared change-feed subscription
     /// registry. Same `Arc` every handle holds.
     subscriptions: SubscriptionRegistry,
@@ -988,6 +996,7 @@ impl PyEngine {
             closed: cell.closed.clone(),
             construction_pid: cell.construction_pid,
             consumers: cell.consumers.clone(),
+            device_keys: cell.device_keys.clone(),
             subscriptions: cell.subscriptions.clone(),
         }
     }
@@ -2161,6 +2170,7 @@ impl PyEngine {
             construction_pid: std::process::id(),
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             consumers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            device_keys: Arc::default(),
             subscriptions: Arc::new(std::sync::Mutex::new(SubscriptionState::default())),
             rust_engine: std::sync::OnceLock::new(),
             // v3.4.0 (#123) — defaults: bootstrap-permissive trust gate,
@@ -2192,15 +2202,15 @@ impl PyEngine {
                 .clone();
             if snapshot.sweeper_active() {
                 // Build a temporary Engine view that shares the cell's
-                // backend + signer (the spawn_sweeper loop calls
-                // sweep_evictions_once on this Engine each tick).
+                // backend + signer. (`spawn_sweeper` and
+                // `sweep_evictions_once` were removed in 62.0: no loop runs.)
                 let engine = shared_view(
                     cell.engine_backend_dispatch(),
                     cell.signer.clone(),
                     cell.local_signer.clone(),
                 )?;
-                // Apply the snapshot config to the Engine — the
-                // sweeper loop reads cfg via Engine::sweep_evictions_once.
+                // Apply the snapshot config to the Engine (kept for the
+                // config read-back; no sweeper loop consumes it today).
                 // We bypass with_replication_config (which connects)
                 // by manually attaching via a setter pattern. Add a
                 // helper on Engine for the cohabitation path.
@@ -3921,6 +3931,182 @@ impl PyEngine {
                 })
             })?;
             Ok(held.map(|h| h.to_json().to_string()))
+        })
+    }
+
+    /// **Report the keys this node holds** (the author's device keys that
+    /// live here), as a list of key ids. An EMPTY list is an answer ("no
+    /// person's device here") and withdrawn copies are deleted as normal;
+    /// until this is called the keys are NEVER TOLD and an author's own
+    /// withdrawn copy waits. The call carries out the withdrawals that
+    /// waited and returns the sweep's counts (see `withdrawal_sweep`). May
+    /// be called again whenever the set changes.
+    fn set_local_device_keys(&self, py: Python<'_>, keys: Vec<String>) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let keys: std::collections::BTreeSet<String> = keys.into_iter().collect();
+            let runtime = self.runtime.clone();
+            let swept = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .set_local_device_keys(keys)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(sweep_json(&swept))
+        })
+    }
+
+    /// What was reported: `{"told": false}` while never told, else
+    /// `{"told": true, "keys": [...]}` (an empty list is an answer).
+    fn local_device_keys(&self) -> PyResult<String> {
+        self.ensure_usable()?;
+        let g = self.device_keys.read().ok().and_then(|g| g.clone());
+        Ok(match g {
+            None => serde_json::json!({"told": false}),
+            Some(k) => serde_json::json!({"told": true, "keys": k}),
+        }
+        .to_string())
+    }
+
+    /// **The withdrawal sweep**: FFI mirror of
+    /// [`Engine::withdrawal_sweep`](crate::engine::Engine::withdrawal_sweep).
+    /// A host calls it at startup and once a day. Returns JSON `{"read",
+    /// "settled", "waiting", "failed", "skipped", "waiting_for_device_keys"}`.
+    fn withdrawal_sweep(&self, py: Python<'_>) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let swept = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .withdrawal_sweep()
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(sweep_json(&swept))
+        })
+    }
+
+    /// The rows whose author withdrew them and whose copy waits for this
+    /// node's keys: JSON array of `{"row", "withdrawal", "since_us"}`.
+    fn own_copies_waiting(&self, py: Python<'_>) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let waiting = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .own_copies_waiting()
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(serde_json::Value::Array(
+                waiting
+                    .iter()
+                    .map(|w| {
+                        serde_json::json!({
+                            "row": hex::encode(w.row.0),
+                            "withdrawal": hex::encode(w.withdrawal.0),
+                            "since_us": w.since_us,
+                        })
+                    })
+                    .collect(),
+            )
+            .to_string())
+        })
+    }
+
+    /// **The person's answer** about the author's own copy: `answer` is
+    /// `"keep"` or `"delete"`, for exactly the `rows` (64-hex ids) the person
+    /// saw; there is no default and an empty list does nothing. Recorded once
+    /// per row; the sweep does not decide it again; a delete cuts now. The same call serves a device
+    /// removed from the author's list. Returns `{"answered", "cut"}`.
+    fn own_copy_answer(&self, py: Python<'_>, answer: &str, rows: Vec<String>) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let answer = match answer {
+                "keep" => crate::ask::own_copy::Answer::Keep,
+                "delete" => crate::ask::own_copy::Answer::Delete,
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "answer: \"keep\" or \"delete\" expected, got {other:?}"
+                    )))
+                }
+            };
+            let ids = rows
+                .iter()
+                .map(|h| {
+                    Ok(crate::federation::edition2::names::RowId(
+                        parse_digest32_hex("rows", h)?,
+                    ))
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let done = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .own_copy_answer(&ids, answer)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(serde_json::json!({"answered": done.answered, "cut": done.cut}).to_string())
+        })
+    }
+
+    /// **Would the author's copy of `row_id` stay here if the author
+    /// withdrew it now?** Read-only; the same rule as the real cut. JSON
+    /// `{"reading": "stays", "words_here", "file_bytes_here"}`, `{"reading":
+    /// "gone", "because"}` or `{"reading": "not_known_yet", "why"}`.
+    fn own_copy_after_withdrawal(&self, py: Python<'_>, row_id: &str) -> PyResult<String> {
+        let all = self.own_copy_after_withdrawal_many(py, vec![row_id.to_string()])?;
+        let v: serde_json::Value =
+            serde_json::from_str(&all).map_err(|e| PyValueError::new_err(format!("{e}")))?;
+        Ok(v.get(0)
+            .map_or_else(String::new, |r| r["reading"].to_string()))
+    }
+
+    /// [`Self::own_copy_after_withdrawal`] for many rows (each author's
+    /// device list is read once): JSON array of `{"row", "reading": {...}}`.
+    fn own_copy_after_withdrawal_many(
+        &self,
+        py: Python<'_>,
+        row_ids: Vec<String>,
+    ) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let ids = row_ids
+                .iter()
+                .map(|h| {
+                    Ok(crate::federation::edition2::names::RowId(
+                        parse_digest32_hex("row_ids", h)?,
+                    ))
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let read = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .own_copy_after_withdrawal_many(&ids)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(serde_json::Value::Array(
+                read.iter()
+                    .map(|(row, r)| serde_json::json!({"row": hex::encode(row.0), "reading": reading_json(r)}))
+                    .collect(),
+            )
+            .to_string())
         })
     }
 
@@ -9978,6 +10164,30 @@ impl PyEngine {
         })
     }
 
+    /// CIRISPersist#1319 — the cheap space read (`Engine::store_space`): a
+    /// JSON `StoreFootprint` (database, -wal, -shm, free-inside bytes) read
+    /// over the reader pool, or `None` on Postgres. Raises a transient error
+    /// when every reader is busy.
+    fn store_space(&self, py: Python<'_>) -> PyResult<Option<String>> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let runtime = self.runtime.clone();
+            py.detach(move || match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(_) => Ok(None),
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(sq) => runtime.block_on(async move {
+                    let fp = crate::maintenance::sqlite::store_space(sq)
+                        .await
+                        .map_err(|e| translate_error_kind(e.kind(), e.to_string()))?;
+                    serde_json::to_string(&fp)
+                        .map(Some)
+                        .map_err(|e| PyRuntimeError::new_err(format!("StoreFootprint encode: {e}")))
+                }),
+            })
+        })
+    }
+
     // ── v6.0.1 (CIRISPersist#218) retention FFI surface ──────────
     //
     // Lane E exposes the v5.9.0 (#209) retention primitive
@@ -12854,6 +13064,61 @@ fn shared_view(
     local_signer: Option<Arc<crate::signing::LocalSigner>>,
 ) -> PyResult<crate::Engine> {
     Ok(crate::Engine::view_of_opened(backend, signer, local_signer))
+}
+
+impl PyEngine {
+    /// A view of this node that shares the reported device keys, so every
+    /// cut asks the one own-copy rule with the keys the host gave.
+    fn keyed_view(&self) -> PyResult<crate::Engine> {
+        let backend = match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
+        };
+        Ok(
+            shared_view(backend, self.signer.clone(), self.local_signer.clone())?
+                .with_device_keys_cell(self.device_keys.clone()),
+        )
+    }
+}
+
+/// A sweep's counts as JSON.
+fn sweep_json(s: &crate::WithdrawalSweep) -> String {
+    serde_json::json!({
+        "read": s.read,
+        "settled": s.settled,
+        "waiting": s.waiting,
+        "failed": s.failed,
+        "skipped": s.skipped,
+        "waiting_for_device_keys": s.waiting_for_device_keys,
+    })
+    .to_string()
+}
+
+/// One own-copy reading as JSON.
+fn reading_json(r: &crate::OwnCopyReading) -> serde_json::Value {
+    match r {
+        crate::OwnCopyReading::Stays {
+            words_here,
+            file_bytes_here,
+        } => serde_json::json!({
+            "reading": "stays",
+            "words_here": words_here,
+            "file_bytes_here": file_bytes_here,
+        }),
+        crate::OwnCopyReading::Gone(b) => serde_json::json!({
+            "reading": "gone",
+            "because": match b {
+                crate::GoneBecause::NotHeld => "not_held",
+                crate::GoneBecause::NotADeviceOfTheAuthor => "not_a_device_of_the_author",
+                crate::GoneBecause::PersonDeleted => "person_deleted",
+            },
+        }),
+        crate::OwnCopyReading::NotKnownYet(why) => {
+            serde_json::json!({"reading": "not_known_yet", "why": why})
+        }
+    }
 }
 
 /// v0.5.3 (CIRISPersist#27) — wrap a PyO3 method body with explicit

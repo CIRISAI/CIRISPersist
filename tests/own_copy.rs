@@ -1,0 +1,755 @@
+//! The author's own copy: a row withdrawn by its author stays on a device
+//! that holds a key of the author's device list, and is deleted on every
+//! other node, a home server the author owns included. The engine always
+//! runs under a NODE key that is no key of the author's. SQLite and
+//! PostgreSQL; the text is looked for on disk (SQLite) or in the tables
+//! (PostgreSQL).
+
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
+
+#[path = "common/erase_scene.rs"]
+mod erase_scene;
+
+use ciris_persist::ask::chunks::plan_file;
+use ciris_persist::ask::own_copy::Answer;
+use ciris_persist::ask::produce::{
+    file_row, ContentFacts, FileAddress, FileBody, GroupKind, RoomVoice,
+};
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::{GoneBecause, OwnCopyReading};
+use erase_scene::*;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug)]
+enum K {
+    /// The author's first key.
+    A,
+    /// A second device of the author (on the device list).
+    D,
+    /// A key that was offered and is on no list.
+    Z,
+    /// A key of another person.
+    O,
+}
+
+struct Case {
+    name: &'static str,
+    keys: &'static [K],
+    kept: bool,
+}
+
+const CASES: [Case; 5] = [
+    Case {
+        name: "the author's phone with their first key",
+        keys: &[K::A],
+        kept: true,
+    },
+    Case {
+        name: "a second phone with a device key",
+        keys: &[K::D],
+        kept: true,
+    },
+    Case {
+        name: "a key that was offered and is on no list",
+        keys: &[K::Z],
+        kept: false,
+    },
+    Case {
+        name: "a home server with an empty set",
+        keys: &[],
+        kept: false,
+    },
+    Case {
+        name: "the key of another person",
+        keys: &[K::O],
+        kept: false,
+    },
+];
+
+struct Scene {
+    a: Person,
+    d: Person,
+    z: Person,
+    o: Person,
+    n: Person,
+}
+
+async fn scene(s: u8, dsn_n: &str) -> Scene {
+    let m = "sqlite::memory:";
+    let sc = Scene {
+        a: person(s, m).await,
+        d: person(s + 1, m).await,
+        z: person(s + 2, m).await,
+        o: person(s + 3, m).await,
+        n: person(s + 4, dsn_n).await,
+    };
+    for r in [&sc.a.record, &sc.o.record] {
+        sc.n.engine
+            .put_edition2_statement(r, None)
+            .await
+            .expect("the records are held on the node");
+    }
+    add_device_at(&sc.n.engine, &sc.a, &sc.d, 600, true, None).await;
+    sc
+}
+
+fn keys_of(sc: &Scene, ks: &[K]) -> BTreeSet<String> {
+    ks.iter()
+        .map(|k| match k {
+            K::A => sc.a.pen.iss.clone(),
+            K::D => sc.d.pen.iss.clone(),
+            K::Z => sc.z.pen.iss.clone(),
+            K::O => sc.o.pen.iss.clone(),
+        })
+        .collect()
+}
+
+/// Puts the room and the row on the node; returns (row id, withdrawal).
+async fn put_row(sc: &Scene, mark: &str, nonce: u8) -> (RowId, Vec<u8>) {
+    let (fa, chat, head, _) = chat_in_room(&sc.a, &sc.a, mark, nonce).await;
+    let w = withdraw_chat(&sc.a, &chat, &head).await;
+    for (st, step) in [(&fa, "the founding"), (&chat, "the row")] {
+        sc.n.engine
+            .put_edition2_statement(st, None)
+            .await
+            .unwrap_or_else(|e| panic!("{step} is held: {e:?}"));
+    }
+    (RowId::of_statement(&chat).unwrap(), w)
+}
+
+async fn one_case(c: &Case, s: u8, dsn_n: &str, scan: Scan) {
+    let sc = scene(s, dsn_n).await;
+    let mark = format!("OWN-COPY-MARK-{s}");
+    let (row, w) = put_row(&sc, &mark, 40 + s).await;
+    sc.n.engine
+        .set_local_device_keys(keys_of(&sc, c.keys))
+        .await
+        .expect("the sweep the keys start");
+    // Ask first: the read-only answer, then withdraw, then compare.
+    let asked =
+        sc.n.engine
+            .own_copy_after_withdrawal(&row)
+            .await
+            .expect("the question");
+    sc.n.engine
+        .put_edition2_statement(&w, None)
+        .await
+        .expect("the withdrawal is held");
+    sc.n.engine
+        .withdrawal_sweep()
+        .await
+        .expect("the sweep runs");
+    let (_, left) = scan.count(mark.as_bytes()).await;
+    if c.kept {
+        assert!(left > 0, "{}: the copy stays ({asked:?})", c.name);
+        assert!(
+            matches!(
+                asked,
+                OwnCopyReading::Stays {
+                    words_here: true,
+                    ..
+                }
+            ),
+            "{}: asked first, it said it would stay: {asked:?}",
+            c.name
+        );
+    } else {
+        assert_eq!(left, 0, "{}: the copy is cut ({asked:?})", c.name);
+        assert_eq!(
+            asked,
+            OwnCopyReading::Gone(GoneBecause::NotADeviceOfTheAuthor),
+            "{}: asked first, it said nothing would stay",
+            c.name
+        );
+    }
+}
+
+/// Set never given: the author's withdrawal waits and is listed; once the
+/// keys are given the sweep decides.
+async fn never_given(s: u8, dsn_n: &str, scan: Scan, then: &'static [K], kept: bool) {
+    let sc = scene(s, dsn_n).await;
+    let mark = format!("NEVER-GIVEN-MARK-{s}");
+    let (row, w) = put_row(&sc, &mark, 60 + s).await;
+    let asked =
+        sc.n.engine
+            .own_copy_after_withdrawal(&row)
+            .await
+            .expect("ask");
+    assert!(
+        matches!(asked, OwnCopyReading::NotKnownYet(_)),
+        "the keys were never given, so it is not known yet: {asked:?}"
+    );
+    sc.n.engine
+        .put_edition2_statement(&w, None)
+        .await
+        .expect("the withdrawal is held");
+    let swept = sc.n.engine.withdrawal_sweep().await.expect("sweep");
+    let (_, left) = scan.count(mark.as_bytes()).await;
+    assert!(left > 0, "never given: the copy stays for now: {swept:?}");
+    assert_eq!(
+        swept.waiting_for_device_keys, 1,
+        "never given: counted as waiting for the keys: {swept:?}"
+    );
+    let waiting = sc.n.engine.own_copies_waiting().await.expect("list");
+    assert_eq!(
+        waiting.iter().map(|w| w.row).collect::<Vec<_>>(),
+        vec![row],
+        "never given: the row is listed with since when"
+    );
+    assert!(waiting[0].since_us.is_some(), "listed with an instant");
+    // The call itself carries out the waiting withdrawals: no second sweep.
+    let started =
+        sc.n.engine
+            .set_local_device_keys(keys_of(&sc, then))
+            .await
+            .expect("the sweep the keys start");
+    assert_eq!(
+        started.waiting_for_device_keys, 0,
+        "once the keys are given nothing waits for them"
+    );
+    let (_, after) = scan.count(mark.as_bytes()).await;
+    if kept {
+        assert!(after > 0, "given {then:?}: the copy stays");
+    } else {
+        assert_eq!(after, 0, "given {then:?}: the copy is cut");
+    }
+    assert!(
+        sc.n.engine.own_copies_waiting().await.unwrap().is_empty(),
+        "nothing waits once the keys are given"
+    );
+}
+
+/// Decided once: a copy kept stays when the keys change; the person's
+/// delete cuts it; a row withdrawn after that is cut at once.
+async fn decided_once(s: u8, dsn_n: &str, scan: Scan) {
+    let sc = scene(s, dsn_n).await;
+    let mark = format!("DECIDED-ONCE-MARK-{s}");
+    let (row, w) = put_row(&sc, &mark, 80 + s).await;
+    sc.n.engine
+        .set_local_device_keys(keys_of(&sc, &[K::D]))
+        .await
+        .expect("the sweep the keys start");
+    sc.n.engine
+        .put_edition2_statement(&w, None)
+        .await
+        .expect("the withdrawal is held");
+    let (_, kept) = scan.count(mark.as_bytes()).await;
+    assert!(kept > 0, "on the list: the copy stays");
+    // The device no longer holds a key of the list: the decision stands.
+    sc.n.engine
+        .set_local_device_keys(BTreeSet::new())
+        .await
+        .expect("the sweep the keys start");
+    sc.n.engine.withdrawal_sweep().await.expect("sweep");
+    let (_, still) = scan.count(mark.as_bytes()).await;
+    assert!(
+        still > 0,
+        "decided once: a later sweep does not decide it again"
+    );
+    let done =
+        sc.n.engine
+            .own_copy_answer(&[row], Answer::Delete)
+            .await
+            .expect("the person's answer");
+    assert_eq!(done.answered, 1, "{done:?}");
+    let (_, gone) = scan.count(mark.as_bytes()).await;
+    assert_eq!(gone, 0, "the person said delete: gone ({done:?})");
+    // A new row withdrawn after the removal is an ordinary holder's.
+    let mark2 = format!("AFTER-REMOVAL-MARK-{s}");
+    let (_, w2) = put_row(&sc, &mark2, 100 + s).await;
+    let (_, before) = scan.count(mark2.as_bytes()).await;
+    assert!(before > 0, "the second row is held");
+    sc.n.engine
+        .put_edition2_statement(&w2, None)
+        .await
+        .expect("the second withdrawal is held");
+    let (_, after) = scan.count(mark2.as_bytes()).await;
+    assert_eq!(after, 0, "withdrawn after the removal: cut at once");
+}
+
+/// How big the file is, and so where its bytes live.
+#[derive(Clone, Copy, Debug)]
+enum Size {
+    /// 8 KB: in the row.
+    InRow,
+    /// 200 KB: one blob.
+    OneBlob,
+    /// 3 MB: six chunks.
+    Chunks,
+}
+
+fn stream_id(producer: &str, nonce: &[u8; 32]) -> String {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(b"ciris:file-stream:v1");
+    h.update((producer.len() as u16).to_be_bytes());
+    h.update(producer.as_bytes());
+    h.update(nonce);
+    format!("file-{}", hex::encode(h.finalize()))
+}
+
+/// The author's file of `size`, whose bytes carry `mark`, held on the node
+/// with its bytes; returns (the file row, the author's withdrawal of it).
+async fn put_file(sc: &Scene, size: Size, mark: &str, nonce: u8) -> (RowId, Vec<u8>) {
+    use sha2::Digest as _;
+    let (fa, _chat, head, founded) = chat_in_room(&sc.a, &sc.a, "the room", nonce).await;
+    let len = match size {
+        Size::InRow => 8 * 1024,
+        Size::OneBlob => 200 * 1024,
+        Size::Chunks => 3 * 1024 * 1024,
+    };
+    let bytes: Vec<u8> = format!("{mark} ")
+        .into_bytes()
+        .into_iter()
+        .cycle()
+        .take(len)
+        .collect();
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &founded.group,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2500,
+    };
+    let body = FileBody::Public {
+        format: "application/octet-stream",
+        name: "f.bin",
+        codec: None,
+    };
+    let digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(&bytes)));
+    let sid = stream_id(&sc.a.pen.iss, &[nonce; 32]);
+    let plan = matches!(size, Size::Chunks)
+        .then(|| plan_file(&sid, &bytes, 512 * 1024, None).expect("plan"));
+    let draft = match (&size, &plan) {
+        (Size::InRow, _) => file_row(
+            &sc.a.pen,
+            FileAddress::Digest(&digest),
+            len as u64,
+            Some(&bytes),
+            &body,
+            &facts,
+        ),
+        (Size::OneBlob, _) => file_row(
+            &sc.a.pen,
+            FileAddress::Digest(&digest),
+            len as u64,
+            None,
+            &body,
+            &facts,
+        ),
+        (Size::Chunks, Some(p)) => file_row(
+            &sc.a.pen,
+            FileAddress::Stream(&sid),
+            p.size,
+            None,
+            &body,
+            &facts,
+        ),
+        (Size::Chunks, None) => unreachable!("a plan is made for chunks"),
+    }
+    .expect("file row");
+    let st = sc.a.engine.sign_draft(&draft.draft).await.expect("sign");
+    let row = RowId::of_statement(&st).unwrap();
+    let w = withdraw_chat(&sc.a, &st, &head).await;
+    for (x, what) in [(&fa, "the founding"), (&st, "the file row")] {
+        sc.n.engine
+            .put_edition2_statement(x, None)
+            .await
+            .unwrap_or_else(|e| panic!("{what} is held: {e:?}"));
+    }
+    match (size, plan) {
+        (Size::InRow, _) => {}
+        (Size::OneBlob, _) => {
+            let out =
+                sc.n.engine
+                    .put_file_bytes(&row, &bytes)
+                    .await
+                    .expect("bytes");
+            assert!(
+                matches!(out, ciris_persist::ask::blobs::PutOutcome::Stored(_)),
+                "the blob is held: {out:?}"
+            );
+        }
+        (Size::Chunks, Some(p)) => {
+            let n = p.chunks.len() as u64;
+            assert_eq!(n, 6, "3 MB in six chunks");
+            let sth =
+                sc.a.engine
+                    .sign_stream_sth(&sid, &p.leaves(), n)
+                    .await
+                    .expect("the producer's head");
+            sc.n.engine
+                .put_file_manifest(&row, &p.manifest, &sth)
+                .await
+                .expect("manifest");
+            for (i, c) in p.chunks.iter().enumerate() {
+                sc.n.engine
+                    .put_file_chunk(&row, i as u64, c)
+                    .await
+                    .expect("chunk");
+            }
+        }
+        (Size::Chunks, None) => unreachable!("a plan is made for chunks"),
+    }
+    (row, w)
+}
+
+/// A file's bytes follow the one rule, whatever their size: they stay with
+/// the author's own copy and are cut everywhere else.
+async fn file_follows_the_row(size: Size, s: u8, dsn_n: &str, scan: Scan, keys: &[K], kept: bool) {
+    let sc = scene(s, dsn_n).await;
+    let mark = format!("OWN-FILE-MARK-{s}");
+    sc.n.engine
+        .set_local_device_keys(keys_of(&sc, keys))
+        .await
+        .expect("the sweep the keys start");
+    let (row, w) = put_file(&sc, size, &mark, s.wrapping_add(110)).await;
+    let (_, before) = scan.count(mark.as_bytes()).await;
+    assert!(before > 0, "{size:?}: the file's bytes are held");
+    let asked =
+        sc.n.engine
+            .own_copy_after_withdrawal(&row)
+            .await
+            .expect("ask");
+    sc.n.engine
+        .put_edition2_statement(&w, None)
+        .await
+        .expect("the withdrawal is held");
+    sc.n.engine.withdrawal_sweep().await.expect("sweep");
+    let (_, after) = scan.count(mark.as_bytes()).await;
+    if kept {
+        assert!(
+            after > 0,
+            "{size:?}: the author's copy of the bytes stays ({asked:?})"
+        );
+        assert!(
+            matches!(asked, OwnCopyReading::Stays { .. }),
+            "{size:?}: asked first, it would stay: {asked:?}"
+        );
+    } else {
+        assert_eq!(
+            after, 0,
+            "{size:?}: every other node cuts the bytes ({asked:?})"
+        );
+        assert_eq!(
+            asked,
+            OwnCopyReading::Gone(GoneBecause::NotADeviceOfTheAuthor),
+            "{size:?}: asked first, nothing would stay"
+        );
+    }
+}
+
+const SIZES: [Size; 3] = [Size::InRow, Size::OneBlob, Size::Chunks];
+
+#[cfg(feature = "sqlite")]
+fn disk(n: &str) -> (tempfile::TempDir, String, Scan) {
+    let home = tempfile::tempdir().expect("home");
+    let dsn = format!("sqlite:///{}", home.path().join(n).display());
+    let scan = Scan::Disk(home.path().to_path_buf());
+    (home, dsn, scan)
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_author_keeps_their_copy_where_a_device_key_is_held_on_sqlite() {
+    for (i, c) in CASES.iter().enumerate() {
+        let (_h, dsn, scan) = disk("other.db");
+        one_case(c, 10 + 8 * u8::try_from(i).unwrap(), &dsn, scan).await;
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_withdrawal_waits_while_the_keys_were_never_given_on_sqlite() {
+    let (_h, dsn, scan) = disk("other.db");
+    never_given(60, &dsn, scan, &[], false).await;
+    let (_h, dsn, scan) = disk("other.db");
+    never_given(70, &dsn, scan, &[K::A], true).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kept_copy_is_decided_once_on_sqlite() {
+    let (_h, dsn, scan) = disk("other.db");
+    decided_once(120, &dsn, scan).await;
+}
+
+#[cfg(feature = "postgres")]
+async fn on_pg<F, Fut>(f: F)
+where
+    F: FnOnce(String, Scan) -> Fut + 'static,
+    Fut: std::future::Future<Output = ()> + 'static,
+{
+    let Some((admin, names, d)) = pg_dbs(1).await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let out = tokio::task::LocalSet::new()
+        .run_until({
+            let dsn = d[0].clone();
+            async move {
+                tokio::task::spawn_local(async move {
+                    let scan = Scan::Tables(dsn.clone(), dsn.clone());
+                    f(dsn, scan).await;
+                })
+                .await
+            }
+        })
+        .await;
+    drop_dbs(&admin, names).await;
+    if let Err(e) = out {
+        std::panic::resume_unwind(e.into_panic());
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_author_keeps_their_copy_where_a_device_key_is_held_on_postgres() {
+    for (i, c) in CASES.iter().enumerate() {
+        let s = 10 + 8 * u8::try_from(i).unwrap();
+        on_pg(move |dsn, scan| async move { one_case(&CASES[i], s, &dsn, scan).await }).await;
+        let _ = c;
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_withdrawal_waits_while_the_keys_were_never_given_on_postgres() {
+    on_pg(|dsn, scan| async move { never_given(60, &dsn, scan, &[], false).await }).await;
+    on_pg(|dsn, scan| async move { never_given(70, &dsn, scan, &[K::A], true).await }).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kept_copy_is_decided_once_on_postgres() {
+    on_pg(|dsn, scan| async move { decided_once(120, &dsn, scan).await }).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_files_bytes_follow_the_one_rule_at_every_size_on_sqlite() {
+    for (i, size) in SIZES.into_iter().enumerate() {
+        let i = u8::try_from(i).unwrap();
+        let (_h, dsn, scan) = disk("other.db");
+        file_follows_the_row(size, 140 + 4 * i, &dsn, scan, &[K::A], true).await;
+        let (_h, dsn, scan) = disk("other.db");
+        file_follows_the_row(size, 142 + 4 * i, &dsn, scan, &[K::Z], false).await;
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_files_bytes_follow_the_one_rule_at_every_size_on_postgres() {
+    for (i, size) in SIZES.into_iter().enumerate() {
+        let i = u8::try_from(i).unwrap();
+        on_pg(move |dsn, scan| async move {
+            file_follows_the_row(size, 140 + 4 * i, &dsn, scan, &[K::A], true).await;
+        })
+        .await;
+        on_pg(move |dsn, scan| async move {
+            file_follows_the_row(size, 142 + 4 * i, &dsn, scan, &[K::Z], false).await;
+        })
+        .await;
+    }
+}
+
+// ----------------------------------------------------- safety of the rule
+
+/// The cut asked outside any key scope knows no keys: it deletes nothing.
+async fn outside_a_scope(s: u8, dsn_n: &str, scan: Scan) {
+    use ciris_persist::ask::disclosures::{cut_if_withdrawn, Cut};
+    let sc = scene(s, dsn_n).await;
+    let mark = format!("NO-SCOPE-MARK-{s}");
+    let (_row, w) = put_row(&sc, &mark, s.wrapping_add(30)).await;
+    // The keys were never told, so the engine keeps the row too.
+    sc.n.engine
+        .put_edition2_statement(&w, None)
+        .await
+        .expect("the withdrawal is held");
+    let (_, held) = scan.count(mark.as_bytes()).await;
+    assert!(held > 0, "never told: the copy stays");
+    let row = _row;
+    let node = sc.n.engine.local_derived_key_id().await.expect("node key");
+    let cut = if let Some(b) = sc.n.engine.sqlite_backend() {
+        cut_if_withdrawn(b.as_ref(), &row, &node, chrono::Utc::now()).await
+    } else {
+        #[cfg(feature = "postgres")]
+        {
+            let b = sc.n.engine.postgres_backend().expect("postgres");
+            cut_if_withdrawn(b.as_ref(), &row, &node, chrono::Utc::now()).await
+        }
+        #[cfg(not(feature = "postgres"))]
+        unreachable!("no backend")
+    }
+    .expect("the cut is asked");
+    assert!(
+        !matches!(cut, Cut::Dropped { .. } | Cut::Tombstoned { .. }),
+        "outside a key scope nothing is deleted: {cut:?}"
+    );
+    let (_, after) = scan.count(mark.as_bytes()).await;
+    assert!(after > 0, "outside a key scope the copy stays: {cut:?}");
+}
+
+/// A row the person's second device signed and withdrew, whose own add this
+/// device does not hold, is still the person's: the device that holds the
+/// person's first key keeps its copy.
+async fn second_devices_row(s: u8, dsn_n: &str, scan: Scan) {
+    let sc = scene(s, dsn_n).await;
+    // A third key of the person, added with a head this node does not hold.
+    add_device_at(&sc.n.engine, &sc.a, &sc.z, 650, true, Some([0x77; 32])).await;
+    sc.n.engine
+        .set_local_device_keys(keys_of(&sc, &[K::D]))
+        .await
+        .expect("the sweep the keys start");
+    let mark = format!("SECOND-DEVICE-ROW-{s}");
+    let (fa, _c, head, founded) = chat_in_room(&sc.a, &sc.a, "the room", s.wrapping_add(50)).await;
+    let pen = pen_of(&sc.z, &sc.a);
+    let chat = chat_as(&sc.z, &pen, &founded, &head, &mark).await;
+    let w = withdraw_chat_as(&sc.z, &pen, &chat, &head).await;
+    for (st, what) in [(&fa, "the founding"), (&chat, "the row")] {
+        sc.n.engine
+            .put_edition2_statement(st, None)
+            .await
+            .unwrap_or_else(|e| panic!("{what} is held: {e:?}"));
+    }
+    let (_, before) = scan.count(mark.as_bytes()).await;
+    assert!(before > 0, "the second device's row is held here");
+    sc.n.engine
+        .put_edition2_statement(&w, None)
+        .await
+        .expect("the withdrawal is held");
+    sc.n.engine.withdrawal_sweep().await.expect("sweep");
+    let (_, after) = scan.count(mark.as_bytes()).await;
+    assert!(
+        after > 0,
+        "the person's first device keeps its copy of what the second device wrote"
+    );
+}
+
+/// The engine exists and the host has not told its keys yet: nothing is
+/// known, at the author's device and at a stranger's alike.
+async fn before_the_keys_are_told(s: u8, dsn_n: &str, scan: Scan) {
+    let sc = scene(s, dsn_n).await;
+    let mark = format!("BEFORE-TOLD-MARK-{s}");
+    let (row, _w) = put_row(&sc, &mark, s.wrapping_add(70)).await;
+    let _ = &scan;
+    let asked =
+        sc.n.engine
+            .own_copy_after_withdrawal(&row)
+            .await
+            .expect("ask");
+    assert!(
+        matches!(asked, OwnCopyReading::NotKnownYet(_)),
+        "keys not told: not known yet, never Gone: {asked:?}"
+    );
+    assert_eq!(
+        sc.n.engine.local_device_keys(),
+        ciris_persist::LocalDeviceKeys::NeverTold
+    );
+    sc.n.engine
+        .set_local_device_keys(BTreeSet::new())
+        .await
+        .expect("keys told");
+    assert_eq!(
+        sc.n.engine.local_device_keys(),
+        ciris_persist::LocalDeviceKeys::Told(BTreeSet::new()),
+        "an empty set is an answer"
+    );
+    let asked =
+        sc.n.engine
+            .own_copy_after_withdrawal(&row)
+            .await
+            .expect("ask");
+    assert_eq!(
+        asked,
+        OwnCopyReading::Gone(GoneBecause::NotADeviceOfTheAuthor),
+        "told empty: nothing would stay"
+    );
+}
+
+/// The many form answers each row as the single form does, and a row that is
+/// not held is `Gone(NotHeld)`.
+async fn many_rows_at_once(s: u8, dsn_n: &str, scan: Scan) {
+    let sc = scene(s, dsn_n).await;
+    let _ = &scan;
+    let (r1, _) = put_row(&sc, "MANY-ONE", s.wrapping_add(90)).await;
+    let (r2, _) = put_row(&sc, "MANY-TWO", s.wrapping_add(91)).await;
+    let unheld = RowId([0x5A; 32]);
+    let rows = [r1, r2, unheld];
+    let before =
+        sc.n.engine
+            .own_copy_after_withdrawal_many(&rows)
+            .await
+            .expect("many");
+    assert!(
+        before
+            .iter()
+            .take(2)
+            .all(|(_, r)| matches!(r, OwnCopyReading::NotKnownYet(_))),
+        "keys not told: not known yet for every held row: {before:?}"
+    );
+    sc.n.engine
+        .set_local_device_keys(keys_of(&sc, &[K::A]))
+        .await
+        .expect("keys told");
+    let many =
+        sc.n.engine
+            .own_copy_after_withdrawal_many(&rows)
+            .await
+            .expect("many");
+    for (row, reading) in &many {
+        let one =
+            sc.n.engine
+                .own_copy_after_withdrawal(row)
+                .await
+                .expect("one");
+        assert_eq!(
+            &one, reading,
+            "the many form answers as the single form does"
+        );
+    }
+    assert!(
+        matches!(many[0].1, OwnCopyReading::Stays { .. }),
+        "{many:?}"
+    );
+    assert!(
+        matches!(many[1].1, OwnCopyReading::Stays { .. }),
+        "{many:?}"
+    );
+    assert_eq!(many[2].1, OwnCopyReading::Gone(GoneBecause::NotHeld));
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_many_form_answers_as_the_single_form_on_sqlite() {
+    let (_h, dsn, scan) = disk("other.db");
+    many_rows_at_once(190, &dsn, scan).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_many_form_answers_as_the_single_form_on_postgres() {
+    on_pg(|dsn, scan| async move { many_rows_at_once(190, &dsn, scan).await }).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rule_is_safe_on_sqlite() {
+    let (_h, dsn, scan) = disk("other.db");
+    outside_a_scope(160, &dsn, scan).await;
+    let (_h, dsn, scan) = disk("other.db");
+    second_devices_row(170, &dsn, scan).await;
+    let (_h, dsn, scan) = disk("other.db");
+    before_the_keys_are_told(180, &dsn, scan).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rule_is_safe_on_postgres() {
+    on_pg(|dsn, scan| async move { outside_a_scope(160, &dsn, scan).await }).await;
+    on_pg(|dsn, scan| async move { second_devices_row(170, &dsn, scan).await }).await;
+    on_pg(|dsn, scan| async move { before_the_keys_are_told(180, &dsn, scan).await }).await;
+}

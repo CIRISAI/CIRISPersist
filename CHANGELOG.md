@@ -13,6 +13,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **The SQLite -wal is bounded; `maintain` checks free space and reports the whole footprint** (CIRISPersist#1319). A full VACUUM writes the whole database into the -wal, and under short overlapping reads the log was never reset, so it grew by a database per maintain. Now: `maintain` and `vacuum_substrate` run `PRAGMA wal_checkpoint(TRUNCATE)` after every VACUUM (also when a VACUUM was skipped for want of space); the write door reads the -wal's size on every 64th write and truncates past 128 MiB (`CIRIS_PERSIST_SQLITE_WAL_CEILING_BYTES`), retrying a blocked truncation at most every 5 s; a due VACUUM is skipped while the log is over the ceiling and cannot be truncated, or when the free space (read through `FreeBytesSource`; `SqliteMaintenanceBackend::with_free_bytes_source`) cannot hold the temporary copy plus the log, or cannot be read. `force_vacuum` overrides none of these. A checkpoint that hits a full disk is reported (`wal_truncation = "full"`), never a panic. **New report fields (all `#[serde(default)]`):** `VacuumReport.{skipped_reason, wal_truncation, wal_bytes_before, wal_bytes_after, space_needed_bytes, space_free_bytes}`; `StoreFootprint {database_bytes, wal_bytes, shm_bytes, temp_bytes, total_bytes, free_inside_bytes}` on `MaintenanceReport`, `RetentionReport` and `StorageSummary`. The retention sweep still compares the database's own size with its pressure trigger, never the footprint. **`Engine::store_space() -> Result<Option<StoreFootprint>>`** (Python `Engine.store_space()`): a cheap read over the reader pool that gives up after 250 ms when every reader is busy; `None` on Postgres. The doc comments that promised disk-pressure eviction and refusal now say what the tiers do today (classify, publish, log).
+
+- **A content grant takes one wrap algorithm.** `produce::key_grant` refuses `GrantAxis::Content` with a `wrap_algorithm` other than `x25519_mlkem768_aes256_gcm_hkdf_sha256` (`InvalidArgument` naming it); the epoch and stream axes take both. A held content grant that could not be projected into the at-rest table, for whatever reason, is counted (`counters().content_grants_unprojected`). A content grant to a device that landed by another device's assent names the assent beside the roster heads (`content_grants::heads_with_answers`).
+
 - **A row of a person's list waits by itself, and the list says so.** A removal
   of a device, an add of one and the end of a key whose past is not all held
   are left out of the person's list reading; the other changes are read as if
@@ -56,6 +60,37 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   its past that the old row lacks.
 
 - **A wait names a held statement that is not proven.** `present::PresentError` has a new variant, `VoiceUnproven`: an owner binding with a statement held but not proven is reported as such, where it was reported as not held in both voices. A match on the enum adds the arm.
+
+- **`Engine::withdrawal_sweep` returns a `WithdrawalSweep`.** A host calls it at
+  startup and once a day. The counts are `read`, `settled`, `waiting` (a cut
+  waits on a person's record that is not held), `failed`, `skipped` (a row that
+  names a target and is not presentable or not proven) and
+  `waiting_for_device_keys`. One row that cannot be read or cut is logged with
+  its id and counted, and the sweep goes on with the next. A withdrawal that
+  waits in any way is not in `settled`, one that waits for the device's keys
+  included.
+
+- **An agent's owner's withdrawal deletes the agent's row** (CC 2.4.1.1, rule
+  5). It counted, and the cut was never made.
+
+- **The author's own copy stays (CC 2.4.1.1).** The host reports the keys the
+  node holds with `Engine::set_local_device_keys(keys)`, in Python
+  `set_local_device_keys(keys)`; an empty set is an answer ("no person's device
+  here") and `local_device_keys()` tells it from `NeverTold`. The call runs
+  `withdrawal_sweep` at once and returns its counts. When the author withdraws,
+  the copy stays on a node that holds a key of the author's person's device
+  list now, or the engine's own key; an owner binding does not count. A row a
+  device signed under its own name is its person's, also once the device has
+  left the list. While the
+  keys were never reported, a copy its author withdrew waits (counted in
+  `waiting_for_device_keys`); a withdrawal by the person it is about or by a
+  moderator is never delayed. A device list that cannot be read keeps the row.
+  A kept copy is decided once and recorded; `own_copies_waiting()` lists the
+  rows that wait and `own_copy_answer(rows, Keep | Delete)` (the rows the person saw; an empty list does nothing) is the person's
+  answer, and serves a device removed from the list.
+  `own_copy_after_withdrawal(row)` and `_many` read, without cutting, whether
+  the copy would stay (`Stays`, `Gone`, `NotKnownYet`).
+
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link
   module, `link_slot` or an item of either
@@ -73,6 +108,19 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- A room row signed by a key on a device list names the head of that list.
+  The producers that take a `RoomAct` (`quarantine_withhold`,
+  `quarantine_release`, `slashing_verdict`, `content_class_flag`,
+  `moderation_ballot`, `objection_raised`) write exactly one
+  row under `refs.also.voice` for a `RoomVoice::Private` and for a
+  `RoomVoice::Roster` voice alike, through `RoomVoice::value`; a
+  `RoomVoice::Public` voice names none. **The bytes of these rows change** where
+  the caller passes `Roster` (they named none before; `moderation_ballot` named none for `Roster`).
+  A `view_consent` row names the item it consents to and no voice.
+  **Breaking:** `ResignRefs::PublicRoom` has a new required field,
+  `voice`, the head of the signer's own device list, and a resignation in a
+  public room always names it.
+
 - A room's founding record is read with its listed members' signatures only (CC
   3.1.3.2). `PresentError::NoMemberStatement` names one held with none of them.
 
@@ -82,6 +130,18 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `federation::edition2::emit::is_of_target_family` is the one definition.
   `ask::withdrawals::withdrawals_naming` returns a held row's own withdrawals.
   A founder leaves a room by a resignation (`produce::resign`).
+
+- A withdrawal counts while its key speaks for the person it signs as: the
+  person's list names the key, and a removal of the key reaches the withdrawal
+  (it is in the removal's past, or under its `refs.trusted_through`). Two
+  withdrawals by one key are read one by one (`ask::withdrawals`). The list is
+  read from every row held; the withdrawal need not name it. A device on one
+  person's list that signs under its own name is read as that person's, for the
+  withdrawal and for the row withdrawn.
+  Where that cannot be told yet the answer waits, unless another withdrawal
+  counts. Rows and file bytes are deleted on the same answer.
+  **Breaking:** `ask::disclosures::Cut` has a new variant `Waits`, the rows a
+  cut lacks; a `match` over it has to name it.
 
 - **Breaking signatures:** four producers take the earlier row's statement in
   place of its row id, and refuse one of another family with `InvalidArgument`:

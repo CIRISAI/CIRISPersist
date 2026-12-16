@@ -414,8 +414,8 @@ async fn withdrawal_by_d(
 
 /// A withdrawal by a seated key signing as the identity (its head the seat's
 /// own row, so the seat is in the withdrawal's past) counts as the
-/// identity's; signing as itself it counts for no one, though Verify's recheck
-/// admits it (its kid is of its own `iss`).
+/// identity's, and so does one it signs under its own name: the key is in that
+/// one person's list.
 async fn withdrawal_by_a_seated_key(dsn: &str) {
     let w = world(dsn).await;
     let dir = w.store.federation_directory();
@@ -446,8 +446,8 @@ async fn withdrawal_by_a_seated_key(dsn: &str) {
         .await
         .expect("read");
     assert!(
-        matches!(got, Ok(None)),
-        "panicked-detail signing as itself counts for no one: {got:?}"
+        matches!(got, Ok(Some(_))),
+        "panicked-detail under its own name it counts for the person: {got:?}"
     );
 }
 
@@ -472,7 +472,8 @@ async fn withdrawal_with_unheld_past_waits(dsn: &str) {
 async fn a_strangers_withdrawal_with_unheld_past_makes_nothing_wait(dsn: &str) {
     let w = world(dsn).await;
     let dir = w.store.federation_directory();
-    let (t, _, _) = withdrawal_by_d(&w, &dref(&w.d), Some(w.occ.0)).await;
+    let (_, tid) = held_grant(&w.store, &w.v, &w.v.pen, &w.u.pen.iss, 4_000).await;
+    let t = presented(&w.store, &tid).await.expect("V's grant");
     let held = dir.edition2_voices(&t.id).await.expect("read");
     let x = person(dsn, "user").await;
     put(&w.store, &x.record).await;
@@ -485,6 +486,13 @@ async fn a_strangers_withdrawal_with_unheld_past_makes_nothing_wait(dsn: &str) {
         after.len(),
         before.len() + 1,
         "panicked-detail the stranger's withdrawal is read"
+    );
+    let wid = RowId::of_statement(&st).expect("row id");
+    let read = after.iter().find(|r| r.id == wid).expect("the row is read");
+    assert!(
+        read.names.contains(&RowId([0x5a; 32])),
+        "panicked-detail the row names the unheld one: {:?}",
+        read.names
     );
     let got = withdrawn_held(dir.as_ref(), &t).await.expect("read");
     assert!(
@@ -569,7 +577,8 @@ async fn a_person_withdraws_on_another_device(dsn: &str) {
 async fn a_key_that_is_not_the_authors_is_no_author(dsn: &str) {
     let w = world(dsn).await;
     let dir = w.store.federation_directory();
-    let (t, _, _) = withdrawal_by_d(&w, &dref(&w.d), Some(w.occ.0)).await;
+    let (_, tid) = held_grant(&w.store, &w.v, &w.v.pen, &w.u.pen.iss, 4_000).await;
+    let t = presented(&w.store, &tid).await.expect("V's grant");
     let before = withdrawals_naming(dir.as_ref(), &t.id).await.expect("read");
     let held = dir.edition2_voices(&t.id).await.expect("read");
     let pen = Pen {
@@ -911,7 +920,10 @@ async fn counts(store: &Engine, target: &RowId, wd: &RowId) -> bool {
     match got {
         Ok(Some(_)) => true,
         Ok(None) => false,
-        Err(w) => panic!("panicked-detail the reading waits on {:?}", w.0),
+        Err(w) => panic!(
+            "panicked-detail the reading of {wd:?} waits on {:?}, target {target:?}",
+            w.0
+        ),
     }
 }
 
@@ -1662,72 +1674,3 @@ both!(
     key_directory_concluded,
     key_directory_offers_the_concluded_occurrence
 );
-
-/// A person's second device founds a community. Another member holds the
-/// founding row and the person's key records, but none of the person's `self`
-/// rows (the seating). Printed: whether that member reads the room, and what
-/// it waits on.
-async fn a_second_device_founds_a_room(dsn: &str) {
-    use ciris_persist::federation::edition2::ingest::StatementOutcome;
-    use ciris_persist::federation::types::CommunityMember;
-    let v = person(dsn, "user").await;
-    let d = person(dsn, "user").await;
-    let b = person(dsn, "user").await;
-    // The device's own store holds the person's records and the seating.
-    put(&d.engine, &v.record).await;
-    let v_head = RowId::of_statement(&v.record).unwrap();
-    let r = put(&d.engine, &device_record(&d, &v).await).await;
-    occurrence_of(&d.engine, &v, &d, 2_000, v_head, &[r]).await;
-    let at = chrono::Utc::now() + chrono::Duration::seconds(1);
-    let landed = d
-        .engine
-        .state_community_founding(
-            ciris_persist::federation::edition2::group::CommunityFounding {
-                name: "founded by a second device".into(),
-                members: vec![CommunityMember {
-                    key_id: v.pen.iss.clone(),
-                    joined_at: at,
-                    role: Some("founder".into()),
-                }],
-                founded_at: at,
-                consensus_protocol: "majority".into(),
-                policy_blob: None,
-                charter_digest: String::new(),
-            },
-        )
-        .await
-        .expect("founding");
-    println!(
-        "the founding landed on the device's store: {:?}",
-        landed.outcome
-    );
-    let StatementOutcome::Row { row_id, .. } = landed.outcome else {
-        panic!("the founding is a row on the device's store");
-    };
-    let voices = d
-        .engine
-        .federation_directory()
-        .edition2_voices(&row_id)
-        .await
-        .expect("voices");
-    // Another member's store: the founding and the person's key records.
-    put(&b.engine, &v.record).await;
-    put(&b.engine, &device_record(&d, &v).await).await;
-    for st in &voices {
-        let out = b.engine.put_edition2_statement(st, None).await;
-        println!("the founding on the other member's store: {out:?}");
-    }
-    let gid = ciris_persist::ask::seats::group_id32(&landed.group_id).expect("a group id");
-    let room =
-        ciris_persist::ask::seats::concluded_room(b.engine.federation_directory().as_ref(), &gid)
-            .await;
-    match room {
-        Ok(room) => println!(
-            "the other member reads the room: wrap keys {:?}",
-            room.wrap_keys()
-        ),
-        Err(e) => println!("the other member cannot read the room: {e:?}"),
-    }
-}
-
-both!(founded_by_a_second_device, a_second_device_founds_a_room);

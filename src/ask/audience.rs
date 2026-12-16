@@ -565,11 +565,43 @@ where
 {
     // v62.5.1 — over the context's kept state: a row is loaded once
     // however many peers are asked about it, until it changes.
-    rows::held_in(
+    let got = rows::held_in(
         ctx.held.as_ref(),
         Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::Yes)),
     )
-    .await
+    .await;
+    log_may_receive("may_receive", row, &got);
+    got
+}
+
+/// One verdict line for a `may_receive` answer ([`crate::ask::verdict_log`]).
+fn log_may_receive(question: &'static str, row: &RowId, got: &Result<MayReceive, AudienceError>) {
+    use crate::ask::verdict_log::verdict;
+    match got {
+        Ok(MayReceive::Yes) => verdict(
+            question,
+            Some(row),
+            "counts",
+            "the peer is in the row's audience",
+            &[],
+        ),
+        Ok(MayReceive::No) => verdict(
+            question,
+            Some(row),
+            "no_effect",
+            "the peer is not in the row's audience",
+            &[],
+        ),
+        Ok(MayReceive::Undecided { why }) => verdict(question, Some(row), "left_out", why, &[]),
+        Ok(MayReceive::Waiting { lacks }) => verdict(
+            question,
+            Some(row),
+            "waits",
+            "a row the audience needs is not held",
+            lacks,
+        ),
+        Err(_) => {}
+    }
 }
 
 /// v62.5.2 — [`may_receive_in`] where a row placed for EVERYONE answers
@@ -585,11 +617,13 @@ pub(crate) async fn may_receive_named_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    rows::held_in(
+    let got = rows::held_in(
         ctx.held.as_ref(),
         Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::No)),
     )
-    .await
+    .await;
+    log_may_receive("may_receive_named", row, &got);
+    got
 }
 
 /// A live owner binding of one of a person's nodes that is addressed to one
@@ -871,12 +905,8 @@ where
         }
     }
     for g in &rooms {
-        keys.extend(
-            in_room_bindings(dir, peer, g)
-                .await?
-                .into_iter()
-                .map(|(author, _)| author),
-        );
+        let owners = in_room_bindings(dir, peer, g).await?;
+        keys.extend(owners.into_iter().map(|(author, _)| author));
     }
     let Some(owner) = live_owner_of(dir, peer).await? else {
         return Ok(PeerStanding {
@@ -980,9 +1010,13 @@ where
             }
         }
     }
-    // Only a binding by a key or voice of the room's wrap set is the room's
-    // own: a binding by a key outside it is no part of the reading.
-    if !ids.is_empty() {
+    // A binding by a key or voice of the room's wrap set is the room's own;
+    // a binding by a key outside it is read only where the room's own give no
+    // owner (the key may have left the room: the kernel answers whether its
+    // binding stands).
+    let this_room = ids;
+    let mut candidates: Vec<Vec<RowId>> = Vec::new();
+    if !this_room.is_empty() {
         let Some(gid) = crate::ask::seats::group_id32(group) else {
             return Ok(Vec::new());
         };
@@ -1000,38 +1034,46 @@ where
         let mut members = room.wrap_keys();
         members.extend(room.keys_of().keys().cloned());
         let mut kept = Vec::new();
-        for id in ids {
-            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+        for id in &this_room {
+            if let Loaded::Row(r) = rows::load_row(dir, id).await? {
                 let author = r.author.clone().unwrap_or_else(|| r.signer.clone());
                 if members.contains(&author) {
-                    kept.push(id);
+                    kept.push(*id);
                 }
             }
         }
-        ids = kept;
+        if !kept.is_empty() {
+            candidates.push(kept.clone());
+        }
+        if kept.len() != this_room.len() {
+            candidates.push(this_room);
+        }
     }
     // The seat lane reads this room's bindings on their own: the node's
     // general binding and its bindings in other rooms are left out, so they
     // never make a second owner. A binding something ended, re-bound or
     // rivalled in this room is not live; a reading that waits answers nobody
     // yet.
-    let left_out: BTreeSet<RowId> = all.iter().filter(|i| !ids.contains(i)).copied().collect();
-    let reading =
-        match crate::ask::seats::owner_reading_leaving_out(dir, node, &ids, left_out).await {
-            Ok(r) => r,
-            Err(
-                e @ (crate::ask::seats::AskError::Directory(_)
-                | crate::ask::seats::AskError::Gather(_)),
-            ) => return Err(e.into()),
-            Err(_) => return Ok(Vec::new()),
-        };
-    eprintln!(
-        "PRINT in_room_bindings {node:?} room {group}: owner {:?} live {:?}",
-        reading.owner, reading.live
-    ); // PRINT
-    if reading.owner.is_none() {
-        return Ok(Vec::new());
+    let mut found = None;
+    for ids in candidates {
+        let left_out: BTreeSet<RowId> = all.iter().filter(|i| !ids.contains(i)).copied().collect();
+        let reading =
+            match crate::ask::seats::owner_reading_leaving_out(dir, node, &ids, left_out).await {
+                Ok(r) => r,
+                Err(
+                    e @ (crate::ask::seats::AskError::Directory(_)
+                    | crate::ask::seats::AskError::Gather(_)),
+                ) => return Err(e.into()),
+                Err(_) => return Ok(Vec::new()),
+            };
+        if reading.owner.is_some() {
+            found = Some(reading);
+            break;
+        }
     }
+    let Some(reading) = found else {
+        return Ok(Vec::new());
+    };
     let mut out = Vec::new();
     for id in reading.live {
         if let Loaded::Row(r) = rows::load_row(dir, &id).await? {

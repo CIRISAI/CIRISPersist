@@ -114,7 +114,10 @@ pub enum RoomVoice<'a> {
 }
 
 impl RoomVoice<'_> {
-    fn value(&self) -> Option<Value> {
+    /// `refs.also.voice`: a set of the one head, for a [`RoomVoice::Private`]
+    /// and a [`RoomVoice::Roster`] voice alike; none for [`RoomVoice::Public`].
+    /// The one place a producer asks the question.
+    pub(crate) fn value(&self) -> Option<Value> {
         match self {
             RoomVoice::Public => None,
             RoomVoice::Private(h) | RoomVoice::Roster(h) => Some(set_of(&[**h])),
@@ -358,6 +361,13 @@ pub struct FoundedRoom {
 /// [`Founding`]). `duty_holders` is admitted by persist's `group:roster` table
 /// (first version of a community only).
 ///
+/// EACH FOUNDER'S FIRST KEY SIGNS. A founder is listed by the signature of
+/// their own key (`pen.kid` is the key `pen.iss` names): a signature from a
+/// later device of the founder changes nothing, so this refuses a `pen` that
+/// signs for a listed founder with another key. Found the room with the
+/// person's first key, or let another founder found it and invite the person
+/// (an acceptance from a later device seats them).
+///
 /// SHAPE ORACLE: the minted founding rows `g/A`, `g/B`, `g/C` of
 /// `seat.duty.three_founders` (public) and `g/m1` of
 /// `seat.private.removed_room_key_not_reseated` (private). The optional
@@ -367,7 +377,8 @@ pub struct FoundedRoom {
 ///
 /// # Errors
 /// `edition2_payload_invalid` when the row fails persist's own payload
-/// check; `InvalidArgument` for no founder or `pen` not among them.
+/// check; `InvalidArgument` for no founder, `pen` not among them, or `pen`
+/// signing for a founder with a key that is not the founder's own.
 pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Error> {
     let Founding {
         kind,
@@ -384,6 +395,13 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
     if !founders.iter().any(|f| f.key == pen.iss) {
         return Err(Error::InvalidArgument(
             "found_room: the signer is not a listed founder".into(),
+        ));
+    }
+    if ciris_verify_core::edition2::identity_ref(&pen.kid) != pen.iss {
+        return Err(Error::InvalidArgument(
+            "found_room: a founder is listed by their own key's signature; found the room with \
+             the person's first key, or let another founder found it and invite the person"
+                .into(),
         ));
     }
     // `family_payloads_v2.cddl` line 17: `members` is "the roster at this
@@ -710,9 +728,10 @@ pub fn counted_removal(
 ///
 /// INPUTS THE CALLER SUPPLIES. [`ResignRefs`]: in a public room `head`, the
 /// roster version the member acts from (`refs.head`; the rule crate's head
-/// for the room); in a private room that head and the leaver's voice head
-/// (`refs.also.voice`) AND the same `refs.head`, both required. The caller
-/// says which; nothing is inferred. The stay being ended is not named by the row.
+/// for the room) and the head of the leaver's own device list
+/// (`refs.also.voice`); in a private room the same two, the voice head being
+/// the leaver's room voice. Both required in both. The caller says which;
+/// nothing is inferred. The stay being ended is not named by the row.
 ///
 /// THE MEMBERS stated are those of `membership-resignation`
 /// (`family_payloads_v2.cddl`, pre14: `author`, `member`, `group_kind`,
@@ -744,11 +763,13 @@ pub fn resign(
     let refs = match refs {
         ResignRefs::PublicRoom {
             head,
+            voice,
             trusted_through,
         } => {
             check_trusted_through("resign", trusted_through)?;
             Refs {
                 head: Some(head),
+                voice: Some(set_of(&[**voice])),
                 trusted_through,
                 ..Refs::default()
             }
@@ -781,10 +802,14 @@ pub fn resign(
 #[derive(Clone, Copy, Debug)]
 pub enum ResignRefs<'a> {
     /// A public room: `refs.head` the roster version the member acts from
-    /// (as the minted `wd/D`).
+    /// (as the minted `wd/D`) and `refs.also.voice` the head of the signer's
+    /// own device list (a set of exactly one).
     PublicRoom {
         /// The roster head (the rule crate's answer).
         head: &'a Digest32,
+        /// The head of the signer's own device list, `refs.also.voice`: always
+        /// written.
+        voice: &'a Digest32,
         /// `refs.trusted_through`: the leaver's newest rows held good, at
         /// most 64. Empty names none.
         trusted_through: &'a [Digest32],
@@ -1922,8 +1947,9 @@ pub struct GrantTo<'a> {
 /// states the members of the CDDL rule `key-grant` only.
 ///
 /// # Errors
-/// `InvalidArgument` for a `wrap_algorithm` outside [`WRAP_ALGORITHMS`] or an
-/// empty `wrapped_dek`; `edition2_payload_invalid` from persist's own check.
+/// `InvalidArgument` for a `wrap_algorithm` outside [`WRAP_ALGORITHMS`], one
+/// other than `x25519_mlkem768_aes256_gcm_hkdf_sha256` on the content axis,
+/// or an empty `wrapped_dek`; `edition2_payload_invalid` from persist's own check.
 pub fn key_grant(
     pen: &Pen,
     to: &GrantTo<'_>,
@@ -1977,6 +2003,16 @@ pub fn key_grant_signed(
         return Err(Error::InvalidArgument(
             "key_grant: empty wrapped_dek".into(),
         ));
+    }
+    // A content grant is kept in the at-rest grant table, which takes one wrap
+    // algorithm; the epoch and stream axes take both.
+    if matches!(axis, GrantAxis::Content { .. })
+        && wrap_algorithm != crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2
+    {
+        return Err(Error::InvalidArgument(format!(
+            "key_grant: a content grant takes wrap_algorithm {:?}, not {wrap_algorithm:?}",
+            crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2
+        )));
     }
     // One-row consistency: an epoch grant sits at the community whose key it
     // names, and at no other placement.

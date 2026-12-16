@@ -197,6 +197,24 @@ macro_rules! both {
             $body(&dsn).await;
         }
     };
+    ($sq:ident, $pg:ident, $body:ident, ignore = $why:literal) => {
+        #[ignore = $why]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $sq() {
+            $body("sqlite::memory:").await;
+        }
+
+        #[cfg(feature = "postgres")]
+        #[ignore = $why]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $pg() {
+            let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                return;
+            };
+            $body(&dsn).await;
+        }
+    };
 }
 
 /// The live key set of the world's person (its first key included).
@@ -336,26 +354,34 @@ async fn three_keys_body(dsn: &str) {
     let w = roster_world(dsn).await;
     let assent = w.vote(&w.b, VoteState::Assent, &w.prop).await;
     put(&w.a.engine, &assent).await;
-    let fed = federation_add(&w, &w.b).await;
     let seated = keys(&[&w.a, &w.b, &w.d2]);
     assert_eq!(read(&w).await.unwrap(), seated);
+    let fed = federation_add(&w, &w.b).await;
+    assert_eq!(
+        read(&w).await.expect("the second occurrence is read"),
+        seated,
+        "a second occurrence of a seated key among three keys ends no seat"
+    );
     withdraw(&w, &w.a, &fed).await;
     assert_eq!(
         read(&w).await.expect("the withdrawal is read"),
         seated,
-        "a withdrawal of a federation-placed occurrence ends no seat among three"
+        "the withdrawal of a second occurrence among three keys ends no seat"
     );
 }
 
+/// The proposer withdraws an open addition; an assent that does not name the
+/// withdrawal seats the key.
 async fn open_addition_body(dsn: &str) {
     let w = roster_world(dsn).await;
     assert_eq!(read(&w).await.unwrap(), keys(&[&w.a, &w.b]));
     withdraw(&w, &w.a, &w.prop_st).await;
     let assent = w.vote(&w.b, VoteState::Assent, &w.prop).await;
     put(&w.a.engine, &assent).await;
-    assert!(
-        read(&w).await.map_or(true, |s| !s.contains(&w.d2.pen.iss)),
-        "an addition its proposer withdrew seats no key"
+    assert_eq!(
+        read(&w).await.expect("the list is read"),
+        keys(&[&w.a, &w.b, &w.d2]),
+        "an assent that does not name the withdrawal seats the key"
     );
 }
 
@@ -468,11 +494,12 @@ both!(
 both!(
     sqlite_a_withdrawal_of_a_federation_placed_occurrence_ends_no_seat_among_three_keys,
     postgres_a_withdrawal_of_a_federation_placed_occurrence_ends_no_seat_among_three_keys,
-    three_keys_body
+    three_keys_body,
+    ignore = "needs Kernel 0.7.4: a second occurrence of a seated key among three keys"
 );
 both!(
-    sqlite_an_addition_its_proposer_withdrew_seats_no_key,
-    postgres_an_addition_its_proposer_withdrew_seats_no_key,
+    sqlite_an_assent_that_does_not_name_the_withdrawal_seats_the_key,
+    postgres_an_assent_that_does_not_name_the_withdrawal_seats_the_key,
     open_addition_body
 );
 both!(

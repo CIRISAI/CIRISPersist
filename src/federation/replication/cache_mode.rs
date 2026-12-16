@@ -71,7 +71,8 @@ pub enum CacheMode {
         max_cache_bytes: u64,
     },
     /// Server: durable host, no cap. Eviction only on explicit
-    /// operator command (`sweep_evictions_once`). Backbone nodes.
+    /// operator command (the host's own pass: `sweep_evictions_once` was
+    /// removed in 62.0). Backbone nodes.
     /// `storage_budget_bytes = u64::MAX` keeps the background sweeper
     /// idle ([`ReplicationConfig::sweeper_active`] is false).
     Server,
