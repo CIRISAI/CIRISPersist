@@ -1617,6 +1617,12 @@ fn stand_in(raw: &PRow) -> PRow {
     raw.clone()
 }
 
+/// Whether `e` says the wire row `row` itself reads as several crate rows under
+/// its one id: a malformed row, and not a reading that is not decided yet.
+pub(crate) fn is_split(e: &AskError, row: &RowId) -> bool {
+    matches!(e, AskError::UndecidedAt { what, row: r } if *what == WHAT_SPLIT && r == row)
+}
+
 /// The row a presentation error names, where one row alone causes it.
 fn defect_of(e: &AskError) -> Option<RowId> {
     match e {
@@ -3652,7 +3658,7 @@ where
 
 /// The identities the occurrence rows (an add or its revocation) held in `p`
 /// name for `key`: the persons it is, or was, a device of.
-fn identities_named(p: &Presented, key: &Key) -> BTreeSet<Key> {
+pub(crate) fn identities_named(p: &Presented, key: &Key) -> BTreeSet<Key> {
     let mut cands: BTreeSet<Key> = BTreeSet::new();
     for r in p
         .rows()

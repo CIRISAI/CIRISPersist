@@ -40,13 +40,14 @@ pub(crate) enum Speaks {
     /// The key speaks for the person on this row.
     Yes,
     /// It does not: an end of the key does not reach the row, the key is a key
-    /// of two persons or of another one, or the reading is malformed. The row
-    /// has no effect.
+    /// of two persons or of another one, or the row itself is malformed (one
+    /// wire row under several crate rows). The row has no effect.
     No,
-    /// It cannot be told yet.
+    /// It cannot be told yet. An answer is never dropped for that: whoever asks
+    /// waits.
     NotYet {
-        /// The row that is not held; the row asked about itself where the
-        /// person's list is not held to name the key.
+        /// The row that is not held or not decided; the row asked about itself
+        /// where its own past names no list for the key.
         waits_on: RowId,
     },
 }
@@ -69,9 +70,65 @@ pub(crate) async fn speaks_for<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    let keys = vec![key.clone(), person.clone()];
+    let p = match presented(dir, row, keys.clone(), standing).await? {
+        Ok(p) => p,
+        Err(e) if seats::is_split(&e, &row.id) => return Ok(Speaks::No),
+        Err(e) => {
+            return Ok(Speaks::NotYet {
+                waits_on: waits_on(e, row.id)?,
+            })
+        }
+    };
+    match answer(&p, row, key, person) {
+        Some(Voice::Person) => return Ok(Speaks::Yes),
+        Some(Voice::NoOne) => return Ok(Speaks::No),
+        Some(Voice::Itself) => {}
+        // The row did not conclude: no answer was given.
+        None => return Ok(Speaks::NotYet { waits_on: row.id }),
+    }
+    // No list in the row's own past names the key. The lists held beside the
+    // row are read: named by another person's only, the key is that person's.
+    // Named by this person's, or by none, it is not told yet.
+    let others: Vec<Key> = seats::identities_named(&p, key)
+        .into_iter()
+        .filter(|o| o != key && o != person)
+        .collect();
+    let not_yet = Speaks::NotYet { waits_on: row.id };
+    if others.is_empty() {
+        return Ok(not_yet);
+    }
+    let keys = keys.into_iter().chain(others.iter().cloned()).collect();
+    let p = match presented(dir, row, keys, standing).await? {
+        Ok(p) => p,
+        Err(e) => {
+            waits_on(e, row.id)?;
+            return Ok(not_yet);
+        }
+    };
+    let law = p.law();
+    let of_another = p.read(|sc, spec| {
+        others
+            .iter()
+            .any(|o| seat::person_keys(sc, law, spec, o).contains(key))
+    });
+    Ok(if of_another { Speaks::No } else { not_yet })
+}
+
+/// The row, its past and the key lane of `keys`, presented; the erased and the
+/// standing rows it lacks left out ([`stand_in`]).
+async fn presented<D>(
+    dir: &D,
+    row: &PRow,
+    keys: Vec<Key>,
+    standing: &[RowId],
+) -> Result<Result<Presented, AskError>, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
     let mut dropped: BTreeSet<RowId> = BTreeSet::new();
     let mut over_names = false;
-    let read = loop {
+    loop {
         let over = if over_names {
             row.names
                 .iter()
@@ -81,32 +138,33 @@ where
         } else {
             vec![row.id]
         };
-        let res = seats::presented_over_leaving_out(
-            dir,
-            over,
-            vec![key.clone(), person.clone()],
-            dropped.clone(),
-        )
-        .await;
+        let res = seats::presented_over_leaving_out(dir, over, keys.clone(), dropped.clone()).await;
         let Err(AskError::Waiting { lacks, .. }) = &res else {
-            break res;
+            return Ok(res);
         };
         if !over_names && lacks.contains(&row.id) {
             over_names = true;
             continue;
         }
         if !stand_in(dir, row, lacks, standing, &mut dropped).await? {
-            break res;
+            return Ok(res);
         }
         over_names = true;
-    };
-    match read {
-        Ok(p) => Ok(answer(p, row, key, person)),
-        Err(AskError::Waiting { lacks, .. }) => Ok(Speaks::NotYet {
-            waits_on: lacks.first().copied().unwrap_or(row.id),
-        }),
-        Err(AskError::Undecided { .. } | AskError::UndecidedAt { .. }) => Ok(Speaks::No),
-        Err(e) => Err(rows::Error::Directory(Box::new(
+    }
+}
+
+/// The row a reading that gave no answer waits on: the first one lacking, or
+/// the one that is not decided or cannot be presented; `asked` where it names
+/// none.
+///
+/// # Errors
+/// A failed read is an error, never a wait.
+pub(super) fn waits_on(e: AskError, asked: RowId) -> Result<RowId, rows::Error> {
+    match e {
+        AskError::Waiting { lacks, .. } => Ok(lacks.first().copied().unwrap_or(asked)),
+        AskError::UndecidedAt { row, .. } | AskError::Present { row, .. } => Ok(row),
+        AskError::Undecided { .. } => Ok(asked),
+        e => Err(rows::Error::Directory(Box::new(
             crate::federation::Error::Backend(format!("whose key signed: {e}")),
         ))),
     }
@@ -135,56 +193,56 @@ where
     Ok(out)
 }
 
-/// The answer over the set presented. The seat law concludes a row of its own
-/// families; a row it does not conclude (a file, a grant, a withdrawal of one)
-/// is read as a plain row standing at the same place: who signed a row never
-/// depends on what the row does.
-fn answer(p: Presented, row: &PRow, key: &Key, person: &Key) -> Speaks {
+/// Whose voice the Kernel says the key is on the row.
+enum Voice {
+    /// The person's the row is signed as.
+    Person,
+    /// The key's own: no list in the row's past names it.
+    Itself,
+    /// Another person's, or no one's.
+    NoOne,
+}
+
+/// The answer over the set presented; `None` where the row did not conclude.
+/// The seat law concludes a row of its own families; a row it does not conclude
+/// (a file, a grant, a withdrawal of one) is read as a plain row standing at
+/// the same place: who signed a row never depends on what the row does.
+fn answer(p: &Presented, row: &PRow, key: &Key, person: &Key) -> Option<Voice> {
+    let with_row;
     let p = if p.rows().iter().any(|r| r.id == row.id) {
         p
     } else {
-        p.with_row(row.clone())
+        with_row = p.with_row(row.clone());
+        &with_row
     };
     let law = p.law();
     let ask = |p: &Presented| {
         p.read(|sc, spec| {
             let at = sc.g.idx(&row.id).filter(|&at| sc.concluded(at))?;
-            Some(kernel_answer(sc, at, law, spec, (key, person), row.id))
+            Some(kernel_answer(sc, at, law, spec, key, person))
         })
     };
-    ask(&p)
-        .or_else(|| {
-            ask(&p.mapped(|r| {
-                if r.id == row.id {
-                    r.seat = SeatFacts::default();
-                }
-            }))
-        })
-        .unwrap_or(Speaks::No)
+    ask(p).or_else(|| {
+        ask(&p.mapped(|r| {
+            if r.id == row.id {
+                r.seat = SeatFacts::default();
+            }
+        }))
+    })
 }
 
-/// The Kernel's `seat::author_person_at` read as the three answers. A key no
-/// list in the row's past names speaks for itself there: where the person's
-/// list held here has it live (`seat::person_keys`) it is the person's key, and
-/// where no held list has it, that is not known yet.
+/// The Kernel's `seat::author_person_at`, read as whose voice it is.
 fn kernel_answer(
     c: &Concluded<'_, PRow>,
     at: usize,
     law: &SeatLaw,
     spec: &PersistCut<'_>,
-    (key, person): (&Key, &Key),
-    row: RowId,
-) -> Speaks {
+    key: &Key,
+    person: &Key,
+) -> Voice {
     match seat::author_person_at(c, at, law, spec, key) {
-        None => Speaks::No,
-        Some(p) if p == *person => Speaks::Yes,
-        Some(p) if p == *key => {
-            if seat::person_keys(c, law, spec, person).contains(key) {
-                Speaks::Yes
-            } else {
-                Speaks::NotYet { waits_on: row }
-            }
-        }
-        Some(_) => Speaks::No,
+        Some(p) if p == *person => Voice::Person,
+        Some(p) if p == *key => Voice::Itself,
+        Some(_) | None => Voice::NoOne,
     }
 }

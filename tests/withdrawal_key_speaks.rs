@@ -20,7 +20,7 @@ use ciris_persist::ask::produce::{
 use ciris_persist::ask::rows::{load_row, Loaded};
 use ciris_persist::ask::seats::person_keys;
 use ciris_persist::ask::withdrawals::{withdrawn_held, Withdrawn};
-use ciris_persist::federation::edition2::emit::{family_of_statement, key_record_draft};
+use ciris_persist::federation::edition2::emit::family_of_statement;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::Engine;
 use sha2::Digest as _;
@@ -130,14 +130,14 @@ impl Listed {
         }
     }
 
-    /// D2's withdrawal as A of a grant to `delegate`; it cites a row that is
-    /// not held.
+    /// D2's withdrawal as A of a grant to `delegate`, the row that seats D2 in
+    /// its past; it also cites a row that is not held.
     async fn by_d2_unread(&self, target: &[u8], delegate: &Person, at: u64) -> Vec<u8> {
         let pen = self.pen_as_a(&self.w.d2);
         let d = claim_withdraw(&pen, target, Some(&self.w.prop.0), at).expect("withdraw draft");
         let (family, _) = family_of_statement(target).expect("the target's family");
         let d = redraft(&pen, &d, &delegate.pen.iss, "withdraws", &family, |m| {
-            with_also_cites(m, &[NOBODY]);
+            with_also_cites(m, &[self.yes.0, NOBODY]);
         });
         sign(&self.w.d2, &d).await
     }
@@ -577,6 +577,7 @@ async fn an_unread_withdrawal_holds_up_no_other(dsn: &str) {
     let alone = l.grant_at(&u, at).await;
     let w = l.by_d2_unread(&alone.0, &u, 5_000).await;
     l.keep(&w, "D2 withdraws, its past not held").await;
+    assert_proven(&l.reader, &w, "D2 withdraws").await;
     let got = l.answer(&alone.1).await;
     assert!(
         matches!(got, Err(ref wait) if wait.0 .0 == NOBODY),
@@ -611,20 +612,30 @@ async fn an_unread_withdrawal_holds_up_no_other(dsn: &str) {
     }
 }
 
-/// Case 13: A's key has two first records, so A's list cannot be decided: A's
-/// own withdrawal is not dropped, the answer waits on one of the two.
+/// Case 13: D2's add is open and a window over it has landed, which no list
+/// reading decides yet: A's own withdrawal is not dropped, the answer waits on
+/// the window's row.
 async fn an_undecided_list_waits(dsn: &str) {
-    let (l, u) = listed(dsn).await;
+    let l = unread(dsn).await;
+    let [a_rec, d1_rec, d1_add, d2_rec, prop, _] = l.list();
+    carry(&l, &l.reader, &[a_rec, d1_rec, d1_add, d2_rec, prop]).await;
+    let u = person("sqlite::memory:").await;
+    l.keep(&u.record, "U's record").await;
     let (st, id) = l.grant_over_no_list(&u).await;
-    let first = RowId::of_statement(&l.w.a.record).unwrap();
-    let d = key_record_draft(&l.w.a.key, &["user"], 1, None, None).expect("record draft");
-    let second = put(&l.reader, &sign(&l.w.a, &d).await, "a second first record").await;
-    let d = claim_withdraw(&l.w.a.pen, &st, Some(&first.0), 5_000).expect("withdraw draft");
+    let (held, landed) = held_and_landed(&l.w.a, &prop, T0).await;
+    let window = [
+        put(&l.reader, &held, "the window is held").await,
+        put(&l.reader, &landed, "the window has landed").await,
+    ];
+    let dir = l.reader.federation_directory();
+    let list = person_keys(dir.as_ref(), &l.w.a.pen.iss).await;
+    assert!(stops_on_a_row(&list), "A's list is not decided: {list:?}");
+    let d = claim_withdraw(&l.w.a.pen, &st, Some(&a_rec.0), 5_000).expect("withdraw draft");
     put(&l.reader, &sign(&l.w.a, &d).await, "A withdraws").await;
     let got = l.answer(&id).await;
     assert!(
-        matches!(got, Err(ref wait) if [first, second].contains(&wait.0)),
-        "it waits on the row that is not decided: {got:?}"
+        matches!(got, Err(ref wait) if window.contains(&wait.0)),
+        "it waits on the window's row: {got:?}"
     );
 }
 

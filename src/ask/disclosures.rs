@@ -808,6 +808,14 @@ where
         if w.row_type != "withdraws" {
             continue;
         }
+        // One question first, the one every reading of a withdrawal asks: does
+        // it count ([`crate::ask::withdrawals::withdrawn_over`])? One that does
+        // not, or that cannot be told yet, deletes nothing.
+        let counts =
+            crate::ask::withdrawals::withdrawn_over(dir, &t, std::slice::from_ref(&w)).await?;
+        if !matches!(counts, Ok(Some(_))) {
+            continue;
+        }
         let wr = WRow {
             id,
             signer: w.signer.clone(),
@@ -833,6 +841,14 @@ where
                 k.clone(),
                 types.is_some_and(|ts| !ts.iter().any(|x| x == "affiliation")),
             );
+        }
+        // The withdrawal counts for the person its key speaks for, also where
+        // the key has left that person's list since.
+        if let Some(v) = w.voices.first() {
+            person.insert(w.signer.clone(), v.iss.clone());
+        }
+        if let Some(a) = &t.author {
+            person.entry(t.signer.clone()).or_insert_with(|| a.clone());
         }
         let same = |a: &Key, b: &Key| {
             a == b || matches!((person.get(a), person.get(b)), (Some(x), Some(y)) if x == y)

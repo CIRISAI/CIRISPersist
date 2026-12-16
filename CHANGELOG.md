@@ -44,6 +44,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   person's list names the key, and a removal of the key reaches the withdrawal
   (it is in the removal's past, or under its `refs.trusted_through`). Two
   withdrawals by one key are read one by one (`ask::withdrawals`).
+  Where that cannot be told yet the answer waits, unless another withdrawal
+  counts. Rows and file bytes are deleted on the same answer.
 
 - **Breaking signatures:** four producers take the earlier row's statement in
   place of its row id, and refuse one of another family with `InvalidArgument`:

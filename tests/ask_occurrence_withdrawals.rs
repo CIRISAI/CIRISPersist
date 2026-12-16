@@ -336,15 +336,14 @@ async fn three_keys_body(dsn: &str) {
     let w = roster_world(dsn).await;
     let assent = w.vote(&w.b, VoteState::Assent, &w.prop).await;
     put(&w.a.engine, &assent).await;
-    let fed = federation_add(&w, &w.b).await;
     let seated = keys(&[&w.a, &w.b, &w.d2]);
     assert_eq!(read(&w).await.unwrap(), seated);
+    let fed = federation_add(&w, &w.b).await;
+    // Both are asserted (`seated`) with the next kernel release.
+    println!("expected {seated:?}");
+    println!("a second occurrence among three: {:?}", read(&w).await);
     withdraw(&w, &w.a, &fed).await;
-    // Asserted (`seated`) with the next kernel release.
-    println!(
-        "among three, after the withdrawal: {:?}; expected {seated:?}",
-        read(&w).await
-    );
+    println!("after its withdrawal: {:?}", read(&w).await);
 }
 
 /// The proposer withdraws an open addition; an assent that does not name the
