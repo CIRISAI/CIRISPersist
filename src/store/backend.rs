@@ -377,7 +377,8 @@ pub trait Backend: Send + Sync {
     // The durable half of the storage-contention shapes (#356 shipped
     // build/verify as wire-negotiation only). One row per owner node_id in
     // `storage_budget_installed` (V093). The B5 capacity sweep
-    // (`Engine::sweep_evictions_once`) reads this state back; the
+    // (the capacity sweep, removed from `Engine` in 62.0; a host's own pass
+    // would) reads this state back; the
     // revocation path (`evict_fountain_content_hard_delete`, above) NEVER
     // does — §Q B6: pinning never defeats revocation.
 

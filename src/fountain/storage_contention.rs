@@ -18,9 +18,9 @@
 //! BEFORE persistence) and upserts an [`InstalledStorageBudget`] row (V093,
 //! both backends) under the §Q B3 anti-rollback rule (a lower/equal
 //! `revision` from the same `node_id` is refused). The installed budget is
-//! what makes §Q B5 real: the disk-pressure eviction sweep
-//! ([`Engine::sweep_evictions_once`](crate::Engine::sweep_evictions_once))
-//! orders candidates **cache-before-pinned** against the installed
+//! what makes §Q B5 real for a capacity sweep: such a sweep (this crate runs
+//! none today: `Engine::sweep_evictions_once` was removed in 62.0, so the
+//! host's own pass reads the installed state) orders candidates **cache-before-pinned** against the installed
 //! `pinned_class` set and holds the `pin_reserve_bytes` floor.
 //!
 //! # §Q B6/N5 — pinning never defeats revocation (CIRISPersist#359 / #370)
@@ -42,9 +42,8 @@
 //!   `storage_budget_installed` (it does not even consult
 //!   `retention_priority`). A pin covering that `subject_kind` therefore
 //!   cannot reach the delete, so it cannot shield the content.
-//! - Only the CAPACITY sweep consumes the installed pin state
-//!   ([`Engine::sweep_evictions_once`](crate::Engine::sweep_evictions_once)'s
-//!   B5 candidate ordering) — §Q is the positive inverse of N5 and is bounded
+//! - Only a CAPACITY sweep consumes the installed pin state (the B5
+//!   candidate ordering; no such sweep runs in this crate today) — §Q is the positive inverse of N5 and is bounded
 //!   by it.
 //!
 //! The proof is locked by `tests/fountain_content.rs` sections (j) and (k):
