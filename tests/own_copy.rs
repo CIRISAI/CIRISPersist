@@ -670,6 +670,71 @@ async fn before_the_keys_are_told(s: u8, dsn_n: &str, scan: Scan) {
     );
 }
 
+/// The many form answers each row as the single form does, and a row that is
+/// not held is `Gone(NotHeld)`.
+async fn many_rows_at_once(s: u8, dsn_n: &str, scan: Scan) {
+    let sc = scene(s, dsn_n).await;
+    let _ = &scan;
+    let (r1, _) = put_row(&sc, "MANY-ONE", s.wrapping_add(90)).await;
+    let (r2, _) = put_row(&sc, "MANY-TWO", s.wrapping_add(91)).await;
+    let unheld = RowId([0x5A; 32]);
+    let rows = [r1, r2, unheld];
+    let before =
+        sc.n.engine
+            .own_copy_after_withdrawal_many(&rows)
+            .await
+            .expect("many");
+    assert!(
+        before
+            .iter()
+            .take(2)
+            .all(|(_, r)| matches!(r, OwnCopyReading::NotKnownYet(_))),
+        "keys not told: not known yet for every held row: {before:?}"
+    );
+    sc.n.engine
+        .set_local_device_keys(keys_of(&sc, &[K::A]))
+        .await
+        .expect("keys told");
+    let many =
+        sc.n.engine
+            .own_copy_after_withdrawal_many(&rows)
+            .await
+            .expect("many");
+    for (row, reading) in &many {
+        let one =
+            sc.n.engine
+                .own_copy_after_withdrawal(row)
+                .await
+                .expect("one");
+        assert_eq!(
+            &one, reading,
+            "the many form answers as the single form does"
+        );
+    }
+    assert!(
+        matches!(many[0].1, OwnCopyReading::Stays { .. }),
+        "{many:?}"
+    );
+    assert!(
+        matches!(many[1].1, OwnCopyReading::Stays { .. }),
+        "{many:?}"
+    );
+    assert_eq!(many[2].1, OwnCopyReading::Gone(GoneBecause::NotHeld));
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_many_form_answers_as_the_single_form_on_sqlite() {
+    let (_h, dsn, scan) = disk("other.db");
+    many_rows_at_once(190, &dsn, scan).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_many_form_answers_as_the_single_form_on_postgres() {
+    on_pg(|dsn, scan| async move { many_rows_at_once(190, &dsn, scan).await }).await;
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_rule_is_safe_on_sqlite() {
