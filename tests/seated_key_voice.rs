@@ -1476,3 +1476,50 @@ async fn session_claim_is_the_devices_own(dsn: &str) {
 }
 
 both!(session_claim_own, session_claim_is_the_devices_own);
+
+/// The key directory a reader builds over a row signed by a person's second
+/// device lets Verify read the row as the person's; a key that only claims the
+/// person gets no such reading.
+async fn key_directory_offers_the_concluded_occurrence(dsn: &str) {
+    use ciris_persist::ask::admit::key_directory_over;
+    use ciris_verify_core::edition2::{verify_row_statement, Verdict};
+    let w = world(dsn).await;
+    let mut read = Vec::new();
+    for by in [&w.d, &w.u] {
+        let grant = device_grant(
+            &as_person(by, &w.v),
+            &DeviceGrant {
+                delegate: &dref(&w.u),
+                scope: &["message_io"],
+                purpose: Some("directory witness"),
+                valid_from_ms: None,
+                valid_until_ms: 4_000_000_000_000,
+                at: BindingScope::SelfScope,
+                head: None,
+                asserted_at_ms: 3_000,
+            },
+        )
+        .expect("grant draft");
+        let st = by.engine.sign_draft(&grant).await.expect("sign");
+        let dir = w.store.federation_directory();
+        let keys = key_directory_over(dir.as_ref(), &[st.as_slice()])
+            .await
+            .expect("directory");
+        read.push(verify_row_statement(&st, &keys));
+    }
+    assert!(
+        matches!(read[0], Verdict::Valid(_)),
+        "the second device's row reads as its person's: {:?}",
+        read[0]
+    );
+    assert!(
+        !matches!(read[1], Verdict::Valid(_)),
+        "a stranger merely claiming the person reads as no one's: {:?}",
+        read[1]
+    );
+}
+
+both!(
+    key_directory_concluded,
+    key_directory_offers_the_concluded_occurrence
+);
