@@ -1,7 +1,7 @@
-//! 63.2.0 -- a key record that names its predecessor (`refs.target`) is
-//! placed for every peer once the predecessor is held, and waits on the
-//! predecessor while it is not: it never reads as lapsed. Both asks are a
-//! stranger's `may_receive`.
+//! 63.2.0 -- a key's renewal record (the same key, naming the earlier record
+//! in `refs.target`) is placed for every peer once the earlier record is
+//! held, and waits on it while it is not: it never reads as lapsed. Both asks
+//! are a stranger's `may_receive`.
 #![cfg(feature = "sqlite")]
 
 use ciris_persist::ask::audience::{may_receive, MayReceive};
@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 const IDENT: &str = "urn:ietf:params:oauth:ckt:sha-256:identity";
 const OLD: u8 = 0x63;
-const NEW: u8 = 0x64;
 const STRANGER: u8 = 0x70;
 
 async fn engine() -> Engine {
@@ -92,7 +91,7 @@ async fn asked(held_predecessor: bool) -> MayReceive {
         if held_predecessor {
             put(d.as_ref(), &first).await;
         }
-        let renewal = record(NEW, now() - 10_000, Some(first_id));
+        let renewal = record(OLD, now() - 10_000, Some(first_id));
         let rid = put(d.as_ref(), &renewal).await;
         may_receive(d.as_ref(), &rid, &key_ref(STRANGER))
             .await
