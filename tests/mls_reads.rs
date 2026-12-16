@@ -14,15 +14,17 @@ use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::mls::{
     LeafVouchAt, MlsError, MlsGroup, PresentedVouch, Trees, VouchEnd, VouchEndHow, VouchStatus,
 };
+use ciris_persist::ask::moderation::{roster_vote, VoteState};
 use ciris_persist::ask::party::Party;
 use ciris_persist::ask::produce::mls::{
     commit, key_package, leaf_vouch, leaf_vouch_withdraw, CommitFacts, CommitMls, KeyPackageFacts,
     LeafVouchFacts, MlsRoom, VouchPlacement,
 };
 use ciris_persist::ask::produce::{
-    consent_row, found_room, further_voice, key_record, occurrence, owner_binding, revoke_key,
-    BindingScope, ClaimScope, ConsentStatement, Founder, Founding, GrantPlacement, GroupKind,
-    KeyRecord, KeyRevocation, Occurrence, OccurrenceKind, Pen, RoomKeyFacts, RoomVoice,
+    consent_row, evict_device, found_room, further_voice, key_record, occurrence, owner_binding,
+    revoke_key, BindingScope, ClaimScope, ConsentStatement, Eviction, Founder, Founding,
+    GrantPlacement, GroupKind, KeyRecord, KeyRevocation, Occurrence, OccurrenceKind, Pen,
+    RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::ask::seats::{group_id32, AskError};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -96,6 +98,19 @@ async fn put_held(e: &Engine, st: &[u8]) -> RowId {
 /// Add `dev` under `p` (the person issues the device's record; the person and
 /// the device voice the occurrence), into `store`.
 async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64) -> RowId {
+    let head = RowId::of_statement(&p.record).unwrap();
+    add_device_on(store, p, dev, &head, at_ms).await.0
+}
+
+/// [`add_device`] standing on the list's head `head`; the add row and the
+/// device's record row.
+async fn add_device_on(
+    store: &Engine,
+    p: &Person,
+    dev: &Person,
+    head: &RowId,
+    at_ms: u64,
+) -> (RowId, RowId) {
     let rec = key_record(&KeyRecord {
         key: &dev.key,
         identity_types: &["user"],
@@ -107,11 +122,11 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64) -> Row
     })
     .expect("device record draft");
     let dev_record = dev.engine.sign_draft(&rec).await.expect("device signs");
+    let record_row = RowId::of_statement(&dev_record).expect("record row");
     store
         .put_edition2_statement(&dev_record, None)
         .await
         .expect("device record");
-    let head = RowId::of_statement(&p.record).unwrap();
     let occ = occurrence(
         &p.pen,
         &Occurrence {
@@ -151,7 +166,9 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64) -> Row
         .await
         .expect("add held")
     {
-        StatementOutcome::Row { row_id, .. } | StatementOutcome::Pending { row_id, .. } => row_id,
+        StatementOutcome::Row { row_id, .. } | StatementOutcome::Pending { row_id, .. } => {
+            (row_id, record_row)
+        }
         other => panic!("the device add: {other:?}"),
     }
 }
@@ -1214,6 +1231,156 @@ macro_rules! both {
 both!(party_at_each_row_its_own_person, party_cases);
 both!(a_room_key_speaks_for_its_voice, room_key_case);
 both!(a_leafs_vouches_read_at_a_row, vouch_cases);
+
+/// A vouch whose SIGNING KEY was ended is at its end: `VouchEndHow::KeyEnded`,
+/// where the ending is in the anchor's causal past (CC M11''), whether the key
+/// revoked itself or the person's other device removed it from the list. A
+/// Commit whose past does not hold the ending is read as before.
+async fn ended_key_cases(dsn: &str) {
+    let w = world(dsn).await;
+    let l = |b: u8| [b; 32];
+    let p_rec = RowId::of_statement(&w.p.record).unwrap();
+
+    // ---- a device that revoked itself
+    let dev = person(dsn, "user").await;
+    let add = add_device(&w.p.engine, &w.p, &dev, 700).await;
+    let pen = Pen {
+        kid: dev.pen.kid,
+        iss: w.p.pen.iss.clone(),
+    };
+    let m = make_vouch(
+        &dev,
+        &pen,
+        &[&w.p.engine],
+        &[],
+        l(0x41),
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    w.pres.borrow_mut().extend(m.creds);
+    let rev = end_key(&w.p.engine, &dev, 4_000).await;
+    let before = commit_naming(&w, &[add], 5_810).await;
+    let after = commit_naming(&w, &[add, rev], 5_820).await;
+    assert_eq!(
+        end_of(&ends_at(&w, &before).await, m.id),
+        None,
+        "a Commit whose past does not hold the revocation is untouched"
+    );
+    let e = ends_at(&w, &after).await;
+    assert_eq!(
+        end_of(&e, m.id),
+        Some(VouchEndHow::KeyEnded),
+        "self-revoked"
+    );
+    assert_eq!(
+        e.iter().find(|x| x.vouch == m.id).and_then(|x| x.by),
+        Some(rev),
+        "the end names the revocation row"
+    );
+
+    // ---- a device removed from the person's list by its other device
+    let b = person(dsn, "user").await;
+    let h = person(dsn, "user").await;
+    let (add_b, rec_b) = add_device_on(&w.p.engine, &w.p, &b, &p_rec, 2_000).await;
+    let (add_h, rec_h) = add_device_on(&w.p.engine, &w.p, &h, &add_b, 2_050).await;
+    // two devices are on the list: b assents to h's add
+    let dir_b = b.engine.federation_directory();
+    let yes = roster_vote(
+        dir_b.as_ref(),
+        &b.pen,
+        VoteState::Assent,
+        &w.p.pen.iss,
+        &add_h.0,
+        &w.p.pen.iss,
+        None,
+        2_051,
+    )
+    .await
+    .expect("assent draft");
+    let yes_st = b.engine.sign_draft(&yes).await.expect("b signs");
+    let yes_row = put(&w.p.engine, &yes_st).await;
+    let pen_b = Pen {
+        kid: b.pen.kid,
+        iss: w.p.pen.iss.clone(),
+    };
+    let mb = make_vouch(
+        &b,
+        &pen_b,
+        &[&w.p.engine],
+        &[],
+        l(0x42),
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    w.pres.borrow_mut().extend(mb.creds);
+    // the person removes b: p proposes, h assents
+    let cites: Vec<[u8; 32]> = [p_rec, rec_b, rec_h, add_b, add_h, yes_row]
+        .iter()
+        .map(|r| r.0)
+        .collect();
+    let ev = evict_device(
+        &w.p.pen,
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &w.p.pen.iss,
+            occurrence_key_id: &b.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 3_000,
+            effective_at_ms: 3_000,
+            head: &add_h.0,
+            further_heads: &[],
+            cites: &cites,
+            trusted_through: &[],
+            asserted_at_ms: 3_000,
+        },
+    )
+    .expect("eviction draft");
+    let ev_st = w.p.engine.sign_draft(&ev).await.expect("p signs");
+    let ev_row = put(&w.p.engine, &ev_st).await;
+    let dir_h = h.engine.federation_directory();
+    let vote = roster_vote(
+        dir_h.as_ref(),
+        &h.pen,
+        VoteState::Assent,
+        &w.p.pen.iss,
+        &ev_row.0,
+        &w.p.pen.iss,
+        None,
+        3_001,
+    )
+    .await
+    .expect("assent draft");
+    let vote_st = h.engine.sign_draft(&vote).await.expect("h signs");
+    let vote_row = put(&w.p.engine, &vote_st).await;
+    // set-up: the removal landed (b is off the list)
+    let dir_p = w.p.engine.federation_directory();
+    let keys = ciris_persist::ask::seats::person_keys(dir_p.as_ref(), &w.p.pen.iss)
+        .await
+        .expect("the person's keys");
+    assert!(
+        !keys.contains(&b.pen.iss) && keys.contains(&h.pen.iss),
+        "set-up: b was removed by h and p: {keys:?}"
+    );
+    let stands = commit_naming(&w, &[add_b, add_h, yes_row], 5_830).await;
+    let gone = commit_naming(&w, &[add_b, add_h, yes_row, ev_row, vote_row], 5_840).await;
+    assert_eq!(
+        end_of(&ends_at(&w, &stands).await, mb.id),
+        None,
+        "a Commit whose past does not hold the removal is untouched"
+    );
+    assert_eq!(
+        end_of(&ends_at(&w, &gone).await, mb.id),
+        Some(VouchEndHow::KeyEnded),
+        "removed from the person's list"
+    );
+}
+
+both!(a_vouch_of_an_ended_key_is_at_its_end, ended_key_cases);
 
 /// A room's reading holds only the leaf vouches a held opening places at that
 /// room: a vouch for another room, whatever it names, changes no answer and is

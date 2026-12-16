@@ -1053,6 +1053,10 @@ pub enum VouchEndHow {
     Withdrawn,
     /// Its term is over at the anchor's instant (`valid_until <= t`).
     Lapsed,
+    /// The key that signed it was ended, in the anchor's causal past: its own
+    /// revocation, or its removal from the person's list. The row that ended
+    /// it, where the Kernel's reading names one, is [`VouchEnd::by`].
+    KeyEnded,
 }
 
 /// One presented vouch of a room that is at its end.
@@ -1064,8 +1068,41 @@ pub struct VouchEnd {
     pub leaf_key: Vec<u8>,
     /// Its signer: the device key.
     pub signer: Key,
-    /// Why it is at its end. `Withdrawn` wins where both hold.
+    /// Why it is at its end. `Withdrawn` wins where both hold, then `Lapsed`.
     pub how: VouchEndHow,
+    /// The row that ended it: for [`VouchEndHow::KeyEnded`] the key's own
+    /// revocation (the Kernel's `key_end::key_ends`). `None` where the Kernel
+    /// names no row: a removal from the person's list is read through
+    /// `seat::key_evicted`, which answers yes or no (a Kernel 0.7.4 ask), and
+    /// for `Lapsed`.
+    pub by: Option<RowId>,
+}
+
+/// Whether the key `k` is ended among `rows` (the anchor's causal past and
+/// the key lane beside it) at `t`: the Kernel's `key_end::revoked_at` (its own
+/// revocation) or `seat::key_evicted` (a landed removal from a person's list).
+/// The Kernel decides; persist adds no rule.
+fn key_ended(
+    rows: &[&PRow],
+    law: &crate::present::k5::seat::SeatLaw,
+    spec: &crate::present::seat::PersistCut<'_>,
+    k: &Key,
+    t: i64,
+) -> bool {
+    use crate::present::k5::{key_end, seat};
+    let sub = Concluded::with(Graph::new(rows.iter().copied()), None);
+    key_end::revoked_at(&sub, k, Some(t)) || seat::key_evicted(&sub, law, spec, k)
+}
+
+/// The row of `k`'s own revocation among `rows`, by the Kernel's
+/// `key_end::key_ends` (the lowest id where several).
+fn key_revocation_row(rows: &[&PRow], k: &Key) -> Option<RowId> {
+    use crate::present::k5::key_end;
+    let sub = Concluded::with(Graph::new(rows.iter().copied()), None);
+    key_end::key_ends(&sub, k, &BTreeSet::new())
+        .into_iter()
+        .map(|(i, _)| sub.g.row(i).id)
+        .min()
 }
 
 /// The ends of the presented vouches of `room` at an anchor: ONE gather, one
@@ -1077,8 +1114,9 @@ pub struct VouchEnd {
 /// `leaf_vouch_live` with and without the withdrawal rows at the term's
 /// start), or a term that is over at the anchor's instant. Nothing is
 /// classified as replaced. A vouch that is not live for another reason
-/// (device revoked, member not seated, not yet valid) is not an end of either
-/// kind and is not reported.
+/// (member not seated, not yet valid) is not an end and is not reported; a
+/// vouch whose signing key was ended in the anchor's past is
+/// [`VouchEndHow::KeyEnded`].
 async fn vouch_ends_over<D>(
     dir: &D,
     room: &GroupId32,
@@ -1127,15 +1165,21 @@ where
                 Some(VouchEndHow::Withdrawn)
             } else if r.mls.until.is_some_and(|u| u <= t) {
                 Some(VouchEndHow::Lapsed)
+            } else if !live(&with, t) && key_ended(&with, law, spec, &r.signer, t) {
+                Some(VouchEndHow::KeyEnded)
             } else {
                 None
             };
             if let Some(how) = how {
+                let by = (how == VouchEndHow::KeyEnded)
+                    .then(|| key_revocation_row(&with, &r.signer))
+                    .flatten();
                 found.push(VouchEnd {
                     vouch: r.id,
                     leaf_key: leaf_of[&r.id].clone(),
                     signer: r.signer.clone(),
                     how,
+                    by,
                 });
             }
         }
