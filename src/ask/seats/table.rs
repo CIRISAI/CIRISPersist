@@ -155,17 +155,21 @@ pub(super) struct Decided {
     pub missing_links: BTreeSet<RowId>,
 }
 
-/// The signer of a row without an author: of its voices `(statement id,
-/// key)`, the lowest id among keys in S, else the lowest id.
-pub(super) fn signer_of(voices: &[([u8; 32], Key)], s: &BTreeSet<Key>) -> Option<Key> {
-    let lowest = |only_s: bool| {
-        voices
-            .iter()
-            .filter(|(_, k)| !only_s || s.contains(k))
-            .min_by_key(|(i, _)| *i)
-            .map(|(_, k)| k.clone())
-    };
-    lowest(true).or_else(|| lowest(false))
+/// A row without an author is counted: its voices are the keys that stand
+/// behind it. Only the voices of keys in S (a key, or the person it signs for)
+/// are kept, and the signer is the lowest of those. A counted row with no
+/// voice left is read as a row of no kind: `None`. An authored row, and the
+/// founding record of a room, are returned as they are.
+pub(super) fn counted_by(r: &PRow, s: &BTreeSet<Key>) -> Option<PRow> {
+    let founding = fam(r, P_ROSTER) && names_of(r, &[ROLE_HEAD]).is_empty();
+    if r.author.is_some() || founding {
+        return Some(r.clone());
+    }
+    let mut out = r.clone();
+    out.voices
+        .retain(|v| s.contains(&v.key) || s.contains(&v.iss));
+    out.signer = out.voices.first()?.key.clone();
+    Some(out)
 }
 
 /// The live keys, and the keys an incomplete counted offer of a live key
@@ -699,13 +703,74 @@ mod tests {
         assert_ne!(d.rows[&id(1)], Decision::Wait);
     }
 
+    // Voices of a counted row.
+    fn widening(voices: &[(u8, u8, u8)]) -> PRow {
+        use super::super::fixtures::{map, row, text, v};
+        let vs: Vec<_> = voices.iter().map(|(a, b, c)| v(*a, *b, *c)).collect();
+        row(
+            1,
+            "membership:{stage}",
+            2,
+            None,
+            map(vec![("dimension", text("membership:widening"))]),
+            &vs,
+        )
+    }
+    fn real(n: u8) -> Key {
+        super::super::fixtures::key(n)
+    }
+
     #[test]
-    fn the_signer_is_the_lowest_voice_in_s_else_the_lowest() {
-        let v = [([1; 32], k(9)), ([2; 32], k(2)), ([3; 32], k(1))];
-        let (s, _) = world();
-        assert_eq!(signer_of(&v, &s), Some(k(2)));
-        assert_eq!(signer_of(&v, &BTreeSet::new()), Some(k(9)));
-        assert_eq!(signer_of(&[], &s), None);
+    fn a_counted_row_keeps_only_the_voices_of_keys_in_s() {
+        let r = widening(&[(1, 9, 9), (2, 1, 1), (3, 2, 2)]);
+        let s: BTreeSet<Key> = [real(1), real(2)].into();
+        let c = counted_by(&r, &s).expect("a voice is left");
+        let kept: Vec<Key> = c.voices.iter().map(|v| v.key.clone()).collect();
+        assert_eq!(kept, vec![real(1), real(2)]);
+        assert_eq!(c.signer, real(1));
+    }
+
+    #[test]
+    fn the_signer_is_the_lowest_voice_left_not_the_lowest_of_all() {
+        // The stranger's statement has the lowest id; the member signs.
+        let r = widening(&[(1, 9, 9), (2, 1, 1)]);
+        let s: BTreeSet<Key> = [real(1)].into();
+        assert_eq!(counted_by(&r, &s).expect("kept").signer, real(1));
+    }
+
+    #[test]
+    fn a_device_signing_as_a_person_of_s_is_kept() {
+        let r = widening(&[(1, 9, 1)]);
+        let s: BTreeSet<Key> = [real(1)].into();
+        assert!(counted_by(&r, &s).is_some());
+    }
+
+    #[test]
+    fn a_counted_row_with_no_voice_in_s_is_a_row_of_no_kind() {
+        let r = widening(&[(1, 9, 9), (2, 8, 8)]);
+        let s: BTreeSet<Key> = [real(1)].into();
+        assert!(counted_by(&r, &s).is_none());
+    }
+
+    #[test]
+    fn an_authored_row_is_returned_as_it_is() {
+        use super::super::fixtures::{map, row, v};
+        let r = row(1, "key:record", 2, Some(1), map(vec![]), &[v(1, 2, 1)]);
+        assert!(counted_by(&r, &BTreeSet::new()).is_some());
+    }
+
+    // PENDING ON THE KERNEL'S NEXT RELEASE: a member's own voice on a widening
+    // is kept, so a member who adds their voice to the widening that seated K
+    // and withdraws it still ends K's seat in the kernel. The expected answer
+    // is stated here and nowhere else; it changes with the kernel.
+    const MEMBERS_VOICE_ON_A_WIDENING_IS_KEPT: bool = true;
+
+    #[test]
+    fn a_members_voice_on_a_widening_is_kept_until_the_kernel_stops_counting_it() {
+        let r = widening(&[(1, 1, 1), (2, 2, 2)]);
+        let s: BTreeSet<Key> = [real(1), real(2)].into();
+        let kept = counted_by(&r, &s).expect("kept").voices.len() == 2;
+        assert_eq!(kept, MEMBERS_VOICE_ON_A_WIDENING_IS_KEPT);
     }
 
     // Possibly live.
