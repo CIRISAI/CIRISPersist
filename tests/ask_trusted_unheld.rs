@@ -209,60 +209,44 @@ async fn trusted_and_cited(dsn: &str) {
     );
 }
 
-// ---- today ---------------------------------------------------------------------
+/// An id the removal trusts and another row of the person's names as its head
+/// still waits.
+async fn trusted_and_named_by_another_row(dsn: &str) {
+    let (w, yes_id) = three_devices(dsn).await;
+    let missing_st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
+    let missing = RowId::of_statement(&missing_st).unwrap();
+    // D2's answer to the missing row: it names the missing row as the one it answers.
+    let answer = w.vote(&w.d2, VoteState::Assent, &missing).await;
+    put(&w.a.engine, &answer, "D2's answer naming the missing row").await;
+    let ev = evict(&w, &yes_id, &w.prop, &[missing.0]).await;
+    land(&w, &ev).await;
+    let got = read(&w).await;
+    assert!(
+        matches!(got, Err(AskError::Waiting { .. })),
+        "an id another row names still waits: {got:?}"
+    );
+}
 
-/// Fails on purpose so what happens today shows in CI (`-f expect=fail`).
-#[test]
-fn zz_today() {
-    std::thread::Builder::new()
-        .stack_size(256 * 1024 * 1024)
-        .spawn(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(async {
-                    let mut out = String::new();
-                    {
-                        let (w, yes_id) = three_devices("sqlite::memory:").await;
-                        let held = RowId::of_statement(&w.d2_record).unwrap();
-                        let missing_st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
-                        let missing = RowId::of_statement(&missing_st).unwrap();
-                        let ev = evict(&w, &yes_id, &w.prop, &[held.0, missing.0]).await;
-                        land(&w, &ev).await;
-                        out.push_str(&format!(
-                            "held = {held:?}, missing = {missing:?}, eviction = {ev:?}, yes = {yes_id:?}, prop = {:?}\n",
-                            w.prop
-                        ));
-                        out.push_str(&format!("unheld trusted row: {:?}\n", read(&w).await));
-                        put(&w.a.engine, &missing_st, "arrives").await;
-                        out.push_str(&format!("  after it arrives: {:?}\n", read(&w).await));
-                    }
-                    {
-                        let (w, yes_id) = three_devices("sqlite::memory:").await;
-                        let (_, gone) = grant_of_d2(&w, None, 3_000).await;
-                        let st = w.vote(&w.d2, VoteState::Assent, &gone).await;
-                        let row = put(&w.a.engine, &st, "row").await;
-                        let ev = evict(&w, &yes_id, &w.prop, &[row.0]).await;
-                        land(&w, &ev).await;
-                        out.push_str(&format!(
-                            "gone = {gone:?}, row = {row:?}, eviction = {ev:?}\nheld trusted row, its past not held: {:?}\n",
-                            read(&w).await
-                        ));
-                    }
-                    {
-                        let (w, yes_id) = three_devices("sqlite::memory:").await;
-                        let (_, missing) = grant_of_d2(&w, None, 3_000).await;
-                        let ev = evict(&w, &yes_id, &missing, &[]).await;
-                        land(&w, &ev).await;
-                        out.push_str(&format!("unheld head: {:?}\n", read(&w).await));
-                    }
-                    panic!("{out}");
-                });
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+/// The person's list, the row's reading and the removal's conclusion say the
+/// same of a removal that trusts a row that never arrives.
+async fn three_readings_agree(dsn: &str) {
+    use ciris_persist::ask::seats::{row_concluded, row_reading};
+    let (w, yes_id) = three_devices(dsn).await;
+    let held = RowId::of_statement(&w.d2_record).unwrap();
+    let missing_st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
+    let missing = RowId::of_statement(&missing_st).unwrap();
+    let ev = evict(&w, &yes_id, &w.prop, &[held.0, missing.0]).await;
+    land(&w, &ev).await;
+    let dir = w.a.engine.federation_directory();
+    let list = read(&w).await;
+    let concluded = row_concluded(dir.as_ref(), &ev).await;
+    let reading = row_reading(dir.as_ref(), &ev).await;
+    assert_eq!(list.expect("the list reads"), keys(&[&w.a, &w.b]));
+    assert!(
+        matches!(concluded, Ok(true)),
+        "the removal concludes: {concluded:?}"
+    );
+    assert!(reading.is_ok(), "the row reads: {reading:?}");
 }
 
 both!(
@@ -279,6 +263,16 @@ both!(
     sqlite_a_removal_naming_a_held_row_lands,
     postgres_a_removal_naming_a_held_row_lands,
     held_trusted_row_only
+);
+both!(
+    sqlite_an_id_a_removal_trusts_and_another_row_names_still_waits,
+    postgres_an_id_a_removal_trusts_and_another_row_names_still_waits,
+    trusted_and_named_by_another_row
+);
+both!(
+    sqlite_the_list_the_row_and_the_conclusion_agree_on_a_removal_with_an_unheld_trusted_row,
+    postgres_the_list_the_row_and_the_conclusion_agree_on_a_removal_with_an_unheld_trusted_row,
+    three_readings_agree
 );
 both!(
     sqlite_an_unheld_head_still_waits,
