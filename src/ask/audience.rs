@@ -860,9 +860,7 @@ where
             let in_room = r.payload.as_ref().is_some_and(|p| {
                 p.get_text("community_id").is_some() || p.get_text("family_id").is_some()
             });
-            let concl = in_room && crate::ask::seats::row_concluded(dir, id).await?;
-            eprintln!("DIAG standing peer {peer:?} row {id:?} in_room {in_room} concluded {concl} author {:?} signer {:?}", r.author, r.signer); // DIAG
-            if concl {
+            if in_room && crate::ask::seats::row_concluded(dir, id).await? {
                 keys.insert(r.author.clone().unwrap_or_else(|| r.signer.clone()));
             }
         }
@@ -969,13 +967,8 @@ where
             }
         }
     }
-    eprintln!(
-        "DIAG in_room_bindings node {node:?} all {} ids {}",
-        all.len(),
-        ids.len()
-    ); // DIAG
-       // Only a binding by a key or voice of the room's wrap set is the room's
-       // own: a binding by a key outside it is no part of the reading.
+    // Only a binding by a key or voice of the room's wrap set is the room's
+    // own: a binding by a key outside it is no part of the reading.
     if !ids.is_empty() {
         let Some(gid) = crate::ask::seats::group_id32(group) else {
             return Ok(Vec::new());
@@ -996,7 +989,6 @@ where
                 }
             }
         }
-        eprintln!("DIAG kept {} members {members:?}", kept.len()); // DIAG
         ids = kept;
     }
     // The seat lane reads this room's bindings on their own: the node's
@@ -1011,7 +1003,6 @@ where
             Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
         };
-    eprintln!("DIAG owner {:?} live {}", reading.owner, reading.live.len()); // DIAG
     if reading.owner.is_none() {
         return Ok(Vec::new());
     }
