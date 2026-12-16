@@ -55,14 +55,31 @@ pub fn enabled() -> bool {
 
 /// Say what a reading decided about `row` (where it is about one): the
 /// `question`, the `answer` and the fixed-sentence `reason`, with the ids it
-/// `lacks`. All four words are `'static`: a line cannot carry anything the
-/// code did not spell out, bar the ids.
+/// `lacks`: the rows it could not read, and nothing else. All four words are
+/// `'static`: a line cannot carry anything the code did not spell out, bar the
+/// ids. Where the answer rests on rows, use [`verdict_on`].
 #[inline]
 pub fn verdict(
     question: &'static str,
     row: Option<&RowId>,
     answer: &'static str,
     reason: &'static str,
+    lacks: &[RowId],
+) {
+    verdict_on(question, row, answer, reason, &[], lacks);
+}
+
+/// [`verdict`] with the ids the answer RESTS ON (`rests_on`: the rows that
+/// made it, e.g. the withdrawal that counts, the basis of a consent), apart from
+/// the ids it `lacks` (the rows missing: a reader of `lacks` can take every id
+/// in it for a row to fetch).
+#[inline]
+pub fn verdict_on(
+    question: &'static str,
+    row: Option<&RowId>,
+    answer: &'static str,
+    reason: &'static str,
+    rests_on: &[RowId],
     lacks: &[RowId],
 ) {
     if !enabled() {
@@ -74,6 +91,7 @@ pub fn verdict(
         row = %One(row),
         answer,
         reason,
+        rests_on = %Ids(rests_on),
         lacks = %Ids(lacks),
         "verdict"
     );
@@ -131,7 +149,14 @@ mod tests {
         assert!(out.contains(&format!("{},{}", "01".repeat(32), "02".repeat(32))));
         assert!(out.contains("question=\"withdrawn\"") && out.contains("answer=\"no_effect\""));
         // the fields are exactly these: no contents, keys or names
-        for f in ["question=", "row=", "answer=", "reason=", "lacks="] {
+        for f in [
+            "question=",
+            "row=",
+            "answer=",
+            "reason=",
+            "rests_on=",
+            "lacks=",
+        ] {
             assert!(out.contains(f), "{out}");
         }
     }

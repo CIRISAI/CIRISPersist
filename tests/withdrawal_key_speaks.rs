@@ -16,6 +16,8 @@ mod uw;
 #[cfg(feature = "postgres")]
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
+#[path = "common/verdict_log.rs"]
+mod verdict_log;
 
 /// [`both!`] on a postgres database of the test's own: a sweep carries out
 /// every withdrawal a store holds, so these cases share none.
@@ -23,12 +25,14 @@ macro_rules! alone {
     ($sq:ident, $pg:ident, $body:ident) => {
         #[tokio::test(flavor = "multi_thread")]
         async fn $sq() {
+            verdict_log::init();
             $body("sqlite::memory:").await;
         }
 
         #[cfg(feature = "postgres")]
         #[tokio::test(flavor = "multi_thread")]
         async fn $pg() {
+            verdict_log::init();
             let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
                 eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
                 return;

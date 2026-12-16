@@ -25,6 +25,8 @@
 #[cfg(feature = "postgres")]
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
+#[path = "common/verdict_log.rs"]
+mod verdict_log;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::moderation::{roster_vote, VoteState};
@@ -67,6 +69,7 @@ struct Person {
 }
 
 async fn person(ty: &str) -> Person {
+    verdict_log::init();
     person_at("sqlite::memory:", ty).await
 }
 

@@ -561,16 +561,22 @@ pub(crate) async fn read_over<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    use crate::ask::verdict_log::verdict;
+    use crate::ask::verdict_log::{verdict, verdict_on};
     let read = read_over_unlogged(dir, target, ws).await?;
     match &read {
-        Ok(Some(_)) => verdict(
-            "withdrawn",
-            Some(&target.id),
-            "counts",
-            "a withdrawal of the row counts",
-            &[],
-        ),
+        Ok(Some((gone, _))) => {
+            if crate::ask::verdict_log::enabled() {
+                let by: Vec<RowId> = gone.by.keys().copied().collect();
+                verdict_on(
+                    "withdrawn",
+                    Some(&target.id),
+                    "counts",
+                    "a withdrawal of the row counts",
+                    &by,
+                    &[],
+                );
+            }
+        }
         Ok(None) => verdict(
             "withdrawn",
             Some(&target.id),
