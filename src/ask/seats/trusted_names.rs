@@ -12,7 +12,8 @@
 //! Which rows are list changes is decided in [`is_list_change`], one line.
 
 use super::{
-    fam, prune_stalled, PRow, RowId, RowSet, P_KEY_REVOCATION, P_OCCURRENCE_REVOCATION, P_WINDOW,
+    fam, prune_stalled, PRow, RowId, RowSet, P_KEY_REVOCATION, P_OCCURRENCE,
+    P_OCCURRENCE_REVOCATION, P_WINDOW,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,6 +49,27 @@ fn reference_role(set: &RowSet, r: &PRow) -> Option<&'static str> {
     }
 }
 
+/// Whether the reading must hold `id` before it reads `r`: every id a row
+/// names is waited for, except one a change of a device list names only as a
+/// reference (and one a window step over it only cites). The one place this
+/// is asked.
+pub(super) fn must_be_held(set: &RowSet, r: &PRow, id: &RowId) -> bool {
+    match reference_role(set, r) {
+        None => true,
+        Some(role) => {
+            !r.refs.iter().any(|m| m.row == *id && m.role == role)
+                || r.refs.iter().any(|m| m.row == *id && m.role != role)
+        }
+    }
+}
+
+/// A row of a person's list: an add of a device, a removal of one, or the
+/// end of a key. One whose past is not all held is left out by itself and
+/// reported; it does not hold up the other changes.
+pub(super) fn is_list_row(r: &PRow) -> bool {
+    fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION) || fam(r, P_KEY_REVOCATION)
+}
+
 /// Take out of the `names` of list changes and of the steps over them the ids
 /// they name only as references and the reader does not hold, or holds with
 /// its past incomplete. The `refs` keep every id. Nothing else is changed.
@@ -63,7 +85,7 @@ pub(super) fn strip(set: &mut RowSet) {
             .iter()
             .filter(|n| n.role == role)
             .map(|n| n.row)
-            .filter(|n| !r.refs.iter().any(|m| m.row == *n && m.role != role))
+            .filter(|n| !must_be_held(set, r, n))
             .collect();
         if !only.is_empty() {
             cand.insert(*id, only);

@@ -15,7 +15,7 @@ use ciris_persist::ask::moderation::VoteState;
 use ciris_persist::ask::produce::{
     device_grant, evict_device, BindingScope, DeviceGrant, Eviction, GrantPlacement, Pen,
 };
-use ciris_persist::ask::seats::{person_keys, AskError};
+use ciris_persist::ask::seats::{person_keys, person_keys_read, AskError, PersonKeys};
 use ciris_persist::federation::edition2::names::RowId;
 use std::collections::BTreeSet;
 use uw::*;
@@ -27,6 +27,38 @@ fn keys(ps: &[&Person]) -> BTreeSet<String> {
 async fn read(w: &RosterWorld) -> Result<BTreeSet<String>, AskError> {
     let dir = w.a.engine.federation_directory();
     person_keys(dir.as_ref(), &w.a.pen.iss).await
+}
+
+async fn read_with_left_out(w: &RosterWorld) -> PersonKeys {
+    let dir = w.a.engine.federation_directory();
+    person_keys_read(dir.as_ref(), &w.a.pen.iss)
+        .await
+        .unwrap_or_else(|e| panic!("the list reads: {e:?}"))
+}
+
+/// The removal `ev` is left out, the list stays as it was, and once the row
+/// it waits on is held the removed key is off the list.
+async fn removal_waits_by_itself(w: &RosterWorld, ev: &RowId, missing: &RowId, row: &[u8]) {
+    let got = read_with_left_out(w).await;
+    assert_eq!(
+        got.keys,
+        keys(&[&w.a, &w.b, &w.d2]),
+        "the removed key stays on the list until the row is held"
+    );
+    let left = got.left_out.iter().find(|l| l.row == *ev);
+    assert!(
+        left.is_some_and(|l| l.lacks.contains(missing)),
+        "the removal is reported with the row it waits on: {:?}",
+        got.left_out
+    );
+    put(&w.a.engine, row, "the row arrives").await;
+    let got = read_with_left_out(w).await;
+    assert_eq!(got.keys, keys(&[&w.a, &w.b]), "the key is off the list");
+    assert!(
+        got.left_out.iter().all(|l| l.row != *ev),
+        "nothing is left out: {:?}",
+        got.left_out
+    );
 }
 
 /// A grant D2 signs as the person, naming `head` where given: a row of the
@@ -159,20 +191,16 @@ async fn held_trusted_row_only(dsn: &str) {
 /// An unheld HEAD still waits.
 async fn unheld_head(dsn: &str) {
     let (w, yes_id) = three_devices(dsn).await;
-    let (_, missing) = grant_of_d2(&w, None, 3_000).await;
+    let (st, missing) = grant_of_d2(&w, None, 3_000).await;
     let ev = evict(&w, &yes_id, &missing, &[]).await;
     land(&w, &ev).await;
-    let got = read(&w).await;
-    assert!(
-        matches!(got, Err(AskError::Waiting { .. })),
-        "an unheld head waits: {got:?}"
-    );
+    removal_waits_by_itself(&w, &ev, &missing, &st).await;
 }
 
 /// An id named under `trusted_through` AND under another role still waits.
 async fn trusted_and_cited(dsn: &str) {
     let (w, yes_id) = three_devices(dsn).await;
-    let (_, missing) = grant_of_d2(&w, None, 3_000).await;
+    let (missing_st, missing) = grant_of_d2(&w, None, 3_000).await;
     let at = u64::try_from(now_ms()).unwrap() + 5_000;
     let st = sign(
         &w.a,
@@ -202,11 +230,7 @@ async fn trusted_and_cited(dsn: &str) {
     .await;
     let ev = put(&w.a.engine, &st, "the eviction").await;
     land(&w, &ev).await;
-    let got = read(&w).await;
-    assert!(
-        matches!(got, Err(AskError::Waiting { .. })),
-        "an id named by a cite too still waits: {got:?}"
-    );
+    removal_waits_by_itself(&w, &ev, &missing, &missing_st).await;
 }
 
 /// An id the removal trusts and a row of a device that stays names as its HEAD
@@ -523,12 +547,12 @@ both!(
     unheld_prev_before
 );
 both!(
-    sqlite_an_unheld_head_still_waits,
-    postgres_an_unheld_head_still_waits,
+    sqlite_a_removal_with_an_unheld_head_is_left_out_by_itself,
+    postgres_a_removal_with_an_unheld_head_is_left_out_by_itself,
     unheld_head
 );
 both!(
-    sqlite_an_id_named_by_a_cite_too_still_waits,
-    postgres_an_id_named_by_a_cite_too_still_waits,
+    sqlite_an_id_a_removal_trusts_and_cites_is_waited_for_by_that_removal_only,
+    postgres_an_id_a_removal_trusts_and_cites_is_waited_for_by_that_removal_only,
     trusted_and_cited
 );

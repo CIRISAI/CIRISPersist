@@ -3229,6 +3229,53 @@ where
     Ok(p.read(|sc, spec| seat::person_keys(sc, law, spec, person)))
 }
 
+/// A row of a person's list the reading left out because its past is not all
+/// held, with the rows it waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOutRow {
+    /// The row left out.
+    pub row: RowId,
+    /// The rows it waits on.
+    pub lacks: Vec<RowId>,
+}
+
+/// The person's live keys, with the rows of its list left out of the reading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonKeys {
+    /// The person's live keys, read without the rows left out.
+    pub keys: BTreeSet<Key>,
+    /// The rows of the list left out because their past is not all held. A
+    /// removal among them has not taken effect: its key stays in `keys`
+    /// until the rows it waits on are held.
+    pub left_out: Vec<LeftOutRow>,
+}
+
+/// [`person_keys`] with the rows of the list the reading left out.
+///
+/// # Errors
+/// As [`person_keys`].
+pub async fn person_keys_read<D>(dir: &D, person: &Key) -> Result<PersonKeys, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let seed = Seed {
+        keys: vec![person.clone()],
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    let law = p.law;
+    let keys = p.read(|sc, spec| seat::person_keys(sc, law, spec, person));
+    let left_out = p
+        .stalled
+        .iter()
+        .map(|s| LeftOutRow {
+            row: s.row.id,
+            lacks: s.lacks.clone(),
+        })
+        .collect();
+    Ok(PersonKeys { keys, left_out })
+}
+
 /// `seat::linked_keys`: the keys one step from `key` over the concluded rows
 /// held (kernel 0.6.27; CC 5.4.6 item 1): its owners by an owner binding, live
 /// or ended; every key of a self roster it is or was seated in; the keys of its

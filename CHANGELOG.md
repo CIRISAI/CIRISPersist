@@ -13,6 +13,17 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **A row of a person's list waits by itself, and the list says so.** A removal
+  of a device, an add of one and the end of a key whose past is not all held
+  are left out of the person's list reading; the other changes are read as if
+  they were not there. Every id such a row names is waited for, except one a
+  removal (or a key's end signed by that key) names only under
+  `trusted_through`, or a window step over a removal only cites. A removal
+  left out has not taken effect: its key stays on the list until the rows it
+  waits on are held. `ask::seats::person_keys_read` returns `PersonKeys`: the
+  keys and the `left_out` rows with what each waits on. `person_keys` returns
+  the keys as before. Witnesses: `tests/ask_trusted_unheld.rs`.
+
 - **`owed_by` lists the owner binding a node still owes to an accepted contact** (CIRISServer#1020; CC 5.4.6). **Breaking signature:** `owed_by` (`ask::owed::owed_by`, `owed_by_with`, `Engine::owed_by`) takes `contacts: &[(Key, u64)]`, the contacts the caller accepted with the instant each was accepted (an acceptance is no signed row, so the caller states it); an empty list owes no binding. New duty `OwedAct::AddressedBinding { node, contact, binding: Option<RowId> }`, signed by the person and voiced by the node: the node has no live binding addressed to the contact. Not owed where the owner ended the node's binding to the contact after it was accepted; a binding held in the owner's name that is not live and not ended is put in `waiting` with its row id, never owed again; a node with a binding that does not read yet is put in `waiting`. **Server:** a `match` over `OwedAct` has to name the new variant, and every `owed_by` call passes the list.
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link
