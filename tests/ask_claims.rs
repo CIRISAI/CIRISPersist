@@ -12,6 +12,7 @@
 #![cfg(feature = "sqlite")]
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::claims::{
     config_value, consent_may_send, consent_peers_by_principals, file_heads, live_config,
     ConfigLive, ConfigSlot,
@@ -422,6 +423,11 @@ async fn config_filter_body(dsn: &str) {
     )
     .await;
     let s2_id = put(e, &s2).await;
+    assert_eq!(
+        voice_reading(dir.as_ref(), &s2).await.expect("reading"),
+        VoiceReading::Proven,
+        "the stranger's row is proven before the read"
+    );
     let live_after = live_config(dir.as_ref(), &node.pen.iss)
         .await
         .expect("a stranger's row is not waited on");
@@ -520,6 +526,13 @@ async fn config_former_owner_body(dsn: &str) {
     )
     .await;
     let id = put(e, &renewal).await;
+    assert_eq!(
+        voice_reading(dir.as_ref(), &renewal)
+            .await
+            .expect("reading"),
+        VoiceReading::Proven,
+        "the former owner's row is proven before the read"
+    );
     let after = live_config(dir.as_ref(), &node.pen.iss)
         .await
         .expect("a former owner's row is not waited on");

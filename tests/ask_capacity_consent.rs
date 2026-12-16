@@ -12,6 +12,7 @@
 #![cfg(feature = "sqlite")]
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::consent::{capacity_consent, CapacityConsent};
 use ciris_persist::ask::produce::{
     claim_withdraw, consent_grant, consent_row, further_voice, key_record, occurrence,
@@ -1049,7 +1050,15 @@ async fn withdrawal_without_standing(dsn: &str) {
     put(e, &gst).await;
     let before = e.consent_refs(&w.w.pen.iss, k).await.expect("refs");
     let by_x = claim_withdraw(&w.x.pen, &gst, Some(&[0x66; 32]), 2000).expect("draft");
-    put(e, &w.x.engine.sign_draft(&by_x).await.expect("sign")).await;
+    let by_x = w.x.engine.sign_draft(&by_x).await.expect("sign");
+    put(e, &by_x).await;
+    assert_eq!(
+        voice_reading(e.federation_directory().as_ref(), &by_x)
+            .await
+            .expect("reading"),
+        VoiceReading::Proven,
+        "the stranger's withdrawal is proven before the read"
+    );
     let after = e
         .consent_refs(&w.w.pen.iss, k)
         .await

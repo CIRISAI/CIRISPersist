@@ -10,6 +10,7 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::mls::{
     LeafVouchAt, MlsError, MlsGroup, PresentedVouch, Trees, VouchEnd, VouchEndHow, VouchStatus,
 };
@@ -1208,7 +1209,7 @@ async fn vouch_of_another_room(dsn: &str) {
             .mls_commit_head(&w.gid, &[], MlsGroup::Chat { gen: 0 }, Trees::Unstated)
     };
     let before = read().await.expect("the head");
-    make_vouch(
+    let other = make_vouch(
         &w.a,
         &w.a.pen,
         &[&w.p.engine],
@@ -1219,6 +1220,16 @@ async fn vouch_of_another_room(dsn: &str) {
         RoomVoice::Roster(&unheld),
     )
     .await;
+    assert_eq!(
+        voice_reading(
+            w.p.engine.federation_directory().as_ref(),
+            &other.creds[0].statement
+        )
+        .await
+        .expect("reading"),
+        VoiceReading::Proven,
+        "the vouch is proven before the read"
+    );
     let after = read()
         .await
         .expect("a vouch of another room is not waited on");

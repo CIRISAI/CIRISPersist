@@ -182,6 +182,7 @@ async fn run(dsn: &str) {
             put(d, st).await;
         }
         assert_proven(d, &r.statement, &NothingConcluded, "control").await;
+        put(d, &rec("kw1-z", None, None, 0)).await;
         let noise = occurrence_by("kw1-z", "kw1-k", vec![("members", many_keys(65, "kw1"))]);
         put(d, &noise).await;
         let noise2 = occurrence_by("kw1-z", "kw1-p", vec![("members", many_keys(80, "kw1b"))]);
@@ -206,6 +207,7 @@ async fn run(dsn: &str) {
             put(d, st).await;
         }
         for i in 0..70 {
+            put(d, &rec(&format!("kw2-z{i}"), None, None, 0)).await;
             put(d, &occurrence_by(&format!("kw2-z{i}"), "kw2-k", vec![])).await;
         }
         assert_proven(d, &r.statement, &NothingConcluded, "70 occurrences").await;
@@ -259,6 +261,7 @@ async fn run(dsn: &str) {
         let statement = voice(&rec("kw4-x", Some(p), None, 20), dev);
         assert_proven(d, &statement, &concluded, "device, control").await;
         for i in 0..70 {
+            put(d, &rec(&format!("kw4-z{i}"), None, None, 0)).await;
             put(d, &occurrence_by(&format!("kw4-z{i}"), dev, vec![])).await;
         }
         put(

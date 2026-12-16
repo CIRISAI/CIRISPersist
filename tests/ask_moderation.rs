@@ -11,6 +11,7 @@
 #![cfg(feature = "sqlite")]
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::moderation::{
     act_standing, content_class_flag, content_class_flags, lifted_item_view, lone_act_in_force,
     members_action_tombstone, members_count, members_vote, members_window_step, moderation_ballot,
@@ -2191,4 +2192,107 @@ async fn postgres_a_lone_removal_stands_only_for_an_agent_seat() {
         return;
     };
     agent_removal_body(&dsn).await;
+}
+
+// ------------------------------------------------- rows that cannot count
+
+/// A key that is no member of the room writes a ballot and a flag that name a
+/// row this node does not hold. Each row is held and PROVEN (its key record
+/// is held first), and neither stops a read: the vote and the flags answer as
+/// they did without them.
+async fn stranger_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let (a, s) = (&ps[0], &ps[3]);
+    let e = &a.engine;
+    let dir = e.federation_directory();
+    let (group, head) = room_n(&ps[..3], &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    let unheld = RowId([0x72; 32]);
+    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 1500,
+    };
+    let msg = sign(
+        &ps[2],
+        &content_row(&ps[2].pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft,
+    )
+    .await;
+    let item = put(e, &msg).await;
+    let flag_of = |p: &Person, h: &RowId, at: u64| {
+        content_class_flag(
+            &p.pen,
+            &act(&group, h, at),
+            &Flag {
+                item: &item.0,
+                author: &ps[2].pen.iss,
+                class: "reported",
+            },
+        )
+        .unwrap()
+    };
+    let proposal = put(e, &sign(&ps[2], &flag_of(&ps[2], &head, 1600)).await).await;
+    let own = sign(
+        a,
+        &moderation_ballot(&a.pen, &act(&group, &head, 1700), &proposal.0, "for").unwrap(),
+    )
+    .await;
+    put(e, &own).await;
+    let flags_before = content_class_flags(dir.as_ref(), &gid, &item)
+        .await
+        .expect("flags");
+    assert_eq!(
+        members_vote(dir.as_ref(), &gid, &proposal).await.unwrap(),
+        Vote::For
+    );
+    // The stranger's rows: proven, held, and each names a head not held.
+    let ballot = sign(
+        s,
+        &moderation_ballot(&s.pen, &act(&group, &unheld, 1800), &proposal.0, "against").unwrap(),
+    )
+    .await;
+    let flag = sign(s, &flag_of(s, &unheld, 1900)).await;
+    let flag_id = put(e, &flag).await;
+    put(e, &ballot).await;
+    for st in [&ballot, &flag] {
+        assert_eq!(
+            voice_reading(dir.as_ref(), st).await.expect("reading"),
+            VoiceReading::Proven,
+            "the stranger's row is proven before the read"
+        );
+    }
+    assert_eq!(
+        members_vote(dir.as_ref(), &gid, &proposal)
+            .await
+            .expect("a stranger's ballot is not waited on"),
+        Vote::For
+    );
+    let after = content_class_flags(dir.as_ref(), &gid, &item)
+        .await
+        .expect("a stranger's flag is not waited on");
+    assert_eq!(after.flags, flags_before.flags);
+    assert_eq!(after.waiting, vec![flag_id], "the flag is listed, left out");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_row_of_a_key_without_standing_does_not_stop_the_moderation_reads() {
+    stranger_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_row_of_a_key_without_standing_does_not_stop_the_moderation_reads() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    stranger_body(&dsn).await;
 }
