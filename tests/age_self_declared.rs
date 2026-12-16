@@ -100,6 +100,12 @@ struct Person {
 }
 
 async fn person(dsn: &str, ty: &str) -> Person {
+    person_at(dsn, ty, 0).await
+}
+
+/// A person whose key record is asserted at `at_ms`: a node or agent record
+/// ends a bounded time after its `asserted_at`.
+async fn person_at(dsn: &str, ty: &str, at_ms: u64) -> Person {
     let seed = fresh();
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "age-band").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
@@ -113,7 +119,7 @@ async fn person(dsn: &str, ty: &str) -> Person {
         .expect("engine");
     let (kid, iss) = signer_identity(&signer).await.expect("identity");
     let key = composite_public_key(&signer).await.expect("key");
-    let rec: Draft = key_record_draft(&key, &[ty], 0, None, None).expect("record draft");
+    let rec: Draft = key_record_draft(&key, &[ty], at_ms, None, None).expect("record draft");
     let record = engine.sign_draft(&rec).await.expect("sign record");
     Person {
         engine,
@@ -153,7 +159,7 @@ fn now_ms() -> u64 {
 }
 
 async fn world(store: &Store) -> (Person, Person, Person) {
-    let k = person(&store.dsn, "agent").await;
+    let k = person_at(&store.dsn, "agent", now_ms() - 3_600_000).await;
     let owner = person("sqlite::memory:", "user").await;
     let other = person("sqlite::memory:", "user").await;
     for p in [&k, &owner, &other] {
