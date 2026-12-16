@@ -304,11 +304,11 @@ async fn a_withheld_key_record_is_waited_on_by_name() {
         let absent = [0xEE; 32];
         record(d.as_ref(), SEED_B, 1_000, 5_000, Some(absent)).await;
         match key_state_of(d.as_ref(), &key_ref(SEED_B), 3_000).await {
-            Err(RouteReadError::Waiting { lacks }) => assert_eq!(lacks, vec![RowId(absent)]),
+            Err(RouteReadError::Waiting { lacks, .. }) => assert_eq!(lacks, vec![RowId(absent)]),
             other => panic!("expected Waiting, got {other:?}"),
         }
         match route_of_node(d.as_ref(), &key_ref(SEED_B), 3_000, None).await {
-            Err(RouteReadError::Waiting { lacks }) => assert_eq!(lacks, vec![RowId(absent)]),
+            Err(RouteReadError::Waiting { lacks, .. }) => assert_eq!(lacks, vec![RowId(absent)]),
             other => panic!("expected Waiting, got {other:?}"),
         }
     })

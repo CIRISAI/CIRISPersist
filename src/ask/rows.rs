@@ -385,6 +385,12 @@ where
     let loaded = match PRow::from_voices(&voices, &first_held) {
         Ok(p) => Loaded::Row(Box::new(p)),
         Err(error) => {
+            // A voice held and not proven is the reason a binding lacks a
+            // voice; the wait says so.
+            let error = match error {
+                PresentError::Incomplete if partial => PresentError::VoiceUnproven,
+                e => e,
+            };
             let mut names = BTreeSet::new();
             for v in &voices {
                 names.extend(v.names.iter().map(|n| n.row));
@@ -401,8 +407,9 @@ where
 }
 
 /// v62.8.0 -- of `ids`, those that are a row yet: not [`Loaded::Unproven`] and
-/// not held only as a voice whose author has stated nothing here
-/// ([`crate::present::PresentError::NoAuthorStatement`]).
+/// not held only as a voice whose author, or for a founding record whose
+/// listed members, have stated nothing here
+/// ([`crate::present::PresentError::is_no_row_yet`]).
 ///
 /// A reader that collects row ids by a SELECTOR (a scan by family, an index
 /// by `sub`, the rows naming X) must not hand the seat lane a row no
@@ -424,14 +431,11 @@ where
 {
     let mut kept = Vec::new();
     for id in ids {
-        let no_row_yet = matches!(
-            load_row(dir, &id).await?,
-            Loaded::Unproven { .. }
-                | Loaded::NotPresentable {
-                    error: crate::present::PresentError::NoAuthorStatement,
-                    ..
-                }
-        );
+        let no_row_yet = match load_row(dir, &id).await? {
+            Loaded::Unproven { .. } => true,
+            Loaded::NotPresentable { error, .. } => error.is_no_row_yet(),
+            _ => false,
+        };
         if !no_row_yet {
             kept.push(id);
         }
@@ -2493,6 +2497,10 @@ pub struct RowSet {
     /// unheld row); one a reader asked for by id is put in `lacks` by that
     /// reader.
     pub unproven: BTreeSet<RowId>,
+    /// Held rows that are presented as a row of no kind (same id, signer,
+    /// instant and names): the ask layer decides which, and a reader
+    /// presents the set with them.
+    pub standins: BTreeSet<RowId>,
 }
 
 impl RowSet {
@@ -2568,7 +2576,8 @@ impl RowSet {
     }
 
     /// v62.1.1 (CIRISPersist#1315) — leave out every held entry that has no
-    /// statement by its author ([`PresentError::NoAuthorStatement`]), unless
+    /// statement by its author, or is a founding record with none by a
+    /// member it lists ([`PresentError::is_no_row_yet`]), unless
     /// it was asked for by id (`asked`) or a presented row of this set names
     /// it. The ids left out are returned.
     ///
@@ -2591,9 +2600,7 @@ impl RowSet {
             .collect();
         let mut left = Vec::new();
         self.not_presentable.retain(|(id, error)| {
-            let out = *error == PresentError::NoAuthorStatement
-                && !asked.contains(id)
-                && !named.contains(id);
+            let out = error.is_no_row_yet() && !asked.contains(id) && !named.contains(id);
             if out {
                 left.push(*id);
             }
@@ -2706,7 +2713,7 @@ where
     } else {
         vec![None; voices.len()]
     };
-    Ok(match PRow::from_voices(&voices, &first_held) {
+    Ok(match PRow::from_voices_as_stored(&voices, &first_held) {
         Ok(p) => Loaded::Row(Box::new(p)),
         Err(error) => {
             let mut names = BTreeSet::new();

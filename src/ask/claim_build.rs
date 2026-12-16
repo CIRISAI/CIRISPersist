@@ -62,6 +62,8 @@ pub enum ClaimBuild {
     Waiting {
         /// The rows waited on.
         lacks: Vec<RowId>,
+        /// Held rows that cannot be presented yet, each with why.
+        not_presentable: Vec<(RowId, String)>,
     },
     /// The claim cites several occurrence rows of its signer that name
     /// different builds (a fork): never a pass, and never a pick of one.
@@ -197,6 +199,7 @@ where
     let Loaded::Row(c) = rows::load_row(dir, claim).await? else {
         return Ok(ClaimBuild::Waiting {
             lacks: vec![*claim],
+            not_presentable: Vec::new(),
         });
     };
     let signers: BTreeSet<String> = rows::heads(dir, &[*claim])
@@ -247,15 +250,23 @@ fn combine(occurrences: Vec<RowId>, mut answers: Vec<ClaimBuild>) -> ClaimBuild 
     if answers.len() <= 1 {
         return answers.pop().unwrap_or(ClaimBuild::NoBuild);
     }
-    let lacks: Vec<RowId> = answers
-        .iter()
-        .flat_map(|a| match a {
-            ClaimBuild::Waiting { lacks } => lacks.clone(),
-            _ => Vec::new(),
-        })
-        .collect();
-    if !lacks.is_empty() {
-        return ClaimBuild::Waiting { lacks };
+    let mut lacks: Vec<RowId> = Vec::new();
+    let mut not_presentable: Vec<(RowId, String)> = Vec::new();
+    for a in &answers {
+        if let ClaimBuild::Waiting {
+            lacks: l,
+            not_presentable: n,
+        } = a
+        {
+            lacks.extend(l.iter().copied());
+            not_presentable.extend(n.iter().cloned());
+        }
+    }
+    if !lacks.is_empty() || !not_presentable.is_empty() {
+        return ClaimBuild::Waiting {
+            lacks,
+            not_presentable,
+        };
     }
     if answers.iter().all(|a| matches!(a, ClaimBuild::NoBuild)) {
         return ClaimBuild::NoBuild;
@@ -282,6 +293,7 @@ where
     let Loaded::Row(occ) = rows::load_row(dir, &occurrence).await? else {
         return Ok(ClaimBuild::Waiting {
             lacks: vec![occurrence],
+            not_presentable: Vec::new(),
         });
     };
     let named: Option<[u8; 32]> = occ
@@ -303,7 +315,10 @@ where
         .copied()
         .collect();
     if !lacks.is_empty() {
-        return Ok(ClaimBuild::Waiting { lacks });
+        return Ok(ClaimBuild::Waiting {
+            lacks,
+            not_presentable: Vec::new(),
+        });
     }
     let builds: Vec<(RowId, BuildFamily)> = cited
         .iter()
@@ -319,7 +334,10 @@ where
         // the `agent_files:build:{target}` row that approves its build, and
         // `build_manifest_hash` is the digest of the file list that row
         // cites. That row's standing is not built yet: the claim waits on it.
-        Pick::Approval(r) | Pick::Missing(r) => Ok(ClaimBuild::Waiting { lacks: vec![r] }),
+        Pick::Approval(r) | Pick::Missing(r) => Ok(ClaimBuild::Waiting {
+            lacks: vec![r],
+            not_presentable: Vec::new(),
+        }),
         Pick::Ambiguous => Ok(ClaimBuild::Unnamed { occurrence }),
         Pick::Mismatch(build_row, published) => Ok(ClaimBuild::HashMismatch {
             occurrence,
@@ -331,7 +349,13 @@ where
             let mut as_of = past_within(dir, &BTreeSet::from([occurrence])).await?;
             as_of.remove(&occurrence);
             let wait = |e: RootError| match e {
-                RootError::Waiting { lacks } => Ok(ClaimBuild::Waiting { lacks }),
+                RootError::Waiting {
+                    lacks,
+                    not_presentable,
+                } => Ok(ClaimBuild::Waiting {
+                    lacks,
+                    not_presentable,
+                }),
                 e => Err(e),
             };
             let at_registration =
@@ -407,6 +431,7 @@ where
     let Some(head) = rows::heads(dir, &[*claim]).await?.remove(claim) else {
         return Err(RootError::Waiting {
             lacks: vec![*claim],
+            not_presentable: Vec::new(),
         });
     };
     let mut served = past_within(dir, &BTreeSet::from([*claim])).await?;
@@ -570,6 +595,7 @@ where
     use ciris_verify_core::edition2::build_standing as bs;
     let wait = || RootError::Waiting {
         lacks: vec![*build_row],
+        not_presentable: Vec::new(),
     };
     let statements = dir.edition2_voices(build_row).await?;
     let Some(statement) = statements.first() else {
@@ -614,6 +640,7 @@ where
     if sp.over_cap {
         return Err(RootError::Waiting {
             lacks: vec![*build_row],
+            not_presentable: Vec::new(),
         });
     }
     let mut all_view: Vec<Vec<u8>> = Vec::new();
@@ -685,7 +712,7 @@ where
     }
     let entry = match builds::build_standing_over(dir, &build_row, Some(&allowed), blob).await {
         Ok(e) => e,
-        Err(RootError::Waiting { lacks }) => return Ok(OccurrenceBuild::Waits { lacks }),
+        Err(RootError::Waiting { lacks, .. }) => return Ok(OccurrenceBuild::Waits { lacks }),
         Err(e) => return Err(e),
     };
     if !entry.standing.stands {
@@ -703,7 +730,7 @@ where
     Ok(match slot_state(dir, &build_row, Some(&allowed)).await {
         Ok(SlotState::Clear) => OccurrenceBuild::Counts,
         Ok(_) => OccurrenceBuild::Nothing,
-        Err(RootError::Waiting { lacks }) => OccurrenceBuild::Waits { lacks },
+        Err(RootError::Waiting { lacks, .. }) => OccurrenceBuild::Waits { lacks },
         Err(e) => return Err(e),
     })
 }

@@ -208,6 +208,7 @@ async fn world_with(dsn: &str, expires_at_ms: Option<u64>, device_at: u64) -> Wo
         &ra.pen,
         &rb.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             head: &founding.0,
@@ -373,6 +374,7 @@ impl World {
 
     fn change(&self) -> Change<'_> {
         Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &self.group,
             member: &self.rb.pen.iss,
@@ -456,7 +458,11 @@ impl World {
     async fn seals(&self) -> usize {
         let o = self
             .store
-            .owed_by(&self.ra.pen.iss, std::slice::from_ref(&self.ra.pen.iss))
+            .owed_by(
+                &self.ra.pen.iss,
+                std::slice::from_ref(&self.ra.pen.iss),
+                &[],
+            )
             .await
             .expect("owed_by");
         assert!(o.waiting.is_empty(), "owed_by waits on {:?}", o.waiting);

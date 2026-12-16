@@ -10,8 +10,9 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::mls::{
-    LeafVouchAt, MlsError, PresentedVouch, VouchEnd, VouchEndHow, VouchStatus,
+    LeafVouchAt, MlsError, MlsGroup, PresentedVouch, Trees, VouchEnd, VouchEndHow, VouchStatus,
 };
 use ciris_persist::ask::party::Party;
 use ciris_persist::ask::produce::mls::{
@@ -78,6 +79,17 @@ async fn put(e: &Engine, st: &[u8]) -> RowId {
     match e.put_edition2_statement(st, None).await.expect("door") {
         StatementOutcome::Row { row_id, .. } | StatementOutcome::KeyPlane { row_id, .. } => row_id,
         other => panic!("the door did not admit the row: {other:?}"),
+    }
+}
+
+/// [`put`], and a row the door holds pending (its past not all held) too: a
+/// vouch that names a roster row not held is kept, and not yet admitted.
+async fn put_held(e: &Engine, st: &[u8]) -> RowId {
+    match e.put_edition2_statement(st, None).await.expect("door") {
+        StatementOutcome::Row { row_id, .. }
+        | StatementOutcome::KeyPlane { row_id, .. }
+        | StatementOutcome::Pending { row_id, .. } => row_id,
+        other => panic!("the door did not keep the row: {other:?}"),
     }
 }
 
@@ -587,10 +599,10 @@ async fn make_vouch(
     let presented = with_disclosures(&signed, &bd.disclosures.disclosures).expect("present");
     let mut id = None;
     for e in with {
-        id = Some(put(e, &presented).await);
+        id = Some(put_held(e, &presented).await);
     }
     for e in without {
-        id = Some(put(e, &signed).await);
+        id = Some(put_held(e, &signed).await);
     }
     // the disclosures come in the order of the rooms (the padding is not here)
     let creds = bd
@@ -632,7 +644,13 @@ async fn vouch(
 
 /// The founder's withdrawal of `vouch`, placed at the room `group`'s scope.
 async fn withdraw_by(w: &Vw, by: &Person, vouch: &RowId, group: &str, at: u64) -> RowId {
-    let wd = leaf_vouch_withdraw(&by.pen, &vouch.0, room_of(group), at).expect("withdraw draft");
+    let held =
+        w.p.engine
+            .federation_directory()
+            .edition2_voices(vouch)
+            .await
+            .expect("read");
+    let wd = leaf_vouch_withdraw(&by.pen, &held[0], room_of(group), at).expect("withdraw draft");
     let st = by.engine.sign_draft(&wd).await.expect("sign");
     put(&w.p.engine, &st).await
 }
@@ -1196,6 +1214,61 @@ macro_rules! both {
 both!(party_at_each_row_its_own_person, party_cases);
 both!(a_room_key_speaks_for_its_voice, room_key_case);
 both!(a_leafs_vouches_read_at_a_row, vouch_cases);
+
+/// A room's reading holds only the leaf vouches a held opening places at that
+/// room: a vouch for another room, whatever it names, changes no answer and is
+/// not waited on; a vouch for this room that names a row not held waits.
+async fn vouch_of_another_room(dsn: &str) {
+    let w = world(dsn).await;
+    let unheld = [0x68u8; 32];
+    let read = || {
+        w.p.engine
+            .mls_commit_head(&w.gid, &[], MlsGroup::Chat { gen: 0 }, Trees::Unstated)
+    };
+    let before = read().await.expect("the head");
+    let other = make_vouch(
+        &w.a,
+        &w.a.pen,
+        &[&w.p.engine],
+        &[],
+        [0x31; 32],
+        &[&w.s.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Roster(&unheld),
+    )
+    .await;
+    assert_eq!(
+        voice_reading(
+            w.p.engine.federation_directory().as_ref(),
+            &other.creds[0].statement
+        )
+        .await
+        .expect("reading"),
+        VoiceReading::Proven,
+        "the vouch is proven before the read"
+    );
+    let after = read()
+        .await
+        .expect("a vouch of another room is not waited on");
+    assert_eq!(after, before);
+    make_vouch(
+        &w.a,
+        &w.a.pen,
+        &[&w.p.engine],
+        &[],
+        [0x32; 32],
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Roster(&unheld),
+    )
+    .await;
+    assert!(
+        read().await.is_err(),
+        "a vouch of this room that names a row not held waits"
+    );
+}
+
+both!(a_vouch_of_another_room_is_not_read, vouch_of_another_room);
 
 macro_rules! both2 {
     ($name:ident, $f:ident) => {

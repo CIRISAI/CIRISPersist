@@ -447,6 +447,7 @@ async fn join_room(
         &a.pen,
         &m.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group,
             head: &founding.0,
@@ -472,6 +473,7 @@ async fn join_room(
     let wid = counted_widening(
         &a.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group,
             member: &m.pen.iss,
@@ -533,7 +535,7 @@ async fn grant_epoch(
 async fn owed_readings(e: &Engine, who: &[(&'static str, &Person)]) -> Readings {
     let mut out: Readings = Vec::new();
     for (name, p) in who {
-        let r = e.owed_by(&p.pen.iss, &[]).await;
+        let r = e.owed_by(&p.pen.iss, &[], &[]).await;
         out.push((
             name,
             match r {
