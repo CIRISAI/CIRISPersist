@@ -215,9 +215,9 @@ async fn trusted_and_named_by_another_row(dsn: &str) {
     let (w, yes_id) = three_devices(dsn).await;
     let missing_st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
     let missing = RowId::of_statement(&missing_st).unwrap();
-    // D2's answer to the missing row: it names the missing row as the one it answers.
-    let answer = w.vote(&w.d2, VoteState::Assent, &missing).await;
-    put(&w.a.engine, &answer, "D2's answer naming the missing row").await;
+    // A device that stays answers the missing row: its row names it.
+    let answer = w.vote(&w.b, VoteState::Assent, &missing).await;
+    put(&w.a.engine, &answer, "D1's answer naming the missing row").await;
     let ev = evict(&w, &yes_id, &w.prop, &[missing.0]).await;
     land(&w, &ev).await;
     let got = read(&w).await;
