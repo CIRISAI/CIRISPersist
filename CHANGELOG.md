@@ -26,8 +26,21 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `RecordChange` and `dissolve_room` take a required `VoiceEntries` (`NoneCited`
   or `Cite(&[..])`) that `counted_widening`, `counted_removal`, `propose_member`,
   `roster_version` and `dissolve_room` write under `refs.also.cites`; there is
-  no default. Witness: `tests/counted_voice_entries.rs`, a private room of four
-  where three must agree and a second device's vote is the third.
+  no default; `duty_conferral` (`DutyConferral.voice_entries`) and
+  `counted_withdraw` take it too. Witness: `tests/counted_voice_entries.rs`, a
+  private room of five where removing a member takes three of the four voices
+  left and a second device's vote is the third.
+
+- **`ask::seats::restart_pending`: a pending counted change drafted again after
+  a voice's room key is removed.** It takes the old row's id, reads its content
+  and drafts the same change over the newest head, naming the voices' key list
+  entries and every landed removal of a voice's room key the old row's past
+  lacks; nobody's old signature is carried over, everyone signs again. It
+  answers `NotPending`, `NoRemovedKey` or `SeveralHeads` where it cannot. The
+  old row, if it concludes after all, counts as always: the restart changes only
+  `pending_of`, which leaves out a held row only when a held row of the same
+  change (leaf, member and, for a widening, acceptance) has such a removal in
+  its past that the old row lacks.
 
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link

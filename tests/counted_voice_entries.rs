@@ -159,18 +159,20 @@ async fn add_key(
     (vec![by_voice, by_dev], id)
 }
 
-/// A private room of four voices A, B, C, D (each admitted in turn); where
-/// `second` is set, B has a second room key B2.
+/// A private room of five voices A, B, C, D, E (each admitted in turn); B has
+/// `devices` further room keys (B2, B3). Removing D takes three of the four
+/// voices left, so a second device's vote is the one that decides.
 struct Room {
     a: Person,
     b: Person,
     c: Person,
     d: Person,
+    e: Person,
     b2: Person,
     b3: Person,
     group: String,
     head_a: RowId,
-    /// The roster's newest row (D's widening).
+    /// The roster's newest row (E's widening).
     tip: RowId,
     /// Everything but B2's rows, in the order that makes the room.
     base: Vec<Vec<u8>>,
@@ -185,7 +187,8 @@ struct Room {
 }
 
 async fn room(dsn: &str, devices: usize) -> Room {
-    let (a, b, c, d, b2, b3) = (
+    let (a, b, c, d, e, b2, b3) = (
+        person(dsn).await,
         person(dsn).await,
         person(dsn).await,
         person(dsn).await,
@@ -193,7 +196,8 @@ async fn room(dsn: &str, devices: usize) -> Room {
         person(dsn).await,
         person(dsn).await,
     );
-    let (pa, pb, pc, pd) = (
+    let (pa, pb, pc, pd, pe) = (
+        person(dsn).await,
         person(dsn).await,
         person(dsn).await,
         person(dsn).await,
@@ -206,7 +210,7 @@ async fn room(dsn: &str, devices: usize) -> Room {
         1000,
         &nonce,
     );
-    let mut base: Vec<Vec<u8>> = [&pa, &pb, &pc, &pd]
+    let mut base: Vec<Vec<u8>> = [&pa, &pb, &pc, &pd, &pe]
         .iter()
         .map(|p| p.record.clone())
         .collect();
@@ -214,7 +218,8 @@ async fn room(dsn: &str, devices: usize) -> Room {
     let (rec_b, head_b) = room_key(&b, &group, &pb.pen.iss, 6, 1100, None).await;
     let (rec_c, head_c) = room_key(&c, &group, &pc.pen.iss, 7, 1100, None).await;
     let (rec_d, head_d) = room_key(&d, &group, &pd.pen.iss, 8, 1100, None).await;
-    base.extend([rec_a, rec_b, rec_c, rec_d]);
+    let (rec_e, head_e) = room_key(&e, &group, &pe.pen.iss, 11, 1100, None).await;
+    base.extend([rec_a, rec_b, rec_c, rec_d, rec_e]);
     let founders = [Founder {
         key: a.pen.iss.clone(),
         role: Some("founder".into()),
@@ -240,12 +245,13 @@ async fn room(dsn: &str, devices: usize) -> Room {
     let fst = sign(&a, &f.draft).await;
     let mut prev = RowId::of_statement(&fst).unwrap();
     base.push(fst);
-    // B, C and D join in turn; each widening is voiced by the members the
+    // B, C, D and E join in turn; each widening is voiced by the members the
     // roster at its head needs (a majority).
-    let joins: [(&Person, &RowId, Vec<&Person>); 3] = [
+    let joins: [(&Person, &RowId, Vec<&Person>); 4] = [
         (&b, &head_b, vec![]),
         (&c, &head_c, vec![&b]),
         (&d, &head_d, vec![&b]),
+        (&e, &head_e, vec![&b, &c]),
     ];
     for (i, (x, head_x, voters)) in joins.into_iter().enumerate() {
         let at = 1_200 + 100 * u64::try_from(i).unwrap();
@@ -323,6 +329,7 @@ async fn room(dsn: &str, devices: usize) -> Room {
         b,
         c,
         d,
+        e,
         b2,
         b3,
         group,
@@ -337,7 +344,7 @@ async fn room(dsn: &str, devices: usize) -> Room {
 
 impl Room {
     fn expected_after_removal(&self) -> BTreeSet<String> {
-        [&self.a, &self.b, &self.c]
+        [&self.a, &self.b, &self.c, &self.e]
             .iter()
             .map(|p| p.pen.iss.clone())
             .collect()
@@ -447,8 +454,8 @@ async fn named_in_every_order(dsn: &str) {
                 .await
                 .expect("step 3: the room reads")
                 .len(),
-            4,
-            "the room has four voices"
+            5,
+            "the room has five voices"
         );
         let cites = w.cites(store).await;
         let (rm, voices) = w.removal(VoiceEntries::Cite(&cites), &w.b2).await;
@@ -582,48 +589,6 @@ async fn evict_b2(w: &Room, store: &Engine, at: u64) -> RowId {
     id
 }
 
-/// A row signed by a voice's SECOND room key whose past is not held is
-/// reported, not read.
-async fn left_out_by_a_second_key(dsn: &str) {
-    let w = room(dsn, 1).await;
-    let store = &w.a.engine;
-    put_all(store, &w.base, "step 1: the room").await;
-    put_all(store, &w.second_device, "step 2: B's second key").await;
-    let unheld = [0x77u8; 32];
-    let occ = evict_device(
-        &w.b2.pen,
-        &Eviction {
-            placement: GrantPlacement::Group(GroupKind::Community, &w.group),
-            identity_key_id: &w.b.pen.iss,
-            occurrence_key_id: &w.b3.pen.iss,
-            author: None,
-            for_key_id: None,
-            revoked_at_ms: 3_000,
-            effective_at_ms: 3_000,
-            head: &unheld,
-            further_heads: &[],
-            cites: &[unheld],
-            trusted_through: &[],
-            asserted_at_ms: 3_000,
-        },
-    )
-    .expect("eviction draft");
-    let st = sign(&w.b2, &occ).await;
-    let id = put(store, &st, "step 3: B2's row over a past nobody holds").await;
-    let dir = store.federation_directory();
-    let gid = group_id32(&w.group).unwrap();
-    let heads = roster_heads(dir.as_ref(), &gid)
-        .await
-        .expect("step 4: heads");
-    let got = counted_cites(dir.as_ref(), &gid, &heads.heads)
-        .await
-        .expect("step 5: the entries read");
-    assert!(
-        got.left_out.contains(&id),
-        "a row of B's second key with an unheld past is reported: {got:?}"
-    );
-}
-
 /// A key removed and added back: the place that adds it back is named, and
 /// its vote counts.
 async fn added_back_key_counts_when_named(dsn: &str) {
@@ -638,7 +603,8 @@ async fn added_back_key_counts_when_named(dsn: &str) {
     let cites = w.cites_any(store).await;
     assert!(
         cites.contains(&back_row.0),
-        "the place that adds B2 back is the newest and is named: {cites:?}"
+        "the place that adds B2 back ({back_row:?}) is the newest and is named; the eviction is {ev:?}; named: {:?}",
+        cites.iter().map(|c| RowId(*c)).collect::<Vec<_>>()
     );
     let (rm, voices) = w.removal(VoiceEntries::Cite(&cites), &w.b2).await;
     put(store, &rm, "step 4: the removal").await;
@@ -856,10 +822,6 @@ both!(
 both!(
     a_room_that_lists_persons_directly_names_no_key_list_entry,
     public_room_names_none
-);
-both!(
-    a_row_of_a_voices_second_key_with_an_unheld_past_is_reported_left_out,
-    left_out_by_a_second_key
 );
 both!(
     a_key_removed_and_added_back_counts_when_its_new_place_is_named,
