@@ -85,7 +85,9 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.1.0] - unreleased
 
-**Summary.** The kernel pin moves to 0.7.1. Work for 63.1.0 lands below as it is committed.
+**Summary.** The kernel pin moves to 0.7.2. **Breaking signature:** `federation::edition2::produce::sign_row` takes `iss: &str` as its second argument, `sign_row(signer, iss, sub, row_type, family, payload)`; the `iss` is the identity the row is signed as. Work for 63.1.0 lands below as it is committed.
+
+**Upgrade.** From 62.x the store upgrade is one-way (V311 to V313): back the store up before the first open.
 
 ### Added
 
@@ -106,6 +108,21 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- **A build or file-tree manifest names the bundle in force when it is signed
+  (CC 2.6.1.4, CC 3.1.2.1).** For a grant that names one bundle `g` and a
+  manifest that names `m`: `m` not held waits; `m` is `g`, or `g` is behind
+  `m`, and `m` counts, then it stands as far as the bundle goes, whether or
+  not this node has accepted `m`; `m` descends from `g` and does not count, it
+  does not stand; `m` does not descend from `g` (an older bundle or a
+  sibling), it waits while a bundle behind `m` is not held and otherwise is
+  refused `build_row_other_head`. A grant that names several bundles keeps
+  waiting. The answer is worked out from the Kernel's `past`, `counted` and
+  `waits_on` at each read and is never stored. A manifest also stands only
+  while the Kernel's `grant_in_force` holds at the node's own heads; the
+  Kernel's reason is the grant's verdict. A grant the Kernel cannot be asked
+  about, or a reading it cannot conclude, does not stand. A reading as of a
+  registration does not ask the node's heads.
+
 - **A key bound under an identity signs as that identity.** Every row such a
   key signs carries the identity's reference as `iss`, and the key's own
   thumbprint as `kid`. The key's proof of possession on its
@@ -124,8 +141,14 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   through it: the identity each withdrawal's statement speaks for
   (`ask::withdrawals`), and whether an occurrence row's statement is the
   key's own (`ask::seats::occurrence_heads`). `speaks_for` counts as that
-  party; every other answer counts as no one, with no fallback to a key
-  record or to the statement's own `iss`. Where the row's past is not held
+  party. Where the Kernel answers `kid_not_of_iss`, the rows held decide: a
+  withdrawal's `iss` counts where Verify proves its key a key of it over the
+  held key records and concluded occurrences (the door's recheck), a target
+  counts for the `iss` its stored statement names, and an occurrence voice
+  counts where its key is proven a key of its `iss`. Every other answer
+  counts as no one: a key signing as an identity it does not speak for, a
+  seated key signing as itself on another row, and a key without a voice
+  withdraw nothing. Where the row's past is not held
   the reading waits (`withdrawn_over` returns `Wait`), except that a row with
   an erasure record (a purge tombstone or a kept stub), and the target a
   caller holds in hand, stand in by id: a voice never depends on their
@@ -147,58 +170,9 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   Kernel with `carries_bytes` false (Kernel 0.7.2, CC 3.1.2.1), at its true
   size: a small manifest moves, on a shaped-only link too, and a small digest
   no row names is still `bytes_in_row`.
-- **Behaviour change: until the Kernel reads rotations (0.7.3), a rotated
-  key's statement as its person counts for no one.** An occurrence voice or a
-  withdrawal signed by a rotated key (K2 signing as K) reads `KidNotOfIss`;
-  63.1.0 keeps that reading.
 - **A further voice on a held row signs as the identity only where the key's
   seating is in that row's past**, and under the key's own reference
   otherwise (`voice_held_row`).
-- **A key bound under an identity signs as that identity.** Every row such a
-  key signs carries the identity's reference as `iss`, and the key's own
-  thumbprint as `kid`. The key's proof of possession on its
-  `identity:occurrence` row and its own revocation of itself keep the key's
-  own reference. A key bound under no identity signs as itself.
-  `produce::signer_pen(dir, signer, own_row)` names the `(kid, iss)` a signer's
-  next statement carries, from the directory's own verified state
-  (`ask::party::bound_identity`). `produce::sign_row` takes the `iss` it signs
-  as. `Engine`'s own pen and `voice_held_row` read the binding. A key record
-  keeps its own reference as `iss` and `author` unless a person issues it.
-- **A statement's voice is read with the Kernel's answer.**
-  `ask::party::statement_voice_at(dir, row, kid, iss, own_row)` is the
-  Kernel's `seat::statement_voice_at` over the row's own causal past: one of
-  `speaks_for`, `kid_not_of_iss`, `seated_key_signs_as_itself`, `own_row`,
-  `no_voice`. Where the row's past is not held it waits. Two readers route
-  through it: the identity each withdrawal's statement speaks for
-  (`ask::withdrawals`), and whether an occurrence row's statement is the
-  key's own (`ask::seats::occurrence_heads`). `speaks_for` counts as that
-  party; every other answer counts as no one, with no fallback to a key
-  record or to the statement's own `iss`. Where the row's past is not held
-  the reading waits (`withdrawn_over` returns `Wait`), except that a row with
-  an erasure record (a purge tombstone or a kept stub), and the target a
-  caller holds in hand, stand in by id: a voice never depends on their
-  content. A malformed reading (several crate rows under one id) counts as no
-  one. An owner's withdrawal is read over its own past, so one naming a head
-  this node does not hold waits until the head arrives. Every other reading
-  keeps reading `kid`.
-- **The wheel no longer declares a `ciris-verify` Python dependency; Verify's
-  code is compiled in.** `pyproject.toml` carries `dependencies = []`, and the
-  wheel lane no longer installs the Verify Python package.
-- **A file-tree manifest's blob goes through the receipt gates and custody
-  (CIRISEdge#1128).** `may_offer_blob` and `may_receive_blob` read a held
-  tree row as `file_row_of` plans and serves it, a file at its manifest digest
-  whose bytes are never in the row, whatever the manifest's size: a manifest
-  of at most 16 KiB is no longer `bytes_in_row`, and one over it no longer
-  `unsolicited_blob` or `no_file_row`. `own_receipt` drafts the holder's
-  `custody:ack:v1` for a tree row (`produce::tree_custody_ack`). Tree rows are
-  found by their family, not an address index. A tree row is presented to the
-  Kernel with `carries_bytes` false (Kernel 0.7.2, CC 3.1.2.1), at its true
-  size: a small manifest moves, on a shaped-only link too, and a small digest
-  no row names is still `bytes_in_row`.
-- **Behaviour change: a rotated key's occurrence voices and withdrawals read
-  `KidNotOfIss`.** The Kernel's voice reading has no rotation chain, so an
-  occurrence voice, or a withdrawal, signed by a rotated key (K2 signing as
-  K) now reads `KidNotOfIss` where it read as K before.
 - **A key bound under an identity signs as that identity, except for its own
   key record and proof of possession.** A producer cites the roster row that
   seats the key (`refs.also.cites`) so the seating is in the row's own past;

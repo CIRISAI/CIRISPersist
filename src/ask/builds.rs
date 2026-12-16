@@ -56,6 +56,82 @@ pub(crate) struct Judged<S> {
     pub(crate) slot_over_cap: bool,
 }
 
+/// A verdict that can be ended by the kernel's reading of the grant it stood
+/// on.
+pub(crate) trait EndedByKernel {
+    /// The grant the verdict stood on is not in force for this node's reader:
+    /// the verdict does not stand, and the kernel's own `reason` is the
+    /// grant's verdict.
+    fn end_by_kernel(&mut self, reason: &str);
+}
+
+impl EndedByKernel for bs::BuildStanding {
+    fn end_by_kernel(&mut self, reason: &str) {
+        self.stands = false;
+        self.grant_verdict = Some(format!("refused:{reason}"));
+    }
+}
+
+/// The reason a manifest's grant is not presentable to the kernel.
+const GRANT_NOT_PRESENTABLE: &str = "grant_not_presentable";
+
+/// The leading token of an undecided reading's text (`token: detail`).
+fn token_of(what: &str) -> String {
+    what.split(':').next().unwrap_or(what).trim().to_owned()
+}
+
+/// Whether the kernel ends the standing a manifest has on the grant `g`: its
+/// own `grant_in_force` at this node's heads, `Some(reason)` where the grant
+/// is not in force, is not presentable, or the reading is undecided. Failed
+/// reads and rows waited on are errors. The node's reader and the answer for
+/// each grant are asked once in the read `bundles` belongs to.
+///
+/// # Errors
+/// [`RootError::Directory`], [`RootError::Gather`] and [`RootError::Waiting`].
+async fn kernel_ends<D>(
+    dir: &D,
+    g: &RowId,
+    bundles: &crate::ask::accord_root::HeldBundles,
+) -> Result<Option<String>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    fn asked(
+        b: &crate::ask::accord_root::HeldBundles,
+    ) -> std::sync::MutexGuard<'_, crate::ask::accord_root::KernelAsked> {
+        b.kernel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    if let Some(done) = asked(bundles).ends.get(g) {
+        return Ok(done.clone());
+    }
+    let have_reader = asked(bundles).reader.is_some();
+    if !have_reader {
+        let r = match crate::ask::accord_root::directory_reader(dir).await {
+            Ok(r) => Ok(r),
+            Err(RootError::Undecided { what, .. }) => Err(token_of(&what)),
+            Err(e) => return Err(e),
+        };
+        asked(bundles).reader = Some(r);
+    }
+    let reader = asked(bundles).reader.clone().expect("read above");
+    let answer = match reader {
+        Err(token) => Some(token),
+        Ok(rd) => {
+            asked(bundles).asks += 1;
+            match crate::ask::root::grant_in_force(dir, rd.as_ref(), g).await {
+                Ok(r) => r.in_force.err().map(str::to_owned),
+                Err(RootError::Present { .. }) => Some(GRANT_NOT_PRESENTABLE.to_owned()),
+                Err(RootError::Undecided { what, .. }) => Some(token_of(&what)),
+                Err(e) => return Err(e),
+            }
+        }
+    };
+    asked(bundles).ends.insert(*g, answer.clone());
+    Ok(answer)
+}
+
 /// **The one standing reading both manifest families share** (CC 3.1.2.1:
 /// the file-tree manifest's "standing, projects, owner's acceptance, faults,
 /// verdicts and read answer are the build manifest's"). The row `row`, the
@@ -67,7 +143,7 @@ pub(crate) struct Judged<S> {
 /// # Errors
 /// [`RootError::Waiting`] naming `row` where it is not held;
 /// [`RootError::Directory`] and [`RootError::Gather`] for a failed read.
-pub(crate) async fn judge_row<D, S>(
+pub(crate) async fn judge_row<D, S: EndedByKernel>(
     dir: &D,
     row: &RowId,
     descriptor: &str,
@@ -82,7 +158,7 @@ where
 }
 
 /// [`judge_row`] over bundles the caller already read (one read per walk).
-pub(crate) async fn judge_row_with<D, S>(
+pub(crate) async fn judge_row_with<D, S: EndedByKernel>(
     dir: &D,
     row: &RowId,
     descriptor: &str,
@@ -127,7 +203,7 @@ where
 /// grant, a renewing key record, and the slot peers shown to Verify) to those
 /// rows; the establishing rows are read as held.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn judge_row_over<D, S>(
+pub(crate) async fn judge_row_over<D, S: EndedByKernel>(
     dir: &D,
     statement: &Vec<u8>,
     decoded: &crate::federation::edition2::door::AdmittedRow,
@@ -191,6 +267,16 @@ where
             composers: view.as_deref(),
             bundles,
         });
+        let mut standing = standing;
+        // The kernel's own reading of the grant at this node's heads: a
+        // manifest stands only on a grant in force for the reader. A reading
+        // as of a registration (`ends_from`) never asks it: the node's present
+        // heads do not enter it.
+        if ends_from.is_none() && stands(&standing) {
+            if let Some(reason) = kernel_ends(dir, g, bundles).await? {
+                standing.end_by_kernel(&reason);
+            }
+        }
         if stands(&standing) {
             return Ok(Judged {
                 standing,
@@ -866,4 +952,157 @@ pub(crate) fn manifest_hash_of(payload: &Value, descriptor: &str) -> Option<[u8;
         _ => return None,
     };
     <[u8; 32]>::try_from(d).ok()
+}
+
+#[cfg(test)]
+mod kernel_end_tests {
+    use super::{kernel_ends, token_of, GRANT_NOT_PRESENTABLE};
+
+    #[test]
+    fn an_undecided_reading_ends_a_manifest_with_its_leading_token() {
+        assert_eq!(
+            token_of("node_identity_unknown: several bundles are held"),
+            "node_identity_unknown"
+        );
+        assert_eq!(token_of("no bundle is valid"), "no bundle is valid");
+    }
+
+    #[cfg(feature = "sqlite")]
+    mod store {
+        use super::*;
+        use crate::ask::accord_root::held_bundles;
+        use crate::ask::produce::{further_voice, grant_acceptance, pipeline_grant, Pen};
+        use crate::ask::root::RootError;
+        use crate::federation::edition2::emit::key_record_draft;
+        use crate::federation::edition2::fixture_genesis::{
+            identity_ref_of, kid_of, mock_attestation_root_der, test_key,
+        };
+        use crate::federation::edition2::names::RowId;
+        use crate::federation::edition2::produce::{composite_public_key, signer_identity};
+        use crate::signing::LocalSigner;
+        use crate::Engine;
+        use ciris_keyring::MlDsa65SoftwareSigner;
+        use ed25519_dalek::SigningKey;
+        use std::sync::Arc;
+
+        fn holder_pen(seed: u8) -> Pen {
+            Pen {
+                kid: kid_of(seed),
+                iss: identity_ref_of(seed),
+            }
+        }
+
+        fn holder_sign(seed: u8, d: &crate::federation::edition2::emit::Draft) -> Vec<u8> {
+            d.assemble(test_key(seed).sign(&d.sig_structure).expect("holder signs"))
+        }
+
+        fn now_ms() -> u64 {
+            u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap()
+        }
+
+        /// A node holding the one fixture bundle, a grant of two of its three
+        /// holders to the node's key, and an acceptance row of the grant's
+        /// family that is no root grant.
+        async fn world() -> (Engine, RowId, RowId) {
+            crate::federation::edition2::genesis::add_test_attestation_root(
+                mock_attestation_root_der(),
+            );
+            let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[0xD7; 32], "kernel-ends").unwrap();
+            let signer = Arc::new(LocalSigner::from_parts(
+                SigningKey::from_bytes(&[0xD7; 32]),
+                "kernel-ends".into(),
+                Some(Arc::new(mldsa)),
+                Some("kernel-ends".into()),
+            ));
+            let node = Engine::with_signer_test_genesis(signer.clone(), "sqlite::memory:")
+                .await
+                .expect("engine");
+            let node_key = node.local_derived_key_id().await.expect("node key");
+            let dir = node.federation_directory();
+            let bundle = crate::ask::root::in_force(dir.as_ref(), None, None)
+                .await
+                .expect("in force")
+                .bundle
+                .expect("one bundle")
+                .0;
+            let g = pipeline_grant(
+                &holder_pen(1),
+                &node_key,
+                &["infra:attest"],
+                &["agent"],
+                &bundle,
+                now_ms(),
+            )
+            .expect("grant");
+            let g1 = holder_sign(1, &g);
+            let g2 = holder_sign(2, &further_voice(&g1, &holder_pen(2)).expect("voice"));
+            for st in [&g1, &g2] {
+                node.put_edition2_statement(st, None).await.expect("grant");
+            }
+            let grant = RowId::of_statement(&g1).expect("grant row");
+            // The owner's acceptance (a key other than the grantee's signs
+            // it), a row of the grant's family that is no root grant.
+            let omldsa =
+                MlDsa65SoftwareSigner::from_seed_bytes(&[0xD8; 32], "kernel-ends-o").unwrap();
+            let osigner = Arc::new(LocalSigner::from_parts(
+                SigningKey::from_bytes(&[0xD8; 32]),
+                "kernel-ends-owner".into(),
+                Some(Arc::new(omldsa)),
+                Some("kernel-ends-o".into()),
+            ));
+            let owner = Engine::with_signer_pre_genesis(osigner.clone(), "sqlite::memory:")
+                .await
+                .expect("owner engine");
+            let (kid, iss) = signer_identity(&osigner).await.expect("identity");
+            let okey = composite_public_key(&osigner).await.expect("key");
+            let rec = key_record_draft(&okey, &["user"], 0, None, None).expect("record draft");
+            let rec = owner.sign_draft(&rec).await.expect("sign record");
+            node.put_edition2_statement(&rec, None)
+                .await
+                .expect("the owner's key record");
+            let acc = grant_acceptance(&Pen { kid, iss }, &node_key, &grant.0, &[9; 32], now_ms())
+                .expect("acceptance");
+            let acc = owner.sign_draft(&acc).await.expect("sign");
+            node.put_edition2_statement(&acc, None).await.expect("held");
+            let acceptance = RowId::of_statement(&acc).expect("acceptance row");
+            (node, grant, acceptance)
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn the_kernel_ends_a_standing_only_where_the_grant_is_not_in_force() {
+            let (node, grant, acceptance) = world().await;
+            let dir = node.federation_directory();
+            let bundles = held_bundles(dir.as_ref()).await.expect("bundles");
+            // A valid grant at one bundle: the kernel ends nothing.
+            assert_eq!(
+                kernel_ends(dir.as_ref(), &grant, &bundles).await.unwrap(),
+                None
+            );
+            // A row of the family that is no root grant.
+            assert_eq!(
+                kernel_ends(dir.as_ref(), &acceptance, &bundles)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some(GRANT_NOT_PRESENTABLE)
+            );
+            // A grant that is not held: an error, never a verdict.
+            let err = kernel_ends(dir.as_ref(), &RowId([0x42; 32]), &bundles)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, RootError::Waiting { .. }), "{err}");
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_listing_asks_the_kernel_once_per_grant() {
+            let (node, grant, _) = world().await;
+            let dir = node.federation_directory();
+            let bundles = held_bundles(dir.as_ref()).await.expect("bundles");
+            for _ in 0..5 {
+                kernel_ends(dir.as_ref(), &grant, &bundles).await.unwrap();
+            }
+            let asked = bundles.kernel.lock().unwrap();
+            assert_eq!(asked.asks, 1, "five manifests under one grant: one ask");
+        }
+    }
 }

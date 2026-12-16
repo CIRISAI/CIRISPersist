@@ -869,6 +869,16 @@ jobs:
           rustup default 1.97.0
           cargo --version
           cargo build --help >/dev/null
+      # The restored target/ and the test links together fill the runner's
+      # disk (`ld: write() failed, errno=28`): drop target/ (the cargo
+      # registry stays) and show the disk before and after.
+      - name: free the disk before the test links
+        shell: bash
+        run: |
+          df -h /
+          du -sh target || true
+          rm -rf target
+          df -h /
       - name: which cargo (diagnostic)
         run: |
           which cargo
@@ -881,6 +891,10 @@ jobs:
       # connection-model witnesses.
       - name: cargo test sqlite file-backed opens (system SQLite)
         run: cargo test --lib --features sqlite -- store::sqlite_conn_model::witnesses
+      - name: disk after the tests
+        if: always()
+        shell: bash
+        run: df -h /
 
       # Save the warmed cache (main only; PRs restore but never save).
       # CIRISPersist#458 — push once (tar+gzip+push of target/), then `alias-keys`

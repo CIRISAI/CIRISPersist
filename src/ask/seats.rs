@@ -4150,11 +4150,21 @@ where
     }
     // v63.1.0: the statement speaks for what the Kernel says over the row's
     // own past (`seat::statement_voice_at`). A past not held waits; any answer
-    // but `SpeaksFor` is no voice of the key, and nothing else is asked.
+    // but `SpeaksFor` and `KidNotOfIss` is no voice of the key.
     match super::party::statement_voice_at(dir, &d.row_id, &identity_ref(&d.kid), &d.iss, false)
         .await
     {
         Ok(StatementVoice::SpeaksFor(party)) => Ok(party == *key),
+        // Where the Kernel reads the key as not of the `iss` over the row's
+        // past, the key records held decide: replaced by the Kernel's reading
+        // of a seating from the rows held.
+        Ok(StatementVoice::KidNotOfIss) => {
+            let keys = super::admit::key_directory_over(dir, &[d.bytes.as_slice()]).await?;
+            Ok(
+                crate::federation::edition2::door::require_key_of_iss(&keys, &d.kid, &d.iss)
+                    .is_ok(),
+            )
+        }
         Ok(_) | Err(AskError::Undecided { .. } | AskError::UndecidedAt { .. }) => Ok(false),
         Err(e) => Err(e),
     }
