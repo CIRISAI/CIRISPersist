@@ -1198,7 +1198,7 @@ where
             }
         }
     }
-    finish(dir, files, custody, rooms, parties).await
+    finish(dir, None, files, custody, rooms, parties).await
 }
 
 /// The readings every gate asks of `files`, over `rooms`, for `parties`:
@@ -1206,6 +1206,7 @@ where
 /// the owners and persons read.
 async fn finish<D>(
     dir: &D,
+    ctx: Option<&AudienceContext>,
     files: Vec<PRow>,
     custody: Vec<PCustody>,
     rooms: BTreeMap<String, (Id, BTreeSet<Key>)>,
@@ -1218,8 +1219,12 @@ where
     let mut lacks = BTreeMap::new();
     for f in &files {
         withdrawn.insert(f.id, withdrawn_held(dir, f).await?);
-        if let Some(x) = crate::ask::admit::lacks(dir, &f.id).await?.first() {
-            lacks.insert(f.id, *x);
+        let first = match ctx {
+            Some(c) => c.first_lacked(dir, &f.id).await?,
+            None => crate::ask::admit::lacks(dir, &f.id).await?.first().copied(),
+        };
+        if let Some(x) = first {
+            lacks.insert(f.id, x);
         }
     }
     // The keys the audience is read for: the parties, their owners, and the
@@ -1253,7 +1258,10 @@ where
     for k in parties {
         let o = match in_room_owner(dir, k, &files, &rooms).await? {
             Some(room_key) => Some(room_key),
-            None => live_owner_of(dir, k).await?,
+            None => match ctx {
+                Some(c) => c.owner_of(dir, k).await?,
+                None => live_owner_of(dir, k).await?,
+            },
         };
         read.insert((*k).clone());
         read.extend(o.clone());
@@ -1262,14 +1270,20 @@ where
     let mut voices = BTreeMap::new();
     let mut keys = BTreeMap::new();
     for k in &read {
-        let v = crate::ask::seats::person_of_key(dir, k)
-            .await
-            .map_err(AudienceError::from)?;
+        let v = match ctx {
+            Some(c) => c.voice_of(dir, k).await?,
+            None => crate::ask::seats::person_of_key(dir, k)
+                .await
+                .map_err(AudienceError::from)?,
+        };
         if let Some(p) = &v {
             if !keys.contains_key(p) {
-                let ks = crate::ask::seats::person_keys(dir, p)
-                    .await
-                    .map_err(AudienceError::from)?;
+                let ks = match ctx {
+                    Some(c) => c.keys_of(dir, p).await?,
+                    None => crate::ask::seats::person_keys(dir, p)
+                        .await
+                        .map_err(AudienceError::from)?,
+                };
                 keys.insert(p.clone(), ks);
             }
         }
@@ -1321,7 +1335,7 @@ where
             }
         }
     }
-    finish(dir, files, Vec::new(), rooms, parties).await
+    finish(dir, Some(ctx), files, Vec::new(), rooms, parties).await
 }
 
 /// What the Kernel's copy route says of a held row for a peer.

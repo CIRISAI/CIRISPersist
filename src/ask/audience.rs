@@ -151,11 +151,27 @@ pub struct AudienceContext {
     /// v62.3.1 — each peer's standing, read once per context (see
     /// `PeerStanding`). Shared by clones of the context.
     peers: Arc<std::sync::Mutex<BTreeMap<Key, KeptStanding>>>,
+    /// The readings of a KEY the copy route asks per row (a node's live
+    /// owner, the person a key speaks for, a person's live keys), read once
+    /// per key per context: they depend on the held statements and nothing
+    /// else, and the context is valid until the next statement is stored.
+    keys_read: Arc<std::sync::Mutex<KeyReadings>>,
     /// v62.5.1 — the store's kept state of this context's generation
     /// (`rows::Kept`): each audience read runs over it, so a row is loaded
     /// once however many peers are asked about it. `None` for a directory
     /// that keeps no generation.
     held: Option<Arc<rows::Kept>>,
+}
+
+/// What a context has read of keys ([`AudienceContext::owner_of`],
+/// [`AudienceContext::voice_of`], [`AudienceContext::keys_of`]).
+#[derive(Debug, Default)]
+struct KeyReadings {
+    owner: BTreeMap<Key, Option<Key>>,
+    voice: BTreeMap<Key, Option<Key>>,
+    keys: BTreeMap<Key, BTreeSet<Key>>,
+    /// Whether a row is held (a statement carries it as its row id).
+    held: BTreeMap<RowId, bool>,
 }
 
 /// The contexts [`AudienceContext::load`] keeps, newest first, by generation.
@@ -194,6 +210,7 @@ impl AudienceContext {
                 counted,
                 cited,
                 peers: Arc::default(),
+                keys_read: Arc::default(),
                 held: rows::Scan::kept(dir).await?,
             })
         };
@@ -934,6 +951,85 @@ impl PeerStanding {
 }
 
 impl AudienceContext {
+    /// The one live owner of the node `k` ([`live_owner_of`]), read once per
+    /// context.
+    pub(crate) async fn owner_of<D>(&self, dir: &D, k: &Key) -> Result<Option<Key>, AudienceError>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        if let Some(v) = self.read_keys().owner.get(k) {
+            return Ok(v.clone());
+        }
+        let v = live_owner_of(dir, k).await?;
+        self.read_keys().owner.insert(k.clone(), v.clone());
+        Ok(v)
+    }
+
+    /// The person the key `k` speaks for (`seats::person_of_key`), read once
+    /// per context.
+    pub(crate) async fn voice_of<D>(&self, dir: &D, k: &Key) -> Result<Option<Key>, AudienceError>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        if let Some(v) = self.read_keys().voice.get(k) {
+            return Ok(v.clone());
+        }
+        let v = crate::ask::seats::person_of_key(dir, k).await?;
+        self.read_keys().voice.insert(k.clone(), v.clone());
+        Ok(v)
+    }
+
+    /// The live keys of the person `p` (`seats::person_keys`), read once per
+    /// context.
+    pub(crate) async fn keys_of<D>(&self, dir: &D, p: &Key) -> Result<BTreeSet<Key>, AudienceError>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        if let Some(v) = self.read_keys().keys.get(p) {
+            return Ok(v.clone());
+        }
+        let v = crate::ask::seats::person_keys(dir, p).await?;
+        self.read_keys().keys.insert(p.clone(), v.clone());
+        Ok(v)
+    }
+
+    /// The first row the held statement of `row` names that this node does
+    /// not hold (`admit::lacks`, the first), each named row's presence read
+    /// once per context.
+    pub(crate) async fn first_lacked<D>(
+        &self,
+        dir: &D,
+        row: &RowId,
+    ) -> Result<Option<RowId>, AudienceError>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let Some(names) = crate::ask::admit::names_of_held(dir, row).await? else {
+            return Ok(None);
+        };
+        for n in names {
+            let known = self.read_keys().held.get(&n.row).copied();
+            let held = match known {
+                Some(h) => h,
+                None => {
+                    let h = !dir.edition2_voices(&n.row).await?.is_empty();
+                    self.read_keys().held.insert(n.row, h);
+                    h
+                }
+            };
+            if !held {
+                return Ok(Some(n.row));
+            }
+        }
+        Ok(None)
+    }
+
+    fn read_keys(&self) -> std::sync::MutexGuard<'_, KeyReadings> {
+        self.keys_read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The peer's standing, read on the first ask in this context and kept
     /// for its life (the context is valid only until the next statement is
     /// stored). A failed read is not kept.
