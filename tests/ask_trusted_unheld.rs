@@ -227,6 +227,56 @@ async fn trusted_and_named_by_another_row(dsn: &str) {
     );
 }
 
+/// The removed device signs a row T for the person's phone only, and a second
+/// row naming T for everyone: a reader that has the second row and never T
+/// still reads the removal.
+async fn second_row_names_the_trusted_row(dsn: &str) {
+    let (w, yes_id) = three_devices(dsn).await;
+    let t_st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
+    let t = RowId::of_statement(&t_st).unwrap();
+    let second = w.vote(&w.d2, VoteState::Assent, &t).await;
+    put(
+        &w.a.engine,
+        &second,
+        "D2's second row, naming the trusted row",
+    )
+    .await;
+    let ev = evict(&w, &yes_id, &w.prop, &[t.0]).await;
+    land(&w, &ev).await;
+    assert_eq!(
+        read(&w).await.expect("the list reads"),
+        keys(&[&w.a, &w.b]),
+        "the removed device's second row does not hold up its removal"
+    );
+}
+
+/// A key's own end naming an unheld id under `trusted_through` still waits.
+async fn key_revocation_names_an_unheld_row(dsn: &str) {
+    use ciris_persist::ask::produce::{revoke_key, KeyRevocation};
+    let w = world(dsn).await;
+    let rev = sign(
+        &w.x,
+        &revoke_key(
+            &w.x.pen,
+            &KeyRevocation {
+                revoked_key: &w.x.pen.iss,
+                revoked_after_ms: Some(T0),
+                placement: GrantPlacement::Federation,
+                trusted_through: &[NOBODY],
+                asserted_at_ms: T0 + 1_000,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    w.put(&rev, "X's end naming a row nobody holds").await;
+    let room = w.room().await;
+    assert!(
+        matches!(room, Err(AskError::Waiting { .. })),
+        "a key's end naming an unheld row keeps the reading waiting: {room:?}"
+    );
+}
+
 /// The person's list, the row's reading and the removal's conclusion say the
 /// same of a removal that trusts a row that never arrives.
 async fn three_readings_agree(dsn: &str) {
@@ -273,6 +323,16 @@ both!(
     sqlite_the_list_the_row_and_the_conclusion_agree_on_a_removal_with_an_unheld_trusted_row,
     postgres_the_list_the_row_and_the_conclusion_agree_on_a_removal_with_an_unheld_trusted_row,
     three_readings_agree
+);
+both!(
+    sqlite_a_second_row_naming_the_trusted_row_does_not_hold_up_the_removal,
+    postgres_a_second_row_naming_the_trusted_row_does_not_hold_up_the_removal,
+    second_row_names_the_trusted_row
+);
+both!(
+    sqlite_a_key_end_naming_an_unheld_row_still_waits,
+    postgres_a_key_end_naming_an_unheld_row_still_waits,
+    key_revocation_names_an_unheld_row
 );
 both!(
     sqlite_an_unheld_head_still_waits,
