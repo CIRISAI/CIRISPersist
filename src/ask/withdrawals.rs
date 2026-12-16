@@ -120,24 +120,6 @@ impl Reading {
     }
 }
 
-/// v63.1.0 -- the Kernel's reading of the presenting statement of `r` over the
-/// row's own causal past (`seat::statement_voice_at`). A row with an ERASURE
-/// RECORD (a purge tombstone or a kept stub), and a row in `standing` (the
-/// target a caller holds in hand while it reads that target's withdrawals),
-/// stand in by id for the causal past: a voice never depends on their
-/// content. A past that is not held
-/// is [`Reading::NotHeld`]; a row that did not conclude speaks for no one; a
-/// read failure is an error, never an answer.
-pub(crate) async fn speaks_for<D>(dir: &D, r: &PRow) -> Result<Result<Option<Key>, Id>, rows::Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    Ok(match kernel_voice(dir, r, &[]).await? {
-        Reading::NotHeld(m) => Err(m),
-        v => Ok(v.party().cloned()),
-    })
-}
-
 async fn kernel_voice<D>(dir: &D, r: &PRow, standing: &[RowId]) -> Result<Reading, rows::Error>
 where
     D: FederationDirectory + ?Sized,

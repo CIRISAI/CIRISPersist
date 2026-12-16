@@ -1142,9 +1142,21 @@ fn is_candidate(r: &PRow) -> bool {
 
 /// The one test of a founding row for the room under `gid`: a founding row
 /// whose id recomputes from its own members, time and nonce, and that is
-/// held under `gid` or declares it. Who signed it is asked only of these.
+/// held under `gid` or declares it, and that a person it lists signed: a
+/// verified voice of its own key or of a listed person's device (its proven
+/// `iss`). A copy of a founding record signed by anyone else is no candidate.
 fn founding_candidate(r: &PRow, gid: &Id) -> bool {
-    is_founding(r) && is_candidate(r) && (r.id == *gid || r.seat.group_id.as_ref() == Some(gid))
+    let listed = r
+        .payload
+        .as_ref()
+        .map(crate::present::seat::roster_keys)
+        .unwrap_or_default();
+    is_founding(r)
+        && is_candidate(r)
+        && (r.id == *gid || r.seat.group_id.as_ref() == Some(gid))
+        && r.voices
+            .iter()
+            .any(|v| listed.contains(&v.key) || listed.contains(&v.iss))
 }
 
 /// Whether a held row that cannot be presented is the first founding row of
@@ -1181,31 +1193,48 @@ where
     Ok(false)
 }
 
-/// A founding row counts for its room only where a verified signature of it
-/// is a listed member's, or a key the kernel says speaks for one (a device
-/// held rows bind to a listed person). `Err(row)`: a row that answer reads
-/// is not held yet, so the read waits.
-async fn founding_signed_by_a_listed_person<D>(
+/// A founding record of the room under `gid` held in a statement no proof
+/// yet reaches, claiming a person it lists, whose proof only WAITS on a held
+/// row (never one Verify reads invalid). A proven record always wins over it.
+async fn unproven_founding_of<D>(
     dir: &D,
-    r: &PRow,
-) -> Result<Result<bool, RowId>, AskError>
+    unproven: &BTreeSet<RowId>,
+    gid: &Id,
+) -> Result<Option<RowId>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let Some(p) = r.payload.as_ref() else {
-        return Ok(Ok(false));
-    };
-    let listed = crate::present::seat::roster_keys(p);
-    if r.voices.iter().any(|v| listed.contains(&v.key)) {
-        return Ok(Ok(true));
+    for id in unproven {
+        for bytes in dir.edition2_voices(id).await? {
+            let Ok(v) = rows::decode_statement(&bytes) else {
+                continue;
+            };
+            let first = v
+                .payload
+                .get_text("refs")
+                .and_then(|r| r.get_text("head"))
+                .is_none();
+            let declared = v
+                .payload
+                .get_text("group")
+                .and_then(Value::as_text)
+                .and_then(group_id_bytes);
+            let listed = crate::present::seat::roster_keys(&v.payload);
+            if first
+                && (*id == *gid || declared.as_ref() == Some(gid))
+                && crate::federation::edition2::group_id::check_group_roster_founding(&v.payload)
+                    .is_ok()
+                && (listed.contains(&v.iss) || listed.contains(&identity_ref(&v.kid)))
+                && matches!(
+                    crate::ask::admit::voice_reading(dir, &bytes).await?,
+                    crate::ask::admit::VoiceReading::Waiting(_)
+                )
+            {
+                return Ok(Some(*id));
+            }
+        }
     }
-    match crate::ask::withdrawals::speaks_for(dir, r)
-        .await
-        .map_err(AskError::Gather)?
-    {
-        Err(m) => Ok(Err(m)),
-        Ok(party) => Ok(Ok(party.is_some_and(|k| listed.contains(&k)))),
-    }
+    Ok(None)
 }
 
 fn key_record_role(
@@ -2587,20 +2616,16 @@ where
         })?;
         derived.push(c);
     }
-    let mut candidates: Vec<&PRow> = Vec::new();
-    for r in derived
+    let candidates: Vec<&PRow> = derived
         .iter()
         .filter(|r| founding_candidate(r, &RowId(*gid)))
-    {
-        match founding_signed_by_a_listed_person(dir, r).await? {
-            Ok(true) => candidates.push(r),
-            Ok(false) => {}
-            Err(missing) => {
-                return Err(AskError::Waiting {
-                    lacks: vec![missing],
-                    not_presentable: Vec::new(),
-                })
-            }
+        .collect();
+    if candidates.is_empty() {
+        if let Some(id) = unproven_founding_of(dir, &set.unproven, &RowId(*gid)).await? {
+            return Err(AskError::Waiting {
+                lacks: vec![id],
+                not_presentable: Vec::new(),
+            });
         }
     }
     match seat::group_of(candidates, &RowId(*gid)) {
