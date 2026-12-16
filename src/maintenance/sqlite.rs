@@ -447,18 +447,16 @@ fn check_space(conn: &Connection, free: Option<&dyn FreeBytesSource>) -> Result<
             std::path::Path::to_path_buf,
         );
     let tmp_dir = temp_dir_guess();
-    // One filesystem or two? Node code reaches the platform only through the
-    // free-bytes seam, so the answer is read from it: the same free bytes for
-    // both directories means one volume (summed, the stricter reading); a
-    // raced write that makes them differ only loosens one check to its own
-    // need.
+    // One volume or two? Only the source can say, and only a source that is
+    // CERTAIN they are two answers `false`; otherwise the two needs are
+    // summed (the stricter reading). Comparing two free-byte readings would
+    // not do: a write between them makes one volume read as two.
     let wants: Vec<(std::path::PathBuf, u64)> = if need_tmp == 0 {
         vec![(db_dir, need_db)]
+    } else if src.same_volume(&db_dir, &tmp_dir) {
+        vec![(db_dir, need_db.saturating_add(need_tmp))]
     } else {
-        match (src.free_bytes(&db_dir), src.free_bytes(&tmp_dir)) {
-            (Ok(a), Ok(b)) if a != b => vec![(db_dir, need_db), (tmp_dir, need_tmp)],
-            _ => vec![(db_dir, need_db.saturating_add(need_tmp))],
-        }
+        vec![(db_dir, need_db), (tmp_dir, need_tmp)]
     };
     let total: u64 = wants.iter().map(|(_, n)| *n).fold(0, u64::saturating_add);
     let mut tightest: Option<(u64, u64)> = None;
