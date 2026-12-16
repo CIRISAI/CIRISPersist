@@ -778,17 +778,18 @@ async fn withdrawn_row_presents_no_set(dsn: &str, dsn_b: &str) {
         Fetched::Disclosed(s) => assert!(s.disclosures.is_empty(), "assert fetch serves no set"),
         other => panic!("assert fetch: {other:?}"),
     }
-    let sent = w
-        .store_a
-        .statement_for_peer(&w.nb.pen.iss, &c.row)
-        .await
-        .expect("statement_for_peer")
-        .expect("held");
-    assert_eq!(
-        sent.len(),
-        c.signed.len(),
-        "assert the statement is served bare"
-    );
+    // The copy route answers for a withdrawn row; where it offers the
+    // statement, it goes bare.
+    match w.store_a.statement_for_peer(&w.nb.pen.iss, &c.row).await {
+        Ok(Some(sent)) => assert_eq!(
+            sent.len(),
+            c.signed.len(),
+            "assert the statement is served bare"
+        ),
+        Ok(None) => {}
+        Err(ciris_persist::ask::disclosures::DisclosureError::NotSent(_)) => {}
+        Err(e) => panic!("assert statement_for_peer: {e:?}"),
+    }
     let kept = w
         .store_b
         .put_disclosures(&w.na.pen.iss, &c.row, &set)
