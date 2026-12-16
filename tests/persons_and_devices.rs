@@ -151,6 +151,9 @@ struct Cast {
     y: Person,
     g: Option<Person>,
     q: Option<Person>,
+    /// A's third device: the second device's removal needs a voice besides
+    /// the removed key's own.
+    h: Option<Person>,
 }
 
 impl Cast {
@@ -262,10 +265,19 @@ async fn evict(
 ) -> Result<Evict, Fail> {
     let cites: Vec<[u8; 32]> = cites.iter().map(|r| r.0).collect();
     let trusted: Vec<[u8; 32]> = trusted.iter().map(|r| r.0).collect();
+    // a device acts for the person: its own kid, the person's iss
+    let ppen = Pen {
+        kid: proposer.pen.kid,
+        iss: p.pen.iss.clone(),
+    };
+    let vpen = Pen {
+        kid: voter.pen.kid,
+        iss: p.pen.iss.clone(),
+    };
     let d = setup(
         "eviction",
         evict_device(
-            &proposer.pen,
+            &ppen,
             &Eviction {
                 placement: GrantPlacement::SelfScope,
                 identity_key_id: &p.pen.iss,
@@ -289,11 +301,11 @@ async fn evict(
         "assent",
         roster_vote(
             dir.as_ref(),
-            &voter.pen,
+            &vpen,
             VoteState::Assent,
             &p.pen.iss,
             &row.0,
-            &proposer.pen.iss,
+            &ppen.iss,
             None,
             at + 1,
         )
@@ -533,6 +545,15 @@ const TABLE: &[(&str, &str, &str, &str, Class)] = &[
     ),
 ];
 
+/// The rows in which a device is removed: A has a third device, H, that
+/// removes it with the proposer (a removed key's own yes is not the count).
+fn needs_h(id: &str) -> bool {
+    matches!(
+        id,
+        "4" | "5" | "6" | "8" | "8a" | "8b" | "9" | "9a" | "9b" | "9c" | "10"
+    )
+}
+
 /// Why a cell cannot be built at all, if so.
 fn not_testable(id: &str, act: Act) -> Option<&'static str> {
     match (id, act) {
@@ -589,6 +610,8 @@ struct Plan {
     p_rec: RowId,
     b_rec: Option<RowId>,
     add_row: Option<RowId>,
+    /// H's record and add rows: in the past of every removal.
+    h_cites: Vec<RowId>,
 }
 
 fn signer(who: Who, as_person: bool, voice: Voice, at: u64) -> ActSigner {
@@ -608,6 +631,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
     let mut pre: Vec<Vec<u8>> = Vec::new();
     let mut b_rec = None;
     let mut add_row = None;
+    let mut h_cites: Vec<RowId> = Vec::new();
     let mut post = Post::None;
     let mut post_voice = Voice::Public;
     let mut signers: Vec<ActSigner> = Vec::new();
@@ -622,6 +646,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
             p_rec,
             b_rec,
             add_row,
+            h_cites,
         });
     }
     if id == "18a" {
@@ -635,6 +660,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
             p_rec,
             b_rec,
             add_row,
+            h_cites,
         });
     }
     if id == "18" {
@@ -647,6 +673,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
             p_rec,
             b_rec,
             add_row,
+            h_cites,
         });
     }
     // Every other row has B on A's list.
@@ -656,7 +683,17 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
     add_row = Some(add_head);
     pre.extend(add.rows);
     post_voice = Voice::Roster(add_head);
-    let base_cites = vec![p_rec, b_rec.expect("B's record")];
+    let mut rm_head = add_head;
+    if let Some(h) = c.h.as_ref() {
+        let ah = add_device(&c.a, h, &add_head, &[], 2_050, true).await?;
+        pre.extend(ah.rows);
+        h_cites.push(ah.record_row.expect("H's record"));
+        h_cites.push(ah.row);
+        rm_head = ah.row;
+        add_row = Some(ah.row);
+    }
+    let mut base_cites = vec![p_rec, b_rec.expect("B's record")];
+    base_cites.extend(h_cites.iter().copied());
     let named = |head: RowId, who: Who, as_person: bool| -> ActSigner {
         signer(who, as_person, Voice::Roster(head), at)
     };
@@ -664,14 +701,15 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
         "2" => signers.push(named(add_head, Who::A, true)),
         "3" => signers.push(named(add_head, Who::B, true)),
         "4" | "5" | "6" => {
+            let h = c.h.as_ref().expect("H");
             let (proposer, voter, target) = if id == "4" {
-                (&c.a, &c.b, &c.b)
+                (&c.a, h, &c.b)
             } else {
-                (&c.b, &c.a, &c.a)
+                (&c.b, h, &c.a)
             };
             let mut cites = base_cites.clone();
             cites.push(add_head);
-            let ev = evict(&c.a, proposer, voter, target, &add_head, &cites, &[], 3_000).await?;
+            let ev = evict(&c.a, proposer, voter, target, &rm_head, &cites, &[], 3_000).await?;
             pre.extend(ev.rows);
             post_voice = Voice::Roster(add_head);
             let who = if id == "5" { Who::A } else { Who::B };
@@ -693,7 +731,8 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
         "9" | "9a" | "9b" | "9c" | "10" => {
             let mut cites = base_cites.clone();
             cites.push(add_head);
-            let ev = evict(&c.a, &c.a, &c.b, &c.b, &add_head, &cites, &[], 3_000).await?;
+            let h = c.h.as_ref().expect("H");
+            let ev = evict(&c.a, &c.a, h, &c.b, &rm_head, &cites, &[], 3_000).await?;
             let ev_row = ev.row;
             pre.extend(ev.rows);
             if id == "10" {
@@ -713,6 +752,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
                     p_rec,
                     b_rec,
                     add_row: Some(ev_row),
+                    h_cites,
                 });
             }
             let back = add_device(&c.a, &c.b, &ev_row, &[ev.vote_row], 4_000, false).await?;
@@ -803,6 +843,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
         p_rec,
         b_rec,
         add_row,
+        h_cites,
     })
 }
 
@@ -816,6 +857,7 @@ async fn post_rows(c: &Cast, plan: &Plan, act_ids: &[RowId]) -> Result<Vec<Vec<u
         } => {
             let add = plan.add_row.expect("the add");
             let mut cites = vec![plan.p_rec, plan.b_rec.expect("B's record"), add];
+            cites.extend(plan.h_cites.iter().copied());
             if cite_act {
                 cites.extend(act_ids);
             }
@@ -824,7 +866,8 @@ async fn post_rows(c: &Cast, plan: &Plan, act_ids: &[RowId]) -> Result<Vec<Vec<u
             } else {
                 Vec::new()
             };
-            let ev = evict(&c.a, &c.a, &c.b, &c.b, &add, &cites, &trusted, 6_000).await?;
+            let h = c.h.as_ref().expect("H");
+            let ev = evict(&c.a, &c.a, h, &c.b, &add, &cites, &trusted, 6_000).await?;
             Ok(ev.rows)
         }
         Post::ReaddB => {
@@ -1011,17 +1054,12 @@ async fn accept_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
     })
 }
 
-/// A removal of X, in a room where F1 and the person's one voice are the
-/// deciding two of three (of four, with Y, for the case that counts twice).
-async fn vote_scene(id: &str, c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
-    // Three of four must agree; F1 and Y have signed, so the person's voice
-    // completes the count. Row 13 is a room of five (three must agree): F1 and
-    // the person's two devices reach three only if the person counts twice.
-    let twice = id == "13";
-    let mut founders: Vec<&Person> = vec![&c.f1, &c.a, &c.x, &c.y];
-    if twice {
-        founders.push(&c.f2);
-    }
+/// A removal of X in a room of four (F1, the person, X, Y) where three must
+/// agree: F1 and Y have signed, so the person's one voice completes the count.
+/// The cell "<row>-0" has the same room without the person's signatures and
+/// must not take effect, else the row proves nothing.
+async fn vote_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
+    let founders: Vec<&Person> = vec![&c.f1, &c.a, &c.x, &c.y];
     let fo = found(&founders).await?;
     let rm = setup(
         "removal",
@@ -1048,10 +1086,8 @@ async fn vote_scene(id: &str, c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
     let first = sign(&c.f1, &rm).await?;
     let mut act = vec![first.clone()];
     let mut act_ids = Vec::new();
-    if !twice {
-        let d = setup("Y's vote", further_voice(&first, &c.y.pen))?;
-        act.push(sign(&c.y, &d).await?);
-    }
+    let d = setup("Y's vote", further_voice(&first, &c.y.pen))?;
+    act.push(sign(&c.y, &d).await?);
     for s in &plan.signers {
         let pen = pen_of(c, s);
         let d = setup("vote", further_voice(&first, &pen))?;
@@ -1134,8 +1170,12 @@ struct Cell {
 }
 
 async fn build(id: &str, act: Act) -> Result<Cell, Fail> {
+    // `<row>-0` is the control: the same cell without the act's own signatures
+    let control = id.ends_with("-0");
+    let id = id.trim_end_matches("-0");
     let needs_agent = id == "12";
     let needs_q = id == "11" || id == "11a";
+    let needs_h = needs_h(id);
     let c = Cast {
         a: person("user").await,
         b: person("user").await,
@@ -1148,16 +1188,24 @@ async fn build(id: &str, act: Act) -> Result<Cell, Fail> {
         } else {
             None
         },
+        h: if needs_h {
+            Some(person("user").await)
+        } else {
+            None
+        },
         q: if needs_q {
             Some(person("user").await)
         } else {
             None
         },
     };
-    let plan = plan(id, &c).await?;
+    let mut plan = plan(id, &c).await?;
+    if control {
+        plan.signers.clear();
+    }
     let scene = match act {
         Act::Accept => accept_scene(&c, &plan).await?,
-        Act::Vote => vote_scene(id, &c, &plan).await?,
+        Act::Vote => vote_scene(&c, &plan).await?,
         Act::Withdraw => withdraw_scene(&c, &plan).await?,
     };
     let post = post_rows(&c, &plan, &scene.act_ids).await?;
@@ -1396,7 +1444,21 @@ async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
     for act in [Act::Accept, Act::Vote, Act::Withdraw] {
         let mut plan_ids: Vec<(&str, &str, &str, &str, Option<Class>)> = TABLE
             .iter()
-            .map(|(a, b, c, d, e)| (*a, *b, *c, *d, Some(*e)))
+            .map(|(a, b, c, d, e)| {
+                // a vote is judged at the past of the row it is on, so a
+                // vote beside a removal stands (the Constitution's ruling)
+                if act == Act::Vote && matches!(*a, "8b" | "9c") {
+                    (
+                        *a,
+                        *b,
+                        *c,
+                        "stands: a vote is judged at the past of its own row",
+                        Some(Class::Effect),
+                    )
+                } else {
+                    (*a, *b, *c, *d, Some(*e))
+                }
+            })
             .collect();
         plan_ids.push((
             "x1",
@@ -1417,11 +1479,14 @@ async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
                 untestable.push(format!("row {id} / {}: {why}", act.name()));
                 continue;
             }
-            let mut ids = vec![id];
+            let mut ids: Vec<String> = vec![id.to_owned()];
             if id == "14" {
-                ids.push("14c");
+                ids.push("14c".to_owned());
             }
-            for cell_id in ids {
+            if act == Act::Vote && matches!(id, "6" | "11a" | "12" | "13" | "18") {
+                ids.push(format!("{id}-0"));
+            }
+            for cell_id in ids.iter().map(String::as_str) {
                 let built = build(cell_id, act).await;
                 let mut orders = vec![("in order", &in_order), ("reverse", &reversed)];
                 if cell_id == "x2" {
@@ -1445,6 +1510,19 @@ async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
                     got_of.insert((cell_id.to_owned(), act.name(), order), got.clone());
                     if cell_id == "14c" {
                         println!("{tag}: control, got {}", got.text);
+                        continue;
+                    }
+                    if cell_id.ends_with("-0") {
+                        println!(
+                            "{tag}: control without the act's signatures, got {}",
+                            got.text
+                        );
+                        if got.class != Some(Class::NoEffect) {
+                            faults.push(format!(
+                                "{tag}: the same room without the act's signatures reads {:?}, so row {id} proves nothing until the roster or the rule of the room makes this vote decide",
+                                got.class
+                            ));
+                        }
                         continue;
                     }
                     let is_extra = cell_id.starts_with('x');
@@ -1509,6 +1587,7 @@ async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
     for u in &untestable {
         println!("  {u}");
     }
+    println!("  the lone-founder vote (the removed key decides alone, the row follows the removal like a grant): not built in this file yet, printed only when it is");
     println!("  rows 11b, 12a, 14a and the not-settled cases S1 to S7 of section 8: not built in this file yet");
     println!("  the whole stories (section 7, second table) need the window rows (the request, the waiting row, the landing) and the private-room device lists; not built in this file yet");
     Report {
