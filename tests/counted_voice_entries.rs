@@ -131,8 +131,27 @@ async fn add_key(
     rec: &RowId,
     at: u64,
 ) -> (Vec<Vec<u8>>, RowId) {
+    add_key_by(b, b, others, dev, group, head, rec, at).await
+}
+
+/// As [`add_key`], with `first` (a key of the voice B) signing the row first.
+#[allow(clippy::too_many_arguments)]
+async fn add_key_by(
+    b: &Person,
+    first: &Person,
+    others: &[&Person],
+    dev: &Person,
+    group: &str,
+    head: &RowId,
+    rec: &RowId,
+    at: u64,
+) -> (Vec<Vec<u8>>, RowId) {
+    let first_pen = Pen {
+        kid: first.pen.kid,
+        iss: b.pen.iss.clone(),
+    };
     let occ = occurrence(
-        &b.pen,
+        &first_pen,
         &Occurrence {
             kind: OccurrenceKind::DeviceUnderPerson {
                 bound_key_types: &["user"],
@@ -155,7 +174,7 @@ async fn add_key(
         },
     )
     .expect("occurrence draft");
-    let by_voice = sign(b, &occ).await;
+    let by_voice = sign(first, &occ).await;
     let id = RowId::of_statement(&by_voice).unwrap();
     let mut out = vec![by_voice.clone()];
     for o in others {
@@ -871,6 +890,47 @@ async fn waits_for_an_insiders_unheld_row(dsn: &str) {
     }
 }
 
+async fn diag_readd(dsn: &str) {
+    use ciris_persist::ask::seats::{person_of_key, row_reading};
+    for variant in 0..3 {
+        let w = room(dsn, 2).await;
+        let store = &w.a.engine;
+        put_all(store, &w.base, "d1").await;
+        put_all(store, &w.second_device, "d2").await;
+        let ev = evict_b2(&w, store, 3_000).await;
+        let b4 = person(dsn).await;
+        let who = if variant == 2 { &b4 } else { &w.b2 };
+        let (rec, rec_row) =
+            room_key(who, &w.group, &w.pb_iss, 20, 3_900, Some(&w.b.pen.iss)).await;
+        put(store, &rec, "d3").await;
+        let (back, back_row) = if variant == 1 {
+            add_key_by(&w.b, &w.b3, &[&w.b], who, &w.group, &ev, &rec_row, 4_000).await
+        } else {
+            add_key(&w.b, &[&w.b3], who, &w.group, &ev, &rec_row, 4_000).await
+        };
+        let mut door = Vec::new();
+        for st in &back {
+            door.push(format!(
+                "{:?}",
+                store.put_edition2_statement(st, None).await.map(|_| ())
+            ));
+        }
+        let dir = store.federation_directory();
+        let gid = group_id32(&w.group).unwrap();
+        let keys = keys_of_b(&w, store).await;
+        let n_pending = pending_of(dir.as_ref(), &gid).await.map(|p| p.len());
+        let rr_back = row_reading(dir.as_ref(), &back_row).await;
+        let rr_rec = row_reading(dir.as_ref(), &rec_row).await;
+        let person = person_of_key(dir.as_ref(), &who.pen.iss).await;
+        println!(
+            "test diag v{variant} (0 same order, 1 B3 first, 2 new key B4): keys {} on list {}; door {door:?}; pending {n_pending:?}; reading(back) {rr_back:?}; reading(record) {rr_rec:?}; person_of_key {:?} ok",
+            keys.len(),
+            keys.contains(&who.pen.iss),
+            person.map(|p| p.map(|k| k == w.b.pen.iss))
+        );
+    }
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -947,3 +1007,4 @@ both!(
     a_live_keys_row_with_an_unheld_past_is_waited_for_and_named,
     waits_for_an_insiders_unheld_row
 );
+both!(diag_the_readd_variants, diag_readd);
