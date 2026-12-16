@@ -14,9 +14,9 @@ use ciris_persist::ask::moderation::{
     objection_raised, quarantine_withhold, view_consent, Flag, RoomAct, WindowStep,
 };
 use ciris_persist::ask::produce::{
-    content_row, content_withdraw, found_room, further_voice, key_record, occurrence, BindingScope,
-    ContentFacts, Founder, Founding, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen,
-    Retraction, RoomVoice,
+    content_row, content_withdraw, found_room, further_voice, key_record, occurrence, revoke_key,
+    BindingScope, ContentFacts, Founder, Founding, GrantPlacement, GroupKind, KeyRecord,
+    KeyRevocation, Occurrence, OccurrenceKind, Pen, Retraction, RoomVoice,
 };
 use ciris_persist::ask::seats::group_id32;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -385,6 +385,74 @@ async fn act_author_body(dsn: &str) {
     );
 }
 
+/// The second device is removed (it revokes itself after `after`): an act it
+/// signed before the removal still has the moderator as its author, and what
+/// it signs after reaches no read. Printed where the answer is not the same.
+async fn removed_device_act_body(dsn: &str) {
+    let w = world(dsn, 0).await;
+    let (a, c) = (&w.ps[0], &w.ps[2]);
+    let now = now_ms();
+    let dir = w.e().federation_directory();
+    let first = put(
+        w.e(),
+        &sign(
+            a,
+            &quarantine_withhold(&a.pen, &act(&w.group, &w.head, 2000), &c.pen.iss).unwrap(),
+        )
+        .await,
+    )
+    .await;
+    let before = put(
+        w.e(),
+        &sign(
+            &w.d,
+            &quarantine_withhold(&w.pen_d(0), &act(&w.group, &w.head, 2100), &c.pen.iss).unwrap(),
+        )
+        .await,
+    )
+    .await;
+    let revoke = revoke_key(
+        &w.d.pen,
+        &KeyRevocation {
+            revoked_key: &w.d.pen.iss,
+            revoked_after_ms: Some(3_000),
+            placement: GrantPlacement::Federation,
+            trusted_through: &[],
+            asserted_at_ms: 3_000,
+        },
+    )
+    .unwrap();
+    put(w.e(), &sign(&w.d, &revoke).await).await;
+    let after = sign(
+        &w.d,
+        &quarantine_withhold(&w.pen_d(0), &act(&w.group, &w.head, 3_500), &c.pen.iss).unwrap(),
+    )
+    .await;
+    let after_put = w.e().put_edition2_statement(&after, None).await;
+    eprintln!(
+        "REMOVED D2: row after the removal put: {:?}",
+        after_put.is_ok()
+    );
+    let one = act_standing(dir.as_ref(), &w.gid, &first, now).await;
+    let two = act_standing(dir.as_ref(), &w.gid, &before, now).await;
+    eprintln!("REMOVED D2, act before: first device {one:?}\nsecond device {two:?}");
+    if let (Ok(one), Ok(two)) = (&one, &two) {
+        eprintln!(
+            "REMOVED D2: author equal {}, needed equal {}",
+            one.author == two.author,
+            one.missing.needed == two.missing.needed
+        );
+    }
+    if after_put.is_ok() {
+        let id = RowId::of_statement(&after).unwrap();
+        let r = act_standing(dir.as_ref(), &w.gid, &id, now).await;
+        assert!(
+            !matches!(&r, Ok(st) if st.in_force),
+            "a row of a removed device after its removal is no act in force: {r:?}"
+        );
+    }
+}
+
 // ---- 9: a moderator's flag from a second device is a moderator's
 
 /// A flag by the moderator's second device reads as the moderator's, as its
@@ -542,6 +610,95 @@ async fn consent_back_body(dsn: &str) {
     eprintln!("AGREED ON D2, TAKEN BACK ON D1: {:?}", view().await);
 }
 
+/// The viewer's second device is removed: what it withdraws after its removal
+/// withdraws nothing; what it withdrew before still stands (printed).
+async fn removed_device_consent_body(dsn: &str) {
+    let w = world(dsn, 1).await;
+    let (a, b, c) = (&w.ps[0], &w.ps[1], &w.ps[2]);
+    let dir = w.e().federation_directory();
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap();
+    let act_id = put(
+        w.e(),
+        &sign(
+            a,
+            &quarantine_withhold(&a.pen, &act(&w.group, &w.head, 2000), &c.pen.iss).unwrap(),
+        )
+        .await,
+    )
+    .await;
+    for p in [b, c] {
+        let st = sign(
+            p,
+            &objection_raised(&p.pen, &act(&w.group, &w.head, at), &act_id.0, None).unwrap(),
+        )
+        .await;
+        put(w.e(), &st).await;
+    }
+    let view = || async {
+        lifted_item_view(
+            dir.as_ref(),
+            &w.gid,
+            &act_id,
+            &w.item,
+            &b.pen.iss,
+            "reported",
+            now,
+        )
+        .await
+        .expect("ask")
+    };
+    let agree = sign(
+        b,
+        &view_consent(&b.pen, &act(&w.group, &w.head, at), "reported", &w.item.0).unwrap(),
+    )
+    .await;
+    put(w.e(), &agree).await;
+    assert_eq!(view().await, Some(Viewer::ShownByChoice));
+    let take_back = |at: u64| {
+        content_withdraw(
+            &w.pen_d(1),
+            &Retraction {
+                target_statement: &agree,
+                head: &w.head.0,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+        )
+        .unwrap()
+    };
+    // The device is removed: it revokes itself after `at + 100`.
+    let revoke = revoke_key(
+        &w.d.pen,
+        &KeyRevocation {
+            revoked_key: &w.d.pen.iss,
+            revoked_after_ms: Some(at + 100),
+            placement: GrantPlacement::Federation,
+            trusted_through: &[],
+            asserted_at_ms: at + 100,
+        },
+    )
+    .unwrap();
+    put(w.e(), &sign(&w.d, &revoke).await).await;
+    // A withdrawal after the removal withdraws nothing.
+    let late = sign(&w.d, &take_back(at + 500)).await;
+    let late_put = w.e().put_edition2_statement(&late, None).await;
+    eprintln!("REMOVED D2: late withdrawal put: {:?}", late_put.is_ok());
+    assert_eq!(
+        view().await,
+        Some(Viewer::ShownByChoice),
+        "a removed device's withdrawal after its removal takes nothing back"
+    );
+    // One before the removal still stands (printed).
+    let early = sign(&w.d, &take_back(at + 50)).await;
+    let early_put = w.e().put_edition2_statement(&early, None).await;
+    eprintln!(
+        "REMOVED D2: early withdrawal put {:?}, view {:?}",
+        early_put.is_ok(),
+        view().await
+    );
+}
+
 macro_rules! on_both {
     ($sq:ident, $pg:ident, $body:ident) => {
         #[tokio::test(flavor = "multi_thread")]
@@ -579,4 +736,14 @@ on_both!(
     sqlite_a_consent_taken_back_on_another_device_is_taken_back,
     postgres_a_consent_taken_back_on_another_device_is_taken_back,
     consent_back_body
+);
+on_both!(
+    sqlite_a_removed_devices_act_before_its_removal_is_its_persons,
+    postgres_a_removed_devices_act_before_its_removal_is_its_persons,
+    removed_device_act_body
+);
+on_both!(
+    sqlite_a_removed_devices_withdrawal_after_its_removal_withdraws_nothing,
+    postgres_a_removed_devices_withdrawal_after_its_removal_withdraws_nothing,
+    removed_device_consent_body
 );

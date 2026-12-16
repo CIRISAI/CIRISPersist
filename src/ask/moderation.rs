@@ -1394,7 +1394,9 @@ pub struct ActStanding {
     pub standing: Standing,
     /// The voices the lift still needs, and the members not yet heard.
     pub missing: Missing<Key>,
-    /// Every held objection naming the act (counted or not).
+    /// Every held objection naming the act (counted or not). One counts only
+    /// where its [`ObjectionReading::member`] is among [`Self::members`]; a
+    /// reader that shows who objected shows the others as no member's.
     pub objections: Vec<ObjectionReading>,
     /// The instant this node first held the act, ms: the window opens there.
     pub act_held_ms: i64,
