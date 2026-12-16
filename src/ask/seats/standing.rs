@@ -33,10 +33,10 @@
 //! Rows count with verified voices only, and an incomplete row counts for
 //! growing.
 
+use super::selected_over_room;
 use super::{
-    fam, names_of, rows, seat_families, texts, AskError, Key, PRow, RowId, RowSet, P_DELEGATES,
-    P_KEY_RECORD, P_MEMBERSHIP, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_OWNERSHIP, P_ROSTER,
-    ROLE_TARGET,
+    fam, names_of, rows, texts, AskError, Key, PRow, RowId, RowSet, P_DELEGATES, P_KEY_RECORD,
+    P_MEMBERSHIP, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_OWNERSHIP, P_ROSTER, ROLE_TARGET,
 };
 use crate::federation::edition2::door::AdmittedRow;
 use crate::federation::FederationDirectory;
@@ -392,7 +392,9 @@ pub(super) struct Found {
     pub unproven: BTreeSet<RowId>,
 }
 
-/// S over the store, by its indexes: the rows over `rooms` (`OverIn`), the key
+/// S over the store, by its indexes: the rows over `rooms` (the room
+/// reading's own selector, `selected_over_room`: the rows over the room and the
+/// rows that name it only in a payload), the key
 /// lane of each key that enters (`LaneRows`), and the owner bindings of each
 /// node of S, filtered by claimed signer on the heads before any row is
 /// loaded. Each row is looked at once, whatever it loads as.
@@ -407,7 +409,11 @@ pub(super) async fn standing<D>(
 where
     D: crate::federation::FederationDirectory + ?Sized,
 {
-    let mut pool: BTreeSet<RowId> = rows::over_in(dir, rooms, &seat_families()).await?;
+    // The rows over each room: the room reading's own selector.
+    let mut pool: BTreeSet<RowId> = BTreeSet::new();
+    for room in rooms {
+        pool.extend(selected_over_room(dir, room).await?);
+    }
     let mut loaded: BTreeMap<RowId, Held> = BTreeMap::new();
     let mut looked: BTreeSet<RowId> = BTreeSet::new();
     let mut unproven: BTreeSet<RowId> = BTreeSet::new();

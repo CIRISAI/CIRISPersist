@@ -515,6 +515,58 @@ where
     crate::ask::rows::held(dir, Box::pin(gather_read(dir, seed))).await
 }
 
+/// The rows a room reading selects over the room `f`: the founding row, if
+/// held, and every held row of the seat families over it, and the authored
+/// `self:delegates_to` and membership rows that name the room by a payload
+/// member (`community_id`, `family_id`, `group`) and by no `refs` name. The
+/// ONE selector of the room: the room reading and S ([`standing::standing`])
+/// both read it, so a conferral that names the room only in its payload is
+/// found by both.
+///
+/// # Errors
+/// [`AskError`] from the store's reads.
+async fn selected_over_room<D>(dir: &D, f: &RowId) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let families = seat_families();
+    let mut ids: BTreeSet<RowId> = BTreeSet::new();
+    let seeds = BTreeSet::from([*f]);
+    ids.extend(rows::over_in(dir, &seeds, &families).await?);
+    // The founding row itself, held, whatever its family.
+    if !rows::heads(dir, &[*f]).await?.is_empty() {
+        ids.insert(*f);
+    }
+    // The scan cannot see payloads, so each candidate is loaded and read.
+    // SLOW(lead): needs an indexed read by payload group.
+    let founder = RowSet::gather(dir, &[*f]).await?;
+    let mut texts: BTreeSet<String> = BTreeSet::from([group_text(&f.0)]);
+    texts.extend(founder.rows.get(f).and_then(|r| text_member(r, "group")));
+    let linked = [family_id(P_DELEGATES), family_id(P_MEMBERSHIP)];
+    // v62.6.0 — by the family index: the rows of these two families, not
+    // every row of the store (still in id order).
+    let mut cands: BTreeSet<RowId> = BTreeSet::new();
+    for fam in &linked {
+        cands.extend(
+            rows::rows_by_family(dir, fam)
+                .await?
+                .into_iter()
+                .filter(|i| !ids.contains(i)),
+        );
+    }
+    let cands: Vec<RowId> = cands.into_iter().collect();
+    let loaded = RowSet::gather(dir, &cands).await?;
+    for (i, r) in &loaded.rows {
+        let names_room = ["community_id", "family_id", "group"]
+            .iter()
+            .any(|m| text_member(r, m).is_some_and(|t| texts.contains(&t)));
+        if names_room {
+            ids.insert(*i);
+        }
+    }
+    Ok(ids)
+}
+
 async fn gather_read<D>(dir: &D, seed: &Seed) -> Result<(GatheredSet, Vec<Stalled>), AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -524,48 +576,11 @@ where
     // reads the store's own indexes ([`rows::over_in`], [`rows::past`],
     // [`rows::key_lane`], [`rows::heads`]), so what a gather holds is its own
     // answer, not the store.
-    let families = seat_families();
-    // Item 1: the founding row and every held row over it, of the seat families.
+    // Item 1: the founding row and every held row over it, of the seat
+    // families, and the rows that name the room only in their payload.
     let mut ids: BTreeSet<RowId> = seed.rows.iter().copied().collect();
     if let Some(f) = seed.founding {
-        let seeds = BTreeSet::from([f]);
-        ids.extend(rows::over_in(dir, &seeds, &families).await?);
-        // The founding row itself, held, whatever its family.
-        if !rows::heads(dir, &[f]).await?.is_empty() {
-            ids.insert(f);
-        }
-    }
-    // Rows that name the room by a PAYLOAD member (`community_id`,
-    // `family_id`, `group`) and by no `refs` name (an authored
-    // `self:delegates_to`, a membership row) are over the room too; the scan
-    // cannot see payloads, so each candidate is loaded and read.
-    // SLOW(lead): needs an indexed read by payload group.
-    if let Some(f) = seed.founding {
-        let founder = RowSet::gather(dir, &[f]).await?;
-        let mut texts: BTreeSet<String> = BTreeSet::from([group_text(&f.0)]);
-        texts.extend(founder.rows.get(&f).and_then(|r| text_member(r, "group")));
-        let linked = [family_id(P_DELEGATES), family_id(P_MEMBERSHIP)];
-        // v62.6.0 — by the family index: the rows of these two families, not
-        // every row of the store (still in id order).
-        let mut cands: BTreeSet<RowId> = BTreeSet::new();
-        for f in &linked {
-            cands.extend(
-                rows::rows_by_family(dir, f)
-                    .await?
-                    .into_iter()
-                    .filter(|i| !ids.contains(i)),
-            );
-        }
-        let cands: Vec<RowId> = cands.into_iter().collect();
-        let loaded = RowSet::gather(dir, &cands).await?;
-        for (i, r) in &loaded.rows {
-            let names_room = ["community_id", "family_id", "group"]
-                .iter()
-                .any(|m| text_member(r, m).is_some_and(|t| texts.contains(&t)));
-            if names_room {
-                ids.insert(*i);
-            }
-        }
+        ids.extend(selected_over_room(dir, &f).await?);
     }
     let left_out: BTreeSet<RowId> = match (&seed.left_out, &seed.owner_node) {
         (Some(l), _) => l.clone(),
