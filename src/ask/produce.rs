@@ -3423,8 +3423,9 @@ pub struct Occurrence<'a> {
 /// `occurrence::bind_payload` (CC 3.3.6).
 ///
 /// # Errors
-/// `InvalidArgument` for a self route whose three keys are not one, or a device
-/// add that binds a machine to a person; `edition2_payload_invalid` for an
+/// `InvalidArgument` for a self route whose three keys are not one, a device
+/// add that binds a machine to a person, or a device add that carries a
+/// transport member (`occurrence_transport_not_node`); `edition2_payload_invalid` for an
 /// X-Wing key that is not 1216 bytes, hints Verify will not write, a
 /// destination hash that does not derive, or what persist's check refuses.
 pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
@@ -3450,6 +3451,17 @@ pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
                      person (CC 3.3.6)"
                         .into(),
                 ));
+            }
+            // CC 3.3.6.2: only a node carries a transport binding; a device
+            // under a person states no address (`occurrence_transport_not_node`).
+            if o.transport.is_some() || !o.dial_hints.is_empty() {
+                return Err(Error::InvalidArgument(format!(
+                    "identity:occurrence: {}: a device under a person carries no transport \
+                     member (`transport_destination`, `transit_xwing_pubkey`, \
+                     `onion_hop_xwing_pubkey`, `onion_relay`, `dial_hints`); only a node carries \
+                     a transport binding (CC 3.3.6.2)",
+                    crate::federation::malformed_row::OCCURRENCE_TRANSPORT_NOT_NODE
+                )));
             }
         }
     }

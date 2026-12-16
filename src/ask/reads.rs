@@ -330,6 +330,22 @@ where
     })
 }
 
+/// Is `key` a key whose held record gives an `identity_type` set without
+/// `node`? Only a node carries a route (CC 3.3.6.2): a row of such a key that
+/// states one is never read as a route. A key whose record is not held, or
+/// whose records disagree, is not known to be a non-node.
+async fn is_known_non_node<D>(dir: &D, key: &str) -> Result<bool, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(crate::ask::admit::identity_types_of(dir, key)
+        .await?
+        .is_some_and(|t| {
+            !t.iter()
+                .any(|x| x == crate::federation::types::identity_type::NODE)
+        }))
+}
+
 /// Every held occurrence row about `node_key` (its CWT `sub`) that
 /// [`route_of`] reads as carrying a route, each with the held rows that
 /// replace or withdraw it. Ordered by row id, which means nothing.
@@ -344,6 +360,9 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut out = Vec::new();
+    if is_known_non_node(dir, node_key).await? {
+        return Ok(out);
+    }
     for id in rows::rows_about_in_family(dir, OCCURRENCE_FAMILY, node_key).await? {
         let Some(row) = presented_if_proven(dir, &id).await? else {
             continue;
@@ -588,11 +607,11 @@ where
 {
     // The key's own occurrence-family rows, then every occurrence-family row
     // that names one of those as its `refs.target`, and so on.
-    let mut ids: BTreeSet<RowId> = rows::rows_about_in_family(dir, OCCURRENCE_FAMILY, node_key)
-        .await?
-        .into_iter()
-        .collect();
-    ids.extend(pinned.copied());
+    let mut ids: BTreeSet<RowId> = BTreeSet::new();
+    if !is_known_non_node(dir, node_key).await? {
+        ids.extend(rows::rows_about_in_family(dir, OCCURRENCE_FAMILY, node_key).await?);
+        ids.extend(pinned.copied());
+    }
     let mut rows_out: BTreeMap<RowId, PRoute> = BTreeMap::new();
     let mut todo: Vec<RowId> = ids.iter().copied().collect();
     while let Some(id) = todo.pop() {
@@ -923,7 +942,9 @@ where
     match load_row(dir, id).await? {
         Loaded::Row(p) => {
             if let Some(c) = route_change(&p) {
-                out.changes.push((*id, c));
+                if !is_known_non_node(dir, &p.sub).await? {
+                    out.changes.push((*id, c));
+                }
             }
             // The key this presented row binds, for the lane re-examination.
             bound = p

@@ -3838,10 +3838,6 @@ pub struct Device {
     pub x25519: Option<Vec<u8>>,
     /// `room_binding_xwing_pubkey` (X-Wing, 1216 bytes).
     pub room_binding_xwing_pubkey: Option<Vec<u8>>,
-    /// `transit_xwing_pubkey`.
-    pub transit_xwing_pubkey: Option<Vec<u8>>,
-    /// `onion_hop_xwing_pubkey`.
-    pub onion_hop_xwing_pubkey: Option<Vec<u8>>,
 }
 
 fn device_of(row: Option<&PRow>, key: &Key, live: bool) -> Device {
@@ -3855,16 +3851,6 @@ fn device_of(row: Option<&PRow>, key: &Key, live: bool) -> Device {
         x25519: row.and_then(|r| bytes_member(member(r, "encryption_pubkeys"), "x25519")),
         room_binding_xwing_pubkey: row.and_then(|r| {
             member(r, "room_binding_xwing_pubkey")?
-                .as_bytes()
-                .map(<[u8]>::to_vec)
-        }),
-        transit_xwing_pubkey: row.and_then(|r| {
-            member(r, "transit_xwing_pubkey")?
-                .as_bytes()
-                .map(<[u8]>::to_vec)
-        }),
-        onion_hop_xwing_pubkey: row.and_then(|r| {
-            member(r, "onion_hop_xwing_pubkey")?
                 .as_bytes()
                 .map(<[u8]>::to_vec)
         }),
