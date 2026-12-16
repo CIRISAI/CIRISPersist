@@ -441,20 +441,11 @@ async fn invite(e: &Engine, shape: Shape, r: &Room<'_>, p: &Person, joins: bool)
 const WITHDRAWN_UNDER: [&str; 2] = ["self:delegates_to", "membership:{stage}"];
 
 /// `pen`'s own withdrawal of the founding record, naming the room's newest
-/// head, under `family`; stating `scope` where one is given.
-async fn withdrawal(
-    e: &Engine,
-    r: &Room<'_>,
-    pen: &Pen,
-    family: &str,
-    scope: Option<&str>,
-) -> Draft {
+/// head, under `family`.
+async fn withdrawal(e: &Engine, r: &Room<'_>, pen: &Pen, family: &str) -> Draft {
     let head = newest_head(e, &r.group).await;
     let d = claim_withdraw(pen, &r.voices[0], Some(&head), FOUNDED + 1_000).expect("draft");
-    let mut p = cde::decode(&d.payload).expect("payload");
-    if let Some(s) = scope {
-        p = with_member(p, "scope", Value::Text(s.to_owned())).expect("member");
-    }
+    let p = cde::decode(&d.payload).expect("payload");
     draft_row(
         &pen.kid,
         &pen.iss,
@@ -464,6 +455,19 @@ async fn withdrawal(
         &p,
     )
     .expect("withdrawal draft")
+}
+
+/// `d` with a `scope` in its payload. The producers draft none, so the
+/// payload is written here and signed as it stands.
+fn scoped(d: &Draft, scope: &str) -> Draft {
+    let p = cde::decode(&d.payload).expect("payload");
+    let payload =
+        cde::encode(&with_member(p, "scope", Value::Text(scope.to_owned())).expect("member"));
+    Draft {
+        protected: d.protected.clone(),
+        sig_structure: ciris_verify_core::edition2::sig_structure(&d.protected, &payload),
+        payload,
+    }
 }
 
 /// The members and moderators of a room read the same whatever a key its
@@ -510,8 +514,14 @@ async fn an_unlisted_voice(dsn: &str, shape: Shape) {
 
                 let mut ends: Vec<(String, Vec<u8>)> = Vec::new();
                 for f in WITHDRAWN_UNDER {
-                    let d = withdrawal(e, &r, &other.pen, f, None).await;
+                    let d = withdrawal(e, &r, &other.pen, f).await;
                     ends.push((format!("the withdrawal under {f}"), sign(other, &d).await));
+                    for sc in ["member", "moderate"] {
+                        ends.push((
+                            format!("the withdrawal under {f}, stating scope {sc}"),
+                            sign(other, &scoped(&d, sc)).await,
+                        ));
+                    }
                 }
                 let further = ("the further voice".to_owned(), v.clone());
                 let steps: Vec<(String, Vec<u8>)> = if withdrawal_first {
@@ -528,17 +538,6 @@ async fn an_unlisted_voice(dsn: &str, shape: Shape) {
                             "{label}: after {step}: was {before:?}, now {now:?}"
                         ));
                     }
-                }
-
-                // A withdrawal states no `scope`: the door refuses one that
-                // does, and the room reads as before.
-                for s in ["member", "moderate"] {
-                    let d = withdrawal(e, &r, &other.pen, WITHDRAWN_UNDER[0], Some(s)).await;
-                    let out = e.put_edition2_statement(&sign(other, &d).await, None).await;
-                    assert!(
-                        out.is_err(),
-                        "{label}: a withdrawal stating scope {s} is refused: {out:?}"
-                    );
                 }
 
                 let p = presented(e, &r.id()).await;
@@ -581,7 +580,7 @@ async fn a_listed_founder_withdraws(dsn: &str, shape: Shape) {
             Some(&keys(&founders)),
             "{shape:?}: the founders are the members: {before:?}"
         );
-        let d = withdrawal(e, &r, &leaver.pen, f, None).await;
+        let d = withdrawal(e, &r, &leaver.pen, f).await;
         land(e, "the founder's withdrawal", &sign(leaver, &d).await).await;
         let stay = keys(&founders[..founders.len() - 1]);
         let now = reading(e, &r.group).await;
