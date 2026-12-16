@@ -131,27 +131,8 @@ async fn add_key(
     rec: &RowId,
     at: u64,
 ) -> (Vec<Vec<u8>>, RowId) {
-    add_key_by(b, b, others, dev, group, head, rec, at).await
-}
-
-/// As [`add_key`], with `first` (a key of the voice B) signing the row first.
-#[allow(clippy::too_many_arguments)]
-async fn add_key_by(
-    b: &Person,
-    first: &Person,
-    others: &[&Person],
-    dev: &Person,
-    group: &str,
-    head: &RowId,
-    rec: &RowId,
-    at: u64,
-) -> (Vec<Vec<u8>>, RowId) {
-    let first_pen = Pen {
-        kid: first.pen.kid,
-        iss: b.pen.iss.clone(),
-    };
     let occ = occurrence(
-        &first_pen,
+        &b.pen,
         &Occurrence {
             kind: OccurrenceKind::DeviceUnderPerson {
                 bound_key_types: &["user"],
@@ -174,7 +155,7 @@ async fn add_key_by(
         },
     )
     .expect("occurrence draft");
-    let by_voice = sign(first, &occ).await;
+    let by_voice = sign(b, &occ).await;
     let id = RowId::of_statement(&by_voice).unwrap();
     let mut out = vec![by_voice.clone()];
     for o in others {
@@ -653,9 +634,10 @@ async fn evict_b2(w: &Room, store: &Engine, at: u64) -> RowId {
     id
 }
 
-/// A key removed and added back: the place that adds it back is named, and
-/// its vote counts.
-async fn added_back_key_counts_when_named(dsn: &str) {
+/// A key removed and a NEW key added after it: the new key's place is named
+/// and its vote counts. Whether the removed key itself may come back is
+/// printed, not asserted: not yet decided.
+async fn a_new_key_after_a_removal_counts_when_named(dsn: &str) {
     let w = room(dsn, 2).await;
     let store = &w.a.engine;
     put_all(store, &w.base, "step 1: the room").await;
@@ -666,62 +648,86 @@ async fn added_back_key_counts_when_named(dsn: &str) {
         "set-up: B has three keys"
     );
     let ev = evict_b2(&w, store, 3_000).await;
-    // B2 comes back on a fresh record of its own: a new place on the list.
-    let (rec_new, rec_new_row) =
-        room_key(&w.b2, &w.group, &w.pb_iss, 20, 3_900, Some(&w.b.pen.iss)).await;
-    put(store, &rec_new, "step 3: B2's new key record").await;
-    let (back, back_row) = add_key(&w.b, &[&w.b3], &w.b2, &w.group, &ev, &rec_new_row, 4_000).await;
-    put_all(store, &back, "step 3: B2 added back").await;
-    // Whether the kernel lets a removed key back on the list is printed, not
-    // asserted: today the re-add does not land, so there is no new place to
-    // name and nothing more to assert here.
+    let b4 = person(dsn).await;
+    let (rec4, rec4_row) = room_key(&b4, &w.group, &w.pb_iss, 20, 3_900, Some(&w.b.pen.iss)).await;
+    put(store, &rec4, "step 3: B4's key record").await;
+    let (back, add_row) = add_key(&w.b, &[&w.b3], &b4, &w.group, &ev, &rec4_row, 4_000).await;
+    put_all(store, &back, "step 4: B4 added").await;
     let keys = keys_of_b(&w, store).await;
-    let landed = keys.contains(&w.b2.pen.iss);
-    println!("test re-add of a removed key on a fresh record: B2 on the list again = {landed} ok");
-    if landed {
-        let cites = w.cites_any(store).await;
-        assert!(
-            cites.contains(&back_row.0),
-            "the place that adds B2 back ({back_row:?}) is named: {cites:?}"
-        );
-        let (rm, voices) = w.removal(VoiceEntries::Cite(&cites), &w.b2).await;
-        put(store, &rm, "step 4: the removal").await;
-        put_all(store, &voices, "step 5: the further voices").await;
-        assert_eq!(
-            roster_of(store, &w.group).await.expect("step 6: reads"),
-            w.expected_after_removal(),
-            "B2's vote counts once its new place is named"
-        );
-    }
-    // Not named: printed, not asserted (CC is deciding).
+    assert!(
+        keys.contains(&b4.pen.iss) && keys.len() == 3,
+        "set-up: B4 is on B's list after the removal: {keys:?}"
+    );
+    let cites = w.cites_any(store).await;
+    assert!(
+        cites.contains(&add_row.0),
+        "the place that adds B4 is named: {cites:?}"
+    );
+    let (rm, voices) = w.removal(VoiceEntries::Cite(&cites), &b4).await;
+    put(store, &rm, "step 5: the removal").await;
+    put_all(store, &voices, "step 6: the further voices").await;
+    assert_eq!(
+        roster_of(store, &w.group).await.expect("step 7: reads"),
+        w.expected_after_removal(),
+        "B4's vote counts once its place is named"
+    );
+    // Not named: printed, not asserted.
     let other = room(dsn, 2).await;
     let o = &other.a.engine;
     put_all(o, &other.base, "control 1").await;
     put_all(o, &other.second_device, "control 2").await;
     let ev = evict_b2(&other, o, 3_000).await;
-    let (back, _) = add_key(
+    let b5 = person(dsn).await;
+    let (rec5, rec5_row) = room_key(
+        &b5,
+        &other.group,
+        &other.pb_iss,
+        21,
+        3_900,
+        Some(&other.b.pen.iss),
+    )
+    .await;
+    put(o, &rec5, "control 3").await;
+    let (add, _) = add_key(
         &other.b,
         &[&other.b3],
-        &other.b2,
+        &b5,
         &other.group,
         &ev,
-        &other.b_entries[0],
+        &rec5_row,
         4_000,
     )
     .await;
-    put_all(o, &back, "control 3").await;
+    put_all(o, &add, "control 4").await;
+    let (rm, voices) = other.removal(VoiceEntries::NoneCited, &b5).await;
+    put(o, &rm, "control 5").await;
+    put_all(o, &voices, "control 6").await;
     println!(
-        "test re-add on the OLD key record: B2 on the list again = {} ok",
-        keys_of_b(&other, o).await.contains(&other.b2.pen.iss)
-    );
-    let (rm, voices) = other.removal(VoiceEntries::NoneCited, &other.b2).await;
-    put(o, &rm, "control 4").await;
-    put_all(o, &voices, "control 5").await;
-    println!(
-        "test unnamed answer, key added back: D removed = {:?} ok",
+        "test unnamed answer, key added after a removal: D removed = {:?} ok",
         roster_of(o, &other.group)
             .await
             .map(|r| !r.contains(&other.d.pen.iss))
+    );
+    // The removed key back (not yet decided): printed only.
+    let back_w = room(dsn, 2).await;
+    let r = &back_w.a.engine;
+    put_all(r, &back_w.base, "back 1").await;
+    put_all(r, &back_w.second_device, "back 2").await;
+    let ev = evict_b2(&back_w, r, 3_000).await;
+    let (again, _) = add_key(
+        &back_w.b,
+        &[&back_w.b3],
+        &back_w.b2,
+        &back_w.group,
+        &ev,
+        &back_w.b_entries[0],
+        4_000,
+    )
+    .await;
+    put_all(r, &again, "back 3").await;
+    println!(
+        "test removed key back on its old record (not yet decided): on the list again = {} ok",
+        keys_of_b(&back_w, r).await.contains(&back_w.b2.pen.iss)
     );
 }
 
@@ -890,47 +896,6 @@ async fn waits_for_an_insiders_unheld_row(dsn: &str) {
     }
 }
 
-async fn diag_readd(dsn: &str) {
-    use ciris_persist::ask::seats::{person_of_key, row_reading};
-    for variant in 0..3 {
-        let w = room(dsn, 2).await;
-        let store = &w.a.engine;
-        put_all(store, &w.base, "d1").await;
-        put_all(store, &w.second_device, "d2").await;
-        let ev = evict_b2(&w, store, 3_000).await;
-        let b4 = person(dsn).await;
-        let who = if variant == 2 { &b4 } else { &w.b2 };
-        let (rec, rec_row) =
-            room_key(who, &w.group, &w.pb_iss, 20, 3_900, Some(&w.b.pen.iss)).await;
-        put(store, &rec, "d3").await;
-        let (back, back_row) = if variant == 1 {
-            add_key_by(&w.b, &w.b3, &[&w.b], who, &w.group, &ev, &rec_row, 4_000).await
-        } else {
-            add_key(&w.b, &[&w.b3], who, &w.group, &ev, &rec_row, 4_000).await
-        };
-        let mut door = Vec::new();
-        for st in &back {
-            door.push(format!(
-                "{:?}",
-                store.put_edition2_statement(st, None).await.map(|_| ())
-            ));
-        }
-        let dir = store.federation_directory();
-        let gid = group_id32(&w.group).unwrap();
-        let keys = keys_of_b(&w, store).await;
-        let n_pending = pending_of(dir.as_ref(), &gid).await.map(|p| p.len());
-        let rr_back = row_reading(dir.as_ref(), &back_row).await;
-        let rr_rec = row_reading(dir.as_ref(), &rec_row).await;
-        let person = person_of_key(dir.as_ref(), &who.pen.iss).await;
-        println!(
-            "test diag v{variant} (0 same order, 1 B3 first, 2 new key B4): keys {} on list {}; door {door:?}; pending {n_pending:?}; reading(back) {rr_back:?}; reading(record) {rr_rec:?}; person_of_key {:?} ok",
-            keys.len(),
-            keys.contains(&who.pen.iss),
-            person.map(|p| p.map(|k| k == w.b.pen.iss))
-        );
-    }
-}
-
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -992,8 +957,8 @@ both!(
     public_room_names_none
 );
 both!(
-    a_key_removed_and_added_back_counts_when_its_new_place_is_named,
-    added_back_key_counts_when_named
+    a_new_key_added_after_a_removal_counts_when_its_place_is_named,
+    a_new_key_after_a_removal_counts_when_named
 );
 both!(
     a_restart_after_a_room_key_is_removed_does_not_count_its_old_signature,
@@ -1007,4 +972,3 @@ both!(
     a_live_keys_row_with_an_unheld_past_is_waited_for_and_named,
     waits_for_an_insiders_unheld_row
 );
-both!(diag_the_readd_variants, diag_readd);
