@@ -218,8 +218,8 @@ impl Engine {
     /// [`mls::uncited_withdrawals`]): the held withdrawals of leaf vouches of
     /// devices in the group's tree or in `adds`, that no Commit this node holds
     /// has cited, oldest first. The tree is read from the Commit graph's tips (a
-    /// withdrawn vouch stops a Commit standing); a withdrawal signed by any key but the
-    /// vouch's own device ends nothing and is not listed.
+    /// withdrawn vouch stops a Commit standing); a withdrawal signed by a key that does not
+    /// speak for the vouch's member ends nothing and is not listed.
     ///
     /// # Errors
     /// [`MlsError`].
@@ -251,7 +251,7 @@ impl Engine {
         let gid = crate::ask::seats::group_id32(room.group).ok_or(MlsError::NotRow(
             "the room's group id is not a group reference",
         ))?;
-        let device: Key = pen.iss.clone();
+        let device: Key = ciris_verify_core::edition2::identity_ref(&pen.kid);
         let pending = on_backend!(self, b => mls::unanswered_withdrawals(b, &gid, &device).await)?;
         if let Some(first) = pending.first() {
             return Err(MlsError::WithdrawalUnanswered(first.id));
