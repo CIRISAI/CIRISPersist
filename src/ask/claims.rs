@@ -109,7 +109,8 @@ pub enum ClaimState {
 /// proven `author`, the person, whichever of the person's devices signed it.
 /// A row with no proven author speaks for no one. This is the one place the
 /// crate asks the question for a node's config; the Kernel's answer replaces
-/// it here when it gives one.
+/// it here when it gives one. The Kernel's answer also knows when a device has
+/// ended; this one does not.
 fn speaker(r: &PRow) -> Option<Key> {
     r.author.clone()
 }
