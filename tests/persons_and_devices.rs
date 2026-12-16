@@ -267,19 +267,10 @@ async fn evict(
 ) -> Result<Evict, Fail> {
     let cites: Vec<[u8; 32]> = cites.iter().map(|r| r.0).collect();
     let trusted: Vec<[u8; 32]> = trusted.iter().map(|r| r.0).collect();
-    // a device acts for the person: its own kid, the person's iss
-    let ppen = Pen {
-        kid: proposer.pen.kid,
-        iss: p.pen.iss.clone(),
-    };
-    let vpen = Pen {
-        kid: voter.pen.kid,
-        iss: p.pen.iss.clone(),
-    };
     let d = setup(
         "eviction",
         evict_device(
-            &ppen,
+            &proposer.pen,
             &Eviction {
                 placement: GrantPlacement::SelfScope,
                 identity_key_id: &p.pen.iss,
@@ -303,11 +294,11 @@ async fn evict(
         "assent",
         roster_vote(
             dir.as_ref(),
-            &vpen,
+            &voter.pen,
             VoteState::Assent,
             &p.pen.iss,
             &row.0,
-            &ppen.iss,
+            &proposer.pen.iss,
             None,
             at + 1,
         )
@@ -689,6 +680,23 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
     if let Some(h) = c.h.as_ref() {
         let ah = add_device(&c.a, h, &add_head, &[], 2_050, true).await?;
         pre.extend(ah.rows);
+        // two devices are on the list: B, the other one, assents to H's add
+        let dir_b = c.b.engine.federation_directory();
+        let yes = setup(
+            "assent to the add",
+            roster_vote(
+                dir_b.as_ref(),
+                &c.b.pen,
+                VoteState::Assent,
+                &c.a.pen.iss,
+                &ah.row.0,
+                &c.a.pen.iss,
+                None,
+                2_051,
+            )
+            .await,
+        )?;
+        pre.push(sign(&c.b, &yes).await?);
         h_cites.push(ah.record_row.expect("H's record"));
         h_cites.push(ah.row);
         rm_head = ah.row;

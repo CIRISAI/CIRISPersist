@@ -260,6 +260,16 @@ where
         if record.kid != *kid {
             continue;
         }
+        // A record issued by another identity names that identity's key as
+        // its signer (`scrub_key_id`, a foreign key into `federation_keys`).
+        // Until that key is projected the record stays waiting: it is not a
+        // candidate, so a record that IS complete is never refused for it.
+        // Asked beforehand: a refused insert would break the transaction.
+        if let Ok(a) = crate::ask::rows::decode_statement(&st) {
+            if a.iss != iref && dir.lookup_public_key(&a.iss).await?.is_none() {
+                continue;
+            }
+        }
         valid.push(ValidRecord {
             record,
             row_id: row.0,

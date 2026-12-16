@@ -410,6 +410,21 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     let add3_row = row_of(&add3_p);
     put_s(s, &mut items, "D3's add at self, P's voice", true, add3_p).await;
     put_s(s, &mut items, "D3's add at self, D3's voice", true, add3_d).await;
+    // The list has two devices when D3 is added: D2, the other one, assents.
+    let yes3 = roster_vote(
+        d2.engine.federation_directory().as_ref(),
+        &d2.pen,
+        VoteState::Assent,
+        &p.pen.iss,
+        &add3_row.0,
+        &p.pen.iss,
+        None,
+        3_501,
+    )
+    .await
+    .expect("D2's assent to D3's add");
+    let yes3 = sign(&d2, &yes3).await;
+    put_s(s, &mut items, "D3's add at self, D2's assent", true, yes3).await;
     let dir_s = s.federation_directory();
     println!(
         "S: D2's add has landed: {:?}",
@@ -420,6 +435,12 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
         "S: D3's add has landed: {:?}",
         row_concluded(dir_s.as_ref(), &add3_row).await
     );
+    let mut set_up: Vec<String> = Vec::new();
+    if !matches!(row_concluded(dir_s.as_ref(), &add3_row).await, Ok(true)) {
+        set_up.push(
+            "SET-UP: D3's add has not landed at S, so no later answer means anything".to_owned(),
+        );
+    }
     match devices_of(dir_s.as_ref(), &p.pen.iss, false).await {
         Ok(v) => println!(
             "S: devices_of(P) = {} devices, D2 listed {}, D3 listed {}",
@@ -681,7 +702,7 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     let (_, _) = read_back("M", &m.engine, &p, &d2, &names, &w_m).await;
 
     // What is asserted: the reader who is handed the self rows reads the list.
-    let mut fails = Vec::new();
+    let mut fails = set_up;
     if c2_first != (true, true) {
         fails.push(format!(
             "C2 (handed the self rows) must read D1, D2 and D3, and D2 as P's: devices ok {}, person ok {}",
