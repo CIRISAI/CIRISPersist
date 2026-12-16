@@ -125,7 +125,7 @@ async fn slot(e: &Engine, sha: &[u8; 32], key: &str) -> Option<(String, String, 
     panic!("no backend");
 }
 
-async fn late_grant(dsn: &str) {
+async fn late_grant(dsn: &str, device_voice_first: bool) {
     let p = person(dsn).await;
     let dev = person(dsn).await;
     let stranger = person(dsn).await;
@@ -207,7 +207,13 @@ async fn late_grant(dsn: &str) {
         "a stranger's list row does not let the grant conclude"
     );
     // The add lands: the slot is projected, the grant never sent again.
-    for st in [&add_p, &add_d] {
+    // The add is complete only with the device's voice too: both orders.
+    let order = if device_voice_first {
+        [&add_d, &add_p]
+    } else {
+        [&add_p, &add_d]
+    };
+    for st in order {
         store
             .put_edition2_statement(st, None)
             .await
@@ -215,7 +221,7 @@ async fn late_grant(dsn: &str) {
     }
     assert!(
         slot(store, &sha, &dev.pen.iss).await.is_some(),
-        "the add landed and the held grant is projected"
+        "the add landed (device voice first: {device_voice_first}) and the held grant is projected"
     );
 }
 
@@ -317,12 +323,14 @@ async fn late_assent(dsn: &str) {
 /// another.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_late_list_row_lets_held_rows_conclude() {
-    late_grant("sqlite::memory:").await;
+    late_grant("sqlite::memory:", false).await;
+    late_grant("sqlite::memory:", true).await;
     late_assent("sqlite::memory:").await;
     #[cfg(feature = "postgres")]
     {
         if let Some((dsn, base, name)) = fresh_pg::fresh_pg().await {
-            late_grant(&dsn).await;
+            late_grant(&dsn, false).await;
+            late_grant(&dsn, true).await;
             late_assent(&dsn).await;
             fresh_pg::drop_pg(&base, &name).await;
         } else {
