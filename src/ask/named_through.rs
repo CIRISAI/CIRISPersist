@@ -5,18 +5,23 @@
 //!
 //! The order of the places:
 //!
-//! 1. the removed device's own key record: the one held for the device key
-//!    when the request is made (where several are held for the key, the one
-//!    the person issued; more than one of those is [`NamedError::TwoRecords`]);
+//! 1. every key record held for the device key: the ones the person issued
+//!    first (a record lasts a year and is renewed, so a person's first key has
+//!    several), newest first, then the others by instant, then id. Records
+//!    count towards the 64 like every other row. Two records never block a
+//!    removal;
 //! 2. the bindings of agents and nodes the person keeps (the caller passes
 //!    them: a lost device keeps them, a stolen one may not);
 //! 3. the newest good rows of each room where the person decides alone (the
 //!    only founder, or the only holder of the moderate duty), newest room
 //!    first;
-//! 4. the newest good rows of every other room, newest room first.
+//! 4. the newest good rows of every other room, newest room first; the rooms
+//!    the person is no longer seated in come last.
 //!
 //! The binding of the removed device's own node is in no list, and choosing
-//! it is refused ([`NamedError::OwnNode`]). Which rooms the person decides in
+//! it is refused ([`NamedError::OwnNode`]). A row or a room that could not be
+//! read does not stop the removal: it is listed in [`NamedThrough::not_read`]
+//! with the reason. Which rooms the person decides in
 //! alone is asked of the seat and duty readings ([`super::seats::group_view`],
 //! [`super::in_force::duty_holders`]); Persist counts nothing. A good row is a
 //! row of the device that states the person as its author and is still in
@@ -57,6 +62,18 @@ pub struct NamedThrough {
     pub left_out: Vec<(RowId, NamedKind)>,
     /// The device's key record was not held (nothing is named for it).
     pub no_key_record: bool,
+    /// What could not be read, with the reason. The removal goes ahead; the
+    /// caller sees what is missing.
+    pub not_read: Vec<(NotRead, String)>,
+}
+
+/// What could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotRead {
+    /// A row that is held but not presentable (or not held in full).
+    Row(RowId),
+    /// A room whose seat or duty reading did not answer (the room's id).
+    Room(String),
 }
 
 /// Why no answer.
@@ -69,10 +86,9 @@ pub enum NamedError {
     /// The row chosen is not the binding of an agent or a node.
     #[error("row {0:?} is not a binding of an agent or a node")]
     NotABinding(RowId),
-    /// More than one key record held for the device key is issued by the
-    /// person: the caller chooses.
-    #[error("{0:?}: more than one key record issued by the person is held for the device key")]
-    TwoRecords(Vec<RowId>),
+    /// The chosen binding is not held.
+    #[error("row {0:?} is not held")]
+    NotHeld(RowId),
     /// A read failed.
     #[error(transparent)]
     Ask(#[from] AskError),
@@ -115,25 +131,20 @@ where
         device,
     )
     .await?;
-    let mut held: Vec<(RowId, bool)> = Vec::new();
+    // (issued by the person, instant, id)
+    let mut held: Vec<(bool, i64, RowId)> = Vec::new();
     for id in record_ids {
-        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
-            held.push((id, r.author.as_ref() == Some(person)));
+        match rows::load_row(dir, &id).await? {
+            Loaded::Row(r) => held.push((r.author.as_ref() == Some(person), r.asserted_at_ms, id)),
+            _ => out.not_read.push((
+                NotRead::Row(id),
+                "the key record is held but not presentable".into(),
+            )),
         }
     }
-    let issued: Vec<RowId> = held.iter().filter(|(_, p)| *p).map(|(i, _)| *i).collect();
-    match (held.len(), issued.len()) {
-        (0, _) => out.no_key_record = true,
-        (_, 0) if held.len() > 1 => {
-            // several held, none issued by the person: all are named, in id order.
-            let mut ids: Vec<RowId> = held.iter().map(|(i, _)| *i).collect();
-            ids.sort_unstable();
-            all.extend(ids.into_iter().map(|i| (i, NamedKind::KeyRecord)));
-        }
-        (_, 0) => all.push((held[0].0, NamedKind::KeyRecord)),
-        (_, 1) => all.push((issued[0], NamedKind::KeyRecord)),
-        _ => return Err(NamedError::TwoRecords(issued)),
-    }
+    out.no_key_record = held.is_empty();
+    held.sort_by_key(|(issued, at, id)| (std::cmp::Reverse(*issued), std::cmp::Reverse(*at), *id));
+    all.extend(held.into_iter().map(|(_, _, i)| (i, NamedKind::KeyRecord)));
 
     // 2. the bindings kept.
     let mut kept: Vec<RowId> = kept_bindings.to_vec();
@@ -141,7 +152,7 @@ where
     kept.dedup();
     for id in kept {
         let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
-            return Err(NamedError::NotABinding(id));
+            return Err(NamedError::NotHeld(id));
         };
         if !super::sign_again::is_binding_family(&r.family) {
             return Err(NamedError::NotABinding(id));
@@ -159,8 +170,16 @@ where
         .collect();
     let mut by_room: BTreeMap<String, Vec<PRow>> = BTreeMap::new();
     for id in &signed {
-        let Loaded::Row(r) = rows::load_row(dir, id).await? else {
-            continue;
+        let r = match rows::load_row(dir, id).await? {
+            Loaded::Row(r) => r,
+            Loaded::Absent => continue,
+            _ => {
+                out.not_read.push((
+                    NotRead::Row(*id),
+                    "a row the device signed is held but not presentable".into(),
+                ));
+                continue;
+            }
         };
         if r.author.as_ref() != Some(person)
             || super::sign_again::is_withdrawal_row(&r)
@@ -175,7 +194,7 @@ where
     }
     let mut keys = seats::person_keys(dir, person).await?;
     keys.insert(person.clone());
-    let mut rooms: Vec<(i64, String, Vec<RowId>, bool)> = Vec::new();
+    let mut rooms: Vec<(i64, String, Vec<RowId>, RoomRead)> = Vec::new();
     for (room, rs) in by_room {
         let ids: BTreeSet<RowId> = rs.iter().map(|r| r.id).collect();
         let named: BTreeSet<RowId> = rs.iter().flat_map(|r| r.names.iter().copied()).collect();
@@ -186,15 +205,15 @@ where
             .collect();
         tips.sort_by_key(|b| std::cmp::Reverse((b.asserted_at_ms, b.id)));
         let newest = tips.first().map_or(0, |r| r.asserted_at_ms);
-        let alone = decides_alone(dir, &room, &keys).await;
-        rooms.push((newest, room, tips.iter().map(|r| r.id).collect(), alone));
+        let read = read_room(dir, &room, person, &keys, &mut out.not_read).await;
+        rooms.push((newest, room, tips.iter().map(|r| r.id).collect(), read));
     }
     rooms.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    for pass_alone in [true, false] {
-        for (_, room, ids, alone) in &rooms {
-            if *alone == pass_alone {
+    for pass in [RoomRead::Alone, RoomRead::Other, RoomRead::GivenUp] {
+        for (_, room, ids, read) in &rooms {
+            if *read == pass {
                 for id in ids {
-                    let k = if *alone {
+                    let k = if pass == RoomRead::Alone {
                         NamedKind::AloneRoom(room.clone())
                     } else {
                         NamedKind::Room(room.clone())
@@ -220,26 +239,56 @@ where
     Ok(out)
 }
 
-/// Does the person decide alone in the room: the only founder, or the only
-/// holder of the moderate duty, as the seat readings say. A room the readings
-/// cannot answer is read as a room the person does not decide alone in.
-async fn decides_alone<D>(dir: &D, room: &str, person_keys: &BTreeSet<Key>) -> bool
+/// What the seat and duty readings say of a room for the person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RoomRead {
+    /// The person decides alone: the only founder or the only moderator.
+    Alone,
+    /// Any other room the person is seated in (or one that could not be read).
+    Other,
+    /// A room whose roster no longer seats the person.
+    GivenUp,
+}
+
+/// Read a room: alone, other, or given up. A reading that does not answer
+/// puts the room under [`RoomRead::Other`] and into `not_read`.
+async fn read_room<D>(
+    dir: &D,
+    room: &str,
+    person: &Key,
+    person_keys: &BTreeSet<Key>,
+    not_read: &mut Vec<(NotRead, String)>,
+) -> RoomRead
 where
     D: FederationDirectory + ?Sized,
 {
     let Some(gid) = seats::group_id32(room) else {
-        return false;
+        not_read.push((NotRead::Room(room.to_owned()), "not a group id".into()));
+        return RoomRead::Other;
     };
     let only = |s: &BTreeSet<Key>| !s.is_empty() && s.iter().all(|k| person_keys.contains(k));
-    if let Ok(v) = seats::group_view(dir, &gid).await {
-        if only(&v.founders) {
-            return true;
+    let view = match seats::group_view(dir, &gid).await {
+        Ok(v) => v,
+        Err(e) => {
+            not_read.push((NotRead::Room(room.to_owned()), format!("the room: {e}")));
+            return RoomRead::Other;
+        }
+    };
+    if !view.roster.contains(person) && !view.roster.iter().any(|k| person_keys.contains(k)) {
+        return RoomRead::GivenUp;
+    }
+    if only(&view.founders) {
+        return RoomRead::Alone;
+    }
+    match duty_holders(dir, room).await {
+        Ok(d) if d.get("moderate").is_some_and(only) => RoomRead::Alone,
+        Ok(_) => RoomRead::Other,
+        Err(e) => {
+            not_read.push((
+                NotRead::Room(room.to_owned()),
+                format!("the duty holders: {e}"),
+            ));
+            RoomRead::Other
         }
     }
-    if let Ok(d) = duty_holders(dir, room).await {
-        if d.get("moderate").is_some_and(only) {
-            return true;
-        }
-    }
-    false
 }

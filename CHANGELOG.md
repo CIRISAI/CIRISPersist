@@ -45,13 +45,17 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 - **`Engine::trusted_through_for_removal`: the rows a removal names, with what
   did not fit (CC 3.3.6.4).** `trusted_through_for_removal(person, device,
   own_nodes, kept_bindings, now_ms)` answers with `to_name`, at most 64, in
-  this order: the removed device's key record (the one held for the device
-  key; where several are held, the one the person issued; more than one of
-  those is `NamedError::TwoRecords`), the bindings of agents and nodes the
+  this order: every key record held for the device
+  key (the ones the person issued first, newest first, then the others; a
+  record is renewed each year and two records never block a removal), the
+  bindings of agents and nodes the
   person keeps, the newest good rows of each room where the person decides
   alone (the only founder or the only moderator, asked of the seat and duty
-  readings), then of every other room, newest room first. Every row that does
-  not fit is in `left_out` with its kind; nothing is dropped without a line.
+  readings), then of every other room, newest room first; rooms the person is
+  no longer seated in come last. Every row that does not fit is in `left_out`
+  with its kind, and a row or a room that could not be read is in `not_read`
+  with the reason; the removal goes ahead and nothing is dropped without a
+  line. A kept binding that is not held is `NamedError::NotHeld`.
   The binding of the device's own node is never named and choosing it is
   `NamedError::OwnNode`. **API change:** `Engine::trusted_through_of` (and
   `ask::party::trusted_through_of`) is removed: it kept the newest 64 tips and

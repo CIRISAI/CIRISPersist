@@ -794,6 +794,7 @@ both!(
 );
 both!(removal_leaves_the_new_signatures, after_removal);
 both!(removal_names_the_record_first, named_through);
+both!(two_records_never_block_a_removal, records_never_block);
 both!(ended_contact_stays_ended, ended_contact_after_removal);
 
 /// What the readings say of a binding of D's own node, addressed to a contact,
@@ -904,12 +905,88 @@ async fn named_through(dsn: &str) {
         matches!(refused, Err(NamedError::OwnNode(x)) if x == own),
         "{refused:?}"
     );
+    let missing = RowId([0x77; 32]);
+    let refused = ask(vec![missing]).await;
+    assert!(
+        matches!(refused, Err(NamedError::NotHeld(x)) if x == missing),
+        "{refused:?}"
+    );
     let (_, consent) = consent_by(&w, &w.d, &w.nd.pen.iss, 3_100).await;
     let refused = ask(vec![consent]).await;
     assert!(
         matches!(refused, Err(NamedError::NotABinding(x)) if x == consent),
         "{refused:?}"
     );
+}
+
+async fn records_never_block(dsn: &str) {
+    use ciris_persist::ask::named_through::NamedKind;
+    let w = world(dsn).await;
+    // An issued record and its renewal for the removed device.
+    let first = key_record_of(&w).await;
+    let st = {
+        let rec = key_record(&KeyRecord {
+            key: &w.d.key,
+            identity_types: &["user"],
+            asserted_at_ms: 560,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&w.p.pen.iss),
+        })
+        .expect("draft");
+        w.d.engine.sign_draft(&rec).await.expect("signs")
+    };
+    let renewed = put(w.store(), &st).await;
+    let out = w
+        .store()
+        .trusted_through_for_removal(
+            &w.p.pen.iss,
+            &w.d.pen.iss,
+            std::slice::from_ref(&w.nd.pen.iss),
+            &[],
+            NOW,
+        )
+        .await
+        .expect("two records never block");
+    assert_eq!(
+        out.to_name,
+        vec![
+            (renewed, NamedKind::KeyRecord),
+            (first, NamedKind::KeyRecord)
+        ],
+        "the renewal first, both named"
+    );
+    assert!(
+        out.left_out.is_empty() && out.not_read.is_empty(),
+        "{out:?}"
+    );
+
+    // The person's FIRST key removed: its record and its renewal, both its own.
+    let rec = key_record(&KeyRecord {
+        key: &w.p.key,
+        identity_types: &["user"],
+        asserted_at_ms: 560,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: None,
+    })
+    .expect("draft");
+    let st = w.p.engine.sign_draft(&rec).await.expect("signs");
+    let p_renewed = put(w.store(), &st).await;
+    let p_first = RowId::of_statement(&w.p.record).expect("id");
+    let out = w
+        .store()
+        .trusted_through_for_removal(&w.p.pen.iss, &w.p.pen.iss, &[], &[], NOW)
+        .await
+        .expect("the first key can be removed");
+    let named: Vec<RowId> = out.to_name.iter().map(|(i, _)| *i).collect();
+    assert!(
+        named.contains(&p_first) && named.contains(&p_renewed),
+        "{named:?}"
+    );
+    assert!(out.to_name.iter().all(|(_, k)| *k == NamedKind::KeyRecord));
 }
 
 // ---- the printed removal ----------------------------------------------------
