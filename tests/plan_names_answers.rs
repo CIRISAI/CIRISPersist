@@ -85,7 +85,6 @@ async fn add_planned(
     dev_rec: &[u8],
     assent: Option<&Person>,
     head: &RowId,
-    heads_at: Option<Vec<[u8; 32]>>,
     at: u64,
     what: &str,
     fails: &mut Vec<String>,
@@ -102,12 +101,6 @@ async fn add_planned(
         ));
         return None;
     };
-    let mut owed = owed.clone();
-    if let Some(h) = heads_at {
-        // a change made beside another one: both stand at the same head
-        owed.heads = h;
-    }
-    let owed = &owed;
     println!(
         "plan for {what}: heads {:?}, answers {:?}, devices known {:?}",
         owed.heads
@@ -214,7 +207,7 @@ async fn run(dsn: &str, backend: &str, one_head: bool) -> Vec<String> {
     let dir = store.federation_directory();
     // 1. D2 joins a list of one: P's voice and D2's are the count.
     let a2 = add_planned(
-        &store, &p, &d2, &r2, None, &p_row, None, 2_000, "add D2", &mut fails,
+        &store, &p, &d2, &r2, None, &p_row, 2_000, "add D2", &mut fails,
     )
     .await;
     // 2. D3 joins a list of two: D2 assents.
@@ -225,7 +218,6 @@ async fn run(dsn: &str, backend: &str, one_head: bool) -> Vec<String> {
         &r3,
         Some(&d2),
         &a2.unwrap_or(p_row),
-        None,
         3_000,
         "add D3",
         &mut fails,
@@ -358,7 +350,6 @@ async fn run(dsn: &str, backend: &str, one_head: bool) -> Vec<String> {
         &r4,
         Some(&d3),
         &head,
-        None,
         7_000,
         "add D4",
         &mut fails,
@@ -376,105 +367,11 @@ async fn run(dsn: &str, backend: &str, one_head: bool) -> Vec<String> {
     fails.iter().map(|f| f.replace("\n", " ")).collect()
 }
 
-/// Two changes made side by side (both at D2's add, neither in the other's
-/// past): the next proposal names both as heads.
-async fn run_side(dsn: &str, backend: &str) -> Vec<String> {
-    let backend = &format!("{backend}, two adds side by side");
-    let mut fails = Vec::new();
-    let p = person_at("sqlite::memory:", "user").await;
-    let [d2, d3, d4] = [
-        person_at("sqlite::memory:", "user").await,
-        person_at("sqlite::memory:", "user").await,
-        person_at("sqlite::memory:", "user").await,
-    ];
-    let rec = |dev: &Person, at: u64| {
-        key_record(&KeyRecord {
-            key: &dev.key,
-            identity_types: &["user"],
-            asserted_at_ms: at,
-            valid_until_ms: None,
-            evidence: None,
-            room: None,
-            issuer: Some(&p.pen.iss),
-        })
-        .expect("record")
-    };
-    let r2 = d2.engine.sign_draft(&rec(&d2, 1_000)).await.expect("sign");
-    let r3 = d3.engine.sign_draft(&rec(&d3, 1_001)).await.expect("sign");
-    let r4 = d4.engine.sign_draft(&rec(&d4, 1_002)).await.expect("sign");
-    let store = person_at(dsn, "node").await.engine;
-    put(&store, &p.record, "P's record", &mut fails).await;
-    let p_row = row(&p.record);
-    let dir = store.federation_directory();
-    let a2 = add_planned(
-        &store, &p, &d2, &r2, None, &p_row, None, 2_000, "add D2", &mut fails,
-    )
-    .await;
-    let Some(a2) = a2 else {
-        return fails;
-    };
-    let a3 = add_planned(
-        &store,
-        &p,
-        &d3,
-        &r3,
-        Some(&d2),
-        &a2,
-        None,
-        3_000,
-        "add D3",
-        &mut fails,
-    )
-    .await;
-    // D4's add stands at D2's add as well: beside D3's, not after it.
-    let a4 = add_planned(
-        &store,
-        &p,
-        &d4,
-        &r4,
-        Some(&d2),
-        &a2,
-        Some(vec![a2.0]),
-        4_000,
-        "add D4 beside D3",
-        &mut fails,
-    )
-    .await;
-    let (Some(a3), Some(a4)) = (a3, a4) else {
-        return fails;
-    };
-    let plan = plan_evictions(
-        dir.as_ref(),
-        &p.pen.iss,
-        &[],
-        std::slice::from_ref(&d2.pen.iss),
-    )
-    .await
-    .expect("plan");
-    let mut want = vec![a3.0, a4.0];
-    want.sort_unstable();
-    match plan.withdrawals.iter().find(|w| w.device == d2.pen.iss) {
-        Some(w) if w.heads == want => {
-            println!("[{backend}] the removal names both adds as heads");
-        }
-        other => fails.push(format!(
-            "[{backend}] the removal should name both adds as heads: {:?}",
-            other.map(|w| w
-                .heads
-                .iter()
-                .map(|h| hex::encode(&h[..6]))
-                .collect::<Vec<_>>())
-        )),
-    }
-    fails
-}
-
 #[test]
 fn sqlite_the_plan_names_the_answers() {
     big(|| async {
         let mut fails = run("sqlite::memory:", "sqlite", false).await;
         fails.extend(run("sqlite::memory:", "sqlite", true).await);
-        fails.extend(run_side("sqlite::memory:", "sqlite").await);
         assert!(fails.is_empty(), "{}", fails.join("\n"));
     });
 }
@@ -489,7 +386,6 @@ fn postgres_the_plan_names_the_answers() {
         };
         let mut fails = run(&dsn, "postgres", false).await;
         fails.extend(run(&dsn, "postgres", true).await);
-        fails.extend(run_side(&dsn, "postgres").await);
         fresh_pg::drop_pg(&base, &name).await;
         assert!(fails.is_empty(), "{}", fails.join("\n"));
     });

@@ -630,14 +630,12 @@ async fn an_occurrence_and_its_revocation_state_every_listed_scope() {
             scope: scope.clone(),
             heads: Vec::new(),
             answers: Vec::new(),
-            superseded: Vec::new(),
         };
         let w = ciris_persist::ask::occurrence_plan::OwedWithdrawal {
             device: dev.pen.iss.clone(),
             scope: scope.clone(),
             heads: Vec::new(),
             answers: Vec::new(),
-            superseded: Vec::new(),
         };
         let tmpl = Occurrence {
             kind: OccurrenceKind::DeviceUnderPerson {
@@ -1215,7 +1213,6 @@ fn facts(bindings: &[OwedScope], devices: &[(&str, &[OwedScope])]) -> PlanFacts 
             .collect(),
         landed: Vec::new(),
         answers: Vec::new(),
-        superseded: Vec::new(),
     }
 }
 
@@ -2053,7 +2050,6 @@ fn a_new_device_is_one_self_draft_first_and_its_other_cohorts_name_the_landed_he
         devices: vec![dev("d1", &[SelfScope, Federation, fam("F")]), held],
         landed: vec![h(1)],
         answers: Vec::new(),
-        superseded: Vec::new(),
     };
     assert!(plan(&f).owed.is_empty(), "the add is open: {:?}", plan(&f));
     // It lands: the other cohorts are owed, naming the landed head.
@@ -2065,7 +2061,6 @@ fn a_new_device_is_one_self_draft_first_and_its_other_cohorts_name_the_landed_he
         ],
         landed: vec![h(2)],
         answers: Vec::new(),
-        superseded: Vec::new(),
     };
     let p = plan(&f);
     assert_eq!(
@@ -2085,7 +2080,6 @@ fn two_new_devices_are_one_self_draft_and_the_second_waits_for_the_first_to_land
         devices: vec![dev("d2", &[]), dev("d3", &[])],
         landed: vec![h(1)],
         answers: Vec::new(),
-        superseded: Vec::new(),
     };
     let p = plan(&f);
     assert_eq!(
@@ -2102,7 +2096,6 @@ fn two_new_devices_are_one_self_draft_and_the_second_waits_for_the_first_to_land
         devices: vec![d2, dev("d3", &[])],
         landed: vec![h(1)],
         answers: Vec::new(),
-        superseded: Vec::new(),
     };
     assert!(plan(&f).owed.is_empty(), "{:?}", plan(&f));
     // d2 lands (the head moves): d3 is drafted on the NEW landed head.
@@ -2111,7 +2104,6 @@ fn two_new_devices_are_one_self_draft_and_the_second_waits_for_the_first_to_land
         devices: vec![dev("d2", &[SelfScope]), dev("d3", &[])],
         landed: vec![h(2)],
         answers: Vec::new(),
-        superseded: Vec::new(),
     };
     let p = plan(&f);
     assert_eq!(
@@ -2129,7 +2121,6 @@ fn two_new_devices_are_one_self_draft_and_the_second_waits_for_the_first_to_land
         devices: vec![dev("d2", &[SelfScope]), d3],
         landed: vec![h(2)],
         answers: Vec::new(),
-        superseded: Vec::new(),
     };
     let p = plan(&f);
     assert_eq!(
@@ -2152,7 +2143,6 @@ fn an_eviction_is_the_self_revocation_first_and_the_other_cohort_withdrawals_aft
         devices: vec![dev("d1", &[SelfScope, Federation]), d2],
         landed: vec![h(1)],
         answers: Vec::new(),
-        superseded: Vec::new(),
     };
     let p = plan(&f);
     assert_eq!(
@@ -2171,7 +2161,6 @@ fn an_eviction_is_the_self_revocation_first_and_the_other_cohort_withdrawals_aft
         devices: vec![dev("d1", &[SelfScope, Federation]), d2],
         landed: vec![h(1)],
         answers: Vec::new(),
-        superseded: Vec::new(),
     };
     assert!(plan(&f).withdrawals.is_empty(), "{:?}", plan(&f));
     // It lands: the key's other-cohort rows end, naming the landed head.
@@ -2182,7 +2171,6 @@ fn an_eviction_is_the_self_revocation_first_and_the_other_cohort_withdrawals_aft
         devices: vec![dev("d1", &[SelfScope, Federation]), d2],
         landed: vec![h(2)],
         answers: Vec::new(),
-        superseded: Vec::new(),
     };
     let p = plan(&f);
     assert_eq!(
@@ -2203,8 +2191,52 @@ fn an_eviction_is_the_self_revocation_first_and_the_other_cohort_withdrawals_aft
         devices: vec![d2, d3],
         landed: vec![h(1)],
         answers: Vec::new(),
-        superseded: Vec::new(),
     };
     let p = plan(&f);
     assert!(p.owed.is_empty() && p.withdrawals.is_empty(), "{p:?}");
+}
+
+/// Two heads in force: a proposal names both; a template head that is not one
+/// of them is refused with the heads in force named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proposal_names_every_head_in_force_and_refuses_an_outdated_one() {
+    let p = person(0x58, "sqlite::memory:").await;
+    let d2 = person(0x59, "sqlite::memory:").await;
+    let f = PlanFacts {
+        bindings: BTreeSet::new(),
+        devices: vec![dev(&d2.pen.iss, &[])],
+        landed: vec![h(1), h(2)],
+        answers: Vec::new(),
+    };
+    let pl = plan(&f);
+    let o = pl.owed.first().expect("an add is owed");
+    assert_eq!(o.heads, vec![h(1), h(2)], "both heads are named");
+    let make = |head: &'static [u8; 32]| Occurrence {
+        kind: OccurrenceKind::DeviceUnderPerson {
+            bound_key_types: &["user"],
+        },
+        identity_key_id: &p.pen.iss,
+        occurrence_key_id: &d2.pen.iss,
+        device_class: "phone",
+        asserted_at_ms: 6_000,
+        valid_until_ms: None,
+        hardware_attestation: None,
+        encryption_pubkeys: None,
+        transport: None,
+        dial_hints: &[],
+        head,
+        further_heads: &[],
+        cites: &[],
+        room_binding_xwing_pubkey: None,
+        for_key_id: None,
+        at: BindingScope::SelfScope,
+    };
+    static IN_FORCE: [u8; 32] = [1; 32];
+    static OLD: [u8; 32] = [9; 32];
+    o.draft(&p.pen, &make(&IN_FORCE)).expect("a head in force");
+    let err = o.draft(&p.pen, &make(&OLD)).expect_err("outdated");
+    let text = err.to_string();
+    assert!(text.contains("outdated"), "{text}");
+    assert!(text.contains(&hex::encode([1u8; 32])), "{text}");
+    assert!(text.contains(&hex::encode([2u8; 32])), "{text}");
 }

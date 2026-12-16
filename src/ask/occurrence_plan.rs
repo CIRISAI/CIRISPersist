@@ -310,9 +310,6 @@ pub struct PlanFacts {
     /// names them too (`refs.also.cites`), so that in its own past the
     /// devices those answers admitted are on the list.
     pub answers: Vec<[u8; 32]>,
-    /// The concluded `self` rows that are not tips: rows in the past of a
-    /// landed head. A template whose head is one of them is outdated.
-    pub superseded: Vec<[u8; 32]>,
 }
 
 /// An occurrence owed: `device`'s `identity:occurrence` at `scope`.
@@ -326,8 +323,6 @@ pub struct OwedOccurrence {
     pub heads: Vec<[u8; 32]>,
     /// The answers the row also names ([`PlanFacts::answers`]).
     pub answers: Vec<[u8; 32]>,
-    /// The rows in the past of the landed head ([`PlanFacts::superseded`]).
-    pub superseded: Vec<[u8; 32]>,
 }
 
 /// A withdrawal owed: `device`'s occurrence at `scope` is held and no binding
@@ -342,8 +337,6 @@ pub struct OwedWithdrawal {
     pub heads: Vec<[u8; 32]>,
     /// The answers the row also names ([`PlanFacts::answers`]).
     pub answers: Vec<[u8; 32]>,
-    /// The rows in the past of the landed head ([`PlanFacts::superseded`]).
-    pub superseded: Vec<[u8; 32]>,
 }
 
 /// What a person owes.
@@ -390,7 +383,6 @@ pub fn plan(f: &PlanFacts) -> Plan {
                     scope: s.clone(),
                     heads: landed.clone(),
                     answers: f.answers.clone(),
-                    superseded: f.superseded.clone(),
                 });
             }
             continue;
@@ -404,7 +396,6 @@ pub fn plan(f: &PlanFacts) -> Plan {
                     scope: OwedScope::SelfScope,
                     heads: landed.clone(),
                     answers: f.answers.clone(),
-                    superseded: f.superseded.clone(),
                 });
                 proposed = true;
             }
@@ -417,7 +408,6 @@ pub fn plan(f: &PlanFacts) -> Plan {
                 scope: OwedScope::SelfScope,
                 heads: landed.clone(),
                 answers: f.answers.clone(),
-                superseded: f.superseded.clone(),
             });
             proposed = true;
         }
@@ -430,7 +420,6 @@ pub fn plan(f: &PlanFacts) -> Plan {
                 scope: s.clone(),
                 heads: landed.clone(),
                 answers: f.answers.clone(),
-                superseded: f.superseded.clone(),
             });
         }
         for s in d.held.difference(&want) {
@@ -439,7 +428,6 @@ pub fn plan(f: &PlanFacts) -> Plan {
                 scope: s.clone(),
                 heads: landed.clone(),
                 answers: f.answers.clone(),
-                superseded: f.superseded.clone(),
             });
         }
     }
@@ -447,15 +435,11 @@ pub fn plan(f: &PlanFacts) -> Plan {
 }
 
 /// The template's cites and the answers, each once.
-/// A template head in the past of the landed head is outdated: a proposal
-/// never names an older head than the one in force. The error names the
-/// newer one.
-fn check_head(
-    head: &[u8; 32],
-    heads: &[[u8; 32]],
-    superseded: &[[u8; 32]],
-) -> Result<(), PlanError> {
-    if !heads.contains(head) && superseded.contains(head) {
+/// A template head that is not one of the heads in force is outdated: a
+/// proposal never names an older head than the planner knows. The error names
+/// the head in force. (No head in force: the template's stands.)
+fn check_head(head: &[u8; 32], heads: &[[u8; 32]]) -> Result<(), PlanError> {
+    if !heads.is_empty() && !heads.contains(head) {
         let newer: Vec<String> = heads.iter().map(hex::encode).collect();
         return Err(PlanError::Unsupported(format!(
             "the head {} is outdated: the head in force is {}",
@@ -509,7 +493,7 @@ impl OwedOccurrence {
                 "the template is another device's occurrence".into(),
             ));
         }
-        check_head(template.head, &self.heads, &self.superseded)?;
+        check_head(template.head, &self.heads)?;
         if let OwedScope::Addressed(c) = &self.scope {
             let cites = with_answers(template.cites, &self.answers);
             let mut o = template.clone();
@@ -556,7 +540,7 @@ impl OwedWithdrawal {
                 "the template is another device's eviction".into(),
             ));
         }
-        check_head(template.head, &self.heads, &self.superseded)?;
+        check_head(template.head, &self.heads)?;
         if let OwedScope::Addressed(c) = &self.scope {
             let cites = with_answers(template.cites, &self.answers);
             let mut e = *template;
@@ -743,12 +727,6 @@ where
         .map(|(id, _)| id.0)
         .collect();
     landed.sort_unstable();
-    let mut superseded: Vec<[u8; 32]> = selfs
-        .iter()
-        .filter(|(id, _)| named.contains(id))
-        .map(|(id, _)| id.0)
-        .collect();
-    superseded.sort_unstable();
     // The answers the concluded rows stand on: held rows that name one of
     // them as `answers`, unless a concluded row's heads already name them.
     let mut answers: Vec<[u8; 32]> = Vec::new();
@@ -783,6 +761,5 @@ where
         devices: by_key.into_values().collect(),
         landed,
         answers,
-        superseded,
     })
 }
