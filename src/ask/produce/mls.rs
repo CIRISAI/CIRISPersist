@@ -16,7 +16,7 @@
 //! |---|---|---|---|
 //! | `mls:key_package` | `targeted_room` | the member's device key | the member |
 //! | `mls:commit` | `targeted_room` | the committing member's device | the committer |
-//! | `mls:welcome` | `addressed` (`cohort_scope: self`) | the committer's device | the one joiner |
+//! | `mls:welcome` | `addressed` (`cohort_scope: self`) | the committer's device | the one member |
 //! | `mls:leaf_vouch` | `self_collective \| targeted_room` | the member's device key | the member |
 //!
 //! The group ids of the MLS groups (`SHA-256(CDE(["CEG-mls-group/3", room,
@@ -113,8 +113,9 @@ pub struct KeyPackageFacts<'a> {
     /// vouch names. A last-resort one carries RFC 9420's `last_resort`
     /// extension inside it. Sealed, never blind.
     pub message: &'a [u8],
-    /// Private room: the head of the signer's voice roster
-    /// (`refs.also.voice`), where a room key signs.
+    /// The signer's voice head (`refs.also.voice`): a private room's voice
+    /// roster where a room key signs, and, for a device key of a person's self
+    /// roster, [`RoomVoice::Roster`] in a room that lists people too.
     pub voice: RoomVoice<'a>,
     /// The ciphersuite of the KeyPackage inside `message`: 77 or 61517. REQUIRED
     /// (CC M9: a Commit stands only on KeyPackages whose suite is its own).
@@ -345,9 +346,11 @@ pub fn commit(pen: &Pen, f: &CommitFacts<'_>) -> Result<Draft, Error> {
 /// A Welcome row.
 #[derive(Clone, Copy, Debug)]
 pub struct WelcomeFacts<'a> {
-    /// The one joiner's identity reference: the row's CWT `sub`. The row is
-    /// addressed to it and to the committer's own nodes, no one else.
-    pub joiner: &'a str,
+    /// The one member the Welcome is for: the row's CWT `sub`. It is the
+    /// person, the agent, or in a private room the voice, never a device's
+    /// key. The row is addressed to it and to the committer's own nodes, no
+    /// one else.
+    pub member: &'a str,
     /// The deterministic encoding of `[enc, ct]` (CC 5.4.4): `enc` the X-Wing
     /// encapsulation, exactly 1120 bytes, `ct` the AEAD ciphertext. Verify's
     /// `room::seal_mls_welcome` makes it. Sealed, never blind.
@@ -362,8 +365,8 @@ pub struct WelcomeFacts<'a> {
 
 /// **A WELCOME** (`mls:welcome:v1`, CC 5.1, CC 5.4.4): authored by the
 /// committer (`author` is `pen.iss`; the row signature is the Welcome's
-/// sender authentication), `sub` the one joiner. Placed at `self` with the
-/// joiner named: `cohort_scope` is `self`. It names the one Commit it follows
+/// sender authentication), `sub` the one member. Placed at `self` with the
+/// member named: `cohort_scope` is `self`. It names the one Commit it follows
 /// under `also.cites` and no head.
 ///
 /// # Errors
@@ -390,7 +393,7 @@ pub fn welcome(pen: &Pen, f: &WelcomeFacts<'_>) -> Result<Draft, Error> {
     ];
     finish(
         pen,
-        f.joiner,
+        f.member,
         attestation_type::SCORES,
         &family(DIM_WELCOME)?,
         m,
@@ -425,8 +428,9 @@ pub struct LeafVouchFacts<'a> {
     pub valid_until_ms: u64,
     /// Where the row is placed.
     pub placement: VouchPlacement<'a>,
-    /// Private room: the head of the signer's voice roster
-    /// (`refs.also.voice`), where a room key signs.
+    /// The signer's voice head (`refs.also.voice`): a private room's voice
+    /// roster where a room key signs, and, for a device key of a person's self
+    /// roster, [`RoomVoice::Roster`] in a room that lists people too.
     pub voice: RoomVoice<'a>,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
@@ -529,45 +533,42 @@ pub fn leaf_vouch(pen: &Pen, f: &LeafVouchFacts<'_>) -> Result<BlindDraft, Error
 }
 
 /// **A WITHDRAWAL OF A LEAF VOUCH, placed at a room's scope** (CC pre17, CC
-/// 2.4.1.1): a `withdraws` of the vouch `vouch` (its row id), authored by the
+/// 2.4.1.1): a `withdraws` of the vouch `vouch` (its statement), authored by the
 /// vouch's member, whose placement (`cohort_scope` and the room member) names
 /// `room`. A vouch for several rooms is placed at `self`; a withdrawal ends it
 /// only for the room whose scope it is placed at, which a reader reads from
 /// this row alone.
 ///
-/// This form takes the vouch's ROW ID and checks no author: the Kernel's
+/// This form checks the target's family and no author: the Kernel's
 /// `withdraws::admits` decides whether it ends the vouch (a withdrawal by any
-/// other signer ends nothing). A host holding the vouch's statement uses
-/// [`leaf_vouch_withdrawal`], which refuses a non-author before signing.
+/// other signer ends nothing). [`leaf_vouch_withdrawal`] refuses a non-author
+/// before signing.
 ///
 /// # Errors
+/// `InvalidArgument` for a `vouch` that is no `mls:leaf_vouch` row statement;
 /// `edition2_payload_invalid` where persist's own payload check refuses it.
 pub fn leaf_vouch_withdraw(
     pen: &Pen,
-    vouch: &Digest32,
+    vouch: &[u8],
     room: MlsRoom<'_>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
+    let family = family(DIM_LEAF_VOUCH)?;
+    let target = super::TargetRow::read_of(vouch, &family)?;
     let mut m = vec![
         (t("author"), t(&pen.iss)),
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
         (
             t("refs"),
             Refs {
-                target: Some(vouch),
+                target: Some(&target.id),
                 ..Refs::default()
             }
             .value(),
         ),
     ];
     m.extend(room_placement(room.kind, room.group));
-    finish(
-        pen,
-        &pen.iss,
-        attestation_type::WITHDRAWS,
-        &family(DIM_LEAF_VOUCH)?,
-        m,
-    )
+    finish(pen, &pen.iss, attestation_type::WITHDRAWS, &family, m)
 }
 
 /// **A DEVICE'S WITHDRAWAL OF ITS LEAF VOUCH** (CC 5.1): a `withdraws` of an

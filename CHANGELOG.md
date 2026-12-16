@@ -59,6 +59,42 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- A room's founding record is read with its listed members' signatures only (CC
+  3.1.3.2). `PresentError::NoMemberStatement` names one held with none of them.
+
+- A `withdraws` or `recants` counts only under its target's own family (CC
+  2.4.1.1). One that states another family has no effect in any reading: seats,
+  consent, grants, posts, builds, flags and the retraction ledger.
+  `federation::edition2::emit::is_of_target_family` is the one definition.
+  `ask::withdrawals::withdrawals_naming` returns a held row's own withdrawals.
+  A founder leaves a room by a resignation (`produce::resign`).
+
+- **Breaking signatures:** four producers take the earlier row's statement in
+  place of its row id, and refuse one of another family with `InvalidArgument`:
+  `produce::build_manifest` and `produce::file_manifest` (`supersedes:
+  Option<&[u8]>`), `moderation::quarantine_release` (`withhold: &[u8]`),
+  `produce::mls::leaf_vouch_withdraw` (`vouch: &[u8]`).
+  `present::seat::SeatCtx` has a new field `target_family`.
+
+- **An owner's or a node's withdrawal of its binding ends the binding.** A
+  `withdraws` or `recants` in the ownership family is read as a withdrawal and
+  no longer as a half-signed owner binding, so a node that ends its own
+  binding, or an owner that ends theirs, is answered as unowned and the owner
+  reading no longer waits on nothing.
+- **A wait names the held rows that do not present, with why.**
+  `RootError::Waiting`, `RouteReadError::Waiting` and `ClaimBuild::Waiting`
+  carry a new field, `not_presentable: Vec<(RowId, String)>`, and print it.
+  API change (breaking): a match on one of these variants names the field or
+  ends with `..`.
+
+- **A node's settings are read by the person who signed them.**
+  `ask::claims::live_config` and `ask::claims::config_value` group and compare
+  a row by its proven `author` and not by the key that signed it, so a
+  setting written on one of a person's devices is replaced or withdrawn from
+  another, and a row whose author is not proven counts for no one. API
+  change: `ConfigClaim.signer` now holds the person (the same value as the
+  claim's `author`) and no longer the signing key.
+
 - **A build or file-tree manifest names the bundle in force when it is signed
   (CC 2.6.1.4, CC 3.1.2.1).** For a grant that names one bundle `g` and a
   manifest that names `m`: `m` not held waits; `m` is `g`, or `g` is behind

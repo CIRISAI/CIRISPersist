@@ -598,6 +598,49 @@ async fn ledger_body(store: &Store) {
     let mut kinds: Vec<&str> = t1.named_by.iter().map(|n| n.row_type.as_str()).collect();
     kinds.sort_unstable();
     assert_eq!(kinds, ["recants", "withdraws"]);
+
+    // A retraction that states another family than its target's retracts
+    // nothing: it is in no ledger and names no row as retracted.
+    let out = node
+        .engine
+        .state_capacity_score(&score(subject, dims[0], 0.6, T0 + 200, &g))
+        .await
+        .expect("row");
+    let standing = out.row_id().to_owned();
+    let d = node
+        .engine
+        .statement_draft(
+            "withdraws",
+            &serde_json::json!({}),
+            &node.pen.iss,
+            &hex::encode(node.pen.kid),
+            subject,
+            T0 + 201,
+            Some(&standing),
+        )
+        .await
+        .expect("draft");
+    let other = draft_row(
+        &node.pen.kid,
+        &node.pen.iss,
+        subject,
+        "withdraws",
+        &ciris_verify_core::namespace_match::family_id("self:delegates_to"),
+        &ciris_verify_core::cde::decode(&d.payload).expect("payload"),
+    )
+    .expect("row");
+    let signed = node.engine.sign_draft(&other).await.expect("sign");
+    node.engine.submit_voice(&signed).await.expect("door");
+    let now = retraction_ledger(dir.as_ref(), &node.pen.iss, 0)
+        .await
+        .expect("ledger");
+    assert_eq!((now.withdraws, now.recants), (1, 2), "{now:?}");
+    let rows = capacity_rows_about(dir.as_ref(), subject).await.unwrap();
+    let r = rows
+        .iter()
+        .find(|r| r.row_id == row_id(&standing))
+        .expect("held");
+    assert!(r.named_by.is_empty(), "{:?}", r.named_by);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1451,4 +1494,33 @@ async fn an_evidence_row_lands_and_reads_back_every_member_postgres() {
     };
     evidence_row_body(&s).await;
     drop_store(s).await;
+}
+
+/// A seated device signs as its person with its own key: it may score
+/// neither its own key nor its person.
+#[test]
+fn a_seated_device_may_not_score_itself() {
+    use ciris_persist::ask::scoring::capacity_score;
+    let kid = [7u8; 32];
+    let own = ciris_verify_core::edition2::identity_ref(&kid);
+    let person = ciris_verify_core::edition2::identity_ref(&[9u8; 32]);
+    let pen = Pen {
+        kid,
+        iss: person.clone(),
+    };
+    let g = Grants {
+        basis: Vec::new(),
+        cites: Vec::new(),
+    };
+    for subject in [own.as_str(), person.as_str()] {
+        let e = capacity_score(
+            &pen,
+            &score(subject, "capacity:sustained_coherence:v1", 0.5, T0, &g),
+        )
+        .expect_err("a signer may not score itself");
+        assert!(
+            format!("{e}").contains("may not score itself"),
+            "refused as a self-score: {e}"
+        );
+    }
 }
