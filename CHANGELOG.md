@@ -54,7 +54,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 - **A row of a stranger holds up no moderation reading.** A row that is not the kept one is followed only where its signer counts at the heads (`waits_among` takes the counted keys per row), and a stranger's window step over a ballot or a membership proposal reaches no roster. A gap behind a stranger's row does not make an act incomplete; one behind a member's does. A flag, an answer, a consent or an objection of a stranger is listed as left out, not counted.
 - **A device is counted as its person in moderation.** `act_standing` takes the author as the person's seat; the members who may lift an act are counted without the author's person; `by_moderator` is true when the row's author is a holder; the held-for comparison treats two keys of one person as the same. A removed second device's acts before its removal stay its person's; a withdrawal after the removal takes nothing back.
-- **The build cites of an occurrence are left out of the followed rows**, as `strip_build_cites` does. Reachable from no ballot or flag today.
+- **The build cites of an occurrence are left out of the followed rows**, as `strip_build_cites` does. No test shows it; it is believed not reachable from a ballot or a flag today.
 
 **Reads, hints and the owner**
 
