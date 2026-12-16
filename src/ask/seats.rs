@@ -135,6 +135,9 @@ use std::sync::OnceLock;
 
 #[cfg(test)]
 mod fixtures;
+// Connected to the readings with `standing` (see `decide`).
+#[allow(dead_code)]
+mod items;
 mod stalled_rows;
 // Connected to the readings with the table (see `standing`).
 #[allow(dead_code)]
