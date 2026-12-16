@@ -1197,6 +1197,51 @@ async fn a_persons_two_devices_hold_by_key(dsn: &str, dsn_b: &str) {
     }
     assert_eq!(offer(&w, &p, &nb2).await, "go", "the second node is served");
 
+    // Printed, not asserted: the same device binds another node naming the
+    // person (`iss` = the person, `kid` = its own key), in the room and at
+    // `self`. Expected: the person's; comes with the next kernel.
+    for (what, at) in [
+        ("in the room", BindingScope::Community(&w.group)),
+        ("at self", BindingScope::SelfScope),
+    ] {
+        let node = person(dsn_b, "node").await;
+        let bd = owner_binding(
+            &pen2,
+            &node.pen.iss,
+            &["infra:serve".to_owned()],
+            &at,
+            2_400,
+        )
+        .expect("binding naming the person");
+        let bo = d2.engine.sign_draft(&bd).await.expect("sign");
+        let bn = node
+            .engine
+            .sign_draft(&further_voice(&bo, &node.pen).expect("voice"))
+            .await
+            .expect("sign");
+        for st in [&node.record, &bo, &bn] {
+            for e in [&w.store_a, &w.store_b] {
+                e.put_edition2_statement(st, None).await.expect("kept");
+            }
+        }
+        let row = RowId::of_statement(&bo).expect("row id");
+        let reading = ciris_persist::ask::seats::owner_reading(
+            w.store_a.federation_directory().as_ref(),
+            &node.pen.iss,
+            &[row],
+        )
+        .await;
+        let owner = reading.map(|r| r.owner);
+        let (heard, go) = look(
+            &w,
+            &p,
+            &node,
+            &format!("a node bound {what} naming the person"),
+        )
+        .await;
+        println!("naming the person, {what}: owner {owner:?}, room audience {heard}, offer {go}");
+    }
+
     let holders = |me: &Person| {
         let e = w.store_a.clone();
         let me = me.pen.iss.clone();
