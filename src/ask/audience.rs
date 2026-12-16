@@ -860,7 +860,9 @@ where
             let in_room = r.payload.as_ref().is_some_and(|p| {
                 p.get_text("community_id").is_some() || p.get_text("family_id").is_some()
             });
-            if in_room && crate::ask::seats::row_concluded(dir, id).await? {
+            let concl = in_room && crate::ask::seats::row_concluded(dir, id).await?;
+            eprintln!("DIAG standing peer {peer:?} row {id:?} in_room {in_room} concluded {concl} author {:?} signer {:?}", r.author, r.signer); // DIAG
+            if concl {
                 keys.insert(r.author.clone().unwrap_or_else(|| r.signer.clone()));
             }
         }
