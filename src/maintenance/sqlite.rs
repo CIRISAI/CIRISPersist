@@ -424,21 +424,6 @@ fn temp_dir_guess() -> std::path::PathBuf {
     std::env::temp_dir()
 }
 
-#[cfg(unix)]
-fn same_filesystem(a: &std::path::Path, b: &std::path::Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(x), Ok(y)) => x.dev() == y.dev(),
-        _ => true,
-    }
-}
-
-/// Without `st_dev`, assume one filesystem: the stricter sum.
-#[cfg(not(unix))]
-fn same_filesystem(_a: &std::path::Path, _b: &std::path::Path) -> bool {
-    true
-}
-
 fn check_space(conn: &Connection, free: Option<&dyn FreeBytesSource>) -> Result<Space, Error> {
     let Some(db) = crate::store::sqlite_erasure_floor::main_file(conn) else {
         return Ok(Space::NotChecked);
@@ -462,12 +447,18 @@ fn check_space(conn: &Connection, free: Option<&dyn FreeBytesSource>) -> Result<
             std::path::Path::to_path_buf,
         );
     let tmp_dir = temp_dir_guess();
+    // One filesystem or two? Node code reaches the platform only through the
+    // free-bytes seam, so the answer is read from it: the same free bytes for
+    // both directories means one volume (summed, the stricter reading); a
+    // raced write that makes them differ only loosens one check to its own
+    // need.
     let wants: Vec<(std::path::PathBuf, u64)> = if need_tmp == 0 {
         vec![(db_dir, need_db)]
-    } else if same_filesystem(&db_dir, &tmp_dir) {
-        vec![(db_dir, need_db.saturating_add(need_tmp))]
     } else {
-        vec![(db_dir, need_db), (tmp_dir, need_tmp)]
+        match (src.free_bytes(&db_dir), src.free_bytes(&tmp_dir)) {
+            (Ok(a), Ok(b)) if a != b => vec![(db_dir, need_db), (tmp_dir, need_tmp)],
+            _ => vec![(db_dir, need_db.saturating_add(need_tmp))],
+        }
     };
     let total: u64 = wants.iter().map(|(_, n)| *n).fold(0, u64::saturating_add);
     let mut tightest: Option<(u64, u64)> = None;
