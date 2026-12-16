@@ -5360,6 +5360,9 @@ pub struct SessionClaimFacts<'a> {
 /// for at most [`SESSION_LEASE_MAX_MS`]; the family refuses a claim that
 /// states neither. It names no head: the occurrence's own report.
 ///
+/// The claim is signed with the key's own reference (`pen.kid`), whatever
+/// identity `pen.iss` names.
+///
 /// WAY BACK. A renewal is a `supersedes` ([`SessionClaimFacts::replaces`]);
 /// an end is [`claim_withdraw`], by the author or the subject (the same key).
 /// Which occurrence handles a session is the earliest place, ties on the
@@ -5375,6 +5378,14 @@ pub struct SessionClaimFacts<'a> {
 /// when persist's payload check refuses it.
 pub fn session_claim(pen: &Pen, c: &SessionClaimFacts<'_>) -> Result<Draft, Error> {
     use crate::federation::session_claim::SESSION_CLAIM_DIMENSION as DIM;
+    // A claim is the occurrence's own report (CC 3.4.3): it is signed with the
+    // key's own reference, whatever identity the pen signs as, so a seated
+    // device's claim names the device and not its person.
+    let own = Pen {
+        kid: pen.kid,
+        iss: ciris_verify_core::edition2::identity_ref(&pen.kid),
+    };
+    let pen = &own;
     let bad = |m: &str| Error::InvalidArgument(format!("session_claim: {m}"));
     if c.session_id.is_empty() {
         return Err(bad("a claim names its session"));

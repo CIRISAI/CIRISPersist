@@ -1419,3 +1419,39 @@ both!(
     drafted_voice_key_and_person,
     drafted_voice_names_the_key_and_the_person
 );
+
+/// A session claim a seated device drafts is the device's own report: signed
+/// with its own key's reference, author and subject the same key.
+async fn session_claim_is_the_devices_own(dsn: &str) {
+    use ciris_persist::ask::produce::{session_claim, SessionClaimFacts};
+    use ciris_persist::ask::rows::decode_statement;
+    let a = person(dsn, "user").await;
+    let b = person(dsn, "user").await;
+    let room = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[a.pen.iss.as_str()],
+        1000,
+        &[4u8; 32],
+    );
+    let d = session_claim(
+        &as_person(&b, &a),
+        &SessionClaimFacts {
+            community_id: &room,
+            session_id: "s-1",
+            claimed_at_ms: 1_000,
+            valid_until_ms: 61_000,
+            replaces: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 1_000,
+        },
+    )
+    .expect("claim draft");
+    let st = b.engine.sign_draft(&d).await.expect("signs");
+    let row = decode_statement(&st).expect("statement");
+    let own = dref(&b);
+    assert_eq!(row.iss, own, "signed with the device's own reference");
+    assert_eq!(row.sub, own, "about the device");
+    assert_eq!(row.author.as_deref(), Some(own.as_str()), "by the device");
+}
+
+both!(session_claim_own, session_claim_is_the_devices_own);

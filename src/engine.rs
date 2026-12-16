@@ -4723,7 +4723,8 @@ impl Engine {
         Ok(())
     }
 
-    /// v63.0.0 -- did this node's own key author the held tree row `row`?
+    /// v63.0.0 -- did this node's own key author the held tree row `row`? A
+    /// row another key of the same person signed is not this node's own.
     /// `false` where the node has no signer or the row is not held.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn tree_row_is_own(
@@ -4740,6 +4741,7 @@ impl Engine {
                     .get_text("author")
                     .and_then(ciris_verify_core::cde::Value::as_text)
                     .map_or(a.iss == pen.iss, |au| au == pen.iss)
+                    && a.kid == pen.kid
             })
         }))
     }
