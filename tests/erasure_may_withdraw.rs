@@ -1,0 +1,136 @@
+//! Who a withdrawal can make wait: a stranger's withdrawal, read in full,
+//! is nobody's and holds nothing; a withdrawal by a key whose person cannot
+//! be read yet may be the author's other device, so it waits; and one
+//! admitted withdrawal is enough, whatever else is waiting. SQLite and
+//! PostgreSQL.
+
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
+
+#[path = "common/erase_scene.rs"]
+mod erase_scene;
+
+use ciris_persist::ask::rows::{self, Loaded};
+use ciris_persist::ask::withdrawals::{withdrawn_held, Withdrawn};
+use ciris_persist::federation::edition2::names::RowId;
+use erase_scene::*;
+
+fn kind(w: &Withdrawn) -> &'static str {
+    match w {
+        Ok(None) => "not withdrawn",
+        Ok(Some(_)) => "withdrawn",
+        Err(_) => "waiting",
+    }
+}
+
+async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
+    let a = person(0xE5, dsn_a).await;
+    let d = person(0xE6, dsn_d).await; // the author
+    let s = person(0xE7, "sqlite::memory:").await; // a stranger, readable
+    let u = person(0xE8, "sqlite::memory:").await; // a device whose person is not readable
+    let x = person(0xE9, dsn_x).await;
+    for r in [&d.record, &s.record] {
+        x.engine
+            .put_edition2_statement(r, None)
+            .await
+            .expect("step 1: the records are held");
+    }
+    add_device_at(&x.engine, &a, &u, 600, true, Some([0x77; 32])).await;
+    let mark = "MAY-WITHDRAW-MARK";
+    let (fa, chat, head, _) = chat_in_room(&d, &d, mark, 11).await;
+    for (st, step) in [(&fa, "step 2: the founding"), (&chat, "step 3: the row")] {
+        x.engine
+            .put_edition2_statement(st, None)
+            .await
+            .unwrap_or_else(|e| panic!("{step} is held: {e:?}"));
+    }
+    let target = RowId::of_statement(&chat).unwrap();
+    let dir = x.engine.federation_directory();
+    let read = || async {
+        let Loaded::Row(t) = rows::load_row(dir.as_ref(), &target).await.expect("load") else {
+            panic!("the row is presented");
+        };
+        withdrawn_held(dir.as_ref(), &t).await.expect("read")
+    };
+    assert_eq!(
+        kind(&read().await),
+        "not withdrawn",
+        "step 4: no withdrawal"
+    );
+
+    let by_s = withdraw_chat(&s, &chat, &head).await;
+    x.engine
+        .put_edition2_statement(&by_s, None)
+        .await
+        .expect("step 5: a stranger's withdrawal is held");
+    assert_eq!(
+        kind(&read().await),
+        "not withdrawn",
+        "step 6: a stranger's withdrawal is read in full and holds nothing"
+    );
+    let by_u = withdraw_chat(&u, &chat, &head).await;
+    x.engine
+        .put_edition2_statement(&by_u, None)
+        .await
+        .expect("step 7: the unreadable device's withdrawal is held");
+    assert_eq!(
+        kind(&read().await),
+        "waiting",
+        "step 8: a key whose person cannot be read yet may be the author's, so the answer waits"
+    );
+    let (_, kept) = scan.count(mark.as_bytes()).await;
+    assert!(kept > 0, "step 9: a waiting answer cuts nothing: {kept}");
+    let by_d = withdraw_chat(&d, &chat, &head).await;
+    x.engine
+        .put_edition2_statement(&by_d, None)
+        .await
+        .expect("step 10: the author's withdrawal is held");
+    assert_eq!(
+        kind(&read().await),
+        "withdrawn",
+        "step 11: one admitted withdrawal is enough, whatever else waits"
+    );
+    let (_, after) = scan.count(mark.as_bytes()).await;
+    assert_eq!(after, 0, "step 12: the copy is cut");
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stranger_holds_nothing_an_unreadable_key_waits_one_admitted_is_enough() {
+    let home = tempfile::tempdir().expect("home");
+    let f = |n: &str| format!("sqlite:///{}", home.path().join(n).display());
+    body(
+        &f("a.db"),
+        &f("device.db"),
+        &f("other.db"),
+        Scan::Disk(home.path().to_path_buf()),
+    )
+    .await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stranger_holds_nothing_an_unreadable_key_waits_one_admitted_is_enough_on_postgres() {
+    let Some((admin, names, d)) = pg_dbs(3).await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let out = tokio::task::LocalSet::new()
+        .run_until({
+            let d = d.clone();
+            async move {
+                tokio::task::spawn_local(async move {
+                    body(
+                        &d[0],
+                        &d[1],
+                        &d[2],
+                        Scan::Tables(d[1].clone(), d[2].clone()),
+                    )
+                    .await
+                })
+                .await
+            }
+        })
+        .await;
+    drop_dbs(&admin, names).await;
+    out.expect("the postgres leg ran");
+}
