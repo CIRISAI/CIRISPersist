@@ -378,6 +378,11 @@ where
             continue;
         };
         for w in withdrawals::withdrawals_naming(dir, id).await? {
+            // Only the party's own keys withdraw the party's consent row: a
+            // withdrawal signed by another key is not cited.
+            if !party_keys.contains(&w.signer) {
+                continue;
+            }
             // A withdrawal whose signer may not withdraw this row (the
             // crate's `withdraws::admits`) ends nothing and is not waited on.
             if matches!(
