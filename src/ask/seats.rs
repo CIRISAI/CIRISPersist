@@ -135,6 +135,9 @@ use std::sync::OnceLock;
 
 #[cfg(test)]
 mod fixtures;
+// Connected to the readings with `standing` (see `decide`).
+#[allow(dead_code)]
+mod items;
 mod stalled_rows;
 // Connected to the readings with the table (see `standing`).
 #[allow(dead_code)]
@@ -515,6 +518,58 @@ where
     crate::ask::rows::held(dir, Box::pin(gather_read(dir, seed))).await
 }
 
+/// The rows a room reading selects over the room `f`: the founding row, if
+/// held, and every held row of the seat families over it, and the authored
+/// `self:delegates_to` and membership rows that name the room by a payload
+/// member (`community_id`, `family_id`, `group`) and by no `refs` name. The
+/// ONE selector of the room: the room reading and S ([`standing::standing`])
+/// both read it, so a conferral that names the room only in its payload is
+/// found by both.
+///
+/// # Errors
+/// [`AskError`] from the store's reads.
+async fn selected_over_room<D>(dir: &D, f: &RowId) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let families = seat_families();
+    let mut ids: BTreeSet<RowId> = BTreeSet::new();
+    let seeds = BTreeSet::from([*f]);
+    ids.extend(rows::over_in(dir, &seeds, &families).await?);
+    // The founding row itself, held, whatever its family.
+    if !rows::heads(dir, &[*f]).await?.is_empty() {
+        ids.insert(*f);
+    }
+    // The scan cannot see payloads, so each candidate is loaded and read.
+    // SLOW(lead): needs an indexed read by payload group.
+    let founder = RowSet::gather(dir, &[*f]).await?;
+    let mut texts: BTreeSet<String> = BTreeSet::from([group_text(&f.0)]);
+    texts.extend(founder.rows.get(f).and_then(|r| text_member(r, "group")));
+    let linked = [family_id(P_DELEGATES), family_id(P_MEMBERSHIP)];
+    // v62.6.0 — by the family index: the rows of these two families, not
+    // every row of the store (still in id order).
+    let mut cands: BTreeSet<RowId> = BTreeSet::new();
+    for fam in &linked {
+        cands.extend(
+            rows::rows_by_family(dir, fam)
+                .await?
+                .into_iter()
+                .filter(|i| !ids.contains(i)),
+        );
+    }
+    let cands: Vec<RowId> = cands.into_iter().collect();
+    let loaded = RowSet::gather(dir, &cands).await?;
+    for (i, r) in &loaded.rows {
+        let names_room = ["community_id", "family_id", "group"]
+            .iter()
+            .any(|m| text_member(r, m).is_some_and(|t| texts.contains(&t)));
+        if names_room {
+            ids.insert(*i);
+        }
+    }
+    Ok(ids)
+}
+
 async fn gather_read<D>(dir: &D, seed: &Seed) -> Result<(GatheredSet, Vec<Stalled>), AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -524,48 +579,11 @@ where
     // reads the store's own indexes ([`rows::over_in`], [`rows::past`],
     // [`rows::key_lane`], [`rows::heads`]), so what a gather holds is its own
     // answer, not the store.
-    let families = seat_families();
-    // Item 1: the founding row and every held row over it, of the seat families.
+    // Item 1: the founding row and every held row over it, of the seat
+    // families, and the rows that name the room only in their payload.
     let mut ids: BTreeSet<RowId> = seed.rows.iter().copied().collect();
     if let Some(f) = seed.founding {
-        let seeds = BTreeSet::from([f]);
-        ids.extend(rows::over_in(dir, &seeds, &families).await?);
-        // The founding row itself, held, whatever its family.
-        if !rows::heads(dir, &[f]).await?.is_empty() {
-            ids.insert(f);
-        }
-    }
-    // Rows that name the room by a PAYLOAD member (`community_id`,
-    // `family_id`, `group`) and by no `refs` name (an authored
-    // `self:delegates_to`, a membership row) are over the room too; the scan
-    // cannot see payloads, so each candidate is loaded and read.
-    // SLOW(lead): needs an indexed read by payload group.
-    if let Some(f) = seed.founding {
-        let founder = RowSet::gather(dir, &[f]).await?;
-        let mut texts: BTreeSet<String> = BTreeSet::from([group_text(&f.0)]);
-        texts.extend(founder.rows.get(&f).and_then(|r| text_member(r, "group")));
-        let linked = [family_id(P_DELEGATES), family_id(P_MEMBERSHIP)];
-        // v62.6.0 — by the family index: the rows of these two families, not
-        // every row of the store (still in id order).
-        let mut cands: BTreeSet<RowId> = BTreeSet::new();
-        for f in &linked {
-            cands.extend(
-                rows::rows_by_family(dir, f)
-                    .await?
-                    .into_iter()
-                    .filter(|i| !ids.contains(i)),
-            );
-        }
-        let cands: Vec<RowId> = cands.into_iter().collect();
-        let loaded = RowSet::gather(dir, &cands).await?;
-        for (i, r) in &loaded.rows {
-            let names_room = ["community_id", "family_id", "group"]
-                .iter()
-                .any(|m| text_member(r, m).is_some_and(|t| texts.contains(&t)));
-            if names_room {
-                ids.insert(*i);
-            }
-        }
+        ids.extend(selected_over_room(dir, &f).await?);
     }
     let left_out: BTreeSet<RowId> = match (&seed.left_out, &seed.owner_node) {
         (Some(l), _) => l.clone(),
@@ -1075,6 +1093,8 @@ struct KeyRec {
     types: Vec<String>,
     /// Signed by the key it is of.
     own: bool,
+    /// The key issued it for itself: its author is the key.
+    self_issued: bool,
     /// The record names another held record of the same key (under any
     /// `refs` member): a renewal, not a first record.
     renews: bool,
@@ -1097,6 +1117,7 @@ fn key_recs(raw: &BTreeMap<RowId, PRow>) -> Vec<KeyRec> {
             until: member(r, "valid_until").and_then(Value::as_i64),
             types: identity_types(r),
             own: r.signer == r.sub,
+            self_issued: r.author.as_deref() == Some(r.sub.as_str()),
             renews: renews(r, raw),
         })
         .collect()
@@ -1286,13 +1307,15 @@ fn key_record_role(
     }
     // A record naming another record of the same key (`refs.target`, or the
     // `also.cites` Verify's minter writes) is a renewal; one naming none is a
-    // first record. A RENEWAL of the genesis key is the key lane's only.
+    // first record. A RENEWAL of the genesis key is the key lane's only. Only
+    // a record the key issued for itself counts as a first record of its own
+    // list; a record another key issued about it is not counted.
     if renews(row, raw) {
         return Ok(KeyRecordRole::KeyLaneOnly);
     }
     if recs
         .iter()
-        .filter(|k| k.key == row.sub && !k.renews)
+        .filter(|k| k.key == row.sub && k.self_issued && !k.renews)
         .count()
         > 1
     {
@@ -4800,5 +4823,56 @@ mod founding_tests {
     fn a_founding_record_is_a_candidate_for_its_own_group_only() {
         let r = founding(&[1, 2], &[v(1, 1, 1)]);
         assert!(!founding_candidate(&r, &RowId([0; 32])));
+    }
+}
+
+#[cfg(test)]
+mod first_record_tests {
+    use super::fixtures::{map, row, text, v};
+    use super::*;
+
+    /// A record of key `sub` issued by `author`; the key itself signs it, as a
+    /// key record is presented by the statement of the key it is of.
+    fn record(id: u8, sub: u8, author: u8) -> PRow {
+        let payload = map(vec![("identity_type", Value::Array(vec![text("user")]))]);
+        row(
+            id,
+            "key:record",
+            sub,
+            Some(author),
+            payload,
+            &[v(id, sub, author)],
+        )
+    }
+
+    fn roles(rows: Vec<PRow>) -> Vec<Result<KeyRecordRole, AskError>> {
+        let raw: BTreeMap<RowId, PRow> = rows.iter().cloned().map(|r| (r.id, r)).collect();
+        let recs = key_recs(&raw);
+        rows.iter()
+            .map(|r| key_record_role(r, &raw, &recs))
+            .collect()
+    }
+
+    #[test]
+    fn a_record_issued_by_another_key_is_no_second_first_record() {
+        for (own_id, other_id) in [(1u8, 2u8), (2, 1)] {
+            let own = record(own_id, 5, 5);
+            let other = record(other_id, 5, 6);
+            let got = roles(vec![own, other]);
+            assert!(matches!(got[0], Ok(KeyRecordRole::GenesisFirst)));
+            assert!(matches!(got[1], Ok(KeyRecordRole::Registered)));
+        }
+    }
+
+    #[test]
+    fn two_records_the_key_issued_for_itself_stay_undecided() {
+        let got = roles(vec![record(1, 5, 5), record(2, 5, 5)]);
+        assert!(got.iter().all(|g| matches!(
+            g,
+            Err(AskError::UndecidedAt {
+                what: WHAT_TWO_FIRST,
+                ..
+            })
+        )));
     }
 }
