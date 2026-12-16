@@ -139,7 +139,17 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
             .federation_directory()
             .lookup_public_key(&b.pen.iss)
             .await
-            .map(|o| o.map(|k| (k.identity_type, k.scrub_key_id == a.pen.iss)));
+            .map(|o| {
+                o.map(|k| {
+                    (
+                        k.identity_type,
+                        k.scrub_key_id == b.pen.iss,
+                        format!("{:?}", k.valid_from),
+                        format!("{:?}", k.valid_until),
+                        k.registration_envelope.to_string(),
+                    )
+                })
+            });
         println!("[{backend}]   the older key table for B at the end: {end:?}");
         ends.push(format!("{end:?}"));
         if again.is_err() {
@@ -149,7 +159,61 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
             ));
         }
     }
-    if ends.iter().any(|e| e != &ends[0]) || !ends[0].contains("true") {
+    // A's record never comes: B's record issued by A stays waiting, nothing
+    // fails, an unrelated key is kept, and B's own record, once held, is B's
+    // entry in the older table.
+    {
+        let a = person_at("sqlite::memory:", "user").await;
+        let b = person_at("sqlite::memory:", "user").await;
+        let other = person_at("sqlite::memory:", "user").await;
+        let by_a = key_record(&KeyRecord {
+            key: &b.key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&a.pen.iss),
+        })
+        .expect("record draft");
+        let b_by_a = b.engine.sign_draft(&by_a).await.expect("B signs");
+        let r1 = store.put_edition2_statement(&b_by_a, None).await;
+        let r2 = store.put_edition2_statement(&other.record, None).await;
+        let waiting = store
+            .federation_directory()
+            .lookup_public_key(&b.pen.iss)
+            .await
+            .map(|o| o.is_some());
+        println!(
+            "[{backend}] A never comes: record for B {}, an unrelated key {}, older table for B {waiting:?}",
+            word(&r1),
+            word(&r2)
+        );
+        if r1.is_err() || r2.is_err() || !matches!(waiting, Ok(false)) {
+            fails.push(format!(
+                "[{backend}] A never comes: waiting record {}, unrelated key {}, older table {waiting:?}",
+                word(&r1),
+                word(&r2)
+            ));
+        }
+        let r3 = store.put_edition2_statement(&b.record, None).await;
+        let own = store
+            .federation_directory()
+            .lookup_public_key(&b.pen.iss)
+            .await
+            .map(|o| o.map(|k| k.scrub_key_id == b.pen.iss));
+        println!(
+            "[{backend}] A never comes, then B's own record: {} / {own:?}",
+            word(&r3)
+        );
+        if r3.is_err() || !matches!(own, Ok(Some(true))) {
+            fails.push(format!(
+                "[{backend}] A never comes, then B's own record: {} / {own:?}",
+                word(&r3)
+            ));
+        }
+    }
+    if ends.iter().any(|e| e != &ends[0]) || !ends[0].contains("Some") {
         fails.push(format!(
             "[{backend}] the six orders end in different states: {ends:?}"
         ));

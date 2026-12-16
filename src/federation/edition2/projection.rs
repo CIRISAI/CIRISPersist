@@ -260,16 +260,6 @@ where
         if record.kid != *kid {
             continue;
         }
-        // A record issued by another identity names that identity's key as
-        // its signer (`scrub_key_id`, a foreign key into `federation_keys`).
-        // Until that key is projected the record stays waiting: it is not a
-        // candidate, so a record that IS complete is never refused for it.
-        // Asked beforehand: a refused insert would break the transaction.
-        if let Ok(a) = crate::ask::rows::decode_statement(&st) {
-            if a.iss != iref && dir.lookup_public_key(&a.iss).await?.is_none() {
-                continue;
-            }
-        }
         valid.push(ValidRecord {
             record,
             row_id: row.0,
@@ -277,7 +267,35 @@ where
             statement: st,
         });
     }
-    let Some(chosen) = projected_record(&valid) else {
+    // A record the key made itself is chosen whenever there is one: its
+    // `scrub_key_id` is the key itself, so the foreign key holds. A key with
+    // only records issued by another identity is projected once that issuer's
+    // key is in the table; until then nothing is written and nothing fails,
+    // so a complete row is never refused for a waiting one.
+    let made_by = |v: &ValidRecord| {
+        crate::ask::rows::decode_statement(&v.statement)
+            .ok()
+            .map(|a| a.iss)
+    };
+    let own: Vec<ValidRecord> = valid
+        .iter()
+        .filter(|v| made_by(v).as_deref() == Some(iref.as_str()))
+        .cloned()
+        .collect();
+    let candidates: Vec<ValidRecord> = if own.is_empty() {
+        let mut held = Vec::new();
+        for v in &valid {
+            if let Some(iss) = made_by(v) {
+                if dir.lookup_public_key(&iss).await?.is_some() {
+                    held.push(v.clone());
+                }
+            }
+        }
+        held
+    } else {
+        own
+    };
+    let Some(chosen) = projected_record(&candidates) else {
         return Ok(None);
     };
     let admitted = crate::ask::rows::decode_statement(&chosen.statement).map_err(|why| {
@@ -387,6 +405,11 @@ where
                 "revocation projection: a held revocation does not decode: {why}"
             ))
         })?;
+        // A revocation whose signer is not in the table waits (its foreign
+        // key would refuse it); the next kept row of the lane projects it.
+        if admitted.iss != key.key_id && dir.lookup_public_key(&admitted.iss).await?.is_none() {
+            continue;
+        }
         let mapped = super::ingest::attestation_of(
             &admitted,
             crate::federation::types::attestation_tier::FEDERATION,
