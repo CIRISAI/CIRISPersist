@@ -1229,6 +1229,44 @@ async fn a_persons_two_devices_hold_by_key(dsn: &str, dsn_b: &str) {
         ]),
         "each device's receipt names its own node"
     );
+
+    // A binding with two statements as the voice (the second device's and
+    // the first device's) names no holder; every other read still answers.
+    let nb3 = person(dsn_b, "node").await;
+    let bd3 = owner_binding(
+        &pen2,
+        &nb3.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Community(&w.group),
+        2_300,
+    )
+    .expect("in-room binding");
+    let bo3 = d2.engine.sign_draft(&bd3).await.expect("sign");
+    let bo3_first =
+        w.rb.engine
+            .sign_draft(&further_voice(&bo3, &w.rb.pen).expect("voice"))
+            .await
+            .expect("sign");
+    let bn3 = nb3
+        .engine
+        .sign_draft(&further_voice(&bo3, &nb3.pen).expect("voice"))
+        .await
+        .expect("sign");
+    for st in [&nb3.record, &bo3, &bo3_first, &bn3] {
+        w.store_a
+            .put_edition2_statement(st, None)
+            .await
+            .expect("kept");
+    }
+    assert_eq!(
+        holders(&w.nx).await,
+        sorted(vec![
+            w.na.pen.iss.clone(),
+            w.nb.pen.iss.clone(),
+            nb2.pen.iss.clone()
+        ]),
+        "a binding with two owner statements names no holder, and the other reads answer"
+    );
 }
 
 macro_rules! both {

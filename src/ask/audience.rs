@@ -1047,7 +1047,9 @@ where
                     .iter()
                     .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
             });
-            if in_this_room && keys.contains(&r.signer) {
+            if in_this_room
+                && crate::present::seat::owner_statement_key(&r).is_ok_and(|k| keys.contains(&k))
+            {
                 candidates.insert(r.sub.clone());
             }
         }
