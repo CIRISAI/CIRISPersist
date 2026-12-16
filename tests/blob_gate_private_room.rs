@@ -46,22 +46,6 @@ use ed25519_dalek::SigningKey;
 use sha2::Digest as _;
 use std::sync::Arc;
 
-/// Whether the kernel in use reads a second key's binding of a node (the key
-/// signs with the voice as author, no row named) as the voice's. Until the
-/// release that does is pinned, the rows that rest on it print what they found
-/// and stop; setting this to `true` makes every one of them assert.
-const KERNEL_READS_THE_LINK: bool = false;
-
-/// True (after printing) where `voice` form rows are still pending on the
-/// kernel; false where the assertion must hold.
-fn pending_on_the_kernel(voice: bool, what: &str) -> bool {
-    if voice && !KERNEL_READS_THE_LINK {
-        println!("PENDING, asserted with the next kernel release: {what}");
-        return true;
-    }
-    false
-}
-
 fn fresh() -> [u8; 32] {
     let mut b = [0u8; 32];
     b[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
@@ -1225,9 +1209,6 @@ async fn two_devices_in(dsn: &str, dsn_b: &str, voice: bool, second_alone: bool)
         let got = may_receive(dir_a.as_ref(), &p.file, &peer.pen.iss)
             .await
             .expect("row audience");
-        if got != want && pending_on_the_kernel(voice, "the second node's row audience") {
-            return;
-        }
         assert_eq!(got, want, "the file row, asked for node {}", peer.pen.iss);
     }
     assert_eq!(offer(&w, &p, &nb2).await, "go", "the second node is served");
@@ -1679,11 +1660,6 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
     );
     let (n_ok, n_go) = look(&w, &p, &n_a, "N before any removal").await;
     let (m_ok, m_go) = look(&w, &p, &n_b, "M before any removal").await;
-    if !(n_ok && m_ok && (n_go, m_go) == ("go", "go"))
-        && pending_on_the_kernel(voice, "both nodes receive before any removal")
-    {
-        return;
-    }
     assert!(n_ok && m_ok, "both nodes receive before any removal");
     assert_eq!(
         (n_go, m_go),
@@ -1929,14 +1905,22 @@ async fn an_unknown_room_changes_nothing(dsn: &str, dsn_b: &str) {
 
 macro_rules! both {
     ($name:ident, $body:ident) => {
+        both!(@mod $name, $body, []);
+    };
+    ($name:ident, $body:ident, ignore = $why:literal) => {
+        both!(@mod $name, $body, [#[ignore = $why]]);
+    };
+    (@mod $name:ident, $body:ident, [$($ign:tt)*]) => {
         mod $name {
             use super::*;
             #[test]
+            $($ign)*
             fn sqlite() {
                 big(|| $body("sqlite::memory:", "sqlite::memory:"));
             }
             #[cfg(feature = "postgres")]
             #[test]
+            $($ign)*
             fn postgres() {
                 big(|| async {
                     let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
@@ -1983,14 +1967,32 @@ both!(ended_in_room, an_ended_in_room_binding_receives_nothing);
 both!(unknown_room, an_unknown_room_changes_nothing);
 both!(
     two_devices_voice,
-    a_persons_two_devices_hold_by_key_as_the_voice
+    a_persons_two_devices_hold_by_key_as_the_voice,
+    ignore = "needs Kernel 0.7.4: a second key signing as the person is read as the person's"
 );
-both!(removal_1_voice, removal_1_as_the_voice);
-both!(removal_1b_voice, removal_11_as_the_voice);
-both!(removal_2_voice, removal_2_as_the_voice);
-both!(removal_3_voice, removal_3_as_the_voice);
+both!(
+    removal_1_voice,
+    removal_1_as_the_voice,
+    ignore = "needs Kernel 0.7.4: a second key signing as the person is read as the person's"
+);
+both!(
+    removal_1b_voice,
+    removal_11_as_the_voice,
+    ignore = "needs Kernel 0.7.4: a second key signing as the person is read as the person's"
+);
+both!(
+    removal_2_voice,
+    removal_2_as_the_voice,
+    ignore = "needs Kernel 0.7.4: a second key signing as the person is read as the person's"
+);
+both!(
+    removal_3_voice,
+    removal_3_as_the_voice,
+    ignore = "needs Kernel 0.7.4: a second key signing as the person is read as the person's"
+);
 both!(second_receipt_alone, second_devices_receipt_alone);
 both!(
     second_receipt_alone_voice,
-    second_devices_receipt_alone_as_the_voice
+    second_devices_receipt_alone_as_the_voice,
+    ignore = "needs Kernel 0.7.4: a second key signing as the person is read as the person's"
 );
