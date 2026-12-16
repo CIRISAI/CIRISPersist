@@ -499,3 +499,105 @@ macro_rules! both {
         }
     };
 }
+
+// ------------------------------------------------- shapes with no producer
+
+/// Set `refs.also.cites` to `ids`.
+pub fn with_also_cites(m: &mut Vec<(Value, Value)>, ids: &[[u8; 32]]) {
+    use ciris_verify_core::edition2::row_ref;
+    let mut cites: Vec<Value> = ids.iter().map(row_ref).collect();
+    cites.sort_by_key(cde::encode);
+    let cites = Value::Array(cites);
+    if !m.iter().any(|(k, _)| is_text(k, "refs")) {
+        m.push((t("refs"), Value::Map(vec![])));
+    }
+    for (k, v) in m.iter_mut() {
+        if !is_text(k, "refs") {
+            continue;
+        }
+        let Value::Map(refs) = v else { continue };
+        if !refs.iter().any(|(rk, _)| is_text(rk, "also")) {
+            refs.push((t("also"), Value::Map(vec![])));
+        }
+        for (rk, rv) in refs.iter_mut() {
+            if is_text(rk, "also") {
+                if let Value::Map(also) = rv {
+                    also.retain(|(ak, _)| !is_text(ak, "cites"));
+                    also.push((t("cites"), cites.clone()));
+                }
+            }
+        }
+    }
+}
+
+/// `who`'s duty conferral of the room with TWO scope tokens (a row the crate
+/// cannot present as one seat): the conferral producer's draft with its
+/// `scope` set widened, signed by `who`.
+pub async fn two_scope_delegation(w: &World, who: &Person) -> Vec<u8> {
+    use ciris_persist::ask::produce::{duty_conferral, DutyConferral};
+    let d = duty_conferral(
+        &who.pen,
+        &DutyConferral {
+            delegate: &who.pen.iss,
+            duty: "moderate",
+            valid_until_ms: None,
+            room: &w.group,
+            head: &w.head.0,
+            asserted_at_ms: T0,
+        },
+    )
+    .expect("the conferral drafts");
+    let d = redraft(
+        &who.pen,
+        &d,
+        &who.pen.iss,
+        "delegates_to",
+        ciris_persist::federation::edition2::emit::DELEGATES_TO_FAMILY,
+        |m| set_member(m, "scope", Value::Array(vec![t("moderate"), t("review")])),
+    );
+    sign(who, &d).await
+}
+
+/// An `act:ack` row of `who` over `acts` at the room (no producer states a
+/// receipt over several acts): the members of a single-act receipt, the acts
+/// under `refs.also.ack`.
+pub async fn ack_over(w: &World, who: &Person, acts: &[[u8; 32]]) -> Vec<u8> {
+    use ciris_persist::federation::edition2::emit::family_of_dimension;
+    use ciris_verify_core::edition2::row_ref;
+    let dimension = "act:ack:v1";
+    let mut set: Vec<Value> = acts.iter().map(row_ref).collect();
+    set.sort_by_key(cde::encode);
+    let members = vec![
+        (t("author"), t(&who.pen.iss)),
+        (t("dimension"), t(dimension)),
+        (t("asserted_at"), Value::Uint(T0)),
+        (t("cohort_scope"), t("community")),
+        (t("community_id"), t(&w.group)),
+        (
+            t("refs"),
+            sorted_map(vec![(
+                t("also"),
+                sorted_map(vec![(t("ack"), Value::Array(set))]),
+            )]),
+        ),
+    ];
+    let d = draft_row(
+        &who.pen.kid,
+        &who.pen.iss,
+        &who.pen.iss,
+        "scores",
+        &family_of_dimension(dimension).expect("family"),
+        &sorted_map(members),
+    )
+    .expect("the receipt drafts");
+    sign(who, &d).await
+}
+
+/// Is `r` an error that stops a reading on one row (an undecided answer or a
+/// presentation fault), not a wait?
+pub fn stops_on_a_row<T>(r: &Result<T, AskError>) -> bool {
+    matches!(
+        r,
+        Err(AskError::Undecided { .. } | AskError::UndecidedAt { .. } | AskError::Present { .. })
+    )
+}
