@@ -73,5 +73,6 @@ pub mod scoring;
 pub mod seats;
 pub mod steward;
 pub mod takedown;
+pub mod verdict_log;
 pub mod voice_gate;
 pub mod withdrawals;

@@ -3,12 +3,11 @@
 //! own holding claims (v55.0.0: `custody:ack:v1`, CIRISPersist#989) per
 //! evicted row.
 //!
-//! v3.4.0 (CIRISPersist#123). The sweeper owns one
-//! [`tokio::task::JoinHandle`]; the `EngineCell` singleton holds the
-//! handle so `Engine::from_shared` cohabitation views do NOT spawn a
-//! second sweeper. Loop body factors out into
-//! [`Engine::sweep_evictions_once`](crate::Engine::sweep_evictions_once)
-//! so Pi-cron callers can drive a single pass without holding the loop.
+//! v3.4.0 (CIRISPersist#123). **Status today:** the scoring shapes in this
+//! file ([`EvictionDecay`], [`EvictionCandidate`], [`SweepReport`]) remain,
+//! but `Engine::sweep_evictions_once` and `Engine::spawn_sweeper` were removed
+//! in 62.0: this crate runs no eviction loop, and no disk-pressure tier
+//! starts one. A host that evicts drives its own pass.
 
 use std::time::Duration;
 
@@ -94,8 +93,8 @@ pub struct EvictionCandidate {
     pub last_accessed_at: chrono::DateTime<chrono::Utc>,
     /// #846 (`BLOB_REPLICATION.md` §5, I49) — the row's `author_key_id`:
     /// the attesting key of the attestation the blob is a projection of.
-    /// The disk-pressure force-evict-proxy-first hint classifies on it
-    /// through [`is_proxy_content`](crate::federation::replication::hold::is_proxy_content):
+    /// A host's force-evict-proxy-first pass would classify on it
+    /// (this crate runs none today) through [`is_proxy_content`](crate::federation::replication::hold::is_proxy_content):
     /// local/family author ⇒ protected, anything else ⇒ proxy (evict
     /// first). `None` ⇒ unknown, treated as proxy (fail-toward-eviction is
     /// safe: an unattributed blob we can re-fetch is the right thing to
@@ -142,10 +141,9 @@ impl SweepReport {
 
 /// v3.4.0 (CIRISPersist#123) — the spawned eviction loop handle.
 ///
-/// Built and held by the PyO3 [`EngineCell`](crate::ffi::pyo3) and by
-/// sovereign-mode `Engine::with_replication_config + spawn_sweeper()`
-/// — never by [`Engine::from_shared`] (cohabitation views must not
-/// duplicate the sweeper).
+/// A background-task handle (stop on `close()`). Nothing spawns an eviction
+/// sweeper today (`Engine::spawn_sweeper` was removed in 62.0); the handle
+/// type remains for the PyO3 cell's fields.
 pub struct EvictionSweeper {
     join_handle: crate::host::TaskHandle,
     shutdown: std::sync::Arc<tokio::sync::Notify>,

@@ -623,8 +623,45 @@ pub(crate) struct Between {
     pub(crate) by: BTreeMap<Id, Key>,
 }
 
-/// [`withdrawn_over`], and the persons it was read between.
+/// [`withdrawn_over`], and the persons it was read between. The decision is
+/// logged once ([`crate::ask::verdict_log`]): `withdrawn` for the target.
 pub(crate) async fn read_over<D>(
+    dir: &D,
+    target: &PRow,
+    ws: &[PRow],
+) -> Result<Result<Option<(Gone<Id>, Between)>, Wait<Id>>, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::verdict_log::verdict;
+    let read = read_over_unlogged(dir, target, ws).await?;
+    match &read {
+        Ok(Some(_)) => verdict(
+            "withdrawn",
+            Some(&target.id),
+            "counts",
+            "a withdrawal of the row counts",
+            &[],
+        ),
+        Ok(None) => verdict(
+            "withdrawn",
+            Some(&target.id),
+            "no_effect",
+            "no withdrawal of the row counts",
+            &[],
+        ),
+        Err(Wait(w)) => verdict(
+            "withdrawn",
+            Some(&target.id),
+            "waits",
+            "a row the reading needs is not held",
+            std::slice::from_ref(w),
+        ),
+    }
+    Ok(read)
+}
+
+async fn read_over_unlogged<D>(
     dir: &D,
     target: &PRow,
     ws: &[PRow],

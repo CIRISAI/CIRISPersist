@@ -431,6 +431,26 @@ pub fn plan(f: &PlanFacts) -> Plan {
             });
         }
     }
+    if crate::ask::verdict_log::enabled() {
+        let heads: Vec<crate::federation::edition2::names::RowId> = landed
+            .iter()
+            .map(|h| crate::federation::edition2::names::RowId(*h))
+            .collect();
+        let (answer, reason) = if !p.owed.is_empty() || !p.withdrawals.is_empty() {
+            (
+                "counts",
+                "the plan names the heads in force as the heads of what is owed",
+            )
+        } else if open_at_landed {
+            (
+                "waits",
+                "a roster change is open at the landed heads, no other is planned",
+            )
+        } else {
+            ("no_effect", "nothing is owed at the landed heads")
+        };
+        crate::ask::verdict_log::verdict("plan_heads", None, answer, reason, &heads);
+    }
     p
 }
 

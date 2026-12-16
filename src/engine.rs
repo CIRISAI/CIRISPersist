@@ -212,9 +212,9 @@ pub struct Engine {
     /// v6.8.0 (CIRISPersist#149) — disk-pressure operator config. `None`
     /// = the disk-pressure response is not installed on this Engine view
     /// (the monitor + cached tier live on the PyO3 `EngineCell` /
-    /// sovereign owner). Carried here so the eviction sweeper's
-    /// force-evict-proxy-first classification can consult the
-    /// local/family predicate. Cheaply clonable into spawned tasks.
+    /// sovereign owner). Carried for a host to read back
+    /// ([`Self::disk_pressure_config`]); no eviction pass in this crate
+    /// consults it today. Cheaply clonable into spawned tasks.
     disk_pressure_config: Option<Arc<crate::federation::DiskPressureConfig>>,
     /// The keys this device holds, as the host reported them
     /// ([`Self::set_local_device_keys`]); `None` until it does.
@@ -222,11 +222,10 @@ pub struct Engine {
         Arc<std::sync::RwLock<Option<std::collections::BTreeSet<crate::present::Key>>>>,
     /// v6.8.0 (CIRISPersist#149) — live disk-pressure snapshot receiver,
     /// fed by the background monitor loop on the `EngineCell` /
-    /// sovereign owner. The proxy-accept (`put_blob_signing`) and
-    /// proxy-serve (`serve_blob_to_peer`) enforcement paths read
-    /// `borrow()` from this — O(1), no statvfs per call. `None` ⇒ no
-    /// monitor installed on this view (enforcement is a no-op: the
-    /// substrate refuses nothing).
+    /// sovereign owner. **Nothing in this crate reads it today:** the
+    /// proxy-accept and proxy-serve refusals that did were removed in 62.0.
+    /// A host reads `borrow()` itself (O(1), no statvfs per call); `None` ⇒
+    /// no monitor installed on this view.
     disk_pressure_state:
         Option<tokio::sync::watch::Receiver<crate::federation::DiskPressureSnapshot>>,
     /// v62.0.0 (P7-fix6; CC 3.1.5, key_roles R4, CC 3.4.7.3 Clause A) —
@@ -1583,9 +1582,9 @@ impl Engine {
     }
 
     /// v6.8.0 (CIRISPersist#149) — install / replace the disk-pressure
-    /// operator config on this Engine view. Carried so the eviction
-    /// sweeper's force-evict-proxy-first classification can consult the
-    /// local/family predicate. Consumes `self` (Arc clones; cheap).
+    /// operator config on this Engine view. Carried for a host to read back;
+    /// no eviction pass in this crate consults it today. Consumes `self`
+    /// (Arc clones; cheap).
     pub fn with_disk_pressure_config_shared(
         mut self,
         cfg: Arc<crate::federation::DiskPressureConfig>,

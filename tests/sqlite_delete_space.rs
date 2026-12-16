@@ -134,7 +134,7 @@ async fn part_b_a_full_disk_rolls_the_delete_back_and_the_retry_works() {
     let outer = tempfile::tempdir().unwrap();
     let dir = outer.path().join("small");
     std::fs::create_dir(&dir).unwrap();
-    if !mount_tmpfs(&dir, 120) {
+    if !mount_tmpfs(&dir, 300) {
         eprintln!("DELETE-SPACE part B skipped: this runner does not allow a tmpfs mount");
         return;
     }
