@@ -191,7 +191,8 @@ async fn held_trusted_row_only(dsn: &str) {
 /// An unheld HEAD still waits.
 async fn unheld_head(dsn: &str) {
     let (w, yes_id) = three_devices(dsn).await;
-    let (st, missing) = grant_of_d2(&w, None, 3_000).await;
+    let st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
+    let missing = RowId::of_statement(&st).unwrap();
     let ev = evict(&w, &yes_id, &missing, &[]).await;
     land(&w, &ev).await;
     removal_waits_by_itself(&w, &ev, &missing, &st).await;
@@ -200,7 +201,8 @@ async fn unheld_head(dsn: &str) {
 /// An id named under `trusted_through` AND under another role still waits.
 async fn trusted_and_cited(dsn: &str) {
     let (w, yes_id) = three_devices(dsn).await;
-    let (missing_st, missing) = grant_of_d2(&w, None, 3_000).await;
+    let missing_st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
+    let missing = RowId::of_statement(&missing_st).unwrap();
     let at = u64::try_from(now_ms()).unwrap() + 5_000;
     let st = sign(
         &w.a,
@@ -233,8 +235,8 @@ async fn trusted_and_cited(dsn: &str) {
     removal_waits_by_itself(&w, &ev, &missing, &missing_st).await;
 }
 
-/// An id the removal trusts and a row of a device that stays names as its HEAD
-/// still waits.
+/// An id the removal trusts and a row of a device that stays names as its HEAD:
+/// that row waits by itself, the removal counts.
 async fn trusted_and_named_by_another_row(dsn: &str) {
     use ciris_persist::ask::produce::{key_record, occurrence, KeyRecord};
     let (w, yes_id) = three_devices(dsn).await;
@@ -262,13 +264,20 @@ async fn trusted_and_named_by_another_row(dsn: &str) {
         &occurrence(&w.a.pen, &add_at(&w.a, &missing, &d4, 4_000)).unwrap(),
     )
     .await;
-    put(&w.a.engine, &add, "the person's add of a fourth device").await;
+    let add_id = put(&w.a.engine, &add, "the person's add of a fourth device").await;
     let ev = evict(&w, &yes_id, &w.prop, &[missing.0]).await;
     land(&w, &ev).await;
-    let got = read(&w).await;
+    let got = read_with_left_out(&w).await;
+    assert_eq!(
+        got.keys,
+        keys(&[&w.a, &w.b]),
+        "the removal counts: it names the id only as trusted"
+    );
+    let left = got.left_out.iter().find(|l| l.row == add_id);
     assert!(
-        matches!(got, Err(AskError::Waiting { .. })),
-        "a row that names the id as its head still waits: {got:?}"
+        left.is_some_and(|l| l.lacks.contains(&missing)),
+        "the row that names the id as its head waits by itself: {:?}",
+        got.left_out
     );
 }
 
@@ -502,8 +511,8 @@ both!(
     held_trusted_row_only
 );
 both!(
-    sqlite_an_id_a_removal_trusts_and_a_row_names_as_head_still_waits,
-    postgres_an_id_a_removal_trusts_and_a_row_names_as_head_still_waits,
+    sqlite_an_id_a_removal_trusts_and_a_row_names_as_head_waits_by_itself,
+    postgres_an_id_a_removal_trusts_and_a_row_names_as_head_waits_by_itself,
     trusted_and_named_by_another_row
 );
 both!(
