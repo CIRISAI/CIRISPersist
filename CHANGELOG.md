@@ -26,8 +26,12 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   by family; no row is left out without a line. Nothing is cut at 64.
   `sign_again_drafts(person, device, own_nodes, rows, pen, now_ms)` returns the
   drafts of the new signatures by the calling device: withdrawals first, then
-  the rest by row id, each the same payload stated at `now_ms`, a vote as a
-  further voice. It refuses by name the removed device's own node binding
+  the rest by row id, each a NEW row: the same payload stated at `now_ms`; a
+  vote is a further voice. The answer is `AgainOutcome`: `drafts`, `to_name`
+  (bindings of agents and nodes are named by the removal, never signed again)
+  and `already` (a row another live device signed again drafts nothing, so a
+  second call does no harm). Each entry also carries `first_held_us` (when this
+  node first held it) and the device that signed it again. It refuses by name the removed device's own node binding
   (`AgainError::OwnNode`), a seat or duty, a decided vote and a row not in the
   listing. The calls sign and send nothing. Whether a row is in force is the
   readings the crate already asks: the Kernel's withdrawal reading, the owner

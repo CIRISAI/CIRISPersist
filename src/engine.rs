@@ -5310,7 +5310,7 @@ impl Engine {
         rows: &[crate::federation::edition2::names::RowId],
         pen: &crate::ask::produce::Pen,
         now_ms: i64,
-    ) -> Result<Vec<crate::ask::sign_again::AgainDraft>, crate::ask::sign_again::AgainError> {
+    ) -> Result<crate::ask::sign_again::AgainOutcome, crate::ask::sign_again::AgainError> {
         crate::ask::sign_again::sign_again_drafts(
             self.federation_directory().as_ref(),
             person,

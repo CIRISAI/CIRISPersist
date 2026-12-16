@@ -90,6 +90,11 @@ pub struct Entry {
     /// and is in force (for a vote, the row itself, where another live device
     /// of the person has voiced it).
     pub signed_again_by: Option<RowId>,
+    /// The live device that signed it again, where it did.
+    pub signed_again_device: Option<Key>,
+    /// The instant THIS node first held a statement of the row, µs: the
+    /// signer states any date, this one is the node's own.
+    pub first_held_us: Option<i64>,
     /// For a vote: whether the count is still open (`Some(false)`: decided).
     pub open_vote: Option<bool>,
 }
@@ -152,6 +157,19 @@ pub enum AgainError {
         /// Why.
         why: String,
     },
+}
+
+/// The answer of [`sign_again_drafts`], one result per chosen row.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct AgainOutcome {
+    /// The drafts, withdrawals first.
+    pub drafts: Vec<AgainDraft>,
+    /// Bindings of agents and nodes: not signed again. The removal names them
+    /// in `trusted_through`; no draft.
+    pub to_name: Vec<RowId>,
+    /// Rows another live device already signed again: nothing is drafted, so a
+    /// second call does no harm. Each with the row that signed it again.
+    pub already: Vec<(RowId, RowId)>,
 }
 
 /// One draft of a new signature.
@@ -387,12 +405,18 @@ async fn twin_of<D>(
     r: &PRow,
     kind: Kind,
     now_ms: i64,
-) -> Result<Option<RowId>, AskError>
+) -> Result<Option<(RowId, Key)>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
+    let who = |c: &PRow| {
+        c.voices
+            .iter()
+            .find(|v| live_others.contains(&v.key) && &v.iss == person)
+            .map(|v| v.key.clone())
+    };
     if kind == Kind::Vote {
-        return Ok(signed_by_other_live(r, live_others, person).then_some(r.id));
+        return Ok(who(r).map(|k| (r.id, k)));
     }
     if kind == Kind::Stays {
         return Ok(None);
@@ -437,7 +461,7 @@ where
         }
         let live = matches!(judge(dir, targets, &c, kind, now_ms).await?, Judged::Live);
         if live {
-            return Ok(Some(id));
+            return Ok(who(&c).map(|k| (id, k)));
         }
     }
     Ok(None)
@@ -561,7 +585,7 @@ where
             Judged::Live => {
                 let own_node = matches!(kind, Kind::Binding | Kind::Contact)
                     && (own_nodes.contains(&r.sub) || &r.sub == device);
-                let signed_again_by =
+                let signed_again =
                     twin_of(dir, person, &live_others, &targets, r, kind, now_ms).await?;
                 entries.push(Entry {
                     row: *id,
@@ -570,7 +594,9 @@ where
                     other_party: other_party(r, kind, &targets),
                     signed_at_ms: r.asserted_at_ms,
                     own_node,
-                    signed_again_by,
+                    signed_again_by: signed_again.as_ref().map(|t| t.0),
+                    signed_again_device: signed_again.map(|t| t.1),
+                    first_held_us: r.voices.iter().filter_map(|v| v.first_held_us).min(),
                     open_vote,
                 });
             }
@@ -627,7 +653,7 @@ pub async fn sign_again_drafts<D>(
     rows_chosen: &[RowId],
     pen: &Pen,
     now_ms: i64,
-) -> Result<Vec<AgainDraft>, AgainError>
+) -> Result<AgainOutcome, AgainError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -656,8 +682,16 @@ where
     }
     picked.sort_by_key(|e| (e.kind != Kind::Withdrawal, e.row));
     let at = u64::try_from(now_ms).unwrap_or(0);
-    let mut out = Vec::with_capacity(picked.len());
+    let mut out = AgainOutcome::default();
     for e in picked {
+        if e.kind == Kind::Binding {
+            out.to_name.push(e.row);
+            continue;
+        }
+        if let (Some(by), true) = (e.signed_again_by, e.kind != Kind::Vote) {
+            out.already.push((e.row, by));
+            continue;
+        }
         let Loaded::Row(r) = rows::load_row(dir, &e.row).await.map_err(AskError::from)? else {
             return Err(AgainError::NotListed(e.row));
         };
@@ -676,7 +710,7 @@ where
             draft_row(&pen.kid, &pen.iss, &r.sub, &r.row_type, &r.family, &payload)
                 .map_err(|x| bad(&x.to_string()))?
         };
-        out.push(AgainDraft {
+        out.drafts.push(AgainDraft {
             source: e.row,
             kind: e.kind,
             draft,

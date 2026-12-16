@@ -490,7 +490,13 @@ async fn listing_and_drafts(dsn: &str) {
         )
         .await
         .expect("drafts");
-    assert_eq!(drafts.len(), chosen.len());
+    assert_eq!(
+        drafts.to_name,
+        vec![r.home_binding],
+        "a binding is named by the removal, never drafted"
+    );
+    let drafts = drafts.drafts;
+    assert_eq!(drafts.len(), chosen.len() - 1);
     assert_eq!(drafts[0].kind, Kind::Withdrawal);
     assert_eq!(drafts[0].source, r.ended_withdrawal);
     let rest: Vec<RowId> = drafts[1..].iter().map(|a| a.source).collect();
@@ -520,6 +526,21 @@ async fn listing_and_drafts(dsn: &str) {
             "{src:?} is marked as signed again"
         );
     }
+    // Asking again drafts nothing for a row already signed again.
+    let twice = w
+        .store()
+        .sign_again_drafts(
+            &w.p.pen.iss,
+            &w.d.pen.iss,
+            std::slice::from_ref(&w.nd.pen.iss),
+            &[r.consent, r.delegation, r.ended_withdrawal],
+            &w.pen_e(),
+            NOW,
+        )
+        .await
+        .expect("second call");
+    assert!(twice.drafts.is_empty(), "{twice:?}");
+    assert_eq!(twice.already.len(), 3);
     // E's own listing holds the new rows in force.
     let le = list(&w, &w.e).await;
     for (_, new) in &again {
@@ -557,7 +578,8 @@ async fn more_than_sixty_four(dsn: &str) {
         .store()
         .sign_again_drafts(&w.p.pen.iss, &w.d.pen.iss, &[], &made, &w.pen_e(), NOW)
         .await
-        .expect("drafts");
+        .expect("drafts")
+        .drafts;
     assert_eq!(drafts.len(), 70, "all 70 are drafted");
 }
 
@@ -651,7 +673,7 @@ async fn ended_contact_after_removal(dsn: &str) {
         .await;
     println!(
         "asserted with Kernel's 63.1.0 release -- the drafts asked after D is removed: {:?}",
-        drafts.as_ref().map(Vec::len)
+        drafts.as_ref().map(|o| o.drafts.len())
     );
     let _ = (r, drafts);
 }
@@ -673,23 +695,12 @@ async fn after_removal(dsn: &str) {
         )
         .await
         .expect("drafts");
+    assert_eq!(drafts.to_name, vec![r.home_binding]);
     let mut new_ids = Vec::new();
-    let mut binding_again = None;
-    for a in &drafts {
-        if a.needs_other_voice {
-            binding_again = Some(store_again(&w, a, Some(&w.m)).await);
-        } else {
-            new_ids.push((a.kind, store_again(&w, a, None).await));
-        }
+    for a in &drafts.drafts {
+        new_ids.push((a.kind, store_again(&w, a, None).await));
     }
     remove_d(&w, 3_000).await;
-    if let Some(id) = binding_again {
-        let le = list(&w, &w.e).await;
-        println!(
-            "asserted with Kernel's 63.1.0 release -- the binding E signed again is listed in force for E: {}",
-            entry(&le, &id).is_some()
-        );
-    }
     // The new signatures are in force for E after D is removed: the same
     // readings (the withdrawal, the term) that listed the old ones.
     let le = list(&w, &w.e).await;
