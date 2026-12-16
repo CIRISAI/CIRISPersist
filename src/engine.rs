@@ -6151,6 +6151,7 @@ impl Engine {
             Ok(true) => return,
             Ok(false) => {}
             Err(e) => {
+                crate::ask::counters::bump(&crate::ask::counters::CONTENT_GRANTS_UNPROJECTED);
                 tracing::warn!(error = %e, "projecting a content grant failed");
                 return;
             }
@@ -6224,6 +6225,7 @@ impl Engine {
                 BackendDispatch::Postgres(b) => cg::project_grant_row(b.as_ref(), row).await,
             };
             if let Err(e) = projected {
+                crate::ask::counters::bump(&crate::ask::counters::CONTENT_GRANTS_UNPROJECTED);
                 tracing::warn!(error = %e, "projecting a held grant again failed");
             }
         }

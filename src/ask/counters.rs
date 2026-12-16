@@ -45,6 +45,9 @@ pub(crate) static LATE_LIST_RETRIES: AtomicU64 = AtomicU64::new(0);
 /// v63.1.0 — late-list rows whose list could not be judged yet (it waits on
 /// a missing row, or the read failed); nothing asks again for those rows.
 pub(crate) static LATE_LIST_UNJUDGED: AtomicU64 = AtomicU64::new(0);
+/// v63.1.0 — held content grants the at-rest grant table refused (a wrap
+/// algorithm or shape it does not take): held, never usable.
+pub(crate) static CONTENT_GRANTS_UNPROJECTED: AtomicU64 = AtomicU64::new(0);
 
 /// v62.6.1 (CIRISPersist#1330) — gauges: what is held now, not a count.
 pub(crate) static SCAN_ROWS: AtomicU64 = AtomicU64::new(0);
@@ -181,6 +184,8 @@ pub struct Counters {
     pub late_list_retries: u64,
     /// v63.1.0 — late-list rows whose list could not be judged yet.
     pub late_list_unjudged: u64,
+    /// v63.1.0 — held content grants the at-rest grant table refused.
+    pub content_grants_unprojected: u64,
 }
 
 /// The counts so far in this process.
@@ -224,5 +229,6 @@ pub fn counters() -> Counters {
         awaiting_proof_rerun: get(&AWAITING_PROOF_RERUN),
         late_list_retries: get(&LATE_LIST_RETRIES),
         late_list_unjudged: get(&LATE_LIST_UNJUDGED),
+        content_grants_unprojected: get(&CONTENT_GRANTS_UNPROJECTED),
     }
 }

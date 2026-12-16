@@ -1878,8 +1878,9 @@ pub struct GrantTo<'a> {
 /// states the members of the CDDL rule `key-grant` only.
 ///
 /// # Errors
-/// `InvalidArgument` for a `wrap_algorithm` outside [`WRAP_ALGORITHMS`] or an
-/// empty `wrapped_dek`; `edition2_payload_invalid` from persist's own check.
+/// `InvalidArgument` for a `wrap_algorithm` outside [`WRAP_ALGORITHMS`], one
+/// other than `x25519_mlkem768_aes256_gcm_hkdf_sha256` on the content axis,
+/// or an empty `wrapped_dek`; `edition2_payload_invalid` from persist's own check.
 pub fn key_grant(
     pen: &Pen,
     to: &GrantTo<'_>,
@@ -1933,6 +1934,16 @@ pub fn key_grant_signed(
         return Err(Error::InvalidArgument(
             "key_grant: empty wrapped_dek".into(),
         ));
+    }
+    // A content grant is kept in the at-rest grant table, which takes one wrap
+    // algorithm; the epoch and stream axes take both.
+    if matches!(axis, GrantAxis::Content { .. })
+        && wrap_algorithm != crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2
+    {
+        return Err(Error::InvalidArgument(format!(
+            "key_grant: a content grant takes wrap_algorithm {:?}, not {wrap_algorithm:?}",
+            crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2
+        )));
     }
     // One-row consistency: an epoch grant sits at the community whose key it
     // names, and at no other placement.
