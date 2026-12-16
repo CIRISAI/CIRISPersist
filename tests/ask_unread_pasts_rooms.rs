@@ -184,9 +184,18 @@ async fn second_device_founds_alone_body(dsn: &str) {
     );
 }
 
-/// R1 founds the room and invites P; P's second device D1 accepts for P and
-/// R1 counts the widening. Printed: what the read lists.
-async fn invited_person_accepts_on_a_later_device_body(dsn: &str) {
+/// How the invited person accepts: with their first key (the control), or
+/// with a later device naming no head, or the newest head of their list.
+#[derive(Clone, Copy, Debug)]
+enum Accepts {
+    FirstKey,
+    LaterDevicePublic,
+    LaterDeviceRoster,
+}
+
+/// R1 founds the room and invites P; P accepts as `how` and R1 counts the
+/// widening. Returns whether the room then lists P.
+async fn invited_person_accepts(dsn: &str, how: Accepts) -> bool {
     let (p, r1, pen) = device_pen_world(dsn).await;
     let founders = [Founder {
         key: r1.pen.iss.clone(),
@@ -214,24 +223,25 @@ async fn invited_person_accepts_on_a_later_device_body(dsn: &str) {
     let prop_st = sign(&r1, &prop).await;
     let prop_row = RowId::of_statement(&prop_st).unwrap();
     put(&p.a.engine, &prop_st, "step 2: R1's invitation").await;
+    let head = p.d1_add.0;
+    let (accepting_pen, signer, voice) = match how {
+        Accepts::FirstKey => (p.a.pen.clone(), &p.a, RoomVoice::Public),
+        Accepts::LaterDevicePublic => (pen, &p.b, RoomVoice::Public),
+        Accepts::LaterDeviceRoster => (pen, &p.b, RoomVoice::Roster(&head)),
+    };
     let acc = accept_invitation(
-        &pen,
+        &accepting_pen,
         GroupKind::Community,
         &founded.group,
         &prop_row.0,
         None,
-        &RoomVoice::Public,
+        &voice,
         1_300,
     )
     .expect("acceptance");
-    let acc_st = sign(&p.b, &acc).await;
+    let acc_st = sign(signer, &acc).await;
     let acc_row = RowId::of_statement(&acc_st).unwrap();
-    put(
-        &p.a.engine,
-        &acc_st,
-        "step 3: the later device's acceptance for P",
-    )
-    .await;
+    put(&p.a.engine, &acc_st, "step 3: P's acceptance").await;
     let wid = counted_widening(
         &r1.pen,
         &Change {
@@ -253,15 +263,30 @@ async fn invited_person_accepts_on_a_later_device_body(dsn: &str) {
     put(&p.a.engine, &wid_st, "step 4: R1's counted widening").await;
     let dir = p.a.engine.federation_directory();
     let gid = group_id32(&founded.group).expect("group id");
-    match concluded_room(dir.as_ref(), &gid).await {
-        Ok(room) => println!(
-            "PRINT invited, accepted on a later device: the room lists {:?} (P is {}, R1 is {})",
-            room.roster(),
-            p.a.pen.iss,
-            r1.pen.iss
-        ),
-        Err(e) => println!("PRINT invited, accepted on a later device: no room: {e:?}"),
-    }
+    let listed = match concluded_room(dir.as_ref(), &gid).await {
+        Ok(room) => room.roster().contains(&p.a.pen.iss),
+        Err(e) => {
+            println!("PRINT {how:?}: no room: {e:?}");
+            false
+        }
+    };
+    println!("PRINT {how:?}: the room lists the invited person: {listed}");
+    listed
+}
+
+async fn invited_first_key_body(dsn: &str) {
+    assert!(
+        invited_person_accepts(dsn, Accepts::FirstKey).await,
+        "the person's first key accepts: listed"
+    );
+}
+
+async fn invited_later_device_public_body(dsn: &str) {
+    invited_person_accepts(dsn, Accepts::LaterDevicePublic).await;
+}
+
+async fn invited_later_device_roster_body(dsn: &str) {
+    invited_person_accepts(dsn, Accepts::LaterDeviceRoster).await;
 }
 
 async fn mismatched_id_body(dsn: &str) {
@@ -342,7 +367,17 @@ both!(
     mismatched_id_body
 );
 both!(
-    sqlite_an_invited_person_accepts_on_a_later_device,
-    postgres_an_invited_person_accepts_on_a_later_device,
-    invited_person_accepts_on_a_later_device_body
+    sqlite_an_invited_person_accepting_with_the_first_key_is_listed,
+    postgres_an_invited_person_accepting_with_the_first_key_is_listed,
+    invited_first_key_body
+);
+both!(
+    sqlite_an_invited_person_accepting_on_a_later_device_naming_no_head,
+    postgres_an_invited_person_accepting_on_a_later_device_naming_no_head,
+    invited_later_device_public_body
+);
+both!(
+    sqlite_an_invited_person_accepting_on_a_later_device_naming_the_roster_head,
+    postgres_an_invited_person_accepting_on_a_later_device_naming_the_roster_head,
+    invited_later_device_roster_body
 );
