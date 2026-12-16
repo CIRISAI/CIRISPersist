@@ -799,9 +799,10 @@ async fn occurrence_voice_of_a_device_as_its_person(dsn: &str) {
     let heads = occurrence_heads(dir.as_ref(), &w.v.pen.iss)
         .await
         .expect("heads");
+    let said = voice(&w, &id, &dref(&w.d), &w.v.pen.iss, false).await;
     assert!(
         heads.contains(&id),
-        "panicked-detail the device's voice as its person is the person's: {heads:?}"
+        "panicked-detail the device's voice as its person is the person's: {heads:?} {said:?}"
     );
 }
 
@@ -990,9 +991,10 @@ async fn an_evicted_keys_occurrence_voice_is_no_ones(dsn: &str) {
     let before = occurrence_heads(dir.as_ref(), &r.a.pen.iss)
         .await
         .expect("heads");
+    let said = statement_voice_at(dir.as_ref(), &id, &dref(&r.k), &r.a.pen.iss, false).await;
     assert!(
         before.contains(&id),
-        "panicked-detail a seated key's voice is the person's: {before:?}"
+        "panicked-detail a seated key's voice is the person's: {before:?} {said:?}"
     );
     evict_k(&r).await;
     let after = occurrence_heads(dir.as_ref(), &r.a.pen.iss)
