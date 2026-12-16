@@ -67,7 +67,7 @@ fn record(seed: u8, at: u64, target: Option<RowId>) -> Vec<u8> {
     let k = key_ref(seed);
     let mut m = vec![
         ("asserted_at", Value::Uint(at)),
-        ("valid_until", Value::Uint(at + 100_000_000_000)),
+        ("valid_until", Value::Uint(at + 100_000_000)),
         (
             "identity_type",
             Value::Tag(258, Box::new(Value::Array(vec![t("node")]))),
@@ -79,16 +79,20 @@ fn record(seed: u8, at: u64, target: Option<RowId>) -> Vec<u8> {
     sign(seed, "attests", &map(m), &k, &k)
 }
 
+fn now() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap()
+}
+
 async fn asked(held_predecessor: bool) -> MayReceive {
     ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
         let e = engine().await;
         let d = e.federation_directory();
-        let first = record(OLD, 1_000, None);
+        let first = record(OLD, now() - 20_000, None);
         let first_id = decode_statement(&first).unwrap().row_id;
         if held_predecessor {
             put(d.as_ref(), &first).await;
         }
-        let renewal = record(NEW, 2_000, Some(first_id));
+        let renewal = record(NEW, now() - 10_000, Some(first_id));
         let rid = put(d.as_ref(), &renewal).await;
         may_receive(d.as_ref(), &rid, &key_ref(STRANGER))
             .await
