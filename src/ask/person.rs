@@ -769,20 +769,6 @@ pub struct Contact {
     pub binding: RowId,
 }
 
-/// A route of a device, its transport and dial hints each CBOR-encoded. No
-/// device row states one ([`PersonDirectory::routes`] is empty).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeviceRoute {
-    /// The device key.
-    pub device: Key,
-    /// The occurrence row.
-    pub occurrence_row: RowId,
-    /// The `transport_destination` member, CBOR; `None` where it states none.
-    pub transport_destination: Option<Vec<u8>>,
-    /// The `dial_hints` member, CBOR; `None` where it states none.
-    pub dial_hints: Option<Vec<u8>>,
-}
-
 /// One call's answer: everything the seat lane says of the identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonDirectory {
@@ -794,16 +780,13 @@ pub struct PersonDirectory {
     pub devices: Vec<DeviceEntry>,
     /// The nodes its live owner bindings bind.
     pub owned_nodes: Vec<OwnedNode>,
-    /// Always empty: only a node carries an address (CC 3.3.6.2), so a
-    /// device's row states no route.
-    pub routes: Vec<DeviceRoute>,
     /// v62.3.0 — its contacts ([`contacts_of`]).
     pub contacts: Vec<Contact>,
 }
 
 /// **The person's directory entry**, composed of the seat lane's readings:
 /// `key:record`, [`seats::devices_of`] (live), [`seats::owner_reading`] over
-/// the nodes its keys bound, and the live occurrences' routes. A node whose
+/// the nodes its keys bound. A node whose
 /// bindings are not all held, or that is not owned by one of the person's
 /// keys, is not listed (a wait is not an answer).
 ///
@@ -841,9 +824,6 @@ where
     };
     // the live devices
     let mut devices = Vec::new();
-    // Only a node carries an address (CC 3.3.6.2): a device lists none, so
-    // `routes` stays empty and a stored device row's address is never read.
-    let routes: Vec<DeviceRoute> = Vec::new();
     for device in seats::devices_of(dir, identity, false).await? {
         let (mut scope, mut group, mut for_key_id) = (None, None, None);
         if let Some(row) = device.occurrence_row {
@@ -875,7 +855,6 @@ where
         key_record,
         devices,
         owned_nodes: owned,
-        routes,
         contacts,
     })
 }

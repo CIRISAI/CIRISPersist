@@ -26,7 +26,7 @@ use crate::ask::admit::{self, Admitted};
 use crate::ask::audience::{self, may_receive_named_in, AudienceContext, MayReceive};
 use crate::ask::person::PersonError;
 use crate::ask::rows;
-use crate::ask::seats;
+use crate::ask::seats::{self, AskError};
 use crate::federation::edition2::index_reads::RowSelector;
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
@@ -133,27 +133,38 @@ where
     D: FederationDirectory + ?Sized,
     R: OwedRule + ?Sized,
 {
-    let devices = seats::devices_of(dir, person, true).await?;
-    let owned = audience::owned_nodes(dir, person).await?;
-    let mine = |k: &Key| {
-        k == person || devices.iter().any(|d| d.key == *k) || owned.iter().any(|n| n.node == *k)
+    // A list that is not whole yet owes nothing yet: the wait is the answer
+    // of `list_waiting`.
+    let devices = match seats::devices_of(dir, person, true).await {
+        Ok(d) => d,
+        Err(AskError::Waiting { .. }) => return Ok(OwedAnswer::default()),
+        Err(e) => return Err(e.into()),
     };
+    let owned = audience::owned_nodes(dir, person).await?;
+    // The person's own first key is a signing key of the person too: it has
+    // no occurrence row, so it is not among `devices`.
+    let mut keys: Vec<Key> = vec![person.clone()];
+    keys.extend(devices.iter().map(|d| d.key.clone()));
+    // A key the person ever held, a removed device included, is the person's
+    // own here and is owed nothing by this read: who is owed a REMOVAL is the
+    // delivery rule's other function, not a gap of this one.
+    let mine = |k: &Key| keys.contains(k) || owned.iter().any(|n| n.node == *k);
     if !mine(serving) || mine(peer) {
         return Ok(OwedAnswer::default());
     }
     let ctx = AudienceContext::load(dir).await?;
     let mut device_rows = Vec::new();
     let mut seen: BTreeSet<Key> = BTreeSet::new();
-    for d in &devices {
-        if !seen.insert(d.key.clone()) {
+    for key in &keys {
+        if !seen.insert(key.clone()) {
             continue;
         }
-        for id in rows::select(dir, &RowSelector::Signer(d.key.clone())).await? {
-            if !signed_as_person(dir, &id, &d.key, person).await? {
+        for id in rows::select(dir, &RowSelector::Signer(key.clone())).await? {
+            if !signed_as_person(dir, &id, key, person).await? {
                 continue;
             }
             if may_receive_named_in(dir, &ctx, &id, peer).await? == MayReceive::Yes {
-                device_rows.push((d.key.clone(), id));
+                device_rows.push((key.clone(), id));
                 break;
             }
         }
@@ -218,22 +229,31 @@ async fn list_waiting_read<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    let never: BTreeSet<RowId> = not_giveable.iter().copied().collect();
+    let mut waiting = BTreeSet::new();
+    let mut lacks = BTreeSet::new();
+    // The rows about the person are found by the person's own key, which
+    // names them as `identity_key_id`, with no reading of the device list
+    // (that reading itself waits where an add is not held). Its wait is part
+    // of the answer.
     let mut keys: BTreeSet<Key> = BTreeSet::from([person.clone()]);
-    keys.extend(
-        seats::devices_of(dir, person, true)
-            .await?
-            .into_iter()
-            .map(|d| d.key),
-    );
+    match seats::devices_of(dir, person, true).await {
+        Ok(devices) => keys.extend(devices.into_iter().map(|d| d.key)),
+        Err(AskError::Waiting {
+            lacks: l,
+            not_presentable,
+        }) => {
+            lacks.extend(l.into_iter().filter(|r| !never.contains(r)));
+            waiting.extend(not_presentable.into_iter().map(|(r, _)| r));
+        }
+        Err(e) => return Err(e.into()),
+    }
     let mut candidates: BTreeSet<RowId> = BTreeSet::new();
     for k in &keys {
         candidates.extend(rows::select(dir, &RowSelector::OccurrenceKey(k.clone())).await?);
     }
-    let never: BTreeSet<RowId> = not_giveable.iter().copied().collect();
     let concluded = crate::ask::concluded::SeatsConcluded::new(dir.as_dyn_directory());
     let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
-    let mut waiting = BTreeSet::new();
-    let mut lacks = BTreeSet::new();
     for id in candidates {
         for bytes in dir.edition2_voices(&id).await? {
             let Ok((sid, _)) = admit::ids_of(&bytes) else {

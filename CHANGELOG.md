@@ -26,8 +26,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   a `DeviceUnderPerson` row that carries a transport or dial hints.
   `tests/occurrence_transport_node.rs` is the witness, on both backends.
   The check is the door's alone: a statement already stored is read again
-  without it and stays the voice it was, and `person_directory` lists no
-  route for a device (`PersonDirectory::routes` is empty).
+  without it and stays the voice it was.
+  **API change:** `PersonDirectory::routes`, `DeviceRoute` and
+  `seats::Device::transit_xwing_pubkey` / `onion_hop_xwing_pubkey` are removed:
+  only a node carries an address, so a device row's address is never read.
   A route row of a key whose held record is not a `node` is never read as a
   route (`reads::node_routes`, `node_route`, `node_at`, the route-change
   feed).

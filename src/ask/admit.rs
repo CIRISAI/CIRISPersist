@@ -1292,6 +1292,10 @@ enum TransportReading {
 /// the held, self-signed `key:record` of its `identity_key_id` gives an
 /// `identity_type` set containing `node`.
 ///
+/// The door refuses only where the identity's record is already held when the
+/// row arrives. A row that arrives first is held, and is read again without
+/// this check once the record lands (`recheck`), so it stays the voice it was.
+///
 /// # Errors
 /// Directory read failures.
 async fn occurrence_transport_reading<D>(

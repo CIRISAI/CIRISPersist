@@ -1672,14 +1672,6 @@ mod person_reads {
             .find(|d| d.device.key == d1.pen.iss)
             .unwrap();
         assert_eq!(d1e.scope.as_deref(), Some("federation"));
-        assert!(
-            !before
-                .routes
-                .iter()
-                .any(|r| r.device == d1.pen.iss && r.transport_destination.is_some()),
-            "a device under a person has no route (CC 3.3.6.2): {:?}",
-            before.routes
-        );
 
         // A withdrawn owner binding is absent.
         let w = claim_withdraw(&p.pen, &b2, None, base + 100).expect("withdraw draft");

@@ -494,11 +494,6 @@ async fn a_stored_device_row_with_an_address_is_still_listed(dsn: &str) {
         "the stored device is in the directory: {:?}",
         directory.devices
     );
-    assert!(
-        !directory.routes.iter().any(|r| r.device == d.pen.iss),
-        "its address is no route: {:?}",
-        directory.routes
-    );
 }
 
 // ---- the list a contact is owed, and what of it still waits ------------------
@@ -724,6 +719,69 @@ async fn a_peers_agent_route_is_refused_and_the_rest_of_the_batch_applies(dsn: &
     assert!(dir.edition2_voices(&refused[0].0).await.unwrap().is_empty());
 }
 
+struct Capture(std::sync::Mutex<Vec<ciris_persist::ask::list_owed::OwedInput>>);
+impl ciris_persist::ask::list_owed::OwedRule for Capture {
+    fn owed(
+        &self,
+        i: &ciris_persist::ask::list_owed::OwedInput,
+    ) -> ciris_persist::ask::list_owed::OwedAnswer {
+        self.0.lock().unwrap().push(i.clone());
+        ciris_persist::ask::list_owed::OwedAnswer::default()
+    }
+}
+
+/// A contact that holds only a row the person's first key signed (a device
+/// add addressed to it) has a claim: the first key is among the signers read.
+async fn a_row_signed_by_the_first_key_gives_a_claim(dsn: &str) {
+    use ciris_persist::ask::list_owed::list_owed;
+    let p = person(dsn, &["user"]).await;
+    let d = person(dsn, &["user"]).await;
+    let c = person(dsn, &["user"]).await;
+    let store = p.engine.clone();
+    put_ok(&store, &p.record).await;
+    put_ok(&store, &device_record(&d, &p).await).await;
+    let head = RowId::of_statement(&p.record).unwrap();
+    let draft = occurrence(
+        &p.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &d.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: Some(&c.pen.iss),
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("an addressed device add");
+    let by_p = p.engine.sign_draft(&draft).await.expect("sign");
+    put_ok(&store, &by_p).await;
+    let row = RowId::of_statement(&by_p).unwrap();
+    let rule = Capture(std::sync::Mutex::new(Vec::new()));
+    let dir = store.federation_directory();
+    list_owed(dir.as_ref(), &p.pen.iss, &c.pen.iss, &p.pen.iss, &rule)
+        .await
+        .expect("list_owed");
+    let seen = rule.0.lock().unwrap();
+    assert_eq!(seen.len(), 1, "the rule is asked once: {seen:?}");
+    assert!(
+        seen[0].device_rows.contains(&(p.pen.iss.clone(), row)),
+        "the first key's row is the claim: {:?}",
+        seen[0]
+    );
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -808,4 +866,8 @@ both!(
 both!(
     a_peers_agent_route_is_refused_the_batch_goes_on,
     a_peers_agent_route_is_refused_and_the_rest_of_the_batch_applies
+);
+both!(
+    a_row_signed_by_the_first_key_is_a_claim,
+    a_row_signed_by_the_first_key_gives_a_claim
 );
