@@ -2777,6 +2777,170 @@ async fn a_room_with_rivals_does_not_fail_the_read(dsn: &str) {
     );
 }
 
+/// The owed bindings of `r`: `(node, contact)` of each.
+fn binding_duties(r: &ciris_persist::ask::owed::OwedReading) -> Vec<(String, String)> {
+    use ciris_persist::ask::owed::OwedAct;
+    r.owed
+        .iter()
+        .filter_map(|o| match &o.act {
+            OwedAct::AddressedBinding { node, contact, .. } => {
+                Some((node.clone(), contact.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `revoker` ends `binding` of `node` (the owner's revocation of one binding).
+async fn end_binding(store: &Engine, revoker: &Person, node: &Person, binding: &RowId, at: u64) {
+    let d = ciris_persist::ask::produce::revoke_owner_binding(
+        &revoker.pen,
+        &ciris_persist::ask::produce::KeyRevocation {
+            revoked_key: &node.pen.iss,
+            revoked_after_ms: Some(at),
+            placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            trusted_through: &[],
+            asserted_at_ms: at,
+        },
+        &binding.0,
+    )
+    .expect("the revocation drafts");
+    put(store, &revoker.engine.sign_draft(&d).await.expect("signs")).await;
+}
+
+/// CC 5.4.6 (CIRISServer#1020) -- `owed_by`: P owns two nodes, NB and NX, and
+/// has a live binding of NB addressed to contact C. NX owes a binding
+/// addressed to C: owed after C is accepted, gone once the binding is held,
+/// owed again after that binding ended, and not owed once C has no live
+/// binding left.
+async fn a_node_owes_its_binding_to_each_accepted_contact(dsn: &str) {
+    let p = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let nx = person(dsn, "node").await;
+    let c = person(dsn, "user").await;
+    let store = nb.engine.clone();
+    for x in [&p, &nb, &nx, &c] {
+        put(&store, &x.record).await;
+    }
+    bind_node(&store, &p, &nb).await;
+    bind_node_at(&store, &p, &nx, 600).await;
+    let owed = |label: &'static str| {
+        let (store, who) = (store.clone(), p.pen.iss.clone());
+        async move {
+            let r = store.owed_by(&who, &[]).await.expect("read");
+            println!("OWED {label}: {r:?}");
+            r
+        }
+    };
+    let none = owed("no contact").await;
+    assert!(binding_duties(&none).is_empty(), "{none:?}");
+
+    let on_nb = address_to(&store, &p, &nb, &c.pen.iss, 2_500).await;
+    let r = owed("C accepted").await;
+    assert!(r.waiting.is_empty(), "{r:?}");
+    assert_eq!(
+        binding_duties(&r),
+        vec![(nx.pen.iss.clone(), c.pen.iss.clone())],
+        "NX owes its binding to C: {r:?}"
+    );
+    let duty = r
+        .owed
+        .iter()
+        .find(|o| {
+            matches!(
+                o.act,
+                ciris_persist::ask::owed::OwedAct::AddressedBinding { .. }
+            )
+        })
+        .expect("the duty");
+    assert_eq!(duty.signer, p.pen.iss, "P signs it");
+    assert_eq!(duty.with, vec![nx.pen.iss.clone()], "NX voices it");
+    assert!(duty.cites.contains(&on_nb), "it rests on NB's binding");
+
+    let on_nx = address_to(&store, &p, &nx, &c.pen.iss, 3_000).await;
+    let r = owed("NX bound to C").await;
+    assert!(binding_duties(&r).is_empty(), "settled: {r:?}");
+    assert!(r.waiting.is_empty(), "{r:?}");
+
+    end_binding(&store, &p, &nx, &on_nx, 4_000).await;
+    let r = owed("NX binding ended").await;
+    assert_eq!(
+        binding_duties(&r),
+        vec![(nx.pen.iss.clone(), c.pen.iss.clone())],
+        "owed again: {r:?}"
+    );
+
+    end_binding(&store, &p, &nb, &on_nb, 4_500).await;
+    let r = owed("C ended").await;
+    assert!(binding_duties(&r).is_empty(), "no contact left: {r:?}");
+}
+
+/// The binding of NX addressed to C, signed by a SECOND DEVICE of P (`kid`
+/// the device, `iss` the person) and voiced by NX, settles the duty.
+async fn a_second_devices_binding_settles_the_owed_binding(dsn: &str) {
+    let p = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let nx = person(dsn, "node").await;
+    let c = person(dsn, "user").await;
+    let d = person(dsn, "user").await;
+    let store = nb.engine.clone();
+    for x in [&p, &nb, &nx, &c] {
+        put(&store, &x.record).await;
+    }
+    bind_node(&store, &p, &nb).await;
+    bind_node_at(&store, &p, &nx, 600).await;
+    address_to(&store, &p, &nb, &c.pen.iss, 2_500).await;
+    let p_head = RowId::of_statement(&p.record).unwrap();
+    let r1 = device_record(&store, &p, &d).await;
+    occurrence_of(
+        &store,
+        &p,
+        &d,
+        3_000,
+        None,
+        &Named {
+            head: p_head,
+            cites: vec![r1],
+        },
+    )
+    .await;
+    let r = store.owed_by(&p.pen.iss, &[]).await.expect("read");
+    assert_eq!(
+        binding_duties(&r),
+        vec![(nx.pen.iss.clone(), c.pen.iss.clone())],
+        "{r:?}"
+    );
+    let by_device = Pen {
+        kid: d.pen.kid,
+        iss: p.pen.iss.clone(),
+    };
+    let draft = ciris_persist::ask::produce::owner_binding_for(
+        &by_device,
+        &nx.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::SelfScope,
+        Some(&ciris_persist::ask::produce::Addressed {
+            contact: &c.pen.iss,
+            contact_code: None,
+        }),
+        3_500,
+    )
+    .expect("addressed binding");
+    let o = d.engine.sign_draft(&draft).await.expect("the device signs");
+    let v = nx
+        .engine
+        .sign_draft(&further_voice(&o, &nx.pen).expect("voice"))
+        .await
+        .expect("node signs");
+    put(&store, &o).await;
+    put(&store, &v).await;
+    let r = store.owed_by(&p.pen.iss, &[]).await.expect("read");
+    assert!(
+        binding_duties(&r).is_empty(),
+        "settled by the device: {r:?}"
+    );
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -2822,6 +2986,14 @@ macro_rules! both {
 }
 
 both!(person_addressee, addressed_to_a_person);
+both!(
+    owed_binding,
+    a_node_owes_its_binding_to_each_accepted_contact
+);
+both!(
+    owed_binding_by_device,
+    a_second_devices_binding_settles_the_owed_binding
+);
 both!(node_addressee, addressed_to_a_node);
 both!(unaddressed_commons, unaddressed_and_commons);
 both!(senders_node, the_senders_node_keeps_its_addressed_rows);

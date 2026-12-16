@@ -13,6 +13,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **`owed_by` lists the owner binding a node still owes to an accepted contact** (CIRISServer#1020; CC 5.4.6). New duty `OwedAct::AddressedBinding { node, contact, binding }`, signed by the person and voiced by the node: the person has a live binding addressed to `contact` on another node, and `node` has none. It is gone once the node's binding is held and live (a binding signed by a second device of the person settles it), owed again if that binding ends, and not owed once the contact has no live binding. A node with a binding that does not read yet is put in `waiting`. **Server:** a `match` over `OwedAct` has to name the new variant.
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link
   module, `link_slot` or an item of either

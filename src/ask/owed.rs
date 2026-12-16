@@ -66,6 +66,23 @@ pub enum OwedAct {
         /// The person's live binding addressed to the contact.
         binding: RowId,
     },
+    /// Sign an owner binding of the person's node `node` ADDRESSED to
+    /// `contact` (`for_key_id`): the person addressed a live binding of
+    /// another of its nodes to the contact (`binding`), and this node has no
+    /// live binding addressed to that contact (CC 5.4.6: "each contact a
+    /// binding was addressed to"). Signed by the person, voiced by the node;
+    /// the duty is gone once the node's addressed binding is held and live.
+    /// Which contacts are in force is the live addressed bindings
+    /// ([`addressed_bindings`]'s reading); a node whose bindings are not all
+    /// readable is waited on, not owed.
+    AddressedBinding {
+        /// The person's node that lacks the binding.
+        node: Key,
+        /// The contact.
+        contact: Key,
+        /// A live binding of the person already addressed to the contact.
+        binding: RowId,
+    },
     /// Seal the invitation `proposal` (a held, unanswered
     /// `membership:proposal` the caller's voice authored) to the invitee's
     /// live device `device`, at its `room_binding_xwing_pubkey`. The envelope
@@ -209,6 +226,7 @@ where
 {
     let mut out = OwedReading::default();
     addressed_occurrences(dir, person, &mut out).await?;
+    addressed_binding_duties(dir, person, &mut out).await?;
     invitation_seals(dir, person, voices, &mut out).await?;
     epoch_grants(dir, person, voices, forward, &mut out).await?;
     room_seats(dir, person, voices, &mut out).await?;
@@ -346,6 +364,84 @@ where
                     cites,
                 });
             }
+        }
+    }
+    Ok(())
+}
+
+/// CC 5.4.6: for each contact the person has a live addressed binding to, each
+/// of the person's nodes holds a live binding addressed to that contact. The
+/// contact is in force while some node's addressed binding is live
+/// ([`owned_nodes`] keeps the live ones), so an ended contact owes nothing.
+/// A node with a binding that is held and not readable yet is waited on:
+/// nothing is owed for it until the binding reads.
+async fn addressed_binding_duties<D>(
+    dir: &D,
+    person: &Key,
+    out: &mut OwedReading,
+) -> Result<(), PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let owned = match owned_nodes(dir, person).await {
+        Ok(o) => o,
+        Err(AudienceError::Waiting { lacks }) => {
+            out.waiting.extend(lacks);
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    // Per node: the contacts its live bindings are addressed to; `None`
+    // where a binding of the node does not read yet.
+    let mut per_node: Vec<Option<BTreeSet<Key>>> = Vec::with_capacity(owned.len());
+    // The contacts in force, with the first live binding addressed to each.
+    let mut contacts: Vec<(Key, RowId)> = Vec::new();
+    for n in &owned {
+        let mut addressed: BTreeSet<Key> = BTreeSet::new();
+        let mut readable = true;
+        for id in &n.bindings {
+            match load_soft(dir, id, out).await? {
+                None => readable = false,
+                Some(Loaded::Row(r)) => {
+                    let to = r
+                        .payload
+                        .as_ref()
+                        .and_then(|p| p.get_text("for_key_id"))
+                        .and_then(Value::as_text);
+                    if let Some(c) = to {
+                        addressed.insert(c.to_owned());
+                        if !contacts.iter().any(|(k, _)| k == c) {
+                            contacts.push((c.to_owned(), *id));
+                        }
+                    }
+                }
+                Some(Loaded::NotPresentable { .. } | Loaded::Unproven { .. }) => {
+                    out.waiting.push(*id);
+                    readable = false;
+                }
+                Some(_) => readable = false,
+            }
+        }
+        per_node.push(readable.then_some(addressed));
+    }
+    for (n, addressed) in owned.iter().zip(per_node) {
+        let Some(addressed) = addressed else { continue };
+        for (contact, binding) in &contacts {
+            if *contact == n.node || addressed.contains(contact) {
+                continue;
+            }
+            let mut cites = vec![*binding];
+            cites.extend(n.bindings.iter().copied());
+            out.owed.push(Owed {
+                act: OwedAct::AddressedBinding {
+                    node: n.node.clone(),
+                    contact: contact.clone(),
+                    binding: *binding,
+                },
+                signer: person.clone(),
+                with: vec![n.node.clone()],
+                cites,
+            });
         }
     }
     Ok(())
