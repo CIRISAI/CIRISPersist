@@ -209,21 +209,42 @@ async fn trusted_and_cited(dsn: &str) {
     );
 }
 
-/// An id the removal trusts and another row of the person's names as its head
+/// An id the removal trusts and a row of a device that stays names as its HEAD
 /// still waits.
 async fn trusted_and_named_by_another_row(dsn: &str) {
+    use ciris_persist::ask::produce::{key_record, occurrence, KeyRecord};
     let (w, yes_id) = three_devices(dsn).await;
     let missing_st = w.vote(&w.d2, VoteState::Assent, &w.prop).await;
     let missing = RowId::of_statement(&missing_st).unwrap();
-    // A device that stays answers the missing row: its row names it.
-    let answer = w.vote(&w.b, VoteState::Assent, &missing).await;
-    put(&w.a.engine, &answer, "D1's answer naming the missing row").await;
+    // The person adds a fourth device, naming the missing row as its head.
+    let d4 = person(dsn).await;
+    let rec = sign(
+        &d4,
+        &key_record(&KeyRecord {
+            key: &d4.key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&w.a.pen.iss),
+        })
+        .unwrap(),
+    )
+    .await;
+    put(&w.a.engine, &rec, "the fourth device's record").await;
+    let add = sign(
+        &w.a,
+        &occurrence(&w.a.pen, &add_at(&w.a, &missing, &d4, 4_000)).unwrap(),
+    )
+    .await;
+    put(&w.a.engine, &add, "the person's add of a fourth device").await;
     let ev = evict(&w, &yes_id, &w.prop, &[missing.0]).await;
     land(&w, &ev).await;
     let got = read(&w).await;
     assert!(
         matches!(got, Err(AskError::Waiting { .. })),
-        "an id another row names still waits: {got:?}"
+        "a row that names the id as its head still waits: {got:?}"
     );
 }
 
@@ -250,7 +271,8 @@ async fn second_row_names_the_trusted_row(dsn: &str) {
     );
 }
 
-/// A key's own end naming an unheld id under `trusted_through` still waits.
+/// A key's own end naming an unheld id under `trusted_through`, in a room the
+/// key has no seat in.
 async fn key_revocation_names_an_unheld_row(dsn: &str) {
     use ciris_persist::ask::produce::{revoke_key, KeyRevocation};
     let w = world(dsn).await;
@@ -272,8 +294,8 @@ async fn key_revocation_names_an_unheld_row(dsn: &str) {
     w.put(&rev, "X's end naming a row nobody holds").await;
     let room = w.room().await;
     assert!(
-        matches!(room, Err(AskError::Waiting { .. })),
-        "a key's end naming an unheld row keeps the reading waiting: {room:?}"
+        room.is_ok(),
+        "a key's end naming an unheld row stops no room it has no seat in: {room:?}"
     );
 }
 
@@ -315,8 +337,8 @@ both!(
     held_trusted_row_only
 );
 both!(
-    sqlite_an_id_a_removal_trusts_and_another_row_names_still_waits,
-    postgres_an_id_a_removal_trusts_and_another_row_names_still_waits,
+    sqlite_an_id_a_removal_trusts_and_a_row_names_as_head_still_waits,
+    postgres_an_id_a_removal_trusts_and_a_row_names_as_head_still_waits,
     trusted_and_named_by_another_row
 );
 both!(
@@ -330,8 +352,8 @@ both!(
     second_row_names_the_trusted_row
 );
 both!(
-    sqlite_a_key_end_naming_an_unheld_row_still_waits,
-    postgres_a_key_end_naming_an_unheld_row_still_waits,
+    sqlite_a_key_end_naming_an_unheld_row_stops_no_room_it_has_no_seat_in,
+    postgres_a_key_end_naming_an_unheld_row_stops_no_room_it_has_no_seat_in,
     key_revocation_names_an_unheld_row
 );
 both!(
