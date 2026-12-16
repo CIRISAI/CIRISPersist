@@ -1551,9 +1551,10 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
     .await
     .expect("vote draft");
     let assent = a.engine.sign_draft(&assent).await.expect("A signs");
+    let assent_row = RowId::of_statement(&assent).expect("row id");
     keep_everywhere(&w, "A's assent to B's seat", &[assent]).await;
     let p = post(&w).await;
-    let cites = [w.head_b.0, rec_a.0, occ_a.0, rec_b.0, occ_b.0];
+    let cites = [w.head_b.0, rec_a.0, occ_a.0, rec_b.0, occ_b.0, assent_row.0];
     voice_keys(&w, "before any removal", &st_b, &[&a, &b]).await;
     println!(
         "keys: A {} B {} F {} (N {}, M {})",
@@ -1608,9 +1609,21 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
             }
         }
         2 | 3 => {
-            // The lost phone's removal does not name the binding B signed.
-            let (tt, had) = tips_of(&w, &b, &bind_b_row).await;
+            // Case 3: the removal of the lost phone names the binding B
+            // signed. Case 2 leaves it out: printed.
+            let (without, had) = tips_of(&w, &b, &bind_b_row).await;
             println!("trusted_through_of(B) holds M's binding without being asked: {had}");
+            let tt: Vec<[u8; 32]> = if case == 3 {
+                w.store_a
+                    .trusted_through_of(&b.pen.iss)
+                    .await
+                    .expect("trusted through")
+                    .iter()
+                    .map(|r| r.0)
+                    .collect()
+            } else {
+                without
+            };
             let ev = remove_room_key(&w, &b, &w.rb, &a, &occ_b, &cites, &tt, at).await;
             keep_everywhere(&w, "B's removal", &ev).await;
             let keys = voice_keys(&w, "after B's removal", &ev, &[&w.rb, &a]).await;
@@ -1619,8 +1632,8 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
                 "B left the voice's keys and A stays: {keys:?}"
             );
             let (m, _) = look(&w, &p, &n_b, "M after B is removed, binding standing").await;
-            assert!(m, "M receives until its owner binding ends");
             if case == 3 {
+                assert!(m, "M receives: the removal names its binding");
                 let pen_a = Pen {
                     kid: a.pen.kid,
                     iss: w.rb.pen.iss.clone(),
@@ -1770,6 +1783,38 @@ async fn the_general_binding_ends(dsn: &str, dsn_b: &str) {
     assert_eq!(go, "go", "the node is still offered the file");
 }
 
+/// A member ends its node's in-room binding: the node gets neither the rows
+/// nor the files of the room any more.
+async fn an_ended_in_room_binding_receives_nothing(dsn: &str, dsn_b: &str) {
+    use ciris_persist::ask::produce::{revoke_owner_binding, GrantPlacement, KeyRevocation};
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    let (row, go) = look(&w, &p, &w.nb, "the member's node, binding standing").await;
+    assert!(
+        row && go == "go",
+        "the node receives while its binding stands"
+    );
+    let binding = RowId::of_statement(&w.background[w.background.len() - 2]).expect("row id");
+    let rv = revoke_owner_binding(
+        &w.rb.pen,
+        &KeyRevocation {
+            revoked_key: &w.nb.pen.iss,
+            revoked_after_ms: None,
+            placement: GrantPlacement::Group(GroupKind::Community, &w.group),
+            trusted_through: &[],
+            asserted_at_ms: 5_000,
+        },
+        &binding.0,
+    )
+    .expect("revocation draft");
+    let st = w.rb.engine.sign_draft(&rv).await.expect("the member signs");
+    keep_everywhere(&w, "the end of the in-room binding", &[st]).await;
+    let (row, go) = look(&w, &p, &w.nb, "the member's node, binding ended").await;
+    assert!(!row, "the room's rows no longer reach the node");
+    assert_ne!(go, "go", "the room's files no longer reach the node");
+}
+
 macro_rules! both {
     ($name:ident, $body:ident) => {
         mod $name {
@@ -1830,3 +1875,4 @@ both!(
 both!(removal_1b, a_removal_that_does_not_name_the_binding);
 both!(general_for_everyone, a_general_binding_for_everyone);
 both!(general_ended, the_general_binding_ends);
+both!(ended_in_room, an_ended_in_room_binding_receives_nothing);
