@@ -291,6 +291,36 @@ async fn owner_withdraws_node_grant(dsn: &str) {
     assert_eq!(standing(&w).await, None, "with an agent key named");
 }
 
+/// The refs a fresh grant by the node must name carry the OWNER's withdrawal
+/// of the node's grant (the owner is a party to it), so the grant that
+/// follows has the withdrawal in its causal past; a stranger's withdrawal
+/// is named by nobody.
+async fn refs_see_the_owners_withdrawal(dsn: &str) {
+    let w = world(dsn).await;
+    let gs = grant(&w, &w.k, 1000, None).await;
+    put(&w.k.engine, &gs).await;
+    let wd = put(&w.k.engine, &withdraw(&w.w, &gs, 2000).await).await;
+    let refs =
+        w.k.engine
+            .community_trust_refs(&w.k.pen.iss, &w.k.pen.iss)
+            .await
+            .expect("the node's refs");
+    assert!(
+        refs.prev == Some(wd) || refs.cites.contains(&wd),
+        "the node's refs name the owner's withdrawal of its grant: {refs:?}"
+    );
+    let g2 = put(
+        &w.k.engine,
+        &grant_with(&w, &w.k, 3000, None, true, None).await,
+    )
+    .await;
+    assert_eq!(
+        standing(&w).await,
+        Some(g2.hex()),
+        "the node's fresh grant, built by the refs, follows the owner's withdrawal"
+    );
+}
+
 /// A fresh grant built with the substrate's refs names the withdrawal it
 /// follows, with no row id threaded by the caller.
 async fn fresh_grant_by_refs(dsn: &str) {
@@ -446,3 +476,4 @@ both!(causal_past, causal_past_not_signed_instant);
 both!(owner_withdraws, owner_withdraws_node_grant);
 both!(fresh_by_refs, fresh_grant_by_refs);
 both!(subjects, subjects_must_name_node_and_owner);
+both!(refs_owner_withdrawal, refs_see_the_owners_withdrawal);
