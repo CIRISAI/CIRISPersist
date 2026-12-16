@@ -434,6 +434,16 @@ async fn body(node_dsn: &str, which: Signer) {
         holds(&node.engine, &sha).await,
         "{which:?}: a refused delete leaves the bytes"
     );
+    if matches!(which, Signer::RoomKey) {
+        // The refusal names the stalled membership row about the voice the
+        // room key belongs to: the room key is read as that member.
+        assert!(
+            format!("{e:?}").contains("a membership row about the notice's signer"),
+            "the room key's notice waits on the row about its voice: {e:?}"
+        );
+        set_days(0);
+        return;
+    }
     for s in [&rm1, &rm1_c] {
         put(&node.engine, s, "the missing roster version").await;
     }
@@ -472,7 +482,7 @@ async fn a_notice_by_a_key_with_no_standing_deletes_nothing_on_sqlite() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stalled_row_about_the_voice_of_the_signers_room_key_holds_the_delete_on_sqlite() {
+async fn a_stalled_row_about_the_voice_of_the_signers_room_key_refuses_the_delete_on_sqlite() {
     let _g = SERIAL.lock().await;
     body("sqlite::memory:", Signer::RoomKey).await;
 }
@@ -516,6 +526,6 @@ async fn a_notice_by_a_key_with_no_standing_deletes_nothing_on_postgres() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stalled_row_about_the_voice_of_the_signers_room_key_holds_the_delete_on_postgres() {
+async fn a_stalled_row_about_the_voice_of_the_signers_room_key_refuses_the_delete_on_postgres() {
     on_postgres(Signer::RoomKey).await;
 }
