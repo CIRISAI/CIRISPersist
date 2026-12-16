@@ -321,6 +321,17 @@ async fn build_ex(
     .expect("manifest");
     let blob = encode(&m).expect("encode");
     let hash: [u8; 32] = Sha256::digest(&blob).into();
+    let earlier = match supersedes {
+        Some(r) => Some(
+            w.node
+                .federation_directory()
+                .edition2_voices(r)
+                .await
+                .expect("read")
+                .remove(0),
+        ),
+        None => None,
+    };
     let d = build_manifest(
         &w.pen,
         &BuildManifest {
@@ -331,7 +342,7 @@ async fn build_ex(
             manifest_size: u64::try_from(blob.len()).unwrap(),
             head: &w.bundle,
             stands_on: Some(&w.answer.0),
-            supersedes: supersedes.map(|r| &r.0),
+            supersedes: earlier.as_deref(),
             cites: &[],
             asserted_at_ms: w.at(),
         },
@@ -721,7 +732,7 @@ async fn run(dsn: impl Fn() -> String) {
     let o = occ(&w, Some(h), &[absent], None).await;
     let c = claim(&w, &[o]).await;
     match w.node.build_of_claim(&c).await.expect("read") {
-        ClaimBuild::Waiting { lacks } => assert_eq!(lacks, vec![absent]),
+        ClaimBuild::Waiting { lacks, .. } => assert_eq!(lacks, vec![absent]),
         other => panic!("a build row not held waits: {other:?}"),
     }
 }
@@ -754,21 +765,55 @@ async fn run_gather(dsn: impl Fn() -> String) {
         .expect("a held build cite does not make the seat undecided");
     // (c) the build is still judged through its own path.
     assert_eq!(verdict(&w, &o).await, OccurrenceBuild::Counts);
-    // (d) a held build cite accounts for the build: an unheld row it also cites
-    // keeps waiting.
+    // (d) the occurrence also cites a row that is not held. Who owns the agent
+    // does not stand on the agent's own route row: the owner reads.
     let w = world(&dsn()).await;
+    let owner = own_the_agent(&w).await;
     let (b1, h1) = build(&w, "3.0.2").await;
     let other = RowId([0xCD; 32]);
-    let _o = occ(&w, Some(h1), &[b1, other], None).await;
-    match seat_of(&w, &w.agent_pen.iss).await {
-        Err(ciris_persist::ask::root::RootError::Waiting { lacks }) => {
-            assert!(
-                lacks.contains(&other),
-                "waits on the unheld cite: {lacks:?}"
-            )
+    let o = occ(&w, Some(h1), &[b1, other], None).await;
+    let read = seat_of(&w, &w.agent_pen.iss)
+        .await
+        .expect("the owner reads");
+    assert_eq!(read.owner, Some(owner), "the agent's owner");
+    // The occurrence itself waits on that row.
+    let dir = w.node.federation_directory();
+    match ciris_persist::ask::seats::row_reading(dir.as_ref(), &o).await {
+        Err(ciris_persist::ask::seats::AskError::Waiting { lacks, .. }) => {
+            assert!(lacks.contains(&other), "the row waits on it: {lacks:?}");
         }
-        other => panic!("an unheld cite beside a held build waits: {other:?}"),
+        other => panic!("an occurrence with an unheld cite waits: {other:?}"),
     }
+    match verdict(&w, &o).await {
+        OccurrenceBuild::Waits { lacks } => {
+            assert!(lacks.contains(&other), "its build waits on it: {lacks:?}");
+        }
+        other => panic!("an occurrence with an unheld cite waits: {other:?}"),
+    }
+}
+
+/// The world's owner binds the agent, both voices held; the owner's key.
+async fn own_the_agent(w: &World) -> String {
+    let s = signer(0xB2);
+    let (kid, iss) = signer_identity(&s).await.expect("identity");
+    let pen = Pen { kid, iss };
+    let owner = Engine::with_signer_pre_genesis(s, "sqlite::memory:")
+        .await
+        .expect("owner engine");
+    let d = ciris_persist::ask::produce::owner_binding(
+        &pen,
+        &w.agent_pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        w.at(),
+    )
+    .expect("binding draft");
+    let by_owner = owner.sign_draft(&d).await.expect("the owner signs");
+    let voice = further_voice(&by_owner, &w.agent_pen).expect("voice");
+    let by_agent = w.agent.sign_draft(&voice).await.expect("the agent signs");
+    put(w, &by_owner).await;
+    put(w, &by_agent).await;
+    pen.iss
 }
 
 async fn verdict(w: &World, o: &RowId) -> OccurrenceBuild {

@@ -30,6 +30,7 @@ use super::k5::key_end::KeyView;
 use super::k5::root::RootView;
 use super::k5::seat::{Conf, Obj, SeatCut, SeatKind};
 use super::{Id, Key, PRow, Word};
+use crate::federation::edition2::emit::is_of_target_family;
 use crate::federation::edition2::names::{Name, RowId};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -239,6 +240,11 @@ pub struct SeatCtx<'a> {
     /// A counted `withdraws`'s target cells [G10]. Producer: the target row's
     /// own presented `to`/`scope`/`obj` (the held target row).
     pub target_seat: Option<TargetSeat>,
+    /// The family of the row a `withdraws` names as its target. Producer: the
+    /// presented target (a lookup); `None` where the target is not presented.
+    /// A withdrawal that states another family is a row of no seat act
+    /// (`emit::is_of_target_family`).
+    pub target_family: Option<String>,
     /// A reader's row over a room naming a head [G11]: the room. Producer:
     /// `head`'s group of the head the row names (`seat::group_of`).
     pub reader_ack_room: Option<Obj<Id, Key>>,
@@ -687,6 +693,13 @@ fn facts_of(row: &PRow, ctx: &SeatCtx<'_>) -> Result<SeatFacts, SeatPresentError
 }
 
 fn withdraws(row: &PRow, ctx: &SeatCtx<'_>, f: &mut SeatFacts) {
+    if ctx
+        .target_family
+        .as_deref()
+        .is_some_and(|t| !is_of_target_family(&row.row_type, &row.family, t))
+    {
+        return;
+    }
     f.target = one_of(&row.refs, ROLE_TARGET);
     if counted(row) {
         f.kind = SeatKind::Unseat;
@@ -950,7 +963,7 @@ fn by_family(
 
 /// The key of the owner's statement on an owner binding: the one voice whose
 /// `iss` is the payload `author` (Kernel, 2026-11-29).
-fn owner_statement_key(row: &PRow) -> Result<Key, SeatPresentError> {
+pub(crate) fn owner_statement_key(row: &PRow) -> Result<Key, SeatPresentError> {
     let author = row
         .author
         .as_deref()

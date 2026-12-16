@@ -44,6 +44,7 @@ struct Person {
     engine: Engine,
     pen: Pen,
     record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
 }
 
 async fn person(dsn: &str) -> Person {
@@ -66,6 +67,7 @@ async fn person(dsn: &str) -> Person {
         engine,
         pen: Pen { kid, iss },
         record,
+        key,
     }
 }
 
@@ -587,6 +589,196 @@ async fn postgres_a_config_row_by_a_key_without_standing_is_not_waited_on() {
         return;
     };
     config_filter_body(&dsn).await;
+}
+
+// ------------------------------------------- a person's second device
+
+/// `owner`'s second device, seated on `e` by the owner's own occurrence row.
+async fn second_device(e: &Engine, owner: &Person, dsn: &str) -> Person {
+    use ciris_persist::ask::produce::{
+        key_record, occurrence, KeyRecord, Occurrence, OccurrenceKind,
+    };
+    let dev = person(dsn).await;
+    let rec = key_record(&KeyRecord {
+        key: &dev.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&owner.pen.iss),
+    })
+    .expect("device record draft");
+    let rec = dev.engine.sign_draft(&rec).await.expect("device signs");
+    put(e, &rec).await;
+    let rec_row = RowId::of_statement(&rec).expect("row id");
+    let head = RowId::of_statement(&owner.record).expect("row id");
+    let occ = occurrence(
+        &owner.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &owner.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[rec_row.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft");
+    let by_owner = sign(owner, &occ).await;
+    let by_dev = sign(&dev, &further_voice(&by_owner, &dev.pen).expect("voice")).await;
+    put(e, &by_owner).await;
+    put(e, &by_dev).await;
+    dev
+}
+
+/// The owner's settings, spoken from either of its devices: a replacement or
+/// a withdrawal by the other device stands for the person, in either order,
+/// and a key that only names the person changes nothing.
+async fn config_devices_body(dsn: &str) {
+    let ps = people(dsn, 2).await;
+    let (node, stranger) = (&ps[0], &ps[1]);
+    let e = &node.engine;
+    let dir = e.federation_directory();
+    let owner = person(dsn).await;
+    put(e, &owner.record).await;
+    let binding = bind(e, &owner, node).await;
+    let dev = second_device(e, &owner, dsn).await;
+    let as_owner = |p: &Person| Pen {
+        kid: p.pen.kid,
+        iss: owner.pen.iss.clone(),
+    };
+    let (first_dev, second_dev) = (as_owner(&owner), as_owner(&dev));
+    let v = |n: u64| Value::Map(vec![(Value::Text("level".into()), Value::Uint(n))]);
+    let (v1, v2) = (v(1), v(2));
+    let set = |key: &'static str, value: &'static Value, at: u64| ConfigSet {
+        node: &node.pen.iss,
+        key,
+        value,
+        scope: ClaimScope::SelfCollective,
+        head: Some(&binding.0),
+        replaces: None,
+        asserted_at_ms: at,
+    };
+    let v1: &'static Value = Box::leak(Box::new(v1));
+    let v2: &'static Value = Box::leak(Box::new(v2));
+    let live = |k: &'static str| {
+        let (dir, n) = (dir.clone(), node.pen.iss.clone());
+        async move {
+            live_config(dir.as_ref(), &n)
+                .await
+                .expect("read")
+                .live
+                .get(k)
+                .cloned()
+        }
+    };
+    let slot = |k: &'static str| {
+        let (dir, n) = (dir.clone(), node.pen.iss.clone());
+        async move { config_value(dir.as_ref(), &n, k).await.expect("slot") }
+    };
+    // (writer, other): the row is written by `writer`, then replaced or
+    // withdrawn by `other`.
+    for (i, (writer, other, wp, op)) in [
+        (&first_dev, &second_dev, &owner, &dev),
+        (&second_dev, &first_dev, &dev, &owner),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (kr, kw): (&'static str, &'static str) = if i == 0 {
+            ("replaced_a", "withdrawn_a")
+        } else {
+            ("replaced_b", "withdrawn_b")
+        };
+        let base = 10_000 * (i as u64 + 1);
+        // replaced by the other device
+        let r1 = sign(wp, &config_set(writer, &set(kr, v1, base)).unwrap()).await;
+        put(e, &r1).await;
+        let r2 = sign(
+            op,
+            &config_set(
+                other,
+                &ConfigSet {
+                    replaces: Some(&r1),
+                    ..set(kr, v2, base + 10)
+                },
+            )
+            .unwrap(),
+        )
+        .await;
+        let r2_id = put(e, &r2).await;
+        assert_eq!(
+            live(kr).await,
+            Some(ConfigLive::InForce {
+                row: r2_id,
+                author: owner.pen.iss.clone()
+            }),
+            "the person's other device replaces its row (case {i})"
+        );
+        assert_eq!(slot(kr).await, ConfigSlot::Value(v2.clone()));
+        // withdrawn by the other device
+        let w1 = sign(wp, &config_set(writer, &set(kw, v1, base + 20)).unwrap()).await;
+        put(e, &w1).await;
+        assert_eq!(slot(kw).await, ConfigSlot::Value(v1.clone()));
+        let wd = sign(op, &claim_withdraw(other, &w1, None, base + 30).unwrap()).await;
+        put(e, &wd).await;
+        assert_eq!(
+            live(kw).await,
+            Some(ConfigLive::Unset),
+            "the person's other device withdraws its row (case {i})"
+        );
+        assert_eq!(slot(kw).await, ConfigSlot::Unset);
+    }
+    // A key that only names the person withdraws nothing.
+    let held = sign(
+        &owner,
+        &config_set(&first_dev, &set("kept", v1, 50_000)).unwrap(),
+    )
+    .await;
+    let held_id = put(e, &held).await;
+    let claim = sign(
+        stranger,
+        &claim_withdraw(&as_owner(stranger), &held, None, 50_010).unwrap(),
+    )
+    .await;
+    let _ = e.put_edition2_statement(&claim, None).await;
+    assert_eq!(
+        live("kept").await,
+        Some(ConfigLive::InForce {
+            row: held_id,
+            author: owner.pen.iss.clone()
+        }),
+        "a key that only names the person ends nothing"
+    );
+    assert_eq!(slot("kept").await, ConfigSlot::Value(v1.clone()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_persons_other_device_replaces_and_withdraws_its_settings() {
+    config_devices_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_persons_other_device_replaces_and_withdraws_its_settings() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    config_devices_body(&dsn).await;
 }
 
 // -------------------------------------------------------------------- files

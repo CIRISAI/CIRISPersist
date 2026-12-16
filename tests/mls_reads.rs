@@ -633,7 +633,13 @@ async fn vouch(
 
 /// The founder's withdrawal of `vouch`, placed at the room `group`'s scope.
 async fn withdraw_by(w: &Vw, by: &Person, vouch: &RowId, group: &str, at: u64) -> RowId {
-    let wd = leaf_vouch_withdraw(&by.pen, &vouch.0, room_of(group), at).expect("withdraw draft");
+    let held =
+        w.p.engine
+            .federation_directory()
+            .edition2_voices(vouch)
+            .await
+            .expect("read");
+    let wd = leaf_vouch_withdraw(&by.pen, &held[0], room_of(group), at).expect("withdraw draft");
     let st = by.engine.sign_draft(&wd).await.expect("sign");
     put(&w.p.engine, &st).await
 }

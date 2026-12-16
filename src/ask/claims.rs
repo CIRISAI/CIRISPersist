@@ -27,7 +27,7 @@ use ciris_verify_core::namespace_match::family_id;
 
 use super::rows::{self, RowSet};
 use super::seats::{self, AskError};
-use crate::federation::edition2::emit::family_of_dimension;
+use crate::federation::edition2::emit::{family_of_dimension, is_of_target_family};
 use crate::federation::edition2::names::RowId;
 use crate::federation::types::attestation_type;
 use crate::federation::FederationDirectory;
@@ -149,6 +149,27 @@ pub enum ClaimState {
     Split(Vec<RowId>),
 }
 
+/// **Who a row speaks for** where claims are grouped and compared: the row's
+/// proven `author`, the person, whichever of the person's devices signed it.
+/// A row with no proven author speaks for no one. This is the one place the
+/// crate asks the question for a node's config; the Kernel's answer replaces
+/// it here when it gives one. The Kernel's answer also knows when a device has
+/// ended; this one does not.
+fn speaker(r: &PRow) -> Option<Key> {
+    r.author.clone()
+}
+
+/// `r` read as its speaker's own: the same row with the person where the
+/// signing key stood, so a claim, its replacement and its withdrawal group
+/// and compare by person, in either device's hand.
+fn as_speaker(r: &PRow) -> PRow {
+    let mut r = r.clone();
+    if let Some(p) = speaker(&r) {
+        r.signer = p;
+    }
+    r
+}
+
 fn state(c: &Concluded<'_, PRow>, claim: &Claim) -> ClaimState {
     let id = |i: usize| c.g.row(i).id;
     match claim {
@@ -167,7 +188,7 @@ fn state(c: &Concluded<'_, PRow>, claim: &Claim) -> ClaimState {
 pub struct ConfigClaim {
     /// The key (the leaf of `config:{key}:v1`).
     pub key: String,
-    /// The signing key of the claim's rows.
+    /// Who the claim's rows speak for: the person who signed them, on any device.
     pub signer: Key,
     /// The rows' author (`iss`).
     pub author: Option<String>,
@@ -265,7 +286,8 @@ where
     out.not_counted = not_counted.into_iter().collect();
     // No conclusion rule of the crate for `config:{scope}`: every row held
     // (Valid at the door) concludes. NEEDS FROM KERNEL.
-    let c = layers::conclude(rows.iter().copied(), |_| true, None);
+    let spoken: Vec<PRow> = rows.iter().map(|r| as_speaker(r)).collect();
+    let c = layers::conclude(spoken.iter(), |_| true, None);
     let counted: Vec<usize> = (0..c.g.len()).filter(|&i| may_set(c.g.row(i))).collect();
     let claims = derived::claims(&c, &counted, |r: &PRow| key_of(r), |r: &PRow| ends(r));
     let mut by_key: BTreeMap<String, Vec<ConfigClaim>> = BTreeMap::new();
@@ -388,7 +410,7 @@ where
                 .is_some_and(|a| a == node || owner.as_deref() == Some(a))
         })
         .map(|r| {
-            let mut r = r.clone();
+            let mut r = as_speaker(r);
             r.seat.head = r
                 .refs
                 .iter()
@@ -601,7 +623,7 @@ impl<'a> CRow<'a> {
                 .unwrap_or_default()
         };
         let grant_shaped = row.family == grant_family;
-        let kind = if grant_shaped && ends(row) {
+        let kind = if ends(row) && is_of_target_family(&row.row_type, &row.family, grant_family) {
             CKind::Withdrawal
         } else if grant_shaped && text(row, "dimension").is_some() {
             CKind::Grant

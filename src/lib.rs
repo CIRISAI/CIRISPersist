@@ -55,6 +55,11 @@
 //! `FSD/PLATFORM_ARCHITECTURE.md` for the layered shape this module
 //! tree implements.
 
+// The shared test worlds under `tests/common` name the crate `ciris_persist`;
+// an in-crate test that uses one reads it by that name.
+#[cfg(test)]
+extern crate self as ciris_persist;
+
 /// v62.0.0 — the statement door and the reads on `ciris-kernel`.
 pub mod ask;
 #[cfg(feature = "cirisaudit")]

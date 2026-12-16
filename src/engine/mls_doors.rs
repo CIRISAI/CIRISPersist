@@ -142,8 +142,8 @@ impl Engine {
     }
 
     /// v62.0.5 (CC M10) — **the voice head an MLS row of `signer` names**
-    /// (`refs.also.voice`): the newest head of the signer's self key roster
-    /// in which the signer is seated, the computation `consent_refs` makes
+    /// (`refs.also.voice`): a head of the signer's self key roster that is
+    /// the signer's own seating row or has it in its past, the computation `consent_refs` makes
     /// (`ask::consent`), so no host assembles it. Pass it as
     /// [`crate::ask::produce::RoomVoice::Roster`] to the `mls:key_package`,
     /// `mls:commit`, `mls:welcome` and `mls:leaf_vouch` drafts. `None` for a
@@ -157,11 +157,13 @@ impl Engine {
         &self,
         signer: &Key,
     ) -> Result<Option<RowId>, crate::ask::seats::AskError> {
-        Ok(
-            crate::ask::consent::consent_refs(self.federation_directory().as_ref(), signer, signer)
-                .await?
-                .voice,
-        )
+        Ok(Box::pin(crate::ask::consent::consent_refs(
+            self.federation_directory().as_ref(),
+            signer,
+            signer,
+        ))
+        .await?
+        .voice)
     }
 
     /// v62.0.5 — **the presented vouches of a leaf key in a room, read at the
@@ -218,8 +220,8 @@ impl Engine {
     /// [`mls::uncited_withdrawals`]): the held withdrawals of leaf vouches of
     /// devices in the group's tree or in `adds`, that no Commit this node holds
     /// has cited, oldest first. The tree is read from the Commit graph's tips (a
-    /// withdrawn vouch stops a Commit standing); a withdrawal signed by any key but the
-    /// vouch's own device ends nothing and is not listed.
+    /// withdrawn vouch stops a Commit standing); a withdrawal signed by a key that does not
+    /// speak for the vouch's member ends nothing and is not listed.
     ///
     /// # Errors
     /// [`MlsError`].
@@ -251,7 +253,7 @@ impl Engine {
         let gid = crate::ask::seats::group_id32(room.group).ok_or(MlsError::NotRow(
             "the room's group id is not a group reference",
         ))?;
-        let device: Key = pen.iss.clone();
+        let device: Key = ciris_verify_core::edition2::identity_ref(&pen.kid);
         let pending = on_backend!(self, b => mls::unanswered_withdrawals(b, &gid, &device).await)?;
         if let Some(first) = pending.first() {
             return Err(MlsError::WithdrawalUnanswered(first.id));

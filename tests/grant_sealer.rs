@@ -624,7 +624,7 @@ async fn content_family(dsn: &str) {
     seal(store, &a, &sha2).await;
     let by_dev = adev
         .engine
-        .sign_draft(&draft(&adev, a_roster, sha2, b"A's device wrap"))
+        .sign_draft(&draft(&adev, a_roster.clone(), sha2, b"A's device wrap"))
         .await
         .expect("signs");
     let by_dev_id = put(store, &by_dev).await;
@@ -632,6 +632,36 @@ async fn content_family(dsn: &str) {
         gr(dir.as_ref(), &by_dev_id).await.expect("reading"),
         want,
         "the writer's added device speaks for the writer"
+    );
+    assert_eq!(
+        slot(store, &sha2, &c.pen.iss).await,
+        Some((ALG.into(), "A's device wrap".into()))
+    );
+    // The writer re-issues the grant from its own key: it replaces the one its
+    // added device wrote, the writer being one person.
+    let reissue = a
+        .engine
+        .sign_draft(&draft(&a, Vec::new(), sha2, b"A re-issues"))
+        .await
+        .expect("signs");
+    put(store, &reissue).await;
+    assert_eq!(
+        slot(store, &sha2, &c.pen.iss).await,
+        Some((ALG.into(), "A re-issues".into())),
+        "the writer's own key replaces its added device's grant"
+    );
+    // And the other way round: the added device re-issues what the writer's
+    // key wrote.
+    let from_dev = adev
+        .engine
+        .sign_draft(&draft(&adev, a_roster, sha2, b"A's device re-issues"))
+        .await
+        .expect("signs");
+    put(store, &from_dev).await;
+    assert_eq!(
+        slot(store, &sha2, &c.pen.iss).await,
+        Some((ALG.into(), "A's device re-issues".into())),
+        "the added device replaces the writer's grant"
     );
 
     // TWO WRITERS of one address: B (an insider who holds the envelope)
