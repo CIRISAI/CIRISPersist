@@ -1032,6 +1032,18 @@ where
     Ok((kept, left))
 }
 
+/// `standing`'s present keys for each of `ids`: where the count could not be
+/// read there is none (every name is followed).
+fn counted_by(
+    ids: &BTreeSet<RowId>,
+    standing: &Option<Counting>,
+) -> BTreeMap<RowId, BTreeSet<Key>> {
+    match standing {
+        Some(st) => ids.iter().map(|i| (*i, st.present.clone())).collect(),
+        None => BTreeMap::new(),
+    }
+}
+
 /// What a kept row waits on: a row the read keeps whose past is not all held
 /// makes the read wait for what it lacks. `waits` is [`seats::waits_among`]'s
 /// answer over the rows asked about.
@@ -1124,7 +1136,7 @@ where
     }
     let mut asked: BTreeSet<RowId> = ballots.iter().chain(steps.iter()).copied().collect();
     asked.extend(withdrawals.iter().map(|(_, w)| *w));
-    let waits = seats::waits_among(dir, &asked).await?;
+    let waits = seats::waits_among(dir, &asked, &counted_by(&asked, &standing)).await?;
     let incomplete: BTreeSet<RowId> = waits.keys().copied().collect();
     // The Kernel counts no ballot of a key that is not seated at the
     // proposal's head (the proposal's own signer apart): such a ballot is
@@ -1538,7 +1550,14 @@ where
     let moderate = [DUTY_MODERATE.to_owned()];
     let both = ["member".to_owned(), DUTY_MODERATE.to_owned()];
     let asked: BTreeSet<RowId> = flag_ids.iter().copied().collect();
-    let flag_waits = seats::waits_among(dir, &asked).await?;
+    let mut flag_counting = BTreeMap::new();
+    for f in &flag_ids {
+        let heads = heads_of(dir, f).await?;
+        if let Some(st) = counting.at(&heads, &both).await {
+            flag_counting.insert(*f, st.present.clone());
+        }
+    }
+    let flag_waits = seats::waits_among(dir, &asked, &flag_counting).await?;
     let incomplete: BTreeSet<RowId> = flag_waits.keys().copied().collect();
     let mut left_out: Vec<RowId> = Vec::new();
     let mut kept_flags: Vec<RowId> = Vec::new();
@@ -1592,7 +1611,14 @@ where
         }
     }
     let asked: BTreeSet<RowId> = answers.iter().map(|(_, i)| *i).collect();
-    let answer_waits = seats::waits_among(dir, &asked).await?;
+    let mut answer_counting = BTreeMap::new();
+    for (f, i) in &answers {
+        let heads = heads_of(dir, f).await?;
+        if let Some(st) = counting.at(&heads, &both).await {
+            answer_counting.insert(*i, st.present.clone());
+        }
+    }
+    let answer_waits = seats::waits_among(dir, &asked, &answer_counting).await?;
     let incomplete: BTreeSet<RowId> = answer_waits.keys().copied().collect();
     let mut answer_ids: Vec<RowId> = Vec::new();
     let mut left_answers: Vec<RowId> = Vec::new();
@@ -1861,7 +1887,7 @@ where
         st.present = st.seated.clone();
     }
     let asked: BTreeSet<RowId> = objection_ids.iter().copied().collect();
-    let waits = seats::waits_among(dir, &asked).await?;
+    let waits = seats::waits_among(dir, &asked, &counted_by(&asked, &standing)).await?;
     let incomplete: BTreeSet<RowId> = waits.keys().copied().collect();
     let (objection_ids, _) = keep_counting(dir, &standing, &incomplete, objection_ids).await?;
     wait_for_kept(&waits, &objection_ids)?;
@@ -2064,7 +2090,7 @@ where
     // The viewer's own consent, or a row of the viewer's naming it, whose
     // past is not all held: the view waits for it.
     let own: BTreeSet<RowId> = seed.iter().copied().filter(|i| i != item).collect();
-    let gaps = seats::waits_among(dir, &own).await?;
+    let gaps = seats::waits_among(dir, &own, &BTreeMap::new()).await?;
     wait_for_kept(&gaps, &own.iter().copied().collect::<Vec<_>>())?;
     let cr = seats::concluded_room_with(dir, room, seed).await?;
     let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {

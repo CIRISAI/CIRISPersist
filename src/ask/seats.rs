@@ -791,6 +791,7 @@ const WAITS_LIMIT: usize = 50_000;
 pub(crate) async fn waits_among<D>(
     dir: &D,
     ids: &BTreeSet<RowId>,
+    counting: &BTreeMap<RowId, BTreeSet<Key>>,
 ) -> Result<BTreeMap<RowId, BTreeSet<RowId>>, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -799,6 +800,7 @@ where
         return Ok(BTreeMap::new());
     }
     let mut names: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
+    let mut signers: BTreeMap<RowId, Key> = BTreeMap::new();
     let mut bad: BTreeSet<RowId> = BTreeSet::new();
     let mut queue: Vec<RowId> = ids.iter().copied().collect();
     while let Some(id) = queue.pop() {
@@ -809,7 +811,10 @@ where
             return Err(rows::Error::PastLimit { limit: WAITS_LIMIT }.into());
         }
         let followed: BTreeSet<RowId> = match rows::load_row(dir, &id).await? {
-            rows::Loaded::Row(p) => p.names.iter().copied().collect(),
+            rows::Loaded::Row(p) => {
+                signers.insert(id, p.signer.clone());
+                row_names_without_build(dir, &p).await?
+            }
             rows::Loaded::Object { names: n, .. } => n,
             rows::Loaded::NotPresentable { names: n, .. } => {
                 bad.insert(id);
@@ -827,11 +832,24 @@ where
     }
     let mut out = BTreeMap::new();
     for id in ids {
+        let present = counting.get(id);
         let (mut seen, mut stack) = (BTreeSet::from([*id]), vec![*id]);
         let mut waits: BTreeSet<RowId> = BTreeSet::new();
         while let Some(n) = stack.pop() {
             if bad.contains(&n) {
                 waits.insert(n);
+            }
+            // A row that is not the kept row itself is followed only where
+            // its signer counts: a gap behind a row of someone who does not
+            // count is no gap of the read. Where the standing could not be
+            // read (`present` absent) or the signer is not known, every
+            // name is followed.
+            if n != *id {
+                if let (Some(present), Some(by)) = (present, signers.get(&n)) {
+                    if !present.contains(by) {
+                        continue;
+                    }
+                }
             }
             for m in names.get(&n).into_iter().flatten() {
                 if seen.insert(*m) {
@@ -841,6 +859,51 @@ where
         }
         if !waits.is_empty() {
             out.insert(*id, waits);
+        }
+    }
+    Ok(out)
+}
+
+/// The names of a presented row, an occurrence's build cites left out (CC
+/// 3.3.6: a build never gates): a cite held as a build row, and the one cite
+/// not held of an occurrence that states a build manifest hash and cites no
+/// held build.
+async fn row_names_without_build<D>(
+    dir: &D,
+    p: &crate::present::PRow,
+) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out: BTreeSet<RowId> = p.names.iter().copied().collect();
+    if p.family != family_id(P_OCCURRENCE) {
+        return Ok(out);
+    }
+    let mut unheld: Vec<RowId> = Vec::new();
+    let mut held_build = false;
+    let mut builds: Vec<RowId> = Vec::new();
+    for n in p.refs.iter().filter(|n| n.role == ROLE_CITES) {
+        match rows::load_row(dir, &n.row).await? {
+            rows::Loaded::Row(b) if rows::is_build_family(&b.family) => {
+                held_build = true;
+                builds.push(n.row);
+            }
+            rows::Loaded::Absent => unheld.push(n.row),
+            _ => {}
+        }
+    }
+    let states_build = p
+        .payload
+        .as_ref()
+        .is_some_and(|x| x.get_text("build_manifest_hash").is_some());
+    if !held_build && states_build && unheld.len() == 1 {
+        builds.push(unheld[0]);
+    }
+    for b in builds {
+        // Dropped only where nothing but the cite names it.
+        let other = p.refs.iter().any(|m| m.row == b && m.role != ROLE_CITES);
+        if !other {
+            out.remove(&b);
         }
     }
     Ok(out)
