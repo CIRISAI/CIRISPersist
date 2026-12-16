@@ -1005,8 +1005,30 @@ where
                     .iter()
                     .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
             });
-            if in_this_room && crate::ask::seats::row_concluded(dir, id).await? {
-                ids.push(*id);
+            if !in_this_room {
+                continue;
+            }
+            // A binding whose own rows are not all held yet is left out, on
+            // its own: it counts when they land, and never stops the
+            // node's other bindings.
+            match crate::ask::seats::row_concluded(dir, id).await {
+                Ok(true) => ids.push(*id),
+                Ok(false) => {}
+                Err(crate::ask::seats::AskError::Waiting {
+                    lacks,
+                    not_presentable,
+                }) => {
+                    let mut lacks = lacks;
+                    lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
+                    crate::ask::verdict_log::verdict(
+                        "in_room",
+                        Some(id),
+                        "left_out",
+                        "a row the binding names is not held yet",
+                        &lacks,
+                    );
+                }
+                Err(e) => return Err(e.into()),
             }
         }
     }
@@ -1111,6 +1133,8 @@ where
                 }
             }
             if !waits.is_empty() {
+                // This binding alone waits: it is left out, and the node's
+                // other bindings count.
                 crate::ask::verdict_log::verdict(
                     "in_room",
                     Some(&id),
@@ -1118,7 +1142,7 @@ where
                     "the key that bound the node has left the room and whose it is cannot be told yet",
                     &waits,
                 );
-                return Ok(Vec::new());
+                continue;
             }
             match yes.as_slice() {
                 [voice] => {
