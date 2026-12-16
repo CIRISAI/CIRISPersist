@@ -671,20 +671,28 @@ async fn held_withdrawal(
     put(store, &st).await
 }
 
-async fn held_row(store: &Engine, id: &RowId) -> ciris_persist::present::PRow {
+/// The row as the directory presents it; `None` where it is not presented
+/// (a row whose key is not proven of its `iss` is no row to read).
+async fn presented(store: &Engine, id: &RowId) -> Option<ciris_persist::present::PRow> {
     let dir = store.federation_directory();
     match load_row(dir.as_ref(), id)
         .await
         .unwrap_or_else(|e| panic!("panicked-detail load: {e:?}"))
     {
-        Loaded::Row(r) => *r,
-        other => panic!("panicked-detail not presented: {other:?}"),
+        Loaded::Row(r) => Some(*r),
+        _ => None,
     }
 }
 
-/// Whether the withdrawal `wd` of `target` counts.
+/// Whether the withdrawal `wd` of `target` counts; a withdrawal that is not
+/// presented counts for no one.
 async fn counts(store: &Engine, target: &RowId, wd: &RowId) -> bool {
-    let (t, r) = (held_row(store, target).await, held_row(store, wd).await);
+    let t = presented(store, target)
+        .await
+        .expect("panicked-detail the target is presented");
+    let Some(r) = presented(store, wd).await else {
+        return false;
+    };
     let dir = store.federation_directory();
     let got = withdrawn_over(dir.as_ref(), &t, std::slice::from_ref(&r))
         .await
