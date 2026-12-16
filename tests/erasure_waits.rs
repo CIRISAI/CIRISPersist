@@ -169,6 +169,24 @@ async fn other_body(dsn_x: &str, scan: Scan, case: Case) {
     if matches!(case, Case::Own) && held().await > 0 {
         let report = cut_report(&x.engine, &RowId::of_statement(&chat).unwrap()).await;
         eprintln!("both records: the cuts asked now: {report}");
+        for (what, id) in [
+            (
+                "the device's own record",
+                RowId::of_statement(&d.record).unwrap(),
+            ),
+            (
+                "the author's record",
+                RowId::of_statement(&a.record).unwrap(),
+            ),
+            ("the withdrawal", RowId::of_statement(&w).unwrap()),
+            ("the row", RowId::of_statement(&chat).unwrap()),
+        ] {
+            let why = x.engine.edition2_held_reason(id.0).await;
+            eprintln!(
+                "both records: {what} {} held reason {why:?}",
+                hex::encode(&id.0[..6])
+            );
+        }
     }
     match case {
         Case::Own => assert_eq!(

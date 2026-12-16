@@ -275,6 +275,12 @@ async fn unread(dsn: &str) -> Listed {
     let yes = w.vote(&w.b, VoteState::Assent, &w.prop).await;
     let yes = put(&w.a.engine, &yes, "D1 assents to D2").await;
     let reader = person(dsn).await.engine;
+    // The reader is a server: it has told the engine it holds no device key of
+    // anyone, so the author's own withdrawal reads as any holder's.
+    reader
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("keys told");
     Listed { w, yes, reader }
 }
 
