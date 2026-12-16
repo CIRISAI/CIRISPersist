@@ -250,17 +250,22 @@ fn combine(occurrences: Vec<RowId>, mut answers: Vec<ClaimBuild>) -> ClaimBuild 
     if answers.len() <= 1 {
         return answers.pop().unwrap_or(ClaimBuild::NoBuild);
     }
-    let lacks: Vec<RowId> = answers
-        .iter()
-        .flat_map(|a| match a {
-            ClaimBuild::Waiting { lacks, .. } => lacks.clone(),
-            _ => Vec::new(),
-        })
-        .collect();
-    if !lacks.is_empty() {
+    let mut lacks: Vec<RowId> = Vec::new();
+    let mut not_presentable: Vec<(RowId, String)> = Vec::new();
+    for a in &answers {
+        if let ClaimBuild::Waiting {
+            lacks: l,
+            not_presentable: n,
+        } = a
+        {
+            lacks.extend(l.iter().copied());
+            not_presentable.extend(n.iter().cloned());
+        }
+    }
+    if !lacks.is_empty() || !not_presentable.is_empty() {
         return ClaimBuild::Waiting {
             lacks,
-            not_presentable: Vec::new(),
+            not_presentable,
         };
     }
     if answers.iter().all(|a| matches!(a, ClaimBuild::NoBuild)) {
