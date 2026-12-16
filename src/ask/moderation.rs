@@ -55,11 +55,11 @@ use ciris_verify_core::edition2::{row_ref, Digest32};
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::produce::{config_set, ClaimScope, ConfigSet, GroupKind, Pen, RoomVoice};
+use super::produce::{config_set, ClaimScope, ConfigSet, GroupKind, Pen, RoomVoice, TargetRow};
 use super::rows::{self, Scan};
 use super::seats::{self, AskError, GroupId32};
 use crate::federation::edition2::emit::{
-    draft_row, family_of_dimension, produce_error, sorted_map, Draft,
+    draft_row, family_of_dimension, is_of_target_family, produce_error, sorted_map, Draft,
 };
 use crate::federation::edition2::names::RowId;
 use crate::federation::types::attestation_type;
@@ -228,26 +228,30 @@ pub fn quarantine_withhold(pen: &Pen, act: &RoomAct<'_>, key: &str) -> Result<Dr
 /// about the same key, signed by the holder that withheld it (Kernel
 /// ADOPTING: "a release's `target()` the withhold it supersedes, signed by the
 /// holder that withheld it"). The crate reads whether the release lifts it.
+/// `withhold` is the withhold's statement.
 ///
 /// # Errors
-/// As [`quarantine_withhold`].
+/// As [`quarantine_withhold`]; a `withhold` that is no row statement of the
+/// quarantine family.
 pub fn quarantine_release(
     pen: &Pen,
     act: &RoomAct<'_>,
     key: &str,
-    withhold: &Digest32,
+    withhold: &[u8],
 ) -> Result<Draft, Error> {
     if key.is_empty() {
         return Err(bad("quarantine: no key"));
     }
     let dimension = "quarantine:release:v1";
+    let family = family_of(dimension)?;
+    let target = TargetRow::read_of(withhold, &family)?;
     let mut m = act.members(pen, dimension);
-    m.push((t("refs"), act.refs(Some(withhold), None)));
+    m.push((t("refs"), act.refs(Some(&target.id), None)));
     finish(
         pen,
         key,
         attestation_type::SUPERSEDES,
-        &family_of(dimension)?,
+        &family,
         m,
         "quarantine_release",
     )
@@ -1654,6 +1658,7 @@ where
             .filter(|a| {
                 (a.row_type == attestation_type::WITHDRAWS
                     || a.row_type == attestation_type::RECANTS)
+                    && is_of_target_family(&a.row_type, &a.family, &r.family)
                     && a.refs
                         .iter()
                         .any(|n| n.role == ROLE_TARGET && n.row == r.id)

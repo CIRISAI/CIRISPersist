@@ -447,7 +447,7 @@ async fn slot_build(
     cites: &[[u8; 32]],
     with_blob: bool,
     salt: u8,
-    supersedes: Option<&RowId>,
+    supersedes: Option<&[u8]>,
 ) -> RowId {
     slot_build_st(w, version, cites, with_blob, salt, supersedes)
         .await
@@ -461,7 +461,7 @@ async fn slot_build_st(
     cites: &[[u8; 32]],
     with_blob: bool,
     salt: u8,
-    supersedes: Option<&RowId>,
+    supersedes: Option<&[u8]>,
 ) -> (RowId, Vec<u8>) {
     slot_build_at(w, version, cites, with_blob, salt, supersedes, &w.bundle).await
 }
@@ -474,7 +474,7 @@ async fn slot_build_at(
     cites: &[[u8; 32]],
     with_blob: bool,
     salt: u8,
-    supersedes: Option<&RowId>,
+    supersedes: Option<&[u8]>,
     head: &[u8; 32],
 ) -> (RowId, Vec<u8>) {
     use ciris_persist::ask::accord_root::KeyConfers;
@@ -522,7 +522,7 @@ async fn slot_build_at(
             manifest_size: u64::try_from(blob.len()).unwrap(),
             head,
             stands_on: Some(&acceptance.0),
-            supersedes: supersedes.map(|r| &r.0),
+            supersedes,
             cites,
             asserted_at_ms: now_ms() + 3_000,
         },
@@ -679,8 +679,8 @@ async fn a_slot_peer_is_seen(w: &World) {
         );
     }
     // A legitimate supersession is not equivocation.
-    let z1 = slot_build(w, "e-2", &[], true, 9, None).await;
-    let z2 = slot_build(w, "e-2", &[], true, 10, Some(&z1)).await;
+    let (z1, z1_st) = slot_build_st(w, "e-2", &[], true, 9, None).await;
+    let z2 = slot_build(w, "e-2", &[], true, 10, Some(&z1_st)).await;
     let e = w.node.build_standing(&z2).await.expect("read");
     assert!(e.standing.stands, "{:?}", e.standing);
     let e = w.node.build_standing(&z1).await.expect("read");
@@ -875,6 +875,29 @@ async fn a_stranger_is_not_a_slot_peer(w: &World) {
         "65 forged-issuer withdrawals do not withdraw or stall it: {:?}",
         e.standing
     );
+    // (iii-b) a `withdraws` by the signer itself that states another family
+    // than the row's is no withdrawal of it.
+    {
+        let d = claim_withdraw(&victim_pen, &vst, Some(&w.bundle), now_ms() + 8_000)
+            .expect("withdraws draft");
+        let d = draft_row(
+            &victim_pen.kid,
+            &victim_pen.iss,
+            &victim_pen.iss,
+            "withdraws",
+            &ciris_persist::federation::edition2::emit::family_of_dimension("config:x:v1")
+                .expect("a family"),
+            &cde::decode(&d.payload).expect("payload"),
+        )
+        .expect("row");
+        let st = w.node.sign_draft(&d).await.expect("sign");
+        w.node
+            .put_edition2_statement(&st, None)
+            .await
+            .unwrap_or_else(|e| panic!("the row is held: {e:?}"));
+        let e = w.node.build_standing(&victim).await.expect("read");
+        assert!(e.standing.stands, "{:?}", e.standing);
+    }
     // (iv) the signer's own second, un-superseded row at the slot still
     // equivocates (the first witness of `a_slot_peer_is_seen`, here at the
     // slot the strangers wrote to).

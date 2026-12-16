@@ -1368,16 +1368,16 @@ pub fn content_edit(
 }
 
 /// A held target statement, decoded: what a retraction or an edit copies.
-struct TargetRow {
+pub(super) struct TargetRow {
     family: String,
     row_type: String,
     sub: String,
     payload: Value,
-    id: Digest32,
+    pub(super) id: Digest32,
 }
 
 impl TargetRow {
-    fn read(statement: &[u8]) -> Result<Self, Error> {
+    pub(super) fn read(statement: &[u8]) -> Result<Self, Error> {
         let bad = |m: &str| Error::InvalidArgument(format!("target statement: {m}"));
         let (family, row_type) =
             family_of_statement(statement).ok_or_else(|| bad("not a row statement"))?;
@@ -1398,6 +1398,19 @@ impl TargetRow {
             payload,
             id,
         })
+    }
+
+    /// [`TargetRow::read`], refused where the target is not of `family`, the
+    /// family the new row states (CC 2.4.1).
+    pub(super) fn read_of(statement: &[u8], family: &str) -> Result<Self, Error> {
+        let target = Self::read(statement)?;
+        if target.family != family {
+            return Err(Error::InvalidArgument(format!(
+                "target statement: its family {} is not the row's family {family}",
+                target.family
+            )));
+        }
+        Ok(target)
     }
 
     /// The signer must be the target's author (a one-row comparison).
@@ -2611,8 +2624,9 @@ pub struct BuildManifest<'a> {
     /// stands on, where known.
     pub stands_on: Option<&'a Digest32>,
     /// A later row of the same (project, version, target) by the same
-    /// signer: the earlier row it supersedes (`refs.target`).
-    pub supersedes: Option<&'a Digest32>,
+    /// signer: the statement of the earlier row it supersedes (`refs.target`
+    /// is its row id). Refused where that row is of another family.
+    pub supersedes: Option<&'a [u8]>,
     /// `refs.also.cites` (CC 3.1.2.1, "Builds that compose"): the manifest
     /// rows of the builds this one is made of; each must stand for this row
     /// to. New in 62.8.0: a compile-time change for a struct literal.
@@ -2634,7 +2648,8 @@ pub struct BuildManifest<'a> {
 ///
 /// # Errors
 /// `edition2_payload_invalid` for a `manifest_size` of 0 or an unregistered
-/// dimension; what persist's own check refuses.
+/// dimension; `InvalidArgument` for a `supersedes` that is no row statement of
+/// this row's family; what persist's own check refuses.
 pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> {
     if b.manifest_size == 0 {
         return Err(Error::InvalidArgument(
@@ -2642,6 +2657,11 @@ pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> 
         ));
     }
     let dim = format!("provenance:build_manifest:{}:v1", b.target);
+    let family = stage_family(&dim)?;
+    let earlier = b
+        .supersedes
+        .map(|st| TargetRow::read_of(st, &family))
+        .transpose()?;
     let digest = ciris_verify_core::edition2::hash_digest_value(b.manifest_hash);
     let build = sorted_map(vec![
         (t("project"), t(b.project)),
@@ -2664,7 +2684,7 @@ pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> 
             t("refs"),
             Refs {
                 head: Some(b.head),
-                target: b.supersedes,
+                target: earlier.as_ref().map(|e| &e.id),
                 stands_on: &stands_on,
                 cites: b.cites,
                 ..Refs::default()
@@ -2672,12 +2692,12 @@ pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> 
             .value(),
         ),
     ];
-    let row_type = if b.supersedes.is_some() {
+    let row_type = if earlier.is_some() {
         attestation_type::SUPERSEDES
     } else {
         attestation_type::SCORES
     };
-    finish(pen, &pen.iss, row_type, &stage_family(&dim)?, m)
+    finish(pen, &pen.iss, row_type, &family, m)
 }
 
 /// v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1) — what a file-tree manifest
@@ -2705,8 +2725,9 @@ pub struct FileManifest<'a> {
     /// build it bundles" (CC rc24, 3.1.2.1, "Builds that compose").
     pub cites: &'a [Digest32],
     /// A later row of the same (project, version, target) by the same
-    /// signer: the earlier row it supersedes (`refs.target`).
-    pub supersedes: Option<&'a Digest32>,
+    /// signer: the statement of the earlier row it supersedes (`refs.target`
+    /// is its row id). Refused where that row is of another family.
+    pub supersedes: Option<&'a [u8]>,
     /// `asserted_at`, POSIX ms: the manifest's signed instant, which the blob
     /// does not state.
     pub asserted_at_ms: u64,
@@ -2725,7 +2746,8 @@ pub struct FileManifest<'a> {
 ///
 /// # Errors
 /// `edition2_payload_invalid` for a `manifest_size` of 0 or an unregistered
-/// dimension; what persist's own check refuses.
+/// dimension; `InvalidArgument` for a `supersedes` that is no row statement of
+/// this row's family; what persist's own check refuses.
 pub fn file_manifest(pen: &Pen, f: &FileManifest<'_>) -> Result<Draft, Error> {
     if f.manifest_size == 0 {
         return Err(Error::InvalidArgument(
@@ -2733,6 +2755,11 @@ pub fn file_manifest(pen: &Pen, f: &FileManifest<'_>) -> Result<Draft, Error> {
         ));
     }
     let dim = format!("provenance:file_manifest:{}:v1", f.target);
+    let family = stage_family(&dim)?;
+    let earlier = f
+        .supersedes
+        .map(|st| TargetRow::read_of(st, &family))
+        .transpose()?;
     let digest = ciris_verify_core::edition2::hash_digest_value(f.manifest_hash);
     let tree = sorted_map(vec![
         (t("project"), t(f.project)),
@@ -2752,7 +2779,7 @@ pub fn file_manifest(pen: &Pen, f: &FileManifest<'_>) -> Result<Draft, Error> {
             t("refs"),
             Refs {
                 head: Some(f.head),
-                target: f.supersedes,
+                target: earlier.as_ref().map(|e| &e.id),
                 stands_on: &stands_on,
                 cites: f.cites,
                 ..Refs::default()
@@ -2760,12 +2787,12 @@ pub fn file_manifest(pen: &Pen, f: &FileManifest<'_>) -> Result<Draft, Error> {
             .value(),
         ),
     ];
-    let row_type = if f.supersedes.is_some() {
+    let row_type = if earlier.is_some() {
         attestation_type::SUPERSEDES
     } else {
         attestation_type::SCORES
     };
-    finish(pen, &pen.iss, row_type, &stage_family(&dim)?, m)
+    finish(pen, &pen.iss, row_type, &family, m)
 }
 
 /// v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1, CC#279) — what an
