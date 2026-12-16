@@ -39,6 +39,16 @@ pub(crate) static PROOFS_UNPROVEN: AtomicU64 = AtomicU64::new(0);
 /// after-admission steps ran again when the proof landed.
 pub(crate) static AWAITING_PROOF_DROPPED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static AWAITING_PROOF_RERUN: AtomicU64 = AtomicU64::new(0);
+/// v63.1.0 — late-list retries run: a list row that arrived and left its
+/// device in its person's list made the rows of that key conclude again.
+pub(crate) static LATE_LIST_RETRIES: AtomicU64 = AtomicU64::new(0);
+/// v63.1.0 — late-list rows whose list could not be judged yet (it waits on
+/// a missing row, or the read failed); nothing asks again for those rows.
+pub(crate) static LATE_LIST_UNJUDGED: AtomicU64 = AtomicU64::new(0);
+/// v63.1.0 — held content grants that could not be projected into the
+/// at-rest grant table, for whatever reason (a wrap algorithm the table does
+/// not take, a store failure): held, not usable until projected.
+pub(crate) static CONTENT_GRANTS_UNPROJECTED: AtomicU64 = AtomicU64::new(0);
 
 /// v62.6.1 (CIRISPersist#1330) — gauges: what is held now, not a count.
 pub(crate) static SCAN_ROWS: AtomicU64 = AtomicU64::new(0);
@@ -170,6 +180,14 @@ pub struct Counters {
     /// v62.8.0 — statements whose after-admission steps ran again because
     /// the row that proves their signer landed after them.
     pub awaiting_proof_rerun: u64,
+    /// v63.1.0 — late-list retries run (a list row that really completed a
+    /// device's place in its person's list).
+    pub late_list_retries: u64,
+    /// v63.1.0 — late-list rows whose list could not be judged yet.
+    pub late_list_unjudged: u64,
+    /// v63.1.0 — held content grants that could not be projected, for
+    /// whatever reason.
+    pub content_grants_unprojected: u64,
 }
 
 /// The counts so far in this process.
@@ -211,5 +229,8 @@ pub fn counters() -> Counters {
         proofs_unproven: get(&PROOFS_UNPROVEN),
         awaiting_proof_dropped: get(&AWAITING_PROOF_DROPPED),
         awaiting_proof_rerun: get(&AWAITING_PROOF_RERUN),
+        late_list_retries: get(&LATE_LIST_RETRIES),
+        late_list_unjudged: get(&LATE_LIST_UNJUDGED),
+        content_grants_unprojected: get(&CONTENT_GRANTS_UNPROJECTED),
     }
 }

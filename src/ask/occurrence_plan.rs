@@ -729,16 +729,8 @@ where
     landed.sort_unstable();
     // The answers the concluded rows stand on: held rows that name one of
     // them as `answers`, unless a concluded row's heads already name them.
-    let mut answers: Vec<[u8; 32]> = Vec::new();
-    for (id, _) in &selfs {
-        for a in dir.edition2_rows_naming(id, "answers").await? {
-            if !named.contains(&a) && !selfs.iter().any(|(s, _)| *s == a) && !answers.contains(&a.0)
-            {
-                answers.push(a.0);
-            }
-        }
-    }
-    answers.sort_unstable();
+    let ids: Vec<RowId> = selfs.iter().map(|(id, _)| *id).collect();
+    let answers = answers_standing_on(dir, &ids, &named).await?;
     for k in new_devices {
         by_key.entry(k.clone()).or_insert_with(|| DeviceFacts {
             device: k.clone(),
@@ -762,4 +754,32 @@ where
         landed,
         answers,
     })
+}
+
+/// The held answers (assents) through which `ids` stand: held rows that name
+/// one of them as `answers`, except those `named` already holds or `ids`
+/// themselves. Sorted. The planner names them in a planned change, and a
+/// content grant to a device names them beside its roster heads, so that in
+/// the row's own past the devices those answers admitted are on the list.
+///
+/// # Errors
+/// The directory's read failures.
+pub(crate) async fn answers_standing_on<D>(
+    dir: &D,
+    ids: &[RowId],
+    named: &BTreeSet<RowId>,
+) -> Result<Vec<[u8; 32]>, crate::federation::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut answers: Vec<[u8; 32]> = Vec::new();
+    for id in ids {
+        for a in dir.edition2_rows_naming(id, "answers").await? {
+            if !named.contains(&a) && !ids.contains(&a) && !answers.contains(&a.0) {
+                answers.push(a.0);
+            }
+        }
+    }
+    answers.sort_unstable();
+    Ok(answers)
 }

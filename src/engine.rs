@@ -6171,15 +6171,123 @@ impl Engine {
             Ok(true) => return,
             Ok(false) => {}
             Err(e) => {
+                crate::ask::counters::bump(&crate::ask::counters::CONTENT_GRANTS_UNPROJECTED);
                 tracing::warn!(error = %e, "projecting a content grant failed");
                 return;
             }
+        }
+        // v63.1.0 -- a list row that arrives late (a device added, a device's
+        // key record) lets the rows of that ONE key conclude: the held grants
+        // are projected again and the held withdrawals cut again.
+        let late = match cg::late_list_of(&p) {
+            Some(l) => Some(l),
+            None => cg::late_list_of_target(directory.as_ref(), &p).await,
+        };
+        if let Some((device, person)) = late {
+            self.after_late_list(&device, &person).await;
         }
         let Some(cohort) = cg::cohort_touched(&p) else {
             return;
         };
         if let Err(e) = self.regrant_content(Some(&cohort)).await {
             tracing::warn!(error = %e, ?cohort, "re-granting a cohort's content failed");
+        }
+    }
+
+    /// v63.1.0 -- the rows of ONE device key that a late list row may let
+    /// conclude, tried again once per arriving row, and only where the list
+    /// now holds the key for its person: the held content grants
+    /// signed by `device` or about `person` are projected
+    /// ([`crate::ask::content_grants::project_grant_row`], which concludes
+    /// nothing a reading refuses), and the held withdrawals signed by `device`
+    /// run the same cuts a withdrawal's admission runs. Reads: the signer
+    /// index, the grants-about index and one head read, then one row load per
+    /// candidate. Best effort, logged.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn after_late_list(&self, device: &str, person: &str) {
+        use crate::ask::content_grants as cg;
+        let directory = self.federation_directory();
+        // Ask first, with one person read: does the list now really hold
+        // this key for this person? A row that does not complete that (a
+        // stranger's occurrence naming a busy device) reads nothing more.
+        let said = crate::ask::seats::person_of_key(directory.as_ref(), &device.to_owned()).await;
+        match said {
+            Ok(Some(ref found)) if found == person => {}
+            Ok(_) => return,
+            Err(e) => {
+                // The list answered that it waits on a row (or failed): the
+                // rows of this key are not tried again here, and the next
+                // list row that lands asks again. Counted so it shows.
+                tracing::warn!(error = %e, "a late list row could not be judged yet");
+                crate::ask::counters::bump(&crate::ask::counters::LATE_LIST_UNJUDGED);
+                return;
+            }
+        }
+        crate::ask::counters::bump(&crate::ask::counters::LATE_LIST_RETRIES);
+        let late = match cg::late_rows_of(
+            directory.as_ref(),
+            &device.to_owned(),
+            &person.to_owned(),
+        )
+        .await
+        {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!(error = %e, "reading a late list's rows failed");
+                return;
+            }
+        };
+        for row in &late.grants {
+            let projected = match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => cg::project_grant_row(b.as_ref(), row).await,
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => cg::project_grant_row(b.as_ref(), row).await,
+            };
+            if let Err(e) = projected {
+                crate::ask::counters::bump(&crate::ask::counters::CONTENT_GRANTS_UNPROJECTED);
+                tracing::warn!(error = %e, "projecting a held grant again failed");
+            }
+        }
+        let node = self.local_derived_key_id().await.unwrap_or_default();
+        let at = crate::host::clock::now();
+        for row in &late.withdrawals {
+            let Ok(crate::ask::rows::Loaded::Row(w)) =
+                crate::ask::rows::load_row(directory.as_ref(), row).await
+            else {
+                continue;
+            };
+            if !matches!(w.row_type.as_str(), "withdraws" | "recants") {
+                continue;
+            }
+            if let Some(statement) = directory
+                .edition2_voices(row)
+                .await
+                .ok()
+                .and_then(|v| v.into_iter().next())
+            {
+                self.cut_retracted_file_bytes(&statement).await;
+            }
+            // One of three places that carry out a withdrawal (admission,
+            // the sweep, this): at the merge with erase they become ONE
+            // function that takes the device keys explicitly.
+            let mut rows = vec![*row];
+            rows.extend(w.refs.iter().filter(|n| n.role == "target").map(|n| n.row));
+            for r in &rows {
+                let cut = match &self.backend {
+                    #[cfg(feature = "sqlite")]
+                    BackendDispatch::Sqlite(b) => {
+                        crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at).await
+                    }
+                    #[cfg(feature = "postgres")]
+                    BackendDispatch::Postgres(b) => {
+                        crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at).await
+                    }
+                };
+                if let Err(e) = cut {
+                    tracing::warn!(error = %e, "cutting a withdrawn row's disclosures again failed");
+                }
+            }
         }
     }
 
@@ -6218,7 +6326,7 @@ impl Engine {
     /// local grant stands). Best effort, logged.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn emit_content_grants(&self, granted: &[crate::ask::content_grants::NewGrant]) {
-        use crate::ask::content_grants::Cohort;
+        use crate::ask::content_grants::{self as cg, Cohort};
         use crate::ask::produce::{key_grant_signed, GrantAt, GrantAxis, GroupKind};
         if granted.is_empty() {
             return;
@@ -6256,7 +6364,16 @@ impl Engine {
                 }
                 _ => Vec::new(),
             };
+        // The roster heads the grants cite carry the held answers their rows
+        // stand on, so a device added by another device's assent is landed in
+        // the grant's own past.
+        let signer_roster = cg::heads_with_answers(directory.as_ref(), &signer_roster)
+            .await
+            .unwrap_or(signer_roster);
         for g in granted {
+            let to_roster = cg::heads_with_answers(directory.as_ref(), &g.to.roster_heads)
+                .await
+                .unwrap_or_else(|_| g.to.roster_heads.clone());
             let head = match &g.cohort {
                 Cohort::Person(_) => None,
                 Cohort::Family(f) => {
@@ -6286,7 +6403,11 @@ impl Engine {
             let draft = match key_grant_signed(
                 &pen,
                 &signer_roster,
-                &g.to.grant_to(),
+                &crate::ask::produce::GrantTo {
+                    voice: &g.to.voice,
+                    key: &g.to.key,
+                    roster: &to_roster,
+                },
                 &GrantAxis::Content {
                     at_rest_sha256: g.at_rest_sha256,
                     owner: g.cohort.owner(),

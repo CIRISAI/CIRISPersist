@@ -901,6 +901,99 @@ where
     Ok(true)
 }
 
+/// **The device key and the person an arriving list row names**: an
+/// `identity:occurrence` (the device it adds and the identity it adds it
+/// to), or a `key:record` of a device key another key issued (the key and its
+/// issuer). `None` for any other row. A hint for which rows to try again,
+/// never an answer.
+#[must_use]
+pub fn late_list_of(row: &PRow) -> Option<(Key, Key)> {
+    let payload = row.payload.as_ref()?;
+    if row.family == crate::federation::edition2::occurrence::OCCURRENCE_FAMILY
+        || text_of(payload, "occurrence_key_id").is_some()
+    {
+        return Some((
+            text_of(payload, "occurrence_key_id")?.to_owned(),
+            text_of(payload, "identity_key_id")?.to_owned(),
+        ));
+    }
+    if row.family == crate::federation::edition2::emit::KEY_RECORD_FAMILY {
+        let issuer = row.author.clone()?;
+        return (issuer != row.sub).then(|| (row.sub.clone(), issuer));
+    }
+    None
+}
+
+/// [`late_list_of`] for a row that completes a list by naming the add: an
+/// assent or a window landing (an `objection:*` or `window:*` row) whose
+/// `answers` or `target` is an occurrence row. From the third device on an
+/// add lands only with another device's assent, so the occurrence may have
+/// arrived long before the row that completes it.
+pub async fn late_list_of_target<D>(dir: &D, row: &PRow) -> Option<(Key, Key)>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use ciris_verify_core::namespace_match::family_id;
+    if row.family != family_id("objection:{state}") && row.family != family_id("window:{state}") {
+        return None;
+    }
+    for n in row
+        .refs
+        .iter()
+        .filter(|n| n.role == "answers" || n.role == "target")
+    {
+        if let Ok(Loaded::Row(t)) = rows::load_row(dir, &n.row).await {
+            if let Some(found) = late_list_of(&t) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// The held rows a late list row may now let conclude.
+#[derive(Clone, Debug, Default)]
+pub struct LateRows {
+    /// Content grants signed by the device, or about the person (a grant's
+    /// `sub` is its recipient's voice).
+    pub grants: Vec<RowId>,
+    /// Other rows the device signed that name a target: withdrawal
+    /// candidates.
+    pub withdrawals: Vec<RowId>,
+}
+
+/// The rows of ONE device key (and its person) a late list row may change:
+/// three reads, whatever the store holds: the rows signed by `device`, the
+/// content grants about `person`, and the heads of both sets.
+///
+/// # Errors
+/// [`GrantError`].
+pub async fn late_rows_of<D>(dir: &D, device: &Key, person: &Key) -> Result<LateRows, GrantError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let grant_family =
+        crate::federation::edition2::emit::family_of_dimension(CONTENT_GRANT_DIMENSION)
+            .unwrap_or_default();
+    let mut ids: BTreeSet<RowId> = rows::rows_by_signer(dir, device)
+        .await?
+        .into_iter()
+        .collect();
+    ids.extend(rows::rows_about_in_family(dir, &grant_family, person).await?);
+    let ids: Vec<RowId> = ids.into_iter().collect();
+    let heads = rows::heads(dir, &ids).await?;
+    let mut out = LateRows::default();
+    for id in ids {
+        let Some(h) = heads.get(&id) else { continue };
+        if h.family == grant_family {
+            out.grants.push(id);
+        } else if !h.targets.is_empty() {
+            out.withdrawals.push(id);
+        }
+    }
+    Ok(out)
+}
+
 /// **The cohort whose recipients an admitted row may have changed**, by its
 /// family: an `identity:occurrence` (a device added) or
 /// `identity:occurrence_revocation` names its `identity_key_id`; a
@@ -928,4 +1021,30 @@ pub fn cohort_touched(row: &PRow) -> Option<Cohort> {
         || row.family.starts_with("membership:")
         || row.family.starts_with("group:");
     is_roster.then(|| Cohort::Family(family.to_owned()))
+}
+
+/// A voice's roster heads with the held answers (assents) its rows stand on:
+/// a grant to a device that landed by another device's assent names the assent
+/// beside the heads, so the add is landed in the grant's own past (the
+/// planner's rule, [`crate::ask::occurrence_plan::answers_standing_on`]).
+///
+/// # Errors
+/// [`GrantError`] from the store's reads.
+pub async fn heads_with_answers<D>(dir: &D, heads: &[RowId]) -> Result<Vec<RowId>, GrantError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if heads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let seeds: std::collections::BTreeSet<RowId> = heads.iter().copied().collect();
+    let mut below = rows::past(dir, &seeds).await?;
+    below.extend(seeds);
+    let ids: Vec<RowId> = below.iter().copied().collect();
+    let answers = crate::ask::occurrence_plan::answers_standing_on(dir, &ids, &below).await?;
+    let mut out: Vec<RowId> = heads.to_vec();
+    out.extend(answers.into_iter().map(RowId));
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
 }
