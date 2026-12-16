@@ -2016,6 +2016,12 @@ impl PyEngine {
                         }
                     })
                 })
+                .map_err(|e| {
+                    tracing::warn!(
+                        error = %e,
+                        "the node's key id could not be read from its signer; the backend is not told which node it is"
+                    );
+                })
                 .ok();
             // v50.0.0 (CIRISPersist#916 review, N1) — tell the backend who
             // this node is, exactly as the `Engine` constructors do
