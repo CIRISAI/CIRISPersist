@@ -1237,8 +1237,9 @@ fn key_record_role(
         .count()
         > 1
     {
-        return Err(AskError::Undecided {
+        return Err(AskError::UndecidedAt {
             what: WHAT_TWO_FIRST,
+            row: row.id,
         });
     }
     Ok(if room_first {
@@ -1320,8 +1321,9 @@ fn counted_word(
         CommunityKind::Infrastructure => Some("founder".to_owned()),
         CommunityKind::Accord => Some("holder".to_owned()),
         CommunityKind::Affiliation => {
-            return Err(AskError::Undecided {
+            return Err(AskError::UndecidedAt {
                 what: WHAT_AFFILIATION,
+                row: row.id,
             })
         }
         _ => match act {
@@ -1634,18 +1636,66 @@ fn present_rows_with(
     law: &SeatLaw,
     standins: &BTreeSet<RowId>,
 ) -> Result<Vec<PRow>, AskError> {
+    present_pass(raw, law, standins, None)
+}
+
+/// The rows of a set that cannot be presented alone, each with its error,
+/// read in ONE pass: a row that fails is read as a stand-in from there on.
+// Connected to the readings with the table (see `table`).
+#[allow(dead_code)]
+struct Collected {
+    rows: Vec<PRow>,
+    errors: BTreeMap<RowId, AskError>,
+}
+
+/// The row an error names: every presentation error carries its row.
+fn error_row(e: &AskError) -> Option<RowId> {
+    match e {
+        AskError::Present { row, .. } | AskError::UndecidedAt { row, .. } => Some(*row),
+        _ => None,
+    }
+}
+
+/// Present `raw` once, collecting every row's error.
+#[allow(dead_code)]
+fn present_collecting(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Collected, AskError> {
+    let mut errors = BTreeMap::new();
+    let rows = present_pass(raw, law, &BTreeSet::new(), Some(&mut errors))?;
+    Ok(Collected { rows, errors })
+}
+
+/// One presentation pass. With `errors`, a row that fails is recorded under
+/// the row its error names and read as a stand-in, and the pass goes on;
+/// without, the first error is returned.
+fn present_pass(
+    raw: &BTreeMap<RowId, PRow>,
+    law: &SeatLaw,
+    standins: &BTreeSet<RowId>,
+    mut errors: Option<&mut BTreeMap<RowId, AskError>>,
+) -> Result<Vec<PRow>, AskError> {
+    let mut standins = standins.clone();
     // A window row of a moderation report (its opener a `content_class`
     // row) is presented (v62.0.3, CC 4.5.13); any other bears on a roster's
-    // lone path, which is not presented here yet.
-    if let Some(w) = raw
+    // lone path, which is not presented here yet, and is read as a row of no
+    // kind where errors are collected.
+    for w in raw
         .values()
-        .find(|r| fam(r, P_WINDOW) && !is_moderation_window(raw, r))
+        .filter(|r| fam(r, P_WINDOW) && !is_moderation_window(raw, r) && !standins.contains(&r.id))
+        .collect::<Vec<_>>()
     {
-        return Err(AskError::UndecidedAt {
+        let e = AskError::UndecidedAt {
             what: WHAT_LONE_PATH,
             row: w.id,
-        });
+        };
+        match errors.as_deref_mut() {
+            Some(m) => {
+                m.entry(w.id).or_insert(e);
+                standins.insert(w.id);
+            }
+            None => return Err(e),
+        }
     }
+    let standins = &standins;
     let fail = |row: RowId, e: SeatPresentError| match e {
         SeatPresentError::SplitNotReadable { row, .. } => AskError::UndecidedAt {
             what: WHAT_SPLIT,
@@ -1662,8 +1712,15 @@ fn present_rows_with(
     for r in raw.values() {
         if fam(r, P_ROSTER) && names_of(r, &[ROLE_HEAD]).is_empty() {
             let mut c = r.clone();
-            crate::present::seat::derive(&mut c, &SeatCtx::default()).map_err(|e| fail(r.id, e))?;
-            founding.push(c);
+            match crate::present::seat::derive(&mut c, &SeatCtx::default()) {
+                Ok(()) => founding.push(c),
+                Err(e) => match errors.as_deref_mut() {
+                    Some(m) => {
+                        m.entry(r.id).or_insert(fail(r.id, e));
+                    }
+                    None => return Err(fail(r.id, e)),
+                },
+            }
         }
     }
     let resolve = |gid: &Id| -> Option<Id> {
@@ -1692,122 +1749,135 @@ fn present_rows_with(
             continue;
         }
 
-        // The key lane's inputs.
-        let mut kctx = KeyCtx::default();
-        if fam(&row, P_KEY_RECORD) {
-            if let Some(t) = names_of(&row, &[ROLE_TARGET]).first() {
-                kctx.predecessor_key = done
-                    .get(t)
-                    .filter(|p| fam(p, P_KEY_RECORD))
-                    .map(|p| p.sub.clone());
+        let step = || -> Result<(), AskError> {
+            // The key lane's inputs.
+            let mut kctx = KeyCtx::default();
+            if fam(&row, P_KEY_RECORD) {
+                if let Some(t) = names_of(&row, &[ROLE_TARGET]).first() {
+                    kctx.predecessor_key = done
+                        .get(t)
+                        .filter(|p| fam(p, P_KEY_RECORD))
+                        .map(|p| p.sub.clone());
+                }
             }
-        }
-        if fam(&row, P_OCCURRENCE_REVOCATION) {
-            kctx.roster_end = text_member(&row, "occurrence_key_id");
-        }
-        key_lane::derive(&mut row, &kctx).map_err(|e| AskError::Present {
-            row: id,
-            error: PresentFault::Key(e),
-        })?;
+            if fam(&row, P_OCCURRENCE_REVOCATION) {
+                kctx.roster_end = text_member(&row, "occurrence_key_id");
+            }
+            key_lane::derive(&mut row, &kctx).map_err(|e| AskError::Present {
+                row: id,
+                error: PresentFault::Key(e),
+            })?;
 
-        // The seat view's inputs.
-        let mut ctx = SeatCtx {
-            resolve_group: Some(&resolve),
-            ..SeatCtx::default()
-        };
-        if fam(&row, P_KEY_RECORD) {
-            let role = key_record_role(&row, raw, &recs)?;
-            roles.insert(id, role);
-            ctx.key_record_role = Some(role);
-            ctx.rotation = row
-                .key
-                .record
-                .as_ref()
-                .and_then(|r| r.succ_of.clone())
-                .map(|old| (old, row.sub.clone()));
-        }
-        if fam(&row, P_OCCURRENCE) || fam(&row, P_OCCURRENCE_REVOCATION) {
-            ctx.self_roster_founding = founding_of(&row, &done, &roles);
-            // `founding_carries_room`: the founding record `refs.head` walks
-            // back to carries `room` (a voice's key roster, scope `key`),
-            // read off that record's payload, never off the occurrence.
-            ctx.founding_carries_room = ctx
-                .self_roster_founding
-                .and_then(|f| done.get(&f))
-                .is_some_and(carries_room);
-        }
-        if fam(&row, P_ROSTER) {
-            // A later version: its head's founder set, read off the held
-            // head row (a lookup; the presentation compares the two).
-            ctx.head_founders = names_of(&row, &[ROLE_HEAD])
-                .first()
-                .and_then(|h| done.get(h))
-                .and_then(|h| h.payload.as_ref())
-                .map(crate::present::seat::roster_founders);
-        }
-        if fam(&row, P_MEMBERSHIP) {
-            // the subject: the member a widening or removal names; an
-            // acceptance names none and is the subject's own (`sub`)
-            let subject = text_member(&row, "member").unwrap_or_else(|| row.sub.clone());
-            ctx.subject_is_agent = Some(subject).is_some_and(|m| {
-                recs.iter().any(|k| {
-                    k.key == m
-                        && k.own
-                        && k.types.iter().any(|t| t == "agent")
-                        && k5_covers(k.from, k.until, row.asserted_at_ms)
-                })
-            });
-            let answered = names_of(&row, &[ROLE_ANSWERS])
-                .first()
-                .and_then(|a| done.get(a));
-            ctx.answered_is_grant = answered.is_some_and(|p| fam(p, P_DELEGATES));
-            ctx.answered_is_election_opening = answered.is_some_and(|p| fam(p, P_BALLOT_OPENING));
-        }
-        if fam(&row, P_TAKEDOWN) {
-            ctx.takedown_of = takedown_of(&row, &done);
-        }
-        if taken.contains(&id) {
-            ctx.content_room = text_member(&row, "community_id")
-                .or_else(|| text_member(&row, "family_id"))
-                .and_then(|g| group_id_bytes(&g))
-                .and_then(|g| resolve(&g))
-                .map(Obj::Row);
-        }
-        if fam(&row, P_DELEGATES) {
-            let room = text_member(&row, "community_id").or_else(|| text_member(&row, "family_id"));
-            ctx.signer_founds_room = room
-                .and_then(|g| group_id_bytes(&g))
-                .and_then(|g| resolve(&g))
-                .and_then(|f| done.get(&f))
-                .is_some_and(|f| f.signer == row.signer);
-        }
-        if row.row_type == "withdraws" && row.author.is_none() {
-            if let Some(t) = names_of(&row, &[ROLE_TARGET])
-                .first()
-                .and_then(|t| done.get(t))
-            {
-                ctx.target_seat = Some(TargetSeat {
-                    to: t.seat.to.clone(),
-                    scope: t.seat.scope.clone(),
-                    obj: t.seat.obj.clone(),
+            // The seat view's inputs.
+            let mut ctx = SeatCtx {
+                resolve_group: Some(&resolve),
+                ..SeatCtx::default()
+            };
+            if fam(&row, P_KEY_RECORD) {
+                let role = key_record_role(&row, raw, &recs)?;
+                roles.insert(id, role);
+                ctx.key_record_role = Some(role);
+                ctx.rotation = row
+                    .key
+                    .record
+                    .as_ref()
+                    .and_then(|r| r.succ_of.clone())
+                    .map(|old| (old, row.sub.clone()));
+            }
+            if fam(&row, P_OCCURRENCE) || fam(&row, P_OCCURRENCE_REVOCATION) {
+                ctx.self_roster_founding = founding_of(&row, &done, &roles);
+                // `founding_carries_room`: the founding record `refs.head` walks
+                // back to carries `room` (a voice's key roster, scope `key`),
+                // read off that record's payload, never off the occurrence.
+                ctx.founding_carries_room = ctx
+                    .self_roster_founding
+                    .and_then(|f| done.get(&f))
+                    .is_some_and(carries_room);
+            }
+            if fam(&row, P_ROSTER) {
+                // A later version: its head's founder set, read off the held
+                // head row (a lookup; the presentation compares the two).
+                ctx.head_founders = names_of(&row, &[ROLE_HEAD])
+                    .first()
+                    .and_then(|h| done.get(h))
+                    .and_then(|h| h.payload.as_ref())
+                    .map(crate::present::seat::roster_founders);
+            }
+            if fam(&row, P_MEMBERSHIP) {
+                // the subject: the member a widening or removal names; an
+                // acceptance names none and is the subject's own (`sub`)
+                let subject = text_member(&row, "member").unwrap_or_else(|| row.sub.clone());
+                ctx.subject_is_agent = Some(subject).is_some_and(|m| {
+                    recs.iter().any(|k| {
+                        k.key == m
+                            && k.own
+                            && k.types.iter().any(|t| t == "agent")
+                            && k5_covers(k.from, k.until, row.asserted_at_ms)
+                    })
                 });
+                let answered = names_of(&row, &[ROLE_ANSWERS])
+                    .first()
+                    .and_then(|a| done.get(a));
+                ctx.answered_is_grant = answered.is_some_and(|p| fam(p, P_DELEGATES));
+                ctx.answered_is_election_opening =
+                    answered.is_some_and(|p| fam(p, P_BALLOT_OPENING));
             }
-        }
+            if fam(&row, P_TAKEDOWN) {
+                ctx.takedown_of = takedown_of(&row, &done);
+            }
+            if taken.contains(&id) {
+                ctx.content_room = text_member(&row, "community_id")
+                    .or_else(|| text_member(&row, "family_id"))
+                    .and_then(|g| group_id_bytes(&g))
+                    .and_then(|g| resolve(&g))
+                    .map(Obj::Row);
+            }
+            if fam(&row, P_DELEGATES) {
+                let room =
+                    text_member(&row, "community_id").or_else(|| text_member(&row, "family_id"));
+                ctx.signer_founds_room = room
+                    .and_then(|g| group_id_bytes(&g))
+                    .and_then(|g| resolve(&g))
+                    .and_then(|f| done.get(&f))
+                    .is_some_and(|f| f.signer == row.signer);
+            }
+            if row.row_type == "withdraws" && row.author.is_none() {
+                if let Some(t) = names_of(&row, &[ROLE_TARGET])
+                    .first()
+                    .and_then(|t| done.get(t))
+                {
+                    ctx.target_seat = Some(TargetSeat {
+                        to: t.seat.to.clone(),
+                        scope: t.seat.scope.clone(),
+                        obj: t.seat.obj.clone(),
+                    });
+                }
+            }
 
-        // First derivation: the shape. Then the table inputs, read off that
-        // shape by the crate's own `act_of`, and the second derivation.
-        crate::present::seat::derive(&mut row, &ctx).map_err(|e| fail(id, e))?;
-        let Some((policy, counted)) = table_inputs(law, &done, &row)? else {
-            continue;
-        };
-        if policy.is_some() || counted.is_some() {
-            ctx.policy = policy;
-            ctx.counted = counted;
+            // First derivation: the shape. Then the table inputs, read off that
+            // shape by the crate's own `act_of`, and the second derivation.
             crate::present::seat::derive(&mut row, &ctx).map_err(|e| fail(id, e))?;
-        }
+            let Some((policy, counted)) = table_inputs(law, &done, &row)? else {
+                return Ok(());
+            };
+            if policy.is_some() || counted.is_some() {
+                ctx.policy = policy;
+                ctx.counted = counted;
+                crate::present::seat::derive(&mut row, &ctx).map_err(|e| fail(id, e))?;
+            }
 
-        done.insert(id, row);
-        order.push(id);
+            done.insert(id, row);
+            order.push(id);
+            Ok(())
+        };
+        if let Err(e) = step() {
+            let Some(m) = errors.as_deref_mut() else {
+                return Err(e);
+            };
+            m.entry(error_row(&e).unwrap_or(id)).or_insert(e);
+            done.insert(id, stand_in(&raw[&id]));
+            order.push(id);
+        }
     }
     // Second pass: a resignation's target is read over the presented rows in
     // the past of the heads it names AND every presented key-lane row.
@@ -1820,7 +1890,17 @@ fn present_rows_with(
             .and_then(|g| group_id_bytes(&g))
             .and_then(|g| resolve(&g));
         if let Some(room) = room {
-            let target = resignation_target(law, &done, row, &room)?;
+            let target = match resignation_target(law, &done, row, &room) {
+                Ok(t) => t,
+                Err(e) => {
+                    let Some(m) = errors.as_deref_mut() else {
+                        return Err(e);
+                    };
+                    m.entry(error_row(&e).unwrap_or(*id)).or_insert(e);
+                    done.insert(*id, stand_in(&raw[id]));
+                    continue;
+                }
+            };
             if let Some(r) = done.get_mut(id) {
                 // what `derive` does with `SeatCtx::resignation_target`
                 r.seat.target = target;
@@ -1830,12 +1910,16 @@ fn present_rows_with(
     for id in &order {
         out.push(done[id].clone());
     }
-    withdrawals_of_occurrences(&mut out, law)?;
+    withdrawals_of_occurrences(&mut out, law, errors.map(|m| (m, raw)))?;
     Ok(out)
 }
 
 const WHAT_WITHDRAWAL_ANSWERED: &str =
     "an assent to an occurrence has a withdrawal of that occurrence in its own past";
+
+/// Where a collecting pass records errors, and the raw rows its stand-ins
+/// are read from.
+type Collect<'a> = (&'a mut BTreeMap<RowId, AskError>, &'a BTreeMap<RowId, PRow>);
 
 /// A withdrawal of an `identity:occurrence` ends where it is placed, never a
 /// seat. Where the occurrence stands as a landed or an unchanged roster
@@ -1844,7 +1928,14 @@ const WHAT_WITHDRAWAL_ANSWERED: &str =
 /// occurrence that is still open keeps its withdrawal as a proposer's.
 ///
 /// An interim reading: it is removed when the kernel reads these withdrawals.
-fn withdrawals_of_occurrences(out: &mut [PRow], law: &SeatLaw) -> Result<(), AskError> {
+///
+/// With `collect`, a withdrawal that cannot be read is recorded under its row
+/// and read as a stand-in; without, the first error is returned.
+fn withdrawals_of_occurrences(
+    out: &mut [PRow],
+    law: &SeatLaw,
+    collect: Option<Collect<'_>>,
+) -> Result<(), AskError> {
     let occurrences: BTreeMap<RowId, usize> = out
         .iter()
         .enumerate()
@@ -1885,7 +1976,7 @@ fn withdrawals_of_occurrences(out: &mut [PRow], law: &SeatLaw) -> Result<(), Ask
         variant[i].seat.target = None;
     }
     type Verdict = Result<(bool, Vec<RowId>), AskError>;
-    let ends: Vec<(bool, Vec<RowId>)> = with_concluded(&variant, law, |c, spec| {
+    let verdicts: Vec<Verdict> = with_concluded(&variant, law, |c, spec| {
         let live: BTreeMap<Obj<RowId, Key>, BTreeSet<Key>> = Seats::new(c, law, spec, None)
             .recs()
             .iter()
@@ -1937,9 +2028,22 @@ fn withdrawals_of_occurrences(out: &mut [PRow], law: &SeatLaw) -> Result<(), Ask
                 }
                 Ok((true, neutral))
             })
-            .collect::<Result<Vec<_>, AskError>>()
-    })?;
-    for (&i, (end, neutral)) in ws.iter().zip(ends) {
+            .collect::<Vec<Verdict>>()
+    });
+    let mut collect = collect;
+    for (&i, verdict) in ws.iter().zip(verdicts) {
+        let (end, neutral) = match verdict {
+            Ok(v) => v,
+            Err(e) => {
+                let Some((m, raw)) = collect.as_mut() else {
+                    return Err(e);
+                };
+                let id = out[i].id;
+                m.entry(error_row(&e).unwrap_or(id)).or_insert(e);
+                out[i] = stand_in(&raw[&id]);
+                continue;
+            }
+        };
         if end {
             out[i].seat.kind = SeatKind::Other;
             out[i].seat.target = None;
@@ -4494,5 +4598,30 @@ where
         Ok(StatementVoice::SpeaksFor(party)) => Ok(party == *key),
         Ok(_) | Err(AskError::Undecided { .. } | AskError::UndecidedAt { .. }) => Ok(false),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod error_row_tests {
+    use super::*;
+
+    #[test]
+    fn every_error_of_a_row_names_its_row() {
+        let r = RowId([7; 32]);
+        let at = AskError::UndecidedAt {
+            what: WHAT_TWO_FIRST,
+            row: r,
+        };
+        let present = AskError::Present {
+            row: r,
+            error: PresentFault::Key(KeyDeriveError::UnresolvedTarget),
+        };
+        assert_eq!(error_row(&at), Some(r));
+        assert_eq!(error_row(&present), Some(r));
+    }
+
+    #[test]
+    fn an_error_of_no_row_names_none() {
+        assert_eq!(error_row(&AskError::NoRoom), None);
     }
 }
