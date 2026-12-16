@@ -428,6 +428,9 @@ struct Seed {
     /// v62.8.0 -- rows an owner reading leaves out, decided by
     /// [`owner_left_out`] (set on the inner reading that decides it).
     left_out: Option<BTreeSet<RowId>>,
+    /// A read for drafting or co-signing a removal: an incomplete row signed
+    /// by one of these keys is left out, whoever stands behind it.
+    unheld_of: Vec<Key>,
 }
 
 /// A gathered row left out of a room read because its past is not all held:
@@ -2725,6 +2728,49 @@ where
     };
     let presented = present_for(dir, &seed).await?;
     ConcludedRoom::build(founding, presented)
+}
+
+/// The room as read for drafting or co-signing the removal of `member`: the
+/// rows whose past is not all held and that a key of `member` signed are left
+/// out, and their ids are returned. Every other incomplete row keeps the
+/// normal rule: another live member's incomplete row still makes the read
+/// wait.
+///
+/// Only for drafting or co-signing a removal of that member: never for
+/// wrapping keys or posting. Before drafting, ask the other members for the
+/// missing row (at least one of them signed it if it is a real change). If the
+/// removal is signed again at that change, the first removal must not be in its
+/// past.
+///
+/// # Errors
+/// As [`concluded_room`].
+pub async fn room_for_removal<D>(
+    dir: &D,
+    room: &GroupId32,
+    member: &Key,
+) -> Result<(ConcludedRoom, Vec<RowId>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let founding = find_room(dir, room).await?;
+    let mut keys = vec![member.clone()];
+    if let Ok(more) = person_keys(dir, member).await {
+        keys.extend(more);
+    }
+    let seed = Seed {
+        founding: Some(founding),
+        prune_stalled: true,
+        unheld_of: keys.clone(),
+        ..Seed::default()
+    };
+    let presented = present_for(dir, &seed).await?;
+    let left: Vec<RowId> = presented
+        .stalled
+        .iter()
+        .filter(|s| s.row.voices.iter().any(|v| keys.contains(&v.key)))
+        .map(|s| s.row.id)
+        .collect();
+    Ok((ConcludedRoom::build(founding, presented)?, left))
 }
 
 // ---------------------------------------------------------------------------

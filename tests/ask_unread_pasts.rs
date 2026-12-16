@@ -19,7 +19,9 @@ use ciris_persist::ask::produce::{
 use ciris_persist::ask::produce::{
     occurrence, revoke_key, BindingScope, GrantPlacement, KeyRevocation, Occurrence, OccurrenceKind,
 };
-use ciris_persist::ask::seats::{concluded_room, group_id32, person_keys, AskError};
+use ciris_persist::ask::seats::{
+    concluded_room, group_id32, person_keys, room_for_removal, AskError,
+};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -474,13 +476,27 @@ async fn members_remove_body(dsn: &str) {
         &objection_raised(&w.rb.pen, &w.act(T0), &NOBODY, None).unwrap(),
     )
     .await;
-    w.put(&st).await;
-    assert!(matches!(w.room().await, Err(AskError::Waiting { .. })));
+    let bad = w.put(&st).await;
+    assert!(
+        matches!(w.room().await, Err(AskError::Waiting { .. })),
+        "step 1: the ordinary read waits on the incomplete row of a live member"
+    );
+    let dir = w.p.a.engine.federation_directory();
+    let gid = group_id32(&w.group).expect("group id");
+    let (cr, left) = room_for_removal(dir.as_ref(), &gid, &w.rb.pen.iss)
+        .await
+        .expect("step 2: the room reads for drafting the removal");
+    assert_eq!(
+        left,
+        vec![bad],
+        "step 2: the member's incomplete row is left out"
+    );
+    let head = cr.room();
     let change = Change {
         kind: GroupKind::Community,
         group: &w.group,
         member: &w.rb.pen.iss,
-        head: &w.head.0,
+        head: &head.0,
         effective_at_ms: 2_000,
         asserted_at_ms: 2_000,
         voice: RoomVoice::Public,
@@ -496,9 +512,25 @@ async fn members_remove_body(dsn: &str) {
     assert_eq!(
         w.room()
             .await
-            .expect("the room reads again once the member is removed"),
+            .expect("step 3: the room reads again once the member is removed"),
         BTreeSet::from([w.ra.pen.iss.clone(), w.rc.pen.iss.clone()]),
         "the other members remove a member whose row named an unheld row"
+    );
+}
+
+async fn removal_read_keeps_other_members_wait_body(dsn: &str) {
+    let w = world(dsn).await;
+    let own = |who: &Person| objection_raised(&who.pen, &w.act(T0), &NOBODY, None).unwrap();
+    let b = sign(&w.rb, &own(&w.rb)).await;
+    w.put(&b).await;
+    let c = sign(&w.rc, &own(&w.rc)).await;
+    w.put(&c).await;
+    let dir = w.p.a.engine.federation_directory();
+    let gid = group_id32(&w.group).expect("group id");
+    let read = room_for_removal(dir.as_ref(), &gid, &w.rb.pen.iss).await;
+    assert!(
+        matches!(read, Err(AskError::Waiting { .. })),
+        "another live member's incomplete row still makes the read wait"
     );
 }
 
@@ -711,4 +743,10 @@ both!(
     sqlite_a_pending_change_with_an_unheld_past_is_left_out_alone_beside_an_unheld_row,
     postgres_a_pending_change_with_an_unheld_past_is_left_out_alone_beside_an_unheld_row,
     pending_change_and_unheld_row_body
+);
+
+both!(
+    sqlite_another_live_members_incomplete_row_still_makes_the_removal_read_wait,
+    postgres_another_live_members_incomplete_row_still_makes_the_removal_read_wait,
+    removal_read_keeps_other_members_wait_body
 );

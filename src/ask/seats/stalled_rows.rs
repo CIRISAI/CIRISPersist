@@ -177,12 +177,14 @@ pub(super) fn leave_out(
     let mut dropped: Vec<Stalled> = Vec::new();
     for s in stalled {
         let id = s.row.id;
-        let stands = asked.contains(&id)
-            || seed.founding == Some(id)
-            || trusted.contains(&id)
-            || reading.answer_of_target(&set.rows, &s.row)
-            || (s.row.names.iter().any(|n| missing.contains(n))
-                && s.row.voices.iter().any(|v| reading.live.contains(&v.key)));
+        let withheld = s.row.voices.iter().any(|v| seed.unheld_of.contains(&v.key));
+        let stands = !withheld
+            && (asked.contains(&id)
+                || seed.founding == Some(id)
+                || trusted.contains(&id)
+                || reading.answer_of_target(&set.rows, &s.row)
+                || (s.row.names.iter().any(|n| missing.contains(n))
+                    && s.row.voices.iter().any(|v| reading.live.contains(&v.key))));
         if !stands {
             gone.insert(id);
             dropped.push(s);
