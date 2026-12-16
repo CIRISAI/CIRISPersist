@@ -1453,6 +1453,29 @@ async fn look(w: &Pair, p: &Posted, peer: &Person, what: &str) -> (bool, &'stati
     (row == MayReceive::Yes, go)
 }
 
+/// The keys the voice RB speaks through in the room, and what the Kernel says
+/// of each signer of the removal row `ev`.
+async fn voice_keys(w: &Pair, what: &str, ev: &[Vec<u8>], signers: &[&Person]) -> Vec<String> {
+    use ciris_persist::ask::party::statement_voice_at;
+    use ciris_persist::ask::seats::{concluded_room, group_id32};
+    let dir = w.store_a.federation_directory();
+    let gid = group_id32(&w.group).expect("a group id");
+    let room = concluded_room(dir.as_ref(), &gid).await.expect("room");
+    let keys: Vec<String> = room
+        .keys_of()
+        .get(&w.rb.pen.iss)
+        .map(|k| k.iter().cloned().collect())
+        .unwrap_or_default();
+    println!("{what}: the voice's keys: {keys:?}");
+    let row = RowId::of_statement(&ev[0]).expect("row id");
+    for s in signers {
+        let kid = ciris_verify_core::edition2::identity_ref(&s.pen.kid);
+        let v = statement_voice_at(dir.as_ref(), &row, &kid, &w.rb.pen.iss, false).await;
+        println!("{what}: the removal row's voice of {kid}: {v:?}");
+    }
+    keys
+}
+
 /// A voice of three room keys (F the first, A, B), a node for each, and a
 /// file in the room. Cases:
 /// 1. A signed N's binding; A is removed by F and B, the removal naming
@@ -1487,9 +1510,14 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
     }
     let p = post(&w).await;
     let cites = [w.head_b.0, rec_a.0, occ_a.0, rec_b.0, occ_b.0];
-    let (n_ok, _) = look(&w, &p, &n_a, "N before any removal").await;
-    let (m_ok, _) = look(&w, &p, &n_b, "M before any removal").await;
+    let (n_ok, n_go) = look(&w, &p, &n_a, "N before any removal").await;
+    let (m_ok, m_go) = look(&w, &p, &n_b, "M before any removal").await;
     assert!(n_ok && m_ok, "both nodes receive before any removal");
+    assert_eq!(
+        (n_go, m_go),
+        ("go", "go"),
+        "both nodes are offered the file before any removal"
+    );
 
     let at = 5_000;
     match case {
@@ -1515,6 +1543,11 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
             };
             let ev = remove_room_key(&w, &a, &w.rb, &b, &occ_b, &cites, &tt, at).await;
             keep_everywhere(&w, "A's removal", &ev).await;
+            let keys = voice_keys(&w, "after A's removal", &ev, &[&w.rb, &b]).await;
+            assert!(
+                !keys.contains(&a.pen.iss) && keys.contains(&b.pen.iss),
+                "A left the voice's keys and B stays: {keys:?}"
+            );
             let (n, go) = look(&w, &p, &n_a, "N after A is removed").await;
             if case == 1 {
                 assert!(n, "N still receives: the removal names its binding");
@@ -1527,6 +1560,11 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
             println!("trusted_through_of(B) holds M's binding without being asked: {had}");
             let ev = remove_room_key(&w, &b, &w.rb, &a, &occ_b, &cites, &tt, at).await;
             keep_everywhere(&w, "B's removal", &ev).await;
+            let keys = voice_keys(&w, "after B's removal", &ev, &[&w.rb, &a]).await;
+            assert!(
+                !keys.contains(&b.pen.iss) && keys.contains(&a.pen.iss),
+                "B left the voice's keys and A stays: {keys:?}"
+            );
             let (m, _) = look(&w, &p, &n_b, "M after B is removed, binding standing").await;
             assert!(m, "M receives until its owner binding ends");
             if case == 3 {
@@ -1567,7 +1605,8 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
             println!("trusted_through_of(F) holds its node's binding without being asked: {had}");
             let ev = remove_room_key(&w, &w.rb, &a, &b, &occ_b, &cites, &tt, at).await;
             keep_everywhere(&w, "F's removal", &ev).await;
-            look(
+            voice_keys(&w, "after F's removal", &ev, &[&a, &b]).await;
+            let standing = look(
                 &w,
                 &p,
                 &w.nb,
@@ -1596,7 +1635,14 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
             .expect("end draft");
             let st = a.engine.sign_draft(&end).await.expect("A signs");
             keep_everywhere(&w, "the end of F's node's binding", &[st]).await;
-            look(&w, &p, &w.nb, "F's node after its binding ends").await;
+            let ended = look(&w, &p, &w.nb, "F's node after its binding ends").await;
+            // Shown as a failure so a probe prints it; asserted with the
+            // Kernel's 63.1.0 release.
+            panic!(
+                "RESULT case {case}: F's node, binding standing: receives {} offer {}; \
+                 after the binding ends: receives {} offer {}",
+                standing.0, standing.1, ended.0, ended.1
+            );
         }
     }
 }

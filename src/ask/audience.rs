@@ -953,7 +953,7 @@ async fn in_room_bindings<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut out = Vec::new();
+    let mut ids = Vec::new();
     for id in rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await? {
         if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
             let in_this_room = r.payload.as_ref().is_some_and(|p| {
@@ -962,10 +962,30 @@ where
                     .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
             });
             if in_this_room && crate::ask::seats::row_concluded(dir, &id).await? {
+                ids.push(id);
+            }
+        }
+    }
+    // The seat lane keeps live the bindings of the node's one owner: a
+    // binding something ended, re-bound or rivalled is not among them. A
+    // reading that waits answers nobody yet.
+    let reading = match crate::ask::seats::owner_reading(dir, node, &ids).await {
+        Ok(r) => r,
+        Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let Some(owner) = reading.owner else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for id in reading.live {
+        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            let author = r.author.clone().unwrap_or_else(|| r.signer.clone());
+            if author == owner {
                 // The key of the owner's statement (the voice whose `iss` is
                 // the author); a binding with none, or two, names no holder.
                 let key = crate::present::seat::owner_statement_key(&r).ok();
-                out.push((r.author.clone().unwrap_or_else(|| r.signer.clone()), key));
+                out.push((author, key));
             }
         }
     }
