@@ -430,8 +430,15 @@ const TABLE: &[(&str, &str, &str, &str, Class)] = &[
         "9b",
         "row 9, then B removed again by a removal that has the act in its past",
         "B",
-        "stands: each removal is read apart (not settled: printed, not asserted)",
+        "stands: each removal is read apart",
         Class::Effect,
+    ),
+    (
+        "9c",
+        "row 9, then B removed again beside the act",
+        "B",
+        "no authority",
+        Class::NoEffect,
     ),
     (
         "10",
@@ -504,6 +511,20 @@ const TABLE: &[(&str, &str, &str, &str, Class)] = &[
         Class::Waiting,
     ),
     (
+        "17a",
+        "A, B; A revoked its own key and stated no moment",
+        "B",
+        "is the person's; A's own acts are void",
+        Class::Effect,
+    ),
+    (
+        "8c",
+        "row 8b, read by someone who acknowledged the act",
+        "B",
+        "stands for that reader",
+        Class::Effect,
+    ),
+    (
         "18a",
         "the reader holds nothing that links B to anyone, beside a vote of the room",
         "A and B",
@@ -522,9 +543,10 @@ fn not_testable(id: &str, act: Act) -> Option<&'static str> {
         ("14", Act::Vote | Act::Withdraw) => Some(
             "R5 is two answers to one act (accept and decline); this act has no second answer to write",
         ),
-        ("4" | "5" | "6" | "7" | "8" | "8a" | "8b" | "9" | "9a" | "9b" | "10" | "17", Act::Vote) => Some(
-            "the voices of a counted row share one payload, so a voice cannot name the list head it stands on, and no producer parameter cites one: before and after cannot be stated",
+        ("8c", _) => Some(
+            "a reader that has acknowledged the act: Persist has no way to write a reader's acknowledgement yet",
         ),
+        ("11b" | "12a" | "14a", _) => Some("not built in this file yet"),
         _ => None,
     }
 }
@@ -553,6 +575,8 @@ enum Post {
     ReaddB,
     /// B revokes its own key, naming the act as trusted.
     BRevokes,
+    /// A revokes its own key and states no moment.
+    ARevokes,
 }
 
 struct Plan {
@@ -664,7 +688,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
                 trust_act: id == "8a",
             };
         }
-        "9" | "9a" | "9b" | "10" => {
+        "9" | "9a" | "9b" | "9c" | "10" => {
             let mut cites = base_cites.clone();
             cites.push(add_head);
             let ev = evict(&c.a, &c.a, &c.b, &c.b, &add_head, &cites, &[], 3_000).await?;
@@ -692,15 +716,15 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
             let back = add_device(&c.a, &c.b, &ev_row, &[ev.vote_row], 4_000, false).await?;
             let back_row = back.row;
             pre.extend(back.rows);
-            let named_head = if id == "9" || id == "9b" {
+            let named_head = if id == "9" || id == "9b" || id == "9c" {
                 back_row
             } else {
                 ev_row
             };
-            if id == "9b" {
+            if id == "9b" || id == "9c" {
                 add_row = Some(back_row);
                 post = Post::RemoveB {
-                    cite_act: true,
+                    cite_act: id == "9b",
                     trust_act: false,
                 };
             }
@@ -754,6 +778,10 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
                 ..named(add_head, Who::A, true)
             });
         }
+        "17a" => {
+            signers.push(named(add_head, Who::B, true));
+            post = Post::ARevokes;
+        }
         "17" => {
             signers.push(named(add_head, Who::B, true));
             post = Post::BRevokes;
@@ -798,6 +826,7 @@ async fn post_rows(c: &Cast, plan: &Plan, act_ids: &[RowId]) -> Result<Vec<Vec<u
             Ok(back.rows)
         }
         Post::BRevokes => Ok(vec![self_revoke(&c.b, act_ids, 6_000).await?]),
+        Post::ARevokes => Ok(vec![self_revoke(&c.a, &[], 6_000).await?]),
     }
 }
 
@@ -978,10 +1007,13 @@ async fn accept_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
 /// A removal of X, in a room where F1 and the person's one voice are the
 /// deciding two of three (of four, with Y, for the case that counts twice).
 async fn vote_scene(id: &str, c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
-    let four = id == "13";
-    let mut founders: Vec<&Person> = vec![&c.f1, &c.a, &c.x];
-    if four {
-        founders.push(&c.y);
+    // Three of four must agree; F1 and Y have signed, so the person's voice
+    // completes the count. Row 13 is a room of five (three must agree): F1 and
+    // the person's two devices reach three only if the person counts twice.
+    let twice = id == "13";
+    let mut founders: Vec<&Person> = vec![&c.f1, &c.a, &c.x, &c.y];
+    if twice {
+        founders.push(&c.f2);
     }
     let fo = found(&founders).await?;
     let rm = setup(
@@ -995,7 +1027,11 @@ async fn vote_scene(id: &str, c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
                 head: &fo.row.0,
                 effective_at_ms: 5_500,
                 asserted_at_ms: 5_500,
-                voice: RoomVoice::Public,
+                // the row names the newest place of the device that signs it
+                voice: plan
+                    .signers
+                    .first()
+                    .map_or(RoomVoice::Public, |s| rv(&s.voice)),
             },
             5_500,
             &[],
@@ -1005,6 +1041,10 @@ async fn vote_scene(id: &str, c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
     let first = sign(&c.f1, &rm).await?;
     let mut act = vec![first.clone()];
     let mut act_ids = Vec::new();
+    if !twice {
+        let d = setup("Y's vote", further_voice(&first, &c.y.pen))?;
+        act.push(sign(&c.y, &d).await?);
+    }
     for s in &plan.signers {
         let pen = pen_of(c, s);
         let d = setup("vote", further_voice(&first, &pen))?;
@@ -1245,17 +1285,20 @@ struct Report {
     backend: &'static str,
     cells: usize,
     differs: Vec<String>,
+    faults: Vec<String>,
 }
 
 impl Report {
     fn assert(&self) {
         assert!(
-            self.differs.is_empty(),
-            "{}: {} of {} cells differ from the page:\n{}",
+            self.differs.is_empty() && self.faults.is_empty(),
+            "{}: {} cells read.\nDIFFERENCES from the page (work for the code), {}:\n{}\nSETUP FAULTS (work for the test), {}:\n{}",
             self.backend,
-            self.differs.len(),
             self.cells,
-            self.differs.join("\n")
+            self.differs.len(),
+            self.differs.join("\n"),
+            self.faults.len(),
+            self.faults.join("\n")
         );
     }
 }
@@ -1264,6 +1307,7 @@ async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
     let in_order = person_at(dsn_in, "node").await.engine;
     let reversed = person_at(dsn_rev, "node").await.engine;
     let mut differs: Vec<String> = Vec::new();
+    let mut faults: Vec<String> = Vec::new();
     let mut untestable: Vec<String> = Vec::new();
     // (row, act, order) -> the answer, for the rows that compare two cells
     let mut got_of: BTreeMap<(String, &'static str, &'static str), Got> = BTreeMap::new();
@@ -1286,7 +1330,7 @@ async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
                         Err(Fail::Setup(s)) => {
                             let line = format!("{tag}: COULD NOT BUILD: {s}");
                             println!("{line}");
-                            differs.push(line);
+                            faults.push(line);
                             continue;
                         }
                         Err(Fail::Refused(s)) => Got {
@@ -1352,7 +1396,9 @@ async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
                         if ok { "" } else { "  <-- DIFFERS" }
                     );
                     println!("{line}");
-                    if !ok && cell_id != "9b" {
+                    if got.text.contains("SETUP row") {
+                        faults.push(line);
+                    } else if !ok {
                         differs.push(line);
                     }
                 }
@@ -1360,19 +1406,21 @@ async fn run(dsn_in: &str, dsn_rev: &str, backend: &'static str) -> Report {
         }
     }
     println!(
-        "--- {backend}: {cells} cells read, {} differ",
-        differs.len()
+        "--- {backend}: {cells} cells read, {} differ, {} setup faults",
+        differs.len(),
+        faults.len()
     );
     println!("--- not testable yet ({backend}):");
     for u in &untestable {
         println!("  {u}");
     }
-    println!("  rows 11b, 12a, 14a and the not-settled cases S1 to S7 of section 8: not built in this file yet (row 9b prints and is not asserted)");
+    println!("  rows 11b, 12a, 14a and the not-settled cases S1 to S7 of section 8: not built in this file yet");
     println!("  the whole stories (section 7, second table) need the window rows (the request, the waiting row, the landing) and the private-room device lists; not built in this file yet");
     Report {
         backend,
         cells,
         differs,
+        faults,
     }
 }
 
