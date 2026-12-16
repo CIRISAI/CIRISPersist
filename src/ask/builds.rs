@@ -973,11 +973,12 @@ mod kernel_end_tests {
         use crate::ask::accord_root::held_bundles;
         use crate::ask::produce::{further_voice, grant_acceptance, pipeline_grant, Pen};
         use crate::ask::root::RootError;
+        use crate::federation::edition2::emit::key_record_draft;
         use crate::federation::edition2::fixture_genesis::{
             identity_ref_of, kid_of, mock_attestation_root_der, test_key,
         };
         use crate::federation::edition2::names::RowId;
-        use crate::federation::edition2::produce::signer_identity;
+        use crate::federation::edition2::produce::{composite_public_key, signer_identity};
         use crate::signing::LocalSigner;
         use crate::Engine;
         use ciris_keyring::MlDsa65SoftwareSigner;
@@ -1003,7 +1004,6 @@ mod kernel_end_tests {
         /// holders to the node's key, and an acceptance row of the grant's
         /// family that is no root grant.
         async fn world() -> (Engine, RowId, RowId) {
-            std::env::set_var("CIRIS_TESTING_MODE", "true");
             crate::federation::edition2::genesis::add_test_attestation_root(
                 mock_attestation_root_der(),
             );
@@ -1040,10 +1040,29 @@ mod kernel_end_tests {
                 node.put_edition2_statement(st, None).await.expect("grant");
             }
             let grant = RowId::of_statement(&g1).expect("grant row");
-            let (kid, iss) = signer_identity(&signer).await.expect("identity");
+            // The owner's acceptance (a key other than the grantee's signs
+            // it), a row of the grant's family that is no root grant.
+            let omldsa =
+                MlDsa65SoftwareSigner::from_seed_bytes(&[0xD8; 32], "kernel-ends-o").unwrap();
+            let osigner = Arc::new(LocalSigner::from_parts(
+                SigningKey::from_bytes(&[0xD8; 32]),
+                "kernel-ends-owner".into(),
+                Some(Arc::new(omldsa)),
+                Some("kernel-ends-o".into()),
+            ));
+            let owner = Engine::with_signer_pre_genesis(osigner.clone(), "sqlite::memory:")
+                .await
+                .expect("owner engine");
+            let (kid, iss) = signer_identity(&osigner).await.expect("identity");
+            let okey = composite_public_key(&osigner).await.expect("key");
+            let rec = key_record_draft(&okey, &["user"], 0, None, None).expect("record draft");
+            let rec = owner.sign_draft(&rec).await.expect("sign record");
+            node.put_edition2_statement(&rec, None)
+                .await
+                .expect("the owner's key record");
             let acc = grant_acceptance(&Pen { kid, iss }, &node_key, &grant.0, &[9; 32], now_ms())
                 .expect("acceptance");
-            let acc = node.sign_draft(&acc).await.expect("sign");
+            let acc = owner.sign_draft(&acc).await.expect("sign");
             node.put_edition2_statement(&acc, None).await.expect("held");
             let acceptance = RowId::of_statement(&acc).expect("acceptance row");
             (node, grant, acceptance)
