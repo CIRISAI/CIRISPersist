@@ -1812,6 +1812,28 @@ async fn an_ended_in_room_binding_receives_nothing(dsn: &str, dsn_b: &str) {
     assert_ne!(go, "go", "the room's files no longer reach the node");
 }
 
+/// A binding of the node in a room this store does not hold changes nothing
+/// about what the node gets in the rooms it does hold.
+async fn an_unknown_room_changes_nothing(dsn: &str, dsn_b: &str) {
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    let unknown = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[w.rb.pen.iss.as_str()],
+        1000,
+        &[9u8; 32],
+    );
+    keep_everywhere(
+        &w,
+        "a binding in an unknown room",
+        &in_room_binding(&w.rb, &w.nb, &unknown).await,
+    )
+    .await;
+    let (row, go) = look(&w, &p, &w.nb, "the node with a binding in an unknown room").await;
+    assert!(row && go == "go", "the node is served as before");
+}
+
 macro_rules! both {
     ($name:ident, $body:ident) => {
         mod $name {
@@ -1865,3 +1887,4 @@ both!(removal_1b, a_removal_that_does_not_name_the_binding);
 both!(general_for_everyone, a_general_binding_for_everyone);
 both!(general_ended, the_general_binding_ends);
 both!(ended_in_room, an_ended_in_room_binding_receives_nothing);
+both!(unknown_room, an_unknown_room_changes_nothing);
