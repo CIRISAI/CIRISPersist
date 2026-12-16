@@ -1,0 +1,352 @@
+//! A member's second device speaks for its person in the moderation reads:
+//! its rows are the person's, whichever device signed first, and a stranger
+//! who only names the person is nobody. Every row is made by a producer, signed
+//! by its device's own key and put through the statement door.
+//!
+//! Postgres runs when `CIRIS_PERSIST_TEST_PG_URL` is set; the people are
+//! fresh random keys each run.
+
+#![cfg(feature = "sqlite")]
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::moderation::{
+    content_class_flag, members_window_step, Flag, RoomAct, WindowStep,
+};
+use ciris_persist::ask::produce::{
+    content_row, found_room, further_voice, key_record, occurrence, BindingScope, ContentFacts,
+    Founder, Founding, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen, RoomVoice,
+};
+use ciris_persist::ask::seats::group_id32;
+use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ed25519_dalek::SigningKey;
+use std::sync::Arc;
+
+fn fresh() -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b
+}
+
+struct Person {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
+}
+
+async fn person(dsn: &str) -> Person {
+    let seed: [u8; 32] = fresh();
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "ask-moderation").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&seed),
+        format!("ask-moderation-{}", hex::encode(&seed[..4])),
+        Some(Arc::new(mldsa)),
+        Some("ask-moderation".into()),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+    let key = composite_public_key(&signer).await.expect("key");
+    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Person {
+        engine,
+        pen: Pen { kid, iss },
+        record,
+        key,
+    }
+}
+
+async fn sign(p: &Person, d: &Draft) -> Vec<u8> {
+    p.engine.sign_draft(d).await.expect("sign draft")
+}
+
+async fn put(e: &Engine, st: &[u8]) -> RowId {
+    e.put_edition2_statement(st, None).await.expect("kept");
+    RowId::of_statement(st).expect("row id")
+}
+
+async fn people(dsn: &str, n: usize) -> Vec<Person> {
+    let mut v = Vec::new();
+    for _ in 0..n {
+        v.push(person(dsn).await);
+    }
+    for p in &v {
+        v[0].engine
+            .put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    v
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn act<'a>(group: &'a str, head: &'a RowId, at: u64) -> RoomAct<'a> {
+    RoomAct {
+        kind: GroupKind::Community,
+        group,
+        head: &head.0,
+        voice: RoomVoice::Public,
+        asserted_at_ms: at,
+    }
+}
+
+/// A community of `ps[0..3]`, `ps[0]` holding `moderate` and `slash`.
+async fn room_of(ps: &[Person]) -> (String, RowId) {
+    let founders: Vec<Founder> = ps[..3]
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: None,
+        })
+        .collect();
+    let holder = [ps[0].pen.iss.as_str()];
+    let duties: [(&str, &[&str]); 2] = [("moderate", &holder), ("slash", &holder)];
+    let founded = found_room(
+        &ps[0].pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "moderated",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &fresh(),
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found");
+    let first = sign(&ps[0], &founded.draft).await;
+    let head = put(&ps[0].engine, &first).await;
+    for p in &ps[1..3] {
+        let v = sign(p, &further_voice(&first, &p.pen).unwrap()).await;
+        put(&ps[0].engine, &v).await;
+    }
+    (founded.group, head)
+}
+
+#[allow(dead_code)] // the item is read by the tests that follow
+struct World {
+    /// a (moderator), b, c, s (a stranger).
+    ps: Vec<Person>,
+    /// The second device of `ps[owner]`.
+    d: Person,
+    group: String,
+    head: RowId,
+    gid: ciris_persist::ask::seats::GroupId32,
+    item: RowId,
+    /// c's report of the item.
+    proposal: RowId,
+}
+
+impl World {
+    fn e(&self) -> &Engine {
+        &self.ps[0].engine
+    }
+
+    /// The pen of the second device: its own key, the person as author.
+    fn pen_d(&self, owner: usize) -> Pen {
+        Pen {
+            kid: self.d.pen.kid,
+            iss: self.ps[owner].pen.iss.clone(),
+        }
+    }
+}
+
+/// A room of a, b, c; `d` a second device of `ps[owner]`; c's item and its
+/// report.
+async fn world(dsn: &str, owner: usize) -> World {
+    let ps = people(dsn, 4).await;
+    let d = person(dsn).await;
+    let (group, head) = room_of(&ps).await;
+    let gid = group_id32(&group).expect("group id");
+    let e = &ps[0].engine;
+    let rec = key_record(&KeyRecord {
+        key: &d.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&ps[owner].pen.iss),
+    })
+    .unwrap();
+    put(e, &sign(&d, &rec).await).await;
+    let own_head = RowId::of_statement(&ps[owner].record).unwrap();
+    let add = sign(
+        &ps[owner],
+        &occurrence(
+            &ps[owner].pen,
+            &Occurrence {
+                kind: OccurrenceKind::DeviceUnderPerson {
+                    bound_key_types: &["user"],
+                },
+                identity_key_id: &ps[owner].pen.iss,
+                occurrence_key_id: &d.pen.iss,
+                device_class: "phone",
+                asserted_at_ms: 2_000,
+                valid_until_ms: None,
+                hardware_attestation: None,
+                encryption_pubkeys: None,
+                transport: None,
+                dial_hints: &[],
+                head: &own_head.0,
+                further_heads: &[],
+                cites: &[],
+                room_binding_xwing_pubkey: None,
+                for_key_id: None,
+                at: BindingScope::SelfScope,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let voice = sign(&d, &further_voice(&add, &d.pen).unwrap()).await;
+    put(e, &add).await;
+    put(e, &voice).await;
+    let body = ciris_verify_core::cde::Value::Map(vec![(
+        ciris_verify_core::cde::Value::Text("a".into()),
+        ciris_verify_core::cde::Value::Uint(1),
+    )]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 1500,
+    };
+    let c = &ps[2];
+    let msg = sign(
+        c,
+        &content_row(&c.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft,
+    )
+    .await;
+    let item = put(e, &msg).await;
+    let flag = content_class_flag(
+        &c.pen,
+        &act(&group, &head, 1600),
+        &Flag {
+            item: &item.0,
+            author: &c.pen.iss,
+            class: "reported",
+        },
+    )
+    .unwrap();
+    let proposal = put(e, &sign(c, &flag).await).await;
+    World {
+        ps,
+        d,
+        group,
+        head,
+        gid,
+        item,
+        proposal,
+    }
+}
+
+/// The member's next window step, for the pen `pen`.
+async fn step(w: &World, pen: &Pen) -> WindowStep {
+    let dir = w.e().federation_directory();
+    members_window_step(dir.as_ref(), &w.gid, &w.proposal, pen, now_ms())
+        .await
+        .expect("the step reads")
+}
+
+// ---- 6 and 7: a window held by a second device is its person's own row
+
+/// The second device holds a window, then steps again: its own held row is
+/// found (the next step waits for the window), and the first device's step
+/// stays its own. A stranger who names the person holds nothing for it.
+async fn own_held_body(dsn: &str) {
+    let w = world(dsn, 1).await;
+    let (b, d) = (&w.ps[1], &w.d);
+    let pen_d = w.pen_d(1);
+    let WindowStep::Hold(draft) = step(&w, &pen_d).await else {
+        panic!("the second device has no held row yet: it holds")
+    };
+    // A stranger that only names the person: its row holds nothing.
+    let s = &w.ps[3];
+    let pen_s = Pen {
+        kid: s.pen.kid,
+        iss: b.pen.iss.clone(),
+    };
+    let WindowStep::Hold(theirs) = step(&w, &pen_s).await else {
+        panic!("a stranger holds nothing yet")
+    };
+    let _ = w
+        .e()
+        .put_edition2_statement(&sign(s, &theirs).await, None)
+        .await;
+    let held = sign(d, &draft).await;
+    put(w.e(), &held).await;
+    // The second device's own held row is its own: the next step waits.
+    let next = step(&w, &pen_d).await;
+    assert!(
+        matches!(next, WindowStep::Waiting { .. }),
+        "the second device finds its own held row: {}",
+        match &next {
+            WindowStep::Hold(_) => "Hold",
+            WindowStep::Land(_) => "Land",
+            WindowStep::Nothing(_) => "Nothing",
+            WindowStep::Waiting { .. } => "Waiting",
+        }
+    );
+    // The first device has no held row of its own: it holds, and does not
+    // pick up the second device's.
+    let first = step(&w, &b.pen).await;
+    assert!(
+        matches!(first, WindowStep::Hold(_)),
+        "the first device holds its own row"
+    );
+    // And the other way round: the first device holds, the second device's
+    // own held row is still its own (the step above would otherwise land).
+    let WindowStep::Hold(mine) = first else {
+        unreachable!()
+    };
+    put(w.e(), &sign(b, &mine).await).await;
+    let again = step(&w, &b.pen).await;
+    assert!(
+        matches!(again, WindowStep::Waiting { .. }),
+        "the first device finds its own held row"
+    );
+}
+
+macro_rules! on_both {
+    ($sq:ident, $pg:ident, $body:ident) => {
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $sq() {
+            $body("sqlite::memory:").await;
+        }
+        #[cfg(feature = "postgres")]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $pg() {
+            let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                return;
+            };
+            $body(&dsn).await;
+        }
+    };
+}
+
+on_both!(
+    sqlite_a_second_device_finds_its_own_held_window,
+    postgres_a_second_device_finds_its_own_held_window,
+    own_held_body
+);
