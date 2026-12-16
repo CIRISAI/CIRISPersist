@@ -1,0 +1,629 @@
+//! What a contact, and a household member, read of a person's devices when
+//! the rows the person's occurrence planner makes (`plan_occurrences`,
+//! `plan_evictions`) are delivered to them as `may_receive` allows.
+//!
+//! Person P has device D1 (its first key) and a second device D2 landed at
+//! `self`. P owns three nodes: N bound to contact C (addressed), N2 bound to
+//! contact C2 (addressed), N3 bound at a household (`family`) that P and the
+//! member M founded. The planner is asked for the rows each binding owes, the
+//! rows are signed and put into P's store S, and each reader is handed the
+//! rows `may_receive` answers `Yes` for. C2 is handed, besides, the `self`
+//! rows behind the device rows' heads, put through the door in order.
+//!
+//! Printed, for every reader and at both moments (D2 landed, D2 removed at
+//! `self` and the planner asked again): what the door answered for every row,
+//! `devices_of`, `person_of_key`, and the rows a waiting answer names.
+//! Asserted: C2 reads D1 and D2, then D1 only, and D2 is no longer P's. C and M
+//! are printed, with a note when an answer is clean of any sign of a gap.
+//!
+//! Both backends: postgres runs on databases of its own when
+//! `CIRIS_PERSIST_TEST_PG_URL` is set.
+#![cfg(feature = "sqlite")]
+#![allow(clippy::too_many_lines, clippy::too_many_arguments)]
+
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::audience::{may_receive, MayReceive};
+use ciris_persist::ask::moderation::{roster_vote, VoteState};
+use ciris_persist::ask::occurrence_plan::{plan_occurrences, PlannedDraft};
+use ciris_persist::ask::produce::{
+    evict_device, found_room, further_voice, key_record, occurrence, owner_binding_for, Addressed,
+    BindingScope, Eviction, Founder, Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence,
+    OccurrenceKind, Pen,
+};
+use ciris_persist::ask::seats::{devices_of, person_of_key, row_concluded};
+use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::ingest::StatementOutcome;
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ed25519_dalek::SigningKey;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+fn fresh() -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b
+}
+
+struct Person {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
+}
+
+async fn person_at(dsn: &str, ty: &str) -> Person {
+    let seed = fresh();
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "contacts").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&seed),
+        format!("contacts-{}", hex::encode(&seed[..4])),
+        Some(Arc::new(mldsa)),
+        Some("contacts".into()),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+    let key = composite_public_key(&signer).await.expect("key");
+    let rec: Draft = key_record_draft(&key, &[ty], 0, None, None).expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Person {
+        engine,
+        pen: Pen { kid, iss },
+        record,
+        key,
+    }
+}
+
+async fn person(ty: &str) -> Person {
+    person_at("sqlite::memory:", ty).await
+}
+
+async fn sign(p: &Person, d: &Draft) -> Vec<u8> {
+    p.engine.sign_draft(d).await.expect("sign")
+}
+
+fn row_of(st: &[u8]) -> RowId {
+    RowId::of_statement(st).expect("row id")
+}
+
+/// One statement of P's store, in the order it was made.
+#[derive(Clone)]
+struct Item {
+    label: String,
+    bytes: Vec<u8>,
+    row: RowId,
+    /// A `self` row of P's list (what a device row's head stands on).
+    on_self: bool,
+}
+
+fn word(r: &Result<StatementOutcome, ciris_persist::federation::Error>) -> String {
+    match r {
+        Ok(StatementOutcome::KeyPlane { new, .. }) => format!("kept (key plane, new {new})"),
+        Ok(StatementOutcome::Row { new, .. }) => format!("kept (row, new {new})"),
+        Ok(StatementOutcome::Voice { new, .. }) => format!("kept (voice, new {new})"),
+        Ok(StatementOutcome::Pending { .. }) => "pending".to_owned(),
+        Ok(StatementOutcome::Dropped { .. }) => "dropped".to_owned(),
+        Err(e) => format!("refused: {e}"),
+    }
+}
+
+/// Put into P's store S and remember the item.
+async fn put_s(s: &Engine, items: &mut Vec<Item>, label: &str, on_self: bool, bytes: Vec<u8>) {
+    let r = s.put_edition2_statement(&bytes, None).await;
+    println!("S: {label}: {}", word(&r));
+    items.push(Item {
+        label: label.to_owned(),
+        row: row_of(&bytes),
+        bytes,
+        on_self,
+    });
+}
+
+fn template<'a>(p: &'a Person, d2: &'a Person, head: &'a RowId) -> Occurrence<'a> {
+    Occurrence {
+        kind: OccurrenceKind::DeviceUnderPerson {
+            bound_key_types: &["user"],
+        },
+        identity_key_id: &p.pen.iss,
+        occurrence_key_id: &d2.pen.iss,
+        device_class: "phone",
+        asserted_at_ms: 3_000,
+        valid_until_ms: None,
+        hardware_attestation: None,
+        encryption_pubkeys: None,
+        transport: None,
+        dial_hints: &[],
+        head: &head.0,
+        further_heads: &[],
+        cites: &[],
+        room_binding_xwing_pubkey: None,
+        for_key_id: None,
+        at: BindingScope::SelfScope,
+    }
+}
+
+/// A binding of `node` by `p`, voiced by the node, put into S.
+async fn bind(
+    s: &Engine,
+    items: &mut Vec<Item>,
+    p: &Person,
+    node: &Person,
+    at: &BindingScope<'_>,
+    to: Option<&Addressed<'_>>,
+    ts: u64,
+    label: &str,
+) {
+    let d = owner_binding_for(
+        &p.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        at,
+        to,
+        ts,
+    )
+    .expect("binding draft");
+    let by_p = sign(p, &d).await;
+    let v = further_voice(&by_p, &node.pen).expect("node voice");
+    let by_n = sign(node, &v).await;
+    put_s(s, items, &format!("{label}, P's voice"), false, by_p).await;
+    put_s(s, items, &format!("{label}, node's voice"), false, by_n).await;
+}
+
+/// What a reader reads of P's devices.
+async fn read_back(
+    who: &str,
+    r: &Engine,
+    p: &Person,
+    d2: &Person,
+    names: &BTreeMap<RowId, String>,
+) -> (Option<BTreeSet<String>>, Option<Option<String>>) {
+    let dir = r.federation_directory();
+    let show = |ids: &[RowId]| -> String {
+        ids.iter()
+            .map(|i| {
+                names
+                    .get(i)
+                    .cloned()
+                    .unwrap_or_else(|| format!("an unknown row {}", hex::encode(&i.0[..4])))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let devices = match devices_of(dir.as_ref(), &p.pen.iss, false).await {
+        Ok(v) => {
+            let keys: BTreeSet<String> = v.into_iter().map(|d| d.key).collect();
+            let names_of: Vec<&str> = keys
+                .iter()
+                .map(|k| {
+                    if *k == p.pen.iss {
+                        "D1"
+                    } else if *k == d2.pen.iss {
+                        "D2"
+                    } else {
+                        "another key"
+                    }
+                })
+                .collect();
+            println!("{who}: devices_of(P) = {names_of:?} (no sign of a missing row)");
+            Some(keys)
+        }
+        Err(ciris_persist::ask::seats::AskError::Waiting {
+            lacks,
+            not_presentable,
+        }) => {
+            let np: Vec<RowId> = not_presentable.iter().map(|(i, _)| *i).collect();
+            println!(
+                "{who}: devices_of(P) WAITS: lacks [{}], held but not presentable [{}]",
+                show(&lacks),
+                show(&np)
+            );
+            None
+        }
+        Err(e) => {
+            println!("{who}: devices_of(P) failed: {e:?}");
+            None
+        }
+    };
+    let person = match person_of_key(dir.as_ref(), &d2.pen.iss).await {
+        Ok(Some(k)) => {
+            let who_is = if k == p.pen.iss { "P" } else { "someone else" };
+            println!("{who}: person_of_key(D2) = {who_is}");
+            Some(Some(k))
+        }
+        Ok(None) => {
+            println!("{who}: person_of_key(D2) = nobody");
+            Some(None)
+        }
+        Err(e) => {
+            println!("{who}: person_of_key(D2) failed or waits: {e:?}");
+            None
+        }
+    };
+    (devices, person)
+}
+
+/// Hand `to` the rows of `items[from..]` that `may_receive` answers `Yes`
+/// for, plus (with `behind`) every `self` row of P's list, in order.
+async fn deliver(s: &Engine, items: &[Item], from: usize, to: &Person, who: &str, behind: bool) {
+    let dir = s.federation_directory();
+    for it in &items[from..] {
+        let m = may_receive(dir.as_ref(), &it.row, &to.pen.iss).await;
+        let yes = matches!(m, Ok(MayReceive::Yes));
+        let handed = yes || (behind && it.on_self);
+        if handed {
+            let r = to.engine.put_edition2_statement(&it.bytes, None).await;
+            println!(
+                "{who}: {}: may_receive {m:?}{}; the door: {}",
+                it.label,
+                if yes { "" } else { ", handed behind the head" },
+                word(&r)
+            );
+        } else {
+            println!("{who}: {}: may_receive {m:?}; not handed over", it.label);
+        }
+    }
+}
+
+/// The failures of the asserted answers, empty when the reads are right.
+async fn run(dsns: [String; 4]) -> Vec<String> {
+    let s_node = person_at(&dsns[0], "node").await;
+    let s = &s_node.engine;
+    let c = person_at(&dsns[1], "user").await;
+    let c2 = person_at(&dsns[2], "user").await;
+    let m = person_at(&dsns[3], "user").await;
+    let p = person("user").await; // D1
+    let d2 = person("user").await;
+    let (n, n2, n3) = (
+        person("node").await,
+        person("node").await,
+        person("node").await,
+    );
+    let mut items: Vec<Item> = Vec::new();
+
+    for (label, who) in [
+        ("P's key record", &p),
+        ("C's key record", &c),
+        ("C2's key record", &c2),
+        ("M's key record", &m),
+        ("N's key record", &n),
+        ("N2's key record", &n2),
+        ("N3's key record", &n3),
+    ] {
+        put_s(
+            s,
+            &mut items,
+            label,
+            label.starts_with("P's"),
+            who.record.clone(),
+        )
+        .await;
+    }
+    let p_rec = row_of(&p.record);
+
+    // D2 lands at `self`: its record issued by P, then P's voice and D2's.
+    let rec = key_record(&KeyRecord {
+        key: &d2.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&p.pen.iss),
+    })
+    .expect("D2's record draft");
+    let d2_rec = sign(&d2, &rec).await;
+    let d2_rec_row = row_of(&d2_rec);
+    put_s(s, &mut items, "D2's key record (issued by P)", true, d2_rec).await;
+    let add = occurrence(&p.pen, &template(&p, &d2, &p_rec)).expect("D2's add");
+    let add_p = sign(&p, &add).await;
+    let add_d = sign(&d2, &further_voice(&add_p, &d2.pen).expect("voice")).await;
+    let add_row = row_of(&add_p);
+    put_s(s, &mut items, "D2's add at self, P's voice", true, add_p).await;
+    put_s(s, &mut items, "D2's add at self, D2's voice", true, add_d).await;
+    let dir_s = s.federation_directory();
+    println!(
+        "S: D2's add has landed: {:?}",
+        row_concluded(dir_s.as_ref(), &add_row).await
+    );
+
+    // The household: P and M found a family; N3 is bound at it.
+    let founders = [
+        Founder {
+            key: p.pen.iss.clone(),
+            role: None,
+        },
+        Founder {
+            key: m.pen.iss.clone(),
+            role: None,
+        },
+    ];
+    let nonce = fresh();
+    let fam = found_room(
+        &p.pen,
+        &Founding {
+            kind: GroupKind::Family,
+            name: "household",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1_000,
+            nonce: &nonce,
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found the family");
+    let fam_p = sign(&p, &fam.draft).await;
+    let fam_m = sign(&m, &further_voice(&fam_p, &m.pen).expect("voice")).await;
+    put_s(
+        s,
+        &mut items,
+        "the family's founding, P's voice",
+        false,
+        fam_p,
+    )
+    .await;
+    put_s(
+        s,
+        &mut items,
+        "the family's founding, M's voice",
+        false,
+        fam_m,
+    )
+    .await;
+
+    // The bindings.
+    bind(
+        s,
+        &mut items,
+        &p,
+        &n,
+        &BindingScope::SelfScope,
+        Some(&Addressed {
+            contact: &c.pen.iss,
+            contact_code: None,
+        }),
+        2_100,
+        "N bound to C (addressed)",
+    )
+    .await;
+    bind(
+        s,
+        &mut items,
+        &p,
+        &n2,
+        &BindingScope::SelfScope,
+        Some(&Addressed {
+            contact: &c2.pen.iss,
+            contact_code: None,
+        }),
+        2_200,
+        "N2 bound to C2 (addressed)",
+    )
+    .await;
+    bind(
+        s,
+        &mut items,
+        &p,
+        &n3,
+        &BindingScope::Family(&fam.group),
+        None,
+        2_300,
+        "N3 bound at the family",
+    )
+    .await;
+
+    // 1. The planner, the real one, asked what P owes.
+    let plan = plan_occurrences(dir_s.as_ref(), &p.pen.iss, &[])
+        .await
+        .expect("the plan");
+    println!("PLAN owed: {:?}", plan.owed);
+    println!("PLAN withdrawals: {:?}", plan.withdrawals);
+    let t = template(&p, &d2, &p_rec);
+    for owed in &plan.owed {
+        let label = format!("planned occurrence at {:?}", owed.scope);
+        let d = match owed.draft(&p.pen, &t).expect("the draft") {
+            PlannedDraft::Row(d) => d,
+            PlannedDraft::Addressed { draft, .. } => draft,
+        };
+        let by_p = sign(&p, &d).await;
+        let by_d = sign(&d2, &further_voice(&by_p, &d2.pen).expect("voice")).await;
+        put_s(s, &mut items, &format!("{label}, P's voice"), false, by_p).await;
+        put_s(s, &mut items, &format!("{label}, D2's voice"), false, by_d).await;
+    }
+    let mut names: BTreeMap<RowId, String> = BTreeMap::new();
+    for it in &items {
+        names.entry(it.row).or_insert_with(|| it.label.clone());
+    }
+
+    // Deliver: each reader what `may_receive` allows; C2 also the self rows.
+    deliver(s, &items, 0, &c, "C", false).await;
+    deliver(s, &items, 0, &c2, "C2", true).await;
+    deliver(s, &items, 0, &m, "M", false).await;
+    let mut seen = items.len();
+    println!("=== with D2 landed ===");
+    let (_, _) = read_back("C", &c.engine, &p, &d2, &names).await;
+    let (c2_dev, c2_person) = read_back("C2", &c2.engine, &p, &d2, &names).await;
+    let (_, _) = read_back("M", &m.engine, &p, &d2, &names).await;
+    let both: BTreeSet<String> = [p.pen.iss.clone(), d2.pen.iss.clone()].into();
+    let only_d1: BTreeSet<String> = [p.pen.iss.clone()].into();
+    let c2_first = (
+        c2_dev == Some(both.clone()),
+        c2_person == Some(Some(p.pen.iss.clone())),
+    );
+
+    // 3. D2 leaves the list at `self` (P proposes, D2 assents) and lands.
+    let ev = evict_device(
+        &p.pen,
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &d2.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 6_000,
+            effective_at_ms: 6_000,
+            head: &add_row.0,
+            further_heads: &[],
+            cites: &[p_rec.0, d2_rec_row.0, add_row.0],
+            trusted_through: &[],
+            asserted_at_ms: 6_000,
+        },
+    )
+    .expect("the eviction");
+    let ev_p = sign(&p, &ev).await;
+    let ev_row = row_of(&ev_p);
+    let vote = roster_vote(
+        d2.engine.federation_directory().as_ref(),
+        &d2.pen,
+        VoteState::Assent,
+        &p.pen.iss,
+        &ev_row.0,
+        &p.pen.iss,
+        None,
+        6_001,
+    )
+    .await
+    .expect("D2's assent");
+    let ev_d = sign(&d2, &vote).await;
+    put_s(
+        s,
+        &mut items,
+        "D2's eviction at self, P's proposal",
+        true,
+        ev_p,
+    )
+    .await;
+    put_s(
+        s,
+        &mut items,
+        "D2's eviction at self, D2's assent",
+        true,
+        ev_d,
+    )
+    .await;
+    println!(
+        "S: D2's eviction has landed: {:?}",
+        row_concluded(dir_s.as_ref(), &ev_row).await
+    );
+    let plan = plan_occurrences(dir_s.as_ref(), &p.pen.iss, &[])
+        .await
+        .expect("the second plan");
+    println!("PLAN owed: {:?}", plan.owed);
+    println!("PLAN withdrawals: {:?}", plan.withdrawals);
+    for w in &plan.withdrawals {
+        let t = Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &d2.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 7_000,
+            effective_at_ms: 7_000,
+            head: &ev_row.0,
+            further_heads: &[],
+            cites: &[p_rec.0],
+            trusted_through: &[],
+            asserted_at_ms: 7_000,
+        };
+        let label = format!("planned withdrawal at {:?}", w.scope);
+        let d = match w.draft(&p.pen, &t).expect("the draft") {
+            PlannedDraft::Row(d) => d,
+            PlannedDraft::Addressed { draft, .. } => draft,
+        };
+        let st = sign(&p, &d).await;
+        put_s(s, &mut items, &label, false, st).await;
+    }
+    for it in &items {
+        names.entry(it.row).or_insert_with(|| it.label.clone());
+    }
+    deliver(s, &items, seen, &c, "C", false).await;
+    deliver(s, &items, seen, &c2, "C2", true).await;
+    deliver(s, &items, seen, &m, "M", false).await;
+    seen = items.len();
+    let _ = seen;
+    println!("=== with D2 removed ===");
+    let (_, _) = read_back("C", &c.engine, &p, &d2, &names).await;
+    let (c2_dev2, c2_person2) = read_back("C2", &c2.engine, &p, &d2, &names).await;
+    let (_, _) = read_back("M", &m.engine, &p, &d2, &names).await;
+
+    // What is asserted: the reader who is handed the self rows reads the list.
+    let mut fails = Vec::new();
+    if c2_first != (true, true) {
+        fails.push(format!(
+            "C2 (handed the self rows) must read D1 and D2, and D2 as P's: devices ok {}, person ok {}",
+            c2_first.0, c2_first.1
+        ));
+    }
+    if c2_dev2 != Some(only_d1) {
+        fails.push(format!(
+            "C2 must read D1 only after the removal, read {c2_dev2:?}"
+        ));
+    }
+    if c2_person2 == Some(Some(p.pen.iss.clone())) {
+        fails.push("C2 must no longer read D2 as P's after the removal".to_owned());
+    }
+    fails
+}
+
+fn big<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
+#[test]
+fn sqlite_contacts_and_devices() {
+    big(|| async {
+        let fails = run(std::array::from_fn(|_| "sqlite::memory:".to_owned())).await;
+        assert!(fails.is_empty(), "{}", fails.join("\n"));
+    });
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn postgres_contacts_and_devices() {
+    big(|| async {
+        let mut dbs: Vec<(String, String, String)> = Vec::new();
+        for _ in 0..4 {
+            let Some(d) = fresh_pg::fresh_pg().await else {
+                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                for (_, base, name) in dbs {
+                    fresh_pg::drop_pg(&base, &name).await;
+                }
+                return;
+            };
+            dbs.push(d);
+        }
+        let dsns: [String; 4] = std::array::from_fn(|i| dbs[i].0.clone());
+        let fails = run(dsns).await;
+        for (_, base, name) in dbs {
+            fresh_pg::drop_pg(&base, &name).await;
+        }
+        assert!(fails.is_empty(), "{}", fails.join("\n"));
+    });
+}
