@@ -139,6 +139,9 @@ pub(crate) enum Truncation {
     Blocked,
     /// The checkpoint errored; the debt is on record.
     Failed,
+    /// The disk is full (`SQLITE_FULL`): reported, never a panic; the
+    /// database is intact and the debt is on record.
+    Full,
 }
 
 impl Truncation {
@@ -148,6 +151,7 @@ impl Truncation {
             Truncation::Truncated => "truncated",
             Truncation::Blocked => "blocked",
             Truncation::Failed => "failed",
+            Truncation::Full => "full",
         }
     }
 }
@@ -205,7 +209,14 @@ pub(crate) fn checkpoint(key: usize, conn: &Connection, erasure: bool, wal: bool
                     "wal bound: WAL truncation failed ({e}); retried from the write door (CIRISPersist#1319)"
                 );
             }
-            Truncation::Failed
+            if matches!(
+                &e,
+                rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DiskFull
+            ) {
+                Truncation::Full
+            } else {
+                Truncation::Failed
+            }
         }
     }
 }

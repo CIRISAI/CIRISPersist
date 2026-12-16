@@ -350,7 +350,10 @@ async fn too_little_free_space_skips_the_vacuum_and_the_rest_runs() {
             rep.archive.per_module.contains_key("telemetry"),
             "archiving still ran"
         );
-        assert_eq!(rep.vacuum.wal_truncation, "", "no VACUUM, no truncation");
+        assert_eq!(
+            rep.vacuum.wal_truncation, "truncated",
+            "no room for a VACUUM, but the log is still truncated"
+        );
     }
     let after: i64 = f
         .backend
@@ -511,4 +514,66 @@ async fn a_big_wal_does_not_make_the_retention_sweep_delete_rows() {
     assert_eq!(left, 1, "no row was deleted because the log was big");
     drop(snap);
     drop(held);
+}
+
+// ---- the cheap space read (CIRISPersist#1319) -----------------------------
+
+/// Write a lot, delete it: `free_inside_bytes` goes up while the file stays
+/// the same size; after a VACUUM it is near zero. A call while a write
+/// transaction is open comes back promptly.
+#[allow(clippy::await_holding_lock)] // the held writer is the point
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn store_space_reports_the_pages_deletes_freed_and_does_not_wait_for_the_writer() {
+    let f = fixture().await;
+    let before =
+        ciris_persist::maintenance::sqlite::SqliteMaintenanceBackend::new(f.backend.conn_handle())
+            .footprint(false);
+    assert!(before.free_inside_bytes < 1024 * 1024, "{before:?}");
+
+    f.backend
+        .write(|c| c.execute("DELETE FROM junk WHERE id % 2 = 0", []))
+        .await
+        .unwrap();
+    let engine_view = f
+        .backend
+        .read(|c| c.query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0)))
+        .await
+        .unwrap();
+    assert!(engine_view > 100);
+    let after = f.svc.footprint(false);
+    assert!(
+        after.free_inside_bytes > 5 * 1024 * 1024,
+        "deletes freed pages inside the file: {after:?}"
+    );
+    assert_eq!(
+        after.database_bytes, before.database_bytes,
+        "the file did not shrink"
+    );
+
+    // A write transaction is open on the writer: the reader-pool read is prompt.
+    let conn = f.backend.conn_handle();
+    let g = conn.lock();
+    g.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let t = std::time::Instant::now();
+    let read = f
+        .backend
+        .read_within(Duration::from_millis(250), |c| {
+            c.query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0))
+        })
+        .await
+        .expect("a reader is free")
+        .unwrap();
+    assert!(read > 100);
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        t.elapsed()
+    );
+    g.execute_batch("ROLLBACK").unwrap();
+    drop(g);
+
+    f.svc.maintain_with(true).await.unwrap();
+    let vacuumed = f.svc.footprint(false);
+    assert!(vacuumed.free_inside_bytes < 1024 * 1024, "{vacuumed:?}");
+    assert!(vacuumed.database_bytes < after.database_bytes);
 }

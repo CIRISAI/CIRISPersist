@@ -7853,6 +7853,27 @@ impl Engine {
         }
     }
 
+    /// CIRISPersist#1319 — **the cheap space read**, callable every few
+    /// seconds: the store's files on disk (database, -wal, -shm) and
+    /// `free_inside_bytes` (pages deletes freed inside the file, which the
+    /// next writes reuse). SQLite reads over the READER pool, never the
+    /// writer, and gives up with an error after a short wait when every
+    /// reader is busy rather than queue. Postgres answers `None`. The
+    /// temporary directory is not listed (the maintenance report does that).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn store_space(
+        &self,
+    ) -> Result<Option<crate::maintenance::StoreFootprint>, crate::maintenance::Error> {
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(_) => Ok(None),
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::maintenance::sqlite::store_space(b).await.map(Some)
+            }
+        }
+    }
+
     /// v38.4.0 (CIRISPersist#767 Ask 2, PR #769 review) — prune `announced_peers` rows not seen since `cutoff`, bounded.
     ///
     /// The backend-dispatching facade. Without it a consumer holding an
