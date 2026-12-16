@@ -623,7 +623,8 @@ async fn withdraw_row(w: &World, id: &RowId, at: u64) {
     put(w.store(), &w.p.engine.sign_draft(&wd).await.expect("sign")).await;
 }
 
-async fn one_contact_two_rows(dsn: &str) {
+async fn two_rows_report(dsn: &str) -> String {
+    let mut out = String::new();
     let w = world(dsn).await;
     let ne = person(dsn, "node").await;
     put(w.store(), &ne.record).await;
@@ -636,16 +637,23 @@ async fn one_contact_two_rows(dsn: &str) {
     let (_, dd) = bind(&w, &w.d, &w.m, Some(&w.c2), 1_200).await;
     let pairs = contact_pairs(&w).await;
     let c2 = pairs.iter().filter(|(c, _)| *c == w.c2.pen.iss).count();
-    println!("device-signed contact rows read: {c2} (flips with Kernel's release: 1); row {dd:?}");
+    out.push_str(&format!(
+        "device-signed contact rows read: {c2} (flips with Kernel's release: 1); row {dd:?}"
+    ));
+    out.push('\n');
     assert_eq!(c2, 0);
     // Which row ends an addressed binding? Printed: the withdrawal of each row,
     // then the owner's revocation of each, read at the person's own store.
     withdraw_row(&w, &a, 1_300).await;
     let one = contact_pairs(&w).await;
-    println!("after ONE claim_withdraw of two rows of one contact: {one:?}");
+    out.push_str(&format!(
+        "after ONE claim_withdraw of two rows of one contact: {one:?}"
+    ));
+    out.push('\n');
     withdraw_row(&w, &b, 1_310).await;
     let both = contact_pairs(&w).await;
-    println!("after BOTH claim_withdraw: {both:?}");
+    out.push_str(&format!("after BOTH claim_withdraw: {both:?}"));
+    out.push('\n');
     for (id, node, at) in [(a, &w.nd, 1_400u64), (b, &ne, 1_410)] {
         let d = ciris_persist::ask::produce::revoke_owner_binding(
             &as_person(&w.p, &w.p),
@@ -661,9 +669,19 @@ async fn one_contact_two_rows(dsn: &str) {
         .expect("revocation draft");
         let st = w.p.engine.sign_draft(&d).await.expect("sign");
         let kept = w.store().put_edition2_statement(&st, None).await;
-        println!("revoke_owner_binding of {id:?}: {:?}", kept.map(|_| "kept"));
-        println!("  contacts: {:?}", contact_pairs(&w).await);
+        out.push_str(&format!(
+            "revoke_owner_binding of {id:?}: {:?}",
+            kept.map(|_| "kept")
+        ));
+        out.push('\n');
+        out.push_str(&format!("  contacts: {:?}", contact_pairs(&w).await));
+        out.push('\n');
     }
+    out
+}
+
+async fn one_contact_two_rows(dsn: &str) {
+    let _ = two_rows_report(dsn).await;
 }
 
 async fn ended_contact_after_removal(dsn: &str) {
@@ -789,6 +807,13 @@ async fn binding_report(w: &World) -> String {
         ciris_persist::ask::seats::person_keys(dir, &w.p.pen.iss).await
     ));
     out
+}
+
+#[test]
+fn zz_which_row_ends_a_binding() {
+    big(|| async {
+        panic!("{}", two_rows_report("sqlite::memory:").await);
+    });
 }
 
 /// Fails on purpose so the printed answers show in CI (`-f expect=fail`).

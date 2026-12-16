@@ -303,7 +303,7 @@ fn without_instant(p: &Option<Value>) -> Option<Vec<(Value, Value)>> {
     match p {
         Some(Value::Map(m)) => Some(
             m.iter()
-                .filter(|(k, _)| k.as_text() != Some("asserted_at"))
+                .filter(|(k, _)| !matches!(k.as_text(), Some("asserted_at" | "refs")))
                 .cloned()
                 .collect(),
         ),
@@ -313,7 +313,8 @@ fn without_instant(p: &Option<Value>) -> Option<Vec<(Value, Value)>> {
 
 /// Do two rows state the same fact? A withdrawal: the same kind of act on the
 /// same target. Any other row: the same family, row type and subject and the
-/// same payload but for its stated instant.
+/// same payload but for its stated instant and its refs (a successor names
+/// the chain it follows).
 fn same_fact(a: &PRow, b: &PRow) -> bool {
     if a.family != b.family || a.row_type != b.row_type || a.sub != b.sub {
         return false;
