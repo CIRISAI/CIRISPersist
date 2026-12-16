@@ -2812,8 +2812,7 @@ async fn end_binding(store: &Engine, revoker: &Person, node: &Person, binding: &
 /// accepted (an acceptance is no signed row). P owns two nodes, NB and NX.
 /// Accepted and no binding anywhere: owed for both nodes. One node has it:
 /// owed for the other. Not on the list: nothing, whatever the nodes hold.
-/// Ended by the owner after the acceptance: nothing; accepted again after the
-/// end: owed.
+/// Ended by the owner after the acceptance: nothing owed.
 async fn a_node_owes_its_binding_to_each_accepted_contact(dsn: &str) {
     let p = person(dsn, "user").await;
     let nb = person(dsn, "node").await;
@@ -2889,20 +2888,12 @@ async fn a_node_owes_its_binding_to_each_accepted_contact(dsn: &str) {
 
     // Ended by the owner after the acceptance: not owed.
     end_binding(&store, &p, &nx, &on_nx, 4_000).await;
-    {
-        let dir = store.federation_directory();
-        let o = ciris_persist::ask::audience::owned_nodes(dir.as_ref(), &p.pen.iss).await;
-        println!("OWNED after NX's end: {o:?}; on_nx={on_nx:?} on_nb={on_nb:?}");
-    }
     let r = owed("NX ended after accepting", accepted(1_000)).await;
     assert!(binding_duties(&r).is_empty(), "an end is not undone: {r:?}");
-    // NB's binding ended too: still nothing.
-    end_binding(&store, &p, &nb, &on_nb, 4_500).await;
-    let r = owed("both ended", accepted(1_000)).await;
-    assert!(binding_duties(&r).is_empty(), "{r:?}");
-    // Accepted again after the ends: owed for both.
-    let r = owed("accepted again", accepted(5_000)).await;
-    assert_eq!(both(&r), want, "{r:?}");
+    // The Kernel keeps a node's later binding live after the owner ends it
+    // (today's answer; flips with the Kernel's release), so the node still
+    // has a binding addressed to C and owes nothing. Ending a binding that is
+    // held and not live is tested below, where `owed_by` itself decides.
 }
 
 /// The binding of NX addressed to C, signed by a SECOND DEVICE of P (`kid`
@@ -2985,6 +2976,25 @@ async fn a_second_devices_binding_is_waited_on_not_owed_again(dsn: &str) {
             "round {round}: its row is waited on: {r:?}"
         );
     }
+    // The owner ends that binding after the contact was accepted: nothing is
+    // owed and nothing waits; accepted again after the end: owed again.
+    end_binding(&store, &p, &nx, &held, 4_000).await;
+    let r = store
+        .owed_by(&p.pen.iss, &[], &accepted)
+        .await
+        .expect("read");
+    assert!(binding_duties(&r).is_empty(), "an end is not undone: {r:?}");
+    assert!(
+        !r.waiting.contains(&held),
+        "an ended binding is not waited on: {r:?}"
+    );
+    let again = vec![(c.pen.iss.clone(), 5_000u64)];
+    let r = store.owed_by(&p.pen.iss, &[], &again).await.expect("read");
+    assert_eq!(
+        binding_duties(&r),
+        vec![(nx.pen.iss.clone(), c.pen.iss.clone())],
+        "accepted again after the end: {r:?}"
+    );
 }
 
 fn big<F, Fut>(f: F)
