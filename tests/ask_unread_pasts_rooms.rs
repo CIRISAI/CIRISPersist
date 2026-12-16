@@ -281,12 +281,21 @@ async fn invited_first_key_body(dsn: &str) {
     );
 }
 
+// Pin step: when the pinned Kernel lists a person whose later device
+// accepts, these two run un-ignored, and the `found_room` doc sentence
+// about an acceptance from a later device goes back in.
 async fn invited_later_device_public_body(dsn: &str) {
-    invited_person_accepts(dsn, Accepts::LaterDevicePublic).await;
+    assert!(
+        invited_person_accepts(dsn, Accepts::LaterDevicePublic).await,
+        "a later device of the invited person accepts: listed"
+    );
 }
 
 async fn invited_later_device_roster_body(dsn: &str) {
-    invited_person_accepts(dsn, Accepts::LaterDeviceRoster).await;
+    assert!(
+        invited_person_accepts(dsn, Accepts::LaterDeviceRoster).await,
+        "a later device naming the roster head accepts: listed"
+    );
 }
 
 async fn mismatched_id_body(dsn: &str) {
@@ -374,10 +383,12 @@ both!(
 both!(
     sqlite_an_invited_person_accepting_on_a_later_device_naming_no_head,
     postgres_an_invited_person_accepting_on_a_later_device_naming_no_head,
-    invited_later_device_public_body
+    invited_later_device_public_body,
+    ignore = "needs Kernel 0.7.4: a later device accepts an invitation"
 );
 both!(
     sqlite_an_invited_person_accepting_on_a_later_device_naming_the_roster_head,
     postgres_an_invited_person_accepting_on_a_later_device_naming_the_roster_head,
-    invited_later_device_roster_body
+    invited_later_device_roster_body,
+    ignore = "needs Kernel 0.7.4: a later device accepts an invitation"
 );
