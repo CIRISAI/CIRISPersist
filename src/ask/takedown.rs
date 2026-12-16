@@ -894,33 +894,42 @@ where
     // The delete follows a COMPLETE reading and nothing less: a wait, an
     // undecided count or an error refuses, retryable, and the purge stays
     // open. Only a reading that concludes the act is not in force voids it.
-    let content_row: Option<RowId> =
-        if e.legal_basis == crate::ask::moderation::MEMBERS_ACTION_BASIS {
-            // A members' action names its proposal, not a duty holder's notice:
-            // the proposal's own state is read again here.
-            match members_report_state(dir, notice, now).await? {
-                ReportState::Removed => None,
-                ReportState::Keep | ReportState::Gated => {
-                    out.voided = true;
-                    dir.purge_mark_finalized(&notice_id, now).await?;
-                    return Ok(out);
-                }
-                ReportState::Open | ReportState::TakenDown => {
-                    return Err(not_decided(&notice_id, "the report is not decided yet"));
-                }
+    // The row the purge names says which it is: a takedown notice, or a
+    // members' proposal (a `content_class` row); both carry the basis
+    // `community_standards`.
+    let is_notice = match rows::load_row(dir, notice)
+        .await
+        .map_err(|e| ask_err(notice, AskError::Gather(e)))?
+    {
+        Loaded::Row(r) => r.family == family_id(P_TAKEDOWN),
+        _ => true,
+    };
+    let content_row: Option<RowId> = if !is_notice {
+        // A members' action names its proposal, not a duty holder's notice:
+        // the proposal's own state is read again here.
+        match members_report_state(dir, notice, now).await? {
+            ReportState::Removed => None,
+            ReportState::Keep | ReportState::Gated => {
+                out.voided = true;
+                dir.purge_mark_finalized(&notice_id, now).await?;
+                return Ok(out);
             }
-        } else {
-            match seats::takedown_reading(dir, notice).await {
-                Ok(r) if r.in_force => r.of,
-                Ok(r) if r.concluded => {
-                    out.voided = true;
-                    dir.purge_mark_finalized(&notice_id, now).await?;
-                    return Ok(out);
-                }
-                Ok(_) => return Err(not_decided(&notice_id, "the notice is not concluded yet")),
-                Err(err) => return Err(ask_err(notice, err)),
+            ReportState::Open | ReportState::TakenDown => {
+                return Err(not_decided(&notice_id, "the report is not decided yet"));
             }
-        };
+        }
+    } else {
+        match seats::takedown_reading(dir, notice).await {
+            Ok(r) if r.in_force => r.of,
+            Ok(r) if r.concluded => {
+                out.voided = true;
+                dir.purge_mark_finalized(&notice_id, now).await?;
+                return Ok(out);
+            }
+            Ok(_) => return Err(not_decided(&notice_id, "the notice is not concluded yet")),
+            Err(err) => return Err(ask_err(notice, err)),
+        }
+    };
     for t in dir.purge_tombstones_of(&notice_id).await? {
         if t.plane != PurgePlane::Blob {
             continue;

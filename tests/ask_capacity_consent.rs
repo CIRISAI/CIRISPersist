@@ -1080,6 +1080,37 @@ async fn withdrawal_without_standing(dsn: &str) {
 
 both!(withdrawal_without_standing_x1, withdrawal_without_standing);
 
+/// A withdrawal signed by another device of the same person is the party's
+/// own: it is cited, and waits on what it names. A stranger's is not cited.
+async fn second_device_withdrawal(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    let gst = state(&w, &w.w, &grant("analyze", Some(k), 1000)).await;
+    put(e, &gst).await;
+    add_device(e, &w.w, &w.d, 600, true).await;
+    let before = e.consent_refs(&w.w.pen.iss, k).await.expect("refs");
+    let by_x = claim_withdraw(&w.x.pen, &gst, Some(&[0x72; 32]), 2000).expect("draft");
+    put(e, &w.x.engine.sign_draft(&by_x).await.expect("sign")).await;
+    let after = e
+        .consent_refs(&w.w.pen.iss, k)
+        .await
+        .expect("second device: a stranger's withdrawal is not cited");
+    assert_eq!(
+        after, before,
+        "second device: a stranger's withdrawal is not cited"
+    );
+    let by_d = claim_withdraw(&w.d.pen, &gst, Some(&[0x71; 32]), 3000).expect("draft");
+    put(e, &w.d.engine.sign_draft(&by_d).await.expect("sign")).await;
+    let r = e.consent_refs(&w.w.pen.iss, k).await;
+    assert!(
+        matches!(r, Err(AskError::Waiting { .. })),
+        "second device: the same person's other device withdraws the row: {r:?}"
+    );
+}
+
+both!(second_device_withdrawal_x3, second_device_withdrawal);
+
 /// A withdrawal of a grant by the FORMER owner of the node (its binding
 /// withdrawn) is no withdrawal of it: it is read and waited on by no one,
 /// whatever it names.

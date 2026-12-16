@@ -6439,8 +6439,10 @@ impl Engine {
     /// **The withdrawal sweep**: every held `withdraws` row is read again and
     /// the cuts it may make are asked again (disclosures, a file's bytes, a
     /// chunked file), so a withdrawal that waited on a row that has since
-    /// arrived cuts now. Idempotent. A host runs it on a tick, as it runs
-    /// [`Self::takedown_sweep`]. Returns how many withdrawals were read.
+    /// arrived cuts now. Idempotent. It reads every row of every family a
+    /// withdrawal descends in, so a host runs it at startup and once a day,
+    /// not beside [`Self::takedown_sweep`]. Returns how many withdrawals were
+    /// read.
     ///
     /// # Errors
     /// Directory errors.
