@@ -4,7 +4,8 @@
 //! `iss`; a `further_voice` under the person's `iss`), each also with the
 //! removal naming the removed key's rows as trusted. Printed: how the removal
 //! and each vote read, what is missing, and who is on the list afterwards.
-//! Asserted only that every form is put without a refusal.
+//! Asserted: every form is put without a refusal, and the removed key is off the
+//! list exactly where the removal's past holds the third device's landed add.
 #![cfg(feature = "sqlite")]
 
 #[cfg(feature = "postgres")]
@@ -267,10 +268,16 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
                 ciris_persist::ask::admit::lacks(dir.as_ref(), &row(&second)).await,
                 after.map(|v| v.len()),
             );
-            if d2_listed != Some(false) {
+            // D3's yes counts where D3's own add landed in the removal's past:
+            // the removal names the assent to that add, or D2's rows as trusted
+            // (the assent is one of them). With neither, the removal has one
+            // voice of two and D2 stays.
+            let removed = with_yes || trusted;
+            if d2_listed != Some(!removed) {
                 fails.push(format!(
-                    "[{backend}] {name}, trusted_through {}, names the assent {with_yes}: D2 is still on the list after its removal by two of three devices",
-                    if trusted { "D2's rows" } else { "none" }
+                    "[{backend}] {name}, trusted_through {}, names the assent {with_yes}: D2 on the list afterwards is {d2_listed:?}, expected {}",
+                    if trusted { "D2's rows" } else { "none" },
+                    !removed
                 ));
             }
             if r1.is_err() || r2.is_err() {
