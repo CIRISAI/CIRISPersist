@@ -636,7 +636,18 @@ where
     // concluded `self` rows (adds and revocations).
     let mut by_key: BTreeMap<Key, DeviceFacts> = BTreeMap::new();
     let mut selfs: Vec<(RowId, Vec<RowId>)> = Vec::new();
-    let heads_of = |r: &PRow| r.seat.head.clone();
+    // The heads a row names: what the seat reading takes as its head and
+    // every `head` / `further_heads` the row states, so a tip is a row no
+    // other row stands on.
+    let heads_of = |r: &PRow| {
+        let mut h = r.seat.head.clone();
+        for n in &r.refs {
+            if (n.role == "head" || n.role == "further_heads") && !h.contains(&n.row) {
+                h.push(n.row);
+            }
+        }
+        h
+    };
     for d in crate::ask::seats::devices_of(dir, person, true).await? {
         let Some(row) = d.occurrence_row else {
             continue;
