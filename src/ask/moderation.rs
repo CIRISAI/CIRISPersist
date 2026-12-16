@@ -163,8 +163,8 @@ impl RoomAct<'_> {
         if let Some(c) = cites {
             also.push((t("cites"), set_of(&[*c])));
         }
-        if let RoomVoice::Private(h) = self.voice {
-            also.push((t("voice"), set_of(&[*h])));
+        if let Some(v) = self.voice.value() {
+            also.push((t("voice"), v));
         }
         if !also.is_empty() {
             m.push((t("also"), sorted_map(also)));
@@ -368,8 +368,8 @@ pub fn moderation_ballot(
     let mut m = act.members(pen, dimension);
     m.push((t("choice"), t(choice)));
     let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(flag))];
-    if let RoomVoice::Private(h) = act.voice {
-        refs.push((t("also"), sorted_map(vec![(t("voice"), set_of(&[*h]))])));
+    if let Some(v) = act.voice.value() {
+        refs.push((t("also"), sorted_map(vec![(t("voice"), v)])));
     }
     m.push((t("refs"), sorted_map(refs)));
     finish(
@@ -404,10 +404,7 @@ pub fn objection_raised(
 ) -> Result<Draft, Error> {
     let (scope, _) = room_parts(act.kind);
     let members = act.members(pen, VoteState::Raised.dimension());
-    let voice = match act.voice {
-        RoomVoice::Private(h) | RoomVoice::Roster(h) => Some(h),
-        RoomVoice::Public => None,
-    };
+    let voice = act.voice.value();
     vote_row(
         pen,
         VoteState::Raised,
@@ -525,7 +522,7 @@ fn vote_row(
     cohort: (&str, &str),
     answers: &Digest32,
     grounds: Option<&str>,
-    voice: Option<&Digest32>,
+    voice: Option<Value>,
     producer: &'static str,
 ) -> Result<Draft, Error> {
     m.push((t("cohort"), t(cohort.0)));
@@ -539,8 +536,8 @@ fn vote_row(
         m.push((t("grounds"), t(g)));
     }
     let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(answers))];
-    if let Some(h) = voice {
-        refs.push((t("also"), sorted_map(vec![(t("voice"), set_of(&[*h]))])));
+    if let Some(v) = voice {
+        refs.push((t("also"), sorted_map(vec![(t("voice"), v)])));
     }
     m.push((t("refs"), sorted_map(refs)));
     let dimension = state.dimension();
@@ -575,13 +572,11 @@ pub fn view_consent(
     word(class, "view_consent: class")?;
     let dimension = format!("view_consent:{class}:v1");
     let mut m = act.members(pen, &dimension);
-    m.push((
-        t("refs"),
-        sorted_map(vec![(
-            t("also"),
-            sorted_map(vec![(t("cites"), set_of(&[*item]))]),
-        )]),
-    ));
+    let mut also = vec![(t("cites"), set_of(&[*item]))];
+    if let Some(v) = act.voice.value() {
+        also.push((t("voice"), v));
+    }
+    m.push((t("refs"), sorted_map(vec![(t("also"), sorted_map(also))])));
     finish(
         pen,
         &pen.iss,

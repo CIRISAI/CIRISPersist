@@ -14,7 +14,7 @@ mod fresh_pg;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::moderation::{
     content_class_flag, moderation_ballot, objection_raised, quarantine_release,
-    quarantine_withhold, slashing_verdict, Flag, RoomAct,
+    quarantine_withhold, slashing_verdict, view_consent, Flag, RoomAct,
 };
 use ciris_persist::ask::produce::{
     found_room, further_voice, resign, Founder, Founding, GroupKind, Pen, ResignRefs, RoomVoice,
@@ -193,6 +193,14 @@ async fn every_room_act_names_one_voice(dsn: &str) {
             &format!("{label}: ballot"),
         )
         .await;
+        let consent = view_consent(&b.pen, &act, "reported", &head.0).expect("view consent");
+        assert_eq!(voice_rows(&consent), Some(1), "{label}: view consent");
+        put(
+            &a.engine,
+            &sign(&b, &consent).await,
+            &format!("{label}: view consent"),
+        )
+        .await;
         let objection = objection_raised(&b.pen, &act, &f_id.0, None).expect("objection");
         assert_eq!(voice_rows(&objection), Some(1), "{label}: objection");
         put(
@@ -227,12 +235,14 @@ async fn a_public_resignation_names_the_voice(dsn: &str) {
         .await
         .expect("record");
     let (group, head) = room(&a, &b).await;
+    let voice_head = head.0;
     let d = resign(
         &b.pen,
         GroupKind::Community,
         &group,
         &ResignRefs::PublicRoom {
             head: &head.0,
+            voice: &voice_head,
             trusted_through: &[],
         },
         None,

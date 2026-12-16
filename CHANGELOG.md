@@ -30,6 +30,19 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- A room row signed by a key on a device list names the head of that list.
+  Every producer that takes a `RoomAct` (`quarantine_withhold`,
+  `quarantine_release`, `slashing_verdict`, `content_class_flag`,
+  `moderation_ballot`, `objection_raised`, `view_consent`) writes exactly one
+  row under `refs.also.voice` for a `RoomVoice::Private` and for a
+  `RoomVoice::Roster` voice alike, through `RoomVoice::value`; a
+  `RoomVoice::Public` voice names none. **The bytes of these rows change** where
+  the caller passes `Roster` (they named none before; `moderation_ballot` and
+  `view_consent` named none for `Roster`, and `view_consent` none for
+  `Private`). **Breaking:** `ResignRefs::PublicRoom` has a new required field,
+  `voice`, the head of the signer's own device list, and a resignation in a
+  public room always names it.
+
 - A room's founding record is read with its listed members' signatures only (CC
   3.1.3.2). `PresentError::NoMemberStatement` names one held with none of them.
 

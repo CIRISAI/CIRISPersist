@@ -391,12 +391,19 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
 
     // 4. A RESIGNATION, under the member's own key. Oracle: wd/D. The
     // schema has no table for it: the vector is the oracle.
+    let c_voice = c
+        .engine
+        .mls_signer_voice(&c.pen.iss)
+        .await
+        .expect("voice")
+        .expect("a roster key has a voice head");
     let rs = resign(
         &c.pen,
         GroupKind::Community,
         &group,
         &ResignRefs::PublicRoom {
             head: &founding_row,
+            voice: &c_voice.0,
             trusted_through: &[],
         },
         None,
