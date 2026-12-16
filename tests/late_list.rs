@@ -169,7 +169,7 @@ async fn late_grant(dsn: &str, device_voice_first: bool) {
             owner: &p.pen.iss,
         },
         &GrantAt::SelfScope,
-        "xwing_hpke_aes256_gcm_hkdf_sha256",
+        ciris_persist::federation::at_rest_cascade::WRAP_ALGORITHM_V2,
         b"a wrap",
         3_000 + u64::from(n),
     )
@@ -290,7 +290,7 @@ async fn late_assent(dsn: &str) {
             owner: &p.pen.iss,
         },
         &GrantAt::SelfScope,
-        "xwing_hpke_aes256_gcm_hkdf_sha256",
+        ciris_persist::federation::at_rest_cascade::WRAP_ALGORITHM_V2,
         b"a wrap",
         3_000 + u64::from(n),
     )
