@@ -7,253 +7,70 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.1.0] - unreleased
 
-**Summary.** The kernel pin moves to 0.7.2. **Breaking signature:** `federation::edition2::produce::sign_row` takes `iss: &str` as its second argument, `sign_row(signer, iss, sub, row_type, family, payload)`; the `iss` is the identity the row is signed as. Work for 63.1.0 lands below as it is committed.
+**Update all your devices.** From this release a person's acts are read per person, not per key: a key bound under an identity signs as that identity, and a withdrawal, a setting, a vote or a flag from a second device counts for the person only where every device reads the lists the same way. A device left on 63.0 signs and reads under its own key, so a person's devices disagree until each one runs 63.1.
 
-**Upgrade.** From 62.x the store upgrade is one-way (V311 to V313): back the store up before the first open.
+**Upgrade.** From 62.x the store upgrade is one-way (V311 to V313): back the store up before the first open. The kernel pin is `kernel-v0.7.2`. Where a line below says "asserted with Kernel 0.7.4", the test that shows it waits for that Kernel and today prints what it reads instead of asserting.
+
+### Breaking, and what to do
+
+- **Server, Edge, Agent: every `produce::sign_row` call** takes `iss: &str` second: `sign_row(signer, iss, sub, row_type, family, payload)`; `iss` is the identity the row is signed as. Take it from `produce::signer_pen(dir, signer, own_row)`.
+- **Server: `owed_by`** (`ask::owed::owed_by`, `owed_by_with`, `Engine::owed_by`) takes `contacts: &[(Key, u64)]`, the contacts accepted and the instant each was accepted; an empty list owes nothing. A `match` over `OwedAct` names the new `AddressedBinding`.
+- **Server, Edge, Agent: `Change`, `Proposal`, `RecordChange`, `dissolve_room`, `duty_conferral` and `counted_withdraw`** take a required `VoiceEntries` (`NoneCited` or `Cite(&[..])`); there is no default. Ask `counted_cites` for a private room; a room that lists persons directly passes `NoneCited`.
+- **Edge, Agent: four producers take the earlier row's statement, not its id**, and refuse a row of another family with `InvalidArgument`: `produce::build_manifest` and `produce::file_manifest` (`supersedes: Option<&[u8]>`), `moderation::quarantine_release` (`withhold: &[u8]`), `produce::mls::leaf_vouch_withdraw` (`vouch: &[u8]`). `present::seat::SeatCtx` has a new field `target_family`.
+- **Server, Agent: matches over changed enums and structs.** `ask::disclosures::Cut::Waits` and `present::PresentError::VoiceUnproven` are new arms; `RootError::Waiting`, `RouteReadError::Waiting` and `ClaimBuild::Waiting` carry `not_presentable: Vec<(RowId, String)>` (name the field or end with `..`); `ConfigClaim.signer` holds the person, no longer the signing key.
+- **Agent: a host that runs several bundles** gets `RootError::Undecided` (`node_identity_unknown`) from `directory_reader` and from the Engine's hints where the directory names no node; nothing is read at the anchor in its place.
+- **Python: the wheel declares no `ciris-verify` dependency** (`dependencies = []`); Verify's code is compiled in. Do not install the Verify Python package for persist.
+- **Behaviour, not signature.** A `withdraws` or `recants` that states another family than its target has no effect anywhere; a founder leaves a room by `produce::resign`. A content grant takes only the `x25519_mlkem768_aes256_gcm_hkdf_sha256` wrap algorithm.
 
 ### Added
 
-- **A content grant takes one wrap algorithm.** `produce::key_grant` refuses `GrantAxis::Content` with a `wrap_algorithm` other than `x25519_mlkem768_aes256_gcm_hkdf_sha256` (`InvalidArgument` naming it); the epoch and stream axes take both. A held content grant that could not be projected into the at-rest table, for whatever reason, is counted (`counters().content_grants_unprojected`). A content grant to a device that landed by another device's assent names the assent beside the roster heads (`content_grants::heads_with_answers`).
-
-- **A row of a person's list waits by itself, and the list says so.** A removal
-  of a device, an add of one and the end of a key whose past is not all held
-  are left out of the person's list reading; the other changes are read as if
-  they were not there. Every id such a row names is waited for, except one a
-  removal (or a key's end signed by that key) names only under
-  `trusted_through`, or a window step over a removal only cites. A removal
-  left out has not taken effect: its key stays on the list until the rows it
-  waits on are held. `ask::seats::person_keys_read` returns `PersonKeys`: the
-  keys and the `left_out` rows with what each waits on. `person_keys` returns
-  the keys as before. Witnesses: `tests/ask_trusted_unheld.rs`.
-
-- **`owed_by` lists the owner binding a node still owes to an accepted contact** (CIRISServer#1020; CC 5.4.6). **Breaking signature:** `owed_by` (`ask::owed::owed_by`, `owed_by_with`, `Engine::owed_by`) takes `contacts: &[(Key, u64)]`, the contacts the caller accepted with the instant each was accepted (an acceptance is no signed row, so the caller states it); an empty list owes no binding. New duty `OwedAct::AddressedBinding { node, contact, binding: Option<RowId> }`, signed by the person and voiced by the node: the node has no live binding addressed to the contact. Not owed where the owner ended the node's binding to the contact after it was accepted; a binding held in the owner's name that is not live and not ended is put in `waiting` with its row id, never owed again; a node with a binding that does not read yet is put in `waiting`. **Server:** a `match` over `OwedAct` has to name the new variant, and every `owed_by` call passes the list.
-
-- **`ask::seats::counted_cites` and `produce::VoiceEntries`: a counted room row
-  names the places of its voices' room keys.** A second device's vote on a
-  widening, a removal or a record change counts only where its place on its
-  voice's key list is in the row's own past. For a private room,
-  `counted_cites(dir, room, heads)` answers the newest landed entry of every
-  member voice's list (several where a list has more than one newest entry),
-  less any entry the row's own heads already have in their past, and lists the
-  rows it left out because their own past is not all held. A room that lists
-  persons directly answers an empty list (a person's device list is placed at
-  `self`; the other members are not given it). `Change`, `Proposal`,
-  `RecordChange` and `dissolve_room` take a required `VoiceEntries` (`NoneCited`
-  or `Cite(&[..])`) that `counted_widening`, `counted_removal`, `propose_member`,
-  `roster_version` and `dissolve_room` write under `refs.also.cites`; there is
-  no default; `duty_conferral` (`DutyConferral.voice_entries`) and
-  `counted_withdraw` take it too. Witness: `tests/counted_voice_entries.rs`, a
-  private room of five where removing a member takes three of the four voices
-  left and a second device's vote is the third.
-
-- **`ask::seats::restart_pending`: a pending counted change drafted again after
-  a voice's room key is removed.** It takes the old row's id, reads its content
-  and drafts the same change over the newest head, naming the voices' key list
-  entries and every landed removal of a voice's room key the old row's past
-  lacks; nobody's old signature is carried over, everyone signs again. It
-  answers `NotPending`, `NoRemovedKey` or `SeveralHeads` where it cannot. The
-  old row, if it concludes after all, counts as always: the restart changes only
-  `pending_of`, which leaves out a held row only when a held row of the same
-  change (leaf, member and, for a widening, acceptance) has such a removal in
-  its past that the old row lacks.
-
-- **A wait names a held statement that is not proven.** `present::PresentError` has a new variant, `VoiceUnproven`: an owner binding with a statement held but not proven is reported as such, where it was reported as not held in both voices. A match on the enum adds the arm.
-
-- **`Engine::withdrawal_sweep` returns a `WithdrawalSweep`.** A host calls it at
-  startup and once a day. The counts are `read`, `settled`, `waiting` (a cut
-  waits on a person's record that is not held), `failed`, `skipped` (a row that
-  names a target and is not presentable or not proven) and
-  `waiting_for_device_keys`. One row that cannot be read or cut is logged with
-  its id and counted, and the sweep goes on with the next.
-
-- **The author's own copy stays (CC 2.4.1.1).** The host reports the keys the
-  node holds with `Engine::set_local_device_keys(keys)`, in Python
-  `set_local_device_keys(keys)`; an empty set is an answer ("no person's device
-  here") and `local_device_keys()` tells it from `NeverTold`. The call runs
-  `withdrawal_sweep` at once and returns its counts. When the author withdraws,
-  the copy stays on a node that holds a key of the author's person's device
-  list now, or the engine's own key; an owner binding does not count. While the
-  keys were never reported, a copy its author withdrew waits (counted in
-  `waiting_for_device_keys`); a withdrawal by the person it is about or by a
-  moderator is never delayed. A device list that cannot be read keeps the row.
-  A kept copy is decided once and recorded; `own_copies_waiting()` lists the
-  rows that wait and `own_copy_answer(rows, Keep | Delete)` (the rows the person saw; an empty list does nothing) is the person's
-  answer, and serves a device removed from the list.
-  `own_copy_after_withdrawal(row)` and `_many` read, without cutting, whether
-  the copy would stay (`Stays`, `Gone`, `NotKnownYet`).
-
-- **A from-disk gate: link material is never record content.** CIRISVerify
-  24.1's `link` feature stays off, and nothing under `src/` names a link
-  module, `link_slot` or an item of either
-  (`store::link_material_gate`). `Cargo.toml` enabling or forwarding `link`
-  on a `ciris-*` dependency is red. The matchers have their own test of each
-  spelling red.
-
-- **`ceremony::later_seat_key_record_draft` and
-  `ceremony::later_seat_binding_draft`.** A seat a later bundle adds states its
-  own placement (CC 2.1): `cohort_scope` `federation`. The seat drafts of the
-  first bundle state none. The later binding keeps the X-Wing and dial-hint
-  checks of `seat_binding_draft`. `tests/genesis_seat_add.rs` is the witness: a
-  version 2 bundle, two of three holders signing, adds two seats through the
-  node's door.
+- **A person's list says which rows wait.** `ask::seats::person_keys_read` returns `PersonKeys`: the keys and the `left_out` rows with what each waits on; `person_keys` returns the keys as before. The removal of a device, the add of one and the end of a key whose past is not all held are left out of the reading; the other changes are read as if they were not there. A removal left out has not taken effect: its key stays on the list until the rows it waits on are held. Every id such a row names is waited for, except one a removal (or a key's end signed by that key) names only under `trusted_through`, or a window step over a removal only cites. Witness: `tests/ask_trusted_unheld.rs`.
+- **`owed_by` lists the owner binding a node still owes to an accepted contact** (CIRISServer#1020; CC 5.4.6). New duty `OwedAct::AddressedBinding { node, contact, binding: Option<RowId> }`, signed by the person and voiced by the node, where the node has no live binding addressed to the contact. Not owed where the owner ended the node's binding to the contact after the acceptance (accepted again after the end, it is owed again); a binding held in the owner's name that is neither live nor ended is put in `waiting` with its row id; a node with a binding that does not read yet is in `waiting`.
+- **A counted room row names the places of its voices' room keys.** `ask::seats::counted_cites` and `produce::VoiceEntries`: a second device's vote on a widening, a removal or a record change counts only where its place on its voice's key list is in the row's own past. For a private room `counted_cites(dir, room, heads)` answers the newest landed entry of every member voice's list (several where a list has more than one newest entry), less any entry the row's heads already have in their past, and lists the rows it left out because their past is not all held. A room that lists persons directly answers an empty list. `counted_widening`, `counted_removal`, `propose_member`, `roster_version` and `dissolve_room` write it under `refs.also.cites`. Witness: `tests/counted_voice_entries.rs`.
+- **`ask::seats::restart_pending` drafts a pending counted change again after a voice's room key is removed.** It takes the old row's id and drafts the same change over the newest head, naming the voices' list entries and every landed removal of a voice's room key the old row's past lacks; everyone signs again. It answers `NotPending`, `NoRemovedKey` or `SeveralHeads` where it cannot. The old row, if it concludes after all, counts as always: the restart changes only `pending_of`.
+- **A wait names a held statement that is not proven** (`PresentError::VoiceUnproven`): an owner binding with a statement held but not proven is reported as such, no longer as not held in both voices.
+- **`Engine::withdrawal_sweep` returns a `WithdrawalSweep`.** A host calls it at startup and once a day. Counts: `read`, `settled`, `waiting` (a cut waits on a person's record that is not held), `failed`, `skipped` (a row that names a target and is not presentable or not proven) and `waiting_for_device_keys`. A row that cannot be read or cut is logged with its id and counted; the sweep goes on.
+- **The author's own copy stays (CC 2.4.1.1).** The host reports its keys with `Engine::set_local_device_keys(keys)` (also in Python); an empty set is an answer, and `local_device_keys()` tells it from `NeverTold`. The call runs `withdrawal_sweep` at once and returns its counts. When the author withdraws, the copy stays on a node that holds a key of the author's person's list now, or the engine's own key; an owner binding does not count. While the keys were never reported, a copy its author withdrew waits (`waiting_for_device_keys`); a withdrawal by the person it is about or by a moderator is never delayed. A list that cannot be read keeps the row. A kept copy is decided once and recorded. `own_copies_waiting()` lists the rows that wait; `own_copy_answer(rows, Keep | Delete)` is the person's answer (an empty list does nothing) and serves a device removed from the list. `own_copy_after_withdrawal(row)` and `_many` read, without cutting, whether the copy would stay (`Stays`, `Gone`, `NotKnownYet`).
+- **A content grant's reading.** A held content grant that could not be projected into the at-rest table is counted (`counters().content_grants_unprojected`). A content grant to a device that landed by another device's assent names the assent beside the roster heads (`content_grants::heads_with_answers`).
+- **A from-disk gate: link material is never record content.** CIRISVerify 24.1's `link` feature stays off and nothing under `src/` names a link module, `link_slot` or an item of either (`store::link_material_gate`). `Cargo.toml` enabling or forwarding `link` on a `ciris-*` dependency is red, in every spelling the gate knows (single-quoted `'link'`, `'<dep>/link'`, a crate alias, any `::link` path segment); each spelling has its own test.
+- **`ceremony::later_seat_key_record_draft` and `later_seat_binding_draft`.** A seat a later bundle adds states its own placement (CC 2.1), `cohort_scope` `federation`; the first bundle's seat drafts state none. The later binding keeps the X-Wing and dial-hint checks of `seat_binding_draft`. Witness: `tests/genesis_seat_add.rs` (a version 2 bundle, two of three holders signing, adds two seats).
 
 ### Changed
 
-- A room's founding record is read with its listed members' signatures only (CC
-  3.1.3.2). `PresentError::NoMemberStatement` names one held with none of them.
+**Persons and devices**
 
-- A `withdraws` or `recants` counts only under its target's own family (CC
-  2.4.1.1). One that states another family has no effect in any reading: seats,
-  consent, grants, posts, builds, flags and the retraction ledger.
-  `federation::edition2::emit::is_of_target_family` is the one definition.
-  `ask::withdrawals::withdrawals_naming` returns a held row's own withdrawals.
-  A founder leaves a room by a resignation (`produce::resign`).
+- **A key bound under an identity signs as that identity** (except its own key record and proof of possession, which keep the key's own reference; a key bound under no identity signs as itself). Every row carries the identity's reference as `iss` and the key's thumbprint as `kid`. A producer cites the roster row that seats the key (`refs.also.cites`) so the seating is in the row's own past; `voice_held_row` signs a further voice as the identity only where the key's seating is in that row's past. A node's own reader reads its acceptances under the identity it signs as, and an error reading the store is an error, never "no key".
+- **A statement's voice is read with the Kernel's answer.** `ask::party::statement_voice_at(dir, row, kid, iss, own_row)` is the Kernel's `seat::statement_voice_at` over the row's own past: `speaks_for`, `kid_not_of_iss`, `seated_key_signs_as_itself`, `own_row` or `no_voice`; where the past is not held it waits. Withdrawals (`ask::withdrawals`) and occurrence rows (`ask::seats::occurrence_heads`) read through it. On `kid_not_of_iss` the held rows decide: a withdrawal's `iss` counts where Verify proves its key a key of it, a target counts for the `iss` its stored statement names, and an occurrence voice counts where its key is proven a key of its `iss`. Every other answer counts as no one. A malformed reading (several crate rows under one id) counts as no one. An owner's withdrawal is read over its own past, so one naming a head this node does not hold waits.
+- **A withdrawal counts while its key speaks for the person it signs as** (the list names the key; a removal of the key reaches the withdrawal by its past or `refs.trusted_through`). Two withdrawals by one key are read one by one. The list is read from every row held. A device that signs under its own name is read as its person's, for the withdrawal and for the row withdrawn. Where that cannot be told yet the answer waits unless another withdrawal counts; rows and file bytes are deleted on the same answer. A withdrawal's voice leaves out every erased row in its past; a row never held still waits. A key the person rotated to speaks for the person, and the end of a key is read in both lanes.
+- **The persons who may withdraw a row make its answer wait.** They are one set: its author, the keys that signed it, the subjects it names and the persons those are keys of; a withdrawal is compared by its signing key or its proven author. A row an agent signed may be withdrawn by the agent's owner; such a withdrawal waits where its head is an owner binding in the row's past and the owner read there is not yet known.
+- **A withdrawal from a device asks for its person's identity type**, and for the key's own where there is no person or no record of the person's. A deletion that fails when a withdrawal is admitted is asked again up to three times before it is counted.
+- **A key's type is its own record's, else its person's** (`type_of_key_or_its_person`): a node answering for its owner's second device no longer reads `CannotSay`; another node's key is still No. `identity_types_of` stays the strict own-record read.
+- **A person key's later own record names the held ones it renews** (`register_self_federation_key`, `refs.also.cites`), so the key no longer has two first records and its list is decided. Node and agent records are unchanged.
+- **The old key's co-sign of a rotation is stored.** A voice over a `key:record` whose `refs.target` names a record of the voice's own key, other than the rotation's, fills the `predecessor_key` second-signer role (CC 3.1.3); `first_key` of the new key reads the old one. A co-sign by another key, or of a record naming its own key's record (a renewal), is `iss_not_in_role`. A co-sign before the record it names is held waits and writes no proof note.
+- **A node's settings are read by the person who signed them.** `ask::claims::live_config` and `config_value` group and compare by the proven `author`; a setting written on one device is replaced or withdrawn from another, and a row whose author is not proven counts for no one.
+- **A room window row seats by key or by author** (device lists still seat keys), so a device signs for its person in a room window.
 
-- A withdrawal counts while its key speaks for the person it signs as: the
-  person's list names the key, and a removal of the key reaches the withdrawal
-  (it is in the removal's past, or under its `refs.trusted_through`). Two
-  withdrawals by one key are read one by one (`ask::withdrawals`). The list is
-  read from every row held; the withdrawal need not name it. A device on one
-  person's list that signs under its own name is read as that person's, for the
-  withdrawal and for the row withdrawn.
-  Where that cannot be told yet the answer waits, unless another withdrawal
-  counts. Rows and file bytes are deleted on the same answer.
-  **Breaking:** `ask::disclosures::Cut` has a new variant `Waits`, the rows a
-  cut lacks; a `match` over it has to name it.
+**Moderation** (the room reading counts only voices that count)
 
-- **Breaking signatures:** four producers take the earlier row's statement in
-  place of its row id, and refuse one of another family with `InvalidArgument`:
-  `produce::build_manifest` and `produce::file_manifest` (`supersedes:
-  Option<&[u8]>`), `moderation::quarantine_release` (`withhold: &[u8]`),
-  `produce::mls::leaf_vouch_withdraw` (`vouch: &[u8]`).
-  `present::seat::SeatCtx` has a new field `target_family`.
+- **A row of a stranger holds up no moderation reading.** A row that is not the kept one is followed only where its signer counts at the heads (`waits_among` takes the counted keys per row), and a stranger's window step over a ballot or a membership proposal reaches no roster. A gap behind a stranger's row does not make an act incomplete; one behind a member's does. A flag, an answer, a consent or an objection of a stranger is listed as left out, not counted.
+- **A device is counted as its person in moderation.** `act_standing` takes the author as the person's seat; the members who may lift an act are counted without the author's person; `by_moderator` is true when the row's author is a holder; the held-for comparison treats two keys of one person as the same. A removed second device's acts before its removal stay its person's; a withdrawal after the removal takes nothing back.
+- **The build cites of an occurrence are left out of the followed rows**, as `strip_build_cites` does. Reachable from no ballot or flag today.
 
-- **An owner's or a node's withdrawal of its binding ends the binding.** A
-  `withdraws` or `recants` in the ownership family is read as a withdrawal and
-  no longer as a half-signed owner binding, so a node that ends its own
-  binding, or an owner that ends theirs, is answered as unowned and the owner
-  reading no longer waits on nothing.
-- **A withdrawal whose past is not all held makes the owner reading wait
-  only when its signer may withdraw the binding.** The owner's or the node's
-  own withdrawal waits and names the missing row; a withdrawal by anyone else
-  changes nothing and nothing waits, so a stranger cannot hold up a node. The
-  rule is the one `ask::withdrawals` already answers by.
-- **A wait names the held rows that do not present, with why.**
-  `RootError::Waiting`, `RouteReadError::Waiting` and `ClaimBuild::Waiting`
-  carry a new field, `not_presentable: Vec<(RowId, String)>`, and print it.
-  API change (breaking): a match on one of these variants names the field or
-  ends with `..`.
+**Reads, hints and the owner**
 
-- **A node's settings are read by the person who signed them.**
-  `ask::claims::live_config` and `ask::claims::config_value` group and compare
-  a row by its proven `author` and not by the key that signed it, so a
-  setting written on one of a person's devices is replaced or withdrawn from
-  another, and a row whose author is not proven counts for no one. API
-  change: `ConfigClaim.signer` now holds the person (the same value as the
-  claim's `author`) and no longer the signing key.
+- **A room's founding record is read with its listed members' signatures only** (CC 3.1.3.2); `PresentError::NoMemberStatement` names one held with none of them.
+- **A `withdraws` or `recants` counts only under its target's own family** (CC 2.4.1.1), in seats, consent, grants, posts, builds, flags and the retraction ledger. `federation::edition2::emit::is_of_target_family` is the one definition; `ask::withdrawals::withdrawals_naming` returns a held row's own withdrawals.
+- **An owner's or a node's withdrawal of its binding ends the binding.** It is read as a withdrawal, no longer as a half-signed owner binding; the node is answered as unowned. A withdrawal whose past is not all held makes the owner reading wait only where its signer may withdraw the binding (the owner or the node); a stranger's changes nothing and holds nothing up.
+- **A wait names the held rows that do not present, with why** (`not_presentable`).
+- **A build or file-tree manifest names the bundle in force when it is signed** (CC 2.6.1.4, CC 3.1.2.1). For a grant that names one bundle `g` and a manifest that names `m`: `m` not held waits; `m` is `g`, or `g` is behind `m`, and `m` counts: it stands as far as the bundle goes, whether or not this node accepted `m`; `m` descends from `g` and does not count: it does not stand; `m` does not descend from `g` waits while a bundle behind `m` is not held and otherwise is refused `build_row_other_head`. A grant naming several bundles keeps waiting. The answer comes from the Kernel's `past`, `counted` and `waits_on` at each read and is never stored. A manifest stands only while the Kernel's `grant_in_force` holds at the node's own heads; a grant the Kernel cannot be asked about, or a reading it cannot conclude, does not stand. A reading as of a registration does not ask the node's heads.
+- **A file-tree manifest's blob goes through the receipt gates and custody** (CIRISEdge#1128). `may_offer_blob` and `may_receive_blob` plan and serve a held tree row as `file_row_of` does, a file at its manifest digest whose bytes are never in the row, whatever the manifest's size. `own_receipt` drafts `custody:ack:v1` for a tree row (`produce::tree_custody_ack`). A tree row is presented to the Kernel with `carries_bytes` false (Kernel 0.7.2, CC 3.1.2.1) at its true size. Tree rows are found by their family.
+- **62.10.1 is merged forward.** A reader with no acknowledgements reads at its anchor over several bundles (`reader_for`, `reader_anchor`); the node's own directory reads for the node's reader (`directory_reader`); `Engine::seats_in_force_for_node`. The reader-aware forms of the 63.0.0 seat read are `admission::canonical_servers_by_seats_for(dir, reader)` and `canonical_servers_by_seats(dir)`; `Engine::list_canonical_servers` reads the node's reader. 62.10.1's `canonical_servers_among_for` and the backends' `list_canonical_servers_for` have no 63 counterpart: 63.0.0 deleted the functions they extend.
+- **Kernel 0.7.2.** `ciris-kernel` is pinned at `kernel-v0.7.2` (was `0.7.0`; 0.7.1 and 0.7.2 are one step here). Inside `Seats`, an owner binding concludes only where its `author` is the party its owner statement's key speaks for, in the binding's own past; a key record is a self's genesis record only where it is typed `user`, has no `room`, and has `author == sub`.
 
-- **A build or file-tree manifest names the bundle in force when it is signed
-  (CC 2.6.1.4, CC 3.1.2.1).** For a grant that names one bundle `g` and a
-  manifest that names `m`: `m` not held waits; `m` is `g`, or `g` is behind
-  `m`, and `m` counts, then it stands as far as the bundle goes, whether or
-  not this node has accepted `m`; `m` descends from `g` and does not count, it
-  does not stand; `m` does not descend from `g` (an older bundle or a
-  sibling), it waits while a bundle behind `m` is not held and otherwise is
-  refused `build_row_other_head`. A grant that names several bundles keeps
-  waiting. The answer is worked out from the Kernel's `past`, `counted` and
-  `waits_on` at each read and is never stored. A manifest also stands only
-  while the Kernel's `grant_in_force` holds at the node's own heads; the
-  Kernel's reason is the grant's verdict. A grant the Kernel cannot be asked
-  about, or a reading it cannot conclude, does not stand. A reading as of a
-  registration does not ask the node's heads.
+### Known and waiting
 
-- **A key bound under an identity signs as that identity.** Every row such a
-  key signs carries the identity's reference as `iss`, and the key's own
-  thumbprint as `kid`. The key's proof of possession on its
-  `identity:occurrence` row and its own revocation of itself keep the key's
-  own reference. A key bound under no identity signs as itself.
-  `produce::signer_pen(dir, signer, own_row)` names the `(kid, iss)` a signer's
-  next statement carries, from the directory's own verified state
-  (`ask::party::bound_identity`). `produce::sign_row` takes the `iss` it signs
-  as. `Engine`'s own pen and `voice_held_row` read the binding. A key record
-  keeps its own reference as `iss` and `author` unless a person issues it.
-- **A statement's voice is read with the Kernel's answer.**
-  `ask::party::statement_voice_at(dir, row, kid, iss, own_row)` is the
-  Kernel's `seat::statement_voice_at` over the row's own causal past: one of
-  `speaks_for`, `kid_not_of_iss`, `seated_key_signs_as_itself`, `own_row`,
-  `no_voice`. Where the row's past is not held it waits. Two readers route
-  through it: the identity each withdrawal's statement speaks for
-  (`ask::withdrawals`), and whether an occurrence row's statement is the
-  key's own (`ask::seats::occurrence_heads`). `speaks_for` counts as that
-  party. Where the Kernel answers `kid_not_of_iss`, the rows held decide: a
-  withdrawal's `iss` counts where Verify proves its key a key of it over the
-  held key records and concluded occurrences (the door's recheck), a target
-  counts for the `iss` its stored statement names, and an occurrence voice
-  counts where its key is proven a key of its `iss`. Every other answer
-  counts as no one: a key signing as an identity it does not speak for, a
-  seated key signing as itself on another row, and a key without a voice
-  withdraw nothing. Where the row's past is not held
-  the reading waits (`withdrawn_over` returns `Wait`), except that a row with
-  an erasure record (a purge tombstone or a kept stub), and the target a
-  caller holds in hand, stand in by id: a voice never depends on their
-  content. A malformed reading (several crate rows under one id) counts as no
-  one. An owner's withdrawal is read over its own past, so one naming a head
-  this node does not hold waits until the head arrives. Every other reading
-  keeps reading `kid`.
-- **The wheel no longer declares a `ciris-verify` Python dependency; Verify's
-  code is compiled in.** `pyproject.toml` carries `dependencies = []`, and the
-  wheel lane no longer installs the Verify Python package.
-- **A file-tree manifest's blob goes through the receipt gates and custody
-  (CIRISEdge#1128).** `may_offer_blob` and `may_receive_blob` read a held
-  tree row as `file_row_of` plans and serves it, a file at its manifest digest
-  whose bytes are never in the row, whatever the manifest's size: a manifest
-  of at most 16 KiB is no longer `bytes_in_row`, and one over it no longer
-  `unsolicited_blob` or `no_file_row`. `own_receipt` drafts the holder's
-  `custody:ack:v1` for a tree row (`produce::tree_custody_ack`). Tree rows are
-  found by their family, not an address index. A tree row is presented to the
-  Kernel with `carries_bytes` false (Kernel 0.7.2, CC 3.1.2.1), at its true
-  size: a small manifest moves, on a shaped-only link too, and a small digest
-  no row names is still `bytes_in_row`.
-- **A further voice on a held row signs as the identity only where the key's
-  seating is in that row's past**, and under the key's own reference
-  otherwise (`voice_held_row`).
-- **A key bound under an identity signs as that identity, except for its own
-  key record and proof of possession.** A producer cites the roster row that
-  seats the key (`refs.also.cites`) so the seating is in the row's own past;
-  a node's own reader reads its acceptances under the identity it signs as,
-  and an error reading the store is an error, never "no key".
-- **A co-sign by a predecessor key waits for its target.** A
-  `predecessor_key` co-sign before the key record it names is held, is not
-  proven and writes no proof note; it is read when the target lands.
-- **A withdrawal's voice leaves out every erased row in the past**, not only
-  one named directly; a row never held still waits. The withdrawal rules read
-  the Kernel's party map, never the raw `iss`.
-- **The link gate** also reads single-quoted `'link'` and
-  `'<dep>/link'` in `Cargo.toml`, a crate alias, and any `::link` path
-  segment. `store_root_family` reads `reader_anchor()`.
-- **62.10.1 is merged forward.** The reader changes of 62.10.1 stand: a reader
-  with no acknowledgements reads at its anchor over several bundles
-  (`reader_for`, `reader_anchor`), the node's own directory reads for the
-  node's reader (`directory_reader`), and `Engine::seats_in_force_for_node`.
-  63.0.0 reads canonical servers from the seats alone, so the reader-aware
-  forms of that read are `admission::canonical_servers_by_seats_for(dir,
-  reader)` (and `canonical_servers_by_seats(dir)`, which reads for the
-  directory's node); `Engine::list_canonical_servers` reads the node's
-  reader. 62.10.1's `canonical_servers_among_for` and the backends'
-  `list_canonical_servers_for` have no 63 counterpart: 63.0.0 deleted the
-  functions they extend.
-- **The old key's co-sign of a rotation is stored.** A voice over a
-  `key:record` whose `refs.target` names a record of the voice's own key, other
-  than the rotation's, fills the family's `predecessor_key` second-signer role
-  (CC 3.1.3): the door keeps it, the reader proves it, and `first_key` of the
-  new key reads the old one. A co-sign by any other key, or of a record naming
-  its own key's record (a renewal), is `iss_not_in_role`. A target not yet held
-  is waited for.
-- **Kernel 0.7.2.** `ciris-kernel` is pinned at tag `kernel-v0.7.2` (was
-  `kernel-v0.7.0`; 0.7.1 and 0.7.2 are one step here). Inside `Seats`, an owner-binding concludes only where its
-  `author` is the party its owner statement's key speaks for, in the binding's
-  own past; a key record is a self's genesis record only where it is typed
-  `user`, has no `room`, and has `author == sub`.
+- **A second device's binding or flag is kept but not counted** where the Kernel does not yet answer it. Asserted with Kernel 0.7.4: a flag from a moderator's second device (`tests/persons_in_moderation.rs` prints today what it reads and accepts "not read, or read as a moderator's"); a second device's agreement withdrawn on the first stays held (printed only).
+- Two tests are `#[ignore]`d for a ruling: the owner binding reading in `tests/voice_of_issuer.rs` and the stale past in `tests/grant_sealer.rs`.
 
 ## [63.0.0] - 2026-12-14
 
