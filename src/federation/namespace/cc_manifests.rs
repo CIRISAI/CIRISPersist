@@ -89,7 +89,7 @@ pub const VENDORED_SIGNED_OBJECT_VECTORS_FILE_SHA256: &str =
 /// stays where it is. This is the tag's file hash, so a re-vendor sees the
 /// document move; I1302 checks it against the CC checkout.
 pub const VENDORED_WIRE_VOCABULARY_FILE_SHA256: &str =
-    "342e954ac695cc1901a7b065180ffb3c381f398456ac5c5da7e7f16adeecc6bd";
+    "bb8929ebc638a86f43b918391188ba898d6c2923e6048c9b72d25b836587ce07";
 
 /// v62.0.0 (FS-step1) — SHA-256 of the vendored `family_model.json` FILE
 /// bytes (CC `v1.0-rc22-pre3`, the family model: 189 rows, with pre3's
