@@ -20,9 +20,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `identity_key_id`, read from that key's held record, contains `node`. Any
   other occurrence carrying one is refused at admission with
   `occurrence_transport_not_node`
-  (`malformed_row::OCCURRENCE_TRANSPORT_NOT_NODE`). While the identity's record
-  is not held the row waits, as for any row whose key is not held; a re-read
-  once the record lands refuses it. `ask::produce::occurrence` refuses to draft
+  (`malformed_row::OCCURRENCE_TRANSPORT_NOT_NODE`). The door refuses only
+  where the identity's record is already held. A row that arrives first waits, as
+  for any row whose key is not held; once the record lands it is read again
+  without this check and stays a voice, and its address is never used. `ask::produce::occurrence` refuses to draft
   a `DeviceUnderPerson` row that carries a transport or dial hints.
   `tests/occurrence_transport_node.rs` is the witness, on both backends.
   The check is the door's alone: a statement already stored is read again
