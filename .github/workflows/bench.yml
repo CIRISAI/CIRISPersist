@@ -87,9 +87,8 @@ jobs:
     name: Criterion bench suite
     if: ${{ github.event_name == 'schedule' || inputs.mode == 'suite' }}
     runs-on: ubuntu-latest
-    # The core benches are ~60s each; sequence_contention,
-    # engine_cold_start, read_engine_analytics, secrets_crypto,
-    # occurrence_registry and storage_floor add ~9-11 min —
+    # The core benches are ~60s each; engine_cold_start,
+    # read_engine_analytics and secrets_crypto add several minutes —
     # read_engine_analytics dominates (size-swept seeds up to 25k traces).
     # ~14 min locally; the rest is headroom for the runner. Bump if
     # more benches are added.
@@ -189,7 +188,7 @@ jobs:
           # included — is one cargo fingerprint and therefore one release
           # build. Running calibration on default features while the rest ran
           # on five other sets made it a seventh distinct build.
-          BENCH_FEATURES="postgres,sqlite,secrets,cirislens_sequence,cirislens_occurrence,queue"
+          BENCH_FEATURES="postgres,sqlite,secrets"
           echo "::group::build all benches once (features: ${BENCH_FEATURES})"
           cargo bench --features "$BENCH_FEATURES" --no-run
           echo "::endgroup::"
@@ -233,8 +232,8 @@ jobs:
             echo "dram_random_walk_500k: $CAL_MEM_NS ns/iter  (DRAM anchor — applied to memory-bound benches)"
             echo "(higher = slower runner on that axis. Each downstream bench"
             echo " is normalized against whichever axis dominates its bottleneck."
-            echo " v3.3.1 #122: read_engine_analytics, dedup_key, and"
-            echo " occurrence_registry are memory-bound; everything else CPU-bound.)"
+            echo " v3.3.1 #122: read_engine_analytics and dedup_key"
+            echo " are memory-bound; everything else CPU-bound.)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           # Now run the rest into bench-output-raw.txt; the next step
@@ -259,8 +258,7 @@ jobs:
           failed_benches=""
           # ── ONE FEATURE SET, ONE BUILD (CIRISPersist#639) ────────────────
           # This loop used to pass a DIFFERENT `--features` per bench:
-          # postgres / default / sqlite / sqlite,cirislens_sequence /
-          # sqlite,cirislens_occurrence / secrets. Cargo fingerprints
+          # postgres / default / sqlite / sqlite plus a per-bench extra / secrets. Cargo fingerprints
           # artifacts by feature set, so six distinct sets meant SIX full
           # release rebuilds of the crate — measured at 17m29s of a 45-minute
           # budget, on top of 10m44s of setup, leaving 15m27s for twelve
@@ -299,15 +297,11 @@ jobs:
           run_bench canonicalize
           run_bench sign
           run_bench dedup_key
-          run_bench queue
-          run_bench sequence_contention
           run_bench engine_cold_start
           run_bench read_engine_analytics
           # v62.0.0 (FSD §6.4, P10) — the 1000-row attestation page, before/after.
           run_bench attestation_read
           run_bench secrets_crypto
-          run_bench occurrence_registry
-          run_bench storage_floor
           # v35.0.0 (#713) — the per-plane projection acceptance criterion is a
           # MEASURED delta on projection_for; a bench that is compiled by
           # --no-run but never invoked reports nothing (the same shape as a
@@ -358,7 +352,7 @@ jobs:
               # name prefix. Update both this list AND the CHANGELOG
               # note when reclassifying a family.
               case "$bench_name" in
-                read_engine_analytics/*|dedup_key/*|occurrence_registry/*)
+                read_engine_analytics/*|dedup_key/*)
                   anchor_ns="$CALIBRATION_MEM_NS"
                   ;;
                 *)

@@ -246,8 +246,8 @@ decisions live in one shared plan that a backend only executes
 
 A witness counts only if it fails when the line it guards is broken.
 `cargo-mutants` checks this (`docs/MUTATION_TESTING.md`). The v61.0.0 run left
-22 survivors in this surface (CIRISPersist#1188), and the nightly
-`scope-s1-retire` was red four nights running on one of them. 61.1.0 adds a
+22 survivors in this surface (CIRISPersist#1188), one of them red four nights
+running in a nightly mutation scope that v63.0.0 deleted. 61.1.0 adds a
 witness for each, or an allow-list entry with the reason it is equivalent
 (`scripts/mutants/allowed_survivors.txt`):
 

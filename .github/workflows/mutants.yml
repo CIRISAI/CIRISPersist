@@ -2,9 +2,24 @@ name: mutants and powerset
 
 on:
   schedule:
-    - cron: '17 6 * * *'      # nightly: the consent gate and the counters
-    - cron: '43 6 * * 0'      # Sunday: also scope-observe-sites and the powerset
+    # v62.12 — moved from 06:17 / 06:43 UTC to 03:17 / 03:43 UTC (the org's
+    # quiet hour). GitHub delays scheduled runs under load; the 06:xx pair
+    # landed ~15 h late at 21:45Z/22:11Z, peak time, and put 92 jobs on the
+    # shared 20-job runner cap. `mutants-weekly` and `powerset` compare
+    # github.event.schedule with the Sunday cron string: keep them in step.
+    - cron: '17 3 * * 1-6'    # Monday-Saturday: the nightly rows only
+    - cron: '43 3 * * 0'      # Sunday: also scope-observe-sites and the powerset
   workflow_dispatch:
+
+# v62.12 — runs cannot stack. GitHub keeps one running and one pending run per
+# group, so a schedule that fires late waits behind the run in flight instead
+# of starting a second set of jobs. Grouped by event so a scheduled run never
+# cancels a manual dispatch (or the reverse); a dispatch is also keyed on its
+# ref, so dispatches on different branches neither queue nor cancel each other; cancel-in-progress is off so a
+# running 7-hour weekly is not killed by the next nightly.
+concurrency:
+  group: mutants-and-powerset-${{ github.event_name }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.ref) || '' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -32,6 +47,12 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
+      # v62.12 — the NIGHTLY rows (run on every trigger). Weekly rows are the
+      # `mutants-weekly` job and never occupy a runner on a nightly run. Slot
+      # budget on the Sunday run: mutants 1 + mutants-weekly 2 + powerset 2 = 5
+      # of the org's 20. Nightly rows measured 8-27 min each (run 49103433471),
+      # so ~2.5 h at 1 slot.
+      max-parallel: 1
       matrix:
         include:
           # scope-observe: 145 mutants (the 2026-12-11 nightly counted 73 and 72
@@ -45,11 +66,97 @@ jobs:
           # The s0 scopes are 19 mutants each. s1's 215 take about 8 h, so
           # they run as 5 shards on the weekly run.
           - {scope: scope-s0-hard-case, shard: '', id: s0-hard-case, weekly: false}
-          - {scope: scope-s1-cirisnode, shard: '0/5', id: s1-cirisnode-0-of-5, weekly: true}
-          - {scope: scope-s1-cirisnode, shard: '1/5', id: s1-cirisnode-1-of-5, weekly: true}
-          - {scope: scope-s1-cirisnode, shard: '2/5', id: s1-cirisnode-2-of-5, weekly: true}
-          - {scope: scope-s1-cirisnode, shard: '3/5', id: s1-cirisnode-3-of-5, weekly: true}
-          - {scope: scope-s1-cirisnode, shard: '4/5', id: s1-cirisnode-4-of-5, weekly: true}
+          # The sites added when the memory backend was retired
+          # (CIRISPersist#1002): the #720 lifecycle predicate, the #691 tree binding, the
+          # moved fountain assembler, the test constructor) and the genesis
+          # scratch on both backends with its reaper. 44 mutants, one shard
+          # (600 s + 120 s x 44 = 5880 s), nightly.
+          - {scope: scope-s5-memory-retire, shard: '', id: s5-memory-retire, weekly: false}
+          # The principal fold (v59.1.1): `principals_of`'s owner-revocation
+          # clause, `may_receive_group_plane` reading it, and `epoch_minter::resolve`
+          # narrowing several granting minters to the author's sealer.
+          # 14 mutants, one shard (600 s + 168 s x 14 = 2952 s), nightly.
+          - {scope: scope-5911-principals, shard: '', id: 5911-principals, weekly: false}
+          # The Postgres pool (v59.1.2): `pool_config`'s size floor and
+          # `checkout`'s typed starvation. 2 mutants, one shard, nightly.
+          - {scope: scope-5912-pool, shard: '', id: 5912-pool, weekly: false}
+          # The S1 retirements (KeyGrant, the member listing, the group
+          # record's withdraws): 10 mutants, one shard
+          # (600 s + 168 s x 10 = 2280 s), nightly.
+    services:
+      postgres:
+        image: ghcr.io/cirisai/postgres:16
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: ciris
+          POSTGRES_PASSWORD: ciris
+          POSTGRES_DB: ciris_persist_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ciris"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: ./.github/actions/ciriscache
+        with:
+          plat: linux-x86_64
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-mutants@27.1.0
+      - name: psql client for pg_test_db.sh
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)
+      # The matrix scripts' own witnesses (fixture outputs, no cargo), before
+      # two hours of mutants are read by them (CIRISPersist#1045 item 4).
+      - name: mutants_matrix self-test
+        run: python3 scripts/mutants_matrix_test.py
+      # The runner ran out of disk mid-scope (slice-gate run 41502607791:
+      # "Free space left: 0 MB" → cargo-mutants stopped, mutants "not run").
+      - name: Free runner disk (mutated builds of the crate and its graph)
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                      /usr/local/.ghcup /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          df -h / | tail -1
+      # The scope this job is about to run resolves and names tests.
+      - name: mutation scopes are well-formed (from disk)
+        run: python3 scripts/mutants_scopes_check.py --self-test && python3 scripts/mutants_scopes_check.py
+      - name: mutation matrix and verdict
+        env:
+          CIRIS_PERSIST_PG_ADMIN_URL: postgres://ciris:ciris@localhost:5432/ciris_persist_test
+          MUTANTS_BUDGET_SECS: '7200'
+          MUTANTS_JOBS: '1'
+          MUTANTS_SHARD: ${{ matrix.shard }}
+          SCOPE: scripts/mutants/${{ matrix.scope }}.txt
+        run: scripts/mutants.sh cargo-mutants "$SCOPE"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants-${{ matrix.id }}
+          path: target/certify-logs/mutants/
+          retention-days: 30
+
+
+  mutants-weekly:
+    name: mutants-weekly (${{ matrix.scope }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '43 3 * * 0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      # v62.12 — the WEEKLY rows (55; Sunday and dispatch only). Measured at
+      # ~830 job-minutes in all (run 49103433471; longest row 29 min), so at 2
+      # slots the whole job takes ~7 h wall, alongside the powerset (557
+      # job-minutes at 2 slots, ~4.7 h; longest part 82 min). Both are well
+      # inside 20 h; each job keeps its own 150-minute timeout. Nothing is
+      # dropped: every shard still runs, later.
+      max-parallel: 2
+      matrix:
+        include:
           - {scope: scope-s2-goals, shard: '0/3', id: s2-goals-0-of-3, weekly: true}
           - {scope: scope-s2-goals, shard: '1/3', id: s2-goals-1-of-3, weekly: true}
           - {scope: scope-s2-goals, shard: '2/3', id: s2-goals-2-of-3, weekly: true}
@@ -64,12 +171,6 @@ jobs:
           - {scope: scope-s6v-vendor, shard: '2/3', id: s6v-vendor-2-of-3, weekly: true}
           # The consent sweep (CIRISPersist#934 step 4, #1105): 302 mutants, six
           # shards (600 s + 120 s x 51 = 6720 s each), weekly.
-          # The sites added when the memory backend was retired
-          # (CIRISPersist#1002): the #720 lifecycle predicate, the #691 tree binding, the
-          # moved fountain assembler, the test constructor) and the genesis
-          # scratch on both backends with its reaper. 44 mutants, one shard
-          # (600 s + 120 s x 44 = 5880 s), nightly.
-          - {scope: scope-s5-memory-retire, shard: '', id: s5-memory-retire, weekly: false}
           # Affiliations (CIRISPersist#1036, #1049, #1062, #1048): 212 mutants,
           # eight shards of <= 27, weekly. This scope measures ~168 s per
           # mutant on CI, so shards of 43 do not fit; 600 s + 168 s x 27 =
@@ -86,21 +187,9 @@ jobs:
           # 97 mutants, four shards of <= 25 at the measured 168 s
           # per mutant (600 s + 168 s x 25 = 4800 s), weekly. Three shards
           # would hold 33.
-          - {scope: scope-601-fixes, shard: '0/4', id: 601-fixes-0-of-4, weekly: true}
-          - {scope: scope-601-fixes, shard: '1/4', id: 601-fixes-1-of-4, weekly: true}
-          - {scope: scope-601-fixes, shard: '2/4', id: 601-fixes-2-of-4, weekly: true}
-          - {scope: scope-601-fixes, shard: '3/4', id: 601-fixes-3-of-4, weekly: true}
           # The consumer asks (CIRISPersist#1117, #1064, #1120, #1113).
           # 110 mutants, four shards of <= 28
           # (600 s + 168 s x 28 = 5304 s each at the CI rate), weekly.
-          # The principal fold (v59.1.1): `principals_of`'s owner-revocation
-          # clause, `may_receive_group_plane` reading it, and `epoch_minter::resolve`
-          # narrowing several granting minters to the author's sealer.
-          # 14 mutants, one shard (600 s + 168 s x 14 = 2952 s), nightly.
-          - {scope: scope-5911-principals, shard: '', id: 5911-principals, weekly: false}
-          # The Postgres pool (v59.1.2): `pool_config`'s size floor and
-          # `checkout`'s typed starvation. 2 mutants, one shard, nightly.
-          - {scope: scope-5912-pool, shard: '', id: 5912-pool, weekly: false}
           # The group plane (CIRISPersist#991 planes 2 and 3): 162 mutants, six
           # shards of <= 27 at the measured 168 s per mutant
           # (600 s + 168 s x 27 = 5136 s each), weekly.
@@ -110,10 +199,6 @@ jobs:
           - {scope: scope-s1-group-plane, shard: '3/6', id: s1-group-plane-3-of-6, weekly: true}
           - {scope: scope-s1-group-plane, shard: '4/6', id: s1-group-plane-4-of-6, weekly: true}
           - {scope: scope-s1-group-plane, shard: '5/6', id: s1-group-plane-5-of-6, weekly: true}
-          # The S1 retirements (KeyGrant, the member listing, the group
-          # record's withdraws): 10 mutants, one shard
-          # (600 s + 168 s x 10 = 2280 s), nightly.
-          - {scope: scope-s1-retire, shard: '', id: s1-retire, weekly: false}
           # v61 S4a (CIRISPersist#934, #1166): the shared plans the identical
           # doors moved onto, the bounded checkout. 161 mutants, nine shards
           # of <= 18; the witness filter is the doors' own suites on both
@@ -175,48 +260,31 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - name: skip the weekly scopes except on the weekly run
-        id: gate
-        env:
-          WEEKLY: ${{ matrix.weekly }}
-          SCHEDULE: ${{ github.event.schedule }}
-        run: |
-          if [ "$WEEKLY" = true ] && [ "$SCHEDULE" = '17 6 * * *' ]; then
-            echo run=false >> "$GITHUB_OUTPUT"; else echo run=true >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v6
-        if: steps.gate.outputs.run == 'true'
       - uses: dtolnay/rust-toolchain@1.97.0
-        if: steps.gate.outputs.run == 'true'
       - uses: ./.github/actions/ciriscache
-        if: steps.gate.outputs.run == 'true'
         with:
           plat: linux-x86_64
       - uses: taiki-e/install-action@v2
-        if: steps.gate.outputs.run == 'true'
         with:
           tool: cargo-nextest,cargo-mutants@27.1.0
       - name: psql client for pg_test_db.sh
-        if: steps.gate.outputs.run == 'true'
         run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)
       # The matrix scripts' own witnesses (fixture outputs, no cargo), before
       # two hours of mutants are read by them (CIRISPersist#1045 item 4).
       - name: mutants_matrix self-test
-        if: steps.gate.outputs.run == 'true'
         run: python3 scripts/mutants_matrix_test.py
       # The runner ran out of disk mid-scope (slice-gate run 41502607791:
       # "Free space left: 0 MB" → cargo-mutants stopped, mutants "not run").
       - name: Free runner disk (mutated builds of the crate and its graph)
-        if: steps.gate.outputs.run == 'true'
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
                       /usr/local/.ghcup /opt/hostedtoolcache/CodeQL 2>/dev/null || true
           df -h / | tail -1
       # The scope this job is about to run resolves and names tests.
       - name: mutation scopes are well-formed (from disk)
-        if: steps.gate.outputs.run == 'true'
         run: python3 scripts/mutants_scopes_check.py --self-test && python3 scripts/mutants_scopes_check.py
       - name: mutation matrix and verdict
-        if: steps.gate.outputs.run == 'true'
         env:
           CIRIS_PERSIST_PG_ADMIN_URL: postgres://ciris:ciris@localhost:5432/ciris_persist_test
           MUTANTS_BUDGET_SECS: '7200'
@@ -225,15 +293,16 @@ jobs:
           SCOPE: scripts/mutants/${{ matrix.scope }}.txt
         run: scripts/mutants.sh cargo-mutants "$SCOPE"
       - uses: actions/upload-artifact@v7
-        if: always() && steps.gate.outputs.run == 'true'
+        if: always()
         with:
           name: mutants-${{ matrix.id }}
           path: target/certify-logs/mutants/
           retention-days: 30
 
+
   powerset:
     name: powerset ${{ matrix.part }}/8
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '43 6 * * 0'
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '43 3 * * 0'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     # Blocking. Every feature implies its prerequisites, so sets such as `tls`
@@ -241,6 +310,7 @@ jobs:
     # (CIRISPersist#1030).
     strategy:
       fail-fast: false
+      max-parallel: 2   # v62.12 — see `mutants-weekly`: every part still runs, 2 at a time
       matrix:
         part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:

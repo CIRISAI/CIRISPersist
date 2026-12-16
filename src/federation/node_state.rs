@@ -139,14 +139,6 @@ impl StateBand {
             self
         }
     }
-
-    /// Is this band anything other than [`Green`](Self::Green)? The one
-    /// predicate a consumer should use to decide whether to draw attention,
-    /// so "needs a look" has exactly one definition.
-    #[must_use]
-    pub const fn needs_attention(&self) -> bool {
-        !matches!(self, Self::Green)
-    }
 }
 
 impl std::fmt::Display for StateBand {
@@ -345,9 +337,6 @@ pub struct ConsentSlaSignal {
     pub read_only: bool,
 }
 
-/// How many overdue `attestation_id`s [`ConsentSlaSignal`] carries.
-pub const OVERDUE_SAMPLE_CAP: usize = 16;
-
 /// CIRISServer#356 — the #583 tail-squeeze tripwire, **as a band that can say
 /// "not tested"**.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -365,18 +354,6 @@ pub struct PeerQuotaSignal {
     pub note: String,
 }
 
-/// The sentence [`PeerQuotaSignal::note`] always carries.
-pub const PEER_QUOTA_NOTE: &str =
-    "process-local gauge, not node state: resets on restart, differs \
-                                   between processes serving one node, and is stored nowhere. \
-                                   slot_denials must be 0 by the tracked-peers cap derivation; a \
-                                   non-zero reading means that arithmetic no longer holds in this \
-                                   build. refusals_by_budget / refused_keys_in_window (#609) count \
-                                   ordinary quota refusals per budget and distinct refused keys in \
-                                   the burst window; the BAND does not read them — a correct \
-                                   refusal is a fault report about someone else, so banding \
-                                   belongs to the consumer's standing fold.";
-
 /// CIRISServer#356 — one of the signals that is **not a node fact**, named
 /// together with the target it needs and the binding that answers it.
 ///
@@ -392,55 +369,6 @@ pub struct TargetedSignal {
     /// The FFI binding that answers it.
     pub binding: String,
 }
-
-/// The closed list behind [`NodeState::targeted`], as `(signal, requires,
-/// binding)`. A `const` table rather than a `LazyLock<Vec<_>>` so it is
-/// reviewable in one place and cannot be mutated at runtime.
-pub const TARGETED_SIGNALS: &[(&str, &str, &str)] = &[
-    (
-        "transit_eligibility",
-        "a peer key id",
-        "resolve_transit_eligibility_json",
-    ),
-    (
-        "load_bearing",
-        "a CEG object (kind + id)",
-        "is_load_bearing_json",
-    ),
-    (
-        "reverse_quorum_standing",
-        "a cohort and an action attestation id",
-        "resolve_reverse_quorum_json",
-    ),
-    (
-        "steward_tier_standing",
-        "a cohort and an action attestation id (per-objection)",
-        "resolve_reverse_quorum_json",
-    ),
-];
-
-/// [`TARGETED_SIGNALS`] as the owned rows [`NodeState::targeted`] carries.
-#[must_use]
-pub fn targeted_signals() -> Vec<TargetedSignal> {
-    TARGETED_SIGNALS
-        .iter()
-        .map(|(signal, requires, binding)| TargetedSignal {
-            signal: (*signal).to_owned(),
-            requires: (*requires).to_owned(),
-            binding: (*binding).to_owned(),
-        })
-        .collect()
-}
-
-/// The fields of [`NodeState`] whose band moves with [`NodeState::as_of`]
-/// alone — **no state change, no new row**.
-pub const CLOCK_DEPENDENT_FIELDS: &[&str] = &[
-    "trust_root.drill_band",
-    "trust_root.standing",
-    "key_statements.standing",
-    "quarantine.state",
-    "consent_sla.overdue",
-];
 
 /// CIRISServer#356 — **how is this node?**, folded once.
 ///
@@ -574,98 +502,4 @@ pub async fn resolve_node_state(
     Err(crate::federation::Error::Unsupported {
         method: "resolve_node_state",
     })
-}
-
-/// v31.0.0 (CIRISPersist#648) — the constitutional-seed leg.
-///
-/// Re-derived on every read for the reason
-/// [`genesis_posture`](super::genesis::genesis_posture) documents: the
-/// pre-genesis → entrenched transition happens WHILE the process runs, so a
-/// value cached at boot would keep warning after the ceremony that fixed it.
-async fn resolve_genesis_signal(directory: &dyn FederationDirectory) -> GenesisSignal {
-    use super::genesis::GenesisPosture;
-    let posture = super::genesis::genesis_posture(directory).await;
-    let band = match posture {
-        GenesisPosture::Entrenched => StateBand::Green,
-        // Yellow, not red: 31.0.0 ships in this state deliberately. It warrants
-        // attention (a ceremony is owed) and it is not a malfunction.
-        GenesisPosture::PreGenesis { .. } => StateBand::Yellow,
-        GenesisPosture::Divergent { .. } => StateBand::Red,
-        GenesisPosture::Unreadable { .. } => StateBand::Unknown,
-    };
-    GenesisSignal {
-        band,
-        banner: posture.banner(),
-        posture,
-    }
-}
-
-/// The consent-SLA leg — **read-only**, by construction.
-async fn resolve_consent_sla_signal(
-    directory: &dyn FederationDirectory,
-    now: DateTime<Utc>,
-    sla: std::time::Duration,
-) -> ConsentSlaSignal {
-    let sla_seconds = sla.as_secs();
-    match directory
-        .list_consent_revocation_promotion_overdue_readonly(now, sla)
-        .await
-    {
-        Ok(rows) => ConsentSlaSignal {
-            band: if rows.is_empty() {
-                StateBand::Green
-            } else {
-                StateBand::Red
-            },
-            overdue: Some(rows.len()),
-            sla_seconds,
-            sample_attestation_ids: rows
-                .iter()
-                .take(OVERDUE_SAMPLE_CAP)
-                .map(|r| r.attestation_id.clone())
-                .collect(),
-            read_only: true,
-        },
-        Err(_) => ConsentSlaSignal {
-            band: StateBand::Unknown,
-            overdue: None,
-            sla_seconds,
-            sample_attestation_ids: Vec::new(),
-            read_only: true,
-        },
-    }
-}
-
-/// CIRISServer#356 — **the one place the peer-quota reading becomes a band.**
-///
-/// Its own function so the rule is testable without a backend and cannot be
-/// stated twice: a unit test that re-implemented this match would go on passing
-/// after the real path changed, which is the shape of a test that proves
-/// nothing.
-#[must_use]
-pub fn peer_quota_band(observation: Option<&PeerQuotaObservation>) -> StateBand {
-    match observation {
-        // The derivation no longer holds in this build. See
-        // `PER_PEER_QUOTA_TRACKED_PEERS_CAP`.
-        Some(o) if o.slot_denials > 0 => StateBand::Red,
-        // Clean AND exercised: at least one peer write has been charged
-        // against this quota, so the zero means something. Deliberately
-        // NOT reading the #609 refusal counters: a correct refusal is a
-        // fault report about someone ELSE, while this band's Red means
-        // THIS build's arithmetic broke — see PEER_QUOTA_NOTE.
-        Some(o) if o.tracked_peers > 0 => StateBand::Green,
-        // Clean and NOT exercised (a fresh process), or no quota at all.
-        // Both are "I have not tested this", which is not "it passed".
-        _ => StateBand::Unknown,
-    }
-}
-
-/// The peer-quota leg. Synchronous — the quota is a mutex, not a table.
-fn resolve_peer_quota_signal(directory: &dyn FederationDirectory) -> PeerQuotaSignal {
-    let observation = directory.peer_quota_observation();
-    PeerQuotaSignal {
-        band: peer_quota_band(observation.as_ref()),
-        observation,
-        note: PEER_QUOTA_NOTE.to_owned(),
-    }
 }

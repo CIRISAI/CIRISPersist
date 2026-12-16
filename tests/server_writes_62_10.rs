@@ -10,11 +10,13 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::in_force::{device_grants_to, handler_for, session_holder};
+use ciris_persist::ask::in_force::{
+    device_grants_by, device_grants_to, handler_for, session_holder,
+};
 use ciris_persist::ask::produce::{
-    claim_withdraw, counted_withdraw, device_grant, found_room, further_voice, session_claim,
-    BindingScope, DeviceGrant, Founder, Founding, GroupKind, Pen, RoomVoice, SessionClaimFacts,
-    DELEGATION_SCOPE_OUT_OF_ROLE, SESSION_LEASE_MAX_MS,
+    claim_withdraw, config_set, counted_withdraw, device_grant, found_room, further_voice,
+    session_claim, BindingScope, ClaimScope, ConfigSet, DeviceGrant, Founder, Founding, GroupKind,
+    Pen, RoomVoice, SessionClaimFacts, DELEGATION_SCOPE_OUT_OF_ROLE, SESSION_LEASE_MAX_MS,
 };
 use ciris_persist::ask::rows::{decode_statement, load_row, rows_about_in_family, Loaded};
 use ciris_persist::ask::seats::AskError;
@@ -991,11 +993,11 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
         !now_ids.contains(&target),
         "the replaced grant is no longer in force: {now_ids:?} (before {ids_before:?})"
     );
-    // 9. A withdrawal naming a head this node does not hold: the owner's own
-    //    withdrawal needs no past (rule 1), so it is no wait state; it ends the
-    //    grant. (A state the crate WAITS on, one whose rule reads an unheld
-    //    past, is not reachable with the producers here; the `Waiting`
-    //    propagation in `in_force::ended` has no witness.)
+    // 9. The owner's withdrawal is read over its own past: the Kernel reads the
+    //    statement's voice over the rows it names, so a head this node holds
+    //    lets it end the grant, and a head it does NOT hold makes the reading
+    //    wait (the grant is not ended, and the read says so) until the head
+    //    arrives.
     let mut g4 = grant(&["message_io"]);
     g4.asserted_at_ms = at + 30;
     let st4 = e
@@ -1009,18 +1011,67 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
         .await
         .unwrap();
     land(e, &v4).await;
-    let missing: Digest32 = [0x55; 32];
-    let wd = claim_withdraw(&owner.pen, &st4, Some(&missing), now_ms()).unwrap();
+    let held_head: Digest32 = row_of(&st4).0;
+    let wd = claim_withdraw(&owner.pen, &st4, Some(&held_head), now_ms()).unwrap();
     let wd = e.sign_draft(&wd).await.unwrap();
-    match e.put_edition2_statement(&wd, None).await {
-        Err(err) => println!("the door refuses a withdrawal with an unheld head: {err}"),
-        Ok(_) => must!(
-            matches!(
-                device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await,
-                Ok(ref v) if v.iter().all(|g| g.row != row_of(&st4))
-            ),
-            "the owner's withdrawal ends the grant"
+    land(e, &wd).await;
+    must!(
+        matches!(
+            device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await,
+            Ok(ref v) if v.iter().all(|g| g.row != row_of(&st4))
         ),
+        "the owner's withdrawal naming a held head ends the grant"
+    );
+    // The same withdrawal naming a head not held waits, leaving the grant in
+    // force, until the head arrives.
+    let mut g5 = grant(&["message_io"]);
+    g5.asserted_at_ms = at + 40;
+    let st5 = e
+        .sign_draft(&device_grant(&owner.pen, &g5).unwrap())
+        .await
+        .unwrap();
+    land(e, &st5).await;
+    let v5 = client
+        .engine
+        .sign_draft(&further_voice(&st5, &client.pen).unwrap())
+        .await
+        .unwrap();
+    land(e, &v5).await;
+    let one = Value::Map(vec![(Value::Text("level".into()), Value::Uint(1))]);
+    let head_draft = config_set(
+        &owner.pen,
+        &ConfigSet {
+            node: &owner.pen.iss,
+            key: "later_head",
+            value: &one,
+            scope: ClaimScope::SelfCollective,
+            head: None,
+            replaces: None,
+            asserted_at_ms: at + 50,
+        },
+    )
+    .unwrap();
+    let head_st = e.sign_draft(&head_draft).await.unwrap();
+    let later_head: Digest32 = row_of(&head_st).0;
+    let wd5 = claim_withdraw(&owner.pen, &st5, Some(&later_head), now_ms()).unwrap();
+    let wd5 = e.sign_draft(&wd5).await.unwrap();
+    match e.put_edition2_statement(&wd5, None).await {
+        Err(err) => println!("the door holds a withdrawal with an unheld head back: {err}"),
+        Ok(_) => {
+            let waiting = device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await;
+            must!(
+                matches!(waiting, Err(AskError::Waiting { .. })),
+                "a withdrawal naming an unheld head waits, the grant not ended: {waiting:?}"
+            );
+            land(e, &head_st).await;
+            must!(
+                matches!(
+                    device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await,
+                    Ok(ref v) if v.iter().all(|g| g.row != row_of(&st5))
+                ),
+                "once the head arrives the withdrawal ends the grant"
+            );
+        }
     }
 }
 
@@ -1134,4 +1185,134 @@ async fn postgres_a_device_grant_lands_reads_back_and_is_revoked() {
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_a_withdrawal_states_the_placement_of_its_target() {
     on_pg(|dsn, s| async move { run_withdraw_placement(&dsn, s).await }).await;
+}
+
+// ---------------------------------------------- the owner's side of grants
+
+async fn run_grants_by(dsn: &str, sd: [u8; 32]) {
+    let owner = person(seed(0x21, 1, &sd), dsn).await;
+    let c1 = person(seed(0x21, 2, &sd), dsn).await;
+    let c2 = person(seed(0x21, 3, &sd), dsn).await;
+    let other = person(seed(0x21, 4, &sd), dsn).await;
+    let e = &owner.engine;
+    for r in [&owner, &c1, &c2, &other] {
+        e.put_edition2_statement(&r.record, None)
+            .await
+            .expect("key record kept");
+    }
+    let dir = e.federation_directory();
+    let at = now_ms() - 1_000;
+    let until = at + 3_600_000;
+    let mk = |client: &Person, scope: &'static [&'static str], t: u64| {
+        let g = DeviceGrant {
+            delegate: &client.pen.iss,
+            scope,
+            purpose: Some("a client"),
+            valid_from_ms: None,
+            valid_until_ms: until,
+            at: BindingScope::SelfScope,
+            head: None,
+            asserted_at_ms: at + t,
+        };
+        device_grant(&owner.pen, &g).expect("draft")
+    };
+    // c1: two grants (one will be withdrawn), voiced by c1 for the first
+    // only; c2: one grant voiced by c2.
+    let s1 = e.sign_draft(&mk(&c1, &["act_on_behalf"], 0)).await.unwrap();
+    let s2 = e.sign_draft(&mk(&c1, &["message_io"], 1)).await.unwrap();
+    let s3 = e.sign_draft(&mk(&c2, &["act_on_behalf"], 2)).await.unwrap();
+    for s in [&s1, &s2, &s3] {
+        land(e, s).await;
+    }
+    let v1 = c1
+        .engine
+        .sign_draft(&further_voice(&s1, &c1.pen).unwrap())
+        .await
+        .unwrap();
+    let v3 = c2
+        .engine
+        .sign_draft(&further_voice(&s3, &c2.pen).unwrap())
+        .await
+        .unwrap();
+    land(e, &v1).await;
+    land(e, &v3).await;
+    // another owner's grant to c1 is not this owner's
+    let o = other
+        .engine
+        .sign_draft(&{
+            let g = DeviceGrant {
+                delegate: &c1.pen.iss,
+                scope: &["act_on_behalf"],
+                purpose: None,
+                valid_from_ms: None,
+                valid_until_ms: until,
+                at: BindingScope::SelfScope,
+                head: None,
+                asserted_at_ms: at,
+            };
+            device_grant(&other.pen, &g).unwrap()
+        })
+        .await
+        .unwrap();
+    land(e, &o).await;
+
+    let now = now_ms();
+    let by = device_grants_by(dir.as_ref(), &owner.pen.iss, now)
+        .await
+        .unwrap();
+    must_eq!(by.len(), 3, "{by:?}");
+    let find = |s: &[u8]| by.iter().find(|g| g.grant.row == row_of(s)).cloned();
+    let g1 = find(&s1).expect("g1");
+    must_eq!(g1.client, c1.pen.iss);
+    must!(g1.voiced_by_client, "c1 voiced its first grant");
+    must_eq!(g1.grant.owner, owner.pen.iss);
+    let g2 = find(&s2).expect("g2");
+    must!(!g2.voiced_by_client, "c1 has not voiced its second grant");
+    let g3 = find(&s3).expect("g3");
+    must_eq!(g3.client, c2.pen.iss);
+    must!(g3.voiced_by_client);
+    must!(
+        by.iter().all(|g| g.grant.row != row_of(&o)),
+        "another owner's grant is not listed"
+    );
+    // the mirror agrees where both apply
+    let to = device_grants_to(dir.as_ref(), &c1.pen.iss, now)
+        .await
+        .unwrap();
+    must_eq!(to.len(), 1);
+    must_eq!(to[0].row, g1.grant.row);
+    // term: the same bounds
+    must!(
+        device_grants_by(dir.as_ref(), &owner.pen.iss, until)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the term ended"
+    );
+    // withdrawn: the owner revokes the second
+    let w = claim_withdraw(&owner.pen, &s2, None, now_ms()).unwrap();
+    let w = e.sign_draft(&w).await.unwrap();
+    land(e, &w).await;
+    let by = device_grants_by(dir.as_ref(), &owner.pen.iss, now_ms())
+        .await
+        .unwrap();
+    must_eq!(by.len(), 2, "{by:?}");
+    must!(by.iter().all(|g| g.grant.row != row_of(&s2)), "withdrawn");
+    // the client is not an owner of anything
+    must!(device_grants_by(dir.as_ref(), &c1.pen.iss, now_ms())
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_an_owner_reads_the_grants_it_made() {
+    run_grants_by("sqlite::memory:", [0x5D; 32]).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_an_owner_reads_the_grants_it_made() {
+    on_pg(|dsn, s| async move { run_grants_by(&dsn, s).await }).await;
 }

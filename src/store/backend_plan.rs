@@ -57,23 +57,6 @@ pub(crate) struct PlannedTraceErasure {
     pub(crate) received_at: DateTime<Utc>,
 }
 
-/// What an erasure transaction removed, as counted inside it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ErasedTraces {
-    /// `trace_events` rows deleted.
-    pub(crate) trace_events: u64,
-    /// `trace_llm_calls` rows deleted.
-    pub(crate) trace_llm_calls: u64,
-    /// Row-backed detections hard-deleted under their `withdraws`.
-    pub(crate) detection_rows_erased: u64,
-    /// `federation_keys` rows deleted (one-key scope only).
-    pub(crate) federation_keys: u64,
-    /// `federation_attestations` rows deleted (one-key scope only).
-    pub(crate) federation_attestations: u64,
-    /// `federation_revocations` rows deleted (one-key scope only).
-    pub(crate) federation_revocations: u64,
-}
-
 impl PlannedTraceErasure {
     /// The signing key the scope pins, if any.
     #[must_use]
@@ -84,18 +67,6 @@ impl PlannedTraceErasure {
             } => Some(signature_key_id),
             TraceErasureScope::Full => None,
         }
-    }
-
-    /// Whether the scope takes the key's federation rows too.
-    #[must_use]
-    pub(crate) fn includes_federation_key(&self) -> bool {
-        matches!(
-            self.scope,
-            TraceErasureScope::OneKey {
-                include_federation_key: true,
-                ..
-            }
-        )
     }
 }
 

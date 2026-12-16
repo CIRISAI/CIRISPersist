@@ -289,10 +289,6 @@ fn unauthorised(notice_id: Option<&str>, reason: &'static str, detail: String) -
 /// `LegalBasis::StewardPurge`, CIRISConstitution rc8@8c8f536).
 pub const STEWARD_PURGE_BASIS: &str = "steward_purge";
 
-/// The sample a dry run shows: the first N record ids in JCS order (CSD-108
-/// §6 Q6). A VIEW of the ledger, which holds every id.
-pub const SAMPLE_LEN: usize = 20;
-
 /// How long after the tombstone the retraction round is taken as settled:
 /// `W` = 72 h (259 200 s), the CC 2.6.7 / 4.2.6 "until everyone has heard"
 /// constant (CIRISConstitution rc8@8c8f536; operator-confirmed 2026-10-09).
@@ -525,22 +521,6 @@ pub const ATTESTATION_PROJECTIONS: &[(&str, &str, ProjectionRemoval)] = &[
     ),
 ];
 
-/// Tables with an `*attestation_id` column that are NOT projections of a
-/// `federation_attestations` row: their own signed records whose identifier
-/// is spelled `attestation_id` (`table`, why).
-pub const INDEPENDENT_ATTESTATION_ID_TABLES: &[(&str, &str)] = &[
-    ("federation_attestations", "the row itself"),
-    (
-        "cirisnode_promotion_attestations",
-        "the cirisnode plane's own promotion records, written by src/cirisnode",
-    ),
-    (
-        "federation_attestations_form_refused",
-        "v61 (CC 2.6.2) — the ledger of rows refused for the form of a signed instant; \
-         the row itself is gone and no body is kept",
-    ),
-];
-
 /// The page size of the attestation scan the selection classes resolve over.
 const SCAN_PAGE: u32 = 256;
 
@@ -756,15 +736,6 @@ pub enum PurgeSelection {
 }
 
 impl PurgeSelection {
-    /// CIRISPersist#1040 — the mock-LLM class: every trace whose LLM calls
-    /// report [`MOCK_LLM_MODEL`].
-    #[must_use]
-    pub fn mock_llm_traces() -> Self {
-        Self::MockModelTraces {
-            model: MOCK_LLM_MODEL.to_owned(),
-        }
-    }
-
     /// Does this selection pick `row` on the attestation scan, on its own
     /// facts? Pure. A class is this predicate plus its seeds (the actor's key
     /// and traces, the model's traces) and the derivation every class shares
@@ -1335,39 +1306,6 @@ fn withhold_orphaned_derivatives(
 
 // ── the dry run ────────────────────────────────────────────────────────────
 
-/// What a dry run reports (CSD-108: counts → notice → quorum). Writes
-/// NOTHING.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PurgeDryRun {
-    /// The selection as asked.
-    pub selection: PurgeSelection,
-    /// The digest the notice must name.
-    pub selection_digest: String,
-    /// Every record.
-    pub record_count: u64,
-    /// Per-table record counts — the notice signs these.
-    pub counts: BTreeMap<String, u64>,
-    /// Informational row counts behind the trace records
-    /// (`trace_events`, `trace_llm_calls`).
-    pub table_rows: BTreeMap<String, u64>,
-    /// The first [`SAMPLE_LEN`] record ids in JCS order.
-    pub sample: Vec<String>,
-    /// What a class found and left out, and why.
-    pub withheld: Vec<Withheld>,
-    /// ByIds members the door will refuse at.
-    pub inadmissible: Vec<Withheld>,
-    /// The ledger, to be written to `evidence/purges/<date>-<digest>.tsv`
-    /// BEFORE the notice is cosigned (its `evidence_refs` point at it).
-    pub ledger_tsv: String,
-    /// The `takedown_notice` payload (CC 3.3.2) to complete and cosign:
-    /// `legal_basis`, `content_sha256` (the selection digest),
-    /// `content_holder_key_ids` (empty: a purge names no holder) and
-    /// `selection_counts` are filled; the proposer fills `claimant_key_id`,
-    /// `claim_text`, `good_faith_statement`, `jurisdiction`, `evidence_refs`
-    /// (the dry-run ledger), `asserted_at` and `expires_at`.
-    pub notice_template: serde_json::Value,
-}
-
 /// Render a ledger. `header` carries the preimage fields the file claims
 /// (digest, count, and — once executed — notice id, claimant, actor,
 /// instant); every row carries the digest and notice id it belongs to.
@@ -1397,18 +1335,6 @@ fn render_ledger(header: &[(&str, String)], notice_id: &str, records: &[PurgeRec
 
 // ── the interim no-human-subject gate ──────────────────────────────────────
 
-/// One record the interim gate refuses, and why.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HumanSubject {
-    /// The record id.
-    pub record_id: String,
-    /// The subject key that is a person, or that could not be resolved (empty
-    /// when the record's subjects themselves could not be read).
-    pub subject: String,
-    /// Why.
-    pub reason: String,
-}
-
 /// The subjects of an attestation: its `subject_key_ids` and its
 /// `attested_key_id` (the key the row is ABOUT). Not its author: an
 /// attestation's subject is who it is about.
@@ -1421,344 +1347,17 @@ pub(crate) fn attestation_subjects(row: &Attestation) -> BTreeSet<String> {
         .collect()
 }
 
-/// The subjects of the rows held HERE that hold or bind each blob in `shas`
-/// (64-hex sha256): every `scores` row whose `evidence_refs` cite it, every
-/// tier, in one attestation scan. v55.0.0 (CIRISPersist#989) — the holding
-/// claim is a `scores` row on `custody:ack:v1` citing its blob, so it is one
-/// of them; a retired `holds_bytes` row a node still holds is read by no fold
-/// and names nothing here (a blob only it named is not proven non-human and
-/// is refused, fail-closed). A sha no held row names is absent from the map.
-/// Local state only: never a bundle's `derived_from`.
-///
-/// # Errors
-///
-/// The scan's.
-async fn blob_binding_subjects<F>(
-    directory: &F,
-    shas: &BTreeSet<String>,
-) -> Result<BTreeMap<String, BTreeSet<String>>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    if shas.is_empty() {
-        return Ok(out);
-    }
-    scan_attestations(directory, |row| {
-        let named: Vec<&String> = if row.attestation_type == attestation_type::SCORES {
-            evidence_refs(&row.attestation_envelope)
-                .iter()
-                .filter_map(|e| shas.get(e.as_str()))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        for sha in named {
-            out.entry(sha.clone())
-                .or_default()
-                .extend(attestation_subjects(&row));
-        }
-    })
-    .await?;
-    Ok(out)
-}
-
 // ── the notice ─────────────────────────────────────────────────────────────
 
 /// The authorisation: a `takedown_notice` envelope and its WHOLE cosignature
 /// set, each a hybrid signature over `JCS(envelope)`
-/// ([`notice_signing_bytes`]).
+/// (`notice_signing_bytes`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StewardPurgeNotice {
     /// The signed envelope.
     pub envelope: serde_json::Value,
     /// Every cosignature (Ed25519 + bound ML-DSA-65 per founder).
     pub cosignatures: Vec<crate::federation::types::RetiredMemberPairSignature>,
-}
-
-/// The notice's signed members, parsed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoticeTerms {
-    /// `hex(sha256(JCS(envelope)))` — the notice id every tombstone cites.
-    pub notice_id: String,
-    /// The trust root's `community_key_id`.
-    pub claimant_key_id: String,
-    /// The digest the notice authorises.
-    pub selection_digest: String,
-    /// Per-table counts the notice authorises, when it carries the OPTIONAL
-    /// `selection_counts` member (CC 3.3.2, CIRISConstitution rc8@8c8f536).
-    /// Absent, the digest alone binds the selection.
-    pub selection_counts: Option<BTreeMap<String, u64>>,
-    /// The notice's own instant.
-    pub asserted_at: chrono::DateTime<chrono::Utc>,
-    /// When it stops authorising.
-    pub expires_at: chrono::DateTime<chrono::Utc>,
-}
-
-/// The JCS bytes the cosigners sign (and the notice id hashes): RFC 8785
-/// over the envelope (`jcs::canonicalize`). v62.0.0 (VA-steward-purge) —
-/// CIRISVerify 23.3.3 removes `accord_genesis::accord_family_signing_bytes`
-/// with the pair producers; it was `jcs::canonicalize` itself (CIRISVerify v23.3.2
-/// `accord_genesis.rs` l.157–159), so the bytes, and every notice id, are
-/// unchanged.
-///
-/// # Errors
-///
-/// [`token::UNAUTHORISED`] when the envelope does not canonicalize.
-pub fn notice_signing_bytes(envelope: &serde_json::Value) -> Result<Vec<u8>, Error> {
-    ciris_verify_core::jcs::canonicalize(envelope).map_err(|e| {
-        unauthorised(
-            None,
-            unauthorised_reason::NOTICE_MALFORMED,
-            format!("the notice envelope does not canonicalize: {e}"),
-        )
-    })
-}
-
-/// v62.0.0 (JSON-cut slice B) — **the purge notice as an edition-2 draft**:
-/// the `takedown_notice:{basis}` row each founder states with its own
-/// composite key (a counted row at `steward_purge`: no `author`; each
-/// cosigner's statement over the same payload is one voice, CC 2.6.1.9).
-/// Returns the [`Draft`](super::edition2::emit::Draft) for the founder whose
-/// kid is `kid` and identity-ref `iss`, in place of the JCS bytes
-/// ([`notice_signing_bytes`]). `sub` is the notice's subject.
-///
-/// # Errors
-/// `edition2_payload_invalid` (the envelope's members as a payload; its
-/// `dimension` must resolve to a `takedown_notice` family).
-pub fn draft_notice(
-    kid: &super::edition2::Digest32,
-    iss: &str,
-    sub: &str,
-    envelope: &serde_json::Value,
-    asserted_at_ms: u64,
-) -> Result<super::edition2::emit::Draft, Error> {
-    super::edition2::emit::draft_from_envelope(
-        kid,
-        iss,
-        sub,
-        super::types::attestation_type::SCORES,
-        envelope,
-        asserted_at_ms,
-        None,
-    )
-}
-
-/// Parse and shape-check the notice's signed members (CC 3.3.2 shape plus the
-/// `steward_purge` members). Every failure is [`token::UNAUTHORISED`].
-///
-/// # Errors
-///
-/// [`token::UNAUTHORISED`] naming the member.
-pub fn notice_terms(envelope: &serde_json::Value) -> Result<NoticeTerms, Error> {
-    let bytes = notice_signing_bytes(envelope)?;
-    let notice_id = hex::encode(sha2::Sha256::digest(&bytes));
-    let unauth = |detail: String| {
-        unauthorised(
-            Some(&notice_id),
-            unauthorised_reason::NOTICE_MALFORMED,
-            detail,
-        )
-    };
-    let s = |k: &str| -> Result<String, Error> {
-        match envelope.get(k).and_then(serde_json::Value::as_str) {
-            Some(v) if !v.trim().is_empty() => Ok(v.to_owned()),
-            _ => Err(unauth(format!("the notice carries no non-empty `{k}`"))),
-        }
-    };
-    let basis = s("legal_basis")?;
-    if basis != STEWARD_PURGE_BASIS {
-        return Err(unauthorised(
-            Some(&notice_id),
-            unauthorised_reason::WRONG_BASIS,
-            format!(
-                "legal_basis {basis:?} does not authorise a steward purge (only \
-             `{STEWARD_PURGE_BASIS}` does, CIRISConstitution#165)"
-            ),
-        ));
-    }
-    let claimant_key_id = s("claimant_key_id")?;
-    // CC 3.3.2: for `steward_purge`, `content_sha256` IS the selection digest.
-    let selection_digest = s("content_sha256")?;
-    if !is_hex64(&selection_digest) {
-        return Err(unauth(
-            "content_sha256 (the selection digest) is not 64 lowercase hex".to_owned(),
-        ));
-    }
-    if !envelope
-        .get("content_holder_key_ids")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|a| a.iter().all(serde_json::Value::is_string))
-    {
-        return Err(unauth(
-            "content_holder_key_ids must be a string array (CC 3.3.2)".to_owned(),
-        ));
-    }
-    s("claim_text")?;
-    s("good_faith_statement")?;
-    s("jurisdiction")?;
-    let refs = envelope
-        .get("evidence_refs")
-        .and_then(serde_json::Value::as_array)
-        .filter(|a| !a.is_empty() && a.iter().all(serde_json::Value::is_string))
-        .ok_or_else(|| {
-            unauth("evidence_refs must name the dry-run ledger (a non-empty string array)".into())
-        })?;
-    let _ = refs;
-    let selection_counts: Option<BTreeMap<String, u64>> = match envelope.get("selection_counts") {
-        None => None,
-        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| {
-            unauth("selection_counts, when present, must be an object of table -> count".into())
-        })?),
-    };
-    let instant = |k: &str| -> Result<chrono::DateTime<chrono::Utc>, Error> {
-        let raw = s(k)?;
-        chrono::DateTime::parse_from_rfc3339(&raw)
-            .map(|t| t.with_timezone(&chrono::Utc))
-            .map_err(|e| unauth(format!("`{k}` is not RFC 3339: {e}")))
-    };
-    let asserted_at = instant("asserted_at")?;
-    let expires_at = instant("expires_at")?;
-    if expires_at <= asserted_at {
-        return Err(unauth("expires_at must be after asserted_at".to_owned()));
-    }
-    Ok(NoticeTerms {
-        notice_id,
-        claimant_key_id,
-        selection_digest,
-        selection_counts,
-        asserted_at,
-        expires_at,
-    })
-}
-
-/// v62.0.0 (BH-fix1; RULINGS "composite signatures only") — **the earlier
-/// notice's authorisation**: its cosignatures are separate Ed25519 +
-/// ML-DSA-65 pairs (Verify's `ThresholdSignature`) over `JCS(envelope)`, and
-/// their verify is DELETED (with `verify_purge_authorisation` and
-/// `canonical_community::trust_root_cosigners_over`). A notice reaching here
-/// is refused by name (`earlier_form_object`); every door that reaches it
-/// refuses the earlier form first. An edition-2 notice is a
-/// `takedown_notice:steward_purge` row whose founders' cosigns are its
-/// voices ([`verify_purge_authorisation_edition2`]).
-async fn authorise_at<F>(
-    directory: &F,
-    notice: &StewardPurgeNotice,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<(NoticeTerms, BTreeSet<String>), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let _ = (directory, notice, now);
-    Err(super::edition2::door::earlier_form_signature("purge"))
-}
-
-/// The notice's window at `now`: not asserted in the future (beyond the
-/// touch skew), not expired. Shared by both authorisations.
-fn check_notice_window(
-    terms: &NoticeTerms,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<(), Error> {
-    let unauth =
-        |reason: &'static str, detail: String| unauthorised(Some(&terms.notice_id), reason, detail);
-    let skew = super::admission::DEFAULT_MAX_TOUCH_SKEW;
-    if terms.asserted_at > now + skew {
-        return Err(unauth(
-            unauthorised_reason::NOT_YET_VALID,
-            format!(
-                "the notice is asserted at {}, in the future",
-                terms.asserted_at.to_rfc3339()
-            ),
-        ));
-    }
-    if terms.expires_at <= now {
-        return Err(unauth(
-            unauthorised_reason::EXPIRED,
-            format!("the notice expired at {}", terms.expires_at.to_rfc3339()),
-        ));
-    }
-    Ok(())
-}
-
-/// The bundle a steward purge is counted over: its statement's `refs.head`.
-fn bundle_head_of_statement(statement: &[u8]) -> Option<ciris_verify_core::edition2::Digest32> {
-    let (_, names) = super::edition2::names::of_statement_names(statement)?;
-    super::edition2::names::single(&names, "head").map(|r| r.0)
-}
-
-/// The lineage a steward purge names: its statement's CWT `sub`.
-fn lineage_of_statement(statement: &[u8]) -> Option<String> {
-    let (protected, _) = super::edition2::liveness::statement_parts(statement)?;
-    protected
-        .get_int(15)?
-        .get_int(2)?
-        .as_text()
-        .map(str::to_owned)
-}
-
-/// The terms of an edition-2 steward purge notice, from its statement's
-/// payload (`edition2::typed::takedown_payload`'s members). The notice id is
-/// the row id.
-fn notice_terms_of_statement(statement: &[u8], notice_id: &str) -> Result<NoticeTerms, String> {
-    use ciris_verify_core::cde::Value;
-    let (_, payload) = super::edition2::liveness::statement_parts(statement)
-        .ok_or_else(|| "the held statement does not decode".to_owned())?;
-    let text = |m: &str| payload.get_text(m).and_then(Value::as_text);
-    if text("legal_basis") != Some(STEWARD_PURGE_BASIS) {
-        return Err(format!(
-            "the notice's legal_basis is not {STEWARD_PURGE_BASIS:?}"
-        ));
-    }
-    let instant = |m: &str| {
-        payload
-            .get_text(m)
-            .and_then(Value::as_u64)
-            .and_then(|ms| i64::try_from(ms).ok())
-            .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
-            .ok_or_else(|| format!("the notice carries no `{m}` (uint, ms)"))
-    };
-    let selection_digest = match payload.get_text("content_sha256").and_then(Value::as_array) {
-        Some([alg, d]) if alg.as_i64() == Some(-16) => d
-            .as_bytes()
-            .filter(|b| b.len() == 32)
-            .map(hex::encode)
-            .ok_or_else(|| "content_sha256 is not a SHA-256 digest".to_owned())?,
-        _ => return Err("the notice carries no content_sha256 digest".to_owned()),
-    };
-    let selection_counts = match payload.get_text("selection_counts") {
-        None => None,
-        Some(m) => Some(
-            m.as_map()
-                .ok_or_else(|| "selection_counts is not a map".to_owned())?
-                .iter()
-                .map(|(k, v)| match (k.as_text(), v.as_u64()) {
-                    (Some(k), Some(n)) => Ok((k.to_owned(), n)),
-                    _ => Err("selection_counts maps text to uint".to_owned()),
-                })
-                .collect::<Result<BTreeMap<String, u64>, String>>()?,
-        ),
-    };
-    Ok(NoticeTerms {
-        notice_id: notice_id.to_owned(),
-        // LEAD-root2 — a steward purge carries no `claimant` and no `author`
-        // (a counted row has no one issuer): the field holds the LINEAGE its
-        // `sub` names, which the ledger records as the claimant.
-        claimant_key_id: {
-            if payload.get_text("claimant").is_some() || payload.get_text("author").is_some() {
-                return Err(
-                    "a steward purge carries no claimant and no author: it is counted over \
-                     the holders of the bundle it names"
-                        .to_owned(),
-                );
-            }
-            lineage_of_statement(statement)
-                .ok_or_else(|| "the notice names no lineage (its sub)".to_owned())?
-        },
-        selection_digest,
-        selection_counts,
-        asserted_at: instant("asserted_at")?,
-        expires_at: instant("expires_at")?,
-    })
 }
 
 // ── the stored plane ───────────────────────────────────────────────────────
@@ -1888,115 +1487,7 @@ pub struct PurgePutOutcome {
 
 // ── execution ──────────────────────────────────────────────────────────────
 
-/// What `purge_rows` did.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PurgeReport {
-    /// The notice id every tombstone cites.
-    pub notice_id: String,
-    /// The digest executed.
-    pub selection_digest: String,
-    /// Every record in the selection.
-    pub record_count: u64,
-    /// Tombstones written by THIS call, per plane.
-    pub tombstoned: BTreeMap<String, u64>,
-    /// Tombstones a previous (interrupted) call had already written.
-    pub already_tombstoned: u64,
-    /// The founders whose cosignatures counted.
-    pub cosigners: Vec<String>,
-    /// The instant recorded.
-    pub executed_at: chrono::DateTime<chrono::Utc>,
-}
-
-/// Is `record`'s retraction admissible now, inside `selected`? `None` when it
-/// is. The per-record re-check at the door.
-async fn record_inadmissible<F>(
-    directory: &F,
-    record: &PurgeRecord,
-    selected_attestations: &BTreeSet<String>,
-    parties: &BTreeSet<String>,
-) -> Result<Option<String>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    if record.plane != PurgePlane::Attestation {
-        return Ok(None);
-    }
-    let Some(row) = directory.get_attestation(&record.id).await? else {
-        return Ok(None);
-    };
-    Ok(retraction_admissible(&RowFacts::of(&row), selected_attestations, parties).err())
-}
-
-/// The OPTIONAL count check: when the notice carries `selection_counts`, the
-/// live per-table counts must equal them exactly
-/// ([`token::SELECTION_COUNT_MISMATCH`] `{table, expected, found}`).
-fn check_counts(terms: &NoticeTerms, live: &BTreeMap<String, u64>) -> Result<(), Error> {
-    let Some(authorised) = &terms.selection_counts else {
-        return Ok(());
-    };
-    let tables: BTreeSet<&String> = live.keys().chain(authorised.keys()).collect();
-    for table in tables {
-        let expected = authorised.get(table).copied().unwrap_or(0);
-        let found = live.get(table).copied().unwrap_or(0);
-        if expected != found {
-            return Err(refused(
-                token::SELECTION_COUNT_MISMATCH,
-                serde_json::json!({
-                    "notice_id": terms.notice_id,
-                    "table": table,
-                    "expected": expected,
-                    "found": found,
-                }),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// An authorised notice, whichever form authorised it: its terms, its
-/// counted signers, and the two ledger preimages.
-struct AuthorisedNotice {
-    terms: NoticeTerms,
-    signers: BTreeSet<String>,
-    notice_jcs: String,
-    cosignatures_json: String,
-}
-
 // ── status, ledger ─────────────────────────────────────────────────────────
-
-/// The CSD-108 state strip after execution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PurgeState {
-    /// The header's stored tombstones are not its whole `record_count`
-    /// ([`token::EXECUTION_INCOMPLETE`]): finalize and serve refuse it until
-    /// a re-run of the same notice completes it.
-    Incomplete,
-    /// Tombstones written; the retraction round has not settled.
-    Executed,
-    /// The settle dwell has passed; `purge_finalize` may hard-delete.
-    Settled,
-    /// Hard-deleted.
-    Finalized,
-}
-
-/// A purge's status.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PurgeStatus {
-    /// The header.
-    pub execution: PurgeExecution,
-    /// Its state at `now`.
-    pub state: PurgeState,
-    /// When it settles (or settled).
-    pub settles_at: chrono::DateTime<chrono::Utc>,
-    /// Tombstones recorded, per plane.
-    pub tombstones: BTreeMap<String, u64>,
-    /// Record ids whose tombstone is VOID: the row the id names arrived after
-    /// the tombstone and is the accountability record
-    /// ([`refuse_if_tombstoned_attestation`]), so it is admitted, served and
-    /// never deleted.
-    pub voided: Vec<String>,
-}
 
 async fn execution_or_unknown<F>(directory: &F, notice_id: &str) -> Result<PurgeExecution, Error>
 where
@@ -2138,38 +1629,6 @@ pub fn edition2_notice_envelope(statements: &[Vec<u8>]) -> serde_json::Value {
     })
 }
 
-/// The statements an edition-2 notice envelope carries; `Ok(None)` for an
-/// earlier-form notice.
-///
-/// # Errors
-/// [`token::UNAUTHORISED`] (`notice_malformed`) for a member that is not a
-/// non-empty array of lowercase hex.
-fn edition2_statements_of(envelope: &serde_json::Value) -> Result<Option<Vec<Vec<u8>>>, Error> {
-    let Some(member) = envelope.get(EDITION2_STATEMENTS_MEMBER) else {
-        return Ok(None);
-    };
-    let malformed = |detail: &str| {
-        unauthorised(
-            None,
-            unauthorised_reason::NOTICE_MALFORMED,
-            format!("{EDITION2_STATEMENTS_MEMBER}: {detail}"),
-        )
-    };
-    let items = member
-        .as_array()
-        .filter(|a| !a.is_empty())
-        .ok_or_else(|| malformed("not a non-empty array"))?;
-    items
-        .iter()
-        .map(|v| {
-            v.as_str()
-                .and_then(|h| hex::decode(h).ok())
-                .ok_or_else(|| malformed("an item is not hex"))
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
-}
-
 // ── replication ────────────────────────────────────────────────────────────
 
 /// The replicated tombstone (CIRISConstitution#165 §3): the notice, its WHOLE
@@ -2224,17 +1683,6 @@ where
         });
     }
     Ok(out)
-}
-
-/// What applying a bundle did.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApplyPurgeOutcome {
-    /// The notice id.
-    pub notice_id: String,
-    /// Tombstones newly written.
-    pub tombstoned: u64,
-    /// Tombstones already held.
-    pub already_tombstoned: u64,
 }
 
 // ── the admission gates a tombstone feeds ──────────────────────────────────
@@ -2402,17 +1850,6 @@ pub(crate) fn bytes_tombstone_lock_key(sha256_hex: &str) -> String {
     format!("ciris-persist:bytes-tombstone:{sha256_hex}")
 }
 
-/// **Is a key with this `identity_type` a person?** Its comma-separated
-/// roles name `user`. THE predicate the interim no-human-subject rule asks,
-/// in Rust ([`human_subject_records`], the arrival gates) and, rendered from
-/// the same constant, in SQL ([`person_identity_sql`]).
-#[must_use]
-pub fn identity_type_is_person(identity_type: &str) -> bool {
-    identity_type
-        .split(',')
-        .any(|t| t.trim() == super::types::identity_type::USER)
-}
-
 /// [`identity_type_is_person`] as a SQL predicate over the text column
 /// `column` (SQLite and Postgres): the comma list with spaces removed, fenced
 /// by commas, contains `,user,`. Rendered from the constant, never retyped.
@@ -2439,30 +1876,6 @@ pub fn person_subject_sql(fa: &str, prefix: &str) -> String {
                                    WHERE ps.attestation_id = {fa}.attestation_id)) \
              AND {})",
         person_identity_sql("pk.identity_type")
-    )
-}
-
-/// v61.0.5 (CIRISPersist#1225) — "the held attestation `fa` is served under
-/// the purge plane" as SQL: no `attestation` tombstone names it, or the
-/// tombstone is void for it (the accountability record, a person-subject
-/// row). The rule `list_attestations_since` spells inline, for the reads that
-/// serve what it serves. `prefix` as [`person_subject_sql`].
-///
-/// v62.0.0 (WD-fix1) — the person-subject void is lifted by an admitted
-/// withdrawal's descent ([`person_void_sql`]), as at the delete door.
-#[must_use]
-pub fn served_under_purge_sql(
-    fa: &str,
-    prefix: &str,
-    dialect: super::attestation_query::Dialect,
-) -> String {
-    format!(
-        "(NOT EXISTS (SELECT 1 FROM {prefix}purge_tombstones pt \
-                      WHERE pt.plane = 'attestation' \
-                        AND pt.record_ref = {fa}.attestation_id) \
-          OR {} OR {})",
-        super::migration::accountability_record_sql(&format!("{fa}.dimension")),
-        person_void_sql(fa, prefix, dialect)
     )
 }
 
@@ -2519,7 +1932,7 @@ pub fn withdrawal_descent_sql(
 /// v62.0.0 (WD-fix1) — the INTERIM person-subject void, as SQL: a person
 /// subject ([`person_subject_sql`]) AND no admitted withdrawal's descent
 /// ([`withdrawal_descent_sql`]). Every SQL site of the void asks THIS: the
-/// serve rule ([`served_under_purge_sql`]) and each backend's delete door.
+/// serve rule (`served_under_purge_sql`) and each backend's delete door.
 #[must_use]
 pub fn person_void_sql(
     fa: &str,
@@ -2532,36 +1945,6 @@ pub fn person_void_sql(
         withdrawal_descent_sql(fa, prefix, dialect)
     )
 }
-
-/// The first subject of `row` (its `subject_key_ids` and `attested_key_id`)
-/// that resolves HERE to a person, if any. A key this node cannot resolve is
-/// not a person for this question: the void below is granted only on a
-/// person PROVEN, so an unknown key cannot un-purge a row.
-///
-/// # Errors
-///
-/// Key lookups.
-pub async fn person_subject_of<F>(directory: &F, row: &Attestation) -> Result<Option<String>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    for subject in attestation_subjects(row) {
-        if directory
-            .lookup_public_key(&subject)
-            .await?
-            .is_some_and(|k| identity_type_is_person(&k.identity_type))
-        {
-            return Ok(Some(subject));
-        }
-    }
-    Ok(None)
-}
-
-/// The `plane` of the RETRYABLE [`Error::AttesterKeyUnknown`] the
-/// tombstone gates raise for a row at a tombstoned id whose subject (or, for a
-/// trace, signer) key this node does not hold yet: the interim person check
-/// cannot be asked until it lands.
-pub const PURGE_TOMBSTONE_SUBJECT_PLANE: &str = "purge_tombstone_subject";
 
 // ── #1040: the mock-run trace refusal (CC 3.1.5, CIRISConstitution#166) ──
 
@@ -2623,19 +2006,6 @@ pub fn trace_attestation_signs_mock(envelope: &serde_json::Value) -> bool {
         || envelope.get("manifest").is_some_and(trace_signs_mock)
 }
 
-/// A `trace:complete:v1` attestation envelope's `run_kind`, from EITHER
-/// shape: the inline trace's own member (`trace.run_kind`) or the oversize
-/// manifest's (`manifest.run_kind`, which the mint copies from the signed
-/// trace; Codex on PR #1057). `None` when the shape carries none (a legacy
-/// row, or a trace that predates `run_kind`). Pure.
-#[must_use]
-pub fn trace_attestation_run_kind(envelope: &serde_json::Value) -> Option<&str> {
-    envelope
-        .get("trace")
-        .and_then(trace_run_kind)
-        .or_else(|| envelope.get("manifest").and_then(trace_run_kind))
-}
-
 /// CIRISConstitution#166 — the FEDERATION-tier attestation gate: a
 /// `trace:complete:v1` attestation whose `run_kind` is `mock`, in either
 /// shape ([`trace_attestation_run_kind`]: the inline trace or the oversize
@@ -2677,34 +2047,4 @@ pub(crate) fn mock_trace_refusal(attestation_id: &str) -> Error {
                        refuses it (CC 3.1.5, CIRISConstitution#166)",
         }),
     )
-}
-
-/// v62.0.0 (VA-steward-purge) — the notice's signing bytes are RFC 8785
-/// JCS over its envelope (what CIRISVerify 23.3.2's
-/// `accord_family_signing_bytes` was), so every notice id is unchanged by
-/// the move onto `jcs::canonicalize`.
-#[cfg(test)]
-mod signing_bytes_tests {
-    /// I2174 — `notice_signing_bytes` is the envelope's JCS, and the notice
-    /// id its SHA-256: members sorted at every depth, no whitespace.
-    #[test]
-    fn i2174_notice_signing_bytes_are_the_envelopes_jcs() {
-        let env = serde_json::json!({
-            "selection_digest": "ab",
-            "basis": "steward_purge",
-            "claimant_key_id": "root",
-            "counts": {"z": 2, "a": 1},
-        });
-        let bytes = super::notice_signing_bytes(&env).expect("I2174: canonicalizes");
-        assert_eq!(
-            String::from_utf8(bytes.clone()).unwrap(),
-            r#"{"basis":"steward_purge","claimant_key_id":"root","counts":{"a":1,"z":2},"selection_digest":"ab"}"#,
-            "I2174: the JCS bytes"
-        );
-        assert_eq!(
-            hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes)),
-            "52db530dfce446470958ec6c362f038f4edbe94228632470be99c981d4125dff",
-            "I2174: the notice id over them"
-        );
-    }
 }

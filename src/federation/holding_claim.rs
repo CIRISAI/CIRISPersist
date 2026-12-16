@@ -99,12 +99,6 @@ impl ClaimScope {
         self.target.as_deref()
     }
 
-    /// Is this the holder directory scope (`federation`)?
-    #[must_use]
-    pub fn is_directory(&self) -> bool {
-        self.cohort_scope == cs::FEDERATION
-    }
-
     /// The scope a stored claim row is placed at: its `cohort_scope` and the
     /// cohort target its envelope names.
     ///

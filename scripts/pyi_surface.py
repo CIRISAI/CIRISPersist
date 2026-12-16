@@ -113,7 +113,6 @@ TAXONOMY = ROOT / "scripts" / "ffi_taxonomy.tsv"
 CLASS_FOR_IMPL = {
     "PyEngine": "Engine",
     "ScoringFactorStream": "ScoringFactorStream",
-    "PyReconsiderDosGuard": "ReconsiderDosGuard",
 }
 
 # Generated entries are marked so `emit` can replace them without ever touching
@@ -420,9 +419,8 @@ def _defaults(sig_attr: str | None) -> dict[str, str]:
 def exported() -> list[Symbol]:
     """Every symbol PyO3 exports, from every FFI source — not just pyo3.rs.
 
-    Scanning the whole directory is the point: `PyReconsiderDosGuard` lives in
-    `wheel_reconsider_dos.rs`, and a pyo3.rs-only scan reported 505 symbols
-    while the wheel exported 508.
+    Scanning the whole directory is the point: a pyclass can live in a
+    `wheel_*.rs` sibling, and a pyo3.rs-only scan would under-report.
     """
     syms: list[Symbol] = []
     for path in sorted(FFI_DIR.rglob("*.rs")):
@@ -711,8 +709,8 @@ def emit() -> int:
     region, tail = rest.split(END, 1)
     prologues = _class_prologues(region)
 
-    # Class-QUALIFIED, not name-keyed: `__init__` exists on Engine and on
-    # ReconsiderDosGuard, and a name-keyed map lets the generated one shadow —
+    # Class-QUALIFIED, not name-keyed: `__init__` exists on more than one
+    # class, and a name-keyed map lets the generated one shadow —
     # and then silently destroy — the hand-written one.
     # v31.1.0 (CIRISPersist#676) — the marker is searched over the WHOLE block.
     #
@@ -743,7 +741,7 @@ def emit() -> int:
         by_owner[s.owner].append(s)
 
     chunks = [BEGIN, ""]
-    for owner in ["Engine", "ScoringFactorStream", "ReconsiderDosGuard", "MODULE"]:
+    for owner in ["Engine", "ScoringFactorStream", "MODULE"]:
         group = by_owner.get(owner, [])
         if not group:
             continue

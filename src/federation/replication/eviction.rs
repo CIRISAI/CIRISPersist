@@ -132,14 +132,6 @@ pub struct SweepReport {
 }
 
 impl SweepReport {
-    /// True when no eviction work happened (usage already below
-    /// watermark, or storage budget is `u64::MAX`).
-    pub fn is_noop(&self) -> bool {
-        self.rows_evicted == 0
-            && self.withdraws_emitted == 0
-            && self.bytes_before == self.bytes_after
-    }
-
     /// Convenience accessor: `bytes_before − bytes_after`. Saturating
     /// (concurrent writes between the pre- and post-sample may push
     /// `bytes_after > bytes_before`; we report `0` in that case).
@@ -180,14 +172,6 @@ impl EvictionSweeper {
         self.join_handle
     }
 }
-
-/// Cadence cap so an operator-tunable [`ReplicationConfig::sweep_interval`]
-/// of zero doesn't tightloop on a misconfiguration.
-pub const MIN_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Default batch size for one sweep cycle — bounded so the sweeper
-/// runs in predictable transaction size against any deployment.
-pub const DEFAULT_SWEEP_BATCH: i64 = 1000;
 
 #[cfg(test)]
 mod tests {
@@ -242,11 +226,5 @@ mod tests {
         // quickly without panicking.
         let w = d.weight(now, now - chrono::Duration::seconds(1));
         assert!((0.0..=1.0).contains(&w));
-    }
-
-    #[test]
-    fn sweep_report_default_is_noop() {
-        let r = SweepReport::default();
-        assert!(r.is_noop());
     }
 }

@@ -1047,7 +1047,8 @@ where
 {
     // v62 switch: the statement door is `ask::admit` (Verify judges one
     // statement; persist's own one-row checks; store the bytes, index the
-    // names). No fold, plane door, projection or descent runs after it. The
+    // names). No fold, plane door or descent runs after it; only the
+    // key-plane projections below do. The
     // clock is read ONCE here and handed to the door. `tier` and `origin`
     // are unused until the next step removes them.
     let _ = tier;

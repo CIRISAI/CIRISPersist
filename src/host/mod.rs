@@ -57,7 +57,8 @@ impl HostSeams {
     }
 
     /// The single-thread profile: the system clock, tokio on whatever runtime
-    /// polls the caller, blocking work inline (FSD §5.1).
+    /// polls the caller, blocking work inline (FSD §5.1). Its caller is
+    /// `tools/wasm_node_probe` (outside the workspace).
     #[must_use]
     pub fn single_thread() -> Self {
         Self {
@@ -70,13 +71,6 @@ impl HostSeams {
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
-        self
-    }
-
-    /// These seams with `executor` in place of theirs.
-    #[must_use]
-    pub fn with_executor(mut self, executor: Arc<dyn Executor>) -> Self {
-        self.executor = executor;
         self
     }
 

@@ -841,13 +841,6 @@ pub fn is_version_exempt(family: &str) -> bool {
     rules().exempt.iter().any(|e| e == family)
 }
 
-/// Whether the manifest REQUIRES the version segment
-/// (`_meta.case_rule.version_segment.required`).
-#[must_use]
-pub fn version_segment_required() -> bool {
-    rules().version_required
-}
-
 /// The `_meta.case_rule.reserved_stems` stems, in manifest order.
 pub fn reserved_stems() -> impl Iterator<Item = &'static str> {
     rules().reserved_stems.iter().map(String::as_str)
@@ -938,26 +931,6 @@ pub(crate) fn sample_dimension(family: &str) -> Option<String> {
         out.push("v1".to_owned());
     }
     Some(out.join(":"))
-}
-
-/// Is `prefix` (ending in `:`) a run of LITERAL segments that some registry
-/// family starts with, byte for byte — `"detection:distributive:access:"` for
-/// `detection:distributive:access:{resource_type}`, `"system:"` for
-/// `system:*`? The spelling check a hand-written reserved-rule prefix must
-/// pass (`reserved_prefix_rules_match_manifest_leaves`).
-#[must_use]
-pub fn is_literal_family_prefix(prefix: &str) -> bool {
-    let Some(body) = prefix.strip_suffix(':') else {
-        return false;
-    };
-    let want: Vec<&str> = body.split(':').collect();
-    rules().families.iter().any(|f| {
-        f.segments.len() > want.len()
-            && f.segments
-                .iter()
-                .zip(&want)
-                .all(|(s, w)| s.class == Class::Literal && s.segment == *w)
-    })
 }
 
 /// Refusal lookup by its wire token (the inverse of [`Refusal::as_str`]).
@@ -1115,52 +1088,6 @@ mod tests {
                 Some(r.as_str())
             );
             assert_eq!(refusal_from_token(r.as_str()), Some(r));
-        }
-    }
-
-    /// I1100 (v58.0.0, CC 3.1.7 R4 rc8) — **CC's `polarity_vectors` replay
-    /// through persist's admission gate.** Every vector names a family, a
-    /// score and the verdict; the gate
-    /// ([`check_score_within_declared_polarity`](crate::federation::admission::check_score_within_declared_polarity))
-    /// is driven with a `scores` row on that family's class-conformant sample
-    /// dimension and must agree, refusal token included. The loader reads the
-    /// key by name and asserts its count, so a vectors file that drops it (or
-    /// a loader that skips it) fails here rather than passing on nothing.
-    #[test]
-    fn i1100_polarity_vectors_replay_through_the_admission_gate() {
-        let root: serde_json::Value = serde_json::from_str(VECTORS_JSON).unwrap();
-        let pv = root["polarity_vectors"]
-            .as_array()
-            .expect("rc8 carries polarity_vectors");
-        assert_eq!(pv.len(), 10, "CC rc8 publishes 10 polarity vectors");
-        let refusal = super::super::registry::polarity_classes()
-            .expect("rc8 carries _meta.polarity_classes")
-            .refusal
-            .clone();
-        for v in pv {
-            let fam = v["family"].as_str().unwrap();
-            let score = v["score"].as_f64().unwrap();
-            let dim = sample_dimension(fam).unwrap_or_else(|| panic!("{fam}: no sample"));
-            assert_eq!(match_family(&dim).family, Some(fam), "{dim}");
-            let (class, _) = super::super::registry::family_polarity_class(fam)
-                .unwrap_or_else(|| panic!("{fam}: no polarity class"));
-            assert_eq!(Some(class), v["class"].as_str(), "{fam}");
-            let row = super::tests_support::scores_row(
-                serde_json::json!({"dimension": dim, "score": score}),
-            );
-            let got = crate::federation::admission::check_score_within_declared_polarity(&row);
-            match v["admissible"].as_bool().unwrap() {
-                true => assert!(got.is_ok(), "{fam} {score}: {got:?}"),
-                false => {
-                    assert_eq!(v["refusal"].as_str(), Some(refusal.as_str()));
-                    match got {
-                        Err(crate::federation::Error::DimensionRejected { reason, .. }) => {
-                            assert_eq!(reason, refusal, "{fam} {score}");
-                        }
-                        other => panic!("{fam} {score}: want {refusal}, got {other:?}"),
-                    }
-                }
-            }
         }
     }
 

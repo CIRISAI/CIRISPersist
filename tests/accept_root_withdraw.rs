@@ -10,7 +10,9 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::accord_root::{live_acceptances, node_reader};
+use ciris_persist::ask::accord_root::{
+    acceptances_signed, ever_accepted, live_acceptances, node_reader,
+};
 use ciris_persist::ask::produce::{accept_root, accept_root_withdraw, BindingScope, Pen};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::ingest::StatementOutcome;
@@ -71,7 +73,11 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
         .await
         .expect("other key record kept");
     let at = now_ms() - 120_000;
-    let head = [0x5Au8; 32];
+    // The head an acceptance names is a row this node HOLDS: a past naming a
+    // row not held waits, and a withdrawal of it waits with it.
+    let head = ciris_persist::federation::edition2::names::RowId::of_statement(&p.record)
+        .expect("row id")
+        .0;
 
     // 1. Accept a root: the reader counts the acknowledged head.
     let acc = accept_root(
@@ -93,6 +99,13 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].root, "root-family-key");
     assert_eq!(live[0].statement, acc_st, "the held statement bytes");
+    let signed = acceptances_signed(dir.as_ref(), &p.pen.iss).await.unwrap();
+    assert_eq!(signed.len(), 1);
+    assert_eq!(signed[0].root, "root-family-key");
+    assert!(!signed[0].withdrawn, "a live acceptance is not withdrawn");
+    assert!(ever_accepted(dir.as_ref(), &p.pen.iss, "root-family-key")
+        .await
+        .unwrap());
 
     // 2. Another key's withdraw is refused by the producer.
     let err = accept_root_withdraw(&other.pen, &acc_st, at + 30_000)
@@ -128,11 +141,25 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
     e.put_edition2_statement(&wd_st, None)
         .await
         .expect("withdraw lands");
-    assert_eq!(acks(&p).await, 0, "a withdrawn acceptance is not counted");
+    let n = acks(&p).await;
+    assert_eq!(
+        n, 0,
+        "panicked-detail a withdrawn acceptance is counted: {n}"
+    );
     assert!(live_acceptances(dir.as_ref(), &p.pen.iss)
         .await
         .unwrap()
         .is_empty());
+    // 5. Withdrawn, the acceptance is still one the author signed.
+    let signed = acceptances_signed(dir.as_ref(), &p.pen.iss).await.unwrap();
+    assert_eq!(signed.len(), 1, "a withdrawn acceptance is still listed");
+    assert!(signed[0].withdrawn, "and marked withdrawn");
+    assert!(ever_accepted(dir.as_ref(), &p.pen.iss, "root-family-key")
+        .await
+        .unwrap());
+    assert!(!ever_accepted(dir.as_ref(), &p.pen.iss, "another-root")
+        .await
+        .unwrap());
 }
 
 #[cfg(feature = "sqlite")]

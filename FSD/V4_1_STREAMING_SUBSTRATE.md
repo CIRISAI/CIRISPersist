@@ -175,7 +175,7 @@ No per-segment `key_grant` rows — HKDF derives per-chunk keys from one epoch D
 
 ## 6. Integration with the cohort_scope machinery
 
-A stream is scoped content. A `live_stream` delivered to a community rides the **same target-membership gate**: the stream's `cohort_scope`/`cohort_target_id` names the audience (a `community_key_id`), and the epoch-DEK `key_grant` cascade is the Policy-L cascade over **that community's roster** (§10.5.3) against the rotating epoch key. The read-side §4.3 predicate and write-side §4.6 AV-58 gate apply to stream chunks exactly as to traces — no new scope machinery; streaming reuses `CallerScope`/`CallerAdmission` + `cohort_scope_sql_predicate` (`FSD/V4_0_DATA_ACCESS_SURFACE.md`). Member removal triggering epoch rotation (§5) is the cryptographic enforcement of the same forward-only-unsubscribe the revocation substrate (#161) enforces at the membership-row layer.
+A stream is scoped content. A `live_stream` delivered to a community rides the **same target-membership gate**: the stream's `cohort_scope`/`cohort_target_id` names the audience (a `community_key_id`), and the epoch-DEK `key_grant` cascade is the Policy-L cascade over **that community's roster** (§10.5.3) against the rotating epoch key. The read-side §4.3 predicate and write-side §4.6 AV-58 gate apply to stream chunks exactly as to traces — no new scope machinery; streaming reuses `CallerScope`/`CallerAdmission` + `cohort_scope_sql_predicate` (`FSD/archive/V4_0_DATA_ACCESS_SURFACE.md`). Member removal triggering epoch rotation (§5) is the cryptographic enforcement of the same forward-only-unsubscribe the revocation substrate (#161) enforces at the membership-row layer.
 
 ---
 

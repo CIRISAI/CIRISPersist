@@ -1,7 +1,7 @@
 //! Producing: the rows of the mesh that persist builds and a person's key
 //! signs. Lane MAKE.
 //!
-//! THE SPLIT (the project owner's ruling, `FSD/v62_release/CALLER_DUTIES.md`,
+//! THE SPLIT (the project owner's ruling, `FSD/archive/v62_release/CALLER_DUTIES.md`,
 //! "WHO OWNS WHAT ON v62"). Persist owns the PRODUCERS: it builds the row a
 //! caller asks for and returns a [`Draft`]. The signing key of a person is
 //! not here: the caller has THAT person's key sign
@@ -1620,6 +1620,35 @@ pub fn chunk_custody_ack(
     custody_ack_of(pen, &file, r, digest, size)
 }
 
+/// v63.1.0 -- **A CUSTODY RECEIPT FOR A FILE-TREE MANIFEST'S BLOB**:
+/// `custody:ack:v1` as [`custody_ack`], for a `provenance:file_manifest:`
+/// row (planned and served as a file row, `ask::blobs::file_row_of`), its
+/// `evidence_refs` the manifest's digest and its `size` the manifest's size,
+/// both read by the caller from that file reading. The manifest's bytes are a
+/// blob, never inside the row, so a receipt is the same one a file row's blob
+/// gets. The placement is the tree row's (`cohort_scope`).
+///
+/// # Errors
+/// `InvalidArgument` for a statement that is not a file-tree manifest row or
+/// a room privacy that is not the row's; then as [`content_row`].
+pub fn tree_custody_ack(
+    pen: &Pen,
+    r: &Receipt<'_>,
+    digest: &[u8; 32],
+    size: u64,
+) -> Result<Draft, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("custody:ack:v1: {m}"));
+    let tree = TargetRow::read(r.file_statement)?;
+    if tree.family
+        != ciris_verify_core::namespace_match::family_id(
+            crate::ask::file_trees::FILE_MANIFEST_FAMILY,
+        )
+    {
+        return Err(bad("the statement named is not a file-tree manifest row"));
+    }
+    custody_ack_of(pen, &tree, r, digest, size)
+}
+
 /// The receipt's members for `digest` of `size` bytes, at `file`'s placement.
 fn custody_ack_of(
     pen: &Pen,
@@ -2389,6 +2418,34 @@ pub fn accept_root(
     asserted_at_ms: u64,
     at: &BindingScope<'_>,
 ) -> Result<Draft, Error> {
+    accept_root_citing(
+        pen,
+        root,
+        attached_head,
+        trust_classes,
+        asserted_at_ms,
+        at,
+        &[],
+    )
+}
+
+/// v63.1.0 -- [`accept_root`] citing `cites` (`refs.also.cites`): the roster
+/// row(s) that seat the signing key under the identity it signs as, so the
+/// seat is in the edge's own causal past (a row signed as an identity by one
+/// of its keys reads for that identity only then).
+///
+/// # Errors
+/// As [`accept_root`].
+#[allow(clippy::too_many_arguments)]
+pub fn accept_root_citing(
+    pen: &Pen,
+    root: &str,
+    attached_head: Option<&Digest32>,
+    trust_classes: &[&str],
+    asserted_at_ms: u64,
+    at: &BindingScope<'_>,
+    cites: &[Digest32],
+) -> Result<Draft, Error> {
     const DIM: &str = "trust:accepts:v1";
     let mut m = vec![
         (t("author"), t(&pen.iss)),
@@ -2401,6 +2458,15 @@ pub fn accept_root(
     m.push((t("cohort_scope"), t(cohort)));
     if let Some((member, v)) = id {
         m.push((t(member), t(v)));
+    }
+    if !cites.is_empty() {
+        m.push((
+            t("refs"),
+            sorted_map(vec![(
+                t("also"),
+                sorted_map(vec![(t("cites"), set_of(cites))]),
+            )]),
+        ));
     }
     if let Some(h) = attached_head {
         m.push((
@@ -2945,6 +3011,10 @@ pub struct KeyRecord<'a> {
 /// record also states `room`, `kem_xwing_pubkey` and `seat_commitment`
 /// (vector `rec.q/q` of `seat.private.removed_room_key_not_reseated`); a
 /// record names no voice head and no `refs`.
+///
+/// A key record is the key's own statement about itself, so it keeps the key's
+/// own reference as `iss` and `author` unless a person issues it
+/// ([`KeyRecord::issuer`]) or it is a room key's further record.
 ///
 /// A rotation record (one naming the earlier record in `refs.target`) is not
 /// produced: the earlier code has no producer for it.
@@ -4435,6 +4505,14 @@ pub fn claim_withdraw(
 /// voice, and the conferral ends when a strict majority of the holders other
 /// than its delegate have voiced it. One holder's alone ends nothing.
 ///
+/// `head` names the newest counted change over the object that is in the
+/// withdrawal's own past: for a duty conferral not yet withdrawn, the
+/// conferral's own row id. With `head` `None` it is derived from the target:
+/// the target's own row id, which is that row for a conferral not yet changed.
+/// (A target already changed by a later counted row needs that row's id given
+/// explicitly.) An explicit `head` is written as given; a withdrawal whose
+/// `head` is the room's roster head concludes nothing, whatever its voices.
+///
 /// # Errors
 /// As [`claim_withdraw`].
 pub fn counted_withdraw(
@@ -4454,6 +4532,10 @@ fn withdraw_of(
     authored: bool,
 ) -> Result<Draft, Error> {
     let target = TargetRow::read(target_statement)?;
+    // A counted withdrawal states the counted head it stands on; unstated, it
+    // is the target itself (the newest change over a row not yet changed).
+    let derived: Option<Digest32> = (!authored && head.is_none()).then_some(target.id);
+    let head = head.or(derived.as_ref());
     let mut m = vec![(t("asserted_at"), Value::Uint(asserted_at_ms))];
     if authored {
         m.push((t("author"), t(&pen.iss)));
@@ -5516,9 +5598,8 @@ pub struct DutyConferral<'a> {
 /// WAY BACK. [`counted_withdraw`] on the conferral: a strict majority of the
 /// other duty holders, the holder concerned not counted, neither of two
 /// holders taking fewer than two voices. Who holds a duty is read by
-/// `ask::in_force::duty_holders`. A counted withdrawal of a duty seat
-/// concludes nothing until the Kernel reads its count; the seat reading
-/// leaves it out.
+/// `ask::in_force::duty_holders`. Kernel 0.6.26 judges a counted withdrawal
+/// of a duty seat under both the duty holders' count and the members' recall.
 ///
 /// # Errors
 /// [`DELEGATION_SCOPE_OUT_OF_ROLE`] for a duty outside the four;

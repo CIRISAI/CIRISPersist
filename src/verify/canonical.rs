@@ -131,11 +131,10 @@ impl Canonicalizer for Rfc8785Canonicalizer {
 
 /// v4.6 (CIRISPersist#171 / CEG §0.9) — the **JCS (RFC 8785)**
 /// canonicalizer: the CEG-1.0 signing canonicalization. Production impl,
-/// delegating to the single blessed cross-impl implementation
-/// [`ciris_verify_core::jcs::canonicalize`] (OQ-1) so persist's bytes are
-/// byte-identical to what CIRISVerify and the agent (3.0) recompute — no
-/// second JCS impl to keep in lockstep. Selected for post-flip rows by
-/// the signed-epoch version gate ([`canonicalizer_for`]).
+/// `serde_jcs::to_vec` (RFC 8785), the same implementation the signing view
+/// below serializes through. Since v63.0.0 persist calls it directly:
+/// CIRISVerify's `jcs::canonicalize` is deleted there. Selected for post-flip
+/// rows by the signed-epoch version gate ([`canonicalizer_for`]).
 ///
 /// Unlike [`PythonJsonDumpsCanonicalizer`] this emits **raw UTF-8** for
 /// non-ASCII (RFC 8785 §3.2.2.2), so the two agree on pure-ASCII payloads
@@ -145,8 +144,7 @@ pub struct JcsCanonicalizer;
 
 impl Canonicalizer for JcsCanonicalizer {
     fn canonicalize_value(&self, v: &serde_json::Value) -> Result<Vec<u8>, Error> {
-        ciris_verify_core::jcs::canonicalize(v)
-            .map_err(|e| Error::Canonicalization(format!("jcs (rfc 8785): {e}")))
+        serde_jcs::to_vec(v).map_err(|e| Error::Canonicalization(format!("jcs (rfc 8785): {e}")))
     }
 }
 
@@ -658,7 +656,7 @@ mod tests {
 
     /// **I295 (#958)** — exactly one `serde_jcs` in Cargo.lock, so the
     /// direct dependency the signing view serializes through is the one
-    /// `ciris_verify_core::jcs::canonicalize` uses.
+    /// the production `JcsCanonicalizer` calls.
     #[test]
     fn i295_one_serde_jcs_in_the_lock() {
         let lock = std::fs::read_to_string(
@@ -823,11 +821,10 @@ mod tests {
         String::from_utf8(JcsCanonicalizer.canonicalize_value(&v).unwrap()).unwrap()
     }
 
-    /// OQ-1: the production `JcsCanonicalizer` (delegating to
-    /// `ciris_verify_core::jcs`) is byte-identical to the in-tree
-    /// `serde_json_canonicalizer` reference across ASCII + non-ASCII +
-    /// nested — i.e. the blessed impl IS RFC 8785. If this ever drifts,
-    /// persist and Verify would disagree on the wire.
+    /// OQ-1: the production `JcsCanonicalizer` (`serde_jcs::to_vec`) is
+    /// byte-identical to the in-tree `serde_json_canonicalizer` reference
+    /// across ASCII + non-ASCII + nested — i.e. the impl IS RFC 8785. If this
+    /// ever drifts, persist and its peers would disagree on the wire.
     #[test]
     fn production_jcs_matches_rfc8785_reference() {
         for v in [
@@ -838,7 +835,7 @@ mod tests {
             assert_eq!(
                 jcs_prod(v.clone()),
                 jcs(v.clone()),
-                "ciris_verify_core::jcs must equal the RFC 8785 reference for {v}"
+                "serde_jcs must equal the RFC 8785 reference for {v}"
             );
         }
     }

@@ -115,6 +115,10 @@ jobs:
       # main only: skip the whole run (#1021) / iOS too (#1019). Never set on a tag.
       skip: ${{ steps.cmp.outputs.skip }}
       skip_ios: ${{ steps.cmp.outputs.skip_ios }}
+      # main only, same rule as skip_ios, for the other two jobs a PR run
+      # gates on `ios-paths` (v62.12): darwin-aarch64 and the android builds.
+      skip_darwin: ${{ steps.cmp.outputs.skip_darwin }}
+      skip_android: ${{ steps.cmp.outputs.skip_android }}
       # tag only (v61.2.1): the PR run is this tag's receipt for its test legs.
       receipt: ${{ steps.cmp.outputs.receipt }}
       # JSON `strategy.matrix.exclude` for `linux-x86_64-test`: every row but
@@ -146,7 +150,7 @@ jobs:
           REPO: ${{ github.repository }}
           WORKFLOW: ${{ github.workflow }}
         run: |
-          skip=false; skip_ios=false
+          skip=false; skip_ios=false; skip_darwin=false; skip_android=false
           if head2="$(git rev-parse -q --verify 'HEAD^2' 2>/dev/null)"; then
             t_head="$(git rev-parse 'HEAD^{tree}')"
             t_pr="$(git rev-parse 'HEAD^2^{tree}' 2>/dev/null || echo none)"
@@ -162,6 +166,17 @@ jobs:
                        --jq '.jobs[] | select(.name | startswith("ios PyO3 abi3")) | .conclusion' 2>/dev/null || true)"
                 echo "that run's iOS build jobs: $(echo "$ios" | tr '\n' ' ')"
                 if [ -n "$ios" ] && ! grep -qv '^success$' <<<"$ios"; then skip_ios=true; fi
+                # v62.12: darwin-aarch64 and android are gated on a PR like
+                # iOS, so the same rule: main skips them only if the PR run
+                # built them and every job succeeded. A gated-out PR run
+                # leaves them `skipped`, and main builds them at merge.
+                dw="$(gh api "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" --paginate \
+                       --jq '.jobs[] | select(.name | startswith("darwin-aarch64 (no postgres)")) | .conclusion' 2>/dev/null || true)"
+                if [ -n "$dw" ] && ! grep -qv '^success$' <<<"$dw"; then skip_darwin=true; fi
+                an="$(gh api "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" --paginate \
+                       --jq '.jobs[] | select(.name | startswith("android ")) | .conclusion' 2>/dev/null || true)"
+                if [ -n "$an" ] && ! grep -qv '^success$' <<<"$an"; then skip_android=true; fi
+                echo "that run's darwin jobs: $(echo "$dw" | tr '\n' ' '); android jobs: $(echo "$an" | tr '\n' ' ')"
               fi
             fi
           else
@@ -183,15 +198,18 @@ jobs:
                   echo "could not derive the matrix exclude — the tag runs every leg"; linux_exclude='[]'
                 fi
               fi
-              skip=false; skip_ios=false ;;
+              skip=false; skip_ios=false; skip_darwin=false; skip_android=false ;;
           esac
-          echo "skip=$skip skip_ios=$skip_ios receipt=$receipt linux_exclude=$linux_exclude"
-          { echo "skip=$skip"; echo "skip_ios=$skip_ios"; echo "receipt=$receipt"; echo "linux_exclude=$linux_exclude"; } >> "$GITHUB_OUTPUT"
+          echo "skip=$skip skip_ios=$skip_ios skip_darwin=$skip_darwin skip_android=$skip_android receipt=$receipt linux_exclude=$linux_exclude"
+          { echo "skip=$skip"; echo "skip_ios=$skip_ios"; echo "skip_darwin=$skip_darwin"; echo "skip_android=$skip_android"; echo "receipt=$receipt"; echo "linux_exclude=$linux_exclude"; } >> "$GITHUB_OUTPUT"
           if [ "$skip" = true ]; then
             echo "::notice title=main run skipped::merge tree equals PR head $head2, whose CI run passed. Nothing new to test."
           fi
           if [ "$skip" = true ] && [ "$skip_ios" != true ]; then
             echo "::notice title=iOS runs on main::the PR run did not build iOS (paths filter), so main builds it."
+          fi
+          if [ "$skip" = true ] && { [ "$skip_darwin" != true ] || [ "$skip_android" != true ]; }; then
+            echo "::notice title=darwin/android run on main::the PR run did not build one of them (paths filter), so main builds it."
           fi
           if [ "$receipt" = true ]; then
             echo "::notice title=tag run takes the PR run as its test receipt::tree equals PR head $head2, whose CI run passed. core-1 (the cache save), every build, lint, license-audit, sign and attest still run here."
@@ -213,6 +231,20 @@ jobs:
   # patch touches a `target_os`/`target_vendor`/`target_family`/`target_arch`/
   # `target_env` cfg, or that already carries one — platform-gated code is the
   # one thing a Linux leg cannot see. Fails OPEN: any error builds iOS.
+  #
+  # v62.12 — the SAME decision now also gates, on a PR only, the two other
+  # platform jobs that queued on every PR: `darwin-aarch64 (no postgres)` (a
+  # macos-15 runner; the macOS pool is ~5 runners for the whole org) and the
+  # three `android` builds (a platform break is what they exist to catch; a
+  # cfg/FFI/manifest/toolchain change is the only thing that moves it). The
+  # inputs are the same set above (platform cfg, Cargo manifest and lock beyond
+  # a version bump, `.cargo/`, `src/ffi/`, pyproject, this workflow, the cache
+  # action), so a PR with none of them skips all three.
+  # What still checks everything: push to main and every tag run all three
+  # (`tree`'s skip_darwin/skip_android mirror skip_ios: main skips them only
+  # when the PR run built them green), and the tag never takes a receipt for
+  # them. The Windows wheel already builds on tags only (see `pyo3-wheel`),
+  # so there is nothing to gate there.
   ios-paths:
     name: iOS-relevant paths (PRs only)
     if: github.event_name == 'pull_request'
@@ -222,6 +254,10 @@ jobs:
       pull-requests: read
     outputs:
       ios: ${{ steps.diff.outputs.ios }}
+      # One decision, three names, so a later split (a path only android cares
+      # about) edits this job and not the callers.
+      darwin: ${{ steps.diff.outputs.ios }}
+      android: ${{ steps.diff.outputs.ios }}
     steps:
       - uses: actions/checkout@v6
       - id: diff
@@ -305,7 +341,7 @@ jobs:
         #
         # The gauntlet drives {op sequences} × {families} × {backends} through
         # `put_attestation` and the local/promote paths. NONE of the five
-        # feature axes below (cirisaudit / secrets / cirisnode / cirisgraph /
+        # feature axes below (cirisaudit / secrets / cirisgraph /
         # telemetry) touch that code, so running it six times replays the same
         # deterministic seeds against the same substrate for the same answer at
         # roughly six times the runner cost — a local optimization that is a
@@ -380,7 +416,6 @@ jobs:
           - { name: rest-1,     leg: rest,       gauntlet: false, part: 1, parts: 2 }
           - { name: rest-2,     leg: rest,       gauntlet: false, part: 2, parts: 2 }
           - { name: cirisaudit, leg: cirisaudit, gauntlet: false }
-          - { name: cirisnode,  leg: cirisnode,  gauntlet: false }
           - { name: cirisgraph, leg: cirisgraph, gauntlet: false }
           - { name: telemetry,  leg: telemetry,  gauntlet: false }
           # CIRISPersist#1009 — the `test-anchor` CONFIGURATION gets its own
@@ -667,17 +702,6 @@ jobs:
             sleep $((attempt * 5))
             [ "$attempt" = "3" ] && { echo "::error::pip install failed 3x"; exit 1; }
           done
-          # v62.0.5 — persist consumes CIRISVerify by its TAG, not by its PyPI
-          # assets. The wheel's `ciris-verify>=X,<24` requirement is satisfied
-          # here from the same tag the Rust crates pin (read from Cargo.toml,
-          # so the two cannot drift), so a Verify tag whose PyPI upload has not
-          # landed yet does not red this leg. pip still checks the requirement
-          # against the version the tag carries.
-          VERIFY_TAG="$(sed -n 's/^ciris-keyring .*tag = "\(v[0-9.]*\)".*/\1/p' Cargo.toml | sort -u)"
-          [ -n "${VERIFY_TAG}" ] && [ "$(printf '%s\n' "${VERIFY_TAG}" | wc -l)" = 1 ] \
-            || { echo "::error::Cargo.toml must pin exactly one CIRISVerify tag, got: ${VERIFY_TAG}"; exit 1; }
-          echo "ciris-verify ← CIRISVerify@${VERIFY_TAG}"
-          pip install "ciris-verify @ git+https://github.com/CIRISAI/CIRISVerify@${VERIFY_TAG}#subdirectory=bindings/python"
           # v25.x (CIRISPersist#580/#581) — `sqlite` added to the wheel.
           #
           # Without a substrate feature every engine-level test in
@@ -706,7 +730,7 @@ jobs:
           # v35.0.0 (CIRISPersist#710) — the list is DERIVED, not typed out a
           # third time. The v34 line above was the fix's own defect class: a
           # hand-appended member of a hand-maintained SUBSET of the wheel users
-          # install. cirisgraph, cirisaudit, telemetry, secrets, extract,
+          # install. cirisgraph, cirisaudit, telemetry, secrets,
           # classify, scrub, encrypted-kv and the whole cirislens_* family were
           # shipped and never imported under pytest. `wheel_features.py line`
           # emits (pyproject [tool.maturin] features − written exclusions) +
@@ -795,12 +819,18 @@ jobs:
   # Mission alignment: macOS dev path (PLATFORM_ARCHITECTURE.md §1).
   darwin-aarch64-test:
     name: darwin-aarch64 (no postgres)
-    needs: tree
+    needs: [tree, ios-paths]
+    # v62.12 — on a PR, only when the diff is Apple-relevant (`ios-paths`);
+    # `ios-paths` is skipped on push/tag, so its empty output reads as "run".
+    # Main and every tag still run it. Like `ios-build`, it does NOT read
+    # `tree`'s whole-run `skip`: a tree-equal merge of a PR whose run gated it
+    # out must still build it on main. `skip_darwin` skips main only when the
+    # PR run built it green.
     # v61.2.3 (CIRISPersist#1261) — NOT skipped by a tag receipt any more.
     # The receipt is a LOCAL certify, and certify runs on Linux only: it
     # cannot vouch for darwin. 61.2.1 skipped this job on v61.2.2's tag run
     # and the macOS file-backed open shipped broken.
-    if: ${{ !cancelled() && needs.tree.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.tree.outputs.skip_darwin != 'true' && needs.ios-paths.outputs.darwin != 'false' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
@@ -839,19 +869,32 @@ jobs:
           rustup default 1.97.0
           cargo --version
           cargo build --help >/dev/null
+      # The restored target/ and the test links together fill the runner's
+      # disk (`ld: write() failed, errno=28`): drop target/ (the cargo
+      # registry stays) and show the disk before and after.
+      - name: free the disk before the test links
+        shell: bash
+        run: |
+          df -h /
+          du -sh target || true
+          rm -rf target
+          df -h /
       - name: which cargo (diagnostic)
         run: |
           which cargo
           cargo --version
       - name: cargo test (no postgres feature)
-        run: cargo test --features server
-      # v61.2.3 (CIRISPersist#1261) — `server` does not include `sqlite`, so
-      # until now no darwin job compiled SQLite at all, and macOS's SYSTEM
-      # SQLite (no `bundled` off Android) was never exercised. These open
+        run: cargo test --features sqlite
+      # v61.2.3 (CIRISPersist#1261) — macOS's SYSTEM
+      # SQLite (no `bundled` off Android) is exercised here. These open
       # file-backed stores with the read pool: I1723-I1725 and the #829
       # connection-model witnesses.
       - name: cargo test sqlite file-backed opens (system SQLite)
         run: cargo test --lib --features sqlite -- store::sqlite_conn_model::witnesses
+      - name: disk after the tests
+        if: always()
+        shell: bash
+        run: df -h /
 
       # Save the warmed cache (main only; PRs restore but never save).
       # CIRISPersist#458 — push once (tar+gzip+push of target/), then `alias-keys`
@@ -957,12 +1000,11 @@ jobs:
           fi
           rustup default 1.97.0
           cargo --version
-      # Warm the release substrate the server wheel builds against. `server`
-      # features mirror the deepest common substrate compile (verify + persist
-      # deps + persist crate) without pulling PyO3/postgres the server wheel
-      # doesn't share on this leg.
+      # Warm the release substrate the wheel builds against: the deepest
+      # common substrate compile (verify + persist deps + persist crate)
+      # without PyO3/postgres.
       - name: cargo build (warm release substrate)
-        run: cargo build --release --features server
+        run: cargo build --release --features sqlite
       # Save under the macos-x86_64 key + alias the rolling phead (push-once +
       # retag, #458). continue-on-error: a flaky/queued Intel runner is non-fatal.
       # This crate's own outputs go first (#1022); see the core-1 save.
@@ -1044,15 +1086,15 @@ jobs:
       # cfg(target_os = "ios") entry).
       IOS_PYO3_FEATURES: >-
         pyo3 extension-module
-        sqlite secrets cirisnode cirisgraph cirisaudit telemetry
-        cirisincident classify scrub extract
+        sqlite secrets cirisgraph cirisaudit telemetry
+        cirisincident classify scrub
         cirislens_tasks cirislens_thoughts cirislens_correlations
-        cirislens_scheduled_tasks cirislens_tickets
+        cirislens_tickets
         cirislens_deferral_reports cirislens_maintenance_locks
-        cirislens_creation_ceremonies cirislens_continuity_awareness
-        cirislens_feedback_mappings cirislens_wa_cert
-        cirislens_service_token_revocation cirislens_sequence
-        cirislens_occurrence cirislens_legacy_migration ledgers registry_key_escrows
+        cirislens_creation_ceremonies
+        cirislens_wa_cert
+        cirislens_service_token_revocation
+        cirislens_legacy_migration
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@1.97.0
@@ -1292,8 +1334,13 @@ jobs:
 
   android-ndk:
     name: android ${{ matrix.abi }}
-    needs: tree
-    if: ${{ !cancelled() && needs.tree.outputs.skip != 'true' }}
+    needs: [tree, ios-paths]
+    # v62.12 — on a PR, only when the diff is platform-relevant (`ios-paths`,
+    # which fails open). Like `ios-build`, not gated on `tree`'s whole-run
+    # `skip` (see darwin-aarch64-test). Main and every tag still build all three ABIs;
+    # android-package and mobile-release need them, so a tag cannot ship
+    # without them.
+    if: ${{ !cancelled() && needs.tree.outputs.skip_android != 'true' && needs.ios-paths.outputs.android != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1304,15 +1351,15 @@ jobs:
           - { abi: armeabi-v7a,  target: armv7-linux-androideabi, clang_prefix: armv7a-linux-androideabi24, pointer_width: 32 }
     env:
       MOBILE_FEATURES: >-
-        sqlite secrets cirisnode cirisgraph cirisaudit telemetry
-        cirisincident classify scrub extract
+        sqlite secrets cirisgraph cirisaudit telemetry
+        cirisincident classify scrub
         cirislens_tasks cirislens_thoughts cirislens_correlations
-        cirislens_scheduled_tasks cirislens_tickets
+        cirislens_tickets
         cirislens_deferral_reports cirislens_maintenance_locks
-        cirislens_creation_ceremonies cirislens_continuity_awareness
-        cirislens_feedback_mappings cirislens_wa_cert
-        cirislens_service_token_revocation cirislens_sequence
-        cirislens_occurrence cirislens_legacy_migration ledgers registry_key_escrows
+        cirislens_creation_ceremonies
+        cirislens_wa_cert
+        cirislens_service_token_revocation
+        cirislens_legacy_migration
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@1.97.0
@@ -1783,13 +1830,13 @@ jobs:
           set -euo pipefail
           python3 scripts/evidence_pointers_test.py
           python3 scripts/evidence_pointers.py check
-      # v62.0.0 (JSON-cut slice F; CC 2.6.1.12) — no write door admits an
-      # object of the earlier form: every trait / PyO3 / capsule / HTTP write
-      # door that takes a signed object reaches the one shared refusal, is the
-      # edition-2 entry, is retired, or carries a written exemption
+      # v62.0.0 (JSON-cut slice F; CC 2.6.1.12; shrunk at v63.0.0) — no write
+      # door takes a Signed*/JSON object unverified: every trait / PyO3 / HTTP
+      # write door that takes one reaches its plane's composite verifier, is
+      # the edition-2 entry, is sealed, or carries a written exemption
       # (scripts/earlier_form_doors.tsv). From disk, no cargo; its witnesses
       # (fixture trees, each negative named) run first.
-      - name: earlier-form doors are shut or exempt (from disk)
+      - name: no write door takes an unverified signed object (from disk)
         run: |
           set -euo pipefail
           python3 scripts/earlier_form_doors.py --self-test
@@ -1873,7 +1920,7 @@ jobs:
       - name: cargo check (pyo3-sqlite — `_pyffi` WITHOUT `pyo3`)
         run: |
           cargo check --no-default-features --features \
-            "pyo3-sqlite sqlite secrets cirisnode cirisgraph cirisaudit telemetry cirisincident classify scrub extract"
+            "pyo3-sqlite sqlite secrets cirisgraph cirisaudit telemetry cirisincident classify scrub"
 
       # CIRISPersist#1030 — the features a consumer enables ON THEIR
       # OWN, each compiled with nothing beside it (e.g. `tls`, `pyo3-sqlite`).
@@ -2627,7 +2674,7 @@ jobs:
           path: |
             dist/persist-extras-*.json
             dist/manifest-*.json
-            dist/steward-key.json
+            dist/trust-root-statements.json
             dist/round-trip-*.json
             dist/signed-binary-targets.txt
 

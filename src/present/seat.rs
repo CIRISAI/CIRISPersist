@@ -335,6 +335,10 @@ pub struct SeatFacts {
     pub outcome: Option<Word>,
     /// `agent_registration`.
     pub agent_registration: bool,
+    /// `author`: on an owner binding, the payload's `author` (the `iss` of
+    /// the one who authors the row); `None` on any other row, and on a
+    /// binding whose payload states none (kernel 0.6.27).
+    pub author: Option<Key>,
     /// Kernel 0.6 `answers`: the proposal an acceptance or decline answers.
     pub answers: Option<Id>,
     /// Kernel 0.6.12 `says`: a self-roster vote's state (`assent` | `raised`).
@@ -444,6 +448,7 @@ impl Default for SeatFacts {
             family_param: None,
             outcome: None,
             agent_registration: false,
+            author: None,
             answers: None,
             says: None,
             expires: None,
@@ -713,6 +718,8 @@ fn by_family(
     } else if is_family(row, P_OWNERSHIP) {
         f.kind = SeatKind::Offer;
         f.scope = Some(SCOPE_OWNER.into());
+        // kernel 0.6.27 (`SeatRow::author`): the payload's author, as stated.
+        f.author = row.author.clone();
         // Kernel, 2026-11-29 (answers, section 5): the node's statement
         // signs (`iss` == `sub`), the owner's statement is a cosigner, and
         // `to` is the KEY of the owner's statement (the voice whose `iss` is
@@ -1355,6 +1362,9 @@ impl super::k5::seat::SeatRow for PRow {
     }
     fn word(s: &'static str) -> Word {
         s.into()
+    }
+    fn author(&self) -> Option<&Key> {
+        self.seat.author.as_ref()
     }
     fn to(&self) -> &[Key] {
         &self.seat.to

@@ -56,6 +56,79 @@ pub(crate) struct Judged<S> {
     pub(crate) slot_over_cap: bool,
 }
 
+/// A verdict that can be ended by the kernel's reading of the grant it stood
+/// on.
+pub(crate) trait EndedByKernel {
+    /// The grant the verdict stood on is not in force for this node's reader:
+    /// the verdict does not stand, and the kernel's own `reason` is the
+    /// grant's verdict.
+    fn end_by_kernel(&mut self, reason: &str);
+}
+
+impl EndedByKernel for bs::BuildStanding {
+    fn end_by_kernel(&mut self, reason: &str) {
+        self.stands = false;
+        self.grant_verdict = Some(format!("refused:{reason}"));
+    }
+}
+
+/// The reason a manifest's grant is not presentable to the kernel.
+const GRANT_NOT_PRESENTABLE: &str = "grant_not_presentable";
+
+/// The leading token of an undecided reading's text (`token: detail`).
+fn token_of(what: &str) -> String {
+    what.split(':').next().unwrap_or(what).trim().to_owned()
+}
+
+/// Whether the kernel ends the standing a manifest has on the grant `g`: its
+/// own `grant_in_force` at this node's heads, `Some(reason)` where the grant
+/// is not in force, is not presentable, or the reading is undecided. Failed
+/// reads and rows waited on are errors. The node's reader and the answer for
+/// each grant are asked once in the read `bundles` belongs to.
+///
+/// # Errors
+/// [`RootError::Directory`], [`RootError::Gather`] and [`RootError::Waiting`].
+async fn kernel_ends<D>(
+    dir: &D,
+    g: &RowId,
+    bundles: &crate::ask::accord_root::HeldBundles,
+) -> Result<Option<String>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    fn asked(
+        b: &crate::ask::accord_root::HeldBundles,
+    ) -> std::sync::MutexGuard<'_, crate::ask::accord_root::KernelAsked> {
+        b.kernel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    if let Some(done) = asked(bundles).ends.get(g) {
+        return Ok(done.clone());
+    }
+    let have_reader = asked(bundles).reader.is_some();
+    if !have_reader {
+        let r = match crate::ask::accord_root::directory_reader(dir).await {
+            Ok(r) => Ok(r),
+            Err(RootError::Undecided { what, .. }) => Err(token_of(&what)),
+            Err(e) => return Err(e),
+        };
+        asked(bundles).reader = Some(r);
+    }
+    let reader = asked(bundles).reader.clone().expect("read above");
+    let answer = match reader {
+        Err(token) => Some(token),
+        Ok(rd) => match crate::ask::root::grant_in_force(dir, rd.as_ref(), g).await {
+            Ok(r) => r.in_force.err().map(str::to_owned),
+            Err(RootError::Present { .. }) => Some(GRANT_NOT_PRESENTABLE.to_owned()),
+            Err(RootError::Undecided { what, .. }) => Some(token_of(&what)),
+            Err(e) => return Err(e),
+        },
+    };
+    asked(bundles).ends.insert(*g, answer.clone());
+    Ok(answer)
+}
+
 /// **The one standing reading both manifest families share** (CC 3.1.2.1:
 /// the file-tree manifest's "standing, projects, owner's acceptance, faults,
 /// verdicts and read answer are the build manifest's"). The row `row`, the
@@ -67,7 +140,7 @@ pub(crate) struct Judged<S> {
 /// # Errors
 /// [`RootError::Waiting`] naming `row` where it is not held;
 /// [`RootError::Directory`] and [`RootError::Gather`] for a failed read.
-pub(crate) async fn judge_row<D, S>(
+pub(crate) async fn judge_row<D, S: EndedByKernel>(
     dir: &D,
     row: &RowId,
     descriptor: &str,
@@ -82,7 +155,7 @@ where
 }
 
 /// [`judge_row`] over bundles the caller already read (one read per walk).
-pub(crate) async fn judge_row_with<D, S>(
+pub(crate) async fn judge_row_with<D, S: EndedByKernel>(
     dir: &D,
     row: &RowId,
     descriptor: &str,
@@ -127,7 +200,7 @@ where
 /// grant, a renewing key record, and the slot peers shown to Verify) to those
 /// rows; the establishing rows are read as held.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn judge_row_over<D, S>(
+pub(crate) async fn judge_row_over<D, S: EndedByKernel>(
     dir: &D,
     statement: &Vec<u8>,
     decoded: &crate::federation::edition2::door::AdmittedRow,
@@ -191,6 +264,16 @@ where
             composers: view.as_deref(),
             bundles,
         });
+        let mut standing = standing;
+        // The kernel's own reading of the grant at this node's heads: a
+        // manifest stands only on a grant in force for the reader. A reading
+        // as of a registration (`ends_from`) never asks it: the node's present
+        // heads do not enter it.
+        if ends_from.is_none() && stands(&standing) {
+            if let Some(reason) = kernel_ends(dir, g, bundles).await? {
+                standing.end_by_kernel(&reason);
+            }
+        }
         if stands(&standing) {
             return Ok(Judged {
                 standing,
@@ -866,4 +949,18 @@ pub(crate) fn manifest_hash_of(payload: &Value, descriptor: &str) -> Option<[u8;
         _ => return None,
     };
     <[u8; 32]>::try_from(d).ok()
+}
+
+#[cfg(test)]
+mod kernel_end_tests {
+    use super::token_of;
+
+    #[test]
+    fn an_undecided_reading_ends_a_manifest_with_its_leading_token() {
+        assert_eq!(
+            token_of("node_identity_unknown: several bundles are held"),
+            "node_identity_unknown"
+        );
+        assert_eq!(token_of("no bundle is valid"), "no bundle is valid");
+    }
 }

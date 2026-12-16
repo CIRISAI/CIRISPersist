@@ -2320,8 +2320,8 @@ fn an_agents_acceptance_is_scope_agent() {
     assert_eq!(acc(false).scope(), Some(&s("member")));
 }
 
-/// A counted end of a duty is the duty holders' withdrawal or the members'
-/// recall by the body it counts, through the crate's own `seat::act_of`.
+/// A counted end of a duty is a Recall whatever its policy word, through the
+/// crate's own `seat::act_of` (Kernel 0.6.26).
 #[test]
 fn a_counted_end_of_a_duty_is_read_by_the_body_it_counts() {
     use ciris_persist::present::k5::seat::{act_of, Act};
@@ -2352,6 +2352,7 @@ fn a_counted_end_of_a_duty_is_read_by_the_body_it_counts() {
     };
     let get = |i: &RowId| (*i == founding.id).then_some(&founding);
     let act = |policy: &str| act_of(&law, &get, &target(policy)).map(|(a, _, _)| a);
-    assert_eq!(act("duty_withdraw"), Some(Act::DutyWithdraw));
+    // Kernel 0.6.26: every counted unseat of a duty seat is a Recall.
+    assert_eq!(act("duty_withdraw"), Some(Act::Recall));
     assert_eq!(act("moderator_recall"), Some(Act::Recall));
 }

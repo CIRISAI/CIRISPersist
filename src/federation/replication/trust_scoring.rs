@@ -110,11 +110,6 @@ impl MemoryTrustScoring {
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// Set / overwrite the score for `key_id`.
-    pub fn set_score(&mut self, key_id: impl Into<String>, score: f64) {
-        self.scores.insert(key_id.into(), score.clamp(0.0, 1.0));
-    }
 }
 
 #[async_trait::async_trait]

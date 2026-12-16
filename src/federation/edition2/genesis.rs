@@ -799,7 +799,7 @@ fn store_root_family(r: &LineageReading) -> RootChoice<'_> {
     if families.len() < 2 {
         return RootChoice::Every;
     }
-    let Anchor::ObjectId(pinned) = baked_genesis_anchor() else {
+    let Anchor::ObjectId(pinned) = reader_anchor() else {
         return RootChoice::Unresolved;
     };
     match firsts.iter().find(|p| p.object_id == pinned) {
@@ -1109,11 +1109,33 @@ pub async fn is_canonical_by_bundle<F>(dir: &F, identity_ref: &str) -> Result<bo
 where
     F: FederationDirectory + ?Sized,
 {
+    // Read for the reader of the node this directory belongs to (its
+    // acknowledgements; the anchor where it has none or no node identity).
+    let reader = crate::ask::accord_root::directory_reader(dir)
+        .await
+        .map_err(|e| Error::Backend(format!("is_canonical_by_bundle: {e}")))?;
+    is_canonical_by_bundle_for(dir, reader.as_ref(), identity_ref).await
+}
+
+/// [`is_canonical_by_bundle`] for a given reader: `reader` is the node's
+/// acknowledgements ([`crate::ask::accord_root::node_reader`]); `None` reads
+/// at the anchor, whatever node the directory belongs to.
+///
+/// # Errors
+/// Directory read failures.
+pub async fn is_canonical_by_bundle_for<F>(
+    dir: &F,
+    reader: Option<&crate::ask::root::ReaderAcks>,
+    identity_ref: &str,
+) -> Result<bool, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
     reads_bundle_in_force();
     // v62.0.3 — a seat in force is the KERNEL's answer (`k5::root::Root::
-    // in_force` through `ask::root::in_force`, read at the anchor); persist's
+    // in_force` through `ask::root::in_force`, read for `reader`); persist's
     // own tips fold (`GenesisInForce::is_canonical`) is not read here.
-    let r = crate::ask::root::in_force(dir, None, None)
+    let r = crate::ask::root::in_force(dir, reader, None)
         .await
         .map_err(|e| Error::Backend(format!("is_canonical_by_bundle: {e}")))?;
     Ok(r.seats.iter().any(|s| s.key == identity_ref))
@@ -1949,7 +1971,7 @@ pub fn check_seats_dialable(p: &GenesisPlacement) -> Result<(), Error> {
 /// `ciris-genesis-2026-11-21-public`): bundle `cb9ada31…deb5`, version 1,
 /// holders A1/B1/C1, one serve seat `canonical-1`. Its eight statements, in
 /// put order, are [`BAKED_GENESIS_STATEMENTS`]. A fresh node imports it at
-/// open through the import door ([`import_baked_genesis`]). A bake anywhere
+/// open through the import door (`import_baked_genesis`). A bake anywhere
 /// else is refused by the from-disk witness (I2293).
 pub const BAKED_BUNDLES: &[(&str, &[u8])] = &[(
     "humanity-accord-v1",
@@ -2031,6 +2053,42 @@ pub fn baked_genesis_anchor() -> Anchor {
     hex::decode_to_slice(BAKED_GENESIS_OBJECT_ID, &mut oid)
         .expect("BAKED_GENESIS_OBJECT_ID is 64 hex");
     Anchor::ObjectId(oid)
+}
+
+/// v62.10.1 — **the anchor a node's root reader reads from**: the first
+/// bundle the node's trust edge names, which is [`baked_genesis_anchor`].
+/// A `test-anchor` build (not the lib's own `cfg(test)` witnesses) with
+/// Verify's test-anchor mode active, whose
+/// store holds the fixture genesis ([`super::fixture_genesis::install_v2`])
+/// reads from that genesis's object id instead; every other build, and every
+/// build without `test-anchor`, is [`baked_genesis_anchor`] unchanged.
+#[must_use]
+pub fn reader_anchor() -> Anchor {
+    #[cfg(feature = "test-anchor")]
+    if !cfg!(test) && ciris_verify_core::test_anchor::test_anchor_active() {
+        if let Some(id) = *TEST_READER_ANCHOR
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            return Anchor::ObjectId(id);
+        }
+    }
+    baked_genesis_anchor()
+}
+
+/// **`test-anchor` builds only.** The object id [`reader_anchor`] answers:
+/// the fixture genesis a test store was made with.
+#[cfg(feature = "test-anchor")]
+static TEST_READER_ANCHOR: Mutex<Option<Digest32>> = Mutex::new(None);
+
+/// **`test-anchor` builds only.** Name the fixture genesis `object_id` as the
+/// anchor of the node's root reader ([`reader_anchor`]), for the rest of the
+/// process.
+#[cfg(feature = "test-anchor")]
+pub fn set_test_reader_anchor(object_id: Digest32) {
+    *TEST_READER_ANCHOR
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(object_id);
 }
 
 /// v62.0.0 (GB-fix2) — the stable token of a store whose genesis is not the
@@ -2314,7 +2372,7 @@ fn token_of(e: &Error) -> String {
     }
 }
 
-/// v62.0.0 (GB-fix1) — **the open leg**: [`import_baked_genesis`] at a
+/// v62.0.0 (GB-fix1) — **the open leg**: `import_baked_genesis` at a
 /// node's open, run by the Engine's production constructors and by the
 /// Python wheel's open alike (one function), after the migrations and
 /// before anything reads standing. Never boot-fatal and never silent: a

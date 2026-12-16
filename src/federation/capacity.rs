@@ -133,17 +133,6 @@ pub mod reversible {
     }
 }
 
-/// v11.9.0 (CIRISPersist#309, CC 3.4.12) — **T2 periodic-review cadence**:
-/// the maximum `valid_until` window (in days) an adult-incapacity binding may
-/// carry. No single window may outrun periodic review (CC 3.4.12 "no
-/// long-dated binding that escapes review between renewals").
-///
-/// **Operator-tunable default** (CIRISPersist#309 — operator approved "use
-/// your defaults"): 90 days. The Constitution fixes only the *ceiling*
-/// property ("no window exceeds the T2 review cadence"); the concrete cadence
-/// is a deployment policy knob surfaced here as a named const.
-pub const T2_REVIEW_CADENCE_DAYS: i64 = 90;
-
 /// v11.9.0 (CIRISPersist#309, CC 3.4.12) — the seed capacity `{domain}`
 /// vocabulary. **Open per spec** ("open per-domain vocabulary") — unknown
 /// domains are accepted; these are the named defaults (operator approved).
@@ -152,16 +141,12 @@ pub mod domain {
     pub const MEDICAL: &str = "medical";
     /// Financial / asset-management decisions.
     pub const FINANCIAL: &str = "financial";
-    /// Residence / placement decisions.
-    pub const RESIDENCE: &str = "residence";
     /// Contact / visitation (PROTECTED — see [`super::PROTECTED_NON_TRANSFERABLE`]).
     pub const CONTACT: &str = "contact";
     /// Relational / sexual autonomy (PROTECTED).
     pub const RELATIONAL: &str = "relational";
     /// Voting (PROTECTED).
     pub const VOTING: &str = "voting";
-    /// Digital-identity / key-adjacent decisions.
-    pub const DIGITAL_IDENTITY: &str = "digital_identity";
 }
 
 /// v11.9.0 (CIRISPersist#309, CC 3.4.12 "protected non-transferable domains —
@@ -192,17 +177,10 @@ pub fn is_protected_domain(d: &str) -> bool {
 /// `valid_until`). All are read at admission by
 /// [`super::admission::check_adult_incapacity_binding`].
 pub mod binding_field {
-    /// `binding_legitimacy_source` — MANDATORY. One of
-    /// [`legitimacy_source`]. NEVER the steward's own signature alone.
-    pub const LEGITIMACY_SOURCE: &str = "binding_legitimacy_source";
     /// `binding_tier` — OPTIONAL. Present as [`tier::T1_EMERGENCY_NECESSITY`]
     /// for the acute no-proxy path that admits a `reversible_pending`
     /// companion in lieu of `reversible_excluded`.
     pub const TIER: &str = "binding_tier";
-    /// `petitioner_key_id` — OPTIONAL. The party petitioning for the binding
-    /// (may differ from the steward `S`). The capacity assessor MUST NOT be
-    /// the petitioner (assessor-independence, anti-capture).
-    pub const PETITIONER_KEY_ID: &str = "petitioner_key_id";
     /// `valid_until` — MANDATORY. ISO-8601 expiry; fail-to-liberty lapse.
     pub const VALID_UNTIL: &str = "valid_until";
 }
@@ -232,11 +210,7 @@ pub mod legitimacy_source {
 }
 
 /// v11.9.0 (CIRISPersist#309, CC 3.4.12) — the binding-tier discriminant.
-pub mod tier {
-    /// The T1 acute emergency-necessity tier — the ONLY tier that admits a
-    /// `reversible_pending` companion in lieu of `reversible_excluded`.
-    pub const T1_EMERGENCY_NECESSITY: &str = "T1_emergency_necessity";
-}
+pub mod tier {}
 
 /// v11.9.0 (CIRISPersist#309, CC 3.4.12) — the resolved capacity state of a
 /// key for a single decision-`domain`. Three-valued; the presumption of
@@ -313,131 +287,6 @@ pub fn parse_capacity_token(attestation_type: &str) -> Option<CapacityToken<'_>>
     })
 }
 
-/// Is `attestation_type` a live-relevant `capacity_assurance:*` verdict for
-/// domain `d`? (Ignoring liveness — that is the caller's `expires_at` check.)
-fn token_is_for_domain(attestation_type: &str, d: &str) -> Option<&'static str> {
-    let t = parse_capacity_token(attestation_type)?;
-    if t.domain == d {
-        // Return a `'static` band discriminant.
-        match t.band {
-            capacity_band::CAPACITATED => Some(capacity_band::CAPACITATED),
-            capacity_band::INCAPACITATED => Some(capacity_band::INCAPACITATED),
-            _ => None,
-        }
-    } else {
-        None
-    }
-}
-
-/// v11.9.0 (CIRISPersist#309, CC 3.4.12) — resolve the [`CapacityState`] of
-/// key `k` for decision-`domain` `d`, from `k`'s INCOMING capacity
-/// attestations (`attested_key_id == k`). The **presumption of capacity**:
-/// absence resolves to [`CapacityState::Unknown`] (consumer-treated as
-/// capacitated). The band of the **most-recent live** witness
-/// `capacity_assurance:*:{d}:*` row wins (`list_attestations_for` is
-/// `asserted_at DESC`), with `expires_at`/`valid_until` freshness — a lapsed
-/// attestation confers nothing (fail-to-liberty).
-pub async fn capacity_state(
-    directory: &dyn FederationDirectory,
-    k: &str,
-    d: &str,
-) -> Result<CapacityState, Error> {
-    let now = crate::host::clock::now();
-    // Every row about `k`, newest first, walked in pages: a claim token
-    // rides either the `scores` dimension or the legacy type slot
-    // (`row_type::claim_token`), so no one narrowing holds both shapes.
-    let mut rows = Vec::new();
-    let mut pages = AttestationQuery::to(k, FOLD_PAGE).pages();
-    while let Some(page) = pages.next(directory).await? {
-        rows.extend(page);
-    }
-    for r in rows {
-        if let Some(exp) = r.expires_at {
-            if exp <= now {
-                continue; // lapsed — confers nothing.
-            }
-        }
-        // v53.0.0 (CIRISPersist#975, CC 2.4) — both shapes (`scores` +
-        // `dimension`, and the legacy type slot); see `row_type::claim_token`.
-        let Some(at) = super::row_type::claim_token(&r) else {
-            continue;
-        };
-        if let Some(band) = token_is_for_domain(at, d) {
-            return Ok(match band {
-                capacity_band::INCAPACITATED => CapacityState::Incapacitated,
-                _ => CapacityState::Capacitated,
-            });
-        }
-    }
-    Ok(CapacityState::Unknown)
-}
-
-/// v11.9.0 (CIRISPersist#309, CC 3.4.12) — the set of domains for which `k`
-/// has a LIVE witness `:incapacitated` verdict, plus the domains that carry a
-/// live `reversible_excluded` / `reversible_pending` companion. Single pass
-/// over `k`'s incoming attestations (used by the adult-incapacity admission
-/// predicate). Liveness = `expires_at` freshness.
-pub struct IncapacityFacts {
-    /// Domains with a live `:incapacitated` verdict.
-    pub incapacitated_domains: HashSet<String>,
-    /// Domains with a live `reversible_excluded` companion.
-    pub reversible_excluded_domains: HashSet<String>,
-    /// Domains with a live `reversible_pending` companion.
-    pub reversible_pending_domains: HashSet<String>,
-    /// For each incapacitated domain, the set of attester key_ids that signed
-    /// a live `:incapacitated` verdict for it (for the assessor-independence
-    /// check: attester ∉ {steward, petitioner}).
-    pub incapacity_attesters: HashSet<String>,
-}
-
-/// Gather [`IncapacityFacts`] for `k` in a single pass.
-pub async fn incapacity_facts(
-    directory: &dyn FederationDirectory,
-    k: &str,
-) -> Result<IncapacityFacts, Error> {
-    let now = crate::host::clock::now();
-    let mut facts = IncapacityFacts {
-        incapacitated_domains: HashSet::new(),
-        reversible_excluded_domains: HashSet::new(),
-        reversible_pending_domains: HashSet::new(),
-        incapacity_attesters: HashSet::new(),
-    };
-    // Every row about `k`, newest first, walked in pages: a claim token
-    // rides either the `scores` dimension or the legacy type slot
-    // (`row_type::claim_token`), so no one narrowing holds both shapes.
-    let mut rows = Vec::new();
-    let mut pages = AttestationQuery::to(k, FOLD_PAGE).pages();
-    while let Some(page) = pages.next(directory).await? {
-        rows.extend(page);
-    }
-    for r in rows {
-        if let Some(exp) = r.expires_at {
-            if exp <= now {
-                continue;
-            }
-        }
-        // v53.0.0 (CIRISPersist#975) — both shapes; see `row_type::claim_token`.
-        let Some(at) = super::row_type::claim_token(&r) else {
-            continue;
-        };
-        if let Some(t) = parse_capacity_token(at) {
-            if t.band == capacity_band::INCAPACITATED {
-                facts.incapacitated_domains.insert(t.domain.to_owned());
-                facts
-                    .incapacity_attesters
-                    .insert(r.attesting_key_id.clone());
-            }
-        } else if let Ok(Some((prefix, d))) = reversible::parse_companion(at) {
-            if prefix == reversible::EXCLUDED_PREFIX {
-                facts.reversible_excluded_domains.insert(d.to_owned());
-            } else {
-                facts.reversible_pending_domains.insert(d.to_owned());
-            }
-        }
-    }
-    Ok(facts)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,13 +334,6 @@ mod tests {
         }
         assert!(!is_protected_domain("financial"));
         assert!(!is_protected_domain("medical"));
-    }
-
-    #[test]
-    fn defaults_are_the_documented_consts() {
-        assert_eq!(T2_REVIEW_CADENCE_DAYS, 90);
-        assert_eq!(CAPACITY_ASSURANCE_PREFIX, "capacity_assurance:");
-        assert_eq!(PROTECTED_NON_TRANSFERABLE.len(), 5);
     }
 
     #[test]

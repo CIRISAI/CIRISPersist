@@ -56,6 +56,29 @@ async fn v310_applies_over_held_slots_sqlite() {
             )
             .expect("forget V310");
         assert_eq!(gone, 1, "V310 was recorded as applied");
+        // Every later migration is undone too, so the store is as V309 left
+        // it: refinery refuses a store with a later version applied over a
+        // missing V310. Each migration after V310 adds its undo here.
+        sql.execute_batch(
+            "DROP TABLE file_tree_cache; \
+             DELETE FROM refinery_schema_history WHERE version = 311;",
+        )
+        .expect("undo V311");
+        sql.execute_batch(
+            "DROP INDEX ceg_statements_family_sub; \
+             DELETE FROM refinery_schema_history WHERE version = 312;",
+        )
+        .expect("undo V312");
+        sql.execute_batch("DELETE FROM refinery_schema_history WHERE version = 313;")
+            .expect("undo V313");
+        let later: i64 = sql
+            .query_row(
+                "SELECT COUNT(*) FROM refinery_schema_history WHERE version > 310",
+                [],
+                |r| r.get(0),
+            )
+            .expect("history");
+        assert_eq!(later, 0, "no migration after V310 is left applied");
     }
 
     drop(Engine::with_signer(signer(), &dsn).await.expect("reopened"));
@@ -116,6 +139,34 @@ async fn v310_applies_over_held_slots_postgres() {
         .await
         .expect("forget V310");
     assert_eq!(gone, 1, "V310 was recorded as applied");
+    // A database that never ran V310 never ran V311 either.
+    client
+        .batch_execute(
+            "DROP TABLE cirislens.file_tree_cache; \
+             DELETE FROM ciris_persist_schema_history WHERE version = 311",
+        )
+        .await
+        .expect("undo V311");
+    client
+        .batch_execute(
+            "DROP INDEX cirislens.ceg_statements_family_sub; \
+             DELETE FROM ciris_persist_schema_history WHERE version = 312",
+        )
+        .await
+        .expect("undo V312");
+    client
+        .batch_execute("DELETE FROM ciris_persist_schema_history WHERE version = 313")
+        .await
+        .expect("undo V313");
+    let later: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM ciris_persist_schema_history WHERE version > 310",
+            &[],
+        )
+        .await
+        .expect("history")
+        .get(0);
+    assert_eq!(later, 0, "no migration after V310 is left applied");
 
     // The process has migrated this database; a restarted one would not know.
     first

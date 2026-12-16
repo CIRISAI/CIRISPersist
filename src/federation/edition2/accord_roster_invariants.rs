@@ -142,9 +142,10 @@ async fn body(dsn: &str) {
     // R3 — a later bundle: seed 3 out, seed 4 in.
     let later = later_v2(s, &[1, 2, 4], &[11, 12], &[1, 2, 4]);
     install_ceremony_v2(dir.as_ref(), &later).await.unwrap();
-    // The kernel cannot conclude the threshold over two held bundles with no
-    // acknowledgement of the node's own (`accord_threshold` fails closed): the
-    // roster raises that, it does not guess an `n`.
+    // The node acknowledged neither bundle and its anchor (the baked genesis)
+    // names neither: the kernel cannot conclude the threshold
+    // (`genesis_bundle_not_anchored`), and the roster says so; it does not
+    // guess an `n`.
     let undecided = fresh
         .accord_roster()
         .await

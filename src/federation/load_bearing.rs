@@ -409,19 +409,6 @@ pub enum LoadBearing {
     },
 }
 
-impl LoadBearing {
-    /// The fail-secure reading: `Yes` AND `Unknown` are both treated as load
-    /// bearing. Only a proven `No` is not.
-    ///
-    /// Named for what it MEANS rather than what it returns, so a caller cannot
-    /// read it as "may release" — it is not. Release needs stage 2's
-    /// anti-entropy conjunct as well.
-    #[must_use]
-    pub const fn treated_as_load_bearing(&self) -> bool {
-        !matches!(self, Self::No)
-    }
-}
-
 /// The cap on enumerated dependents in a [`LoadBearing::Yes`]. One dependent
 /// already settles the verdict; the rest are evidence, and evidence is worth
 /// bounding.
@@ -824,7 +811,7 @@ async fn key_record_load_bearing(
 //    predicate.
 // 2. **It terminates, and a cycle drops nothing.** The graph has cycles (A
 //    attests B, B attests A; a delegation chain that loops). Membership is a
-//    SET and [`is_load_bearing`] is a pure function of (object, corpus) — not
+//    SET and `is_load_bearing` is a pure function of (object, corpus) — not
 //    of the path taken to reach it — so expanding each object at most once
 //    loses no information. Re-encountering a visited object is counted, never
 //    an error, and never a dropped subtree.
@@ -834,116 +821,6 @@ async fn key_record_load_bearing(
 //    part of the returned value, and #650's migration refuses to purge on
 //    anything but [`ClosureCompleteness::Complete`].
 // ─────────────────────────────────────────────────────────────────────────
-
-/// The default expansion budget for [`load_bearing_closure`]: the maximum
-/// number of objects the walk will EXPAND (not the number it may report as
-/// members — a single expansion can add many members).
-///
-/// Sized to be larger than any single node's own key/authorship graph while
-/// still bounding boot on a corpus that has grown pathologically. Termination
-/// does not depend on it (the `visited` set already bounds the walk by the
-/// corpus size); the budget bounds the WALL CLOCK, which is what a boot-time
-/// caller needs.
-pub const DEFAULT_CLOSURE_BUDGET: usize = 50_000;
-
-/// One member of a [`LoadBearingClosure`]: what it is, what the per-object
-/// predicate said about it, and how the walk got there.
-///
-/// The verdict is carried rather than collapsed to a bool for the same reason
-/// [`LoadBearing`] is never a bare bool: a consumer deciding what to do with
-/// the complement of this set must be able to read WHY each member is in it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClosureMember {
-    /// The object.
-    pub object: ObjectRef,
-    /// The per-object verdict at the time of the walk.
-    pub verdict: LoadBearing,
-    /// Hops from the nearest root. `0` for a root itself.
-    pub depth: usize,
-    /// The object this one was reached FROM (`None` for a root), as
-    /// `"{class}:{id}"` — a derivation trace, not an index key.
-    pub reached_from: Option<String>,
-}
-
-/// Whether the walk saw the whole graph. **Not a detail** — see the module
-/// note: a caller that purges the complement of a TRUNCATED closure deletes
-/// live data, so this is returned rather than logged.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClosureCompleteness {
-    /// The frontier emptied. Every object reachable from the roots was
-    /// expanded, so the complement of the member set is genuinely unreachable.
-    Complete,
-    /// The budget ran out with work still queued. The member set is a SUBSET
-    /// of the true closure, so its complement is a SUPERSET of the true
-    /// unreachable set and **must not be treated as a purge candidate list**.
-    Truncated {
-        /// The budget that was hit.
-        budget: usize,
-        /// How many objects were still queued when it was hit.
-        frontier_remaining: usize,
-    },
-}
-
-impl ClosureCompleteness {
-    /// `true` only for [`Self::Complete`]. The single place a caller that
-    /// intends to act on the COMPLEMENT of a closure should branch — named for
-    /// what it licenses, so `!matches!(.., Truncated{..})` never gets written
-    /// somewhere it can drift.
-    #[must_use]
-    pub const fn complement_is_trustworthy(&self) -> bool {
-        matches!(self, Self::Complete)
-    }
-}
-
-/// The transitive closure of load-bearing objects reachable from a set of
-/// roots — [`is_load_bearing`] lifted from one object to a graph.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LoadBearingClosure {
-    /// Where the walk started.
-    pub roots: Vec<ObjectRef>,
-    /// Every object in the closure, in discovery (breadth-first) order.
-    pub members: Vec<ClosureMember>,
-    /// The `attestation_id`s of the [`ObjectRef::Attestation`] members — the
-    /// projection #650's migration keys its KEEP set on, precomputed so a
-    /// caller does not re-derive it (and get the `Unknown` polarity wrong).
-    pub attestation_ids: std::collections::BTreeSet<String>,
-    /// The `key_id`s of the [`ObjectRef::KeyRecord`] members.
-    pub key_ids: std::collections::BTreeSet<String>,
-    /// Objects that were reached again after being expanded — the cycles and
-    /// diamonds. Reported so "the graph had cycles and we handled them" is an
-    /// observation rather than a claim.
-    pub revisits: usize,
-    /// Objects that resolved [`LoadBearing::No`] and were therefore NOT added.
-    pub excluded_proven_not_load_bearing: usize,
-    /// Whether the walk saw the whole graph.
-    pub completeness: ClosureCompleteness,
-}
-
-impl LoadBearingClosure {
-    /// Is `attestation_id` in the closure?
-    #[must_use]
-    pub fn contains_attestation(&self, attestation_id: &str) -> bool {
-        self.attestation_ids.contains(attestation_id)
-    }
-}
-
-/// The visited-set key: a class token plus the object's full (possibly
-/// composite) identity. [`ObjectRef::id`] alone is NOT unique — the two
-/// composite-keyed classes would collide on their leading key.
-fn visit_key(object: &ObjectRef) -> String {
-    match object {
-        ObjectRef::TransportDestination {
-            occurrence_key_id,
-            transport_kind,
-        } => format!("transport_destination:{occurrence_key_id}\u{1f}{transport_kind}"),
-        ObjectRef::FountainContent {
-            content_id,
-            corpus_kind,
-        } => format!("fountain_content:{content_id}\u{1f}{corpus_kind}"),
-        other => format!("{}:{}", other.class().as_str(), other.id()),
-    }
-}
 
 // ─────────────────────────────────────────────────────────────────────────
 // CIRISPersist#564 stage 2 — `may_release_copy`, and the ANTI-ENTROPY
@@ -1028,7 +905,7 @@ impl AntiEntropy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MayRelease {
-    /// BOTH conjuncts proven. Constructible only via [`may_release_copy`], and
+    /// BOTH conjuncts proven. Constructible only via `may_release_copy`, and
     /// only when nothing depends on the object AND it verifiably lives
     /// elsewhere.
     Yes,
@@ -1048,60 +925,6 @@ impl MayRelease {
     pub const fn is_releasable(&self) -> bool {
         matches!(self, Self::Yes)
     }
-}
-
-/// CIRISPersist#564 stage 2 — **may this node release its copy of
-/// `object`?**
-///
-/// `is_load_bearing(X) == No ∧ anti_entropy_satisfied(X)`. Evaluates both
-/// halves and reports both, always — a `No` that named only the half that
-/// happened to be checked first would send a caller to fix the wrong thing.
-///
-/// **This releases nothing.** It is a read, like everything else in this
-/// module; stage 3 is the release, and it does not exist. Given
-/// [`anti_entropy_satisfied`] cannot return [`AntiEntropy::Satisfied`] on this
-/// substrate, the honest present-day answer is that **`Yes` is unreachable** —
-/// which is the correct fail-secure posture and is asserted by
-/// [`tests::may_release_is_unreachable_without_an_acknowledgment_plane`].
-pub async fn may_release_copy(
-    directory: &dyn FederationDirectory,
-    object: ObjectRef,
-) -> Result<MayRelease, Error> {
-    let load_bearing = is_load_bearing(directory, object.clone()).await?;
-    let anti_entropy = anti_entropy_satisfied(directory, &object).await?;
-    if matches!(load_bearing, LoadBearing::No) && anti_entropy.is_satisfied() {
-        return Ok(MayRelease::Yes);
-    }
-    Ok(MayRelease::No {
-        load_bearing,
-        anti_entropy,
-    })
-}
-
-/// CIRISPersist#564 stage 2 — the second conjunct: does `object`
-/// verifiably reside where it is relative to?
-///
-/// Returns [`AntiEntropy::Unverifiable`] for every object, naming the missing
-/// plane. See [`AntiEntropy`] for why that is structural rather than a stub.
-/// `directory` is taken so the signature does not change when an
-/// acknowledgment plane lands — the reads it will need are directory reads.
-#[allow(clippy::unused_async)] // the signature is the contract; see the doc.
-pub async fn anti_entropy_satisfied(
-    directory: &dyn FederationDirectory,
-    object: &ObjectRef,
-) -> Result<AntiEntropy, Error> {
-    let _ = directory;
-    Ok(AntiEntropy::Unverifiable {
-        reason: format!(
-            "persist cannot verify that {} {} resides anywhere else: it has no peer transport, \
-             its replication surface is inbound-apply plus outbound-pull (a pull never learns \
-             who kept what), and no table records a peer acknowledging a holding. Closing this \
-             needs an acknowledgment plane written by the layer that talks to peers; until then \
-             residence is unproven, and unproven blocks release",
-            object.class().as_str(),
-            object.id()
-        ),
-    })
 }
 
 #[cfg(test)]
@@ -1433,84 +1256,5 @@ mod tests {
         ] {
             assert!(!json.is_empty() && json != "\"\"" && json != "0");
         }
-    }
-
-    /// The deferring / unindexed classes resolve `Unknown` and NAME themselves
-    /// — never `No`. A `No` here would be a licence to collect an object whose
-    /// retention another plane owns.
-    #[test]
-    fn deferred_and_unindexed_classes_are_fail_secure_unknown() {
-        for class in [ObjectClass::FountainContent, ObjectClass::HardCaseEvent] {
-            match deferred_or_unindexed(class, "obj-1") {
-                LoadBearing::Unknown { family, reason } => {
-                    assert_eq!(family, class.as_str(), "an Unknown must name its class");
-                    assert!(
-                        reason.contains("obj-1"),
-                        "the reason must name the object it is about: {reason}"
-                    );
-                }
-                other => panic!(
-                    "{} must be fail-secure Unknown, got {other:?}",
-                    class.as_str()
-                ),
-            }
-            assert!(deferred_or_unindexed(class, "obj-1").treated_as_load_bearing());
-        }
-    }
-
-    /// **Fail-secure**: `Unknown` is treated as load-bearing. Only a proven
-    /// `No` is not. If this ever inverted, an undeclared family would become a
-    /// licence to collect — the exact failure the whole axis exists to prevent.
-    #[test]
-    fn unknown_is_treated_as_load_bearing() {
-        assert!(LoadBearing::Yes { because: vec![] }.treated_as_load_bearing());
-        assert!(LoadBearing::Unknown {
-            family: "whatever".into(),
-            reason: "no predicate".into(),
-        }
-        .treated_as_load_bearing());
-        assert!(!LoadBearing::No.treated_as_load_bearing());
-    }
-
-    /// v31.0.0 (CIRISPersist#650) — the closure's completeness flag is a
-    /// LICENCE, and only `Complete` grants it. A caller acting on the
-    /// COMPLEMENT of a truncated closure deletes live data.
-    #[test]
-    fn only_a_complete_closure_licenses_acting_on_its_complement() {
-        assert!(ClosureCompleteness::Complete.complement_is_trustworthy());
-        assert!(!ClosureCompleteness::Truncated {
-            budget: 1,
-            frontier_remaining: 7,
-        }
-        .complement_is_trustworthy());
-    }
-
-    /// v31.0.0 (CIRISPersist#650) — the visited key must DISAMBIGUATE the
-    /// composite-keyed classes. `ObjectRef::id` reports only the leading key,
-    /// so keying the walk on it would collapse two different routes into one
-    /// and silently drop a subtree.
-    #[test]
-    fn the_visit_key_disambiguates_composite_keyed_classes() {
-        let a = ObjectRef::TransportDestination {
-            occurrence_key_id: "occ".into(),
-            transport_kind: "reticulum".into(),
-        };
-        let b = ObjectRef::TransportDestination {
-            occurrence_key_id: "occ".into(),
-            transport_kind: "websocket".into(),
-        };
-        assert_eq!(a.id(), b.id(), "the fixture must share a leading key");
-        assert_ne!(
-            super::visit_key(&a),
-            super::visit_key(&b),
-            "two distinct routes must not collapse into one visited entry"
-        );
-        // And a KeyRecord never collides with an Attestation of the same id.
-        assert_ne!(
-            super::visit_key(&ObjectRef::KeyRecord { key_id: "x".into() }),
-            super::visit_key(&ObjectRef::Attestation {
-                attestation_id: "x".into()
-            }),
-        );
     }
 }

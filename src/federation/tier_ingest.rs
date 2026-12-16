@@ -24,7 +24,7 @@
 //! `scrub_signature_pqc`) was merely **stored**, never verified at the
 //! federation-tier write/replicate path. The `tier = federation` label
 //! was trusted. Hybrid-verify-at-gate existed only on
-//! [`register_federation_key`](crate::Engine::register_federation_key)
+//! `register_federation_key`
 //! ([`super::register`], v8.8.0) and the fountain store-path (v8.4.0) —
 //! NOT on the federation-tier testimony corpus, the single most
 //! forge-exposed surface in the federation (the "store at massive scale"
@@ -179,138 +179,6 @@ where
     // reaches an attestation row's scrubs.
     Err(super::edition2::door::earlier_form_signature("attestation"))
 }
-
-/// v21.0.0 (CIRISPersist#502 E1) — mechanistic admission for a replicated
-/// `Revocation`: hybrid-Strict verify the scrub signature against the
-/// **revoking** key's REGISTERED pubkeys. Before this, `put_revocation`
-/// admitted on FK-existence + a trust-score threshold only — the scrub sig
-/// was stored, never verified — so any linked peer could forge
-/// `{revoked_key_id: victim, revoking_key_id: any-existing}` for a targeted
-/// de-peer / trust DoS. Now the revocation must be signed by the key it
-/// claims to act as, resolved from OUR directory.
-///
-/// # v31.0.0 (CIRISPersist#659) — the SUBJECT binds FIRST
-///
-/// Verifying the signature proves the revoker signed *some* envelope; it
-/// proved nothing about the row that envelope arrived on. Every field the
-/// substrate acts upon — `revoked_key_id` above all — was a plain column, so
-/// one validly-signed revocation could be re-pasted at any subject and any
-/// `revocation_id`, unboundedly often, with the producer's own signature
-/// still verifying. [`check_revocation_envelope_binding`] therefore runs as
-/// the FIRST statement here, ahead of the directory lookup this function
-/// needs, so the refusal is a pure function of the row and cannot depend on
-/// which keys this node happens to hold. Every backend's `put_revocation`
-/// runs it at the very top of the door as well; it is here too so no future
-/// door can acquire this plane without the binding.
-///
-/// [`check_revocation_envelope_binding`]: crate::federation::admission::check_revocation_envelope_binding
-pub async fn verify_revocation_admission<F>(
-    directory: &F,
-    row: &crate::federation::types::Revocation,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    crate::federation::admission::check_revocation_envelope_binding(row)?;
-    crate::federation::admission::check_revocation_subject(directory, row).await?;
-    crate::federation::edition2::group::vouched_envelope(
-        &row.revoking_key_id,
-        &row.revocation_envelope,
-        &row.scrub_signature_classical,
-        "revocation",
-    )
-    .map(|_| ())
-}
-
-/// v38.5.0 (CIRISPersist#771) — **the attestation twin of
-/// [`community_reput_verdict`]**: is a re-offered `attestation_id` the row we
-/// already hold, or a different row wearing the same id?
-///
-/// Measured on the production canonical: 7,536 refusals in six hours, 428
-/// distinct content hashes re-sent up to 82 times each, every one of them a
-/// row the node ALREADY HELD. The plain INSERT raised a UNIQUE violation and
-/// the error mapping defaulted it to `Error::Backend` — so "I already have
-/// this", which is idempotent success, arrived at the sender wearing the same
-/// token as "the database is broken" (`federation_backend`). The sender
-/// cannot learn the row landed, so it retries forever, and the noise drowns
-/// the genuine refusals that the consumer's `Duplicate` branch exists to keep
-/// visible.
-///
-/// The line this draws is the same one the Key plane draws between
-/// `AlreadyAnchoredIdentical` and `ConflictingVersion`, and the same one #758
-/// drew for the roster: **identical bytes are a no-op, differing bytes under
-/// an occupied id are a Conflict.** An id collision carrying different
-/// content is not a duplicate — it is two rows claiming one identity, and
-/// silently accepting either would be the opposite defect.
-pub(crate) fn attestation_reput_verdict(
-    stored_persist_row_hash: &str,
-    offered_persist_row_hash: &str,
-    attestation_id: &str,
-) -> Result<(), crate::federation::Error> {
-    if stored_persist_row_hash == offered_persist_row_hash {
-        return Ok(());
-    }
-    Err(crate::federation::Error::Conflict(format!(
-        "attestation {attestation_id} already exists with DIFFERENT content \
-         (stored persist_row_hash {stored_persist_row_hash}, offered \
-         {offered_persist_row_hash}) — a re-delivery of identical bytes is an \
-         idempotent no-op, but a differing row under an occupied id is refused \
-         (CIRISPersist#771)"
-    )))
-}
-
-/// v38.2.0 (CIRISPersist#758) — **the re-put verdict for a convergent
-/// community row**, spelled ONCE so the three backends cannot answer it
-/// three ways (they did: sqlite and postgres refused every re-put with a PK
-/// error, while memory silently OVERWROTE the stored row and its authority
-/// signature — a peer's copy replacing the one this node authored).
-///
-/// # Why identical content is a no-op rather than an error
-///
-/// A community id may be DERIVED rather than minted: CIRISServer's pair
-/// chat mints one deterministic community per member pair (`chat:pair:v1:` +
-/// a hash of the sorted member ids), so both ends author byte-identical
-/// roster content and each signs as ITSELF. Refusing that is refusing
-/// convergence — the far side can never accept the peer's copy, and every
-/// pair community carries a standing replication error.
-///
-/// # Why differing content is still a refusal
-///
-/// The permissive twin (`INSERT … DO NOTHING` and move on) is the opposite
-/// defect: it silently accepts a DIFFERENT roster under an occupied id,
-/// which is the one thing the community plane's identity has to mean. The
-/// stored `persist_row_hash` decides — the same absorb-then-re-read shape
-/// CIRISPersist#719 settled for `put_accord_participation`.
-///
-/// The authority signature is deliberately NOT part of the comparison: it
-/// is a WITNESS to the row, not part of the row's identity. On an accepted
-/// no-op the first-accepted signature is kept and the second is dropped
-/// (see #758 for the dyad co-signature form that would retain both).
-pub(crate) fn community_reput_verdict(
-    stored_persist_row_hash: &str,
-    offered_persist_row_hash: &str,
-    community_key_id: &str,
-) -> Result<(), crate::federation::Error> {
-    if stored_persist_row_hash == offered_persist_row_hash {
-        return Ok(());
-    }
-    Err(crate::federation::Error::Conflict(format!(
-        "community {community_key_id} already exists with DIFFERENT content \
-         (stored persist_row_hash {stored_persist_row_hash}, offered \
-         {offered_persist_row_hash}) — a convergent re-put of identical content is \
-         an idempotent no-op, but a differing roster under an occupied id is refused \
-         (CIRISPersist#758)"
-    )))
-}
-
-/// v62.0.0 (wave GC8; CC 4.5.9.1 rc21, ruling 10) — the
-/// [`Error::LocationAuthorityUnauthorized`] `rule` token for *"the proof's
-/// attester is not its subject"*. A DOOR refusal on the row's own bytes
-/// (`authority_key_id != subject_key_id`): "no delegation mints one", so no
-/// other row can change it and it is never retryable. It replaces the three
-/// delegate-arm tokens (`location_authority_no_delegation_edge`,
-/// `_delegation_retracted`, `_delegation_expired`), removed with the arm.
-pub const LOCATION_AUTHORITY_RULE_NOT_SUBJECT: &str = "location_authority_not_subject";
 
 /// v9.0.0 (CIRISPersist#237) — shared test-support for the
 /// federation-tier ingest gate. Mirrors
@@ -479,53 +347,7 @@ pub mod test_support {
         (ed_pk, Some(mldsa_pk))
     }
 
-    /// v38.0.0 (CIRISPersist#721) — wrap a [`TrustGrant`] with its
-    /// granter's REAL deterministic hybrid signature over the pinned
-    /// signing bytes, so the door's authority gate verifies against the
-    /// pubkeys [`register_hybrid_key`] registered for `trusted_by`.
-    pub fn signed_trust_grant(
-        mut grant: crate::federation::TrustGrant,
-    ) -> crate::federation::SignedTrustGrant {
-        // v61 (CC 2.6.2) — the v2 preimage carries milliseconds.
-        grant.expires_at = grant
-            .expires_at
-            .map(crate::federation::admission::truncate_to_substrate_resolution);
-        let bytes = crate::federation::admission::trust_grant_signing_bytes(&grant)
-            .expect("trust grant canonicalizes");
-        let sig = threshold_sign(&grant.trusted_by, &bytes);
-        crate::federation::SignedTrustGrant {
-            grant,
-            signature_classical_base64: sig.ed25519_signature_base64,
-            signature_pqc_base64: sig.mldsa65_signature_base64,
-        }
-    }
-
-    /// v38.0.0 (CIRISPersist#721) — a signed trust revocation from
-    /// `revoked_by`'s deterministic hybrid keys.
-    pub fn signed_trust_revocation(
-        key: &str,
-        revoked_by: &str,
-    ) -> crate::federation::SignedTrustRevocation {
-        let revoked_at = crate::federation::admission::truncate_to_substrate_resolution(
-            crate::host::clock::now(),
-        );
-        let bytes = crate::federation::admission::trust_revocation_signing_bytes(
-            key,
-            revoked_by,
-            &revoked_at,
-        )
-        .expect("trust revocation canonicalizes");
-        let sig = threshold_sign(revoked_by, &bytes);
-        crate::federation::SignedTrustRevocation {
-            key: key.to_owned(),
-            revoked_by: revoked_by.to_owned(),
-            revoked_at,
-            signature_classical_base64: sig.ed25519_signature_base64,
-            signature_pqc_base64: sig.mldsa65_signature_base64,
-        }
-    }
-
-    /// #249 Cut G3 — produce a [`ThresholdSignature`](ciris_verify_core::threshold::ThresholdSignature)
+    /// #249 Cut G3 — produce a `ThresholdSignature` (CIRISVerify's `threshold` module)
     /// for `key_id` over `bytes` using `key_id`'s deterministic hybrid keypair
     /// (the same pair [`hybrid_pubkeys`] registers). The ML-DSA-65 half signs
     /// the bound message `bytes ‖ ed25519_sig` (the stripping-attack guard the
@@ -1120,7 +942,7 @@ pub mod test_support {
         let infra = policy_blob
             .and_then(|b| b.get("cohort_subkind"))
             .and_then(|v| v.as_str())
-            == Some(crate::federation::admission::COHORT_SUBKIND_INFRASTRUCTURE);
+            == Some("infrastructure");
         let has_founder = members
             .iter()
             .any(|m| m.role.as_deref() == Some(crate::federation::admission::MEMBER_ROLE_FOUNDER));
@@ -1144,7 +966,7 @@ pub mod test_support {
         let infra = policy_blob
             .and_then(|b| b.get("cohort_subkind"))
             .and_then(|v| v.as_str())
-            == Some(crate::federation::admission::COHORT_SUBKIND_INFRASTRUCTURE);
+            == Some("infrastructure");
         if infra {
             // v62.0.0 (TR-fix2; CC rc21 3.2 T7): `quorum:1/1` is refused; the
             // three founders `fixture_members` seats count at 2 of 3.

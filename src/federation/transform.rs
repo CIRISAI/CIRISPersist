@@ -484,33 +484,6 @@ pub fn apply(op: &TransformOp, input: &Value) -> Result<Value, TransformError> {
     }
 }
 
-/// The machine-checkable "this algebra is total" claim: every
-/// [`TransformOp`] variant returns `true`, by construction — the match is
-/// exhaustive (a new variant without an arm here is a compile error,
-/// exactly like [`apply`]'s dispatch), so this function's mere existence
-/// (plus `tests::every_opcode_is_total` iterating a sample of every
-/// variant) IS the witness, not a runtime property being measured.
-#[must_use]
-pub fn is_total(op: &TransformOp) -> bool {
-    match op {
-        TransformOp::Truncate { .. }
-        | TransformOp::Prefix { .. }
-        | TransformOp::Suffix { .. }
-        | TransformOp::Bucket { .. }
-        | TransformOp::Round { .. }
-        | TransformOp::Concat { .. }
-        | TransformOp::Redact { .. }
-        | TransformOp::StripField { .. }
-        | TransformOp::SaltedHash { .. }
-        | TransformOp::Commit
-        | TransformOp::Nullifier { .. }
-        | TransformOp::BbsDerive
-        | TransformOp::Gte { .. }
-        | TransformOp::Lt { .. }
-        | TransformOp::InRange { .. } => true,
-    }
-}
-
 /// A finite, ordered composition of [`TransformOp`]s — the algebra's DAG
 /// primitive. [`TransformPipeline::apply_all`] folds left-to-right; a
 /// pipeline's `Vec` length IS its own termination bound (finite at
@@ -953,73 +926,6 @@ pub const TRANSFORM_ALGEBRA_HASH: &str =
 
 // ───────────── validating the manifest's per-family transform rows ───────
 
-/// True iff `transform` (a `field_transforms.family_transform_rows[].transform`
-/// prose string) declares that NO opcode applies to this row — the
-/// manifest's own "NONE - NOT AN OPCODE" / "NONE - AND DO NOT ADD ONE" /
-/// bare "NONE" / "n/a" markers (see e.g. the `trust:*` / `config:*` /
-/// `scores:*` rows). These rows are vacuously valid: there is nothing to
-/// validate against the closed opcode set.
-fn declares_no_transform(transform: &str) -> bool {
-    let t = transform.trim();
-    t.to_ascii_uppercase().starts_with("NONE") || t.eq_ignore_ascii_case("n/a")
-}
-
-/// Parse `namespace_supersets.json`'s `field_transforms.family_transform_rows`
-/// (via [`super::namespace::supersets::field_transforms`]) and assert every
-/// row that DOES declare a transform (i.e. is not [`declares_no_transform`])
-/// names at least one [`OPCODES`] member somewhere in its `transform` prose.
-///
-/// The `transform` field is human prose (`"strip_field(json_pointer)"`,
-/// `"gte / in_range predicate - disclose the ANSWER ..."`,
-/// `"commit(sha256) + byte_len + component_count"`), not a machine grammar,
-/// so this is a **referential** check — it tokenizes on non-alphanumeric/
-/// underscore boundaries and requires at least one token to equal a known
-/// opcode name — not a full parse of call syntax or an arity count over
-/// prose. That is enough to catch the failure mode that matters: a row
-/// naming an opcode that was renamed, removed, or never existed (a typo, a
-/// stale reference after an algebra change) is a HARD ERROR, fail-closed,
-/// the same posture [`super::consent_grammar::parse_grant_payload`]'s
-/// unknown-`op`-tag rejection uses.
-pub fn validate_family_transform_rows() -> Result<(), Vec<String>> {
-    let known: std::collections::HashSet<&str> = OPCODES.iter().map(|o| o.name).collect();
-    let rows = super::namespace::supersets::field_transforms()
-        .get("family_transform_rows")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    let mut errors = Vec::new();
-    for row in &rows {
-        let family = row
-            .get("family")
-            .and_then(Value::as_str)
-            .unwrap_or("<row missing \"family\">");
-        let transform_text = row.get("transform").and_then(Value::as_str).unwrap_or("");
-
-        if declares_no_transform(transform_text) {
-            continue;
-        }
-
-        let has_known_opcode = transform_text
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .filter(|tok| !tok.is_empty())
-            .any(|tok| known.contains(tok.to_ascii_lowercase().as_str()));
-
-        if !has_known_opcode {
-            errors.push(format!(
-                "family {family:?}: transform {transform_text:?} references no known total-algebra \
-                 opcode (known: {known:?})"
-            ));
-        }
-    }
-
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1084,12 +990,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_declared_family_transform_is_a_known_total_opcode() {
-        validate_family_transform_rows()
-            .expect("every declared family_transform_rows entry names a known opcode");
-    }
-
     // ───────────────────── totality witness ──────────────────────────
 
     /// One representative instance per [`TransformOp`] variant — used by
@@ -1140,25 +1040,6 @@ mod tests {
             ("lt", TransformOp::Lt { v: 1.0 }),
             ("in_range", TransformOp::InRange { lo: 0.0, hi: 1.0 }),
         ]
-    }
-
-    #[test]
-    fn every_opcode_is_total() {
-        let samples = sample_ops();
-        assert_eq!(
-            samples.len(),
-            OPCODES.len(),
-            "sample_ops() and OPCODES have diverged in count — a variant was added to one \
-             without the other"
-        );
-        let known: std::collections::HashSet<&str> = OPCODES.iter().map(|o| o.name).collect();
-        for (name, op) in &samples {
-            assert!(is_total(op), "opcode {name} must be total");
-            assert!(
-                known.contains(name),
-                "sample opcode name {name:?} is not in OPCODES"
-            );
-        }
     }
 
     // ───────────────────── live opcode behavior ───────────────────────

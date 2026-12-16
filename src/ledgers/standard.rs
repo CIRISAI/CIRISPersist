@@ -53,10 +53,6 @@ use sha2::{Digest, Sha256};
 
 use crate::verify::canonical::{canonicalizer_for, CanonVersion};
 
-/// The ledger standard version this module implements (the third member of
-/// the L1 binding triple). rc4.3's nine clauses are version `"1"`.
-pub const LEDGER_STANDARD_VERSION: &str = "1";
-
 /// Errors from the pure ledger surface.
 ///
 /// Canonicalization of the `serde_json::Value`s this module constructs
@@ -646,15 +642,6 @@ impl ForkEvidence {
             ForkEvidence::WitnessContradiction { witnessed_seq, .. } => *witnessed_seq,
         }
     }
-
-    /// The stored `fork_kind` vocabulary — pinned by a schema CHECK in
-    /// both dialects, so this and the migration must move together.
-    pub fn fork_kind_str(&self) -> &'static str {
-        match self {
-            ForkEvidence::DoubleHead { .. } => "double_head",
-            ForkEvidence::WitnessContradiction { .. } => "witness_contradiction",
-        }
-    }
 }
 
 /// Deterministic id for a fork-evidence record: `lfork-` + SHA-256 over the
@@ -738,28 +725,6 @@ fn pinned_jcs(value: &serde_json::Value) -> Result<Vec<u8>, LedgerError> {
 /// [`contest_evidence_id`]) and concludes NEITHER (the stored head is cleared
 /// and every later advance answers `Contested`), whichever arrived first.
 pub const LEDGER_TRIPLE_CONTESTED: &str = "ledger_triple_contested";
-
-/// v62.0.0 (wave GC6) — the evidence id of one contested head: a content
-/// hash of `(ledger_id, seq, head_hash)`, so recording it is idempotent and
-/// independent of arrival order.
-#[must_use]
-pub fn contest_evidence_id(ledger_id: &str, seq: u64, head_hash: &str) -> String {
-    format!(
-        "lcontest-{}",
-        sha256_hex(
-            format!("{LEDGER_TRIPLE_CONTESTED}\n{ledger_id}\n{seq}\n{head_hash}").as_bytes()
-        )
-    )
-}
-
-/// v62.0.0 (wave GC6) — the `evidence_json` of one contested head.
-#[must_use]
-pub fn contest_evidence_json(head_hash: &str) -> serde_json::Value {
-    serde_json::json!({
-        "reason": LEDGER_TRIPLE_CONTESTED,
-        "head_hash": head_hash,
-    })
-}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();

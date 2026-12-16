@@ -363,45 +363,6 @@ pub fn axis_from_dimension(dimension: &str) -> Option<&str> {
     last_non_version
 }
 
-/// v2.5.0 (CIRISPersist#102 Ask 4) — validate an `attestation_envelope`
-/// against a per-axis JSON Schema. Returns the human-readable
-/// violations on failure.
-///
-/// Used by the `put_attestation` admission hook. Pulled out as a
-/// standalone helper so the admission hook stays trivial — the
-/// validation logic + violation formatting lives here.
-// v22.0.0 (CIRISPersist#543) — NOT cfg-gated to the SQL backends. This is pure
-// logic (schema + envelope in, violations out) with no backend dependency, and
-// the MEMORY backend now calls it too (the SCORES envelope-schema validation was
-// one of three gates memory was missing). Memory is always compiled, so gating
-// this on `postgres | sqlite` broke `--features server` — and the tempting fix,
-// gating memory's CALL SITE instead, would have silently removed the gate from
-// memory-only builds: the same parity hole this cut closed, reintroduced along a
-// cfg axis instead of a backend axis. Caught by CI's `no postgres` job, which is
-// exactly why that job exists.
-pub(crate) fn validate_envelope_against_schema(
-    schema: &serde_json::Value,
-    envelope: &serde_json::Value,
-) -> Result<(), Vec<String>> {
-    // `jsonschema::validator_for` returns Err if the SCHEMA itself
-    // doesn't parse as JSON Schema (compile error). Map that to a
-    // single-element violation so the caller surfaces a typed error
-    // pointing at the bad schema, not at the attestation.
-    let validator = match jsonschema::validator_for(schema) {
-        Ok(v) => v,
-        Err(e) => return Err(vec![format!("schema compile error: {e}")]),
-    };
-    let errors: Vec<String> = validator
-        .iter_errors(envelope)
-        .map(|e| e.to_string())
-        .collect();
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

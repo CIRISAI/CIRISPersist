@@ -101,11 +101,11 @@ impl CcTag {
 /// `scripts/check_vendored_cc.sh` and `scripts/release_ship.sh` read this
 /// line's text (`pub const VENDORED_CC_TAG: CcTag = CcTag::Pending;` or
 /// `... CcTag::Recorded("<tag>");`): keep it on one line.
-pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc24-pre1");
+pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc24-pre2");
 /// SHA-256 of the CC `part_3_the_namespace.md` bytes the manifest was generated
 /// from (the manifest's `_meta.source_sha256`). Pins the exact source cut.
 pub const VENDORED_SOURCE_SHA256: &str =
-    "bdaf4264ee834e87316c5b72e5f5b5ecf0e2a75e7efec660469636a956284910";
+    "c77f46ce1fe18ba9c452137cec663bc81489766f900ebf0d8baea74f774623ce";
 /// The number of prefix families in this vendored cut (the enumerated leaf
 /// count; CC 3.1's "83" summary is stale — see CIRISConstitution#30).
 pub const VENDORED_N_FAMILIES: usize = 195;
@@ -159,13 +159,13 @@ pub const VENDORED_REGISTRY_SHA256: &str =
 /// `scripts/check_vendored_cc.sh` byte-compares all of them against the
 /// commit (pending) or the tag (recorded) before a persist release is tagged,
 /// and refuses the release while the tag is pending.
-pub const VENDORED_CC_COMMIT: &str = "ac10449b12a71c9614a77efb0e6a625106156c71";
+pub const VENDORED_CC_COMMIT: &str = "a6405c2c1015d5a5f7cb3b3453d299a384d9ddc1";
 
 /// SHA-256 of the vendored `namespace_registry.json` FILE bytes (the whole file,
 /// unlike [`VENDORED_REGISTRY_SHA256`], which is CC's hash of the grammar).
 /// What `scripts/check_vendored_cc.sh` compares against the tag.
 pub const VENDORED_REGISTRY_FILE_SHA256: &str =
-    "3ebcb435ea52634225240aafdb7e8040e4b820cc0cd10ee23ccda6b503718685";
+    "5411d3fc67599240ddc3b8de4939314d8a7f47c66c169e7355b68dbd2b70cb35";
 
 /// SHA-256 of the vendored `namespace_match_vectors.json` FILE bytes.
 pub const VENDORED_VECTORS_FILE_SHA256: &str =
@@ -662,8 +662,7 @@ pub fn polarity_classes() -> Option<&'static PolarityClasses> {
 }
 
 /// Every family's catalogue `polarity` label, by prefix. The one parse of the
-/// column (`scores_read_audit::vendored_family_polarities` reads its pairs
-/// from here).
+/// column.
 #[must_use]
 pub fn family_polarities() -> &'static std::collections::BTreeMap<String, String> {
     static F: OnceLock<std::collections::BTreeMap<String, String>> = OnceLock::new();
@@ -962,25 +961,6 @@ pub fn registered_family_stems() -> &'static [&'static str] {
     })
 }
 
-/// **CC 3.1.7 R2 registration predicate** — does `dimension` resolve to a
-/// family row? Answered by the ONE matcher
-/// ([`match_family`](super::matcher::match_family)): a row claims it, and the
-/// claim is not an unlisted leaf under a closed reserved family
-/// (`namespace_family_unregistered`).
-///
-/// v50.0.0 (CIRISPersist#924) — this used to be stem-granular (the first `:`),
-/// so `accord:invoke:anything:v1` read as registered because SOME `accord:`
-/// row existed, while CC closes `accord:*` to its six named leaves. A dimension
-/// that is well-registered but otherwise malformed (missing version, a closed
-/// vocabulary value) still answers `true` here — registration is R2's
-/// question; the grammar's other refusals are the case and version gates'.
-/// Asking about a STEM (`"regime:"`) is [`is_stem_registered`].
-#[must_use]
-pub fn is_family_registered(dimension: &str) -> bool {
-    let m = super::matcher::match_family(dimension);
-    m.family.is_some() && m.refusal != Some(super::matcher::Refusal::FamilyUnregistered)
-}
-
 /// Does ANY vendored row sit on `stem` (`"regime:"`, or a bare `"scores"`)? A
 /// set-membership question over the manifest's rows, not a dimension match —
 /// the R2(a) build gates ask it of the stems persist governs.
@@ -988,307 +968,6 @@ pub fn is_family_registered(dimension: &str) -> bool {
 pub fn is_stem_registered(stem: &str) -> bool {
     !stem.is_empty() && registered_family_stems().binary_search(&stem).is_ok()
 }
-
-/// **The removal gate** (CIRISPersist#590 item 4). Every family prefix the
-/// vendored cut carries, pinned in source so a re-vendor that DROPS one fails
-/// the build instead of moving a count.
-///
-/// Direction matters and is asymmetric on purpose:
-///
-/// - **Additions are cheap.** A new CC family appears in the manifest, this list
-///   does not mention it, and nothing fails. Bump it when convenient.
-/// - **Removals are the incident.** CC's first R2 regeneration silently lost
-///   four families to a prose paragraph inserted mid-markdown-table; 106 + 3 − 4
-///   = 105 and the only signal was an arithmetic discrepancy. A prefix that
-///   disappears from the manifest fails
-///   [`tests::no_vendored_family_silently_disappears`] BY NAME, and clearing it
-///   means moving the line to [`RETIRED_FAMILIES`] with a reason.
-///
-/// Yes, this is a second list beside the manifest — deliberately. The
-/// disagreement between them IS the alarm; that is the opposite of the
-/// two-lists-that-quietly-disagree class (#541, #532, #588), where neither list
-/// could see the other.
-pub const VENDORED_FAMILY_PREFIXES: &[&str] = &[
-    "accord:*",
-    "accord:human_dignity",
-    "accord:invoke:constitutional:{halt_id}",
-    "accord:invoke:drill:{drill_id}",
-    "accord:invoke:notify:{notify_id}",
-    "accord:lifecycle",
-    "activity_tier:{period}",
-    "age_assurance:{level}:{band}:{version}",
-    "age_self_declared:band:{band}:{version}",
-    "agent_files:{kind}:{platform_or_target}",
-    "approach:{goal_id}",
-    "attestation:agent_integrity",
-    "attestation:hardware_rooted",
-    "attestation:license_validity",
-    "attestation:registry_consensus",
-    "attestation:self_verify",
-    "audio:*",
-    "audit_chain:hash_continuity",
-    "autonomy:{aspect}",
-    "benchmark:he300:{category}:{version}",
-    "beneficence:{aspect}",
-    "blog:*",
-    "bond_posted:{currency}",
-    "build:registered:{target}",
-    "capacity:composite",
-    "capacity:relay_delivery",
-    "capacity_assurance:reversible_excluded:{domain}:{version}",
-    "capacity_assurance:reversible_pending:{domain}:{version}",
-    "capacity_assurance:{level}:{domain}:{band}:{version}",
-    "cert_validity:{authority}",
-    "chat:*",
-    "coherence_standing:{cohort}",
-    "commitment_fulfillment:{prior_contribution_id}",
-    "config:{scope}",
-    "conscience:coherence",
-    "conscience:entropy",
-    "conscience:epistemic_humility",
-    "conscience:optimization_veto",
-    "consent:decay:{stage}",
-    "consent:community_trust",
-    "consent:deletion_complete",
-    "consent:deletion_sla:{days}",
-    "consent:partnership_accept",
-    "consent:partnership_grant",
-    "consent:replication:{version}",
-    "consent:scope:{kind}",
-    "consent:state:{stance}",
-    "consent:stream:{kind}",
-    "consent:{kind}",
-    "content_class:{class}",
-    "content_rating:{scheme}:{rating}",
-    "corpus_health:n_eff_measurable",
-    "credits:{domain}:{language}:{subject}",
-    "cw_class:{class}",
-    "delivery:{class}",
-    "delivery_receipt:{stream_id}",
-    "detection:correlated_action:{axis}",
-    "detection:distributive:access:{resource_type}",
-    "detection:hash_chain_integrity",
-    "detection:intra_agent_consistency",
-    "dma:csdma:*",
-    "dma:dsdma:{domain}:*",
-    "dma:idma:*",
-    "dma:pdma:*",
-    "duty:{kind}",
-    "encyclopedia:*",
-    "event:attendance",
-    "event:lifecycle:{state}",
-    "event:rsvp_count",
-    "expertise:{domain}:{language}",
-    "federation_directory:replication_lag",
-    "fidelity:explainability_sla:{tier}",
-    "fidelity:{aspect}",
-    "film:*",
-    "goal:{scale}",
-    "hard_case:{kind}",
-    "hardware_custody:{platform}",
-    "health:liveness:{version}",
-    "identity:canonical_binding:{canonical_hash}",
-    "identity_continuity:relational_anchor",
-    "image:*",
-    "integrity:{aspect}",
-    "judge_model:verdict:{model_id}",
-    "justice:{aspect}",
-    "key_boundary:{scope}",
-    "licensure:{authority_id}",
-    "locality:decision:{scale}",
-    "manifold_conformity:{cohort}",
-    "mesh_config:{key}",
-    "method:{approach_id}:{substrate_rung}",
-    "model_3d:*",
-    "moderation:{allegation_type}",
-    "moderation_track_record:{community_key_id}",
-    "multilateral_participation:{forum}:{kind}",
-    "need:{domain}:{kind}",
-    "news:*",
-    "non_maleficence:{aspect}",
-    "objection:{state}",
-    "ownership:{relation}:{target_kind}:{version}",
-    "partner_role:{role}",
-    "peer_reachability:{network}",
-    "progress_measure:{method_id}",
-    "prohibited:{category}",
-    "provenance:build_manifest:{target}",
-    "provenance:build_manifest:{target}:locale:{lang_code}",
-    "provenance:file_manifest:{target}",
-    "provenance:skill_import:{source}",
-    "provenance:slsa:{level}",
-    "quarantine:{state}",
-    "ratchet:flag:coordinated_voting_cluster",
-    "ratchet:flag:counter_rii:{layer}",
-    "ratchet:flag:density_anomaly",
-    "ratchet:flag:expertise_attestation_anomaly",
-    "ratchet:flag:harassment_pattern",
-    "ratchet:flag:out_of_distribution_voting",
-    "reconsideration:{grounds}",
-    "regime:{artifact}:{version}",
-    "revocation:{entity_type}:{reason}",
-    "rollback_detected:{revision_field}",
-    "seed_holder_voting_alignment:{cell}",
-    "session:{kind}",
-    "slashing:{outcome}",
-    "system:*",
-    "testimonial_witness:{kind}",
-    "topical_relation:{kind}",
-    "trace:{form}:{version}",
-    "trace_summary:{kind}",
-    "transparency_log:consistency",
-    "transparency_log:cosigned:{tree_size}",
-    "transparency_log:inclusion",
-    "transport:{kind}",
-    "trust:{job}:{version}",
-    "truth_grounding:{subject}",
-    "video:*",
-    "vote:{contribution_id}",
-    "wa_adjudication:{state}",
-    "watchlist:{id}",
-    "weighted_aggregate:{contribution_id}",
-    "witness_diversity:{contribution_id}",
-    "collection:{kind}",
-    "custody:{kind}",
-    "device:label",
-    "file:{version}",
-    "lineage_witness:{stage}",
-    "membership:{stage}",
-    "observation:reachability",
-    "self:delegates_to",
-    "self:delegates_to:agent_occurrence",
-    // rc7 (CIRISConstitution v1.0-rc7 @ 536b8cb; CIRISPersist#753) — eleven
-    // families added (with `accord:lifecycle:confirmed` above), one retired
-    // (`holds_bytes:sha256:{prefix}`, in RETIRED_FAMILIES).
-    "community:listing",
-    "group:roster",
-    "identity:occurrence",
-    "key:record",
-    "key:revocation",
-    "key_grant:{axis}",
-    "ledger:checkpoint:{unit}:{version}",
-    "ledger:head:{unit}:{version}",
-    "ledger:promotion:{version}",
-    "settlement:*",
-    // rc8.1 (CIRISConstitution v1.0-rc8.1; CIRISPersist v58.0.0) — six
-    // families added, none retired. The five Retirement Standard rows
-    // (CC 3.1.5, CC 7.5.5) are registered so they parse and match; their doors
-    // are CIRISPersist#1083–#1088. `takedown_notice:{basis}:v1` (CC 3.1.1) is
-    // the one family under the gated `takedown_notice:` stem.
-    "archive_release:{basis}",
-    "lawful_order:release",
-    "preserve_request",
-    "preserve_response",
-    "retirement:{state}",
-    "takedown_notice:{basis}",
-    // rc9 (CIRISConstitution v1.0-rc9 @ 5d50c6bb; CIRISPersist v60.0.0) — two
-    // families added, none retired: persist's two v59 mints under CC 3.1.7
-    // R2(a), the occurrence-revocation carrier (CIRISPersist#1104) and the
-    // holders' quorum re-bind (CIRISPersist#1106). `objection:{state}` gains
-    // its open vocabulary (proposal, assent, raised).
-    "identity:occurrence_revocation",
-    "transport:canonical_rebind",
-    // rc12 (CIRISConstitution v1.0-rc12 @ d6f7088f) — twelve families added,
-    // none retired: the six census families and the ballot tally (CC 3.1.3,
-    // CIRISPersist#1121), the deferral request and response (CC 3.1.9.3), the
-    // identity amendment (CC 3.1.5), `observation:access_assumption` (CC
-    // 3.1.9.4, `+1.0` only) and the rendezvous route (CC 3.1.4).
-    "ballot:tally:{poll_id}",
-    "census:composite:{class}",
-    "census:expected_active",
-    "census:member:partial",
-    "census:member:share",
-    "census:partial:{class}",
-    "census:share:{class}",
-    "deferral:request",
-    "deferral:response:{outcome}",
-    "identity_amendment",
-    "observation:access_assumption",
-    "rendezvous:route",
-    // rc14 (CIRISConstitution v1.0-rc14 @ b4da527, which contains rc13) — one
-    // family added, none retired: the evidence family (CIRISPersist#1152).
-    "evidence:{suite}:{kind}:{cell}:{prefix}",
-    // rc15 (CIRISConstitution v1.0-rc15 @ ace6b74) — no family added or
-    // retired; the grammar hash (`registry_sha256`) does not move.
-    // rc18 (CIRISConstitution v1.0-rc18 @ 646df978; CIRISPersist#1252) —
-    // three families added, none retired: the cosign hold (CC 3.1.3, persist's
-    // `federation::cosign`) and the two moderator-ballot families (CC 3.1.3).
-    // Every CC file is vendored at the tag (CIRISPersist#1252).
-    "ballot:moderator",
-    "ballot:moderator_acceptance",
-    "cosign:{state}",
-    // rc20 (CIRISConstitution v1.0-rc20 @ d4bd2a6b; v62.0.0) — five families
-    // added. Three are the folds of eleven literal leaves into one
-    // closed-vocabulary row each (the leaves are in RETIRED_FAMILIES; every
-    // dimension they matched still matches, through the new row): the
-    // halt's two lifecycle rows, the five capacity factors and three of the
-    // five detectors. The other two are the v62 kinds: the location proof as
-    // a row (CC 3.3.3) and the blessing trust family.
-    "accord:lifecycle:{kind}",
-    "capacity:{factor}",
-    "detection:{detector}",
-    "location_proof:{version}",
-    "trust:blessing",
-    // rc21 (CIRISConstitution v1.0-rc21-wire @ e6fd7c60; v62.0.0 R1c) — one
-    // family added, none retired: the kernel admission unit (CC 3.1.3,
-    // CC 2.7.11; reserved, `substrate-self-report`). Two rows gain a segment
-    // `pattern` (a key's bare thumbprint: `licensure:{authority_id}`,
-    // `moderation_track_record:{community_key_id}`); two descriptions move.
-    "admission:unit",
-    // rc22 (CIRISConstitution 8c436b8; v62.0.0 4r) — two families added, none
-    // retired: the stream head (CC 3.1.3; reserved, CC 5.3.3.8: the signer is
-    // the row's author and the stream's producer, a member's key and never a
-    // node's) and the node contribution (`contribution:{subject_kind}`, CC
-    // 3.1.9.3, open). The
-    // same cut gives four rows their own reserved rule in place of the CC 3.4.3
-    // `substrate-self-report` default: `admission:unit` (CC 2.7.11),
-    // `ballot:moderator` and `ballot:moderator_acceptance` (CC 4.5.13),
-    // `transport:canonical_rebind` (CC 3.3.6.2).
-    "contribution:{subject_kind}",
-    "stream:head",
-];
-
-/// Families CC has **deliberately retired** — present in an earlier vendored cut,
-/// intentionally absent from this one. The first real retirement landed with
-/// the v50.0.0 (rc5 @ 4b624513) vendor; every earlier disappearance was a
-/// generator accident.
-///
-/// The escape hatch for [`VENDORED_FAMILY_PREFIXES`]: moving a line here is how
-/// a reviewer says "this removal is intended", in a diff someone must read.
-pub const RETIRED_FAMILIES: &[&str] = &[
-    // CIRISConstitution#113 review (rc5 @ 4b624513): the two-segment arity no
-    // producer emitted, re-registered at the wire's arity as
-    // `age_self_declared:band:{band}:{version}` (CC 3.1.2). CC's own
-    // generator lists it in its `RETIRED_FAMILIES`.
-    "age_self_declared:{band}:{version}",
-    // rc7 (CIRISConstitution#141, CC 2.4 + CC 3.1.9.1): the `holds_bytes`
-    // carrier is retired; the holder directory is the `custody:ack:v1` holding
-    // claim at the content's scope (CC 3.1.3.3). v55 slice A (CIRISPersist#989)
-    // moved persist's emitters onto it; a carrier row of the type is refused at
-    // every door (`RETIRED_CARRIER_STEMS`); the dimension row is gone.
-    "holds_bytes:sha256:{prefix}",
-    // rc20 (CIRISConstitution v1.0-rc20 @ d4bd2a6b; v62.0.0): ten literal
-    // leaves folded into a closed-vocabulary row of the same stem, so every
-    // dimension they matched still matches, and binds the leaf as the
-    // segment: `accord:lifecycle:{kind}` ∈ active | confirmed (CC 3.1.1),
-    // `capacity:{factor}` (CC 3.1.8.1) and `detection:{detector}` ∈
-    // cross_agent_divergence | temporal_drift | conscience_override_rate
-    // (CC 3.1.8.2).
-    "accord:lifecycle:active",
-    "accord:lifecycle:confirmed",
-    "capacity:core_identity",
-    "capacity:incompleteness_awareness",
-    "capacity:integrity",
-    "capacity:resilience",
-    "capacity:sustained_coherence",
-    "detection:conscience_override_rate",
-    "detection:cross_agent_divergence",
-    "detection:temporal_drift",
-    // rc20: the `substrate_building` subject is no longer its own row; a
-    // `credits:{domain}:{language}:substrate_building:v1` dimension is the
-    // open `{subject}` of `credits:{domain}:{language}:{subject}`.
-    "credits:{domain}:{language}:substrate_building",
-];
 
 #[cfg(test)]
 mod tests {
@@ -1760,45 +1439,6 @@ mod tests {
         );
     }
 
-    /// R2's registration predicate over the real manifest — including the three
-    /// families persist itself minted, which is the whole reason #590 exists.
-    ///
-    /// v50.0.0 (CIRISPersist#924): answered by the one matcher, so it is no
-    /// longer first-colon-stem granular. A leaf CC does not name under the
-    /// CLOSED `accord:*`, or an unclaimed leaf under a stem CC 3.4 reserves as
-    /// a whole, is NOT registered (CC 3.1.7 R2(b)/R3) — the two lines that
-    /// used to assert the opposite now sit in the negative list.
-    #[test]
-    fn is_family_registered_answers_from_the_manifest() {
-        for dim in [
-            "objection:raised:v1",
-            "quarantine:withheld:v1",
-            "wa_adjudication:petition:v1",
-            "accord:lifecycle:v1",
-            "accord:invoke:notify:n42:v1",
-            "capacity:core_identity:v1",
-            // open vocabulary WITHIN a registered family stays registered —
-            // this is the traffic R2 explicitly preserves (and a missing
-            // version is the T3 gate's refusal, not R2's).
-            "credits:rust:en:someone",
-            "credits:rust:en:someone:v1",
-        ] {
-            assert!(is_family_registered(dim), "{dim} must be registered");
-        }
-        for dim in [
-            "totally:made:up:v1",
-            "",
-            "scores",
-            "accord:invoke:halt",
-            "detection:emergent_pattern:novel_signal:v1",
-        ] {
-            assert!(!is_family_registered(dim), "{dim} must NOT be registered");
-        }
-        assert!(is_stem_registered("objection:"));
-        assert!(!is_stem_registered("scores:"));
-        assert!(!is_stem_registered(""));
-    }
-
     /// **The redundancy `RawFamily` bets on.** Its comment says the manifest's
     /// `reserved` bool "is redundant with `reserved_rule` presence", and on that
     /// basis serde **ignores `reserved` entirely**. If CC ever ships
@@ -2086,7 +1726,7 @@ mod tests {
                 "polarity",
                 "registry::family_polarities -> family_polarity_class (the CC 3.1.7 R4 \
                  admission gate, admission::check_score_within_declared_polarity) + \
-                 scores_read_audit.rs#vendored_family_polarities + the #724 agreement gate",
+                 the #724 agreement gate (`supersets::polarity_agreement_tests`)",
             ),
             // v50.0.0 (CIRISPersist#924, CC 3.1.7 R2(b)/R3) — a reserved
             // wildcard family's published leaves and whether they are closed.

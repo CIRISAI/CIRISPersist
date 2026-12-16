@@ -92,6 +92,83 @@ pub struct FileRow {
     pub bytes: Option<Vec<u8>>,
 }
 
+/// v63.0.0 -- a held, valid, public file-tree manifest row read as the file
+/// row of its manifest blob: the blob at `manifest_hash`, `manifest_size`
+/// long, at `federation`. Only a row carrying a `tree` descriptor is asked of
+/// Verify; any other non-file row is `None`.
+async fn tree_as_file_row<D>(
+    dir: &D,
+    row: &RowId,
+    p: &crate::present::PRow,
+) -> Result<Option<FileRow>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(payload) = p.payload.as_ref() else {
+        return Ok(None);
+    };
+    if payload.get_text("tree").is_none()
+        || payload.get_text("cohort_scope").and_then(Value::as_text) != Some("federation")
+    {
+        return Ok(None);
+    }
+    Ok(match read_tree_row(dir, row).await? {
+        TreeRead::Valid(t) => Some(FileRow {
+            address: FileAddress::Digest(t.manifest_hash),
+            size: t.manifest_size,
+            scope: "federation".to_owned(),
+            sealed: false,
+            bytes: None,
+        }),
+        TreeRead::Waiting | TreeRead::NoRow => None,
+    })
+}
+
+/// v63.0.0 -- is `row` a held file-tree manifest row (not a `file:v1` row)
+/// that [`file_row_of`] presents as a file?
+pub(crate) async fn is_tree_row<D>(dir: &D, row: &RowId) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Loaded::Row(p) = rows::load_row(dir, row).await? else {
+        return Ok(false);
+    };
+    Ok(p.family != FILE_FAMILY && file_row_of(dir, row).await?.is_some())
+}
+
+/// What Verify's reading of a tree row's held statements came to.
+enum TreeRead {
+    Valid(Box<crate::ask::file_trees::seam::TreeRow>),
+    Waiting,
+    NoRow,
+}
+
+async fn read_tree_row<D>(dir: &D, row: &RowId) -> Result<TreeRead, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::file_trees::seam;
+    let voices = dir.edition2_voices(row).await?;
+    if voices.is_empty() {
+        return Ok(TreeRead::NoRow);
+    }
+    let all: Vec<&[u8]> = voices.iter().map(Vec::as_slice).collect();
+    let keys = crate::ask::admit::key_directory_over(dir, &all).await?;
+    let mut waits = false;
+    for v in &voices {
+        match seam::read_row(v, &keys) {
+            seam::RowRead::Valid(t) => return Ok(TreeRead::Valid(t)),
+            seam::RowRead::Waiting => waits = true,
+            seam::RowRead::Refused => {}
+        }
+    }
+    Ok(if waits {
+        TreeRead::Waiting
+    } else {
+        TreeRead::NoRow
+    })
+}
+
 /// The file row `row` is, or `None` when it is not a held file row.
 ///
 /// # Errors
@@ -104,7 +181,7 @@ where
         return Ok(None);
     };
     if p.family != FILE_FAMILY {
-        return Ok(None);
+        return tree_as_file_row(dir, row, &p).await;
     }
     let Some(payload) = p.payload.as_ref() else {
         return Ok(None);
@@ -185,6 +262,16 @@ where
     let Some(f) = file_row_of(dir, row).await? else {
         return Ok(PutOutcome::NoFileRow);
     };
+    // v63.0.0 -- a file-tree manifest row's blob lands through the tree
+    // check (Verify reads the blob against the row), as `put_for_tree_row`.
+    if is_tree_row(dir, row).await? {
+        return Ok(match put_for_tree_row(dir, row, bytes).await? {
+            TreePutOutcome::Stored(h) => PutOutcome::Stored(h),
+            TreePutOutcome::AlreadyHeld(h) => PutOutcome::AlreadyHeld(h),
+            TreePutOutcome::NoTreeRow => PutOutcome::NoFileRow,
+            TreePutOutcome::Refused(_) => PutOutcome::NotTheAddress,
+        });
+    }
     let FileAddress::Digest(want) = f.address else {
         return Ok(PutOutcome::ChunkedNotServed);
     };
@@ -366,29 +453,10 @@ where
             cap,
         }));
     }
-    let voices = dir.edition2_voices(row).await?;
-    if voices.is_empty() {
-        return Ok(TreePutOutcome::NoTreeRow);
-    }
-    let all: Vec<&[u8]> = voices.iter().map(Vec::as_slice).collect();
-    let keys = crate::ask::admit::key_directory_over(dir, &all).await?;
-    let mut waits = false;
-    let mut tree = None;
-    for v in &voices {
-        match seam::read_row(v, &keys) {
-            seam::RowRead::Valid(t) => {
-                tree = Some(*t);
-                break;
-            }
-            seam::RowRead::Waiting => waits = true,
-            seam::RowRead::Refused => {}
-        }
-    }
-    let Some(t) = tree else {
-        if waits {
-            return Err(BlobPlaneError::Waiting { lacks: vec![*row] });
-        }
-        return Ok(TreePutOutcome::NoTreeRow);
+    let t = match read_tree_row(dir, row).await? {
+        TreeRead::Valid(t) => t,
+        TreeRead::Waiting => return Err(BlobPlaneError::Waiting { lacks: vec![*row] }),
+        TreeRead::NoRow => return Ok(TreePutOutcome::NoTreeRow),
     };
     if let Err(token) = seam::check_blob(&t, bytes) {
         return Ok(TreePutOutcome::Refused(token));
@@ -518,6 +586,12 @@ pub enum MayServe {
     Undecided(&'static str),
 }
 
+/// v63.0.0 -- for a held, public file-tree manifest row (presented as a file
+/// row by [`file_row_of`]) `Yes` is the AUDIENCE answer, as for a file row: the
+/// row names `sha256`, is not withdrawn, no takedown withholds it, and every
+/// peer may receive it. It does not say the bytes are held; the caller reads
+/// that (`Engine::file_bytes`, `held_len`), and Edge answers `blob_not_held`.
+///
 /// May `peer` (a node key) be served blob `sha256` in the context of file row
 /// `row`? Yes only when the row names exactly this blob, no held row
 /// withdraws or recants it, and the crate places the row for the peer. Asked
@@ -559,6 +633,13 @@ where
     // never served (`purge_withheld`, read now).
     if crate::ask::takedown::withheld(dir, sha256).await?.is_some() {
         return Ok(MayServe::No);
+    }
+    // v63.0.0 -- a file-tree manifest row is public (`federation`, checked
+    // where it is presented as a file) and held: any peer may be served it,
+    // held and not withdrawn, as the checks above found. Whether the bytes are
+    // held now is the caller's read (`held_len`), as for a file row.
+    if is_tree_row(dir, row).await? {
+        return Ok(MayServe::Yes);
     }
     Ok(match may_receive(dir, row, peer).await? {
         MayReceive::Yes => MayServe::Yes,
@@ -1019,6 +1100,34 @@ where
             present_names_digest_pre_0_6_10(f, &n, sha);
         }
     }
+    // v63.1.0 -- a file-tree manifest row is a file row at its manifest digest
+    // (as `file_row_of` plans and serves it): the gates read it so, through the
+    // same Kernel gate, with no path of their own. Found by the tree family
+    // (a few rows per release; no address index is kept for them).
+    let tree_family =
+        ciris_verify_core::namespace_match::family_id(crate::ask::file_trees::FILE_MANIFEST_FAMILY);
+    let mut tree_ids = Vec::new();
+    for id in rows::rows_by_family(dir, &tree_family).await? {
+        if let Some(FileRow {
+            address: FileAddress::Digest(d),
+            ..
+        }) = file_row_of(dir, &id).await?
+        {
+            if d == *sha {
+                tree_ids.push(id);
+            }
+        }
+    }
+    for mut t in rows_for(dir, tree_ids, &mut rooms, |_| true).await? {
+        // The Kernel's blob gates serve the bytes of a FILE family's row; the
+        // tree row is the file `file_row_of` reads it as, so it is presented
+        // as one: the manifest's digest, the file family.
+        t.aud.digest = Some(*sha);
+        t.aud.family = "file:{version}".to_owned();
+        // CC 3.1.2.1: its blob is cited by digest, never in the row, at any size.
+        t.aud.blob_by_digest = true;
+        files.push(t);
+    }
     let mut custody = Vec::new();
     let custody_ids = rows::rows_at_address(dir, &custody_family(), &at).await?;
     for r in rows_for(dir, custody_ids, &mut rooms, |r| {
@@ -1477,15 +1586,28 @@ where
     let Some(statement) = held.first() else {
         return Err(BlobPlaneError::Waiting { lacks: vec![*row] });
     };
-    Ok(crate::ask::produce::custody_ack(
-        pen,
-        &crate::ask::produce::Receipt {
-            file_statement: statement,
-            state,
-            voice,
-            asserted_at_ms,
-        },
-    )?)
+    let receipt = crate::ask::produce::Receipt {
+        file_statement: statement,
+        state,
+        voice,
+        asserted_at_ms,
+    };
+    // v63.1.0 -- a file-tree manifest row is read as `file_row_of` reads it:
+    // a file at its manifest digest and size, its bytes a blob.
+    if is_tree_row(dir, row).await? {
+        let Some(FileRow {
+            address: FileAddress::Digest(d),
+            size,
+            ..
+        }) = file_row_of(dir, row).await?
+        else {
+            return Err(BlobPlaneError::Waiting { lacks: vec![*row] });
+        };
+        return Ok(crate::ask::produce::tree_custody_ack(
+            pen, &receipt, &d, size,
+        )?);
+    }
+    Ok(crate::ask::produce::custody_ack(pen, &receipt)?)
 }
 
 /// The most bytes [`FilePark`] holds at once (all parked files together).

@@ -61,6 +61,10 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
+      # v62.12 — scopes x shards is dispatch-chosen and can be dozens of rows;
+      # at most 5 run at once so one dispatch cannot take the org's runner
+      # cap. Every row still runs, later.
+      max-parallel: 5
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     services:
       postgres:

@@ -126,12 +126,6 @@ impl OccurrenceSeats {
     pub fn live(pairs: impl IntoIterator<Item = (String, Digest32)>) -> Self {
         OccurrenceSeats(pairs.into_iter().collect())
     }
-
-    /// Is `kid` a live occurrence of the identity `iss` (an identity-ref)?
-    #[must_use]
-    pub fn admits(&self, iss: &str, kid: &Digest32) -> bool {
-        self.0.contains(&(iss.to_owned(), *kid))
-    }
 }
 
 fn ms_of(t: chrono::DateTime<chrono::Utc>) -> u64 {
@@ -1581,9 +1575,14 @@ where
     F: FederationDirectory + ?Sized,
 {
     let producer = "identity_occurrence";
-    let (_kid, iss) = super::produce::signer_identity(signer)
+    let (_kid, own) = super::produce::signer_identity(signer)
         .await
         .map_err(|e| super::emit::composite_signing_unavailable(producer, &e.to_string()))?;
+    // The occurrence key's own statement is its proof of possession: it keeps
+    // the key's own reference. Any other signer signs as the identity it is
+    // bound under.
+    let (_kid, iss) =
+        super::produce::signer_pen(dir, signer, own == terms.occurrence_key_id).await?;
     if iss != terms.occurrence_key_id && iss != terms.author {
         return Err(Error::InvalidArgument(format!(
             "{OCCURRENCE_FAMILY}: the signer {iss} is neither the occurrence key {} nor the \
@@ -1593,6 +1592,7 @@ where
     }
     let statement = super::produce::sign_row(
         signer,
+        &iss,
         &terms.occurrence_key_id,
         "scores",
         OCCURRENCE_FAMILY,

@@ -61,6 +61,11 @@ pub struct AudFacts {
     /// addressed by `digest`, the SHA-256 it names; `None` on every other row
     /// (and on a chunked file, which names a stream).
     pub digest: Option<[u8; 32]>,
+    /// v63.1.0 (Kernel 0.7.2 `blob::FileRow::carries_bytes`, CC 3.1.2.1): the
+    /// row cites its blob by digest and never carries it in the row, at any
+    /// size: a file-tree manifest row read as the file `file_row_of` plans
+    /// (CIRISEdge#1128). `false` on a `file:v1` row.
+    pub blob_by_digest: bool,
     /// v62.0.3 (Kernel 0.6.10 `blob::FileRow::names_digest`, CC C18): on a
     /// `file:v1` row, the digests of its blind members (the SD-CWT
     /// `redacted_claim_keys` of its payload and its body, CC 2.6.1.10): the
@@ -358,6 +363,7 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         cited_by_bundle: false,
         binding_owner: binding_owner(r),
         digest: file_digest(r),
+        blob_by_digest: false,
         blind: blind_digests(r),
     };
     row.aud = facts;

@@ -8,7 +8,7 @@
 # ── WHY ONE FILE (CIRISPersist#1010) ─────────────────────────────────────
 # RUSTFLAGS, the feature set and the cargo profile are all part of every
 # compiled unit's fingerprint. Before this file the pre-push hook ran
-# `cargo test --features postgres,pyo3,server --lib` with NO RUSTFLAGS, the
+# `cargo test --features postgres,pyo3 --lib` with NO RUSTFLAGS, the
 # release pipeline's pre-certify lanes ran two more feature sets, and certify
 # ran nine sets under `-D warnings`. Three fingerprints for one suite: every
 # dependency compiled three times on one machine before CI saw a byte, and

@@ -39,7 +39,7 @@ use super::types::FountainManifestV1;
 /// `Serialize`/`Deserialize` (CIRISPersist#320) so this rides the
 /// `DirectoryOp::EvictFountainContentToTier` argument across the
 /// ABI-stable directory dispatch capsule
-/// ([`crate::ffi::directory_capsule`]).
+/// (`crate::ffi::directory_capsule`).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]

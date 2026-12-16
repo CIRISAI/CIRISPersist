@@ -87,34 +87,6 @@ impl SqliteBackend {
         let b64 = base64::engine::general_purpose::STANDARD.encode(key.to_bytes());
         self.fixture_key_row(key_id, &b64, None);
     }
-
-    /// Fixture: a key row carrying only an ML-DSA-65 half (an Ed25519 half
-    /// already present is kept).
-    #[doc(hidden)]
-    pub fn add_pqc_public_key(&self, key_id: &str, pqc_pubkey_b64: &str) {
-        let held: Option<String> = self
-            .conn_handle()
-            .lock()
-            .query_row(
-                "SELECT pubkey_ed25519_base64 FROM federation_keys WHERE key_id = ?1",
-                [key_id],
-                |r| r.get(0),
-            )
-            .ok();
-        self.fixture_key_row(key_id, held.as_deref().unwrap_or(""), Some(pqc_pubkey_b64));
-    }
-
-    /// Fixture read: every stored trace event row, in insertion order,
-    /// through the backend's own page read.
-    #[doc(hidden)]
-    pub fn snapshot_events(&self) -> Vec<crate::store::types::TraceEventRow> {
-        use crate::store::Backend as _;
-        on_own_runtime(|| block_on(self.fetch_trace_events_page(-1, i64::MAX, None)))
-            .expect("snapshot_events: fetch_trace_events_page")
-            .into_iter()
-            .map(|(_, row)| row)
-            .collect()
-    }
 }
 
 /// The fixtures only this crate's own tests use: `cfg(test)`, so no build a

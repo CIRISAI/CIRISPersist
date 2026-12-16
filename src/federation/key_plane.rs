@@ -204,7 +204,7 @@ pub(crate) fn check_key_plane_holdings_family(family: &str) -> Result<&'static s
 /// rows whose dimension is `family`, ordered by hash, after `after`, at most
 /// `limit`. The hashes are the index's own, so they equal what this node
 /// advertises (the #780 invariant), and the page is the family's slice of
-/// [`FederationDirectory::list_wire_hashes_since`](super::FederationDirectory::list_wire_hashes_since)`("Attestation", ..)`.
+/// `FederationDirectory::list_wire_hashes_since``("Attestation", ..)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KeyPlaneHoldingsRead {
     /// One of [`HOLDINGS_FAMILIES`].
@@ -292,12 +292,6 @@ where
 {
     let read = plan_key_plane_holdings(family, after_content_hash, limit)?;
     dir.read_key_plane_wire_hashes(read).await
-}
-
-/// Is this row one of the key plane's (by its signed dimension)?
-#[must_use]
-pub fn is_key_plane_row(row: &Attestation) -> bool {
-    KeyPlaneFamily::of_row(row).is_some()
 }
 
 /// The signature a plane row carries: the signed object's own.
@@ -617,9 +611,6 @@ pub fn key_record_object(record: &KeyRecord) -> Result<serde_json::Value, Error>
     Ok(v)
 }
 
-/// The held pubkeys of a record's base signer, when it is not the key itself.
-pub type HeldSigner = Option<(String, Option<String>)>;
-
 /// **The projection** of a `key:record:v1` row: the record it carries, with
 /// `persist_row_hash` recomputed. `consent_role` is `None` (the overlay is
 /// not part of the claim). `None` for any other row.
@@ -717,24 +708,6 @@ where
     }
 }
 
-/// The held pubkeys of `record`'s base signer when it is not the key itself;
-/// `None` for a self-scrubbed record or an unheld signer.
-pub(crate) async fn held_signer_of<F>(
-    directory: &F,
-    record: &KeyRecord,
-) -> Result<HeldSigner, Error>
-where
-    F: super::FederationDirectory + ?Sized,
-{
-    if record.scrub_key_id == record.key_id {
-        return Ok(None);
-    }
-    Ok(directory
-        .lookup_public_key(&record.scrub_key_id)
-        .await?
-        .map(|k| (k.pubkey_ed25519_base64, k.pubkey_ml_dsa_65_base64)))
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 //  key:revocation:v1
 // ─────────────────────────────────────────────────────────────────────────
@@ -786,16 +759,6 @@ pub fn revocation_of_row(row: &Attestation) -> Option<super::types::Revocation> 
     let mut revocation: super::types::Revocation = serde_json::from_value(object).ok()?;
     revocation.persist_row_hash = super::types::compute_persist_row_hash(&revocation).ok()?;
     Some(revocation)
-}
-
-/// Is `row` a `key:revocation:v1` row — the family that is never withdrawn
-/// (CC 2.4.1.1 rule 0: "a `key:revocation:v1` row is withdrawn by nobody")?
-#[must_use]
-pub fn is_never_withdrawn(row: &Attestation) -> bool {
-    KeyPlaneFamily::of_row(row) == Some(KeyPlaneFamily::KeyRevocation)
-        // v59.0.0 (CIRISPersist#1104, CC 3.1.5) — nor is an occurrence
-        // revocation's carrier.
-        || super::occurrence_revocation_carrier::is_carrier_row(row)
 }
 
 /// The rebuild gate's rendering of one `federation_revocations` projection
@@ -856,16 +819,6 @@ pub fn revocation_projection_rebuild(
     }
 }
 
-/// A planned revocation: the projection row and its `key:revocation:v1` row,
-/// stored by the executor in one step.
-#[derive(Debug, Clone)]
-pub(crate) struct PlannedRevocation {
-    /// The `federation_revocations` row, `persist_row_hash` computed.
-    pub(crate) revocation: super::types::Revocation,
-    /// Its row on the plane.
-    pub(crate) row: Attestation,
-}
-
 /// The key plane's executor: what a backend does for the shared plans.
 /// Storage only — every refusal is the plan's.
 #[async_trait::async_trait]
@@ -879,79 +832,9 @@ pub(crate) trait KeyPlaneStore: super::attestation_admit::AttestationStore {
     ) -> Result<Vec<String>, Error>;
 }
 
-/// Is exactly this revocation held (the same record, every member)?
-async fn is_held_revocation<D>(
-    dir: &D,
-    revocation: &super::types::Revocation,
-) -> Result<bool, Error>
-where
-    D: super::FederationDirectory + ?Sized,
-{
-    let mut offered = revocation.clone();
-    super::canonical_at_rest::canonicalize_in_place(&mut offered.revocation_envelope)?;
-    if offered.scrub_signature_pqc.is_some() && offered.pqc_completed_at.is_none() {
-        offered.pqc_completed_at = Some(offered.scrub_timestamp);
-    }
-    let hash = super::types::compute_persist_row_hash(&offered)?;
-    Ok(dir
-        .revocations_for_subject(&revocation.revoked_key_sha256_ed25519_raw)
-        .await?
-        .iter()
-        .any(|held| {
-            held.revocation_id == revocation.revocation_id && held.persist_row_hash == hash
-        }))
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 //  key:record:v1 — the write doors (v60.0.0, CIRISPersist#934 step 3)
 // ─────────────────────────────────────────────────────────────────────────
-
-/// v60.0.0 (CIRISPersist#934 step 3) — **which door a key-record write comes
-/// through.** Every door that writes `federation_keys` (and with it the key's
-/// `key:record:v1` row) names itself here; [`plan_key_record_write`] holds
-/// each door's whole decision, once for every backend, and each backend's
-/// [`KeyPlaneStore::store_planned_key_record`] only stores what the plan
-/// decided.
-#[derive(Debug)]
-pub(crate) enum KeyRecordWrite {
-    /// `put_public_key` (a local mint) and the replicated `Insert` arm.
-    Put {
-        /// The record as offered. v62.0.0: both insert doors run the same
-        /// gates (CC rc20 3.4.7.1), so the write names no door.
-        record: KeyRecord,
-    },
-    /// The self-signed → anchor-scrubbed upgrade (CIRISPersist#351).
-    ScrubUpgrade {
-        /// The anchor-scrubbed record.
-        record: KeyRecord,
-    },
-    /// The canonical supersede (CIRISPersist#405): a strictly-newer,
-    /// quorum-re-verified re-scrub of an anchored canonical row.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    SupersedeCanonical {
-        /// The successor record.
-        record: KeyRecord,
-    },
-    /// The same-key rebind (CIRISPersist#864).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    Rebind {
-        /// The holder's bound re-signing.
-        record: KeyRecord,
-    },
-    /// The invalid-record replace (CIRISPersist#1044).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    InvalidReplace {
-        /// The record that verifies.
-        record: KeyRecord,
-    },
-    /// Write back the `additional_scrubs` a pre-v53.1.4 door dropped
-    /// (CIRISPersist#995 row 2).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    RehydrateScrubs {
-        /// The record whose hash the held row already binds.
-        record: KeyRecord,
-    },
-}
 
 /// When an [`PlannedKeyRecord::Insert`] finds its `key_id` held at write
 /// time (a row that landed between the plan and the write).
@@ -1066,95 +949,6 @@ impl PlannedKeyRecord {
             ))),
         }
     }
-
-    /// An [`Self::Insert`] that found its `key_id` held at write time:
-    /// `Ok(())` when the held row may stand (byte-identical), else the
-    /// conflict.
-    pub(crate) fn insert_held(&self, held_hash: Option<&str>) -> Result<(), Error> {
-        match self {
-            Self::Insert {
-                record,
-                on_held: OnHeld::Conflict,
-            } if held_hash.is_some_and(|h| h != record.persist_row_hash) => Err(rival_key_record(
-                &record.key_id,
-                Error::Conflict(format!(
-                    "key_id {} already exists with different content",
-                    record.key_id
-                )),
-            )),
-            _ => Ok(()),
-        }
-    }
-}
-
-/// v62.0.0 (wave GC7; CC rc21 items 17/18, CC 5.3.2.3 l.282) — **the one
-/// site where a rival `key:record` for a held `key_id` is answered.** The
-/// ruling: "two rotations of one key are both kept, and a reader reads them
-/// as 2.7.7 rule 2 states". Under a fold attempt (every edition-2 door) the
-/// rival is HELD, reason `key_record_rival`: its statement is kept, the
-/// held record stays the key's, and G0 v4's `ingest::held_keys_for_kid`
-/// skips the held rival, so it is never read as the key's. The read of the
-/// key is declared, so the rival re-folds when the key's plane changes.
-/// Outside an attempt (the earlier-form JSON door) it is the refusal it was.
-fn rival_key_record(key_id: &str, err: Error) -> Error {
-    super::edition2::fold::reads(super::edition2::fold::Dep::key(key_id));
-    super::edition2::fold::hold(super::edition2::fold::reason::KEY_RECORD_RIVAL, err)
-}
-
-/// What [`plan_key_record_write`] decided.
-#[derive(Debug, Clone)]
-pub(crate) enum KeyRecordPlan {
-    /// This node already holds exactly the record: nothing to write.
-    Settled,
-    /// Store this.
-    Write(Box<PlannedKeyRecord>),
-}
-
-/// What a key-record write door did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KeyRecordWritten {
-    /// The record (and its row) were written.
-    Written,
-    /// Already held exactly; nothing was written.
-    Settled,
-}
-
-/// The two stored-column shapes every door checks before it writes: the
-/// content hash is hex (the column is bytes) and the algorithm is hybrid.
-fn check_key_record_columns(row: &KeyRecord, door: &str) -> Result<(), Error> {
-    hex::decode(&row.original_content_hash)
-        .map_err(|e| Error::InvalidArgument(format!("original_content_hash hex decode: {e}")))?;
-    if row.algorithm != super::types::algorithm::HYBRID {
-        return Err(Error::InvalidArgument(format!(
-            "{door}algorithm must be 'hybrid' (got '{}')",
-            row.algorithm
-        )));
-    }
-    Ok(())
-}
-
-/// `consent_role`: the admissible-token gate (CC 3.4.7.2), then the wire
-/// form (`'unregistered'` ⇔ `None`), so the hash is over what the read
-/// surface returns.
-fn admit_consent_role(row: &mut KeyRecord) -> Result<(), Error> {
-    super::types::consent_role::check_admissible(row.consent_role.as_deref())?;
-    row.consent_role = row
-        .consent_role
-        .as_deref()
-        .and_then(super::types::consent_role::wire_from_stored)
-        .map(str::to_owned);
-    Ok(())
-}
-
-/// What a key's `key:record:v1` row becomes after a write to its record.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum KeyRecordRowStep {
-    /// The key's current row is already the row its record plans to.
-    Keep,
-    /// The key's rows leave the plane; `Some(row)` lands in their place (and
-    /// the projection points at it), `None` when the record does not verify
-    /// (held without a row; the rebuild gate names it) or the key is gone.
-    Replace(Option<Box<Attestation>>),
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1310,48 +1104,6 @@ pub fn occurrence_projection_rebuild(
 // ─────────────────────────────────────────────────────────────────────────
 //  The door: a key-plane row arriving on the attestation plane
 // ─────────────────────────────────────────────────────────────────────────
-
-/// What applying a key-plane row did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KeyPlaneApplied {
-    /// The object landed or changed what this node holds; its row with it.
-    Changed,
-    /// This node already holds exactly this object.
-    Unchanged,
-    /// Well-formed, not applied; the held state is untouched. The token is
-    /// the family door's own refusal reason.
-    Refused(&'static str),
-}
-
-/// v58.0.0 (CIRISPersist#991) — every key record on the plane, as a peer pulls
-/// it: the `key:record:v1` rows of the attestation stream, paged to the end.
-/// A key held without a row (it verifies under neither rule) is not on the
-/// plane and is not here.
-pub async fn key_records_on_the_plane(
-    dir: &dyn super::FederationDirectory,
-) -> Result<Vec<KeyRecord>, Error> {
-    const PAGE: u32 = 1_000;
-    let mut out = Vec::new();
-    let mut since = None;
-    loop {
-        // v62.0.0 (RL-fix2b) — persist's own walk: no serve wait.
-        let page = super::edition2::serve::as_internal_read(
-            dir.list_attestations_since(since.clone(), PAGE),
-        )
-        .await?;
-        let Some(last) = page.last() else { break };
-        since = Some(last.resume_pair());
-        let full = page.len() as u32 == PAGE;
-        out.extend(
-            page.iter()
-                .filter_map(|s| key_record_of_row(&s.attestation)),
-        );
-        if !full {
-            break;
-        }
-    }
-    Ok(out)
-}
 
 /// Test support: the key plane as a replicating peer pulls it — through the
 /// attestation stream (`list_attestations_since`), the framed key-plane

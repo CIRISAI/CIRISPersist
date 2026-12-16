@@ -127,17 +127,6 @@ impl KeySelves {
     pub fn held(&self) -> PersonsAt<'_> {
         self.at(DateTime::<Utc>::MAX_UTC)
     }
-
-    /// [`Self::held`], reading `more` first (a caller's keys over a fold's
-    /// shared set, without copying it).
-    #[must_use]
-    pub fn held_with<'a>(&'a self, more: &'a KeySelves) -> PersonsAt<'a> {
-        PersonsAt {
-            selves: self,
-            more: Some(more),
-            at: DateTime::<Utc>::MAX_UTC,
-        }
-    }
 }
 
 /// [`KeySelves`] at one instant. `Copy`: it is two references and a time.
@@ -146,15 +135,6 @@ pub struct PersonsAt<'a> {
     selves: &'a KeySelves,
     more: Option<&'a KeySelves>,
     at: DateTime<Utc>,
-}
-
-impl PersonsAt<'static> {
-    /// The per-key count: every key its own person. The planes this cut does
-    /// not move (a trust root's chain, a licence's quorum) ask this.
-    #[must_use]
-    pub fn each_key() -> Self {
-        NO_KEY_SELVES.at(DateTime::<Utc>::MIN_UTC)
-    }
 }
 
 impl<'a> PersonsAt<'a> {
@@ -248,35 +228,10 @@ impl<'a> PersonsAt<'a> {
         roster.iter().map(|k| self.seat_person(k)).collect()
     }
 
-    /// Does `key` speak for a person seated on `roster`?
-    #[must_use]
-    pub fn speaks_for_a_seat(&self, key: &str, roster: &[String]) -> bool {
-        self.voice(key)
-            .is_some_and(|person| roster.iter().any(|k| self.seat_person(k) == person))
-    }
-
     /// Are these two keys one person's?
     #[must_use]
     pub fn same_person(&self, a: &str, b: &str) -> bool {
         self.seat_person(a) == self.seat_person(b)
-    }
-
-    /// The keys of `candidates` whose signature counts toward `roster`: its
-    /// seats, and any other key of a seated person (a second device).
-    #[must_use]
-    pub fn roster_with_devices<'k, I>(&self, roster: &[String], candidates: I) -> Vec<String>
-    where
-        I: IntoIterator<Item = &'k str>,
-    {
-        let mut out = roster.to_vec();
-        out.extend(
-            candidates
-                .into_iter()
-                .filter(|k| !roster.iter().any(|seat| seat == k))
-                .filter(|k| self.speaks_for_a_seat(k, roster))
-                .map(str::to_owned),
-        );
-        out
     }
 }
 
@@ -379,22 +334,5 @@ mod tests {
         let s = selves(vec![("agent", facts)]);
         assert_eq!(s.at(t(15)).voice("agent"), Some("agent"));
         assert_eq!(s.at(t(15)).seat_person("agent"), "agent");
-    }
-
-    /// A key the set does not hold is its own person; the per-key count is
-    /// the empty set.
-    #[test]
-    fn each_key_is_its_own_person() {
-        let p = PersonsAt::each_key();
-        assert_eq!(p.voice("x"), Some("x"));
-        assert!(!p.same_person("x", "y"));
-    }
-
-    /// The caller's keys read over the shared set.
-    #[test]
-    fn more_is_read_first() {
-        let shared = selves(vec![("d", user(vec![device("f", 10, None)]))]);
-        let more = selves(vec![("e", user(vec![device("f", 10, None)]))]);
-        assert!(shared.held_with(&more).same_person("d", "e"));
     }
 }

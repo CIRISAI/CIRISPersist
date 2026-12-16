@@ -53,22 +53,19 @@ pub use admit::{
     FOUNTAIN_MANIFEST_NOT_CC_OBJECT,
 };
 pub use aggregation::{
-    aggregate_corpus_kind, aggregation_member_commitment_from_hex, check_distinct_sources,
-    descend_aggregated_sources_on_backend, descend_order, ejection_verdict,
-    evict_aggregated_tier_on_backend, member_commitment, verify_aggregation_meta,
-    verify_member_commitment, AggregationMetaError, AggregationMetaV1, AggregationMetaVerification,
-    AggregationMetaVerifyInputsV1, AggregationRecordV1, EjectionAction, EjectionVerdict,
-    AGGREGATE_CORPUS_PREFIX,
+    aggregate_corpus_kind, check_distinct_sources, descend_order, ejection_verdict,
+    member_commitment, verify_aggregation_meta, verify_member_commitment, AggregationMetaError,
+    AggregationMetaV1, AggregationMetaVerification, AggregationMetaVerifyInputsV1,
+    AggregationRecordV1, EjectionAction, EjectionVerdict, AGGREGATE_CORPUS_PREFIX,
 };
 pub use decay::{
     consent_decay_class_from_envelope, consent_decay_target_tier, ConsentDecayClass,
-    ConsentDecaySweepReport, FountainDecayCandidate, DECAY_FRACTION_T2, DECAY_FRACTION_T3,
-    DECAY_FRACTION_T4, DECAY_FRACTION_T5, PATTERN_DECAY_DAYS, TEMPORARY_DECAY_DAYS,
+    FountainDecayCandidate, DECAY_FRACTION_T2, DECAY_FRACTION_T3, DECAY_FRACTION_T4,
+    DECAY_FRACTION_T5, PATTERN_DECAY_DAYS, TEMPORARY_DECAY_DAYS,
 };
 pub use eviction::FountainTier;
 pub use retention::{
-    holding_claim_counts, map_consent_state, resolve_retention_action,
-    retention_action_with_retain_window, RetentionAction,
+    holding_claim_counts, map_consent_state, resolve_retention_action, RetentionAction,
 };
 pub use types::{
     cohort_scope_from_envelope, FountainContent, FountainHeldMeta, FountainManifestV1,

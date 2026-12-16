@@ -46,20 +46,6 @@ enum Polarity {
     BooleanMin,
 }
 
-/// Resolve the caller's `policy` id to a polarity + the canonical policy id
-/// recorded in [`ComposedVerdict::policy_applied`].
-fn resolve_policy(policy: &str) -> (Polarity, &'static str) {
-    match policy {
-        "cc-4.4.2-boolean-min" | "boolean-min" | "boolean-via-score" => {
-            (Polarity::BooleanMin, "cc-4.4.2-boolean-min")
-        }
-        // signed mean is the default; unknown/other policies map here
-        // (server-tier refines truth_grounding discounts, bonds, caps — all
-        // additive trace fields, never a contract change).
-        _ => (Polarity::SignedMean, "cc-4.4.2-signed-mean"),
-    }
-}
-
 /// Envelope `score` (defaults 0.0 if absent/non-numeric).
 fn score_of(a: &Attestation) -> f64 {
     a.attestation_envelope
@@ -78,14 +64,6 @@ fn confidence_of(a: &Attestation) -> f64 {
                 .and_then(|v| v.as_f64())
         })
         .unwrap_or(1.0)
-}
-
-/// The per-head contribution value under a polarity.
-fn value_of(a: &Attestation, polarity: Polarity) -> f64 {
-    match polarity {
-        Polarity::SignedMean => score_of(a) * confidence_of(a),
-        Polarity::BooleanMin => score_of(a),
-    }
 }
 
 /// Lifecycle classification of a `scores` row after precedence.
@@ -118,23 +96,6 @@ impl RowState {
 /// `list_scores` or `list_attestation_log` with a client fold, never this
 /// admission-path handle.
 pub const RESOLVE_CANDIDATE_CAP: i64 = 4096;
-
-/// v22.0.0 (CIRISPersist#543 / AV-73) — the CC 3.1 dimension family carrying
-/// the ATTESTED anti-collusion witness-diversity signal:
-///
-/// > `witness_diversity:{contribution_id}` | Witness set meets jurisdictional +
-/// > organizational + software-stack + cell-expertise bars (P10). N=3 default.
-/// > | boolean-via-score
-///
-/// It is `boolean-via-score`, so CC 4.4.2 folds it by **Min** — any single
-/// "bars NOT met" attestation sinks the set, fail-secure.
-///
-/// Persist READS this signal; it never infers it. FSD-005 §7 RT-M4 is explicit
-/// that "diversity attributes are attested, not self-declared — else a ring
-/// varies declared attributes to inflate `witness_diversity`, defeating the gate
-/// it leans on." Deriving diversity from registration metadata persist happens
-/// to hold would be exactly that self-declaration.
-pub const WITNESS_DIVERSITY_PREFIX: &str = "witness_diversity:";
 
 /// Map the scalar aggregate to a qualitative band.
 ///
@@ -203,42 +164,6 @@ fn classify(
             }
         }
     }
-}
-
-/// v36.0.0 (CIRISPersist#552) — **the audit plane's handle on the REAL band
-/// classifier.**
-///
-/// [`super::scores_read_audit::feasible_bands`] asks which bands remain possible
-/// once a redacted view's retained marginals are fixed. That question is only
-/// worth asking about the classifier persist actually ships, so the feasibility
-/// program calls straight through to [`classify`] rather than modelling it.
-///
-/// **This exists because a re-implementation would be a witness that measures a
-/// neighbouring gate.** A copy of `classify` inside the audit module would keep
-/// answering the pinning question correctly about a fold nobody runs, and the
-/// census would stay green through any change to the real thresholds — the
-/// precise shape this repo has paid for more than once. The `bool` in place of
-/// the private [`Polarity`] keeps that enum private while still letting the
-/// program ask both folds.
-#[must_use]
-pub(crate) fn classify_for_audit(
-    signed_mean: bool,
-    contributor_count: u32,
-    aggregate: f64,
-    open_contradictions: u32,
-    witness_diversity: Option<f64>,
-) -> ConfidenceBand {
-    classify(
-        if signed_mean {
-            Polarity::SignedMean
-        } else {
-            Polarity::BooleanMin
-        },
-        contributor_count,
-        aggregate,
-        open_contradictions,
-        witness_diversity,
-    )
 }
 
 /// Build the derivation trace (the OPEN escape hatch). Every future fold input

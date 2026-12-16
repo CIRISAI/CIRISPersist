@@ -14,4 +14,4 @@ comments still cite them for history.
   `SCOPE_CLASSIFIER.md`: the consent folds.
 - `HELD_RECORD_SETTLE.md`: the held-record folds.
 
-For the current design read the top-level `README.md` and `FSD/v62_release/`.
+For the current design read the top-level `README.md` and `FSD/archive/v62_release/`.

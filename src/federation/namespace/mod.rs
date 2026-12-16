@@ -16,7 +16,7 @@
 //! (CIRISEdge). The split: persist owns the data + the pure classifiers
 //! ([`authority_for`](registry::authority_for), [`projection_for`],
 //! [`visibility_for`], [`is_trust_root`], [`lifetime_class`]) and the roster
-//! reads ([`active_members`](crate::federation::FederationDirectory::active_members)
+//! reads (`active_members`
 //! — the `roster_of`); edge owns the fan-out.
 //!
 //! The [`registry`] is **generated from CC 3.1** (`part_3_the_namespace.md`) and
@@ -150,17 +150,6 @@ pub enum CapabilityToken {
     InfraServe,
 }
 
-impl CapabilityToken {
-    /// The delegation-scope token this capability audience is gated on — BY
-    /// CONST, never respelled.
-    #[must_use]
-    pub const fn as_scope(self) -> &'static str {
-        match self {
-            CapabilityToken::InfraServe => crate::federation::types::delegation_scope::INFRA_SERVE,
-        }
-    }
-}
-
 /// **Who may emit under a namespace** — the authority class a `dimension`'s
 /// reserved-prefix rule (CC 3.4) demands. Resolved from the vendored CC-3.1
 /// registry by [`registry::authority_for`]; the four classes the whole
@@ -178,8 +167,8 @@ pub enum AuthorityClass {
     /// (`provenance:build_manifest:*`, `canonical`). The property that closes
     /// the chicken/egg: a build manifest is valid only once accord-co-scrubbed,
     /// exactly like a canonical seed. See
-    /// [`check_infra_attest_role_admission`](crate::federation::admission::check_infra_attest_role_admission)
-    /// / [`check_canonical_role_admission`](crate::federation::admission::check_canonical_role_admission).
+    /// `check_infra_attest_role_admission`
+    /// / `check_canonical_role_admission`.
     AccordCoScrub,
     /// **Substrate-self-report** — emittable only by the running substrate
     /// instance the dimension is about (`system:*`, `persist:*`, `transport:*`,
@@ -243,7 +232,7 @@ pub enum Projection {
     SelfOwn,
     /// **Hold-and-forward over a cohort roster** — the record relays to the
     /// members of its `community` / `affiliations` roster (resolved via
-    /// [`active_members`](crate::federation::FederationDirectory::active_members)),
+    /// `active_members`),
     /// and to the cohort for non-trust-root commons content.
     Cohort,
     /// **Commons / tombstone gossip** — the record reaches the whole federation:
@@ -1318,37 +1307,6 @@ impl ReplicatedKind {
         }
     }
 
-    /// The [`ObjectClass`] plane this replicated kind projects under — the
-    /// explicit #713 mapping from the fetch-kind enum onto the five-plane
-    /// projection registry. The two enums are NOT 1:1: this enum has no
-    /// `FountainContent` / `HardCaseEvent` fetch kinds, and the projection
-    /// registry has no occurrence planes — so the bridge is spelled here,
-    /// once, instead of being re-derived per consumer. For
-    /// [`ObjectClass::Attestation`] the projection call additionally needs
-    /// the envelope `dimension` the consumer already holds
-    /// ([`Plane::Attestation`]) — the v36.0.0 decomposition's
-    /// information-type axis.
-    ///
-    /// The occurrence kinds ride the KeyRecord row DELIBERATELY: an identity
-    /// occurrence is the same structurally-invisible identity plane as the
-    /// key record (the #257 `key_selector` / #305 `occurrence_selector`
-    /// [`Projection::SelfOwn`] already documents as ONE projection), and the
-    /// KeyRecord row is exactly the pre-#713 behavior — so this mapping is
-    /// behavior-preserving for the two kinds #713's thread did not
-    /// re-decide. An [`IdentityOccurrenceRevocation`](ReplicatedKind::IdentityOccurrenceRevocation)
-    /// under KeyRecord's ceiling keeps today's unconditional-Global
-    /// anti-rollback.
-    #[must_use]
-    pub const fn projection_plane(self) -> ObjectClass {
-        match self {
-            ReplicatedKind::KeyRecord
-            | ReplicatedKind::IdentityOccurrence
-            | ReplicatedKind::IdentityOccurrenceRevocation => ObjectClass::KeyRecord,
-            ReplicatedKind::TransportDestination => ObjectClass::TransportDestination,
-            ReplicatedKind::Attestation => ObjectClass::Attestation,
-        }
-    }
-
     /// Every replicated kind, for an engine that sweeps a subject across all of
     /// them.
     pub fn all() -> &'static [ReplicatedKind] {
@@ -1375,20 +1333,6 @@ pub struct SignedReplicatedRecord {
     pub canonical_json: serde_json::Value,
 }
 
-/// **The at-rest visibility resolver** — a re-export of the substrate's existing
-/// [`crypto_tier`](crate::federation::types::cohort_scope::crypto_tier)
-/// dispatch, named for the replication contract. `self`/`family` →
-/// `InvisibleEncrypted` (structurally invisible), `community`/`affiliations` →
-/// `CommunityDek` (per-community DEK + cleartext provenance), commons /
-/// infrastructure / unknown → `Plaintext` (inspectable). Orthogonal to
-/// [`projection_for`]: VISIBILITY is decryptability, PROJECTION is reach.
-pub fn visibility_for(
-    cohort_scope: &str,
-    cohort_subkind: Option<&str>,
-) -> cohort_scope::CryptoTier {
-    cohort_scope::crypto_tier(cohort_scope, cohort_subkind)
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 // v37.1.0 (CIRISPersist#744) — THE RECIPIENT-SET AXIS
 //
@@ -1409,121 +1353,6 @@ pub fn visibility_for(
 // from the same projection cell — the two-owners-for-one-wire-fact shape #731
 // and #733 spent two releases removing.
 // ─────────────────────────────────────────────────────────────────────────
-
-/// v37.1.0 (CIRISPersist#744) — **how the recipient set was arrived at, or why
-/// it could not be.** Reported alongside the two booleans of
-/// [`RecipientVerdict`] because *"I cannot judge"* has more than one cause and
-/// each is a different thing for an operator to go fix — the same reason
-/// [`RelayVerdict`](crate::federation::trust_root::RelayVerdict) is three
-/// fields rather than a bool.
-///
-/// `#[non_exhaustive]`: a future audience axis (a scope-address table, an
-/// infra-role set) adds a basis without breaking a consumer's build. Consumers
-/// match what they report on and let the rest fall through — the refusal is
-/// carried by [`RecipientVerdict::may_advertise`], never by this enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// # The forced wildcard arm (downstream guidance, v38.0.0 / #746)
-///
-/// `#[non_exhaustive]` forces external matches to carry a wildcard arm.
-/// Map that arm to **"I cannot judge"** — withhold, never a seated/
-/// not-seated answer. A wildcard that defaults to "not in the set" turns
-/// every future variant into a silent refusal of legitimate peers, and one
-/// that defaults to "in the set" turns it into an open door; only
-/// cannot-judge fails closed without lying about why.
-#[non_exhaustive]
-pub enum RecipientBasis {
-    /// [`Projection::SelfOwn`] — **the record's OWN roster bounds the set.**
-    /// This is the reading CIRISEdge shipped as an inference and #744 asked
-    /// persist to own: `SelfOwn` is not only *"advertise iff this node
-    /// produced it"*, it also bounds WHO the advertisement may reach.
-    OwnRoster,
-    /// [`Projection::Cohort`] — the active roster of the named group bounds
-    /// the set (`community` / `affiliations` / `family`, revocation-folded).
-    CohortRoster,
-    /// [`Projection::Global`] — the record reaches the whole federation, so no
-    /// roster bounds it and every peer is in the set. The ONE resolvable
-    /// audience with no roster read behind it.
-    Unbounded,
-    /// **Cannot judge** — the record's `cohort_scope` names no rostered tier
-    /// (`species` / `biosphere` / `federation`, or a scope this build has
-    /// never heard of). Persist holds roster tables for `self` / `family` /
-    /// `community` / `affiliations` and NOTHING ELSE; the commons tiers are
-    /// audience scopes whose address table does not exist yet (gated on
-    /// CIRISVerify#259). With no table, the honest answer is that the set is
-    /// unresolved — and the fail-closed answer is to advertise to nobody.
-    NoRosterForScope,
-    /// **Cannot judge** — the scope names a rostered tier, but this node
-    /// cannot see that group's roster: the group is unknown here, or the read
-    /// failed. Distinct from [`NoRosterForScope`](Self::NoRosterForScope)
-    /// (the scope has no roster AT ALL) and, critically, distinct from a
-    /// RESOLVED roster the peer is simply not on.
-    GroupUnresolvable,
-    /// **Wrong id space** (v38.0.0, CIRISPersist#746) — the caller handed a
-    /// SCOPE-ADDRESS-TABLE id (edge's `ContentScope::Group` mints
-    /// `cohort:{community_id}` / `av-stream:{hex}`) where this verb's
-    /// contract is a FEDERATION DIRECTORY key id (`family_key_id` /
-    /// `community_key_id` / `key_id`). Persist holds no mapping between the
-    /// two spaces, and answering through the roster read would have reported
-    /// a confident [`GroupUnresolvable`](Self::GroupUnresolvable) about a
-    /// group that was never asked about — the false-authoritative "I cannot
-    /// judge" this verb's signature exists to prevent (#731). The prefix
-    /// check is a TYPED REFUSAL ONLY, never a resolution path — sniffing a
-    /// prefix to pick a table would be one parameter meaning two things,
-    /// the axis fusion this repo removes elsewhere. The handover itself is
-    /// edge's: `ContentScope` must carry (or translate to) the federation
-    /// group key id it already knows at scope-address mint time.
-    GroupIdNotFederationKeyed,
-    /// **Cannot judge, by construction** — the projection's audience is keyed
-    /// on an axis that is not a roster: [`Projection::Capability`] selects by
-    /// ROLE and [`Projection::Subject`] by the data subject's grant. Neither
-    /// is a question a `(scope, group)` pair can answer, and answering it with
-    /// a roster would be the axis fusion this repo removes elsewhere. NOT a
-    /// licence to advertise: [`RecipientVerdict::may_advertise`] is `false`
-    /// here, and a consumer serving those planes gates them on their own axis
-    /// ([`attestation_family`] → `Trace` / `Scores`, per the v36.1.0 note on
-    /// [`AttestationFamily`]).
-    NotRosterKeyed,
-}
-
-/// v37.1.0 (CIRISPersist#744) — the typed verdict of
-/// [`resolve_projection_recipients`]. Deliberately the shape of
-/// [`RelayVerdict`](crate::federation::trust_root::RelayVerdict) — edge named
-/// [`resolve_transit_eligibility`](crate::federation::trust_root::resolve_transit_eligibility)
-/// as the model and the two verbs answer sibling questions, so a reader
-/// comparing them should not have to learn a second idiom.
-///
-/// **The distinction that must never collapse.** `set_resolvable: false` means
-/// *"I cannot judge"*; `set_resolvable: true, peer_in_set: false` means
-/// *"I judged, and this peer is not seated"*. Both refuse — but an operator
-/// debugging a withheld advertisement needs to know which, and a substrate
-/// that reports the second when it means the first is claiming knowledge it
-/// does not have. [`RelayVerdict`](crate::federation::trust_root::RelayVerdict)
-/// carries the same distinction for the same reason (`roster_resolvable`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RecipientVerdict {
-    /// The recipient set for this `(plane, scope, group)` was resolvable at
-    /// all. `false` means *"I cannot judge"* — NOT *"the peer is not in the
-    /// set"*. See [`RecipientBasis`] for which cause fired.
-    pub set_resolvable: bool,
-    /// The peer is in the resolved recipient set. Meaningless unless
-    /// `set_resolvable`; a caller must go through
-    /// [`may_advertise`](Self::may_advertise) rather than read this alone.
-    pub peer_in_set: bool,
-    /// How the set was arrived at, or why it could not be.
-    pub basis: RecipientBasis,
-}
-
-impl RecipientVerdict {
-    /// **May this record's holding be advertised to this peer?** Only when the
-    /// set resolved AND the peer is in it. Fail-closed in every other
-    /// combination, including both *"cannot judge"* cases — a directory read
-    /// that failed tells us nothing about the peer, and nothing is not a
-    /// reason to disclose what we hold.
-    #[must_use]
-    pub fn may_advertise(self) -> bool {
-        self.set_resolvable && self.peer_in_set
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -2848,33 +2677,6 @@ mod tests {
         }
     }
 
-    /// The explicit fetch-kind → projection-plane bridge: LITERAL cells. The
-    /// occurrence kinds ride the KeyRecord row (behavior-preserving; the
-    /// thread did not re-decide them).
-    #[test]
-    fn replicated_kind_maps_onto_the_projection_planes() {
-        assert_eq!(
-            ReplicatedKind::KeyRecord.projection_plane(),
-            ObjectClass::KeyRecord
-        );
-        assert_eq!(
-            ReplicatedKind::IdentityOccurrence.projection_plane(),
-            ObjectClass::KeyRecord
-        );
-        assert_eq!(
-            ReplicatedKind::IdentityOccurrenceRevocation.projection_plane(),
-            ObjectClass::KeyRecord
-        );
-        assert_eq!(
-            ReplicatedKind::TransportDestination.projection_plane(),
-            ObjectClass::TransportDestination
-        );
-        assert_eq!(
-            ReplicatedKind::Attestation.projection_plane(),
-            ObjectClass::Attestation
-        );
-    }
-
     #[test]
     fn unknown_scope_is_conservative_relay_never_global() {
         // On EVERY plane, even for a trust root, an unrecognized scope
@@ -2926,19 +2728,6 @@ mod tests {
             };
             assert_eq!(plane.class(), class);
         }
-    }
-
-    /// The capability token is the EXISTING delegation-scope constant — by
-    /// value here (the literal, per witness discipline) and by const identity
-    /// (no second spelling minted anywhere between the variant and the
-    /// token).
-    #[test]
-    fn capability_token_is_the_existing_delegation_scope_constant() {
-        assert_eq!(CapabilityToken::InfraServe.as_scope(), "infra:serve");
-        assert_eq!(
-            CapabilityToken::InfraServe.as_scope(),
-            crate::federation::types::delegation_scope::INFRA_SERVE
-        );
     }
 
     /// The wire form of the new audience kinds pins the SAME spelling — a

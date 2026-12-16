@@ -14,9 +14,6 @@
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 
-/// The stable token of an earlier-form §19 refusal.
-pub const SIG19_EARLIER_FORM: &str = "sig19_earlier_form";
-
 /// A §19 composite signature (3373 bytes, `mldsaSig ‖ ed25519Sig`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sig19(pub Vec<u8>);
@@ -102,18 +99,6 @@ impl Sig19 {
         }
         Self::composite_b64(composite_b64)
     }
-}
-
-/// Sign `preimage` with the node's signer: the composite
-/// (`LocalSigner::sign_composite`).
-///
-/// # Errors
-/// The signer's error.
-pub async fn sign_sig19(
-    signer: &crate::signing::LocalSigner,
-    preimage: &[u8],
-) -> Result<Sig19, crate::signing::LocalSignerError> {
-    signer.sign_composite(preimage).await.map(Sig19)
 }
 
 /// The composite key `mldsaPK ‖ ed25519PK` of a pinned pair.

@@ -58,9 +58,8 @@
 //! [`verify_domain_composite`] under the holder's composite key.
 //!
 //! **Two layers.** Run the pure checks (above, no backend feature) while
-//! drafting; run the real-door import into a throwaway node
-//! ([`import_offer_into_throwaway`], feature `sqlite`) as the final gate
-//! before any holder seals.
+//! drafting. The final gate before any holder seals is a throwaway sqlite
+//! `Engine`: `put_genesis_bundle` of the lineage, then the offer.
 //!
 //! The import is the node's own door: `Engine::put_genesis_bundle` (the rows
 //! of steps 1 and 2 with the voices of step 4, under the anchor of step 5),
@@ -380,31 +379,9 @@ pub fn seat_binding_terms(
     }
 }
 
-/// **Step 2b — a seat's `identity:occurrence` binding, drafted** for the
-/// seat's own key ([`seat_binding_terms`] through the occurrence producer
-/// [`occurrence::bind_draft`]). `transport` carries the Reticulum link keys,
-/// the app name and aspects (the `transport_destination` map, whose
-/// `destination_hash` is derived), and BOTH X-Wing keys
-/// (`transit_xwing_pubkey`, `onion_hop_xwing_pubkey`, 1216 bytes each),
-/// stated at the payload's top level. `dial_hints` (CE-fix3; CC 2.6.1.11)
-/// are the seat's signed dial hints, MOST PREFERRED FIRST, at most eight,
-/// written byte for byte as Verify's FedCode hint bodies; a genesis serve
-/// seat needs at least one `tcp` hint. Persist does not judge them: Verify's
-/// bundle reader does ([`check_genesis_offer`] surfaces its
-/// `seat_dial_hints_missing` / `dial_hint_malformed` by name).
-///
-/// # Errors
-/// `edition2_payload_invalid`: a destination hash that does not derive, an
-/// X-Wing key missing, a hint Verify's encoder refuses (`hint_parts`: an
-/// `Unknown` hint, a bad body; its `FedCodeE2Error` token in the message),
-/// or a payload the door would refuse.
-pub fn seat_binding_draft(
-    seat: &CompositePublicKey,
-    seat_record: &Digest32,
-    asserted_at_ms: u64,
-    transport: BindTransport,
-    dial_hints: Vec<Hint>,
-) -> Result<Draft, Error> {
+/// The checks a seat binding's inputs pass before it is drafted: both X-Wing
+/// keys, and every dial hint one Verify's minter encodes.
+fn check_seat_binding_inputs(transport: &BindTransport, dial_hints: &[Hint]) -> Result<(), Error> {
     let both = transport
         .transit_xwing_pubkey
         .as_ref()
@@ -431,7 +408,72 @@ pub fn seat_binding_draft(
             )));
         }
     }
+    Ok(())
+}
+
+/// **Step 2b — a seat's `identity:occurrence` binding, drafted** for the
+/// seat's own key ([`seat_binding_terms`] through the occurrence producer
+/// [`occurrence::bind_draft`]). `transport` carries the Reticulum link keys,
+/// the app name and aspects (the `transport_destination` map, whose
+/// `destination_hash` is derived), and BOTH X-Wing keys
+/// (`transit_xwing_pubkey`, `onion_hop_xwing_pubkey`, 1216 bytes each),
+/// stated at the payload's top level. `dial_hints` (CE-fix3; CC 2.6.1.11)
+/// are the seat's signed dial hints, MOST PREFERRED FIRST, at most eight,
+/// written byte for byte as Verify's FedCode hint bodies; a genesis serve
+/// seat needs at least one `tcp` hint. Persist does not judge them: Verify's
+/// bundle reader does ([`check_genesis_offer`] surfaces its
+/// `seat_dial_hints_missing` / `dial_hint_malformed` by name).
+///
+/// # Errors
+/// `edition2_payload_invalid`: a destination hash that does not derive, an
+/// X-Wing key missing, a hint Verify's encoder refuses (`hint_parts`: an
+/// `Unknown` hint, a bad body; its `FedCodeE2Error` token in the message),
+/// or a payload the door would refuse.
+pub fn seat_binding_draft(
+    seat: &CompositePublicKey,
+    seat_record: &Digest32,
+    asserted_at_ms: u64,
+    transport: BindTransport,
+    dial_hints: Vec<Hint>,
+) -> Result<Draft, Error> {
+    check_seat_binding_inputs(&transport, &dial_hints)?;
     let terms = seat_binding_terms(seat, seat_record, asserted_at_ms, transport, dial_hints);
+    occurrence::bind_draft(&terms, &terms.occurrence_key_id)
+}
+
+/// **A seat a later bundle adds: its `key:record`.** The same record as
+/// [`seat_key_record_draft`], stating its own placement: a seat a later
+/// bundle adds states its own placement (CC 2.1), `cohort_scope` `federation`,
+/// where the first bundle's seat states none.
+///
+/// # Errors
+/// As [`key_record_draft`].
+pub fn later_seat_key_record_draft(
+    key: &CompositePublicKey,
+    asserted_at_ms: u64,
+    valid_until_ms: Option<u64>,
+) -> Result<Draft, Error> {
+    key_record_draft(key, &[NODE], asserted_at_ms, valid_until_ms, None)
+}
+
+/// **A seat a later bundle adds: its `identity:occurrence` binding.** The same
+/// binding as [`seat_binding_draft`], stating its own placement: a seat a
+/// later bundle adds states its own placement (CC 2.1), `cohort_scope`
+/// `federation`, where the first bundle's seat binding states none. The
+/// X-Wing and dial-hint checks are [`seat_binding_draft`]'s.
+///
+/// # Errors
+/// As [`seat_binding_draft`].
+pub fn later_seat_binding_draft(
+    seat: &CompositePublicKey,
+    seat_record: &Digest32,
+    asserted_at_ms: u64,
+    transport: BindTransport,
+    dial_hints: Vec<Hint>,
+) -> Result<Draft, Error> {
+    check_seat_binding_inputs(&transport, &dial_hints)?;
+    let mut terms = seat_binding_terms(seat, seat_record, asserted_at_ms, transport, dial_hints);
+    terms.cohort_scope = Some("federation".to_owned());
     occurrence::bind_draft(&terms, &terms.occurrence_key_id)
 }
 
@@ -829,103 +871,6 @@ pub fn check_genesis_offer(
 
 // ------------------------------------------------------------------ the final gate: the real door
 
-/// One seat as a node holds it after the import.
-#[cfg(feature = "sqlite")]
-#[derive(Clone, Debug)]
-pub struct ImportedSeat {
-    /// The seat's identity-ref.
-    pub identity_ref: String,
-    /// `transit_xwing_pubkey`, as the genesis in force places it.
-    pub transit_xwing_pubkey: [u8; XWING_PUBKEY_LEN],
-    /// `onion_hop_xwing_pubkey`, as the genesis in force places it.
-    pub onion_hop_xwing_pubkey: [u8; XWING_PUBKEY_LEN],
-    /// v62.0.0 (CE-fix3) — the seat's signed `dial_hints`, as the genesis in
-    /// force places them (Verify's `PlacedSeat::dial_hints`, BELIEVED),
-    /// most preferred first.
-    pub dial_hints: Vec<Hint>,
-    /// The seat's projected routes (`list_transport_destinations_for`).
-    pub routes: Vec<crate::federation::self_at_login::TransportDestination>,
-}
-
-/// What a node holds after [`import_offer_into_throwaway`].
-#[cfg(feature = "sqlite")]
-#[derive(Clone, Debug)]
-pub struct ImportedOffer {
-    /// Each bundle the genesis door placed.
-    pub placed: Vec<GenesisPlacement>,
-    /// The holders of the genesis in force, by identity-ref.
-    pub holders: Vec<String>,
-    /// The seats of the genesis in force, with their keys and routes.
-    pub seats: Vec<ImportedSeat>,
-    /// Each invocation (a sealed halt) offered, through the statement door
-    /// after the genesis: what the door answered.
-    pub invocations: Vec<crate::federation::edition2::ingest::StatementOutcome>,
-    /// A constitutional halt is latched for the accord in force.
-    pub halt_latched: bool,
-    /// v62.0.0 (CE-fix2) — the ceremony's halt coverage of the invocations
-    /// among the statements, against the bundle the door placed
-    /// ([`halt_coverage`]). Reported, never required: the import succeeds
-    /// without halts, as a node's does.
-    pub halt_coverage: HaltCoverage,
-}
-
 // ------------------------------------------------------------------ the manifests
-
-/// **The bytes a holder signs for the accord manifest (v2)**:
-/// [`domain_preimage`]`(AccordManifest,`
-/// [`accord_manifest_v2_message`]`(manifest_sha256_hex, manifest_size,
-/// signer_identity))`, 84 bytes. One composite over these.
-///
-/// # Errors
-/// As [`accord_manifest_v2_message`].
-pub fn accord_manifest_v2_preimage(
-    manifest_sha256_hex: &str,
-    manifest_size: u64,
-    signer_identity: &str,
-) -> Result<Vec<u8>, Error> {
-    let message = accord_manifest_v2_message(manifest_sha256_hex, manifest_size, signer_identity)?;
-    Ok(domain_preimage(SigningDomain::AccordManifest, &message))
-}
-
-/// **Check a holder's accord manifest signature (v2) under its key**:
-/// ONE composite over [`accord_manifest_v2_preimage`] under `holder_key`,
-/// whose identity-ref is `signer_identity`. The holder role is checked on a
-/// node by `signing_domain::verify_accord_manifest_v2` (the bundle in force);
-/// here the key in hand stands for it.
-///
-/// # Errors
-/// `InvalidArgument` for a malformed statement or a `signer_identity` that
-/// is not `holder_key`'s; `verify_composite_invalid`.
-pub fn verify_accord_manifest_v2_with_key(
-    holder_key: &CompositePublicKey,
-    manifest_sha256_hex: &str,
-    manifest_size: u64,
-    signer_identity: &str,
-    composite_sig: &[u8],
-) -> Result<(), Error> {
-    if identity_ref_of(holder_key) != signer_identity {
-        return Err(Error::InvalidArgument(format!(
-            "accord manifest: signer_identity {signer_identity} is not the identity-ref of the \
-             key it is checked under"
-        )));
-    }
-    let message = accord_manifest_v2_message(manifest_sha256_hex, manifest_size, signer_identity)?;
-    verify_domain_composite(
-        holder_key,
-        SigningDomain::AccordManifest,
-        &message,
-        composite_sig,
-    )
-}
-
-/// **The bytes a holder signs for an identity template manifest**:
-/// [`domain_preimage`]`(IdentityTemplate, message)`, 86 bytes, where
-/// `message` is the 32-byte statement digest
-/// [`identity_template_v1_message`](crate::federation::edition2::signing_domain::identity_template_v1_message)`(manifest_sha256_hex,
-/// manifest_size, signer_identity)`. It is never the manifest's own bytes.
-#[must_use]
-pub fn identity_template_preimage(message: &[u8]) -> Vec<u8> {
-    domain_preimage(SigningDomain::IdentityTemplate, message)
-}
 
 // The witnesses: `federation::edition2::ceremony_invariants` (I2280–I2287).

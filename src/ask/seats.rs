@@ -114,7 +114,8 @@ use crate::federation::FederationDirectory;
 use crate::present::k5::key_end::{self, KeyReading};
 use crate::present::k5::layers::{self, Concluded, Past};
 use crate::present::k5::seat::{
-    self, Act, Choice, CommunityKind, Obj, RosterChange, SeatKind, SeatLaw, Seats, AGENT, NODE,
+    self, Act, Choice, CommunityKind, Obj, RosterChange, SeatKind, SeatLaw, Seats, StatementVoice,
+    AGENT, NODE,
 };
 use crate::present::k5::window as kwindow;
 use crate::present::keys::{self as key_lane, KeyCtx, KeyDeriveError};
@@ -621,6 +622,12 @@ where
             set.rows.insert(id, stub);
             set.lacks.remove(&id);
         }
+    }
+    // v63.1.0 -- a row the reading leaves out is never waited on, at any depth
+    // of the past: a row that names it (T over E, E erased) reads as if it
+    // named nothing there.
+    for id in &left_out {
+        set.lacks.remove(id);
     }
     // CC 3.3.6 — the build an occurrence names never gates its seat: it is read
     // as if it cited no build row, and never waits on that row.
@@ -1315,11 +1322,9 @@ fn table_inputs(
         }
     };
     if act == Act::Recall {
-        // v62.10.0 — a COUNTED `withdraws` whose target is a duty seat's
-        // `delegates_to` is left out of the seat read: it concludes nothing
-        // until the Kernel reads its count (the wire states no body, and the
-        // crate evaluates both counts itself). Any other recall keeps the
-        // refusal.
+        // Kernel 0.6.26: a counted withdrawal of a duty seat (a `withdraws`
+        // whose target is a `self:delegates_to` row) states neither count; the
+        // Kernel judges both. The row is presented as it is.
         let of_duty_seat = row.row_type == "withdraws"
             && row.author.is_none()
             && names_of(row, &[ROLE_TARGET])
@@ -1327,7 +1332,7 @@ fn table_inputs(
                 .and_then(|t| done.get(t))
                 .is_some_and(|t| fam(t, P_DELEGATES));
         if of_duty_seat {
-            return Ok(None);
+            return Ok(Some((policy, None)));
         }
         return Err(AskError::UndecidedAt {
             what: WHAT_RECALL,
@@ -2752,6 +2757,39 @@ where
     Ok(p.read(|sc, spec| seat::person_keys(sc, law, spec, person)))
 }
 
+/// `seat::linked_keys`: the keys one step from `key` over the concluded rows
+/// held (kernel 0.6.27; CC 5.4.6 item 1): its owners by an owner binding, live
+/// or ended; every key of a self roster it is or was seated in; the keys of its
+/// person. No end and no instant is read: a link once made stays. The step
+/// [`crate::ask::reads::key_linked_bound`] follows to its end.
+///
+/// # Errors
+/// As [`person_keys`]; a held binding of the key that does not present is the
+/// error naming it.
+pub async fn linked_keys_of<D>(dir: &D, key: &Key) -> Result<BTreeSet<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut bindings: Vec<RowId> = Vec::new();
+    for id in rows::rows_about_in_family(dir, &family_id(P_OWNERSHIP), key).await? {
+        // as `owner_reading_seeded`: a binding no statement of which is proven is no voice
+        if !matches!(
+            rows::load_row(dir, &id).await?,
+            rows::Loaded::Unproven { .. }
+        ) {
+            bindings.push(id);
+        }
+    }
+    let seed = Seed {
+        rows: bindings,
+        keys: vec![key.clone()],
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    let law = p.law;
+    Ok(p.read(|sc, spec| seat::linked_keys(sc, law, spec, key)))
+}
+
 /// One end of a key, as the crate's `key_end::key_ends` reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyEnd {
@@ -4168,6 +4206,14 @@ where
     if crate::federation::edition2::ingest::kid_of_identity_ref(key) == Some(d.kid) {
         return Ok(true);
     }
-    let keys = super::admit::key_directory_over(dir, &[d.bytes.as_slice()]).await?;
-    Ok(crate::federation::edition2::door::require_key_of_iss(&keys, &d.kid, &d.iss).is_ok())
+    // v63.1.0: the statement speaks for what the Kernel says over the row's
+    // own past (`seat::statement_voice_at`). A past not held waits; any answer
+    // but `SpeaksFor` is no voice of the key, and nothing else is asked.
+    match super::party::statement_voice_at(dir, &d.row_id, &identity_ref(&d.kid), &d.iss, false)
+        .await
+    {
+        Ok(StatementVoice::SpeaksFor(party)) => Ok(party == *key),
+        Ok(_) | Err(AskError::Undecided { .. } | AskError::UndecidedAt { .. }) => Ok(false),
+        Err(e) => Err(e),
+    }
 }

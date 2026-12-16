@@ -140,6 +140,7 @@ async fn agent(seed: u8) -> Agent {
     let record = produce::sign_row(
         &signer,
         &iss,
+        &iss,
         ciris_persist::federation::types::attestation_type::SCORES,
         emit::KEY_RECORD_FAMILY,
         &payload,
@@ -165,6 +166,7 @@ async fn row_batch(agent: &Agent, n_components: usize) -> Vec<u8> {
     let payload = trace_row_payload(&parsed, &blob, &agent.iss).expect("the row payload");
     let statement = produce::sign_row(
         &agent.signer,
+        &agent.iss,
         &agent.iss,
         TRACE_ROW_TYPE,
         TRACE_FAMILY_ID,

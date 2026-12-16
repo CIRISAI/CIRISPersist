@@ -16,7 +16,9 @@ use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::k5::consent_state::party_of;
 pub use crate::present::k5::consent_state::Party;
+use crate::present::k5::seat::{self, StatementVoice};
 use crate::present::Key;
+use std::collections::BTreeSet;
 
 /// **The party `signer` speaks for at the held row `row`** (Kernel
 /// `party_of`): `Person(p)` where the person reading at `row` (inclusive) names
@@ -38,6 +40,130 @@ where
         })?;
         let rd = SeatReading { sc, law, spec, kv };
         Ok(party_of(&rd, signer, row))
+    })
+}
+
+/// v63.1.0 — **the identity a key is bound under, as of now**, read from the
+/// directory's own verified state: the person whose self roster seats `key`
+/// ([`seats::person_of_key`], the crate's `seat::person_keys`). `None` where
+/// no roster seats the key (a node's, an agent's, a key not yet seated) and
+/// for a key that has left its person. A key bound under an identity signs
+/// every row as that identity ([`crate::federation::edition2::produce::signer_pen`]).
+///
+/// # Errors
+/// As [`seats::person_of_key`].
+pub async fn bound_identity<D>(dir: &D, key: &Key) -> Result<Option<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match seats::person_of_key(dir, key).await {
+        Ok(person) => Ok(person.filter(|person| person != key)),
+        // A key whose seat has not concluded here (its add, or a row it names,
+        // is not held or not decided) is seated in no roster this node reads:
+        // unbound.
+        Err(
+            AskError::Waiting { .. } | AskError::Undecided { .. } | AskError::UndecidedAt { .. },
+        ) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// v63.1.0 — **what a statement speaks for**: the Kernel's
+/// `seat::statement_voice_at` over the held row `row`'s own causal past, the
+/// row included. `kid` is the statement's key and `iss` the identity it was
+/// signed as (both as identity references); `own_row` is true only for a key's
+/// proof of possession on its `identity:occurrence` row and its own revocation
+/// of itself ([`StatementVoice::OwnRow`] / [`StatementVoice::SeatedKeySignsAsItself`]).
+/// A reading never defaults to a voice: where the row's past is not held it
+/// waits.
+///
+/// # Errors
+/// [`AskError::Waiting`] where `row` (or a row its past names) is not held;
+/// [`AskError::Undecided`] where the row did not conclude; as
+/// [`seats::presented_over`].
+pub async fn statement_voice_at<D>(
+    dir: &D,
+    row: &RowId,
+    kid: &Key,
+    iss: &Key,
+    own_row: bool,
+) -> Result<StatementVoice<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let p = seats::presented_over(dir, vec![*row], vec![kid.clone(), iss.clone()]).await?;
+    let law = p.law();
+    p.read(|sc, spec| {
+        let at = sc.g.idx(row).ok_or(AskError::UndecidedAt {
+            what: "the statement's row is not in the set read",
+            row: *row,
+        })?;
+        if let Some(v) = seat::statement_voice_at(sc, at, law, spec, kid, iss, own_row) {
+            return Ok(v);
+        }
+        // A held row the seat law does not conclude (a file, a grant, a
+        // withdrawal): the same reading over its own causal past, the row
+        // included, as `seat::statement_voice_at` makes it.
+        let kv = spec.key_view.ok_or(AskError::Undecided {
+            what: "the seat lane concluded with no key view",
+        })?;
+        let rows: Vec<&crate::present::PRow> = sc
+            .cs()
+            .iter()
+            .copied()
+            .filter(|&q| q == at || sc.g.in_past(q, at))
+            .map(|q| sc.g.row(q))
+            .collect();
+        Ok(seat::Persons::over(&rows, law, spec, None, kv).statement_voice(kid, iss, own_row))
+    })
+}
+
+/// v63.1.0 -- [`statement_voice_at`] for a statement whose row this node does
+/// not hold yet (an offered row): the Kernel's `Persons::statement_voice` over
+/// the rows `past` names and their own pasts, which is the row's causal past
+/// without the row. Where any of them is not held it waits.
+///
+/// # Errors
+/// As [`statement_voice_at`].
+pub async fn statement_voice_over_past<D>(
+    dir: &D,
+    past: Vec<RowId>,
+    kid: &Key,
+    iss: &Key,
+    own_row: bool,
+) -> Result<StatementVoice<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    statement_voice_over_past_leaving_out(dir, past, kid, iss, own_row, BTreeSet::new()).await
+}
+
+/// [`statement_voice_over_past`] leaving `left_out` out of the rows and of the
+/// pasts they sit in (any depth): rows with an erasure record, which stand in
+/// by id and whose content a voice never depends on.
+///
+/// # Errors
+/// As [`statement_voice_over_past`].
+pub async fn statement_voice_over_past_leaving_out<D>(
+    dir: &D,
+    past: Vec<RowId>,
+    kid: &Key,
+    iss: &Key,
+    own_row: bool,
+    left_out: BTreeSet<RowId>,
+) -> Result<StatementVoice<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let p = seats::presented_over_leaving_out(dir, past, vec![kid.clone(), iss.clone()], left_out)
+        .await?;
+    let law = p.law();
+    p.read(|sc, spec| {
+        let kv = spec.key_view.ok_or(AskError::Undecided {
+            what: "the seat lane concluded with no key view",
+        })?;
+        let rows: Vec<&crate::present::PRow> = sc.cs().iter().map(|&q| sc.g.row(q)).collect();
+        Ok(seat::Persons::over(&rows, law, spec, None, kv).statement_voice(kid, iss, own_row))
     })
 }
 

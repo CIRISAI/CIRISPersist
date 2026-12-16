@@ -50,8 +50,8 @@ pub mod detection_row;
 pub mod types;
 
 pub use types::{
-    CalibrationBundle, CohortCentroid, ConformityVariant, DetectionEvent, DetectionSeverity,
-    EdgeDetectionEvent, EdgeEventFilter, EventFilter, ProjectionMetadata, Standardization,
+    CalibrationBundle, ConformityVariant, DetectionEvent, DetectionSeverity, EdgeDetectionEvent,
+    EdgeEventFilter, EventFilter,
 };
 
 /// Lens-derived schema CRUD trait — substrate-layer storage for

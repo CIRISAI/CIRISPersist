@@ -89,6 +89,9 @@ impl MaintenanceService for PostgresMaintenanceBackend {
         Ok(VacuumReport {
             dialect: "postgres".to_owned(),
             elapsed_ms,
+            vacuumed: true,
+            optimized: false,
+            statistics: "vacuum_analyze".to_owned(),
         })
     }
 

@@ -595,6 +595,29 @@ fn check_skew(statement: &[u8], now_ms: u64) -> Result<(), Error> {
     Ok(())
 }
 
+/// The context Verify's family check reads a statement under, at the door
+/// and at the read proof alike: [`door_context`] with `act` from the author
+/// column (as `door::door_context`).
+async fn family_context<D>(dir: &D, statement: &[u8]) -> Result<SelectContext, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut ctx = door_context(dir, statement).await?;
+    if ctx.act.is_none() {
+        ctx.act = statement_parts(statement).map(|(_, p)| {
+            if p.get_text("author").is_some() {
+                Act::Own
+            } else {
+                Act::Group
+            }
+        });
+    }
+    Ok(ctx)
+}
+
+/// The role the old key's co-sign of a rotation fills (CC 3.1.3).
+pub const PREDECESSOR_ROLE: &str = "predecessor_key";
+
 /// The whole door; `store` false is the read-only form ([`recheck`], the
 /// identity scan): it writes nothing and reports `new: false`.
 async fn judge<D>(
@@ -657,17 +680,7 @@ where
     let gathered = gather_keys(dir, statement, None).await?;
     let truncated = gathered.truncated;
 
-    let mut ctx = door_context(dir, statement).await?;
-    // As `door::door_context`: `act` from the author column.
-    if ctx.act.is_none() {
-        ctx.act = statement_parts(statement).map(|(_, p)| {
-            if p.get_text("author").is_some() {
-                Act::Own
-            } else {
-                Act::Group
-            }
-        });
-    }
+    let ctx = family_context(dir, statement).await?;
 
     // Verify WITHOUT occurrences first; ask the trait only when that did not
     // read Valid (an occurrence only ever makes a key belong, so a Valid
@@ -695,6 +708,32 @@ where
         }
     }
 
+    // v63.1.0 -- the old key's co-sign of a rotation fills `predecessor_key`.
+    // A target not yet held leaves the voice held and unproven (never noted).
+    let mut predecessor_waits = false;
+    if matches!(
+        verdict,
+        FamilyVerdict::FamilyInvalid(FamilyFault::IssNotInRole)
+    ) {
+        match predecessor_voice(dir, statement).await? {
+            PredecessorVoice::Yes => {
+                verdict =
+                    match verify_row_statement(statement, &gathered.directory(&BTreeSet::new())) {
+                        Verdict::Valid(row) => FamilyVerdict::Valid {
+                            row,
+                            role: Some(PREDECESSOR_ROLE.to_owned()),
+                        },
+                        Verdict::Invalid(i) => FamilyVerdict::Invalid(i),
+                        Verdict::Waiting { missing } => FamilyVerdict::Waiting(missing),
+                    };
+            }
+            PredecessorVoice::WaitsOn(_) => {
+                predecessor_waits = true;
+                verdict = FamilyVerdict::FamilyInvalid(FamilyFault::AuthorshipUndetermined);
+            }
+            PredecessorVoice::No => {}
+        }
+    }
     let mut undetermined = false;
     let mut not_of_iss = false;
     let (role, waits) = match verdict {
@@ -810,7 +849,13 @@ where
     // noted: its proof is asked at the read. The note goes to THIS store's
     // kept state by its own generation (`Scan::kept`), never to a read door's
     // task-local one, which could be another store's.
-    if store && waits.is_none() && !undetermined && not_of_iss.is_none() && !truncated {
+    if store
+        && waits.is_none()
+        && !undetermined
+        && !predecessor_waits
+        && not_of_iss.is_none()
+        && !truncated
+    {
         if let Ok(Some(kept)) = crate::ask::rows::Scan::kept(dir).await {
             kept.proof_note(statement_id, true);
         }
@@ -943,6 +988,42 @@ where
     let keys = gathered.directory(&every);
     let plain = verify_row_statement(statement, &keys);
     if matches!(plain, Verdict::Valid(_)) {
+        // A voice proven late is read under the family checks the door ran
+        // (or would have run) at arrival: one that fails them is no voice.
+        let ctx = family_context(dir, statement).await?;
+        if let FamilyVerdict::FamilyInvalid(f) = verify_row_in_family_with(
+            statement,
+            &gathered.directory(&every),
+            &VendoredFamilyModel,
+            &ctx,
+        ) {
+            // An undetermined authorship is not a refusal here, and the door
+            // does not count it as one: it holds the row. The read proof
+            // still reads such a voice Proven, by design. A counted floor
+            // family's group and seats are a count over other rows, judged
+            // downstream (N4), so the door leaves them unread and answers
+            // undetermined for good. A gap cell is undetermined by the text.
+            // The occurrence families decide from the signer's own key
+            // record, which the plain proof above already needs, so nothing
+            // reaches this arm with that record missing today.
+            let predecessor = if matches!(f, FamilyFault::IssNotInRole) {
+                predecessor_voice(dir, statement).await?
+            } else {
+                PredecessorVoice::No
+            };
+            match predecessor {
+                // The target is not held: the voice waits for it.
+                PredecessorVoice::WaitsOn(t) => {
+                    return Ok(VoiceReading::Waiting(vec![format!("row:{}", t.hex())]));
+                }
+                PredecessorVoice::Yes => {}
+                PredecessorVoice::No => {
+                    if !matches!(f, FamilyFault::AuthorshipUndetermined) {
+                        return Ok(VoiceReading::Invalid(fault_label(&f).to_owned()));
+                    }
+                }
+            }
+        }
         return Ok(VoiceReading::Proven);
     }
     // A key's own record, read as Verify reads it (its `own_records`): the
@@ -1466,6 +1547,76 @@ where
         }
     }
     Ok(kd)
+}
+
+/// What [`predecessor_voice`] answers.
+enum PredecessorVoice {
+    /// The old key's co-sign: the target is held and is a record of the
+    /// voice's own key, other than the rotation's.
+    Yes,
+    /// Not a predecessor's voice (the target is held and is not).
+    No,
+    /// The target is not held: the voice is neither proven nor refused until
+    /// it lands.
+    WaitsOn(RowId),
+}
+
+/// v63.1.0 (CC 3.1.3, `key:record` `second_signers`: `predecessor_key`, member
+/// `target`) -- **whether this statement is the old key's co-sign of a
+/// rotation**: a voice over a `key:record` that names its predecessor's
+/// record by `refs.target`. Verify drops the `target` member as unresolvable
+/// from the statement (`family::UNRESOLVED_MEMBERS`), so it reads the voice
+/// `iss_not_in_role`; the member is the row `refs.target` resolves to. The
+/// voice stands in that role when the target is a record of the voice's own
+/// key and of a key other than the rotation's (`sub`). A target held and a
+/// record of any other key, a record of the rotation's own key (a renewal), or
+/// no record at all is no predecessor, and the voice stays refused. A target
+/// not yet held is no one's proof: the voice WAITS ([`PredecessorVoice::WaitsOn`]),
+/// is held and noted proven by no one, and is judged when the target lands.
+async fn predecessor_voice<D>(dir: &D, statement: &[u8]) -> Result<PredecessorVoice, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some((protected, payload)) = statement_parts(statement) else {
+        return Ok(PredecessorVoice::No);
+    };
+    if protected.get_int(-70002).and_then(Value::as_text) != Some(KEY_RECORD_FAMILY) {
+        return Ok(PredecessorVoice::No);
+    }
+    let claims = protected.get_int(15);
+    let text = |n: i64| {
+        claims
+            .and_then(|c| c.get_int(n))
+            .and_then(Value::as_text)
+            .map(str::to_owned)
+    };
+    let (Some(iss), Some(sub)) = (text(1), text(2)) else {
+        return Ok(PredecessorVoice::No);
+    };
+    let Ok(names) = names_of(&payload) else {
+        return Ok(PredecessorVoice::No);
+    };
+    let Some(target) = crate::federation::edition2::names::single(&names, "target") else {
+        return Ok(PredecessorVoice::No);
+    };
+    let held = dir.edition2_voices(&target).await?;
+    let Some((tp, _)) = held.iter().find_map(|st| statement_parts(st)) else {
+        // Not held: no one's voice yet. It waits for the target (an unheld
+        // target is not a grant of the role to any key).
+        return Ok(PredecessorVoice::WaitsOn(target));
+    };
+    let t_family = tp.get_int(-70002).and_then(Value::as_text);
+    let t_sub = tp
+        .get_int(15)
+        .and_then(|c| c.get_int(2))
+        .and_then(Value::as_text);
+    Ok(
+        if t_family == Some(KEY_RECORD_FAMILY) && t_sub == Some(iss.as_str()) && iss != sub {
+            PredecessorVoice::Yes
+        } else {
+            PredecessorVoice::No
+        },
+    )
 }
 
 /// The names that no held statement or object carries as its row id,

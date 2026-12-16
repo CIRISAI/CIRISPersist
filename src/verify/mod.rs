@@ -13,7 +13,7 @@
 pub mod canonical;
 pub mod canonical_validation;
 pub mod ed25519;
-pub mod hybrid;
+pub mod jcs_canonicalize;
 pub mod named_key;
 pub mod sig19;
 // v62.0.0 (PIN-fix2; CIRISVerify 23.4.1 removed chrono) — the ONE boundary
@@ -30,10 +30,8 @@ pub use canonical_validation::{
 };
 // v62.0.0 (F0-cp6e) — `verify_trace` and `PublicKeyDirectory` are removed.
 pub use ed25519::canonical_payload_value;
-// v62.0.0 (F0-cp7) — the bound-hybrid verify family is removed; only the
-// retired capsule result's wire type remains (`hybrid::VerifyOutcome`), not
-// re-exported. `hybrid::HybridPolicy` is now only an alias of the capsule's
-// wire-only stand-in (CL-fix1).
+// v62.0.0 (F0-cp7) — the bound-hybrid verify family is removed (v63.0.0: the
+// `hybrid` module with it).
 
 /// Verify-layer errors.
 #[derive(Debug, thiserror::Error)]

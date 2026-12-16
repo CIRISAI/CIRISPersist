@@ -140,17 +140,6 @@ pub fn authority_of(dimension: &str) -> Option<std::borrow::Cow<'_, str>> {
 /// The registry family a licensure dimension resolves to.
 pub const LICENSURE_FAMILY: &str = "licensure:{authority_id}";
 
-/// v62 (CC rc21, CC 3.1) — `licensure:{authority}` for the authority
-/// `authority_id` (a key id): the dimension stem a query or producer writes,
-/// with a key authority as its bare segment. The inverse of [`authority_of`].
-#[must_use]
-pub fn licensure_stem_of(authority_id: &str) -> String {
-    format!(
-        "{LICENSURE_DIMENSION_PREFIX}{}",
-        super::namespace::key_segment::family_param_of(authority_id)
-    )
-}
-
 /// Read the envelope's declared status, if it is in the closed vocabulary.
 fn status_of(row: &Attestation) -> Option<LicensureStatus> {
     row.attestation_envelope

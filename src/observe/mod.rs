@@ -146,18 +146,6 @@ label_set! {
         GetAttestation => "get_attestation",
         /// `FederationDirectory::list_attestations_since`.
         ListAttestationsSince => "list_attestations_since",
-        /// `FederationDirectory::list_attestation_log`.
-        ListAttestationLog => "list_attestation_log",
-        /// v61.0.5 (CIRISPersist#1225) —
-        /// `FederationDirectory::list_attestations_naming_by_dimension`.
-        ListAttestationsNamingByDimension => "list_attestations_naming_by_dimension",
-        /// v61.1.0 (CIRISPersist#1190) —
-        /// `FederationDirectory::list_attestations_since_by_prefixes`.
-        ListAttestationsSinceByPrefixes => "list_attestations_since_by_prefixes",
-        /// v61.1.0 (CIRISPersist#1163) —
-        /// `FederationDirectory::list_owner_bindings_since` (its candidate
-        /// rows; the per-node fold's reads count under their own doors).
-        ListOwnerBindingsSince => "list_owner_bindings_since",
         /// v56.0.0 (CIRISPersist#1001) — `AttestationReads::query_attestations`,
         /// the typed bounded read; recorded once, in its shared wrapper. It
         /// replaces the `list_attestations_{by,for}` doors and their six
@@ -591,19 +579,6 @@ pub fn current_caller() -> Option<Caller> {
 /// [`current_caller`].
 pub fn caller_scope<F: Future>(caller: Caller, fut: F) -> impl Future<Output = F::Output> {
     ACTIVE_CALLER.scope(caller.slot, fut)
-}
-
-/// Run `fut` under the caller in force where this is CALLED (not where `fut`
-/// is polled): the hop for a future persist builds on the caller's thread and
-/// polls on its own worker (the directory capsule's `build_op`).
-pub(crate) fn carry_caller<F: Future>(fut: F) -> impl Future<Output = F::Output> {
-    let slot = active_caller();
-    async move {
-        match slot {
-            Some(slot) => ACTIVE_CALLER.scope(slot, fut).await,
-            None => fut.await,
-        }
-    }
 }
 
 /// Set this thread's caller scope to `caller` (`None` clears it) and return

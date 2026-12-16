@@ -1,6 +1,6 @@
 //! v52.0.0 (CIRISPersist#784) — **a key named without its label.**
 //!
-//! A `key_id` is `<label>-<fingerprint>` (`ciris_verify_core::fedcode::derive_key_id`):
+//! A `key_id` is `<label>-<fingerprint>` (`federation::key_id::derive_key_id`):
 //! the label is the keystore alias IN CLEARTEXT. A revocation or moderation
 //! row that names a `key_id` publishes that label to everyone the row reaches.
 //! [`Sha256Ed25519Raw`] names the same key by the SHA-256 of its RAW 32-byte
@@ -131,7 +131,7 @@ mod tests {
         let d = Sha256Ed25519Raw::from_pubkey_bytes(&pk);
         let b64 = base64::engine::general_purpose::STANDARD.encode(pk);
         assert_eq!(Sha256Ed25519Raw::from_pubkey_base64(&b64).unwrap(), d);
-        let key_id = ciris_verify_core::fedcode::derive_key_id("frank-laptop", &pk);
+        let key_id = crate::federation::key_id::derive_key_id("frank-laptop", &pk);
         let suffix = key_id.rsplit('-').next().unwrap().to_ascii_uppercase();
         let b32 = data_encoding_base32(d.as_bytes());
         assert!(

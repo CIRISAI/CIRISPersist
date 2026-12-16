@@ -34,26 +34,6 @@ use super::edition2::fold::{self, reason, Dep};
 use super::types::{attestation_tier, attestation_type, cohort_scope};
 use super::{Attestation, Error, FederationDirectory};
 
-/// v62.0.0 (wave GC6; CC 2.7.3) — **a fold condition is unmet**: hold the
-/// running fold attempt with `reason` ([`fold::hold`]) unless `e` is a
-/// storage failure (a backend error, an unsupported directory, a write race),
-/// which is never a reason to keep a row concluding nothing. Outside an
-/// attempt (the earlier-form JSON door) it is the plain refusal.
-pub(crate) fn hold_unless_storage(reason: &'static str, e: Error) -> Error {
-    match e {
-        Error::Backend(_) | Error::Unsupported { .. } | Error::Conflict(_) => e,
-        other => fold::hold(reason, other),
-    }
-}
-
-/// v62.0.0 (wave GC6) — the dependency of a row named by its attestation id,
-/// when the id is an edition-2 row id (64 hex): `row:<hex>`.
-pub(crate) fn row_dep(attestation_id: &str) -> Option<Dep> {
-    let bytes = hex::decode(attestation_id).ok()?;
-    let d: [u8; 32] = bytes.try_into().ok()?;
-    Some(Dep::Row(super::edition2::names::RowId(d)))
-}
-
 /// The inviter's offer.
 pub const PROPOSAL_DIMENSION: &str = "membership:proposal:v1";
 /// K's acceptance of one proposal.
@@ -62,40 +42,18 @@ pub const ACCEPTANCE_DIMENSION: &str = "membership:acceptance:v1";
 pub const DECLINE_DIMENSION: &str = "membership:decline:v1";
 /// The family stem.
 pub const MEMBERSHIP_FAMILY_STEM: &str = "membership:";
-/// A proposal lives at most 30 days after its `asserted_at`.
-pub const MEMBERSHIP_PROPOSAL_MAX_TTL_SECS: i64 = 2_592_000;
-
 /// RETRYABLE: no acceptance by the member is held here yet.
 pub const RULE_ACCEPTANCE_UNRESOLVED: &str = "membership_acceptance_unresolved";
 /// RETRYABLE: the reply's proposal is not held here yet.
 pub const RULE_PROPOSAL_UNRESOLVED: &str = "membership_proposal_unresolved";
-/// The member declined the proposal.
-pub const RULE_DECLINED: &str = "membership_declined";
-/// The proposal expired (or was withdrawn by its proposer).
-pub const RULE_PROPOSAL_EXPIRED: &str = "membership_proposal_expired";
-/// Group, hash, role or subject disagree with the proposal.
-pub const RULE_ACCEPTANCE_MISMATCH: &str = "membership_acceptance_mismatch";
-/// The member both accepted and declined the same proposal.
-pub const RULE_REPLY_CONFLICT: &str = "membership_reply_conflict";
 /// A founding-roster member who did not sign the founding record.
 pub const RULE_FOUNDING_MEMBER_UNSIGNED: &str = "membership_founding_member_unsigned";
 /// A supersede whose roster adds a member.
 pub const RULE_SUPERSEDE_CANNOT_ADD: &str = "membership_supersede_cannot_add";
-/// v55.0.0 (CIRISPersist#1053, CC 3.2) — a standing proposal (no invitee) for
-/// a group that is not an open `public` room, or not from its founder; or an
-/// acceptance of one whose room is no longer open at the growth.
-pub const RULE_OPEN_PROPOSAL_NOT_OPEN: &str = "membership_open_proposal_not_open";
 /// v62.0.0 (wave GC6; CC 2.7 rc21 X14) — a public room joiner's acceptance
 /// from a key with no live federation-scope owner binding: it does not count
 /// (held, never refused, on the edition-2 door).
 pub const RULE_JOINER_OWNER_UNBOUND: &str = "joiner_owner_unbound";
-/// v62.0.0 (K2-fix18; CC 3.4.13 Q5 "contactable and discoverable by
-/// unconnected adults", CC 5.4.6) — the growth would list a person a held age
-/// row places in a minor band on a `public` room's roster: HELD (never
-/// refused) while the row stands ([`check_public_roster_not_minor`]). The
-/// spelling of `fold::reason::gc6::MINOR_PUBLIC_ROSTER_ENTRY`.
-pub const RULE_MINOR_PUBLIC_ROSTER_ENTRY: &str = "minor_public_roster_entry";
-
 /// The retryable rules: rows arrive out of order and persist holds no
 /// deferral queue, so the caller re-submits. v61 (CIRISPersist#1101): an
 /// unannounced serve seat too, once the owner announces.
@@ -147,13 +105,6 @@ pub fn is_invitee_subject_list(row: &Attestation) -> bool {
     membership_row(row) == Some(MembershipRow::Proposal) && row.subject_key_ids.len() == 1
 }
 
-/// v55.0.0 (CIRISPersist#1053, CC 3.2) — a **standing** proposal: one that
-/// names no invitee, addressed to any requester of an open public room.
-#[must_use]
-pub fn is_standing_proposal(row: &Attestation) -> bool {
-    membership_row(row) == Some(MembershipRow::Proposal) && row.subject_key_ids.is_empty()
-}
-
 /// v53.0.0 (CIRISEdge#761) — **the roster plane a membership row is placed
 /// on**: the family's, or the room's. `community` and `affiliations` are ONE
 /// plane ([`TargetPlane::Room`](cohort_scope::TargetPlane::Room)): an
@@ -168,47 +119,6 @@ pub(crate) fn membership_plane(scope: &str) -> Option<cohort_scope::TargetPlane>
     }
 }
 
-/// v53.0.0 (CIRISEdge#761) — **the group a well-formed membership row is
-/// about**, for the delivery rule ([`may_receive`](super::replication_audience::may_receive)):
-/// `(stage, group)`, or `None` for a non-membership or malformed row.
-#[must_use]
-pub fn membership_group_of(row: &Attestation) -> Option<(MembershipRow, String)> {
-    let kind = membership_row(row)?;
-    Some((kind, group_of(row).ok()?))
-}
-
-/// v53.0.0 (CIRISEdge#761) — **the held federation-tier proposal an
-/// acceptance or decline answers** (by `references_attestation_id`), if this
-/// node holds it and the answer matches it. `None` for a proposal row, a
-/// non-membership row, or an answer whose proposal is not held here.
-pub async fn answered_proposal_of<F>(
-    dir: &F,
-    row: &Attestation,
-) -> Result<Option<Attestation>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    match membership_row(row) {
-        Some(MembershipRow::Acceptance | MembershipRow::Decline) => {}
-        _ => return Ok(None),
-    }
-    let Some(pid) = env_str(row, "references_attestation_id") else {
-        return Ok(None);
-    };
-    Ok(dir
-        .get_attestation(pid)
-        .await?
-        .filter(|p| p.tier == attestation_tier::FEDERATION)
-        .and_then(as_proposal)
-        .filter(|p| reply_matches(row, p))
-        .map(|p| p.row))
-}
-
-/// Do two placements name the same membership plane?
-pub(crate) fn same_membership_plane(a: &str, b: &str) -> bool {
-    membership_plane(a).is_some() && membership_plane(a) == membership_plane(b)
-}
-
 fn group_kind_for_scope(scope: &str) -> Option<&'static str> {
     match membership_plane(scope)? {
         cohort_scope::TargetPlane::Family => Some("family"),
@@ -218,17 +128,6 @@ fn group_kind_for_scope(scope: &str) -> Option<&'static str> {
 
 fn env_str<'a>(row: &'a Attestation, key: &str) -> Option<&'a str> {
     row.attestation_envelope.get(key).and_then(|v| v.as_str())
-}
-
-/// The offered role: absent / `null` is `None`.
-fn env_role(row: &Attestation) -> Result<Option<String>, Error> {
-    match row.attestation_envelope.get("role") {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
-        Some(other) => Err(Error::InvalidArgument(format!(
-            "membership row `role` must be a string or null, got {other}"
-        ))),
-    }
 }
 
 /// The group a membership row names: its cohort target, which the placement
@@ -254,71 +153,6 @@ fn group_of(row: &Attestation) -> Result<String, Error> {
     Ok(target.to_owned())
 }
 
-/// **The row rules** (pure): tier, placement, shape, TTL.
-pub fn check_membership_row_shape(row: &Attestation) -> Result<(), Error> {
-    let Some(kind) = membership_row(row) else {
-        return Ok(());
-    };
-    if row.tier != attestation_tier::FEDERATION {
-        return Err(Error::InvalidArgument(
-            "membership rows are federation-tier (a local row defers its signature)".into(),
-        ));
-    }
-    // v62.0.0 (KR-fix2) — a reply to a counted grant from the root is placed
-    // at the federation scope and names no group: the root is the accord of
-    // the bundle the grant names (`check_root_grant_reply`).
-    if is_root_grant_reply(row) {
-        // v62.0.0 (KR-fix32; the Constitution's ruling (A)) — the answered
-        // row is named by `refs.answers` (read back as
-        // `references_attestation_id`); `proposal_hash` is gone (a row's id
-        // IS the digest of its payload).
-        if env_str(row, "references_attestation_id").is_none_or(str::is_empty) {
-            return Err(Error::InvalidArgument(
-                "root grant reply: the row it answers (refs.answers) is required".into(),
-            ));
-        }
-        return Ok(());
-    }
-    group_of(row)?;
-    env_role(row)?;
-    match kind {
-        MembershipRow::Proposal => {
-            // v55.0.0 (CIRISPersist#1053) — one invitee, or none for a standing
-            // proposal of an open public room (judged where the room is held).
-            if row.subject_key_ids.len() > 1 {
-                return Err(Error::InvalidArgument(format!(
-                    "{PROPOSAL_DIMENSION}: names at most one invitee in subject_key_ids (none \
-                     for a standing proposal of an open public room), got {}",
-                    row.subject_key_ids.len()
-                )));
-            }
-            let Some(expires_at) = row.expires_at else {
-                return Err(Error::InvalidArgument(format!(
-                    "{PROPOSAL_DIMENSION}: expires_at is required"
-                )));
-            };
-            if expires_at <= row.asserted_at
-                || expires_at
-                    > row.asserted_at + chrono::Duration::seconds(MEMBERSHIP_PROPOSAL_MAX_TTL_SECS)
-            {
-                return Err(Error::InvalidArgument(format!(
-                    "{PROPOSAL_DIMENSION}: expires_at must be after asserted_at and at most \
-                     {MEMBERSHIP_PROPOSAL_MAX_TTL_SECS}s later"
-                )));
-            }
-        }
-        MembershipRow::Acceptance | MembershipRow::Decline => {
-            // v62.0.0 (KR-fix32) — `proposal_hash` is gone, as above.
-            if env_str(row, "references_attestation_id").is_none_or(str::is_empty) {
-                return Err(Error::InvalidArgument(
-                    "membership reply: the row it answers (refs.answers) is required".into(),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// A held proposal as the gate reads it.
 pub(crate) struct Proposal {
     pub(crate) row: Attestation,
@@ -328,37 +162,6 @@ pub(crate) struct Proposal {
     pub(crate) invitee: Option<String>,
     pub(crate) role: Option<String>,
     pub(crate) expires_at: chrono::DateTime<chrono::Utc>,
-}
-
-pub(crate) fn as_proposal(row: Attestation) -> Option<Proposal> {
-    if membership_row(&row) != Some(MembershipRow::Proposal) {
-        return None;
-    }
-    let group = group_of(&row).ok()?;
-    if row.subject_key_ids.len() > 1 {
-        return None;
-    }
-    let invitee = row.subject_key_ids.first().cloned();
-    let role = env_role(&row).ok()?;
-    let expires_at = row.expires_at?;
-    Some(Proposal {
-        row,
-        group,
-        invitee,
-        role,
-        expires_at,
-    })
-}
-
-/// The reply's own claims about its proposal agree with the proposal.
-fn reply_matches(reply: &Attestation, p: &Proposal) -> bool {
-    group_of(reply).is_ok_and(|g| g == p.group)
-        && same_membership_plane(&reply.cohort_scope, &p.row.cohort_scope)
-        && p.invitee
-            .as_ref()
-            .is_none_or(|i| reply.attested_key_id == *i)
-        && (membership_row(reply) != Some(MembershipRow::Acceptance)
-            || env_role(reply).ok().flatten() == p.role)
 }
 
 /// v62.0.0 (KR-fix10; CC 3.1.3.2, CC 3.3.6) — **did the party that signed
@@ -402,319 +205,6 @@ where
     Ok(false)
 }
 
-/// Every federation-tier reply by `member` held here.
-pub(crate) async fn replies_of<F>(dir: &F, member: &str) -> Result<Vec<Attestation>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    // v53.1.6 — the member's `membership:*` rows (V178's attested+dimension
-    // seek), not every row about the member; the filter is unchanged.
-    let mut rows = Vec::new();
-    let mut pages = AttestationQuery::to(member, FOLD_PAGE)
-        .dimension_prefix(MEMBERSHIP_FAMILY_STEM)
-        .pages();
-    while let Some(page) = pages.next(dir).await? {
-        rows.extend(page);
-    }
-    Ok(rows
-        .into_iter()
-        .filter(|r| {
-            r.tier == attestation_tier::FEDERATION
-                && matches!(
-                    membership_row(r),
-                    Some(MembershipRow::Acceptance | MembershipRow::Decline)
-                )
-        })
-        .collect())
-}
-
-pub(crate) fn replies_to<'a>(
-    replies: &'a [Attestation],
-    proposal_id: &str,
-) -> Vec<&'a Attestation> {
-    replies
-        .iter()
-        .filter(|r| env_str(r, "references_attestation_id") == Some(proposal_id))
-        .collect()
-}
-
-async fn group_is_held<F>(dir: &F, scope: &str, group: &str) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    Ok(match membership_plane(scope) {
-        Some(cohort_scope::TargetPlane::Family) => dir.lookup_family(group).await?.is_some(),
-        _ => dir.lookup_community(group).await?.is_some(),
-    })
-}
-
-/// v62.0.0 (KR-fix17) — **the envelope of a `withdraws` of the held row
-/// `target`, placed where the target is**: the composer's own envelope
-/// (`withdraws_attestation_envelope`: the target's id and type) and, for a
-/// target in a room (`community` / `affiliations`), that room restated as
-/// `community_id` (a common member, so a composer may carry it; the serve
-/// rule reads the composer's own placement). A family target restates
-/// nothing: its family is read from the target ([`composer_placement`]).
-///
-/// The ONE envelope behind `Engine::withdraw_statement` (a software signer)
-/// and `Engine::withdraw_statement_draft` (a key elsewhere). The row is
-/// placed at `target.cohort_scope` and is about `target.attested_key_id`.
-///
-/// # Errors
-/// A target whose envelope names two different cohorts.
-pub fn withdrawal_envelope_of(target: &Attestation) -> Result<serde_json::Value, Error> {
-    let mut envelope =
-        super::withdraws_attestation_envelope(&target.attestation_id, &target.attestation_type);
-    let room = super::admission::envelope_cohort_target(&target.attestation_envelope)?;
-    if let (Some(room), Some(o)) = (room, envelope.as_object_mut()) {
-        if cohort_scope::target_plane(&target.cohort_scope) == Some(cohort_scope::TargetPlane::Room)
-        {
-            o.insert(
-                "community_id".to_owned(),
-                serde_json::Value::String(room.to_owned()),
-            );
-        }
-    }
-    Ok(envelope)
-}
-
-/// v62.0.0 (KR-fix17) — the prefix of the refusal of a `withdraws` /
-/// `recants` that is placed somewhere other than its target:
-/// `composer_placed_apart_from_target: …`.
-pub const COMPOSER_PLACED_APART_FROM_TARGET: &str = "composer_placed_apart_from_target";
-
-/// v62.0.0 (KR-fix17) — where a retraction's write-scope question is asked:
-/// its target's scope and room ([`composer_placement`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ComposerPlacement {
-    /// The target row's `cohort_scope`.
-    pub cohort_scope: String,
-    /// The room or family the target row names, if any.
-    pub target: Option<String>,
-    /// The key that AUTHORED the target row (its `author`). `None` for a
-    /// COUNTED row (no `author`: a quorum's act, CC 2.4.1.1 rule 0): nobody
-    /// is its author, and no one voice of it retracts it alone.
-    pub attester: Option<String>,
-}
-
-/// v62.0.0 (KR-fix17; CC 2.4.1.1: a retraction acts on the row it names) —
-/// **the placement a `withdraws` / `recants` is judged at: its HELD TARGET's.**
-///
-/// `None`: `row` is not such a composer, or it is placed at no room and
-/// names none (the commons or `self`, as `Engine::revoke_delegation` and the
-/// erasure path place theirs): the caller's ordinary rule applies and no
-/// roster is read, as before.
-///
-/// Otherwise the composer claims a room (it is placed at a targeted scope,
-/// `family` / `community` / `affiliations`, or its envelope names a room or
-/// family). Then:
-/// - its target must be held, else the composer WAITS (`link_unheld`,
-///   `WithdrawsTargetUnheld`, the hold the dimension gate already raises:
-///   [`attestation_admit::withdraws_target_unheld`](super::attestation_admit::withdraws_target_unheld));
-/// - its own `cohort_scope` must be the target's, and a room it names must be
-///   the target's: otherwise refused [`COMPOSER_PLACED_APART_FROM_TARGET`]
-///   (a member of room B could name B on a withdrawal of a room-A row and
-///   have membership proved for B);
-/// - the answer is the TARGET's scope and room, so the signer's membership
-///   is asked about the room the withdrawn row is in. A composer that names
-///   no room of its own (every edition-2 composer the fixtures and
-///   `withdraws_attestation_envelope` build) is placed by its target.
-///
-/// Before KR-fix17 the room was read from the composer's own envelope only,
-/// which carries none: every retraction placed at a room was refused
-/// `NoCommunityMembership`, whoever signed it.
-///
-/// The target is read from its landed row (`get_attestation`, the mapped
-/// names), else from its held statement
-/// ([`edition2::typed::held_target_row`](super::edition2::typed::held_target_row),
-/// the one reader of a composer's held target).
-///
-/// # Errors
-/// The wait and the refusal above; directory reads.
-pub async fn composer_placement<F>(
-    dir: &F,
-    row: &Attestation,
-) -> Result<Option<ComposerPlacement>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    use ciris_verify_core::cde::Value;
-    if !super::edition2::emit::carries_no_dimension(&row.attestation_type) {
-        return Ok(None);
-    }
-    let own_target = super::admission::envelope_cohort_target(&row.attestation_envelope)?;
-    if !cohort_scope::is_targeted(&row.cohort_scope) && own_target.is_none() {
-        return Ok(None);
-    }
-    let Some(named) = row
-        .attestation_envelope
-        .get(super::envelope::paths::REFERENCES_ATTESTATION_ID)
-        .and_then(serde_json::Value::as_str)
-    else {
-        // A composer naming no target: Verify's reader refuses it.
-        return Ok(None);
-    };
-    let placed = if let Some(t) = dir.get_attestation(named).await? {
-        Some(ComposerPlacement {
-            cohort_scope: t.cohort_scope.clone(),
-            target: super::admission::envelope_cohort_target(&t.attestation_envelope)?
-                .map(str::to_owned),
-            // An authored row's attester is its author. A counted row
-            // (it carries a statement and states no `author`) has none.
-            attester: (!super::admission::is_counted_row(&t)).then(|| t.attesting_key_id.clone()),
-        })
-    } else {
-        let held = match super::edition2::emit::carried_statement(row) {
-            Some(st) => super::edition2::typed::held_target_row(dir, &st).await?,
-            None => None,
-        };
-        held.map(|t| ComposerPlacement {
-            cohort_scope: t
-                .payload
-                .get_text("cohort_scope")
-                .and_then(Value::as_text)
-                .unwrap_or(cohort_scope::FEDERATION)
-                .to_owned(),
-            target: super::admission::COHORT_TARGET_ENVELOPE_FIELDS
-                .iter()
-                .find_map(|f| t.payload.get_text(f).and_then(Value::as_text))
-                .filter(|v| !v.is_empty())
-                .map(str::to_owned),
-            attester: t
-                .payload
-                .get_text("author")
-                .and_then(Value::as_text)
-                .map(str::to_owned),
-        })
-    };
-    let Some(placed) = placed else {
-        return Err(super::attestation_admit::withdraws_target_unheld(
-            &row.attestation_id,
-            named,
-        ));
-    };
-    if row.cohort_scope != placed.cohort_scope
-        || own_target.is_some_and(|own| placed.target.as_deref() != Some(own))
-    {
-        return Err(Error::InvalidArgument(format!(
-            "{COMPOSER_PLACED_APART_FROM_TARGET}: {} {} is placed at {:?}{} and the row it names, \
-             {named}, is at {:?}{}: a retraction is placed where its target is (CC 2.4.1.1)",
-            row.attestation_type,
-            row.attestation_id,
-            row.cohort_scope,
-            own_target.map(|t| format!(" in {t}")).unwrap_or_default(),
-            placed.cohort_scope,
-            placed
-                .target
-                .as_deref()
-                .map(|t| format!(" in {t}"))
-                .unwrap_or_default(),
-        )));
-    }
-    Ok(Some(placed))
-}
-
-/// v62.0.0 (KR-fix2) — is `row` **a reply to a counted grant from the root**
-/// by its form: a `membership:acceptance` / `membership:decline` placed at
-/// `cohort_scope: federation`? Every other membership row is placed at its
-/// group (`family` / `community`, [`group_of`]); a federation-scope reply was
-/// refused for naming no group before this arm, so the form is the root
-/// grant's alone. The root is not named by the reply: it is the accord of the
-/// bundle the grant it answers names.
-#[must_use]
-pub fn is_root_grant_reply(row: &Attestation) -> bool {
-    matches!(
-        membership_row(row),
-        Some(MembershipRow::Acceptance | MembershipRow::Decline)
-    ) && row.cohort_scope == cohort_scope::FEDERATION
-}
-
-/// The group id a root grant's reply is reported under in a refusal: the
-/// trust root (no room, no family record).
-const ROOT_GRANT_GROUP: &str = "trust-root";
-
-/// v62.0.0 (KR-fix18; CC 2.4.1.1 rule 1) — **has the signer of `acceptance`
-/// taken it back by `t`?** A held `withdraws` naming the acceptance, signed
-/// by the same consenting party ([`same_consenting_party`]: the same key, or
-/// another key of the same person; never a node for its owner), whose own
-/// signed `asserted_at` is at or before `t`. The door admits such a
-/// withdrawal as the producer's own retraction (rule 1).
-///
-/// # Errors
-/// Directory reads.
-pub async fn acceptance_withdrawn_by<F>(
-    dir: &F,
-    acceptance: &Attestation,
-    t: chrono::DateTime<chrono::Utc>,
-) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    for w in dir
-        .list_attestations_referencing(&acceptance.attestation_id)
-        .await?
-    {
-        if w.attestation_type == attestation_type::WITHDRAWS
-            && w.asserted_at <= t
-            && same_consenting_party(dir, &w.attesting_key_id, &acceptance.attesting_key_id).await?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// v62.0.0 (wave V1b; CC 4.4.3.12) — **a reply to a counted officer
-/// appointment**: signed for the officer (the appointment's attested key, by
-/// person), attested to it, about the affiliation the appointment names,
-/// naming the appointment in `refs.answers` (KR-fix32); never both an acceptance and a
-/// decline of one appointment.
-async fn check_officer_reply<F>(
-    dir: &F,
-    row: &Attestation,
-    kind: MembershipRow,
-    group: &str,
-    appointment: &Attestation,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let member = row.attested_key_id.as_str();
-    // v62.0.0 (wave GC6) — the person bindings of the signer and the officer.
-    fold::reads(Dep::key(&appointment.attested_key_id));
-    // KR-fix10 — the officer's own consent: a node key is refused by name.
-    let signer = super::admission::consenting_identity(dir, &row.attesting_key_id).await?;
-    let officer = dir
-        .active_identity_for_occurrence(&appointment.attested_key_id)
-        .await?;
-    let names = super::admission::envelope_cohort_target(&appointment.attestation_envelope)?;
-    if signer != officer || member != appointment.attested_key_id || names != Some(group) {
-        return Err(fold::hold(
-            reason::MEMBERSHIP_ACCEPTANCE_MISMATCH,
-            refuse(group, member, RULE_ACCEPTANCE_MISMATCH),
-        ));
-    }
-    let held = replies_of(dir, member).await?;
-    let opposite = match kind {
-        MembershipRow::Acceptance => MembershipRow::Decline,
-        _ => MembershipRow::Acceptance,
-    };
-    if opposite_reply_stands(
-        dir,
-        row,
-        &replies_to(&held, &appointment.attestation_id),
-        opposite,
-    )
-    .await?
-    {
-        return Err(fold::hold(
-            reason::MEMBERSHIP_REPLY_CONFLICT,
-            refuse(group, member, RULE_REPLY_CONFLICT),
-        ));
-    }
-    Ok(())
-}
-
 /// v62.0.0 (wave GC6; CC 2.7.2 "one voice orders its own rows by signed
 /// instant") — **does the held reply `r` conflict with `row`?** `r` is
 /// another reply of the opposite kind to the same proposal.
@@ -731,159 +221,6 @@ fn conflicts_with(row: &Attestation, r: &Attestation, opposite: MembershipRow) -
     r.attestation_id != row.attestation_id
         && membership_row(r) == Some(opposite)
         && (!fold::in_attempt() || r.asserted_at <= row.asserted_at)
-}
-
-/// v62.0.0 (wave GC6) — **does an opposite reply stand against `row`?** One
-/// of `replies` [`conflicts_with`] it and, inside a fold attempt, has not
-/// been withdrawn by its own signer (by person). Each opposite reply is a
-/// declared read (`row:<its id>`), so its withdrawal (which touches that
-/// row) re-folds `row`: a reply held for a conflict concludes when the
-/// earlier opposite reply is withdrawn. Outside an attempt a withdrawn reply
-/// still conflicts, as before.
-async fn opposite_reply_stands<F>(
-    dir: &F,
-    row: &Attestation,
-    replies: &[&Attestation],
-    opposite: MembershipRow,
-) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    for r in replies.iter().copied() {
-        if !conflicts_with(row, r, opposite) {
-            continue;
-        }
-        if !fold::in_attempt() {
-            return Ok(true);
-        }
-        if let Some(d) = row_dep(&r.attestation_id) {
-            fold::reads(d);
-        }
-        if !reply_withdrawn(dir, r).await? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// v62.0.0 (wave GC6) — has `reply`'s signer (by person) withdrawn it? The
-/// same rule [`proposal_withdrawn`] reads for a proposal.
-async fn reply_withdrawn<F>(dir: &F, reply: &Attestation) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    for w in dir
-        .list_attestations_referencing(&reply.attestation_id)
-        .await?
-    {
-        if w.attestation_type == attestation_type::WITHDRAWS
-            && same_consenting_party(dir, &w.attesting_key_id, &reply.attesting_key_id).await?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// v62.0.0 (wave V1b; CC 4.4.3.12 "two consents") — **has the officer
-/// accepted `appointment` by `t`?** A held federation-tier
-/// `membership:acceptance:v1` attested to the appointment's officer, naming
-/// the appointment (`references_attestation_id`), signed for the officer
-/// (by person), asserted by `t`, and no decline of it by `t`. The
-/// appointment's quorum is the other consent ([`admission`]'s counted rule);
-/// the officer's seat stands only when both hold.
-///
-/// [`admission`]: super::admission
-///
-/// # Errors
-///
-/// Directory reads.
-pub async fn officer_accepted_at<F>(
-    dir: &F,
-    appointment: &Attestation,
-    t: chrono::DateTime<chrono::Utc>,
-) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let officer = appointment.attested_key_id.as_str();
-    let held = replies_of(dir, officer).await?;
-    let replies: Vec<&Attestation> = replies_to(&held, &appointment.attestation_id)
-        .into_iter()
-        .filter(|r| r.asserted_at <= t)
-        .collect();
-    if replies
-        .iter()
-        .any(|r| membership_row(r) == Some(MembershipRow::Decline))
-    {
-        return Ok(false);
-    }
-    let person = dir.active_identity_for_occurrence(officer).await?;
-    for r in replies
-        .iter()
-        .filter(|r| membership_row(r) == Some(MembershipRow::Acceptance))
-    {
-        // KR-fix10 — a node-signed reply is nobody's acceptance.
-        if super::admission::consenting_person(dir, &r.attesting_key_id)
-            .await?
-            .as_deref()
-            == Some(person.as_str())
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-async fn check_proposer_under_founder_only<F>(
-    dir: &F,
-    row: &Attestation,
-    group: &str,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    // v62.0.0 (wave GC6) — the group's record (protocol), its founders and
-    // the proposer's binding: a fold (the reads are the proposal arm's).
-    fold::reads(Dep::key(group));
-    fold::reads(Dep::key(&row.attesting_key_id));
-    // KR-fix10 — the founder's own key: a founder's node is refused by name
-    // unless the node is itself the listed founder (its raw key).
-    let proposer = super::admission::consenting_person(dir, &row.attesting_key_id)
-        .await?
-        .unwrap_or_else(|| row.attesting_key_id.clone());
-    let founder = Some(super::admission::MEMBER_ROLE_FOUNDER);
-    let ok = if row.cohort_scope == cohort_scope::FAMILY {
-        let Some(f) = dir.lookup_family(group).await? else {
-            return Ok(());
-        };
-        !super::types::consensus_protocol::founders_hold_authority(&f.consensus_protocol)
-            || dir
-                .active_family_members(group)
-                .await?
-                .iter()
-                .any(|m| m.key_id == proposer && m.role.as_deref() == founder)
-    } else {
-        let Some(c) = dir.lookup_community(group).await? else {
-            return Ok(());
-        };
-        !super::types::consensus_protocol::founders_hold_authority(&c.consensus_protocol)
-            || dir
-                .active_community_members(group)
-                .await?
-                .iter()
-                .any(|m| m.key_id == proposer && m.role.as_deref() == founder)
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err(fold::hold(
-            reason::MEMBERSHIP_PROPOSER_NOT_FOUNDER,
-            Error::InvalidArgument(format!(
-                "{PROPOSAL_DIMENSION}: under founder_only or open:self_admit only a founder of {group} proposes"
-            )),
-        ))
-    }
 }
 
 /// **The founding rule** (Q1): every member a founding record lists signed
@@ -979,27 +316,6 @@ pub fn proposal_input(
     );
     input.subject_key_ids = vec![invitee.to_owned()];
     input.expires_at = Some(expires_at);
-    input
-}
-
-/// v55.0.0 (CIRISPersist#1053, CC 3.2) — the emit input for a founder's
-/// STANDING proposal to an open public room: [`proposal_input`] at
-/// `community` with no invitee (`subject_key_ids` empty, resolved at
-/// acceptance).
-#[must_use]
-pub fn standing_proposal_input(
-    community_key_id: &str,
-    role: Option<&str>,
-    expires_at: chrono::DateTime<chrono::Utc>,
-) -> super::types::EmitAttestationInput {
-    let mut input = proposal_input(
-        cohort_scope::COMMUNITY,
-        community_key_id,
-        "",
-        role,
-        expires_at,
-    );
-    input.subject_key_ids = Vec::new();
     input
 }
 

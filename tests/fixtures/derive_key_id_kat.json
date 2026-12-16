@@ -1,0 +1,50 @@
+{
+ "note": "derive_key_id known answers, computed by an independent Python reading of the rule (sha256, RFC 4648 base32 without padding, first 10 chars lowercased; label lowercased per char, ASCII alphanumerics kept, runs of anything else one dash, dashes trimmed). Check them against ciris_verify_core::fedcode::derive_key_id while Persist still pins v23.16.0.",
+ "cases": [
+  {
+   "label": "Eric Moore",
+   "ed25519_pubkey_hex": "0101010101010101010101010101010101010101010101010101010101010101",
+   "key_id": "eric-moore-olgw5bbcyq"
+  },
+  {
+   "label": "Eric Moore",
+   "ed25519_pubkey_hex": "0202020202020202020202020202020202020202020202020202020202020202",
+   "key_id": "eric-moore-owdxxna5he"
+  },
+  {
+   "label": "Eric Moore-2",
+   "ed25519_pubkey_hex": "0303030303030303030303030303030303030303030303030303030303030303",
+   "key_id": "eric-moore-2-msfklrlz7m"
+  },
+  {
+   "label": "!!!",
+   "ed25519_pubkey_hex": "0404040404040404040404040404040404040404040404040404040404040404",
+   "key_id": "id-t5h3ndz6dw"
+  },
+  {
+   "label": "",
+   "ed25519_pubkey_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+   "key_id": "id-mzuhvlpymk"
+  },
+  {
+   "label": "frank-laptop",
+   "ed25519_pubkey_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "key_id": "frank-laptop-mmg42klgyq"
+  },
+  {
+   "label": "  Node__A  ",
+   "ed25519_pubkey_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "key_id": "node-a-v6lbg5qpoj"
+  },
+  {
+   "label": "Zoë's phone",
+   "ed25519_pubkey_hex": "0707070707070707070707070707070707070707070707070707070707070707",
+   "key_id": "zo-s-phone-joyg7dsohj"
+  },
+  {
+   "label": "İstanbul",
+   "ed25519_pubkey_hex": "0808080808080808080808080808080808080808080808080808080808080808",
+   "key_id": "i-stanbul-ev4mz6delm"
+  }
+ ]
+}

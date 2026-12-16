@@ -222,18 +222,6 @@ pub fn content_master_key(create_seed_if_absent: bool) -> ContentMasterSource {
     }
 }
 
-/// v43.0.0 (§11.8) — the hardware-derived content master, resolved ONCE per
-/// process on the blocking pool and cached. The derivation is deterministic
-/// for a host (same seed, same context), so a process-global cache is
-/// correct; the first implementation re-ran TPM + filesystem I/O inline on
-/// a tokio worker for EVERY encrypted read and write.
-///
-/// Only the HARDWARE arm is cached: a software master lives in the database
-/// row and is read there.
-pub async fn hardware_content_master_cached() -> Option<[u8; 32]> {
-    hardware_content_master_cached_or_reason().await.ok()
-}
-
 /// v62.6.1 (CIRISPersist#1329) — [`hardware_content_master_cached`] with the
 /// reason the derivation failed, where it failed: not hardware-backed, the
 /// seed absent, or the seed present and not deriving. The cached path used
@@ -364,119 +352,6 @@ pub fn resolve_persisted_content_master(
         (other, _) => Err(AtRestError::Crypto(format!(
             "content master row has unknown key_kind {other:?}"
         ))),
-    }
-}
-
-/// v43.0.0 (`FSD/BLOB_ENCRYPTION_AT_REST.md` §10.8) — **is this body
-/// sealed?**, answered from the bytes rather than from the caller's word.
-///
-/// A sealed body starts with [`AT_REST_ENVELOPE_MAGIC`]. That is the whole
-/// test for an inline body, and it is a test persist can actually perform.
-///
-/// # Why the other two variants are refusals, not passes
-///
-/// `External` — persist deliberately never dereferences the URI
-/// ([`BlobBody::External`]'s own contract). It therefore cannot see the
-/// bytes, cannot know whether they are sealed, and must not assert a
-/// property it has no way to check. `ChunkDag` — the chunks are separate
-/// rows; THIS function sees only the manifest, so per-chunk sealing is not
-/// verifiable from a body alone.
-///
-/// In both cases the honest answer is "cannot verify", and in an encrypted
-/// cohort **cannot-verify is a refusal**. Accepting them would make the
-/// gate a report: it would pass, nothing would be red, and the plaintext
-/// would be on disk in a cohort whose whole confidentiality story is that
-/// it is not.
-///
-/// #832 (`BLOB_ENCRYPTION_AT_REST.md` §12.3) — a DAG IS verifiable, by a
-/// different door: `chunk_dag_cascade::orchestrate::seal_stream_scoped`
-/// checks the chunk ROWS (each chunk row records the tier it was stored at)
-/// and refuses a DAG whose chunks are not all at its tier. This body-only
-/// verdict stays a refusal precisely so nobody routes a DAG through a door
-/// that cannot look at the rows.
-#[must_use]
-pub fn body_is_sealed(body: &crate::federation::blobs::BlobBody) -> BodySealState {
-    use crate::federation::blobs::BlobBody;
-    match body {
-        BlobBody::Inline(bytes) => {
-            if bytes.len() >= AT_REST_ENVELOPE_MAGIC.len()
-                && bytes[..AT_REST_ENVELOPE_MAGIC.len()] == AT_REST_ENVELOPE_MAGIC
-            {
-                BodySealState::Sealed
-            } else {
-                BodySealState::Plaintext
-            }
-        }
-        BlobBody::External(_) => BodySealState::Unverifiable {
-            why: "an External body is a URI persist never dereferences, so its bytes \
-                  cannot be inspected here",
-        },
-        BlobBody::ChunkDag(_) => BodySealState::Unverifiable {
-            why: "a ChunkDag's chunks are separate rows; this door sees only the \
-                  manifest, so per-chunk sealing cannot be verified here",
-        },
-    }
-}
-
-/// The three answers [`body_is_sealed`] can give. `Unverifiable` is
-/// deliberately distinct from `Plaintext`: they refuse for different
-/// reasons and a reader of the error deserves to know which.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BodySealState {
-    /// Carries [`AT_REST_ENVELOPE_MAGIC`].
-    Sealed,
-    /// Inline bytes with no envelope magic — demonstrably not sealed.
-    Plaintext,
-    /// Persist cannot see the bytes from this door.
-    Unverifiable {
-        /// Why, for the refusal message.
-        why: &'static str,
-    },
-}
-
-/// v43.0.0 (§10.8) — **the write-door gate: an encrypted cohort never
-/// accepts an unsealed body.**
-///
-/// `self` / `family` / `community` / `affiliations` resolve to an encrypted
-/// [`CryptoTier`](crate::federation::types::cohort_scope::CryptoTier); the
-/// commons tiers resolve to `Plaintext` and are unaffected.
-///
-/// # Why this is a gate and not a convention
-///
-/// Fountaining a plaintext shard cannot be undone. No later rotation
-/// recalls it, and the tombstone plane cannot un-see it — §10.8. The
-/// window between "wrote plaintext" and "noticed" is unbounded, and the
-/// damage is already distributed by then. So the refusal has to be at the
-/// door, before the bytes exist anywhere.
-///
-/// # Errors
-///
-/// [`BlobError::InvalidArgument`] naming the cohort, its tier, and which
-/// of the two reasons applies.
-pub fn check_body_sealed_for_cohort(
-    cohort_scope: &str,
-    body: &crate::federation::blobs::BlobBody,
-) -> Result<(), crate::federation::BlobError> {
-    use crate::federation::types::cohort_scope::{crypto_tier, CryptoTier};
-    let tier = crypto_tier(cohort_scope, None);
-    if matches!(tier, CryptoTier::Plaintext) {
-        return Ok(());
-    }
-    match body_is_sealed(body) {
-        BodySealState::Sealed => Ok(()),
-        BodySealState::Plaintext => Err(crate::federation::BlobError::InvalidArgument(format!(
-            "cohort_scope {cohort_scope:?} resolves to {tier:?}, which is encrypted at rest, \
-             but the body carries no at-rest envelope magic — it is plaintext. Seal it first \
-             (the cascade for this tier), then store: a plaintext shard that reaches a peer \
-             cannot be recalled by any later rotation (BLOB_ENCRYPTION_AT_REST.md §10.8)"
-        ))),
-        BodySealState::Unverifiable { why } => {
-            Err(crate::federation::BlobError::InvalidArgument(format!(
-                "cohort_scope {cohort_scope:?} resolves to {tier:?}, which is encrypted at \
-                 rest, and persist cannot verify this body is sealed: {why}. Refusing rather \
-                 than asserting a property it cannot check"
-            )))
-        }
     }
 }
 
@@ -637,26 +512,6 @@ pub fn open(
     open_aad(dek, aad, envelope)
 }
 
-/// §11.2 (7) / §11.3 (5) / I40 — **associated data at a plaintext tier is
-/// refused, never dropped.** One check for every seal and open door
-/// (whole-blob, chunk write, stream seal, range read): a caller that passes
-/// data against a row that is not sealed would otherwise believe in a
-/// binding that does not exist — the hazard the parameter exists to
-/// prevent. (Ultrareview of v44: the chunk doors had skipped it.)
-pub(crate) fn refuse_aad_at_plaintext(
-    sha256: &[u8; 32],
-    aad: Option<&[u8]>,
-) -> Result<(), crate::federation::BlobError> {
-    if aad.is_some() {
-        return Err(crate::federation::BlobError::InvalidArgument(format!(
-            "blob {} is at the plaintext tier; associated data has nothing to bind to — a \
-             plaintext row is not sealed",
-            hex::encode(sha256)
-        )));
-    }
-    Ok(())
-}
-
 /// [`seal`] with **associated data** (#831, `BLOB_ENCRYPTION_AT_REST.md`
 /// §11.2 (7)).
 ///
@@ -810,15 +665,6 @@ pub fn unwrap_dek_for_persist(
     let mut dek = [0u8; DEK_LEN];
     dek.copy_from_slice(&pt);
     Ok(dek)
-}
-
-/// A v2 recipient wrap result, ready to record as a grant row.
-#[derive(Debug, Clone)]
-pub struct RecipientWrap {
-    /// The recipient's occurrence federation key_id.
-    pub recipient_key_id: String,
-    /// The `KeyGrantWrapV2` JSON envelope (the `wrapped_dek` column).
-    pub wrapped_dek_json: String,
 }
 
 /// Wrap `dek` to one recipient's content-encryption pubkeys via
@@ -990,10 +836,6 @@ pub mod orchestrate {
         }
     }
 
-    fn map_dir_err(e: crate::federation::Error) -> BlobError {
-        BlobError::Backend(format!("at-rest cascade directory: {e}"))
-    }
-
     fn map_at_rest_err(e: AtRestError) -> BlobError {
         BlobError::Backend(format!("at-rest cascade crypto: {e}"))
     }
@@ -1060,80 +902,6 @@ pub mod orchestrate {
             }
         }
     }
-
-    /// One `(community, minter, epoch)` the member holds and the device
-    /// could not be given, with the reason.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct EpochMiss {
-        /// The epoch's minter (#848).
-        pub minter_key_id: String,
-        /// The minter's epoch.
-        pub epoch: u64,
-        /// Why no wrap was written.
-        pub reason: EpochMissReason,
-    }
-
-    /// Outcome of a [`rekey_community_member_device_add`] re-wrap — the
-    /// [`RekeyResult`] shape on the epoch axis.
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct DeviceRekeyResult {
-        /// Distinct `(minter, epoch)` pairs the member held a grant on.
-        pub epochs_scanned: usize,
-        /// `(minter, epoch)` pairs of THIS node's own epochs (minter == this
-        /// node's key) on which this call wrote the device's grant (the insert
-        /// took), in walk order. Each is an epoch-axis `KeyGrant` set the
-        /// caller emits — or leaves dirty for the pending-set loop to emit —
-        /// else the device's remote node never receives the key.
-        pub granted: Vec<(String, u64)>,
-        /// `(minter, epoch)` pairs this call wrote the device's grant on
-        /// LOCALLY under a minter that is not this node's key (a former node
-        /// key, a pre-#876 row): readable here, never emitted, because a set
-        /// is signed by its minter and this node cannot sign as that one.
-        pub local_only: Vec<(String, u64)>,
-        /// `(minter, epoch)` pairs the device already held a grant on — a
-        /// re-run, or a concurrent call whose insert landed first.
-        pub already_held: Vec<(String, u64)>,
-        /// Epochs the member holds whose DEK this node cannot recover —
-        /// REPORTED, never skipped in silence.
-        pub content_miss: Vec<EpochMiss>,
-    }
-
-    /// What a minter-side sweep re-wrapped: every `(community, epoch)` of
-    /// the minter's own that gained a device's grant (each is a `KeyGrant`
-    /// set the caller emits; the grant also leaves the epoch dirty in the
-    /// V146 ledger, so the pending-set loop emits it if the caller does not),
-    /// and the member devices it could not wrap to for want of content-KEM
-    /// keys (the next sweep retries).
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct MinterRewrapReport {
-        /// `(community_key_id, epoch)` of `minter_key_id`'s that changed.
-        pub changed: Vec<(String, u64)>,
-        /// `(community_key_id, device)` pairs skipped: no usable keys yet.
-        pub keyless: Vec<(String, String)>,
-    }
-
-    /// v51.0.0 (CIRISPersist#923, CIRISConstitution#114) — the associated
-    /// data a sealed descriptor is bound to: persist-framed, domain-separated
-    /// from the bytes' own AAD, so a descriptor lifted onto another blob (or
-    /// the blob's ciphertext presented as a descriptor) does not open.
-    pub fn sealed_descriptor_aad(at_rest_sha256: &[u8; 32]) -> Vec<u8> {
-        let mut aad = Vec::with_capacity(SEALED_DESCRIPTOR_DOMAIN.len() + 32);
-        aad.extend_from_slice(SEALED_DESCRIPTOR_DOMAIN);
-        aad.extend_from_slice(at_rest_sha256);
-        aad
-    }
-
-    /// The domain label of [`sealed_descriptor_aad`].
-    pub const SEALED_DESCRIPTOR_DOMAIN: &[u8] = b"ciris.sealed_descriptor.v1";
-
-    /// The plaintext cap on a descriptor (`{name, format, codec?}` as JCS —
-    /// never a payload): [`crate::federation::media_source::SEALED_DESCRIPTOR_MAX_BYTES`]
-    /// minus the envelope header and tag.
-    pub const SEALED_DESCRIPTOR_PLAINTEXT_MAX: usize =
-        crate::federation::media_source::SEALED_DESCRIPTOR_MAX_BYTES
-            - AT_REST_ENVELOPE_MAGIC.len()
-            - NONCE_LEN
-            - 16;
 
     /// v43.0.0 (`BLOB_ENCRYPTION_AT_REST.md` §11.2) — **THE write door**, as
     /// a free function so the Engine and the PyO3 surface share one body

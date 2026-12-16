@@ -205,35 +205,17 @@ pub const DIMENSION_PROPOSAL: &str = "objection:proposal:v1";
 pub const DIMENSION_ASSENT: &str = "objection:assent:v1";
 /// The `cohort` an answer names.
 pub const COHORT_SELF: &str = "self";
-/// The envelope member a proposal row carries its object under.
-pub const PROPOSAL_MEMBER: &str = "roster_proposal";
-
 /// The members of a proposal object and of an answer envelope.
 pub mod field {
-    /// The self (fedID).
-    pub const IDENTITY_KEY_ID: &str = "identity_key_id";
     /// `add` / `evict`.
     pub const KIND: &str = "kind";
-    /// The key added or evicted.
-    pub const TARGET_KEY_ID: &str = "target_key_id";
-    /// Which signed object rides the proposal ([`super::carrier`]).
-    pub const CARRIER: &str = "carrier";
 }
 
 /// The signed objects a proposal can carry. Each is also the member name.
 pub mod carrier {
-    /// A signed `identity_occurrence` (an addition).
-    pub const IDENTITY_OCCURRENCE: &str = "identity_occurrence";
     /// A `withdraws` row against the pair's `identity:occurrence:v1` row —
     /// for the genesis key's eviction, the self pair `(fedID, fedID)`'s row.
     pub const WITHDRAWS: &str = "withdraws";
-    /// v62.0.0 (wave O1, S1) — an edition-2 `identity:occurrence` bind,
-    /// held in `ceg_statements` (no proposal row is minted).
-    pub const EDITION2_OCCURRENCE: &str = "edition2_occurrence";
-    /// v62.0.0 (wave O1, S1b) — an edition-2
-    /// `identity:occurrence_revocation` (an eviction), held in
-    /// `ceg_statements`.
-    pub const EDITION2_EVICTION: &str = "edition2_eviction";
 }
 
 /// The node's clock for this door: THE purge clock (one clock read per door
@@ -258,15 +240,6 @@ pub struct SelfRosterReceipt {
     pub settled_at: Option<DateTime<Utc>>,
     /// `lands_quorum`, `lands_lone`, or a terminal refusal token.
     pub outcome: Option<String>,
-}
-
-/// The settle outcome a landing writes.
-#[must_use]
-pub const fn landed_outcome(path: LandingPath) -> &'static str {
-    match path {
-        LandingPath::Quorum => "lands_quorum",
-        LandingPath::Lone => "lands_lone",
-    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -323,54 +296,6 @@ pub(crate) fn roster_assertion_live(
     })
 }
 
-/// v62.0.0 (wave O1; I3640) — the earliest `asserted_at` of an edition-2
-/// eviction of `identity`'s genesis key this node's door landed: an
-/// `identity:occurrence_revocation` about the pair `(identity, identity)`,
-/// read as [`Carried::Edition2Eviction`] with a proposer other than the
-/// genesis key, whose receipt settled `lands_quorum` / `lands_lone`.
-async fn genesis_evicted_since_edition2<D>(
-    dir: &D,
-    identity: &str,
-    landed: &[&str],
-) -> Result<Option<DateTime<Utc>>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let mut rows = BTreeSet::new();
-    for st in dir
-        .edition2_statements_about(
-            super::edition2::occurrence::OCCURRENCE_REVOCATION_FAMILY,
-            identity,
-        )
-        .await?
-    {
-        if let Some(id) = super::edition2::names::RowId::of_statement(&st) {
-            rows.insert(id.hex());
-        }
-    }
-    let mut since: Option<DateTime<Utc>> = None;
-    for id in rows {
-        let Some(Carried::Edition2Eviction {
-            identity_key_id,
-            target_key_id,
-            proposer,
-            asserted_at,
-            ..
-        }) = super::edition2::occurrence::carried_of_bind(dir, &id).await?
-        else {
-            continue;
-        };
-        if identity_key_id != identity || target_key_id != identity || proposer == identity {
-            continue;
-        }
-        let receipt = dir.edition2_roster_proposal(&id).await?;
-        if receipt.is_some_and(|r| r.outcome.as_deref().is_some_and(|o| landed.contains(&o))) {
-            since = Some(since.map_or(asserted_at, |s| s.min(asserted_at)));
-        }
-    }
-    Ok(since)
-}
-
 /// W, the past-freshness window (CIRISPersist#1049; CC 2.6.7, ruled 72 h):
 /// the furthest in the past a row's signed `asserted_at` may sit when the
 /// row is admitted on a roster key's standing at that instant.
@@ -378,16 +303,6 @@ pub const PAST_FRESHNESS_W_SECS: i64 = 259_200;
 
 /// The refusal token of [`check_roster_act_fresh`] (CIRISPersist#1049).
 pub const ASSERTED_AT_STALE: &str = "asserted_at_stale";
-
-/// v60.0.0 (CIRISPersist#1049, #1036 item 2) — is `asserted_at` more than
-/// [`PAST_FRESHNESS_W_SECS`] behind `now`? The one reading of W every door
-/// that judges a chain at a row's signed instant applies before it lets that
-/// instant stand alone (CC 2.6.7): the roster gate below, the licensure door,
-/// the key_grant sealer and the consent `grant` chain.
-#[must_use]
-pub fn outside_past_freshness_window(asserted_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
-    asserted_at < now - chrono::Duration::seconds(PAST_FRESHNESS_W_SECS)
-}
 
 /// The self `key` signs as at `at`: the one user-role identity other than
 /// `key` whose roster holds `key` at `at` ([`acts_as_steward_at`]), else `key`
@@ -527,14 +442,6 @@ impl Carried {
     }
 }
 
-/// Is `row` a self-roster proposal row (by its signed dimension)?
-#[must_use]
-pub fn is_proposal_row(row: &Attestation) -> bool {
-    row.attestation_type == attestation_type::SCORES
-        && super::admission::envelope_dimension(&row.attestation_envelope)
-            == Some(DIMENSION_PROPOSAL)
-}
-
 fn malformed(row: &Attestation, what: &str) -> Error {
     Error::malformed_row(
         "self_roster",
@@ -544,52 +451,6 @@ fn malformed(row: &Attestation, what: &str) -> Error {
             row.attestation_id
         ),
     )
-}
-
-/// The object a proposal row carries, read back. The withdraws carrier's
-/// self and target are re-derived from the held occurrence row the
-/// `withdraws` names, never taken from the object.
-pub async fn carried_of_row<D>(_dir: &D, row: &Attestation) -> Result<Carried, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let object = row
-        .attestation_envelope
-        .get(PROPOSAL_MEMBER)
-        .ok_or_else(|| malformed(row, "no roster_proposal member"))?;
-    let str_of = |k: &str| object.get(k).and_then(serde_json::Value::as_str);
-    let carried_member = str_of(field::CARRIER).ok_or_else(|| malformed(row, "no carrier"))?;
-    let inner = object
-        .get(carried_member)
-        .cloned()
-        .ok_or_else(|| malformed(row, "the carrier member is absent"))?;
-    let carried = match carried_member {
-        carrier::IDENTITY_OCCURRENCE => {
-            let mut inner = inner;
-            if let Some(o) = inner
-                .get_mut("identity_occurrence")
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                o.insert("persist_row_hash".to_owned(), String::new().into());
-            }
-            let mut s: SignedIdentityOccurrence = serde_json::from_value(inner)
-                .map_err(|e| malformed(row, &format!("identity_occurrence: {e}")))?;
-            s.identity_occurrence.persist_row_hash =
-                super::types::compute_persist_row_hash(&s.identity_occurrence)?;
-            Carried::Occurrence(s)
-        }
-        other => return Err(malformed(row, &format!("unknown carrier {other:?}"))),
-    };
-    if str_of(field::IDENTITY_KEY_ID) != Some(carried.identity_key_id())
-        || str_of(field::TARGET_KEY_ID) != Some(carried.target_key_id())
-        || str_of(field::KIND) != Some(carried.kind().as_str())
-    {
-        return Err(malformed(
-            row,
-            "identity_key_id / target_key_id / kind disagree with the carried object",
-        ));
-    }
-    Ok(carried)
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -631,17 +492,6 @@ struct Plan {
 /// The settle outcome of a proposal its proposer withdrew.
 pub const WITHDRAWN_OUTCOME: &str = "withdrawn";
 
-fn proposal_of(carried: &Carried, id: &str, received_at: DateTime<Utc>) -> Proposal {
-    Proposal {
-        id: id.to_owned(),
-        kind: carried.kind(),
-        proposer: carried.proposer().to_owned(),
-        target: carried.target_key_id().to_owned(),
-        asserted_at: carried.asserted_at(),
-        received_at,
-    }
-}
-
 /// **Every open proposal of `identity`, decided now** — what a host shows the
 /// self's devices so they can answer.
 pub async fn standing<D>(_dir: &D, _identity: &str) -> Result<Vec<Standing>, Error>
@@ -655,33 +505,6 @@ where
 // ─────────────────────────────────────────────────────────────────────────
 //  The gate: every door that can change a roster asks it
 // ─────────────────────────────────────────────────────────────────────────
-
-/// `c` with this proposer (an edition-2 proposal; others unchanged).
-fn with_proposer(mut c: Carried, k: String) -> Carried {
-    if let Carried::Edition2Occurrence { proposer, .. }
-    | Carried::Edition2Eviction { proposer, .. } = &mut c
-    {
-        *proposer = k;
-    }
-    c
-}
-
-/// Record an edition-2 row's landing: this node's receipt, noted (first
-/// seen) and settled `lands_*`.
-async fn record_landed<D>(
-    dir: &D,
-    id: &str,
-    identity: &str,
-    path: LandingPath,
-    now: DateTime<Utc>,
-) -> Result<(), Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    dir.note_edition2_roster_proposal(id, identity, now).await?;
-    dir.settle_edition2_roster_proposal(id, landed_outcome(path), now)
-        .await
-}
 
 /// The heads an edition-2 proposal names (`refs.head`, then
 /// `refs.further_heads` in order); `None` for the earlier form's.
@@ -723,162 +546,11 @@ enum RosterStep {
     Void,
 }
 
-/// v62.0.0 (wave O1; CC 2.7.8) — the settled outcome of a roster row that
-/// is VOID for this reader: a sibling of a head this node has acknowledged
-/// a successor of, or a row whose heads do not reach every tip this node
-/// has acknowledged. Kept (its statements are held), concluding nothing.
-pub const VOID_OUTCOME: &str = "void_superseded";
-
-/// v62.0.0 (wave O1; CC 2.7.8) — the fold reason a VOID roster row is held
-/// under (G0's `fold::note`; to append to `fold::reason::ALL`).
-pub const REASON_ROSTER_HEAD_SUPERSEDED: &str = "roster_head_superseded";
-
 /// The landed roster rows a reading loaded, with the rows each names.
 type RosterGraph = std::collections::BTreeMap<
     super::edition2::names::RowId,
     (RosterStep, Vec<super::edition2::names::RowId>),
 >;
-
-/// Why a roster row could not be read.
-enum RosterLoad {
-    /// Not held, or not landed here: the reading waits on it.
-    Wait(super::edition2::names::RowId),
-    /// A malformed chain.
-    Bad(Error),
-}
-
-/// Load `row` as a landed roster row of `identity` (declaring the read).
-async fn roster_step<D>(
-    dir: &D,
-    identity: &str,
-    genesis: &ciris_verify_core::edition2::Digest32,
-    row: &super::edition2::names::RowId,
-) -> Result<Result<(RosterStep, Vec<super::edition2::names::RowId>), RosterLoad>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    use super::edition2::liveness::{recorded_kid, statement_parts};
-    use ciris_verify_core::cde::Value;
-    super::edition2::fold::reads(super::edition2::fold::Dep::Row(*row));
-    let bad = |why: String| {
-        RosterLoad::Bad(Error::malformed_row(
-            "self_roster",
-            super::malformed_row::EDITION2_PAYLOAD_INVALID,
-            format!("the roster of {identity}: {why}"),
-        ))
-    };
-    let voices = dir.edition2_voices(row).await?;
-    let Some((protected, _)) = voices.first().and_then(|v| statement_parts(v)) else {
-        return Ok(Err(RosterLoad::Wait(*row)));
-    };
-    if protected.get_int(-70002).and_then(Value::as_text)
-        == Some(ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY)
-    {
-        if recorded_kid(&voices[0]) != Some(*genesis) {
-            return Ok(Err(bad(format!(
-                "{} is not the genesis key's own key:record",
-                row.hex()
-            ))));
-        }
-        return Ok(Ok((RosterStep::Root, Vec::new())));
-    }
-    let Some(carried) = super::edition2::occurrence::carried_of_bind(dir, &row.hex()).await? else {
-        // O1 fix 5 (I3644/I3645): a roster row held with only its
-        // occurrence key's own voice (its author's has not arrived) is not
-        // readable YET. It WAITS, like an unheld row: the fold re-runs the
-        // reader when the author's voice lands it. Any other family is not a
-        // roster row.
-        let family = protected.get_int(-70002).and_then(Value::as_text);
-        if family == Some(super::edition2::occurrence::OCCURRENCE_FAMILY)
-            || family == Some(super::edition2::occurrence::OCCURRENCE_REVOCATION_FAMILY)
-        {
-            return Ok(Err(RosterLoad::Wait(*row)));
-        }
-        return Ok(Err(bad(format!("{} is not a roster row", row.hex()))));
-    };
-    if carried.identity_key_id() != identity {
-        return Ok(Err(bad(format!("{} is another self's row", row.hex()))));
-    }
-    let landed = [
-        landed_outcome(LandingPath::Quorum),
-        landed_outcome(LandingPath::Lone),
-    ];
-    let receipt = dir.edition2_roster_proposal(&row.hex()).await?;
-    let outcome = receipt.and_then(|r| r.outcome);
-    let void = outcome.as_deref() == Some(VOID_OUTCOME);
-    if !void && !outcome.as_deref().is_some_and(|o| landed.contains(&o)) {
-        return Ok(Err(RosterLoad::Wait(*row)));
-    }
-    let target = carried.target_key_id().to_owned();
-    let (step, head, further) = match &carried {
-        // A VOID sibling (CC 2.7.8) a merge names: its parents are read,
-        // its addition is not (it never landed here).
-        Carried::Edition2Occurrence {
-            head,
-            further_heads,
-            ..
-        } if void => (RosterStep::Void, *head, further_heads.clone()),
-        Carried::Edition2Occurrence {
-            head,
-            further_heads,
-            ..
-        } => (RosterStep::Add(target), *head, further_heads.clone()),
-        Carried::Edition2Eviction {
-            head,
-            further_heads,
-            proposer,
-            ..
-        } => {
-            let effective = !(target == identity && proposer == identity);
-            (
-                RosterStep::Evict(target, effective),
-                *head,
-                further_heads.clone(),
-            )
-        }
-        Carried::Occurrence(_) | Carried::Withdraws { .. } => {
-            return Ok(Err(bad(format!("{} is not an edition-2 row", row.hex()))));
-        }
-    };
-    let mut parents = vec![head];
-    parents.extend(further);
-    Ok(Ok((step, parents)))
-}
-
-/// Load every row reachable from `from` into `graph`. `Err` carries the
-/// first row that waits, or a malformed chain.
-async fn load_roster_graph<D>(
-    dir: &D,
-    identity: &str,
-    genesis: &ciris_verify_core::edition2::Digest32,
-    from: &[super::edition2::names::RowId],
-    graph: &mut RosterGraph,
-) -> Result<Result<(), RosterLoad>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let mut work: Vec<super::edition2::names::RowId> = from.to_vec();
-    while let Some(row) = work.pop() {
-        if graph.contains_key(&row) {
-            continue;
-        }
-        if graph.len() >= MAX_ROSTER_CHAIN {
-            return Ok(Err(RosterLoad::Bad(Error::malformed_row(
-                "self_roster",
-                super::malformed_row::EDITION2_PAYLOAD_INVALID,
-                format!("the roster of {identity} is beyond the chain bound"),
-            ))));
-        }
-        match roster_step(dir, identity, genesis, &row).await? {
-            Ok((step, parents)) => {
-                work.extend(parents.iter().copied());
-                graph.insert(row, (step, parents));
-            }
-            Err(e) => return Ok(Err(e)),
-        }
-    }
-    Ok(Ok(()))
-}
 
 /// Every row `row` reaches through the rows it names (itself included).
 fn ancestors(
@@ -896,108 +568,6 @@ fn ancestors(
         }
     }
     seen
-}
-
-/// v62.0.0 (wave O1; CC 2.7.8) — **THE stale-head rule**, the one place it
-/// lives. A roster row `row` of `identity` naming `heads` (whose readable
-/// chain reaches `reach`) is VOID for this reader when:
-/// - this node has ACKNOWLEDGED (a landed receipt) another roster row that
-///   names one of `heads`: `row` is a sibling of a head with an
-///   acknowledged successor; or
-/// - some tip this node has acknowledged is not in `reach`: a merge must
-///   name every acknowledged tip, and a change never counts over a head
-///   whose successor is acknowledged.
-///
-/// A reader that has acknowledged neither reads `row` as a tip. Order-
-/// independent for a reader: acknowledgements are this node's own landings,
-/// never "a later row this node holds". `Some(detail)` when void.
-///
-/// # Errors
-/// Directory read failures.
-async fn void_for_reader<D>(
-    dir: &D,
-    identity: &str,
-    row: &super::edition2::names::RowId,
-    heads: &[super::edition2::names::RowId],
-    reach: &BTreeSet<super::edition2::names::RowId>,
-) -> Result<Option<String>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let settled = dir.list_settled_edition2_roster_proposals(identity).await?;
-    let landed = [
-        landed_outcome(LandingPath::Quorum),
-        landed_outcome(LandingPath::Lone),
-    ];
-    for r in settled {
-        if r.proposal_id == row.hex() || !r.outcome.as_deref().is_some_and(|o| landed.contains(&o))
-        {
-            continue;
-        }
-        let Some(c) = super::edition2::occurrence::carried_of_bind(dir, &r.proposal_id).await?
-        else {
-            continue;
-        };
-        if let Some(named) = head_of(&c) {
-            if let Some(h) = named.iter().find(|h| heads.contains(h)) {
-                return Ok(Some(format!(
-                    "{} names {}, whose successor {} this node acknowledged",
-                    row.hex(),
-                    h.hex(),
-                    r.proposal_id
-                )));
-            }
-        }
-    }
-    if let Some((tip, further)) =
-        super::edition2::occurrence::current_roster_heads(dir, identity).await?
-    {
-        if let Some(t) = std::iter::once(tip)
-            .chain(further)
-            .find(|t| !reach.contains(t))
-        {
-            return Ok(Some(format!(
-                "{} does not reach the acknowledged tip {}",
-                row.hex(),
-                t.hex()
-            )));
-        }
-    }
-    Ok(None)
-}
-
-/// v62.0.0 (wave O1; the CC 2.7 ruling) — **the head a new roster row of
-/// `identity` names** (`refs.head`): this node's latest landed roster tip,
-/// else the genesis key's own `key:record` row
-/// ([`super::edition2::occurrence::current_roster_heads`] gives every tip,
-/// for `refs.further_heads`).
-///
-/// # Errors
-/// The retryable unknown signer naming the self when neither is held;
-/// directory failures.
-pub async fn current_head<D>(
-    dir: &D,
-    identity: &str,
-) -> Result<super::edition2::names::RowId, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    super::edition2::occurrence::current_roster_head(dir, identity)
-        .await?
-        .ok_or_else(|| Error::unknown_signer(identity, "self_roster"))
-}
-
-/// v62.0.0 (wave O1, S1) — this node's open edition-2 receipts. v62.0.0
-/// (PX-fix3) — a directory that keeps no edition-2 store (`Unsupported`) is an
-/// error, never "none open" (I2190).
-async fn open_edition2_receipts<D>(
-    dir: &D,
-    identity: Option<&str>,
-) -> Result<Vec<SelfRosterReceipt>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    dir.list_open_edition2_roster_proposals(identity).await
 }
 
 /// Settle a proposal in the ledger that holds it: an edition-2 bind's in
@@ -1029,17 +599,3 @@ where
 // ─────────────────────────────────────────────────────────────────────────
 //  The roster key's id (staged)
 // ─────────────────────────────────────────────────────────────────────────
-
-/// The device-derived roster key id prefix CC 3.3.6.3 refuses
-/// (`device-<hex>-<fp>`, `CLM-self-roster-key-id`). **STAGED**: the refusal
-/// lands when CIRISServer ships the `<fedID>-<own fingerprint>` form
-/// (CIRISServer#793); until then this door accepts it, and
-/// [`is_device_derived_roster_key_id`] only names it.
-pub const DEVICE_DERIVED_ROSTER_KEY_PREFIX: &str = "device-";
-
-/// Is `key_id` the device-derived spelling CC 3.3.6.3 will refuse? Staged:
-/// nothing refuses on it yet.
-#[must_use]
-pub fn is_device_derived_roster_key_id(key_id: &str) -> bool {
-    key_id.starts_with(DEVICE_DERIVED_ROSTER_KEY_PREFIX)
-}

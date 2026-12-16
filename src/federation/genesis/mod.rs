@@ -26,10 +26,7 @@
 
 /// The genesis posture (C1: re-derived from the bundles in force).
 pub mod posture;
-pub use posture::{
-    constitutional_seat, genesis_posture, require_constitutional_root, GenesisFault, GenesisLeg,
-    GenesisPosture, ROOT_REQUIRING_GATES,
-};
+pub use posture::{genesis_posture, GenesisFault, GenesisLeg, GenesisPosture};
 
 /// v17.1.0 (CIRISPersist#449) — is the test-anchor override LIVE (feature
 /// compiled in AND runtime-armed AND a decodable `CIRIS_TEST_TRUST_ROOT`)?
@@ -235,7 +232,7 @@ mod tests {
 /// Under `cargo test` (threads, one process) the arm window collapsed the
 /// constitutional roster to one synthetic key for EVERY overlapping test:
 /// 21 tests red in parallel, green serially, across genesis / trust_root /
-/// register / accord_carriage — and a panic inside an armed test leaked the
+/// register / the accord carriage — and a panic inside an armed test leaked the
 /// arm for the remainder of the run, because disarm was a tail call, not a
 /// guard. `#[serial_test::serial]` was never the remedy: it serialized the
 /// six mutators against each other and against none of the ~50 readers, and

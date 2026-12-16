@@ -414,12 +414,6 @@ pub fn trace_dedup_shard_key_parts(
     (h % TRACE_DEDUP_SHARD_COUNT as u64) as i16
 }
 
-/// Best-effort `_:_:_:_` synthetic timestamp helper for tests.
-#[allow(dead_code)]
-fn parse_iso(s: &str) -> DateTime<Utc> {
-    s.parse().expect("valid ISO-8601")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

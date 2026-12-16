@@ -35,7 +35,7 @@ use crate::federation::edition2::composite_verify::{
     verify_composite_via_directory, CompositeVerifyError, LiveSigner,
 };
 use crate::federation::edition2::emit::family_of_dimension;
-use crate::federation::edition2::genesis::{baked_genesis_anchor, Anchor, PlacedHolder};
+use crate::federation::edition2::genesis::{reader_anchor, Anchor, PlacedHolder};
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::root::{PGrant, ACCEPTS_DIMENSION, GRANT_FAMILY};
@@ -48,7 +48,7 @@ async fn edges_of<D>(dir: &D, author: &str) -> Result<(bool, BTreeSet<RowId>), R
 where
     D: FederationDirectory + ?Sized,
 {
-    let (any, acks, _) = edges_scan(dir, author).await?;
+    let (any, acks, _, _) = edges_scan(dir, author).await?;
     Ok((any, acks))
 }
 
@@ -78,14 +78,66 @@ where
     Ok(edges_scan(dir, author).await?.2)
 }
 
+/// One held `trust:accepts:v1` edge an author signed, live or withdrawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedAcceptance {
+    /// The edge's row id.
+    pub row_id: RowId,
+    /// The root it accepts: the edge's `sub`, the lineage name.
+    pub root: String,
+    /// Whether a held withdrawal by the author retires the edge.
+    pub withdrawn: bool,
+}
+
+/// v63.0.0 — **every acceptance** `author` signed: each held
+/// `trust:accepts:v1` edge, live or withdrawn. Read by the family index, in
+/// the same scan as [`live_acceptances`].
+///
+/// # Errors
+/// [`RootError::Waiting`] when an id the family index lists is not yet held
+/// and presentable: that is not "never accepted".
+pub async fn acceptances_signed<D>(
+    dir: &D,
+    author: &str,
+) -> Result<Vec<SignedAcceptance>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(edges_scan(dir, author).await?.3)
+}
+
+/// v63.0.0 — whether `author` ever signed an acceptance of `root`, live or
+/// withdrawn ([`acceptances_signed`]).
+///
+/// # Errors
+/// As [`acceptances_signed`].
+pub async fn ever_accepted<D>(dir: &D, author: &str, root: &str) -> Result<bool, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(acceptances_signed(dir, author)
+        .await?
+        .iter()
+        .any(|a| a.root == root))
+}
+
 async fn edges_scan<D>(
     dir: &D,
     author: &str,
-) -> Result<(bool, BTreeSet<RowId>, Vec<LiveAcceptance>), RootError>
+) -> Result<
+    (
+        bool,
+        BTreeSet<RowId>,
+        Vec<LiveAcceptance>,
+        Vec<SignedAcceptance>,
+    ),
+    RootError,
+>
 where
     D: FederationDirectory + ?Sized,
 {
     let mut live: Vec<LiveAcceptance> = Vec::new();
+    let mut signed: Vec<SignedAcceptance> = Vec::new();
     let family = family_of_dimension(ACCEPTS_DIMENSION).unwrap_or_else(|| GRANT_FAMILY.to_owned());
     // v62.7.0 (CIRISPersist#1330) — the family's rows by its index, kept to
     // the author's by their heads; no scan.
@@ -114,12 +166,19 @@ where
                 any |= is_edge;
                 // v62.9.0 — an edge its author withdrew
                 // (`produce::accept_root_withdraw`) attaches no root.
-                if is_edge
+                let withdrawn = is_edge
                     && matches!(
                         crate::ask::withdrawals::withdrawn_held(dir, &row).await?,
                         Ok(Some(_))
-                    )
-                {
+                    );
+                if is_edge {
+                    signed.push(SignedAcceptance {
+                        row_id: row.id,
+                        root: row.sub.clone(),
+                        withdrawn,
+                    });
+                }
+                if withdrawn {
                     continue;
                 }
                 if is_edge {
@@ -152,7 +211,7 @@ where
     if !lacks.is_empty() {
         return Err(RootError::Waiting { lacks });
     }
-    Ok((any, acks, live))
+    Ok((any, acks, live, signed))
 }
 
 /// The seat lane's owner reading of `node` (CC 3.2): its one live owner and
@@ -214,7 +273,7 @@ where
 /// acceptance edges; the node's own edges are read only while its owner has
 /// signed no acceptance edge at all (the owner's first edge ends that for
 /// good), and an unowned node reads its own. Each edge's attached head is
-/// an acknowledgement, anchored at the baked genesis. The edges carry no
+/// an acknowledgement, anchored at the node's trust-edge anchor ([`reader_anchor`]: the baked genesis). The edges carry no
 /// refs, so they are presented as concurrent (C5; Kernel K1), listed in
 /// row-id order. `None` where the edges read attach no bundle: the caller
 /// reads at the anchor ([`crate::ask::root::reader_for`]).
@@ -227,21 +286,32 @@ where
     D: FederationDirectory + ?Sized,
 {
     let owner = owner_of(dir, node).await?.owner;
+    // v63.1.0 -- the node's OWN edges are authored under the identity it signs
+    // as: a key seated in a person's roster signs as that person
+    // ([`crate::ask::party::bound_identity`]), an unbound key as itself. The
+    // ownership read stays on the node's key.
+    let signs_as = crate::ask::party::bound_identity(dir, &node.to_owned())
+        .await
+        .map_err(|e| RootError::Present {
+            id: None,
+            why: format!("the identity the node signs as: {e}"),
+        })?
+        .unwrap_or_else(|| node.to_owned());
     let acks = match owner {
         Some(o) => {
             let (owner_signed, owner_acks) = edges_of(dir, &o).await?;
             if owner_signed {
                 owner_acks
             } else {
-                edges_of(dir, node).await?.1
+                edges_of(dir, &signs_as).await?.1
             }
         }
-        None => edges_of(dir, node).await?.1,
+        None => edges_of(dir, &signs_as).await?.1,
     };
     if acks.is_empty() {
         return Ok(None);
     }
-    let Anchor::ObjectId(anchor) = baked_genesis_anchor() else {
+    let Anchor::ObjectId(anchor) = reader_anchor() else {
         return Err(RootError::Undecided {
             what: "no baked genesis anchor to read the node's acknowledgements from".into(),
             row: None,
@@ -254,6 +324,47 @@ where
         acks: acks.into_iter().collect(),
         after: Some(vec![Vec::new(); n]),
     }))
+}
+
+/// The reader of the node a directory belongs to, asked only where it
+/// matters: with no more than one valid bundle held every reader reads the
+/// same, so `None` is answered without reading the node's edges. With several
+/// valid bundles it is [`node_reader`] for the node key the host set on the
+/// directory (`FederationDirectory::node_key_id`).
+///
+/// A directory whose node key is not an identity-ref (an earlier-form id)
+/// names a node with no composite key: it cannot author an acceptance edge, so
+/// its reader acknowledged nothing and reads at its anchor (`None`).
+///
+/// # Errors
+/// As [`node_reader`]; and, with several valid bundles held,
+/// [`RootError::Undecided`] (`node_identity_unknown`) where the directory
+/// names no node: the identity
+/// is genuinely unknown, and nothing is read at the anchor in its place (a
+/// caller that wants the anchor asks `..._for(.., None, ..)`).
+pub async fn directory_reader<D>(dir: &D) -> Result<Option<ReaderAcks>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if crate::ask::root::counted_bundles(dir).await?.len() <= 1 {
+        return Ok(None);
+    }
+    match dir.node_key_id() {
+        Some(node) => {
+            if ciris_verify_core::edition2::is_identity_ref(&node) {
+                node_reader(dir, &node).await
+            } else {
+                Ok(None)
+            }
+        }
+        other => Err(RootError::Undecided {
+            what: format!(
+                "node_identity_unknown: several bundles are held and this directory does not \
+                 know which node it belongs to ({other:?})"
+            ),
+            row: None,
+        }),
+    }
 }
 
 /// The accord holders in force for `reader` (the crate's answer), each with
@@ -565,23 +676,36 @@ where
     Ok((r, acceptance))
 }
 
-/// The bundles a held lineage places, as Verify's reading looks them up.
-pub(crate) struct HeldBundles(Vec<ciris_verify_core::edition2::genesis::GenesisPlacement>);
+/// The bundles a held lineage places, as Verify's reading looks them up, and
+/// the kernel's answers about their lineage ([`crate::ask::root::bundle_lines`]),
+/// read together and held for one read, never stored.
+pub(crate) struct HeldBundles {
+    placed: Vec<ciris_verify_core::edition2::genesis::GenesisPlacement>,
+    lines: std::collections::BTreeMap<[u8; 32], crate::ask::root::BundleLine>,
+    /// The node's reader and the kernel's answer for each grant, asked once
+    /// in this read and dropped with it ([`crate::ask::builds`]).
+    pub(crate) kernel: std::sync::Mutex<KernelAsked>,
+}
+
+/// What the kernel has been asked in one read of the held bundles.
+#[derive(Default)]
+pub(crate) struct KernelAsked {
+    /// The node's reader, or the token of why it cannot be concluded.
+    pub(crate) reader: Option<Result<Option<ReaderAcks>, String>>,
+    /// Per grant: the reason the kernel ends its standing, if it does.
+    pub(crate) ends: std::collections::BTreeMap<RowId, Option<String>>,
+}
 
 impl bs::BundleLookup for HeldBundles {
     fn view(&self, head: &[u8; 32]) -> bs::BundleView {
-        match self.0.iter().find(|p| p.object_id == *head) {
+        match self.placed.iter().find(|p| p.object_id == *head) {
             Some(p) => bs::BundleView::Holders(bs::BundleRoster::from_placement(p)),
             None => bs::BundleView::NotHeld,
         }
     }
 
     fn descends(&self, head: &[u8; 32], from: &[u8; 32]) -> bs::Descent {
-        if head == from && self.0.iter().any(|p| p.object_id == *head) {
-            bs::Descent::SameOrLater
-        } else {
-            bs::Descent::NotHeld
-        }
+        crate::ask::root::descent_of(&self.lines, head, from)
     }
 }
 
@@ -637,9 +761,11 @@ pub(crate) async fn held_bundles<D>(dir: &D) -> Result<HeldBundles, RootError>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(HeldBundles(
-        in_force(dir, None, None).await?.valid().to_vec(),
-    ))
+    Ok(HeldBundles {
+        placed: in_force(dir, None, None).await?.valid().to_vec(),
+        lines: crate::ask::root::bundle_lines(dir).await?,
+        kernel: std::sync::Mutex::default(),
+    })
 }
 
 /// v62.6.0 — the statements Verify reads a root grant's standing over, for
