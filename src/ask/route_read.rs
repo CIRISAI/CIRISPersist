@@ -480,7 +480,7 @@ impl From<root::RootError> for RouteReadError {
             root::RootError::Gather(g) => RouteReadError::Gather(*g),
             root::RootError::Present { id, why } => RouteReadError::Present { row: id, why },
             root::RootError::Undecided { what, row } => RouteReadError::Undecided { what, row },
-            root::RootError::Waiting { lacks } => RouteReadError::Waiting { lacks },
+            root::RootError::Waiting { lacks, .. } => RouteReadError::Waiting { lacks },
         }
     }
 }

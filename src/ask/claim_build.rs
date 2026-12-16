@@ -331,7 +331,7 @@ where
             let mut as_of = past_within(dir, &BTreeSet::from([occurrence])).await?;
             as_of.remove(&occurrence);
             let wait = |e: RootError| match e {
-                RootError::Waiting { lacks } => Ok(ClaimBuild::Waiting { lacks }),
+                RootError::Waiting { lacks, .. } => Ok(ClaimBuild::Waiting { lacks }),
                 e => Err(e),
             };
             let at_registration =
@@ -407,6 +407,7 @@ where
     let Some(head) = rows::heads(dir, &[*claim]).await?.remove(claim) else {
         return Err(RootError::Waiting {
             lacks: vec![*claim],
+            not_presentable: Vec::new(),
         });
     };
     let mut served = past_within(dir, &BTreeSet::from([*claim])).await?;
@@ -570,6 +571,7 @@ where
     use ciris_verify_core::edition2::build_standing as bs;
     let wait = || RootError::Waiting {
         lacks: vec![*build_row],
+        not_presentable: Vec::new(),
     };
     let statements = dir.edition2_voices(build_row).await?;
     let Some(statement) = statements.first() else {
@@ -614,6 +616,7 @@ where
     if sp.over_cap {
         return Err(RootError::Waiting {
             lacks: vec![*build_row],
+            not_presentable: Vec::new(),
         });
     }
     let mut all_view: Vec<Vec<u8>> = Vec::new();
@@ -685,7 +688,7 @@ where
     }
     let entry = match builds::build_standing_over(dir, &build_row, Some(&allowed), blob).await {
         Ok(e) => e,
-        Err(RootError::Waiting { lacks }) => return Ok(OccurrenceBuild::Waits { lacks }),
+        Err(RootError::Waiting { lacks, .. }) => return Ok(OccurrenceBuild::Waits { lacks }),
         Err(e) => return Err(e),
     };
     if !entry.standing.stands {
@@ -703,7 +706,7 @@ where
     Ok(match slot_state(dir, &build_row, Some(&allowed)).await {
         Ok(SlotState::Clear) => OccurrenceBuild::Counts,
         Ok(_) => OccurrenceBuild::Nothing,
-        Err(RootError::Waiting { lacks }) => OccurrenceBuild::Waits { lacks },
+        Err(RootError::Waiting { lacks, .. }) => OccurrenceBuild::Waits { lacks },
         Err(e) => return Err(e),
     })
 }

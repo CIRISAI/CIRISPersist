@@ -761,7 +761,7 @@ async fn run_gather(dsn: impl Fn() -> String) {
     let other = RowId([0xCD; 32]);
     let _o = occ(&w, Some(h1), &[b1, other], None).await;
     match seat_of(&w, &w.agent_pen.iss).await {
-        Err(ciris_persist::ask::root::RootError::Waiting { lacks }) => {
+        Err(ciris_persist::ask::root::RootError::Waiting { lacks, .. }) => {
             assert!(
                 lacks.contains(&other),
                 "waits on the unheld cite: {lacks:?}"
