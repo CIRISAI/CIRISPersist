@@ -424,6 +424,7 @@ async fn a_removal_after_the_fact(dsn: &str) {
     let again = door(&l.reader, &files[0].0).await;
     println!("the small file offered again: {again:?}");
     println!("held after the offer: {}", row_held(&l, &files[0].1).await);
+    panic!("the answers are printed above");
 }
 
 both!(
