@@ -6189,12 +6189,17 @@ impl Engine {
         // Ask first, with one person read: does the list now really hold
         // this key for this person? A row that does not complete that (a
         // stranger's occurrence naming a busy device) reads nothing more.
-        let holds = matches!(
-            crate::ask::seats::person_of_key(directory.as_ref(), &device.to_owned()).await,
-            Ok(Some(ref found)) if found == person
-        );
-        if !holds {
-            return;
+        match crate::ask::seats::person_of_key(directory.as_ref(), &device.to_owned()).await {
+            Ok(Some(ref found)) if found == person => {}
+            Ok(_) => return,
+            Err(e) => {
+                // The list answered that it waits on a row (or failed): the
+                // rows of this key are not tried again here, and the next
+                // list row that lands asks again. Counted so it shows.
+                tracing::warn!(error = %e, "a late list row could not be judged yet");
+                crate::ask::counters::bump(&crate::ask::counters::LATE_LIST_UNJUDGED);
+                return;
+            }
         }
         crate::ask::counters::bump(&crate::ask::counters::LATE_LIST_RETRIES);
         let late = match cg::late_rows_of(
