@@ -2368,7 +2368,9 @@ where
     // The founding row is its group's object by its own digest.
     cands.insert(RowId(*gid));
     let set = RowSet::gather(dir, &cands.into_iter().collect::<Vec<_>>()).await?;
-    if !set.not_presentable.is_empty() {
+    // Only the row held under the asked id is a candidate that can wait the
+    // read; a roster row of another id that cannot be presented is skipped.
+    if set.not_presentable.iter().any(|(id, _)| id.0 == *gid) {
         return Err(AskError::Waiting {
             lacks: Vec::new(),
             not_presentable: set.not_presentable,

@@ -306,8 +306,27 @@ where
             }
         }
     }
+    // Only a withdrawal a key could count for waits: the key that signed the
+    // target, a key it names as a subject, or another key that signed the
+    // target. A withdrawal of any other key whose past is not held is read
+    // as no withdrawal of this row.
+    let may_count = |w: &PRow| {
+        w.signer == target.signer
+            || target.voices.iter().any(|v| v.key == w.signer)
+            || target
+                .payload
+                .as_ref()
+                .and_then(|p| p.get_text("subject_key_ids"))
+                .and_then(Value::as_array)
+                .is_some_and(|a| {
+                    a.iter()
+                        .filter_map(Value::as_text)
+                        .any(|k| k == w.signer.as_str())
+                })
+    };
     for w in ws {
         match kernel_voice(dir, w, &[target.id]).await? {
+            Reading::NotHeld(_) if !may_count(w) => {}
             Reading::NotHeld(missing) => return Ok(Err(Wait(missing))),
             r => {
                 if let Some(p) = r.party() {
