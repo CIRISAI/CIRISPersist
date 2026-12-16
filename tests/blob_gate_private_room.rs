@@ -1152,12 +1152,14 @@ async fn a_persons_two_devices_hold_by_key(dsn: &str, dsn_b: &str) {
         .await
         .expect("the new key signs");
     let occ_row = RowId::of_statement(&by_voice).expect("row id");
-    let bd = owner_binding(
+    let bd = ciris_persist::ask::produce::owner_binding_citing(
         &pen2,
         &nb2.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::Community(&w.group),
+        None,
         2_200,
+        &[occ_row.0],
     )
     .expect("in-room binding");
     let bo = d2.engine.sign_draft(&bd).await.expect("sign");
@@ -1263,12 +1265,14 @@ async fn a_persons_two_devices_hold_by_key(dsn: &str, dsn_b: &str) {
     // A binding with two statements as the voice (the second device's and
     // the first device's) names no holder; every other read still answers.
     let nb3 = person(dsn_b, "node").await;
-    let bd3 = owner_binding(
+    let bd3 = ciris_persist::ask::produce::owner_binding_citing(
         &pen2,
         &nb3.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::Community(&w.group),
+        None,
         2_300,
+        &[occ_row.0],
     )
     .expect("in-room binding");
     let bo3 = d2.engine.sign_draft(&bd3).await.expect("sign");
@@ -1371,17 +1375,25 @@ async fn add_room_key(
 
 /// `dev` (a key of the voice RB) owns `node` in the room: the owner's
 /// statement as the voice with the device's own key, and the node's.
-async fn bind_in_room(w: &Pair, dev: &Person, node: &Person, at: u64) -> (Vec<Vec<u8>>, RowId) {
+async fn bind_in_room(
+    w: &Pair,
+    dev: &Person,
+    node: &Person,
+    seat: &RowId,
+    at: u64,
+) -> (Vec<Vec<u8>>, RowId) {
     let pen = Pen {
         kid: dev.pen.kid,
         iss: w.rb.pen.iss.clone(),
     };
-    let bd = owner_binding(
+    let bd = ciris_persist::ask::produce::owner_binding_citing(
         &pen,
         &node.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::Community(&w.group),
+        None,
         at,
+        &[seat.0],
     )
     .expect("in-room binding");
     let bo = dev.engine.sign_draft(&bd).await.expect("sign");
@@ -1528,8 +1540,8 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
     let n_b = person(dsn_b, "node").await;
     let (st_a, rec_a, occ_a) = add_room_key(&w, &a, 7, &w.head_b, 2_000).await;
     let (st_b, rec_b, occ_b) = add_room_key(&w, &b, 8, &occ_a, 2_400).await;
-    let (bind_a, bind_a_row) = bind_in_room(&w, &a, &n_a, 2_800).await;
-    let (bind_b, bind_b_row) = bind_in_room(&w, &b, &n_b, 2_900).await;
+    let (bind_a, bind_a_row) = bind_in_room(&w, &a, &n_a, &occ_a, 2_800).await;
+    let (bind_b, bind_b_row) = bind_in_room(&w, &b, &n_b, &occ_b, 2_900).await;
     for (what, sts) in [
         ("A's seat", &st_a),
         ("B's seat", &st_b),

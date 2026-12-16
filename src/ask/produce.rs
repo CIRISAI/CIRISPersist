@@ -3173,6 +3173,26 @@ pub fn owner_binding_for(
     to: Option<&Addressed<'_>>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
+    owner_binding_citing(pen, node, infra_scopes, at, to, asserted_at_ms, &[])
+}
+
+/// [`owner_binding_for`] citing the rows that seat the signing key under the
+/// identity the pen signs as (`refs.also.cites`): a seated device's binding
+/// reads for its person only where the seating is in the row's own causal
+/// past ([`crate::Engine::owner_binding_draft`] cites them).
+///
+/// # Errors
+/// As [`owner_binding_for`].
+#[allow(clippy::too_many_arguments)]
+pub fn owner_binding_citing(
+    pen: &Pen,
+    node: &str,
+    infra_scopes: &[String],
+    at: &BindingScope<'_>,
+    to: Option<&Addressed<'_>>,
+    asserted_at_ms: u64,
+    cites: &[Digest32],
+) -> Result<Draft, Error> {
     use crate::federation::types::owner_binding as ob;
     if infra_scopes.is_empty() || infra_scopes.iter().any(|s| !s.starts_with("infra:")) {
         return Err(Error::InvalidArgument(format!(
@@ -3205,6 +3225,15 @@ pub fn owner_binding_for(
     }
     if let Some((member, v)) = id {
         m.push((t(member), t(v)));
+    }
+    if !cites.is_empty() {
+        m.push((
+            t("refs"),
+            sorted_map(vec![(
+                t("also"),
+                sorted_map(vec![(t("cites"), set_of(cites))]),
+            )]),
+        ));
     }
     finish(
         pen,

@@ -2790,13 +2790,17 @@ impl Engine {
             kid,
             iss: owner_iss.to_owned(),
         };
-        crate::ask::produce::owner_binding_for(
+        // A seated device signs as its person: the rows that seat the key are
+        // cited, so the binding reads for the person.
+        let cites = self.seating_cites(&pen).await?;
+        crate::ask::produce::owner_binding_citing(
             &pen,
             node_key_id,
             infra_scopes,
             at,
             to,
             asserted_at_ms,
+            &cites,
         )
     }
 
