@@ -190,10 +190,10 @@ async fn a_payload_only_conferral_is_selected_over_its_room_or_refused_at_the_do
     );
 }
 
-/// The same room with NO conferral of the founder's: who holds a duty. First
-/// run: fails on purpose with the answer; then it is asserted in place.
+/// The same room with NO conferral of the founder's: the founder holds
+/// `moderate` and nobody holds the other duties.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_founding_that_names_no_duty_holders_gives_the_founder_a_duty_or_not() {
+async fn a_founding_that_names_no_duty_holders_leaves_moderate_with_its_founder() {
     let f = who(0xE5).await;
     f.engine
         .put_edition2_statement(&f.record, None)
@@ -225,8 +225,18 @@ async fn a_founding_that_names_no_duty_holders_gives_the_founder_a_duty_or_not()
         .expect("the founding");
     let dir = f.engine.federation_directory();
     let holds = crate::ask::in_force::duty_holders(dir.as_ref(), &founded.group).await;
-    panic!(
-        "OBSERVED duty holders with no conferral: {holds:?}; founder = {}",
-        f.pen.iss
+    let holds = holds.expect("duty holders");
+    assert_eq!(
+        holds.get("moderate"),
+        Some(&std::collections::BTreeSet::from([f.pen.iss.clone()])),
+        "a founding that names no duty holders leaves `moderate` with its founder: {holds:?}"
     );
+    for duty in ["review", "slash", "takedown"] {
+        assert!(
+            holds
+                .get(duty)
+                .is_some_and(std::collections::BTreeSet::is_empty),
+            "{duty} has no holder: {holds:?}"
+        );
+    }
 }
