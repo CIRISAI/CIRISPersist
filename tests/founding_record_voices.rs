@@ -958,6 +958,84 @@ async fn a_member_confers_no_duty(dsn: &str, shape: Shape) {
     );
 }
 
+/// A key the record does not list and no seat holds confers no duty, whatever
+/// it signed on the founding record: neither on a member, the member's own
+/// statement with it, nor on itself.
+async fn an_outsider_confers_no_duty(dsn: &str, shape: Shape) {
+    let mut failed: Vec<String> = Vec::new();
+    for to_member in [true, false] {
+        let w = world(dsn).await;
+        let e = &w.store;
+        let (own, joined) = (person().await, person().await);
+        let private = shape == Shape::Private;
+        let founders: Vec<&Person> = if private {
+            vec![&own]
+        } else {
+            land(e, "the member's key record", &joined.record).await;
+            vec![&w.a, &w.b]
+        };
+        let x = &w.other;
+        let (r, v) = found_with_voice(shape, &founders, &w.a.pen.iss, (x, &x.pen), true).await;
+        land_room(e, &r).await;
+        invite(e, shape, &r, &joined, Stay::Joined, FOUNDED + 200, &[]).await;
+        land(e, "the outsider's voice on the record", &v).await;
+        let mut seated = keys(&founders);
+        seated.insert(joined.pen.iss.clone());
+        let head = newest_head(e, &r.group).await;
+        let delegate = if to_member { &joined } else { x };
+        let d = duty_conferral(
+            &x.pen,
+            &DutyConferral {
+                delegate: &delegate.pen.iss,
+                duty: "moderate",
+                valid_until_ms: None,
+                room: &r.group,
+                head: &head,
+                asserted_at_ms: FOUNDED + 1_000,
+            },
+        )
+        .expect("conferral");
+        let p = with_member(
+            cde::decode(&d.payload).expect("payload"),
+            "author",
+            Value::Text(x.pen.iss.clone()),
+        )
+        .expect("author");
+        let d = draft_row(
+            &x.pen.kid,
+            &x.pen.iss,
+            &delegate.pen.iss,
+            "delegates_to",
+            &family_id("self:delegates_to"),
+            &p,
+        )
+        .expect("authored conferral");
+        let st = sign(x, &d).await;
+        land(e, "the outsider's conferral", &st).await;
+        assert_proven(e, "the outsider's conferral", &st).await;
+        let mut steps = vec![("the conferral", reading(e, &r.group).await)];
+        if to_member {
+            land(
+                e,
+                "the member's voice on it",
+                &voice(&joined, &joined.pen, &st).await,
+            )
+            .await;
+            steps.push(("the member's voice on it", reading(e, &r.group).await));
+        }
+        for (step, now) in steps {
+            if (now.members.as_ref().ok(), now.moderators.as_ref().ok())
+                != (Some(&seated), Some(&keys(&founders)))
+            {
+                failed.push(format!(
+                    "{shape:?} / to a member {to_member} / after {step}: the founders moderate and nobody else: {now:?}"
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// The room goes on after an unlisted key signed the record and withdrew it:
 /// it removes a member by count, a member leaves, and a founder leaves.
 async fn the_room_goes_on(dsn: &str, shape: Shape) {
@@ -1192,6 +1270,7 @@ both! {
     private_a_withdrawal_under_the_records_own_family => a_withdrawal_under_the_records_own_family, Shape::Private;
     private_a_lone_founder_moderates => a_lone_founder_moderates, Shape::Private;
     private_a_member_confers_no_duty => a_member_confers_no_duty, Shape::Private;
+    private_an_outsider_confers_no_duty => an_outsider_confers_no_duty, Shape::Private;
     private_the_room_goes_on => the_room_goes_on, Shape::Private;
     private_a_store_opened_again => a_store_opened_again, Shape::Private;
     community_an_unlisted_voice => an_unlisted_voice, Shape::Community;
@@ -1201,6 +1280,7 @@ both! {
     community_a_withdrawal_under_the_records_own_family => a_withdrawal_under_the_records_own_family, Shape::Community;
     community_a_lone_founder_moderates => a_lone_founder_moderates, Shape::Community;
     community_a_member_confers_no_duty => a_member_confers_no_duty, Shape::Community;
+    community_an_outsider_confers_no_duty => an_outsider_confers_no_duty, Shape::Community;
     community_the_room_goes_on => the_room_goes_on, Shape::Community;
     community_a_store_opened_again => a_store_opened_again, Shape::Community;
     family_an_unlisted_voice => an_unlisted_voice, Shape::Family;
