@@ -566,9 +566,10 @@ async fn table(dsn: &str) {
                 _ if ends => "ended",
                 _ => before.as_str(),
             };
-            // A node ends its binding by the seat reading of its own voice; the
-            // withdrawal reading of the row is the author's (rule 1).
-            let by_seat = kind == Kind::Binding && by == By::Subject;
+            // The withdrawal reading of a binding is by its presenting signer,
+            // the node; the owner's own withdrawal ends it in the seat reading,
+            // and the withdrawal column of that one cell is printed only.
+            let by_seat = kind == Kind::Binding && by == By::Author && own;
             if after != want || (!by_seat && w != if ends { "withdrawn" } else { "stands" }) {
                 failed.push(case);
                 continue;
