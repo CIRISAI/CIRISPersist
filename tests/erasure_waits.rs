@@ -100,3 +100,96 @@ async fn a_withdrawal_waits_for_the_person_then_cuts_on_postgres() {
     drop_dbs(&admin, names).await;
     out.expect("the postgres leg ran");
 }
+
+/// Two withdrawals, the first stuck on a record that is not held, the
+/// second complete: the sweep carries out the second and says what it left.
+async fn two_body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
+    let _a = person(0xE4, dsn_a).await;
+    let d = person(0xE5, dsn_d).await; // its record never arrives here
+    let x = person(0xE6, dsn_x).await;
+    let e = person(0xE7, "sqlite::memory:").await; // a second author, complete
+    let (fa, chat_d, head_d, _) = chat_in_room(&d, &d, "STUCK-ONE-MARK", 31).await;
+    let (fe, chat_e, head_e, _) = chat_in_room(&e, &e, "GOES-THROUGH-MARK", 32).await;
+    let (w_d, w_e) = (
+        withdraw_chat(&d, &chat_d, &head_d).await,
+        withdraw_chat(&e, &chat_e, &head_e).await,
+    );
+    x.engine
+        .put_edition2_statement(&e.record, None)
+        .await
+        .expect("step 1: the second author's record is held");
+    for (st, step) in [
+        (&fa, "step 2: the first room"),
+        (&chat_d, "step 3: the first row"),
+        (&w_d, "step 4: the first withdrawal"),
+        (&fe, "step 5: the second room"),
+        (&chat_e, "step 6: the second row"),
+        (&w_e, "step 7: the second withdrawal"),
+    ] {
+        x.engine
+            .put_edition2_statement(st, None)
+            .await
+            .unwrap_or_else(|er| panic!("{step} is held: {er:?}"));
+    }
+    let swept = x
+        .engine
+        .withdrawal_sweep()
+        .await
+        .expect("step 8: the sweep runs");
+    let (_, stuck) = scan.count(b"STUCK-ONE-MARK").await;
+    let (_, through) = scan.count(b"GOES-THROUGH-MARK").await;
+    assert!(
+        stuck > 0,
+        "step 9: the withdrawal that waits cuts nothing: {stuck} ({swept:?})"
+    );
+    assert_eq!(
+        through, 0,
+        "step 10: one stuck withdrawal does not stop the next ({swept:?})"
+    );
+    assert!(
+        swept.read >= 2 && swept.settled >= 1 && swept.waiting >= 1,
+        "step 11: the sweep says what it carried out and what waits: {swept:?}"
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_stuck_withdrawal_does_not_stop_the_next() {
+    let home = tempfile::tempdir().expect("home");
+    let f = |n: &str| format!("sqlite:///{}", home.path().join(n).display());
+    two_body(
+        &f("a.db"),
+        &f("device.db"),
+        &f("other.db"),
+        Scan::Disk(home.path().to_path_buf()),
+    )
+    .await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_stuck_withdrawal_does_not_stop_the_next_on_postgres() {
+    let Some((admin, names, d)) = pg_dbs(3).await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let out = tokio::task::LocalSet::new()
+        .run_until({
+            let d = d.clone();
+            async move {
+                tokio::task::spawn_local(async move {
+                    two_body(
+                        &d[0],
+                        &d[1],
+                        &d[2],
+                        Scan::Tables(d[1].clone(), d[2].clone()),
+                    )
+                    .await
+                })
+                .await
+            }
+        })
+        .await;
+    drop_dbs(&admin, names).await;
+    out.expect("the postgres leg ran");
+}

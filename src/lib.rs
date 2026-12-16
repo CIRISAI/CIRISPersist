@@ -200,6 +200,8 @@ mod build_version_tests {
 
 #[cfg(all(feature = "cirisaudit", any(feature = "postgres", feature = "sqlite")))]
 pub use engine::AuditDispatch;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use engine::WithdrawalSweep;
 pub use engine::{
     BackendDispatch, Engine, EngineError, RootAcceptance, RootStanding, RootedThrough,
 };

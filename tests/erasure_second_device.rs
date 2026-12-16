@@ -429,7 +429,8 @@ async fn body(dsn_d: &str, dsn_x: &str, dsn_n: &str, sdsn: &str, scan: Scan) -> 
         .await;
         format!(
             "OWNED NODE: text on the owned node after the author's withdrawal: {on_owned} \
-             (0 = gone, >0 = kept); person_of_key(node) = {who:?}"
+             (0 = gone, >0 = kept); node = {}; owner (the author) = {}; person_of_key(node) = {who:?}",
+            n.pen.iss, a.pen.iss
         )
     };
     println!("{line}");
@@ -441,14 +442,20 @@ async fn body(dsn_d: &str, dsn_x: &str, dsn_n: &str, sdsn: &str, scan: Scan) -> 
         on_stranger, 0,
         "a node that is no device of the author cuts its copy"
     );
+    // The author's own server deletes what the author deletes: the owner
+    // binding is not read as "the same person" there, so the node cuts.
+    assert_eq!(
+        on_owned, 0,
+        "a node the author owns cuts its copy on the author's withdrawal: {line}"
+    );
     line
 }
 
-/// Fails on purpose (probe it with `-f expect=fail`) so the line about the
-/// node the author owns shows in the log.
+/// Fails on purpose (probe it with `-f expect=fail`) so the names of the
+/// node, its owner and `person_of_key(node)` show in the log.
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn zz_show_the_owned_node() {
+async fn zz_show_the_owned_node_names() {
     let home = tempfile::tempdir().expect("home");
     let signers = tempfile::tempdir().expect("signers");
     let f = |d: &std::path::Path, n: &str| format!("sqlite:///{}", d.join(n).display());

@@ -1066,6 +1066,15 @@ async fn withdrawal_sweep_body<D>(d: &D, e: &Engine)
 where
     D: crate::federation::blob_admit::BlobWriteStore,
 {
+    // The rows are written at the store, below the door, under a key the
+    // fixture holds the record of: they are read as stored.
+    crate::ask::voice_gate::fixture_voices_as_stored(withdrawal_sweep_inner(d, e)).await;
+}
+
+async fn withdrawal_sweep_inner<D>(d: &D, e: &Engine)
+where
+    D: crate::federation::blob_admit::BlobWriteStore,
+{
     use crate::ask::disclosures::{held_disclosures, keep_set, Presenter};
     use ciris_verify_core::edition2::{identity_ref, row_ref, sign_row_statement};
     let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(&[0x46; 32], &[0x13; 32]);
@@ -1117,7 +1126,8 @@ where
         set,
         "withdrawal sweep: nothing is cut before the sweep runs"
     );
-    let read = e.withdrawal_sweep().await.expect("sweep");
+    let swept = e.withdrawal_sweep().await.expect("sweep");
+    let read = swept.read;
     if read == 0 {
         // What the sweep sees: the ids Targeting lists, and how each loads.
         let dir = e.federation_directory();
