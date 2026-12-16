@@ -57,6 +57,16 @@ const ROSTER_FAMILY: &str = "group:roster";
 /// The family id prefix of an owner binding.
 const OWNERSHIP_PREFIX: &str = "ownership:";
 
+/// **Whether a row is an owner binding**: a row of the ownership family that
+/// is not the withdrawal of one. A `withdraws` or `recants` in that family
+/// carries the voice of whoever ends the binding, is never left out as a
+/// half-signed binding, and presents like any other row. The one place the
+/// question is asked.
+#[must_use]
+pub fn is_owner_binding(row_type: &str, family: &str) -> bool {
+    family.starts_with(OWNERSHIP_PREFIX) && !matches!(row_type, "withdraws" | "recants")
+}
+
 /// One verified statement over a row's payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PVoice {
@@ -178,7 +188,7 @@ impl PRow {
             }
         }
 
-        let owner_binding = first.family.starts_with(OWNERSHIP_PREFIX);
+        let owner_binding = is_owner_binding(&first.row_type, &first.family);
         let presenting = if owner_binding {
             // The bound node presents; the owner's statement is the second
             // consent. Both must be held.

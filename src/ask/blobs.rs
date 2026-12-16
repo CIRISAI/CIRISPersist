@@ -16,7 +16,10 @@
 //! v62.0.3 (CIRISPersist#1283): a chunked file's manifest and chunks are kept,
 //! read, gated and cut through [`crate::ask::chunks`].
 
-use crate::ask::audience::{live_owner_of, may_receive, room_keys_of, AudienceError, MayReceive};
+use crate::ask::audience::{
+    live_owner_of, may_receive, room_keys_holding_for, room_voices_owning, AudienceError,
+    MayReceive,
+};
 use crate::ask::chunks::NamedDigests;
 use crate::ask::rows::{self, Loaded};
 use crate::ask::withdrawals::{withdrawn_held, Withdrawn};
@@ -860,6 +863,10 @@ where
 
 /// The file rows and custody rows held for one digest, presented, with what
 /// the Kernel's blob gates read of other rows.
+/// A room read: its founding row, its concluded wrap set, and per voice the
+/// keys it speaks through.
+type RoomRead = (Id, BTreeSet<Key>, BTreeMap<Key, BTreeSet<Key>>);
+
 struct BlobRows {
     files: Vec<PRow>,
     custody: Vec<PCustody>,
@@ -895,7 +902,7 @@ fn group_of(r: &PRow) -> Option<String> {
 async fn rows_for<D>(
     dir: &D,
     ids: Vec<RowId>,
-    rooms: &mut BTreeMap<String, (Id, BTreeSet<Key>)>,
+    rooms: &mut BTreeMap<String, RoomRead>,
     keep: impl Fn(&PRow) -> bool,
 ) -> Result<Vec<PRow>, BlobPlaneError>
 where
@@ -933,7 +940,7 @@ where
                     .ok_or_else(|| BlobPlaneError::RoomUnresolved(g.clone()))?;
                 match crate::ask::seats::concluded_room(dir, &gid).await {
                     Ok(cr) => {
-                        rooms.insert(g.clone(), (cr.room(), cr.wrap_keys()));
+                        rooms.insert(g.clone(), (cr.room(), cr.wrap_keys(), cr.keys_of().clone()));
                     }
                     Err(crate::ask::seats::AskError::Waiting {
                         mut lacks,
@@ -947,7 +954,7 @@ where
             }
         }
         {
-            let rog = |g: &str| rooms.get(g).map(|(f, _)| *f);
+            let rog = |g: &str| rooms.get(g).map(|(f, _, _)| *f);
             let ctx = AudCtx {
                 room_of_group: &rog,
                 placed_scope: None,
@@ -981,7 +988,7 @@ where
     for f in files {
         let private = f.refs.iter().any(|n| n.role == "also:voice");
         match (private, group_of(f)) {
-            (true, Some(g)) => out.extend(room_keys_of(dir, node, &g).await?),
+            (true, Some(g)) => out.extend(room_keys_holding_for(dir, node, &g).await?),
             (true, None) => {}
             (false, _) => {
                 out.insert(node.clone());
@@ -993,7 +1000,7 @@ where
 
 /// v62.1.1 (CIRISPersist#1312) — the owner the gates read for `node` over a
 /// PRIVATE room's file rows: a room key that owns the node IN that room (a
-/// concluded in-room owner binding, [`room_keys_of`]) and is in the room's
+/// concluded in-room owner binding, [`room_voices_owning`]) and is in the room's
 /// wrap set. A private room's audience is its room keys, and a room key maps
 /// to its voice, never to the person (CC 3.1.3.2), so the node's person owner
 /// reaches no key of it: with that owner alone no node was ever in a private
@@ -1008,7 +1015,7 @@ async fn in_room_owner<D>(
     dir: &D,
     node: &Key,
     files: &[PRow],
-    rooms: &BTreeMap<String, (Id, BTreeSet<Key>)>,
+    rooms: &BTreeMap<String, RoomRead>,
 ) -> Result<Option<Key>, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
@@ -1018,15 +1025,21 @@ where
             continue;
         }
         let Some(g) = group_of(f) else { continue };
-        let Some((_, wrap)) = rooms.get(&g) else {
+        let Some((_, wrap, keys_of)) = rooms.get(&g) else {
             continue;
         };
-        if let Some(k) = room_keys_of(dir, node, &g)
-            .await?
-            .into_iter()
-            .find(|k| wrap.contains(k))
-        {
-            return Ok(Some(k));
+        // The wrap set holds live room KEYS: a voice receives through any
+        // live key of it that is in the set.
+        for voice in room_voices_owning(dir, node, &g).await? {
+            let live = keys_of
+                .get(&voice)
+                .into_iter()
+                .flatten()
+                .chain(std::iter::once(&voice))
+                .find(|k| wrap.contains(*k));
+            if let Some(k) = live {
+                return Ok(Some(k.clone()));
+            }
         }
     }
     Ok(None)
@@ -1077,7 +1090,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let want = Some(*sha);
-    let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
+    let mut rooms: BTreeMap<String, RoomRead> = BTreeMap::new();
     // v62.2.0 (V306) — the candidates by address: the inline file rows at the
     // digest, and the chunked file rows of each stream whose verified
     // manifest names it (`named`); never the whole family.
@@ -1184,7 +1197,10 @@ where
     Ok(BlobRows {
         files,
         custody,
-        rooms: rooms.into_values().collect(),
+        rooms: rooms
+            .into_values()
+            .map(|(id, wrap, _)| (id, wrap))
+            .collect(),
         withdrawn,
         lacks,
         owners,
@@ -1280,7 +1296,7 @@ where
         return Ok(None);
     };
     let want: BTreeSet<[u8; 32]> = digests.iter().copied().collect();
-    let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
+    let mut rooms: BTreeMap<String, RoomRead> = BTreeMap::new();
     let mut by_digest: BTreeMap<[u8; 32], Vec<PCustody>> = BTreeMap::new();
     let mut custody_ids: BTreeSet<RowId> = BTreeSet::new();
     for d in &want {

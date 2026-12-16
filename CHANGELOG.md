@@ -47,6 +47,12 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `produce::mls::leaf_vouch_withdraw` (`vouch: &[u8]`).
   `present::seat::SeatCtx` has a new field `target_family`.
 
+- **An owner's or a node's withdrawal of its binding ends the binding.** A
+  `withdraws` or `recants` in the ownership family is read as a withdrawal and
+  no longer as a half-signed owner binding, so a node that ends its own
+  binding, or an owner that ends theirs, is answered as unowned and the owner
+  reading no longer waits on nothing.
+
 - **A build or file-tree manifest names the bundle in force when it is signed
   (CC 2.6.1.4, CC 3.1.2.1).** For a grant that names one bundle `g` and a
   manifest that names `m`: `m` not held waits; `m` is `g`, or `g` is behind
@@ -80,8 +86,14 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   through it: the identity each withdrawal's statement speaks for
   (`ask::withdrawals`), and whether an occurrence row's statement is the
   key's own (`ask::seats::occurrence_heads`). `speaks_for` counts as that
-  party; every other answer counts as no one, with no fallback to a key
-  record or to the statement's own `iss`. Where the row's past is not held
+  party. Where the Kernel answers `kid_not_of_iss`, the rows held decide: a
+  withdrawal's `iss` counts where Verify proves its key a key of it over the
+  held key records and concluded occurrences (the door's recheck), a target
+  counts for the `iss` its stored statement names, and an occurrence voice
+  counts where its key is proven a key of its `iss`. Every other answer
+  counts as no one: a key signing as an identity it does not speak for, a
+  seated key signing as itself on another row, and a key without a voice
+  withdraw nothing. Where the row's past is not held
   the reading waits (`withdrawn_over` returns `Wait`), except that a row with
   an erasure record (a purge tombstone or a kept stub), and the target a
   caller holds in hand, stand in by id: a voice never depends on their
@@ -103,17 +115,9 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   Kernel with `carries_bytes` false (Kernel 0.7.2, CC 3.1.2.1), at its true
   size: a small manifest moves, on a shaped-only link too, and a small digest
   no row names is still `bytes_in_row`.
-- **Behaviour change: until the Kernel reads rotations (0.7.3), a rotated
-  key's statement as its person counts for no one.** An occurrence voice or a
-  withdrawal signed by a rotated key (K2 signing as K) reads `KidNotOfIss`;
-  63.1.0 keeps that reading.
 - **A further voice on a held row signs as the identity only where the key's
   seating is in that row's past**, and under the key's own reference
   otherwise (`voice_held_row`).
-- **Behaviour change: a rotated key's occurrence voices and withdrawals read
-  `KidNotOfIss`.** The Kernel's voice reading has no rotation chain, so an
-  occurrence voice, or a withdrawal, signed by a rotated key (K2 signing as
-  K) now reads `KidNotOfIss` where it read as K before.
 - **A key bound under an identity signs as that identity, except for its own
   key record and proof of possession.** A producer cites the roster row that
   seats the key (`refs.also.cites`) so the seating is in the row's own past;
