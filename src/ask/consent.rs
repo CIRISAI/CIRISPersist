@@ -187,6 +187,31 @@ fn joint_read(
             stance_of(r)
         }
     };
+    eprintln!(
+        "CONSENT_PASSED principals {principals:?}; rows {}",
+        rows.len()
+    );
+    for &i in rows {
+        let r = c.g.row(i);
+        let party = match party_of(rd, &r.signer, &r.id) {
+            Party::Person(p) => format!("Person({p})"),
+            Party::Unresolved(p) => format!("Unresolved({p})"),
+        };
+        eprintln!(
+            "CONSENT_ROW id {:?} type {} signer {} party {} ends {} stance {} at {} dimension {:?} scope {:?} refs {:?} for_key {:?}",
+            r.id,
+            r.row_type,
+            r.signer,
+            party,
+            ends(r),
+            if ends(r) { "Revoked(by ends)" } else { "by stance_of" },
+            r.asserted_at_ms,
+            r.payload.as_ref().and_then(|p| p.get_text("dimension")),
+            scope_members(r),
+            r.refs,
+            for_key_of(r),
+        );
+    }
     let got = consent_read_why(
         c,
         rows,

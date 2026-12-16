@@ -446,3 +446,58 @@ both!(causal_past, causal_past_not_signed_instant);
 both!(owner_withdraws, owner_withdraws_node_grant);
 both!(fresh_by_refs, fresh_grant_by_refs);
 both!(subjects, subjects_must_name_node_and_owner);
+
+// ---- probe: what the read is passed, per sequence (fails on purpose)
+
+/// Longer sequences, printed: (`g` grant, `w` withdraw the party's latest
+/// grant) by `k` (the node) or `o` (the owner). Fails on purpose.
+async fn show_sequences(dsn: &str) {
+    let mut out = Vec::new();
+    let cases: [(&str, &str); 6] = [
+        ("E1: node g, owner w, owner g, node g", "kg ow og kg"),
+        ("E2: node g, owner w, node g, owner g", "kg ow kg og"),
+        ("F: owner g, owner w, owner g (no node grant)", "og ow og"),
+        ("F2: owner g, owner w, owner g, node g", "og ow og kg"),
+        ("C: node g, owner w, owner g", "kg ow og"),
+        ("G: node g, owner g, owner w, owner g", "kg og ow og"),
+    ];
+    for (label, steps) in cases {
+        let w = world(dsn).await;
+        let mut at = 1000u64;
+        let mut last: std::collections::BTreeMap<char, Vec<u8>> = Default::default();
+        let mut log = Vec::new();
+        for st in steps.split(' ') {
+            let (who, what) = (st.chars().next().unwrap(), st.chars().nth(1).unwrap());
+            let by = if who == 'k' { &w.k } else { &w.w };
+            at += 1000;
+            if what == 'g' {
+                let stm = grant_with(&w, by, at, None, true, None).await;
+                let id = put(&w.k.engine, &stm).await;
+                last.insert(who, stm);
+                log.push(format!("{st}={}", &id.hex()[..8]));
+            } else {
+                // the owner withdraws the newest grant there is (its own, or
+                // the node's when it has none)
+                let target = last.get(&who).or_else(|| last.values().next()).cloned();
+                let Some(target) = target else { continue };
+                let id = put(&w.k.engine, &withdraw(by, &target, at).await).await;
+                log.push(format!("{st}={}", &id.hex()[..8]));
+            }
+        }
+        let dir = w.k.engine.federation_directory();
+        let read =
+            ciris_persist::ask::consent::community_trust_consent(dir.as_ref(), &w.k.pen.iss, None)
+                .await;
+        out.push(format!(
+            "{label}: {}; standing {:?}; read {read:?}",
+            log.join(" "),
+            standing(&w).await
+        ));
+    }
+    panic!("SEQUENCES\n{}", out.join("\n"));
+}
+
+#[test]
+fn zz_show_sequences() {
+    big(|| show_sequences("sqlite::memory:"));
+}
