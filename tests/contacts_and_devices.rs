@@ -28,11 +28,13 @@ mod fresh_pg;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::{may_receive, MayReceive};
 use ciris_persist::ask::moderation::{roster_vote, VoteState};
-use ciris_persist::ask::occurrence_plan::{plan_occurrences, PlannedDraft};
+use ciris_persist::ask::occurrence_plan::{
+    plan_evictions, plan_occurrences, OwedScope, PlannedDraft,
+};
 use ciris_persist::ask::produce::{
-    evict_device, found_room, further_voice, key_record, occurrence, owner_binding_for, Addressed,
-    BindingScope, Eviction, Founder, Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence,
-    OccurrenceKind, Pen,
+    found_room, further_voice, key_record, occurrence, owner_binding_for, Addressed, BindingScope,
+    Eviction, Founder, Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind,
+    Pen,
 };
 use ciris_persist::ask::seats::{devices_of, person_of_key, row_concluded};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -308,6 +310,41 @@ async fn deliver(
     waits
 }
 
+/// The rows of `items[from..]` that `may_receive` hands to `to` and that have
+/// not concluded in `to`'s store (printed; returned as failures when `strict`).
+async fn unconcluded_at(
+    s: &Engine,
+    items: &[Item],
+    from: usize,
+    to: &Person,
+    who: &str,
+    only_addressed: bool,
+) -> Vec<String> {
+    let dir = s.federation_directory();
+    let to_dir = to.engine.federation_directory();
+    let mut out = Vec::new();
+    for it in &items[from..] {
+        if only_addressed && !it.label.starts_with("planned") {
+            continue;
+        }
+        if !matches!(
+            may_receive(dir.as_ref(), &it.row, &to.pen.iss).await,
+            Ok(MayReceive::Yes)
+        ) {
+            continue;
+        }
+        let c = row_concluded(to_dir.as_ref(), &it.row).await;
+        println!(
+            "{who} holds only addressed rows: {} concluded: {c:?}",
+            it.label
+        );
+        if !matches!(c, Ok(true)) {
+            out.push(format!("{who}: {} did not conclude: {c:?}", it.label));
+        }
+    }
+    out
+}
+
 async fn run(dsns: [String; 4]) -> Vec<String> {
     let s_node = person_at(&dsns[0], "node").await;
     let s = &s_node.engine;
@@ -424,7 +461,7 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     .await
     .expect("D2's assent to D3's add");
     let yes3 = sign(&d2, &yes3).await;
-    let yes3_row = row_of(&yes3);
+    let _yes3_row = row_of(&yes3);
     put_s(s, &mut items, "D3's add at self, D2's assent", true, yes3).await;
     let dir_s = s.federation_directory();
     println!(
@@ -559,7 +596,8 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
             continue;
         };
         let cc = [d3_rec_row.0];
-        let mut t = template(&p, dev.0, &p_rec);
+        let planned_head = owed.heads.first().map_or(p_rec, |h| RowId(*h));
+        let mut t = template(&p, dev.0, &planned_head);
         if dev.1 == "D3" {
             t.asserted_at_ms = 3_500;
             t.cites = &cc;
@@ -591,6 +629,7 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     let mut w_c2 = deliver(s, &items, 0, &c2, "C2", true, &names).await;
     let mut w_m = deliver(s, &items, 0, &m, "M", false, &names).await;
     let mut seen = items.len();
+    let mut c_fails = unconcluded_at(s, &items, 0, &c, "C", true).await;
     println!("=== with D2 landed ===");
     let (_, _) = read_back("C", &c.engine, &p, &d2, &names, &w_c).await;
     let (c2_dev, c2_person) = read_back("C2", &c2.engine, &p, &d2, &names, &w_c2).await;
@@ -617,31 +656,43 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
         Err(e) => println!("S: before the removal: devices_of(P) failed: {e:?}"),
     }
     // 3. D2 leaves the list at `self` (P proposes, D2 assents) and lands.
-    let ev = evict_device(
-        &p.pen,
-        &Eviction {
-            placement: GrantPlacement::SelfScope,
-            identity_key_id: &p.pen.iss,
-            occurrence_key_id: &d2.pen.iss,
-            author: None,
-            for_key_id: None,
-            revoked_at_ms: 6_000,
-            effective_at_ms: 6_000,
-            head: &add3_row.0,
-            further_heads: &[],
-            cites: &[
-                p_rec.0,
-                d2_rec_row.0,
-                add_row.0,
-                d3_rec_row.0,
-                add3_row.0,
-                yes3_row.0,
-            ],
-            trusted_through: &[],
-            asserted_at_ms: 6_000,
-        },
+    let plan_e = plan_evictions(
+        dir_s.as_ref(),
+        &p.pen.iss,
+        &[],
+        std::slice::from_ref(&d2.pen.iss),
     )
-    .expect("the eviction");
+    .await
+    .expect("the eviction plan");
+    let w_self = plan_e
+        .withdrawals
+        .iter()
+        .find(|w| w.device == d2.pen.iss && w.scope == OwedScope::SelfScope)
+        .expect("the planner owes D2's removal at self");
+    let ev_cites = [p_rec.0, d2_rec_row.0, add_row.0, d3_rec_row.0, add3_row.0];
+    let ev = match w_self
+        .draft(
+            &p.pen,
+            &Eviction {
+                placement: GrantPlacement::SelfScope,
+                identity_key_id: &p.pen.iss,
+                occurrence_key_id: &d2.pen.iss,
+                author: None,
+                for_key_id: None,
+                revoked_at_ms: 6_000,
+                effective_at_ms: 6_000,
+                head: &w_self.heads[0],
+                further_heads: &[],
+                cites: &ev_cites,
+                trusted_through: &[],
+                asserted_at_ms: 6_000,
+            },
+        )
+        .expect("the eviction")
+    {
+        PlannedDraft::Row(d) => d,
+        PlannedDraft::Addressed { draft, .. } => draft,
+    };
     let ev_p = sign(&p, &ev).await;
     let ev_row = row_of(&ev_p);
     let vote = roster_vote(
@@ -691,6 +742,7 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     println!("PLAN owed: {:?}", plan.owed);
     println!("PLAN withdrawals: {:?}", plan.withdrawals);
     for w in &plan.withdrawals {
+        let in_force = w.heads.first().copied().unwrap_or(ev_row.0);
         let t = Eviction {
             placement: GrantPlacement::SelfScope,
             identity_key_id: &p.pen.iss,
@@ -699,7 +751,7 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
             for_key_id: None,
             revoked_at_ms: 7_000,
             effective_at_ms: 7_000,
-            head: &ev_row.0,
+            head: &in_force,
             further_heads: &[],
             cites: &[p_rec.0],
             trusted_through: &[],
@@ -717,6 +769,7 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
         names.entry(it.row).or_insert_with(|| it.label.clone());
     }
     w_c.extend(deliver(s, &items, seen, &c, "C", false, &names).await);
+    c_fails.extend(unconcluded_at(s, &items, seen, &c, "C", true).await);
     w_c2.extend(deliver(s, &items, seen, &c2, "C2", true, &names).await);
     w_m.extend(deliver(s, &items, seen, &m, "M", false, &names).await);
     seen = items.len();
@@ -728,6 +781,7 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
 
     // What is asserted: the reader who is handed the self rows reads the list.
     let mut fails = set_up;
+    fails.extend(c_fails);
     if c2_first != (true, true) {
         fails.push(format!(
             "C2 (handed the self rows) must read D1, D2 and D3, and D2 as P's: devices ok {}, person ok {}",
