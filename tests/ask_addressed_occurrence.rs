@@ -2812,7 +2812,8 @@ async fn end_binding(store: &Engine, revoker: &Person, node: &Person, binding: &
 /// accepted (an acceptance is no signed row). P owns two nodes, NB and NX.
 /// Accepted and no binding anywhere: owed for both nodes. One node has it:
 /// owed for the other. Not on the list: nothing, whatever the nodes hold.
-/// Ended by the owner after the acceptance: nothing owed.
+/// Ended by the owner after the acceptance: nothing; accepted again after the
+/// end: owed.
 async fn a_node_owes_its_binding_to_each_accepted_contact(dsn: &str) {
     let p = person(dsn, "user").await;
     let nb = person(dsn, "node").await;
@@ -2890,10 +2891,13 @@ async fn a_node_owes_its_binding_to_each_accepted_contact(dsn: &str) {
     end_binding(&store, &p, &nx, &on_nx, 4_000).await;
     let r = owed("NX ended after accepting", accepted(1_000)).await;
     assert!(binding_duties(&r).is_empty(), "an end is not undone: {r:?}");
-    // The Kernel keeps a node's later binding live after the owner ends it
-    // (today's answer; flips with the Kernel's release), so the node still
-    // has a binding addressed to C and owes nothing. Ending a binding that is
-    // held and not live is tested below, where `owed_by` itself decides.
+    // NB's binding ended too: still nothing.
+    end_binding(&store, &p, &nb, &on_nb, 4_500).await;
+    let r = owed("both ended", accepted(1_000)).await;
+    assert!(binding_duties(&r).is_empty(), "{r:?}");
+    // Accepted again after the ends: owed for both.
+    let r = owed("accepted again", accepted(5_000)).await;
+    assert_eq!(both(&r), want, "{r:?}");
 }
 
 /// The binding of NX addressed to C, signed by a SECOND DEVICE of P (`kid`
