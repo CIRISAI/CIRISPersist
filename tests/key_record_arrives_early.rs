@@ -73,56 +73,63 @@ fn word(r: &Result<StatementOutcome, ciris_persist::federation::Error>) -> Strin
 
 async fn run(dsn: &str, backend: &str) -> Vec<String> {
     let mut fails = Vec::new();
-    let a = person_at("sqlite::memory:", "user").await;
-    let b = person_at("sqlite::memory:", "user").await;
-    let by_a = key_record(&KeyRecord {
-        key: &b.key,
-        identity_types: &["user"],
-        asserted_at_ms: 1_000,
-        valid_until_ms: None,
-        evidence: None,
-        room: None,
-        issuer: Some(&a.pen.iss),
-    })
-    .expect("record draft");
-    let b_by_a = b.engine.sign_draft(&by_a).await.expect("B signs");
     let store = person_at(dsn, "node").await.engine;
-    // 1. B's own first record is held.
-    let r1 = store.put_edition2_statement(&b.record, None).await;
-    println!("[{backend}] 1. B's own record: {}", word(&r1));
-    // 2. A's record that issues B, A's own record NOT held.
-    let r2 = store.put_edition2_statement(&b_by_a, None).await;
-    println!(
-        "[{backend}] 2. A's record for B, A's own not held: {}",
-        word(&r2)
-    );
-    if r2.is_err() {
-        fails.push(format!(
-            "[{backend}] step 2: a key record whose issuer is not held yet is refused, not held: {}",
-            word(&r2)
-        ));
-    }
-    // 3. A's record arrives, then A's record for B is put again.
-    let r3 = store.put_edition2_statement(&a.record, None).await;
-    println!("[{backend}] 3a. A's own record: {}", word(&r3));
-    let r4 = store.put_edition2_statement(&b_by_a, None).await;
-    println!("[{backend}] 3b. A's record for B, put again: {}", word(&r4));
-    for (what, r) in [("1", &r1), ("3a", &r3), ("3b", &r4)] {
-        if r.is_err() {
-            fails.push(format!("[{backend}] step {what} is refused: {}", word(r)));
+    // every order of A's own record, B's own record and A's record for B
+    for order in [
+        [0usize, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let a = person_at("sqlite::memory:", "user").await;
+        let b = person_at("sqlite::memory:", "user").await;
+        let by_a = key_record(&KeyRecord {
+            key: &b.key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&a.pen.iss),
+        })
+        .expect("record draft");
+        let b_by_a = b.engine.sign_draft(&by_a).await.expect("B signs");
+        let rows = [
+            ("A's own record", &a.record),
+            ("B's own record", &b.record),
+            ("A's record for B", &b_by_a),
+        ];
+        let names: Vec<&str> = order.iter().map(|i| rows[*i].0).collect();
+        println!("[{backend}] order {names:?}");
+        for i in order {
+            let r = store.put_edition2_statement(rows[i].1, None).await;
+            println!("[{backend}]   {}: {}", rows[i].0, word(&r));
+            if r.is_err() {
+                fails.push(format!(
+                    "[{backend}] order {names:?}: {} is refused, not held: {}",
+                    rows[i].0,
+                    word(&r)
+                ));
+            }
+        }
+        let dir = store.federation_directory();
+        let who = person_of_key(dir.as_ref(), &b.pen.iss).await;
+        println!("[{backend}]   person_of_key(B) = {who:?}");
+        // once all three are held, putting A's record for B again is kept
+        let again = store.put_edition2_statement(&b_by_a, None).await;
+        println!(
+            "[{backend}]   A's record for B, put again: {}",
+            word(&again)
+        );
+        if again.is_err() {
+            fails.push(format!(
+                "[{backend}] order {names:?}: put again is refused: {}",
+                word(&again)
+            ));
         }
     }
-    let dir = store.federation_directory();
-    let who = person_of_key(dir.as_ref(), &b.pen.iss).await;
-    println!("[{backend}] person_of_key(B) = {who:?}");
-    let lookup = store
-        .federation_directory()
-        .lookup_public_key(&b.pen.iss)
-        .await;
-    println!(
-        "[{backend}] lookup_public_key(B) = {:?}",
-        lookup.map(|o| o.is_some())
-    );
     fails
 }
 
