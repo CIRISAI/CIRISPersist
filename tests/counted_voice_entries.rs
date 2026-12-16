@@ -1168,7 +1168,7 @@ async fn left_out_is_reported(dsn: &str) {
 async fn b2_return_table(dsn: &str) {
     use ciris_persist::ask::rows::{load_row, Loaded};
     use ciris_persist::ask::seats::row_reading;
-    use ciris_persist::federation::edition2::emit::{key_record_statement_draft, sorted_map};
+    use ciris_persist::federation::edition2::emit::{draft_row, sorted_map};
     use std::collections::BTreeMap;
     for variant in [
         "B2 with a FRESH record",
@@ -1225,7 +1225,15 @@ async fn b2_return_table(dsn: &str) {
                     )]),
                 ));
                 let named = sorted_map(m);
-                let d = key_record_statement_draft(&w.b2.key, &named).expect("draft");
+                let d = draft_row(
+                    &w.b2.pen.kid,
+                    &w.b.pen.iss,
+                    &w.b2.pen.iss,
+                    ciris_persist::federation::types::attestation_type::SCORES,
+                    ciris_persist::federation::edition2::emit::KEY_RECORD_FAMILY,
+                    &named,
+                )
+                .expect("draft");
                 let st = sign(&w.b2, &d).await;
                 let row = RowId::of_statement(&st).unwrap();
                 (&w.b2, row, Some(st))
