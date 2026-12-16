@@ -624,6 +624,106 @@ async fn a_waiting_list_row_is_reported(dsn: &str) {
     assert_eq!(w.not_giveable, vec![missing]);
 }
 
+// ---- an agent's own route ----------------------------------------------------
+
+/// A self route of an agent's key (the mesh once ran under the agent's key):
+/// stored as it was, it is never given as a route; a node's identical row
+/// is.
+async fn a_stored_agent_route_is_never_given_as_a_route(dsn: &str) {
+    use ciris_persist::ask::reads::{node_routes, node_routes_changed_since};
+    use ciris_persist::ask::route_read::nodes_at;
+    use ciris_persist::ask::rows::decode_statement;
+    use ciris_persist::federation::FederationDirectory;
+    let agent = person(dsn, &["agent"]).await;
+    let node = person(dsn, &["node"]).await;
+    let store = agent.engine.clone();
+    put_ok(&store, &agent.record).await;
+    put_ok(&store, &node.record).await;
+    let dir = store.federation_directory();
+    let mut routes = Vec::new();
+    for who in [&agent, &node] {
+        let head = RowId::of_statement(&who.record).unwrap();
+        let st = who
+            .engine
+            .sign_draft(&node_route(who, &head))
+            .await
+            .expect("signs");
+        let a = decode_statement(&st).expect("decode");
+        FederationDirectory::put_edition2_statement(dir.as_ref(), &a)
+            .await
+            .expect("stored below the door");
+        routes.push(a.row_id);
+    }
+    let held = node_routes(dir.as_ref(), &node.pen.iss)
+        .await
+        .expect("reads");
+    assert_eq!(held.len(), 1, "a node's route is given: {held:?}");
+    let held = node_routes(dir.as_ref(), &agent.pen.iss)
+        .await
+        .expect("reads");
+    assert!(held.is_empty(), "an agent's route is not given: {held:?}");
+    let dest = ciris_verify_core::transport_binding::compute_destination_hash(
+        "ciris",
+        &["node".to_owned()],
+        &[1; 32],
+        &[2; 32],
+    )
+    .expect("hash");
+    let at = nodes_at(dir.as_ref(), dest, 4_000_000_000_000, None)
+        .await
+        .expect("nodes_at");
+    assert!(
+        !at.in_force.iter().any(|h| h.node_key == agent.pen.iss),
+        "the agent is no node at that address: {at:?}"
+    );
+    let feed = node_routes_changed_since(dir.as_ref(), None, 100)
+        .await
+        .expect("feed");
+    assert!(
+        !feed.changes.iter().any(|(id, _)| *id == routes[0]),
+        "the agent's route is no route change: {:?}",
+        feed.changes
+    );
+}
+
+/// A batch a peer offers one statement at a time
+/// (`Engine::apply_replicated_statement`, the replicated door): the agent's
+/// route is refused with its reason and the other statements are applied.
+async fn a_peers_agent_route_is_refused_and_the_rest_of_the_batch_applies(dsn: &str) {
+    let agent = person(dsn, &["agent"]).await;
+    let node = person(dsn, &["node"]).await;
+    let other = person(dsn, &["node"]).await;
+    let receiver = person(dsn, &["user"]).await;
+    let store = receiver.engine.clone();
+    let route = |who: &Person| {
+        let head = RowId::of_statement(&who.record).unwrap();
+        (who.engine.clone(), node_route(who, &head))
+    };
+    let mut batch: Vec<Vec<u8>> = vec![
+        agent.record.clone(),
+        node.record.clone(),
+        other.record.clone(),
+    ];
+    for who in [&agent, &node, &other] {
+        let (e, d) = route(who);
+        batch.push(e.sign_draft(&d).await.expect("signs"));
+    }
+    let mut refused = Vec::new();
+    let mut applied = 0;
+    for st in &batch {
+        let id = RowId::of_statement(st).unwrap();
+        match store.apply_replicated_statement(st, &id.0).await {
+            Ok(_) => applied += 1,
+            Err(e) => refused.push((id, e)),
+        }
+    }
+    assert_eq!(refused.len(), 1, "exactly the agent's route: {refused:?}");
+    assert!(is_refusal(&refused[0].1), "{:?}", refused[0].1);
+    assert_eq!(applied, batch.len() - 1, "the rest of the batch applied");
+    let dir = store.federation_directory();
+    assert!(dir.edition2_voices(&refused[0].0).await.unwrap().is_empty());
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -700,4 +800,12 @@ both!(no_rule_serves_nothing_case, no_rule_serves_nothing);
 both!(
     a_waiting_list_row_is_reported_case,
     a_waiting_list_row_is_reported
+);
+both!(
+    a_stored_agent_route_is_not_a_route,
+    a_stored_agent_route_is_never_given_as_a_route
+);
+both!(
+    a_peers_agent_route_is_refused_the_batch_goes_on,
+    a_peers_agent_route_is_refused_and_the_rest_of_the_batch_applies
 );

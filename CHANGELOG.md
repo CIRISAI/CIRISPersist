@@ -28,6 +28,9 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   The check is the door's alone: a statement already stored is read again
   without it and stays the voice it was, and `person_directory` lists no
   route for a device (`PersonDirectory::routes` is empty).
+  A route row of a key whose held record is not a `node` is never read as a
+  route (`reads::node_routes`, `node_route`, `node_at`, the route-change
+  feed).
 
 - **`ask::list_owed`: a person's device list as a contact is owed it, and what
   of it still waits (CC 3.3.6.4).** `list_owed` gathers, per device of the
