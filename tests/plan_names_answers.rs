@@ -170,7 +170,15 @@ async fn add_planned(
     Some(add_row)
 }
 
-async fn run(dsn: &str, backend: &str) -> Vec<String> {
+async fn run(dsn: &str, backend: &str, one_head: bool) -> Vec<String> {
+    let backend = &format!(
+        "{backend}{}",
+        if one_head {
+            ", removal headed at D3's add alone"
+        } else {
+            ""
+        }
+    );
     let mut fails = Vec::new();
     let p = person_at("sqlite::memory:", "user").await;
     let [d2, d3, d4] = [
@@ -274,6 +282,10 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
         asserted_at_ms: 6_000,
     };
     if let Some(w) = plan.withdrawals.iter().find(|w| w.device == d2.pen.iss) {
+        let mut w = w.clone();
+        if one_head {
+            w.heads = vec![a3.expect("D3's add").0];
+        }
         let d = match w.draft(&p.pen, &t).expect("draft") {
             PlannedDraft::Row(d) => d,
             PlannedDraft::Addressed { draft, .. } => draft,
@@ -342,7 +354,8 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
 #[test]
 fn sqlite_the_plan_names_the_answers() {
     big(|| async {
-        let fails = run("sqlite::memory:", "sqlite").await;
+        let mut fails = run("sqlite::memory:", "sqlite", false).await;
+        fails.extend(run("sqlite::memory:", "sqlite", true).await);
         assert!(fails.is_empty(), "{}", fails.join("\n"));
     });
 }
@@ -355,7 +368,8 @@ fn postgres_the_plan_names_the_answers() {
             eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
             return;
         };
-        let fails = run(&dsn, "postgres").await;
+        let mut fails = run(&dsn, "postgres", false).await;
+        fails.extend(run(&dsn, "postgres", true).await);
         fresh_pg::drop_pg(&base, &name).await;
         assert!(fails.is_empty(), "{}", fails.join("\n"));
     });
