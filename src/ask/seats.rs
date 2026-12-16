@@ -580,7 +580,6 @@ where
     // or named by a row of the reading, still waits.
     let asked_by_id: BTreeSet<RowId> = seed.rows.iter().copied().chain(seed.founding).collect();
     let ids = without_unproven(dir, ids, &asked_by_id).await?;
-    let ids = without_steps_over_ballots(dir, ids, &asked_by_id).await?;
     let ids = rows::past(dir, &ids).await?;
     let first = RowSet::gather(dir, &ids.iter().copied().collect::<Vec<_>>()).await?;
     // Item 2: the keys those rows are signed by or name, and their key lane.
@@ -603,7 +602,6 @@ where
     // before, its answers an `Other` row).
     let answers = family_id(P_OBJECTION);
     let below = rows::over_in(dir, &all, &BTreeSet::from([windows, answers])).await?;
-    let below = without_steps_over_ballots(dir, below, &asked_by_id).await?;
     all.extend(below);
     let all = without_unproven(dir, all, &asked_by_id).await?;
     let roots = all.clone();
@@ -825,42 +823,6 @@ where
         }
         if !waits.is_empty() {
             out.insert(*id, waits);
-        }
-    }
-    Ok(out)
-}
-
-/// `ids` without the window steps that name a ballot: a step names an opener,
-/// and a ballot opens no window, so such a row is no step of any window and
-/// bears on no roster. Those in `asked` stay.
-async fn without_steps_over_ballots<D>(
-    dir: &D,
-    ids: BTreeSet<RowId>,
-    asked: &BTreeSet<RowId>,
-) -> Result<BTreeSet<RowId>, AskError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let ballot = family_id("ballot:moderation_action");
-    let mut out = BTreeSet::new();
-    for id in ids {
-        let mut over_ballot = false;
-        if !asked.contains(&id) {
-            if let rows::Loaded::Row(p) = rows::load_row(dir, &id).await? {
-                if fam(&p, P_WINDOW) {
-                    for t in names_of(&p, &[ROLE_TARGET]) {
-                        if matches!(
-                            rows::load_row(dir, &t).await?,
-                            rows::Loaded::Row(o) if o.family == ballot
-                        ) {
-                            over_ballot = true;
-                        }
-                    }
-                }
-            }
-        }
-        if !over_ballot {
-            out.insert(id);
         }
     }
     Ok(out)
