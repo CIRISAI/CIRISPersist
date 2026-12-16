@@ -811,7 +811,7 @@ mod tests {
             2,
             Some(1),
             map(vec![]),
-            &[v(1, 2, 2), v(2, 1, 1)],
+            &[v(1, 2, 1), v(2, 1, 1)],
         );
         assert!(ks(&[Held::of(&rec, None)], &real_asked(1)).contains(&key(2)));
         let rot = row(2, "key:record", 3, Some(3), map(vec![]), &[v(2, 3, 3)]);

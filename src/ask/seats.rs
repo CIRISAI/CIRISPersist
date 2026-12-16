@@ -1065,6 +1065,8 @@ struct KeyRec {
     types: Vec<String>,
     /// Signed by the key it is of.
     own: bool,
+    /// The key issued it for itself: its author is the key.
+    self_issued: bool,
     /// The record names another held record of the same key (under any
     /// `refs` member): a renewal, not a first record.
     renews: bool,
@@ -1087,6 +1089,7 @@ fn key_recs(raw: &BTreeMap<RowId, PRow>) -> Vec<KeyRec> {
             until: member(r, "valid_until").and_then(Value::as_i64),
             types: identity_types(r),
             own: r.signer == r.sub,
+            self_issued: r.author.as_deref() == Some(r.sub.as_str()),
             renews: renews(r, raw),
         })
         .collect()
@@ -1260,7 +1263,7 @@ fn key_record_role(
     }
     if recs
         .iter()
-        .filter(|k| k.key == row.sub && k.own && !k.renews)
+        .filter(|k| k.key == row.sub && k.self_issued && !k.renews)
         .count()
         > 1
     {
@@ -4733,7 +4736,9 @@ mod first_record_tests {
     use super::fixtures::{map, row, text, v};
     use super::*;
 
-    fn record(id: u8, sub: u8, author: u8, voice: u8) -> PRow {
+    /// A record of key `sub` issued by `author`; the key itself signs it, as a
+    /// key record is presented by the statement of the key it is of.
+    fn record(id: u8, sub: u8, author: u8) -> PRow {
         let payload = map(vec![("identity_type", Value::Array(vec![text("user")]))]);
         row(
             id,
@@ -4756,8 +4761,8 @@ mod first_record_tests {
     #[test]
     fn a_record_issued_by_another_key_is_no_second_first_record() {
         for (own_id, other_id) in [(1u8, 2u8), (2, 1)] {
-            let own = record(own_id, 5, 5, 5);
-            let other = record(other_id, 5, 6, 6);
+            let own = record(own_id, 5, 5);
+            let other = record(other_id, 5, 6);
             let got = roles(vec![own, other]);
             assert!(matches!(got[0], Ok(KeyRecordRole::GenesisFirst)));
             assert!(matches!(got[1], Ok(KeyRecordRole::Registered)));
@@ -4766,7 +4771,7 @@ mod first_record_tests {
 
     #[test]
     fn two_records_the_key_issued_for_itself_stay_undecided() {
-        let got = roles(vec![record(1, 5, 5, 5), record(2, 5, 5, 5)]);
+        let got = roles(vec![record(1, 5, 5), record(2, 5, 5)]);
         assert!(got.iter().all(|g| matches!(
             g,
             Err(AskError::UndecidedAt {
