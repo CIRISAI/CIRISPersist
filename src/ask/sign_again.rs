@@ -104,6 +104,9 @@ pub struct Entry {
 pub struct Waiting {
     /// The row.
     pub row: RowId,
+    /// What it is, where that can be told (`None` if unknown). A withdrawal
+    /// that waits is not signed again.
+    pub kind: Option<Kind>,
     /// Why it waits.
     pub why: String,
 }
@@ -120,6 +123,10 @@ pub struct SignedByDevice {
     pub entries: Vec<Entry>,
     /// The rows that cannot be judged yet.
     pub waiting: Vec<Waiting>,
+    /// Rows the readings say are not in force (ended, replaced, lapsed, or
+    /// not read as the person's): they cannot be signed again, and they are
+    /// listed so that "ended" and "lost" can be told apart.
+    pub not_in_force: Vec<(RowId, Kind)>,
     /// Rows the device signed for the person whose family fits no kind, by
     /// family pattern and count (a post, a key record, a custody row).
     pub not_listed: Vec<(String, usize)>,
@@ -134,6 +141,12 @@ pub enum AgainError {
     /// The row is the binding of the removed device's own node.
     #[error("row {0:?} is a binding of the removed device's own node and is never signed again")]
     OwnNode(RowId),
+    /// The binding of an agent or a node is not signed again: the removal
+    /// names it in `trusted_through`.
+    #[error(
+        "row {0:?} is the binding of an agent or a node: the removal names it, nothing is signed"
+    )]
+    NamedInstead(RowId),
     /// The row is a seat or a duty: it stays and nothing is signed.
     #[error("row {0:?} is a seat or a duty: it stays, nothing is signed")]
     Stays(RowId),
@@ -164,9 +177,6 @@ pub enum AgainError {
 pub struct AgainOutcome {
     /// The drafts, withdrawals first.
     pub drafts: Vec<AgainDraft>,
-    /// Bindings of agents and nodes: not signed again. The removal names them
-    /// in `trusted_through`; no draft.
-    pub to_name: Vec<RowId>,
     /// Rows another live device already signed again: nothing is drafted, so a
     /// second call does no harm. Each with the row that signed it again.
     pub already: Vec<(RowId, RowId)>,
@@ -384,6 +394,20 @@ where
     }
 }
 
+/// What a held row is, told from its statement (a row that cannot be
+/// presented yet): `None` where it cannot be told.
+async fn kind_of_held<D>(dir: &D, id: &RowId) -> Option<Kind>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let st = dir.edition2_voices(id).await.ok()?.into_iter().next()?;
+    let (family, row_type) = crate::federation::edition2::emit::family_of_statement(&st)?;
+    if row_type == attestation_type::WITHDRAWS || row_type == attestation_type::RECANTS {
+        return Some(Kind::Withdrawal);
+    }
+    kind_of_family(&registry_pattern(&family))
+}
+
 fn other_party(r: &PRow, kind: Kind, targets: &RowSet) -> Option<Key> {
     match kind {
         Kind::Contact => text(r, "for_key_id"),
@@ -526,21 +550,25 @@ where
     let targets = RowSet::gather(dir, &want_targets).await?;
 
     let mut waiting: Vec<Waiting> = Vec::new();
+    let mut not_in_force: Vec<(RowId, Kind)> = Vec::new();
     for id in &set.lacks {
         waiting.push(Waiting {
             row: *id,
+            kind: kind_of_held(dir, id).await,
             why: "the row is not held in full".into(),
         });
     }
     for (id, e) in &set.not_presentable {
         waiting.push(Waiting {
             row: *id,
+            kind: kind_of_held(dir, id).await,
             why: format!("the row cannot be presented yet: {e:?}"),
         });
     }
     for id in &set.unproven {
         waiting.push(Waiting {
             row: *id,
+            kind: kind_of_held(dir, id).await,
             why: "no statement of the row is proven yet".into(),
         });
     }
@@ -580,8 +608,12 @@ where
             judge(dir, &targets, r, kind, now_ms).await?
         };
         match judged {
-            Judged::NotLive => {}
-            Judged::Waiting(why) => waiting.push(Waiting { row: *id, why }),
+            Judged::NotLive => not_in_force.push((*id, kind)),
+            Judged::Waiting(why) => waiting.push(Waiting {
+                row: *id,
+                kind: Some(kind),
+                why,
+            }),
             Judged::Live => {
                 let own_node = matches!(kind, Kind::Binding | Kind::Contact)
                     && (own_nodes.contains(&r.sub) || &r.sub == device);
@@ -604,32 +636,38 @@ where
     }
     entries.sort_by_key(|e| (e.kind, e.row));
     waiting.sort_by_key(|w| w.row);
+    not_in_force.sort();
     Ok(SignedByDevice {
         person: person.clone(),
         device: device.clone(),
         entries,
         waiting,
+        not_in_force,
         not_listed: not_listed.into_iter().collect(),
         under_other_names,
     })
 }
 
 /// The payload of `r` with its stated instant replaced.
-fn restated(r: &PRow, at_ms: u64) -> Option<Value> {
+fn restated(r: &PRow, at_ms: u64, refs: Option<Option<Value>>) -> Option<Value> {
     let Some(Value::Map(m)) = &r.payload else {
         return None;
     };
-    Some(Value::Map(
-        m.iter()
-            .map(|(k, v)| {
-                if k.as_text() == Some("asserted_at") {
-                    (k.clone(), Value::Uint(at_ms))
-                } else {
-                    (k.clone(), v.clone())
-                }
-            })
-            .collect(),
-    ))
+    let mut out: Vec<(Value, Value)> = m
+        .iter()
+        .filter(|(k, _)| refs.is_none() || k.as_text() != Some("refs"))
+        .map(|(k, v)| {
+            if k.as_text() == Some("asserted_at") {
+                (k.clone(), Value::Uint(at_ms))
+            } else {
+                (k.clone(), v.clone())
+            }
+        })
+        .collect();
+    if let Some(Some(v)) = refs {
+        out.push((Value::Text("refs".to_owned()), v));
+    }
+    Some(crate::federation::edition2::emit::sorted_map(out))
 }
 
 /// **THE DRAFTS OF THE NEW SIGNATURES** by the calling device `pen` for the
@@ -666,12 +704,26 @@ where
     let listing = signed_by_device(dir, person, device, own_nodes, now_ms).await?;
     let chosen: BTreeSet<RowId> = rows_chosen.iter().copied().collect();
     let mut picked: Vec<&Entry> = Vec::new();
+    // A binding of the removed device's own node is refused by name whatever
+    // the readings say of it: it never needs to be listed in force.
+    for id in &chosen {
+        if let Loaded::Row(r) = rows::load_row(dir, id).await.map_err(AskError::from)? {
+            if matches!(classify(&r), Some(Kind::Binding | Kind::Contact))
+                && (own_nodes.contains(&r.sub) || &r.sub == device)
+            {
+                return Err(AgainError::OwnNode(*id));
+            }
+        }
+    }
     for id in &chosen {
         let Some(e) = listing.entries.iter().find(|e| e.row == *id) else {
             return Err(AgainError::NotListed(*id));
         };
         if e.own_node {
             return Err(AgainError::OwnNode(*id));
+        }
+        if e.kind == Kind::Binding {
+            return Err(AgainError::NamedInstead(*id));
         }
         match (e.kind, e.open_vote) {
             (Kind::Stays, _) => return Err(AgainError::Stays(*id)),
@@ -684,10 +736,6 @@ where
     let at = u64::try_from(now_ms).unwrap_or(0);
     let mut out = AgainOutcome::default();
     for e in picked {
-        if e.kind == Kind::Binding {
-            out.to_name.push(e.row);
-            continue;
-        }
         if let (Some(by), true) = (e.signed_again_by, e.kind != Kind::Vote) {
             out.already.push((e.row, by));
             continue;
@@ -706,7 +754,21 @@ where
                 .ok_or_else(|| bad("no statement of the row is held"))?;
             further_voice(st, pen).map_err(|x| bad(&x.to_string()))?
         } else {
-            let payload = restated(&r, at).ok_or_else(|| bad("the payload is not held"))?;
+            // A consent is a SUCCESSOR in its series: fresh refs.
+            let refs = if e.kind == Kind::Consent {
+                let series = text(&r, "for_key_id").unwrap_or_else(|| pen.iss.clone());
+                let c = super::consent::consent_refs(dir, &pen.iss, &series).await?;
+                let cites: Vec<[u8; 32]> = c.cites.iter().map(|x| x.0).collect();
+                Some(super::produce::consent_refs_value(
+                    c.head.as_ref().map(|x| &x.0),
+                    c.voice.as_ref().map(|x| &x.0),
+                    c.prev.as_ref().map(|x| &x.0),
+                    &cites,
+                ))
+            } else {
+                None
+            };
+            let payload = restated(&r, at, refs).ok_or_else(|| bad("the payload is not held"))?;
             draft_row(&pen.kid, &pen.iss, &r.sub, &r.row_type, &r.family, &payload)
                 .map_err(|x| bad(&x.to_string()))?
         };

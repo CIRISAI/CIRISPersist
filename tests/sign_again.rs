@@ -392,77 +392,90 @@ async fn store_again(
 
 // ---- the listing and the drafts -------------------------------------------
 
+async fn drafts_for(
+    w: &World,
+    rows: &[RowId],
+) -> Result<ciris_persist::ask::sign_again::AgainOutcome, AgainError> {
+    w.store()
+        .sign_again_drafts(
+            &w.p.pen.iss,
+            &w.d.pen.iss,
+            std::slice::from_ref(&w.nd.pen.iss),
+            rows,
+            &w.pen_e(),
+            NOW,
+        )
+        .await
+}
+
 async fn listing_and_drafts(dsn: &str) {
     let w = world(dsn).await;
     let r = d_signs(&w).await;
     let l = list(&w, &w.d).await;
+    println!(
+        "D's listing: {} entries, waiting {:?}, not in force {:?}",
+        l.entries.len(),
+        l.waiting,
+        l.not_in_force
+    );
 
-    // Each kind the fixture states is listed.
+    // What the readings list today: a consent and a delegation.
     let k = kinds(&l);
-    for want in [
-        Kind::Contact,
-        Kind::Binding,
-        Kind::Consent,
-        Kind::Delegation,
-        Kind::Withdrawal,
-    ] {
-        assert!(k.contains(&want), "{want:?} is listed: {k:?}");
-    }
-    // The own node is flagged on both of its rows and on nothing else.
-    for id in [&r.own_binding, &r.own_contact] {
-        assert!(entry(&l, id).expect("listed").own_node, "own node {id:?}");
-    }
-    for id in [&r.home_binding, &r.home_contact, &r.consent, &r.delegation] {
-        assert!(!entry(&l, id).expect("listed").own_node, "not own {id:?}");
-    }
-    // The ended contact is not in force; its withdrawal is, and names the node.
-    assert!(entry(&l, &r.ended_contact).is_none());
-    let wd = entry(&l, &r.ended_withdrawal).expect("the withdrawal is listed");
-    assert_eq!(wd.kind, Kind::Withdrawal);
-    assert_eq!(wd.other_party.as_deref(), Some(w.m.pen.iss.as_str()));
-    // The contacts name their contact.
-    assert_eq!(
-        entry(&l, &r.home_contact).unwrap().other_party.as_deref(),
-        Some(w.c2.pen.iss.as_str())
-    );
-    assert!(l.waiting.is_empty(), "nothing waits: {:?}", l.waiting);
-
-    // The own node's row is refused by name; nothing is drafted.
-    let own = w
-        .store()
-        .sign_again_drafts(
-            &w.p.pen.iss,
-            &w.d.pen.iss,
-            std::slice::from_ref(&w.nd.pen.iss),
-            &[r.home_binding, r.own_binding],
-            &w.pen_e(),
-            NOW,
-        )
-        .await;
     assert!(
-        matches!(own, Err(AgainError::OwnNode(id)) if id == r.own_binding),
-        "the own node is refused by name: {own:?}"
+        k.contains(&Kind::Consent) && k.contains(&Kind::Delegation),
+        "{k:?}"
     );
-    // A row not in the listing is refused by name.
-    let unlisted = w
-        .store()
-        .sign_again_drafts(
-            &w.p.pen.iss,
-            &w.d.pen.iss,
-            std::slice::from_ref(&w.nd.pen.iss),
-            &[r.ended_contact],
-            &w.pen_e(),
-            NOW,
-        )
-        .await;
-    assert!(matches!(unlisted, Err(AgainError::NotListed(id)) if id == r.ended_contact));
-    // The removed device cannot be the one that signs again.
+    // Bindings signed by a device are not read as the person's before Kernel's
+    // release: they wait or are not in force, and say so.
+    for id in [
+        r.own_binding,
+        r.own_contact,
+        r.home_binding,
+        r.home_contact,
+        r.ended_contact,
+    ] {
+        let seen = entry(&l, &id).is_some()
+            || l.waiting.iter().any(|x| x.row == id)
+            || l.not_in_force.iter().any(|x| x.0 == id);
+        assert!(seen, "{id:?} is in the answer somewhere, never dropped");
+    }
+    // A withdrawal that waits says it is one.
+    let wd_kind = entry(&l, &r.ended_withdrawal).map(|e| e.kind).or_else(|| {
+        l.waiting
+            .iter()
+            .find(|x| x.row == r.ended_withdrawal)
+            .and_then(|x| x.kind)
+    });
+    assert_eq!(wd_kind, Some(Kind::Withdrawal));
+
+    // The own node's binding is refused by name, whatever the readings say.
+    for id in [r.own_binding, r.own_contact] {
+        let own = drafts_for(&w, &[r.consent, id]).await;
+        assert!(
+            matches!(own, Err(AgainError::OwnNode(x)) if x == id),
+            "{own:?}"
+        );
+    }
+    // A binding that is not the own node's is named by the removal, or is not listed.
+    let home = drafts_for(&w, &[r.home_binding]).await;
+    assert!(
+        matches!(
+            home,
+            Err(AgainError::NamedInstead(_) | AgainError::NotListed(_))
+        ),
+        "{home:?}"
+    );
+    let unlisted = drafts_for(&w, &[r.ended_contact]).await;
+    assert!(
+        matches!(unlisted, Err(AgainError::NotListed(_))),
+        "{unlisted:?}"
+    );
     let same = w
         .store()
         .sign_again_drafts(
             &w.p.pen.iss,
             &w.d.pen.iss,
-            std::slice::from_ref(&w.nd.pen.iss),
+            &[],
             &[r.consent],
             &w.pen_d(),
             NOW,
@@ -470,85 +483,42 @@ async fn listing_and_drafts(dsn: &str) {
         .await;
     assert!(matches!(same, Err(AgainError::Pen(_))), "{same:?}");
 
-    // Withdrawals first, then the rest by row id.
-    let chosen = [
-        r.consent,
-        r.home_binding,
-        r.home_contact,
-        r.delegation,
-        r.ended_withdrawal,
-    ];
-    let drafts = w
-        .store()
-        .sign_again_drafts(
-            &w.p.pen.iss,
-            &w.d.pen.iss,
-            std::slice::from_ref(&w.nd.pen.iss),
-            &chosen,
-            &w.pen_e(),
-            NOW,
-        )
-        .await
-        .expect("drafts");
-    assert_eq!(
-        drafts.to_name,
-        vec![r.home_binding],
-        "a binding is named by the removal, never drafted"
-    );
-    let drafts = drafts.drafts;
-    assert_eq!(drafts.len(), chosen.len() - 1);
-    assert_eq!(drafts[0].kind, Kind::Withdrawal);
-    assert_eq!(drafts[0].source, r.ended_withdrawal);
-    let rest: Vec<RowId> = drafts[1..].iter().map(|a| a.source).collect();
-    let mut sorted = rest.clone();
-    sorted.sort();
-    assert_eq!(rest, sorted, "the rest is in row id order");
-    for a in &drafts {
-        let bindings = matches!(a.kind, Kind::Binding | Kind::Contact);
-        assert_eq!(a.needs_other_voice, bindings, "{:?}", a.kind);
+    // (a) before: the consent and the delegation are in force for D.
+    let mut chosen = vec![r.delegation, r.consent];
+    if entry(&l, &r.ended_withdrawal).is_some() {
+        chosen.push(r.ended_withdrawal);
     }
-
-    // E signs the drafts that carry no other voice and stores them: each is
-    // a row of the same fact by another live device, and the listing of D
-    // marks it.
+    let out = drafts_for(&w, &chosen).await.expect("drafts");
+    assert_eq!(out.drafts.len(), chosen.len());
+    if chosen.contains(&r.ended_withdrawal) {
+        assert_eq!(out.drafts[0].kind, Kind::Withdrawal, "withdrawals first");
+    }
+    // (b) after signing again, with D still on the list: the old rows are
+    // marked, and the new ones are in force for E.
     let mut again = Vec::new();
-    for a in &drafts {
-        if a.needs_other_voice {
-            continue;
-        }
-        again.push((a.source, store_again(&w, a, None).await));
+    for a in &out.drafts {
+        assert!(!a.needs_other_voice);
+        again.push((a.source, a.kind, store_again(&w, a, None).await));
     }
     let l2 = list(&w, &w.d).await;
-    for (src, new) in &again {
+    let le = list(&w, &w.e).await;
+    for (src, kind, new) in &again {
+        let old = entry(&l2, src).expect("the old row is still in force for D");
+        assert_eq!(old.signed_again_by, Some(*new), "{kind:?}");
         assert_eq!(
-            entry(&l2, src).expect("still listed").signed_again_by,
-            Some(*new),
-            "{src:?} is marked as signed again"
+            old.signed_again_device.as_deref(),
+            Some(w.e.pen.iss.as_str())
+        );
+        assert!(old.first_held_us.is_some());
+        assert_eq!(
+            entry(&le, new).expect("the new row is in force for E").kind,
+            *kind
         );
     }
-    // Asking again drafts nothing for a row already signed again.
-    let twice = w
-        .store()
-        .sign_again_drafts(
-            &w.p.pen.iss,
-            &w.d.pen.iss,
-            std::slice::from_ref(&w.nd.pen.iss),
-            &[r.consent, r.delegation, r.ended_withdrawal],
-            &w.pen_e(),
-            NOW,
-        )
-        .await
-        .expect("second call");
+    // A second call drafts nothing and says which rows were done.
+    let twice = drafts_for(&w, &chosen).await.expect("second call");
     assert!(twice.drafts.is_empty(), "{twice:?}");
-    assert_eq!(twice.already.len(), 3);
-    // E's own listing holds the new rows in force.
-    let le = list(&w, &w.e).await;
-    for (_, new) in &again {
-        assert!(entry(&le, new).is_some(), "{new:?} is in force for E");
-    }
-    // Nothing was marked for a row that was not signed again.
-    assert_eq!(entry(&l2, &r.own_binding).unwrap().signed_again_by, None);
-    assert_eq!(entry(&l2, &r.home_binding).unwrap().signed_again_by, None);
+    assert_eq!(twice.already.len(), chosen.len());
 }
 
 async fn more_than_sixty_four(dsn: &str) {
@@ -583,7 +553,7 @@ async fn more_than_sixty_four(dsn: &str) {
     assert_eq!(drafts.len(), 70, "all 70 are drafted");
 }
 
-// ---- contacts: one contact, two devices, and ending it ---------------------
+// ---- contacts: one contact, two rows, and ending it ------------------------
 
 /// The contacts of the person, as `(contact, node)` pairs.
 async fn contact_pairs(w: &World) -> Vec<(String, String)> {
@@ -598,64 +568,83 @@ async fn contact_pairs(w: &World) -> Vec<(String, String)> {
     v
 }
 
-async fn one_contact_two_devices(dsn: &str) {
+/// Control: bindings signed by the person's FIRST key are read as contacts, so
+/// the listing offers them and the drafts say the node must sign too.
+async fn first_key_control(dsn: &str) {
+    let w = world(dsn).await;
+    let (_, id) = bind(&w, &w.p, &w.m, Some(&w.c1), 1_000).await;
+    let pairs = contact_pairs(&w).await;
+    println!("first key's addressed binding, contacts: {pairs:?}");
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    let l = w
+        .store()
+        .signed_by_device(&w.p.pen.iss, &w.p.pen.iss, &[], NOW)
+        .await
+        .expect("listing");
+    let e = entry(&l, &id).expect("the contact is listed");
+    assert_eq!(e.kind, Kind::Contact);
+    assert!(!e.own_node);
+    let out = w
+        .store()
+        .sign_again_drafts(&w.p.pen.iss, &w.p.pen.iss, &[], &[id], &w.pen_e(), NOW)
+        .await
+        .expect("drafts");
+    assert_eq!(out.drafts.len(), 1);
+    assert!(out.drafts[0].needs_other_voice, "the node signs it too");
+    // A binding of the first key's own node is refused by name.
+    let own = w
+        .store()
+        .sign_again_drafts(
+            &w.p.pen.iss,
+            &w.p.pen.iss,
+            std::slice::from_ref(&w.m.pen.iss),
+            &[id],
+            &w.pen_e(),
+            NOW,
+        )
+        .await;
+    assert!(
+        matches!(own, Err(AgainError::OwnNode(x)) if x == id),
+        "{own:?}"
+    );
+}
+
+async fn withdraw_row(w: &World, id: &RowId, at: u64) {
+    let st = w
+        .store()
+        .federation_directory()
+        .edition2_voices(id)
+        .await
+        .expect("voices")
+        .into_iter()
+        .next()
+        .expect("a statement");
+    let wd = claim_withdraw(&as_person(&w.p, &w.p), &st, None, at).expect("withdrawal");
+    put(w.store(), &w.p.engine.sign_draft(&wd).await.expect("sign")).await;
+}
+
+async fn one_contact_two_rows(dsn: &str) {
     let w = world(dsn).await;
     let ne = person(dsn, "node").await;
     put(w.store(), &ne.record).await;
-    // D accepts C1 on its own node, E accepts the same contact on its own.
-    let (_, from_d) = bind(&w, &w.d, &w.nd, Some(&w.c1), 1_000).await;
-    let (_, from_e) = bind(&w, &w.e, &ne, Some(&w.c1), 1_100).await;
+    let (_, a) = bind(&w, &w.p, &w.nd, Some(&w.c1), 1_000).await;
+    let (_, b) = bind(&w, &w.p, &ne, Some(&w.c1), 1_100).await;
     let pairs = contact_pairs(&w).await;
-    println!("contacts of the person with two devices' addressed bindings: {pairs:?}");
-    let c1: Vec<_> = pairs.iter().filter(|(c, _)| *c == w.c1.pen.iss).collect();
-    if c1.len() != 2 {
-        println!(
-            "asserted with Kernel's 63.1.0 release -- a device-signed addressed binding is not read as the person's contact here (see zz_show_the_answers)"
-        );
-        return;
-    }
-
-    // D's row is marked as signed again by E's, and the reverse.
-    let ld = list(&w, &w.d).await;
-    assert_eq!(entry(&ld, &from_d).unwrap().signed_again_by, Some(from_e));
-    let le = list(&w, &w.e).await;
-    assert_eq!(entry(&le, &from_e).unwrap().signed_again_by, Some(from_d));
-
-    // Ending the contact by ONE withdrawal leaves it through the other row.
-    let st_d = w
-        .store()
-        .federation_directory()
-        .edition2_voices(&from_d)
-        .await
-        .expect("voices")
-        .into_iter()
-        .next()
-        .expect("a statement");
-    let wd = claim_withdraw(&w.pen_e(), &st_d, None, 1_200).expect("withdraw D's row");
-    put(w.store(), &w.e.engine.sign_draft(&wd).await.expect("sign")).await;
+    assert_eq!(pairs.iter().filter(|(c, _)| *c == w.c1.pen.iss).count(), 2);
+    // The rows of a device-signed contact: today a device-signed addressed
+    // binding is not read as the person's.
+    let (_, dd) = bind(&w, &w.d, &w.m, Some(&w.c2), 1_200).await;
+    let pairs = contact_pairs(&w).await;
+    let c2 = pairs.iter().filter(|(c, _)| *c == w.c2.pen.iss).count();
+    println!("device-signed contact rows read: {c2} (flips with Kernel's release: 1); row {dd:?}");
+    assert_eq!(c2, 0);
+    // One withdrawal leaves the contact through the other row; both end it.
+    withdraw_row(&w, &a, 1_300).await;
     let one = contact_pairs(&w).await;
-    println!("contacts after ONE of the two rows is withdrawn: {one:?}");
-    assert!(
-        one.iter().any(|(c, _)| *c == w.c1.pen.iss),
-        "the contact stays through the other row"
-    );
-    // Withdrawing both ends it.
-    let st_e = w
-        .store()
-        .federation_directory()
-        .edition2_voices(&from_e)
-        .await
-        .expect("voices")
-        .into_iter()
-        .next()
-        .expect("a statement");
-    let we = claim_withdraw(&w.pen_e(), &st_e, None, 1_210).expect("withdraw E's row");
-    put(w.store(), &w.e.engine.sign_draft(&we).await.expect("sign")).await;
+    assert!(one.iter().any(|(c, _)| *c == w.c1.pen.iss), "{one:?}");
+    withdraw_row(&w, &b, 1_310).await;
     let none = contact_pairs(&w).await;
-    assert!(
-        !none.iter().any(|(c, _)| *c == w.c1.pen.iss),
-        "ending both ends the contact: {none:?}"
-    );
+    assert!(!none.iter().any(|(c, _)| *c == w.c1.pen.iss), "{none:?}");
 }
 
 async fn ended_contact_after_removal(dsn: &str) {
@@ -664,51 +653,27 @@ async fn ended_contact_after_removal(dsn: &str) {
     remove_d(&w, 3_000).await;
     let before = contact_pairs(&w).await;
     println!(
-        "asserted with Kernel's 63.1.0 release -- contacts after D is removed and its withdrawal is NOT signed again: {before:?}"
+        "asserted with Kernel's 63.1.0 release -- contacts after D is removed, its withdrawal NOT signed again: {before:?}"
     );
-    let drafts = w
-        .store()
-        .sign_again_drafts(
-            &w.p.pen.iss,
-            &w.d.pen.iss,
-            std::slice::from_ref(&w.nd.pen.iss),
-            &[r.ended_withdrawal],
-            &w.pen_e(),
-            NOW,
-        )
-        .await;
+    let again = drafts_for(&w, &[r.ended_withdrawal]).await;
     println!(
-        "asserted with Kernel's 63.1.0 release -- the drafts asked after D is removed: {:?}",
-        drafts.as_ref().map(|o| o.drafts.len())
+        "asserted with Kernel's 63.1.0 release -- drafts for the withdrawal asked after D is removed: {:?}",
+        again.as_ref().map(|o| o.drafts.len())
     );
-    let _ = (r, drafts);
 }
 
 async fn after_removal(dsn: &str) {
     let w = world(dsn).await;
     let r = d_signs(&w).await;
-    // Sign again before the removal request: withdrawals first.
-    let chosen = [r.ended_withdrawal, r.consent, r.delegation, r.home_binding];
-    let drafts = w
-        .store()
-        .sign_again_drafts(
-            &w.p.pen.iss,
-            &w.d.pen.iss,
-            std::slice::from_ref(&w.nd.pen.iss),
-            &chosen,
-            &w.pen_e(),
-            NOW,
-        )
+    let out = drafts_for(&w, &[r.consent, r.delegation])
         .await
         .expect("drafts");
-    assert_eq!(drafts.to_name, vec![r.home_binding]);
     let mut new_ids = Vec::new();
-    for a in &drafts.drafts {
+    for a in &out.drafts {
         new_ids.push((a.kind, store_again(&w, a, None).await));
     }
     remove_d(&w, 3_000).await;
-    // The new signatures are in force for E after D is removed: the same
-    // readings (the withdrawal, the term) that listed the old ones.
+    // (c) the new signatures are in force for E after D is removed.
     let le = list(&w, &w.e).await;
     for (kind, id) in &new_ids {
         let e = entry(&le, id).unwrap_or_else(|| panic!("{kind:?} {id:?} is in force for E"));
@@ -716,9 +681,10 @@ async fn after_removal(dsn: &str) {
     }
     let ld = list(&w, &w.d).await;
     println!(
-        "asserted with Kernel's 63.1.0 release -- D's listing after its removal: {} entries, {} waiting",
+        "asserted with Kernel's 63.1.0 release -- D's listing after its removal: {} entries, {} waiting, {} not in force",
         ld.entries.len(),
-        ld.waiting.len()
+        ld.waiting.len(),
+        ld.not_in_force.len()
     );
 }
 
@@ -768,7 +734,8 @@ macro_rules! both {
 
 both!(each_kind_is_listed_and_drafted, listing_and_drafts);
 both!(more_than_sixty_four_all_come_back, more_than_sixty_four);
-both!(one_contact_two_devices_counts_once, one_contact_two_devices);
+both!(first_key_contact_is_listed, first_key_control);
+both!(one_contact_two_rows_end_together, one_contact_two_rows);
 both!(removal_leaves_the_new_signatures, after_removal);
 both!(ended_contact_stays_ended, ended_contact_after_removal);
 

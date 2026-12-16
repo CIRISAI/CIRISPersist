@@ -200,6 +200,29 @@ impl Refs<'_> {
     }
 }
 
+/// The `refs` member of a consent row from the refs the crate reads for its
+/// series ([`crate::ask::consent::ConsentRefs`]): `None` when it names none.
+pub(crate) fn consent_refs_value(
+    head: Option<&Digest32>,
+    voice: Option<&Digest32>,
+    prev: Option<&Digest32>,
+    cites: &[Digest32],
+) -> Option<Value> {
+    if head.is_none() && voice.is_none() && prev.is_none() && cites.is_empty() {
+        return None;
+    }
+    Some(
+        Refs {
+            head,
+            prev,
+            voice: voice.map(row_ref),
+            cites,
+            ..Refs::default()
+        }
+        .value(),
+    )
+}
+
 fn finish(
     pen: &Pen,
     sub: &str,
