@@ -285,6 +285,35 @@ async fn a_self_row_of_another_person_handed_over(dsns: [String; 3]) {
             .expect("owned");
         let has = owned.iter().any(|o| o.node == n3.pen.iss);
         println!("in order: the node claimed by D2 is read as P's: {has}");
+        let b3_row = RowId::of_statement(&b3_d2).expect("row");
+        let n2_row = c.binding;
+        let kid_d2 = c.d2.pen.iss.clone();
+        let kid_p = c.p.pen.iss.clone();
+        let v = ciris_persist::ask::party::statement_voice_at(
+            dir.as_ref(),
+            &b3_row,
+            &kid_d2,
+            &kid_p,
+            false,
+        )
+        .await;
+        println!("in order: the voice of D2's claim, read as D2 for P: {v:?}");
+        let v = ciris_persist::ask::party::statement_voice_at(
+            dir.as_ref(),
+            &n2_row,
+            &kid_p,
+            &kid_p,
+            false,
+        )
+        .await;
+        println!("in order: the voice of P's own claim (control), read as P: {v:?}");
+        let l = ciris_persist::ask::admit::lacks(dir.as_ref(), &b3_row).await;
+        println!("in order: what D2's claim lacks: {l:?}");
+        let dv = devices_of(dir.as_ref(), &c.p.pen.iss, false).await;
+        println!(
+            "in order: devices_of(P) after the claim: {:?}",
+            dv.map(|v| v.len())
+        );
         check!(
             fails,
             has,
