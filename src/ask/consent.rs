@@ -576,6 +576,15 @@ where
         .filter(|i| !waiting.contains(i))
         .copied()
         .collect();
+    for id in waiting.iter() {
+        crate::ask::verdict_log::verdict(
+            "consent",
+            Some(id),
+            "waits",
+            "the row's past or a row it names is not all held",
+            &[],
+        );
+    }
     Ok((withdrawing, counted))
 }
 
@@ -763,6 +772,20 @@ where
             Err(Why::Expired(r)) => (ConsentState::Expired, basis_of(r)),
             Err(Why::Unspecified) => (ConsentState::Unspecified, Vec::new()),
         };
+        if crate::ask::verdict_log::enabled() {
+            let ids: Vec<RowId> = basis.iter().map(|b| b.row_id).collect();
+            crate::ask::verdict_log::verdict(
+                "consent",
+                at,
+                match stance {
+                    ConsentState::Granted => "counts",
+                    ConsentState::Unspecified => "no_effect",
+                    _ => "kept",
+                },
+                "the parties are the subject and its owner as one identity; the answer is the stance over their rows",
+                &ids,
+            );
+        }
         Ok(CapacityConsent {
             stance,
             basis,

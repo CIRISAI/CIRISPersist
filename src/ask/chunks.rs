@@ -1327,6 +1327,51 @@ pub(crate) async fn holders_of<D>(
 where
     D: crate::federation::blob_admit::BlobFloorStore,
 {
+    use crate::ask::verdict_log::verdict;
+    let got = holders_of_unlogged(dir, me, row).await;
+    match &got {
+        Ok(Holders::Nodes(_)) => verdict(
+            "holder",
+            Some(row),
+            "counts",
+            "the receipts in force name holders",
+            &[],
+        ),
+        Ok(Holders::BytesInRow) => verdict(
+            "holder",
+            Some(row),
+            "no_effect",
+            "the bytes are in the row",
+            &[],
+        ),
+        Ok(Holders::NoManifest) => verdict(
+            "holder",
+            Some(row),
+            "waits",
+            "the stream's manifest is not held",
+            &[],
+        ),
+        Ok(_) => verdict(
+            "holder",
+            Some(row),
+            "left_out",
+            "the row is not a held file",
+            &[],
+        ),
+        Err(_) => {}
+    }
+    got
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn holders_of_unlogged<D>(
+    dir: &D,
+    me: &crate::present::Key,
+    row: &RowId,
+) -> Result<Holders, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
     let Some(f) = file_row_of(dir, row).await? else {
         return no_file_row(dir, row).await;
     };
