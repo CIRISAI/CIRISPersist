@@ -242,6 +242,22 @@ async fn body(node_dsn: &str, which: Signer) {
             )
             .await
             .expect("the execution is recorded");
+    } else if matches!(which, Signer::SecondDevice) {
+        // Today a second device's notice is not read as an act of the duty
+        // holder, so it is refused; this flips with the Kernel release that
+        // reads a device's act as the person's. The case with the first
+        // device is the working one.
+        put(&node.engine, &n_st, "the notice").await;
+        let e = node
+            .engine
+            .takedown_tombstone(&n)
+            .await
+            .expect_err("a second device's notice is not yet an act of the holder");
+        assert!(
+            format!("{e:?}").contains("takedown_unauthorised"),
+            "the second device's notice is refused as unauthorised: {e:?}"
+        );
+        return;
     } else {
         put(&node.engine, &n_st, "the notice").await;
         node.engine

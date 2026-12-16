@@ -295,7 +295,7 @@ async fn table_hits(dsn: &str, mark: &[u8]) -> usize {
     total
 }
 
-async fn body(dsn_d: &str, dsn_x: &str, dsn_n: &str, sdsn: &str, scan: Scan) {
+async fn body(dsn_d: &str, dsn_x: &str, dsn_n: &str, sdsn: &str, scan: Scan) -> String {
     let (dsn_d, dsn_x, dsn_n, sdsn) = (
         dsn_d.to_string(),
         dsn_x.to_string(),
@@ -420,18 +420,19 @@ async fn body(dsn_d: &str, dsn_x: &str, dsn_n: &str, sdsn: &str, scan: Scan) {
     let (on_device, on_stranger, on_owned) = scan.count(&mark).await;
     // Printed, not asserted: the rule for a node the author owns is the
     // Kernel's and the Constitution's to state.
-    {
+    let line = {
         let key = n.pen.iss.clone();
         let who = ciris_persist::ask::seats::person_of_key(
             n.engine.federation_directory().as_ref(),
             &key,
         )
         .await;
-        println!(
+        format!(
             "OWNED NODE: text on the owned node after the author's withdrawal: {on_owned} \
              (0 = gone, >0 = kept); person_of_key(node) = {who:?}"
-        );
-    }
+        )
+    };
+    println!("{line}");
     assert!(
         on_device > 0,
         "the author's other device keeps its copy: {on_device}"
@@ -440,4 +441,24 @@ async fn body(dsn_d: &str, dsn_x: &str, dsn_n: &str, sdsn: &str, scan: Scan) {
         on_stranger, 0,
         "a node that is no device of the author cuts its copy"
     );
+    line
+}
+
+/// Fails on purpose (probe it with `-f expect=fail`) so the line about the
+/// node the author owns shows in the log.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn zz_show_the_owned_node() {
+    let home = tempfile::tempdir().expect("home");
+    let signers = tempfile::tempdir().expect("signers");
+    let f = |d: &std::path::Path, n: &str| format!("sqlite:///{}", d.join(n).display());
+    let line = body(
+        &f(home.path(), "device.db"),
+        &f(home.path(), "other.db"),
+        &f(home.path(), "owned.db"),
+        &f(signers.path(), "s.db"),
+        Scan::Disk(home.path().to_path_buf()),
+    )
+    .await;
+    panic!("{line}");
 }
