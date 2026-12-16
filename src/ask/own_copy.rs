@@ -168,6 +168,45 @@ pub fn author_of(t: &crate::present::row::PRow) -> Key {
     t.author.clone().unwrap_or_else(|| t.signer.clone())
 }
 
+/// The person `t` is of and the person `w` withdraws it for, as the reading of
+/// whether `w` counts found them ([`crate::ask::withdrawals::read_over`]): a
+/// device that signs under its own name is its person, also once it has left
+/// the person's list. The key that signed the row withdraws it as its author.
+pub(crate) fn persons(
+    t: &crate::present::row::PRow,
+    w: &crate::present::row::PRow,
+    between: &crate::ask::withdrawals::Between,
+) -> (Key, Key) {
+    let author = between.target.clone().unwrap_or_else(|| author_of(t));
+    let by = if w.signer == t.signer {
+        author.clone()
+    } else {
+        let read = between.by.get(&w.id).cloned();
+        read.unwrap_or_else(|| author_of(w))
+    };
+    (author, by)
+}
+
+/// The person the row `t` is of, where no withdrawal of it is held:
+/// [`author_of`], and for a row a device signed under its own name the person
+/// it is a device of ([`crate::ask::authority::author_of`]).
+///
+/// # Errors
+/// The reason the answer is not known yet.
+pub(crate) async fn person_of_row<D>(dir: &D, t: &crate::present::row::PRow) -> Result<Key, String>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(v) = t.voices.first().filter(|v| v.iss == v.key) else {
+        return Ok(author_of(t));
+    };
+    match Box::pin(crate::ask::authority::author_of(dir, t, &v.key)).await {
+        Ok(Ok(p)) => Ok(p.unwrap_or_else(|| author_of(t))),
+        Ok(Err(lacks)) => Err(format!("whose row it is waits on {}", lacks.hex())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// The keys this holder holds (the host's and the engine's own), each with
 /// the person it belongs to, read once.
 #[derive(Clone, Debug)]
@@ -246,9 +285,9 @@ where
     Ok(false)
 }
 
-/// **The rule.** `row` is withdrawn in the name of `w_signer` ([`author_of`] of
-/// the withdrawal); its author is `author`
-/// ([`author_of`]); this holder's engine key is `node`. With `persist`, a
+/// **The rule.** `row` is withdrawn in the name of `w_signer`; its author is
+/// `author` (the withdrawal and the row, each by its person, `persons`); this
+/// holder's engine key is `node`. With `persist`, a
 /// kept copy is recorded. Outside a key scope no keys are known, so the
 /// author's own withdrawal waits.
 ///

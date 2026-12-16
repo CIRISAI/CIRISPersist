@@ -6653,6 +6653,7 @@ impl Engine {
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("withdrawal_sweep: {e}")))?;
         let mut out = WithdrawalSweep::default();
+        let mut settled = std::collections::BTreeSet::new();
         for id in ids {
             let loaded = match crate::ask::rows::load_row(directory.as_ref(), &id).await {
                 Ok(l) => l,
@@ -6699,7 +6700,7 @@ impl Engine {
                         } else if waiting > 0 {
                             out.waiting += 1;
                         } else {
-                            out.settled += 1;
+                            settled.insert(id);
                         }
                     }
                 }
@@ -6711,17 +6712,14 @@ impl Engine {
         }
         match self.own_copy_scan().await {
             Ok(v) => {
-                out.waiting_for_device_keys = v
-                    .iter()
-                    .filter(|(_, _, d, _)| {
-                        matches!(
-                            d,
-                            crate::ask::own_copy::Decision::Waits(
-                                crate::ask::own_copy::WaitsFor::DeviceKeys
-                            )
-                        )
-                    })
-                    .count() as u64;
+                use crate::ask::own_copy::{Decision, WaitsFor};
+                for (_, withdrawal, d, _) in &v {
+                    if matches!(d, Decision::Waits(WaitsFor::DeviceKeys)) {
+                        out.waiting_for_device_keys += 1;
+                        // A wait is not a cut that went through.
+                        settled.remove(withdrawal);
+                    }
+                }
                 if out.waiting_for_device_keys > 0 {
                     tracing::warn!(
                         rows = out.waiting_for_device_keys,
@@ -6734,6 +6732,7 @@ impl Engine {
                 out.failed += 1;
             }
         }
+        out.settled = settled.len() as u64;
         Ok(out)
     }
 
@@ -6950,9 +6949,18 @@ impl Engine {
             }
             // v62.0.3 (CIRISPersist#1283) — a chunked file's manifest and
             // chunks, on the same answer.
-            if let Err(e) = self.cut_withdrawn_file_chunks(&n.row).await {
-                tracing::warn!(error = %e, row = %hex::encode(n.row.0), "cutting a retracted chunked file failed; its rows refuse it");
-                tally.failed += 1;
+            match self.cut_withdrawn_file_chunks(&n.row).await {
+                Ok(_) => {}
+                Err(crate::ask::chunks::ChunkError::Plane(e))
+                    if matches!(*e, crate::ask::blobs::BlobPlaneError::Waiting { .. }) =>
+                {
+                    tracing::warn!(error = %e, row = %hex::encode(n.row.0), "a retracted chunked file waits on a row not held yet");
+                    tally.waiting += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, row = %hex::encode(n.row.0), "cutting a retracted chunked file failed; its rows refuse it");
+                    tally.failed += 1;
+                }
             }
         }
         tally
@@ -8358,7 +8366,8 @@ impl crate::federation::steward_purge::BytesEvictor for EngineBytes<'_> {}
 pub struct WithdrawalSweep {
     /// Withdrawals read.
     pub read: u64,
-    /// Read, and every cut it may make went through.
+    /// Read, and every cut it may make went through. One that waits in any way
+    /// is not among them, [`Self::waiting_for_device_keys`] included.
     pub settled: u64,
     /// Read, and a cut waits on a person's record that is not held.
     pub waiting: u64,
