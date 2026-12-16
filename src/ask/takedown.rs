@@ -368,6 +368,19 @@ where
     if steward {
         return Ok(!crate::ask::steward::reversed(dir, &RowId(id)).await?);
     }
+    // A members' action names its proposal: its own state decides whether
+    // the withhold stands. A report the members kept, or gated, is shown.
+    if let Loaded::Row(r) = rows::load_row(dir, &RowId(id))
+        .await
+        .map_err(|e| ask_err(&RowId(id), AskError::Gather(e)))?
+    {
+        if r.family != family_id(P_TAKEDOWN) {
+            return Ok(!matches!(
+                members_report_state(dir, &RowId(id), crate::host::clock::now()).await,
+                Ok(ReportState::Keep | ReportState::Gated)
+            ));
+        }
+    }
     Ok(!matches!(
         seats::takedown_reading(dir, &RowId(id)).await,
         Ok(TakedownReading {
@@ -909,9 +922,10 @@ where
         // the proposal's own state is read again here.
         match members_report_state(dir, notice, now).await? {
             ReportState::Removed => None,
+            // A keep-decision or a gate can rest on one ballot its signer may
+            // withdraw: nothing is deleted and the purge is not closed.
             ReportState::Keep | ReportState::Gated => {
                 out.voided = true;
-                dir.purge_mark_finalized(&notice_id, now).await?;
                 return Ok(out);
             }
             ReportState::Open | ReportState::TakenDown => {
@@ -1023,7 +1037,7 @@ where
         .and_then(Value::as_text)
         .and_then(seats::group_id32)
         .ok_or_else(|| ask_err(proposal, AskError::NoRoom))?;
-    crate::ask::moderation::report_state(dir, &room, proposal, None, now.timestamp_millis())
+    crate::ask::moderation::members_report_removed(dir, &room, proposal, now.timestamp_millis())
         .await
         .map_err(|e| ask_err(proposal, e))
 }

@@ -1180,6 +1180,32 @@ mod contested_tests {
     }
 }
 
+/// **The state a members' action is deleted on**: [`report_state`], and
+/// `Removed` only where no ballot is held without a concluded
+/// `window:refused` landing: "no vote carried" is not known until a member's
+/// landing states it (the Kernel's window reading, `window::outcome`). Where
+/// ballots are held and none concludes, the answer is `Open`. The tombstone
+/// ([`members_action_tombstone`]) and the delete both ask this one reading.
+///
+/// # Errors
+/// As [`report_state`].
+pub async fn members_report_removed<D>(
+    dir: &D,
+    room: &GroupId32,
+    proposal: &RowId,
+    now_ms: i64,
+) -> Result<ReportState, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let reading = vote_of(dir, room, proposal).await?;
+    let state = report_state(dir, room, proposal, None, now_ms).await?;
+    if state == ReportState::Removed && reading.ballots > 0 && !reading.refused {
+        return Ok(ReportState::Open);
+    }
+    Ok(state)
+}
+
 /// What [`members_action_tombstone`] wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MembersTombstone {
@@ -1231,18 +1257,11 @@ where
         return Err(bad("members_action_tombstone: the digest is 64 lowercase hex").into());
     }
     let reading = vote_of(dir, room, proposal).await?;
-    let state = report_state(dir, room, proposal, None, now.timestamp_millis()).await?;
-    if state != ReportState::Removed {
+    if members_report_removed(dir, room, proposal, now.timestamp_millis()).await?
+        != ReportState::Removed
+    {
         return Err(AskError::Undecided {
-            what: "members' action: the report is not removed (a keep-decision or a vote carried, or its window is open)",
-        });
-    }
-    if reading.ballots > 0 && !reading.refused {
-        // Ballots are held and no `window:refused` landing concludes: "no vote
-        // carried" is not known until a member's landing states it (the
-        // Kernel's window reading, `window::outcome`), so no removal is written.
-        return Err(AskError::Undecided {
-            what: "members' action: ballots are held and no landing has concluded that the count carried nothing",
+            what: "members' action: the report is not removed (a keep-decision or a vote carried, its window is open, or ballots are held with no concluded landing)",
         });
     }
     let days = crate::federation::takedown_tombstone::COUNTER_NOTICE_BASES
