@@ -1452,3 +1452,32 @@ async fn an_evidence_row_lands_and_reads_back_every_member_postgres() {
     evidence_row_body(&s).await;
     drop_store(s).await;
 }
+
+/// A seated device signs as its person with its own key: it may score
+/// neither its own key nor its person.
+#[test]
+fn a_seated_device_may_not_score_itself() {
+    use ciris_persist::ask::scoring::capacity_score;
+    let kid = [7u8; 32];
+    let own = ciris_verify_core::edition2::identity_ref(&kid);
+    let person = ciris_verify_core::edition2::identity_ref(&[9u8; 32]);
+    let pen = Pen {
+        kid,
+        iss: person.clone(),
+    };
+    let g = Grants {
+        basis: Vec::new(),
+        cites: Vec::new(),
+    };
+    for subject in [own.as_str(), person.as_str()] {
+        let e = capacity_score(
+            &pen,
+            &score(subject, "capacity:sustained_coherence:v1", 0.5, T0, &g),
+        )
+        .expect_err("a signer may not score itself");
+        assert!(
+            format!("{e}").contains("may not score itself"),
+            "refused as a self-score: {e}"
+        );
+    }
+}

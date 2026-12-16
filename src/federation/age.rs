@@ -523,10 +523,45 @@ pub async fn age_band_fine_for_owner(
     self_declared_band_fine(directory, subject).await
 }
 
+/// Whether the signer of `r` speaks for `subject` at that row: the subject's
+/// own key, or a key the Kernel reads as speaking for the subject over the
+/// row's past (`SpeaksFor`), or, where the row's past does not show the
+/// seating, a key the rows held prove a key of the subject. A row whose proven
+/// author is not the subject never counts.
+async fn signer_speaks_for(
+    directory: &dyn FederationDirectory,
+    r: &crate::present::PRow,
+    subject: &str,
+) -> Result<bool, Error> {
+    use crate::present::k5::seat::StatementVoice;
+    if r.signer == subject {
+        return Ok(true);
+    }
+    if r.author.as_deref() != Some(subject) {
+        return Ok(false);
+    }
+    let own = subject.to_owned();
+    match crate::ask::party::statement_voice_at(directory, &r.id, &r.signer, &own, false).await {
+        Ok(StatementVoice::SpeaksFor(p)) => Ok(p == subject),
+        Ok(StatementVoice::KidNotOfIss) => Ok(crate::ask::withdrawals::held_proof_of_iss(
+            directory, r, false,
+        )
+        .await
+        .map_err(|e| Error::Backend(format!("age_self_declared: {e}")))?
+        .is_some_and(|i| i == subject)),
+        Ok(_)
+        | Err(
+            crate::ask::seats::AskError::Undecided { .. }
+            | crate::ask::seats::AskError::UndecidedAt { .. },
+        ) => Ok(false),
+        Err(e) => Err(Error::Backend(format!("age_self_declared: {e}"))),
+    }
+}
+
 /// v62.0.5 — **the subject's own self-declared band, read now** over the
 /// edition-2 rows held about `subject` (CC 3.4.11 self rung; CC 3.5.1: within
 /// one holder's own series the newest stands). The candidates are the
-/// `scores` rows about `subject` SIGNED BY `subject` whose dimension is
+/// `scores` rows about `subject` signed by `subject` or by a key that speaks for it whose dimension is
 /// `age_self_declared:band:{band}:v1`, asserted by now and not withdrawn. The
 /// newest (by `asserted_at`; a tie goes to the lowest row id) is the current
 /// row and supersedes the older ones for good: expired, it leaves none
@@ -549,7 +584,10 @@ pub async fn self_declared_band_fine(
         let Loaded::Row(r) = rows::load_row(directory, &id).await.map_err(read)? else {
             continue;
         };
-        if r.sub != subject || r.signer != subject || r.row_type != "scores" {
+        if r.sub != subject || r.row_type != "scores" {
+            continue;
+        }
+        if !signer_speaks_for(directory, &r, subject).await? {
             continue;
         }
         let Some(payload) = r.payload.as_ref() else {

@@ -104,6 +104,26 @@ async fn in_room_binding(by: &Person, node: &Person, group: &str) -> Vec<Vec<u8>
     vec![o, n]
 }
 
+/// A node's general owner binding to its person, placed at `at`: the person
+/// signs, the node's key voices it too.
+async fn general_binding(owner: &Person, node: &Person, at: &BindingScope<'_>) -> Vec<Vec<u8>> {
+    let bd = owner_binding(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        at,
+        800,
+    )
+    .expect("general binding");
+    let o = owner.engine.sign_draft(&bd).await.expect("sign");
+    let n = node
+        .engine
+        .sign_draft(&further_voice(&o, &node.pen).expect("voice"))
+        .await
+        .expect("sign");
+    vec![o, n]
+}
+
 /// A private pair room as Server makes it: founder room key RA (a voice of
 /// person PA), invitee room key RB (person PB); the nodes NA, NB own their
 /// room keys in-room; NX is a stranger's node.
@@ -121,6 +141,8 @@ struct Pair {
     na: Person,
     nb: Person,
     nx: Person,
+    /// The person behind the invitee's node: its general binding's owner.
+    pb: Person,
     background: Vec<Vec<u8>>,
 }
 
@@ -151,6 +173,11 @@ async fn room_key(p: &Person, group: &str, person: &str, nonce: u8, at: u64) -> 
 }
 
 async fn pair(dsn: &str, dsn_b: &str) -> Pair {
+    pair_with(dsn, dsn_b, BindingScope::SelfScope).await
+}
+
+/// [`pair`], the nodes' general bindings to their persons placed at `general`.
+async fn pair_with(dsn: &str, dsn_b: &str, general: BindingScope<'_>) -> Pair {
     let ra = person(dsn, "user").await;
     let rb = person(dsn_b, "user").await;
     let na = person(dsn, "node").await;
@@ -242,6 +269,8 @@ async fn pair(dsn: &str, dsn_b: &str) -> Pair {
         .map(|p| p.record.clone())
         .collect();
     background.extend([rec_a, rec_b, fst, prop_st, acc_st, wid_st]);
+    background.extend(general_binding(&pa, &na, &general).await);
+    background.extend(general_binding(&pb, &nb, &general).await);
     background.extend(in_room_binding(&ra, &na, &group).await);
     background.extend(in_room_binding(&rb, &nb, &group).await);
     let (store_a, store_b) = (na.engine.clone(), nb.engine.clone());
@@ -259,6 +288,7 @@ async fn pair(dsn: &str, dsn_b: &str) -> Pair {
         na,
         nb,
         nx,
+        pb,
         background,
     }
 }
@@ -1049,6 +1079,670 @@ async fn a_binding_by_a_key_outside_the_room_changes_nothing(dsn: &str, dsn_b: &
     assert_eq!(receive(&w, &p).await, "go", "still taken");
 }
 
+/// A person on two devices with two nodes: the person's second device owns
+/// its node in-room, speaking as the person. A receipt counts for the node
+/// whose in-room binding the receipt's own key signed; both nodes may
+/// receive the room's content.
+async fn a_persons_two_devices_hold_by_key(dsn: &str, dsn_b: &str) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    let d2 = person(dsn_b, "user").await;
+    let nb2 = person(dsn_b, "node").await;
+    // The second device signs as the person, with its own key.
+    let pen2 = Pen {
+        kid: d2.pen.kid,
+        iss: w.rb.pen.iss.clone(),
+    };
+    let commitment = ciris_verify_core::edition2::room::seat_commitment(
+        &w.group,
+        &d2.pen.kid,
+        &w.pb_iss,
+        &[7; 32],
+    )
+    .expect("commitment");
+    let xw = vec![0x43u8; 1216];
+    let rec = key_record(&KeyRecord {
+        key: &d2.key,
+        identity_types: &["user"],
+        asserted_at_ms: 2_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room: &w.group,
+            kind: GroupKind::Community,
+            kem_xwing_pubkey: &xw,
+            seat_commitment: &commitment,
+            voice: Some(&w.rb.pen.iss),
+        }),
+        issuer: None,
+    })
+    .expect("further room key record");
+    let rec = d2.engine.sign_draft(&rec).await.expect("the new key signs");
+    let rec_row = RowId::of_statement(&rec).expect("row id");
+    let occ = occurrence(
+        &w.rb.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &w.rb.pen.iss,
+            occurrence_key_id: &d2.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_100,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &w.head_b.0,
+            further_heads: &[],
+            cites: &[rec_row.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::Community(&w.group),
+        },
+    )
+    .expect("occurrence draft");
+    let by_voice = w.rb.engine.sign_draft(&occ).await.expect("the voice signs");
+    let by_new = d2
+        .engine
+        .sign_draft(&further_voice(&by_voice, &d2.pen).expect("voice"))
+        .await
+        .expect("the new key signs");
+    let occ_row = RowId::of_statement(&by_voice).expect("row id");
+    let bd = owner_binding(
+        &d2.pen,
+        &nb2.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Community(&w.group),
+        2_200,
+    )
+    .expect("in-room binding");
+    let bo = d2.engine.sign_draft(&bd).await.expect("sign");
+    let bn = nb2
+        .engine
+        .sign_draft(&further_voice(&bo, &nb2.pen).expect("voice"))
+        .await
+        .expect("sign");
+    for (what, st) in [
+        ("the second node's key record", &nb2.record),
+        ("the second device's room key record", &rec),
+        ("the add, by the voice", &by_voice),
+        ("the add, by the new key", &by_new),
+        ("the in-room binding, by the second device", &bo),
+        ("the in-room binding, by the node", &bn),
+    ] {
+        for (name, e) in [("A", &w.store_a), ("B", &w.store_b)] {
+            e.put_edition2_statement(st, None)
+                .await
+                .unwrap_or_else(|e| panic!("{what} is kept on {name}: {e}"));
+        }
+    }
+    let dir_a = w.store_a.federation_directory();
+    for (peer, want) in [
+        (&w.nb, MayReceive::Yes),
+        (&nb2, MayReceive::Yes),
+        (&w.nx, MayReceive::No),
+    ] {
+        assert_eq!(
+            may_receive(dir_a.as_ref(), &p.file, &peer.pen.iss)
+                .await
+                .expect("row audience"),
+            want,
+            "the file row, asked for node {}",
+            peer.pen.iss
+        );
+    }
+    assert_eq!(offer(&w, &p, &nb2).await, "go", "the second node is served");
+
+    let holders = |me: &Person| {
+        let e = w.store_a.clone();
+        let me = me.pen.iss.clone();
+        let file = p.file;
+        async move {
+            let Holders::Nodes(mut v) = e.file_holders(&me, &file).await.expect("holders") else {
+                panic!("a file with holders");
+            };
+            v.sort();
+            v
+        }
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    // The first device's receipt names the first device's node only.
+    let first = own_receipt(
+        dir_a.as_ref(),
+        &w.rb.pen,
+        &p.file,
+        CustodyState::Here,
+        RoomVoice::Private(&w.head_b.0),
+        4_100,
+    )
+    .await
+    .expect("here draft");
+    let first = w.rb.engine.sign_draft(&first).await.expect("sign");
+    w.store_a
+        .put_edition2_statement(&first, None)
+        .await
+        .expect("the first device's receipt");
+    assert_eq!(
+        holders(&w.nx).await,
+        sorted(vec![w.na.pen.iss.clone(), w.nb.pen.iss.clone()]),
+        "the first device's receipt names the first node, not the second"
+    );
+    // The second device's receipt names the second device's node.
+    let second = own_receipt(
+        dir_a.as_ref(),
+        &pen2,
+        &p.file,
+        CustodyState::Here,
+        RoomVoice::Private(&occ_row.0),
+        4_200,
+    )
+    .await
+    .expect("here draft");
+    let second = d2.engine.sign_draft(&second).await.expect("sign");
+    w.store_a
+        .put_edition2_statement(&second, None)
+        .await
+        .expect("the second device's receipt");
+    assert_eq!(
+        holders(&w.nx).await,
+        sorted(vec![
+            w.na.pen.iss.clone(),
+            w.nb.pen.iss.clone(),
+            nb2.pen.iss.clone()
+        ]),
+        "each device's receipt names its own node"
+    );
+
+    // A binding with two statements as the voice (the second device's and
+    // the first device's) names no holder; every other read still answers.
+    let nb3 = person(dsn_b, "node").await;
+    let bd3 = owner_binding(
+        &pen2,
+        &nb3.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Community(&w.group),
+        2_300,
+    )
+    .expect("in-room binding");
+    let bo3 = d2.engine.sign_draft(&bd3).await.expect("sign");
+    let bo3_first =
+        w.rb.engine
+            .sign_draft(&further_voice(&bo3, &w.rb.pen).expect("voice"))
+            .await
+            .expect("sign");
+    let bn3 = nb3
+        .engine
+        .sign_draft(&further_voice(&bo3, &nb3.pen).expect("voice"))
+        .await
+        .expect("sign");
+    for st in [&nb3.record, &bo3, &bo3_first, &bn3] {
+        w.store_a
+            .put_edition2_statement(st, None)
+            .await
+            .expect("kept");
+    }
+    assert_eq!(
+        holders(&w.nx).await,
+        sorted(vec![
+            w.na.pen.iss.clone(),
+            w.nb.pen.iss.clone(),
+            nb2.pen.iss.clone()
+        ]),
+        "a binding with two owner statements names no holder, and the other reads answer"
+    );
+}
+
+/// A further room key of the voice RB, seated in the room by a row of the
+/// voice's list: the key's record, and the add by the voice and by the key.
+/// Returns the statements, the record's row and the add's row.
+async fn add_room_key(
+    w: &Pair,
+    dev: &Person,
+    nonce: u8,
+    head: &RowId,
+    at: u64,
+) -> (Vec<Vec<u8>>, RowId, RowId) {
+    let commitment = ciris_verify_core::edition2::room::seat_commitment(
+        &w.group,
+        &dev.pen.kid,
+        &w.pb_iss,
+        &[nonce; 32],
+    )
+    .expect("commitment");
+    let xw = vec![0x43u8; 1216];
+    let rec = key_record(&KeyRecord {
+        key: &dev.key,
+        identity_types: &["user"],
+        asserted_at_ms: at,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room: &w.group,
+            kind: GroupKind::Community,
+            kem_xwing_pubkey: &xw,
+            seat_commitment: &commitment,
+            voice: Some(&w.rb.pen.iss),
+        }),
+        issuer: None,
+    })
+    .expect("room key record");
+    let rec = dev.engine.sign_draft(&rec).await.expect("sign");
+    let rec_row = RowId::of_statement(&rec).expect("row id");
+    let occ = occurrence(
+        &w.rb.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &w.rb.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at + 100,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[rec_row.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::Community(&w.group),
+        },
+    )
+    .expect("occurrence draft");
+    let by_voice = w.rb.engine.sign_draft(&occ).await.expect("the voice signs");
+    let by_dev = dev
+        .engine
+        .sign_draft(&further_voice(&by_voice, &dev.pen).expect("voice"))
+        .await
+        .expect("the key signs");
+    let occ_row = RowId::of_statement(&by_voice).expect("row id");
+    (vec![rec, by_voice, by_dev], rec_row, occ_row)
+}
+
+/// `dev` (a key of the voice RB) owns `node` in the room: the owner's
+/// statement as the voice with the device's own key, and the node's.
+async fn bind_in_room(w: &Pair, dev: &Person, node: &Person, at: u64) -> (Vec<Vec<u8>>, RowId) {
+    // A device's own binding is its own statement: the key signs as itself.
+    let pen = dev.pen.clone();
+    let bd = owner_binding(
+        &pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Community(&w.group),
+        at,
+    )
+    .expect("in-room binding");
+    let bo = dev.engine.sign_draft(&bd).await.expect("sign");
+    let bn = node
+        .engine
+        .sign_draft(&further_voice(&bo, &node.pen).expect("voice"))
+        .await
+        .expect("sign");
+    let row = RowId::of_statement(&bo).expect("row id");
+    (vec![node.record.clone(), bo, bn], row)
+}
+
+/// A room key leaves the voice's list: one key of the list signs the
+/// removal at the room, a second key signs it too.
+#[allow(clippy::too_many_arguments)]
+async fn remove_room_key(
+    w: &Pair,
+    target: &Person,
+    first: &Person,
+    second: &Person,
+    head: &RowId,
+    cites: &[[u8; 32]],
+    tt: &[[u8; 32]],
+    at: u64,
+) -> Vec<Vec<u8>> {
+    use ciris_persist::ask::produce::{evict_device, Eviction, GrantPlacement};
+    let ignored = [0u8; 32];
+    let pen = |p: &Person| Pen {
+        kid: p.pen.kid,
+        iss: w.rb.pen.iss.clone(),
+    };
+    let d = evict_device(
+        &pen(first),
+        &Eviction {
+            placement: GrantPlacement::PrivateRoom(GroupKind::Community, &w.group, &ignored),
+            identity_key_id: &w.rb.pen.iss,
+            occurrence_key_id: &target.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: at,
+            effective_at_ms: at,
+            head: &head.0,
+            further_heads: &[],
+            cites,
+            trusted_through: tt,
+            asserted_at_ms: at,
+        },
+    )
+    .expect("eviction draft");
+    let st1 = first.engine.sign_draft(&d).await.expect("first signs");
+    let st2 = second
+        .engine
+        .sign_draft(&further_voice(&st1, &pen(second)).expect("voice"))
+        .await
+        .expect("second signs");
+    vec![st1, st2]
+}
+
+/// The rows `trusted_through_of` collects for `target` (the tips of the rows
+/// the key signed), less `leave_out`: a node binding the key signed stands
+/// after the key's removal only where the removal names it or has it in its
+/// past.
+async fn tips_of(w: &Pair, target: &Person, leave_out: &RowId) -> (Vec<[u8; 32]>, bool) {
+    let all = w
+        .store_a
+        .trusted_through_of(&target.pen.iss)
+        .await
+        .expect("trusted through");
+    println!("trusted_through_of({}): {} rows", target.pen.iss, all.len());
+    let had = all.contains(leave_out);
+    (
+        all.iter()
+            .filter(|r| *r != leave_out)
+            .map(|r| r.0)
+            .collect(),
+        had,
+    )
+}
+
+async fn keep_everywhere(w: &Pair, what: &str, sts: &[Vec<u8>]) {
+    for st in sts {
+        for (name, e) in [("A", &w.store_a), ("B", &w.store_b)] {
+            let out = e.put_edition2_statement(st, None).await;
+            println!("{what} on {name}: {out:?}");
+            let _ = out.unwrap_or_else(|e| panic!("{what} on {name}: {e}"));
+        }
+    }
+}
+
+/// What the sender's row audience and offer gate say of `peer`'s node.
+async fn look(w: &Pair, p: &Posted, peer: &Person, what: &str) -> (bool, &'static str) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let dir = w.store_a.federation_directory();
+    let row = may_receive(dir.as_ref(), &p.file, &peer.pen.iss)
+        .await
+        .expect("row audience");
+    let go = offer(w, p, peer).await;
+    println!("{what}: row audience {row:?}, offer {go}");
+    (row == MayReceive::Yes, go)
+}
+
+/// The keys the voice RB speaks through in the room, and what the Kernel says
+/// of each signer of the removal row `ev`.
+async fn voice_keys(w: &Pair, what: &str, ev: &[Vec<u8>], signers: &[&Person]) -> Vec<String> {
+    use ciris_persist::ask::party::statement_voice_at;
+    use ciris_persist::ask::seats::{concluded_room, group_id32};
+    let dir = w.store_a.federation_directory();
+    let gid = group_id32(&w.group).expect("a group id");
+    let room = concluded_room(dir.as_ref(), &gid).await.expect("room");
+    let keys: Vec<String> = room
+        .keys_of()
+        .get(&w.rb.pen.iss)
+        .map(|k| k.iter().cloned().collect())
+        .unwrap_or_default();
+    println!("{what}: the voice's keys: {keys:?}");
+    let row = RowId::of_statement(&ev[0]).expect("row id");
+    for s in signers {
+        let kid = ciris_verify_core::edition2::identity_ref(&s.pen.kid);
+        let v = statement_voice_at(dir.as_ref(), &row, &kid, &w.rb.pen.iss, false).await;
+        println!("{what}: the removal row's voice of {kid}: {v:?}");
+    }
+    keys
+}
+
+/// A voice of three room keys (F the first, A, B), a node for each, and a
+/// file in the room. Cases:
+/// 1. A signed N's binding; A is removed by F and B, the removal naming
+///    that binding as trusted; N still receives (11: not named, printed).
+/// 2. B (a lost phone) has its node M; B is removed by F and A; M still
+///    receives until its binding ends.
+/// 3. Then A ends M's owner binding: M receives nothing, N still does.
+/// 4. The first key F has its node; A and B remove F, then A ends its
+///    binding: printed, to be asserted with the Kernel's 63.1.0 release.
+/// 5. As 4, the binding ended by a withdrawal: printed.
+async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
+    use ciris_persist::ask::produce::{
+        claim_withdraw, revoke_owner_binding, GrantPlacement, KeyRevocation,
+    };
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let a = person(dsn_b, "user").await;
+    let b = person(dsn_b, "user").await;
+    let n_a = person(dsn_b, "node").await;
+    let n_b = person(dsn_b, "node").await;
+    let (st_a, rec_a, occ_a) = add_room_key(&w, &a, 7, &w.head_b, 2_000).await;
+    let (st_b, rec_b, occ_b) = add_room_key(&w, &b, 8, &occ_a, 2_400).await;
+    let (bind_a, bind_a_row) = bind_in_room(&w, &a, &n_a, 2_800).await;
+    let (bind_b, bind_b_row) = bind_in_room(&w, &b, &n_b, 2_900).await;
+    for (what, sts) in [
+        ("A's seat", &st_a),
+        ("B's seat", &st_b),
+        ("N's binding", &bind_a),
+        ("M's binding", &bind_b),
+    ] {
+        keep_everywhere(&w, what, sts).await;
+    }
+    let p = post(&w).await;
+    let cites = [w.head_b.0, rec_a.0, occ_a.0, rec_b.0, occ_b.0];
+    let (n_ok, n_go) = look(&w, &p, &n_a, "N before any removal").await;
+    let (m_ok, m_go) = look(&w, &p, &n_b, "M before any removal").await;
+    assert!(n_ok && m_ok, "both nodes receive before any removal");
+    assert_eq!(
+        (n_go, m_go),
+        ("go", "go"),
+        "both nodes are offered the file before any removal"
+    );
+
+    let at = 5_000;
+    match case {
+        1 | 11 => {
+            // A's removal names N's binding as trusted (case 1): that is
+            // what N's receiving rests on. Case 11 leaves it out: printed,
+            // and "N no longer receives" with the Kernel's 63.1.0 release.
+            let all: Vec<[u8; 32]> = w
+                .store_a
+                .trusted_through_of(&a.pen.iss)
+                .await
+                .expect("trusted through")
+                .iter()
+                .map(|r| r.0)
+                .collect();
+            let (without, had) = tips_of(&w, &a, &bind_a_row).await;
+            println!("trusted_through_of(A) holds N's binding: {had}");
+            let tt = if case == 1 {
+                assert!(had, "the tips of A's rows name the binding A signed");
+                all
+            } else {
+                without
+            };
+            let ev = remove_room_key(&w, &a, &w.rb, &b, &occ_b, &cites, &tt, at).await;
+            keep_everywhere(&w, "A's removal", &ev).await;
+            let keys = voice_keys(&w, "after A's removal", &ev, &[&w.rb, &b]).await;
+            assert!(
+                !keys.contains(&a.pen.iss) && keys.contains(&b.pen.iss),
+                "A left the voice's keys and B stays: {keys:?}"
+            );
+            let (n, go) = look(&w, &p, &n_a, "N after A is removed").await;
+            if case == 1 {
+                assert!(n, "N still receives: the removal names its binding");
+                assert_eq!(go, "go", "and is offered the file");
+            }
+        }
+        2 | 3 => {
+            // The lost phone's removal does not name the binding B signed.
+            let (tt, had) = tips_of(&w, &b, &bind_b_row).await;
+            println!("trusted_through_of(B) holds M's binding without being asked: {had}");
+            let ev = remove_room_key(&w, &b, &w.rb, &a, &occ_b, &cites, &tt, at).await;
+            keep_everywhere(&w, "B's removal", &ev).await;
+            let keys = voice_keys(&w, "after B's removal", &ev, &[&w.rb, &a]).await;
+            assert!(
+                !keys.contains(&b.pen.iss) && keys.contains(&a.pen.iss),
+                "B left the voice's keys and A stays: {keys:?}"
+            );
+            let (m, _) = look(&w, &p, &n_b, "M after B is removed, binding standing").await;
+            assert!(m, "M receives until its owner binding ends");
+            if case == 3 {
+                let pen_a = Pen {
+                    kid: a.pen.kid,
+                    iss: w.rb.pen.iss.clone(),
+                };
+                let rv = revoke_owner_binding(
+                    &pen_a,
+                    &KeyRevocation {
+                        revoked_key: &n_b.pen.iss,
+                        revoked_after_ms: None,
+                        placement: GrantPlacement::Group(GroupKind::Community, &w.group),
+                        trusted_through: &[],
+                        asserted_at_ms: at + 1_000,
+                    },
+                    &bind_b_row.0,
+                )
+                .expect("revocation draft");
+                let st = a.engine.sign_draft(&rv).await.expect("A signs");
+                keep_everywhere(&w, "the end of M's binding", &[st]).await;
+                let (m, go) = look(&w, &p, &n_b, "M after its binding ends").await;
+                assert!(
+                    !m && go != "go",
+                    "M receives nothing and is offered nothing"
+                );
+                let (n, go) = look(&w, &p, &n_a, "N after M's binding ends").await;
+                assert!(n && go == "go", "N still receives");
+            }
+        }
+        _ => {
+            // The first key F is the lost phone: A and B remove it, then A
+            // ends its node's binding. Printed; asserted with the Kernel's
+            // 63.1.0 release.
+            let f_bind = w.background[w.background.len() - 2].clone();
+            let f_row = RowId::of_statement(&f_bind).expect("row id");
+            let (tt, had) = tips_of(&w, &w.rb, &f_row).await;
+            println!("trusted_through_of(F) holds its node's binding without being asked: {had}");
+            let ev = remove_room_key(&w, &w.rb, &a, &b, &occ_b, &cites, &tt, at).await;
+            keep_everywhere(&w, "F's removal", &ev).await;
+            voice_keys(&w, "after F's removal", &ev, &[&a, &b]).await;
+            let standing = look(
+                &w,
+                &p,
+                &w.nb,
+                "F's node after F is removed, binding standing",
+            )
+            .await;
+            let pen_a = Pen {
+                kid: a.pen.kid,
+                iss: w.rb.pen.iss.clone(),
+            };
+            let end = if case == 4 {
+                revoke_owner_binding(
+                    &pen_a,
+                    &KeyRevocation {
+                        revoked_key: &w.nb.pen.iss,
+                        revoked_after_ms: None,
+                        placement: GrantPlacement::Group(GroupKind::Community, &w.group),
+                        trusted_through: &[],
+                        asserted_at_ms: at + 1_000,
+                    },
+                    &f_row.0,
+                )
+            } else {
+                claim_withdraw(&pen_a, &f_bind, Some(&f_row.0), at + 1_000)
+            }
+            .expect("end draft");
+            let st = a.engine.sign_draft(&end).await.expect("A signs");
+            keep_everywhere(&w, "the end of F's node's binding", &[st]).await;
+            let ended = look(&w, &p, &w.nb, "F's node after its binding ends").await;
+            // Shown as a failure so a probe prints it; asserted with the
+            // Kernel's 63.1.0 release.
+            panic!(
+                "RESULT case {case}: F's node, binding standing: receives {} offer {}; \
+                 after the binding ends: receives {} offer {}",
+                standing.0, standing.1, ended.0, ended.1
+            );
+        }
+    }
+}
+
+async fn a_removed_key_leaves_the_voices_other_nodes_receiving(dsn: &str, dsn_b: &str) {
+    a_removed_room_keys_node(dsn, dsn_b, 1).await;
+}
+
+async fn a_removal_that_does_not_name_the_binding(dsn: &str, dsn_b: &str) {
+    a_removed_room_keys_node(dsn, dsn_b, 11).await;
+}
+
+async fn a_removed_phones_node_receives_until_its_binding_ends(dsn: &str, dsn_b: &str) {
+    a_removed_room_keys_node(dsn, dsn_b, 2).await;
+}
+
+async fn a_removed_phones_node_stops_when_its_binding_ends(dsn: &str, dsn_b: &str) {
+    a_removed_room_keys_node(dsn, dsn_b, 3).await;
+}
+
+async fn the_first_keys_node_after_removal_and_a_revocation(dsn: &str, dsn_b: &str) {
+    a_removed_room_keys_node(dsn, dsn_b, 4).await;
+}
+
+async fn the_first_keys_node_after_removal_and_a_withdrawal(dsn: &str, dsn_b: &str) {
+    a_removed_room_keys_node(dsn, dsn_b, 5).await;
+}
+
+/// The nodes' general bindings placed for everyone (`federation`): a member's
+/// node is still served and takes the file.
+async fn a_general_binding_for_everyone(dsn: &str, dsn_b: &str) {
+    let w = pair_with(dsn, dsn_b, BindingScope::Federation).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    assert_eq!(offer(&w, &p, &w.nb).await, "go", "served");
+    assert_eq!(receive(&w, &p).await, "go", "taken");
+}
+
+/// The general binding of a member's node ends (the person revokes it). What
+/// the room answers is printed; the room's own binding is another axis.
+async fn the_general_binding_ends(dsn: &str, dsn_b: &str) {
+    use ciris_persist::ask::produce::{revoke_owner_binding, GrantPlacement, KeyRevocation};
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    look(&w, &p, &w.nb, "the member's node with its general binding").await;
+    let general = RowId::of_statement(&w.background[w.background.len() - 6]).expect("row id");
+    let rv = revoke_owner_binding(
+        &w.pb.pen,
+        &KeyRevocation {
+            revoked_key: &w.nb.pen.iss,
+            revoked_after_ms: None,
+            placement: GrantPlacement::SelfScope,
+            trusted_through: &[],
+            asserted_at_ms: 5_000,
+        },
+        &general.0,
+    )
+    .expect("revocation draft");
+    let st = w.pb.engine.sign_draft(&rv).await.expect("the person signs");
+    keep_everywhere(&w, "the end of the general binding", &[st]).await;
+    let (row, go) = look(
+        &w,
+        &p,
+        &w.nb,
+        "the member's node after its general binding ends",
+    )
+    .await;
+    // Shown as a failure so a probe prints it.
+    panic!("RESULT general binding ended: room audience {row}, offer {go}");
+}
+
 macro_rules! both {
     ($name:ident, $body:ident) => {
         mod $name {
@@ -1086,3 +1780,26 @@ both!(
     outside_key,
     a_binding_by_a_key_outside_the_room_changes_nothing
 );
+
+both!(two_devices, a_persons_two_devices_hold_by_key);
+
+both!(
+    removal_1,
+    a_removed_key_leaves_the_voices_other_nodes_receiving
+);
+both!(
+    removal_2,
+    a_removed_phones_node_receives_until_its_binding_ends
+);
+both!(removal_3, a_removed_phones_node_stops_when_its_binding_ends);
+both!(
+    removal_4,
+    the_first_keys_node_after_removal_and_a_revocation
+);
+both!(
+    removal_5,
+    the_first_keys_node_after_removal_and_a_withdrawal
+);
+both!(removal_1b, a_removal_that_does_not_name_the_binding);
+both!(general_for_everyone, a_general_binding_for_everyone);
+both!(general_ended, the_general_binding_ends);

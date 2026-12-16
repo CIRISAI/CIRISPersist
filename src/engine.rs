@@ -3243,8 +3243,9 @@ impl Engine {
     }
 
     /// v62.0.0 (v62 P8-fix5) — **a held row's voice, drafted** for a hardware
-    /// or remote signer whose identity-ref is `signer_iss` (the
-    /// `self_at_login` draft shape): sign `sig_structure`, then submit
+    /// or remote signer: `signer_kid` the identity-ref of its key, `signer_iss`
+    /// the identity it signs as (its own reference, or the person it is seated
+    /// under; the `self_at_login` draft shape): sign `sig_structure`, then submit
     /// `Draft::assemble(signature)` with [`Self::submit_voice`]. A host with
     /// only a [`crate::federation::edition2::second_signer_voice::HeldRow`] drafts from its `statement` with
     /// [`crate::federation::edition2::second_signer_voice::voice_draft`].
@@ -3255,6 +3256,7 @@ impl Engine {
     pub async fn voice_draft(
         &self,
         row_id_hex: &str,
+        signer_kid: &str,
         signer_iss: &str,
     ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
         let rid = Self::voice_row_id(row_id_hex)?;
@@ -3268,7 +3270,7 @@ impl Engine {
                 "voice_draft: no statement of row {row_id_hex} is held"
             ))
         })?;
-        crate::federation::edition2::second_signer_voice::voice_draft(&st, signer_iss)
+        crate::federation::edition2::second_signer_voice::voice_draft(&st, signer_kid, signer_iss)
     }
 
     /// v62.0.0 (WD-fix3 rev 2) — run a statement door under THIS Engine's
@@ -4721,7 +4723,8 @@ impl Engine {
         Ok(())
     }
 
-    /// v63.0.0 -- did this node's own key author the held tree row `row`?
+    /// v63.0.0 -- did this node's own key author the held tree row `row`? A
+    /// row another key of the same person signed is not this node's own.
     /// `false` where the node has no signer or the row is not held.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn tree_row_is_own(
@@ -4738,6 +4741,7 @@ impl Engine {
                     .get_text("author")
                     .and_then(ciris_verify_core::cde::Value::as_text)
                     .map_or(a.iss == pen.iss, |au| au == pen.iss)
+                    && a.kid == pen.kid
             })
         }))
     }

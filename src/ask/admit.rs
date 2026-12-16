@@ -1509,7 +1509,8 @@ impl Gathered {
 
 /// **Verify's key directory over the keys `statements` involve**: every held
 /// key record the walk of the door reaches for each (as [`admit`] gathers),
-/// with the genesis bundles' placed rows, and no occurrence or revocation.
+/// with the genesis bundles' placed rows and the occurrences the kernel
+/// concludes, and no revocation.
 /// For a reader that hands the bytes to a Verify reading
 /// (`build_standing::grant_in_force`).
 ///
@@ -1545,8 +1546,41 @@ where
         for r in &g.records {
             kd.insert(r.clone());
         }
+        // A seated device's key belongs to its person once the kernel
+        // concludes its occurrence: those enter as `admit` offers them.
+        let concluded = ConcludedOver { dir };
+        let mut include = BTreeSet::new();
+        for (row, _) in &g.occurrences {
+            if concluded.is_concluded(row).await {
+                include.insert(*row);
+            }
+        }
+        for (row, st) in &g.occurrences {
+            if include.contains(row) {
+                kd.insert_occurrence(st.clone());
+            }
+        }
     }
     Ok(kd)
+}
+
+/// The occurrences the kernel concludes over `dir`
+/// ([`crate::ask::seats::occurrence_concluded`]); an error answers false.
+struct ConcludedOver<'d, D: ?Sized> {
+    dir: &'d D,
+}
+
+#[async_trait::async_trait]
+impl<D> ConcludedOccurrences for ConcludedOver<'_, D>
+where
+    D: FederationDirectory + ?Sized,
+{
+    async fn is_concluded(&self, occurrence_row_id: &RowId) -> bool {
+        matches!(
+            crate::ask::seats::occurrence_concluded(self.dir, occurrence_row_id).await,
+            Ok(true)
+        )
+    }
 }
 
 /// What [`predecessor_voice`] answers.

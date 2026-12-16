@@ -221,7 +221,7 @@ fn map_read(
 /// where Verify proves its key a key of it over the held key records and the
 /// concluded occurrences (the door's recheck), and for no one otherwise.
 /// Replaced by the Kernel's reading of a seating from the rows held.
-async fn held_proof_of_iss<D>(
+pub(crate) async fn held_proof_of_iss<D>(
     dir: &D,
     r: &PRow,
     is_target: bool,

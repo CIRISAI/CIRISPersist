@@ -31,6 +31,17 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- **An owner's or a node's withdrawal of its binding ends the binding.** A
+  `withdraws` or `recants` in the ownership family is read as a withdrawal and
+  no longer as a half-signed owner binding, so a node that ends its own
+  binding, or an owner that ends theirs, is answered as unowned and the owner
+  reading no longer waits on nothing.
+- **A wait names the held rows that do not present, with why.**
+  `RootError::Waiting`, `RouteReadError::Waiting` and `ClaimBuild::Waiting`
+  carry a new field, `not_presentable: Vec<(RowId, String)>`, and print it.
+  API change (breaking): a match on one of these variants names the field or
+  ends with `..`.
+
 - **A build or file-tree manifest names the bundle in force when it is signed
   (CC 2.6.1.4, CC 3.1.2.1).** For a grant that names one bundle `g` and a
   manifest that names `m`: `m` not held waits; `m` is `g`, or `g` is behind

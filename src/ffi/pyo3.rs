@@ -4471,23 +4471,34 @@ impl PyEngine {
     }
 
     /// v62.0.0 (v62 P8-fix5) — **a held row's voice, drafted** for a hardware
-    /// or remote second signer (`signer_iss`, its identity-ref): JSON
+    /// or remote second signer (`signer_kid`: its key's identity-ref;
+    /// `signer_iss`: the identity it signs as): JSON
     /// `{protected, payload, sig_structure}` (hex). Sign `sig_structure` with
     /// the signer's composite key, assemble the `COSE_Sign1`, and submit it
     /// with `submit_voice`.
-    fn voice_draft(&self, py: Python<'_>, row_id: &str, signer_iss: &str) -> PyResult<String> {
+    fn voice_draft(
+        &self,
+        py: Python<'_>,
+        row_id: &str,
+        signer_kid: &str,
+        signer_iss: &str,
+    ) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
             let backend = self.engine_backend();
             let signer = self.signer.clone();
             let local_signer = self.local_signer.clone();
-            let (id, iss) = (row_id.to_owned(), signer_iss.to_owned());
+            let (id, kid, iss) = (
+                row_id.to_owned(),
+                signer_kid.to_owned(),
+                signer_iss.to_owned(),
+            );
             let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
                 runtime.block_on(async move {
                     engine
-                        .voice_draft(&id, &iss)
+                        .voice_draft(&id, &kid, &iss)
                         .await
                         .map(|d| d.to_json().to_string())
                         .map_err(federation_err_to_py)

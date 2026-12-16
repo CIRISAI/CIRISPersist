@@ -927,6 +927,21 @@ where
         if h.family != owner_family || h.sub != *node {
             continue;
         }
+        // Only a row that IS a binding is a candidate: the withdrawal of a
+        // binding has the same family and `sub` and carries the voice of
+        // whoever ends it, and is never left out here.
+        let decoded: Vec<_> = dir
+            .edition2_voices(id)
+            .await?
+            .iter()
+            .filter_map(|st| rows::decode_statement(st).ok())
+            .collect();
+        if decoded
+            .iter()
+            .any(|v| !crate::present::row::is_owner_binding(&v.row_type, &v.family))
+        {
+            continue;
+        }
         if let rows::Loaded::Row(r) = rows::load_row(dir, id).await? {
             if r.voices.iter().any(|v| v.iss == *node) {
                 continue;
@@ -934,14 +949,11 @@ where
         }
         let state = rows::proof_state(dir).await;
         let mut proven = false;
-        for st in dir.edition2_voices(id).await? {
-            let Ok(v) = rows::decode_statement(&st) else {
-                continue;
-            };
+        for v in &decoded {
             if v.iss != *node {
                 continue;
             }
-            if crate::ask::voice_gate::is_proven(dir, state.as_deref(), &v)
+            if crate::ask::voice_gate::is_proven(dir, state.as_deref(), v)
                 .await
                 .map_err(|e| AskError::Directory(Box::new(e)))?
             {
@@ -3563,6 +3575,36 @@ where
     owner_reading_in(dir, node, bindings, None).await
 }
 
+/// [`owner_reading`] with the node's other owner bindings `left_out` of the
+/// reading (no decision made on them): the bindings of one room read on
+/// their own, the node's general binding and its bindings in other rooms
+/// set aside. What ends a binding (a withdrawal, the owner's revocation, a
+/// re-binding among `bindings`) stays in the reading.
+///
+/// # Errors
+/// As [`owner_reading`].
+pub(crate) async fn owner_reading_leaving_out<D>(
+    dir: &D,
+    node: &Key,
+    bindings: &[RowId],
+    left_out: BTreeSet<RowId>,
+) -> Result<OwnerReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held(
+        dir,
+        Box::pin(owner_reading_seeded(
+            dir,
+            node,
+            bindings,
+            None,
+            Some(left_out),
+        )),
+    )
+    .await
+}
+
 /// [`owner_reading`] over the rows of `allowed` only, where given (v62.8.0).
 ///
 /// # Errors
@@ -3626,18 +3668,18 @@ where
     };
     let p = present_for(dir, &seed).await?;
     let law = p.law;
-    let mut reading = p.read(|sc, spec| {
-        let owner = Seats::new(sc, law, spec, None).owner(node);
+    let reading = p.read(|sc, spec| {
+        // The Kernel's own answer: the one owner and every binding row of
+        // it still in force (withdrawals, re-bindings and the owner's
+        // revocation applied), cut down to the bindings asked for.
+        let (owner, in_force) = match Seats::new(sc, law, spec, None).owner_binding(node) {
+            Some((o, ids)) => (Some(o), ids),
+            None => (None, BTreeSet::new()),
+        };
         let live: Vec<RowId> = p
             .rows()
             .iter()
-            .filter(|r| {
-                bindings.contains(&r.id)
-                    && r.seat.kind == SeatKind::Offer
-                    && r.seat.obj == Some(Obj::Key(node.clone()))
-                    && sc.concluded_id(&r.id)
-                    && owner.as_ref().is_some_and(|o| r.seat.to.contains(o))
-            })
+            .filter(|r| bindings.contains(&r.id) && in_force.contains(&r.id))
             .map(|r| r.id)
             .collect();
         let mut keys: BTreeSet<Key> = BTreeSet::new();
@@ -3659,29 +3701,6 @@ where
             nodes_of,
         }
     });
-    // The seat lane's `live` is concluded offers held by the one owner; it does
-    // not read a `withdraws` of a binding (`SeatCtx::withdraw_scope` has no
-    // producer), so a withdrawn binding of an owner who is back (re-bound)
-    // stayed in it. The Kernel's own answer, `withdrawals::withdrawn_held`,
-    // decides: a withdrawn row is not live; one whose answer waits makes the
-    // reading wait (never a guess).
-    let mut live = Vec::with_capacity(reading.live.len());
-    for id in std::mem::take(&mut reading.live) {
-        let Some(row) = p.rows().iter().find(|r| r.id == id) else {
-            continue;
-        };
-        match crate::ask::withdrawals::withdrawn_held(dir, row).await? {
-            Ok(Some(_)) => {}
-            Ok(None) => live.push(id),
-            Err(crate::present::k5::Wait(lack)) => {
-                return Err(AskError::Waiting {
-                    lacks: vec![lack],
-                    not_presentable: Vec::new(),
-                })
-            }
-        }
-    }
-    reading.live = live;
     Ok(reading)
 }
 

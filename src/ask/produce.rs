@@ -105,8 +105,9 @@ pub enum RoomVoice<'a> {
     /// head.
     Private(&'a Digest32),
     /// v62.0.5 (CC M10): a DEVICE key of a person's self roster signs (an MLS
-    /// row, in a public room too): the newest head of that self's key roster
-    /// in which the signing key is seated, `refs.also.voice`. The caller
+    /// row, in a public room too): a head of that self's key roster that is
+    /// the signing key's own seating row or has it in its past (the newest by
+    /// causal past), `refs.also.voice`. The caller
     /// gets it from [`crate::Engine::mls_signer_voice`]. An agent (a key in
     /// no roster) signs with [`RoomVoice::Public`], and speaks for no party.
     Roster(&'a Digest32),
@@ -5359,6 +5360,9 @@ pub struct SessionClaimFacts<'a> {
 /// for at most [`SESSION_LEASE_MAX_MS`]; the family refuses a claim that
 /// states neither. It names no head: the occurrence's own report.
 ///
+/// The claim is signed with the key's own reference (`pen.kid`), whatever
+/// identity `pen.iss` names.
+///
 /// WAY BACK. A renewal is a `supersedes` ([`SessionClaimFacts::replaces`]);
 /// an end is [`claim_withdraw`], by the author or the subject (the same key).
 /// Which occurrence handles a session is the earliest place, ties on the
@@ -5374,6 +5378,14 @@ pub struct SessionClaimFacts<'a> {
 /// when persist's payload check refuses it.
 pub fn session_claim(pen: &Pen, c: &SessionClaimFacts<'_>) -> Result<Draft, Error> {
     use crate::federation::session_claim::SESSION_CLAIM_DIMENSION as DIM;
+    // A claim is the occurrence's own report (CC 3.4.3): it is signed with the
+    // key's own reference, whatever identity the pen signs as, so a seated
+    // device's claim names the device and not its person.
+    let own = Pen {
+        kid: pen.kid,
+        iss: ciris_verify_core::edition2::identity_ref(&pen.kid),
+    };
+    let pen = &own;
     let bad = |m: &str| Error::InvalidArgument(format!("session_claim: {m}"));
     if c.session_id.is_empty() {
         return Err(bad("a claim names its session"));
