@@ -197,6 +197,24 @@ macro_rules! both {
             $body(&dsn).await;
         }
     };
+    ($sq:ident, $pg:ident, $body:ident, ignore = $why:literal) => {
+        #[ignore = $why]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $sq() {
+            $body("sqlite::memory:").await;
+        }
+
+        #[cfg(feature = "postgres")]
+        #[ignore = $why]
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $pg() {
+            let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                return;
+            };
+            $body(&dsn).await;
+        }
+    };
 }
 
 /// The live key set of the world's person (its first key included).
@@ -339,11 +357,17 @@ async fn three_keys_body(dsn: &str) {
     let seated = keys(&[&w.a, &w.b, &w.d2]);
     assert_eq!(read(&w).await.unwrap(), seated);
     let fed = federation_add(&w, &w.b).await;
-    // Both are asserted (`seated`) with the next kernel release.
-    println!("expected {seated:?}");
-    println!("a second occurrence among three: {:?}", read(&w).await);
+    assert_eq!(
+        read(&w).await.expect("the second occurrence is read"),
+        seated,
+        "a second occurrence of a seated key among three keys ends no seat"
+    );
     withdraw(&w, &w.a, &fed).await;
-    println!("after its withdrawal: {:?}", read(&w).await);
+    assert_eq!(
+        read(&w).await.expect("the withdrawal is read"),
+        seated,
+        "the withdrawal of a second occurrence among three keys ends no seat"
+    );
 }
 
 /// The proposer withdraws an open addition; an assent that does not name the
@@ -470,7 +494,8 @@ both!(
 both!(
     sqlite_a_withdrawal_of_a_federation_placed_occurrence_ends_no_seat_among_three_keys,
     postgres_a_withdrawal_of_a_federation_placed_occurrence_ends_no_seat_among_three_keys,
-    three_keys_body
+    three_keys_body,
+    ignore = "needs Kernel 0.7.4: a second occurrence of a seated key among three keys"
 );
 both!(
     sqlite_an_assent_that_does_not_name_the_withdrawal_seats_the_key,
