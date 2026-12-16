@@ -548,35 +548,6 @@ pub struct SelfAtLoginOutcome {
     pub agent_identity_key_id: String,
 }
 
-/// A LIVE egress grant that survived the fail-closed parse + the
-/// direction/kinds/expiry pre-filter — the "still counts" unit shared by
-/// BOTH consent-repair motions (`Engine::promote_consented_backlog` and
-/// [`Engine::repair_stranded_scope_backlog`], CIRISPersist#530). Lifted to
-/// module scope precisely so the two motions resolve a row's placement
-/// through ONE code path and can never drift on the audience/restriction
-/// rules.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-struct ConsentActiveGrant {
-    attestation_id: String,
-    policy: crate::federation::consent_grammar::ConsentTransferPolicy,
-    /// The cohort the grant names (a cohort-target alias on its envelope),
-    /// when its audience is `family` / `community`.
-    cohort_target: Option<String>,
-}
-
-/// What the consent sweep does with ONE row: the audience its covering
-/// grants place it at, the grant that is the crossing's `transmission_principle`,
-/// and the members a `StripField` restriction removes on the way (each becomes
-/// a `differs_in` entry of the widening `supersedes`).
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-struct RowPlacement {
-    audience: String,
-    /// The cohort the basis grant names, for a `family` / `community` audience.
-    cohort_target: Option<String>,
-    grant_id: String,
-    strip: Vec<String>,
-}
-
 /// v62.0.3 — a content-grant walk's report in the shape the 0.5 re-key
 /// surface (`rekey_*_json`) answers: envelopes visited, grants written per
 /// recipient, keyless recipients, envelopes that gained a grant. No stream
@@ -603,80 +574,6 @@ fn rekey_result_of(
         changed_blobs: changed,
         changed_streams: Vec::new(),
     }
-}
-
-/// Resolve a row's placement under the live egress grants. `None` when no
-/// grant covers its dimension. Audience: the covering grants' common audience;
-/// if they disagree, `federation` when every one says so, else the first by
-/// `attestation_id` (the P1 determinism rule, CIRISPersist#510). The basis
-/// grant is the first (by `attestation_id`) covering grant naming the chosen
-/// audience. Strips are the union of every covering grant's `StripField`
-/// restrictions, sorted and deduplicated.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-fn resolve_row_placement(
-    active: &[ConsentActiveGrant],
-    prefixes: &[String],
-    row: &crate::federation::Attestation,
-) -> Option<RowPlacement> {
-    use crate::federation::{consent_grammar, types::cohort_scope};
-
-    let dimension = crate::federation::admission::envelope_dimension(&row.attestation_envelope)?;
-    if !consent_grammar::covers(prefixes, dimension) {
-        return None;
-    }
-    let mut covering: Vec<&ConsentActiveGrant> = active
-        .iter()
-        .filter(|g| consent_grammar::covers(&g.policy.attestation_prefixes, dimension))
-        .collect();
-    if covering.is_empty() {
-        return None;
-    }
-    covering.sort_by(|a, b| a.attestation_id.cmp(&b.attestation_id));
-
-    let all_same = covering
-        .iter()
-        .all(|g| g.policy.audience == covering[0].policy.audience);
-    let audience: String = if all_same {
-        covering[0].policy.audience.clone()
-    } else if covering
-        .iter()
-        .all(|g| g.policy.audience == cohort_scope::FEDERATION)
-    {
-        cohort_scope::FEDERATION.to_string()
-    } else {
-        tracing::warn!(
-            attestation_id = %row.attestation_id,
-            covering_grants = ?covering
-                .iter()
-                .map(|g| (g.attestation_id.clone(), g.policy.audience.clone()))
-                .collect::<Vec<_>>(),
-            "consent sweep: covering grants disagree on audience; picking the first \
-             by attestation_id (P1 determinism rule — CIRISPersist#510 issue refines this)"
-        );
-        covering[0].policy.audience.clone()
-    };
-    let basis = covering
-        .iter()
-        .find(|g| g.policy.audience == audience)
-        .unwrap_or(&covering[0]);
-    let grant_id = basis.attestation_id.clone();
-    let cohort_target = basis.cohort_target.clone();
-    let mut strip: Vec<String> = covering
-        .iter()
-        .flat_map(|g| g.policy.restrictions.iter())
-        .filter_map(|r| match r {
-            consent_grammar::RestrictionOp::StripField { path } => Some(path.clone()),
-            consent_grammar::RestrictionOp::RecipientCapability { .. } => None,
-        })
-        .collect();
-    strip.sort();
-    strip.dedup();
-    Some(RowPlacement {
-        audience,
-        cohort_target,
-        grant_id,
-        strip,
-    })
 }
 
 /// v62.0.0 (KB-fix4) — what [`Engine::accept_root`] stated.
