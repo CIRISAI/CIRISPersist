@@ -13,8 +13,8 @@ use ciris_persist::ask::moderation::{
     objection_raised, window_held, window_landing, Landing, RoomAct, VoteState, WindowAt,
 };
 use ciris_persist::ask::produce::{
-    counted_removal, found_room, further_voice, Change, Founder, Founding, GroupKind, Pen,
-    RoomVoice,
+    counted_removal, counted_widening, found_room, further_voice, Change, Founder, Founding,
+    GroupKind, Pen, RoomVoice,
 };
 use ciris_persist::ask::produce::{
     occurrence, revoke_key, BindingScope, GrantPlacement, KeyRevocation, Occurrence, OccurrenceKind,
@@ -674,4 +674,41 @@ both!(
     sqlite_a_withdrawal_signed_by_a_key_that_did_not_sign_the_proposal_withdraws_nothing,
     postgres_a_withdrawal_signed_by_a_key_that_did_not_sign_the_proposal_withdraws_nothing,
     withdrawal_by_another_key_body
+);
+
+async fn pending_change_and_unheld_row_body(dsn: &str) {
+    let w = world(dsn).await;
+    let unheld_head = [0xC3u8; 32];
+    let change = Change {
+        kind: GroupKind::Community,
+        group: &w.group,
+        member: &w.x.pen.iss,
+        head: &unheld_head,
+        effective_at_ms: 2_000,
+        asserted_at_ms: 2_000,
+        voice: RoomVoice::Public,
+    };
+    let wd = counted_widening(&w.ra.pen, &change, &NOBODY, None, 2_000)
+        .expect("step 1: the widening drafts");
+    let wd = sign(&w.ra, &wd).await;
+    let wd_c = sign(&w.rb, &further_voice(&wd, &w.rb.pen).expect("voice")).await;
+    w.put(&wd).await;
+    w.put(&wd_c).await;
+    let alone = w
+        .room()
+        .await
+        .expect("step 2: a pending change alone reads");
+    let st = sign(&w.x, &held_naming(&w, &w.x, &NOBODY)).await;
+    w.put(&st).await;
+    assert_eq!(
+        w.room().await.expect("step 3: the room reads with both"),
+        alone,
+        "the pending change is left out alone whether or not the other row is there"
+    );
+}
+
+both!(
+    sqlite_a_pending_change_with_an_unheld_past_is_left_out_alone_beside_an_unheld_row,
+    postgres_a_pending_change_with_an_unheld_past_is_left_out_alone_beside_an_unheld_row,
+    pending_change_and_unheld_row_body
 );
