@@ -13,6 +13,27 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **`Engine::signed_by_device` and `Engine::sign_again_drafts`: what a person
+  keeps when a device is removed (CC 3.3.6.4).** `signed_by_device(person,
+  device, own_nodes, now_ms)` lists what the device signed for the person and
+  is still in force, by kind: seats and duties (they stay), accepted contacts,
+  consents, grants, delegations, bindings of agents and nodes, withdrawals and
+  votes. Each entry names its row, family, other party and stated date. It
+  says whether the row binds the device's own node (`own_nodes` are the nodes
+  the person confirmed; such a binding is never kept) and whether another live
+  device already signed the same fact. A row that cannot be judged yet is
+  listed as waiting with its reason, and a family that fits no kind is counted
+  by family; no row is left out without a line. Nothing is cut at 64.
+  `sign_again_drafts(person, device, own_nodes, rows, pen, now_ms)` returns the
+  drafts of the new signatures by the calling device: withdrawals first, then
+  the rest by row id, each the same payload stated at `now_ms`, a vote as a
+  further voice. It refuses by name the removed device's own node binding
+  (`AgainError::OwnNode`), a seat or duty, a decided vote and a row not in the
+  listing. The calls sign and send nothing. Whether a row is in force is the
+  readings the crate already asks: the Kernel's withdrawal reading, the owner
+  reading of a node, replacement, the stated term and the seat lane's reading
+  of a counted row (`ask::sign_again`, `tests/sign_again.rs`).
+
 - **A from-disk gate: link material is never record content.** CIRISVerify
   24.1's `link` feature stays off, and nothing under `src/` names a link
   module, `link_slot` or an item of either
