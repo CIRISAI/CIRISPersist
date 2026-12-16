@@ -13,6 +13,8 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Added
 
+- **The SQLite -wal is bounded; `maintain` checks free space and reports the whole footprint** (CIRISPersist#1319). A full VACUUM writes the whole database into the -wal, and under short overlapping reads the log was never reset, so it grew by a database per maintain. Now: `maintain` and `vacuum_substrate` run `PRAGMA wal_checkpoint(TRUNCATE)` after every VACUUM (also when a VACUUM was skipped for want of space); the write door reads the -wal's size on every 64th write and truncates past 128 MiB (`CIRIS_PERSIST_SQLITE_WAL_CEILING_BYTES`), retrying a blocked truncation at most every 5 s; a due VACUUM is skipped while the log is over the ceiling and cannot be truncated, or when the free space (read through `FreeBytesSource`; `SqliteMaintenanceBackend::with_free_bytes_source`) cannot hold the temporary copy plus the log, or cannot be read. `force_vacuum` overrides none of these. A checkpoint that hits a full disk is reported (`wal_truncation = "full"`), never a panic. **New report fields (all `#[serde(default)]`):** `VacuumReport.{skipped_reason, wal_truncation, wal_bytes_before, wal_bytes_after, space_needed_bytes, space_free_bytes}`; `StoreFootprint {database_bytes, wal_bytes, shm_bytes, temp_bytes, total_bytes, free_inside_bytes}` on `MaintenanceReport`, `RetentionReport` and `StorageSummary`. The retention sweep still compares the database's own size with its pressure trigger, never the footprint. **`Engine::store_space() -> Result<Option<StoreFootprint>>`** (Python `Engine.store_space()`): a cheap read over the reader pool that gives up after 250 ms when every reader is busy; `None` on Postgres. The doc comments that promised disk-pressure eviction and refusal now say what the tiers do today (classify, publish, log).
+
 - **A content grant takes one wrap algorithm.** `produce::key_grant` refuses `GrantAxis::Content` with a `wrap_algorithm` other than `x25519_mlkem768_aes256_gcm_hkdf_sha256` (`InvalidArgument` naming it); the epoch and stream axes take both. A held content grant that could not be projected into the at-rest table, for whatever reason, is counted (`counters().content_grants_unprojected`). A content grant to a device that landed by another device's assent names the assent beside the roster heads (`content_grants::heads_with_answers`).
 
 - **A row of a person's list waits by itself, and the list says so.** A removal
@@ -105,6 +107,19 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   node's door.
 
 ### Changed
+
+- A room row signed by a key on a device list names the head of that list.
+  The producers that take a `RoomAct` (`quarantine_withhold`,
+  `quarantine_release`, `slashing_verdict`, `content_class_flag`,
+  `moderation_ballot`, `objection_raised`) write exactly one
+  row under `refs.also.voice` for a `RoomVoice::Private` and for a
+  `RoomVoice::Roster` voice alike, through `RoomVoice::value`; a
+  `RoomVoice::Public` voice names none. **The bytes of these rows change** where
+  the caller passes `Roster` (they named none before; `moderation_ballot` named none for `Roster`).
+  A `view_consent` row names the item it consents to and no voice.
+  **Breaking:** `ResignRefs::PublicRoom` has a new required field,
+  `voice`, the head of the signer's own device list, and a resignation in a
+  public room always names it.
 
 - A room's founding record is read with its listed members' signatures only (CC
   3.1.3.2). `PresentError::NoMemberStatement` names one held with none of them.

@@ -170,8 +170,10 @@ impl SqliteMaintenanceBackend {
                     "analyze_bounded"
                 }
             };
-            if vacuum {
-                // CIRISPersist#1319 — the VACUUM wrote the whole database
+            if vacuum || run.skipped.is_some_and(|r| r.starts_with("free_space")) {
+                // CIRISPersist#1319 — a skipped VACUUM for want of space still
+                // truncates: the log is the one thing maintain can give back.
+                // The VACUUM wrote the whole database
                 // into the -wal; reset it now, not at some later quiet moment.
                 run.truncate(key, &guard);
             }
@@ -304,16 +306,37 @@ impl VacuumRun {
 /// in-memory database has no files: all zeros.
 pub(crate) fn store_footprint(conn: &Connection, with_temp: bool) -> StoreFootprint {
     use crate::store::sqlite_erasure_floor::{file_bytes, main_file, sibling};
-    let Some(db) = main_file(conn) else {
-        return StoreFootprint::default();
+    let pragma = |name: &str| -> u64 {
+        conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0))
+            .map_or(0, |v| v.max(0) as u64)
     };
-    let temp = if with_temp { temp_files_bytes() } else { 0 };
-    StoreFootprint::of(
-        file_bytes(&db),
-        file_bytes(&sibling(&db, "-wal")),
-        file_bytes(&sibling(&db, "-shm")),
-        temp,
-    )
+    let free_inside = pragma("freelist_count").saturating_mul(pragma("page_size"));
+    let mut fp = match main_file(conn) {
+        None => StoreFootprint::default(),
+        Some(db) => StoreFootprint::of(
+            file_bytes(&db),
+            file_bytes(&sibling(&db, "-wal")),
+            file_bytes(&sibling(&db, "-shm")),
+            if with_temp { temp_files_bytes() } else { 0 },
+        ),
+    };
+    fp.free_inside_bytes = free_inside;
+    fp
+}
+
+/// CIRISPersist#1319 — the cheap space read (`Engine::store_space`): the
+/// footprint without the temporary directory listing, over a READER, giving
+/// up after a short wait when every reader is busy.
+pub(crate) async fn store_space(
+    b: &crate::store::sqlite::SqliteBackend,
+) -> Result<StoreFootprint, Error> {
+    b.read_within(std::time::Duration::from_millis(250), |c| {
+        store_footprint(c, false)
+    })
+    .await
+    .ok_or_else(|| {
+        Error::Backend("store_space: every reader is busy; try again shortly".to_owned())
+    })
 }
 
 /// The bytes of `etilqs_*` files in the temporary directory. Another SQLite
@@ -401,21 +424,6 @@ fn temp_dir_guess() -> std::path::PathBuf {
     std::env::temp_dir()
 }
 
-#[cfg(unix)]
-fn same_filesystem(a: &std::path::Path, b: &std::path::Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(x), Ok(y)) => x.dev() == y.dev(),
-        _ => true,
-    }
-}
-
-/// Without `st_dev`, assume one filesystem: the stricter sum.
-#[cfg(not(unix))]
-fn same_filesystem(_a: &std::path::Path, _b: &std::path::Path) -> bool {
-    true
-}
-
 fn check_space(conn: &Connection, free: Option<&dyn FreeBytesSource>) -> Result<Space, Error> {
     let Some(db) = crate::store::sqlite_erasure_floor::main_file(conn) else {
         return Ok(Space::NotChecked);
@@ -439,12 +447,18 @@ fn check_space(conn: &Connection, free: Option<&dyn FreeBytesSource>) -> Result<
             std::path::Path::to_path_buf,
         );
     let tmp_dir = temp_dir_guess();
+    // One filesystem or two? Node code reaches the platform only through the
+    // free-bytes seam, so the answer is read from it: the same free bytes for
+    // both directories means one volume (summed, the stricter reading); a
+    // raced write that makes them differ only loosens one check to its own
+    // need.
     let wants: Vec<(std::path::PathBuf, u64)> = if need_tmp == 0 {
         vec![(db_dir, need_db)]
-    } else if same_filesystem(&db_dir, &tmp_dir) {
-        vec![(db_dir, need_db.saturating_add(need_tmp))]
     } else {
-        vec![(db_dir, need_db), (tmp_dir, need_tmp)]
+        match (src.free_bytes(&db_dir), src.free_bytes(&tmp_dir)) {
+            (Ok(a), Ok(b)) if a != b => vec![(db_dir, need_db), (tmp_dir, need_tmp)],
+            _ => vec![(db_dir, need_db.saturating_add(need_tmp))],
+        }
     };
     let total: u64 = wants.iter().map(|(_, n)| *n).fold(0, u64::saturating_add);
     let mut tightest: Option<(u64, u64)> = None;
@@ -541,8 +555,9 @@ impl MaintenanceService for SqliteMaintenanceBackend {
             // VACUUM rebuilds the file; ANALYZE refreshes the stat1
             // tables; the -wal the rebuild filled is then truncated
             // (CIRISPersist#1319).
-            if run.admit_vacuum(&guard, free_src.as_deref())?
-                && vacuum_and_analyze(&guard, &mut run)?
+            if (run.admit_vacuum(&guard, free_src.as_deref())?
+                && vacuum_and_analyze(&guard, &mut run)?)
+                || run.skipped.is_some_and(|r| r.starts_with("free_space"))
             {
                 run.truncate(key, &guard);
             }

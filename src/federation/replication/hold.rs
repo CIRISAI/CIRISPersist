@@ -3,15 +3,17 @@
 //!
 //! Two predicates live here and nowhere else:
 //!
-//! - [`is_proxy_content`] — *is this row held for others?* Read by the
-//!   force-evict sweep, the serve refusal and the accept decision, so the
-//!   three agree by construction (I49). It used to be three copies keyed on
-//!   the holding claim's ATTESTER, which for anything a node adopts is the node
-//!   itself — every relayed blob classified as protected.
-//! - [`would_hold`] — *WILL this node hold content it MAY hold, now?* The
-//!   accept rule every consumer-reachable accept door runs (I46). Its
-//!   refusals are typed, name the axis, and disclose nothing about the
-//!   content.
+//! - [`is_proxy_content`] — *is this row held for others?* The one
+//!   classification of proxy content (I49), keyed on the row's author, not on
+//!   the holding claim's ATTESTER (which for anything a node adopts is the
+//!   node itself: every relayed blob classified as protected).
+//! - `would_hold` — *WILL this node hold content it MAY hold, now?* **No
+//!   longer a function in this crate:** the accept rule, the serve refusal
+//!   and the force-evict sweep that read these predicates were removed in
+//!   62.0, and nothing here reads the disk-pressure snapshot to evict or
+//!   refuse content. What remains is the classification
+//!   ([`is_proxy_content`], [`is_audience_of`], [`HoldBreadth`],
+//!   [`HoldContext`]) for a host or a later door to act on.
 //!
 //! # Persist never stores data this node is not party to
 //!
@@ -286,10 +288,10 @@ impl HoldBreadth {
 /// the signer-less door — is *unknown*, and unknown classifies as proxy:
 /// fail toward evictable, never toward protected. Non-party content is
 /// never present (the accept door refuses it), so audience is not a term
-/// here; it is [`would_hold`]'s.
+/// here.
 ///
-/// The three sites — the force-evict sweep, `serve_blob_to_peer` and
-/// [`would_hold`] — call this and nothing else; a from-disk gate holds it.
+/// Whatever acts on this classification (a host's own sweep, serve or accept
+/// decision) calls this and nothing else; the classification is one place.
 pub fn is_proxy_content(
     author_key_id: Option<&str>,
     is_local_or_family: impl Fn(&str) -> bool,
@@ -334,7 +336,7 @@ pub fn is_audience_of(
     }
 }
 
-/// #846 (§4) — what [`would_hold`] decides against: the cached pressure
+/// #846 (§4) — what an accept decision (`would_hold`, removed in 62.0) decided against: the cached pressure
 /// snapshot, the local-or-family predicate, and this node's own derived key.
 /// The Engine builds it; the invariant harness builds one per case.
 pub struct HoldContext<'a, F: Fn(&str) -> bool> {

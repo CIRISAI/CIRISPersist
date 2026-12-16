@@ -246,6 +246,7 @@ Engine	local_pqc_public_key_b64	ontological
 Engine	local_public_key_b64	ontological	
 Engine	lookup_public_key	ontological	
 Engine	maintain	procedural	
+Engine	store_space	procedural
 Engine	maintenance_prune_audit_chain	testimonial	self_audit
 Engine	owner_of_json	empirical	
 Engine	public_key_b64	ontological	

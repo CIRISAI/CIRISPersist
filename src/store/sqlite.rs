@@ -437,6 +437,26 @@ impl SqliteBackend {
         .await
     }
 
+    /// CIRISPersist#1319 — [`Self::read`] that gives up: `None` when every
+    /// reader is still busy after `wait`, where `read` would queue. For
+    /// monitoring reads that must never pile up behind a slow query. A store
+    /// with no reader pool (in memory) falls back to `read`.
+    pub async fn read_within<R, F>(&self, wait: std::time::Duration, f: F) -> Option<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Connection) -> R + Send + 'static,
+    {
+        if self.readers.size() == 0 {
+            return Some(self.read(f).await);
+        }
+        let readers = self.readers.clone();
+        crate::host::rt::dispatch_blocking(move || {
+            let guard = readers.try_acquire_for(wait)?;
+            Some(f(&guard))
+        })
+        .await
+    }
+
     /// CIRISPersist#1014 — [`Self::read`], returning beside `f`'s result the
     /// `attestation_envelope` TEXT bytes `sqlite_row_to_attestation` decoded on
     /// the reader while `f` ran: the `bytes` an attestation door reports to

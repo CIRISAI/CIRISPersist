@@ -1505,6 +1505,9 @@ class Engine:
     def maintain(self, force_vacuum: bool = False) -> str:
         """(derived) procedural — v1.2.0 (CIRISPersist#48) — Run the maintenance umbrella: vacuum → archive_expired(SubstrateDefault). Returns a JSON-encoded MaintenanceReport. v63...."""
 
+    def store_space(self) -> str | None:
+        """(derived) procedural — CIRISPersist#1319 — the cheap space read: a JSON StoreFootprint over the reader pool, or None on Postgres; raises when every reader is busy."""
+
     def run_legacy_graph_migration(self, options_json: str) -> str:
         """v1.6.4 (CIRISPersist#70) — Absorb the A0a legacy-graph
         migration. Reads ``public.graph_nodes`` + ``public.graph_edges``

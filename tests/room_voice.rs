@@ -227,12 +227,14 @@ async fn a_public_resignation_names_the_voice(dsn: &str) {
         .await
         .expect("record");
     let (group, head) = room(&a, &b).await;
+    let voice_head = head.0;
     let d = resign(
         &b.pen,
         GroupKind::Community,
         &group,
         &ResignRefs::PublicRoom {
             head: &head.0,
+            voice: &voice_head,
             trusted_through: &[],
         },
         None,

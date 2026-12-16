@@ -886,12 +886,19 @@ async fn ends_name_trusted_through(dsn: &str) {
     let _ = rv_id;
 
     // the resignation names them, and a reason
+    let b_voice =
+        w.p.engine
+            .mls_signer_voice(&w.b.pen.iss)
+            .await
+            .expect("voice")
+            .expect("a roster key has a voice head");
     let r = resign(
         &w.b.pen,
         GroupKind::Community,
         &w.group,
         &ResignRefs::PublicRoom {
             head: &w.head,
+            voice: &b_voice.0,
             trusted_through: &tt,
         },
         Some(3),
@@ -913,6 +920,7 @@ async fn ends_name_trusted_through(dsn: &str) {
         &w.group,
         &ResignRefs::PublicRoom {
             head: &w.head,
+            voice: &b_voice.0,
             trusted_through: &many,
         },
         None,
