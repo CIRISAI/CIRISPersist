@@ -10,10 +10,24 @@
 //! | anything else by a live key, over this roster | read | wait | as an END |
 //! | any other signer in S | read | left out | stand-in |
 //! | a signer outside S, only named | read | stand-in | stand-in |
+//! | an END by a signer outside S | left out, complete or not | | |
 //!
-//! "Incomplete" is a gap in the row's whole held past, direct or indirect: an
-//! END is judged before the ADD it names is set aside. A row left out that a
-//! row read names is read as a stand-in, which keeps its names.
+//! What "incomplete" means. The caller gives each row only its DIRECT gap: the
+//! names of it that are not held or cannot be presented (signed objects, build
+//! cites and unproven device records are not gaps). `decide` works out the
+//! rest. A row's gap rises into a row that names it only through two doors:
+//! the named row is a row of a live key that this reading's selectors found; or
+//! the naming row is an END or an ADD of a live key, names it in a seat role
+//! (`head`, `answers`, `cites`, `under`, `voice`), and it is a seat-family row
+//! of a key in S. A gap rises through nothing else, so a stranger's row with
+//! an invented name cannot stop a member's reply to it, and a member's widening
+//! over an acceptance that is not complete is pending. A row that has a gap has
+//! no shape yet: it is judged incomplete before it is judged unpresentable. The
+//! act of a takedown, a flag or an author's deletion of content ignores a gap
+//! behind its TARGET and nothing else does.
+//!
+//! A row left out that a row read names is read as a stand-in, which keeps the
+//! names of held rows. The unheld names a stand-in cuts are `missing_links`.
 
 use super::{
     fam, membership_leaf, names_of, Class, Key, PRow, RowId, P_DELEGATES, P_KEY_RECORD,
@@ -50,23 +64,32 @@ pub(super) struct Item {
     pub kind: Kind,
     /// It is over the roster the reading reads.
     pub over_roster: bool,
-    /// Some row of its whole held past is not held or not presentable.
-    pub gap: bool,
+    /// Its names that are not held or cannot be presented: its direct gap.
+    pub lacks: BTreeSet<RowId>,
     pub shape: Shape,
     /// The rows it names that are held.
     pub names: Vec<RowId>,
+    /// Of those, the ones it names in a seat role.
+    pub seat_names: BTreeSet<RowId>,
+    /// It is a row of a seat family.
+    pub seat_family: bool,
+    /// This reading's own selectors found it.
+    pub found: bool,
     /// The identity an own-voiced add speaks for.
     pub own_voice_of: Option<Key>,
     /// The keys it offers a seat.
     pub offers: BTreeSet<Key>,
+    /// It is a proposal: it offers no seat before it is accepted.
+    pub proposal: bool,
     /// An owner binding held in one voice only.
     pub half_binding: bool,
     /// It is reached only through a row signed outside S.
     pub via_outsider: bool,
-    /// A withdrawal of a founding record.
-    pub withdraws_founding: bool,
     /// The keys it ends.
     pub ends: BTreeSet<Key>,
+    /// A takedown, a flag or an author's deletion of content: the target
+    /// whose gap it ignores.
+    pub act_on: Option<RowId>,
 }
 
 /// What the caller asked.
@@ -78,9 +101,9 @@ pub(super) struct Ask {
     pub founding: Option<RowId>,
     /// The identities the read is about.
     pub about: BTreeSet<Key>,
-    /// Rows that count as a live key's: held good by `trusted_through` of a
+    /// ENDS that count as a live key's: held good by `trusted_through` of a
     /// key live with that end left out, and the answer of the key a
-    /// live-signed proposal targets.
+    /// live-signed proposal targets. Other kinds are not read from here.
     pub as_live: BTreeSet<RowId>,
 }
 
@@ -122,71 +145,14 @@ pub(super) fn kind_of(r: &PRow) -> Kind {
     }
 }
 
-/// The live keys, and the keys an incomplete row of a live key offers a seat.
-pub(super) fn possibly_live(live: &BTreeSet<Key>, items: &[Item]) -> BTreeSet<Key> {
-    let mut out = live.clone();
-    for i in items.iter().filter(|i| i.gap) {
-        if i.signers.iter().any(|k| live.contains(k)) {
-            out.extend(i.offers.iter().cloned());
-        }
-    }
-    out
-}
-
-/// A row by a live key, over the roster or an END or an ADD.
-fn stands_with_live(i: &Item) -> bool {
-    i.kind != Kind::Other || i.over_roster
-}
-
-fn decide_one(i: &Item, s: &BTreeSet<Key>, live: &BTreeSet<Key>, ask: &Ask) -> Decision {
-    let cannot = match i.shape {
-        Shape::Presentable => None,
-        Shape::Cannot(c) => Some(c),
-    };
-    if ask.rows.contains(&i.id) || ask.founding == Some(i.id) {
-        return match (cannot, i.gap) {
-            (Some(_), _) => Decision::Error(Class::B),
-            (None, true) => Decision::Wait,
-            (None, false) => Decision::Read,
-        };
-    }
-    if i.half_binding {
-        return Decision::Pending;
-    }
-    if i.via_outsider {
-        return Decision::StandIn;
-    }
-    if i.withdraws_founding && !i.signers.iter().any(|k| s.contains(k)) {
-        return Decision::LeftOut;
-    }
-    let by_live = i.signers.iter().any(|k| live.contains(k)) || ask.as_live.contains(&i.id);
-    if by_live && stands_with_live(i) {
-        return match (cannot, i.gap, i.kind) {
-            (Some(Class::A), _, _) => Decision::StandIn,
-            (Some(Class::B), _, _) => Decision::Error(Class::B),
-            (None, false, _) => Decision::Read,
-            (None, true, Kind::Add) => match &i.own_voice_of {
-                Some(k) if ask.about.contains(k) => Decision::Wait,
-                _ => Decision::Pending,
-            },
-            (None, true, _) => Decision::Wait,
-        };
-    }
-    let in_s = i.signers.iter().any(|k| s.contains(k)) || by_live;
-    match (cannot, i.gap) {
-        (Some(_), _) => Decision::StandIn,
-        (None, false) => Decision::Read,
-        (None, true) if in_s => Decision::LeftOut,
-        (None, true) => Decision::StandIn,
-    }
-}
-
 /// The table's answer.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Decided {
     pub rows: BTreeMap<RowId, Decision>,
     /// Ends of a key of S by a key outside S: reported, never waited on.
     pub unplaced_ends: BTreeSet<RowId>,
+    /// The unheld names that stand-ins in the past of a row read cut.
+    pub missing_links: BTreeSet<RowId>,
 }
 
 /// The signer of a row without an author: of its voices `(statement id,
@@ -202,6 +168,110 @@ pub(super) fn signer_of(voices: &[([u8; 32], Key)], s: &BTreeSet<Key>) -> Option
     lowest(true).or_else(|| lowest(false))
 }
 
+/// The live keys, and the keys an incomplete counted offer of a live key
+/// offers a seat; the keys of a possibly live person are possibly live.
+pub(super) fn possibly_live(
+    live: &BTreeSet<Key>,
+    items: &[Item],
+    keys_of: &BTreeMap<Key, BTreeSet<Key>>,
+) -> BTreeSet<Key> {
+    let mut out = live.clone();
+    for i in items.iter().filter(|i| !i.lacks.is_empty() && !i.proposal) {
+        if i.signers.iter().any(|k| live.contains(k)) {
+            out.extend(i.offers.iter().cloned());
+        }
+    }
+    let devices: Vec<Key> = out
+        .iter()
+        .flat_map(|k| keys_of.get(k).into_iter().flatten().cloned())
+        .collect();
+    out.extend(devices);
+    out
+}
+
+fn live_row(i: &Item, live: &BTreeSet<Key>, ask: &Ask) -> bool {
+    i.signers.iter().any(|k| live.contains(k))
+        || (i.kind == Kind::End && ask.as_live.contains(&i.id))
+}
+
+/// Whether the gap of `n` rises into `from`, which names it.
+fn rises(n: &Item, from: &Item, s: &BTreeSet<Key>, live: &BTreeSet<Key>, ask: &Ask) -> bool {
+    (live_row(n, live, ask) && n.found)
+        || (from.kind != Kind::Other
+            && live_row(from, live, ask)
+            && from.seat_names.contains(&n.id)
+            && n.seat_family
+            && n.signers.iter().any(|k| s.contains(k)))
+}
+
+/// Which rows have a gap: the direct one, and what rises into them.
+fn gaps(items: &[Item], s: &BTreeSet<Key>, live: &BTreeSet<Key>, ask: &Ask) -> BTreeSet<RowId> {
+    let by_id: BTreeMap<RowId, &Item> = items.iter().map(|i| (i.id, i)).collect();
+    let direct = |i: &Item| i.lacks.iter().any(|l| Some(*l) != i.act_on);
+    let mut g: BTreeSet<RowId> = items.iter().filter(|i| direct(i)).map(|i| i.id).collect();
+    loop {
+        let before = g.len();
+        for i in items {
+            if g.contains(&i.id) {
+                continue;
+            }
+            let up =
+                i.names.iter().filter(|n| Some(**n) != i.act_on).any(|n| {
+                    g.contains(n) && by_id.get(n).is_some_and(|m| rises(m, i, s, live, ask))
+                });
+            if up {
+                g.insert(i.id);
+            }
+        }
+        if g.len() == before {
+            return g;
+        }
+    }
+}
+
+fn decide_one(i: &Item, gap: bool, s: &BTreeSet<Key>, live: &BTreeSet<Key>, ask: &Ask) -> Decision {
+    let cannot = match i.shape {
+        Shape::Presentable => None,
+        Shape::Cannot(c) => Some(c),
+    };
+    if ask.rows.contains(&i.id) || ask.founding == Some(i.id) {
+        return match (gap, cannot) {
+            (true, _) => Decision::Wait,
+            (false, Some(_)) => Decision::Error(Class::B),
+            (false, None) => Decision::Read,
+        };
+    }
+    if i.half_binding {
+        return Decision::Pending;
+    }
+    if i.via_outsider {
+        return Decision::StandIn;
+    }
+    let by_live = live_row(i, live, ask);
+    if by_live && (i.kind != Kind::Other || i.over_roster) {
+        return match (gap, cannot, i.kind) {
+            (true, _, Kind::Add) => match &i.own_voice_of {
+                Some(k) if ask.about.contains(k) => Decision::Wait,
+                _ => Decision::Pending,
+            },
+            (true, _, _) => Decision::Wait,
+            (false, Some(Class::A), _) => Decision::StandIn,
+            (false, Some(Class::B), _) => Decision::Error(Class::B),
+            (false, None, _) => Decision::Read,
+        };
+    }
+    let in_s = by_live || i.signers.iter().any(|k| s.contains(k));
+    if !in_s && i.kind == Kind::End {
+        return Decision::LeftOut;
+    }
+    match (gap, cannot) {
+        (true, _) if in_s => Decision::LeftOut,
+        (true, _) => Decision::StandIn,
+        (false, Some(_)) => Decision::StandIn,
+        (false, None) => Decision::Read,
+    }
+}
+
 /// Decide every row once. `live` is the live and possibly live keys.
 pub(super) fn decide(
     items: &[Item],
@@ -209,9 +279,10 @@ pub(super) fn decide(
     live: &BTreeSet<Key>,
     ask: &Ask,
 ) -> Decided {
+    let gap = gaps(items, s, live, ask);
     let mut out: BTreeMap<RowId, Decision> = items
         .iter()
-        .map(|i| (i.id, decide_one(i, s, live, ask)))
+        .map(|i| (i.id, decide_one(i, gap.contains(&i.id), s, live, ask)))
         .collect();
     // A row left out that a row read, or a stand-in, names is read as a
     // stand-in: it keeps its names, so the order among held rows holds.
@@ -221,10 +292,18 @@ pub(super) fn decide(
         .filter(|(_, d)| matches!(d, Decision::Read | Decision::StandIn))
         .map(|(i, _)| *i)
         .collect();
+    let mut seen: BTreeSet<RowId> = stack.iter().copied().collect();
+    let mut missing_links: BTreeSet<RowId> = BTreeSet::new();
     while let Some(id) = stack.pop() {
-        for n in by_id.get(&id).map_or(&[][..], |i| &i.names[..]) {
+        let Some(i) = by_id.get(&id) else { continue };
+        if out.get(&id) == Some(&Decision::StandIn) {
+            missing_links.extend(i.lacks.iter().filter(|l| Some(**l) != i.act_on).copied());
+        }
+        for n in i.names.iter().filter(|n| Some(**n) != i.act_on) {
             if out.get(n) == Some(&Decision::LeftOut) {
                 out.insert(*n, Decision::StandIn);
+            }
+            if out.get(n) == Some(&Decision::StandIn) && seen.insert(*n) {
                 stack.push(*n);
             }
         }
@@ -238,6 +317,7 @@ pub(super) fn decide(
     Decided {
         rows: out,
         unplaced_ends,
+        missing_links,
     }
 }
 
@@ -261,55 +341,80 @@ mod tests {
             signers: [k(by)].into(),
             kind,
             over_roster: true,
-            gap: false,
+            lacks: BTreeSet::new(),
             shape: Shape::Presentable,
             names: Vec::new(),
+            seat_names: BTreeSet::new(),
+            seat_family: true,
+            found: true,
             own_voice_of: None,
             offers: BTreeSet::new(),
+            proposal: false,
             half_binding: false,
             via_outsider: false,
-            withdraws_founding: false,
             ends: BTreeSet::new(),
+            act_on: None,
         }
     }
+    /// A direct gap: one name that is not held.
     fn gap(mut i: Item) -> Item {
-        i.gap = true;
+        i.lacks.insert(id(200));
+        i
+    }
+    fn naming(mut i: Item, n: &[u8]) -> Item {
+        i.names = n.iter().map(|x| id(*x)).collect();
         i
     }
     fn cannot(mut i: Item, c: Class) -> Item {
         i.shape = Shape::Cannot(c);
         i
     }
-    fn one(i: Item, ask: &Ask) -> Decision {
+    fn all(items: &[Item], ask: &Ask) -> Decided {
         let (s, live) = world();
-        decide(&[i.clone()], &s, &live, ask).rows[&i.id]
+        decide(items, &s, &live, ask)
+    }
+    fn one(i: Item, ask: &Ask) -> Decision {
+        let n = i.id;
+        all(&[i], ask).rows[&n]
     }
     fn plain(i: Item) -> Decision {
         one(i, &Ask::default())
+    }
+    fn asking(n: u8) -> Ask {
+        Ask {
+            rows: [id(n)].into(),
+            ..Ask::default()
+        }
     }
 
     // Row 1: asked by the caller, or the founding row.
     #[test]
     fn an_asked_row_is_read_waits_or_errors() {
-        let ask = Ask {
-            rows: [id(1)].into(),
-            ..Ask::default()
-        };
-        assert_eq!(one(item(1, 3, Kind::Other), &ask), Decision::Read);
-        assert_eq!(one(gap(item(1, 3, Kind::Other)), &ask), Decision::Wait);
+        let a = asking(1);
+        assert_eq!(one(item(1, 3, Kind::Other), &a), Decision::Read);
+        assert_eq!(one(gap(item(1, 3, Kind::Other)), &a), Decision::Wait);
         assert_eq!(
-            one(cannot(item(1, 3, Kind::Other), Class::A), &ask),
+            one(cannot(item(1, 3, Kind::Other), Class::A), &a),
             Decision::Error(Class::B)
         );
     }
 
     #[test]
+    fn an_asked_row_with_a_gap_waits_whatever_its_shape() {
+        let a = asking(1);
+        assert_eq!(
+            one(gap(cannot(item(1, 3, Kind::End), Class::A)), &a),
+            Decision::Wait
+        );
+    }
+
+    #[test]
     fn the_founding_row_waits_like_an_asked_row() {
-        let ask = Ask {
+        let a = Ask {
             founding: Some(id(1)),
             ..Ask::default()
         };
-        assert_eq!(one(gap(item(1, 3, Kind::Add)), &ask), Decision::Wait);
+        assert_eq!(one(gap(item(1, 3, Kind::Add)), &a), Decision::Wait);
     }
 
     #[test]
@@ -337,19 +442,53 @@ mod tests {
     }
 
     #[test]
+    fn an_end_whose_head_is_not_held_waits_though_it_cannot_be_presented_yet() {
+        assert_eq!(
+            plain(gap(cannot(item(1, 1, Kind::End), Class::A))),
+            Decision::Wait
+        );
+        assert_eq!(
+            plain(gap(cannot(item(1, 1, Kind::Add), Class::A))),
+            Decision::Pending
+        );
+        assert_eq!(
+            plain(gap(cannot(item(1, 1, Kind::Other), Class::B))),
+            Decision::Wait
+        );
+    }
+
+    #[test]
     fn the_same_end_by_a_key_in_s_that_is_not_live_is_left_out() {
         assert_eq!(plain(gap(item(1, 2, Kind::End))), Decision::LeftOut);
     }
 
     #[test]
+    fn an_end_by_a_key_outside_s_is_left_out_complete_or_not() {
+        assert_eq!(plain(item(1, 3, Kind::End)), Decision::LeftOut);
+        assert_eq!(plain(gap(item(1, 3, Kind::End))), Decision::LeftOut);
+    }
+
+    #[test]
+    fn an_end_by_a_member_of_s_is_read_when_complete() {
+        assert_eq!(plain(item(1, 2, Kind::End)), Decision::Read);
+    }
+
+    #[test]
+    fn an_end_by_an_outsider_that_a_row_read_names_is_a_stand_in() {
+        let d = all(
+            &[naming(item(1, 1, Kind::Other), &[2]), item(2, 3, Kind::End)],
+            &Ask::default(),
+        );
+        assert_eq!(d.rows[&id(2)], Decision::StandIn);
+    }
+
+    #[test]
     fn an_end_over_an_add_that_is_pending_waits_for_the_gap_it_inherits() {
-        let (s, live) = world();
-        let add = gap(item(1, 1, Kind::Add));
-        let mut end = gap(item(2, 1, Kind::End));
-        end.names = vec![id(1)];
-        let d = decide(&[add, end], &s, &live, &Ask::default()).rows;
-        assert_eq!(d[&id(1)], Decision::Pending);
-        assert_eq!(d[&id(2)], Decision::Wait);
+        let mut end = naming(item(2, 1, Kind::End), &[1]);
+        end.seat_names = [id(1)].into();
+        let d = all(&[gap(item(1, 1, Kind::Add)), end], &Ask::default());
+        assert_eq!(d.rows[&id(1)], Decision::Pending);
+        assert_eq!(d.rows[&id(2)], Decision::Wait);
     }
 
     // Row 3: an ADD by a live key.
@@ -428,39 +567,87 @@ mod tests {
     // Row 6: a signer outside S, only named.
     #[test]
     fn a_row_of_a_key_outside_s_is_read_or_a_stand_in() {
-        assert_eq!(plain(item(1, 3, Kind::End)), Decision::Read);
-        assert_eq!(plain(gap(item(1, 3, Kind::End))), Decision::StandIn);
+        assert_eq!(plain(item(1, 3, Kind::Add)), Decision::Read);
+        assert_eq!(plain(gap(item(1, 3, Kind::Add))), Decision::StandIn);
         assert_eq!(
-            plain(cannot(item(1, 3, Kind::End), Class::B)),
+            plain(cannot(item(1, 3, Kind::Add), Class::B)),
             Decision::StandIn
         );
+    }
+
+    // Where a gap rises.
+    #[test]
+    fn a_members_reply_to_a_strangers_row_with_an_invented_name_is_read() {
+        let d = all(
+            &[
+                naming(item(2, 1, Kind::Other), &[1]),
+                gap(item(1, 3, Kind::Other)),
+            ],
+            &Ask::default(),
+        );
+        assert_eq!(d.rows[&id(2)], Decision::Read);
+        assert_eq!(d.rows[&id(1)], Decision::StandIn);
+        assert!(d.missing_links.contains(&id(200)));
+    }
+
+    #[test]
+    fn the_same_reply_to_a_live_keys_row_found_by_the_reading_waits() {
+        let mut m = gap(item(1, 1, Kind::Other));
+        m.found = true;
+        let d = all(
+            &[naming(item(2, 1, Kind::Other), &[1]), m.clone()],
+            &Ask::default(),
+        );
+        assert_eq!(d.rows[&id(2)], Decision::Wait);
+        m.found = false;
+        let d = all(&[naming(item(2, 1, Kind::Other), &[1]), m], &Ask::default());
+        assert_eq!(d.rows[&id(2)], Decision::Read);
+    }
+
+    #[test]
+    fn a_widening_over_an_acceptance_that_is_not_complete_is_pending() {
+        let mut w = naming(item(2, 1, Kind::Add), &[1]);
+        w.seat_names = [id(1)].into();
+        let accept = gap(item(1, 2, Kind::Add));
+        let d = all(&[w.clone(), accept], &Ask::default());
+        assert_eq!(d.rows[&id(2)], Decision::Pending);
+        // The twin: the acceptance is a stranger's, and rises into nothing.
+        let d = all(&[w, gap(item(1, 3, Kind::Add))], &Ask::default());
+        assert_eq!(d.rows[&id(2)], Decision::Read);
+    }
+
+    #[test]
+    fn a_takedown_of_content_that_names_an_invented_row_is_read() {
+        let mut t = item(1, 1, Kind::Other);
+        t.lacks = [id(9)].into();
+        t.names = vec![id(9)];
+        t.act_on = Some(id(9));
+        assert_eq!(plain(t.clone()), Decision::Read);
+        // The twin: a withdrawal of a grant has no such target.
+        t.act_on = None;
+        assert_eq!(plain(t), Decision::Wait);
+    }
+
+    #[test]
+    fn the_gap_behind_a_target_is_not_a_missing_link() {
+        let mut t = naming(item(1, 1, Kind::Other), &[2]);
+        t.act_on = Some(id(2));
+        let d = all(&[t, gap(item(2, 3, Kind::Other))], &Ask::default());
+        assert_eq!(d.rows[&id(1)], Decision::Read);
+        assert!(d.missing_links.is_empty());
     }
 
     // What joins the cells.
     #[test]
     fn a_row_left_out_that_a_row_read_names_is_a_stand_in_and_so_is_what_it_names() {
-        let (s, live) = world();
-        let mut top = item(1, 1, Kind::Other);
-        top.names = vec![id(2)];
-        let mut mid = gap(item(2, 2, Kind::Other));
-        mid.names = vec![id(3)];
+        let top = naming(item(1, 1, Kind::Other), &[2]);
+        let mid = naming(gap(item(2, 2, Kind::Other)), &[3]);
         let low = gap(item(3, 2, Kind::Other));
         let unnamed = gap(item(4, 2, Kind::Other));
-        let d = decide(&[top, mid, low, unnamed], &s, &live, &Ask::default()).rows;
-        assert_eq!(d[&id(2)], Decision::StandIn);
-        assert_eq!(d[&id(3)], Decision::StandIn);
-        assert_eq!(d[&id(4)], Decision::LeftOut);
-    }
-
-    #[test]
-    fn a_row_held_good_by_the_caller_counts_as_a_live_keys_row() {
-        let i = gap(item(1, 2, Kind::Add));
-        let ask = Ask {
-            as_live: [id(1)].into(),
-            ..Ask::default()
-        };
-        assert_eq!(one(i.clone(), &ask), Decision::Pending);
-        assert_eq!(plain(i), Decision::LeftOut);
+        let d = all(&[top, mid, low, unnamed], &Ask::default());
+        assert_eq!(d.rows[&id(2)], Decision::StandIn);
+        assert_eq!(d.rows[&id(3)], Decision::StandIn);
+        assert_eq!(d.rows[&id(4)], Decision::LeftOut);
     }
 
     #[test]
@@ -473,22 +660,41 @@ mod tests {
     }
 
     #[test]
-    fn a_withdrawal_of_the_founding_record_by_a_key_outside_s_is_left_out() {
-        let mut w = item(1, 3, Kind::End);
-        w.withdraws_founding = true;
-        assert_eq!(plain(w.clone()), Decision::LeftOut);
-        w.signers = [k(2)].into();
-        assert_eq!(plain(w), Decision::Read);
+    fn an_end_held_good_by_the_caller_counts_as_a_live_keys_row() {
+        let i = gap(item(1, 2, Kind::End));
+        let ask = Ask {
+            as_live: [id(1)].into(),
+            ..Ask::default()
+        };
+        assert_eq!(one(i.clone(), &ask), Decision::Wait);
+        assert_eq!(plain(i), Decision::LeftOut);
+    }
+
+    #[test]
+    fn a_decline_named_as_live_never_waits_the_room() {
+        let i = gap(item(1, 2, Kind::Other));
+        let ask = Ask {
+            as_live: [id(1)].into(),
+            ..Ask::default()
+        };
+        assert_eq!(one(i, &ask), Decision::LeftOut);
+    }
+
+    #[test]
+    fn a_half_signed_binding_is_pending_and_never_a_wait() {
+        let mut b = gap(item(1, 3, Kind::Other));
+        b.half_binding = true;
+        assert_eq!(plain(b.clone()), Decision::Pending);
+        assert_eq!(one(b, &asking(1)), Decision::Wait);
     }
 
     #[test]
     fn an_end_of_a_key_of_s_by_an_outsider_is_reported_and_never_waited_on() {
-        let (s, live) = world();
         let mut e = gap(item(1, 3, Kind::End));
         e.ends = [k(1)].into();
         let mut twin = gap(item(2, 2, Kind::End));
         twin.ends = [k(1)].into();
-        let d = decide(&[e, twin], &s, &live, &Ask::default());
+        let d = all(&[e, twin], &Ask::default());
         assert!(d.unplaced_ends.contains(&id(1)) && !d.unplaced_ends.contains(&id(2)));
         assert_ne!(d.rows[&id(1)], Decision::Wait);
     }
@@ -502,26 +708,42 @@ mod tests {
         assert_eq!(signer_of(&[], &s), None);
     }
 
+    // Possibly live.
     #[test]
-    fn a_half_signed_binding_is_pending_and_never_a_wait() {
-        let mut b = gap(item(1, 3, Kind::Other));
-        b.half_binding = true;
-        assert_eq!(plain(b.clone()), Decision::Pending);
-        let ask = Ask {
-            rows: [id(1)].into(),
-            ..Ask::default()
-        };
-        assert_eq!(one(b, &ask), Decision::Wait);
-    }
-
-    #[test]
-    fn a_key_an_incomplete_row_of_a_live_key_offers_a_seat_is_possibly_live() {
+    fn a_key_an_incomplete_offer_of_a_live_key_offers_a_seat_is_possibly_live() {
         let mut a = gap(item(1, 1, Kind::Add));
         a.offers = [k(5)].into();
         let mut other = gap(item(2, 2, Kind::Add));
         other.offers = [k(6)].into();
         let (_, live) = world();
-        let p = possibly_live(&live, &[a, other]);
+        let p = possibly_live(&live, &[a, other], &BTreeMap::new());
         assert!(p.contains(&k(5)) && !p.contains(&k(6)) && p.contains(&k(1)));
+    }
+
+    #[test]
+    fn a_proposal_offers_no_seat_and_a_possibly_live_persons_devices_are_possibly_live() {
+        let mut prop = gap(item(1, 1, Kind::Add));
+        prop.offers = [k(5)].into();
+        prop.proposal = true;
+        let mut widening = gap(item(2, 1, Kind::Add));
+        widening.offers = [k(7)].into();
+        let (_, live) = world();
+        let devices = BTreeMap::from([(k(7), BTreeSet::from([k(8)]))]);
+        let p = possibly_live(&live, &[prop, widening], &devices);
+        assert!(!p.contains(&k(5)) && p.contains(&k(7)) && p.contains(&k(8)));
+    }
+
+    // The class of a held row, read from a presented row.
+    #[test]
+    fn a_row_is_classed_by_its_family_and_stage() {
+        use super::super::fixtures::{map, row, text, v};
+        let p = |leaf: &str| map(vec![("dimension", text(&format!("membership:{leaf}")))]);
+        let r = |fam: &str, leaf: &str| row(1, fam, 1, None, p(leaf), &[v(1, 1, 1)]);
+        assert_eq!(kind_of(&r("membership:{stage}", "removal")), Kind::End);
+        assert_eq!(kind_of(&r("membership:{stage}", "widening")), Kind::Add);
+        assert_eq!(kind_of(&r("membership:{stage}", "decline")), Kind::Other);
+        assert_eq!(kind_of(&r("key:revocation", "x")), Kind::End);
+        assert_eq!(kind_of(&r("self:delegates_to", "x")), Kind::Add);
+        assert_eq!(kind_of(&r("act:ack", "x")), Kind::Other);
     }
 }
