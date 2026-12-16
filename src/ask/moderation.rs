@@ -1494,7 +1494,7 @@ where
             what: "the act names no head: the members seated at it are not read",
         });
     }
-    let author = a.signer.clone();
+    let author_key = a.signer.clone();
     let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
     let (members, in_force) = cr.ask(|c, spec, law| {
         let Some(x) = c.g.idx(act) else {
@@ -1527,6 +1527,9 @@ where
             .find(|(_, ks)| ks.contains(signer))
             .map_or_else(|| signer.clone(), |(m, _)| m.clone())
     };
+    // The members are persons: the act's author is the seat its signer speaks
+    // for, so a duty holder's second device sets its person apart.
+    let author = seat_of(&author_key);
     let mut readings: Vec<ObjectionReading> = Vec::new();
     for id in &objection_ids {
         let Some(r) = rows.iter().find(|r| r.id == *id) else {

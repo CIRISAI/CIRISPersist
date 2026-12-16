@@ -10,7 +10,8 @@
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::moderation::{
-    content_class_flag, members_window_step, Flag, RoomAct, WindowStep,
+    act_standing, content_class_flag, members_window_step, quarantine_withhold, Flag, RoomAct,
+    WindowStep,
 };
 use ciris_persist::ask::produce::{
     content_row, found_room, further_voice, key_record, occurrence, BindingScope, ContentFacts,
@@ -327,6 +328,61 @@ async fn own_held_body(dsn: &str) {
     );
 }
 
+// ---- 8: a duty holder's act from a second device sets its person apart
+
+/// The members who may lift a duty holder's act are the seated persons, the
+/// act's author apart. An act of the moderator's second device leaves the same
+/// number of voices to be heard as the same act of its first device.
+async fn act_author_body(dsn: &str) {
+    let w = world(dsn, 0).await;
+    let (a, c) = (&w.ps[0], &w.ps[2]);
+    let now = now_ms();
+    let first = sign(
+        a,
+        &quarantine_withhold(&a.pen, &act(&w.group, &w.head, 2000), &c.pen.iss).unwrap(),
+    )
+    .await;
+    let first = put(w.e(), &first).await;
+    let pen_d = w.pen_d(0);
+    let second = sign(
+        &w.d,
+        &quarantine_withhold(&pen_d, &act(&w.group, &w.head, 2100), &c.pen.iss).unwrap(),
+    )
+    .await;
+    let second = put(w.e(), &second).await;
+    let dir = w.e().federation_directory();
+    let one = act_standing(dir.as_ref(), &w.gid, &first, now)
+        .await
+        .expect("the first device's act reads");
+    let two = act_standing(dir.as_ref(), &w.gid, &second, now)
+        .await
+        .expect("the second device's act reads");
+    eprintln!("ACT by D1: {one:?}\nACT by D2: {two:?}");
+    assert_eq!(
+        one.missing.needed, two.missing.needed,
+        "the same voices are needed against either device's act"
+    );
+    assert_eq!(one.author, two.author, "both acts are the person's");
+    // A stranger that only names the person holds no act of it.
+    let s = &w.ps[3];
+    let pen_s = Pen {
+        kid: s.pen.kid,
+        iss: a.pen.iss.clone(),
+    };
+    let theirs = sign(
+        s,
+        &quarantine_withhold(&pen_s, &act(&w.group, &w.head, 2200), &c.pen.iss).unwrap(),
+    )
+    .await;
+    let theirs_id = RowId::of_statement(&theirs).unwrap();
+    let _ = w.e().put_edition2_statement(&theirs, None).await;
+    let r = act_standing(dir.as_ref(), &w.gid, &theirs_id, now).await;
+    assert!(
+        !matches!(&r, Ok(st) if st.in_force),
+        "a stranger's row naming the person is no act in force: {r:?}"
+    );
+}
+
 macro_rules! on_both {
     ($sq:ident, $pg:ident, $body:ident) => {
         #[tokio::test(flavor = "multi_thread")]
@@ -349,4 +405,9 @@ on_both!(
     sqlite_a_second_device_finds_its_own_held_window,
     postgres_a_second_device_finds_its_own_held_window,
     own_held_body
+);
+on_both!(
+    sqlite_a_second_devices_act_sets_its_person_apart,
+    postgres_a_second_devices_act_sets_its_person_apart,
+    act_author_body
 );
