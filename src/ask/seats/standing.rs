@@ -21,9 +21,10 @@
 //!   key's, is signed by the key itself and only claims the person in `iss`
 //!   and `author`: such a key enters through a row of S that names it, an
 //!   occurrence both voices signed, a roster or a membership, never through
-//!   the record alone. Read in `ask::produce::RoomKeyFacts` and
-//!   `key_record`; whether every room key comes with such a row is not
-//!   checked against the door rule.);
+//!   the record alone. No rule of the door (`federation::edition2::ingest`,
+//!   `payloads` types `seat_commitment` only) makes a room key come with
+//!   such a row, so a room key that no row of S names is UNKNOWN to S: it is
+//!   read as a key outside S, never as a key that belongs to nobody.);
 //! - it is on the other end of a rotation, either way, where the old key
 //!   has a verified voice on the rotation;
 //! - it owns a node or agent of S, through a binding the node itself signed;
