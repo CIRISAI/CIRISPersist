@@ -349,9 +349,9 @@ async fn run_more(dsn: &str) {
         let mut prev = rec(&x0, None, None, 0);
         put(d, &prev).await;
         let mut last = x0.clone();
-        for i in 1..=70usize {
+        for i in 1..=70u64 {
             let xi = format!("kw6-x{i}");
-            let r = rec(&xi, Some(&x0), Some(row_of(&prev)), (i as u64) * 10);
+            let r = rec(&xi, Some(&x0), Some(row_of(&prev)), i * 10);
             put(d, &r).await;
             put(d, &voice(&r, &xi)).await;
             put(d, &voice(&r, &last)).await;
