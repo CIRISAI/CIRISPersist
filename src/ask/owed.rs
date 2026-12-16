@@ -39,7 +39,7 @@
 //! The Constitution's rule belongs in the Kernel as a law; this read is its
 //! composition over persist's reads until then, behind one function.
 
-use crate::ask::audience::{addressed_bindings, owned_nodes, AudienceError};
+use crate::ask::audience::{addressed_bindings, owned_nodes, AudienceError, OWNERSHIP_PREFIX};
 use crate::ask::key_grants;
 use crate::ask::person::PersonError;
 use crate::ask::rows::{self, Loaded};
@@ -65,6 +65,24 @@ pub enum OwedAct {
         contact: Key,
         /// The person's live binding addressed to the contact.
         binding: RowId,
+    },
+    /// Sign an owner binding of the person's node `node` ADDRESSED to
+    /// `contact` (`for_key_id`): the caller listed `contact` as accepted and
+    /// the node has no live binding addressed to it (CC 5.4.6: "each contact
+    /// a binding was addressed to"). Signed by the person, voiced by the
+    /// node. Gone once the node's addressed binding is held and live. Not
+    /// owed where the owner ended the node's binding to the contact after the
+    /// contact was accepted; a binding held in the owner's name that is not
+    /// live and not ended is waited on ([`OwedReading::waiting`]), never owed
+    /// again.
+    AddressedBinding {
+        /// The person's node that lacks the binding.
+        node: Key,
+        /// The accepted contact.
+        contact: Key,
+        /// A live binding of the person already addressed to the contact, on
+        /// another node, if there is one to cite.
+        binding: Option<RowId>,
     },
     /// Seal the invitation `proposal` (a held, unanswered
     /// `membership:proposal` the caller's voice authored) to the invitee's
@@ -173,11 +191,23 @@ pub struct OwedReading {
 /// # Errors
 /// [`PersonError`] for a failed read; a reading that waits is listed in
 /// [`OwedReading::waiting`], never an error and never an empty list.
-pub async fn owed_by<D>(dir: &D, person: &Key, voices: &[Key]) -> Result<OwedReading, PersonError>
+pub async fn owed_by<D>(
+    dir: &D,
+    person: &Key,
+    voices: &[Key],
+    contacts: &[(Key, u64)],
+) -> Result<OwedReading, PersonError>
 where
     D: FederationDirectory + ?Sized,
 {
-    owed_by_with(dir, person, voices, key_grants::HOLDER_MAY_FORWARD).await
+    owed_by_with(
+        dir,
+        person,
+        voices,
+        contacts,
+        key_grants::HOLDER_MAY_FORWARD,
+    )
+    .await
 }
 
 /// [`owed_by`] with the holder's forward switched by `forward` (a test seam:
@@ -190,18 +220,24 @@ pub async fn owed_by_with<D>(
     dir: &D,
     person: &Key,
     voices: &[Key],
+    contacts: &[(Key, u64)],
     forward: bool,
 ) -> Result<OwedReading, PersonError>
 where
     D: FederationDirectory + ?Sized,
 {
-    rows::held(dir, Box::pin(owed_read(dir, person, voices, forward))).await
+    rows::held(
+        dir,
+        Box::pin(owed_read(dir, person, voices, contacts, forward)),
+    )
+    .await
 }
 
 async fn owed_read<D>(
     dir: &D,
     person: &Key,
     voices: &[Key],
+    contacts: &[(Key, u64)],
     forward: bool,
 ) -> Result<OwedReading, PersonError>
 where
@@ -209,6 +245,7 @@ where
 {
     let mut out = OwedReading::default();
     addressed_occurrences(dir, person, &mut out).await?;
+    addressed_binding_duties(dir, person, contacts, &mut out).await?;
     invitation_seals(dir, person, voices, &mut out).await?;
     epoch_grants(dir, person, voices, forward, &mut out).await?;
     room_seats(dir, person, voices, &mut out).await?;
@@ -346,6 +383,169 @@ where
                     cites,
                 });
             }
+        }
+    }
+    Ok(())
+}
+
+/// CC 5.4.6: for each contact in `contacts` (accepted, at the instant given),
+/// each of the person's nodes holds a live binding addressed to it. For a
+/// node that does not:
+/// - the owner ended the node's binding to the contact, the end stated after
+///   the contact was accepted: nothing is owed;
+/// - a binding of the node to the contact is held in the owner's name, is not
+///   live and is not ended (a rival, or one the Kernel does not count yet):
+///   the row is waited on, never owed again;
+/// - otherwise the binding is owed.
+///
+/// A node with a binding that is held and not readable yet is waited on.
+async fn addressed_binding_duties<D>(
+    dir: &D,
+    person: &Key,
+    contacts: &[(Key, u64)],
+    out: &mut OwedReading,
+) -> Result<(), PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if contacts.is_empty() {
+        return Ok(());
+    }
+    let owned = match owned_nodes(dir, person).await {
+        Ok(o) => o,
+        Err(AudienceError::Waiting { lacks }) => {
+            out.waiting.extend(lacks);
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let mut owners: BTreeSet<Key> = BTreeSet::new();
+    owners.insert(person.clone());
+    match seats::person_keys(dir, person).await {
+        Ok(k) => owners.extend(k),
+        Err(AskError::Waiting { lacks, .. }) => {
+            out.waiting.extend(lacks);
+            return Ok(());
+        }
+        Err(e) => return soft(out, &format!("keys:{person}"), e),
+    }
+    let ownership = family_id(OWNERSHIP_PREFIX);
+    let revocation = family_id("key:revocation");
+    // Per node: the contacts its live bindings are addressed to (`None` where
+    // a binding of the node does not read yet), and the first live binding
+    // addressed to each contact on any node.
+    let mut per_node: Vec<Option<BTreeSet<Key>>> = Vec::with_capacity(owned.len());
+    let mut first_live: BTreeMap<Key, RowId> = BTreeMap::new();
+    for n in &owned {
+        let mut live_to: BTreeSet<Key> = BTreeSet::new();
+        let mut readable = true;
+        for id in &n.bindings {
+            match load_soft(dir, id, out).await? {
+                None => readable = false,
+                Some(Loaded::Row(r)) => {
+                    if let Some(c) = r
+                        .payload
+                        .as_ref()
+                        .and_then(|p| p.get_text("for_key_id"))
+                        .and_then(Value::as_text)
+                    {
+                        live_to.insert(c.to_owned());
+                        first_live.entry(c.to_owned()).or_insert(*id);
+                    }
+                }
+                Some(Loaded::NotPresentable { .. } | Loaded::Unproven { .. }) => {
+                    out.waiting.push(*id);
+                    readable = false;
+                }
+                Some(_) => readable = false,
+            }
+        }
+        per_node.push(readable.then_some(live_to));
+    }
+    for (n, live_to) in owned.iter().zip(per_node) {
+        let Some(live_to) = live_to else { continue };
+        let wanted: Vec<&(Key, u64)> = contacts
+            .iter()
+            .filter(|(c, _)| *c != n.node && !live_to.contains(c))
+            .collect();
+        if wanted.is_empty() {
+            continue;
+        }
+        // The node's held bindings that are not live, by the contact each is
+        // addressed to, when written in the owner's name.
+        let mut held_to: Vec<(Key, RowId)> = Vec::new();
+        for id in rows::rows_about_in_family(dir, &ownership, &n.node).await? {
+            if n.bindings.contains(&id) {
+                continue;
+            }
+            let Some(Loaded::Row(r)) = load_soft(dir, &id, out).await? else {
+                continue;
+            };
+            let by = r.author.clone().unwrap_or_else(|| r.signer.clone());
+            let to = r
+                .payload
+                .as_ref()
+                .and_then(|p| p.get_text("for_key_id"))
+                .and_then(Value::as_text);
+            if let (true, Some(to)) = (owners.contains(&by), to) {
+                held_to.push((to.to_owned(), id));
+            }
+        }
+        // The owner's revocations of the node's bindings: (binding, instant).
+        let mut ends: Vec<(RowId, i64)> = Vec::new();
+        if !held_to.is_empty() {
+            for id in rows::rows_about_in_family(dir, &revocation, &n.node).await? {
+                let Some(Loaded::Row(r)) = load_soft(dir, &id, out).await? else {
+                    continue;
+                };
+                let by = r.author.clone().unwrap_or_else(|| r.signer.clone());
+                if !owners.contains(&by) {
+                    continue;
+                }
+                for h in r.refs.iter().filter(|m| m.role == "head") {
+                    ends.push((h.row, r.asserted_at_ms));
+                }
+            }
+        }
+        'contacts: for (contact, accepted_ms) in wanted {
+            let accepted = i64::try_from(*accepted_ms).unwrap_or(i64::MAX);
+            let mut pending: Vec<RowId> = Vec::new();
+            for (to, id) in &held_to {
+                if to != contact {
+                    continue;
+                }
+                let ended_at = ends
+                    .iter()
+                    .filter(|(b, _)| b == id)
+                    .map(|(_, at)| *at)
+                    .max();
+                match ended_at {
+                    // Ended after the contact was accepted: not owed.
+                    Some(at) if at > accepted => continue 'contacts,
+                    // Ended before it was accepted: accepted again since.
+                    Some(_) => {}
+                    None => pending.push(*id),
+                }
+            }
+            if !pending.is_empty() {
+                out.waiting.extend(pending);
+                continue;
+            }
+            out.owed.push(Owed {
+                act: OwedAct::AddressedBinding {
+                    node: n.node.clone(),
+                    contact: contact.clone(),
+                    binding: first_live.get(contact).copied(),
+                },
+                signer: person.clone(),
+                with: vec![n.node.clone()],
+                cites: first_live
+                    .get(contact)
+                    .copied()
+                    .into_iter()
+                    .chain(n.bindings.iter().copied())
+                    .collect(),
+            });
         }
     }
     Ok(())

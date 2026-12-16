@@ -3243,8 +3243,9 @@ impl Engine {
     }
 
     /// v62.0.0 (v62 P8-fix5) — **a held row's voice, drafted** for a hardware
-    /// or remote signer whose identity-ref is `signer_iss` (the
-    /// `self_at_login` draft shape): sign `sig_structure`, then submit
+    /// or remote signer: `signer_kid` the identity-ref of its key, `signer_iss`
+    /// the identity it signs as (its own reference, or the person it is seated
+    /// under; the `self_at_login` draft shape): sign `sig_structure`, then submit
     /// `Draft::assemble(signature)` with [`Self::submit_voice`]. A host with
     /// only a [`crate::federation::edition2::second_signer_voice::HeldRow`] drafts from its `statement` with
     /// [`crate::federation::edition2::second_signer_voice::voice_draft`].
@@ -3255,6 +3256,7 @@ impl Engine {
     pub async fn voice_draft(
         &self,
         row_id_hex: &str,
+        signer_kid: &str,
         signer_iss: &str,
     ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
         let rid = Self::voice_row_id(row_id_hex)?;
@@ -3268,7 +3270,7 @@ impl Engine {
                 "voice_draft: no statement of row {row_id_hex} is held"
             ))
         })?;
-        crate::federation::edition2::second_signer_voice::voice_draft(&st, signer_iss)
+        crate::federation::edition2::second_signer_voice::voice_draft(&st, signer_kid, signer_iss)
     }
 
     /// v62.0.0 (WD-fix3 rev 2) — run a statement door under THIS Engine's
@@ -4721,7 +4723,8 @@ impl Engine {
         Ok(())
     }
 
-    /// v63.0.0 -- did this node's own key author the held tree row `row`?
+    /// v63.0.0 -- did this node's own key author the held tree row `row`? A
+    /// row another key of the same person signed is not this node's own.
     /// `false` where the node has no signer or the row is not held.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn tree_row_is_own(
@@ -4738,6 +4741,7 @@ impl Engine {
                     .get_text("author")
                     .and_then(ciris_verify_core::cde::Value::as_text)
                     .map_or(a.iss == pen.iss, |au| au == pen.iss)
+                    && a.kid == pen.kid
             })
         }))
     }
@@ -6789,8 +6793,12 @@ impl Engine {
         &self,
     ) -> Result<Vec<(String, ciris_verify_core::edition2::fedcode::Hint)>, crate::federation::Error>
     {
-        let g = self.genesis_in_force().await?;
-        Ok(crate::federation::edition2::genesis::bootstrap_hints(&g))
+        let reader = self.node_root_reader().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("canonical_bootstrap_hints: {e}"))
+        })?;
+        let dir = self.federation_directory();
+        crate::federation::edition2::genesis::bootstrap_hints_for(dir.as_ref(), reader.as_ref())
+            .await
     }
 
     /// v13.1.0 (CIRISPersist#377) — enumerate the canonical-role withdrawal
@@ -6853,19 +6861,11 @@ impl Engine {
     {
         let reader = self.node_root_reader().await?;
         let dir = self.federation_directory();
-        let r = crate::ask::root::in_force(dir.as_ref(), reader.as_ref(), None).await?;
-        let placed = |key: &str| {
-            r.valid()
-                .iter()
-                .filter(|p| {
-                    r.heads
-                        .contains(&crate::federation::edition2::names::RowId(p.object_id))
-                })
-                .flat_map(|p| p.seats.iter())
-                .find(|s| s.identity_ref == key)
-                .cloned()
-        };
-        Ok(r.seats.iter().filter_map(|s| placed(&s.key)).collect())
+        crate::federation::edition2::genesis::placed_seats_in_force_for(
+            dir.as_ref(),
+            reader.as_ref(),
+        )
+        .await
     }
 
     /// v62.0.3 — **the accord holders in force** for this node's reader, as the

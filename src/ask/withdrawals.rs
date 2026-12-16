@@ -225,6 +225,48 @@ fn map_read(
     }
 }
 
+/// The identity a statement speaks for where the Kernel reads its key as not
+/// of its `iss` over the row's own past, from the rows held: a target counts
+/// for the `iss` its stored statement names; a withdrawal counts for its `iss`
+/// where Verify proves its key a key of it over the held key records and the
+/// concluded occurrences (the door's recheck), and for no one otherwise.
+/// Replaced by the Kernel's reading of a seating from the rows held.
+pub(crate) async fn held_proof_of_iss<D>(
+    dir: &D,
+    r: &PRow,
+    is_target: bool,
+) -> Result<Option<String>, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(v) = r.voices.first() else {
+        return Ok(None);
+    };
+    if is_target {
+        return Ok(Some(v.iss.clone()));
+    }
+    let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+    let concluded = crate::ask::concluded::SeatsConcluded::new(dir.as_dyn_directory());
+    let proven = matches!(
+        // Boxed: the door's re-offer check reads this, and this reads the
+        // door (a bounded recursion: a withdrawal is no file row).
+        Box::pin(crate::ask::admit::recheck(
+            dir,
+            &v.statement_id,
+            &concluded,
+            now_ms
+        ))
+        .await,
+        Ok(crate::ask::admit::Admitted::Kept { .. })
+            | Ok(crate::ask::admit::Admitted::Held {
+                key_not_yet_of_iss: None,
+                waits_on_key: None,
+                ..
+            })
+    );
+    Ok(proven.then(|| v.iss.clone()))
+}
+
 /// Whether `id` has an ERASURE RECORD: the tombstone the erasure path writes
 /// (an attestation-plane purge tombstone) or the kept row stub of a drop. A
 /// row merely never held has none.
@@ -413,10 +455,12 @@ where
         return Ok(Ok(None));
     }
     // The target counts for the party the Kernel says its statement speaks for
-    // over its own past, and for no one otherwise: never the raw `iss` and
-    // never a key-record proof. A past not held waits.
+    // over its own past, never the raw `iss`. Where the Kernel reads the
+    // statement's key as not of its `iss` over the row's past, the rows held
+    // decide ([`held_proof_of_iss`]). A past not held waits.
     let target_party: Option<Key> = match kernel_voice(dir, target).await? {
         Reading::NotHeld(missing) => return Ok(Err(Wait(missing))),
+        Reading::Voice(StatementVoice::KidNotOfIss) => held_proof_of_iss(dir, target, true).await?,
         r => r.party().cloned(),
     };
     let subjects: Vec<Key> = target

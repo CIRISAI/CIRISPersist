@@ -4,7 +4,8 @@
 //! binding, a root acceptance and a room acceptance are each withdrawn under
 //! their own family and under others, by the author, by the key the row is
 //! about and by another key; the host's read of the row and
-//! `ask::withdrawals` are both asked before and after, and agree.
+//! `ask::withdrawals` are both asked before and after, and agree. A binding is
+//! judged by the owner reading alone.
 //!
 //! On sqlite, and on postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
 #![cfg(feature = "sqlite")]
@@ -556,37 +557,26 @@ async fn table(dsn: &str) {
                 && match kind {
                     Kind::Consent | Kind::Grant => by != By::Another,
                     Kind::Post | Kind::RootAcceptance | Kind::RoomAcceptance => by == By::Author,
-                    Kind::Roster | Kind::Binding => false,
+                    Kind::Binding => by != By::Another,
+                    Kind::Roster => false,
                 };
-            // A withdrawal of a binding under the binding's family by its owner
-            // or its node is printed, with how its row loads, and not asserted
-            // here.
-            if kind == Kind::Binding && own {
-                let dir = e.federation_directory();
-                let loaded = match load_row(dir.as_ref(), &row(&st)).await {
-                    Ok(Loaded::Row(_)) => "presented".to_owned(),
-                    other => format!("{other:?}").chars().take(120).collect(),
-                };
-                eprintln!("{case} | the withdrawal: {loaded}");
-                if by != By::Another {
-                    continue;
-                }
-            }
             let want = match kind {
                 Kind::Post => "-",
                 Kind::RoomAcceptance if ends => "members A+C",
+                Kind::Binding if ends => "owner none",
                 _ if ends => "ended",
                 _ => before.as_str(),
             };
-            if after != want || w != if ends { "withdrawn" } else { "stands" } {
+            // A binding ends by the owner reading; whoever wants to know whether
+            // it stands asks that, never `withdrawn_held`. Its last column is
+            // printed and not judged.
+            let judged = kind != Kind::Binding;
+            if after != want || (judged && w != if ends { "withdrawn" } else { "stands" }) {
                 failed.push(case);
                 continue;
             }
             // The held withdrawals of a row are those of its family.
-            if form != Form::Supersedes
-                && !door.starts_with("refused")
-                && !(kind == Kind::Binding && own)
-            {
+            if form != Form::Supersedes && !door.starts_with("refused") {
                 let dir = e.federation_directory();
                 let named = withdrawals_naming(dir.as_ref(), &row(&t.st))
                     .await
@@ -603,7 +593,7 @@ async fn table(dsn: &str) {
                 let over = withdrawn_over(dir.as_ref(), &x, std::slice::from_ref(&*y))
                     .await
                     .expect("read");
-                if matches!(over, Ok(Some(_))) != ends {
+                if judged && matches!(over, Ok(Some(_))) != ends {
                     failed.push(format!("{case} | over it alone: {over:?}"));
                 }
             }

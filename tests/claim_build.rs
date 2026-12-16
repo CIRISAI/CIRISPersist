@@ -732,7 +732,7 @@ async fn run(dsn: impl Fn() -> String) {
     let o = occ(&w, Some(h), &[absent], None).await;
     let c = claim(&w, &[o]).await;
     match w.node.build_of_claim(&c).await.expect("read") {
-        ClaimBuild::Waiting { lacks } => assert_eq!(lacks, vec![absent]),
+        ClaimBuild::Waiting { lacks, .. } => assert_eq!(lacks, vec![absent]),
         other => panic!("a build row not held waits: {other:?}"),
     }
 }

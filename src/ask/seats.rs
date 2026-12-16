@@ -135,6 +135,9 @@ use std::sync::OnceLock;
 
 #[cfg(test)]
 mod fixtures;
+// Connected to the readings with `standing` (see `decide`).
+#[allow(dead_code)]
+mod items;
 mod stalled_rows;
 // Connected to the readings with the table (see `standing`).
 #[allow(dead_code)]
@@ -298,6 +301,19 @@ impl From<Incomplete> for AskError {
 // ---------------------------------------------------------------------------
 // Small readers over a raw row (no rule: a member read as the wire states it)
 // ---------------------------------------------------------------------------
+
+/// Whether an authored conferral over a room is the room's founders': the
+/// founding row's own signer signed it, or its proven author is a person the
+/// founding record lists as a founder, whichever of that person's devices
+/// signed it. A row with no proven author counts by its signer alone.
+fn founds_room(
+    signer: &str,
+    author: Option<&str>,
+    founding_signer: &str,
+    founders: &[Key],
+) -> bool {
+    founding_signer == signer || author.is_some_and(|a| founders.iter().any(|f| f == a))
+}
 
 fn fam(row: &PRow, prefix: &str) -> bool {
     row.family == family_id(prefix)
@@ -515,6 +531,58 @@ where
     crate::ask::rows::held(dir, Box::pin(gather_read(dir, seed))).await
 }
 
+/// The rows a room reading selects over the room `f`: the founding row, if
+/// held, and every held row of the seat families over it, and the authored
+/// `self:delegates_to` and membership rows that name the room by a payload
+/// member (`community_id`, `family_id`, `group`) and by no `refs` name. The
+/// ONE selector of the room: the room reading and S ([`standing::standing`])
+/// both read it, so a conferral that names the room only in its payload is
+/// found by both.
+///
+/// # Errors
+/// [`AskError`] from the store's reads.
+async fn selected_over_room<D>(dir: &D, f: &RowId) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let families = seat_families();
+    let mut ids: BTreeSet<RowId> = BTreeSet::new();
+    let seeds = BTreeSet::from([*f]);
+    ids.extend(rows::over_in(dir, &seeds, &families).await?);
+    // The founding row itself, held, whatever its family.
+    if !rows::heads(dir, &[*f]).await?.is_empty() {
+        ids.insert(*f);
+    }
+    // The scan cannot see payloads, so each candidate is loaded and read.
+    // SLOW(lead): needs an indexed read by payload group.
+    let founder = RowSet::gather(dir, &[*f]).await?;
+    let mut texts: BTreeSet<String> = BTreeSet::from([group_text(&f.0)]);
+    texts.extend(founder.rows.get(f).and_then(|r| text_member(r, "group")));
+    let linked = [family_id(P_DELEGATES), family_id(P_MEMBERSHIP)];
+    // v62.6.0 — by the family index: the rows of these two families, not
+    // every row of the store (still in id order).
+    let mut cands: BTreeSet<RowId> = BTreeSet::new();
+    for fam in &linked {
+        cands.extend(
+            rows::rows_by_family(dir, fam)
+                .await?
+                .into_iter()
+                .filter(|i| !ids.contains(i)),
+        );
+    }
+    let cands: Vec<RowId> = cands.into_iter().collect();
+    let loaded = RowSet::gather(dir, &cands).await?;
+    for (i, r) in &loaded.rows {
+        let names_room = ["community_id", "family_id", "group"]
+            .iter()
+            .any(|m| text_member(r, m).is_some_and(|t| texts.contains(&t)));
+        if names_room {
+            ids.insert(*i);
+        }
+    }
+    Ok(ids)
+}
+
 async fn gather_read<D>(dir: &D, seed: &Seed) -> Result<(GatheredSet, Vec<Stalled>), AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -524,48 +592,11 @@ where
     // reads the store's own indexes ([`rows::over_in`], [`rows::past`],
     // [`rows::key_lane`], [`rows::heads`]), so what a gather holds is its own
     // answer, not the store.
-    let families = seat_families();
-    // Item 1: the founding row and every held row over it, of the seat families.
+    // Item 1: the founding row and every held row over it, of the seat
+    // families, and the rows that name the room only in their payload.
     let mut ids: BTreeSet<RowId> = seed.rows.iter().copied().collect();
     if let Some(f) = seed.founding {
-        let seeds = BTreeSet::from([f]);
-        ids.extend(rows::over_in(dir, &seeds, &families).await?);
-        // The founding row itself, held, whatever its family.
-        if !rows::heads(dir, &[f]).await?.is_empty() {
-            ids.insert(f);
-        }
-    }
-    // Rows that name the room by a PAYLOAD member (`community_id`,
-    // `family_id`, `group`) and by no `refs` name (an authored
-    // `self:delegates_to`, a membership row) are over the room too; the scan
-    // cannot see payloads, so each candidate is loaded and read.
-    // SLOW(lead): needs an indexed read by payload group.
-    if let Some(f) = seed.founding {
-        let founder = RowSet::gather(dir, &[f]).await?;
-        let mut texts: BTreeSet<String> = BTreeSet::from([group_text(&f.0)]);
-        texts.extend(founder.rows.get(&f).and_then(|r| text_member(r, "group")));
-        let linked = [family_id(P_DELEGATES), family_id(P_MEMBERSHIP)];
-        // v62.6.0 — by the family index: the rows of these two families, not
-        // every row of the store (still in id order).
-        let mut cands: BTreeSet<RowId> = BTreeSet::new();
-        for f in &linked {
-            cands.extend(
-                rows::rows_by_family(dir, f)
-                    .await?
-                    .into_iter()
-                    .filter(|i| !ids.contains(i)),
-            );
-        }
-        let cands: Vec<RowId> = cands.into_iter().collect();
-        let loaded = RowSet::gather(dir, &cands).await?;
-        for (i, r) in &loaded.rows {
-            let names_room = ["community_id", "family_id", "group"]
-                .iter()
-                .any(|m| text_member(r, m).is_some_and(|t| texts.contains(&t)));
-            if names_room {
-                ids.insert(*i);
-            }
-        }
+        ids.extend(selected_over_room(dir, &f).await?);
     }
     let left_out: BTreeSet<RowId> = match (&seed.left_out, &seed.owner_node) {
         (Some(l), _) => l.clone(),
@@ -927,6 +958,21 @@ where
         if h.family != owner_family || h.sub != *node {
             continue;
         }
+        // Only a row that IS a binding is a candidate: the withdrawal of a
+        // binding has the same family and `sub` and carries the voice of
+        // whoever ends it, and is never left out here.
+        let decoded: Vec<_> = dir
+            .edition2_voices(id)
+            .await?
+            .iter()
+            .filter_map(|st| rows::decode_statement(st).ok())
+            .collect();
+        if decoded
+            .iter()
+            .any(|v| !crate::present::row::is_owner_binding(&v.row_type, &v.family))
+        {
+            continue;
+        }
         if let rows::Loaded::Row(r) = rows::load_row(dir, id).await? {
             if r.voices.iter().any(|v| v.iss == *node) {
                 continue;
@@ -934,14 +980,11 @@ where
         }
         let state = rows::proof_state(dir).await;
         let mut proven = false;
-        for st in dir.edition2_voices(id).await? {
-            let Ok(v) = rows::decode_statement(&st) else {
-                continue;
-            };
+        for v in &decoded {
             if v.iss != *node {
                 continue;
             }
-            if crate::ask::voice_gate::is_proven(dir, state.as_deref(), &v)
+            if crate::ask::voice_gate::is_proven(dir, state.as_deref(), v)
                 .await
                 .map_err(|e| AskError::Directory(Box::new(e)))?
             {
@@ -1063,6 +1106,8 @@ struct KeyRec {
     types: Vec<String>,
     /// Signed by the key it is of.
     own: bool,
+    /// The key issued it for itself: its author is the key.
+    self_issued: bool,
     /// The record names another held record of the same key (under any
     /// `refs` member): a renewal, not a first record.
     renews: bool,
@@ -1085,6 +1130,7 @@ fn key_recs(raw: &BTreeMap<RowId, PRow>) -> Vec<KeyRec> {
             until: member(r, "valid_until").and_then(Value::as_i64),
             types: identity_types(r),
             own: r.signer == r.sub,
+            self_issued: r.author.as_deref() == Some(r.sub.as_str()),
             renews: renews(r, raw),
         })
         .collect()
@@ -1274,13 +1320,15 @@ fn key_record_role(
     }
     // A record naming another record of the same key (`refs.target`, or the
     // `also.cites` Verify's minter writes) is a renewal; one naming none is a
-    // first record. A RENEWAL of the genesis key is the key lane's only.
+    // first record. A RENEWAL of the genesis key is the key lane's only. Only
+    // a record the key issued for itself counts as a first record of its own
+    // list; a record another key issued about it is not counted.
     if renews(row, raw) {
         return Ok(KeyRecordRole::KeyLaneOnly);
     }
     if recs
         .iter()
-        .filter(|k| k.key == row.sub && !k.renews)
+        .filter(|k| k.key == row.sub && k.self_issued && !k.renews)
         .count()
         > 1
     {
@@ -4060,6 +4108,36 @@ where
     owner_reading_in(dir, node, bindings, None).await
 }
 
+/// [`owner_reading`] with the node's other owner bindings `left_out` of the
+/// reading (no decision made on them): the bindings of one room read on
+/// their own, the node's general binding and its bindings in other rooms
+/// set aside. What ends a binding (a withdrawal, the owner's revocation, a
+/// re-binding among `bindings`) stays in the reading.
+///
+/// # Errors
+/// As [`owner_reading`].
+pub(crate) async fn owner_reading_leaving_out<D>(
+    dir: &D,
+    node: &Key,
+    bindings: &[RowId],
+    left_out: BTreeSet<RowId>,
+) -> Result<OwnerReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held(
+        dir,
+        Box::pin(owner_reading_seeded(
+            dir,
+            node,
+            bindings,
+            None,
+            Some(left_out),
+        )),
+    )
+    .await
+}
+
 /// [`owner_reading`] over the rows of `allowed` only, where given (v62.8.0).
 ///
 /// # Errors
@@ -4123,18 +4201,18 @@ where
     };
     let p = present_for(dir, &seed).await?;
     let law = p.law;
-    let mut reading = p.read(|sc, spec| {
-        let owner = Seats::new(sc, law, spec, None).owner(node);
+    let reading = p.read(|sc, spec| {
+        // The Kernel's own answer: the one owner and every binding row of
+        // it still in force (withdrawals, re-bindings and the owner's
+        // revocation applied), cut down to the bindings asked for.
+        let (owner, in_force) = match Seats::new(sc, law, spec, None).owner_binding(node) {
+            Some((o, ids)) => (Some(o), ids),
+            None => (None, BTreeSet::new()),
+        };
         let live: Vec<RowId> = p
             .rows()
             .iter()
-            .filter(|r| {
-                bindings.contains(&r.id)
-                    && r.seat.kind == SeatKind::Offer
-                    && r.seat.obj == Some(Obj::Key(node.clone()))
-                    && sc.concluded_id(&r.id)
-                    && owner.as_ref().is_some_and(|o| r.seat.to.contains(o))
-            })
+            .filter(|r| bindings.contains(&r.id) && in_force.contains(&r.id))
             .map(|r| r.id)
             .collect();
         let mut keys: BTreeSet<Key> = BTreeSet::new();
@@ -4156,29 +4234,6 @@ where
             nodes_of,
         }
     });
-    // The seat lane's `live` is concluded offers held by the one owner; it does
-    // not read a `withdraws` of a binding (`SeatCtx::withdraw_scope` has no
-    // producer), so a withdrawn binding of an owner who is back (re-bound)
-    // stayed in it. The Kernel's own answer, `withdrawals::withdrawn_held`,
-    // decides: a withdrawn row is not live; one whose answer waits makes the
-    // reading wait (never a guess).
-    let mut live = Vec::with_capacity(reading.live.len());
-    for id in std::mem::take(&mut reading.live) {
-        let Some(row) = p.rows().iter().find(|r| r.id == id) else {
-            continue;
-        };
-        match crate::ask::withdrawals::withdrawn_held(dir, row).await? {
-            Ok(Some(_)) => {}
-            Ok(None) => live.push(id),
-            Err(crate::present::k5::Wait(lack)) => {
-                return Err(AskError::Waiting {
-                    lacks: vec![lack],
-                    not_presentable: Vec::new(),
-                })
-            }
-        }
-    }
-    reading.live = live;
     Ok(reading)
 }
 
@@ -4639,11 +4694,21 @@ where
     }
     // v63.1.0: the statement speaks for what the Kernel says over the row's
     // own past (`seat::statement_voice_at`). A past not held waits; any answer
-    // but `SpeaksFor` is no voice of the key, and nothing else is asked.
+    // but `SpeaksFor` and `KidNotOfIss` is no voice of the key.
     match super::party::statement_voice_at(dir, &d.row_id, &identity_ref(&d.kid), &d.iss, false)
         .await
     {
         Ok(StatementVoice::SpeaksFor(party)) => Ok(party == *key),
+        // Where the Kernel reads the key as not of the `iss` over the row's
+        // past, the key records held decide: replaced by the Kernel's reading
+        // of a seating from the rows held.
+        Ok(StatementVoice::KidNotOfIss) => {
+            let keys = super::admit::key_directory_over(dir, &[d.bytes.as_slice()]).await?;
+            Ok(
+                crate::federation::edition2::door::require_key_of_iss(&keys, &d.kid, &d.iss)
+                    .is_ok(),
+            )
+        }
         Ok(_) | Err(AskError::Undecided { .. } | AskError::UndecidedAt { .. }) => Ok(false),
         Err(e) => Err(e),
     }
@@ -4777,5 +4842,76 @@ mod founding_tests {
     fn a_founding_record_is_a_candidate_for_its_own_group_only() {
         let r = founding(&[1, 2], &[v(1, 1, 1)]);
         assert!(!founding_candidate(&r, &RowId([0; 32])));
+    }
+}
+
+#[cfg(test)]
+mod first_record_tests {
+    use super::fixtures::{map, row, text, v};
+    use super::*;
+
+    /// A record of key `sub` issued by `author`; the key itself signs it, as a
+    /// key record is presented by the statement of the key it is of.
+    fn record(id: u8, sub: u8, author: u8) -> PRow {
+        let payload = map(vec![("identity_type", Value::Array(vec![text("user")]))]);
+        row(
+            id,
+            "key:record",
+            sub,
+            Some(author),
+            payload,
+            &[v(id, sub, author)],
+        )
+    }
+
+    fn roles(rows: Vec<PRow>) -> Vec<Result<KeyRecordRole, AskError>> {
+        let raw: BTreeMap<RowId, PRow> = rows.iter().cloned().map(|r| (r.id, r)).collect();
+        let recs = key_recs(&raw);
+        rows.iter()
+            .map(|r| key_record_role(r, &raw, &recs))
+            .collect()
+    }
+
+    #[test]
+    fn a_record_issued_by_another_key_is_no_second_first_record() {
+        for (own_id, other_id) in [(1u8, 2u8), (2, 1)] {
+            let own = record(own_id, 5, 5);
+            let other = record(other_id, 5, 6);
+            let got = roles(vec![own, other]);
+            assert!(matches!(got[0], Ok(KeyRecordRole::GenesisFirst)));
+            assert!(matches!(got[1], Ok(KeyRecordRole::Registered)));
+        }
+    }
+
+    #[test]
+    fn two_records_the_key_issued_for_itself_stay_undecided() {
+        let got = roles(vec![record(1, 5, 5), record(2, 5, 5)]);
+        assert!(got.iter().all(|g| matches!(
+            g,
+            Err(AskError::UndecidedAt {
+                what: WHAT_TWO_FIRST,
+                ..
+            })
+        )));
+    }
+}
+
+#[cfg(test)]
+mod founds_room_tests {
+    use super::founds_room;
+
+    #[test]
+    fn a_listed_founders_conferral_is_the_rooms_on_any_of_its_devices() {
+        let founders = vec!["lead".to_owned(), "co".to_owned()];
+        // the lead founder's own key
+        assert!(founds_room("lead", Some("lead"), "lead", &founders));
+        // a co-founder's first device and its second device
+        assert!(founds_room("co", Some("co"), "lead", &founders));
+        assert!(founds_room("co-phone", Some("co"), "lead", &founders));
+        // the lead founder's second device
+        assert!(founds_room("lead-phone", Some("lead"), "lead", &founders));
+        // a key whose author is no founder, and a row with no proven author
+        assert!(!founds_room("x", Some("other"), "lead", &founders));
+        assert!(!founds_room("x", None, "lead", &founders));
     }
 }

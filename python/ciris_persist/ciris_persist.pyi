@@ -1777,8 +1777,8 @@ class Engine:
         Returns the JSON-encoded ``TypedConsolidationOutcome``.
         """
 
-    def voice_draft(self, row_id: str, signer_iss: str) -> str:
-        """(derived) procedural — v62.0.0 (v62 P8-fix5) — a held row's voice, drafted for a hardware or remote second signer (signer_iss, its identity-ref): JSON {protected, payload..."""
+    def voice_draft(self, row_id: str, signer_kid: str, signer_iss: str) -> str:
+        """(derived) procedural — v62.0.0 (v62 P8-fix5) — a held row's voice, drafted for a hardware or remote second signer (signer_kid: its key's identity-ref; signer_iss: the identity it signs as): JSON {protected, payload..."""
 
 
     # ==============================================================
