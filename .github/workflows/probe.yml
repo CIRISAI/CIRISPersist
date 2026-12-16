@@ -102,11 +102,17 @@ jobs:
             echo "::error::the named files do not build"; exit 2
           fi
           export RUST_BACKTRACE=1
-          failed=""; passed=""
+          failed=""; passed=""; empty=""
           for t in $TESTS; do
             timeout 1500 cargo test --features "$FEATURES" --test "$t" -- $FILTER --test-threads=2 \
               > "t-$t.log" 2>&1
             rc=$?
+            # A file whose features are not given compiles to no test at all and
+            # exits 0: that shows nothing, so it is an error, never a pass.
+            if [ "$rc" = 0 ] && ! grep -qE "^test result: ok\. [1-9]" "t-$t.log"; then
+              echo "::error::$t ran no test: give its features with -f features=..."
+              empty="$empty $t"
+            fi
             if [ "$rc" = 0 ]; then passed="$passed $t"; else failed="$failed $t"; fi
             grep -E "^test .*(ok|FAILED|ignored)$|^test result|panicked" "t-$t.log" | tail -60
             # A failing file prints its whole output: a panic's message and what
@@ -125,6 +131,7 @@ jobs:
               echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"
+          [ -z "$empty" ] || { echo "::error::no test ran in:$empty"; exit 3; }
           if [ "$EXPECT" = fail ]; then
             [ -n "$failed" ] && { echo "expected a failure, got one:$failed"; exit 0; }
             echo "::error::expected a failure, every file passed"; exit 1
