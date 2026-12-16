@@ -2100,6 +2100,11 @@ where
     // Only the viewer's own consent counts (`consented`: the row's signer is
     // the viewer): a consent of another signer, and a row naming a consent
     // that its signer did not write, are left out of the read.
+    // A key the viewer's person lists is the viewer's: a consent, and its
+    // taking back, from another device of the viewer count.
+    let mut viewer_keys = seats::person_keys(dir, viewer).await?;
+    viewer_keys.insert(viewer.clone());
+    let is_viewers = |k: Option<Key>| k.is_some_and(|k| viewer_keys.contains(&k));
     let mut consents: Vec<RowId> = Vec::new();
     for i in rows::drop_unproven(
         dir,
@@ -2109,7 +2114,7 @@ where
     )
     .await?
     {
-        if signer_of(dir, &i).await?.as_ref() == Some(viewer) {
+        if is_viewers(signer_of(dir, &i).await?) {
             consents.push(i);
         }
     }
@@ -2117,7 +2122,7 @@ where
     seed.extend(consents.iter().copied());
     for c in &consents {
         for i in rows::drop_unproven(dir, scan.naming(c)).await? {
-            if signer_of(dir, &i).await?.as_ref() == Some(viewer) {
+            if is_viewers(signer_of(dir, &i).await?) {
                 seed.push(i);
             }
         }
