@@ -339,6 +339,14 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
         put(store, &by_p, &label, &mut fails).await;
         put(store, &by_d, &label, &mut fails).await;
         if matches!(owed.scope, OwedScope::Addressed(_)) {
+            note!(
+                notes,
+                "[{backend}] at S, before the removal, {:?}: concluded {:?}; reading {:?}; lacks {:?}",
+                owed.scope,
+                row_concluded(dir.as_ref(), &row(&by_p)).await,
+                ciris_persist::ask::seats::row_reading(dir.as_ref(), &row(&by_p)).await,
+                ciris_persist::ask::admit::lacks(dir.as_ref(), &row(&by_p)).await
+            );
             planned.push((
                 format!(
                     "occurrence of {}",
