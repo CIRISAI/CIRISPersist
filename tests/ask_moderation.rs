@@ -665,6 +665,30 @@ async fn tombstone_written_body(dsn: &str) {
         Err(AskError::Undecided { .. })
     ));
 
+    // A proposal held in two statements opens its window at the earliest
+    // first-held instant: once it has run, the report is removed.
+    let flag3 = sign(
+        b,
+        &content_class_flag(
+            &b.pen,
+            &act(&group, &head, 1800),
+            &Flag {
+                item: &item.0,
+                author: &b.pen.iss,
+                class: "reported",
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let two = put(&a.engine, &flag3).await;
+    let second = sign(a, &further_voice(&flag3, &a.pen).unwrap()).await;
+    put(&a.engine, &second).await;
+    let sha_two = hex::encode(fresh());
+    members_action_tombstone(dir.as_ref(), &gid, &two, &sha_two, &a.pen.iss, later)
+        .await
+        .expect("a proposal held in two statements is read as removed once its window has run");
+
     // The bytes are deleted after the proposal's own state is read again.
     let settled = later + chrono::Duration::days(31);
     let record = |id: &RowId| {
@@ -747,6 +771,24 @@ async fn tombstone_written_body(dsn: &str) {
     assert!(
         done.voided,
         "members' finalize: a kept report deletes nothing"
+    );
+    assert!(
+        dir.purge_execution(&hex::encode(kept.0))
+            .await
+            .expect("read")
+            .expect("held")
+            .finalized_at
+            .is_none(),
+        "members' finalize: a kept report leaves the purge open"
+    );
+    let sha_bytes: [u8; 32] = hex::decode(&sha)
+        .expect("hex")
+        .try_into()
+        .expect("32 bytes");
+    assert_ne!(
+        a.engine.purge_withheld(&sha_bytes).await.expect("read"),
+        Some(hex::encode(kept.0)),
+        "members' finalize: a report the members kept is not withheld"
     );
 }
 
