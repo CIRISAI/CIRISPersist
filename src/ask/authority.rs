@@ -33,7 +33,7 @@
 //! ([`seats::presented_over_leaving_out`]).
 
 use super::seats::{self, AskError, Presented};
-use super::withdrawals::stand_in;
+use super::withdrawals::{held_proof_of_iss, stand_in};
 use crate::ask::rows;
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
@@ -125,9 +125,8 @@ where
     // In another person's list, the key is that person's; in none held, it is
     // not told yet.
     let others = named_with_its_voice(&held.set, key, person);
-    let not_yet = Speaks::NotYet { waits_on: row.id };
     if others.is_empty() {
-        return Ok(not_yet);
+        return by_record(dir, row).await;
     }
     let keys = [key.clone(), person.clone()]
         .into_iter()
@@ -137,16 +136,29 @@ where
         Ok(set) => set,
         Err(e) => {
             waits_on(e, row.id)?;
-            return Ok(not_yet);
+            return by_record(dir, row).await;
         }
     };
     let held = Held {
         set,
         persons: others,
     };
-    Ok(match held.now(key) {
-        Now::Of(_) => Speaks::No,
-        Now::Itself | Now::NoOne => not_yet,
+    match held.now(key) {
+        Now::Of(_) => Ok(Speaks::No),
+        Now::Itself | Now::NoOne => by_record(dir, row).await,
+    }
+}
+
+/// The answer where no list read here links the key to the person: yes where
+/// the rows held prove the key one of the person's all the same (a key the
+/// person rotated to, [`held_proof_of_iss`]), else not told yet.
+async fn by_record<D>(dir: &D, row: &PRow) -> Result<Speaks, rows::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(match held_proof_of_iss(dir, row, false).await? {
+        Some(party) => Speaks::Yes { party },
+        None => Speaks::NotYet { waits_on: row.id },
     })
 }
 
@@ -250,7 +262,9 @@ impl Held {
         let law = self.set.law();
         self.set.read(|sc, spec| {
             seat::key_evicted(sc, law, spec, key) || key_end::revoked_at(sc, key, None)
-        })
+        }) || self
+            .set
+            .read_keys(|lane| key_end::revoked_at(lane.c, key, None))
     }
 }
 

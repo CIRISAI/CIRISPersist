@@ -472,7 +472,8 @@ async fn withdrawal_with_unheld_past_waits(dsn: &str) {
 async fn a_strangers_withdrawal_with_unheld_past_makes_nothing_wait(dsn: &str) {
     let w = world(dsn).await;
     let dir = w.store.federation_directory();
-    let (t, _, _) = withdrawal_by_d(&w, &dref(&w.d), Some(w.occ.0)).await;
+    let (_, tid) = held_grant(&w.store, &w.v, &w.v.pen, &w.u.pen.iss, 4_000).await;
+    let t = presented(&w.store, &tid).await.expect("V's grant");
     let held = dir.edition2_voices(&t.id).await.expect("read");
     let x = person(dsn, "user").await;
     put(&w.store, &x.record).await;
@@ -576,7 +577,8 @@ async fn a_person_withdraws_on_another_device(dsn: &str) {
 async fn a_key_that_is_not_the_authors_is_no_author(dsn: &str) {
     let w = world(dsn).await;
     let dir = w.store.federation_directory();
-    let (t, _, _) = withdrawal_by_d(&w, &dref(&w.d), Some(w.occ.0)).await;
+    let (_, tid) = held_grant(&w.store, &w.v, &w.v.pen, &w.u.pen.iss, 4_000).await;
+    let t = presented(&w.store, &tid).await.expect("V's grant");
     let before = withdrawals_naming(dir.as_ref(), &t.id).await.expect("read");
     let held = dir.edition2_voices(&t.id).await.expect("read");
     let pen = Pen {
@@ -918,7 +920,10 @@ async fn counts(store: &Engine, target: &RowId, wd: &RowId) -> bool {
     match got {
         Ok(Some(_)) => true,
         Ok(None) => false,
-        Err(w) => panic!("panicked-detail the reading waits on {:?}", w.0),
+        Err(w) => panic!(
+            "panicked-detail the reading of {wd:?} waits on {:?}, target {target:?}",
+            w.0
+        ),
     }
 }
 
