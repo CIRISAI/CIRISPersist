@@ -672,6 +672,16 @@ async fn withdrawn_revoke(dsn: &str) {
 /// the withdrawal counts and the consent no longer stands. This test SHOWS
 /// the reading; it fixes nothing.
 async fn withdrawn_from_the_second_device(dsn: &str) {
+    second_device_withdraws(dsn, true).await;
+}
+
+/// The same, the withdrawal naming only the consent it withdraws (no head):
+/// the second device's list is found only if the reading asks for it.
+async fn withdrawn_from_the_second_device_no_head(dsn: &str) {
+    second_device_withdraws(dsn, false).await;
+}
+
+async fn second_device_withdraws(dsn: &str, with_head: bool) {
     let (w, _) = world(dsn).await;
     let e = &w.k.engine;
     let k = &w.k.pen.iss;
@@ -685,11 +695,11 @@ async fn withdrawn_from_the_second_device(dsn: &str) {
         kid: w.d.pen.kid,
         iss: w.w.pen.iss.clone(),
     };
-    let wd = claim_withdraw(&pen, &gst, Some(&occ.0), 4000).expect("withdraw");
+    let wd = claim_withdraw(&pen, &gst, with_head.then_some(&occ.0), 4000).expect("withdraw");
     put(e, &w.d.engine.sign_draft(&wd).await.expect("sign")).await;
     let after = ask(e, &w.scorer, k, None, None).await;
     println!(
-        "after the withdrawal from the second device: {:?}",
+        "after the withdrawal from the second device (head: {with_head}): {:?}",
         after.stance
     );
     assert_ne!(
@@ -757,6 +767,10 @@ both!(withdrawn_revokes, withdrawn_revoke);
 both!(
     withdrawn_from_second_device,
     withdrawn_from_the_second_device
+);
+both!(
+    withdrawn_from_second_device_no_head,
+    withdrawn_from_the_second_device_no_head
 );
 
 // ------------------------------------------------ CC pre13 rulings R2 and R3
