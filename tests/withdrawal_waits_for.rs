@@ -320,7 +320,7 @@ async fn the_owners_second_device(dsn: &str) {
         .expect("withdraw draft");
     put(&store, &sign(&dev, &d).await, "the second device ends it").await;
     let after = owner_of(dir.as_ref(), &n.pen.iss).await;
-    println!("after the second device ended it: {after:?}");
+    panic!("printed: {after:?}");
 }
 
 both!(
