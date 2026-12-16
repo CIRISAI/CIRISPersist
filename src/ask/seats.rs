@@ -927,6 +927,21 @@ where
         if h.family != owner_family || h.sub != *node {
             continue;
         }
+        // Only a row that IS a binding is a candidate: the withdrawal of a
+        // binding has the same family and `sub` and carries the voice of
+        // whoever ends it, and is never left out here.
+        let decoded: Vec<_> = dir
+            .edition2_voices(id)
+            .await?
+            .iter()
+            .filter_map(|st| rows::decode_statement(st).ok())
+            .collect();
+        if decoded
+            .iter()
+            .any(|v| matches!(v.row_type.as_str(), "withdraws" | "recants"))
+        {
+            continue;
+        }
         if let rows::Loaded::Row(r) = rows::load_row(dir, id).await? {
             if r.voices.iter().any(|v| v.iss == *node) {
                 continue;
@@ -934,14 +949,11 @@ where
         }
         let state = rows::proof_state(dir).await;
         let mut proven = false;
-        for st in dir.edition2_voices(id).await? {
-            let Ok(v) = rows::decode_statement(&st) else {
-                continue;
-            };
+        for v in &decoded {
             if v.iss != *node {
                 continue;
             }
-            if crate::ask::voice_gate::is_proven(dir, state.as_deref(), &v)
+            if crate::ask::voice_gate::is_proven(dir, state.as_deref(), v)
                 .await
                 .map_err(|e| AskError::Directory(Box::new(e)))?
             {

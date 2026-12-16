@@ -122,7 +122,11 @@ impl PRow {
         idx.sort_by_key(|&i| voices[i].statement_id);
         idx.dedup_by_key(|&mut i| voices[i].statement_id);
 
-        let owner_binding = first.family.starts_with(OWNERSHIP_PREFIX);
+        // A binding is a row of its family that is not the withdrawal of one:
+        // a `withdraws` or `recants` in the ownership family carries the
+        // voice of whoever ends the binding, and presents like any row.
+        let owner_binding = first.family.starts_with(OWNERSHIP_PREFIX)
+            && !matches!(first.row_type.as_str(), "withdraws" | "recants");
         let presenting = if owner_binding {
             // The bound node presents; the owner's statement is the second
             // consent. Both must be held.
