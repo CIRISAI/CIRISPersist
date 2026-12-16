@@ -15,7 +15,7 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::accord_root::{live_acceptances, owner_of};
-use ciris_persist::ask::claims::consent_may_send;
+use ciris_persist::ask::claims::{config_value, consent_may_send};
 use ciris_persist::ask::in_force::device_grants_to;
 use ciris_persist::ask::produce::{
     accept_invitation, accept_root, claim_withdraw, config_set, consent_grant, content_row,
@@ -134,6 +134,14 @@ const KINDS: [Kind; 7] = [
     Kind::RootAcceptance,
     Kind::RoomAcceptance,
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Author,
+    /// The peer, client or node the row is about.
+    Subject,
+    Another,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Form {
@@ -548,6 +556,101 @@ async fn replacements(e: &Engine, out: &mut Vec<String>) {
     }
 }
 
+/// Whose statement the row is presented as signed by.
+async fn presented_signer(e: &Engine, id: &RowId, people: &[&Person]) -> &'static str {
+    let dir = e.federation_directory();
+    let Ok(Loaded::Row(p)) = load_row(dir.as_ref(), id).await else {
+        return "none";
+    };
+    let iss = p.voices.first().map(|v| v.iss.clone()).unwrap_or_default();
+    people
+        .iter()
+        .find(|x| x.pen.iss == iss)
+        .map_or("?", |x| x.name)
+}
+
+/// A `supersedes` (a config row) naming a counted widening that one of the
+/// room's two members voiced: held, and not concluded.
+async fn of_an_unconcluded_row(e: &Engine, a: &Person, out: &mut Vec<String>) {
+    let (b, c) = (person("B").await, person("C").await);
+    for p in [&b, &c] {
+        must_land(e, "a key record", &p.record).await;
+    }
+    let (group, roster) = room(e, a, &c).await;
+    let head = row(&roster).0;
+    let prop = propose_member(
+        &a.pen,
+        &b.pen.iss,
+        &Proposal {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head,
+            role: None,
+            asserted_at_ms: 2_000,
+            expires_at_ms: 9_000_000_000_000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .expect("proposal");
+    let prop = sign(a, &prop).await;
+    must_land(e, "the proposal", &prop).await;
+    let acc = accept_invitation(
+        &b.pen,
+        GroupKind::Community,
+        &group,
+        &row(&prop).0,
+        None,
+        &RoomVoice::Public,
+        2_010,
+    )
+    .expect("acceptance");
+    let acc = sign(&b, &acc).await;
+    must_land(e, "the acceptance", &acc).await;
+    let wid = counted_widening(
+        &a.pen,
+        &Change {
+            kind: GroupKind::Community,
+            group: &group,
+            member: &b.pen.iss,
+            head: &head,
+            effective_at_ms: 2_020,
+            asserted_at_ms: 2_020,
+            voice: RoomVoice::Public,
+        },
+        &row(&acc).0,
+        None,
+        2_020,
+    )
+    .expect("widening");
+    let wid = sign(a, &wid).await;
+    must_land(e, "the widening, A only", &wid).await;
+    let t = Target {
+        st: wid.clone(),
+        head: None,
+        at: 3_000,
+        group,
+    };
+    let st = sign(&b, &composer(&b, &t, Form::Supersedes).await).await;
+    let door = offer(e, &st).await;
+    let dir = e.federation_directory();
+    let mut s = Vec::new();
+    for x in [&wid, &st] {
+        s.push(
+            row_state(dir.as_ref(), &row(x))
+                .await
+                .map_or_else(|x| x.to_string(), |r| short(&r)),
+        );
+    }
+    let slot: String = format!("{:?}", config_value(dir.as_ref(), &b.pen.iss, "x").await)
+        .chars()
+        .take(80)
+        .collect();
+    out.push(format!(
+        "supersedes | a widening one of two voiced | door {door} | target {} | replacement {} | its value {slot}",
+        s[0], s[1]
+    ));
+}
+
 async fn table(dsn: &str) {
     let seed = fresh();
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "composer-store").unwrap();
@@ -569,33 +672,44 @@ async fn table(dsn: &str) {
         "target | composer by | form | door | read before -> after | withdrawal read".to_owned(),
     ];
     for kind in KINDS {
-        for (by_author, form) in [
-            (true, Form::Own),
-            (true, Form::Membership),
-            (true, Form::Delegates),
-            (true, Form::Config),
-            (true, Form::Supersedes),
-            (false, Form::Own),
-            (false, Form::Membership),
+        for (by, form) in [
+            (By::Author, Form::Own),
+            (By::Author, Form::Membership),
+            (By::Author, Form::Delegates),
+            (By::Author, Form::Config),
+            (By::Author, Form::Supersedes),
+            (By::Subject, Form::Own),
+            (By::Subject, Form::Membership),
+            (By::Subject, Form::Config),
+            (By::Another, Form::Own),
+            (By::Another, Form::Membership),
         ] {
+            if by == By::Subject && !matches!(kind, Kind::Consent | Kind::Grant | Kind::Binding) {
+                continue;
+            }
             let (b, c) = (person("B").await, person("C").await);
             for p in [&b, &c] {
                 must_land(e, "a key record", &p.record).await;
             }
             let t = target(e, kind, &a, &b, &c).await;
             let before = host_read(e, kind, &t, [&a, &b, &c]).await;
-            let by = if by_author { &b } else { &other };
-            let st = sign(by, &composer(by, &t, form).await).await;
+            let signer = presented_signer(e, &row(&t.st), &[&a, &b, &c]).await;
+            let p = match by {
+                By::Author => &b,
+                By::Subject => &c,
+                By::Another => &other,
+            };
+            let st = sign(p, &composer(p, &t, form).await).await;
             let door = offer(e, &st).await;
             let after = host_read(e, kind, &t, [&a, &b, &c]).await;
             let w = withdrawn(e, &row(&t.st)).await;
             out.push(format!(
-                "{kind:?} | {} | {form:?} | {door} | {before} -> {after} | {w}",
-                if by_author { "its author" } else { "another" }
+                "{kind:?}, signer {signer} | {by:?} | {form:?} | {door} | {before} -> {after} | {w}"
             ));
         }
     }
     replacements(e, &mut out).await;
+    of_an_unconcluded_row(e, &a, &mut out).await;
     panic!("the table\n{}", out.join("\n"));
 }
 
