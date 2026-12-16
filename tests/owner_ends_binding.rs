@@ -33,6 +33,7 @@ struct Person {
     engine: Engine,
     pen: Pen,
     record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
 }
 
 async fn person(dsn: &str) -> Person {
@@ -55,6 +56,7 @@ async fn person(dsn: &str) -> Person {
         engine,
         pen: Pen { kid, iss },
         record,
+        key,
     }
 }
 
@@ -182,11 +184,11 @@ async fn the_other_binding_stands(dsn: &str) {
     let (b1, id1) = bind(&store, &o, &n, 500).await;
     let (_b2, _id2) = bind(&store, &o, &n, 700).await;
     put(&store, &withdraw(&o, &b1, Some(&id1), 800).await).await;
-    // The owner stands; which binding rows the seat lane lists as live
-    // beside a withdrawn one is the Kernel's answer and is not pinned here.
-    let (owner, live) = read(&store, &n.pen.iss).await.expect("answers");
-    assert_eq!(owner, Some(o.pen.iss.clone()));
-    assert!(live >= 1);
+    assert_eq!(
+        read(&store, &n.pen.iss).await,
+        Ok((Some(o.pen.iss.clone()), 1)),
+        "the owner stands through the one binding in force"
+    );
 }
 
 /// A stranger's withdrawal changes nothing, and nothing waits.
@@ -208,11 +210,11 @@ async fn bound_again_after_a_withdrawal(dsn: &str) {
     put(&store, &withdraw(&o, &b, Some(&id), 600).await).await;
     assert_eq!(read(&store, &n.pen.iss).await, Ok((None, 0)));
     bind(&store, &o, &n, 700).await;
-    // The owner stands; which binding rows the seat lane lists as live
-    // beside a withdrawn one is the Kernel's answer and is not pinned here.
-    let (owner, live) = read(&store, &n.pen.iss).await.expect("answers");
-    assert_eq!(owner, Some(o.pen.iss.clone()));
-    assert!(live >= 1);
+    assert_eq!(
+        read(&store, &n.pen.iss).await,
+        Ok((Some(o.pen.iss.clone()), 1)),
+        "the owner stands through the one binding in force"
+    );
 }
 
 /// A binding held in one foreign voice beside a good one is not waited on
@@ -253,4 +255,81 @@ both!(
 both!(
     a_half_signed_foreign_binding_is_not_waited_on_beside_a_good_one,
     a_half_signed_foreign_binding_is_not_waited_on
+);
+
+/// `owner`'s second device, seated on `e` by the owner's own occurrence row.
+async fn second_device(e: &Engine, owner: &Person, dsn: &str) -> Person {
+    use ciris_persist::ask::produce::{
+        key_record, occurrence, KeyRecord, Occurrence, OccurrenceKind,
+    };
+    let dev = person(dsn).await;
+    let rec = key_record(&KeyRecord {
+        key: &dev.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&owner.pen.iss),
+    })
+    .expect("device record draft");
+    let rec = sign(&dev, &rec).await;
+    put(e, &rec).await;
+    let rec_row = RowId::of_statement(&rec).expect("row id");
+    let head = RowId::of_statement(&owner.record).expect("row id");
+    let occ = occurrence(
+        &owner.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &owner.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[rec_row.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft");
+    let by_owner = sign(owner, &occ).await;
+    let by_dev = sign(&dev, &further_voice(&by_owner, &dev.pen).expect("voice")).await;
+    put(e, &by_owner).await;
+    put(e, &by_dev).await;
+    dev
+}
+
+/// The owner's second device withdraws the owner's binding, signing as the
+/// owner. Printed, not asserted: the Kernel's reading of a device's
+/// withdrawal as the person's flips with its release.
+async fn a_second_device_withdraws_the_binding(dsn: &str) {
+    let (o, n, _s, store) = world(dsn).await;
+    let dev = second_device(&store, &o, dsn).await;
+    let (b, id) = bind(&store, &o, &n, 500).await;
+    let as_owner = Pen {
+        kid: dev.pen.kid,
+        iss: o.pen.iss.clone(),
+    };
+    let d = claim_withdraw(&as_owner, &b, Some(&id.0), 900).expect("withdraw draft");
+    let st = sign(&dev, &d).await;
+    let put_result = store.put_edition2_statement(&st, None).await;
+    println!(
+        "second device withdraws the binding: door {:?}; owner reading {:?} (flips with the Kernel's release)",
+        put_result.map(|_| ()),
+        read(&store, &n.pen.iss).await
+    );
+}
+
+both!(
+    a_second_device_withdraws_the_binding_is_printed,
+    a_second_device_withdraws_the_binding
 );
