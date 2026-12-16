@@ -1,5 +1,5 @@
-//! The ownership family takes `delegates_to` (a binding, a device grant) and
-//! `withdraws` at the door, and no other row type; one test per row type. A
+//! The ownership family takes the row types of its verbs (`delegates_to`,
+//! `supersedes`, `withdraws`) at the door, and no other; one test per row type. A
 //! refused row leaves the next row to be kept, and a row of another type
 //! already stored is read as it was. Runs on sqlite; postgres when
 //! `CIRIS_PERSIST_TEST_PG_URL` is set.
@@ -184,9 +184,59 @@ async fn scores(dsn: &str) {
     refused(&s, &other(&s, "scores", false).await, "scores").await;
 }
 
+/// `replace` is a verb of the family: a `supersedes` naming the binding it
+/// replaces is kept.
 async fn supersedes(dsn: &str) {
     let s = scene(dsn).await;
-    refused(&s, &other(&s, "supersedes", true).await, "supersedes").await;
+    s.store
+        .put_edition2_statement(&s.binding, None)
+        .await
+        .expect("binding");
+    let st = other(&s, "supersedes", true).await;
+    s.store
+        .put_edition2_statement(&st, None)
+        .await
+        .expect("a replacement is kept");
+}
+
+/// Persist holds no bulk statement door: a host feeds rows one by one through
+/// the replicated door. A refusal there is that row's alone: the rows before
+/// and after it are kept.
+async fn a_refused_row_between_two_kept(dsn: &str) {
+    let s = scene(dsn).await;
+    let feed = ciris_persist::federation::edition2::accord_rescan::FeedPosition {
+        plane: "statements".into(),
+        peer: "a-peer".into(),
+        position: "1".into(),
+    };
+    let first = s.binding.clone();
+    let middle = other(&s, "scores", false).await;
+    let d = claim_withdraw(&s.owner.pen, &s.binding, None, 900).expect("draft");
+    let last = s.owner.engine.sign_draft(&d).await.expect("sign");
+    let mut kept = 0;
+    let mut refused = 0;
+    for st in [&first, &middle, &last] {
+        let id = RowId::of_statement(st).expect("row id");
+        match s
+            .store
+            .apply_replicated_statement_at_feed(st, &id.0, &feed)
+            .await
+        {
+            Ok(_) => kept += 1,
+            Err(_) => refused += 1,
+        }
+    }
+    assert_eq!((kept, refused), (2, 1), "only the middle row is refused");
+}
+
+/// The row types follow the family model's verbs, not a list of their own.
+async fn the_types_are_the_verbs(_dsn: &str) {
+    let fam = ciris_verify_core::namespace_match::family_id(
+        "ownership:{relation}:{target_kind}:{version}",
+    );
+    let got = ciris_persist::federation::namespace::family_table::row_types_allowed(&fam)
+        .expect("the table carries the family");
+    assert_eq!(got, ["delegates_to", "supersedes", "withdraws"]);
 }
 
 async fn recants(dsn: &str) {
@@ -266,9 +316,19 @@ both!(
 );
 both!(sqlite_scores_is_refused, postgres_scores_is_refused, scores);
 both!(
-    sqlite_supersedes_is_refused,
-    postgres_supersedes_is_refused,
+    sqlite_supersedes_is_kept,
+    postgres_supersedes_is_kept,
     supersedes
+);
+both!(
+    sqlite_a_refused_row_between_two_kept,
+    postgres_a_refused_row_between_two_kept,
+    a_refused_row_between_two_kept
+);
+both!(
+    sqlite_the_row_types_are_the_verbs,
+    postgres_the_row_types_are_the_verbs,
+    the_types_are_the_verbs
 );
 both!(
     sqlite_recants_is_refused,

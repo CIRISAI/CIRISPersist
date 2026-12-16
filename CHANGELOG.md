@@ -108,12 +108,14 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
-- The ownership family takes `delegates_to` (an owner binding, a device grant)
-  and `withdraws` at the door, and no other row type: a `scores`, `supersedes`
-  or `recants` row in it is refused as `edition2_payload_invalid`. The rule
-  runs where a statement arrives (`ingest::put_statement`) and nowhere a stored
-  row is read, so a row of another type stored by an earlier version is read as
-  it was. A refused row is that row's refusal alone.
+- The ownership family takes the row types of the verbs the family model gives
+  it (`authorize`, `replace`, `withdraw`: `delegates_to`, `supersedes`,
+  `withdraws`) at the door, and no other: a `scores` or `recants` row in it is
+  refused as `edition2_payload_invalid`. The list is read from the table
+  (`family_table::row_types_allowed`, `VERB_ROW_TYPES`), not written by hand.
+  The rule runs where a statement arrives (`ingest::put_statement`) and nowhere
+  a stored row is read, so a row of another type stored by an earlier version
+  is read as it was. A refused row is that row's refusal alone.
 
 - A room row signed by a key on a device list names the head of that list.
   The producers that take a `RoomAct` (`quarantine_withhold`,
