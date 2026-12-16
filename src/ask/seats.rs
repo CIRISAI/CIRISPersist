@@ -139,6 +139,7 @@ mod fixtures;
 #[allow(dead_code)]
 mod items;
 mod stalled_rows;
+mod trusted_names;
 // Connected to the readings with the table (see `standing`).
 #[allow(dead_code)]
 mod standing;
@@ -673,6 +674,9 @@ where
     // CC 3.3.6 — the build an occurrence names never gates its seat: it is read
     // as if it cited no build row, and never waits on that row.
     strip_build_cites(&mut set, &roots);
+    // A change of a device list does not wait for the rows it only names as
+    // trusted, nor a window step over it for the rows it only cites.
+    trusted_names::strip(&mut set);
     // A window row that can conclude nothing is not part of the reading, and
     // the rows only it names are not waited on. `over` was taken above, so a
     // later landing still changes the key.
