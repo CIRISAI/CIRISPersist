@@ -3961,10 +3961,16 @@ where
     };
     let presented = present_for(dir, &seed).await?;
     let membership = family_id(P_MEMBERSHIP);
+    // The row is about the signer's key or about the person the signer
+    // speaks for; where the person cannot be read the answer waits.
+    let person = person_of_key(dir, &n.signer).await?;
     Ok(presented
         .stalled
         .iter()
-        .filter(|s| s.row.family == membership && s.row.sub == n.signer)
+        .filter(|s| {
+            s.row.family == membership
+                && (s.row.sub == n.signer || person.as_ref().is_some_and(|p| s.row.sub == *p))
+        })
         .map(|s| s.row.id)
         .collect())
 }
