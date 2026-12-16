@@ -72,6 +72,51 @@ impl EndedByKernel for bs::BuildStanding {
     }
 }
 
+/// The reason a manifest's grant is not presentable to the kernel.
+const GRANT_NOT_PRESENTABLE: &str = "grant_not_presentable";
+
+/// This node's reader, or the token of why it cannot be concluded.
+type NodeReader = Result<Option<crate::ask::root::ReaderAcks>, String>;
+
+/// The leading token of an undecided reading's text (`token: detail`).
+fn token_of(what: &str) -> String {
+    what.split(':').next().unwrap_or(what).trim().to_owned()
+}
+
+/// Whether the kernel ends the standing a manifest has on the grant `g`: its
+/// own `grant_in_force` at this node's heads, `Some(reason)` where the grant
+/// is not in force, is not presentable, or the reading is undecided. Failed
+/// reads and rows waited on are errors.
+///
+/// # Errors
+/// [`RootError::Directory`], [`RootError::Gather`] and [`RootError::Waiting`].
+async fn kernel_ends<D>(
+    dir: &D,
+    g: &RowId,
+    reader: &mut Option<NodeReader>,
+) -> Result<Option<String>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if reader.is_none() {
+        *reader = Some(match crate::ask::accord_root::directory_reader(dir).await {
+            Ok(r) => Ok(r),
+            Err(RootError::Undecided { what, .. }) => Err(token_of(&what)),
+            Err(e) => return Err(e),
+        });
+    }
+    let rd = match reader.as_ref().expect("read above") {
+        Ok(r) => r.as_ref(),
+        Err(token) => return Ok(Some(token.clone())),
+    };
+    match crate::ask::root::grant_in_force(dir, rd, g).await {
+        Ok(r) => Ok(r.in_force.err().map(str::to_owned)),
+        Err(RootError::Present { .. }) => Ok(Some(GRANT_NOT_PRESENTABLE.to_owned())),
+        Err(RootError::Undecided { what, .. }) => Ok(Some(token_of(&what))),
+        Err(e) => Err(e),
+    }
+}
+
 /// **The one standing reading both manifest families share** (CC 3.1.2.1:
 /// the file-tree manifest's "standing, projects, owner's acceptance, faults,
 /// verdicts and read answer are the build manifest's"). The row `row`, the
@@ -185,7 +230,7 @@ where
         grants.retain(|g| a.contains(g));
     }
     let mut last: Option<S> = None;
-    let mut node_reader: Option<Option<crate::ask::root::ReaderAcks>> = None;
+    let mut node_reader: Option<NodeReader> = None;
     for g in &grants {
         let gb = grant_bytes(dir, g, &pipeline, ends_from).await?;
         let keys =
@@ -209,23 +254,13 @@ where
             bundles,
         });
         let mut standing = standing;
-        if stands(&standing) {
-            // The kernel's own reading of the grant at this node's heads: a
-            // manifest stands only on a grant in force for the reader.
-            if node_reader.is_none() {
-                node_reader = Some(crate::ask::accord_root::directory_reader(dir).await?);
-            }
-            let rd = node_reader.as_ref().and_then(Option::as_ref);
-            match crate::ask::root::grant_in_force(dir, rd, g).await {
-                Ok(r) => {
-                    if let Err(reason) = r.in_force {
-                        standing.end_by_kernel(reason);
-                    }
-                }
-                // A row of the family that is no root grant (an acceptance)
-                // never stood a manifest.
-                Err(RootError::Present { .. }) => {}
-                Err(e) => return Err(e),
+        // The kernel's own reading of the grant at this node's heads: a
+        // manifest stands only on a grant in force for the reader. A reading
+        // as of a registration (`ends_from`) never asks it: the node's present
+        // heads do not enter it.
+        if ends_from.is_none() && stands(&standing) {
+            if let Some(reason) = kernel_ends(dir, g, &mut node_reader).await? {
+                standing.end_by_kernel(&reason);
             }
         }
         if stands(&standing) {
@@ -903,4 +938,18 @@ pub(crate) fn manifest_hash_of(payload: &Value, descriptor: &str) -> Option<[u8;
         _ => return None,
     };
     <[u8; 32]>::try_from(d).ok()
+}
+
+#[cfg(test)]
+mod kernel_end_tests {
+    use super::token_of;
+
+    #[test]
+    fn an_undecided_reading_ends_a_manifest_with_its_leading_token() {
+        assert_eq!(
+            token_of("node_identity_unknown: several bundles are held"),
+            "node_identity_unknown"
+        );
+        assert_eq!(token_of("no bundle is valid"), "no bundle is valid");
+    }
 }

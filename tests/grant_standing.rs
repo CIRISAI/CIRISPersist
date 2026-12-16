@@ -1632,7 +1632,15 @@ async fn a_later_bundle_that_drops_the_grants_signers(dsn: &str) {
         "the node reads at the first bundle: {:?}",
         e.standing
     );
+    assert!(
+        standing_as_of(&w, &row).await,
+        "as of its registration: stands"
+    );
     accept_bundle(&w.node, &v2).await;
+    assert!(
+        standing_as_of(&w, &row).await,
+        "a reading as of a registration does not move with the node's acceptance"
+    );
     let e = w.node.build_standing(&row).await.expect("read");
     assert!(
         !e.standing.stands
@@ -1677,4 +1685,31 @@ async fn postgres_a_later_bundle_that_drops_the_grants_signers() {
     };
     a_later_bundle_that_drops_the_grants_signers(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
+}
+
+/// Whether the row stands read as of its own causal past (the reading the
+/// seat lane makes of an occurrence's build).
+async fn standing_as_of(w: &World, row: &RowId) -> bool {
+    let dir = w.node.federation_directory();
+    let as_of =
+        ciris_persist::ask::rows::past(dir.as_ref(), &std::collections::BTreeSet::from([*row]))
+            .await
+            .expect("past");
+    #[cfg(feature = "sqlite")]
+    if let Some(b) = w.node.sqlite_backend() {
+        return ciris_persist::ask::builds::build_standing_in(b.as_ref(), row, Some(&as_of))
+            .await
+            .expect("read")
+            .standing
+            .stands;
+    }
+    #[cfg(feature = "postgres")]
+    if let Some(b) = w.node.postgres_backend() {
+        return ciris_persist::ask::builds::build_standing_in(b.as_ref(), row, Some(&as_of))
+            .await
+            .expect("read")
+            .standing
+            .stands;
+    }
+    panic!("no backend")
 }
