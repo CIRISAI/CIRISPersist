@@ -863,10 +863,14 @@ where
                 .map(RowId)
             {
                 Some(id) => match rows::load_row(dir, &id).await? {
-                    Loaded::Row(q) => q
-                        .voices
-                        .iter()
-                        .any(|v| p.voices.iter().any(|w| w.key == v.key)),
+                    // The same writer: a key in common, or the same proven
+                    // author, whichever of its devices signed.
+                    Loaded::Row(q) => {
+                        q.voices
+                            .iter()
+                            .any(|v| p.voices.iter().any(|w| w.key == v.key))
+                            || (q.author.is_some() && q.author == p.author)
+                    }
                     _ => false,
                 },
                 None => false,
