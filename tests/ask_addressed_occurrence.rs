@@ -1045,6 +1045,51 @@ async fn a_node_answers_for_a_key_as_the_store_can_say(dsn: &str) {
     assert_eq!(cases[6].1, A::NoNotAmongKnown);
 }
 
+/// A node answers for a person's SECOND device, added the normal way (a
+/// record the person issued, the person's add, the device's voice): the device
+/// holds no record of its own type, so its person's type is read. Another
+/// node's key is still refused.
+async fn a_node_answers_for_the_owners_second_device(dsn: &str) {
+    use ciris_persist::ask::person::NodeAnswersFor as A;
+    let p = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let d = person(dsn, "user").await;
+    let nx = person(dsn, "node").await;
+    let store = person(dsn, "node").await.engine;
+    for x in [&p, &nb, &nx] {
+        put(&store, &x.record).await;
+    }
+    bind_node(&store, &p, &nb).await;
+    device_record(&store, &p, &d).await;
+    let head = RowId::of_statement(&p.record).expect("row id");
+    occurrence_of(
+        &store,
+        &p,
+        &d,
+        2_000,
+        None,
+        &Named {
+            head,
+            cites: vec![],
+        },
+    )
+    .await;
+    let ask = |node: &Person, key: &Person| {
+        let (store, node, key) = (store.clone(), node.pen.iss.clone(), key.pen.iss.clone());
+        async move { store.node_answers_for(&node, &key).await.expect("read") }
+    };
+    assert_eq!(
+        ask(&nb, &d).await,
+        A::Yes,
+        "the owner's node answers for the owner's second device"
+    );
+    assert_eq!(
+        ask(&nb, &nx).await,
+        A::NoNotAmongKnown,
+        "another node's key is still no"
+    );
+}
+
 /// v62.6.1 (CIRISPersist#1327) — a person's accepted contact keeps its
 /// standing for a direct link while a new key of the contact's person is
 /// half-voiced. On agent CI a both-add pair lost its direct link for about a
@@ -3076,6 +3121,10 @@ both!(
 );
 
 both!(node_answers, a_node_answers_for_a_key_as_the_store_can_say);
+both!(
+    node_answers_second_device,
+    a_node_answers_for_the_owners_second_device
+);
 both!(
     standing_survives_half_voiced,
     a_contacts_standing_survives_a_half_voiced_key_of_their_person
