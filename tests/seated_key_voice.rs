@@ -154,6 +154,12 @@ async fn occurrence_joining(
 /// A row `dev` signs as `person`, naming the voice head `head`: a leaf vouch.
 async fn row_naming_head(store: &Engine, dev: &Person, person: &Person, head: RowId) -> RowId {
     let leaf = [0x45u8; 32];
+    let group = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[person.pen.iss.as_str()],
+        1000,
+        &[3u8; 32],
+    );
     let bd = leaf_vouch(
         &Pen {
             kid: dev.pen.kid,
@@ -161,7 +167,7 @@ async fn row_naming_head(store: &Engine, dev: &Person, person: &Person, head: Ro
         },
         &LeafVouchFacts {
             suite: 77,
-            rooms: &[(&leaf[..], "voice-head-room")],
+            rooms: &[(&leaf[..], group.as_str())],
             valid_from_ms: 500,
             valid_until_ms: 500 + 86_400_000,
             placement: VouchPlacement::SelfCollective,

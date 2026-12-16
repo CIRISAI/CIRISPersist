@@ -943,13 +943,13 @@ where
 
 /// The concluded in-room owner bindings of `node` in the room `group` names
 /// (a binding whose `community_id` / `family_id` is `group`, authored by the
-/// room key), as `(author, signer)`: the voice the binding speaks as and the
-/// key that signed the owner's statement.
+/// room key), as `(author, owner's key)`: the voice the binding speaks as and
+/// the key of the owner's statement, if it has exactly one.
 async fn in_room_bindings<D>(
     dir: &D,
     node: &Key,
     group: &str,
-) -> Result<Vec<(Key, Key)>, AudienceError>
+) -> Result<Vec<(Key, Option<Key>)>, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -962,10 +962,10 @@ where
                     .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
             });
             if in_this_room && crate::ask::seats::row_concluded(dir, &id).await? {
-                out.push((
-                    r.author.clone().unwrap_or_else(|| r.signer.clone()),
-                    r.signer,
-                ));
+                // The key of the owner's statement (the voice whose `iss` is
+                // the author); a binding with none, or two, names no holder.
+                let key = crate::present::seat::owner_statement_key(&r).ok();
+                out.push((r.author.clone().unwrap_or_else(|| r.signer.clone()), key));
             }
         }
     }
@@ -1014,7 +1014,7 @@ where
     Ok(in_room_bindings(dir, node, group)
         .await?
         .into_iter()
-        .map(|(_, signer)| signer)
+        .filter_map(|(_, key)| key)
         .collect())
 }
 

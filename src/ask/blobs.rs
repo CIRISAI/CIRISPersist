@@ -1035,6 +1035,7 @@ where
                 .get(&voice)
                 .into_iter()
                 .flatten()
+                .chain(std::iter::once(&voice))
                 .find(|k| wrap.contains(*k));
             if let Some(k) = live {
                 return Ok(Some(k.clone()));
