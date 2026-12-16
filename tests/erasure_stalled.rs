@@ -140,6 +140,7 @@ async fn body(node_dsn: &str, which: Signer) {
     if matches!(which, Signer::SecondDevice) {
         add_device_at(&node.engine, &p, &dev, 600, true, None).await;
     }
+    let mut rk_rows: Vec<Vec<u8>> = Vec::new();
     if matches!(which, Signer::RoomKey) {
         // rk is a further room key of the voice p: its record names the room and
         // the voice, and p's list seats it (the voice's add, and the key's own).
@@ -203,6 +204,7 @@ async fn body(node_dsn: &str, which: Signer) {
         for st in [&rec, &by_voice, &by_key] {
             put(&node.engine, st, "the room key's seating").await;
         }
+        rk_rows = vec![rec, by_voice];
     }
     let signer_is = match which {
         Signer::RoomKey => &rk,
@@ -276,6 +278,20 @@ async fn body(node_dsn: &str, which: Signer) {
         if let Err(e) = node.engine.put_edition2_statement(&n_st, None).await {
             eprintln!("UNKNOWN KEY: the door refuses the notice: {e:?}");
             return;
+        }
+        if matches!(which, Signer::RoomKey) {
+            let why = node.engine.edition2_held_reason(n.0).await;
+            eprintln!("ROOM KEY: the notice's held reason {why:?}");
+            for (what, id) in [
+                (
+                    "the room key's record",
+                    RowId::of_statement(&rk_rows[0]).unwrap(),
+                ),
+                ("the seating", RowId::of_statement(&rk_rows[1]).unwrap()),
+            ] {
+                let why = node.engine.edition2_held_reason(id.0).await;
+                eprintln!("ROOM KEY: {what} held reason {why:?}");
+            }
         }
         // The node holds an execution of it (as a replicated one) and the
         // bytes, and a stalled row in the room.
@@ -408,6 +424,7 @@ async fn body(node_dsn: &str, which: Signer) {
         .expect_err(&format!(
             "{which:?}: the delete waits while a membership row about the signer is not presentable"
         ));
+    eprintln!("{which:?}: the first refusal: {e:?}");
     assert_eq!(
         token_of(&e),
         "takedown_content_unbound",
