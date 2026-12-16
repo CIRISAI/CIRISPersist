@@ -148,6 +148,68 @@ pub(super) fn kind_of(r: &PRow) -> Kind {
     }
 }
 
+/// A device's add held in the PERSON's proven voice only.
+#[derive(Clone, Debug)]
+pub(super) struct HeldAdd {
+    pub id: RowId,
+    /// A live key of `person` proves it.
+    pub proven_by_live: bool,
+    pub person: Key,
+    pub device: Key,
+    /// The add names both the device's key and the person.
+    pub names_both: bool,
+    /// The device's own voice on it is held.
+    pub device_voice_held: bool,
+}
+
+/// An END that claims the person (`iss`) and is signed by the device's key.
+#[derive(Clone, Debug)]
+pub(super) struct DeviceEnd {
+    pub id: RowId,
+    pub claimed_iss: Key,
+    /// Its signature checks under a held record of the device's key.
+    pub signature_checks: bool,
+    pub over_roster: bool,
+    pub ends: BTreeSet<Key>,
+}
+
+/// What a reading waits for where a device's END depends on an add held in
+/// the person's voice: the device's missing voice, never the END.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DeviceWait {
+    /// The key whose voice on the add is missing.
+    pub missing_voice_of: Key,
+    pub add: RowId,
+}
+
+/// A held add that lacks only a proof waits, and is not "not a device", when
+/// all of these hold: a live key of the person proves it and it names the
+/// device's key and the person; the device's END claims the person and its
+/// signature checks under a held record of the device's key; the END is over
+/// the roster being read and ends a key of S; no eviction of the device by
+/// the person is held.
+pub(super) fn device_voice_wait(
+    add: &HeldAdd,
+    ends: &[DeviceEnd],
+    evicted_by_person: bool,
+    s: &BTreeSet<Key>,
+) -> Option<DeviceWait> {
+    let waits = add.proven_by_live
+        && add.names_both
+        && !add.device_voice_held
+        && !evicted_by_person
+        && ends.iter().any(|e| {
+            e.claimed_iss == add.person
+                && e.signature_checks
+                && e.over_roster
+                && e.ends.iter().any(|k| s.contains(k))
+        });
+    waits.then(|| DeviceWait {
+        missing_voice_of: add.device.clone(),
+        add: add.id,
+    })
+}
+
 /// The table's answer.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Decided {
@@ -967,5 +1029,80 @@ mod tests {
             }
             assert_eq!(before.missing_links, after.missing_links);
         }
+    }
+
+    // Case b: a device's add held in the person's voice only.
+    fn held_add() -> HeldAdd {
+        HeldAdd {
+            id: id(1),
+            proven_by_live: true,
+            person: k(1),
+            device: k(5),
+            names_both: true,
+            device_voice_held: false,
+        }
+    }
+    fn device_end() -> DeviceEnd {
+        DeviceEnd {
+            id: id(2),
+            claimed_iss: k(1),
+            signature_checks: true,
+            over_roster: true,
+            ends: [k(2)].into(),
+        }
+    }
+    fn waits(add: &HeldAdd, e: DeviceEnd, evicted: bool) -> Option<DeviceWait> {
+        let (s, _) = world();
+        device_voice_wait(add, &[e], evicted, &s)
+    }
+
+    #[test]
+    fn an_add_that_lacks_only_the_devices_voice_waits_for_that_voice() {
+        assert_eq!(
+            waits(&held_add(), device_end(), false),
+            Some(DeviceWait {
+                missing_voice_of: k(5),
+                add: id(1)
+            })
+        );
+    }
+
+    #[test]
+    fn an_add_in_a_strangers_voice_does_not_wait() {
+        let mut a = held_add();
+        a.proven_by_live = false;
+        assert_eq!(waits(&a, device_end(), false), None);
+    }
+
+    #[test]
+    fn an_end_with_a_bad_signature_does_not_make_the_add_wait() {
+        let mut e = device_end();
+        e.signature_checks = false;
+        assert_eq!(waits(&held_add(), e, false), None);
+    }
+
+    #[test]
+    fn an_evicted_device_does_not_make_the_add_wait() {
+        assert_eq!(waits(&held_add(), device_end(), true), None);
+    }
+
+    #[test]
+    fn an_end_of_no_key_of_s_or_over_another_roster_does_not_make_the_add_wait() {
+        let mut e = device_end();
+        e.ends = [k(9)].into();
+        assert_eq!(waits(&held_add(), e, false), None);
+        let mut e = device_end();
+        e.over_roster = false;
+        assert_eq!(waits(&held_add(), e, false), None);
+        let mut e = device_end();
+        e.claimed_iss = k(7);
+        assert_eq!(waits(&held_add(), e, false), None);
+    }
+
+    #[test]
+    fn an_add_that_names_only_one_of_the_two_does_not_wait() {
+        let mut a = held_add();
+        a.names_both = false;
+        assert_eq!(waits(&a, device_end(), false), None);
     }
 }
