@@ -119,6 +119,21 @@ async fn hinted(node: &Engine) -> BTreeSet<String> {
         named, seats,
         "the hints name the seats in force for the node"
     );
+    // The Python door reads through the directory's own reader
+    // (`directory_reader`, from the node key the backend was told): it names
+    // the same seats as the engine's `node_root_reader`.
+    let dir = node.federation_directory();
+    let door: BTreeSet<String> =
+        ciris_persist::federation::edition2::genesis::canonical_bootstrap_hints_of(dir.as_ref())
+            .await
+            .expect("the door's hints")
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect();
+    assert_eq!(
+        door, named,
+        "the host door and the engine name the same seats"
+    );
     named
 }
 
@@ -209,4 +224,37 @@ async fn postgres_the_hints_of_a_bundle_accepted_and_not_held() {
     };
     accepted_not_held(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
+}
+
+/// A directory that was never told which node it belongs to, with two bundles
+/// held: the host door's answer (printed) and that it is an error.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_directory_with_no_node_identity_and_two_bundles() {
+    use ciris_persist::store::{Backend, SqliteBackend};
+    mock_root();
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("unknown.db").display().to_string();
+    let b = SqliteBackend::open(path).await.expect("open");
+    b.run_migrations().await.expect("migrations");
+    let v1 = bundle_v2();
+    let v2 = later_v2(v1, &[1, 2, 3], &[11, 12, 13], &[1, 2]);
+    for c in [v1, &v2] {
+        let mut statements: Vec<Vec<u8>> = c
+            .rows_in_put_order()
+            .into_iter()
+            .map(|r| r.statement.clone())
+            .collect();
+        statements.extend(c.voices.iter().cloned());
+        put_genesis_bundle(&b, &statements, None)
+            .await
+            .expect("the door takes the bundle");
+    }
+    let r = ciris_persist::federation::edition2::genesis::canonical_bootstrap_hints_of(&b).await;
+    eprintln!("NO-NODE-IDENTITY door result: {r:?}");
+    let e = r.expect_err("several bundles and no node identity: no hints");
+    assert!(
+        e.to_string().contains("node_identity_unknown"),
+        "the error names the cause: {e}"
+    );
 }
