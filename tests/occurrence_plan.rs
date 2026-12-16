@@ -2195,3 +2195,48 @@ fn an_eviction_is_the_self_revocation_first_and_the_other_cohort_withdrawals_aft
     let p = plan(&f);
     assert!(p.owed.is_empty() && p.withdrawals.is_empty(), "{p:?}");
 }
+
+/// Two heads in force: a proposal names both; a template head that is not one
+/// of them is refused with the heads in force named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proposal_names_every_head_in_force_and_refuses_an_outdated_one() {
+    let p = person(0x58, "sqlite::memory:").await;
+    let d2 = person(0x59, "sqlite::memory:").await;
+    let f = PlanFacts {
+        bindings: BTreeSet::new(),
+        devices: vec![dev(&d2.pen.iss, &[])],
+        landed: vec![h(1), h(2)],
+        answers: Vec::new(),
+    };
+    let pl = plan(&f);
+    let o = pl.owed.first().expect("an add is owed");
+    assert_eq!(o.heads, vec![h(1), h(2)], "both heads are named");
+    let make = |head: &'static [u8; 32]| Occurrence {
+        kind: OccurrenceKind::DeviceUnderPerson {
+            bound_key_types: &["user"],
+        },
+        identity_key_id: &p.pen.iss,
+        occurrence_key_id: &d2.pen.iss,
+        device_class: "phone",
+        asserted_at_ms: 6_000,
+        valid_until_ms: None,
+        hardware_attestation: None,
+        encryption_pubkeys: None,
+        transport: None,
+        dial_hints: &[],
+        head,
+        further_heads: &[],
+        cites: &[],
+        room_binding_xwing_pubkey: None,
+        for_key_id: None,
+        at: BindingScope::SelfScope,
+    };
+    static IN_FORCE: [u8; 32] = [1; 32];
+    static OLD: [u8; 32] = [9; 32];
+    o.draft(&p.pen, &make(&IN_FORCE)).expect("a head in force");
+    let err = o.draft(&p.pen, &make(&OLD)).expect_err("outdated");
+    let text = err.to_string();
+    assert!(text.contains("outdated"), "{text}");
+    assert!(text.contains(&hex::encode([1u8; 32])), "{text}");
+    assert!(text.contains(&hex::encode([2u8; 32])), "{text}");
+}

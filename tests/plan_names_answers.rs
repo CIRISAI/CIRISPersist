@@ -217,7 +217,7 @@ async fn run(dsn: &str, backend: &str, one_head: bool) -> Vec<String> {
         &d3,
         &r3,
         Some(&d2),
-        &p_row,
+        &a2.unwrap_or(p_row),
         3_000,
         "add D3",
         &mut fails,
@@ -275,13 +275,29 @@ async fn run(dsn: &str, backend: &str, one_head: bool) -> Vec<String> {
         for_key_id: None,
         revoked_at_ms: 6_000,
         effective_at_ms: 6_000,
-        head: &p_row.0,
+        head: &a3.unwrap_or(p_row).0,
         further_heads: &[],
         cites: &cites,
         trusted_through: &[],
         asserted_at_ms: 6_000,
     };
+    let mut removal_row = None;
     if let Some(w) = plan.withdrawals.iter().find(|w| w.device == d2.pen.iss) {
+        // a template that names a head in the past of the one in force is refused
+        // with the newer one named
+        let old = Eviction {
+            head: &p_row.0,
+            ..t
+        };
+        match w.draft(&p.pen, &old) {
+            Err(e) if e.to_string().contains("outdated") => {
+                println!("[{backend}] outdated head refused: {e}");
+            }
+            other => fails.push(format!(
+                "[{backend}] an outdated head was not refused: {:?}",
+                other.map(|_| ())
+            )),
+        }
         let mut w = w.clone();
         if one_head {
             w.heads = vec![a3.expect("D3's add").0];
@@ -291,6 +307,7 @@ async fn run(dsn: &str, backend: &str, one_head: bool) -> Vec<String> {
             PlannedDraft::Addressed { draft, .. } => draft,
         };
         let ev = p.engine.sign_draft(&d).await.expect("sign");
+        removal_row = Some(row(&ev));
         put(&store, &ev, "removal", &mut fails).await;
         let v = roster_vote(
             d3.engine.federation_directory().as_ref(),
@@ -325,8 +342,7 @@ async fn run(dsn: &str, backend: &str, one_head: bool) -> Vec<String> {
         after.as_ref().map(|v| v.len())
     );
     // 4. a fourth device joins a list of two (P, D3): D3 assents.
-    let head = a3.unwrap_or(p_row);
-    let _ = a2;
+    let head = removal_row.or(a3).unwrap_or(p_row);
     let a4 = add_planned(
         &store,
         &p,
