@@ -171,6 +171,9 @@ async fn reopened(dsn: &str, st: &[u8], concluded: &dyn ConcludedOccurrences, wh
     assert_proven(dirc.as_ref(), st, concluded, what).await;
 }
 
+// The walk asks only about the statement's own kid, issuer and subject, and
+// a key's former standing in any room is no row of those keys' records, so
+// no row's standing can change what the walk reads.
 async fn run(dsn: &str) {
     // 1. A rotated key: another key's occurrence about it lists 65 references.
     {

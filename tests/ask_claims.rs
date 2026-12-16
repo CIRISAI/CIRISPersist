@@ -509,6 +509,15 @@ async fn config_former_owner_body(dsn: &str) {
         &sign(owner, &claim_withdraw(&owner.pen, &o, None, 2000).unwrap()).await,
     )
     .await;
+    // The owner reading first: the binding is ended, so the renewal below
+    // is by a former owner and not by the owner.
+    let reading = ciris_persist::ask::accord_root::owner_of(dir.as_ref(), &node.pen.iss)
+        .await
+        .expect("owner reading");
+    assert!(
+        reading.owner.is_none(),
+        "the owner's binding is ended before the main assertion: {reading:?}"
+    );
     let before = live_config(dir.as_ref(), &node.pen.iss)
         .await
         .expect("live");

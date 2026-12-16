@@ -265,6 +265,11 @@ async fn end_key(store: &Engine, dev: &Person, at: u64) {
 
 /// `owner` binds `node` (the node voices it too); the binding's row id.
 async fn bind_node(store: &Engine, owner: &Person, node: &Person) -> RowId {
+    bind_node_statement(store, owner, node).await.0
+}
+
+/// [`bind_node`], with the binding's statement (to withdraw it).
+async fn bind_node_statement(store: &Engine, owner: &Person, node: &Person) -> (RowId, Vec<u8>) {
     let bd = owner_binding(
         &owner.pen,
         &node.pen.iss,
@@ -281,7 +286,7 @@ async fn bind_node(store: &Engine, owner: &Person, node: &Person) -> RowId {
         .expect("sign");
     let id = put(store, &o).await;
     put(store, &n).await;
-    id
+    (id, o)
 }
 
 /// Returns the world and the row id of the owner binding.
@@ -1074,3 +1079,54 @@ async fn withdrawal_without_standing(dsn: &str) {
 }
 
 both!(withdrawal_without_standing_x1, withdrawal_without_standing);
+
+/// A withdrawal of a grant by the FORMER owner of the node (its binding
+/// withdrawn) is no withdrawal of it: it is read and waited on by no one,
+/// whatever it names.
+async fn withdrawal_by_a_former_owner(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    // A second node of the owner W: it binds the node, the node grants for
+    // itself, then W withdraws the binding.
+    let k = &w.x.pen.iss;
+    let (_, o) = bind_node_statement(e, &w.w, &w.x).await;
+    let owned = ciris_persist::ask::accord_root::owner_of(e.federation_directory().as_ref(), k)
+        .await
+        .expect("owner reading");
+    assert!(
+        owned.owner.is_some(),
+        "the owner is the owner before it ends"
+    );
+    let gst = state(&w, &w.x, &grant("analyze", Some(k), 1000)).await;
+    put(e, &gst).await;
+    let end = claim_withdraw(&w.w.pen, &o, None, 1200).expect("draft");
+    put(e, &w.w.engine.sign_draft(&end).await.expect("sign")).await;
+    let ended = ciris_persist::ask::accord_root::owner_of(e.federation_directory().as_ref(), k)
+        .await
+        .expect("owner reading");
+    assert!(
+        ended.owner.is_none(),
+        "the binding is ended before the main assertion: {ended:?}"
+    );
+    let before = e.consent_refs(k, k).await.expect("refs");
+    let by_w = claim_withdraw(&w.w.pen, &gst, Some(&[0x69; 32]), 2000).expect("draft");
+    let by_w = w.w.engine.sign_draft(&by_w).await.expect("sign");
+    put(e, &by_w).await;
+    assert_eq!(
+        voice_reading(e.federation_directory().as_ref(), &by_w)
+            .await
+            .expect("reading"),
+        VoiceReading::Proven,
+        "the former owner's withdrawal is proven before the read"
+    );
+    let after = e
+        .consent_refs(k, k)
+        .await
+        .expect("a former owner's withdrawal is not waited on");
+    assert_eq!(after, before);
+}
+
+both!(
+    withdrawal_by_a_former_owner_x2,
+    withdrawal_by_a_former_owner
+);
