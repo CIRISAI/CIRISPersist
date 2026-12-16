@@ -1617,9 +1617,18 @@ async fn accept_bundle(
     )
     .expect("acceptance draft");
     let edge = node.sign_draft(&draft).await.expect("sign acceptance");
-    node.put_edition2_statement(&edge, None)
+    let out = node
+        .put_edition2_statement(&edge, None)
         .await
         .expect("the acceptance is held");
+    assert!(
+        !matches!(
+            out,
+            ciris_persist::federation::edition2::ingest::StatementOutcome::Pending { .. }
+                | ciris_persist::federation::edition2::ingest::StatementOutcome::Dropped { .. }
+        ),
+        "the acceptance is admitted: {out:?}"
+    );
 }
 
 /// A manifest names the bundle in force when it is signed (CC 2.6.1.4 and
