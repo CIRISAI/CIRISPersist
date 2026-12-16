@@ -13,7 +13,7 @@
 //! Printed, for every reader and at both moments (D2 landed, D2 removed at
 //! `self` and the planner asked again): what the door answered for every row,
 //! `devices_of`, `person_of_key`, and the rows a waiting answer names.
-//! Asserted: C2 reads D1 and D2, then D1 only, and D2 is no longer P's. C and M
+//! Asserted: C2 reads D1, D2 and D3, then D1 and D3, and D2 is no longer P's. C and M
 //! are printed, with a note when an answer is clean of any sign of a gap.
 //!
 //! Both backends: postgres runs on databases of its own when
@@ -316,12 +316,23 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     let m = person_at(&dsns[3], "user").await;
     let p = person("user").await; // D1
     let d2 = person("user").await;
+    let d3 = person("user").await;
     let (n, n2, n3) = (
         person("node").await,
         person("node").await,
         person("node").await,
     );
     let mut items: Vec<Item> = Vec::new();
+    // S is P's own node: bound to P at `self`, so its door passes the
+    // addressed rows P signs (the recipient test of CC 6.1.9).
+    put_s(
+        s,
+        &mut items,
+        "S's key record",
+        false,
+        s_node.record.clone(),
+    )
+    .await;
 
     for (label, who) in [
         ("P's key record", &p),
@@ -342,6 +353,17 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
         .await;
     }
     let p_rec = row_of(&p.record);
+    bind(
+        s,
+        &mut items,
+        &p,
+        &s_node,
+        &BindingScope::SelfScope,
+        None,
+        1_500,
+        "S bound to P",
+    )
+    .await;
 
     // D2 lands at `self`: its record issued by P, then P's voice and D2's.
     let rec = key_record(&KeyRecord {
@@ -363,6 +385,26 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     let add_row = row_of(&add_p);
     put_s(s, &mut items, "D2's add at self, P's voice", true, add_p).await;
     put_s(s, &mut items, "D2's add at self, D2's voice", true, add_d).await;
+    // D3 lands after D2 (its add names D2's add as the newest place).
+    let rec3 = key_record(&KeyRecord {
+        key: &d3.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_100,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&p.pen.iss),
+    })
+    .expect("D3's record draft");
+    let d3_rec = sign(&d3, &rec3).await;
+    let d3_rec_row = row_of(&d3_rec);
+    put_s(s, &mut items, "D3's key record (issued by P)", true, d3_rec).await;
+    let add3 = occurrence(&p.pen, &template(&p, &d3, &add_row)).expect("D3's add");
+    let add3_p = sign(&p, &add3).await;
+    let add3_d = sign(&d3, &further_voice(&add3_p, &d3.pen).expect("voice")).await;
+    let add3_row = row_of(&add3_p);
+    put_s(s, &mut items, "D3's add at self, P's voice", true, add3_p).await;
+    put_s(s, &mut items, "D3's add at self, D3's voice", true, add3_d).await;
     let dir_s = s.federation_directory();
     println!(
         "S: D2's add has landed: {:?}",
@@ -489,8 +531,13 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     let (_, _) = read_back("C", &c.engine, &p, &d2, &names, &w_c).await;
     let (c2_dev, c2_person) = read_back("C2", &c2.engine, &p, &d2, &names, &w_c2).await;
     let (_, _) = read_back("M", &m.engine, &p, &d2, &names, &w_m).await;
-    let both: BTreeSet<String> = [p.pen.iss.clone(), d2.pen.iss.clone()].into();
-    let only_d1: BTreeSet<String> = [p.pen.iss.clone()].into();
+    let both: BTreeSet<String> = [p.pen.iss.clone(), d2.pen.iss.clone(), d3.pen.iss.clone()].into();
+    let only_d1: BTreeSet<String> = [p.pen.iss.clone(), d3.pen.iss.clone()].into();
+    println!(
+        "NOTE: C and M are print-only here. CC has ruled that household members are owed the list \
+         too and Kernel is building the function that decides which rows; the right answer for M \
+         and C is then the same as for C2 (D1, D2, D3 before; D1, D3 after)."
+    );
     let c2_first = (
         c2_dev == Some(both.clone()),
         c2_person == Some(Some(p.pen.iss.clone())),
@@ -507,9 +554,9 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
             for_key_id: None,
             revoked_at_ms: 6_000,
             effective_at_ms: 6_000,
-            head: &add_row.0,
+            head: &add3_row.0,
             further_heads: &[],
-            cites: &[p_rec.0, d2_rec_row.0, add_row.0],
+            cites: &[p_rec.0, d2_rec_row.0, add_row.0, d3_rec_row.0, add3_row.0],
             trusted_through: &[],
             asserted_at_ms: 6_000,
         },
@@ -518,8 +565,8 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     let ev_p = sign(&p, &ev).await;
     let ev_row = row_of(&ev_p);
     let vote = roster_vote(
-        d2.engine.federation_directory().as_ref(),
-        &d2.pen,
+        d3.engine.federation_directory().as_ref(),
+        &d3.pen,
         VoteState::Assent,
         &p.pen.iss,
         &ev_row.0,
@@ -529,7 +576,7 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     )
     .await
     .expect("D2's assent");
-    let ev_d = sign(&d2, &vote).await;
+    let ev_d = sign(&d3, &vote).await;
     put_s(
         s,
         &mut items,
@@ -541,7 +588,7 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     put_s(
         s,
         &mut items,
-        "D2's eviction at self, D2's assent",
+        "D2's eviction at self, D3's assent",
         true,
         ev_d,
     )
@@ -595,13 +642,13 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
     let mut fails = Vec::new();
     if c2_first != (true, true) {
         fails.push(format!(
-            "C2 (handed the self rows) must read D1 and D2, and D2 as P's: devices ok {}, person ok {}",
+            "C2 (handed the self rows) must read D1, D2 and D3, and D2 as P's: devices ok {}, person ok {}",
             c2_first.0, c2_first.1
         ));
     }
     if c2_dev2 != Some(only_d1) {
         fails.push(format!(
-            "C2 must read D1 only after the removal, read {c2_dev2:?}"
+            "C2 must read D1 and D3 after the removal, read {c2_dev2:?}"
         ));
     }
     if c2_person2 == Some(Some(p.pen.iss.clone())) {
