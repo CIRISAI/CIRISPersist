@@ -263,6 +263,12 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
                 ciris_persist::ask::admit::lacks(dir.as_ref(), &row(&second)).await,
                 after.map(|v| v.len()),
             );
+            if d2_listed != Some(false) {
+                fails.push(format!(
+                    "[{backend}] {name}, trusted_through {}: D2 is still on the list after its removal by two of three devices",
+                    if trusted { "D2's rows" } else { "none" }
+                ));
+            }
             if r1.is_err() || r2.is_err() {
                 fails.push(format!(
                     "[{backend}] {name}: refused {} / {}",
