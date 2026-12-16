@@ -12,10 +12,13 @@ use erase_scene::*;
 /// `d` writes a row in a room and withdraws it; `x` is a stranger's node
 /// that holds the room, the row and the withdrawal, and not `d`'s record yet.
 async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
-    let _a = person(0xE1, dsn_a).await;
-    let d = person(0xE2, dsn_d).await;
+    let a = person(0xE1, dsn_a).await;
+    let d = person(0xE2, dsn_d).await; // a device of `a`
     let x = person(0xE3, dsn_x).await;
     x.engine.set_local_device_keys(Default::default());
+    // The node holds the device's record as the person issued it, and not
+    // the device's own record: it cannot yet say what kind of key signed.
+    add_device_at(&x.engine, &a, &d, 600, true, None).await;
     let mark = "WAITING-WITHDRAWAL-MARK";
     let (fa, chat, head, _) = chat_in_room(&d, &d, mark, 7).await;
     let w = withdraw_chat(&d, &chat, &head).await;
@@ -43,12 +46,12 @@ async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
     let (_, waiting) = scan.count(mark.as_bytes()).await;
     assert!(
         waiting > 0,
-        "step 6b: the author's record is not held, so nothing is cut: {waiting}"
+        "step 6b: the signing key's own record is not held, so nothing is cut: {waiting}"
     );
     x.engine
         .put_edition2_statement(&d.record, None)
         .await
-        .expect("step 6c: the author's record is held");
+        .expect("step 6c: the signing key's own record is held");
     x.engine
         .withdrawal_sweep()
         .await
@@ -105,10 +108,11 @@ async fn a_withdrawal_waits_for_the_person_then_cuts_on_postgres() {
 /// Two withdrawals, the first stuck on a record that is not held, the
 /// second complete: the sweep carries out the second and says what it left.
 async fn two_body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
-    let _a = person(0xE4, dsn_a).await;
-    let d = person(0xE5, dsn_d).await; // its record never arrives here
+    let a = person(0xE4, dsn_a).await;
+    let d = person(0xE5, dsn_d).await; // a device of `a`; its own record never arrives here
     let x = person(0xE6, dsn_x).await;
     x.engine.set_local_device_keys(Default::default());
+    add_device_at(&x.engine, &a, &d, 600, true, None).await;
     let e = person(0xE7, "sqlite::memory:").await; // a second author, complete
     let (fa, chat_d, head_d, _) = chat_in_room(&d, &d, "STUCK-ONE-MARK", 31).await;
     let (fe, chat_e, head_e, _) = chat_in_room(&e, &e, "GOES-THROUGH-MARK", 32).await;

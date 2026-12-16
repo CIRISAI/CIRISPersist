@@ -1,8 +1,7 @@
-//! Who a withdrawal can make wait: a stranger's withdrawal, read in full,
-//! is nobody's and holds nothing; a withdrawal by a key whose person cannot
-//! be read yet may be the author's other device, so it waits; and one
-//! admitted withdrawal is enough, whatever else is waiting. SQLite and
-//! PostgreSQL.
+//! Who a withdrawal can make count: a stranger's withdrawal, read in full,
+//! is nobody's and holds nothing (also from a key whose named person is not
+//! held, which reads as a stranger); one admitted withdrawal cuts the copy.
+//! SQLite and PostgreSQL.
 
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
 
@@ -73,13 +72,18 @@ async fn body(dsn_a: &str, dsn_d: &str, dsn_x: &str, scan: Scan) {
         .put_edition2_statement(&by_u, None)
         .await
         .expect("step 7: the unreadable device's withdrawal is held");
+    // A person named by a record that is not held reads as the key's own
+    // person today, so it is a stranger like the first one.
     assert_eq!(
         kind(&read().await),
-        "waiting",
-        "step 8: a key whose person cannot be read yet may be the author's, so the answer waits"
+        "not withdrawn",
+        "step 8: a key whose named person is not held reads as a stranger"
     );
     let (_, kept) = scan.count(mark.as_bytes()).await;
-    assert!(kept > 0, "step 9: a waiting answer cuts nothing: {kept}");
+    assert!(
+        kept > 0,
+        "step 9: the strangers' withdrawals cut nothing: {kept}"
+    );
     let by_d = withdraw_chat(&d, &chat, &head).await;
     x.engine
         .put_edition2_statement(&by_d, None)
