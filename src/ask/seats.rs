@@ -1261,13 +1261,15 @@ fn key_record_role(
     }
     // A record naming another record of the same key (`refs.target`, or the
     // `also.cites` Verify's minter writes) is a renewal; one naming none is a
-    // first record. A RENEWAL of the genesis key is the key lane's only.
+    // first record. A RENEWAL of the genesis key is the key lane's only. Only
+    // a record the key issued for itself counts as a first record of its own
+    // list; a record another key issued about it is not counted.
     if renews(row, raw) {
         return Ok(KeyRecordRole::KeyLaneOnly);
     }
     if recs
         .iter()
-        .filter(|k| k.key == row.sub && !k.renews)
+        .filter(|k| k.key == row.sub && k.own && !k.renews)
         .count()
         > 1
     {
@@ -4710,5 +4712,54 @@ mod founding_tests {
     fn a_founding_record_is_a_candidate_for_its_own_group_only() {
         let r = founding(&[1, 2], &[v(1, 1, 1)]);
         assert!(!founding_candidate(&r, &RowId([0; 32])));
+    }
+}
+
+#[cfg(test)]
+mod first_record_tests {
+    use super::fixtures::{map, row, text, v};
+    use super::*;
+
+    fn record(id: u8, sub: u8, author: u8, voice: u8) -> PRow {
+        let payload = map(vec![("identity_type", Value::Array(vec![text("user")]))]);
+        row(
+            id,
+            "key:record",
+            sub,
+            Some(author),
+            payload,
+            &[v(id, voice, voice)],
+        )
+    }
+
+    fn roles(rows: Vec<PRow>) -> Vec<Result<KeyRecordRole, AskError>> {
+        let raw: BTreeMap<RowId, PRow> = rows.iter().cloned().map(|r| (r.id, r)).collect();
+        let recs = key_recs(&raw);
+        rows.iter()
+            .map(|r| key_record_role(r, &raw, &recs))
+            .collect()
+    }
+
+    #[test]
+    fn a_record_issued_by_another_key_is_no_second_first_record() {
+        for (own_id, other_id) in [(1u8, 2u8), (2, 1)] {
+            let own = record(own_id, 5, 5, 5);
+            let other = record(other_id, 5, 6, 6);
+            let got = roles(vec![own, other]);
+            assert!(matches!(got[0], Ok(KeyRecordRole::GenesisFirst)));
+            assert!(matches!(got[1], Ok(KeyRecordRole::Registered)));
+        }
+    }
+
+    #[test]
+    fn two_records_the_key_issued_for_itself_stay_undecided() {
+        let got = roles(vec![record(1, 5, 5, 5), record(2, 5, 5, 5)]);
+        assert!(got.iter().all(|g| matches!(
+            g,
+            Err(AskError::UndecidedAt {
+                what: WHAT_TWO_FIRST,
+                ..
+            })
+        )));
     }
 }
