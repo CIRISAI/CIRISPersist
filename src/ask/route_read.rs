@@ -181,8 +181,9 @@ where
 }
 
 /// How `key` stands at `at_ms`, from the key lane, by the crate's own
-/// functions (`key_end::revoked_in`, `key_end::live`):
-/// `Revoked` where the key's own revocation is held, else `Live` where a
+/// functions (`key_end::revoked_at`, `key_end::live`):
+/// `Revoked` where the key's own revocation takes effect at or before `at_ms`
+/// (its `revoked_after`), else `Live` where a
 /// record of the key covers the instant, else `Lapsed`.
 ///
 /// `at_ms` is the caller's stated instant (POSIX ms); no clock is read. A key
@@ -228,8 +229,7 @@ where
     }
     let kept = k5::layers::kept(&rows_v, |_| true);
     let c = k5::layers::conclude(kept, k5::key_end::conclude_rule_with_seat, None);
-    let concluded: Vec<usize> = c.cs().to_vec();
-    Ok(if k5::key_end::revoked_in(&c, &key, &concluded) {
+    Ok(if k5::key_end::revoked_at(&c, &key, Some(at_ms)) {
         KeyState::Revoked
     } else if k5::key_end::live(&c, &key, at_ms) {
         KeyState::Live

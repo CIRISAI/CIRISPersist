@@ -626,6 +626,62 @@ async fn scenario_counted(nodes: NodeMaker) {
     assert_eq!(done.rows_dropped, 2);
     assert!(!holds(&node, &big_sha).await);
 
+    // (3b) The crate's reading of the family decides what a purge reaches: a
+    // key revocation's route is `none`, so a COUNTED purge naming it is
+    // refused and tombstones nothing.
+    {
+        use ciris_persist::ask::produce::{revoke_key, GrantPlacement, KeyRevocation};
+        let rv = revoke_key(
+            &b.pen,
+            &KeyRevocation {
+                revoked_key: &b.pen.iss,
+                revoked_after_ms: Some(4_000_000_000_000),
+                placement: GrantPlacement::Federation,
+                trusted_through: &[],
+                asserted_at_ms: 3500,
+            },
+        )
+        .expect("revoke_key");
+        let rv_st = sign(&b, &rv).await;
+        put(&node, &rv_st).await;
+        let sel = vec![row_record(&row_of(&rv_st))];
+        let d3 = steward_purge_notice(
+            &holders::pen(1),
+            &StewardPurgeNotice {
+                lineage: &lineage,
+                bundle: &bundle,
+                selection: &sel,
+                selection_counts: None,
+                content_holders: &[],
+                jurisdiction: "US",
+                good_faith_statement: "in good faith",
+                claim_text: "a revocation is not purgeable",
+                expires_at_ms: None,
+                placement: PurgePlacement::Commons,
+                asserted_at_ms: holder_epoch_ms() + 4100,
+            },
+        )
+        .expect("notice draft");
+        let m1 = holders::sign(1, &d3);
+        put(&node, &m1).await;
+        let m2 = holders::sign(2, &further_voice(&m1, &holders::pen(2)).unwrap());
+        put(&node, &m2).await;
+        let n3 = row_of(&m1);
+        assert_eq!(
+            node.steward_purge_counted(&n3).await.unwrap(),
+            StewardCount::Counted
+        );
+        let e = node
+            .steward_purge_execute(&n3, &sel, origin::LOCAL)
+            .await
+            .expect_err("a route of none is not reached");
+        assert_eq!(token_of(&e), "purge_retraction_inadmissible");
+        assert_eq!(
+            withheld_row(dir.as_ref(), &row_of(&rv_st)).await.unwrap(),
+            None
+        );
+    }
+
     // (4) PINS TODAY'S DOOR ANSWER. The counted `reversed` ruling cannot be
     // admitted today: a second holder's voice on an AUTHORED reconsideration
     // is not in a role (`iss_not_in_role`). The step pins the door's answer

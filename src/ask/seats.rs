@@ -177,7 +177,7 @@ const WHAT_NOT_OCCURRENCE: &str = "the row asked about is not an identity:occurr
 const WHAT_LONE_PATH: &str = "a window row (window:{state}) bears on a gathered roster; the window lane is not presented here yet, so the lone path of KERNEL_ANSWERS_SEAT 21 cannot be read";
 const WHAT_RESIGNATION_TARGET: &str = "the member's own acceptance of the stay at the resignation's head is not exactly one row in the gathered set";
 const WHAT_SPLIT: &str = "one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel";
-const WHAT_OWN_KEY_END: &str = "a seated agent's or node's key has a held key:revocation; the crate has no answer for whether a seated own key is still live (Seats::holders reads no revocation)";
+const WHAT_OWN_KEY_END: &str = "a seated agent's or node's key has ended by a key:revocation the crate stands behind; Seats::holders reads no revocation, so whether the room's seat still stands is with Kernel";
 const WHAT_RECALL: &str = "a counted unseat of a duty reads as a recall or as the duty holders' withdrawal by its `counted` body, which the wire does not state";
 const WHAT_UNPROVEN_DEVICE: &str = "a presented row names a device's own key:record whose counted add has not concluded; ruling 18 holds that record unpresented, and what a name of it becomes is with Kernel (dropping ids from names)";
 
@@ -2311,7 +2311,7 @@ impl ConcludedRoom {
             &|i: &RowId| presented.rows().iter().find(|r| r.id == *i),
             &obj,
         );
-        let (roster, keys_of, removals, own) = presented.read(|sc, spec| {
+        let (roster, keys_of, removals, own, ended) = presented.read(|sc, spec| {
             let seats = Seats::new(sc, law, spec, None);
             let roster = seats.roster(&obj);
             // Keys, not nodes (KERNEL_ANSWERS 20, 23, 27): a person's live keys
@@ -2333,11 +2333,19 @@ impl ConcludedRoom {
                 })
                 .collect();
             let removals = seat::room_removals(&seats, &obj);
-            (roster, keys_of, removals, own)
+            // The crate's `key_end::revoked_at`: a seated own key that has
+            // ended itself (a revocation its own authority stands behind), at
+            // no instant (the whole set).
+            let ended: BTreeSet<Key> = own
+                .iter()
+                .filter(|k| key_end::revoked_at(sc, k, None))
+                .cloned()
+                .collect();
+            (roster, keys_of, removals, own, ended)
         });
-        // A seated agent's or node's own key: `Seats::holders` reads no
-        // revocation and the crate has no answer for "still live".
-        for k in &own {
+        // A seated agent's or node's own key that the crate reads as ended:
+        // `Seats::holders` reads no revocation, so the room is undecided.
+        for k in &ended {
             if let Some(r) = presented
                 .rows()
                 .iter()

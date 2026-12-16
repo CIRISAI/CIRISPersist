@@ -363,6 +363,17 @@ async fn scenario(nodes: NodeMaker) {
     let notice =
         |by: &Person, row: &RowId, bytes: &[u8], at: u64| notice_of(by, row, &sha(bytes), at);
 
+    {
+        let dir = node.federation_directory();
+        assert_eq!(
+            ciris_persist::ask::blobs::may_serve(dir.as_ref(), &b.pen.iss, &big_row, &sha(&big))
+                .await
+                .unwrap(),
+            ciris_persist::ask::blobs::MayServe::Yes,
+            "served before any notice"
+        );
+    }
+
     // (1) A NON-HOLDER's notice passes Verify and does not count.
     let bad_st = sign(&b, &notice(&b, &big_row, &big, 3000)).await;
     let bad = RowId(verdict("a non-holder's notice", &bad_st, &kd));
@@ -420,12 +431,15 @@ async fn scenario(nodes: NodeMaker) {
     assert!(!r.concluded, "{r:?}");
     let big_sha = sha(&big);
     let dir = node.federation_directory();
+    // A takedown notice in force is a reading the Kernel's copy route asks
+    // of the row: the bytes are not served while it stands, executed here
+    // or not.
     assert_eq!(
         ciris_persist::ask::blobs::may_serve(dir.as_ref(), &b.pen.iss, &big_row, &big_sha)
             .await
             .unwrap(),
-        ciris_persist::ask::blobs::MayServe::Yes,
-        "served before the takedown"
+        ciris_persist::ask::blobs::MayServe::No,
+        "not served while a takedown notice is in force"
     );
     // Executing it withholds the blob (kept until the window closes).
     let rep = node.takedown_tombstone(&n1).await.expect("executed");

@@ -403,7 +403,7 @@ async fn i2610_postgres_a_blind_note_is_held_fetched_by_audience_and_erased() {
 /// is fetched by a member and not by a stranger, and travels beside its
 /// statement to a member on a rows-only link (`statement_for_peer`): the
 /// member's node keeps it from the sending node and can read the words; a
-/// stranger is sent the bare statement.
+/// stranger is refused by the Kernel's copy route.
 async fn chat_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
     let mut kd = KeyRecordDirectory::new();
     for p in [a, b, x] {
@@ -484,7 +484,7 @@ async fn chat_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
     );
 
     // A rows-only link: the set travels beside its statement to a member;
-    // a stranger is sent the bare statement.
+    // a stranger is refused.
     let to_b = node
         .statement_for_peer(&b.pen.iss, &row)
         .await
@@ -495,13 +495,14 @@ async fn chat_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
         opened,
         "the member can read the words"
     );
-    assert_eq!(
-        node.statement_for_peer(&x.pen.iss, &row)
-            .await
-            .unwrap()
-            .expect("held"),
-        bare,
-        "a stranger is sent the bare statement"
+    assert!(
+        matches!(
+            node.statement_for_peer(&x.pen.iss, &row).await,
+            Err(crate::ask::disclosures::DisclosureError::NotSent(
+                "not_audience"
+            ))
+        ),
+        "a stranger is refused by the Kernel's copy route"
     );
     // A late reader: the member's node holds the statement bare first; its
     // feed lists the row (the member may read it and holds no disclosure),

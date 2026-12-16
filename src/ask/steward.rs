@@ -34,7 +34,6 @@
 use crate::ask::rows::{self, Loaded};
 use crate::ask::takedown::{self, TakedownFinalized};
 use crate::federation::edition2::names::RowId;
-use crate::federation::migration::accountability_record_family;
 use crate::federation::steward_purge::{
     self as sp, parse_record_id, PurgeExecution, PurgePlane, PurgeTombstone,
 };
@@ -325,39 +324,6 @@ where
         report.settles_at = Some(takedown::settles_at(&e));
         return Ok(report);
     }
-    // The accountability record is outside every purge's reach (CC
-    // 2.4.1.1). INTERIM: persist's list, until the crate's
-    // `erasure::may_erase` (Kernel K44) answers it per record.
-    for rec in &records {
-        if rec.plane != PurgePlane::Attestation {
-            continue;
-        }
-        let mut id = [0u8; 32];
-        if hex::decode_to_slice(&rec.id, &mut id).is_err() {
-            return Err(refused(
-                token::SELECTION_MALFORMED,
-                serde_json::json!({"record_id": rec.record_id(), "reason": "a row id is 64 hex"}),
-            ));
-        }
-        if let Loaded::Row(r) = rows::load_row(dir, &RowId(id)).await.map_err(rows_err)? {
-            let dimension = r
-                .payload
-                .as_ref()
-                .and_then(|p| p.get_text("dimension"))
-                .and_then(Value::as_text)
-                .unwrap_or(&r.family);
-            if let Some(class) = accountability_record_family(dimension) {
-                return Err(refused(
-                    token::RETRACTION_INADMISSIBLE,
-                    serde_json::json!({
-                        "notice_id": notice_id,
-                        "record_id": rec.record_id(),
-                        "reason": format!("an accountability record ({class}) is never purgeable"),
-                    }),
-                ));
-            }
-        }
-    }
     match steward_purge_counted(dir, notice).await? {
         StewardCount::Counted => {}
         StewardCount::Short { reason } => {
@@ -371,6 +337,47 @@ where
                 token::COUNT_WAITING,
                 serde_json::json!({"notice_id": notice_id, "why": why, "retryable": true}),
             ))
+        }
+    }
+    // Whether a purge reaches each row is the crate's answer
+    // (`erasure::may_erase`, CC 2.4.1.1): the family's route decides, and a
+    // route of `none` or an undecided one reaches nothing.
+    let node: Key = dir.node_key_id().unwrap_or_default();
+    for rec in &records {
+        if rec.plane != PurgePlane::Attestation {
+            continue;
+        }
+        let mut id = [0u8; 32];
+        if hex::decode_to_slice(&rec.id, &mut id).is_err() {
+            return Err(refused(
+                token::SELECTION_MALFORMED,
+                serde_json::json!({"record_id": rec.record_id(), "reason": "a row id is 64 hex"}),
+            ));
+        }
+        if let Loaded::Row(r) = rows::load_row(dir, &RowId(id)).await.map_err(rows_err)? {
+            let answer = crate::ask::disclosures::erase_reach(
+                RowId(id),
+                &r.signer,
+                &r.family,
+                crate::present::selectors::selectors_of(&r),
+                &crate::ask::disclosures::ReachAct::StewardPurge(Ok(())),
+                k5::erasure::Plane::Statement,
+                &node,
+            );
+            if !matches!(answer, k5::erasure::Erase::Erase(_)) {
+                let reason = match &answer {
+                    k5::erasure::Erase::Refuse(why) => why.as_str(),
+                    _ => "not_reached",
+                };
+                return Err(refused(
+                    token::RETRACTION_INADMISSIBLE,
+                    serde_json::json!({
+                        "notice_id": notice_id,
+                        "record_id": rec.record_id(),
+                        "reason": reason,
+                    }),
+                ));
+            }
         }
     }
     let tombstones: Vec<PurgeTombstone> = records

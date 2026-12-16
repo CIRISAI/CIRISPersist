@@ -556,7 +556,7 @@ fn holder_record_with_evidence(
 
 /// A recovery key's own record: authored under the holder's identity,
 /// signed by the recovery key (CC 4.2.6; Verify's `recovery_key_record`).
-fn recovery_key_record(iref: &str, rk: &CompositeSigningKey, at: u64) -> NamedRow {
+pub fn recovery_key_record(iref: &str, rk: &CompositeSigningKey, at: u64) -> NamedRow {
     // Named by a LATER bundle (a recovery), so it states its own placement.
     let payload = at_federation(&map(vec![
         ("key", cose_key(rk.public_key())),
@@ -1565,7 +1565,7 @@ where
 {
     let installed = install_ceremony_v2(dir, bundle_v2()).await?;
     // The node's root reader anchors at this genesis (`genesis::reader_anchor`).
-    #[cfg(feature = "test-anchor")]
+    #[cfg(any(test, feature = "test-anchor"))]
     super::genesis::set_test_reader_anchor(installed.object_id);
     Ok(installed)
 }

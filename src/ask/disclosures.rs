@@ -80,6 +80,13 @@ pub enum DisclosureError {
     /// Sealing or opening a disclosure at rest failed.
     #[error("disclosures: at rest: {0}")]
     AtRest(String),
+    /// The Kernel's copy route does not send the row to the peer: its
+    /// reason's word (`not_audience`, `withdrawn`, `taken_down`, ...).
+    #[error("disclosures: the row is not sent to the peer: {0}")]
+    NotSent(&'static str),
+    /// The Kernel's copy route holds the row until these rows arrive.
+    #[error("disclosures: waiting on {0:?}")]
+    Waiting(Vec<RowId>),
 }
 
 /// Who presents a disclosure set.
@@ -533,7 +540,43 @@ where
     let Some(bare) = dir.edition2_statement(&first.statement_id).await? else {
         return Ok(None);
     };
+    // The Kernel's copy route says whether the row is sent to this peer at
+    // all; the disclosure set is presented only to one it offers the row to.
+    let me = dir.node_key_id().unwrap_or_default();
+    let routed = crate::ask::blobs::route_for_peer(
+        dir,
+        &me,
+        peer,
+        row,
+        crate::present::k5::copy::Want::Row,
+        bare.len() as u64,
+    )
+    .await
+    .map_err(blob_plane_error)?;
+    match routed {
+        Some(crate::present::k5::copy::Route::Offer) => {}
+        Some(crate::present::k5::copy::Route::Discard(why)) => {
+            return Err(DisclosureError::NotSent(why.as_str()))
+        }
+        Some(crate::present::k5::copy::Route::Park(w)) => {
+            return Err(DisclosureError::Waiting(vec![w.0]))
+        }
+        Some(_) => return Err(DisclosureError::NotSent("not_offered")),
+        None => return Ok(None),
+    }
     presented_to(dir, peer, row, bare).await.map(Some)
+}
+
+fn blob_plane_error(e: crate::ask::blobs::BlobPlaneError) -> DisclosureError {
+    use crate::ask::blobs::BlobPlaneError as B;
+    match e {
+        B::Rows(e) => DisclosureError::Rows(e),
+        B::Audience(e) => DisclosureError::Audience(e),
+        B::Store(e) => DisclosureError::Store(e),
+        B::Directory(e) => DisclosureError::Directory(e),
+        B::Waiting { lacks } => DisclosureError::Waiting(lacks),
+        B::RoomUnresolved(g) => DisclosureError::AtRest(format!("room {g:?} does not resolve")),
+    }
 }
 
 /// `bare` (one held statement of `row`) as `peer` is sent it: with the row's
@@ -743,6 +786,59 @@ impl crate::present::k5::conferral::Past<RowId> for NoPast {
     fn in_past(&self, _: &RowId, _: &RowId) -> Result<bool, RowId> {
         Ok(false)
     }
+}
+
+/// The act [`erase_reach`] asks the crate about.
+pub(crate) enum ReachAct<'a> {
+    /// The takedown notices in force against the row's content.
+    Takedown(&'a [RowId]),
+    /// A steward purge, with the root's count (`Ok` where it counted).
+    StewardPurge(Result<(), &'static str>),
+}
+
+/// The crate's `erasure::may_erase` for a takedown or a steward purge of the
+/// row `id` (signed by `signer`, of family `family` as held) at `node`'s copy:
+/// the family's route decides whether the act reaches the row at all. Persist
+/// keeps no list of its own; the readings a withdrawal would need are not
+/// asked by these acts and are presented as none.
+pub(crate) fn erase_reach(
+    id: RowId,
+    signer: &Key,
+    family: &str,
+    selectors: Vec<String>,
+    act: &ReachAct<'_>,
+    plane: erasure::Plane,
+    node: &Key,
+) -> erasure::Erase<RowId> {
+    let target = WRow {
+        id,
+        signer: signer.clone(),
+        subjects: Vec::new(),
+        family: Some(crate::present::audience::registry_pattern(family)),
+        selectors,
+    };
+    let same = |a: &Key, b: &Key| a == b;
+    let not_aff = |_: &Key| true;
+    let no_row = |_: &Key, _: &Key| -> Option<RowId> { None };
+    let no_owner = |_: &RowId, _: &Key| -> Option<(Key, BTreeSet<RowId>)> { None };
+    let competing = |_: &Key| false;
+    let kept_list = |_: &RowId| false;
+    let parties = withdraws::Parties {
+        not_affiliation: &not_aff,
+        same_person: &same,
+        same_author: &same,
+        proxy_live: &no_row,
+        delegate_live: &no_row,
+        owner_recovery: &no_row,
+        owner_at_head: &no_owner,
+        competing: &competing,
+        kept: &kept_list,
+    };
+    let act = match act {
+        ReachAct::Takedown(n) => erasure::Act::Takedown(n),
+        ReachAct::StewardPurge(c) => erasure::Act::StewardPurge(*c),
+    };
+    erasure::may_erase(&target, &act, plane, &NoPast, &parties, node, false, false)
 }
 
 /// **The admitted withdrawal of `row` this node holds, if any**: a held
@@ -1204,4 +1300,73 @@ where
         digests,
         deleted,
     })
+}
+
+#[cfg(test)]
+mod erase_reach_tests {
+    use super::*;
+    use crate::present::k5::erasure::{Erase, Plane, Reason};
+
+    fn ask(family: &str, act: &ReachAct<'_>, plane: Plane) -> Erase<RowId> {
+        erase_reach(
+            RowId([7; 32]),
+            &"signer".to_owned(),
+            family,
+            Vec::new(),
+            act,
+            plane,
+            &"node".to_owned(),
+        )
+    }
+
+    #[test]
+    fn a_purge_reaches_what_the_family_route_reaches() {
+        let purge = ReachAct::StewardPurge(Ok(()));
+        // route `purge`
+        assert_eq!(
+            ask("file:.version", &purge, Plane::Statement),
+            Erase::Erase(Plane::Statement)
+        );
+        // route `none`
+        assert_eq!(
+            ask("key:revocation", &purge, Plane::Statement),
+            Erase::Refuse(Reason::RouteNone)
+        );
+        // route undecided
+        assert_eq!(
+            ask("provenance:file_manifest:.target", &purge, Plane::Statement),
+            Erase::Refuse(Reason::RouteUndecided)
+        );
+        // a count that is short reaches nothing
+        assert_eq!(
+            ask(
+                "file:.version",
+                &ReachAct::StewardPurge(Err("rebind_count_short")),
+                Plane::Statement
+            ),
+            Erase::Refuse(Reason::PurgeNotCounted("rebind_count_short"))
+        );
+    }
+
+    #[test]
+    fn a_takedown_reaches_the_bytes_of_a_family_whose_route_allows_it() {
+        let notices = [RowId([9; 32])];
+        let take = ReachAct::Takedown(&notices);
+        assert_eq!(
+            ask("file:.version", &take, Plane::Bytes),
+            Erase::Erase(Plane::Bytes)
+        );
+        assert_eq!(
+            ask("provenance:file_manifest:.target", &take, Plane::Bytes),
+            Erase::Refuse(Reason::RouteUndecided)
+        );
+        assert_eq!(
+            ask("key:revocation", &take, Plane::Bytes),
+            Erase::Refuse(Reason::RouteNone)
+        );
+        assert_eq!(
+            ask("file:.version", &ReachAct::Takedown(&[]), Plane::Bytes),
+            Erase::Refuse(Reason::NoTakedown)
+        );
+    }
 }

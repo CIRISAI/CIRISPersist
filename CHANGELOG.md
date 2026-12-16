@@ -53,6 +53,16 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `NotLive`. `tests/mls_reads.rs` `a_vouchs_suite_is_its_entrys` witnesses both
   suites and the mismatch on both backends.
 
+- A recovery key is a key whose own record is under the holder that the reader's genesis line commits it for: the line is the reader's anchor and every held bundle descending from it whose holder count is met, in force or not (superseded, spent and contested bundles still count), and a bundle of another family counts for nothing.
+- A node's live config now reads each key through the kernel's `config::config_value` and each signer's claim through `derived::claims_withdrawn`: where the node and its owner state concurrent values, the owner's row is the one in force.
+- May-serve of a file's bytes now asks the kernel's `copy::route` for the bytes (`Want::Bytes`), and the blob gates are presented the takedown notices in force against each file row: bytes under a standing takedown notice are not offered or served.
+- The statement of a row asked for by its id is now routed by the kernel's `copy::route` for the asking peer: a peer outside the row's audience gets the kernel's reason (`not_audience`, `withdrawn`, `taken_down`) and a member gets the statement.
+- A room's decided state now reads a seated agent's or node's key end through the kernel's `key_end::revoked_at`: a revocation the kernel does not conclude (one signed by a key with no authority over it) leaves the room decided.
+- A key's state at an instant now asks the kernel's `key_end::revoked_at` at that instant: a self-revocation takes effect at its `revoked_after`, and a signature checked before it finds the key live.
+- A takedown now asks the kernel's `erasure::may_erase` whether the notice reaches the content row's bytes, at execution and again at finalization: a family whose route is `none` or undecided is not erased.
+- A steward purge now asks the kernel's `erasure::may_erase` whether it reaches each row it names: the family's route decides, and a route of `none` or an undecided one reaches nothing.
+- The reader of a node that acknowledged nothing now reads at the node's anchor whatever number of bundles are held: a store whose only valid bundle is not the anchor reads `genesis_bundle_not_anchored`, and the directory's reader is always built from the node's own edges.
+
 ## [63.1.0] - unreleased
 
 **Summary.** The kernel pin moves to 0.7.1. Work for 63.1.0 lands below as it is committed.

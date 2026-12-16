@@ -5,8 +5,8 @@
 //! the bytes as stored and forwarded, ciphertext in a private room) for an
 //! inline file, or `stream_id` for a chunked one. Persist keeps the bytes a
 //! held file row names, checks every hash itself, and serves them to a peer
-//! only where the rule crate places the ROW for that peer
-//! ([`crate::ask::audience::may_receive`]) and no held row withdraws or
+//! only where the Kernel's copy route serves the file to that peer
+//! (`copy::route`, [`crate::ask::audience::may_receive`] for the row) and no held row withdraws or
 //! recants it. Nothing here opens a sealed body.
 //!
 //! An inline file (`digest`) is kept and served here. A chunked file
@@ -16,7 +16,7 @@
 //! v62.0.3 (CIRISPersist#1283): a chunked file's manifest and chunks are kept,
 //! read, gated and cut through [`crate::ask::chunks`].
 
-use crate::ask::audience::{live_owner_of, may_receive, room_keys_of, AudienceError, MayReceive};
+use crate::ask::audience::{live_owner_of, room_keys_of, AudienceError};
 use crate::ask::chunks::NamedDigests;
 use crate::ask::rows::{self, Loaded};
 use crate::ask::withdrawals::{withdrawn_held, Withdrawn};
@@ -28,7 +28,7 @@ use crate::present::audience::{derive, AudCtx};
 use crate::present::blob::PCustody;
 use crate::present::k5::audience::{Joins, PersonsOf};
 use crate::present::k5::blob::{self as kblob, Verdict};
-use crate::present::k5::copy::{LinkFacts, Readings, Sending};
+use crate::present::k5::copy::{LinkFacts, Readings, Route, Sending, Want};
 use crate::present::k5::Wait;
 use crate::present::{Id, Key, PRow};
 use ciris_verify_core::cde::Value;
@@ -641,12 +641,16 @@ where
     if is_tree_row(dir, row).await? {
         return Ok(MayServe::Yes);
     }
-    Ok(match may_receive(dir, row, peer).await? {
-        MayReceive::Yes => MayServe::Yes,
-        MayReceive::No => MayServe::No,
-        MayReceive::Waiting { lacks } => MayServe::Waiting(lacks),
-        MayReceive::Undecided { why } => MayServe::Undecided(why),
-    })
+    // The Kernel's copy route for the bytes of the row, for this peer.
+    let me = dir.node_key_id().unwrap_or_default();
+    Ok(
+        match route_for_peer(dir, &me, peer, row, Want::Bytes, f.size).await? {
+            Some(Route::Serve) => MayServe::Yes,
+            Some(Route::Park(w)) => MayServe::Waiting(vec![w.0]),
+            Some(_) => MayServe::No,
+            None => MayServe::Waiting(vec![*row]),
+        },
+    )
 }
 
 /// Whether a held withdrawal retracts `row`: the Kernel's answer over the
@@ -707,6 +711,10 @@ fn from_disclosure_error(e: crate::ask::disclosures::DisclosureError) -> BlobPla
         De::Store(e) => BlobPlaneError::Store(e),
         De::Directory(e) => BlobPlaneError::Directory(e),
         De::AtRest(s) => BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(s)),
+        De::NotSent(w) => {
+            BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(w.to_owned()))
+        }
+        De::Waiting(lacks) => BlobPlaneError::Waiting { lacks },
     }
 }
 
@@ -875,6 +883,8 @@ struct BlobRows {
     voices: BTreeMap<Key, Option<Key>>,
     /// The keys of each person read.
     keys: BTreeMap<Key, BTreeSet<Key>>,
+    /// The takedown notices in force against each row.
+    taken: BTreeMap<Id, Vec<Id>>,
 }
 
 /// The room a row names (`community_id`, else `family_id`), as text.
@@ -901,9 +911,29 @@ async fn rows_for<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    rows_for_with(dir, ids, rooms, keep, false).await
+}
+
+/// [`rows_for`], reading each row as stored (`as_stored`: a relay's row whose
+/// voices it cannot prove is still presented, as it is carried).
+async fn rows_for_with<D>(
+    dir: &D,
+    ids: Vec<RowId>,
+    rooms: &mut BTreeMap<String, (Id, BTreeSet<Key>)>,
+    keep: impl Fn(&PRow) -> bool,
+    as_stored: bool,
+) -> Result<Vec<PRow>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let mut out = Vec::new();
     for id in ids {
-        let Loaded::Row(mut r) = rows::load_row(dir, &id).await? else {
+        let loaded = if as_stored {
+            rows::load_row_as_stored(dir, &id).await?
+        } else {
+            rows::load_row(dir, &id).await?
+        };
+        let Loaded::Row(mut r) = loaded else {
             continue;
         };
         // The cheap look: any room stands for the row's own (the room is not
@@ -1144,6 +1174,22 @@ where
             }
         }
     }
+    finish(dir, files, custody, rooms, parties).await
+}
+
+/// The readings every gate asks of `files`, over `rooms`, for `parties`:
+/// the withdrawals, the rows each lacks, the takedown notices in force, and
+/// the owners and persons read.
+async fn finish<D>(
+    dir: &D,
+    files: Vec<PRow>,
+    custody: Vec<PCustody>,
+    rooms: BTreeMap<String, (Id, BTreeSet<Key>)>,
+    parties: &[&Key],
+) -> Result<BlobRows, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let mut withdrawn = BTreeMap::new();
     let mut lacks = BTreeMap::new();
     for f in &files {
@@ -1154,6 +1200,30 @@ where
     }
     // The keys the audience is read for: the parties, their owners, and the
     // file rows' signers (`place` reads the producer's person).
+    // The takedown notices in force against each row (the Kernel's
+    // `seat::act_in_force`, read per notice): a notice names its content row
+    // under `refs.target`.
+    let mut taken: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+    for f in &files {
+        let mut in_force = Vec::new();
+        for n in dir.edition2_rows_naming(&f.id, "target").await? {
+            match crate::ask::seats::takedown_reading(dir, &n).await {
+                Ok(r) if r.in_force && r.of == Some(f.id) => in_force.push(n),
+                Ok(_) => {}
+                Err(crate::ask::seats::AskError::Waiting {
+                    mut lacks,
+                    not_presentable,
+                }) => {
+                    lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
+                    return Err(BlobPlaneError::Waiting { lacks });
+                }
+                // Not a takedown notice (a withdrawal also names its target),
+                // or one that names no room held here: no standing notice.
+                Err(_) => {}
+            }
+        }
+        taken.insert(f.id, in_force);
+    }
     let mut owners = BTreeMap::new();
     let mut read: BTreeSet<Key> = files.iter().map(|f| f.signer.clone()).collect();
     for k in parties {
@@ -1190,7 +1260,61 @@ where
         owners,
         voices,
         keys,
+        taken,
     })
+}
+
+/// The row `row` alone, presented, with what the Kernel's copy route reads of
+/// it ([`finish`]): no receipt, no other row of its digest.
+async fn gather_row<D>(dir: &D, row: &RowId, parties: &[&Key]) -> Result<BlobRows, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
+    let files = rows_for_with(dir, vec![*row], &mut rooms, |_| true, true).await?;
+    finish(dir, files, Vec::new(), rooms, parties).await
+}
+
+/// **What the Kernel's copy route does with the held row `row` for `peer`**
+/// (`copy::route`, `Party::Peer`, over an attributed link asking for `wants`,
+/// `whole_size` the row's encoded length or the file's declared size):
+/// `None` where the row is not held. Persist presents the rows and decides
+/// nothing.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn route_for_peer<D>(
+    dir: &D,
+    me: &Key,
+    peer: &Key,
+    row: &RowId,
+    wants: crate::present::k5::copy::Want,
+    whole_size: u64,
+) -> Result<Option<crate::present::k5::copy::Route<Id>>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let g = gather_row(dir, row, &[me, peer]).await?;
+    let Some(f) = g.files.first() else {
+        return Ok(None);
+    };
+    let link = LinkFacts {
+        attributed: Some(peer.clone()),
+        key_matches_row: true,
+        announced: false,
+        shaping: crate::present::k5::planes::LinkShaping::None,
+        wants,
+        whole_size,
+    };
+    Ok(Some(g.readings(me, |rd| {
+        crate::present::k5::copy::route(
+            f,
+            &crate::present::k5::copy::Party::Peer(peer.clone()),
+            &link,
+            rd,
+        )
+        .0
+    })))
 }
 
 /// The keys a blob of one file row is held under, by the receipts in force.
@@ -1430,7 +1554,7 @@ impl BlobRows {
         };
         let owner_of = |k: &Key| self.owners.get(k).cloned().flatten();
         let withdrawn = |i: &Id| self.withdrawn.get(i).cloned().unwrap_or(Ok(None));
-        let taken_down = |_: &Id| Vec::new();
+        let taken_down = |i: &Id| self.taken.get(i).cloned().unwrap_or_default();
         let settled = |_: &Id| -> Result<bool, Wait<Id>> { Ok(true) };
         let lapsed = |_: &Id| false;
         let lacks = |r: &PRow| self.lacks.get(&r.id).map(|x| Wait(*x));

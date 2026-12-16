@@ -2057,34 +2057,39 @@ pub fn baked_genesis_anchor() -> Anchor {
 
 /// v62.10.1 — **the anchor a node's root reader reads from**: the first
 /// bundle the node's trust edge names, which is [`baked_genesis_anchor`].
-/// A `test-anchor` build (not the lib's own `cfg(test)` witnesses) with
-/// Verify's test-anchor mode active, whose
+/// A `test-anchor` build (the lib's own `cfg(test)` witnesses, or Verify's
+/// test-anchor mode active) whose
 /// store holds the fixture genesis ([`super::fixture_genesis::install_v2`])
 /// reads from that genesis's object id instead; every other build, and every
 /// build without `test-anchor`, is [`baked_genesis_anchor`] unchanged.
 #[must_use]
 pub fn reader_anchor() -> Anchor {
-    #[cfg(feature = "test-anchor")]
-    if !cfg!(test) && ciris_verify_core::test_anchor::test_anchor_active() {
-        if let Some(id) = *TEST_READER_ANCHOR
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
-            return Anchor::ObjectId(id);
+    #[cfg(any(test, feature = "test-anchor"))]
+    {
+        #[cfg(feature = "test-anchor")]
+        let on = cfg!(test) || ciris_verify_core::test_anchor::test_anchor_active();
+        #[cfg(not(feature = "test-anchor"))]
+        let on = true;
+        if on {
+            if let Some(id) = *TEST_READER_ANCHOR
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+            {
+                return Anchor::ObjectId(id);
+            }
         }
     }
     baked_genesis_anchor()
 }
 
-/// **`test-anchor` builds only.** The object id [`reader_anchor`] answers:
-/// the fixture genesis a test store was made with.
-#[cfg(feature = "test-anchor")]
+/// **Test builds only.** The object id [`reader_anchor`] answers: the
+/// fixture genesis a test store was made with.
+#[cfg(any(test, feature = "test-anchor"))]
 static TEST_READER_ANCHOR: Mutex<Option<Digest32>> = Mutex::new(None);
 
-/// **`test-anchor` builds only.** Name the fixture genesis `object_id` as the
-/// anchor of the node's root reader ([`reader_anchor`]), for the rest of the
-/// process.
-#[cfg(feature = "test-anchor")]
+/// **Test builds only.** Name the fixture genesis `object_id` as the anchor of
+/// the node's root reader ([`reader_anchor`]), for the rest of the process.
+#[cfg(any(test, feature = "test-anchor"))]
 pub fn set_test_reader_anchor(object_id: Digest32) {
     *TEST_READER_ANCHOR
         .lock()

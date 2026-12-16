@@ -633,3 +633,40 @@ async fn an_uncounted_second_bundle_does_not_make_the_reader_undecided() {
         Some(binding)
     );
 }
+
+/// A key's own revocation takes effect at its `revoked_after`: asked at an
+/// instant before it the key is still live, asked at it the key is revoked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_self_revocation_takes_effect_at_its_revoked_after() {
+    ciris_persist::ask::voice_gate::fixture_voices_as_stored(async {
+        let e = engine().await;
+        let d = e.federation_directory();
+        let node = key_ref(SEED_A);
+        record(d.as_ref(), SEED_A, 1_000, 5_000, None).await;
+        let k = key_ref(SEED_A);
+        put(
+            d.as_ref(),
+            &sign(
+                SEED_A,
+                &k,
+                &k,
+                "withdraws",
+                "key:revocation",
+                &map(vec![
+                    ("asserted_at", Value::Uint(2_500)),
+                    ("revoked_after", Value::Uint(3_000)),
+                ]),
+            ),
+        )
+        .await;
+        assert_eq!(
+            key_state_of(d.as_ref(), &node, 2_000).await.unwrap(),
+            KeyState::Live
+        );
+        assert_eq!(
+            key_state_of(d.as_ref(), &node, 3_000).await.unwrap(),
+            KeyState::Revoked
+        );
+    })
+    .await;
+}

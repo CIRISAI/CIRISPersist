@@ -232,6 +232,37 @@ pub fn settles_at(e: &PurgeExecution) -> chrono::DateTime<chrono::Utc> {
     }
 }
 
+/// Whether the kernel's `erasure::may_erase` lets the takedown `notice` reach
+/// the bytes of the content row `row`: `true` where the row is not held here
+/// (nothing to read), else exactly where the answer is `Erase` at the bytes
+/// plane.
+async fn reaches_bytes<D>(dir: &D, row: &RowId, notice: &RowId) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Loaded::Row(r) = rows::load_row(dir, row)
+        .await
+        .map_err(|e| Error::Backend(format!("takedown: the content row: {e}")))?
+    else {
+        return Ok(true);
+    };
+    let node: crate::present::Key = dir.node_key_id().unwrap_or_default();
+    let notices = [*notice];
+    let answer = crate::ask::disclosures::erase_reach(
+        *row,
+        &r.signer,
+        &r.family,
+        crate::present::selectors::selectors_of(&r),
+        &crate::ask::disclosures::ReachAct::Takedown(&notices),
+        crate::present::k5::erasure::Plane::Bytes,
+        &node,
+    );
+    Ok(matches!(
+        answer,
+        crate::present::k5::erasure::Erase::Erase(_)
+    ))
+}
+
 /// **Execute an admitted takedown notice on this node** (CC 4.5.3 step 2):
 /// ask the crate whether `notice` is in force; if so record THIS node's
 /// tombstone (one, on the bytes plane, by the content digest), which
@@ -303,6 +334,14 @@ where
     }
     if disposition == TakedownDisposition::AgeGate {
         return Ok(report);
+    }
+    if let Some(row) = &reading.of {
+        if !reaches_bytes(dir, row, notice).await? {
+            return Err(unauth(
+                "the kernel's erasure reading does not reach the content row's bytes by a takedown",
+                true,
+            ));
+        }
     }
     let record_id = format!("blob:{}", report.content_sha256);
     let put = dir
@@ -885,9 +924,22 @@ where
         return crate::ask::steward::finalize_settled(dir, notice, out, now).await;
     }
     let reading = seats::takedown_reading(dir, notice).await;
-    if let Ok(TakedownReading {
-        in_force: false, ..
-    }) = reading
+    let unreached = match &reading {
+        Ok(TakedownReading {
+            of: Some(row),
+            in_force: true,
+            ..
+        }) => !reaches_bytes(dir, row, notice).await?,
+        _ => false,
+    };
+    if unreached
+        || matches!(
+            reading,
+            Ok(TakedownReading {
+                in_force: false,
+                ..
+            })
+        )
     {
         out.voided = true;
         dir.purge_mark_finalized(&notice_id, now).await?;

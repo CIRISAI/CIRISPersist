@@ -313,3 +313,14 @@ fn several_bundles_without_the_baked_anchor_are_not_anchored() {
         other => panic!("expected genesis_bundle_not_anchored, got {other:?}"),
     }
 }
+
+#[test]
+fn a_lone_valid_bundle_that_is_not_the_anchor_is_not_anchored() {
+    let (_, b2) = bundles();
+    match reader_for(std::slice::from_ref(&b2), None) {
+        Err(RootError::Undecided { what, .. }) => {
+            assert!(what.starts_with("genesis_bundle_not_anchored"), "{what}");
+        }
+        other => panic!("expected genesis_bundle_not_anchored, got {other:?}"),
+    }
+}
