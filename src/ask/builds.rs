@@ -75,9 +75,6 @@ impl EndedByKernel for bs::BuildStanding {
 /// The reason a manifest's grant is not presentable to the kernel.
 const GRANT_NOT_PRESENTABLE: &str = "grant_not_presentable";
 
-/// This node's reader, or the token of why it cannot be concluded.
-type NodeReader = Result<Option<crate::ask::root::ReaderAcks>, String>;
-
 /// The leading token of an undecided reading's text (`token: detail`).
 fn token_of(what: &str) -> String {
     what.split(':').next().unwrap_or(what).trim().to_owned()
@@ -86,35 +83,50 @@ fn token_of(what: &str) -> String {
 /// Whether the kernel ends the standing a manifest has on the grant `g`: its
 /// own `grant_in_force` at this node's heads, `Some(reason)` where the grant
 /// is not in force, is not presentable, or the reading is undecided. Failed
-/// reads and rows waited on are errors.
+/// reads and rows waited on are errors. The node's reader and the answer for
+/// each grant are asked once in the read `bundles` belongs to.
 ///
 /// # Errors
 /// [`RootError::Directory`], [`RootError::Gather`] and [`RootError::Waiting`].
 async fn kernel_ends<D>(
     dir: &D,
     g: &RowId,
-    reader: &mut Option<NodeReader>,
+    bundles: &crate::ask::accord_root::HeldBundles,
 ) -> Result<Option<String>, RootError>
 where
     D: FederationDirectory + ?Sized,
 {
-    if reader.is_none() {
-        *reader = Some(match crate::ask::accord_root::directory_reader(dir).await {
+    fn asked(
+        b: &crate::ask::accord_root::HeldBundles,
+    ) -> std::sync::MutexGuard<'_, crate::ask::accord_root::KernelAsked> {
+        b.kernel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    if let Some(done) = asked(bundles).ends.get(g) {
+        return Ok(done.clone());
+    }
+    let have_reader = asked(bundles).reader.is_some();
+    if !have_reader {
+        let r = match crate::ask::accord_root::directory_reader(dir).await {
             Ok(r) => Ok(r),
             Err(RootError::Undecided { what, .. }) => Err(token_of(&what)),
             Err(e) => return Err(e),
-        });
+        };
+        asked(bundles).reader = Some(r);
     }
-    let rd = match reader.as_ref().expect("read above") {
-        Ok(r) => r.as_ref(),
-        Err(token) => return Ok(Some(token.clone())),
+    let reader = asked(bundles).reader.clone().expect("read above");
+    let answer = match reader {
+        Err(token) => Some(token),
+        Ok(rd) => match crate::ask::root::grant_in_force(dir, rd.as_ref(), g).await {
+            Ok(r) => r.in_force.err().map(str::to_owned),
+            Err(RootError::Present { .. }) => Some(GRANT_NOT_PRESENTABLE.to_owned()),
+            Err(RootError::Undecided { what, .. }) => Some(token_of(&what)),
+            Err(e) => return Err(e),
+        },
     };
-    match crate::ask::root::grant_in_force(dir, rd, g).await {
-        Ok(r) => Ok(r.in_force.err().map(str::to_owned)),
-        Err(RootError::Present { .. }) => Ok(Some(GRANT_NOT_PRESENTABLE.to_owned())),
-        Err(RootError::Undecided { what, .. }) => Ok(Some(token_of(&what))),
-        Err(e) => Err(e),
-    }
+    asked(bundles).ends.insert(*g, answer.clone());
+    Ok(answer)
 }
 
 /// **The one standing reading both manifest families share** (CC 3.1.2.1:
@@ -230,7 +242,6 @@ where
         grants.retain(|g| a.contains(g));
     }
     let mut last: Option<S> = None;
-    let mut node_reader: Option<NodeReader> = None;
     for g in &grants {
         let gb = grant_bytes(dir, g, &pipeline, ends_from).await?;
         let keys =
@@ -259,7 +270,7 @@ where
         // as of a registration (`ends_from`) never asks it: the node's present
         // heads do not enter it.
         if ends_from.is_none() && stands(&standing) {
-            if let Some(reason) = kernel_ends(dir, g, &mut node_reader).await? {
+            if let Some(reason) = kernel_ends(dir, g, bundles).await? {
                 standing.end_by_kernel(&reason);
             }
         }

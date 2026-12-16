@@ -150,6 +150,16 @@ struct World {
 
 /// One world: the grantee node, the grant, and the acceptance of `case`.
 async fn world(dsn: &str, case: Case) -> World {
+    world_over(dsn, case, None).await
+}
+
+/// [`world`], its grant naming the later bundle `later` (imported first)
+/// instead of the bundle in force.
+async fn world_over(
+    dsn: &str,
+    case: Case,
+    later: Option<&ciris_persist::federation::edition2::fixture_genesis::TestCeremonyV2>,
+) -> World {
     // The fixture genesis's custody evidence chains to the MOCK attestation root.
     std::env::set_var("CIRIS_TESTING_MODE", "true");
     ciris_persist::federation::edition2::genesis::add_test_attestation_root(
@@ -190,12 +200,20 @@ async fn world(dsn: &str, case: Case) -> World {
     }
     // The grant: two of the three holders.
     let dir = node.federation_directory();
-    let bundle = ciris_persist::ask::root::in_force(dir.as_ref(), None, None)
-        .await
-        .expect("the genesis in force")
-        .bundle
-        .expect("one bundle")
-        .0;
+    let bundle = match later {
+        Some(v2) => {
+            import_bundle(&node, v2).await;
+            v2.object_id
+        }
+        None => {
+            ciris_persist::ask::root::in_force(dir.as_ref(), None, None)
+                .await
+                .expect("the genesis in force")
+                .bundle
+                .expect("one bundle")
+                .0
+        }
+    };
     let g = pipeline_grant(
         &holder_pen(1),
         &node_key,
@@ -1712,4 +1730,51 @@ async fn standing_as_of(w: &World, row: &RowId) -> bool {
             .stands;
     }
     panic!("no backend")
+}
+
+/// A manifest that names a bundle that does not descend from the one its grant
+/// names is refused as naming another head, not waited on: the grant names the
+/// later bundle and the manifest the first, both held. (A sibling bundle, and
+/// a later bundle that does not count, are the pure test
+/// `descent_tests` in `ask::root`.)
+async fn a_manifest_naming_an_older_bundle_than_its_grant(dsn: &str) {
+    use ciris_persist::federation::edition2::fixture_genesis::{bundle_v2, later_v2};
+    use ciris_verify_core::edition2::build_standing::StandingRefusal;
+    let v1 = bundle_v2();
+    let v2 = later_v2(v1, &[1, 2, 3], &[11, 12, 13], &[1, 2]);
+    let w = world_over(dsn, Case::OwnerAccepts, Some(&v2)).await;
+    assert_eq!(w.bundle, v2.object_id, "the grant names the later bundle");
+    let (at_grant, _) = slot_build_at(&w, "older-1", &[], true, 5, None, &v2.object_id).await;
+    let e = w.node.build_standing(&at_grant).await.expect("read");
+    assert!(
+        e.standing.stands,
+        "the manifest names the grant's bundle: {:?}",
+        e.standing
+    );
+    let (older, _) = slot_build_at(&w, "older-2", &[], true, 6, None, &v1.object_id).await;
+    let e = w.node.build_standing(&older).await.expect("read");
+    assert!(!e.standing.stands, "{:?}", e.standing);
+    assert_eq!(
+        e.standing.refusal,
+        Some(StandingRefusal::BuildRowOtherHead),
+        "an older bundle is refused, not waited on: {:?}",
+        e.standing
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_manifest_naming_an_older_bundle_than_its_grant() {
+    a_manifest_naming_an_older_bundle_than_its_grant("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_manifest_naming_an_older_bundle_than_its_grant() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_manifest_naming_an_older_bundle_than_its_grant(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
 }

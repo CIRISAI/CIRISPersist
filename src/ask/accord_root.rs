@@ -682,6 +682,18 @@ where
 pub(crate) struct HeldBundles {
     placed: Vec<ciris_verify_core::edition2::genesis::GenesisPlacement>,
     lines: std::collections::BTreeMap<[u8; 32], crate::ask::root::BundleLine>,
+    /// The node's reader and the kernel's answer for each grant, asked once
+    /// in this read and dropped with it ([`crate::ask::builds`]).
+    pub(crate) kernel: std::sync::Mutex<KernelAsked>,
+}
+
+/// What the kernel has been asked in one read of the held bundles.
+#[derive(Default)]
+pub(crate) struct KernelAsked {
+    /// The node's reader, or the token of why it cannot be concluded.
+    pub(crate) reader: Option<Result<Option<ReaderAcks>, String>>,
+    /// Per grant: the reason the kernel ends its standing, if it does.
+    pub(crate) ends: std::collections::BTreeMap<RowId, Option<String>>,
 }
 
 impl bs::BundleLookup for HeldBundles {
@@ -752,6 +764,7 @@ where
     Ok(HeldBundles {
         placed: in_force(dir, None, None).await?.valid().to_vec(),
         lines: crate::ask::root::bundle_lines(dir).await?,
+        kernel: std::sync::Mutex::default(),
     })
 }
 
