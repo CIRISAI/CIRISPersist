@@ -447,6 +447,12 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
     // A node that is not the signer drops the whole row on the same
     // withdrawal: its bytes with it, the withdrawal stays as the record.
     let n = person(0x93, dsn_n).await;
+    // This node is a server: it holds no device key of anyone, so the author's
+    // own withdrawal reads as any holder's.
+    n.engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("keys told");
     let (en, dn) = (&n.engine, n.engine.federation_directory());
     let dn = dn.as_ref();
     for st in [&a.record, &b.record, &fa, &fb, &sr] {
@@ -868,6 +874,12 @@ async fn run_parties(dsn: &str, dsn_n: &str, base: u64) {
     // The node that erases is NOT the file's signer (CC 2.4: the signer's own
     // copy is kept at self); a, b and the device only sign.
     let n = person(0xA4, dsn_n).await;
+    // This node is a server: it holds no device key of anyone, so the author's
+    // own withdrawal reads as any holder's.
+    n.engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("keys told");
     let e = &n.engine;
     let dir = e.federation_directory();
     let dir = dir.as_ref();
