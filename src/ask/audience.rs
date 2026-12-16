@@ -565,11 +565,43 @@ where
 {
     // v62.5.1 — over the context's kept state: a row is loaded once
     // however many peers are asked about it, until it changes.
-    rows::held_in(
+    let got = rows::held_in(
         ctx.held.as_ref(),
         Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::Yes)),
     )
-    .await
+    .await;
+    log_may_receive("may_receive", row, &got);
+    got
+}
+
+/// One verdict line for a `may_receive` answer ([`crate::ask::verdict_log`]).
+fn log_may_receive(question: &'static str, row: &RowId, got: &Result<MayReceive, AudienceError>) {
+    use crate::ask::verdict_log::verdict;
+    match got {
+        Ok(MayReceive::Yes) => verdict(
+            question,
+            Some(row),
+            "counts",
+            "the peer is in the row's audience",
+            &[],
+        ),
+        Ok(MayReceive::No) => verdict(
+            question,
+            Some(row),
+            "no_effect",
+            "the peer is not in the row's audience",
+            &[],
+        ),
+        Ok(MayReceive::Undecided { why }) => verdict(question, Some(row), "left_out", why, &[]),
+        Ok(MayReceive::Waiting { lacks }) => verdict(
+            question,
+            Some(row),
+            "waits",
+            "a row the audience needs is not held",
+            lacks,
+        ),
+        Err(_) => {}
+    }
 }
 
 /// v62.5.2 — [`may_receive_in`] where a row placed for EVERYONE answers
@@ -585,11 +617,13 @@ pub(crate) async fn may_receive_named_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    rows::held_in(
+    let got = rows::held_in(
         ctx.held.as_ref(),
         Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::No)),
     )
-    .await
+    .await;
+    log_may_receive("may_receive_named", row, &got);
+    got
 }
 
 /// A live owner binding of one of a person's nodes that is addressed to one
