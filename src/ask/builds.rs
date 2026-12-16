@@ -56,6 +56,22 @@ pub(crate) struct Judged<S> {
     pub(crate) slot_over_cap: bool,
 }
 
+/// A verdict that can be ended by the kernel's reading of the grant it stood
+/// on.
+pub(crate) trait EndedByKernel {
+    /// The grant the verdict stood on is not in force for this node's reader:
+    /// the verdict does not stand, and the kernel's own `reason` is the
+    /// grant's verdict.
+    fn end_by_kernel(&mut self, reason: &str);
+}
+
+impl EndedByKernel for bs::BuildStanding {
+    fn end_by_kernel(&mut self, reason: &str) {
+        self.stands = false;
+        self.grant_verdict = Some(format!("refused:{reason}"));
+    }
+}
+
 /// **The one standing reading both manifest families share** (CC 3.1.2.1:
 /// the file-tree manifest's "standing, projects, owner's acceptance, faults,
 /// verdicts and read answer are the build manifest's"). The row `row`, the
@@ -67,7 +83,7 @@ pub(crate) struct Judged<S> {
 /// # Errors
 /// [`RootError::Waiting`] naming `row` where it is not held;
 /// [`RootError::Directory`] and [`RootError::Gather`] for a failed read.
-pub(crate) async fn judge_row<D, S>(
+pub(crate) async fn judge_row<D, S: EndedByKernel>(
     dir: &D,
     row: &RowId,
     descriptor: &str,
@@ -82,7 +98,7 @@ where
 }
 
 /// [`judge_row`] over bundles the caller already read (one read per walk).
-pub(crate) async fn judge_row_with<D, S>(
+pub(crate) async fn judge_row_with<D, S: EndedByKernel>(
     dir: &D,
     row: &RowId,
     descriptor: &str,
@@ -127,7 +143,7 @@ where
 /// grant, a renewing key record, and the slot peers shown to Verify) to those
 /// rows; the establishing rows are read as held.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn judge_row_over<D, S>(
+pub(crate) async fn judge_row_over<D, S: EndedByKernel>(
     dir: &D,
     statement: &Vec<u8>,
     decoded: &crate::federation::edition2::door::AdmittedRow,
@@ -169,6 +185,7 @@ where
         grants.retain(|g| a.contains(g));
     }
     let mut last: Option<S> = None;
+    let mut node_reader: Option<Option<crate::ask::root::ReaderAcks>> = None;
     for g in &grants {
         let gb = grant_bytes(dir, g, &pipeline, ends_from).await?;
         let keys =
@@ -191,6 +208,26 @@ where
             composers: view.as_deref(),
             bundles,
         });
+        let mut standing = standing;
+        if stands(&standing) {
+            // The kernel's own reading of the grant at this node's heads: a
+            // manifest stands only on a grant in force for the reader.
+            if node_reader.is_none() {
+                node_reader = Some(crate::ask::accord_root::directory_reader(dir).await?);
+            }
+            let rd = node_reader.as_ref().and_then(Option::as_ref);
+            match crate::ask::root::grant_in_force(dir, rd, g).await {
+                Ok(r) => {
+                    if let Err(reason) = r.in_force {
+                        standing.end_by_kernel(reason);
+                    }
+                }
+                // A row of the family that is no root grant (an acceptance)
+                // never stood a manifest.
+                Err(RootError::Present { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
         if stands(&standing) {
             return Ok(Judged {
                 standing,

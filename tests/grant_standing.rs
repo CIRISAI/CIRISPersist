@@ -445,6 +445,20 @@ async fn slot_build_st(
     salt: u8,
     supersedes: Option<&RowId>,
 ) -> (RowId, Vec<u8>) {
+    slot_build_at(w, version, cites, with_blob, salt, supersedes, &w.bundle).await
+}
+
+/// [`slot_build_st`] for a manifest that names the bundle `head`.
+#[allow(clippy::too_many_arguments)]
+async fn slot_build_at(
+    w: &World,
+    version: &str,
+    cites: &[[u8; 32]],
+    with_blob: bool,
+    salt: u8,
+    supersedes: Option<&RowId>,
+    head: &[u8; 32],
+) -> (RowId, Vec<u8>) {
     use ciris_persist::ask::accord_root::KeyConfers;
     use ciris_persist::ask::produce::{build_manifest, BuildManifest};
     use ciris_verify_core::edition2::build_manifest::{encode, BinaryManifest, FunctionLeaf};
@@ -488,7 +502,7 @@ async fn slot_build_st(
             version,
             manifest_hash: &hash,
             manifest_size: u64::try_from(blob.len()).unwrap(),
-            head: &w.bundle,
+            head,
             stands_on: Some(&acceptance.0),
             supersedes: supersedes.map(|r| &r.0),
             cites,
@@ -1522,4 +1536,145 @@ async fn postgres_a_file_tree_row_is_admitted_and_listed_once_verify_is_connecte
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_an_approval_stands_once_its_blob_is_held() {
     on_postgres(|w| Box::pin(an_approval_stands_once_its_blob_is_held(w))).await;
+}
+
+/// Import `c` through the door with no anchor supplied.
+async fn import_bundle(
+    node: &Engine,
+    c: &ciris_persist::federation::edition2::fixture_genesis::TestCeremonyV2,
+) {
+    let dir = node.federation_directory();
+    let mut statements: Vec<Vec<u8>> = c
+        .rows_in_put_order()
+        .into_iter()
+        .map(|r| r.statement.clone())
+        .collect();
+    statements.extend(c.voices.iter().cloned());
+    ciris_persist::federation::edition2::genesis::put_genesis_bundle(
+        dir.as_ref(),
+        &statements,
+        None,
+    )
+    .await
+    .expect("the door takes the bundle");
+}
+
+/// The node accepts `v2` (its `trust:accepts:v1` edge naming it).
+async fn accept_bundle(
+    node: &Engine,
+    v2: &ciris_persist::federation::edition2::fixture_genesis::TestCeremonyV2,
+) {
+    use ciris_persist::ask::produce::{accept_root, BindingScope};
+    use ciris_persist::federation::edition2::fixture_genesis::FAMILY_KEY_ID;
+    let draft = accept_root(
+        &node_pen().await,
+        FAMILY_KEY_ID,
+        Some(&v2.object_id),
+        &[],
+        now_ms() + 5_000,
+        &BindingScope::SelfScope,
+    )
+    .expect("acceptance draft");
+    let edge = node.sign_draft(&draft).await.expect("sign acceptance");
+    node.put_edition2_statement(&edge, None)
+        .await
+        .expect("the acceptance is held");
+}
+
+/// A manifest names the bundle in force when it is signed (CC 2.6.1.4 and
+/// 3.1.2.1): under a grant that names one bundle, a manifest naming a later
+/// bundle of the lineage stands once that bundle is held and counted, whether
+/// or not this node has accepted it.
+async fn a_manifest_names_a_later_bundle(dsn: &str) {
+    use ciris_persist::federation::edition2::fixture_genesis::{bundle_v2, later_v2};
+    use ciris_verify_core::edition2::build_standing::StandingWait;
+    let w = world(dsn, Case::OwnerAccepts).await;
+    let v2 = later_v2(bundle_v2(), &[1, 2, 3], &[11, 12, 13], &[1, 2]);
+    let (row, _) = slot_build_at(&w, "later-1", &[], true, 3, None, &v2.object_id).await;
+    let e = w.node.build_standing(&row).await.expect("read");
+    assert!(
+        !e.standing.stands
+            && e.standing
+                .waiting
+                .contains(&StandingWait::Bundle(v2.object_id)),
+        "the bundle is not held: waits on it: {:?}",
+        e.standing
+    );
+    import_bundle(&w.node, &v2).await;
+    let e = w.node.build_standing(&row).await.expect("read");
+    assert!(
+        e.standing.stands,
+        "the bundle is held and counted: {:?}",
+        e.standing
+    );
+    accept_bundle(&w.node, &v2).await;
+    let e = w.node.build_standing(&row).await.expect("read");
+    assert!(
+        e.standing.stands,
+        "accepting the bundle leaves the grant in force: {:?}",
+        e.standing
+    );
+}
+
+/// A later bundle that drops enough of the grant's signers: the manifest
+/// naming it stands while the node reads at the first bundle, and stops
+/// standing once the node accepts the later one (the kernel's own reason is
+/// the grant's verdict).
+async fn a_later_bundle_that_drops_the_grants_signers(dsn: &str) {
+    use ciris_persist::federation::edition2::fixture_genesis::{bundle_v2, later_v2};
+    let w = world(dsn, Case::OwnerAccepts).await;
+    let v2 = later_v2(bundle_v2(), &[1, 3, 4], &[11, 12, 13], &[1, 2, 4]);
+    import_bundle(&w.node, &v2).await;
+    let (row, _) = slot_build_at(&w, "later-2", &[], true, 4, None, &v2.object_id).await;
+    let e = w.node.build_standing(&row).await.expect("read");
+    assert!(
+        e.standing.stands,
+        "the node reads at the first bundle: {:?}",
+        e.standing
+    );
+    accept_bundle(&w.node, &v2).await;
+    let e = w.node.build_standing(&row).await.expect("read");
+    assert!(
+        !e.standing.stands
+            && e.standing
+                .grant_verdict
+                .as_deref()
+                .is_some_and(|v| v.starts_with("refused:grant_")),
+        "the node reads at the later bundle: the grant is not in force: {:?}",
+        e.standing
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_manifest_names_a_later_bundle() {
+    a_manifest_names_a_later_bundle("sqlite::memory:").await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_later_bundle_that_drops_the_grants_signers() {
+    a_later_bundle_that_drops_the_grants_signers("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_manifest_names_a_later_bundle() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_manifest_names_a_later_bundle(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_later_bundle_that_drops_the_grants_signers() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_later_bundle_that_drops_the_grants_signers(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
 }

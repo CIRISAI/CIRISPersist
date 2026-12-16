@@ -676,23 +676,24 @@ where
     Ok((r, acceptance))
 }
 
-/// The bundles a held lineage places, as Verify's reading looks them up.
-pub(crate) struct HeldBundles(Vec<ciris_verify_core::edition2::genesis::GenesisPlacement>);
+/// The bundles a held lineage places, as Verify's reading looks them up, and
+/// the kernel's answers about their lineage ([`crate::ask::root::bundle_lines`]),
+/// read together and held for one read, never stored.
+pub(crate) struct HeldBundles {
+    placed: Vec<ciris_verify_core::edition2::genesis::GenesisPlacement>,
+    lines: std::collections::BTreeMap<[u8; 32], crate::ask::root::BundleLine>,
+}
 
 impl bs::BundleLookup for HeldBundles {
     fn view(&self, head: &[u8; 32]) -> bs::BundleView {
-        match self.0.iter().find(|p| p.object_id == *head) {
+        match self.placed.iter().find(|p| p.object_id == *head) {
             Some(p) => bs::BundleView::Holders(bs::BundleRoster::from_placement(p)),
             None => bs::BundleView::NotHeld,
         }
     }
 
     fn descends(&self, head: &[u8; 32], from: &[u8; 32]) -> bs::Descent {
-        if head == from && self.0.iter().any(|p| p.object_id == *head) {
-            bs::Descent::SameOrLater
-        } else {
-            bs::Descent::NotHeld
-        }
+        crate::ask::root::descent_of(&self.lines, head, from)
     }
 }
 
@@ -748,9 +749,10 @@ pub(crate) async fn held_bundles<D>(dir: &D) -> Result<HeldBundles, RootError>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(HeldBundles(
-        in_force(dir, None, None).await?.valid().to_vec(),
-    ))
+    Ok(HeldBundles {
+        placed: in_force(dir, None, None).await?.valid().to_vec(),
+        lines: crate::ask::root::bundle_lines(dir).await?,
+    })
 }
 
 /// v62.6.0 — the statements Verify reads a root grant's standing over, for
