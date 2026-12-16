@@ -483,7 +483,7 @@ async fn members_remove_body(dsn: &str) {
     );
     let dir = w.p.a.engine.federation_directory();
     let gid = group_id32(&w.group).expect("group id");
-    let (cr, left) = room_for_removal(dir.as_ref(), &gid, &w.rb.pen.iss)
+    let (_cr, left, heads) = room_for_removal(dir.as_ref(), &gid, &w.rb.pen.iss)
         .await
         .expect("step 2: the room reads for drafting the removal");
     assert_eq!(
@@ -491,7 +491,7 @@ async fn members_remove_body(dsn: &str) {
         vec![bad],
         "step 2: the member's incomplete row is left out"
     );
-    let head = cr.room();
+    let head = *heads.heads.first().expect("step 2: the room has a head");
     let change = Change {
         kind: GroupKind::Community,
         group: &w.group,

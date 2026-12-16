@@ -2764,7 +2764,8 @@ where
 
 /// The room as read for drafting or co-signing the removal of `member`: the
 /// rows whose past is not all held and that a key of `member` signed are left
-/// out, and their ids are returned. Every other incomplete row keeps the
+/// out, and their ids are returned with the room's current roster heads (the
+/// kernel's `tips`), which a removal's `head` is. Every other incomplete row keeps the
 /// normal rule: another live member's incomplete row still makes the read
 /// wait.
 ///
@@ -2780,7 +2781,7 @@ pub async fn room_for_removal<D>(
     dir: &D,
     room: &GroupId32,
     member: &Key,
-) -> Result<(ConcludedRoom, Vec<RowId>), AskError>
+) -> Result<(ConcludedRoom, Vec<RowId>, RosterHeads), AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -2802,7 +2803,9 @@ where
         .filter(|s| s.row.voices.iter().any(|v| keys.contains(&v.key)))
         .map(|s| s.row.id)
         .collect();
-    Ok((ConcludedRoom::build(founding, presented)?, left))
+    let cr = ConcludedRoom::build(founding, presented)?;
+    let heads = heads_of(&cr);
+    Ok((cr, left, heads))
 }
 
 // ---------------------------------------------------------------------------
@@ -3700,6 +3703,11 @@ where
     D: FederationDirectory + ?Sized,
 {
     let cr = concluded_room(dir, room).await?;
+    Ok(heads_of(&cr))
+}
+
+/// The roster heads of a concluded room, as the kernel's `tips` gives them.
+fn heads_of(cr: &ConcludedRoom) -> RosterHeads {
     let obj = Obj::Row(cr.room());
     let instants: BTreeMap<RowId, i64> = cr
         .presented()
@@ -3707,7 +3715,7 @@ where
         .iter()
         .map(|r| (r.id, r.asserted_at_ms))
         .collect();
-    Ok(cr.read(|seats, c| {
+    cr.read(|seats, c| {
         let heads = seats
             .tips(&obj)
             .into_iter()
@@ -3722,7 +3730,7 @@ where
             heads,
             latest_change,
         }
-    }))
+    })
 }
 
 /// A held admission or removal over a room that has not concluded.
