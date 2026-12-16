@@ -86,13 +86,13 @@ impl MaintenanceService for PostgresMaintenanceBackend {
             .await
             .map_err(|e| map_pg_error(e, "VACUUM ANALYZE"))?;
         let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-        Ok(VacuumReport {
-            dialect: "postgres".to_owned(),
+        Ok(VacuumReport::without_wal(
+            "postgres",
             elapsed_ms,
-            vacuumed: true,
-            optimized: false,
-            statistics: "vacuum_analyze".to_owned(),
-        })
+            true,
+            false,
+            "vacuum_analyze",
+        ))
     }
 
     async fn archive_expired(&self, window: ArchiveWindow) -> Result<ArchiveReport, Error> {

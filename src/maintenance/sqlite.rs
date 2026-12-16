@@ -31,6 +31,10 @@ use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 
+pub use crate::store::sqlite_erasure_floor::{
+    wal_ceiling_bytes, WAL_CEILING_BYTES, WAL_CEILING_ENV,
+};
+
 use super::service::MaintenanceService;
 use super::types::{
     ArchiveReport, ArchiveWindow, MaintenanceReport, PruneReport, RetentionPolicy,
@@ -78,9 +82,14 @@ impl SqliteMaintenanceBackend {
 
     async fn optimize_or_vacuum(&self, force_vacuum: bool) -> Result<VacuumReport, Error> {
         let conn = self.conn.clone();
+        let key = Arc::as_ptr(&conn) as usize;
         let started = crate::host::clock::monotonic_now();
-        let (vacuumed, statistics) = (move || -> Result<(bool, &'static str), Error> {
+        let run = (move || -> Result<(VacuumRun, &'static str), Error> {
             let guard = conn.lock();
+            // CIRISPersist#1319 — a log past the ceiling is truncated before
+            // anything else: it is the fault, and a VACUUM on top of it
+            // would double it.
+            let mut run = wal_stage(key, &guard);
             let free: i64 = guard
                 .query_row("PRAGMA freelist_count", [], |r| r.get(0))
                 .map_err(|e| map_sqlite_error(e, "freelist_count"))?;
@@ -88,7 +97,13 @@ impl SqliteMaintenanceBackend {
                 .query_row("PRAGMA page_count", [], |r| r.get(0))
                 .map_err(|e| map_sqlite_error(e, "page_count"))?;
             let over = pages > 0 && (free as f64) / (pages as f64) > VACUUM_FREELIST_THRESHOLD;
-            let vacuum = force_vacuum || over;
+            let mut vacuum = force_vacuum || over;
+            if vacuum {
+                vacuum = run.admit_vacuum(&guard);
+            }
+            if vacuum {
+                vacuum = vacuum_and_analyze(&guard, &mut run)?;
+            }
             let version: String = guard
                 .query_row("SELECT sqlite_version()", [], |r| r.get(0))
                 .map_err(|e| map_sqlite_error(e, "sqlite_version"))?;
@@ -107,7 +122,7 @@ impl SqliteMaintenanceBackend {
                         .map_err(|e| map_sqlite_error(e, "PRAGMA optimize"))?;
                     "optimize_all"
                 }
-                // The VACUUM arm's ANALYZE below is the full one.
+                // The VACUUM arm's ANALYZE above is the full one.
                 (StatisticsPlan::BoundedAnalyze, true) => "vacuum_analyze",
                 (StatisticsPlan::BoundedAnalyze, false) => {
                     // A SQLite below 3.46 (macOS ships 3.43; the non-Android
@@ -129,21 +144,122 @@ impl SqliteMaintenanceBackend {
                 }
             };
             if vacuum {
-                guard
-                    .execute_batch("VACUUM; ANALYZE;")
-                    .map_err(|e| map_sqlite_error(e, "VACUUM"))?;
+                // CIRISPersist#1319 — the VACUUM wrote the whole database
+                // into the -wal; reset it now, not at some later quiet moment.
+                run.truncate(key, &guard);
             }
-            Ok((vacuum, statistics))
-        })()?;
+            run.finish(&guard);
+            Ok((run, statistics))
+        })();
+        let (run, statistics) = run?;
         let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-        Ok(VacuumReport {
+        Ok(run.report(elapsed_ms, statistics))
+    }
+}
+
+/// What the WAL bound did in one `maintain` / `vacuum_substrate` call.
+struct VacuumRun {
+    vacuumed: bool,
+    skipped: Option<&'static str>,
+    truncation: &'static str,
+    wal_before: u64,
+    wal_after: u64,
+    /// The -wal is past the ceiling and the truncation did not clear it.
+    wal_over: bool,
+}
+
+/// The first step of a call: read the -wal, and truncate it when it is past
+/// the ceiling (CIRISPersist#1319).
+fn wal_stage(key: usize, conn: &Connection) -> VacuumRun {
+    use crate::store::sqlite_erasure_floor as floor;
+    let wal_before = floor::wal_file_bytes(conn);
+    let mut truncation = "";
+    let mut wal_over = false;
+    if wal_before > floor::wal_ceiling_bytes() {
+        truncation = floor::checkpoint(key, conn, false, true).word();
+        wal_over = floor::wal_file_bytes(conn) > floor::wal_ceiling_bytes();
+    }
+    VacuumRun {
+        vacuumed: false,
+        skipped: None,
+        truncation,
+        wal_before,
+        wal_after: wal_before,
+        wal_over,
+    }
+}
+
+impl VacuumRun {
+    /// Whether a due VACUUM may start: not while the -wal is over the
+    /// ceiling and a truncation could not clear it. A blocked checkpoint
+    /// would otherwise let each VACUUM add a database's worth to the log.
+    fn admit_vacuum(&mut self, _conn: &Connection) -> bool {
+        if self.wal_over {
+            self.skip("wal_over_ceiling");
+            return false;
+        }
+        true
+    }
+
+    fn skip(&mut self, reason: &'static str) {
+        tracing::warn!(
+            reason,
+            wal_bytes = self.wal_after,
+            "maintain: a due VACUUM was skipped; PRAGMA optimize and archiving still run \
+             (CIRISPersist#1319)"
+        );
+        self.skipped = Some(reason);
+    }
+
+    /// Truncate the log after a VACUUM.
+    fn truncate(&mut self, key: usize, conn: &Connection) {
+        // An in-memory database has no log to reset.
+        if crate::store::sqlite_erasure_floor::main_file(conn).is_none() {
+            return;
+        }
+        self.truncation =
+            crate::store::sqlite_erasure_floor::checkpoint(key, conn, false, true).word();
+    }
+
+    fn finish(&mut self, conn: &Connection) {
+        self.wal_after = crate::store::sqlite_erasure_floor::wal_file_bytes(conn);
+    }
+
+    fn report(self, elapsed_ms: u32, statistics: &str) -> VacuumReport {
+        VacuumReport {
             dialect: "sqlite".to_owned(),
             elapsed_ms,
-            vacuumed,
+            vacuumed: self.vacuumed,
             optimized: statistics == "optimize_all",
             statistics: statistics.to_owned(),
-        })
+            skipped_reason: self.skipped.map(str::to_owned),
+            wal_truncation: self.truncation.to_owned(),
+            wal_bytes_before: self.wal_before,
+            wal_bytes_after: self.wal_after,
+        }
     }
+}
+
+/// `VACUUM; ANALYZE;`. `Ok(false)` when another connection held the database
+/// (the call is skipped as `"busy"`, not failed: the next maintain retries).
+fn vacuum_and_analyze(conn: &Connection, run: &mut VacuumRun) -> Result<bool, Error> {
+    match conn.execute_batch("VACUUM;") {
+        Ok(()) => {}
+        Err(rusqlite::Error::SqliteFailure(e, _))
+            if matches!(
+                e.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            ) =>
+        {
+            run.skip("busy");
+            return Ok(false);
+        }
+        Err(e) => return Err(map_sqlite_error(e, "VACUUM")),
+    }
+    conn.execute_batch("ANALYZE;")
+        .map_err(|e| map_sqlite_error(e, "ANALYZE"))?;
+    run.vacuumed = true;
+    Ok(true)
 }
 
 /// How `maintain()` refreshes planner statistics on this SQLite.
@@ -185,24 +301,23 @@ fn fixed_seconds(window: ArchiveWindow, default_days: i64) -> i64 {
 impl MaintenanceService for SqliteMaintenanceBackend {
     async fn vacuum_substrate(&self) -> Result<VacuumReport, Error> {
         let conn = self.conn.clone();
+        let key = Arc::as_ptr(&conn) as usize;
         let started = crate::host::clock::monotonic_now();
-        (move || -> Result<(), Error> {
+        let run = (move || -> Result<VacuumRun, Error> {
             let guard = conn.lock();
+            let mut run = wal_stage(key, &guard);
             // VACUUM rebuilds the file; ANALYZE refreshes the stat1
-            // tables. Run as a single batch so SQLite sees them
-            // back-to-back without dropping the file lock.
-            guard
-                .execute_batch("VACUUM; ANALYZE;")
-                .map_err(|e| map_sqlite_error(e, "VACUUM"))
+            // tables; the -wal the rebuild filled is then truncated
+            // (CIRISPersist#1319).
+            if run.admit_vacuum(&guard) && vacuum_and_analyze(&guard, &mut run)? {
+                run.truncate(key, &guard);
+            }
+            run.finish(&guard);
+            Ok(run)
         })()?;
         let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-        Ok(VacuumReport {
-            dialect: "sqlite".to_owned(),
-            elapsed_ms,
-            vacuumed: true,
-            optimized: false,
-            statistics: "vacuum_analyze".to_owned(),
-        })
+        let statistics = if run.vacuumed { "vacuum_analyze" } else { "" };
+        Ok(run.report(elapsed_ms, statistics))
     }
 
     async fn archive_expired(&self, window: ArchiveWindow) -> Result<ArchiveReport, Error> {

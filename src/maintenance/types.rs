@@ -63,6 +63,51 @@ pub struct VacuumReport {
     /// on a payload from before it existed.
     #[serde(default)]
     pub statistics: String,
+    /// CIRISPersist#1319 — why a VACUUM that was due did not run, or `None`
+    /// when nothing was skipped. SQLite: `"wal_over_ceiling"` (the -wal is
+    /// past the ceiling and a truncation did not clear it), `"busy"`
+    /// (another connection held the database; try again at the next
+    /// maintain). The optional work (`PRAGMA optimize`, archiving) ran
+    /// either way. A skipped VACUUM reports `vacuumed = false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_reason: Option<String>,
+    /// CIRISPersist#1319 — the WAL truncation this call asked for: `""`
+    /// (none: an in-memory database, Postgres, or no log to bound),
+    /// `"truncated"`, `"blocked"` (a reader's snapshot kept a frame; the log
+    /// stays until the write door's retry clears it) or `"failed"`.
+    #[serde(default)]
+    pub wal_truncation: String,
+    /// CIRISPersist#1319 — the -wal's size in bytes when this call began.
+    #[serde(default)]
+    pub wal_bytes_before: u64,
+    /// CIRISPersist#1319 — the -wal's size in bytes when this call ended.
+    #[serde(default)]
+    pub wal_bytes_after: u64,
+}
+
+impl VacuumReport {
+    /// A report for a backend with no log to bound (Postgres): the
+    /// CIRISPersist#1319 fields at their empty values.
+    #[must_use]
+    pub fn without_wal(
+        dialect: &str,
+        elapsed_ms: u32,
+        vacuumed: bool,
+        optimized: bool,
+        statistics: &str,
+    ) -> Self {
+        Self {
+            dialect: dialect.to_owned(),
+            elapsed_ms,
+            vacuumed,
+            optimized,
+            statistics: statistics.to_owned(),
+            skipped_reason: None,
+            wal_truncation: String::new(),
+            wal_bytes_before: 0,
+            wal_bytes_after: 0,
+        }
+    }
 }
 
 fn default_true() -> bool {
