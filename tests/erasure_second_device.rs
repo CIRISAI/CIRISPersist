@@ -1,7 +1,12 @@
 //! A withdrawal of a row by its author: another device of the author keeps
-//! its copy, a stranger's node cuts it (SQLite).
+//! its copy, a stranger's node cuts it (SQLite and PostgreSQL).
+//!
+//! SQLite is checked by scanning the database files. PostgreSQL keeps a
+//! deleted row in its files until the next VACUUM, so the PostgreSQL leg
+//! checks what can still be read from the tables: every `bytea`, `text`
+//! and `jsonb` column is searched for the marker, not the files.
 
-#![cfg(feature = "sqlite")]
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
@@ -142,6 +147,7 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64, conclu
 /// A withdrawal of a row by its author: a node that is another device of the
 /// author keeps its copy (the person's own); a node that is no device of the
 /// author cuts it.
+#[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_device_of_the_author_keeps_its_copy() {
     let home = tempfile::tempdir().expect("home");
@@ -149,6 +155,134 @@ async fn another_device_of_the_author_keeps_its_copy() {
     let dsn_x = format!("sqlite:///{}", home.path().join("other.db").display());
     let signers = tempfile::tempdir().expect("signers");
     let sdsn = format!("sqlite:///{}", signers.path().join("s.db").display());
+    body(&dsn_d, &dsn_x, &sdsn, Scan::Disk(home.path().to_path_buf())).await;
+}
+
+/// The same rule on PostgreSQL, read from the tables.
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_device_of_the_author_keeps_its_copy_on_postgres() {
+    let Some(base) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let (admin, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
+        .await
+        .expect("connect to the base test database");
+    tokio::spawn(conn);
+    let cut = base.rfind('/').expect("dsn has a database");
+    let mut names = Vec::new();
+    let mut dsns = Vec::new();
+    for _ in 0..3 {
+        let name = format!("ciris_secdev_{}", uuid::Uuid::new_v4().simple());
+        admin
+            .batch_execute(&format!(r#"CREATE DATABASE "{name}""#))
+            .await
+            .expect("create");
+        dsns.push(format!("{}/{name}", &base[..cut]));
+        names.push(name);
+    }
+    let outcome = tokio::task::LocalSet::new()
+        .run_until({
+            let d = dsns.clone();
+            async move {
+                tokio::task::spawn_local(async move {
+                    body(
+                        &d[0],
+                        &d[1],
+                        &d[2],
+                        Scan::Tables(d[0].clone(), d[1].clone()),
+                    )
+                    .await
+                })
+                .await
+            }
+        })
+        .await;
+    for name in names {
+        let _ = admin
+            .batch_execute(&format!(r#"DROP DATABASE IF EXISTS "{name}" WITH (FORCE)"#))
+            .await;
+    }
+    outcome.expect("the postgres leg ran");
+}
+
+/// Where the marker is looked for.
+enum Scan {
+    /// Every file under a directory (SQLite).
+    Disk(std::path::PathBuf),
+    /// Every `bytea`, `text` and `jsonb` column of the author's other
+    /// device and of the stranger's node (PostgreSQL).
+    Tables(String, String),
+}
+
+impl Scan {
+    /// Rows holding the marker: (on the author's other device, on the
+    /// stranger's node).
+    async fn count(&self, mark: &[u8]) -> (usize, usize) {
+        match self {
+            Scan::Disk(root) => {
+                let hits = found_on_disk(root, &[mark.to_vec()]);
+                let on = |n: &str| hits.iter().filter(|(f, _)| f.contains(n)).count();
+                (on("device.db"), on("other.db"))
+            }
+            #[cfg(feature = "postgres")]
+            Scan::Tables(d, x) => (table_hits(d, mark).await, table_hits(x, mark).await),
+            #[cfg(not(feature = "postgres"))]
+            Scan::Tables(..) => unreachable!("tables are scanned only with postgres"),
+        }
+    }
+}
+
+#[cfg(feature = "postgres")]
+async fn table_hits(dsn: &str, mark: &[u8]) -> usize {
+    let (c, conn) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
+        .await
+        .expect("connect to the node's database");
+    tokio::spawn(conn);
+    let cols = c
+        .query(
+            "SELECT table_schema, table_name, column_name, data_type \
+             FROM information_schema.columns \
+             WHERE table_schema NOT IN ('pg_catalog','information_schema') \
+               AND data_type IN ('bytea','text','jsonb') \
+               AND table_name IN (SELECT table_name FROM information_schema.tables \
+                                  WHERE table_type = 'BASE TABLE')",
+            &[],
+        )
+        .await
+        .expect("list the columns");
+    assert!(!cols.is_empty(), "the column listing finds the tables");
+    let mut total = 0usize;
+    for r in cols {
+        let (sch, tab, col, ty): (String, String, String, String) =
+            (r.get(0), r.get(1), r.get(2), r.get(3));
+        let q = match ty.as_str() {
+            "bytea" => format!(
+                r#"SELECT count(*) FROM "{sch}"."{tab}" WHERE position($1::bytea in "{col}") > 0"#
+            ),
+            "jsonb" => format!(
+                r#"SELECT count(*) FROM "{sch}"."{tab}" WHERE position(convert_to($1::text,'UTF8') in convert_to("{col}"::text,'UTF8')) > 0"#
+            ),
+            _ => format!(
+                r#"SELECT count(*) FROM "{sch}"."{tab}" WHERE position($1::text in "{col}") > 0"#
+            ),
+        };
+        let n: i64 = if ty == "bytea" {
+            c.query_one(&q, &[&mark]).await
+        } else {
+            let t = String::from_utf8_lossy(mark).into_owned();
+            c.query_one(&q, &[&t]).await
+        }
+        .unwrap_or_else(|e| panic!("search {sch}.{tab}.{col}: {e}"))
+        .get(0);
+        total += n as usize;
+    }
+    total
+}
+
+async fn body(dsn_d: &str, dsn_x: &str, sdsn: &str, scan: Scan) {
+    let (dsn_d, dsn_x, sdsn) = (dsn_d.to_string(), dsn_x.to_string(), sdsn.to_string());
     let a = person(0xD1, &sdsn).await;
     let d = person(0xD2, &dsn_d).await;
     let x = person(0xD3, &dsn_x).await;
@@ -218,22 +352,23 @@ async fn another_device_of_the_author_keeps_its_copy() {
             .await
             .expect("chat");
     }
+    let before = scan.count(&mark).await;
     assert!(
-        !found_on_disk(home.path(), std::slice::from_ref(&mark)).is_empty(),
-        "the scan finds the text before the withdrawal"
+        before.0 > 0 && before.1 > 0,
+        "the scan finds the text on both nodes before the withdrawal: {before:?}"
     );
     for node in [&d.engine, &x.engine] {
         node.put_edition2_statement(&w, None)
             .await
             .expect("withdrawal");
     }
-    let hits = found_on_disk(home.path(), &[mark]);
+    let (on_device, on_stranger) = scan.count(&mark).await;
     assert!(
-        hits.iter().any(|(f, _)| f.contains("device.db")),
-        "the author's other device keeps its copy: {hits:?}"
+        on_device > 0,
+        "the author's other device keeps its copy: {on_device}"
     );
-    assert!(
-        !hits.iter().any(|(f, _)| f.contains("other.db")),
-        "a node that is no device of the author cuts its copy: {hits:?}"
+    assert_eq!(
+        on_stranger, 0,
+        "a node that is no device of the author cuts its copy"
     );
 }
