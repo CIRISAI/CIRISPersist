@@ -197,7 +197,7 @@ where
     let at = i64::try_from(at_ms).unwrap_or(i64::MAX);
     let state = match crate::ask::route_read::key_state_of(dir, identity_ref, at).await {
         Ok(s) => s,
-        Err(crate::ask::route_read::RouteReadError::Waiting { lacks }) => {
+        Err(crate::ask::route_read::RouteReadError::Waiting { lacks, .. }) => {
             return Err(CompositeVerifyError::Waiting {
                 identity_ref: identity_ref.to_owned(),
                 missing: lacks.len(),

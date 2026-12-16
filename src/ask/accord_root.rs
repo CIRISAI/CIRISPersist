@@ -211,7 +211,10 @@ where
         }
     }
     if !lacks.is_empty() {
-        return Err(RootError::Waiting { lacks });
+        return Err(RootError::Waiting {
+            lacks,
+            not_presentable: Vec::new(),
+        });
     }
     Ok((any, acks, live, signed))
 }
@@ -263,7 +266,16 @@ where
     crate::ask::seats::owner_reading_in(dir, &node.to_owned(), &ids, allowed)
         .await
         .map_err(|e| match e {
-            crate::ask::seats::AskError::Waiting { lacks, .. } => RootError::Waiting { lacks },
+            crate::ask::seats::AskError::Waiting {
+                lacks,
+                not_presentable,
+            } => RootError::Waiting {
+                lacks,
+                not_presentable: not_presentable
+                    .into_iter()
+                    .map(|(id, why)| (id, why.to_string()))
+                    .collect(),
+            },
             other => RootError::Present {
                 id: None,
                 why: other.to_string(),
@@ -598,7 +610,7 @@ where
             Err(GrantRefusal::Root(e @ (RootError::Directory(_) | RootError::Gather(_)))) => {
                 return Err(e)
             }
-            Err(GrantRefusal::Root(RootError::Waiting { lacks: l })) => lacks.extend(l),
+            Err(GrantRefusal::Root(RootError::Waiting { lacks: l, .. })) => lacks.extend(l),
             // Not a root grant (an acceptance shares the family).
             Err(GrantRefusal::Root(RootError::Present { .. })) => {}
             Err(GrantRefusal::NotInForce {
