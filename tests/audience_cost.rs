@@ -309,9 +309,9 @@ async fn shared_until_the_store_changes(
         (0, 0, 0),
         "with no write, 64 more rows build no scan, no context and no standing"
     );
-    let before = may_receive_many(dir, &occs, &who).await.expect("read");
+    let unowned = may_receive_many(dir, &occs, &who).await.expect("read");
     assert!(
-        before.iter().all(|(_, m)| matches!(m, MayReceive::No)),
+        unowned.iter().all(|(_, m)| matches!(m, MayReceive::No)),
         "a node P does not own is served no row P signs at its self"
     );
     bind(store, p, &ne, &BindingScope::Federation, 9_000).await;
