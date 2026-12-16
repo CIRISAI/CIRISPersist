@@ -1025,6 +1025,10 @@ where
             ) => return Err(e.into()),
             Err(_) => return Ok(Vec::new()),
         };
+    eprintln!(
+        "PRINT in_room_bindings {node:?} room {group}: owner {:?} live {:?}",
+        reading.owner, reading.live
+    ); // PRINT
     if reading.owner.is_none() {
         return Ok(Vec::new());
     }
