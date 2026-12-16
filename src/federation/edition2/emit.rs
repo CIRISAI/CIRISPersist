@@ -624,6 +624,63 @@ pub fn key_record_payload(
     Ok(sorted_map(m))
 }
 
+/// **The records a new own `key:record` renews**: of the held own records of
+/// one key (`held`: their statements), those no other of them names, in id
+/// order. One record answers itself; two that name nothing of each other
+/// answer both, so a record that names the answer reads as the renewal of
+/// both.
+#[must_use]
+pub fn key_record_renewal_tips(held: &[Vec<u8>]) -> Vec<Digest32> {
+    let mut rows: Vec<(Digest32, Vec<u8>)> = Vec::new();
+    for st in held {
+        let Some(id) = super::names::RowId::of_statement(st) else {
+            continue;
+        };
+        let refs = statement_parts(st)
+            .and_then(|(_, p)| p.get_text("refs").map(cde::encode))
+            .unwrap_or_default();
+        rows.push((id.0, refs));
+    }
+    let mut tips: Vec<Digest32> = rows
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| {
+            !rows
+                .iter()
+                .any(|(other, refs)| other != id && refs.windows(32).any(|w| w == id.as_slice()))
+        })
+        .collect();
+    tips.sort_unstable();
+    tips.dedup();
+    tips
+}
+
+/// `payload` (a [`self_key_record_payload`]) naming `renews` under
+/// `refs.also.cites`: the record is the renewal of those own records of the
+/// same key. An empty `renews` leaves the payload as it is.
+///
+/// # Errors
+/// [`ProduceError::Payload`] for a payload that is no map.
+pub fn key_record_naming(payload: Value, renews: &[Digest32]) -> Result<Value, ProduceError> {
+    if renews.is_empty() {
+        return Ok(payload);
+    }
+    let Value::Map(mut m) = payload else {
+        return Err(ProduceError::Payload("a key record payload is not a map"));
+    };
+    let mut cited: Vec<Value> = renews.iter().map(row_ref).collect();
+    cited.sort_by_key(cde::encode);
+    cited.dedup();
+    m.push((
+        text("refs"),
+        sorted_map(vec![(
+            text("also"),
+            sorted_map(vec![(text("cites"), Value::Array(cited))]),
+        )]),
+    ));
+    Ok(sorted_map(m))
+}
+
 /// v62.0.0 (CE-fix1) — **the end a self-signed `key:record` states** (CC
 /// 2.4.1.1): the end asked for, else, for an identity set naming `node` or
 /// `agent`, the longest a record may run

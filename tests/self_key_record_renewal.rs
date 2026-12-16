@@ -73,7 +73,9 @@ async fn show(eng: &Engine, iref: &str, what: &str) -> usize {
     rows.len()
 }
 
-/// 1. `user` without evidence, then the same key with evidence.
+/// Case 1: `user` without evidence, then the same key with evidence. The
+/// second record names the first, so the key has one first record and its
+/// device list reads.
 async fn user_with_evidence_later(dsn: &str) {
     let s = signer(71);
     let eng = Engine::with_signer(s.clone(), dsn).await.expect("engine");
@@ -87,10 +89,66 @@ async fn user_with_evidence_later(dsn: &str) {
         .register_self_federation_key("user", None, Some(evidence))
         .await;
     println!("test self-record user with evidence: the call answered {second:?} ok");
-    show(&eng, &iref, "user, then evidence").await;
+    let n = show(&eng, &iref, "user, then evidence").await;
+    assert_eq!(n, 2, "a changed registration signs one more record");
+    let d = eng.federation_directory();
+    let key = iref.clone();
+    assert!(
+        person_keys(d.as_ref(), &key).await.is_ok(),
+        "the person's device list reads: the second record names the first"
+    );
+    assert_eq!(
+        person_of_key(d.as_ref(), &key).await.expect("person"),
+        Some(key.clone()),
+        "the key is its own person"
+    );
+    // The same registration again signs nothing more.
+    eng.register_self_federation_key(
+        "user",
+        None,
+        Some(serde_json::json!({ "hardware_type": "software_only", "note": "renewal" })),
+    )
+    .await
+    .expect("third");
+    assert_eq!(
+        show(&eng, &iref, "user, evidence again").await,
+        2,
+        "the unchanged call signs nothing"
+    );
 }
 
-/// 2. The same call twice, unchanged: nothing new is signed.
+/// A store that already holds two own records naming nothing of each other
+/// (what an earlier build signed): printed whether a third record that names
+/// both heals it.
+async fn two_unlinked_records(dsn: &str) {
+    use ciris_persist::federation::edition2::emit::key_record_draft;
+    use ciris_persist::federation::edition2::produce::composite_public_key;
+    let s = signer(77);
+    let eng = Engine::with_signer(s.clone(), dsn).await.expect("engine");
+    let iref = s.federation_id().await;
+    eng.register_self_federation_key("user", None, None)
+        .await
+        .expect("first");
+    let key = composite_public_key(&s).await.expect("key");
+    let evidence = serde_json::json!({ "hardware_type": "software_only" });
+    let hand = key_record_draft(&key, &["user"], 5_000, None, Some(&evidence)).expect("draft");
+    let st = eng.sign_draft(&hand).await.expect("sign");
+    eng.put_edition2_statement(&st, None)
+        .await
+        .expect("a second first record is held");
+    show(&eng, &iref, "two unlinked records").await;
+    let third = eng
+        .register_self_federation_key(
+            "user",
+            None,
+            Some(serde_json::json!({ "hardware_type": "software_only", "note": "heal" })),
+        )
+        .await;
+    println!("test self-record a third record: the call answered {third:?} ok");
+    show(&eng, &iref, "a third record naming both").await;
+}
+
+/// Case 2: the same call twice, unchanged: nothing new is signed.
 async fn unchanged_twice(dsn: &str) {
     for role in ["user", "node", "agent"] {
         let s = signer(match role {
@@ -111,7 +169,7 @@ async fn unchanged_twice(dsn: &str) {
     }
 }
 
-/// 3. `node` and `agent` renewed with a different end.
+/// Case 3: `node` and `agent` renewed with a different end.
 async fn node_and_agent_renewals(dsn: &str) {
     for (role, seed) in [("node", 75u8), ("agent", 76u8)] {
         let s = signer(seed);
@@ -155,7 +213,7 @@ macro_rules! both {
 }
 
 both!(
-    a_user_key_registered_again_with_evidence_prints_its_readings,
+    a_user_key_registered_again_with_evidence_names_its_first_record,
     user_with_evidence_later
 );
 both!(
@@ -165,4 +223,8 @@ both!(
 both!(
     a_node_and_an_agent_renewed_print_their_readings,
     node_and_agent_renewals
+);
+both!(
+    a_third_record_over_two_unlinked_ones_prints_its_readings,
+    two_unlinked_records
 );
