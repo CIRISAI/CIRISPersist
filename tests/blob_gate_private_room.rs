@@ -1366,6 +1366,7 @@ async fn bind_in_room(w: &Pair, dev: &Person, node: &Person, at: u64) -> (Vec<Ve
 
 /// A room key leaves the voice's list: one key of the list signs the
 /// removal at the room, a second key signs it too.
+#[allow(clippy::too_many_arguments)]
 async fn remove_room_key(
     w: &Pair,
     target: &Person,
@@ -1373,17 +1374,10 @@ async fn remove_room_key(
     second: &Person,
     head: &RowId,
     cites: &[[u8; 32]],
+    tt: &[[u8; 32]],
     at: u64,
 ) -> Vec<Vec<u8>> {
     use ciris_persist::ask::produce::{evict_device, Eviction, GrantPlacement};
-    let tt: Vec<[u8; 32]> = w
-        .store_a
-        .trusted_through_of(&target.pen.iss)
-        .await
-        .expect("trusted through")
-        .iter()
-        .map(|r| r.0)
-        .collect();
     let ignored = [0u8; 32];
     let pen = |p: &Person| Pen {
         kid: p.pen.kid,
@@ -1402,7 +1396,7 @@ async fn remove_room_key(
             head: &head.0,
             further_heads: &[],
             cites,
-            trusted_through: &tt,
+            trusted_through: tt,
             asserted_at_ms: at,
         },
     )
@@ -1414,6 +1408,27 @@ async fn remove_room_key(
         .await
         .expect("second signs");
     vec![st1, st2]
+}
+
+/// The rows `trusted_through_of` collects for `target` (the tips of the rows
+/// the key signed), less `leave_out`: a node binding the key signed stands
+/// after the key's removal only where the removal names it or has it in its
+/// past.
+async fn tips_of(w: &Pair, target: &Person, leave_out: &RowId) -> (Vec<[u8; 32]>, bool) {
+    let all = w
+        .store_a
+        .trusted_through_of(&target.pen.iss)
+        .await
+        .expect("trusted through");
+    println!("trusted_through_of({}): {} rows", target.pen.iss, all.len());
+    let had = all.contains(leave_out);
+    (
+        all.iter()
+            .filter(|r| *r != leave_out)
+            .map(|r| r.0)
+            .collect(),
+        had,
+    )
 }
 
 async fn keep_everywhere(w: &Pair, what: &str, sts: &[Vec<u8>]) {
@@ -1440,7 +1455,8 @@ async fn look(w: &Pair, p: &Posted, peer: &Person, what: &str) -> (bool, &'stati
 
 /// A voice of three room keys (F the first, A, B), a node for each, and a
 /// file in the room. Cases:
-/// 1. A signed N's binding; A is removed by F and B; N still receives.
+/// 1. A signed N's binding; A is removed by F and B, the removal naming
+///    that binding as trusted; N still receives (11: not named, printed).
 /// 2. B (a lost phone) has its node M; B is removed by F and A; M still
 ///    receives until its binding ends.
 /// 3. Then A ends M's owner binding: M receives nothing, N still does.
@@ -1459,7 +1475,7 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
     let n_b = person(dsn_b, "node").await;
     let (st_a, rec_a, occ_a) = add_room_key(&w, &a, 7, &w.head_b, 2_000).await;
     let (st_b, rec_b, occ_b) = add_room_key(&w, &b, 8, &occ_a, 2_400).await;
-    let (bind_a, _) = bind_in_room(&w, &a, &n_a, 2_800).await;
+    let (bind_a, bind_a_row) = bind_in_room(&w, &a, &n_a, 2_800).await;
     let (bind_b, bind_b_row) = bind_in_room(&w, &b, &n_b, 2_900).await;
     for (what, sts) in [
         ("A's seat", &st_a),
@@ -1477,15 +1493,39 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
 
     let at = 5_000;
     match case {
-        1 => {
-            let ev = remove_room_key(&w, &a, &w.rb, &b, &occ_b, &cites, at).await;
+        1 | 11 => {
+            // A's removal names N's binding as trusted (case 1): that is
+            // what N's receiving rests on. Case 11 leaves it out: printed,
+            // and "N no longer receives" with the Kernel's 63.1.0 release.
+            let all: Vec<[u8; 32]> = w
+                .store_a
+                .trusted_through_of(&a.pen.iss)
+                .await
+                .expect("trusted through")
+                .iter()
+                .map(|r| r.0)
+                .collect();
+            let (without, had) = tips_of(&w, &a, &bind_a_row).await;
+            println!("trusted_through_of(A) holds N's binding: {had}");
+            let tt = if case == 1 {
+                assert!(had, "the tips of A's rows name the binding A signed");
+                all
+            } else {
+                without
+            };
+            let ev = remove_room_key(&w, &a, &w.rb, &b, &occ_b, &cites, &tt, at).await;
             keep_everywhere(&w, "A's removal", &ev).await;
             let (n, go) = look(&w, &p, &n_a, "N after A is removed").await;
-            assert!(n, "N still receives through the voice's other keys");
-            assert_eq!(go, "go", "and is offered the file");
+            if case == 1 {
+                assert!(n, "N still receives: the removal names its binding");
+                assert_eq!(go, "go", "and is offered the file");
+            }
         }
         2 | 3 => {
-            let ev = remove_room_key(&w, &b, &w.rb, &a, &occ_b, &cites, at).await;
+            // The lost phone's removal does not name the binding B signed.
+            let (tt, had) = tips_of(&w, &b, &bind_b_row).await;
+            println!("trusted_through_of(B) holds M's binding without being asked: {had}");
+            let ev = remove_room_key(&w, &b, &w.rb, &a, &occ_b, &cites, &tt, at).await;
             keep_everywhere(&w, "B's removal", &ev).await;
             let (m, _) = look(&w, &p, &n_b, "M after B is removed, binding standing").await;
             assert!(m, "M receives until its owner binding ends");
@@ -1521,7 +1561,11 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
             // The first key F is the lost phone: A and B remove it, then A
             // ends its node's binding. Printed; asserted with the Kernel's
             // 63.1.0 release.
-            let ev = remove_room_key(&w, &w.rb, &a, &b, &occ_b, &cites, at).await;
+            let f_bind = w.background[w.background.len() - 2].clone();
+            let f_row = RowId::of_statement(&f_bind).expect("row id");
+            let (tt, had) = tips_of(&w, &w.rb, &f_row).await;
+            println!("trusted_through_of(F) holds its node's binding without being asked: {had}");
+            let ev = remove_room_key(&w, &w.rb, &a, &b, &occ_b, &cites, &tt, at).await;
             keep_everywhere(&w, "F's removal", &ev).await;
             look(
                 &w,
@@ -1530,8 +1574,6 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
                 "F's node after F is removed, binding standing",
             )
             .await;
-            let f_bind = w.background[w.background.len() - 2].clone();
-            let f_row = RowId::of_statement(&f_bind).expect("row id");
             let pen_a = Pen {
                 kid: a.pen.kid,
                 iss: w.rb.pen.iss.clone(),
@@ -1561,6 +1603,10 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
 
 async fn a_removed_key_leaves_the_voices_other_nodes_receiving(dsn: &str, dsn_b: &str) {
     a_removed_room_keys_node(dsn, dsn_b, 1).await;
+}
+
+async fn a_removal_that_does_not_name_the_binding(dsn: &str, dsn_b: &str) {
+    a_removed_room_keys_node(dsn, dsn_b, 11).await;
 }
 
 async fn a_removed_phones_node_receives_until_its_binding_ends(dsn: &str, dsn_b: &str) {
@@ -1636,3 +1682,4 @@ both!(
     removal_5,
     the_first_keys_node_after_removal_and_a_withdrawal
 );
+both!(removal_1b, a_removal_that_does_not_name_the_binding);
