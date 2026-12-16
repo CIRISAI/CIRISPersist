@@ -16,7 +16,7 @@ use ciris_persist::ask::moderation::{
     act_standing, content_class_flag, content_class_flags, lifted_item_view, lone_act_in_force,
     members_action_tombstone, members_count, members_vote, members_window_step, moderation_ballot,
     objection_raised, peer_readmission, peer_refusal, peer_refusal_update, quarantine_release,
-    quarantine_withhold, refused_peers, report_state, slashing_verdict, view_consent,
+    quarantine_withhold, refused_peers, report_state, slashing_verdict, view_consent, window_held,
     window_landing, Flag, Landing, PeerRefusal, RoomAct, Standing, WindowAt, WindowStep,
     MEMBERS_ACTION_BASIS,
 };
@@ -2262,7 +2262,18 @@ async fn stranger_body(dsn: &str) {
     let flag = sign(s, &flag_of(s, &unheld, 1900)).await;
     let flag_id = put(e, &flag).await;
     put(e, &ballot).await;
-    for st in [&ballot, &flag] {
+    // A stranger's proven window step over the proposal changes nothing.
+    let at = WindowAt {
+        cohort_scope: "community",
+        group: Some(("community_id", &group)),
+    };
+    let held = sign(
+        s,
+        &window_held(&s.pen, &at, &proposal.0, 1850).expect("held"),
+    )
+    .await;
+    put(e, &held).await;
+    for st in [&ballot, &flag, &held] {
         assert_eq!(
             voice_reading(dir.as_ref(), st).await.expect("reading"),
             VoiceReading::Proven,
@@ -2458,4 +2469,115 @@ async fn postgres_a_former_members_ballot_does_not_stop_the_vote() {
         return;
     };
     former_member_body(&dsn).await;
+}
+
+/// A consent of a key that is not the viewer, with a past not held, is no
+/// part of the viewer's read; the viewer's own still waits.
+async fn consent_signer_body(dsn: &str) {
+    let ps = people(dsn, 5).await;
+    let (a, b, d, s) = (&ps[0], &ps[1], &ps[3], &ps[4]);
+    let dir = a.engine.federation_directory();
+    let (group, head) = room_n(&ps[..4], &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 1500,
+    };
+    let msg = sign(
+        d,
+        &content_row(&d.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft,
+    )
+    .await;
+    let item = put(&a.engine, &msg).await;
+    let w = sign(
+        a,
+        &quarantine_withhold(&a.pen, &act(&group, &head, 2000), &d.pen.iss).unwrap(),
+    )
+    .await;
+    let w_id = put(&a.engine, &w).await;
+    let now = now_ms();
+    object_to(&ps[1], a, &group, &head, &w_id, now).await;
+    object_to(&ps[2], a, &group, &head, &w_id, now).await;
+    assert_eq!(
+        view(&dir, &gid, &w_id, &item, b, now).await,
+        Some(Viewer::Held)
+    );
+    let at = u64::try_from(now).unwrap();
+    let theirs = sign(
+        s,
+        &view_consent(
+            &s.pen,
+            &act(&group, &RowId([0x75; 32]), at),
+            "reported",
+            &item.0,
+        )
+        .unwrap(),
+    )
+    .await;
+    put(&a.engine, &theirs).await;
+    assert_eq!(
+        voice_reading(dir.as_ref(), &theirs).await.expect("reading"),
+        VoiceReading::Proven,
+        "the stranger's consent is proven before the read"
+    );
+    assert_eq!(
+        view(&dir, &gid, &w_id, &item, b, now).await,
+        Some(Viewer::Held),
+        "another key's incomplete consent is not waited on"
+    );
+    let own = sign(
+        b,
+        &view_consent(
+            &b.pen,
+            &act(&group, &RowId([0x76; 32]), at),
+            "reported",
+            &item.0,
+        )
+        .unwrap(),
+    )
+    .await;
+    put(&a.engine, &own).await;
+    assert_eq!(
+        voice_reading(dir.as_ref(), &own).await.expect("reading"),
+        VoiceReading::Proven,
+        "the viewer's consent is proven before the read"
+    );
+    let r = lifted_item_view(
+        dir.as_ref(),
+        &gid,
+        &w_id,
+        &item,
+        &b.pen.iss,
+        "reported",
+        now,
+    )
+    .await;
+    assert!(
+        matches!(r, Err(AskError::Waiting { .. })),
+        "the viewer's own incomplete consent waits: {r:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_only_the_viewers_own_consent_makes_the_view_wait() {
+    consent_signer_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_only_the_viewers_own_consent_makes_the_view_wait() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    consent_signer_body(&dsn).await;
 }

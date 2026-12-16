@@ -983,45 +983,22 @@ where
     })
 }
 
-/// Who counts in a proposal's read: the members at the head the proposal (the
-/// opener) names, joined with the members at the head each held window step
-/// of it names. The Kernel counts a ballot against the roster at the opener's
-/// head (kernel-v0.7.2 `crates/ciris-kernel/src/window.rs:658`, where the
-/// opener's head is `p.head()` at `window.rs:778`) and concludes a landing at
-/// the head the opener names (`window.rs:8`); both heads are kept here, so a
-/// key seated between them is not dropped. Where any head cannot be read the
-/// answer is `None` and every row stays.
+/// Who counts in a proposal's read: the members at the head the proposal
+/// (the opener) names. The Kernel counts a ballot against the roster at the
+/// opener's head (kernel-v0.7.2 `crates/ciris-kernel/src/window.rs:658`; the
+/// opener's head is `p.head()` at `window.rs:778`), so a key seated after it
+/// does not count and a window step names no other head. Where that head
+/// cannot be read the answer is `None` and every row stays.
 async fn members_for_proposal<D>(
     dir: &D,
     room: &GroupId32,
-    scan: &Scan,
     proposal: &RowId,
 ) -> Result<Option<BTreeSet<Key>>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let fam_window = family_id("window:{state}");
-    let mut anchors = vec![*proposal];
-    for i in scan.naming(proposal) {
-        if scan.rows.get(&i).is_some_and(|r| r.family == fam_window) {
-            anchors.push(i);
-        }
-    }
-    let mut out = BTreeSet::new();
-    for (n, anchor) in anchors.iter().enumerate() {
-        let heads = heads_of(dir, anchor).await?;
-        if heads.is_empty() {
-            if n == 0 {
-                return Ok(None);
-            }
-            continue;
-        }
-        match standing_over(dir, room, anchor, &heads, "member").await {
-            Some(set) => out.extend(set),
-            None => return Ok(None),
-        }
-    }
-    Ok(Some(out))
+    let heads = heads_of(dir, proposal).await?;
+    Ok(standing_over(dir, room, proposal, &heads, "member").await)
 }
 
 async fn vote_of<D>(dir: &D, room: &GroupId32, proposal: &RowId) -> Result<VoteReading, AskError>
@@ -1036,7 +1013,7 @@ where
     // verified signer of it is a member at the proposal's head; any other
     // such row counts for nothing and is left out. Where the head cannot be
     // read, every row stays.
-    let standing = members_for_proposal(dir, room, &scan, proposal).await?;
+    let standing = members_for_proposal(dir, room, proposal).await?;
     // v62.8.0: rows found by the naming index are no voice while no held
     // statement of them is proven: they are left out of the reading, never a
     // wait. The `proposal` the caller asked about stays as asked.
@@ -1864,17 +1841,30 @@ where
     }
     let scan = Scan::shared(dir).await?;
     let fam_consent = family_id(crate::present::moderation::P_VIEW_CONSENT);
-    let consents: Vec<RowId> = rows::drop_unproven(
+    // Only the viewer's own consent counts (`consented`: the row's signer is
+    // the viewer): a consent of another signer, and a row naming a consent
+    // that its signer did not write, are left out of the read.
+    let mut consents: Vec<RowId> = Vec::new();
+    for i in rows::drop_unproven(
         dir,
         scan.naming(item)
             .into_iter()
             .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_consent)),
     )
-    .await?;
+    .await?
+    {
+        if signer_of(dir, &i).await?.as_ref() == Some(viewer) {
+            consents.push(i);
+        }
+    }
     let mut seed = vec![*item];
     seed.extend(consents.iter().copied());
     for c in &consents {
-        seed.extend(rows::drop_unproven(dir, scan.naming(c)).await?);
+        for i in rows::drop_unproven(dir, scan.naming(c)).await? {
+            if signer_of(dir, &i).await?.as_ref() == Some(viewer) {
+                seed.push(i);
+            }
+        }
     }
     let cr = seats::concluded_room_with(dir, room, seed).await?;
     let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
@@ -2059,7 +2049,7 @@ where
     let fam_ballot = family_id("ballot:moderation_action");
     let fam_window = family_id("window:{state}");
     let mut seed = vec![*proposal];
-    let standing = members_for_proposal(dir, room, &scan, proposal).await?;
+    let standing = members_for_proposal(dir, room, proposal).await?;
     let named_by = rows::drop_unproven(dir, scan.naming(proposal)).await?;
     let (named_by, _) = keep_counting(dir, &standing, named_by, None).await?;
     for i in named_by {
