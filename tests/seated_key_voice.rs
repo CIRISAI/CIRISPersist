@@ -414,8 +414,8 @@ async fn withdrawal_by_d(
 
 /// A withdrawal by a seated key signing as the identity (its head the seat's
 /// own row, so the seat is in the withdrawal's past) counts as the
-/// identity's; signing as itself it counts for no one, though Verify's recheck
-/// admits it (its kid is of its own `iss`).
+/// identity's, and so does one it signs under its own name: the key is in that
+/// one person's list.
 async fn withdrawal_by_a_seated_key(dsn: &str) {
     let w = world(dsn).await;
     let dir = w.store.federation_directory();
@@ -446,8 +446,8 @@ async fn withdrawal_by_a_seated_key(dsn: &str) {
         .await
         .expect("read");
     assert!(
-        matches!(got, Ok(None)),
-        "panicked-detail signing as itself counts for no one: {got:?}"
+        matches!(got, Ok(Some(_))),
+        "panicked-detail under its own name it counts for the person: {got:?}"
     );
 }
 

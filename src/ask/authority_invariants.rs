@@ -75,13 +75,8 @@ async fn the_lists_held_beside_the_row(dsn: &str) {
 
     let (got, _) = ask(&w, &target, &w.a).await;
     assert_eq!(got, Speaks::Yes, "the person's own first key");
-    // With the next kernel release this one is `Yes`.
-    let (got, row) = ask(&w, &target, &w.b).await;
-    assert_eq!(
-        got,
-        Speaks::NotYet { waits_on: row },
-        "in this person's list"
-    );
+    let (got, _) = ask(&w, &target, &w.b).await;
+    assert_eq!(got, Speaks::Yes, "in this person's list");
     let (got, _) = ask(&w, &target, &x.b).await;
     assert_eq!(got, Speaks::No, "in another person's list only");
     let (got, row) = ask(&w, &target, &z).await;
