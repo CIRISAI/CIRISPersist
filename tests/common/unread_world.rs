@@ -401,6 +401,7 @@ impl World {
     pub async fn removal_of(&self, member: &Person, at: u64) -> (Vec<u8>, Vec<u8>) {
         use ciris_persist::ask::produce::counted_removal;
         let change = Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &self.group,
             member: &member.pen.iss,
@@ -538,6 +539,7 @@ pub async fn two_scope_delegation(w: &World, who: &Person) -> Vec<u8> {
     let d = duty_conferral(
         &who.pen,
         &DutyConferral {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             delegate: &who.pen.iss,
             duty: "moderate",
             valid_until_ms: None,

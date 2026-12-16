@@ -15,10 +15,11 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
-    accept_invitation, counted_removal, counted_widening, evict_device, found_room, further_voice,
-    key_record, occurrence, propose_member, BindingScope, Change, Eviction, Founder, Founding,
-    GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen, Proposal, RoomKeyFacts,
-    RoomVoice, VoiceEntries,
+    accept_invitation, counted_removal, counted_widening, counted_withdraw, dissolve_room,
+    duty_conferral, evict_device, found_room, further_voice, key_record, occurrence,
+    propose_member, roster_version, BindingScope, Change, DutyConferral, Eviction, Founder,
+    Founding, GrantPlacement, GroupKind, KeyRecord, Occurrence, OccurrenceKind, Pen, Proposal,
+    RecordChange, RoomKeyFacts, RoomVoice, RosterMember, VoiceEntries,
 };
 use ciris_persist::ask::seats::{
     concluded_room, counted_cites, group_id32, pending_of, restart_pending, roster_heads, AskError,
@@ -896,6 +897,238 @@ async fn waits_for_an_insiders_unheld_row(dsn: &str) {
     }
 }
 
+/// Whether every id of `ids` stands in `payload` (a row names it).
+fn names_all(payload: &[u8], ids: &[[u8; 32]]) -> bool {
+    ids.iter()
+        .all(|id| payload.windows(32).any(|w| w == id.as_slice()))
+}
+
+/// Every producer that takes `VoiceEntries` writes the entries into the row
+/// it finishes (under `refs.also.cites`), and writes none for `NoneCited`.
+async fn producers_write_the_entries(dsn: &str) {
+    let p = person(dsn).await;
+    let ids = [[0x31u8; 32], [0x32u8; 32]];
+    let entries = VoiceEntries::Cite(&ids);
+    let head = [0x41u8; 32];
+    let voice = [0x42u8; 32];
+    let acceptance = [0x43u8; 32];
+    let rv = RoomVoice::Private(&voice);
+    let mut checked: Vec<(&str, Vec<u8>, Vec<u8>)> = Vec::new();
+    // A founding row to head a roster change and a duty.
+    let founders = [Founder {
+        key: p.pen.iss.clone(),
+        role: Some("founder".into()),
+    }];
+    let f = found_room(
+        &p.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "chat",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &fresh(),
+            membership: Some("private"),
+            cites: &[voice],
+            voice: Some(&voice),
+        },
+    )
+    .expect("found_room");
+    let founding = sign(&p, &f.draft).await;
+    fn mk<'a>(
+        e: VoiceEntries<'a>,
+        group: &'a str,
+        head: &'a [u8; 32],
+        rv: RoomVoice<'a>,
+    ) -> Change<'a> {
+        Change {
+            voice_entries: e,
+            kind: GroupKind::Community,
+            group,
+            member: "urn:ietf:params:oauth:ckt:sha-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            head,
+            effective_at_ms: 2_000,
+            asserted_at_ms: 2_000,
+            voice: rv,
+        }
+    }
+    let change = |e| mk(e, &f.group, &head, rv);
+    for (what, e) in [("cited", entries), ("none", VoiceEntries::NoneCited)] {
+        let mut drafts: Vec<(&str, Vec<u8>)> = Vec::new();
+        drafts.push((
+            "counted_widening",
+            counted_widening(&p.pen, &change(e), &acceptance, None, 2_000)
+                .expect("widening")
+                .payload,
+        ));
+        drafts.push((
+            "counted_removal",
+            counted_removal(&p.pen, &change(e), 2_000, &[], None)
+                .expect("removal")
+                .payload,
+        ));
+        drafts.push((
+            "propose_member",
+            propose_member(
+                &p.pen,
+                "urn:ietf:params:oauth:ckt:sha-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                &Proposal {
+                    voice_entries: e,
+                    kind: GroupKind::Community,
+                    group: &f.group,
+                    head: &head,
+                    role: None,
+                    asserted_at_ms: 2_000,
+                    expires_at_ms: 9_000_000,
+                    voice: rv,
+                },
+            )
+            .expect("proposal")
+            .payload,
+        ));
+        let members = [RosterMember {
+            key: p.pen.iss.clone(),
+            joined_at_ms: 1000,
+            role: Some("founder".into()),
+        }];
+        drafts.push((
+            "roster_version",
+            roster_version(
+                &p.pen,
+                &RecordChange {
+                    voice_entries: e,
+                    head_statement: &founding,
+                    members: &members,
+                    name: Some("chat two"),
+                    consensus_protocol: None,
+                    asserted_at_ms: 2_000,
+                    voice: rv,
+                },
+            )
+            .expect("record change")
+            .payload,
+        ));
+        drafts.push((
+            "dissolve_room",
+            dissolve_room(&p.pen, &founding, 2_000, 2_000, &rv, &e)
+                .expect("dissolution")
+                .payload,
+        ));
+        let conf = duty_conferral(
+            &p.pen,
+            &DutyConferral {
+                delegate: &p.pen.iss,
+                duty: "moderate",
+                valid_until_ms: None,
+                room: &f.group,
+                head: &head,
+                asserted_at_ms: 2_000,
+                voice_entries: e,
+            },
+        )
+        .expect("conferral");
+        let conf_st = sign(&p, &conf).await;
+        drafts.push(("duty_conferral", conf.payload));
+        drafts.push((
+            "counted_withdraw",
+            counted_withdraw(&p.pen, &conf_st, Some(&head), 2_100, &e)
+                .expect("withdrawal")
+                .payload,
+        ));
+        for (name, payload) in drafts {
+            checked.push((what, name.as_bytes().to_vec(), payload));
+        }
+    }
+    for (what, name, payload) in checked {
+        let name = String::from_utf8(name).unwrap();
+        let has = names_all(&payload, &ids);
+        match what {
+            "cited" => assert!(has, "{name} names every entry it was given"),
+            _ => assert!(!has, "{name} names none when it cites none"),
+        }
+    }
+}
+
+/// A widening over a room where a member votes from a second device, made by
+/// the real producer with the entries `counted_cites` answers: the second
+/// device's vote decides and the new member is in.
+async fn widening_names_entries_and_the_second_device_decides(dsn: &str) {
+    let w = room(dsn, 1).await;
+    let store = &w.a.engine;
+    put_all(store, &w.base, "step 1: the room").await;
+    put_all(store, &w.second_device, "step 2: B's second key").await;
+    let f = person(dsn).await;
+    let pf = person(dsn).await;
+    put(store, &pf.record, "step 3: F's person record").await;
+    let (rec_f, head_f) = room_key(&f, &w.group, &pf.pen.iss, 30, 3_000, None).await;
+    put(store, &rec_f, "step 4: F's room key").await;
+    let cites = w.cites(store).await;
+    let prop = propose_member(
+        &w.a.pen,
+        &f.pen.iss,
+        &Proposal {
+            voice_entries: VoiceEntries::NoneCited,
+            kind: GroupKind::Community,
+            group: &w.group,
+            head: &w.tip.0,
+            role: None,
+            asserted_at_ms: 3_100,
+            expires_at_ms: 9_000_000,
+            voice: RoomVoice::Private(&w.head_a.0),
+        },
+    )
+    .expect("proposal");
+    let prop_st = sign(&w.a, &prop).await;
+    put(store, &prop_st, "step 5: the proposal").await;
+    let prop_row = RowId::of_statement(&prop_st).unwrap();
+    let acc = accept_invitation(
+        &f.pen,
+        GroupKind::Community,
+        &w.group,
+        &prop_row.0,
+        None,
+        &RoomVoice::Private(&head_f.0),
+        3_110,
+    )
+    .expect("acceptance");
+    let acc_st = sign(&f, &acc).await;
+    put(store, &acc_st, "step 6: the acceptance").await;
+    let acc_row = RowId::of_statement(&acc_st).unwrap();
+    let wid = counted_widening(
+        &w.a.pen,
+        &Change {
+            voice_entries: VoiceEntries::Cite(&cites),
+            kind: GroupKind::Community,
+            group: &w.group,
+            member: &f.pen.iss,
+            head: &w.tip.0,
+            effective_at_ms: 3_120,
+            asserted_at_ms: 3_120,
+            voice: RoomVoice::Private(&w.head_a.0),
+        },
+        &acc_row.0,
+        None,
+        3_120,
+    )
+    .expect("widening");
+    assert!(
+        names_all(&wid.payload, &cites),
+        "the widening names every entry counted_cites answered"
+    );
+    let wid_st = sign(&w.a, &wid).await;
+    put(store, &wid_st, "step 7: the widening (A)").await;
+    for v in [&w.c, &w.b2] {
+        let st = sign(v, &further_voice(&wid_st, &v.pen).expect("voice")).await;
+        put(store, &st, "step 8: a further voice").await;
+    }
+    let roster = roster_of(store, &w.group).await.expect("step 9: reads");
+    assert!(
+        roster.contains(&f.pen.iss),
+        "A, C and B's second device are three of five: the new member is in"
+    );
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -971,4 +1204,12 @@ both!(
 both!(
     a_live_keys_row_with_an_unheld_past_is_waited_for_and_named,
     waits_for_an_insiders_unheld_row
+);
+both!(
+    every_producer_writes_the_entries_it_is_given_into_the_row,
+    producers_write_the_entries
+);
+both!(
+    a_widening_names_the_entries_and_a_second_devices_vote_decides,
+    widening_names_entries_and_the_second_device_decides
 );

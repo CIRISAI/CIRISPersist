@@ -493,6 +493,7 @@ async fn members_remove_body(dsn: &str) {
     );
     let head = *heads.heads.first().expect("step 2: the room has a head");
     let change = Change {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind: GroupKind::Community,
         group: &w.group,
         member: &w.rb.pen.iss,
@@ -712,6 +713,7 @@ async fn pending_change_and_unheld_row_body(dsn: &str) {
     let w = world(dsn).await;
     let unheld_head = [0xC3u8; 32];
     let change = Change {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind: GroupKind::Community,
         group: &w.group,
         member: &w.x.pen.iss,
