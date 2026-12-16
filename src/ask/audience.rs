@@ -967,8 +967,13 @@ where
             }
         }
     }
-    // Only a binding by a key or voice of the room's wrap set is the room's
-    // own: a binding by a key outside it is no part of the reading.
+    eprintln!(
+        "DIAG in_room_bindings node {node:?} all {} ids {}",
+        all.len(),
+        ids.len()
+    ); // DIAG
+       // Only a binding by a key or voice of the room's wrap set is the room's
+       // own: a binding by a key outside it is no part of the reading.
     if !ids.is_empty() {
         let Some(gid) = crate::ask::seats::group_id32(group) else {
             return Ok(Vec::new());
@@ -989,6 +994,7 @@ where
                 }
             }
         }
+        eprintln!("DIAG kept {} members {members:?}", kept.len()); // DIAG
         ids = kept;
     }
     // The seat lane reads this room's bindings on their own: the node's
@@ -1003,6 +1009,7 @@ where
             Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
         };
+    eprintln!("DIAG owner {:?} live {}", reading.owner, reading.live.len()); // DIAG
     if reading.owner.is_none() {
         return Ok(Vec::new());
     }
