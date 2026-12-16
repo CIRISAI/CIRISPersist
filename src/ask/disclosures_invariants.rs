@@ -1029,9 +1029,12 @@ where
     d.put_edition2_statement(&crate::ask::rows::decode_statement(&ws).unwrap())
         .await
         .unwrap();
-    let cut = cut_if_withdrawn(d, &row, "node", chrono::Utc::now())
-        .await
-        .unwrap();
+    let cut = crate::ask::own_copy::with_device_keys(
+        Some(Default::default()),
+        cut_if_withdrawn(d, &row, "node", chrono::Utc::now()),
+    )
+    .await
+    .unwrap();
     assert!(
         matches!(cut, Cut::Tombstoned { deleted: 1, ref digests, .. } if digests == &vec![digest]),
         "{cut:?}"
@@ -1263,9 +1266,12 @@ where
                 .is_some(),
             "{dimension}: the withdrawal is admitted"
         );
-        let cut = cut_if_withdrawn(d, &row, "node", chrono::Utc::now())
-            .await
-            .unwrap();
+        let cut = crate::ask::own_copy::with_device_keys(
+            Some(Default::default()),
+            cut_if_withdrawn(d, &row, "node", chrono::Utc::now()),
+        )
+        .await
+        .unwrap();
         if want == WithdrawalDescent::Nothing {
             assert_eq!(cut, Cut::Stands, "{dimension}");
             assert_eq!(

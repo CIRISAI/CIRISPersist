@@ -15,7 +15,9 @@
 //! - **Never reported.** A row withdrawn by its author, which would be cut
 //!   for this reason, is kept and counted as waiting for the device's keys.
 //!   Other cuts (by the person it is about, by a moderator) are not delayed.
-//! - **A read that waits or fails** keeps the row and counts it.
+//! - **A read that waits or fails** keeps the row and counts it. The holder
+//!   asks about its own keys first; a stranger or a server whose keys are all
+//!   assigned does not wait for an unreadable list of somebody else's.
 //! - **Decided once.** The first time a withdrawal is processed with the
 //!   keys known and the copy kept, the decision is recorded per row as a
 //!   local header; later passes do not decide it again (a device removed
@@ -40,8 +42,7 @@ tokio::task_local! {
 }
 
 /// Runs `f` with the device keys the host reported (`None`: never reported).
-/// Outside this scope [`decide`] does not delay or keep anything, which is
-/// the behaviour of a caller that has no engine.
+/// Outside this scope no keys are known and [`decide`] waits for them.
 pub async fn with_device_keys<F: Future>(keys: Option<BTreeSet<Key>>, f: F) -> F::Output {
     KEYS.scope(keys, f).await
 }
@@ -160,16 +161,93 @@ where
         .await
 }
 
-/// **The rule.** `row` is withdrawn by `w_signer`; `t_signer` signed it; this
-/// holder's engine key is `node`. With `persist`, a kept copy is recorded.
+/// The key the row is written for: the row's author (the person in whose
+/// name it was signed), else the key that signed it.
+#[must_use]
+pub fn author_of(t: &crate::present::row::PRow) -> Key {
+    t.author.clone().unwrap_or_else(|| t.signer.clone())
+}
+
+/// The keys this holder holds (the host's and the engine's own), each with
+/// the person it belongs to, read once.
+#[derive(Clone, Debug)]
+pub struct Mine {
+    keys: Vec<(Key, Result<Option<Key>, String>)>,
+}
+
+/// Reads who each of this holder's keys belongs to.
+pub async fn mine<D>(dir: &D, device_keys: &BTreeSet<Key>, node: &Key) -> Mine
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut all: BTreeSet<Key> = device_keys.clone();
+    if !node.is_empty() {
+        all.insert(node.clone());
+    }
+    let mut keys = Vec::with_capacity(all.len());
+    for k in all {
+        let p = crate::ask::seats::person_of_key(dir, &k)
+            .await
+            .map_err(|e| e.to_string());
+        keys.push((k, p));
+    }
+    Mine { keys }
+}
+
+/// Does one of this holder's keys belong to the author's person? The holder
+/// asks about ITS OWN keys first (it holds their records): a key that is the
+/// author's, or whose person is the author (or the author's person), keeps
+/// the copy. Only a key of this holder that cannot be assigned, or an author
+/// whose person cannot be read while no key matched, leaves it open.
 ///
 /// # Errors
-/// A directory read or write failure on the record (a person or device-list
-/// read that fails is a [`Decision::Waits`], never an error).
+/// The reason the answer is not known yet.
+pub async fn holds<D>(dir: &D, mine: &Mine, author: &Key) -> Result<bool, String>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let ap = crate::ask::seats::person_of_key(dir, author)
+        .await
+        .map_err(|e| e.to_string());
+    let author_person: Option<&Key> = match &ap {
+        Ok(Some(q)) => Some(q),
+        _ => None,
+    };
+    let mut open: Option<String> = None;
+    for (k, p) in &mine.keys {
+        if k == author || author_person.is_some_and(|q| q == k) {
+            return Ok(true);
+        }
+        match p {
+            Ok(Some(p)) if p == author || author_person.is_some_and(|q| q == p) => {
+                return Ok(true);
+            }
+            Ok(_) => {}
+            Err(e) => open = Some(format!("a key of this device cannot be assigned: {e}")),
+        }
+    }
+    if let Some(e) = open {
+        return Err(e);
+    }
+    if let Err(e) = ap {
+        return Err(format!("the author's person cannot be read: {e}"));
+    }
+    Ok(false)
+}
+
+/// **The rule.** `row` is withdrawn in the name of `w_signer` ([`author_of`] of
+/// the withdrawal); its author is `author`
+/// ([`author_of`]); this holder's engine key is `node`. With `persist`, a
+/// kept copy is recorded. Outside a key scope no keys are known, so the
+/// author's own withdrawal waits.
+///
+/// # Errors
+/// A directory read or write failure on the record (a person read that fails
+/// is a [`Decision::Waits`], never an error).
 pub async fn decide<D>(
     dir: &D,
     row: &RowId,
-    t_signer: &Key,
+    author: &Key,
     w_signer: &Key,
     node: &Key,
     persist: bool,
@@ -177,20 +255,20 @@ pub async fn decide<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let Some(reported) = scoped() else {
-        return Ok(Decision::Cut);
-    };
+    let reported = scoped().flatten();
     // Whose withdrawal is it: only the author's own (or a key of the same
     // person) is delayed or kept here; any other cut goes ahead as before.
-    let author = crate::ask::seats::person_of_key(dir, t_signer).await;
-    let by_author = w_signer == t_signer
-        || match (
-            &author,
-            crate::ask::seats::person_of_key(dir, w_signer).await,
-        ) {
-            (Ok(Some(a)), Ok(Some(w))) => *a == w,
-            _ => false,
-        };
+    let ap = crate::ask::seats::person_of_key(dir, author).await;
+    let by_author = if w_signer == author {
+        true
+    } else {
+        match (&ap, crate::ask::seats::person_of_key(dir, w_signer).await) {
+            (Ok(a), Ok(Some(w))) => w == *author || a.as_ref().is_some_and(|a| *a == w),
+            (_, Ok(None)) => false,
+            (Err(e), _) => return Ok(Decision::Waits(WaitsFor::DeviceList(e.to_string()))),
+            (_, Err(e)) => return Ok(Decision::Waits(WaitsFor::DeviceList(e.to_string()))),
+        }
+    };
     if !by_author {
         return Ok(Decision::Cut);
     }
@@ -202,61 +280,19 @@ where
     let Some(device_keys) = reported else {
         tracing::warn!(
             row = %row.hex(),
-            "the author's withdrawal waits: this device's keys were never reported"
+            "the author's withdrawal waits: this device's keys were not reported"
         );
         return Ok(Decision::Waits(WaitsFor::DeviceKeys));
     };
-    let (person, list) = match author {
-        Ok(p) => match device_list(dir, t_signer, p).await {
-            Ok(pl) => pl,
-            Err(e) => return Ok(Decision::Waits(WaitsFor::DeviceList(e))),
-        },
-        Err(e) => return Ok(Decision::Waits(WaitsFor::DeviceList(e.to_string()))),
-    };
-    if !holds_a_key(&device_keys, node, t_signer, &person, &list) {
-        return Ok(Decision::Cut);
+    let m = mine(dir, &device_keys, node).await;
+    match holds(dir, &m, author).await {
+        Err(e) => Ok(Decision::Waits(WaitsFor::DeviceList(e))),
+        Ok(false) => Ok(Decision::Cut),
+        Ok(true) => {
+            if persist {
+                record(dir, row, Answer::Keep, node, crate::host::clock::now()).await?;
+            }
+            Ok(Decision::Keeps(Keeps::DeviceKey))
+        }
     }
-    if persist {
-        record(dir, row, Answer::Keep, node, crate::host::clock::now()).await?;
-    }
-    Ok(Decision::Keeps(Keeps::DeviceKey))
-}
-
-/// The author's person and that person's device list NOW. `person` is what
-/// [`crate::ask::seats::person_of_key`] answered for the author (`None`: the
-/// author is its own person). The error is the reason the list cannot be
-/// read.
-///
-/// # Errors
-/// The text of the read failure.
-pub async fn device_list<D>(
-    dir: &D,
-    author: &Key,
-    person: Option<Key>,
-) -> Result<(Key, BTreeSet<Key>), String>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let person = person.unwrap_or_else(|| author.clone());
-    let list = crate::ask::seats::person_keys(dir, &person)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok((person, list))
-}
-
-/// Does this holder hold a key that is the author's or on the author's
-/// person's device list? The holder's keys are the ones the host reported
-/// and the engine's own. An owner binding is not looked at: it never counts.
-#[must_use]
-pub fn holds_a_key(
-    device_keys: &BTreeSet<Key>,
-    node: &Key,
-    author: &Key,
-    person: &Key,
-    list: &BTreeSet<Key>,
-) -> bool {
-    device_keys
-        .iter()
-        .chain(std::iter::once(node))
-        .any(|k| k == author || k == person || list.contains(k))
 }

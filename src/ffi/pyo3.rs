@@ -4017,17 +4017,11 @@ impl PyEngine {
     }
 
     /// **The person's answer** about the author's own copy: `answer` is
-    /// `"keep"` or `"delete"`, for `rows` (64-hex ids) or, with `None`, for
-    /// every row waiting for the keys. Recorded once per row; the sweep does
-    /// not decide it again; a delete cuts now. The same call serves a device
+    /// `"keep"` or `"delete"`, for exactly the `rows` (64-hex ids) the person
+    /// saw; there is no default and an empty list does nothing. Recorded once
+    /// per row; the sweep does not decide it again; a delete cuts now. The same call serves a device
     /// removed from the author's list. Returns `{"answered", "cut"}`.
-    #[pyo3(signature = (answer, rows = None))]
-    fn own_copy_answer(
-        &self,
-        py: Python<'_>,
-        answer: &str,
-        rows: Option<Vec<String>>,
-    ) -> PyResult<String> {
+    fn own_copy_answer(&self, py: Python<'_>, answer: &str, rows: Vec<String>) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
             let answer = match answer {
@@ -4039,24 +4033,20 @@ impl PyEngine {
                     )))
                 }
             };
-            let ids = match rows {
-                Some(r) => Some(
-                    r.iter()
-                        .map(|h| {
-                            Ok(crate::federation::edition2::names::RowId(
-                                parse_digest32_hex("rows", h)?,
-                            ))
-                        })
-                        .collect::<PyResult<Vec<_>>>()?,
-                ),
-                None => None,
-            };
+            let ids = rows
+                .iter()
+                .map(|h| {
+                    Ok(crate::federation::edition2::names::RowId(
+                        parse_digest32_hex("rows", h)?,
+                    ))
+                })
+                .collect::<PyResult<Vec<_>>>()?;
             let engine = self.keyed_view()?;
             let runtime = self.runtime.clone();
             let done = py.detach(move || {
                 runtime.block_on(async move {
                     engine
-                        .own_copy_answer(ids.as_deref(), answer)
+                        .own_copy_answer(&ids, answer)
                         .await
                         .map_err(federation_err_to_py)
                 })

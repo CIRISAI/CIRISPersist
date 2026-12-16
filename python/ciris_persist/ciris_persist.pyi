@@ -413,8 +413,8 @@ class Engine:
     def has_accord_conferred_role(self, key_id: str, role: str) -> bool:
         """(derived) deontic — v17.0.0 (CIRISPersist#440, CC 3.4.9) — does key_id hold role effectively? True iff the stored federation_keys row claims role on either role surfac..."""
 
-    def own_copy_answer(self, answer: str, rows: list[str] | None = None) -> str:
-        """(derived) deontic — The person's answer about the author's own copy: answer is "keep" or "delete", for rows (64-hex ids) or, with None, for every row waiting for the k..."""
+    def own_copy_answer(self, answer: str, rows: list[str]) -> str:
+        """(derived) deontic — The person's answer about the author's own copy: answer is "keep" or "delete", for exactly the rows (64-hex ids) the person saw; there is no defaul..."""
 
     def publish_self_occurrence(self, identity_key_id: str, device_class: str, valid_until_iso: str | None = None) -> str:
         """(derived) deontic — CIRISPersist#851 (BLOB_REPLICATION.md §20.3) — publish this node's own content-only occurrence under identity_key_id (its owner), signed with the L..."""

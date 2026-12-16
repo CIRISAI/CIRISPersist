@@ -893,7 +893,16 @@ where
             // The author's own copy (CC 3.3.6.4): one rule for the rows, the
             // files and the chunks, which all read the withdrawal here.
             if let (Some(n), Some(erasure::Erase::Erase(_))) = (node, &erase) {
-                match crate::ask::own_copy::decide(dir, row, &t.signer, &w.signer, n, true).await? {
+                match crate::ask::own_copy::decide(
+                    dir,
+                    row,
+                    &crate::ask::own_copy::author_of(&t),
+                    &crate::ask::own_copy::author_of(&w),
+                    n,
+                    true,
+                )
+                .await?
+                {
                     crate::ask::own_copy::Decision::Cut => {}
                     crate::ask::own_copy::Decision::Keeps(_)
                     | crate::ask::own_copy::Decision::Waits(_) => {

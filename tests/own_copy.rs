@@ -248,7 +248,7 @@ async fn decided_once(s: u8, dsn_n: &str, scan: Scan) {
     );
     let done =
         sc.n.engine
-            .own_copy_answer(Some(&[row]), Answer::Delete)
+            .own_copy_answer(&[row], Answer::Delete)
             .await
             .expect("the person's answer");
     assert_eq!(done.answered, 1, "{done:?}");
@@ -554,4 +554,137 @@ async fn a_files_bytes_follow_the_one_rule_at_every_size_on_postgres() {
         })
         .await;
     }
+}
+
+// ----------------------------------------------------- safety of the rule
+
+/// The cut asked outside any key scope knows no keys: it deletes nothing.
+async fn outside_a_scope(s: u8, dsn_n: &str, scan: Scan) {
+    use ciris_persist::ask::disclosures::{cut_if_withdrawn, Cut};
+    let sc = scene(s, dsn_n).await;
+    let mark = format!("NO-SCOPE-MARK-{s}");
+    let (_row, w) = put_row(&sc, &mark, s.wrapping_add(30)).await;
+    // The keys were never told, so the engine keeps the row too.
+    sc.n.engine
+        .put_edition2_statement(&w, None)
+        .await
+        .expect("the withdrawal is held");
+    let (_, held) = scan.count(mark.as_bytes()).await;
+    assert!(held > 0, "never told: the copy stays");
+    let row = _row;
+    let node = sc.n.engine.local_derived_key_id().await.expect("node key");
+    let cut = if let Some(b) = sc.n.engine.sqlite_backend() {
+        cut_if_withdrawn(b.as_ref(), &row, &node, chrono::Utc::now()).await
+    } else {
+        #[cfg(feature = "postgres")]
+        {
+            let b = sc.n.engine.postgres_backend().expect("postgres");
+            cut_if_withdrawn(b.as_ref(), &row, &node, chrono::Utc::now()).await
+        }
+        #[cfg(not(feature = "postgres"))]
+        unreachable!("no backend")
+    }
+    .expect("the cut is asked");
+    assert!(
+        !matches!(cut, Cut::Dropped { .. } | Cut::Tombstoned { .. }),
+        "outside a key scope nothing is deleted: {cut:?}"
+    );
+    let (_, after) = scan.count(mark.as_bytes()).await;
+    assert!(after > 0, "outside a key scope the copy stays: {cut:?}");
+}
+
+/// A row the person's second device signed and withdrew, whose own add this
+/// device does not hold, is still the person's: the device that holds the
+/// person's first key keeps its copy.
+async fn second_devices_row(s: u8, dsn_n: &str, scan: Scan) {
+    let sc = scene(s, dsn_n).await;
+    // A third key of the person, added with a head this node does not hold.
+    add_device_at(&sc.n.engine, &sc.a, &sc.z, 650, true, Some([0x77; 32])).await;
+    sc.n.engine
+        .set_local_device_keys(keys_of(&sc, &[K::D]))
+        .await
+        .expect("the sweep the keys start");
+    let mark = format!("SECOND-DEVICE-ROW-{s}");
+    let (fa, _c, head, founded) = chat_in_room(&sc.a, &sc.a, "the room", s.wrapping_add(50)).await;
+    let pen = pen_of(&sc.z, &sc.a);
+    let chat = chat_as(&sc.z, &pen, &founded, &head, &mark).await;
+    let w = withdraw_chat_as(&sc.z, &pen, &chat, &head).await;
+    for (st, what) in [(&fa, "the founding"), (&chat, "the row")] {
+        sc.n.engine
+            .put_edition2_statement(st, None)
+            .await
+            .unwrap_or_else(|e| panic!("{what} is held: {e:?}"));
+    }
+    let (_, before) = scan.count(mark.as_bytes()).await;
+    assert!(before > 0, "the second device's row is held here");
+    sc.n.engine
+        .put_edition2_statement(&w, None)
+        .await
+        .expect("the withdrawal is held");
+    sc.n.engine.withdrawal_sweep().await.expect("sweep");
+    let (_, after) = scan.count(mark.as_bytes()).await;
+    assert!(
+        after > 0,
+        "the person's first device keeps its copy of what the second device wrote"
+    );
+}
+
+/// The engine exists and the host has not told its keys yet: nothing is
+/// known, at the author's device and at a stranger's alike.
+async fn before_the_keys_are_told(s: u8, dsn_n: &str, scan: Scan) {
+    let sc = scene(s, dsn_n).await;
+    let mark = format!("BEFORE-TOLD-MARK-{s}");
+    let (row, _w) = put_row(&sc, &mark, s.wrapping_add(70)).await;
+    let _ = &scan;
+    let asked =
+        sc.n.engine
+            .own_copy_after_withdrawal(&row)
+            .await
+            .expect("ask");
+    assert!(
+        matches!(asked, OwnCopyReading::NotKnownYet(_)),
+        "keys not told: not known yet, never Gone: {asked:?}"
+    );
+    assert_eq!(
+        sc.n.engine.local_device_keys(),
+        ciris_persist::LocalDeviceKeys::NeverTold
+    );
+    sc.n.engine
+        .set_local_device_keys(BTreeSet::new())
+        .await
+        .expect("keys told");
+    assert_eq!(
+        sc.n.engine.local_device_keys(),
+        ciris_persist::LocalDeviceKeys::Told(BTreeSet::new()),
+        "an empty set is an answer"
+    );
+    let asked =
+        sc.n.engine
+            .own_copy_after_withdrawal(&row)
+            .await
+            .expect("ask");
+    assert_eq!(
+        asked,
+        OwnCopyReading::Gone(GoneBecause::NotADeviceOfTheAuthor),
+        "told empty: nothing would stay"
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rule_is_safe_on_sqlite() {
+    let (_h, dsn, scan) = disk("other.db");
+    outside_a_scope(160, &dsn, scan).await;
+    let (_h, dsn, scan) = disk("other.db");
+    second_devices_row(170, &dsn, scan).await;
+    let (_h, dsn, scan) = disk("other.db");
+    before_the_keys_are_told(180, &dsn, scan).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rule_is_safe_on_postgres() {
+    on_pg(|dsn, scan| async move { outside_a_scope(160, &dsn, scan).await }).await;
+    on_pg(|dsn, scan| async move { second_devices_row(170, &dsn, scan).await }).await;
+    on_pg(|dsn, scan| async move { before_the_keys_are_told(180, &dsn, scan).await }).await;
 }

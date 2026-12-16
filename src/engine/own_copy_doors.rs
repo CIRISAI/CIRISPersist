@@ -201,7 +201,7 @@ impl Engine {
                         else {
                             continue;
                         };
-                        let d = own_copy::decide(b, &n.row, &t.signer, &w.signer, &node, false)
+                        let d = own_copy::decide(b, &n.row, &own_copy::author_of(&t), &own_copy::author_of(&w), &node, false)
                             .await?;
                         let since =
                             crate::federation::FederationDirectory::edition2_first_held_us(b, &id)
@@ -237,27 +237,20 @@ impl Engine {
             .collect())
     }
 
-    /// **The person's answer**, for `rows` (`None`: every row waiting for the
-    /// keys): keep or delete. The answer is recorded once per row and the
-    /// sweep does not decide it again; a delete also cuts now. Serves the
-    /// same call for a device removed from the list.
+    /// **The person's answer**, for exactly the `rows` the person saw (an
+    /// empty list does nothing): keep or delete. The answer is recorded once
+    /// per row and the sweep does not decide it again; a delete also cuts
+    /// now. Serves the same call for a device removed from the list. A copy
+    /// that arrives while the person reads the list is never answered unseen.
     ///
     /// # Errors
     /// A directory read or write failure.
     pub async fn own_copy_answer(
         &self,
-        rows: Option<&[RowId]>,
+        rows: &[RowId],
         answer: Answer,
     ) -> Result<OwnCopyAnswered, Error> {
-        let targets: Vec<RowId> = match rows {
-            Some(r) => r.to_vec(),
-            None => self
-                .own_copies_waiting()
-                .await?
-                .into_iter()
-                .map(|w| w.row)
-                .collect(),
-        };
+        let targets: Vec<RowId> = rows.to_vec();
         let node = self.local_derived_key_id().await.unwrap_or_default();
         let at = crate::host::clock::now();
         let mut out = OwnCopyAnswered::default();
@@ -298,7 +291,11 @@ impl Engine {
         let node = self.local_derived_key_id().await.unwrap_or_default();
         let reported = self.reported_keys();
         on_backend!(self, b => {
-            let mut lists: BTreeMap<Key, Result<(Key, BTreeSet<Key>), String>> = BTreeMap::new();
+            let mine = match &reported {
+                Some(keys) => Some(own_copy::mine(b, keys, &node).await),
+                None => None,
+            };
+            let mut asked: BTreeMap<Key, Result<bool, String>> = BTreeMap::new();
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
                 let Ok(crate::ask::rows::Loaded::Row(t)) = crate::ask::rows::load_row(b, row).await
@@ -317,33 +314,25 @@ impl Engine {
                     }
                     None => {}
                 }
-                let Some(keys) = &reported else {
+                let Some(mine) = &mine else {
                     out.push((
                         *row,
                         OwnCopyReading::NotKnownYet("this device's keys were never reported".into()),
                     ));
                     continue;
                 };
-                if !lists.contains_key(&t.signer) {
-                    let person = crate::ask::seats::person_of_key(b, &t.signer).await;
-                    let l = match person {
-                        Ok(p) => own_copy::device_list(b, &t.signer, p).await,
-                        Err(e) => Err(e.to_string()),
-                    };
-                    lists.insert(t.signer.clone(), l);
+                let author = own_copy::author_of(&t);
+                if !asked.contains_key(&author) {
+                    let r = own_copy::holds(b, mine, &author).await;
+                    asked.insert(author.clone(), r);
                 }
-                match &lists[&t.signer] {
+                match &asked[&author] {
                     Err(e) => out.push((*row, OwnCopyReading::NotKnownYet(e.clone()))),
-                    Ok((person, list)) => {
-                        if own_copy::holds_a_key(keys, &node, &t.signer, person, list) {
-                            out.push((*row, stays(b, row).await));
-                        } else {
-                            out.push((
-                                *row,
-                                OwnCopyReading::Gone(GoneBecause::NotADeviceOfTheAuthor),
-                            ));
-                        }
-                    }
+                    Ok(true) => out.push((*row, stays(b, row).await)),
+                    Ok(false) => out.push((
+                        *row,
+                        OwnCopyReading::Gone(GoneBecause::NotADeviceOfTheAuthor),
+                    )),
                 }
             }
             Ok(out)

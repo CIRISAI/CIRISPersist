@@ -36,7 +36,7 @@ async fn body(dsn_x: &str, scan: Scan) {
     }
     let (fa1, chat1, head1, _) = chat_in_room(&a1, &a1, "WAIT-MARK-FIRST", 7).await;
     let (fa2, chat2, head2, _) = chat_in_room(&a2, &a2, "WAIT-MARK-SECOND", 8).await;
-    let w1 = withdraw_chat(&d1, &chat1, &head1).await;
+    let w1 = withdraw_chat_as(&d1, &pen_of(&d1, &a1), &chat1, &head1).await;
     let w2 = withdraw_chat(&a2, &chat2, &head2).await;
     for (st, what) in [
         (&fa1, "the first room"),
@@ -98,7 +98,7 @@ async fn body(dsn_x: &str, scan: Scan) {
     );
     // 4. Words that arrive only after the withdrawal and the add are never kept.
     let (fa3, chat3, head3, _) = chat_in_room(&a1, &a1, "WAIT-MARK-LATE", 9).await;
-    let w3 = withdraw_chat(&d1, &chat3, &head3).await;
+    let w3 = withdraw_chat_as(&d1, &pen_of(&d1, &a1), &chat3, &head3).await;
     for (st, what) in [(&fa3, "the late room"), (&w3, "the late withdrawal")] {
         x.engine
             .put_edition2_statement(st, None)

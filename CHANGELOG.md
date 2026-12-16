@@ -31,7 +31,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `waiting_for_device_keys`); a withdrawal by the person it is about or by a
   moderator is never delayed. A device list that cannot be read keeps the row.
   A kept copy is decided once and recorded; `own_copies_waiting()` lists the
-  rows that wait and `own_copy_answer(rows, Keep | Delete)` is the person's
+  rows that wait and `own_copy_answer(rows, Keep | Delete)` (the rows the person saw; an empty list does nothing) is the person's
   answer, and serves a device removed from the list.
   `own_copy_after_withdrawal(row)` and `_many` read, without cutting, whether
   the copy would stay (`Stays`, `Gone`, `NotKnownYet`).

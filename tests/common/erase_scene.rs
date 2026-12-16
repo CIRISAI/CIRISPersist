@@ -375,3 +375,58 @@ pub async fn withdraw_by_hand(
     .expect("hand-built draft");
     by.engine.sign_draft(&draft).await.expect("by signs")
 }
+
+/// The pen a device signs with for its person: the device's key, the
+/// person's identity.
+pub fn pen_of(device: &Person, person: &Person) -> Pen {
+    Pen {
+        kid: device.pen.kid,
+        iss: person.pen.iss.clone(),
+    }
+}
+
+/// [`withdraw_chat`] by `signer`'s key in the name of `pen`'s identity: a
+/// person's second device withdrawing what the person posted.
+pub async fn withdraw_chat_as(signer: &Person, pen: &Pen, chat: &[u8], head: &[u8; 32]) -> Vec<u8> {
+    let w = content_withdraw(
+        pen,
+        &Retraction {
+            target_statement: chat,
+            head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 3000,
+        },
+    )
+    .expect("withdraw draft");
+    signer.engine.sign_draft(&w).await.expect("device signs")
+}
+
+/// A chat row written by `signer`'s key in the name of `pen`'s identity.
+pub async fn chat_as(
+    signer: &Person,
+    pen: &Pen,
+    founded: &ciris_persist::ask::produce::FoundedRoom,
+    head: &[u8; 32],
+    text: &str,
+) -> Vec<u8> {
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &founded.group,
+        head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2100,
+    };
+    let msg = Value::Map(vec![
+        (Value::Text("n".into()), Value::Uint(2)),
+        (Value::Text("text".into()), Value::Text(text.into())),
+    ]);
+    let d = content_row(pen, "chat:message:v1", &msg, &facts).expect("chat");
+    signer
+        .engine
+        .sign_blind_draft(&d)
+        .await
+        .expect("device signs")
+}
