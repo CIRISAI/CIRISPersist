@@ -52,6 +52,11 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   no longer as a half-signed owner binding, so a node that ends its own
   binding, or an owner that ends theirs, is answered as unowned and the owner
   reading no longer waits on nothing.
+- **A withdrawal whose past is not all held makes the owner reading wait
+  only when its signer may withdraw the binding.** The owner's or the node's
+  own withdrawal waits and names the missing row; a withdrawal by anyone else
+  changes nothing and nothing waits, so a stranger cannot hold up a node. The
+  rule is the one `ask::withdrawals` already answers by.
 - **A wait names the held rows that do not present, with why.**
   `RootError::Waiting`, `RouteReadError::Waiting` and `ClaimBuild::Waiting`
   carry a new field, `not_presentable: Vec<(RowId, String)>`, and print it.
