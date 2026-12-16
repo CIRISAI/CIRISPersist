@@ -28,6 +28,11 @@ pub struct Person {
 }
 
 pub async fn person(seed: u8, dsn: &str) -> Person {
+    typed_person(seed, dsn, "user").await
+}
+
+/// [`person`], whose own record types it `identity_type`.
+pub async fn typed_person(seed: u8, dsn: &str, identity_type: &str) -> Person {
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "kept-row").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
         SigningKey::from_bytes(&[seed; 32]),
@@ -42,7 +47,7 @@ pub async fn person(seed: u8, dsn: &str) -> Person {
     let key = ciris_persist::federation::edition2::produce::composite_public_key(&signer)
         .await
         .expect("key");
-    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let rec: Draft = key_record_draft(&key, &[identity_type], 0, None, None).expect("record draft");
     let record = engine.sign_draft(&rec).await.expect("sign record");
     Person {
         engine,
@@ -260,6 +265,22 @@ pub async fn chat_in_room(
     [u8; 32],
     ciris_persist::ask::produce::FoundedRoom,
 ) {
+    chat_in_room_citing(founder, author, text, nonce, &[]).await
+}
+
+/// [`chat_in_room`], the founding citing `cites`.
+pub async fn chat_in_room_citing(
+    founder: &Person,
+    author: &Person,
+    text: &str,
+    nonce: u8,
+    cites: &[[u8; 32]],
+) -> (
+    Vec<u8>,
+    Vec<u8>,
+    [u8; 32],
+    ciris_persist::ask::produce::FoundedRoom,
+) {
     let founders = vec![Founder {
         key: founder.pen.iss.clone(),
         role: None,
@@ -275,7 +296,7 @@ pub async fn chat_in_room(
             founded_at_ms: 1000,
             nonce: &[nonce; 32],
             membership: None,
-            cites: &[],
+            cites,
             voice: None,
         },
     )
