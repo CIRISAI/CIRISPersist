@@ -1999,6 +1999,16 @@ where
             }
         }
     }
+    // The viewer's own consent, or a row of the viewer's naming it, whose
+    // past is not all held: the view waits for it.
+    let own: BTreeSet<RowId> = seed.iter().copied().filter(|i| i != item).collect();
+    let gaps = seats::incomplete_among(dir, &own).await?;
+    if !gaps.is_empty() {
+        return Err(AskError::Waiting {
+            lacks: gaps.into_iter().collect(),
+            not_presentable: Vec::new(),
+        });
+    }
     let cr = seats::concluded_room_with(dir, room, seed).await?;
     let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
         return Err(AskError::Waiting {

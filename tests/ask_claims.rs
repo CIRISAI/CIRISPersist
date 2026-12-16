@@ -504,11 +504,20 @@ async fn config_former_owner_body(dsn: &str) {
     };
     let first = sign(owner, &config_set(&owner.pen, &set(1000)).unwrap()).await;
     put(e, &first).await;
-    put(
-        e,
-        &sign(owner, &claim_withdraw(&owner.pen, &o, None, 2000).unwrap()).await,
+    // The owner ends its binding with the owner's revocation of it.
+    let end = ciris_persist::ask::produce::revoke_owner_binding(
+        &owner.pen,
+        &ciris_persist::ask::produce::KeyRevocation {
+            revoked_key: &node.pen.iss,
+            revoked_after_ms: Some(2000),
+            placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            trusted_through: &[],
+            asserted_at_ms: 2000,
+        },
+        &binding.0,
     )
-    .await;
+    .expect("draft");
+    put(e, &sign(owner, &end).await).await;
     // The owner reading first: the binding is ended, so the renewal below
     // is by a former owner and not by the owner.
     let reading = ciris_persist::ask::accord_root::owner_of(dir.as_ref(), &node.pen.iss)
