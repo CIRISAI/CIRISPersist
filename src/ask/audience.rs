@@ -941,22 +941,19 @@ where
         .then_some(owner))
 }
 
-/// The room keys that own `node` IN-ROOM in the room `group` names (a
-/// concluded owner binding of the node whose `community_id` / `family_id` is
-/// `group`, authored by the room key): the keys the node holds a private
-/// room's content under.
-///
-/// # Errors
-/// [`AudienceError`] for a read failure.
-pub(crate) async fn room_keys_of<D>(
+/// The concluded in-room owner bindings of `node` in the room `group` names
+/// (a binding whose `community_id` / `family_id` is `group`, authored by the
+/// room key), as `(author, signer)`: the voice the binding speaks as and the
+/// key that signed the owner's statement.
+async fn in_room_bindings<D>(
     dir: &D,
     node: &Key,
     group: &str,
-) -> Result<BTreeSet<Key>, AudienceError>
+) -> Result<Vec<(Key, Key)>, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut out = BTreeSet::new();
+    let mut out = Vec::new();
     for id in rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await? {
         if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
             let in_this_room = r.payload.as_ref().is_some_and(|p| {
@@ -965,18 +962,67 @@ where
                     .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
             });
             if in_this_room && crate::ask::seats::row_concluded(dir, &id).await? {
-                out.insert(r.author.clone().unwrap_or_else(|| r.signer.clone()));
+                out.push((
+                    r.author.clone().unwrap_or_else(|| r.signer.clone()),
+                    r.signer,
+                ));
             }
         }
     }
     Ok(out)
 }
 
+/// **Who may receive**: the room VOICES that own `node` IN-ROOM in the room
+/// `group` names (the author of each concluded in-room owner binding of the
+/// node): the keys of the room's wrap set the node receives a private room's
+/// content for. Any live room key of a voice speaks as that voice, so a node
+/// bound by a person's second device is the person's node.
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn room_voices_owning<D>(
+    dir: &D,
+    node: &Key,
+    group: &str,
+) -> Result<BTreeSet<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(in_room_bindings(dir, node, group)
+        .await?
+        .into_iter()
+        .map(|(author, _)| author)
+        .collect())
+}
+
+/// **Who holds a copy**: the room KEYS that own `node` IN-ROOM in the room
+/// `group` names, each the key that signed the owner's statement of a
+/// concluded in-room binding (never the node's own signature on it). A
+/// receipt's holder is the key that signed it, so a copy is the node's
+/// exactly when the receipt's signer is one of these.
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn room_keys_holding_for<D>(
+    dir: &D,
+    node: &Key,
+    group: &str,
+) -> Result<BTreeSet<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(in_room_bindings(dir, node, group)
+        .await?
+        .into_iter()
+        .map(|(_, signer)| signer)
+        .collect())
+}
+
 /// v62.2.0 (CIRISPersist#1283) — the nodes that the room keys `keys` own
-/// IN-ROOM in the room `group` names: the inverse of [`room_keys_of`], which
-/// stays the one rule (a node is answered only when `room_keys_of` of it
-/// holds one of `keys`). A private room's receipt is signed by a room key; a
-/// peer is linked by its node key.
+/// IN-ROOM in the room `group` names: the inverse of
+/// [`room_keys_holding_for`], which stays the one rule (a node is answered
+/// only when `room_keys_holding_for` of it holds one of `keys`). A private
+/// room's receipt is signed by a room key; a peer is linked by its node key.
 ///
 /// # Errors
 /// [`AudienceError`] for a read failure.
@@ -1001,15 +1047,14 @@ where
                     .iter()
                     .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
             });
-            let by = r.author.as_deref().unwrap_or(r.signer.as_str());
-            if in_this_room && keys.contains(by) {
+            if in_this_room && keys.contains(&r.signer) {
                 candidates.insert(r.sub.clone());
             }
         }
     }
     let mut out = BTreeSet::new();
     for node in candidates {
-        if room_keys_of(dir, &node, group)
+        if room_keys_holding_for(dir, &node, group)
             .await?
             .iter()
             .any(|k| keys.contains(k))

@@ -1049,6 +1049,188 @@ async fn a_binding_by_a_key_outside_the_room_changes_nothing(dsn: &str, dsn_b: &
     assert_eq!(receive(&w, &p).await, "go", "still taken");
 }
 
+/// A person on two devices with two nodes: the person's second device owns
+/// its node in-room, speaking as the person. A receipt counts for the node
+/// whose in-room binding the receipt's own key signed; both nodes may
+/// receive the room's content.
+async fn a_persons_two_devices_hold_by_key(dsn: &str, dsn_b: &str) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    let d2 = person(dsn_b, "user").await;
+    let nb2 = person(dsn_b, "node").await;
+    // The second device signs as the person, with its own key.
+    let pen2 = Pen {
+        kid: d2.pen.kid,
+        iss: w.rb.pen.iss.clone(),
+    };
+    let commitment = ciris_verify_core::edition2::room::seat_commitment(
+        &w.group,
+        &d2.pen.kid,
+        &w.pb_iss,
+        &[7; 32],
+    )
+    .expect("commitment");
+    let xw = vec![0x43u8; 1216];
+    let rec = key_record(&KeyRecord {
+        key: &d2.key,
+        identity_types: &["user"],
+        asserted_at_ms: 2_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room: &w.group,
+            kind: GroupKind::Community,
+            kem_xwing_pubkey: &xw,
+            seat_commitment: &commitment,
+            voice: Some(&w.rb.pen.iss),
+        }),
+        issuer: None,
+    })
+    .expect("further room key record");
+    let rec = d2.engine.sign_draft(&rec).await.expect("the new key signs");
+    let rec_row = RowId::of_statement(&rec).expect("row id");
+    let occ = occurrence(
+        &w.rb.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &w.rb.pen.iss,
+            occurrence_key_id: &d2.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_100,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &w.head_b.0,
+            further_heads: &[],
+            cites: &[rec_row.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::Community(&w.group),
+        },
+    )
+    .expect("occurrence draft");
+    let by_voice = w.rb.engine.sign_draft(&occ).await.expect("the voice signs");
+    let by_new = d2
+        .engine
+        .sign_draft(&further_voice(&by_voice, &d2.pen).expect("voice"))
+        .await
+        .expect("the new key signs");
+    let occ_row = RowId::of_statement(&by_voice).expect("row id");
+    let bd = owner_binding(
+        &pen2,
+        &nb2.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Community(&w.group),
+        2_200,
+    )
+    .expect("in-room binding");
+    let bo = d2.engine.sign_draft(&bd).await.expect("sign");
+    let bn = nb2
+        .engine
+        .sign_draft(&further_voice(&bo, &nb2.pen).expect("voice"))
+        .await
+        .expect("sign");
+    for (what, st) in [
+        ("the second node's key record", &nb2.record),
+        ("the second device's room key record", &rec),
+        ("the add, by the voice", &by_voice),
+        ("the add, by the new key", &by_new),
+        ("the in-room binding, by the second device", &bo),
+        ("the in-room binding, by the node", &bn),
+    ] {
+        for (name, e) in [("A", &w.store_a), ("B", &w.store_b)] {
+            e.put_edition2_statement(st, None)
+                .await
+                .unwrap_or_else(|e| panic!("{what} is kept on {name}: {e}"));
+        }
+    }
+    let dir_a = w.store_a.federation_directory();
+    for (peer, want) in [
+        (&w.nb, MayReceive::Yes),
+        (&nb2, MayReceive::Yes),
+        (&w.nx, MayReceive::No),
+    ] {
+        assert_eq!(
+            may_receive(dir_a.as_ref(), &p.file, &peer.pen.iss)
+                .await
+                .expect("row audience"),
+            want,
+            "the file row, asked for node {}",
+            peer.pen.iss
+        );
+    }
+    assert_eq!(offer(&w, &p, &nb2).await, "go", "the second node is served");
+
+    let holders = |me: &Person| {
+        let e = w.store_a.clone();
+        let me = me.pen.iss.clone();
+        let file = p.file;
+        async move {
+            let Holders::Nodes(mut v) = e.file_holders(&me, &file).await.expect("holders") else {
+                panic!("a file with holders");
+            };
+            v.sort();
+            v
+        }
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    // The first device's receipt names the first device's node only.
+    let first = own_receipt(
+        dir_a.as_ref(),
+        &w.rb.pen,
+        &p.file,
+        CustodyState::Here,
+        RoomVoice::Private(&w.head_b.0),
+        4_100,
+    )
+    .await
+    .expect("here draft");
+    let first = w.rb.engine.sign_draft(&first).await.expect("sign");
+    w.store_a
+        .put_edition2_statement(&first, None)
+        .await
+        .expect("the first device's receipt");
+    assert_eq!(
+        holders(&w.nx).await,
+        sorted(vec![w.na.pen.iss.clone(), w.nb.pen.iss.clone()]),
+        "the first device's receipt names the first node, not the second"
+    );
+    // The second device's receipt names the second device's node.
+    let second = own_receipt(
+        dir_a.as_ref(),
+        &pen2,
+        &p.file,
+        CustodyState::Here,
+        RoomVoice::Private(&occ_row.0),
+        4_200,
+    )
+    .await
+    .expect("here draft");
+    let second = d2.engine.sign_draft(&second).await.expect("sign");
+    w.store_a
+        .put_edition2_statement(&second, None)
+        .await
+        .expect("the second device's receipt");
+    assert_eq!(
+        holders(&w.nx).await,
+        sorted(vec![
+            w.na.pen.iss.clone(),
+            w.nb.pen.iss.clone(),
+            nb2.pen.iss.clone()
+        ]),
+        "each device's receipt names its own node"
+    );
+}
+
 macro_rules! both {
     ($name:ident, $body:ident) => {
         mod $name {
@@ -1086,3 +1268,5 @@ both!(
     outside_key,
     a_binding_by_a_key_outside_the_room_changes_nothing
 );
+
+both!(two_devices, a_persons_two_devices_hold_by_key);

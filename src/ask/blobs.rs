@@ -16,7 +16,10 @@
 //! v62.0.3 (CIRISPersist#1283): a chunked file's manifest and chunks are kept,
 //! read, gated and cut through [`crate::ask::chunks`].
 
-use crate::ask::audience::{live_owner_of, may_receive, room_keys_of, AudienceError, MayReceive};
+use crate::ask::audience::{
+    live_owner_of, may_receive, room_keys_holding_for, room_voices_owning, AudienceError,
+    MayReceive,
+};
 use crate::ask::chunks::NamedDigests;
 use crate::ask::rows::{self, Loaded};
 use crate::ask::withdrawals::{withdrawn_held, Withdrawn};
@@ -981,7 +984,7 @@ where
     for f in files {
         let private = f.refs.iter().any(|n| n.role == "also:voice");
         match (private, group_of(f)) {
-            (true, Some(g)) => out.extend(room_keys_of(dir, node, &g).await?),
+            (true, Some(g)) => out.extend(room_keys_holding_for(dir, node, &g).await?),
             (true, None) => {}
             (false, _) => {
                 out.insert(node.clone());
@@ -993,7 +996,7 @@ where
 
 /// v62.1.1 (CIRISPersist#1312) — the owner the gates read for `node` over a
 /// PRIVATE room's file rows: a room key that owns the node IN that room (a
-/// concluded in-room owner binding, [`room_keys_of`]) and is in the room's
+/// concluded in-room owner binding, [`room_voices_owning`]) and is in the room's
 /// wrap set. A private room's audience is its room keys, and a room key maps
 /// to its voice, never to the person (CC 3.1.3.2), so the node's person owner
 /// reaches no key of it: with that owner alone no node was ever in a private
@@ -1021,7 +1024,7 @@ where
         let Some((_, wrap)) = rooms.get(&g) else {
             continue;
         };
-        if let Some(k) = room_keys_of(dir, node, &g)
+        if let Some(k) = room_voices_owning(dir, node, &g)
             .await?
             .into_iter()
             .find(|k| wrap.contains(k))
