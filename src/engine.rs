@@ -6789,8 +6789,12 @@ impl Engine {
         &self,
     ) -> Result<Vec<(String, ciris_verify_core::edition2::fedcode::Hint)>, crate::federation::Error>
     {
-        let g = self.genesis_in_force().await?;
-        Ok(crate::federation::edition2::genesis::bootstrap_hints(&g))
+        let reader = self.node_root_reader().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("canonical_bootstrap_hints: {e}"))
+        })?;
+        let dir = self.federation_directory();
+        crate::federation::edition2::genesis::bootstrap_hints_for(dir.as_ref(), reader.as_ref())
+            .await
     }
 
     /// v13.1.0 (CIRISPersist#377) — enumerate the canonical-role withdrawal
@@ -6853,19 +6857,11 @@ impl Engine {
     {
         let reader = self.node_root_reader().await?;
         let dir = self.federation_directory();
-        let r = crate::ask::root::in_force(dir.as_ref(), reader.as_ref(), None).await?;
-        let placed = |key: &str| {
-            r.valid()
-                .iter()
-                .filter(|p| {
-                    r.heads
-                        .contains(&crate::federation::edition2::names::RowId(p.object_id))
-                })
-                .flat_map(|p| p.seats.iter())
-                .find(|s| s.identity_ref == key)
-                .cloned()
-        };
-        Ok(r.seats.iter().filter_map(|s| placed(&s.key)).collect())
+        crate::federation::edition2::genesis::placed_seats_in_force_for(
+            dir.as_ref(),
+            reader.as_ref(),
+        )
+        .await
     }
 
     /// v62.0.3 — **the accord holders in force** for this node's reader, as the
