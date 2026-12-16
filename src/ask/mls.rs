@@ -1254,11 +1254,16 @@ pub struct VouchWithdrawal {
     pub asserted_at_ms: i64,
 }
 
-/// The room's withdrawals of leaf vouches that no held Commit of the room
-/// cites, oldest first (`asserted_at`, then id), each with its row. A
+/// The room's withdrawals of leaf vouches that no Commit that counts cites
+/// (`answering`: the Commits whose cites answer; `None`: any held Commit of the
+/// room), oldest first (`asserted_at`, then id), each with its row. A
 /// withdrawal is listed where its signer speaks for the vouch's member
 /// ([`speaks_for_member`]): any key of the person ends the vouch.
-async fn uncited<D>(dir: &D, g: &Gathered) -> Result<Vec<VouchWithdrawal>, MlsError>
+async fn uncited<D>(
+    dir: &D,
+    g: &Gathered,
+    answering: Option<&BTreeSet<RowId>>,
+) -> Result<Vec<VouchWithdrawal>, MlsError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -1272,6 +1277,7 @@ where
         .rows
         .iter()
         .filter(|r| r.mls.is_commit && g.commits.contains_key(&r.id))
+        .filter(|r| answering.is_none_or(|a| a.contains(&r.id)))
         .flat_map(|r| r.mls.cites.iter().copied())
         .collect();
     let mut out: Vec<VouchWithdrawal> = Vec::new();
@@ -1354,7 +1360,7 @@ pub async fn uncited_withdrawals<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees)).await?;
+    let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees)).await?;
     let gid = g.id_of(group)?;
     // The tree a committer is on: the stated trees of the group's TIP
     // Commits (those no other Commit of the group names as `prev` or
@@ -1370,13 +1376,66 @@ where
         .iter()
         .flat_map(|r| r.mls.prev.iter().chain(r.mls.further_prev.iter()).copied())
         .collect();
+    // owned copies, so the Kernel can be asked with `g` borrowed mutably
+    let ids: Vec<RowId> = in_group.iter().map(|r| r.id).collect();
+    let edges: BTreeMap<RowId, Vec<RowId>> = in_group
+        .iter()
+        .map(|r| {
+            (
+                r.id,
+                r.mls
+                    .prev
+                    .iter()
+                    .chain(r.mls.further_prev.iter())
+                    .copied()
+                    .collect(),
+            )
+        })
+        .collect();
+    let tips_stated: Vec<RowId> = match trees {
+        Trees::Stated(m) => ids
+            .iter()
+            .filter(|id| !named.contains(id) && m.trees.contains_key(id))
+            .copied()
+            .collect(),
+        Trees::Unstated => Vec::new(),
+    };
     let mut leaves: BTreeSet<Key> = adds.iter().cloned().collect();
     if let Trees::Stated(m) = trees {
         for r in in_group.iter().filter(|r| !named.contains(&r.id)) {
             leaves.extend(m.trees.get(&r.id).into_iter().flatten().cloned());
         }
     }
-    Ok(uncited(dir, &g)
+    // A withdrawal is ANSWERED only by a Commit that stands, on the branch the
+    // committer extends: a tip with a stated tree, or a Commit in such a tip's
+    // past. A cite on a Commit that stands on no such line (a losing fork)
+    // answers nothing. With no tree stated nothing can be told to stand, and a
+    // cite by any held Commit of the room answers, as before.
+    let answering: Option<BTreeSet<RowId>> = match trees {
+        Trees::Unstated => None,
+        Trees::Stated(_) => {
+            let mut branch: BTreeSet<RowId> = BTreeSet::new();
+            let mut todo: Vec<RowId> = tips_stated.clone();
+            while let Some(id) = todo.pop() {
+                if branch.insert(id) {
+                    todo.extend(edges.get(&id).into_iter().flatten().copied());
+                }
+            }
+            let standing: BTreeSet<RowId> = g.ask(Some(gid), trees, |c, spec, law, who, obj, _| {
+                ids.iter()
+                    .filter(|id| {
+                        matches!(
+                            mls::branch_standing_from(c, law, spec, who, obj, &[], id),
+                            Ok(true)
+                        )
+                    })
+                    .copied()
+                    .collect()
+            });
+            Some(branch.intersection(&standing).copied().collect())
+        }
+    };
+    Ok(uncited(dir, &g, answering.as_ref())
         .await?
         .into_iter()
         .filter(|w| leaves.contains(&w.vouch_signer))
@@ -1398,7 +1457,9 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let g = gather_with_withdrawn_vouches(dir, room, &BTreeSet::new()).await?;
-    Ok(uncited(dir, &g)
+    // The guard has no tree to state, so no Commit's standing can be read: any
+    // held Commit of the room that cites a withdrawal answers it.
+    Ok(uncited(dir, &g, None)
         .await?
         .into_iter()
         .filter(|w| &w.signer == device)
