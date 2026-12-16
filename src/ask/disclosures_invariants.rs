@@ -343,8 +343,8 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person, own: bool) {
         node.fetch_disclosures(&b.pen.iss, &row)
             .await
             .expect("fetch"),
-        Fetched::Disclosed(erasable::DisclosureSet::default()),
-        "the fetch is gone"
+        Fetched::No,
+        "a withdrawn row is refused to a member: the fetch is gone"
     );
     let after = dir.edition2_voices(&row).await.expect("voices");
     assert_eq!(after, voices, "no signed byte changed");
@@ -372,7 +372,7 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person, own: bool) {
         node.fetch_disclosures(&b.pen.iss, &row)
             .await
             .expect("fetch"),
-        Fetched::Disclosed(erasable::DisclosureSet::default()),
+        Fetched::No,
         "a re-offer does not bring the bytes back"
     );
 }
