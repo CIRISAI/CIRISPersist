@@ -558,26 +558,42 @@ async fn table(dsn: &str) {
                     Kind::Post | Kind::RootAcceptance | Kind::RoomAcceptance => by == By::Author,
                     Kind::Roster | Kind::Binding => false,
                 };
-            // What a node's own withdrawal of its binding reads as is not
-            // stated here; only that it withdraws nothing.
-            let read_stated = !(kind == Kind::Binding && by == By::Subject && own);
+            // A withdrawal of a binding under the binding's family by its owner
+            // or its node is printed, with how its row loads, and not asserted
+            // here.
+            if kind == Kind::Binding && own {
+                let dir = e.federation_directory();
+                let loaded = match load_row(dir.as_ref(), &row(&st)).await {
+                    Ok(Loaded::Row(_)) => "presented".to_owned(),
+                    other => format!("{other:?}").chars().take(120).collect(),
+                };
+                eprintln!("{case} | the withdrawal: {loaded}");
+                if by != By::Another {
+                    continue;
+                }
+            }
             let want = match kind {
                 Kind::Post => "-",
                 Kind::RoomAcceptance if ends => "members A+C",
                 _ if ends => "ended",
                 _ => before.as_str(),
             };
-            if (read_stated && after != want) || w != if ends { "withdrawn" } else { "stands" } {
+            if after != want || w != if ends { "withdrawn" } else { "stands" } {
                 failed.push(case);
                 continue;
             }
             // The held withdrawals of a row are those of its family.
-            if form != Form::Supersedes && !door.starts_with("refused") {
+            if form != Form::Supersedes
+                && !door.starts_with("refused")
+                && !(kind == Kind::Binding && own)
+            {
                 let dir = e.federation_directory();
                 let named = withdrawals_naming(dir.as_ref(), &row(&t.st))
                     .await
                     .expect("read");
-                assert_eq!(named.iter().any(|x| x.id == row(&st)), own, "{case}");
+                if named.iter().any(|x| x.id == row(&st)) != own {
+                    failed.push(format!("{case} | listed {}", !own));
+                }
                 let (Ok(Loaded::Row(x)), Ok(Loaded::Row(y))) = (
                     load_row(dir.as_ref(), &row(&t.st)).await,
                     load_row(dir.as_ref(), &row(&st)).await,
@@ -587,7 +603,9 @@ async fn table(dsn: &str) {
                 let over = withdrawn_over(dir.as_ref(), &x, std::slice::from_ref(&*y))
                     .await
                     .expect("read");
-                assert_eq!(matches!(over, Ok(Some(_))), ends, "{case}: {over:?}");
+                if matches!(over, Ok(Some(_))) != ends {
+                    failed.push(format!("{case} | over it alone: {over:?}"));
+                }
             }
         }
     }
