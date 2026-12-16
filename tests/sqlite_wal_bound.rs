@@ -437,6 +437,45 @@ async fn a_second_reading_a_few_mb_smaller_is_still_one_volume() {
     assert!(rep.vacuum.vacuumed, "{:?}", rep.vacuum);
 }
 
+/// The database's directory has all the room there is; every other path is
+/// nearly full. The source does not know whether they are two volumes (the
+/// trait default).
+struct FullElsewhere {
+    db_dir: PathBuf,
+}
+impl FreeBytesSource for FullElsewhere {
+    fn free_bytes(&self, p: &Path) -> std::io::Result<u64> {
+        Ok(if p == self.db_dir.as_path() {
+            u64::MAX / 2
+        } else {
+            1024 * 1024
+        })
+    }
+}
+
+/// Room on the database's volume, a full temporary volume, a source that
+/// does not know they are two: the temporary copy alone is checked on the
+/// temporary directory, so the VACUUM is skipped, not started and failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_temp_volume_skips_the_vacuum_even_when_the_source_does_not_know() {
+    let f = fixture().await;
+    let src = Arc::new(FullElsewhere {
+        db_dir: f.db.parent().unwrap().to_path_buf(),
+    });
+    let svc = SqliteMaintenanceBackend::new(f.backend.conn_handle()).with_free_bytes_source(src);
+    for force in [false, true] {
+        let rep = svc.maintain_with(force).await.unwrap();
+        assert!(!rep.vacuum.vacuumed, "force={force}: {:?}", rep.vacuum);
+        assert_eq!(
+            rep.vacuum.skipped_reason.as_deref(),
+            Some("free_space_low"),
+            "{:?}",
+            rep.vacuum
+        );
+        assert_eq!(rep.vacuum.space_free_bytes, Some(1024 * 1024));
+    }
+}
+
 /// A free-space read that fails is treated as not enough: the VACUUM is
 /// optional and its failure mode is a full disk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

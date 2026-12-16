@@ -448,17 +448,24 @@ fn check_space(conn: &Connection, free: Option<&dyn FreeBytesSource>) -> Result<
         );
     let tmp_dir = temp_dir_guess();
     // One volume or two? Only the source can say, and only a source that is
-    // CERTAIN they are two answers `false`; otherwise the two needs are
-    // summed (the stricter reading). Comparing two free-byte readings would
-    // not do: a write between them makes one volume read as two.
+    // CERTAIN they are two answers `false`. Anything else (one, or not
+    // known) checks the SUM on the database's volume AND the temporary copy
+    // alone on the temporary directory's: on one volume the second check can
+    // never fail where the first passed, and on two it still sees a full
+    // temp volume. A free-byte comparison would not do: a write between two
+    // readings makes one volume read as two.
     let wants: Vec<(std::path::PathBuf, u64)> = if need_tmp == 0 {
         vec![(db_dir, need_db)]
     } else if src.same_volume(&db_dir, &tmp_dir) {
-        vec![(db_dir, need_db.saturating_add(need_tmp))]
+        vec![
+            (db_dir, need_db.saturating_add(need_tmp)),
+            (tmp_dir, need_tmp),
+        ]
     } else {
         vec![(db_dir, need_db), (tmp_dir, need_tmp)]
     };
-    let total: u64 = wants.iter().map(|(_, n)| *n).fold(0, u64::saturating_add);
+    // What the run needs in all, each need once.
+    let total: u64 = need_db.saturating_add(need_tmp);
     let mut tightest: Option<(u64, u64)> = None;
     for (dir, needed) in &wants {
         match src.free_bytes(dir) {
