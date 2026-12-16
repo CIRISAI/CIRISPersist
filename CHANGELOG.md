@@ -66,7 +66,15 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   are presented with the facts their placement reads (`present_key_facts`),
   as the placement read presents them. A row of a `follows` family is placed
   by the row it follows, and a signed object by `bundle_placed`. The public
-  signature is unchanged.
+  signature is unchanged. The rules the route states for the audience read:
+  a row at `self` is placed for its signer's self, and an owner binding is
+  signed by its bound node, so a binding at `self` (and the one addressed to a
+  contact) is that node's self and its contact's, not the owner's other nodes';
+  a row placed at `self` by the person (a device's occurrence) is served to
+  every node the person owns; a row that names a row not held waits on it; a
+  recanted or withdrawn row is refused to every peer. The keys the route reads
+  for a row (a node's live owner, the person a key speaks for, a person's live
+  keys, whether a named row is held) are read once per audience context.
 - A recovery key is a key whose own record is under the holder that the reader's genesis line commits it for: the line is the reader's anchor and every held bundle descending from it whose holder count is met, in force or not (superseded, spent and contested bundles still count), and a bundle of another family counts for nothing.
 - A node's live config now reads each key through the kernel's `config::config_value` and each signer's claim through `derived::claims_withdrawn`: where the node and its owner state concurrent values, the owner's row is the one in force.
 - May-serve of a file's bytes now asks the kernel's `copy::route` for the bytes (`Want::Bytes`), and the blob gates are presented the takedown notices in force against each file row: bytes under a standing takedown notice are not offered or served.

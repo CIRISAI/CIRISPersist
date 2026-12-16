@@ -1892,7 +1892,28 @@ mod person_reads {
             "rows addressed to someone else add no work for a stranger"
         );
 
-        // The addressed rows still arrive: A receives them, C does not.
+        // A row is offered once every row it names is held: the addressed rows
+        // name B's key record, which this node does not hold yet, so they wait
+        // on it. Once it is held, A receives them and C does not.
+        {
+            use ciris_persist::ask::audience::{may_receive, MayReceive};
+            let d = store.federation_directory();
+            for r in [to_a_occ, to_a_bind] {
+                assert!(
+                    matches!(
+                        may_receive(d.as_ref(), &r, &a.pen.iss).await.unwrap(),
+                        MayReceive::Waiting { .. }
+                    ),
+                    "a row names a row not held: it waits"
+                );
+            }
+            let waiting = page_of(store, &b.pen.iss, &a.pen.iss).await;
+            assert!(ids(&waiting).is_empty(), "a waiting row is not served");
+        }
+        store
+            .put_edition2_statement(&b.record, None)
+            .await
+            .expect("B's key record");
         let to_a = page_of(store, &b.pen.iss, &a.pen.iss).await;
         for r in [to_a_occ, to_a_bind] {
             assert!(
