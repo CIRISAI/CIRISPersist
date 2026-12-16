@@ -3563,6 +3563,36 @@ where
     owner_reading_in(dir, node, bindings, None).await
 }
 
+/// [`owner_reading`] with the node's other owner bindings `left_out` of the
+/// reading (no decision made on them): the bindings of one room read on
+/// their own, the node's general binding and its bindings in other rooms
+/// set aside. What ends a binding (a withdrawal, the owner's revocation, a
+/// re-binding among `bindings`) stays in the reading.
+///
+/// # Errors
+/// As [`owner_reading`].
+pub(crate) async fn owner_reading_leaving_out<D>(
+    dir: &D,
+    node: &Key,
+    bindings: &[RowId],
+    left_out: BTreeSet<RowId>,
+) -> Result<OwnerReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held(
+        dir,
+        Box::pin(owner_reading_seeded(
+            dir,
+            node,
+            bindings,
+            None,
+            Some(left_out),
+        )),
+    )
+    .await
+}
+
 /// [`owner_reading`] over the rows of `allowed` only, where given (v62.8.0).
 ///
 /// # Errors

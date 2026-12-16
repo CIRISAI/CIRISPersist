@@ -1361,6 +1361,24 @@ async fn voice_head_shows_the_signers_seating(dsn: &str) {
         // The roster counts the add: B and C assent.
         assent(&store, &a, &b, &occ_d, 5_000).await;
         assent(&store, &a, &c, &occ_d, 5_100).await;
+        {
+            let devs = ciris_persist::ask::seats::devices_of(dir.as_ref(), &a.pen.iss, false)
+                .await
+                .expect("devices");
+            println!("occ_b {occ_b:?} occ_c {occ_c:?} occ_d {occ_d:?}");
+            for dv in &devs {
+                println!("live device {} at {:?}", dv.key, dv.occurrence_row);
+            }
+            let past = ciris_persist::ask::rows::past_of(dir.as_ref(), &occ_d, 4096)
+                .await
+                .expect("past");
+            println!(
+                "D's row past lacks {:?}; holds b {} c {}",
+                past.lacks,
+                past.rows.contains_key(&occ_b),
+                past.rows.contains_key(&occ_c)
+            );
+        }
         for (who, name) in [(&a, "the first key"), (&b, "B"), (&c, "C"), (&d, "D")] {
             assert_eq!(
                 voice_of(who).await,

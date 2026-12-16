@@ -953,16 +953,17 @@ async fn in_room_bindings<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    let all = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
     let mut ids = Vec::new();
-    for id in rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await? {
-        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+    for id in &all {
+        if let Loaded::Row(r) = rows::load_row(dir, id).await? {
             let in_this_room = r.payload.as_ref().is_some_and(|p| {
                 ["community_id", "family_id"]
                     .iter()
                     .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
             });
-            if in_this_room && crate::ask::seats::row_concluded(dir, &id).await? {
-                ids.push(id);
+            if in_this_room && crate::ask::seats::row_concluded(dir, id).await? {
+                ids.push(*id);
             }
         }
     }
@@ -990,14 +991,18 @@ where
         }
         ids = kept;
     }
-    // The seat lane keeps live the bindings of the node's one owner: a
-    // binding something ended, re-bound or rivalled is not among them. A
-    // reading that waits answers nobody yet.
-    let reading = match crate::ask::seats::owner_reading(dir, node, &ids).await {
-        Ok(r) => r,
-        Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
+    // The seat lane reads this room's bindings on their own: the node's
+    // general binding and its bindings in other rooms are left out, so they
+    // never make a second owner. A binding something ended, re-bound or
+    // rivalled in this room is not live; a reading that waits answers nobody
+    // yet.
+    let left_out: BTreeSet<RowId> = all.iter().filter(|i| !ids.contains(i)).copied().collect();
+    let reading =
+        match crate::ask::seats::owner_reading_leaving_out(dir, node, &ids, left_out).await {
+            Ok(r) => r,
+            Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
     if reading.owner.is_none() {
         return Ok(Vec::new());
     }

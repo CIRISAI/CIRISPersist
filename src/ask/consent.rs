@@ -282,13 +282,15 @@ const VOICE_PAST_LIMIT: usize = 4096;
 /// The signer's own seating row is its concluded occurrence row, or, for the
 /// person's first key, the key record (`key_record`). Of the qualifying heads
 /// the tips stand: a head another qualifying head has in its past is dropped.
-/// Stated time, then row id, decides only between heads still tied. Where a
-/// past is not fully held the answer waits; it is never guessed. With no
+/// Stated time, then row id, decides only between heads still tied. The
+/// signer's own seating row is always a correct answer, so another device's
+/// head whose past is not fully held, or runs past the read limit, is no
+/// candidate; only the signer's own seating row must be fully held. With no
 /// qualifying head the signer's own seating row is named.
 ///
 /// # Errors
-/// [`AskError::Waiting`] where a candidate head's past is not fully held; a
-/// read failure.
+/// [`AskError::Waiting`] where the signer's own seating row's past is not
+/// fully held; a read failure.
 async fn voice_head<D>(
     dir: &D,
     signer: &Key,
