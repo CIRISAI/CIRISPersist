@@ -61,6 +61,12 @@ pub(super) struct Item {
     pub offers: BTreeSet<Key>,
     /// An owner binding held in one voice only.
     pub half_binding: bool,
+    /// It is reached only through a row signed outside S.
+    pub via_outsider: bool,
+    /// A withdrawal of a founding record.
+    pub withdraws_founding: bool,
+    /// The keys it ends.
+    pub ends: BTreeSet<Key>,
 }
 
 /// What the caller asked.
@@ -147,6 +153,12 @@ fn decide_one(i: &Item, s: &BTreeSet<Key>, live: &BTreeSet<Key>, ask: &Ask) -> D
     if i.half_binding {
         return Decision::Pending;
     }
+    if i.via_outsider {
+        return Decision::StandIn;
+    }
+    if i.withdraws_founding && !i.signers.iter().any(|k| s.contains(k)) {
+        return Decision::LeftOut;
+    }
     let by_live = i.signers.iter().any(|k| live.contains(k)) || ask.as_live.contains(&i.id);
     if by_live && stands_with_live(i) {
         return match (cannot, i.gap, i.kind) {
@@ -169,13 +181,34 @@ fn decide_one(i: &Item, s: &BTreeSet<Key>, live: &BTreeSet<Key>, ask: &Ask) -> D
     }
 }
 
+/// The table's answer.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Decided {
+    pub rows: BTreeMap<RowId, Decision>,
+    /// Ends of a key of S by a key outside S: reported, never waited on.
+    pub unplaced_ends: BTreeSet<RowId>,
+}
+
+/// The signer of a row without an author: of its voices `(statement id,
+/// key)`, the lowest id among keys in S, else the lowest id.
+pub(super) fn signer_of(voices: &[([u8; 32], Key)], s: &BTreeSet<Key>) -> Option<Key> {
+    let lowest = |only_s: bool| {
+        voices
+            .iter()
+            .filter(|(_, k)| !only_s || s.contains(k))
+            .min_by_key(|(i, _)| *i)
+            .map(|(_, k)| k.clone())
+    };
+    lowest(true).or_else(|| lowest(false))
+}
+
 /// Decide every row once. `live` is the live and possibly live keys.
 pub(super) fn decide(
     items: &[Item],
     s: &BTreeSet<Key>,
     live: &BTreeSet<Key>,
     ask: &Ask,
-) -> BTreeMap<RowId, Decision> {
+) -> Decided {
     let mut out: BTreeMap<RowId, Decision> = items
         .iter()
         .map(|i| (i.id, decide_one(i, s, live, ask)))
@@ -196,7 +229,16 @@ pub(super) fn decide(
             }
         }
     }
-    out
+    let unplaced_ends = items
+        .iter()
+        .filter(|i| i.kind == Kind::End && !i.signers.iter().any(|k| s.contains(k)))
+        .filter(|i| i.ends.iter().any(|k| s.contains(k)))
+        .map(|i| i.id)
+        .collect();
+    Decided {
+        rows: out,
+        unplaced_ends,
+    }
 }
 
 #[cfg(test)]
@@ -225,6 +267,9 @@ mod tests {
             own_voice_of: None,
             offers: BTreeSet::new(),
             half_binding: false,
+            via_outsider: false,
+            withdraws_founding: false,
+            ends: BTreeSet::new(),
         }
     }
     fn gap(mut i: Item) -> Item {
@@ -237,7 +282,7 @@ mod tests {
     }
     fn one(i: Item, ask: &Ask) -> Decision {
         let (s, live) = world();
-        decide(&[i.clone()], &s, &live, ask)[&i.id]
+        decide(&[i.clone()], &s, &live, ask).rows[&i.id]
     }
     fn plain(i: Item) -> Decision {
         one(i, &Ask::default())
@@ -302,7 +347,7 @@ mod tests {
         let add = gap(item(1, 1, Kind::Add));
         let mut end = gap(item(2, 1, Kind::End));
         end.names = vec![id(1)];
-        let d = decide(&[add, end], &s, &live, &Ask::default());
+        let d = decide(&[add, end], &s, &live, &Ask::default()).rows;
         assert_eq!(d[&id(1)], Decision::Pending);
         assert_eq!(d[&id(2)], Decision::Wait);
     }
@@ -401,7 +446,7 @@ mod tests {
         mid.names = vec![id(3)];
         let low = gap(item(3, 2, Kind::Other));
         let unnamed = gap(item(4, 2, Kind::Other));
-        let d = decide(&[top, mid, low, unnamed], &s, &live, &Ask::default());
+        let d = decide(&[top, mid, low, unnamed], &s, &live, &Ask::default()).rows;
         assert_eq!(d[&id(2)], Decision::StandIn);
         assert_eq!(d[&id(3)], Decision::StandIn);
         assert_eq!(d[&id(4)], Decision::LeftOut);
@@ -416,6 +461,45 @@ mod tests {
         };
         assert_eq!(one(i.clone(), &ask), Decision::Pending);
         assert_eq!(plain(i), Decision::LeftOut);
+    }
+
+    #[test]
+    fn a_row_reached_only_through_an_outsider_is_a_stand_in_whoever_signed_it() {
+        let mut r = item(1, 1, Kind::Other);
+        r.via_outsider = true;
+        assert_eq!(plain(r.clone()), Decision::StandIn);
+        r.via_outsider = false;
+        assert_eq!(plain(r), Decision::Read);
+    }
+
+    #[test]
+    fn a_withdrawal_of_the_founding_record_by_a_key_outside_s_is_left_out() {
+        let mut w = item(1, 3, Kind::End);
+        w.withdraws_founding = true;
+        assert_eq!(plain(w.clone()), Decision::LeftOut);
+        w.signers = [k(2)].into();
+        assert_eq!(plain(w), Decision::Read);
+    }
+
+    #[test]
+    fn an_end_of_a_key_of_s_by_an_outsider_is_reported_and_never_waited_on() {
+        let (s, live) = world();
+        let mut e = gap(item(1, 3, Kind::End));
+        e.ends = [k(1)].into();
+        let mut twin = gap(item(2, 2, Kind::End));
+        twin.ends = [k(1)].into();
+        let d = decide(&[e, twin], &s, &live, &Ask::default());
+        assert!(d.unplaced_ends.contains(&id(1)) && !d.unplaced_ends.contains(&id(2)));
+        assert_ne!(d.rows[&id(1)], Decision::Wait);
+    }
+
+    #[test]
+    fn the_signer_is_the_lowest_voice_in_s_else_the_lowest() {
+        let v = [([1; 32], k(9)), ([2; 32], k(2)), ([3; 32], k(1))];
+        let (s, _) = world();
+        assert_eq!(signer_of(&v, &s), Some(k(2)));
+        assert_eq!(signer_of(&v, &BTreeSet::new()), Some(k(9)));
+        assert_eq!(signer_of(&[], &s), None);
     }
 
     #[test]

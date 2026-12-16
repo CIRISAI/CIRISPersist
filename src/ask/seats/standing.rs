@@ -12,11 +12,12 @@
 //!
 //! - a row a key of S signed names it in a seat-giving place (a roster's
 //!   members and duty holders, a proposed or added member, an occurrence
-//!   key, the node of an owner binding, a conferral's or grant's grantee). A
+//!   key where the device signed it too, the node of an owner binding, a conferral's or grant's grantee). A
 //!   verified cosigner enters only where the row also names it there;
 //! - it is a key of a person of S (that person's key records, a voice's room
 //!   keys);
-//! - it is on the other end of a rotation, either way;
+//! - it is on the other end of a rotation, either way, where the old key
+//!   has a verified voice on the rotation;
 //! - it owns a node or agent of S, through a binding the node itself signed;
 //! - it is the identity an occurrence or eviction row names about a key ASKED
 //!   ABOUT, where that identity has a verified voice on the row.
@@ -58,6 +59,8 @@ pub(super) struct Held {
     pub voices: BTreeSet<Key>,
     /// The keys it names in a seat-giving place.
     pub seats: BTreeSet<Key>,
+    /// The device key an occurrence adds, where the device signed it too.
+    pub device: Option<Key>,
     /// (person, key): a key record of the person's key.
     pub keys_of: Option<(Key, Key)>,
     /// (old, new): a record and the record it renews.
@@ -89,9 +92,6 @@ fn seats_of(r: &PRow) -> BTreeSet<Key> {
             out.extend(texts(v).into_iter().map(str::to_owned));
         }
     }
-    if fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION) {
-        out.extend(text_member(r, "occurrence_key_id"));
-    }
     if fam(r, P_DELEGATES) || fam(r, P_OWNERSHIP) {
         out.insert(r.sub.clone());
     }
@@ -108,6 +108,12 @@ impl Held {
             names: r.names.clone(),
             voices: r.voices.iter().map(|v| v.key.clone()).collect(),
             seats: seats_of(r),
+            device: if fam(r, P_OCCURRENCE) {
+                text_member(r, "occurrence_key_id")
+                    .filter(|k| is_key(k) && r.voices.iter().any(|v| v.key == *k))
+            } else {
+                None
+            },
             keys_of: if record {
                 r.author
                     .clone()
@@ -145,13 +151,18 @@ fn enter(h: &Held, s: &mut BTreeSet<Key>, asked: &BTreeSet<Key>) {
     if h.voices.iter().any(|v| s.contains(v)) {
         s.extend(h.seats.iter().cloned());
     }
+    if let Some(d) = &h.device {
+        if h.voices.iter().any(|v| s.contains(v)) {
+            s.insert(d.clone());
+        }
+    }
     if let Some((person, key)) = &h.keys_of {
         if s.contains(person) {
             s.insert(key.clone());
         }
     }
     if let Some((old, new)) = &h.rotation {
-        if s.contains(old) || s.contains(new) {
+        if h.voices.contains(old) && (s.contains(old) || s.contains(new)) {
             s.insert(old.clone());
             s.insert(new.clone());
         }
@@ -294,6 +305,7 @@ mod tests {
             names: Vec::new(),
             voices: voices.iter().map(|v| k(*v)).collect(),
             seats: seats.iter().map(|v| k(*v)).collect(),
+            device: None,
             keys_of: None,
             rotation: None,
             binding: None,
@@ -403,10 +415,60 @@ mod tests {
 
     #[test]
     fn a_rotation_is_followed_both_ways() {
-        let mut r = row(1, &[], &[]);
+        let mut r = row(1, &[1], &[]);
         r.rotation = Some((k(1), k(2)));
         assert!(has(&grow(&[r.clone()], &from(&[1])), 2));
         assert!(has(&grow(&[r], &from(&[2])), 1));
+    }
+
+    #[test]
+    fn a_rotation_without_the_old_keys_voice_stays_out_either_way() {
+        let mut r = row(1, &[2], &[]);
+        r.rotation = Some((k(1), k(2)));
+        assert!(!has(&grow(&[r.clone()], &from(&[1])), 2));
+        assert!(!has(&grow(&[r], &from(&[2])), 1));
+    }
+
+    #[test]
+    fn an_occurrence_brings_in_its_device_only_where_the_device_signed_it() {
+        let mut r = row(1, &[1, 2], &[]);
+        r.device = Some(k(2));
+        assert!(has(&grow(&[r], &from(&[1])), 2));
+        let mut r = row(1, &[1], &[]);
+        r.device = None;
+        assert!(!has(&grow(&[r], &from(&[1])), 2));
+    }
+
+    #[test]
+    fn a_device_signed_occurrence_of_an_outsider_stays_out() {
+        let mut r = row(1, &[8, 2], &[]);
+        r.device = Some(k(2));
+        assert!(!has(&grow(&[r], &from(&[1])), 2));
+    }
+
+    #[test]
+    fn a_cosigner_of_an_outsiders_row_stays_out_though_named() {
+        let s = grow(&[row(1, &[8, 2], &[2])], &from(&[1]));
+        assert!(!has(&s, 2) && !has(&s, 8));
+    }
+
+    #[test]
+    fn a_row_of_an_outsider_that_names_no_seat_adds_nothing() {
+        let s = grow(&[row(1, &[9], &[])], &from(&[1]));
+        assert_eq!(s.len(), 1);
+    }
+
+    #[test]
+    fn s_holds_the_accord_holders_the_earlier_key_and_the_recovery_key() {
+        let roster = row(1, &[1], &[2, 3]);
+        let mut rot = row(2, &[4], &[]);
+        rot.rotation = Some((k(4), k(1)));
+        let st = Start {
+            bundle: [k(5)].into(),
+            ..from(&[1])
+        };
+        let s = grow(&[roster, rot], &st);
+        assert!((1..=5).all(|n| has(&s, n)));
     }
 
     #[test]
