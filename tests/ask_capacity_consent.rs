@@ -1037,3 +1037,31 @@ async fn nodes_voice_without_owner_waits(dsn: &str) {
 both!(stranger_binding_w1, stranger_beside_concluded);
 both!(stranger_binding_w2, stranger_with_no_concluded);
 both!(stranger_binding_w3, nodes_voice_without_owner_waits);
+
+/// A withdrawal of a grant by a key that may not withdraw it is read and
+/// waited on by no one, whatever it names; a withdrawal by the grant's own
+/// signer that names a row not held still waits.
+async fn withdrawal_without_standing(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    let gst = state(&w, &w.w, &grant("analyze", Some(k), 1000)).await;
+    put(e, &gst).await;
+    let before = e.consent_refs(&w.w.pen.iss, k).await.expect("refs");
+    let by_x = claim_withdraw(&w.x.pen, &gst, Some(&[0x66; 32]), 2000).expect("draft");
+    put(e, &w.x.engine.sign_draft(&by_x).await.expect("sign")).await;
+    let after = e
+        .consent_refs(&w.w.pen.iss, k)
+        .await
+        .expect("a withdrawal that ends nothing is not waited on");
+    assert_eq!(after, before);
+    let own = claim_withdraw(&w.w.pen, &gst, Some(&[0x67; 32]), 3000).expect("draft");
+    put(e, &w.w.engine.sign_draft(&own).await.expect("sign")).await;
+    let r = e.consent_refs(&w.w.pen.iss, k).await;
+    assert!(
+        matches!(r, Err(AskError::Waiting { .. })),
+        "the signer's own withdrawal waits on what it names: {r:?}"
+    );
+}
+
+both!(withdrawal_without_standing_x1, withdrawal_without_standing);

@@ -242,9 +242,16 @@ where
     vouch_names(dir, row, room, None).await
 }
 
-async fn gather<D>(dir: &D, room: &GroupId32, extra: &[RowId]) -> Result<Gathered, MlsError>
+/// The room's rows. A leaf vouch is gathered only where it is one the caller
+/// presents or one a held disclosure places at THIS room.
+async fn gather<D>(
+    dir: &D,
+    room: &GroupId32,
+    presented: &BTreeSet<RowId>,
+    extra: &[RowId],
+) -> Result<Gathered, MlsError>
 where
-    D: FederationDirectory + ?Sized,
+    D: FederationDirectory + BlobStorage + ?Sized,
 {
     let group = group_text(room);
     let scan = Scan::shared(dir).await?;
@@ -257,9 +264,16 @@ where
     for (id, r) in &scan.rows {
         if r.family == fv {
             // v62.8.0: found by the family scan, so a row no statement of
-            // which is proven is no voice and is left out.
-            if !matches!(rows::load_row(dir, id).await?, Loaded::Unproven { .. }) {
-                want.push(*id);
+            // which is proven is no voice and is left out. A vouch of another
+            // room is no row of this reading.
+            match rows::load_row(dir, id).await? {
+                Loaded::Unproven { .. } => {}
+                Loaded::Row(p) => {
+                    if presented.contains(id) || vouch_names_room(dir, &p, &group).await? {
+                        want.push(*id);
+                    }
+                }
+                _ => want.push(*id),
             }
         } else if r.family == fc || r.family == fk {
             if let Loaded::Row(p) = rows::load_row(dir, id).await? {
@@ -335,7 +349,7 @@ async fn gather_with_vouches<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather(dir, room, extra).await?;
+    let mut g = gather(dir, room, presented, extra).await?;
     let group = group_text(room);
     let obj = Obj::Row(g.cr.room());
     for r in &mut g.rows {

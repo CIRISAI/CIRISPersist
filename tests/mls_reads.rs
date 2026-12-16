@@ -11,7 +11,7 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::mls::{
-    LeafVouchAt, MlsError, PresentedVouch, VouchEnd, VouchEndHow, VouchStatus,
+    LeafVouchAt, MlsError, MlsGroup, PresentedVouch, Trees, VouchEnd, VouchEndHow, VouchStatus,
 };
 use ciris_persist::ask::party::Party;
 use ciris_persist::ask::produce::mls::{
@@ -1196,6 +1196,51 @@ macro_rules! both {
 both!(party_at_each_row_its_own_person, party_cases);
 both!(a_room_key_speaks_for_its_voice, room_key_case);
 both!(a_leafs_vouches_read_at_a_row, vouch_cases);
+
+/// A room's reading holds only the leaf vouches a held opening places at that
+/// room: a vouch for another room, whatever it names, changes no answer and is
+/// not waited on; a vouch for this room that names a row not held waits.
+async fn vouch_of_another_room(dsn: &str) {
+    let w = world(dsn).await;
+    let unheld = [0x68u8; 32];
+    let read = || {
+        w.p.engine
+            .mls_commit_head(&w.gid, &[], MlsGroup::Chat { gen: 0 }, Trees::Unstated)
+    };
+    let before = read().await.expect("the head");
+    make_vouch(
+        &w.a,
+        &w.a.pen,
+        &[&w.p.engine],
+        &[],
+        [0x31; 32],
+        &[&w.s.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Roster(&unheld),
+    )
+    .await;
+    let after = read()
+        .await
+        .expect("a vouch of another room is not waited on");
+    assert_eq!(after, before);
+    make_vouch(
+        &w.a,
+        &w.a.pen,
+        &[&w.p.engine],
+        &[],
+        [0x32; 32],
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Roster(&unheld),
+    )
+    .await;
+    assert!(
+        read().await.is_err(),
+        "a vouch of this room that names a row not held waits"
+    );
+}
+
+both!(a_vouch_of_another_room_is_not_read, vouch_of_another_room);
 
 macro_rules! both2 {
     ($name:ident, $f:ident) => {
