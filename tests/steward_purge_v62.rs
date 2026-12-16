@@ -672,6 +672,76 @@ async fn scenario_counted(nodes: NodeMaker) {
     assert!(!holds(&node, &big_sha).await, "the bytes do not come back");
 }
 
+/// A held reversal that cannot be counted yet (it names a bundle this node
+/// does not hold) leaves a settled steward purge undeleted and open.
+#[cfg(feature = "test-anchor")]
+async fn scenario_unreadable_reversal(nodes: NodeMaker) {
+    use ciris_persist::ask::produce::{steward_purge_ruling, StewardPurgeRuling};
+    use ciris_persist::ask::takedown::origin;
+    set_hours(0);
+    let a = person(0xA1).await;
+    let b = person(0xB2).await;
+    let c = person(0xC3).await;
+    let node = nodes(0xD1).await;
+    let ct = content(&node, [&a, &b, &c]).await;
+    let (bundle, lineage) = root(&node).await;
+    let selection = selection_of(&ct);
+    let big_sha = sha(&ct.big);
+    let d = notice_draft(&holders::pen(1), &bundle, &lineage, &selection);
+    let n1 = holders::sign(1, &d);
+    put(&node, &n1).await;
+    let n = row_of(&n1);
+    let n2 = holders::sign(2, &further_voice(&n1, &holders::pen(2)).unwrap());
+    put(&node, &n2).await;
+    let rep = node
+        .steward_purge_execute(&n, &selection, origin::LOCAL)
+        .await
+        .expect("executed");
+    let rd = steward_purge_ruling(
+        &holders::pen(1),
+        &StewardPurgeRuling {
+            grounds: "procedural_error",
+            outcome: "reversed",
+            bundle: &[0x77; 32],
+            notice: &n.0,
+            placement: PurgePlacement::Commons,
+            asserted_at_ms: holder_epoch_ms() + 5000,
+        },
+    )
+    .unwrap();
+    put(&node, &holders::sign(1, &rd)).await;
+    set_hours(73);
+    let e = node
+        .purge_finalize(&rep.notice_id)
+        .await
+        .expect_err("a reversal that cannot be counted yet leaves the delete open");
+    assert_eq!(token_of(&e), "takedown_content_unbound");
+    assert!(
+        holds(&node, &big_sha).await,
+        "nothing is deleted while the reversal cannot be counted"
+    );
+    set_hours(0);
+}
+
+#[cfg(feature = "test-anchor")]
+#[tokio::test(flavor = "multi_thread")]
+async fn steward_purge_unreadable_reversal_on_sqlite() {
+    let _g = SERIAL.lock().await;
+    scenario_unreadable_reversal(test_genesis_sqlite()).await;
+}
+
+#[cfg(all(feature = "test-anchor", feature = "postgres"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn steward_purge_unreadable_reversal_on_postgres() {
+    on_postgres(
+        "steward_purge_unreadable_reversal_on_postgres",
+        1,
+        pg_test_genesis,
+        scenario_unreadable_reversal,
+    )
+    .await;
+}
+
 /// The fixture genesis's custody evidence chains to the MOCK attestation root.
 #[cfg(feature = "test-anchor")]
 fn mock_root() {
