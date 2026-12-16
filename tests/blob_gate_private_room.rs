@@ -104,6 +104,26 @@ async fn in_room_binding(by: &Person, node: &Person, group: &str) -> Vec<Vec<u8>
     vec![o, n]
 }
 
+/// A node's general owner binding to its person, placed at `at`: the person
+/// signs, the node's key voices it too.
+async fn general_binding(owner: &Person, node: &Person, at: &BindingScope<'_>) -> Vec<Vec<u8>> {
+    let bd = owner_binding(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        at,
+        800,
+    )
+    .expect("general binding");
+    let o = owner.engine.sign_draft(&bd).await.expect("sign");
+    let n = node
+        .engine
+        .sign_draft(&further_voice(&o, &node.pen).expect("voice"))
+        .await
+        .expect("sign");
+    vec![o, n]
+}
+
 /// A private pair room as Server makes it: founder room key RA (a voice of
 /// person PA), invitee room key RB (person PB); the nodes NA, NB own their
 /// room keys in-room; NX is a stranger's node.
@@ -121,6 +141,8 @@ struct Pair {
     na: Person,
     nb: Person,
     nx: Person,
+    /// The person behind the invitee's node: its general binding's owner.
+    pb: Person,
     background: Vec<Vec<u8>>,
 }
 
@@ -151,6 +173,11 @@ async fn room_key(p: &Person, group: &str, person: &str, nonce: u8, at: u64) -> 
 }
 
 async fn pair(dsn: &str, dsn_b: &str) -> Pair {
+    pair_with(dsn, dsn_b, BindingScope::SelfScope).await
+}
+
+/// [`pair`], the nodes' general bindings to their persons placed at `general`.
+async fn pair_with(dsn: &str, dsn_b: &str, general: BindingScope<'_>) -> Pair {
     let ra = person(dsn, "user").await;
     let rb = person(dsn_b, "user").await;
     let na = person(dsn, "node").await;
@@ -242,6 +269,8 @@ async fn pair(dsn: &str, dsn_b: &str) -> Pair {
         .map(|p| p.record.clone())
         .collect();
     background.extend([rec_a, rec_b, fst, prop_st, acc_st, wid_st]);
+    background.extend(general_binding(&pa, &na, &general).await);
+    background.extend(general_binding(&pb, &nb, &general).await);
     background.extend(in_room_binding(&ra, &na, &group).await);
     background.extend(in_room_binding(&rb, &nb, &group).await);
     let (store_a, store_b) = (na.engine.clone(), nb.engine.clone());
@@ -259,6 +288,7 @@ async fn pair(dsn: &str, dsn_b: &str) -> Pair {
         na,
         nb,
         nx,
+        pb,
         background,
     }
 }
@@ -1671,6 +1701,50 @@ async fn the_first_keys_node_after_removal_and_a_withdrawal(dsn: &str, dsn_b: &s
     a_removed_room_keys_node(dsn, dsn_b, 5).await;
 }
 
+/// The nodes' general bindings placed for everyone (`federation`): a member's
+/// node is still served and takes the file.
+async fn a_general_binding_for_everyone(dsn: &str, dsn_b: &str) {
+    let w = pair_with(dsn, dsn_b, BindingScope::Federation).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    assert_eq!(offer(&w, &p, &w.nb).await, "go", "served");
+    assert_eq!(receive(&w, &p).await, "go", "taken");
+}
+
+/// The general binding of a member's node ends (the person revokes it). What
+/// the room answers is printed; the room's own binding is another axis.
+async fn the_general_binding_ends(dsn: &str, dsn_b: &str) {
+    use ciris_persist::ask::produce::{revoke_owner_binding, GrantPlacement, KeyRevocation};
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    look(&w, &p, &w.nb, "the member's node with its general binding").await;
+    let general = RowId::of_statement(&w.background[w.background.len() - 6]).expect("row id");
+    let rv = revoke_owner_binding(
+        &w.pb.pen,
+        &KeyRevocation {
+            revoked_key: &w.nb.pen.iss,
+            revoked_after_ms: None,
+            placement: GrantPlacement::SelfScope,
+            trusted_through: &[],
+            asserted_at_ms: 5_000,
+        },
+        &general.0,
+    )
+    .expect("revocation draft");
+    let st = w.pb.engine.sign_draft(&rv).await.expect("the person signs");
+    keep_everywhere(&w, "the end of the general binding", &[st]).await;
+    let (row, go) = look(
+        &w,
+        &p,
+        &w.nb,
+        "the member's node after its general binding ends",
+    )
+    .await;
+    // Shown as a failure so a probe prints it.
+    panic!("RESULT general binding ended: room audience {row}, offer {go}");
+}
+
 macro_rules! both {
     ($name:ident, $body:ident) => {
         mod $name {
@@ -1729,3 +1803,5 @@ both!(
     the_first_keys_node_after_removal_and_a_withdrawal
 );
 both!(removal_1b, a_removal_that_does_not_name_the_binding);
+both!(general_for_everyone, a_general_binding_for_everyone);
+both!(general_ended, the_general_binding_ends);
