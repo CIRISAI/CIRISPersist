@@ -783,7 +783,7 @@ async fn restart_after_a_removed_key(dsn: &str) {
         matches!(not_pending, Err(RestartError::NotPending(_))),
         "a row that is not pending is refused: {not_pending:?}"
     );
-    evict_b2(&w, store, 5_000).await;
+    let ev = evict_b2(&w, store, 5_000).await;
     let draft = restart_pending(
         dir.as_ref(),
         &gid,
@@ -794,6 +794,10 @@ async fn restart_after_a_removed_key(dsn: &str) {
     )
     .await
     .expect("step 6: the restart drafts");
+    assert!(
+        names_all(&draft.payload, &[ev.0]),
+        "the restarted row names the removal the old row lacks"
+    );
     let new = sign(&w.a, &draft).await;
     let new_id = put(store, &new, "step 7: the restarted change").await;
     assert_ne!(new_id, old_id, "the restart is a new row");
@@ -1129,6 +1133,37 @@ async fn widening_names_entries_and_the_second_device_decides(dsn: &str) {
     );
 }
 
+/// A row of a member voice's key list whose own past is not held is left out
+/// of the answer and reported, not read and not lost.
+async fn left_out_is_reported(dsn: &str) {
+    let w = room(dsn, 1).await;
+    let store = &w.a.engine;
+    put_all(store, &w.base, "step 1: the room").await;
+    put_all(store, &w.second_device, "step 2: B's second key").await;
+    let unheld = RowId([0x66u8; 32]);
+    let (rec3, rec3_row) =
+        room_key(&w.b3, &w.group, &w.pb_iss, 31, 3_000, Some(&w.b.pen.iss)).await;
+    put(store, &rec3, "step 3: B3's key record").await;
+    let (add, add_row) = add_key(&w.b, &[&w.b2], &w.b3, &w.group, &unheld, &rec3_row, 3_100).await;
+    put(store, &add[0], "step 4: the add over a past nobody holds").await;
+    let dir = store.federation_directory();
+    let gid = group_id32(&w.group).unwrap();
+    let heads = roster_heads(dir.as_ref(), &gid).await;
+    let cites = match &heads {
+        Ok(h) => counted_cites(dir.as_ref(), &gid, &h.heads).await,
+        Err(_) => Err(AskError::Waiting {
+            lacks: Vec::new(),
+            not_presentable: Vec::new(),
+        }),
+    };
+    println!("test left_out: heads {heads:?}; cites {cites:?}; the add is {add_row:?} ok");
+    let got = cites.expect("step 5: the entries read");
+    assert!(
+        got.left_out.contains(&add_row),
+        "the add over an unheld past is reported: {got:?}"
+    );
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -1212,4 +1247,8 @@ both!(
 both!(
     a_widening_names_the_entries_and_a_second_devices_vote_decides,
     widening_names_entries_and_the_second_device_decides
+);
+both!(
+    a_key_list_row_with_an_unheld_past_is_left_out_and_reported,
+    left_out_is_reported
 );

@@ -100,10 +100,10 @@ where
     if removals.is_empty() {
         return Err(RestartError::NoRemovedKey);
     }
-    let mut cites: Vec<RowId> = counted_cites(dir, room, &heads).await?.cites;
-    cites.extend(removals.iter().copied());
-    cites.sort();
-    cites.dedup();
+    // The removals the old row lacks are voices' key list entries: `counted_cites`
+    // answers the newest ones, and a removal is one of them or in the past of
+    // one.
+    let cites: Vec<RowId> = counted_cites(dir, room, &heads).await?.cites;
     let ids: Vec<[u8; 32]> = cites.iter().map(|r| r.0).collect();
     let kind = match text_member(&row, "group_kind").as_deref() {
         Some("community") => GroupKind::Community,
