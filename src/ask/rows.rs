@@ -1710,6 +1710,12 @@ impl Scan {
                 .get(id)
                 .map(|s| (**s).clone())
                 .unwrap_or_default(),
+            RowSelector::Targeting => self
+                .rows
+                .iter()
+                .filter(|(_, r)| !r.targets.is_empty())
+                .map(|(id, _)| *id)
+                .collect(),
             RowSelector::Past(seeds) => {
                 let mut out: BTreeSet<RowId> = seeds.iter().copied().collect();
                 let mut queue: VecDeque<RowId> = out.iter().copied().collect();

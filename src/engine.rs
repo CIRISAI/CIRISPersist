@@ -6439,42 +6439,45 @@ impl Engine {
     /// **The withdrawal sweep**: every held `withdraws` row is read again and
     /// the cuts it may make are asked again (disclosures, a file's bytes, a
     /// chunked file), so a withdrawal that waited on a row that has since
-    /// arrived cuts now. Idempotent. It reads every row of every family a
-    /// withdrawal descends in, so a host runs it at startup and once a day,
-    /// not beside [`Self::takedown_sweep`]. Returns how many withdrawals were
+    /// arrived cuts now. Idempotent. The withdrawals are found by the rows
+    /// that name a target, so a host may run it on a tick; one row that
+    /// cannot be read is logged and skipped. Returns how many withdrawals were
     /// read.
     ///
     /// # Errors
-    /// Directory errors.
+    /// Directory errors listing the rows.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn withdrawal_sweep(&self) -> Result<u64, crate::federation::Error> {
-        use crate::federation::namespace::family_table::{table, WithdrawalDescent};
+        use crate::federation::edition2::index_reads::RowSelector;
         let directory = self.federation_directory();
-        let backend_err = |e: crate::ask::rows::Error| {
-            crate::federation::Error::Backend(format!("withdrawal_sweep: {e}"))
-        };
+        let ids = crate::ask::rows::select(directory.as_ref(), &RowSelector::Targeting)
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("withdrawal_sweep: {e}")))?;
         let mut read = 0u64;
-        for fam in table().rows() {
-            if fam.descends_on_withdrawal == WithdrawalDescent::Nothing {
-                continue;
-            }
-            let ids = crate::ask::rows::rows_by_family(directory.as_ref(), &fam.family_id)
-                .await
-                .map_err(backend_err)?;
-            for id in ids {
-                let loaded = crate::ask::rows::load_row(directory.as_ref(), &id)
-                    .await
-                    .map_err(backend_err)?;
-                let crate::ask::rows::Loaded::Row(r) = loaded else {
-                    continue;
-                };
-                if r.row_type != "withdraws" {
+        for id in ids {
+            let loaded = match crate::ask::rows::load_row(directory.as_ref(), &id).await {
+                Ok(l) => l,
+                Err(e) => {
+                    tracing::warn!(error = %e, "withdrawal sweep: a row could not be read");
                     continue;
                 }
-                if let Some(st) = directory.edition2_voices(&id).await?.first() {
-                    self.cut_retracted_file_bytes(st).await;
-                    self.cut_disclosures_of_withdrawn(st).await;
-                    read += 1;
+            };
+            let crate::ask::rows::Loaded::Row(r) = loaded else {
+                continue;
+            };
+            if r.row_type != "withdraws" {
+                continue;
+            }
+            match directory.edition2_voices(&id).await {
+                Ok(v) => {
+                    if let Some(st) = v.first() {
+                        self.cut_retracted_file_bytes(st).await;
+                        self.cut_disclosures_of_withdrawn(st).await;
+                        read += 1;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "withdrawal sweep: a withdrawal's statement could not be read")
                 }
             }
         }
