@@ -189,3 +189,44 @@ async fn a_payload_only_conferral_is_selected_over_its_room_or_refused_at_the_do
         "a key a payload-only conferral names holds no duty by it, whoever signed it: {holds:?}"
     );
 }
+
+/// The same room with NO conferral of the founder's: who holds a duty. First
+/// run: fails on purpose with the answer; then it is asserted in place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_founding_that_names_no_duty_holders_gives_the_founder_a_duty_or_not() {
+    let f = who(0xE5).await;
+    f.engine
+        .put_edition2_statement(&f.record, None)
+        .await
+        .expect("the founder's key record");
+    let founded = found_room(
+        &f.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "no conferral",
+            founders: &[Founder {
+                key: f.pen.iss.clone(),
+                role: None,
+            }],
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 3_000,
+            nonce: &[8; 32],
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found_room");
+    let founding = f.engine.sign_draft(&founded.draft).await.expect("sign");
+    f.engine
+        .put_edition2_statement(&founding, None)
+        .await
+        .expect("the founding");
+    let dir = f.engine.federation_directory();
+    let holds = crate::ask::in_force::duty_holders(dir.as_ref(), &founded.group).await;
+    panic!(
+        "OBSERVED duty holders with no conferral: {holds:?}; founder = {}",
+        f.pen.iss
+    );
+}
