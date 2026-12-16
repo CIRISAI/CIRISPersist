@@ -340,6 +340,113 @@ async fn live_key_ends_itself(dsn: &str) {
     assert_eq!(got.len(), 2, "two devices remain: {got:?}");
 }
 
+/// How the removed device's row names the id nobody holds.
+#[derive(Clone, Copy)]
+enum Names {
+    Head,
+    Prev,
+}
+
+/// A row of the list signed by D2: an add of a fourth key whose parent is an
+/// id nobody holds, named as its head or under `refs.prev`.
+async fn row_with_unheld_parent(w: &RosterWorld, dsn: &str, how: Names) -> Option<Vec<u8>> {
+    use ciris_persist::ask::produce::{key_record, occurrence, KeyRecord};
+    let d4 = person(dsn).await;
+    let rec = sign(
+        &d4,
+        &key_record(&KeyRecord {
+            key: &d4.key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&w.a.pen.iss),
+        })
+        .unwrap(),
+    )
+    .await;
+    put(&w.a.engine, &rec, "the fourth key's record").await;
+    let pen = Pen {
+        kid: w.d2.pen.kid,
+        iss: w.a.pen.iss.clone(),
+    };
+    let invented = RowId([0xB7; 32]);
+    let real = RowId::of_statement(&w.a.record).unwrap();
+    let head = if matches!(how, Names::Head) {
+        &invented
+    } else {
+        &real
+    };
+    let d = occurrence(&pen, &add_at(&w.a, head, &d4, 4_000)).unwrap();
+    let d = if matches!(how, Names::Prev) {
+        try_redraft(
+            &pen,
+            &d,
+            &d4.pen.iss,
+            "scores",
+            ciris_persist::federation::edition2::occurrence::OCCURRENCE_FAMILY,
+            |m| {
+                use ciris_verify_core::cde::Value;
+                for (k, v) in m.iter_mut() {
+                    if matches!(k, Value::Text(t) if t == "refs") {
+                        if let Value::Map(r) = v {
+                            r.push((
+                                Value::Text("prev".into()),
+                                ciris_verify_core::edition2::row_ref(&invented.0),
+                            ));
+                            r.sort_by_key(|(a, _)| ciris_verify_core::cde::encode(a));
+                        }
+                    }
+                }
+            },
+        )
+        .ok()?
+    } else {
+        d
+    };
+    Some(sign(&w.d2, &d).await)
+}
+
+async fn lost_device_row(dsn: &str, how: Names, before: bool) {
+    let (w, yes_id) = three_devices(dsn).await;
+    let row = row_with_unheld_parent(&w, dsn, how).await;
+    let Some(row) = row else {
+        eprintln!("the drafter refuses this shape");
+        return;
+    };
+    if before {
+        if let Err(e) = door(&w.a.engine, &row).await {
+            eprintln!("the door refuses the row: {e:?}");
+            return;
+        }
+    }
+    let ev = evict(&w, &yes_id, &w.prop, &[]).await;
+    land(&w, &ev).await;
+    if !before {
+        if let Err(e) = door(&w.a.engine, &row).await {
+            eprintln!("the door refuses the row: {e:?}");
+            return;
+        }
+    }
+    let got = read(&w).await;
+    let list = got.unwrap_or_else(|e| panic!("the list says: {e:?}"));
+    assert!(
+        !list.contains(&w.d2.pen.iss),
+        "a list row with an unheld parent does not hold up the other changes: {list:?}"
+    );
+}
+
+async fn unheld_head_before(dsn: &str) {
+    lost_device_row(dsn, Names::Head, true).await;
+}
+async fn unheld_head_after(dsn: &str) {
+    lost_device_row(dsn, Names::Head, false).await;
+}
+async fn unheld_prev_before(dsn: &str) {
+    lost_device_row(dsn, Names::Prev, true).await;
+}
+
 /// The person's list, the row's reading and the removal's conclusion say the
 /// same of a removal that trusts a row that never arrives.
 async fn three_readings_agree(dsn: &str) {
@@ -406,6 +513,21 @@ both!(
     sqlite_a_live_key_that_ends_itself_is_off_the_list,
     postgres_a_live_key_that_ends_itself_is_off_the_list,
     live_key_ends_itself
+);
+both!(
+    sqlite_a_list_row_with_an_unheld_head_does_not_hold_up_the_other_changes_row_first,
+    postgres_a_list_row_with_an_unheld_head_does_not_hold_up_the_other_changes_row_first,
+    unheld_head_before
+);
+both!(
+    sqlite_a_list_row_with_an_unheld_head_does_not_hold_up_the_other_changes_row_last,
+    postgres_a_list_row_with_an_unheld_head_does_not_hold_up_the_other_changes_row_last,
+    unheld_head_after
+);
+both!(
+    sqlite_a_list_row_with_an_unheld_prev_does_not_hold_up_the_other_changes,
+    postgres_a_list_row_with_an_unheld_prev_does_not_hold_up_the_other_changes,
+    unheld_prev_before
 );
 both!(
     sqlite_an_unheld_head_still_waits,
