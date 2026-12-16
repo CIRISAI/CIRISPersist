@@ -660,6 +660,14 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
         "S: D2's eviction has landed: {:?}",
         row_concluded(dir_s.as_ref(), &ev_row).await
     );
+    println!(
+        "S: D2's eviction, read: {:?}; lacks {:?}; devices_of(P) now {:?}",
+        ciris_persist::ask::seats::row_reading(dir_s.as_ref(), &ev_row).await,
+        ciris_persist::ask::admit::lacks(dir_s.as_ref(), &ev_row).await,
+        devices_of(dir_s.as_ref(), &p.pen.iss, false)
+            .await
+            .map(|v| v.len())
+    );
     let plan = plan_occurrences(dir_s.as_ref(), &p.pen.iss, &[])
         .await
         .expect("the second plan");

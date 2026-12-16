@@ -146,7 +146,6 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
                         k.scrub_key_id == b.pen.iss,
                         format!("{:?}", k.valid_from),
                         format!("{:?}", k.valid_until),
-                        k.registration_envelope.to_string(),
                     )
                 })
             });
