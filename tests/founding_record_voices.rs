@@ -958,78 +958,112 @@ async fn a_member_confers_no_duty(dsn: &str, shape: Shape) {
     );
 }
 
+/// `by`'s own authored conferral of `moderate` over the room on `to`.
+async fn own_conferral(e: &Engine, r: &Room<'_>, by: &Person, to: &Person) -> Vec<u8> {
+    let head = newest_head(e, &r.group).await;
+    let d = duty_conferral(
+        &by.pen,
+        &DutyConferral {
+            delegate: &to.pen.iss,
+            duty: "moderate",
+            valid_until_ms: None,
+            room: &r.group,
+            head: &head,
+            asserted_at_ms: FOUNDED + 1_000,
+        },
+    )
+    .expect("conferral");
+    let p = with_member(
+        cde::decode(&d.payload).expect("payload"),
+        "author",
+        Value::Text(by.pen.iss.clone()),
+    )
+    .expect("author");
+    let d = draft_row(
+        &by.pen.kid,
+        &by.pen.iss,
+        &to.pen.iss,
+        "delegates_to",
+        &family_id("self:delegates_to"),
+        &p,
+    )
+    .expect("authored conferral");
+    sign(by, &d).await
+}
+
 /// A key the record does not list and no seat holds confers no duty, whatever
 /// it signed on the founding record: neither on a member, the member's own
-/// statement with it, nor on itself.
+/// statement with it, nor on itself; with a `duty_holders` map and, in a room
+/// of one founder, without one. The lone founder's conferral of the same form
+/// on the same member does.
 async fn an_outsider_confers_no_duty(dsn: &str, shape: Shape) {
     let mut failed: Vec<String> = Vec::new();
-    for to_member in [true, false] {
-        let w = world(dsn).await;
-        let e = &w.store;
-        let (own, joined) = (person().await, person().await);
-        let private = shape == Shape::Private;
-        let founders: Vec<&Person> = if private {
-            vec![&own]
-        } else {
-            land(e, "the member's key record", &joined.record).await;
-            vec![&w.a, &w.b]
-        };
-        let x = &w.other;
-        let (r, v) = found_with_voice(shape, &founders, &w.a.pen.iss, (x, &x.pen), true).await;
-        land_room(e, &r).await;
-        invite(e, shape, &r, &joined, Stay::Joined, FOUNDED + 200, &[]).await;
-        land(e, "the outsider's voice on the record", &v).await;
-        let mut seated = keys(&founders);
-        seated.insert(joined.pen.iss.clone());
-        let head = newest_head(e, &r.group).await;
-        let delegate = if to_member { &joined } else { x };
-        let d = duty_conferral(
-            &x.pen,
-            &DutyConferral {
-                delegate: &delegate.pen.iss,
-                duty: "moderate",
-                valid_until_ms: None,
-                room: &r.group,
-                head: &head,
-                asserted_at_ms: FOUNDED + 1_000,
-            },
-        )
-        .expect("conferral");
-        let p = with_member(
-            cde::decode(&d.payload).expect("payload"),
-            "author",
-            Value::Text(x.pen.iss.clone()),
-        )
-        .expect("author");
-        let d = draft_row(
-            &x.pen.kid,
-            &x.pen.iss,
-            &delegate.pen.iss,
-            "delegates_to",
-            &family_id("self:delegates_to"),
-            &p,
-        )
-        .expect("authored conferral");
-        let st = sign(x, &d).await;
-        land(e, "the outsider's conferral", &st).await;
-        assert_proven(e, "the outsider's conferral", &st).await;
-        let mut steps = vec![("the conferral", reading(e, &r.group).await)];
-        if to_member {
-            land(
-                e,
-                "the member's voice on it",
-                &voice(&joined, &joined.pen, &st).await,
-            )
-            .await;
-            steps.push(("the member's voice on it", reading(e, &r.group).await));
+    for lone in [true, false] {
+        if shape == Shape::Private && !lone {
+            continue;
         }
-        for (step, now) in steps {
-            if (now.members.as_ref().ok(), now.moderators.as_ref().ok())
-                != (Some(&seated), Some(&keys(&founders)))
-            {
-                failed.push(format!(
-                    "{shape:?} / to a member {to_member} / after {step}: the founders moderate and nobody else: {now:?}"
-                ));
+        for map in [true, false] {
+            if !lone && !map {
+                continue;
+            }
+            for to_member in [true, false] {
+                let label = format!(
+                    "{shape:?} / lone founder {lone} / map {map} / to a member {to_member}"
+                );
+                let w = world(dsn).await;
+                let e = &w.store;
+                let (own, joined) = (person().await, person().await);
+                let founders: Vec<&Person> = if shape == Shape::Private {
+                    vec![&own]
+                } else {
+                    land(e, "the member's key record", &joined.record).await;
+                    if lone {
+                        vec![&w.a]
+                    } else {
+                        vec![&w.a, &w.b]
+                    }
+                };
+                let x = &w.other;
+                let (r, v) =
+                    found_with_voice_as(shape, &founders, &w.b.pen.iss, (x, &x.pen), true, map)
+                        .await;
+                land_room(e, &r).await;
+                invite(e, shape, &r, &joined, Stay::Joined, FOUNDED + 200, &[]).await;
+                land(e, "the outsider's voice on the record", &v).await;
+                let mut seated = keys(&founders);
+                seated.insert(joined.pen.iss.clone());
+                let mut steps = vec![("the voice", reading(e, &r.group).await)];
+                let delegate = if to_member { &joined } else { x };
+                let st = own_conferral(e, &r, x, delegate).await;
+                land(e, "the outsider's conferral", &st).await;
+                assert_proven(e, "the outsider's conferral", &st).await;
+                steps.push(("the conferral", reading(e, &r.group).await));
+                if to_member {
+                    let by_member = voice(&joined, &joined.pen, &st).await;
+                    land(e, "the member's voice on it", &by_member).await;
+                    steps.push(("the member's voice on it", reading(e, &r.group).await));
+                }
+                for (step, now) in steps {
+                    if (now.members.as_ref().ok(), now.moderators.as_ref().ok())
+                        != (Some(&seated), Some(&keys(&founders)))
+                    {
+                        failed.push(format!(
+                            "{label}: after {step}: the founders moderate and nobody else: {now:?}"
+                        ));
+                    }
+                }
+                if lone && to_member {
+                    let st = own_conferral(e, &r, founders[0], &joined).await;
+                    land(e, "the founder's conferral", &st).await;
+                    let by_member = voice(&joined, &joined.pen, &st).await;
+                    land(e, "the member's voice on it", &by_member).await;
+                    let now = reading(e, &r.group).await;
+                    if now.moderators.as_ref().ok() != Some(&seated) {
+                        failed.push(format!(
+                            "{label}: the lone founder's conferral seats the member: {now:?}"
+                        ));
+                    }
+                }
             }
         }
     }
