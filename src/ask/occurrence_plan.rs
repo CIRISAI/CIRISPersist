@@ -677,7 +677,14 @@ where
             ..DeviceFacts::default()
         });
         let scope = scope_of_row(&r);
-        if crate::ask::seats::row_concluded(dir, &row).await? {
+        // A row whose past is not all held is not read here: it is left out,
+        // as the list reading leaves it out, and the other rows are planned.
+        let concluded = match crate::ask::seats::row_concluded(dir, &row).await {
+            Ok(c) => c,
+            Err(crate::ask::seats::AskError::Waiting { .. }) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if concluded {
             if let Some(sc) = scope {
                 if sc == OwedScope::SelfScope {
                     selfs.push((row, heads_of(&r)));
@@ -712,7 +719,12 @@ where
             device: key.clone(),
             ..DeviceFacts::default()
         });
-        if crate::ask::seats::row_concluded(dir, &id).await? {
+        let concluded = match crate::ask::seats::row_concluded(dir, &id).await {
+            Ok(c) => c,
+            Err(crate::ask::seats::AskError::Waiting { .. }) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if concluded {
             selfs.push((id, heads_of(&r)));
             e.evicted = true;
         } else {
