@@ -599,7 +599,14 @@ async fn scenario(nodes: NodeMaker) {
         .expect_err("still refused");
     assert_eq!(token_of(&e), "purge_tombstoned");
     assert!(matches!(
-        room_member(dir.as_ref(), &gid, c.pen.kid).await.unwrap(),
+        room_member(
+            dir.as_ref(),
+            &gid,
+            c.pen.kid,
+            ciris_persist::ask::seats::Reader::Everyone
+        )
+        .await
+        .unwrap(),
         Member::Member { .. }
     ));
     let ruling = |by: &Person, notice: &RowId, outcome: Option<&'static str>, at: u64| {

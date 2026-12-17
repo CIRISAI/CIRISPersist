@@ -102,7 +102,7 @@ pub async fn remove(
             placement: GrantPlacement::SelfScope,
             identity_key_id: &owner.iss,
             occurrence_key_id: &dev.iss,
-            author: Some(&owner.iss),
+            author: None,
             for_key_id: None,
             revoked_at_ms: at,
             effective_at_ms: at,

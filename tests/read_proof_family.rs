@@ -85,7 +85,12 @@ async fn reading(e: &Engine, o: &Person, n: &Person) -> (String, String) {
     let dir = e.federation_directory();
     (
         dbg(owned_nodes(dir.as_ref(), &o.pen.iss.clone()).await),
-        dbg(accord_owner_of(dir.as_ref(), &n.pen.iss).await),
+        dbg(accord_owner_of(
+            dir.as_ref(),
+            &n.pen.iss,
+            ciris_persist::ask::seats::Reader::Everyone,
+        )
+        .await),
     )
 }
 

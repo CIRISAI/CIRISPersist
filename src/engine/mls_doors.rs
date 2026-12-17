@@ -8,6 +8,7 @@ use super::{BackendDispatch, Engine};
 use crate::ask::mls::{self, LeafVouchAt, MlsError, PresentedVouch, Trees, VouchEnd};
 use crate::ask::seats::GroupId32;
 use crate::federation::edition2::names::RowId;
+use crate::federation::FederationDirectory;
 use crate::present::k5::mls::{CommitHead, Delta};
 use crate::present::Key;
 
@@ -29,6 +30,54 @@ macro_rules! on_backend {
 }
 
 impl Engine {
+    /// **The roster versions before `head`**, as statements: every held
+    /// version in its past (through `refs.head` and `refs.further_heads`), the
+    /// nearest first, `head` itself not among them. It is what a host passes as
+    /// [`crate::ask::produce::RecordChange::past`] when it states a version's
+    /// `mls`, so that no host assembles it. A version named but not held is a
+    /// wait that names it ([`crate::federation::Error::is_wait`]); a chain longer than
+    /// [`crate::federation::edition2::group::MAX_ROSTER_CHAIN`] is refused.
+    ///
+    /// # Errors
+    /// [`crate::federation::Error`]: the head or a version before it is not a
+    /// held `group:roster` version.
+    pub async fn roster_versions_before(
+        &self,
+        head: &RowId,
+    ) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
+        use crate::federation::edition2::group::{roster_view_of_statement, MAX_ROSTER_CHAIN};
+        use crate::federation::Error;
+        let dir = self.federation_directory();
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        let mut seen: BTreeSet<RowId> = BTreeSet::from([*head]);
+        let mut queue: std::collections::VecDeque<RowId> =
+            std::collections::VecDeque::from([*head]);
+        while let Some(id) = queue.pop_front() {
+            let held = dir.edition2_voices(&id).await?;
+            let Some(st) = held.into_iter().next() else {
+                return Err(Error::link_not_held(
+                    "ask:roster_versions_before",
+                    hex::encode(id.0),
+                ));
+            };
+            let view = roster_view_of_statement(&st)?;
+            if id != *head {
+                out.push(st);
+            }
+            if out.len() > MAX_ROSTER_CHAIN {
+                return Err(Error::InvalidArgument(
+                    "roster_versions_before: the chain is too long".into(),
+                ));
+            }
+            for parent in view.parents() {
+                if seen.insert(parent) {
+                    queue.push_back(parent);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// **The current Commit head of a group** (the Kernel's
     /// `mls::commit_head_from`): `Empty`, `One`, or a `Fork` of undecided
     /// branches; `Waits` on a row not held. `me` is ALL of this node's device

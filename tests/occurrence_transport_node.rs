@@ -478,9 +478,14 @@ async fn a_stored_device_row_with_an_address_is_still_listed(dsn: &str) {
             .await
             .expect("stored below the door");
     }
-    let live = ciris_persist::ask::seats::devices_of(dir.as_ref(), &p.pen.iss, false)
-        .await
-        .expect("devices_of");
+    let live = ciris_persist::ask::seats::devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices_of");
     assert!(
         live.iter().any(|x| x.key == d.pen.iss),
         "the stored device is listed: {live:?}"

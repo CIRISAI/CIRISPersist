@@ -4,7 +4,7 @@ space read (CIRISPersist#1319), from the wheel.
 - ``local_device_keys()`` says "never told" until the host reports its keys,
   and an empty report is an answer, not the same as never told;
 - ``set_local_device_keys(keys)`` runs the withdrawal sweep and returns its
-  counts (the six named counters, all integers);
+  counts (the seven named counters, all integers);
 - ``store_space()`` on a file store answers a StoreFootprint whose total is
   the sum of its parts.
 """
@@ -12,7 +12,15 @@ from __future__ import annotations
 
 import json
 
-SWEEP = {"read", "settled", "waiting", "failed", "skipped", "waiting_for_device_keys"}
+SWEEP = {
+    "read",
+    "settled",
+    "waiting",
+    "failed",
+    "skipped",
+    "waiting_for_signer",
+    "waiting_for_device_keys",
+}
 
 
 def _dsn(tmp_path) -> str:

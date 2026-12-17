@@ -201,7 +201,14 @@ async fn read_back(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let devices = match devices_of(dir.as_ref(), &p.pen.iss, false).await {
+    let devices = match devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    {
         Ok(v) => {
             let keys: BTreeSet<String> = v.into_iter().map(|d| d.key).collect();
             let names_of: Vec<&str> = keys
@@ -217,11 +224,11 @@ async fn read_back(
                 })
                 .collect();
             if waits.is_empty() {
-                println!("{who}: devices_of(P) = {names_of:?} (no row of this reader waits)");
+                println!("{who}: devices_of(P, ciris_persist::ask::seats::Reader::Everyone) = {names_of:?} (no row of this reader waits)");
             } else {
                 let on: Vec<&str> = waits.iter().map(|(l, _)| l.as_str()).collect();
                 println!(
-                    "{who}: devices_of(P) = {names_of:?}, a clean answer with no sign of a gap, \
+                    "{who}: devices_of(P, ciris_persist::ask::seats::Reader::Everyone) = {names_of:?}, a clean answer with no sign of a gap, \
                      while these rows wait: {on:?}"
                 );
             }
@@ -233,29 +240,41 @@ async fn read_back(
         }) => {
             let np: Vec<RowId> = not_presentable.iter().map(|(i, _)| *i).collect();
             println!(
-                "{who}: devices_of(P) WAITS: lacks [{}], held but not presentable [{}]",
+                "{who}: devices_of(P, ciris_persist::ask::seats::Reader::Everyone) WAITS: lacks [{}], held but not presentable [{}]",
                 show(&lacks),
                 show(&np)
             );
             None
         }
         Err(e) => {
-            println!("{who}: devices_of(P) failed: {e:?}");
+            println!(
+                "{who}: devices_of(P, ciris_persist::ask::seats::Reader::Everyone) failed: {e:?}"
+            );
             None
         }
     };
-    let person = match person_of_key(dir.as_ref(), &d2.pen.iss).await {
+    let person = match person_of_key(
+        dir.as_ref(),
+        &d2.pen.iss,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    {
         Ok(Some(k)) => {
             let who_is = if k == p.pen.iss { "P" } else { "someone else" };
-            println!("{who}: person_of_key(D2) = {who_is}");
+            println!(
+                "{who}: person_of_key(D2, ciris_persist::ask::seats::Reader::Everyone, ciris_persist::ask::seats::Reader::Everyone) = {who_is}"
+            );
             Some(Some(k))
         }
         Ok(None) => {
-            println!("{who}: person_of_key(D2) = nobody");
+            println!(
+                "{who}: person_of_key(D2, ciris_persist::ask::seats::Reader::Everyone, ciris_persist::ask::seats::Reader::Everyone) = nobody"
+            );
             Some(None)
         }
         Err(e) => {
-            println!("{who}: person_of_key(D2) failed or waits: {e:?}");
+            println!("{who}: person_of_key(D2, ciris_persist::ask::seats::Reader::Everyone, ciris_persist::ask::seats::Reader::Everyone) failed or waits: {e:?}");
             None
         }
     };
@@ -479,14 +498,14 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
             "SET-UP: D3's add has not landed at S, so no later answer means anything".to_owned(),
         );
     }
-    match devices_of(dir_s.as_ref(), &p.pen.iss, false).await {
+    match devices_of(dir_s.as_ref(), &p.pen.iss, false, ciris_persist::ask::seats::Reader::Everyone).await {
         Ok(v) => println!(
-            "S: devices_of(P) = {} devices, D2 listed {}, D3 listed {}",
+            "S: devices_of(P, ciris_persist::ask::seats::Reader::Everyone) = {} devices, D2 listed {}, D3 listed {}",
             v.len(),
             v.iter().any(|d| d.key == d2.pen.iss),
             v.iter().any(|d| d.key == d3.pen.iss)
         ),
-        Err(e) => println!("S: devices_of(P) failed: {e:?}"),
+        Err(e) => println!("S: devices_of(P, ciris_persist::ask::seats::Reader::Everyone) failed: {e:?}"),
     }
 
     // The household: P and M found a family; N3 is bound at it.
@@ -646,14 +665,14 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
         c2_person == Some(Some(p.pen.iss.clone())),
     );
 
-    match devices_of(dir_s.as_ref(), &p.pen.iss, false).await {
+    match devices_of(dir_s.as_ref(), &p.pen.iss, false, ciris_persist::ask::seats::Reader::Everyone).await {
         Ok(v) => println!(
-            "S: before the removal, after the placed occurrences: devices_of(P) = {} devices, D2 {}, D3 {}",
+            "S: before the removal, after the placed occurrences: devices_of(P, ciris_persist::ask::seats::Reader::Everyone) = {} devices, D2 {}, D3 {}",
             v.len(),
             v.iter().any(|d| d.key == d2.pen.iss),
             v.iter().any(|d| d.key == d3.pen.iss)
         ),
-        Err(e) => println!("S: before the removal: devices_of(P) failed: {e:?}"),
+        Err(e) => println!("S: before the removal: devices_of(P, ciris_persist::ask::seats::Reader::Everyone) failed: {e:?}"),
     }
     // 3. D2 leaves the list at `self` (P proposes, D2 assents) and lands.
     let plan_e = plan_evictions(
@@ -729,10 +748,10 @@ async fn run(dsns: [String; 4]) -> Vec<String> {
         row_concluded(dir_s.as_ref(), &ev_row).await
     );
     println!(
-        "S: D2's eviction, read: {:?}; lacks {:?}; devices_of(P) now {:?}",
+        "S: D2's eviction, read: {:?}; lacks {:?}; devices_of(P, ciris_persist::ask::seats::Reader::Everyone) now {:?}",
         ciris_persist::ask::seats::row_reading(dir_s.as_ref(), &ev_row).await,
         ciris_persist::ask::admit::lacks(dir_s.as_ref(), &ev_row).await,
-        devices_of(dir_s.as_ref(), &p.pen.iss, false)
+        devices_of(dir_s.as_ref(), &p.pen.iss, false, ciris_persist::ask::seats::Reader::Everyone)
             .await
             .map(|v| v.len())
     );

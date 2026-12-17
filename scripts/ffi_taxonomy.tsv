@@ -386,4 +386,17 @@ Engine	own_copy_answer	deontic
 Engine	local_device_keys	empirical	
 Engine	own_copies_waiting	empirical	
 Engine	own_copy_after_withdrawal	empirical	
-Engine	own_copy_after_withdrawal_many	empirical	
+Engine	own_copy_after_withdrawal_many	empirical
+#
+# v63.1.0 — `regrant_content_to` is DEONTIC: it decides which sealed content a
+# returned device may read (the person's confirmation of the device).
+Engine	regrant_content_to	deontic		
+# v63.1.0 — the silence of a device asked to leave. `may_sign_by_itself` and
+# `acknowledge_removal_request` are DEONTIC: they decide whether the device may
+# sign unasked. The two reads report rows held. `object_to_removal` is
+# PROCEDURAL, as `voice_draft`: it drafts and signs nothing.
+Engine	acknowledge_removal_request	deontic	
+Engine	may_sign_by_itself	deontic	
+Engine	removal_asked_of	empirical	
+Engine	removals_to_object	empirical	
+Engine	object_to_removal	procedural	

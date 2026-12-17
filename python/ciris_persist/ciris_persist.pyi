@@ -358,6 +358,9 @@ class Engine:
     # Varying one of these changes what the mesh permits — a wrong entry here is a security finding.
     # ==============================================================
 
+    def acknowledge_removal_request(self, request: str) -> None:
+        """(derived) deontic — The person answered a removal request (FFI mirror of Engine::acknowledge_removal_request): call it for a DELIBERATE action in the app (the answer o..."""
+
     def apply_replicated_statement(self, statement: bytes, offered_row_id: str) -> str:
         """v62.0.0 — the replicated edition-2 statement door: one ``COSE_Sign1``
         statement as a peer delivered it, under the 64-hex id the peer offered
@@ -412,6 +415,9 @@ class Engine:
 
     def has_accord_conferred_role(self, key_id: str, role: str) -> bool:
         """(derived) deontic — v17.0.0 (CIRISPersist#440, CC 3.4.9) — does key_id hold role effectively? True iff the stored federation_keys row claims role on either role surfac..."""
+
+    def may_sign_by_itself(self, key: str) -> str:
+        """(derived) deontic — May this node sign by itself with key? (FFI mirror of Engine::may_sign_by_itself, whose doc comment is the contract): JSON {"state": "free"}, {"sta..."""
 
     def own_copy_answer(self, answer: str, rows: list[str]) -> str:
         """(derived) deontic — The person's answer about the author's own copy: answer is "keep" or "delete", for exactly the rows (64-hex ids) the person saw; there is no defaul..."""
@@ -497,6 +503,9 @@ class Engine:
         Idempotent on the same key/value; rejects rotation (registering
         a different key for an existing key id raises).
         """
+
+    def regrant_content_to(self, key: str) -> str:
+        """(derived) deontic — Give one device everything this node keeps for it: the person's confirmation of a device that returned to the list. A device that returns to the li..."""
 
     def remove_peer_record(self, key_id: str, hard: bool, reason: str, acting_under_delegation_id: str | None = None) -> None:
         """(derived) deontic — Federation directory: remove a peer record. hard=false soft-marks removed_at; hard=true cascades through the FK to delete the federation_keys row (..."""
@@ -762,7 +771,7 @@ class Engine:
     # ==============================================================
 
     def canonical_bootstrap_hints(self) -> str:
-        """(derived) ontological — v62.0.0 (CE-fix3) — the trust-root bootstrap dial set (the genesis in force's seats' signed dial hints) as a compact JSON list edge consumes directly:"""
+        """(derived) ontological — v62.0.0 (CE-fix3) — the trust-root bootstrap dial set (the signed dial hints of the seats of the bundle this node accepted; the seats of a bundle h..."""
 
     def keyring_path(self) -> str | None:
         """(derived) ontological — v0.1.9 — return the authoritative seed-storage path for observability surfaces (lens /health)."""
@@ -1168,6 +1177,12 @@ class Engine:
     def owner_of_json(self, key_id: str) -> str:
         """(derived) empirical — v13.2.0 (CIRISPersist#378, CC 3.2 rc2 single-owner) — the single responsible owner of key_id, purpose-filtered to the owner-binding sub-relation →..."""
 
+    def removal_asked_of(self, key: str) -> str:
+        """(derived) empirical — The removal request held against key, not yet answered here (FFI mirror of Engine::removal_asked_of): JSON {"state": "none"}, {"state": "asked", "r..."""
+
+    def removals_to_object(self, device_key: str) -> str:
+        """(derived) empirical — v63.1.0 -- the requests on a device list device_key may object to (its identity reference): a JSON array of {request, scope, head, landing}, landin..."""
+
     def revocations_for(self, revoked_key_id: str) -> str:
         """(derived) empirical — Federation directory: list revocations targeting revoked_key_id."""
 
@@ -1505,8 +1520,8 @@ class Engine:
     def maintain(self, force_vacuum: bool = False) -> str:
         """(derived) procedural — v1.2.0 (CIRISPersist#48) — Run the maintenance umbrella: vacuum → archive_expired(SubstrateDefault). Returns a JSON-encoded MaintenanceReport. v63...."""
 
-    def store_space(self) -> str | None:
-        """(derived) procedural — CIRISPersist#1319 — the cheap space read: a JSON StoreFootprint over the reader pool, or None on Postgres; raises when every reader is busy."""
+    def object_to_removal(self, device_kid: str, request: str, asserted_at_ms: int, head: str | None = None) -> str:
+        """(derived) procedural — v63.1.0 -- the objection of a device that is being removed or was removed, drafted: JSON {protected, payload, sig_structure} (hex), to be signed by..."""
 
     def run_legacy_graph_migration(self, options_json: str) -> str:
         """v1.6.4 (CIRISPersist#70) — Absorb the A0a legacy-graph
@@ -1592,6 +1607,9 @@ class Engine:
 
     def sign_draft(self, draft_json: str) -> bytes:
         """(derived) procedural — v62.0.0 (v62 P8-fix10) — sign a drafted statement with this engine's composite key (ML-DSA-65 + Ed25519): draft_json is a draft as detection_draft..."""
+
+    def store_space(self) -> str | None:
+        """(derived) procedural — CIRISPersist#1319 — the cheap space read (Engine::store_space): a JSON StoreFootprint (database, -wal, -shm, free-inside bytes) read over the reade..."""
 
     def task_try_claim_shared(self, task_json: str) -> str:
         """v1.5.9 — Atomic INSERT-OR-IGNORE claim keyed on ``task_id``.
@@ -1733,7 +1751,7 @@ class Engine:
         """
 
     def voice_draft(self, row_id: str, signer_kid: str, signer_iss: str) -> str:
-        """(derived) procedural — v62.0.0 (v62 P8-fix5) — a held row's voice, drafted for a hardware or remote second signer (signer_kid: its key's identity-ref; signer_iss: the identity it signs as): JSON {protected, payload..."""
+        """(derived) procedural — v62.0.0 (v62 P8-fix5) — a held row's voice, drafted for a hardware or remote second signer (signer_kid: its key's identity-ref; signer_iss: the ide..."""
 
 
     # ==============================================================

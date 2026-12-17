@@ -3971,10 +3971,123 @@ impl PyEngine {
         .to_string())
     }
 
+    /// **The removal request held against `key`, not yet answered here**
+    /// (FFI mirror of `Engine::removal_asked_of`): JSON `{"state": "none"}`,
+    /// `{"state": "asked", "request": hex, "asked_by": key, "since_ms": n,
+    /// "landed": bool}` or
+    /// `{"state": "waiting", "waiting": [hex, ...]}`.
+    fn removal_asked_of(&self, py: Python<'_>, key: String) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let ask = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .removal_asked_of(&key)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(match ask {
+                crate::engine::RemovalAsk::None => serde_json::json!({"state": "none"}),
+                crate::engine::RemovalAsk::Asked {
+                    request,
+                    asked_by,
+                    since_ms,
+                    landed,
+                } => serde_json::json!({
+                    "state": "asked",
+                    "request": request.hex(),
+                    "asked_by": asked_by,
+                    "since_ms": since_ms,
+                    "landed": landed,
+                }),
+                crate::engine::RemovalAsk::Waiting(w) => serde_json::json!({
+                    "state": "waiting",
+                    "waiting": w.iter().map(|r| r.hex()).collect::<Vec<_>>(),
+                }),
+            }
+            .to_string())
+        })
+    }
+
+    /// **May this node sign by itself with `key`?** (FFI mirror of
+    /// `Engine::may_sign_by_itself`, whose doc comment is the contract): JSON
+    /// `{"state": "free"}`, `{"state": "silent", "request": hex, "asked_by":
+    /// key, "since_ms": n, "landed": bool, "against": key}` or `{"state": "waiting",
+    /// "waiting": [hex, ...]}`. A host does not sign by itself unless it is
+    /// `free`, and asks again on `waiting`.
+    fn may_sign_by_itself(&self, py: Python<'_>, key: String) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let verdict = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .may_sign_by_itself(&key)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(match verdict {
+                crate::engine::Silence::Free => serde_json::json!({"state": "free"}),
+                crate::engine::Silence::Silent {
+                    request,
+                    asked_by,
+                    since_ms,
+                    landed,
+                    against,
+                } => serde_json::json!({
+                    "state": "silent",
+                    "request": request.hex(),
+                    "asked_by": asked_by,
+                    "since_ms": since_ms,
+                    "landed": landed,
+                    "against": against,
+                }),
+                crate::engine::Silence::Waiting(w) => serde_json::json!({
+                    "state": "waiting",
+                    "waiting": w.iter().map(|r| r.hex()).collect::<Vec<_>>(),
+                }),
+            }
+            .to_string())
+        })
+    }
+
+    /// **The person answered a removal request** (FFI mirror of
+    /// `Engine::acknowledge_removal_request`): call it for a DELIBERATE action
+    /// in the app (the answer on the screen "another device has asked to
+    /// remove this phone"), never for opening or unlocking the phone.
+    fn acknowledge_removal_request(&self, py: Python<'_>, request: String) -> PyResult<()> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let id = crate::federation::edition2::store::id_of_hex(&request)
+                .map(crate::federation::edition2::names::RowId)
+                .ok_or_else(|| {
+                    pyo3::exceptions::PyValueError::new_err(
+                        "request is not an edition-2 row id (64 lowercase hex)",
+                    )
+                })?;
+            py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .acknowledge_removal_request(&id)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })
+        })
+    }
+
     /// **The withdrawal sweep**: FFI mirror of
     /// [`Engine::withdrawal_sweep`](crate::engine::Engine::withdrawal_sweep).
     /// A host calls it at startup and once a day. Returns JSON `{"read",
-    /// "settled", "waiting", "failed", "skipped", "waiting_for_device_keys"}`.
+    /// "settled", "waiting", "failed", "skipped", "waiting_for_signer",
+    /// "waiting_for_device_keys"}`.
     fn withdrawal_sweep(&self, py: Python<'_>) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
@@ -3989,6 +4102,35 @@ impl PyEngine {
                 })
             })?;
             Ok(sweep_json(&swept))
+        })
+    }
+
+    /// **Give one device everything this node keeps for it**: the person's
+    /// confirmation of a device that returned to the list. A device that
+    /// returns to the list is not given earlier content by itself; what is
+    /// put from then on is granted to it as usual. Returns JSON
+    /// `{"envelopes", "granted", "held_back"}` (`held_back`: keys the
+    /// automatic backfill skipped as returned, as a list of key ids).
+    fn regrant_content_to(&self, py: Python<'_>, key: &str) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let key = key.to_owned();
+            let report = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .regrant_content_to(&key)
+                        .await
+                        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
+                })
+            })?;
+            Ok(serde_json::json!({
+                "envelopes": report.envelopes,
+                "granted": report.granted.len(),
+                "held_back": report.held_back,
+            })
+            .to_string())
         })
     }
 
@@ -4695,6 +4837,58 @@ impl PyEngine {
                         .map(|d| d.to_json().to_string())
                         .map_err(federation_err_to_py)
                 })
+            })
+        })
+    }
+
+    /// v63.1.0 -- **the requests on a device list `device_key` may object to**
+    /// (its identity reference): a JSON array of `{request, scope, head,
+    /// landing}`, `landing` one of `landed` / `open` / `unknown`. Each is the
+    /// first of its landing; one objection each.
+    fn removals_to_object(&self, py: Python<'_>, device_key: &str) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let key = device_key.to_owned();
+            let engine = self.hold_engine_view()?;
+            py.detach(move || {
+                let list = self
+                    .runtime
+                    .block_on(engine.removals_to_object(&key))
+                    .map_err(federation_err_to_py)?;
+                serde_json::to_string(&list)
+                    .map_err(|e| PyRuntimeError::new_err(format!("removals JSON encode: {e}")))
+            })
+        })
+    }
+
+    /// v63.1.0 -- **the objection of a device that is being removed or was
+    /// removed, drafted**: JSON `{protected, payload, sig_structure}` (hex),
+    /// to be signed by the device's own key. `head` is optional (none: the
+    /// head the request was made at); a head with the landing in its past is
+    /// refused by name (`removal_objection_names_the_landing`). Call it only
+    /// from a person's real use of the device.
+    #[pyo3(signature = (device_kid, request, asserted_at_ms, head = None))]
+    fn object_to_removal(
+        &self,
+        py: Python<'_>,
+        device_kid: &str,
+        request: &str,
+        asserted_at_ms: u64,
+        head: Option<&str>,
+    ) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let (kid, req, head) = (
+                device_kid.to_owned(),
+                request.to_owned(),
+                head.map(str::to_owned),
+            );
+            let engine = self.hold_engine_view()?;
+            py.detach(move || {
+                self.runtime
+                    .block_on(engine.object_to_removal(&kid, &req, head.as_deref(), asserted_at_ms))
+                    .map(|d| d.to_json().to_string())
+                    .map_err(federation_err_to_py)
             })
         })
     }
@@ -13091,6 +13285,7 @@ fn sweep_json(s: &crate::WithdrawalSweep) -> String {
         "waiting": s.waiting,
         "failed": s.failed,
         "skipped": s.skipped,
+        "waiting_for_signer": s.waiting_for_signer,
         "waiting_for_device_keys": s.waiting_for_device_keys,
     })
     .to_string()

@@ -461,6 +461,7 @@ async fn own_revocation_body(dsn: &str) {
                 revoked_key: &w.b.pen.iss,
                 revoked_after_ms: None,
                 placement: GrantPlacement::Federation,
+                cites: &[],
                 trusted_through: &[],
                 asserted_at_ms: at,
             },
@@ -494,8 +495,7 @@ both!(
 both!(
     sqlite_a_withdrawal_of_a_federation_placed_occurrence_ends_no_seat_among_three_keys,
     postgres_a_withdrawal_of_a_federation_placed_occurrence_ends_no_seat_among_three_keys,
-    three_keys_body,
-    ignore = "needs Kernel 0.7.4: a second occurrence of a seated key among three keys"
+    three_keys_body
 );
 both!(
     sqlite_an_assent_that_does_not_name_the_withdrawal_seats_the_key,

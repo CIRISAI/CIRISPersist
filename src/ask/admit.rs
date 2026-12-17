@@ -1233,7 +1233,13 @@ where
     if let Some(own) = identity_types_of(dir, key).await? {
         return Ok(Some(own));
     }
-    match crate::ask::seats::person_of_key(dir, &key.to_owned()).await? {
+    match crate::ask::seats::person_of_key(
+        dir,
+        &key.to_owned(),
+        crate::ask::seats::Reader::Everyone,
+    )
+    .await?
+    {
         Some(person) if person != key => Ok(identity_types_of(dir, &person).await?),
         _ => Ok(None),
     }

@@ -132,8 +132,10 @@ async fn body(dsn_x: &str, scan: Scan, case: Case) {
     } else {
         by.pen.clone()
     };
-    let w = withdraw_chat_as(by, &pen, &chat, &at_head).await;
-    let wf = withdraw_chat_as(by, &pen, &file_st, &at_head).await;
+    // The agent wrote both rows: anyone else's withdrawal is built by hand
+    // (the producer writes only the author's own).
+    let w = withdraw_by_hand_as(by, &pen, &ag, &chat, &at_head).await;
+    let wf = withdraw_by_hand_as(by, &pen, &ag, &file_st, &at_head).await;
     let put = x.engine.put_edition2_statement(&w, None).await;
     let _ = x.engine.put_edition2_statement(&wf, None).await;
     let bytes_held = || async { x.engine.file_bytes(&sha).await.expect("read").is_some() };

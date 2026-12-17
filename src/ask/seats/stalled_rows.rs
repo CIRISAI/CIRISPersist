@@ -85,11 +85,14 @@ pub(super) fn reading(
     let standins: BTreeSet<RowId> = defs.keys().copied().collect();
     let presented = present_rows_with(&complete, law, &standins)?;
     let recs: Vec<(Key, Obj<RowId, Key>)> = with_concluded(&presented, law, |c, spec| {
-        Seats::new(c, law, spec, None)
-            .recs()
-            .iter()
-            .map(|l| (l.k.clone(), l.obj.clone()))
-            .collect()
+        // the same for everyone: which rows wait
+        super::seats_of(c, law, spec, super::Reader::Everyone, |seats, _| {
+            seats
+                .recs()
+                .iter()
+                .map(|l| (l.k.clone(), l.obj.clone()))
+                .collect()
+        })
     });
     let mut rosters: BTreeSet<Obj<RowId, Key>> = BTreeSet::new();
     let mut people: BTreeSet<Key> = seed.keys.iter().cloned().collect();

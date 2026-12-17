@@ -242,7 +242,8 @@ async fn invited_person_accepts(dsn: &str, how: Accepts) -> (bool, bool) {
         &prop_row.0,
         None,
         &voice,
-        1_300,
+        // After D1's add (2_000): a device signs from its addition on.
+        2_100,
     )
     .expect("acceptance");
     let acc_st = sign(signer, &acc).await;
@@ -256,15 +257,15 @@ async fn invited_person_accepts(dsn: &str, how: Accepts) -> (bool, bool) {
                 placement: GrantPlacement::SelfScope,
                 identity_key_id: &p.a.pen.iss,
                 occurrence_key_id: &p.b.pen.iss,
-                author: Some(&p.a.pen.iss),
+                author: None,
                 for_key_id: None,
-                revoked_at_ms: 1_350,
-                effective_at_ms: 1_350,
+                revoked_at_ms: 2_150,
+                effective_at_ms: 2_150,
                 head: &head,
                 further_heads: &[],
                 cites: &[RowId::of_statement(&p.b_record).unwrap().0, p.d1_add.0],
                 trusted_through: &[],
-                asserted_at_ms: 1_350,
+                asserted_at_ms: 2_150,
             },
         )
         .expect("eviction");
@@ -283,14 +284,14 @@ async fn invited_person_accepts(dsn: &str, how: Accepts) -> (bool, bool) {
             group: &founded.group,
             member: &p.a.pen.iss,
             head: &founding.0,
-            effective_at_ms: 1_400,
-            asserted_at_ms: 1_400,
+            effective_at_ms: 2_200,
+            asserted_at_ms: 2_200,
             voice: RoomVoice::Public,
             voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         },
         &acc_row.0,
         None,
-        1_400,
+        2_200,
     )
     .expect("widening");
     let wid_st = sign(&r1, &wid).await;
@@ -298,10 +299,33 @@ async fn invited_person_accepts(dsn: &str, how: Accepts) -> (bool, bool) {
     let dir = p.a.engine.federation_directory();
     let gid = group_id32(&founded.group).expect("group id");
     let (listed, presents_add) = match concluded_room(dir.as_ref(), &gid).await {
-        Ok(room) => (
-            room.roster().contains(&p.a.pen.iss),
-            room.presented().rows().iter().any(|r| r.id == p.d1_add),
-        ),
+        Ok(room) => {
+            let why = ciris_persist::ask::voice_gate::why(dir.as_ref(), &acc_row)
+                .await
+                .expect("why");
+            println!(
+                "PRINT {how:?}: the acceptance is presented {}; its voices read {why:?}",
+                room.presented().rows().iter().any(|r| r.id == acc_row)
+            );
+            for r in room.presented().rows() {
+                if r.id == acc_row || r.id == RowId::of_statement(&wid_st).unwrap() {
+                    println!(
+                        "PRINT {how:?}: row {} kind {:?} answers {:?} of {:?} obj {:?} scope {:?} names {} the acceptance",
+                        if r.id == acc_row { "acceptance" } else { "widening" },
+                        r.seat.kind,
+                        r.seat.answers,
+                        r.seat.of_row,
+                        r.seat.obj,
+                        r.seat.scope,
+                        if r.names.contains(&acc_row) { "has" } else { "lacks" },
+                    );
+                }
+            }
+            (
+                room.roster().contains(&p.a.pen.iss),
+                room.presented().rows().iter().any(|r| r.id == p.d1_add),
+            )
+        }
         Err(e) => {
             println!("PRINT {how:?}: no room: {e:?}");
             (false, false)
@@ -340,11 +364,13 @@ async fn invited_later_device_roster_body(dsn: &str) {
 }
 
 async fn invited_later_device_removed_body(dsn: &str) {
+    // Kernel 0.7.4: a seat a device accepted stands unless its removal has
+    // the acceptance in its past; it ends when the person leaves.
     assert!(
-        !invited_person_accepts(dsn, Accepts::LaterDeviceThenRemoved)
+        invited_person_accepts(dsn, Accepts::LaterDeviceThenRemoved)
             .await
             .0,
-        "an acceptance the removal of its device does not have in its past: not listed"
+        "an acceptance the removal of its device does not have in its past: listed"
     );
 }
 
@@ -444,20 +470,17 @@ both!(
 both!(
     sqlite_an_invited_person_accepting_on_a_later_device_naming_no_head,
     postgres_an_invited_person_accepting_on_a_later_device_naming_no_head,
-    invited_later_device_public_body,
-    ignore = "needs Kernel 0.7.4: an acceptance signed by a later device"
+    invited_later_device_public_body
 );
 both!(
     sqlite_an_invited_person_accepting_on_a_later_device_naming_the_roster_head,
     postgres_an_invited_person_accepting_on_a_later_device_naming_the_roster_head,
-    invited_later_device_roster_body,
-    ignore = "needs Kernel 0.7.4: an acceptance signed by a later device"
+    invited_later_device_roster_body
 );
 both!(
-    sqlite_an_invited_person_whose_accepting_device_is_removed_is_not_listed,
-    postgres_an_invited_person_whose_accepting_device_is_removed_is_not_listed,
-    invited_later_device_removed_body,
-    ignore = "needs Kernel 0.7.4: an acceptance signed by a later device"
+    sqlite_an_acceptance_beside_its_devices_removal_keeps_the_seat,
+    postgres_an_acceptance_beside_its_devices_removal_keeps_the_seat,
+    invited_later_device_removed_body
 );
 both!(
     sqlite_a_later_devices_acceptance_presents_the_row_that_added_it,

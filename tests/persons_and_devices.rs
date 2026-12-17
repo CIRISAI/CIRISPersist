@@ -17,8 +17,13 @@
 //!   founders' counted widening cites the acceptance (`concluded_room`);
 //! - vote: the person's voice on a counted removal decides whether the
 //!   removal lands, in a room where the person's one voice is the deciding
-//!   one (`concluded_room`);
-//! - withdraw one's own post: the post is withdrawn (`withdrawn_held`).
+//!   one (`concluded_room`). Every vote row also runs without the tested vote,
+//!   and a row of no effect also with another member's vote in its place: a
+//!   room that gives the wrong answer there fails the test, because the row
+//!   then measures nothing. A vote whose signer is not known is undecided
+//!   (`voice_reading`), and the room does not wait for it;
+//! - withdraw one's own post: the post is withdrawn (`withdrawn_held`), or the
+//!   withdrawal is undecided because its signer is not known (`voice_reading`).
 #![cfg(feature = "sqlite")]
 #![allow(clippy::too_many_lines, clippy::too_many_arguments)]
 
@@ -29,6 +34,7 @@ mod fresh_pg;
 mod verdict_log;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::moderation::{roster_vote, VoteState};
 use ciris_persist::ask::produce::{
     accept_invitation, content_row, content_withdraw, counted_removal, counted_widening,
@@ -44,6 +50,7 @@ use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::ingest::StatementOutcome;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::federation::FederationDirectory;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::Value;
@@ -253,11 +260,12 @@ async fn add_device(
 struct Evict {
     rows: Vec<Vec<u8>>,
     row: RowId,
-    vote_row: RowId,
 }
 
 /// `target` is removed from `p`'s list: `proposer` signs the counted
-/// eviction at `self`, `voter` assents (a list of two: both are the count).
+/// eviction at `self` as the person, and `voter` signs the same row as the
+/// person too. Two of three keys on one row: the removal stands by itself, so
+/// a row that names it as its head has it landed in its past.
 async fn evict(
     p: &Person,
     proposer: &Person,
@@ -270,10 +278,14 @@ async fn evict(
 ) -> Result<Evict, Fail> {
     let cites: Vec<[u8; 32]> = cites.iter().map(|r| r.0).collect();
     let trusted: Vec<[u8; 32]> = trusted.iter().map(|r| r.0).collect();
+    let as_person = |k: &Person| Pen {
+        kid: k.pen.kid,
+        iss: p.pen.iss.clone(),
+    };
     let d = setup(
         "eviction",
         evict_device(
-            &proposer.pen,
+            &as_person(proposer),
             &Eviction {
                 placement: GrantPlacement::SelfScope,
                 identity_key_id: &p.pen.iss,
@@ -292,32 +304,26 @@ async fn evict(
     )?;
     let proposal = sign(proposer, &d).await?;
     let row = row_of(&proposal)?;
-    let dir = voter.engine.federation_directory();
     let v = setup(
-        "assent",
-        roster_vote(
-            dir.as_ref(),
-            &voter.pen,
-            VoteState::Assent,
-            &p.pen.iss,
-            &row.0,
-            &proposer.pen.iss,
-            None,
-            at + 1,
-        )
-        .await,
+        "the second voice",
+        further_voice(&proposal, &as_person(voter)),
     )?;
     let vote = sign(voter, &v).await?;
-    let vote_row = row_of(&vote)?;
     Ok(Evict {
         rows: vec![proposal, vote],
         row,
-        vote_row,
     })
 }
 
 /// A key ends itself (the key plane), naming `trusted` as the rows it holds good.
-async fn self_revoke(who: &Person, trusted: &[RowId], at: u64) -> Result<Vec<u8>, Fail> {
+/// `moment`: the instant the revocation states (it spares the acts stated
+/// before it); `None` states none and voids every act of the key.
+async fn self_revoke(
+    who: &Person,
+    trusted: &[RowId],
+    at: u64,
+    moment: Option<u64>,
+) -> Result<Vec<u8>, Fail> {
     let trusted: Vec<[u8; 32]> = trusted.iter().map(|r| r.0).collect();
     let d = setup(
         "revocation",
@@ -325,8 +331,9 @@ async fn self_revoke(who: &Person, trusted: &[RowId], at: u64) -> Result<Vec<u8>
             &who.pen,
             &KeyRevocation {
                 revoked_key: &who.pen.iss,
-                revoked_after_ms: None,
+                revoked_after_ms: moment,
                 placement: GrantPlacement::Federation,
+                cites: &[],
                 trusted_through: &trusted,
                 asserted_at_ms: at,
             },
@@ -733,7 +740,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
             signers.push(named(ev.row, who, true));
         }
         "7" => {
-            let rev = self_revoke(&c.a, &[], 3_000).await?;
+            let rev = self_revoke(&c.a, &[], 3_000, None).await?;
             let rev_row = row_of(&rev)?;
             pre.push(rev);
             signers.push(named(rev_row, Who::B, true));
@@ -772,7 +779,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
                     h_cites,
                 });
             }
-            let back = add_device(&c.a, &c.b, &ev_row, &[ev.vote_row], 4_000, false).await?;
+            let back = add_device(&c.a, &c.b, &ev_row, &[], 4_000, false).await?;
             let back_row = back.row;
             pre.extend(back.rows);
             // A and H are on the list now: the add back needs both (D1)
@@ -912,8 +919,9 @@ async fn post_rows(c: &Cast, plan: &Plan, act_ids: &[RowId]) -> Result<Vec<Vec<u
             let back = add_device(&c.a, &c.b, &ev_row, &[], 5_000, false).await?;
             Ok(back.rows)
         }
-        Post::BRevokes => Ok(vec![self_revoke(&c.b, act_ids, 6_000).await?]),
-        Post::ARevokes => Ok(vec![self_revoke(&c.a, &[], 6_000).await?]),
+        // page row 17: B states a moment after the act
+        Post::BRevokes => Ok(vec![self_revoke(&c.b, act_ids, 6_000, Some(6_000)).await?]),
+        Post::ARevokes => Ok(vec![self_revoke(&c.a, &[], 6_000, None).await?]),
     }
 }
 
@@ -970,10 +978,15 @@ async fn found(founders: &[&Person]) -> Result<Founded, Fail> {
 enum Read {
     /// The person is seated in the room.
     Seated { group: String, person: String },
-    /// The member is out of the room (the removal landed).
-    Removed { group: String, member: String },
+    /// The member is out of the room (the removal landed). `votes` are the
+    /// tested votes, as statements.
+    Removed {
+        group: String,
+        member: String,
+        votes: Vec<Vec<u8>>,
+    },
     /// The post is withdrawn.
-    Withdrawn { target: RowId },
+    Withdrawn { target: RowId, acts: Vec<RowId> },
 }
 
 struct Scene {
@@ -1093,12 +1106,36 @@ async fn accept_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
     })
 }
 
-/// A removal of X in a room of four (F1, the person, X, Y) where three must
-/// agree: F1 and Y have signed, so the person's one voice completes the count.
-/// The cell "<row>-0" has the same room without the person's signatures and
-/// must not take effect, else the row proves nothing.
-async fn vote_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
-    let founders: Vec<&Person> = vec![&c.f1, &c.a, &c.x, &c.y];
+/// Which votes a vote cell has besides F1's and Y's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Votes {
+    /// The tested ones.
+    Tested,
+    /// `<row>-0`: none. The removal must not land.
+    Without,
+    /// `<row>+1`: F2's in place of the tested ones. The removal must land.
+    Other,
+}
+
+impl Votes {
+    /// The row a cell's name is for, and its votes.
+    fn of(cell: &str) -> (&str, Votes) {
+        if let Some(id) = cell.strip_suffix("-0") {
+            (id, Votes::Without)
+        } else if let Some(id) = cell.strip_suffix("+1") {
+            (id, Votes::Other)
+        } else {
+            (cell, Votes::Tested)
+        }
+    }
+}
+
+/// A removal of X in a room of five (F1, the person, X, Y, F2). Four others
+/// are there and a majority of them is three: F1 and Y have signed, so the
+/// person's one voice decides. The controls ([`Votes`]) are the same rows, the
+/// removal's own row included, but for the tested votes.
+async fn vote_scene(c: &Cast, plan: &Plan, votes: Votes) -> Result<Scene, Fail> {
+    let founders: Vec<&Person> = vec![&c.f1, &c.a, &c.x, &c.y, &c.f2];
     let fo = found(&founders).await?;
     let rm = setup(
         "removal",
@@ -1128,12 +1165,21 @@ async fn vote_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
     let mut act_ids = Vec::new();
     let d = setup("Y's vote", further_voice(&first, &c.y.pen))?;
     act.push(sign(&c.y, &d).await?);
+    let mut tested = Vec::new();
     for s in &plan.signers {
-        let pen = pen_of(c, s);
-        let d = setup("vote", further_voice(&first, &pen))?;
-        let st = sign(c.who(s.who), &d).await?;
-        act_ids.push(row_of(&st)?);
-        act.push(st);
+        // A vote is one more voice of the removal's row: its row id is that
+        // row's, so a later row cites the same id with or without the vote.
+        act_ids.push(row_of(&first)?);
+        if votes == Votes::Tested {
+            let pen = pen_of(c, s);
+            let d = setup("vote", further_voice(&first, &pen))?;
+            tested.push(sign(c.who(s.who), &d).await?);
+        }
+    }
+    act.extend(tested.iter().cloned());
+    if votes == Votes::Other {
+        let d = setup("F2's vote", further_voice(&first, &c.f2.pen))?;
+        act.push(sign(&c.f2, &d).await?);
     }
     Ok(Scene {
         room: fo.rows,
@@ -1143,6 +1189,7 @@ async fn vote_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
         read: Read::Removed {
             group: fo.group,
             member: c.x.pen.iss.clone(),
+            votes: tested,
         },
     })
 }
@@ -1194,9 +1241,12 @@ async fn withdraw_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
     Ok(Scene {
         room,
         act,
-        act_ids,
+        act_ids: act_ids.clone(),
         after: Vec::new(),
-        read: Read::Withdrawn { target },
+        read: Read::Withdrawn {
+            target,
+            acts: act_ids,
+        },
     })
 }
 
@@ -1210,9 +1260,7 @@ struct Cell {
 }
 
 async fn build(id: &str, act: Act) -> Result<Cell, Fail> {
-    // `<row>-0` is the control: the same cell without the act's own signatures
-    let control = id.ends_with("-0");
-    let id = id.trim_end_matches("-0");
+    let (id, votes) = Votes::of(id);
     let needs_agent = id == "12";
     let needs_q = id == "11" || id == "11a";
     let needs_h = needs_h(id);
@@ -1239,13 +1287,10 @@ async fn build(id: &str, act: Act) -> Result<Cell, Fail> {
             None
         },
     };
-    let mut plan = plan(id, &c).await?;
-    if control {
-        plan.signers.clear();
-    }
+    let plan = plan(id, &c).await?;
     let scene = match act {
         Act::Accept => accept_scene(&c, &plan).await?,
-        Act::Vote => vote_scene(&c, &plan).await?,
+        Act::Vote => vote_scene(&c, &plan, votes).await?,
         Act::Withdraw => withdraw_scene(&c, &plan).await?,
     };
     let post = post_rows(&c, &plan, &scene.act_ids).await?;
@@ -1327,6 +1372,27 @@ struct Got {
     text: String,
 }
 
+/// Whether the proof of each of `statements` waits on a row not held: nothing
+/// here links its key to anyone yet. `false` for none.
+async fn all_wait_for_signer(d: &dyn FederationDirectory, statements: &[Vec<u8>]) -> bool {
+    for st in statements {
+        if !matches!(voice_reading(d, st).await, Ok(VoiceReading::Waiting(_))) {
+            return false;
+        }
+    }
+    !statements.is_empty()
+}
+
+/// Whether the held act `id` has no proven statement, and the proof of each
+/// one held waits on a row not held.
+async fn signer_unknown(d: &dyn FederationDirectory, id: &RowId) -> bool {
+    if !matches!(load_row(d, id).await, Ok(Loaded::Unproven { .. })) {
+        return false;
+    }
+    let held = d.edition2_voices(id).await.expect("the act's statements");
+    all_wait_for_signer(d, &held).await
+}
+
 async fn read(store: &Engine, r: &Read) -> Got {
     let dir = store.federation_directory();
     let d = dir.as_ref();
@@ -1335,6 +1401,7 @@ async fn read(store: &Engine, r: &Read) -> Got {
         | Read::Removed {
             group,
             member: person,
+            ..
         } => {
             let Some(gid) = group_id32(group) else {
                 return Got {
@@ -1343,11 +1410,25 @@ async fn read(store: &Engine, r: &Read) -> Got {
                 };
             };
             let seated = matches!(r, Read::Seated { .. });
+            // Row 18 asks about the ACT. A vote nothing held links to a person
+            // is undecided, and the room's answer does not wait for it: anyone
+            // can write a vote under a key nobody knows.
+            let undecided = match r {
+                Read::Removed { votes, .. } => all_wait_for_signer(d, votes).await,
+                _ => false,
+            };
             match concluded_room(d, &gid).await {
                 Ok(cr) => {
                     let has = cr.roster().contains(person);
                     // seated: the person is in; removed: the member is out
                     let effect = if seated { has } else { !has };
+                    if undecided && !effect {
+                        return Got {
+                            class: Some(Class::Waiting),
+                            text: "the vote's signer is not known here; the room has its answer"
+                                .into(),
+                        };
+                    }
                     Got {
                         class: Some(if effect {
                             Class::Effect
@@ -1361,6 +1442,13 @@ async fn read(store: &Engine, r: &Read) -> Got {
                         ),
                     }
                 }
+                Err(AskError::Waiting { lacks, .. }) if undecided => Got {
+                    class: None,
+                    text: format!(
+                        "the ROOM waits on {} rows beside a vote by an unknown key",
+                        lacks.len()
+                    ),
+                },
                 Err(AskError::Waiting { lacks, .. }) => Got {
                     class: Some(Class::Waiting),
                     text: format!("waits on {} rows", lacks.len()),
@@ -1371,7 +1459,7 @@ async fn read(store: &Engine, r: &Read) -> Got {
                 },
             }
         }
-        Read::Withdrawn { target } => {
+        Read::Withdrawn { target, acts } => {
             let Ok(Loaded::Row(row)) = load_row(d, target).await else {
                 return Got {
                     class: Some(Class::Waiting),
@@ -1383,10 +1471,29 @@ async fn read(store: &Engine, r: &Read) -> Got {
                     class: Some(Class::Effect),
                     text: "withdrawn".into(),
                 },
-                Ok(Ok(None)) => Got {
-                    class: Some(Class::NoEffect),
-                    text: "not withdrawn".into(),
-                },
+                Ok(Ok(None)) => {
+                    // Row 18's "waits" is about the ACT, not the post. Anyone
+                    // can write a withdrawal under a key nobody knows, so one
+                    // that nothing held links to a person must never hold up
+                    // the post it names. The withdrawal itself is undecided,
+                    // not refused: it is read again when a row that links its
+                    // key arrives.
+                    let mut undecided = !acts.is_empty();
+                    for a in acts {
+                        undecided &= signer_unknown(d, a).await;
+                    }
+                    if undecided {
+                        Got {
+                            class: Some(Class::Waiting),
+                            text: "the withdrawal's signer is not known here".into(),
+                        }
+                    } else {
+                        Got {
+                            class: Some(Class::NoEffect),
+                            text: "not withdrawn".into(),
+                        }
+                    }
+                }
                 Ok(Err(_)) => Got {
                     class: Some(Class::Waiting),
                     text: "the withdrawal waits".into(),
@@ -1495,6 +1602,16 @@ async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
                         "stands: a vote is judged at the past of its own row",
                         Some(Class::Effect),
                     )
+                } else if act == Act::Accept && matches!(*a, "8b" | "9c") {
+                    // page R3a: a seat it accepted stands whether or not
+                    // the removal names it
+                    (
+                        *a,
+                        *b,
+                        *c,
+                        "stands: a seat it accepted stands (R3a)",
+                        Some(Class::Effect),
+                    )
                 } else {
                     (*a, *b, *c, *d, Some(*e))
                 }
@@ -1515,6 +1632,12 @@ async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
             None,
         ));
         for (id, list, signs, words, exp) in plan_ids {
+            // A debugging aid: `PERSONS_ONLY=4:vote` runs one cell.
+            if let Ok(only) = std::env::var("PERSONS_ONLY") {
+                if !only.split(',').any(|o| o == format!("{id}:{}", act.name())) {
+                    continue;
+                }
+            }
             if let Some(why) = not_testable(id, act) {
                 untestable.push(format!("row {id} / {}: {why}", act.name()));
                 continue;
@@ -1523,8 +1646,13 @@ async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
             if id == "14" {
                 ids.push("14c".to_owned());
             }
-            if act == Act::Vote && matches!(id, "6" | "11a" | "12" | "13" | "18") {
+            if act == Act::Vote {
                 ids.push(format!("{id}-0"));
+                // No effect is an answer only where a vote that counts, in
+                // the same place, has one.
+                if matches!(exp, Some(Class::NoEffect | Class::Waiting)) {
+                    ids.push(format!("{id}+1"));
+                }
             }
             for cell_id in ids.iter().map(String::as_str) {
                 let built = build(cell_id, act).await;
@@ -1552,15 +1680,17 @@ async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
                         println!("{tag}: control, got {}", got.text);
                         continue;
                     }
-                    if cell_id.ends_with("-0") {
-                        println!(
-                            "{tag}: control without the act's signatures, got {}",
-                            got.text
-                        );
-                        if got.class != Some(Class::NoEffect) {
+                    let control = match Votes::of(cell_id).1 {
+                        Votes::Tested => None,
+                        Votes::Without => Some(("without the tested vote", Class::NoEffect)),
+                        Votes::Other => Some(("with F2's vote for the tested one", Class::Effect)),
+                    };
+                    if let Some((what, must)) = control {
+                        println!("{tag}: control {what}, got {}", got.text);
+                        if got.class != Some(must) || got.text.contains("not kept") {
                             faults.push(format!(
-                                "{tag}: the same room without the act's signatures reads {:?}, so row {id} proves nothing until the roster or the rule of the room makes this vote decide",
-                                got.class
+                                "{tag}: this scene measures nothing: {what} it must read {must:?} and reads {:?} ({})",
+                                got.class, got.text
                             ));
                         }
                         continue;

@@ -580,6 +580,7 @@ async fn trusted_through_body(dsn: &str) {
                 revoked_key: &w.x.pen.iss,
                 revoked_after_ms: Some(T0),
                 placement: GrantPlacement::Federation,
+                cites: &[],
                 trusted_through: &[id.0],
                 asserted_at_ms: T0 + 1_000,
             },

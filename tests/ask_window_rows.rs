@@ -265,12 +265,17 @@ async fn landing_by(
 /// The device list of the world's person, as a result of the reading.
 async fn read(w: &RosterWorld) -> Result<BTreeSet<String>, AskError> {
     let dir = w.a.engine.federation_directory();
-    Ok(devices_of(dir.as_ref(), &w.a.pen.iss, false)
-        .await?
-        .into_iter()
-        .filter(|d| d.live && d.occurrence_row.is_some())
-        .map(|d| d.key)
-        .collect())
+    Ok(devices_of(
+        dir.as_ref(),
+        &w.a.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await?
+    .into_iter()
+    .filter(|d| d.live && d.occurrence_row.is_some())
+    .map(|d| d.key)
+    .collect())
 }
 
 /// Put `rows` and require the reading to answer as it did without them.
@@ -465,16 +470,17 @@ async fn public_room_body(dsn: &str) {
 }
 
 async fn kept_body(dsn: &str) {
-    // A landing of an addition by a seated key, stated in time over its own
-    // held row, is read by the window lane, which is not read here.
+    // A landing of an addition by a seated key over its own held row, a day
+    // later and with no objection: the one-day way adds the device.
     let w = roster_world(dsn).await;
     let (h, hid) = held_by(&w, &w.a, &w.prop, T0).await;
     let l = landing_by(&w.a, Landing::Landed, &w.prop, &hid, T0 + DAY_MS + 1_000).await;
     put(&w.a.engine, &h).await;
     put(&w.a.engine, &l).await;
+    let got = read(&w).await.expect("the list reads");
     assert!(
-        matches!(read(&w).await, Err(AskError::UndecidedAt { .. })),
-        "a landing of an addition by a seated key is undecided"
+        got.contains(&w.d2.pen.iss) && got.contains(&w.b.pen.iss),
+        "a day's landing of an addition by a seated key adds the device: {got:?}"
     );
 }
 
@@ -533,8 +539,8 @@ both!(
     public_room_body
 );
 both!(
-    sqlite_a_landing_of_an_addition_by_a_seated_key_is_undecided,
-    postgres_a_landing_of_an_addition_by_a_seated_key_is_undecided,
+    sqlite_a_days_landing_of_an_addition_adds_the_device,
+    postgres_a_days_landing_of_an_addition_adds_the_device,
     kept_body
 );
 both!(

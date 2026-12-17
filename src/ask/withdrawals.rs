@@ -418,7 +418,7 @@ where
     let subjects = subjects_of(target);
     let mut person: BTreeMap<Key, Result<Option<Key>, Id>> = BTreeMap::new();
     for k in &subjects {
-        let p = crate::ask::seats::person_of_key(dir, k)
+        let p = crate::ask::seats::person_of_key(dir, k, crate::ask::seats::Reader::Everyone)
             .await
             .map_err(|_| target.id);
         person.insert(k.clone(), p);
@@ -637,10 +637,13 @@ where
     let mut person: BTreeMap<Key, Result<Option<Key>, Id>> = BTreeMap::new();
     for k in subjects.iter().chain(ws.iter().map(|w| &w.signer)) {
         if !person.contains_key(k) {
-            let p = match crate::ask::seats::person_of_key(dir, k).await {
-                Ok(p) => Ok(p),
-                Err(e) => Err(authority::waits_on(e, target.id)?),
-            };
+            let p =
+                match crate::ask::seats::person_of_key(dir, k, crate::ask::seats::Reader::Everyone)
+                    .await
+                {
+                    Ok(p) => Ok(p),
+                    Err(e) => Err(authority::waits_on(e, target.id)?),
+                };
             person.insert(k.clone(), p);
         }
     }

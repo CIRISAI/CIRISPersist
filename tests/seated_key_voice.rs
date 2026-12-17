@@ -1120,6 +1120,7 @@ async fn a_revoked_rotated_key_speaks_for_no_one(dsn: &str) {
             revoked_key: &rot.pen.iss,
             revoked_after_ms: None,
             placement: GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &tips,
             asserted_at_ms: 7_000,
         },
@@ -1279,6 +1280,7 @@ async fn a_self_revoked_keys_withdrawal_counts_for_no_one(dsn: &str) {
             revoked_key: &w.d.pen.iss,
             revoked_after_ms: None,
             placement: GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &tips,
             asserted_at_ms: 6_000,
         },
@@ -1485,7 +1487,7 @@ async fn voice_head_shows_the_signers_seating(dsn: &str) {
             "the first key names the newest tip (B first: {b_first})"
         );
         // The Kernel reads the row B signs with the chosen head as the
-        // person's; the newest tip alone does not show B's seating.
+        // person's.
         let own_head = voice_of(&b).await.expect("b has a voice head");
         let good = row_naming_head(&store, &b, &a, own_head).await;
         let kid_b = dref(&b);
@@ -1496,13 +1498,15 @@ async fn voice_head_shows_the_signers_seating(dsn: &str) {
             Voice::SpeaksFor(a.pen.iss.clone()),
             "B's row naming its own seating speaks for the person (B first: {b_first})"
         );
+        // Kernel 0.7.4: the link from a device to its person is read from
+        // everything the reader holds, whether or not the row names it.
         let tip = row_naming_head(&store, &b, &a, occ_c).await;
-        assert_ne!(
+        assert_eq!(
             statement_voice_at(dir.as_ref(), &tip, &kid_b, &a.pen.iss, false)
                 .await
                 .ok(),
             Some(Voice::SpeaksFor(a.pen.iss.clone())),
-            "B's row naming only C's seating names B alone (B first: {b_first})"
+            "B's row naming only C's seating still speaks for the person (B first: {b_first})"
         );
         // A third device seated by a row that joins both branches: everyone
         // names the joining row.
@@ -1513,9 +1517,14 @@ async fn voice_head_shows_the_signers_seating(dsn: &str) {
         assent(&store, &a, &b, &occ_d, 5_000).await;
         assent(&store, &a, &c, &occ_d, 5_100).await;
         {
-            let devs = ciris_persist::ask::seats::devices_of(dir.as_ref(), &a.pen.iss, false)
-                .await
-                .expect("devices");
+            let devs = ciris_persist::ask::seats::devices_of(
+                dir.as_ref(),
+                &a.pen.iss,
+                false,
+                ciris_persist::ask::seats::Reader::Everyone,
+            )
+            .await
+            .expect("devices");
             println!("occ_b {occ_b:?} occ_c {occ_c:?} occ_d {occ_d:?}");
             for dv in &devs {
                 println!("live device {} at {:?}", dv.key, dv.occurrence_row);

@@ -663,7 +663,10 @@ async fn owner_readings(e: &Engine, owner: &str, node: &str) -> Readings {
             "owned_nodes of the owner",
             dbg(owned_nodes(dir, &owner.to_owned()).await),
         ),
-        ("owner_of the node", dbg(accord_owner_of(dir, node).await)),
+        (
+            "owner_of the node",
+            dbg(accord_owner_of(dir, node, ciris_persist::ask::seats::Reader::Everyone).await),
+        ),
     ]
 }
 

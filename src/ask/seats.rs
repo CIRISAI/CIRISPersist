@@ -84,9 +84,7 @@
 //! - `target_seat` (G10): the `to`, scope and object of the held row a counted
 //!   `withdraws` targets, as presented.
 //! - `signer_founds_room`: the room's founding row's signer equals the row's.
-//! - Never produced (left at the default): `lone_opener` (the window lane is
-//!   not run here: the lone path of KERNEL_ANSWERS 21 is not answered),
-//!   `under_offer`, `withdraw_scope`, `reader_ack_room`, `receipt_heads`,
+//! - Never produced (left at the default): `under_offer`, `withdraw_scope`, `reader_ack_room`, `receipt_heads`,
 //!   `takedown_of`. See the report's NEEDS A RULE.
 //!
 //! # What is not answered here
@@ -130,6 +128,8 @@ use super::rows::{self, Incomplete, RowSet};
 
 mod counted_cites;
 mod devices_read;
+mod removal_asks;
+mod removal_steps;
 mod restart;
 use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::cde::Value;
@@ -137,6 +137,8 @@ use ciris_verify_core::edition2::{identity_ref, identity_ref_thumbprint};
 use ciris_verify_core::namespace_match::family_id;
 pub use counted_cites::{counted_cites, CountedCites};
 pub use devices_read::{devices_of_read, gap_adding, DevicesRead};
+pub use removal_asks::{removal_requests_against, AskedRemoval, RemovalAsks};
+pub use removal_steps::{device_removal_next, RemovalStep};
 pub use restart::{restart_pending, RestartError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -144,6 +146,7 @@ use std::sync::OnceLock;
 mod dropped_rows;
 #[cfg(test)]
 mod fixtures;
+mod life_signs;
 // Connected to the readings with `standing` (see `decide`).
 #[allow(dead_code)]
 mod items;
@@ -574,8 +577,15 @@ where
     let founder = RowSet::gather(dir, &[*f]).await?;
     let mut texts: BTreeSet<String> = BTreeSet::from([group_text(&f.0)]);
     texts.extend(founder.rows.get(f).and_then(|r| text_member(r, "group")));
-    let linked = [family_id(P_DELEGATES), family_id(P_MEMBERSHIP)];
-    // v62.6.0 — by the family index: the rows of these two families, not
+    // An objection names the act it answers, not the room: where that act is
+    // not held, only the payload says which room it belongs to. A live member's
+    // objection is then waited for like any other row of theirs.
+    let linked = [
+        family_id(P_DELEGATES),
+        family_id(P_MEMBERSHIP),
+        family_id(P_OBJECTION),
+    ];
+    // v62.6.0 — by the family index: the rows of these families, not
     // every row of the store (still in id order).
     let mut cands: BTreeSet<RowId> = BTreeSet::new();
     for fam in &linked {
@@ -652,7 +662,7 @@ where
     let all = without_unproven(dir, all, &asked_by_id).await?;
     let roots = all.clone();
     let (_, mut set) = dropped_rows::gather_past(dir, &all).await?;
-    let over = set.key();
+    let mut over = set.key();
     // v62.1.1 (CIRISPersist#1315) — a held voice of a row whose author has
     // stated nothing here is not yet a row. Where only a selector brought it
     // in (the key lane, the rows over the room) it is left out; asked for by
@@ -701,11 +711,12 @@ where
     // A change of a device list does not wait for the rows it only names as
     // trusted, nor a window step over it for the rows it only cites.
     trusted_names::strip(&mut set);
+    trusted_names::leave_out_cited_only(&mut set, &roots, &asked);
     // A window row that can conclude nothing is not part of the reading, and
     // the rows only it names are not waited on. `over` was taken above, so a
     // later landing still changes the key.
     let reading = stalled_rows::reading(&set, seed, law()?)?;
-    let gone = window_rows::left_out(dir, &set.rows, law()?, &asked, &reading).await?;
+    let gone = window_rows::left_out(&set.rows, law()?, &asked, &reading)?;
     if crate::ask::verdict_log::enabled() {
         for id in &gone {
             if let Some(r) = set.rows.get(id) {
@@ -813,6 +824,18 @@ where
         }
     }
     stalled.extend(dropped);
+    // What a removed device signed beside the landing of its removal: the
+    // Kernel undoes a one-day removal by it. A later row changes the key.
+    let given = life_signs::add(dir, &mut set).await?;
+    if !given.is_empty() {
+        use sha2::Digest as _;
+        let mut h = sha2::Sha256::new();
+        h.update(over);
+        for id in &given {
+            h.update(id.0);
+        }
+        over = h.finalize().into();
+    }
     if crate::ask::verdict_log::enabled() {
         log_live_signers_rows(dir, seed, &set, &reading, &stalled).await;
     }
@@ -1119,7 +1142,16 @@ where
         .collect();
     let mut left: BTreeSet<RowId> = cands.clone();
     left.extend(strangers.iter().copied());
-    match owner_reading_seeded(dir, node, &rest, seed.allowed.as_ref(), Some(left)).await {
+    match owner_reading_seeded(
+        dir,
+        node,
+        &rest,
+        seed.allowed.as_ref(),
+        Some(left),
+        Reader::Everyone,
+    )
+    .await
+    {
         Ok(r) if r.owner.is_some() && !r.live.is_empty() => {
             Ok(cands.union(&strangers).copied().collect())
         }
@@ -1891,12 +1923,15 @@ fn resignation_target(
         .collect();
     let obj = Obj::Row(*room);
     let offers: BTreeSet<RowId> = with_concluded(&rows, law, |sc, spec| {
-        Seats::new(sc, law, spec, None)
-            .recs()
-            .iter()
-            .filter(|l| l.obj == obj && l.k == row.signer)
-            .map(|l| l.offer)
-            .collect()
+        // the same for everyone: a row's own resignation target
+        seats_of(sc, law, spec, Reader::Everyone, |seats, _| {
+            seats
+                .recs()
+                .iter()
+                .filter(|l| l.obj == obj && l.k == row.signer)
+                .map(|l| l.offer)
+                .collect()
+        })
     });
     let mut targets: BTreeSet<RowId> = BTreeSet::new();
     for o in offers {
@@ -1990,6 +2025,89 @@ fn is_moderation_window(raw: &BTreeMap<RowId, PRow>, r: &PRow) -> bool {
         .is_some_and(|o| fam(o, P_CONTENT_CLASS))
 }
 
+/// Whether a window row is a step of a change of a device list: its
+/// `refs.target` names a held `identity:occurrence` or
+/// `identity:occurrence_revocation`.
+fn is_list_window(raw: &BTreeMap<RowId, PRow>, r: &PRow) -> bool {
+    names_of(r, &[ROLE_TARGET])
+        .first()
+        .and_then(|t| raw.get(t))
+        .is_some_and(|o| fam(o, P_OCCURRENCE) || fam(o, P_OCCURRENCE_REVOCATION))
+}
+
+/// The window lane's facts of `row` in a seat reading (CC 3.3.6.4): a counted
+/// change of a device list opens its one-day window, and the votes, waiting
+/// rows and landings that name one are its answers and steps. Every row states
+/// its instant. Any other row has no window kind here: the moderation lane
+/// sets its own.
+fn list_window_facts(row: &mut PRow, done: &BTreeMap<RowId, PRow>) {
+    let opens = matches!(row.seat.kind, SeatKind::Offer | SeatKind::Unseat)
+        && (fam(row, P_OCCURRENCE) || fam(row, P_OCCURRENCE_REVOCATION));
+    let window = opens
+        .then(|| row.seat.policy.clone())
+        .flatten()
+        .filter(|w| LIST_WINDOWS.keys().any(|(f, _)| f == w));
+    crate::present::window::derive(row, &crate::present::window::WinCtx { window });
+    let named_opens = row
+        .seat
+        .of_row
+        .as_ref()
+        .and_then(|o| done.get(o))
+        .is_some_and(|o| o.win.kind == Some(kwindow::WinKind::Open));
+    if row.win.kind != Some(kwindow::WinKind::Open) && !named_opens {
+        row.win.kind = None;
+        row.win.says = None;
+        row.win.receipt = None;
+        row.win.cited = None;
+    }
+}
+
+/// The windows of a device list, by window name, from the vendored policy
+/// table and by the kind of list (a person's devices `self`, a voice's keys
+/// `key`: the rows count both, and the crate gives a table only for a named
+/// one). Empty where the table gives none: no change of a list then opens a
+/// window, and a majority is the only way.
+static LIST_WINDOWS: std::sync::LazyLock<
+    BTreeMap<(String, &'static str), kwindow::WindowSpec<crate::present::Ms>>,
+> = std::sync::LazyLock::new(|| {
+    use crate::present::tables::{policy_rows, policy_table, window_spec};
+    let (Ok(rows), Ok(table)) = (policy_rows(POLICY_JSON), policy_table(POLICY_JSON)) else {
+        return BTreeMap::new();
+    };
+    rows.iter()
+        .filter(|r| matches!(r.family.as_str(), "self_roster_add" | "self_roster_evict"))
+        .flat_map(|r| ["self", "key"].map(|seat| (r, seat)))
+        .filter_map(|(r, seat)| {
+            let active = (r.base == "active" && r.stated_census.is_none())
+                .then_some(kwindow::Active::WithinK);
+            let spec = window_spec(r, &table, active, Some(seat)).ok()?;
+            Some(((r.family.clone(), seat), spec))
+        })
+        .collect()
+});
+
+/// The table of the device-list window `name` that the row of `p` opens or
+/// answers: of a person's devices or of a voice's keys, as the founding row of
+/// the list says. `None` for any other window, or where that row is not held.
+fn list_window_of(
+    p: &Past<'_, '_, PRow>,
+    name: &str,
+) -> Option<kwindow::WindowSpec<crate::present::Ms>> {
+    let opener = match p.row().seat.of_row.as_ref() {
+        Some(of) => p.get(of)?,
+        None => p.row(),
+    };
+    let Some(Obj::Row(list)) = &opener.seat.obj else {
+        return None;
+    };
+    let seat = match p.get(list)?.seat.scope.as_deref() {
+        Some("self") => "self",
+        Some("key") => "key",
+        _ => return None,
+    };
+    LIST_WINDOWS.get(&(name.to_owned(), seat)).cloned()
+}
+
 fn present_rows(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Vec<PRow>, AskError> {
     present_rows_with(raw, law, &BTreeSet::new())
 }
@@ -1997,7 +2115,10 @@ fn present_rows(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Vec<PRow>,
 /// The row a defective row is read as: its id, signer, instant and names,
 /// and no kind.
 fn stand_in(raw: &PRow) -> PRow {
-    raw.clone()
+    let mut r = raw.clone();
+    // A row with no instant would be read as signed at any time.
+    r.win.at = Some(r.asserted_at_ms);
+    r
 }
 
 /// Whether `e` says the wire row `row` itself reads as several crate rows under
@@ -2120,12 +2241,17 @@ fn present_pass(
 ) -> Result<Vec<PRow>, AskError> {
     let mut standins = standins.clone();
     // A window row of a moderation report (its opener a `content_class`
-    // row) is presented (v62.0.3, CC 4.5.13); any other bears on a roster's
-    // lone path, which is not presented here yet, and is read as a row of no
-    // kind where errors are collected.
+    // row; CC 4.5.13) and of a change of a device list (CC 3.3.6.4) is
+    // presented; any other is read as a row of no kind where errors are
+    // collected.
     for w in raw
         .values()
-        .filter(|r| fam(r, P_WINDOW) && !is_moderation_window(raw, r) && !standins.contains(&r.id))
+        .filter(|r| {
+            fam(r, P_WINDOW)
+                && !is_moderation_window(raw, r)
+                && !is_list_window(raw, r)
+                && !standins.contains(&r.id)
+        })
         .collect::<Vec<_>>()
     {
         let e = AskError::UndecidedAt {
@@ -2313,6 +2439,7 @@ fn present_pass(
                 ctx.counted = counted;
                 crate::present::seat::derive(&mut row, &ctx).map_err(|e| fail(id, e))?;
             }
+            list_window_facts(&mut row, &done);
 
             done.insert(id, row);
             order.push(id);
@@ -2425,12 +2552,16 @@ fn withdrawals_of_occurrences(
     }
     type Verdict = Result<(bool, Vec<RowId>), AskError>;
     let verdicts: Vec<Verdict> = with_concluded(&variant, law, |c, spec| {
-        let live: BTreeMap<Obj<RowId, Key>, BTreeSet<Key>> = Seats::new(c, law, spec, None)
-            .recs()
-            .iter()
-            .fold(BTreeMap::new(), |mut m, l| {
-                m.entry(l.obj.clone()).or_default().insert(l.k.clone());
-                m
+        // the same for everyone: the planner's and delivery's reading
+        let live: BTreeMap<Obj<RowId, Key>, BTreeSet<Key>> =
+            seats_of(c, law, spec, Reader::Everyone, |seats, _| {
+                seats.recs().iter().fold(
+                    BTreeMap::<Obj<RowId, Key>, BTreeSet<Key>>::new(),
+                    |mut m, l| {
+                        m.entry(l.obj.clone()).or_default().insert(l.k.clone());
+                        m
+                    },
+                )
             });
         ws.iter()
             .map(|&i| -> Verdict {
@@ -2524,68 +2655,254 @@ fn lane_conclude<'a>(
     layers::conclude(
         rows.iter().copied(),
         |p: &Past<'_, 'a, PRow>| {
-            // v62.0.3: a window row (an opener, an answer, a receipt, a
-            // landing) concludes by the window lane's rule where the caller
-            // supplies the tables; every other row by the seat's.
-            if let Some(w) = windows {
-                if let Some(v) = kwindow::rule(p, w, law, spec) {
+            // The whole rule (key rows, seat rows, window rule) is one
+            // closure: where the cut carries links, a row that concluded
+            // without them stays concluded and any other is asked with the
+            // links beside its past (`Links::rule`).
+            let rule = |p: &Past<'_, 'a, PRow>| {
+                // v62.0.3: a window row (an opener, an answer, a receipt, a
+                // landing) concludes by the window lane's rule where the
+                // caller supplies the tables; every other row by the seat's.
+                // A device list's own windows are read in every pass: a
+                // landing exists for a later pass only if it concluded in
+                // this one.
+                let tables =
+                    |n: &String| windows.and_then(|w| w(n)).or_else(|| list_window_of(p, n));
+                if let Some(v) = kwindow::rule(p, &tables, law, spec) {
                     return v;
                 }
+                let r = p.row();
+                let key = r.key.record.is_some() || r.key.revocation.is_some();
+                let seat_lane = !key || is_founding(r);
+                (!key || key_end::conclude_rule_with_seat(p))
+                    && (!seat_lane || seat::seat_rule(p, law, spec, &|_| true))
+            };
+            match spec.links {
+                Some(l) => l.rule(p, true, rule),
+                None => rule(p),
             }
-            let r = p.row();
-            let key = r.key.record.is_some() || r.key.revocation.is_some();
-            let seat_lane = !key || is_founding(r);
-            (!key || key_end::conclude_rule_with_seat(p))
-                && (!seat_lane || seat::seat_rule(p, law, spec, &|_| true))
         },
         None,
     )
 }
 
-/// Conclude `rows` as the crate's key view asks (KEY VIEW FIRST: the key lane
-/// concluded alone; the seat rows concluded with no view; the self roster's
-/// ends and the counts final by acknowledgement read over those; then ONE
-/// `Concluded` with the view in the cut) and hand it to `f`.
-fn with_concluded<T>(
+/// Conclude `rows` as the crate's key view asks and hand it to `f`. The
+/// order of a reading (the Kernel's seven steps):
+/// 1. the key lane alone;
+/// 2. `c0`: the seat rows, no key view, no links;
+/// 3. `self_roster_ends` over `c0`;
+/// 4. `c1`: concluded with the links of `c0` and no key view, `final_by_ack`
+///    read over it;
+/// 5. the key reading from 1, 3 and 4;
+/// 6. `c2`: concluded with the key view and NO links;
+/// 7. `c3`: with the key view and the links of `c2` (never those of `c0`):
+///    the one every answer is asked of.
+///
+/// Everything here is the same for every reader: what a counted row means,
+/// the links, the key ends and finality. No reader's own key (`own`) is read
+/// in any step; a reading that is a reader's (`Seats::new(.., Some(own))`,
+/// `seat::for_reader`) is made over `c3` by the caller, in
+/// [`seats_of`].
+pub(crate) fn with_concluded<T>(
     rows: &[PRow],
     law: &SeatLaw,
     f: impl FnOnce(&Concluded<'_, PRow>, &PersistCut<'_>) -> T,
 ) -> T {
+    conclude_in_steps(rows, law, None, f)
+}
+
+/// The seven steps over any set of `rows` (a sub-reading's rows included): the
+/// one function every conclusion goes through. `windows` is the window lane's
+/// tables, where the caller reads windows.
+pub(crate) fn conclude_in_steps<T>(
+    rows: &[PRow],
+    law: &SeatLaw,
+    windows: Option<&kwindow::Tables<'_, PRow>>,
+    f: impl FnOnce(&Concluded<'_, PRow>, &PersistCut<'_>) -> T,
+) -> T {
     with_reading(rows, law, |reading, refs| {
-        let spec = PersistCut {
+        // step 6: the key view, no links
+        let spec2 = PersistCut {
             key_view: Some(reading),
             trust_root: None,
+            links: None,
         };
-        let sc = lane_conclude(refs, law, &spec, None);
-        f(&sc, &spec)
+        let c2 = lane_conclude(refs, law, &spec2, windows);
+        crate::ask::verdict_log::step("c2", c2.cs().len(), refs.len());
+        // step 7: the key view and the links of `c2`
+        let l2 = seat::Links::of(&c2);
+        let spec3 = PersistCut {
+            key_view: Some(reading),
+            trust_root: None,
+            links: Some(&l2),
+        };
+        let c3 = lane_conclude(refs, law, &spec3, windows);
+        crate::ask::verdict_log::step("c3", c3.cs().len(), refs.len());
+        if crate::ask::verdict_log::enabled() {
+            log_list_windows(refs, &c3, law, &spec3);
+        }
+        f(&c3, &spec3)
     })
 }
 
-/// The crate's key view over `rows` (the first half of [`with_concluded`]):
+/// One line per row of a device list's windows, as the kernel reads it: what
+/// the row is, whether it concluded, and, for a change that opened one, how
+/// the window came out. Only where the verdict log is on.
+fn log_list_windows(rows: &[&PRow], c: &Concluded<'_, PRow>, law: &SeatLaw, spec: &PersistCut<'_>) {
+    for r in rows {
+        let Some(kind) = r.win.kind else { continue };
+        let concluded = if c.concluded_id(&r.id) {
+            "concluded"
+        } else {
+            "not_concluded"
+        };
+        let (question, reason) = match kind {
+            kwindow::WinKind::Open => ("list_window", "a change of the list that opened a window"),
+            kwindow::WinKind::Receipt => ("list_window_waiting", "a waiting row of a window"),
+            kwindow::WinKind::Landing => ("list_window_landing", "a landing of a window"),
+            kwindow::WinKind::Answer => ("list_window_answer", "an answer to a change"),
+        };
+        let mut rests: Vec<RowId> = r.seat.of_row.iter().copied().collect();
+        rests.extend(r.win.receipt);
+        crate::ask::verdict_log::verdict_on(question, Some(&r.id), concluded, reason, &rests, &[]);
+        let Some(i) = c.g.idx(&r.id).filter(|_| kind == kwindow::WinKind::Open) else {
+            continue;
+        };
+        let seat = match &r.seat.obj {
+            Some(Obj::Row(list)) => c.g.idx(list).and_then(|l| c.g.row(l).seat.scope.clone()),
+            _ => None,
+        };
+        let tables = |n: &String| {
+            LIST_WINDOWS
+                .iter()
+                .find(|((f, s), _)| f == n && Some(*s) == seat.as_deref())
+                .map(|(_, w)| w.clone())
+        };
+        let (answer, reason) = match kwindow::outcome(c, i, &tables, law, spec, &|_| true) {
+            kwindow::Outcome::None => ("none", "the kernel has no window for this change"),
+            kwindow::Outcome::Open => ("open", "no landing concluded and no count is met"),
+            kwindow::Outcome::Contested => ("contested", "no landing of the window stands"),
+            kwindow::Outcome::Landed(w) if w == "landed" => ("landed", "the change took effect"),
+            kwindow::Outcome::Landed(_) => ("refused", "the change was refused"),
+        };
+        crate::ask::verdict_log::verdict("list_window", Some(&r.id), answer, reason, &[]);
+    }
+}
+
+/// Whose reading a question is asked for. A required parameter of every
+/// public function that reads a list, a room or an owner: no default.
+///
+/// - [`Reader::Everyone`]: the same for every node. What a counted row means,
+///   device links, key ends and finality, `person_keys`, and what is owed in
+///   delivery are read with no reader.
+/// - [`Reader::Device`]: this device, by its own key. Its own later rows are
+///   marks that close the older heads for it (CC 2.7.9): who may receive, the
+///   link address, whose a node is, a room's members and who may speak, the
+///   device seated for an MLS group, the mailbox. The crate takes exactly one
+///   key per reading; only rows signed or cosigned by that one key are the
+///   reader's marks, and answers of several keys are never merged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader<'k> {
+    /// The same for everyone.
+    Everyone,
+    /// This device, by its own key.
+    Device(&'k Key),
+}
+
+impl<'k> Reader<'k> {
+    /// The reader for a device that holds `keys` (as the host reported them):
+    /// [`Reader::Device`] where there is exactly one key, else
+    /// [`Reader::Everyone`] with a verdict line saying why.
+    #[must_use]
+    pub fn of_keys(keys: Option<&'k BTreeSet<Key>>) -> Self {
+        match keys.map(|k| (k.len(), k.iter().next())) {
+            Some((1, Some(k))) => Reader::Device(k),
+            Some(_) => {
+                crate::ask::verdict_log::verdict(
+                    "reader",
+                    None,
+                    "everyone",
+                    "the device holds several keys; the crate takes one",
+                    &[],
+                );
+                Reader::Everyone
+            }
+            None => {
+                crate::ask::verdict_log::verdict(
+                    "reader",
+                    None,
+                    "everyone",
+                    "the device keys were not reported",
+                    &[],
+                );
+                Reader::Everyone
+            }
+        }
+    }
+}
+
+/// The ONE place a `Seats` is made. `f` gets the seats and the set they are
+/// read over: for [`Reader::Everyone`] the concluded set itself; for
+/// [`Reader::Local`] the rows as they conclude for that reader
+/// (`seat::for_reader`) and the reader's roster (`Seats::for_reader`).
+pub(crate) fn seats_of<'a, T>(
+    sc: &Concluded<'a, PRow>,
+    law: &SeatLaw,
+    spec: &PersistCut<'_>,
+    reader: Reader<'_>,
+    f: impl FnOnce(&Seats<'_, 'a, PRow, PersistCut<'_>>, &Concluded<'a, PRow>) -> T,
+) -> T {
+    match reader {
+        Reader::Everyone => f(&Seats::new(sc, law, spec, None), sc),
+        Reader::Device(own) => {
+            let (cr, void) = seat::for_reader(sc, law, spec, Some(own));
+            f(&Seats::for_reader(&cr, law, spec, own, &void), &cr)
+        }
+    }
+}
+
+/// The crate's key view over `rows` (steps 1 to 5 of [`with_concluded`]):
 /// the key lane concluded alone, and `roster` = `seat::self_roster_ends` over
-/// the seat rows concluded with no key view. Every key reading (the seat
-/// answers, a key's ends, "revoked at t") is read from this one set.
+/// the seat rows concluded with no key view and no links; the counts final by
+/// acknowledgement read over those concluded again with their links. Every
+/// key reading (the seat answers, a key's ends, "revoked at t") is read from
+/// this one set.
 fn with_reading<T>(
     rows: &[PRow],
     law: &SeatLaw,
     f: impl FnOnce(&KeyReading<'_, '_, PRow>, &[&PRow]) -> T,
 ) -> T {
     let refs: Vec<&PRow> = rows.iter().collect();
+    // step 1
     let kc = layers::conclude(
         refs.iter().copied(),
         |p| key_end::conclude_rule_with_seat(p),
         None,
     );
+    // step 2
     let plain = PersistCut {
         key_view: None,
         trust_root: None,
+        links: None,
     };
     let c0 = lane_conclude(&refs, law, &plain, None);
+    crate::ask::verdict_log::step("c0", c0.cs().len(), refs.len());
+    // step 3: a device list is counted by KEY; no removal depends on a link
     let roster = seat::self_roster_ends(&c0, law, &plain);
-    let final_: BTreeSet<Id> = (0..c0.g.len())
-        .filter(|&i| seat::final_by_ack(&c0, law, &plain, i, Some((&kc, &roster))))
-        .map(|i| c0.g.row(i).id)
+    // step 4
+    let l0 = seat::Links::of(&c0);
+    let linked = PersistCut {
+        key_view: None,
+        trust_root: None,
+        links: Some(&l0),
+    };
+    let c1 = lane_conclude(&refs, law, &linked, None);
+    crate::ask::verdict_log::step("c1", c1.cs().len(), refs.len());
+    let final_: BTreeSet<Id> = (0..c1.g.len())
+        .filter(|&i| seat::final_by_ack(&c1, law, &linked, i, Some((&kc, &roster))))
+        .map(|i| c1.g.row(i).id)
         .collect();
+    // step 5
     let reading = KeyReading {
         c: &kc,
         reader: None,
@@ -2662,14 +2979,7 @@ impl Presented {
         windows: &kwindow::Tables<'_, PRow>,
         f: impl FnOnce(&Concluded<'_, PRow>, &PersistCut<'_>) -> T,
     ) -> T {
-        with_reading(&self.rows, self.law, |reading, refs| {
-            let spec = PersistCut {
-                key_view: Some(reading),
-                trust_root: None,
-            };
-            let sc = lane_conclude(refs, self.law, &spec, Some(windows));
-            f(&sc, &spec)
-        })
+        conclude_in_steps(&self.rows, self.law, Some(windows), f)
     }
 
     /// The crate's conclusion of the set and the cut it was read under.
@@ -3066,6 +3376,8 @@ pub struct ConcludedRoom {
     own: BTreeSet<Key>,
     removals: Vec<RowId>,
     kind: Option<CommunityKind>,
+    /// Whose reading this is: everyone's, or the local device's.
+    reader: Option<Key>,
 }
 
 /// v62.3.0 (CIRISPersist#1323; CC rc23 3.3.2, the Constitution's ruling of
@@ -3147,7 +3459,17 @@ pub(crate) fn key_of_voice_at(
 }
 
 impl ConcludedRoom {
-    fn build(room: RowId, presented: Presented) -> Result<Self, AskError> {
+    /// The same room read for `reader`: the roster, the keys and the answers of
+    /// [`Self::read`] are the reader's (the local device's, where it is
+    /// named).
+    ///
+    /// # Errors
+    /// As [`concluded_room`].
+    pub fn for_reader(self, reader: Reader<'_>) -> Result<Self, AskError> {
+        Self::build(self.room, self.presented, reader)
+    }
+
+    fn build(room: RowId, presented: Presented, reader: Reader<'_>) -> Result<Self, AskError> {
         let law = presented.law;
         let obj = Obj::Row(room);
         // The crate's `seat::kind_of` over the founding row: a family's
@@ -3158,28 +3480,29 @@ impl ConcludedRoom {
             &obj,
         );
         let (roster, keys_of, removals, own) = presented.read(|sc, spec| {
-            let seats = Seats::new(sc, law, spec, None);
-            let roster = seats.roster(&obj);
-            // Keys, not nodes (KERNEL_ANSWERS 20, 23, 27): a person's live keys
-            // (`person_keys`, no instant); an agent's or a node's own key.
-            let own: BTreeSet<Key> = seats
-                .holders(AGENT, &obj, None)
-                .into_iter()
-                .chain(seats.holders(NODE, &obj, None))
-                .collect();
-            let keys_of: BTreeMap<Key, BTreeSet<Key>> = roster
-                .iter()
-                .map(|k| {
-                    let ks = if own.contains(k) {
-                        BTreeSet::from([k.clone()])
-                    } else {
-                        seat::person_keys(sc, law, spec, k)
-                    };
-                    (k.clone(), ks)
-                })
-                .collect();
-            let removals = seat::room_removals(&seats, &obj);
-            (roster, keys_of, removals, own)
+            seats_of(sc, law, spec, reader, |seats, sc| {
+                let roster = seats.roster(&obj);
+                // Keys, not nodes (KERNEL_ANSWERS 20, 23, 27): a person's live keys
+                // (`person_keys`, no instant); an agent's or a node's own key.
+                let own: BTreeSet<Key> = seats
+                    .holders(AGENT, &obj, None)
+                    .into_iter()
+                    .chain(seats.holders(NODE, &obj, None))
+                    .collect();
+                let keys_of: BTreeMap<Key, BTreeSet<Key>> = roster
+                    .iter()
+                    .map(|k| {
+                        let ks = if own.contains(k) {
+                            BTreeSet::from([k.clone()])
+                        } else {
+                            seat::person_keys(sc, law, spec, k)
+                        };
+                        (k.clone(), ks)
+                    })
+                    .collect();
+                let removals = seat::room_removals(seats, &obj);
+                (roster, keys_of, removals, own)
+            })
         });
         // A seated agent's or node's own key: `Seats::holders` reads no
         // revocation and the crate has no answer for "still live".
@@ -3203,6 +3526,10 @@ impl ConcludedRoom {
             own,
             removals,
             kind,
+            reader: match reader {
+                Reader::Everyone => None,
+                Reader::Device(k) => Some(k.clone()),
+            },
         })
     }
 
@@ -3292,8 +3619,17 @@ impl ConcludedRoom {
         f: impl FnOnce(&Seats<'_, '_, PRow, PersistCut<'_>>, &Concluded<'_, PRow>) -> T,
     ) -> T {
         let law = self.presented.law;
-        self.presented
-            .read(|sc, spec| f(&Seats::new(sc, law, spec, None), sc))
+        self.presented.read(|sc, spec| {
+            seats_of(
+                sc,
+                law,
+                spec,
+                self.reader
+                    .as_ref()
+                    .map_or(Reader::Everyone, Reader::Device),
+                f,
+            )
+        })
     }
 
     /// v62.0.3 (lane moderation) — the room's concluded set, its cut spec
@@ -3326,7 +3662,7 @@ where
         ..Seed::default()
     };
     let presented = present_for(dir, &seed).await?;
-    ConcludedRoom::build(founding, presented)
+    ConcludedRoom::build(founding, presented, Reader::Everyone)
 }
 
 /// v62.0.3 (lane moderation, CIRISServer#911/#914) — as [`concluded_room`],
@@ -3355,7 +3691,7 @@ where
         ..Seed::default()
     };
     let presented = present_for(dir, &seed).await?;
-    ConcludedRoom::build(founding, presented)
+    ConcludedRoom::build(founding, presented, Reader::Everyone)
 }
 
 /// The room as read for drafting or co-signing the removal of `member`: the
@@ -3399,7 +3735,7 @@ where
         .filter(|s| s.row.voices.iter().any(|v| keys.contains(&v.key)))
         .map(|s| s.row.id)
         .collect();
-    let cr = ConcludedRoom::build(founding, presented)?;
+    let cr = ConcludedRoom::build(founding, presented, Reader::Everyone)?;
     let heads = heads_of(&cr);
     Ok((cr, left, heads))
 }
@@ -3464,13 +3800,20 @@ pub async fn room_member<D>(
     dir: &D,
     room: &GroupId32,
     key_thumbprint: [u8; 32],
+    reader: Reader<'_>,
 ) -> Result<Member, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
     let key = identity_ref(&key_thumbprint);
     let cr = match concluded_room(dir, room).await {
-        Ok(c) => c,
+        Ok(c) => match reader {
+            Reader::Everyone => c,
+            Reader::Device(_) => match c.for_reader(reader) {
+                Ok(c) => c,
+                Err(e) => return Err(e),
+            },
+        },
         Err(AskError::Waiting {
             mut lacks,
             not_presentable,
@@ -3642,8 +3985,22 @@ where
     let mut cand: Vec<(RowId, BTreeSet<RowId>)> = Vec::new();
     let mut removals: Vec<RowId> = Vec::new();
     for id in selected {
-        let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? else {
-            continue;
+        let r = match rows::load_row(dir, &id).await? {
+            rows::Loaded::Row(r) => r,
+            other => {
+                crate::ask::verdict_log::verdict(
+                    "person_list",
+                    Some(&id),
+                    "not_reported",
+                    match other {
+                        rows::Loaded::Unproven { .. } => "no_statement_proven",
+                        rows::Loaded::NotPresentable { .. } => "not_presentable",
+                        _ => "absent_or_object",
+                    },
+                    &[],
+                );
+                continue;
+            }
         };
         let about = if fam(&r, P_KEY_REVOCATION) {
             mine.contains(&r.sub)
@@ -3657,6 +4014,19 @@ where
             false
         };
         if !about || !spoken(&r) {
+            crate::ask::verdict_log::verdict_fam(
+                "person_list",
+                &id,
+                &r.family,
+                "not_reported",
+                if about {
+                    "no_voice_of_a_key_of_the_person"
+                } else {
+                    "not_about_the_person"
+                },
+                &[],
+                &[],
+            );
             continue;
         }
         let names: BTreeSet<RowId> = row_names_without_build(dir, &r)
@@ -4064,6 +4434,10 @@ pub struct Device {
     pub roster_heads: Vec<RowId>,
     /// In `seat::person_keys(identity)`.
     pub live: bool,
+    /// On the list now after a removal of this key that took effect (a
+    /// concluded `identity:occurrence_revocation`): a device that returns to
+    /// the list is not given earlier content by itself.
+    pub returned: bool,
     /// `device_class`.
     pub device_class: Option<String>,
     /// `encryption_pubkeys.ml_kem_768`.
@@ -4072,14 +4446,23 @@ pub struct Device {
     pub x25519: Option<Vec<u8>>,
     /// `room_binding_xwing_pubkey` (X-Wing, 1216 bytes).
     pub room_binding_xwing_pubkey: Option<Vec<u8>>,
+    /// Whether `occurrence_row` SEATS the key (an add of the key to the list).
+    /// `false` for the identity's own first key, whose entry is filled from
+    /// its own pair row (identity = occurrence key = the key): that row is
+    /// kind `Other`, seats nothing, and a reader that needs the row that
+    /// seats the key (the voice head, [`crate::ask::consent`]) must not take
+    /// it for one.
+    pub row_seats: bool,
 }
 
 fn device_of(row: Option<&PRow>, key: &Key, live: bool) -> Device {
     Device {
         key: key.clone(),
         occurrence_row: row.map(|r| r.id),
+        row_seats: true,
         roster_heads: Vec::new(),
         live,
+        returned: false,
         device_class: row.and_then(|r| text_member(r, "device_class")),
         ml_kem_768: row.and_then(|r| bytes_member(member(r, "encryption_pubkeys"), "ml_kem_768")),
         x25519: row.and_then(|r| bytes_member(member(r, "encryption_pubkeys"), "x25519")),
@@ -4103,7 +4486,12 @@ fn device_of(row: Option<&PRow>, key: &Key, live: bool) -> Device {
 ///
 /// # Errors
 /// As [`person_keys`].
-pub async fn devices_of<D>(dir: &D, identity: &Key, history: bool) -> Result<Vec<Device>, AskError>
+pub async fn devices_of<D>(
+    dir: &D,
+    identity: &Key,
+    history: bool,
+    reader: Reader<'_>,
+) -> Result<Vec<Device>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -4115,12 +4503,13 @@ where
     let law = p.law;
     let (live_keys, concluded, heads): (BTreeSet<Key>, BTreeSet<RowId>, Vec<RowId>) =
         p.read(|sc, spec| {
-            let seats = Seats::new(sc, law, spec, None);
-            (
-                seat::person_keys(sc, law, spec, identity),
-                sc.cs().iter().map(|&i| sc.g.row(i).id).collect(),
-                voice_roster_heads(&seats, sc, identity),
-            )
+            seats_of(sc, law, spec, reader, |seats, sc| {
+                (
+                    seat::person_keys(sc, law, spec, identity),
+                    sc.cs().iter().map(|&i| sc.g.row(i).id).collect(),
+                    voice_roster_heads(seats, sc, identity),
+                )
+            })
         });
     let mut occ: Vec<&PRow> = p
         .rows()
@@ -4131,13 +4520,28 @@ where
         })
         .collect();
     occ.sort_by_key(|r| (r.asserted_at_ms, r.id));
+    // Keys whose removal from this list took effect: a concluded revocation
+    // (a held one that never concluded, e.g. by a signer with no standing,
+    // is not one).
+    let removed: BTreeSet<Key> = p
+        .rows()
+        .iter()
+        .filter(|r| {
+            fam(r, P_OCCURRENCE_REVOCATION)
+                && concluded.contains(&r.id)
+                && text_member(r, "identity_key_id").as_deref() == Some(identity.as_str())
+        })
+        .filter_map(|r| text_member(r, "occurrence_key_id"))
+        .collect();
     if history {
         return Ok(occ
             .iter()
             .filter_map(|r| {
                 let k = text_member(r, "occurrence_key_id")?;
                 let live = live_keys.contains(&k);
-                Some(device_of(Some(r), &k, live))
+                let mut d = device_of(Some(r), &k, live);
+                d.returned = live && removed.contains(&k);
+                Some(d)
             })
             .collect());
     }
@@ -4153,11 +4557,57 @@ where
                         && concluded.contains(&r.id)
                 })
                 .copied();
+            // The identity's own first key: no add seats it. Its entry is
+            // the newest pair row its OWN key signed (see [`own_pair_row`]).
+            let (row, row_seats) = match row {
+                Some(r) => (Some(r), true),
+                None if k == identity => (
+                    own_pair_row(&occ, &p, identity, &live_keys, &concluded),
+                    false,
+                ),
+                None => (None, true),
+            };
             let mut d = device_of(row, k, true);
+            d.row_seats = row_seats;
             d.roster_heads.clone_from(&heads);
+            d.returned = removed.contains(k);
             d
         })
         .collect())
+}
+
+/// The newest pair row of `identity`'s own first key P: an
+/// `identity:occurrence` whose `identity_key_id` and `occurrence_key_id` are
+/// both P, that P's OWN KEY signed (a voice whose signing key is P: another
+/// device of the person may sign as the person, and must not replace P's room
+/// key, or an invitation would be sealed to somebody else), that the crate
+/// concludes, and that no held `withdraws` / `supersedes` / `recants` by a
+/// live key of the person ends. Latest stated instant, then greatest row id,
+/// as for every other device. The row stays kind `Other`: it seats nothing,
+/// so lists and counts do not change; `occ` is sorted by that order.
+fn own_pair_row<'a>(
+    occ: &[&'a PRow],
+    p: &Presented,
+    identity: &Key,
+    live_keys: &BTreeSet<Key>,
+    concluded: &BTreeSet<RowId>,
+) -> Option<&'a PRow> {
+    let ended = |id: &RowId| {
+        p.rows().iter().any(|w| {
+            matches!(w.row_type.as_str(), "withdraws" | "supersedes" | "recants")
+                && w.names.contains(id)
+                && w.voices.iter().any(|v| live_keys.contains(&v.key))
+        })
+    };
+    occ.iter()
+        .rev()
+        .find(|r| {
+            text_member(r, "occurrence_key_id").as_deref() == Some(identity.as_str())
+                && r.voices.iter().any(|v| v.key == *identity)
+                && concluded.contains(&r.id)
+                && !ended(&r.id)
+        })
+        .copied()
 }
 
 /// The identities the occurrence rows (an add or its revocation) held in `p`
@@ -4253,9 +4703,18 @@ where
 /// `seat::person_keys`, and the key's person is the one whose live keys hold
 /// it: exactly one, else `None` (the crate reads two persons as none).
 ///
+/// `_reader`: the crate's `person_keys` is the same for every reader (the
+/// links, key ends and finality are not a reader's), so both readers get the
+/// same answer; the parameter is required so a caller states whose question
+/// it asks.
+///
 /// # Errors
 /// As [`person_keys`].
-pub async fn person_of_key<D>(dir: &D, key: &Key) -> Result<Option<Key>, AskError>
+pub async fn person_of_key<D>(
+    dir: &D,
+    key: &Key,
+    _reader: Reader<'_>,
+) -> Result<Option<Key>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -4390,7 +4849,7 @@ impl GroupView {
     where
         D: FederationDirectory + ?Sized,
     {
-        room_member(dir, &self.group, key_thumbprint).await
+        room_member(dir, &self.group, key_thumbprint, Reader::Everyone).await
     }
 }
 
@@ -4689,11 +5148,12 @@ pub async fn owner_reading<D>(
     dir: &D,
     node: &Key,
     bindings: &[RowId],
+    reader: Reader<'_>,
 ) -> Result<OwnerReading, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    owner_reading_in(dir, node, bindings, None).await
+    owner_reading_in(dir, node, bindings, None, reader).await
 }
 
 /// [`owner_reading`] with the node's other owner bindings `left_out` of the
@@ -4721,6 +5181,7 @@ where
             bindings,
             None,
             Some(left_out),
+            Reader::Everyone,
         )),
     )
     .await
@@ -4735,6 +5196,7 @@ pub async fn owner_reading_in<D>(
     node: &Key,
     bindings: &[RowId],
     allowed: Option<&BTreeSet<RowId>>,
+    reader: Reader<'_>,
 ) -> Result<OwnerReading, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -4744,7 +5206,9 @@ where
     // memory and share its proof memo (nested doors keep the outer state).
     rows::held(
         dir,
-        Box::pin(owner_reading_seeded(dir, node, bindings, allowed, None)),
+        Box::pin(owner_reading_seeded(
+            dir, node, bindings, allowed, None, reader,
+        )),
     )
     .await
 }
@@ -4758,6 +5222,7 @@ async fn owner_reading_seeded<D>(
     bindings: &[RowId],
     allowed: Option<&BTreeSet<RowId>>,
     left_out: Option<BTreeSet<RowId>>,
+    reader: Reader<'_>,
 ) -> Result<OwnerReading, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -4793,10 +5258,12 @@ where
         // The Kernel's own answer: the one owner and every binding row of
         // it still in force (withdrawals, re-bindings and the owner's
         // revocation applied), cut down to the bindings asked for.
-        let (owner, in_force) = match Seats::new(sc, law, spec, None).owner_binding(node) {
-            Some((o, ids)) => (Some(o), ids),
-            None => (None, BTreeSet::new()),
-        };
+        // whose a node is, for `reader`
+        let (owner, in_force) =
+            match seats_of(sc, law, spec, reader, |seats, _| seats.owner_binding(node)) {
+                Some((o, ids)) => (Some(o), ids),
+                None => (None, BTreeSet::new()),
+            };
         let live: Vec<RowId> = p
             .rows()
             .iter()
@@ -4893,7 +5360,7 @@ pub async fn node_member<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    match room_member(dir, room, node_thumbprint).await? {
+    match room_member(dir, room, node_thumbprint, Reader::Everyone).await? {
         m @ Member::Member { .. } => return Ok(NodeStanding::Itself(m)),
         Member::Waiting { lacks } => return Ok(NodeStanding::Waiting { lacks }),
         Member::NotMember => {}
@@ -4922,7 +5389,7 @@ where
         let Some(thumb) = identity_ref_thumbprint(&by) else {
             continue;
         };
-        match room_member(dir, room, thumb).await? {
+        match room_member(dir, room, thumb, Reader::Everyone).await? {
             m @ Member::Member { .. } => {
                 return Ok(NodeStanding::Through {
                     binding: b,
@@ -5063,7 +5530,7 @@ where
     // speaks for; where the person cannot be read the answer waits.
     let mut speaks_for: BTreeSet<Key> = BTreeSet::new();
     speaks_for.insert(n.signer.clone());
-    speaks_for.extend(person_of_key(dir, &n.signer).await?);
+    speaks_for.extend(person_of_key(dir, &n.signer, Reader::Everyone).await?);
     // A room key speaks for the member whose voice it is: the seated key
     // whose keys hold it. A room that cannot be read waits.
     let room = concluded_room(dir, &gid).await?;
@@ -5138,7 +5605,7 @@ where
     let mut heads = if ids.is_empty() {
         OwnerHeads::default()
     } else {
-        let o = owner_reading(dir, agent, &ids).await?;
+        let o = owner_reading(dir, agent, &ids, Reader::Everyone).await?;
         live_heads(dir, &o).await?
     };
     heads.occurrences = occurrence_heads(dir, agent).await?;
@@ -5334,9 +5801,18 @@ where
     if crate::federation::edition2::ingest::kid_of_identity_ref(key) == Some(d.kid) {
         return Ok(true);
     }
-    // v63.1.0: the statement speaks for what the Kernel says over the row's
-    // own past (`seat::statement_voice_at`). A past not held waits; any answer
-    // but `SpeaksFor` and `KidNotOfIss` is no voice of the key.
+    // v63.1.0: a removed device's row is the person's only where the removal
+    // reaches it (Kernel 0.7.4: in its past, or named as trusted), the
+    // Kernel's `seat::author_person_at` through `authority::speaks_for`.
+    if let Ok(rows::Loaded::Row(r)) = rows::load_row(dir, &d.row_id).await {
+        let device = identity_ref(&d.kid);
+        match Box::pin(super::authority::speaks_for(dir, &r, &device, key, &[])).await? {
+            super::authority::Speaks::Yes { party } if party == *key => {}
+            _ => return Ok(false),
+        }
+    }
+    // Over the row's own past (`seat::statement_voice_at`). A past not held
+    // waits; any answer but `SpeaksFor` and `KidNotOfIss` is no voice of the key.
     match super::party::statement_voice_at(dir, &d.row_id, &identity_ref(&d.kid), &d.iss, false)
         .await
     {
@@ -5539,6 +6015,26 @@ mod first_record_tests {
 }
 
 #[cfg(test)]
+mod list_window_tests {
+    use super::LIST_WINDOWS;
+
+    /// A missing table would switch the one-day way off without a word: both
+    /// changes of both kinds of list have one, a day long.
+    #[test]
+    fn each_kind_of_list_has_its_one_day_windows() {
+        for family in ["self_roster_add", "self_roster_evict"] {
+            for seat in ["self", "key"] {
+                let w = LIST_WINDOWS
+                    .get(&(family.to_owned(), seat))
+                    .unwrap_or_else(|| panic!("no table for {family} over {seat}"));
+                assert_eq!(w.secs, 86_400_000, "{family} over {seat}");
+            }
+        }
+        assert_eq!(LIST_WINDOWS.len(), 4);
+    }
+}
+
+#[cfg(test)]
 mod founds_room_tests {
     use super::founds_room;
 
@@ -5555,5 +6051,62 @@ mod founds_room_tests {
         // a key whose author is no founder, and a row with no proven author
         assert!(!founds_room("x", Some("other"), "lead", &founders));
         assert!(!founds_room("x", None, "lead", &founders));
+    }
+}
+
+/// What [`answers_for`] says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answers {
+    /// The node's live owner, as the reader sees it, is the person or one of
+    /// their live devices.
+    Yes,
+    /// It is not: no owner, another owner, or two.
+    No,
+    /// The reading waits for these rows (held rows that do not present yet are
+    /// not named: only the rows the reading lacks).
+    Waiting(Vec<RowId>),
+}
+
+/// Whether `node` answers for `person`: the node's live owner, read for
+/// `reader`, is the person or one of the person's live devices (the devices
+/// as the same reader reads them). The mailbox claim asks it. Never `Yes` on
+/// a wait: what cannot be read yet is [`Answers::Waiting`] with the rows
+/// lacking.
+///
+/// # Errors
+/// A read that failed for a reason other than a wait.
+pub async fn answers_for<D>(
+    dir: &D,
+    node: &Key,
+    person: &Key,
+    reader: Reader<'_>,
+) -> Result<Answers, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::root::RootError;
+    let owner = match crate::ask::accord_root::owner_of(dir, node, reader).await {
+        Ok(o) => o.owner,
+        Err(RootError::Waiting { lacks, .. }) => return Ok(Answers::Waiting(lacks)),
+        Err(_) => {
+            return Err(AskError::Undecided {
+                what: "the owner reading failed",
+            })
+        }
+    };
+    let Some(owner) = owner else {
+        return Ok(Answers::No);
+    };
+    if owner == *person {
+        return Ok(Answers::Yes);
+    }
+    match devices_of(dir, person, false, reader).await {
+        Ok(ds) => Ok(if ds.iter().any(|d| d.key == owner) {
+            Answers::Yes
+        } else {
+            Answers::No
+        }),
+        Err(AskError::Waiting { lacks, .. }) => Ok(Answers::Waiting(lacks)),
+        Err(e) => Err(e),
     }
 }

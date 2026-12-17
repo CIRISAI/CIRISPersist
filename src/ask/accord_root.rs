@@ -226,11 +226,15 @@ where
 /// # Errors
 /// [`RootError::Waiting`] for an incomplete set; [`RootError::Present`] for a
 /// failed read.
-pub async fn owner_of<D>(dir: &D, node: &str) -> Result<crate::ask::seats::OwnerReading, RootError>
+pub async fn owner_of<D>(
+    dir: &D,
+    node: &str,
+    reader: crate::ask::seats::Reader<'_>,
+) -> Result<crate::ask::seats::OwnerReading, RootError>
 where
     D: FederationDirectory + ?Sized,
 {
-    owner_of_in(dir, node, None).await
+    owner_of_in(dir, node, None, reader).await
 }
 
 /// [`owner_of`], over the ownership rows in `allowed` only where it is given
@@ -244,6 +248,7 @@ pub async fn owner_of_in<D>(
     dir: &D,
     node: &str,
     allowed: Option<&BTreeSet<RowId>>,
+    reader: crate::ask::seats::Reader<'_>,
 ) -> Result<crate::ask::seats::OwnerReading, RootError>
 where
     D: FederationDirectory + ?Sized,
@@ -263,7 +268,7 @@ where
             id: None,
             why: e.to_string(),
         })?;
-    crate::ask::seats::owner_reading_in(dir, &node.to_owned(), &ids, allowed)
+    crate::ask::seats::owner_reading_in(dir, &node.to_owned(), &ids, allowed, reader)
         .await
         .map_err(|e| match e {
             crate::ask::seats::AskError::Waiting {
@@ -299,7 +304,9 @@ pub async fn node_reader<D>(dir: &D, node: &str) -> Result<Option<ReaderAcks>, R
 where
     D: FederationDirectory + ?Sized,
 {
-    let owner = owner_of(dir, node).await?.owner;
+    let owner = owner_of(dir, node, crate::ask::seats::Reader::Everyone)
+        .await?
+        .owner;
     // v63.1.0 -- the node's OWN edges are authored under the identity it signs
     // as: a key seated in a person's roster signs as that person
     // ([`crate::ask::party::bound_identity`]), an unbound key as itself. The
@@ -856,7 +863,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let in_past = |i: &RowId| allowed.is_none_or(|a| a.contains(i));
-    let reading = owner_of_in(dir, key, allowed).await?;
+    let reading = owner_of_in(dir, key, allowed, crate::ask::seats::Reader::Everyone).await?;
     let grant_statements = dir.edition2_voices(grant).await?;
     // A withdrawal counts under the family its target's statement states.
     let of_family = |w: &crate::present::PRow, target: Option<&Vec<u8>>| {

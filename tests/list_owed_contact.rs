@@ -115,9 +115,14 @@ async fn add_planned(
             .map(|h| hex::encode(&h[..6]))
             .collect::<Vec<_>>(),
         owed.answers.len(),
-        devices_of(dir.as_ref(), &p.pen.iss, true)
-            .await
-            .map(|v| v.len())
+        devices_of(
+            dir.as_ref(),
+            &p.pen.iss,
+            true,
+            ciris_persist::ask::seats::Reader::Everyone
+        )
+        .await
+        .map(|v| v.len())
     );
     let cites = [row(dev_rec).0];
     let t = Occurrence {
@@ -313,11 +318,22 @@ async fn c_reads(
     notes: &mut Vec<String>,
 ) -> (Option<usize>, Option<Option<String>>, bool) {
     let c_dir = c.engine.federation_directory();
-    let n = devices_of(c_dir.as_ref(), &p.pen.iss, false)
-        .await
-        .ok()
-        .map(|v| v.len());
-    let who = person_of_key(c_dir.as_ref(), &d2.pen.iss).await.ok();
+    let n = devices_of(
+        c_dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .ok()
+    .map(|v| v.len());
+    let who = person_of_key(
+        c_dir.as_ref(),
+        &d2.pen.iss,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .ok();
     let owns = owned_nodes(c_dir.as_ref(), &p.pen.iss)
         .await
         .map(|v| v.iter().any(|o| o.node == *node))

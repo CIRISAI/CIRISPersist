@@ -242,6 +242,11 @@ where
     vouch_names(dir, row, room, None).await
 }
 
+/// Whether `r` takes back another row.
+fn is_withdrawal(r: &PRow) -> bool {
+    matches!(r.row_type.as_str(), "withdraws" | "recants")
+}
+
 /// The room's rows. A leaf vouch is gathered only where it is one the caller
 /// presents or one a held disclosure places at THIS room.
 async fn gather<D>(
@@ -269,7 +274,14 @@ where
             match rows::load_row(dir, id).await? {
                 Loaded::Unproven { .. } => {}
                 Loaded::Row(p) => {
-                    if presented.contains(id) || vouch_names_room(dir, &p, &group).await? {
+                    // The withdrawal of a vouch is in the vouch's family and has
+                    // no disclosure of its own: its placement says the room.
+                    let here = if is_withdrawal(&p) {
+                        same_group(&p, &group)
+                    } else {
+                        vouch_names_room(dir, &p, &group).await?
+                    };
+                    if presented.contains(id) || here {
                         want.push(*id);
                     }
                 }
@@ -1020,7 +1032,7 @@ where
         .filter(|c| c.leaf_key == leaf_key)
         .map(|c| (c.vouch, c.suite))
         .collect();
-    let out = g.ask(None, Trees::Unstated, |c, spec, law, who, obj, _| {
+    let out = g.ask(None, Trees::Unstated, |c, _spec, law, who, obj, _| {
         let (base, t) = seat_side(c, anchor, &group)?;
         let mut found = Vec::new();
         // each vouch is read as held: added to the past alone, so no other
@@ -1037,17 +1049,21 @@ where
                 .chain((!base.contains(&v)).then_some(v))
                 .map(|q| c.g.row(q))
                 .collect();
-            let sub = Concluded::with(Graph::new(rows.iter().copied()), None);
-            let live_at = |inst: i64| {
-                mls::leaf_vouch_live(&sub, law, spec, who, obj, &r.signer, &inst).contains(&r.id)
-            };
-            let status = if live_at(t) {
-                VouchStatus::Live
-            } else if r.mls.until.is_some_and(|u| u <= t && live_at(u - 1)) {
-                VouchStatus::Lapsed
-            } else {
-                VouchStatus::NotLive
-            };
+            // The vouch is read over THESE rows alone: their own links, from
+            // their own reading without links, never the larger set's.
+            let status = over_subset(&rows, law, |sub, sub_spec| {
+                let live_at = |inst: i64| {
+                    mls::leaf_vouch_live(sub, law, sub_spec, who, obj, &r.signer, &inst)
+                        .contains(&r.id)
+                };
+                if live_at(t) {
+                    VouchStatus::Live
+                } else if r.mls.until.is_some_and(|u| u <= t && live_at(u - 1)) {
+                    VouchStatus::Lapsed
+                } else {
+                    VouchStatus::NotLive
+                }
+            });
             found.push(LeafVouchAt {
                 vouch: r.id,
                 signer: r.signer.clone(),
@@ -1101,16 +1117,23 @@ pub struct VouchEnd {
 /// the key lane beside it) at `t`: the Kernel's `key_end::revoked_at` (its own
 /// revocation) or `seat::key_evicted` (a landed removal from a person's list).
 /// The Kernel decides; persist adds no rule.
-fn key_ended(
+fn key_ended(rows: &[&PRow], law: &crate::present::k5::seat::SeatLaw, k: &Key, t: i64) -> bool {
+    use crate::present::k5::{key_end, seat};
+    over_subset(rows, law, |sub, sub_spec| {
+        key_end::revoked_at(sub, k, Some(t)) || seat::key_evicted(sub, law, sub_spec, k)
+    })
+}
+
+/// `f` over the concluded reading of `rows` ALONE: the Kernel's steps over
+/// these rows, so the links it reads are those of their own reading without
+/// links, never the links of a larger reading they were taken from.
+fn over_subset<T>(
     rows: &[&PRow],
     law: &crate::present::k5::seat::SeatLaw,
-    spec: &crate::present::seat::PersistCut<'_>,
-    k: &Key,
-    t: i64,
-) -> bool {
-    use crate::present::k5::{key_end, seat};
-    let sub = Concluded::with(Graph::new(rows.iter().copied()), None);
-    key_end::revoked_at(&sub, k, Some(t)) || seat::key_evicted(&sub, law, spec, k)
+    f: impl FnOnce(&Concluded<'_, PRow>, &crate::present::seat::PersistCut<'_>) -> T,
+) -> T {
+    let owned: Vec<PRow> = rows.iter().map(|r| (*r).clone()).collect();
+    crate::ask::seats::with_concluded(&owned, law, f)
 }
 
 /// The withdrawal row that ends `vouch` among `rows`: a withdrawal of it whose
@@ -1170,7 +1193,7 @@ where
         .iter()
         .map(|c| (c.vouch, c.leaf_key.clone()))
         .collect();
-    let out = g.ask(None, Trees::Unstated, |c, spec, law, who, obj, _| {
+    let out = g.ask(None, Trees::Unstated, |c, _spec, law, who, obj, _| {
         let (base, t) = seat_side(c, anchor, &group)?;
         let mut found = Vec::new();
         for &v in c
@@ -1191,8 +1214,10 @@ where
                 .filter(|x| x.mls.withdraws.is_none())
                 .collect();
             let live = |rows: &[&PRow], inst: i64| {
-                let sub = Concluded::with(Graph::new(rows.iter().copied()), None);
-                mls::leaf_vouch_live(&sub, law, spec, who, obj, &r.signer, &inst).contains(&r.id)
+                over_subset(rows, law, |sub, sub_spec| {
+                    mls::leaf_vouch_live(sub, law, sub_spec, who, obj, &r.signer, &inst)
+                        .contains(&r.id)
+                })
             };
             // withdrawn: live at the term's start but for an admitted withdrawal
             let how = if r
@@ -1203,7 +1228,7 @@ where
                 Some(VouchEndHow::Withdrawn)
             } else if r.mls.until.is_some_and(|u| u <= t) {
                 Some(VouchEndHow::Lapsed)
-            } else if !live(&with, t) && key_ended(&with, law, spec, &r.signer, t) {
+            } else if !live(&with, t) && key_ended(&with, law, &r.signer, t) {
                 Some(VouchEndHow::KeyEnded)
             } else {
                 None
@@ -1596,7 +1621,7 @@ where
         .iter()
         .filter_map(|d| vouch_of.get(d).map(|v| (d.clone(), *v)))
         .collect();
-    let found = g.ask(Some(gid), trees, |c, spec, law, _who, _obj, _| {
+    let found = g.ask(Some(gid), trees, |c, _spec, law, _who, _obj, _| {
         let tip_idx: Vec<usize> = tips.iter().filter_map(|t| c.g.idx(t)).collect();
         let on_branch = |q: usize| tip_idx.iter().any(|&t| q == t || c.g.in_past(q, t));
         let all: Vec<usize> = c.cs().to_vec();
@@ -1610,7 +1635,7 @@ where
         let t = i64::MAX;
         let ended = |set: &BTreeSet<usize>, d: &Key| {
             let rows: Vec<&PRow> = set.iter().map(|&q| c.g.row(q)).collect();
-            key_ended(&rows, law, spec, d, t)
+            key_ended(&rows, law, d, t)
         };
         // the rows of `take` and everything in their causal past, with the branch
         let with = |take: &[usize]| -> BTreeSet<usize> {

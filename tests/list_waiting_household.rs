@@ -188,9 +188,14 @@ async fn a_household_member_holding_the_planned_row_but_not_the_add(dsn: &str) {
         read.left_out.iter().any(|l| l.row == planned_row),
         "the planned row is left out: {read:?}"
     );
-    let plain = devices_of(dir.as_ref(), &p.pen.iss, false)
-        .await
-        .expect("devices_of answers");
+    let plain = devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices_of answers");
     assert_eq!(plain, read.devices, "the plain list is the same devices");
     assert!(
         !plain.iter().any(|d| d.key == d2.pen.iss),

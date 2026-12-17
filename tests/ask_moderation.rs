@@ -1464,9 +1464,14 @@ async fn roster_vote_body(dsn: &str) {
     let dir = a.engine.federation_directory();
     let dir = dir.as_ref();
     // D1's add is concluded: P's devices include it.
-    let devices = ciris_persist::ask::seats::devices_of(dir, &a.pen.iss, false)
-        .await
-        .expect("devices");
+    let devices = ciris_persist::ask::seats::devices_of(
+        dir,
+        &a.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
     // P's own key and D1; D2's add (the proposal) is not concluded.
     assert_eq!(devices.len(), 2, "{devices:?}");
     assert_eq!(
@@ -1633,13 +1638,18 @@ impl RosterWorld {
     /// P's live occurrence devices (the genesis key has no occurrence row).
     async fn devices(&self) -> BTreeSet<String> {
         let dir = self.a.engine.federation_directory();
-        ciris_persist::ask::seats::devices_of(dir.as_ref(), &self.a.pen.iss, false)
-            .await
-            .expect("devices")
-            .into_iter()
-            .filter(|d| d.live && d.occurrence_row.is_some())
-            .map(|d| d.key)
-            .collect()
+        ciris_persist::ask::seats::devices_of(
+            dir.as_ref(),
+            &self.a.pen.iss,
+            false,
+            ciris_persist::ask::seats::Reader::Everyone,
+        )
+        .await
+        .expect("devices")
+        .into_iter()
+        .filter(|d| d.live && d.occurrence_row.is_some())
+        .map(|d| d.key)
+        .collect()
     }
     /// A vote draft on `proposal`, signed by `who` (drafted, not yet held).
     async fn vote(&self, who: &Person, state: VoteState, proposal: &RowId) -> Vec<u8> {

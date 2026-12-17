@@ -135,10 +135,14 @@ async fn bind(e: &Engine, owner: &Person, node: &Person, at: u64) -> (Vec<u8>, R
 /// error printed.
 async fn read(e: &Engine, node: &str) -> Result<(Option<String>, usize), String> {
     let dir = e.federation_directory();
-    accord_owner_of(dir.as_ref(), node)
-        .await
-        .map(|r| (r.owner, r.live.len()))
-        .map_err(|e| e.to_string())
+    accord_owner_of(
+        dir.as_ref(),
+        node,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .map(|r| (r.owner, r.live.len()))
+    .map_err(|e| e.to_string())
 }
 
 async fn world(dsn: &str) -> (Person, Person, Person, Engine) {

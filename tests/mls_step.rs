@@ -159,6 +159,7 @@ async fn commit_of(
             message: msg,
             head,
             prev: prev.as_ref(),
+            further_heads: &[],
             further_prev: &further,
             spends: &spends,
             follows: &[],
@@ -516,6 +517,7 @@ async fn last_resort_is_served_through_the_kernel(dsn: &str) {
             message: b"commit-lr",
             head: &w.head,
             prev: Some(&w.feed.id("d").0),
+            further_heads: &[],
             further_prev: &[],
             spends: &[lr_id.0],
             follows: &[],
@@ -813,7 +815,7 @@ async fn ends_name_trusted_through(dsn: &str) {
                 placement: GrantPlacement::SelfScope,
                 identity_key_id: &w.p.pen.iss,
                 occurrence_key_id: &w.a.pen.iss,
-                author: Some(&w.p.pen.iss),
+                author: None,
                 for_key_id: None,
                 revoked_at_ms: 9_000,
                 effective_at_ms: 9_000,
@@ -858,6 +860,7 @@ async fn ends_name_trusted_through(dsn: &str) {
             revoked_key: &w.a.pen.iss,
             revoked_after_ms: Some(8_000),
             placement: GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &tt,
             asserted_at_ms: 9_100,
         },
@@ -883,6 +886,7 @@ async fn ends_name_trusted_through(dsn: &str) {
             revoked_key: &w.a.pen.iss,
             revoked_after_ms: None,
             placement: GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &many,
             asserted_at_ms: 9_200,
         }
@@ -956,6 +960,7 @@ async fn a_signer_voice_is_computed(dsn: &str) {
             message: b"commit-voiced",
             head: &w.head,
             prev: Some(&w.feed.id("d").0),
+            further_heads: &[],
             further_prev: &[],
             spends: &[],
             follows: &[],
@@ -1251,6 +1256,7 @@ async fn vouch_withdrawals_and_the_commit_that_follows_them(dsn: &str) {
             message: b"commit-after-withdrawals",
             head: &w.head,
             prev: Some(&d.0),
+            further_heads: &[],
             further_prev: &[],
             spends: &[],
             follows: &[wb.0, wa.0],
@@ -1368,7 +1374,7 @@ async fn vouch_withdrawals_and_the_commit_that_follows_them(dsn: &str) {
 }
 
 /// `commit_parents` is every row the placed Commit names: head, prev,
-/// further_prev, and `refs.also.cites` (spends AND follows).
+/// further_prev, `refs.also.cites` (spends AND follows) and the voice head.
 #[test]
 fn commit_parents_are_every_row_the_commit_names() {
     use ciris_persist::ask::produce::mls::commit_parents;
@@ -1377,21 +1383,23 @@ fn commit_parents_are_every_row_the_commit_names() {
         iss: "urn:ietf:params:oauth:ckt:sha-256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE".into(),
     };
     let (head, prev, fp, sp, fo1, fo2) = ([1; 32], [2; 32], [4; 32], [5; 32], [6; 32], [7; 32]);
+    let vo = [8; 32];
     let f = CommitFacts {
         room: room_of("room-parents"),
         message: b"m",
         head: &head,
         prev: Some(&prev),
+        further_heads: &[],
         further_prev: std::slice::from_ref(&fp),
         spends: std::slice::from_ref(&sp),
         follows: &[fo1, fo2],
         mls: CommitMls { gen: 0, suite: 77 },
         call: None,
         tree: None,
-        voice: RoomVoice::Public,
+        voice: RoomVoice::Roster(&vo),
         asserted_at_ms: 1,
     };
-    let want = [head, prev, fp, sp, fo1, fo2].map(RowId).to_vec();
+    let want = [head, prev, fp, sp, fo1, fo2, vo].map(RowId).to_vec();
     assert_eq!(commit_parents(&f), want);
     // ... and they are exactly the row ids the produced Commit's refs carry
     let d = commit(&pen, &f).expect("draft");
@@ -1508,9 +1516,13 @@ async fn both_orders(dsn: &str, second_first: bool) {
     // The seat holds: a2 is a device of a.
     let dir = e.federation_directory();
     assert_eq!(
-        ciris_persist::ask::seats::person_of_key(dir.as_ref(), &a2.pen.iss)
-            .await
-            .expect("person of key"),
+        ciris_persist::ask::seats::person_of_key(
+            dir.as_ref(),
+            &a2.pen.iss,
+            ciris_persist::ask::seats::Reader::Everyone
+        )
+        .await
+        .expect("person of key"),
         Some(w.a.pen.iss.clone()),
         "a2 is seated under a"
     );
@@ -1656,6 +1668,7 @@ async fn an_answer_on_a_losing_fork_answers_nothing(dsn: &str) {
                 message,
                 head: &w.head,
                 prev: Some(&d.0),
+                further_heads: &[],
                 further_prev: &[],
                 spends: &[],
                 follows,
@@ -1898,9 +1911,299 @@ async fn the_old_gen_stops_standing(dsn: &str, dsn2: &str) {
             .expect("read"),
         "after it: the gen-0 Commit does not stand"
     );
+    // the read a host takes `RecordChange::past` from
+    let before = e
+        .roster_versions_before(&RowId::of_statement(&v2_p).unwrap())
+        .await
+        .expect("versions before");
+    let ids: Vec<RowId> = before
+        .iter()
+        .map(|st| RowId::of_statement(st).unwrap())
+        .collect();
+    assert_eq!(ids, vec![RowId(w.head)], "the founding is the one before");
 }
 
 both_two_stores!(
     a_commit_of_the_old_gen_does_not_stand_for_a_reader_of_the_new_version,
     the_old_gen_stops_standing
+);
+
+// ── a Commit names every head it realises (`refs.further_heads`) ───────────
+
+/// Two member changes at the same moment leave two roster heads, one new
+/// member each. A Commit that holds both new members names both heads
+/// (`head` and `further_heads`) and stands; the same Commit naming one head
+/// does not, as the Kernel reads a Commit's members from the heads the row
+/// names. The producer writes `further_heads` as a set, as given.
+/// Two new members, each with a record and a vouch for a leaf of the room.
+async fn two_new_members(w: &World, dsn: &str) -> (Person, Person, Vec<RowId>) {
+    let e = &w.p.engine;
+    let (x, y) = (person(0xF4, dsn).await, person(0xF5, dsn).await);
+    let mut vouches: Vec<RowId> = ["vouch_p", "vouch_a", "vouch_b"]
+        .iter()
+        .map(|l| w.feed.id(l))
+        .collect();
+    for (who, leaf) in [(&x, [0x44u8; 32]), (&y, [0x55u8; 32])] {
+        e.put_edition2_statement(&who.record, None)
+            .await
+            .expect("record");
+        let bd = leaf_vouch(
+            &who.pen,
+            &LeafVouchFacts {
+                suite: 77,
+                rooms: &[(&leaf[..], &w.group)],
+                valid_from_ms: 500,
+                valid_until_ms: 500 + 10 * DAY,
+                placement: VouchPlacement::SelfCollective,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 2_000,
+            },
+        )
+        .expect("vouch draft");
+        let signed = who.engine.sign_draft(&bd.draft).await.expect("sign");
+        let presented = with_disclosures(&signed, &bd.disclosures.disclosures).expect("present");
+        vouches.push(admitted(
+            &e.put_edition2_statement(&presented, None)
+                .await
+                .expect("vouch"),
+        ));
+    }
+    (x, y, vouches)
+}
+
+/// A Commit with everyone in its tree: naming `h1` and `h2` it stands, naming
+/// `h1` alone it does not; the further heads are a set.
+async fn commit_over_two_heads(
+    w: &World,
+    x: &Person,
+    y: &Person,
+    vouches: Vec<RowId>,
+    h1: [u8; 32],
+    h2: [u8; 32],
+) {
+    let e = &w.p.engine;
+    let make = |head: &[u8; 32], further: &[[u8; 32]], at: u64| {
+        commit(
+            &w.p.pen,
+            &CommitFacts {
+                room: room_of(&w.group),
+                message: &at.to_be_bytes(),
+                head,
+                further_heads: further,
+                further_prev: &[],
+                prev: None,
+                spends: &[],
+                follows: &[],
+                mls: CommitMls { gen: 0, suite: 77 },
+                call: None,
+                tree: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+        )
+        .expect("commit draft")
+    };
+    let everyone = vec![
+        w.p.pen.iss.clone(),
+        w.a.pen.iss.clone(),
+        w.b.pen.iss.clone(),
+        x.pen.iss.clone(),
+        y.pen.iss.clone(),
+    ];
+    let put_commit = |d: Draft| async move {
+        let st = e.sign_draft(&d).await.expect("sign");
+        admitted(&e.put_edition2_statement(&st, None).await.expect("commit"))
+    };
+    let both = put_commit(make(&h1, &[h2], 9_000)).await;
+    let one = put_commit(make(&h1, &[], 9_100)).await;
+    let st = MlsState {
+        trees: [(both, everyone.clone()), (one, everyone)]
+            .into_iter()
+            .collect(),
+        vouches: vouches.into_iter().collect(),
+    };
+    let t = Trees::Stated(&st);
+    assert!(
+        e.mls_branch_standing(&w.gid, &[], &both, t)
+            .await
+            .expect("read"),
+        "a Commit naming both heads, with everybody in its tree, stands"
+    );
+    assert!(
+        !e.mls_branch_standing(&w.gid, &[], &one, t)
+            .await
+            .expect("read"),
+        "the same Commit naming one head does not"
+    );
+    // a set: the order the heads are given in changes nothing
+    assert_eq!(
+        make(&h1, &[h1, h2], 9_200).payload,
+        make(&h1, &[h2, h1, h1], 9_200).payload,
+        "further_heads is a set"
+    );
+    assert_eq!(
+        ciris_persist::ask::produce::mls::commit_parents(&CommitFacts {
+            room: room_of(&w.group),
+            message: b"m",
+            head: &h1,
+            further_heads: &[h2],
+            further_prev: &[],
+            prev: None,
+            spends: &[],
+            follows: &[],
+            mls: CommitMls { gen: 0, suite: 77 },
+            call: None,
+            tree: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 1,
+        }),
+        vec![RowId(h1), RowId(h2)],
+        "commit_parents counts further_heads right after head"
+    );
+}
+
+/// Two member changes at one moment as two roster VERSIONS on the founding.
+async fn a_commit_names_two_heads(dsn: &str) {
+    let w = world(dsn).await;
+    let e = &w.p.engine;
+    let (x, y, vouches) = two_new_members(&w, dsn).await;
+    // two concurrent versions on the founding, one new member each
+    let founding = w.feed.bytes("found_p")[0].clone();
+    let version = |new: &Person| {
+        let members: Vec<RosterMember> = [&w.p, &w.a, &w.b, new]
+            .iter()
+            .map(|m| RosterMember {
+                key: m.pen.iss.clone(),
+                joined_at_ms: 8_000,
+                role: None,
+            })
+            .collect();
+        roster_version(
+            &w.p.pen,
+            &RecordChange {
+                voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+                mls: None,
+                past: &[],
+                head_statement: &founding,
+                members: &members,
+                name: None,
+                consensus_protocol: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 8_000,
+            },
+        )
+        .expect("version")
+    };
+    let mut heads: Vec<[u8; 32]> = Vec::new();
+    for new in [&x, &y] {
+        let st_p = w.p.engine.sign_draft(&version(new)).await.expect("p");
+        let st_a =
+            w.a.engine
+                .sign_draft(&further_voice(&st_p, &w.a.pen).expect("voice"))
+                .await
+                .expect("a");
+        let st_b =
+            w.b.engine
+                .sign_draft(&further_voice(&st_p, &w.b.pen).expect("voice"))
+                .await
+                .expect("b");
+        for st in [&st_p, &st_a, &st_b] {
+            e.put_edition2_statement(st, None).await.expect("version");
+        }
+        heads.push(RowId::of_statement(&st_p).unwrap().0);
+    }
+    commit_over_two_heads(&w, &x, &y, vouches, heads[0], heads[1]).await;
+}
+
+/// Edge's case: two ADMISSIONS (a proposal, the joiner's acceptance, the
+/// counted widening) on the same head, one new member each. The widenings are
+/// the two heads; a Commit naming both with everybody in its tree stands, one
+/// head does not.
+async fn a_commit_names_two_admissions(dsn: &str) {
+    use ciris_persist::ask::produce::{
+        accept_invitation, counted_widening, propose_member, Change, Proposal, VoiceEntries,
+    };
+    let w = world(dsn).await;
+    let e = &w.p.engine;
+    let (x, y, vouches) = two_new_members(&w, dsn).await;
+    let head = w.head;
+    let mut heads: Vec<[u8; 32]> = Vec::new();
+    for (new, at) in [(&x, 8_000u64), (&y, 8_100)] {
+        let prop = propose_member(
+            &w.p.pen,
+            &new.pen.iss,
+            &Proposal {
+                voice_entries: VoiceEntries::NoneCited,
+                kind: GroupKind::Community,
+                group: &w.group,
+                head: &head,
+                role: None,
+                asserted_at_ms: at,
+                expires_at_ms: 4_000_000_000_000,
+                voice: RoomVoice::Public,
+            },
+        )
+        .expect("proposal");
+        let prop_st = w.p.engine.sign_draft(&prop).await.expect("sign");
+        let prop_row = admitted(
+            &e.put_edition2_statement(&prop_st, None)
+                .await
+                .expect("prop"),
+        );
+        let acc = accept_invitation(
+            &new.pen,
+            GroupKind::Community,
+            &w.group,
+            &prop_row.0,
+            None,
+            &RoomVoice::Public,
+            at + 10,
+        )
+        .expect("acceptance");
+        let acc_st = new.engine.sign_draft(&acc).await.expect("sign");
+        let acc_row = admitted(&e.put_edition2_statement(&acc_st, None).await.expect("acc"));
+        let wid = counted_widening(
+            &w.p.pen,
+            &Change {
+                voice_entries: VoiceEntries::NoneCited,
+                kind: GroupKind::Community,
+                group: &w.group,
+                member: &new.pen.iss,
+                head: &head,
+                effective_at_ms: at + 20,
+                asserted_at_ms: at + 20,
+                voice: RoomVoice::Public,
+            },
+            &acc_row.0,
+            None,
+            at + 20,
+        )
+        .expect("widening");
+        let st_p = w.p.engine.sign_draft(&wid).await.expect("p");
+        let st_a =
+            w.a.engine
+                .sign_draft(&further_voice(&st_p, &w.a.pen).expect("voice"))
+                .await
+                .expect("a");
+        let st_b =
+            w.b.engine
+                .sign_draft(&further_voice(&st_p, &w.b.pen).expect("voice"))
+                .await
+                .expect("b");
+        for st in [&st_p, &st_a, &st_b] {
+            e.put_edition2_statement(st, None).await.expect("widening");
+        }
+        heads.push(RowId::of_statement(&st_p).unwrap().0);
+    }
+    commit_over_two_heads(&w, &x, &y, vouches, heads[0], heads[1]).await;
+}
+
+both!(
+    a_commit_naming_both_heads_stands_where_one_head_does_not,
+    a_commit_names_two_heads
+);
+
+both!(
+    a_commit_naming_both_admissions_stands_where_one_does_not,
+    a_commit_names_two_admissions
 );

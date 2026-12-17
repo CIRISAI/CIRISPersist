@@ -44,9 +44,14 @@ async fn a_lost_devices_row_holds_nothing_up_on_sqlite() {
         !read.devices.iter().any(|x| x.key == lost.pen.iss),
         "the lost device is not: {read:?}"
     );
-    let plain = devices_of(dir.as_ref(), &p.pen.iss, false)
-        .await
-        .expect("devices_of answers");
+    let plain = devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices_of answers");
     assert_eq!(plain, read.devices);
     // The good device is not held up by the lost one's gap; the lost one is.
     assert!(gap_adding(dir.as_ref(), &read, &p.pen.iss, &d.pen.iss)

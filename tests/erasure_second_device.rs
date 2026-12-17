@@ -439,11 +439,12 @@ async fn body(dsn_d: &str, dsn_x: &str, dsn_n: &str, sdsn: &str, scan: Scan) -> 
         let who = ciris_persist::ask::seats::person_of_key(
             n.engine.federation_directory().as_ref(),
             &key,
+            ciris_persist::ask::seats::Reader::Everyone,
         )
         .await;
         format!(
             "OWNED NODE: text on the owned node after the author's withdrawal: {on_owned} \
-             (0 = gone, >0 = kept); node = {}; owner (the author) = {}; person_of_key(node) = {who:?}",
+             (0 = gone, >0 = kept); node = {}; owner (the author) = {}; person_of_key(node, ciris_persist::ask::seats::Reader::Everyone) = {who:?}",
             n.pen.iss, a.pen.iss
         )
     };

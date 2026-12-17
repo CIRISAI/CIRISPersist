@@ -468,10 +468,12 @@ async fn host_read(e: &Engine, kind: Kind, t: &Target, people: [&Person; 3]) -> 
             ),
         // Its one read is the withdrawal read of the next column.
         Kind::Post => "-".to_owned(),
-        Kind::Binding => owner_of(dir, &c.pen.iss).await.map_or_else(
-            |x| format!("{x:?}").chars().take(60).collect(),
-            |r| format!("owner {}", r.owner.as_ref().map_or("none", name)),
-        ),
+        Kind::Binding => owner_of(dir, &c.pen.iss, ciris_persist::ask::seats::Reader::Everyone)
+            .await
+            .map_or_else(
+                |x| format!("{x:?}").chars().take(60).collect(),
+                |r| format!("owner {}", r.owner.as_ref().map_or("none", name)),
+            ),
         Kind::RootAcceptance => live_acceptances(dir, &b.pen.iss).await.map_or_else(
             |x| format!("{x:?}").chars().take(60).collect(),
             |v| yes(v.iter().any(|a| a.row_id == id)),

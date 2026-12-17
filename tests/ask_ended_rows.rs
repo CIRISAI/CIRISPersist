@@ -13,9 +13,11 @@
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::owned_nodes;
-use ciris_persist::ask::claims::{config_value, ConfigSlot};
+use ciris_persist::ask::claims::{config_value, file_heads, ConfigSlot};
 use ciris_persist::ask::produce::{
-    config_set, further_voice, owner_binding, BindingScope, ClaimScope, ConfigSet, Pen,
+    config_set, file_revise, file_row, found_room, further_voice, owner_binding, BindingScope,
+    ClaimScope, ConfigSet, ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind, Pen,
+    RoomVoice,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
@@ -92,15 +94,29 @@ async fn people(dsn: &str, n: usize) -> Vec<Person> {
 /// The owner's binding of `node`, at federation scope, in both voices, put
 /// through the door of `e`: the node's announcement (CC 2.7.7).
 async fn bind(e: &Engine, owner: &Person, node: &Person) -> RowId {
+    bind_as(e, owner, owner, node).await
+}
+
+/// [`bind`], signed with `dev`'s own key as the person `owner`: how a later
+/// device claims a node.
+async fn bind_as(e: &Engine, dev: &Person, owner: &Person, node: &Person) -> RowId {
     let d = owner_binding(
-        &owner.pen,
+        &Pen {
+            kid: dev.pen.kid,
+            iss: owner.pen.iss.clone(),
+        },
         &node.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::Federation,
-        500,
+        // A device speaks from its own record (1_000) and its add onward.
+        if dev.pen.iss == owner.pen.iss {
+            500
+        } else {
+            3_000
+        },
     )
     .expect("binding");
-    let o = sign(owner, &d).await;
+    let o = sign(dev, &d).await;
     let n = sign(node, &further_voice(&o, &node.pen).expect("voice")).await;
     put(e, &o).await;
     put(e, &n).await
@@ -109,6 +125,30 @@ async fn bind(e: &Engine, owner: &Person, node: &Person) -> RowId {
 /// `owner`'s second device, seated on `e` by the owner's own occurrence row,
 /// with the row of the owner's list that adds it.
 async fn second_device_added(e: &Engine, owner: &Person, dsn: &str) -> (Person, RowId) {
+    let head = RowId::of_statement(&owner.record).expect("row id");
+    device_added_over(e, owner, dsn, &head).await
+}
+
+/// `who`'s yes to the change `row` of `owner`'s list, put on `e`.
+async fn says_yes(e: &Engine, who: &Person, owner: &Person, row: &RowId, at: u64) -> RowId {
+    let dir = e.federation_directory();
+    let d = ciris_persist::ask::moderation::roster_vote(
+        dir.as_ref(),
+        &who.pen,
+        ciris_persist::ask::moderation::VoteState::Assent,
+        &owner.pen.iss,
+        &row.0,
+        &owner.pen.iss,
+        None,
+        at,
+    )
+    .await
+    .expect("vote draft");
+    put(e, &sign(who, &d).await).await
+}
+
+/// [`second_device_added`], the add built on the list's newest change `head`.
+async fn device_added_over(e: &Engine, owner: &Person, dsn: &str, head: &RowId) -> (Person, RowId) {
     use ciris_persist::ask::produce::{
         key_record, occurrence, KeyRecord, Occurrence, OccurrenceKind,
     };
@@ -126,7 +166,6 @@ async fn second_device_added(e: &Engine, owner: &Person, dsn: &str) -> (Person, 
     let rec = dev.engine.sign_draft(&rec).await.expect("device signs");
     put(e, &rec).await;
     let rec_row = RowId::of_statement(&rec).expect("row id");
-    let head = RowId::of_statement(&owner.record).expect("row id");
     let occ = occurrence(
         &owner.pen,
         &Occurrence {
@@ -180,7 +219,9 @@ async fn row_of_a_removed_device(dsn: &str, reached: bool, row_first: bool, late
     let owner = person(dsn).await;
     put(e, &owner.record).await;
     let binding = bind(e, &owner, node).await;
-    let (gone, gone_added) = second_device_added(e, &owner, dsn).await;
+    let (da, da_added) = second_device_added(e, &owner, dsn).await;
+    let (gone, gone_added) = device_added_over(e, &owner, dsn, &da_added).await;
+    let gone_yes = says_yes(e, &da, &owner, &gone_added, 2_001).await;
     let v1 = level();
     let row_at = if late { 30_000 } else { 10_000 };
     let row = sign(
@@ -208,13 +249,13 @@ async fn row_of_a_removed_device(dsn: &str, reached: bool, row_first: bool, late
             placement: GrantPlacement::SelfScope,
             identity_key_id: &owner.pen.iss,
             occurrence_key_id: &gone.pen.iss,
-            author: Some(&owner.pen.iss),
+            author: None,
             for_key_id: None,
             revoked_at_ms: 20_000,
             effective_at_ms: 20_000,
             head: &gone_added.0,
             further_heads: &[],
-            cites: &[],
+            cites: &[gone_added.0, gone_yes.0],
             trusted_through: &trusted,
             asserted_at_ms: 20_000,
         },
@@ -223,9 +264,11 @@ async fn row_of_a_removed_device(dsn: &str, reached: bool, row_first: bool, late
     let removal = sign(&owner, &removal).await;
     if row_first {
         let _ = e.put_edition2_statement(&row, None).await;
-        put(e, &removal).await;
+        let removal_row = put(e, &removal).await;
+        says_yes(e, &da, &owner, &removal_row, 20_001).await;
     } else {
-        put(e, &removal).await;
+        let removal_row = put(e, &removal).await;
+        says_yes(e, &da, &owner, &removal_row, 20_001).await;
         let _ = e.put_edition2_statement(&row, None).await;
     }
     let slot = config_value(dir.as_ref(), &node.pen.iss, "by_gone")
@@ -261,14 +304,14 @@ async fn ended_rows_body(dsn: &str) {
             "{o}: a row signed after the removal does not count"
         );
         assert!(
-            !row_of_a_removed_device(dsn, true, row_first, true).await,
-            "{o}: naming a row signed after the removal does not make it count either"
+            row_of_a_removed_device(dsn, true, row_first, true).await,
+            "{o}: a row the removal names was there when it was signed: the instant it states is not read"
         );
     }
 }
 
-/// The node's owner is a device of the person's list that signed the binding
-/// in its own name, and is removed with the binding named: the person's other
+/// The node's owner is a person whose later device signed the binding, and
+/// that device is removed with the binding named: the person's other
 /// device (its first key) still sets the node's config.
 async fn owner_device_removed_body(dsn: &str) {
     use ciris_persist::ask::produce::{evict_device, Eviction, GrantPlacement};
@@ -278,8 +321,10 @@ async fn owner_device_removed_body(dsn: &str) {
     let dir = e.federation_directory();
     let owner = person(dsn).await;
     put(e, &owner.record).await;
-    let (dev, dev_added) = second_device_added(e, &owner, dsn).await;
-    let bound = bind(e, &dev, node).await;
+    let (da, da_added) = second_device_added(e, &owner, dsn).await;
+    let (dev, dev_added) = device_added_over(e, &owner, dsn, &da_added).await;
+    let dev_yes = says_yes(e, &da, &owner, &dev_added, 2_001).await;
+    let bound = bind_as(e, &dev, &owner, node).await;
     let v1 = level();
     let row = sign(
         &owner,
@@ -304,19 +349,20 @@ async fn owner_device_removed_body(dsn: &str) {
             placement: GrantPlacement::SelfScope,
             identity_key_id: &owner.pen.iss,
             occurrence_key_id: &dev.pen.iss,
-            author: Some(&owner.pen.iss),
+            author: None,
             for_key_id: None,
             revoked_at_ms: 20_000,
             effective_at_ms: 20_000,
             head: &dev_added.0,
             further_heads: &[],
-            cites: &[],
+            cites: &[dev_added.0, dev_yes.0],
             trusted_through: &[bound.0],
             asserted_at_ms: 20_000,
         },
     )
     .expect("eviction");
-    put(e, &sign(&owner, &removal).await).await;
+    let removal_row = put(e, &sign(&owner, &removal).await).await;
+    says_yes(e, &da, &owner, &removal_row, 20_001).await;
     put(e, &row).await;
     let slot = config_value(dir.as_ref(), &node.pen.iss, "by_person")
         .await
@@ -359,7 +405,7 @@ async fn postgres_an_owner_device_removed_since_is_still_its_person() {
 }
 
 /// The person's list is {P, dA, gone}: P its own first key, `gone` a second
-/// device that signed the binding of a node in its own name. `gone` is
+/// device that signed the binding of a node for the person. `gone` is
 /// removed, the removal naming the binding or not. The node is still the
 /// person's where it is named, and nobody's where it is not.
 async fn node_of_a_removed_device_body(dsn: &str, named: bool) {
@@ -370,9 +416,12 @@ async fn node_of_a_removed_device_body(dsn: &str, named: bool) {
     let dir = e.federation_directory();
     let owner = person(dsn).await;
     put(e, &owner.record).await;
-    let _da = second_device_added(e, &owner, dsn).await;
-    let (gone, gone_added) = second_device_added(e, &owner, dsn).await;
-    let bound = bind(e, &gone, node).await;
+    // One change after the other: `gone` is added over dA's add, and dA says yes
+    // (the list is P and dA by then).
+    let (da, da_added) = second_device_added(e, &owner, dsn).await;
+    let (gone, gone_added) = device_added_over(e, &owner, dsn, &da_added).await;
+    let gone_yes = says_yes(e, &da, &owner, &gone_added, 2_001).await;
+    let bound = bind_as(e, &gone, &owner, node).await;
     let mine = |nodes: Vec<ciris_persist::ask::audience::OwnedNode>| {
         nodes.iter().any(|n| n.node == node.pen.iss)
     };
@@ -391,19 +440,21 @@ async fn node_of_a_removed_device_body(dsn: &str, named: bool) {
             placement: GrantPlacement::SelfScope,
             identity_key_id: &owner.pen.iss,
             occurrence_key_id: &gone.pen.iss,
-            author: Some(&owner.pen.iss),
+            author: None,
             for_key_id: None,
             revoked_at_ms: 20_000,
             effective_at_ms: 20_000,
             head: &gone_added.0,
             further_heads: &[],
-            cites: &[],
+            cites: &[gone_added.0, gone_yes.0],
             trusted_through: &trusted,
             asserted_at_ms: 20_000,
         },
     )
     .expect("eviction");
-    put(e, &sign(&owner, &removal).await).await;
+    let removal_row = put(e, &sign(&owner, &removal).await).await;
+    // Two of the three on the list: the removal counts.
+    says_yes(e, &da, &owner, &removal_row, 20_001).await;
     let got = mine(
         owned_nodes(dir.as_ref(), &owner.pen.iss)
             .await
@@ -472,6 +523,7 @@ async fn own_revocation_body(dsn: &str) {
                 revoked_key: &gone.pen.iss,
                 revoked_after_ms: None,
                 placement: GrantPlacement::SelfScope,
+                cites: &[],
                 trusted_through: &trusted,
                 asserted_at_ms: 20_000,
             },
@@ -539,6 +591,7 @@ async fn bound_node_is_not_the_person_body(dsn: &str) {
             revoked_key: &node.pen.iss,
             revoked_after_ms: None,
             placement: GrantPlacement::SelfScope,
+            cites: &[],
             trusted_through: &[row_id.0],
             asserted_at_ms: 20_000,
         },
@@ -600,7 +653,7 @@ async fn bound_node_under_its_own_name_body(dsn: &str) {
     let dir = e.federation_directory();
     let owner = person(dsn).await;
     put(e, &owner.record).await;
-    let binding = bind(e, &owner, node).await;
+    let _binding = bind(e, &owner, node).await;
     let v1 = level();
     let row = sign(
         node,
@@ -611,7 +664,7 @@ async fn bound_node_under_its_own_name_body(dsn: &str) {
                 key: "by_node_itself",
                 value: v1,
                 scope: ClaimScope::SelfCollective,
-                head: Some(&binding.0),
+                head: None,
                 replaces: None,
                 asserted_at_ms: 10_000,
             },
@@ -626,6 +679,7 @@ async fn bound_node_under_its_own_name_body(dsn: &str) {
             revoked_key: &node.pen.iss,
             revoked_after_ms: None,
             placement: GrantPlacement::SelfScope,
+            cites: &[],
             trusted_through: &[row_id.0],
             asserted_at_ms: 20_000,
         },
@@ -655,4 +709,165 @@ async fn postgres_a_bound_node_under_its_own_name_is_not_the_person() {
         return;
     };
     bound_node_under_its_own_name_body(&dsn).await;
+}
+
+/// One file, two devices of one person: the second device replaces a file the
+/// first one posted and the room has ONE file at the newest version. The
+/// second device is then removed, the removal naming its version as held good;
+/// a version it signs after the removal does not count.
+async fn file_versions_body(dsn: &str) {
+    use ciris_persist::ask::produce::{evict_device, Eviction, GrantPlacement};
+    let ps = people(dsn, 1).await;
+    let q = &ps[0];
+    let e = &q.engine;
+    let dir = e.federation_directory();
+    let owner = person(dsn).await;
+    put(e, &owner.record).await;
+    let (da, da_added) = second_device_added(e, &owner, dsn).await;
+    let (dev, dev_added) = device_added_over(e, &owner, dsn, &da_added).await;
+    let dev_yes = says_yes(e, &da, &owner, &dev_added, 2_001).await;
+    // the room, founded by the person and by q
+    let founders: Vec<Founder> = [&owner, q]
+        .iter()
+        .map(|x| Founder {
+            key: x.pen.iss.clone(),
+            role: None,
+        })
+        .collect();
+    let founded = found_room(
+        &owner.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "files",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &fresh(),
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found");
+    let fa = sign(&owner, &founded.draft).await;
+    let fb = sign(q, &further_voice(&fa, &q.pen).unwrap()).await;
+    let head = put(e, &fa).await;
+    put(e, &fb).await;
+    let group = founded.group;
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let facts = |at| ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: at,
+    };
+    let body = |name| FileBody::Public {
+        format: "text/plain",
+        name,
+        codec: None,
+    };
+    let as_owner = Pen {
+        kid: dev.pen.kid,
+        iss: owner.pen.iss.clone(),
+    };
+    let f1 = sign(
+        &owner,
+        &file_row(
+            &owner.pen,
+            FileAddress::Digest(&digest),
+            20_000,
+            None,
+            &body("a.txt"),
+            &facts(2000),
+        )
+        .unwrap()
+        .draft,
+    )
+    .await;
+    put(e, &f1).await;
+    let f2 = sign(
+        &dev,
+        &file_revise(
+            &as_owner,
+            &f1,
+            FileAddress::Digest(&digest),
+            20_000,
+            None,
+            &body("b.txt"),
+            &facts(3000),
+        )
+        .unwrap()
+        .draft,
+    )
+    .await;
+    let f2_id = put(e, &f2).await;
+    let heads = file_heads(dir.as_ref(), &group).await.unwrap();
+    assert_eq!(
+        heads.heads,
+        vec![f2_id],
+        "the second device replaced the first one's file: one file, newest version"
+    );
+    assert!(heads.forks.is_empty(), "no fork: {heads:?}");
+    let removal = evict_device(
+        &owner.pen,
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &owner.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 20_000,
+            effective_at_ms: 20_000,
+            head: &dev_added.0,
+            further_heads: &[],
+            cites: &[dev_added.0, dev_yes.0],
+            trusted_through: &[f2_id.0],
+            asserted_at_ms: 20_000,
+        },
+    )
+    .expect("eviction");
+    let removal_row = put(e, &sign(&owner, &removal).await).await;
+    says_yes(e, &da, &owner, &removal_row, 20_001).await;
+    let f3 = sign(
+        &dev,
+        &file_revise(
+            &as_owner,
+            &f2,
+            FileAddress::Digest(&digest),
+            20_000,
+            None,
+            &body("c.txt"),
+            &facts(30_000),
+        )
+        .unwrap()
+        .draft,
+    )
+    .await;
+    let _ = e.put_edition2_statement(&f3, None).await;
+    let heads = file_heads(dir.as_ref(), &group).await.unwrap();
+    assert_eq!(
+        heads.heads,
+        vec![f2_id],
+        "the removed device's later version does not count; its earlier one, named by the removal, does"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_persons_second_device_replaces_a_file() {
+    file_versions_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_persons_second_device_replaces_a_file() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    file_versions_body(&dsn).await;
 }

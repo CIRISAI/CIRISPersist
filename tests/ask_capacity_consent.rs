@@ -261,6 +261,7 @@ async fn end_key(store: &Engine, dev: &Person, at: u64) {
             revoked_key: &dev.pen.iss,
             revoked_after_ms: None,
             placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &tips,
             asserted_at_ms: at,
         },
@@ -1178,9 +1179,13 @@ async fn withdrawal_by_a_former_owner(dsn: &str) {
     // itself, then W withdraws the binding.
     let k = &w.x.pen.iss;
     let (bound, _) = bind_node_statement(e, &w.w, &w.x).await;
-    let owned = ciris_persist::ask::accord_root::owner_of(e.federation_directory().as_ref(), k)
-        .await
-        .expect("owner reading");
+    let owned = ciris_persist::ask::accord_root::owner_of(
+        e.federation_directory().as_ref(),
+        k,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("owner reading");
     assert!(
         owned.owner.is_some(),
         "the owner is the owner before it ends"
@@ -1194,6 +1199,7 @@ async fn withdrawal_by_a_former_owner(dsn: &str) {
             revoked_key: k,
             revoked_after_ms: Some(1200),
             placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &[],
             asserted_at_ms: 1200,
         },
@@ -1201,9 +1207,13 @@ async fn withdrawal_by_a_former_owner(dsn: &str) {
     )
     .expect("draft");
     put(e, &w.w.engine.sign_draft(&end).await.expect("sign")).await;
-    let ended = ciris_persist::ask::accord_root::owner_of(e.federation_directory().as_ref(), k)
-        .await
-        .expect("owner reading");
+    let ended = ciris_persist::ask::accord_root::owner_of(
+        e.federation_directory().as_ref(),
+        k,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("owner reading");
     assert!(
         ended.owner.is_none(),
         "the binding is ended before the main assertion: {ended:?}"

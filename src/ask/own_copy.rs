@@ -225,7 +225,7 @@ where
     }
     let mut keys = Vec::with_capacity(all.len());
     for k in all {
-        let p = crate::ask::seats::person_of_key(dir, &k)
+        let p = crate::ask::seats::person_of_key(dir, &k, crate::ask::seats::Reader::Everyone)
             .await
             .map_err(|e| e.to_string());
         keys.push((k, p));
@@ -245,7 +245,7 @@ pub async fn holds<D>(dir: &D, mine: &Mine, author: &Key) -> Result<bool, String
 where
     D: FederationDirectory + ?Sized,
 {
-    let ap = crate::ask::seats::person_of_key(dir, author)
+    let ap = crate::ask::seats::person_of_key(dir, author, crate::ask::seats::Reader::Everyone)
         .await
         .map_err(|e| e.to_string());
     let author_person: Option<&Key> = match &ap {
@@ -308,11 +308,16 @@ where
     let reported = scoped().flatten();
     // Whose withdrawal is it: only the author's own (or a key of the same
     // person) is delayed or kept here; any other cut goes ahead as before.
-    let ap = crate::ask::seats::person_of_key(dir, author).await;
+    let ap =
+        crate::ask::seats::person_of_key(dir, author, crate::ask::seats::Reader::Everyone).await;
     let by_author = if w_signer == author {
         true
     } else {
-        match (&ap, crate::ask::seats::person_of_key(dir, w_signer).await) {
+        match (
+            &ap,
+            crate::ask::seats::person_of_key(dir, w_signer, crate::ask::seats::Reader::Everyone)
+                .await,
+        ) {
             (Ok(a), Ok(Some(w))) => w == *author || a.as_ref().is_some_and(|a| *a == w),
             (_, Ok(None)) => false,
             (Err(e), _) => return Ok(Decision::Waits(WaitsFor::DeviceList(e.to_string()))),

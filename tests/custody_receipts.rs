@@ -1083,41 +1083,14 @@ async fn run_parties(dsn: &str, dsn_n: &str, base: u64) {
         "the device's withdrawal as a: {:?}",
         e.put_edition2_statement(&wd, None).await
     );
-    // Rule 1 matches by IDENTITY, and an identity is the one Verify proves
-    // the key of: this device's add has not concluded (the seat lane reads
-    // it so), so its withdrawal speaks for `a` unproven, is held
-    // (key_not_yet_of_iss), and is read as its bare key: nothing is erased.
-    let occ_row = RowId::of_statement(&oa).unwrap();
-    assert!(
-        !ciris_persist::ask::seats::occurrence_concluded(dir, &occ_row)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !dir.edition2_voices(&plain_row).await.unwrap().is_empty(),
-        "a key not proven of the author's identity does not withdraw as the author"
-    );
-    // The author's own key does (rule 1).
-    let wa = sign(
-        &a,
-        &content_withdraw(
-            &a.pen,
-            &Retraction {
-                target_statement: &plain,
-                head: &head,
-                voice: RoomVoice::Public,
-                asserted_at_ms: base + 700,
-            },
-        )
-        .unwrap(),
-    )
-    .await;
-    e.put_edition2_statement(&wa, None)
-        .await
-        .expect("a's withdrawal");
+    // Rule 1 matches by the person. The device is on two lists (its own
+    // first record founds one, a's add puts it on a's), and a statement names
+    // the person it speaks for: here that is `a`, who added the device with
+    // both signatures. `stray` above, which only claims a person, withdraws
+    // nothing.
     assert!(
         dir.edition2_voices(&plain_row).await.unwrap().is_empty(),
-        "rule 1: the author's withdrawal erases"
+        "rule 1: a withdrawal by another device of the author erases"
     );
 }
 

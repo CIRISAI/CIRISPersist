@@ -258,16 +258,37 @@ async fn withdrawn_binding_is_not_live(dsn: &str) {
         .await
         .unwrap()
     };
-    let r = owner_reading(d, &key, &ids().await).await.unwrap();
+    let r = owner_reading(
+        d,
+        &key,
+        &ids().await,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .unwrap();
     assert_eq!(r.live.len(), 1, "a held binding is live: {r:?}");
     assert_eq!(r.owner.as_deref(), Some(owner.pen.iss.as_str()));
     withdraw(&node, &owner, &b, base + 100).await;
-    let r = owner_reading(d, &key, &ids().await).await.unwrap();
+    let r = owner_reading(
+        d,
+        &key,
+        &ids().await,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .unwrap();
     println!("AFTER WITHDRAWAL: {r:?}");
     assert!(r.live.is_empty(), "a withdrawn binding is not live: {r:?}");
     // Re-bound by the same owner after the withdrawal: only the new one is live.
     let b2 = bind(&node, &owner, BindingScope::SelfScope, base + 200).await;
-    let r = owner_reading(d, &key, &ids().await).await.unwrap();
+    let r = owner_reading(
+        d,
+        &key,
+        &ids().await,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .unwrap();
     println!(
         "AFTER REBIND: {r:?} b={:?} b2={:?}",
         ciris_persist::federation::edition2::names::RowId::of_statement(&b),
@@ -367,7 +388,14 @@ async fn device_scope_reading(dsn: &str) {
         "the device add concludes over this fixture"
     );
     assert!(row_concluded(d, &row).await.unwrap());
-    let devs = devices_of(d, &p.pen.iss, true).await.unwrap();
+    let devs = devices_of(
+        d,
+        &p.pen.iss,
+        true,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .unwrap();
     assert!(
         devs.iter()
             .any(|x| x.key == dev.pen.iss && x.live && x.occurrence_row == Some(row)),
@@ -661,7 +689,7 @@ async fn an_occurrence_and_its_revocation_state_every_listed_scope() {
             placement: ciris_persist::ask::produce::GrantPlacement::SelfScope,
             identity_key_id: &p.pen.iss,
             occurrence_key_id: &dev.pen.iss,
-            author: Some(&p.pen.iss),
+            author: None,
             for_key_id: None,
             revoked_at_ms: 7_000,
             effective_at_ms: 7_000,
@@ -1359,7 +1387,7 @@ async fn the_drafts_state_the_scope_they_place_and_end_and_an_addressed_one_is_a
         placement: ciris_persist::ask::produce::GrantPlacement::SelfScope,
         identity_key_id: &p.pen.iss,
         occurrence_key_id: &dev.pen.iss,
-        author: Some(&p.pen.iss),
+        author: None,
         for_key_id: None,
         revoked_at_ms: 7_000,
         effective_at_ms: 7_000,

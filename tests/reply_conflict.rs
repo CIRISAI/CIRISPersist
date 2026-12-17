@@ -424,6 +424,7 @@ impl World {
                 revoked_key: &self.d.pen.iss,
                 revoked_after_ms: Some(self.base + after),
                 placement: GrantPlacement::SelfScope,
+                cites: &[],
                 trusted_through: &held.map(|h| h.0).into_iter().collect::<Vec<_>>(),
                 asserted_at_ms: self.base + after + 1,
             },
@@ -450,7 +451,13 @@ impl World {
         let gid = group_id32(&self.group).expect("group id");
         let thumb = ciris_verify_core::edition2::thumbprint(&self.rb.key);
         matches!(
-            room_member(dir.as_ref(), &gid, thumb).await,
+            room_member(
+                dir.as_ref(),
+                &gid,
+                thumb,
+                ciris_persist::ask::seats::Reader::Everyone
+            )
+            .await,
             Ok(Member::Member { .. })
         )
     }

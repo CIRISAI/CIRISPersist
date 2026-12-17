@@ -937,7 +937,10 @@ where
         for k in &keys {
             let read = match person.get(k) {
                 Some(p) => Ok(Some(p.clone())),
-                None => crate::ask::seats::person_of_key(dir, k).await,
+                None => {
+                    crate::ask::seats::person_of_key(dir, k, crate::ask::seats::Reader::Everyone)
+                        .await
+                }
             };
             match read {
                 Ok(Some(p)) => {
@@ -1158,9 +1161,14 @@ where
     Ok(
         crate::federation::edition2::emit::family_of_statement(&statement)
             .and_then(|(family, _)| {
-                family_table::table()
-                    .by_family_id(&family)
-                    .map(|r| r.descends_on_withdrawal)
+                family_table::table().by_family_id(&family).map(|r| {
+                    match r.descends_on_withdrawal {
+                        WithdrawalDescent::Row if statement_stays(&family) => {
+                            WithdrawalDescent::BytesAndWords
+                        }
+                        d => d,
+                    }
+                })
             })
             .unwrap_or(WithdrawalDescent::Nothing),
     )
@@ -1181,6 +1189,40 @@ where
     Ok((descent_of(dir, row).await? != WithdrawalDescent::Nothing).then_some(w))
 }
 
+/// The families whose signed statement stays when a row is withdrawn, though
+/// the Kernel's vendored table still answers `row` for them (CC 2.7.10: the
+/// text reads `bytes_and_words`; a later row is read through the one it
+/// names). Only their bytes go. A deleted statement cannot be had back, so
+/// this holds until the Kernel's table carries the text's value; then the
+/// list goes.
+pub(crate) const STATEMENT_STAYS: [&str; 19] = [
+    "accord:*",
+    "accord:lifecycle",
+    "admission:unit",
+    "agent_files:{kind}:{platform_or_target}",
+    "census:expected_active",
+    "evidence:{suite}:{kind}:{cell}:{prefix}",
+    "hardware_custody:{platform}",
+    "holon:claim",
+    "holon:stake",
+    "ledger:checkpoint:{unit}:{version}",
+    "ledger:head:{unit}:{version}",
+    "ledger:promotion:{version}",
+    "licensure:{authority_id}",
+    "mesh_config:{key}",
+    "provenance:build_manifest:{target}",
+    "provenance:build_manifest:{target}:locale:{lang_code}",
+    "provenance:file_manifest:{target}",
+    "session:{kind}",
+    "settlement:*",
+];
+
+/// Whether `family` (a row's family) is one of [`STATEMENT_STAYS`].
+pub(crate) fn statement_stays(family: &str) -> bool {
+    let pattern = crate::present::audience::registry_pattern(family);
+    STATEMENT_STAYS.contains(&pattern.as_str())
+}
+
 /// **Drop what an admitted withdrawal of row `row` takes from this holder**
 /// (CC 2.6.1.10, CC 4.5.3, CC 6.1.5), as the row's family's
 /// `descends_on_withdrawal` cell reads ([`descent_of`]):
@@ -1196,6 +1238,9 @@ where
 ///   verdict on the row);
 /// - `nothing`: nothing ([`Cut::Stands`]): the withdrawal changes standing
 ///   only.
+///
+/// A family of [`STATEMENT_STAYS`] is read as `bytes_and_words`, whatever the
+/// vendored table says.
 ///
 /// The crate decides (`erasure::may_erase`, kernel 0.6.10): which rule
 /// admitted the withdrawal does not matter, and the signer's or a named
@@ -1245,7 +1290,7 @@ where
         crate::ask::verdict_log::verdict("withdrawn", Some(row), answer, reason, lacks);
     };
     match erase {
-        erasure::Erase::Erase(erasure::Plane::Row) => {
+        erasure::Erase::Erase(erasure::Plane::Row) if !statement_stays(&p.family) => {
             execute_cut(dir, row, &act, executed_by, at, true).await
         }
         erasure::Erase::Erase(_) if !blind => Ok(Cut::Nothing),

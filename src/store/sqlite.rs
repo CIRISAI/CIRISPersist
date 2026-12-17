@@ -3159,6 +3159,9 @@ impl crate::federation::FederationDirectory for SqliteBackend {
                 // Wave O1's tx-level write (no inner transaction).
                 applied.push(sqlite_store_edition2_occurrence(&tx, planned)?);
             }
+            for sid in &write.drop_voices {
+                crate::federation::edition2::store::drop_object_sqlite(&tx, sid)?;
+            }
             for object in &write.objects {
                 crate::federation::edition2::store::put_object_sqlite(&tx, object)?;
             }

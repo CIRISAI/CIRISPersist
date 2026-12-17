@@ -33,10 +33,9 @@ use crate::federation::types::attestation_type;
 use crate::federation::FederationDirectory;
 use crate::present::k5::consent::{self, ConsentRow, Kind as CKind, Reading};
 use crate::present::k5::derived::{self, Claim};
-use crate::present::k5::graph::Graph;
 use crate::present::k5::key_end::KeyView;
 use crate::present::k5::layers::{self, Concluded};
-use crate::present::k5::seat::{self, Persons, SeatLaw, Seats};
+use crate::present::k5::seat::{self, Persons, SeatLaw};
 use crate::present::seat::PersistCut;
 use crate::present::{Id, Key, PRow};
 
@@ -133,7 +132,13 @@ where
     if ids.is_empty() {
         return Ok((None, Vec::new()));
     }
-    let o = seats::owner_reading(dir, &node.to_owned(), &ids).await?;
+    let o = seats::owner_reading(
+        dir,
+        &node.to_owned(),
+        &ids,
+        crate::ask::seats::Reader::Everyone,
+    )
+    .await?;
     Ok((o.owner, o.live))
 }
 
@@ -168,9 +173,11 @@ where
             }
         }
     }
-    Ok(seats::person_of_key(dir, owner)
-        .await?
-        .unwrap_or_else(|| owner.clone()))
+    Ok(
+        seats::person_of_key(dir, owner, crate::ask::seats::Reader::Everyone)
+            .await?
+            .unwrap_or_else(|| owner.clone()),
+    )
 }
 
 /// The keys a row may be authored by to be the owner's: the owner as read, its
@@ -188,7 +195,7 @@ where
         out.insert(o.clone());
         out.extend(seats::person_keys(dir, p).await?);
         out.extend(
-            seats::devices_of(dir, p, true)
+            seats::devices_of(dir, p, true, crate::ask::seats::Reader::Everyone)
                 .await?
                 .into_iter()
                 .map(|d| d.key),
@@ -502,7 +509,13 @@ where
     let (owner, live_bindings_vec): (Option<Key>, Vec<RowId>) = if bindings.is_empty() {
         (None, Vec::new())
     } else {
-        let o = seats::owner_reading(dir, &node.to_owned(), &bindings).await?;
+        let o = seats::owner_reading(
+            dir,
+            &node.to_owned(),
+            &bindings,
+            crate::ask::seats::Reader::Everyone,
+        )
+        .await?;
         (o.owner, o.live)
     };
     let live_bindings: BTreeSet<RowId> = live_bindings_vec.iter().copied().collect();
@@ -687,10 +700,56 @@ where
         }
         at
     };
+    // Who each row of the room speaks for: the person its signing key speaks
+    // for at the row (`authority::speaks_for`, the Kernel's
+    // `seat::author_person_at` with the link from the lists held), whichever of
+    // the person's devices signed it. A row whose key does not speak for its
+    // author (a removed device's later row, a stranger's) is left out; one
+    // that cannot be told yet is left out and logged with the row it lacks.
+    // Equivocation stays per key: only the signer a claim is grouped under
+    // changes.
+    let mut speakers: BTreeMap<RowId, Key> = BTreeMap::new();
+    for r in set.rows.values().filter(|r| in_room(r)) {
+        use super::authority::{speaks_for, Speaks};
+        let key = r
+            .voices
+            .first()
+            .map_or_else(|| r.signer.clone(), |v| v.key.clone());
+        let party = r.author.clone().unwrap_or_else(|| key.clone());
+        match speaks_for(dir, r, &key, &party, &[])
+            .await
+            .map_err(AskError::Gather)?
+        {
+            Speaks::Yes { party } => {
+                speakers.insert(r.id, party);
+            }
+            Speaks::No => super::verdict_log::verdict(
+                "speaks_for",
+                Some(&r.id),
+                "no_effect",
+                "the row's key does not speak for its author at the row",
+                &[],
+            ),
+            Speaks::NotYet { waits_on } => super::verdict_log::verdict(
+                "speaks_for",
+                Some(&r.id),
+                "left_out",
+                "whose the row's key is cannot be told yet",
+                &[waits_on],
+            ),
+        }
+    }
     // No conclusion rule of the crate reads a file's revisions: every held
     // row (Valid at the door) concludes. NEEDS FROM KERNEL.
-    let c = layers::conclude(set.rows.values(), |_| true, None);
-    let room_rows: Vec<usize> = (0..c.g.len()).filter(|&i| in_room(c.g.row(i))).collect();
+    let spoken: Vec<PRow> = set
+        .rows
+        .values()
+        .map(|r| as_speaker(r, &speakers))
+        .collect();
+    let c = layers::conclude(spoken.iter(), |_| true, None);
+    let room_rows: Vec<usize> = (0..c.g.len())
+        .filter(|&i| in_room(c.g.row(i)) && speakers.contains_key(&c.g.row(i).id))
+        .collect();
     let claims = derived::claims(&c, &room_rows, |r: &PRow| Some(root(r)), |r: &PRow| ends(r));
     for claim in claims.values() {
         match state(&c, claim) {
@@ -842,7 +901,7 @@ impl ConsentRow for CRow<'_> {
 
 /// The readings consent asks of the rest of the crate, over the seat lane's
 /// ONE conclusion (`Presented::read`): the key view, `Persons::voice`, and
-/// `Seats::owner`, each over the concluded rows in a row's past.
+/// `seat::live_owner`, each over the concluded rows in a row's past.
 pub(super) struct SeatReading<'c, 'a, 's> {
     pub(super) sc: &'c Concluded<'a, PRow>,
     pub(super) law: &'c SeatLaw,
@@ -896,14 +955,17 @@ impl Reading<Id, Key> for SeatReading<'_, '_, '_> {
         let at = self.sc.g.idx(row)?;
         seat::author_revoker_at(self.sc, at, self.law, self.spec, key)
     }
-    /// `Seats::owner` over the concluded rows in the row's past (the Kernel,
-    /// retracting K14: the key lane already reads a revocation once by causal
-    /// past; `live_binding_at` would read it again by instant and silence an
-    /// owner's grants the revocation keeps).
+    /// The Kernel's `seat::live_owner` over the concluded rows in the row's
+    /// past, read over THOSE rows alone: their key view and their links come
+    /// from their own reading, never from the larger set's. It reads the
+    /// revocation of the node key or of its owner by causal past, with no
+    /// instant (`live_binding_at` would read it again by instant and silence
+    /// an owner's grants the revocation keeps).
     fn owner(&self, node: &Key, row: Option<&Id>, inclusive: bool) -> Option<Key> {
-        let rows = self.past(row, inclusive);
-        let c = Concluded::with(Graph::new(rows.iter().copied()), None);
-        Seats::new(&c, self.law, self.spec, None).owner(node)
+        let owned: Vec<PRow> = self.past(row, inclusive).into_iter().cloned().collect();
+        seats::with_concluded(&owned, self.law, |c, spec| {
+            seat::live_owner(c, self.law, spec, node)
+        })
     }
 }
 

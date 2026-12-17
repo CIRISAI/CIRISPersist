@@ -2209,9 +2209,14 @@ async fn a_node_is_claimed_and_the_owner_binding_seats() {
     )
     .await
     .unwrap();
-    let reading = ciris_persist::ask::seats::owner_reading(d.as_ref(), &node_key, &ids)
-        .await
-        .unwrap();
+    let reading = ciris_persist::ask::seats::owner_reading(
+        d.as_ref(),
+        &node_key,
+        &ids,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .unwrap();
     assert_eq!(reading.owner.as_deref(), Some(owner.pen.iss.as_str()));
     assert!(
         reading

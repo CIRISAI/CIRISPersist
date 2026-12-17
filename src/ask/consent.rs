@@ -175,7 +175,7 @@ fn joint_read(
     c: &Concluded<'_, PRow>,
     rows: &[usize],
     principals: &[(Key, ConsentPrincipalPath)],
-    rd: &SeatReading<'_, '_, '_>,
+    rd: &dyn Reading<RowId, Key>,
     expired: impl Fn(usize) -> bool,
     want: &str,
 ) -> Result<Vec<Tagged>, Why> {
@@ -255,7 +255,9 @@ where
 /// reading as [`consent_refs`], over the held rows of the leaf about the
 /// node (grants and the withdrawals of them, of every signer). `prev` is the
 /// latest of them and `also.cites` the other concurrent withdrawals, so a
-/// fresh grant after a withdrawal has it in its causal past and stands
+/// fresh grant after a withdrawal has it in its causal past and lifts it where
+/// the signer's person is the one that withdrew: a withdrawal by the owner is
+/// lifted by the owner's grant, not by the node's, and the other way round
 /// (see [`community_trust_consent`]). `head` is the live owner binding where
 /// the signer's person owns the node (CC 3.3.1, ruling R2: a row about
 /// another key names it); the node's own grant has none.
@@ -302,7 +304,7 @@ where
 {
     let own = live
         .iter()
-        .find(|d| d.key == *signer)
+        .find(|d| d.key == *signer && d.row_seats)
         .and_then(|d| d.occurrence_row)
         .or(key_record);
     let Some(own) = own else {
@@ -310,7 +312,11 @@ where
     };
     // The candidates: the signer's own seating row and every live device's
     // concluded occurrence row, each with its stated time and causal past.
-    let mut ids: BTreeSet<RowId> = live.iter().filter_map(|d| d.occurrence_row).collect();
+    let mut ids: BTreeSet<RowId> = live
+        .iter()
+        .filter(|d| d.row_seats)
+        .filter_map(|d| d.occurrence_row)
+        .collect();
     ids.insert(own);
     let mut qualifying: Vec<(i64, RowId, rows::Past)> = Vec::new();
     for id in ids {
@@ -363,13 +369,14 @@ where
 {
     let granted_f = fam("consent:state:granted:v1")?;
     let revoked_f = fam("consent:state:revoked:v1")?;
-    let person: Key = seats::person_of_key(dir, signer)
+    let person: Key = seats::person_of_key(dir, signer, crate::ask::seats::Reader::Everyone)
         .await?
         .unwrap_or_else(|| signer.clone());
     let mut party_keys: BTreeSet<Key> = BTreeSet::new();
     party_keys.insert(person.clone());
     party_keys.insert(signer.clone());
-    let devices = seats::devices_of(dir, &person, true).await?;
+    let devices =
+        seats::devices_of(dir, &person, true, crate::ask::seats::Reader::Everyone).await?;
     party_keys.extend(devices.iter().map(|d| d.key.clone()));
     let live_read = seats::devices_of_read(dir, &person, false).await?;
     // Only the place of the signer's own key is signed for good: where the row
@@ -412,7 +419,8 @@ where
     // the crate keeps LIVE (never a withdrawn, re-bound or rival one).
     if signer != for_key {
         let own_ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), for_key).await?;
-        let o = seats::owner_reading(dir, for_key, &own_ids).await?;
+        let o = seats::owner_reading(dir, for_key, &own_ids, crate::ask::seats::Reader::Everyone)
+            .await?;
         if o.owner.as_ref() == Some(&person) {
             let mut live: Vec<(i64, RowId)> = Vec::new();
             for id in &o.live {
@@ -509,6 +517,88 @@ where
     Ok(out)
 }
 
+/// What an admitted withdrawal of a consent row was read as.
+struct Retracts {
+    /// The consent row it withdraws.
+    row: RowId,
+    /// The person it was admitted for (`withdrawals::read_over`).
+    by: Option<Key>,
+}
+
+/// The party of each consent row, for the Kernel's fold. The seat lane answers
+/// it for every row it concludes. It concludes a withdrawal only where the
+/// withdrawn row is its signer's own, so an owner's withdrawal of its node's
+/// grant has no party there and would stand as an unresolved key's block, which
+/// no later grant of the owner lifts. Such a withdrawal's party is the person
+/// the withdrawal itself was admitted for, where that person is one of the
+/// `principals`; any other stays unresolved and blocks.
+struct PartyReading<'r> {
+    seats: &'r dyn Reading<RowId, Key>,
+    retracts: &'r BTreeMap<RowId, Retracts>,
+    principals: &'r BTreeSet<Key>,
+}
+
+impl PartyReading<'_> {
+    fn admitted_for(&self, row: &RowId) -> Option<Key> {
+        let by = self.retracts.get(row)?.by.as_ref()?;
+        self.principals.contains(by).then(|| by.clone())
+    }
+}
+
+impl Reading<RowId, Key> for PartyReading<'_> {
+    fn counts(&self, row: &RowId, key: &Key) -> bool {
+        self.seats.counts(row, key)
+    }
+    fn person(&self, key: &Key, row: &RowId, inclusive: bool) -> Option<Key> {
+        let seated = self.seats.person(key, row, inclusive);
+        if inclusive {
+            seated.or_else(|| self.admitted_for(row))
+        } else {
+            seated
+        }
+    }
+    fn revoker(&self, key: &Key, row: &RowId) -> Option<Key> {
+        self.seats
+            .revoker(key, row)
+            .or_else(|| self.admitted_for(row))
+    }
+    fn owner(&self, node: &Key, row: Option<&RowId>, inclusive: bool) -> Option<Key> {
+        self.seats.owner(node, row, inclusive)
+    }
+}
+
+/// The rows of `c` the fold reads: all but a grant that a withdrawal in `c`
+/// withdraws. Such a grant is over whoever withdrew it, so it is no evidence
+/// once the withdrawing party grants again. It stays in the graph (a later
+/// grant may follow a revocation through it), and a withdrawn REVOKE is kept
+/// (C1.9).
+fn rows_read(
+    c: &Concluded<'_, PRow>,
+    retracts: &BTreeMap<RowId, Retracts>,
+    is_grant: impl Fn(&PRow) -> bool,
+) -> Vec<usize> {
+    let over: BTreeSet<RowId> = (0..c.g.len())
+        .filter_map(|i| retracts.get(&c.g.row(i).id))
+        .map(|w| w.row)
+        .collect();
+    (0..c.g.len())
+        .filter(|&i| {
+            let r = c.g.row(i);
+            !(over.contains(&r.id) && is_grant(r))
+        })
+        .collect()
+}
+
+/// The consent rows read with their withdrawals ([`settle`]).
+struct Settled {
+    /// The admitted withdrawals.
+    withdrawing: BTreeMap<RowId, PRow>,
+    /// What each of them was read as.
+    retracts: BTreeMap<RowId, Retracts>,
+    /// The rows that count.
+    counted: BTreeSet<RowId>,
+}
+
 /// The admitted withdrawals of the held consent rows, and which rows are
 /// COUNTED. A withdrawn grant is its party's revocation; a withdrawn REVOKE
 /// still sets its party's boundary (C1.9), and its withdrawal is a Revoked row
@@ -518,17 +608,25 @@ async fn settle<D>(
     dir: &D,
     held: &BTreeMap<RowId, PRow>,
     waiting: &mut BTreeSet<RowId>,
-) -> Result<(BTreeMap<RowId, PRow>, BTreeSet<RowId>), AskError>
+) -> Result<Settled, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
     let mut withdrawing: BTreeMap<RowId, PRow> = BTreeMap::new();
+    let mut retracts: BTreeMap<RowId, Retracts> = BTreeMap::new();
     let grant_ids: Vec<RowId> = held.keys().copied().collect();
     for gid in &grant_ids {
         let target = held[gid].clone();
         for w in withdrawals::withdrawals_naming(dir, gid).await? {
-            match withdrawals::withdrawn_over(dir, &target, std::slice::from_ref(&w)).await? {
-                Ok(Some(_)) => {
+            let read = Box::pin(withdrawals::read_over(
+                dir,
+                &target,
+                std::slice::from_ref(&w),
+            ));
+            match read.await? {
+                Ok(Some((_, between))) => {
+                    let by = between.by.get(&w.id).cloned();
+                    retracts.insert(w.id, Retracts { row: *gid, by });
                     withdrawing.insert(w.id, w);
                 }
                 Ok(None) => {}
@@ -578,7 +676,11 @@ where
             &[],
         );
     }
-    Ok((withdrawing, counted))
+    Ok(Settled {
+        withdrawing,
+        retracts,
+        counted,
+    })
 }
 
 /// **CAPACITY CONSENT**: does `subject`'s consent cover `analyze:capacity`,
@@ -650,7 +752,7 @@ where
     keys.insert(subject_key.clone());
     if let Some(o) = &owner {
         keys.insert(o.clone());
-        for d in seats::devices_of(dir, o, true).await? {
+        for d in seats::devices_of(dir, o, true, crate::ask::seats::Reader::Everyone).await? {
             keys.insert(d.key);
         }
     }
@@ -683,7 +785,11 @@ where
             }
         }
     }
-    let (withdrawing, counted) = settle(dir, &held, &mut waiting).await?;
+    let Settled {
+        withdrawing,
+        retracts,
+        counted,
+    } = settle(dir, &held, &mut waiting).await?;
 
     // 3. Present them with the subject's ownership rows, every key lane read,
     //    and the cut.
@@ -735,7 +841,7 @@ where
             .filter(|r| counted.contains(&r.id) && in_cut(r))
             .collect();
         let c = layers::conclude(rows_in.iter().copied(), |_| true, None);
-        let all: Vec<usize> = (0..c.g.len()).collect();
+        let all = rows_read(&c, &retracts, |r| stance_of(r) == Word::Granted);
 
         // The parties: K, and its owner as one identity.
         let mut principals: Vec<(Key, ConsentPrincipalPath)> =
@@ -748,7 +854,13 @@ where
         let expired = |i: usize| -> bool {
             valid_until(c.g.row(i)).is_some_and(|u| now_ms.is_some_and(|n| u <= n))
         };
-        let j = joint_read(&c, &all, &principals, &rd, expired, CAPACITY_SCOPE);
+        let who: BTreeSet<Key> = principals.iter().map(|(k, _)| k.clone()).collect();
+        let parties = PartyReading {
+            seats: &rd,
+            retracts: &retracts,
+            principals: &who,
+        };
+        let j = joint_read(&c, &all, &principals, &parties, expired, CAPACITY_SCOPE);
         let basis_of = |v: &[Tagged]| -> Vec<ConsentBasisRow> {
             v.iter()
                 .map(|(i, k, path)| ConsentBasisRow {
@@ -873,7 +985,7 @@ where
     keys.insert(node_key.clone());
     if let Some(o) = &owner {
         keys.insert(o.clone());
-        for d in seats::devices_of(dir, o, true).await? {
+        for d in seats::devices_of(dir, o, true, crate::ask::seats::Reader::Everyone).await? {
             keys.insert(d.key);
         }
     }
@@ -894,7 +1006,11 @@ where
             }
         }
     }
-    let (withdrawing, counted) = settle(dir, &held, &mut waiting).await?;
+    let Settled {
+        withdrawing,
+        retracts,
+        counted,
+    } = settle(dir, &held, &mut waiting).await?;
 
     // 3. Present them with the node's ownership rows and every key lane read.
     let mut ids: BTreeSet<RowId> = counted.clone();
@@ -947,7 +1063,7 @@ where
             .filter(|r| counted.contains(&r.id) && (ends(r) || names_both(r)))
             .collect();
         let c = layers::conclude(rows_in.iter().copied(), |_| true, None);
-        let all: Vec<usize> = (0..c.g.len()).collect();
+        let all = rows_read(&c, &retracts, |r| !ends(r));
         let mut principals: BTreeSet<Key> = BTreeSet::new();
         principals.insert(node_key.clone());
         if let Some(o) = owner_now.clone() {
@@ -963,12 +1079,32 @@ where
         let expired = |i: usize| -> bool {
             valid_until(c.g.row(i)).is_some_and(|u| now_ms.is_some_and(|n| u <= n))
         };
+        let parties = PartyReading {
+            seats: &rd,
+            retracts: &retracts,
+            principals: &principals,
+        };
+        if crate::ask::verdict_log::enabled() {
+            for r in rows_in.iter().filter(|r| ends(r)) {
+                let (answer, reason) = match party_of(&parties, &r.signer, &r.id) {
+                    Party::Person(_) => (
+                        "counts",
+                        "the withdrawal is a person's: a later grant of that person that names it lifts it",
+                    ),
+                    Party::Unresolved(_) => (
+                        "kept",
+                        "the withdrawal's signer is neither the node nor its owner here: it blocks",
+                    ),
+                };
+                crate::ask::verdict_log::verdict("consent_party", Some(&r.id), answer, reason, &[]);
+            }
+        }
         // `at` is `None` on every row: the fold orders by causal past alone.
         let got = consent_read_why(
             &c,
             &all,
             &principals,
-            &rd,
+            &parties,
             word,
             |_: &PRow| None::<i64>,
             |_: &PRow| BTreeSet::from([COMMUNITY_TRUST_SCOPE.to_owned()]),
@@ -976,12 +1112,26 @@ where
             expired,
             COMMUNITY_TRUST_SCOPE,
         );
-        let basis = match got {
-            Ok(v) => v.into_iter().map(|i| c.g.row(i).id).collect::<Vec<_>>(),
-            Err(_) => Vec::new(),
+        // The rows that decide it: the standing grants, or the rows that block.
+        let (answer, reason, rows, stands) = match got {
+            Ok(v) => ("counts", "a grant stands and no party's withdrawal blocks", v, true),
+            Err(NotGranted::Revoked(v)) => (
+                "no_effect",
+                "a party's withdrawal blocks: no grant of that party follows it",
+                v,
+                false,
+            ),
+            Err(NotGranted::Expired(v)) => {
+                ("no_effect", "every standing grant's term is over", v, false)
+            }
+            Err(NotGranted::Ended | NotGranted::NotCovered | NotGranted::None) => {
+                ("no_effect", "no grant of the node or its owner is held", Vec::new(), false)
+            }
         };
-        let mut basis = basis;
-        basis.sort();
+        let mut decides: Vec<RowId> = rows.into_iter().map(|i| c.g.row(i).id).collect();
+        decides.sort();
+        crate::ask::verdict_log::verdict_on("consent", None, answer, reason, &decides, &[]);
+        let basis = if stands { decides } else { Vec::new() };
         Ok(CommunityTrustConsent {
             basis,
             waiting: waiting.iter().copied().collect(),

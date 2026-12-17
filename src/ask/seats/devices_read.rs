@@ -52,7 +52,7 @@ pub async fn devices_of_read<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let devices = devices_of(dir, identity, history).await?;
+    let devices = devices_of(dir, identity, history, crate::ask::seats::Reader::Everyone).await?;
     let left_out = person_keys_read(dir, identity).await?.left_out;
     Ok(DevicesRead { devices, left_out })
 }

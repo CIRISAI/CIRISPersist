@@ -104,9 +104,14 @@ async fn owner_of(store: &Engine, node: &str, more: &[RowId]) -> Result<Option<S
         .await
         .expect("the bindings about the node");
     ids.extend_from_slice(more);
-    owner_reading(dir.as_ref(), &node.to_owned(), &ids)
-        .await
-        .map(|r| r.owner)
+    owner_reading(
+        dir.as_ref(),
+        &node.to_owned(),
+        &ids,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .map(|r| r.owner)
 }
 
 /// B owns node NB (a binding at `self`, taken as a claim is). B has a device

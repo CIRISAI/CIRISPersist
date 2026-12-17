@@ -193,6 +193,7 @@ async fn live_devices(node: &Engine, person: &str) -> Vec<String> {
         node.federation_directory().as_ref(),
         &person.to_owned(),
         false,
+        crate::ask::seats::Reader::Everyone,
     )
     .await
     .expect("devices")
@@ -862,4 +863,202 @@ async fn cascade_postgres_a_row_with_text_and_note_carries_both_disclosures() {
         .await
         .expect("pg engine");
     family_body(&node, &a, &b, &bd, &c, &cd, &x, true).await;
+}
+
+/// `p` removes `d` (an eviction of the key that took effect) and shares a note;
+/// `d` is added again over the removal. A device that returns to the list is
+/// not given earlier content by itself: the note shared while it was off is not
+/// granted, a note put afterwards is, and the person's confirmation
+/// (`regrant_content_to`) gives it the earlier one.
+async fn returned_body(node: &Engine, p: &Person, d: &Person) {
+    put(node, &p.record).await;
+    let adds = add_device_at(node, p, d, 3000, None).await;
+    let add_row = RowId::of_statement(&adds[1]).expect("row id");
+    let evict = evict_device(
+        &p.pen,
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &d.pen.iss,
+            author: Some(&p.pen.iss),
+            for_key_id: None,
+            revoked_at_ms: 4000,
+            effective_at_ms: 4000,
+            head: &add_row.0,
+            further_heads: &[],
+            cites: &[],
+            trusted_through: &[],
+            asserted_at_ms: 4000,
+        },
+    )
+    .expect("eviction");
+    let evict = sign(p, &evict).await;
+    put(node, &evict).await;
+    let evict_row = RowId::of_statement(&evict).expect("row id");
+    assert!(
+        !live_devices(node, &p.pen.iss).await.contains(&d.pen.iss),
+        "the removed device is off the list"
+    );
+    let (_bare, st1, row1, set1) = self_note(p, "shared while the device was off", 5000).await;
+    put(node, &st1).await;
+
+    // The device is on the list again, over the removal.
+    add_device_at(node, p, d, 6000, Some(evict_row)).await;
+    let devices = crate::ask::seats::devices_of(
+        node.federation_directory().as_ref(),
+        &p.pen.iss,
+        false,
+        crate::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
+    let back = devices
+        .iter()
+        .find(|x| x.key == d.pen.iss)
+        .expect("the device is on the list again");
+    assert!(
+        back.returned,
+        "a key on the list after a removal that took effect has returned"
+    );
+    assert!(
+        devices
+            .iter()
+            .filter(|x| x.key != d.pen.iss)
+            .all(|x| !x.returned),
+        "a key never removed has not returned"
+    );
+    assert_eq!(
+        node.fetch_disclosures(&d.pen.iss, &row1)
+            .await
+            .expect("fetch"),
+        Fetched::NotHeld,
+        "a device that returns to the list is not given earlier content by itself"
+    );
+    let again = node.regrant_content(None).await.expect("regrant");
+    assert!(
+        again.granted.iter().all(|g| g.to.key != d.pen.iss),
+        "the backfill gives the returned key nothing: {again:?}"
+    );
+    assert!(again.held_back.contains(&d.pen.iss), "{again:?}");
+
+    // What is put from now on is granted as usual.
+    let (_b2, st2, row2, set2) = self_note(p, "put after the device returned", 7000).await;
+    put(node, &st2).await;
+    let Fetched::Sealed(items) = node
+        .fetch_disclosures(&d.pen.iss, &row2)
+        .await
+        .expect("fetch")
+    else {
+        panic!("a note put after the return is granted to the returned key");
+    };
+    assert_eq!(items[0].digest, set2.digests()[0]);
+    assert_eq!(
+        node.fetch_disclosures(&d.pen.iss, &row1)
+            .await
+            .expect("fetch"),
+        Fetched::NotHeld,
+        "the earlier note is still not granted"
+    );
+
+    // The person's confirmation gives the key everything.
+    let done = node
+        .regrant_content_to(&d.pen.iss)
+        .await
+        .expect("regrant to");
+    assert!(!done.granted.is_empty(), "{done:?}");
+    assert!(done.granted.iter().all(|g| g.to.key == d.pen.iss));
+    let Fetched::Sealed(items) = node
+        .fetch_disclosures(&d.pen.iss, &row1)
+        .await
+        .expect("fetch")
+    else {
+        panic!("after the confirmation the earlier note is granted");
+    };
+    assert_eq!(items[0].digest, set1.digests()[0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cascade_sqlite_a_returned_device_is_not_given_earlier_content_by_itself() {
+    let (p, d) = (person(0xD1).await, person(0xD2).await);
+    returned_body(&p.engine, &p, &d).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn cascade_postgres_a_returned_device_is_not_given_earlier_content_by_itself() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let (p, d) = (person(0xD3).await, person(0xD4).await);
+    let node = Engine::with_signer_pre_genesis(p.signer.clone(), &dsn)
+        .await
+        .expect("pg engine");
+    returned_body(&node, &p, &d).await;
+}
+
+/// A removal signed by a key that is no device of the person never took
+/// effect: the device stays on the list, and it has not "returned".
+async fn void_removal_body(node: &Engine, p: &Person, d: &Person, thief: &Person) {
+    put(node, &p.record).await;
+    put(node, &thief.record).await;
+    let adds = add_device_at(node, p, d, 3000, None).await;
+    let add_row = RowId::of_statement(&adds[1]).expect("row id");
+    let evict = evict_device(
+        &thief.pen,
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &d.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 4000,
+            effective_at_ms: 4000,
+            head: &add_row.0,
+            further_heads: &[],
+            cites: &[add_row.0],
+            trusted_through: &[],
+            asserted_at_ms: 4000,
+        },
+    )
+    .expect("eviction");
+    let evict = sign(thief, &evict).await;
+    // Held or refused, it takes no effect.
+    let _ = node.put_edition2_statement(&evict, None).await;
+    let devices = crate::ask::seats::devices_of(
+        node.federation_directory().as_ref(),
+        &p.pen.iss,
+        false,
+        crate::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
+    let still = devices
+        .iter()
+        .find(|x| x.key == d.pen.iss)
+        .expect("the removal of a stranger leaves the device on the list");
+    assert!(
+        !still.returned,
+        "a removal that never took effect does not make a key returned"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cascade_sqlite_a_removal_that_never_took_effect_makes_no_key_returned() {
+    let (p, d, t) = (person(0xD5).await, person(0xD6).await, person(0xD7).await);
+    void_removal_body(&p.engine, &p, &d, &t).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn cascade_postgres_a_removal_that_never_took_effect_makes_no_key_returned() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let (p, d, t) = (person(0xD8).await, person(0xD9).await, person(0xDA).await);
+    let node = Engine::with_signer_pre_genesis(p.signer.clone(), &dsn)
+        .await
+        .expect("pg engine");
+    void_removal_body(&node, &p, &d, &t).await;
 }

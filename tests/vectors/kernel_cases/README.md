@@ -43,3 +43,14 @@ and `kernel_persons_f5d2c58.json` (replacing the `_0b1ba7f` pair);
 Nothing here was re-vendored: `tests/vectors/kernel_expected/` at that tag is
 byte for byte the 0.6.12 files (`audience.json`, `key_person.json`,
 `seats.json`), so no sha256 pin moved.
+
+2026-12-16 (persist 63.1.0): the Kernel pin moved to kernel-v0.7.4 (b1e227c2).
+`kernel_persons_0_7_4.json` replaces `kernel_persons_69bcd6a.json`: the tag's
+`tests/vectors/persons.json`, regenerated under the 0.7.4 rules (a person whose
+first key revoked itself keeps its other devices; `keys_device_revoked_all` is
+retired: a key's own revocation voids no row of the device list). Its sha256
+pin in `ask_seats` moved with it.
+`tests/vectors/kernel_expected/` (`seats.json`, `key_person.json`,
+`audience.json`) re-vendored from the same tag; the sha256 pins in `ask_seats`
+moved with them. The Verify-minted cases (`*_minted*.json`) are not re-minted:
+where a minted question still carries a pre-0.7.4 answer, the tests name it.

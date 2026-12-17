@@ -387,6 +387,18 @@ pub async fn withdraw_by_hand(
     chat: &[u8],
     head: &[u8; 32],
 ) -> Vec<u8> {
+    withdraw_by_hand_as(by, &by.pen, author, chat, head).await
+}
+
+/// [`withdraw_by_hand`] signed by `by`'s key in the name of `pen`'s identity
+/// (a person's second device).
+pub async fn withdraw_by_hand_as(
+    by: &Person,
+    pen: &Pen,
+    author: &Person,
+    chat: &[u8],
+    head: &[u8; 32],
+) -> Vec<u8> {
     let d = content_withdraw(
         &author.pen,
         &Retraction {
@@ -402,15 +414,15 @@ pub async fn withdraw_by_hand(
     };
     for (k, v) in m.iter_mut() {
         if k.as_text() == Some("author") {
-            *v = Value::Text(by.pen.iss.clone());
+            *v = Value::Text(pen.iss.clone());
         }
     }
     let protected = ciris_verify_core::cde::decode(&d.protected).expect("protected");
     let text = |v: Option<&Value>| v.and_then(Value::as_text).expect("text").to_owned();
     let claims = protected.get_int(15).expect("claims");
     let draft = ciris_persist::federation::edition2::emit::draft_row(
-        &by.pen.kid,
-        &by.pen.iss,
+        &pen.kid,
+        &pen.iss,
         &text(claims.get_int(2)),
         &text(protected.get_int(-70001)),
         &text(protected.get_int(-70002)),

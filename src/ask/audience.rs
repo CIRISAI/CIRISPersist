@@ -1019,9 +1019,11 @@ pub(crate) async fn person_of_owner<D>(dir: &D, owner: &Key) -> Result<Key, Audi
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(crate::ask::seats::person_of_key(dir, owner)
-        .await?
-        .unwrap_or_else(|| owner.clone()))
+    Ok(
+        crate::ask::seats::person_of_key(dir, owner, crate::ask::seats::Reader::Everyone)
+            .await?
+            .unwrap_or_else(|| owner.clone()),
+    )
 }
 
 /// **Do these two keys stand for the same person?** Each is brought to its
@@ -1048,7 +1050,7 @@ where
         let k = k.clone();
         async move {
             Ok::<Key, crate::ask::seats::AskError>(
-                crate::ask::seats::person_of_key(dir, &k)
+                crate::ask::seats::person_of_key(dir, &k, crate::ask::seats::Reader::Everyone)
                     .await?
                     .unwrap_or(k),
             )
@@ -1113,7 +1115,14 @@ where
 {
     let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
     let federation_ids = not_by_room_keys(dir, &ids).await?;
-    let reading = match crate::ask::seats::owner_reading(dir, node, &federation_ids).await {
+    let reading = match crate::ask::seats::owner_reading(
+        dir,
+        node,
+        &federation_ids,
+        crate::ask::seats::Reader::Everyone,
+    )
+    .await
+    {
         Ok(r) => r,
         Err(crate::ask::seats::AskError::Waiting {
             mut lacks,
@@ -1509,7 +1518,7 @@ where
     // found under its key, and the owner reading below says whether it still
     // stands (a removal that names it, or has it in its past, leaves it).
     owners.extend(
-        crate::ask::seats::devices_of(dir, person, true)
+        crate::ask::seats::devices_of(dir, person, true, crate::ask::seats::Reader::Everyone)
             .await?
             .into_iter()
             .map(|d| d.key),
@@ -1527,7 +1536,14 @@ where
     for node in nodes {
         let ids = rows::rows_about_in_family(dir, &family, &node).await?;
         let ids = not_by_room_keys(dir, &ids).await?;
-        let reading = match crate::ask::seats::owner_reading(dir, &node, &ids).await {
+        let reading = match crate::ask::seats::owner_reading(
+            dir,
+            &node,
+            &ids,
+            crate::ask::seats::Reader::Everyone,
+        )
+        .await
+        {
             Ok(r) => r,
             Err(crate::ask::seats::AskError::Waiting {
                 lacks,

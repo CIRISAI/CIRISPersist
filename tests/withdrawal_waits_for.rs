@@ -332,13 +332,24 @@ async fn the_owners_second_device(dsn: &str) {
     put(&store, &by_owner, "the owner's binding").await;
     let binding = put(&store, &by_node, "the node's voice").await;
     let dir = store.federation_directory();
-    let before = owner_of(dir.as_ref(), &n.pen.iss).await.expect("read");
+    let before = owner_of(
+        dir.as_ref(),
+        &n.pen.iss,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("read");
     assert_eq!(before.owner.as_ref(), Some(&owner.pen.iss), "owned before");
     assert_eq!(before.live, vec![binding], "one live binding");
     let d = claim_withdraw(&as_person(&owner, &dev), &by_owner, Some(&occ.0), 4_000)
         .expect("withdraw draft");
     put(&store, &sign(&dev, &d).await, "the second device ends it").await;
-    let after = owner_of(dir.as_ref(), &n.pen.iss).await;
+    let after = owner_of(
+        dir.as_ref(),
+        &n.pen.iss,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await;
     println!("after the second device ended it: {after:?}");
 }
 

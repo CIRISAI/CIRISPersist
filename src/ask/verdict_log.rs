@@ -47,6 +47,15 @@ impl std::fmt::Display for One<'_> {
     }
 }
 
+/// One line per step of a reading: how many of `rows` concluded at `step`.
+#[inline]
+pub fn step(step: &'static str, concluded: usize, rows: usize) {
+    if !enabled() {
+        return;
+    }
+    tracing::debug!(target: TARGET, step, concluded, rows, "reading step");
+}
+
 /// Whether the verdict target is on: for a caller that would build its `lacks`.
 #[inline]
 pub fn enabled() -> bool {

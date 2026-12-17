@@ -371,9 +371,14 @@ where
         return Ok(());
     };
     let occ = family_id("identity:occurrence");
-    // The identity's own key is the roster's genesis key, not a device: it
-    // is the one the occurrences are OF, never one addressed to a contact.
-    for d in devices.iter().filter(|d| d.key != *person) {
+    // The identity's own key is the roster's genesis key, not an added
+    // device: it is owed to a contact only where it carries its own pair row
+    // (its room key), as any device's row is; with no pair row nothing is
+    // owed for it, as before. The pair row is P's alone to sign.
+    for d in devices
+        .iter()
+        .filter(|d| d.key != *person || d.occurrence_row.is_some())
+    {
         // The contacts an occurrence of this device is already addressed to.
         let mut held: BTreeSet<Key> = BTreeSet::new();
         for id in rows::rows_about_in_family(dir, &occ, &d.key).await? {
@@ -405,7 +410,13 @@ where
                         binding: *binding,
                     },
                     signer: person.clone(),
-                    with: vec![d.key.clone()],
+                    // A device's own voice is its proof of possession; the
+                    // identity's own key is the signer itself.
+                    with: if d.key == *person {
+                        Vec::new()
+                    } else {
+                        vec![d.key.clone()]
+                    },
                     cites,
                 });
             }
@@ -645,6 +656,13 @@ where
                 .filter(|d| d.room_binding_xwing_pubkey.is_some())
             {
                 let mut cites = vec![id];
+                if !d.row_seats {
+                    // The identity's own first key: no add seats it, so its
+                    // proof of being on the list stays the roster heads
+                    // (the founding record); the pair row is cited IN
+                    // ADDITION.
+                    cites.extend(d.roster_heads.iter().copied());
+                }
                 cites.extend(d.occurrence_row);
                 out.owed.push(Owed {
                     act: OwedAct::InvitationSeal {

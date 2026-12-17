@@ -3,17 +3,16 @@
 //! The rows a removal of a device (`identity:occurrence_revocation`), or a
 //! key's end signed by that key itself, names
 //! under `refs.trusted_through`, and the rows a window step over that removal
-//! cites, are references: the reader that does not hold such a row, or holds it
-//! with its past incomplete, does not wait for it. The id stays in the row's
-//! `refs`, so the kernel still reads the trusted rows from there; it leaves
-//! the row's own `names` (what the reading waits for). Another row that names
-//! the id keeps its own name and is judged like any other row.
+//! cites, are references: the reading does not wait for such a row, and the
+//! row is not in the change's past, whether it is held or not. The id stays in
+//! the row's `refs`, so the kernel still reads the trusted rows from there; it
+//! leaves the row's own `names` (what the reading waits for). Another row that
+//! names the id keeps its own name and is judged like any other row.
 //!
 //! Which rows are list changes is decided in [`is_list_change`], one line.
 
 use super::{
-    fam, prune_stalled, PRow, RowId, RowSet, P_KEY_REVOCATION, P_OCCURRENCE,
-    P_OCCURRENCE_REVOCATION, P_WINDOW,
+    fam, PRow, RowId, RowSet, P_KEY_REVOCATION, P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_WINDOW,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,8 +80,8 @@ pub(super) fn is_list_row(r: &PRow) -> bool {
 }
 
 /// Take out of the `names` of list changes and of the steps over them the ids
-/// they name only as references and the reader does not hold, or holds with
-/// its past incomplete. The `refs` keep every id. Nothing else is changed.
+/// they name only as references, held or not. The `refs` keep every id.
+/// Nothing else is changed.
 pub(super) fn strip(set: &mut RowSet) {
     // The candidates: row -> ids it names only under its reference role.
     let mut cand: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
@@ -108,26 +107,11 @@ pub(super) fn strip(set: &mut RowSet) {
     // it up whatever other rows name it; those rows keep their own names and
     // are judged like any other.
     let ids: BTreeSet<RowId> = cand.values().flatten().copied().collect();
-    // Which of them the reader cannot read: not held, not presentable, or
-    // held with a past that is not all held (read with every reference name
-    // taken out, so a removal is not stalled by the rows it trusts).
-    let mut probe = set.clone();
-    for (rid, c) in &cand {
-        if let Some(r) = probe.rows.get_mut(rid) {
-            r.names.retain(|n| !(ids.contains(n) && c.contains(n)));
-        }
-    }
-    let stalled: BTreeSet<RowId> = prune_stalled(&mut probe, true)
-        .into_iter()
-        .map(|s| s.row.id)
-        .collect();
-    let mut ids = ids;
-    let unread = |i: &RowId| {
-        set.lacks.contains(i)
-            || set.not_presentable.iter().any(|(n, _)| n == i)
-            || stalled.contains(i)
-    };
-    ids.retain(|i| unread(i));
+    // Every such id leaves the row's names, held or not: an id a list change
+    // names only as trusted, or a window step over it only cites, is a
+    // reference and not in the row's past even when it is held (the crate's
+    // `is_parent_of`, which the presented rows answer through
+    // `Row::is_parent`). The reading still reads the id from the row's facts.
     if ids.is_empty() {
         return;
     }
@@ -145,4 +129,41 @@ pub(super) fn strip(set: &mut RowSet) {
     set.lacks.retain(|i| !ids.contains(i) || named.contains(i));
     set.not_presentable
         .retain(|(i, _)| !ids.contains(i) || named.contains(i));
+}
+
+/// Take out of `set` the rows that are there only because a window step over a
+/// list change cites them, and their past. A cited row is a reference (which
+/// row of the removed device was its newest): the rooms it was written in are
+/// no part of the list, and what is not held of them is not waited for. The
+/// cited row itself comes back with no past
+/// ([`super::life_signs`]). `roots` are the rows the reading was gathered from.
+pub(super) fn leave_out_cited_only(
+    set: &mut RowSet,
+    roots: &BTreeSet<RowId>,
+    asked: &BTreeSet<RowId>,
+) {
+    let cites = |r: &PRow| is_step_over(set, r) && r.refs.iter().any(|m| m.role == CITES);
+    if !set.rows.values().any(cites) {
+        return;
+    }
+    let mut reached: BTreeSet<RowId> = BTreeSet::new();
+    let mut todo: Vec<RowId> = roots.iter().chain(asked).copied().collect();
+    while let Some(id) = todo.pop() {
+        if !reached.insert(id) {
+            continue;
+        }
+        let Some(r) = set.rows.get(&id) else { continue };
+        let step = is_step_over(set, r);
+        todo.extend(r.names.iter().copied());
+        todo.extend(
+            r.refs
+                .iter()
+                .filter(|m| !(step && m.role == CITES))
+                .map(|m| m.row),
+        );
+    }
+    set.rows.retain(|i, _| reached.contains(i));
+    set.lacks.retain(|i| reached.contains(i));
+    set.not_presentable.retain(|(i, _)| reached.contains(i));
+    set.objects.retain(|i| reached.contains(i));
 }

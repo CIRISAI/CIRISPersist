@@ -511,10 +511,11 @@ pub async fn age_band_fine_for_owner(
             "{READ_NOT_SUBJECT}: a band is read about oneself only"
         )));
     }
-    let owner = crate::ask::accord_root::owner_of(directory, node)
-        .await
-        .map_err(|e| Error::Backend(format!("age_band_fine: owner of the node: {e}")))?
-        .owner;
+    let owner =
+        crate::ask::accord_root::owner_of(directory, node, crate::ask::seats::Reader::Everyone)
+            .await
+            .map_err(|e| Error::Backend(format!("age_band_fine: owner of the node: {e}")))?
+            .owner;
     let is_owner = match owner {
         Some(o) => crate::ask::audience::stand_for_one_person(directory, &o, &caller.to_owned())
             .await

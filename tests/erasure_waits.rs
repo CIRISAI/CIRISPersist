@@ -77,6 +77,11 @@ async fn body(dsn_x: &str, scan: Scan) {
         swept.settled >= 1,
         "step 5: the second withdrawal is carried out: {swept:?}"
     );
+    assert_eq!(
+        (swept.waiting_for_signer, swept.skipped),
+        (1, 0),
+        "step 5: the first withdrawal is undecided, not skipped: {swept:?}"
+    );
     assert!(
         held("WAIT-MARK-FIRST").await > 0,
         "step 6: the device is not on the list yet, so the first words stay"
@@ -98,6 +103,10 @@ async fn body(dsn_x: &str, scan: Scan) {
         0,
         "step 8: the device is on the list now, the sweep cuts the first words ({swept:?})"
     );
+    assert_eq!(
+        swept.waiting_for_signer, 0,
+        "step 8: the signer is known now: {swept:?}"
+    );
     // 4. Words that arrive only after the withdrawal and the add are never kept.
     let (fa3, chat3, head3, _) = chat_in_room(&a1, &a1, "WAIT-MARK-LATE", 9).await;
     let w3 = withdraw_chat_as(&d1, &pen_of(&d1, &a1), &chat3, &head3).await;
@@ -107,6 +116,20 @@ async fn body(dsn_x: &str, scan: Scan) {
             .await
             .unwrap_or_else(|e| panic!("step 9: {what} is held: {e:?}"));
     }
+    let before = swept;
+    let swept = x
+        .engine
+        .withdrawal_sweep()
+        .await
+        .expect("step 9: the sweep runs");
+    assert_eq!(
+        (
+            swept.waiting - before.waiting,
+            swept.settled - before.settled
+        ),
+        (1, 0),
+        "step 9: the withdrawn row never arrived, so nothing is carried out yet: {before:?} {swept:?}"
+    );
     let _ = x.engine.put_edition2_statement(&chat3, None).await;
     x.engine
         .withdrawal_sweep()
@@ -194,10 +217,17 @@ async fn other_body(dsn_x: &str, scan: Scan, case: Case) {
             0,
             "a device with both records: the words are gone ({swept:?})"
         ),
-        Case::Nobody => assert!(
-            held().await > 0,
-            "a key on no list with no record deletes nothing ({swept:?})"
-        ),
+        Case::Nobody => {
+            assert!(
+                held().await > 0,
+                "a key on no list with no record deletes nothing ({swept:?})"
+            );
+            assert_eq!(
+                (swept.waiting_for_signer, swept.skipped),
+                (1, 0),
+                "its withdrawal is undecided, not skipped: {swept:?}"
+            );
+        }
     }
 }
 

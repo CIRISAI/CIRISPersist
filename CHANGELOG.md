@@ -7,11 +7,39 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.1.0] - unreleased
 
-**Summary.** The kernel pin moves to 0.7.2. **Breaking signature:** `federation::edition2::produce::sign_row` takes `iss: &str` as its second argument, `sign_row(signer, iss, sub, row_type, family, payload)`; the `iss` is the identity the row is signed as. Work for 63.1.0 lands below as it is committed.
+**Summary.** The kernel pin moves to 0.7.4 (kernel-v0.7.4, b1e227c2): device removal, the one-day removal and the rooms after a removal read as the Kernel rules them. **Update all your devices.** **Breaking signature:** `federation::edition2::produce::sign_row` takes `iss: &str` as its second argument, `sign_row(signer, iss, sub, row_type, family, payload)`; the `iss` is the identity the row is signed as. Work for 63.1.0 lands below as it is committed.
 
-**Upgrade.** From 62.x the store upgrade is one-way (V311 to V313): back the store up before the first open.
+**Upgrade.** From 62.x the store upgrade is one-way (V311 to V314): back the store up before the first open. A 62.10.0 store opens on 63.1.0.
 
 ### Added
+
+- **A device-list change is one row with both readings.** A person's addition
+  or removal of a device is presented as the counted change and, on the same
+  row, as the opener of its one-day window (`SeatRow::adds` /
+  `SeatRow::evicts`), so a standing landing a day later takes effect. The
+  window table is read per list (`self` for a person's devices, `key` for a
+  voice's room keys); a window step that cannot be read is logged, not
+  swallowed. Witnesses: `tests/object_to_removal.rs`, `tests/ask_window_rows.rs`.
+
+- **`produce::KeyRevocation` has a required field `cites`** (`refs.also.cites`).
+  **Breaking signature.** A key that revokes itself names here the room
+  acceptances and founding records its person keeps: a row it only trusts is a
+  reference, not in its past. A removal by the person's other devices needs
+  none of them. Pass `&[]` where nothing is kept.
+
+- **A later device signs for its person.** A device's row is the person's when
+  it is signed as the person (`iss` the person, `kid` the device). A device
+  that signs under its own name speaks for no one, except for its own key
+  record, its own revocation and its own consent to being added. On a
+  device-list row only the person's statements, and the added or removed
+  device's own, are presented as voices. Bindings and in-room bindings made by
+  a second device sign as the person (or, in a room, as the voice).
+
+- **A device signs from its addition on.** A statement a device dated before
+  the row that added it is not proven, and waits.
+
+- **`Silence::Silent.landed` is true once the device is off the person's list**,
+  whether the removal landed by the list's count or by a one-day landing.
 
 - **`produce::claim_withdraw_voiced`: a withdrawal names its signer's voice head.** An owner withdrawing its node's consent passes the owner binding as `head` and its roster head as `voice` (`community_trust_refs`), as a grant does, so the withdrawal has the owner's seat in its own causal past and is read as the owner's, not as a bare key.
 - **The SQLite -wal is bounded; `maintain` checks free space and reports the whole footprint** (CIRISPersist#1319). A full VACUUM writes the whole database into the -wal, and under short overlapping reads the log was never reset, so it grew by a database per maintain. Now: `maintain` and `vacuum_substrate` run `PRAGMA wal_checkpoint(TRUNCATE)` after every VACUUM (also when a VACUUM was skipped for want of space); the write door reads the -wal's size on every 64th write and truncates past 128 MiB (`CIRIS_PERSIST_SQLITE_WAL_CEILING_BYTES`), retrying a blocked truncation at most every 5 s; a due VACUUM is skipped while the log is over the ceiling and cannot be truncated, or when the free space (read through `FreeBytesSource`; `SqliteMaintenanceBackend::with_free_bytes_source`) cannot hold the temporary copy plus the log, or cannot be read (the database's volume must hold the temporary copy plus the log, and the temporary directory's volume must hold the copy alone; where the source says through `FreeBytesSource::same_volume` that they are two volumes the database's volume needs only the log). `force_vacuum` overrides none of these. A checkpoint that hits a full disk is reported (`wal_truncation = "full"`), never a panic. **New report fields (all `#[serde(default)]`):** `VacuumReport.{skipped_reason, wal_truncation, wal_bytes_before, wal_bytes_after, space_needed_bytes, space_free_bytes}`; `StoreFootprint {database_bytes, wal_bytes, shm_bytes, temp_bytes, total_bytes, free_inside_bytes}` on `MaintenanceReport`, `RetentionReport` and `StorageSummary`. The retention sweep still compares the database's own size with its pressure trigger, never the footprint. **`Engine::store_space() -> Result<Option<StoreFootprint>>`** (Python `Engine.store_space()`): a cheap read over the reader pool that gives up after 250 ms when every reader is busy; `None` on Postgres. The doc comments that promised disk-pressure eviction and refusal now say what the tiers do today (classify, publish, log).
@@ -64,9 +92,13 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 - **`Engine::withdrawal_sweep` returns a `WithdrawalSweep`.** A host calls it at
   startup and once a day. The counts are `read`, `settled`, `waiting` (a cut
-  waits on a person's record that is not held), `failed`, `skipped` (a row that
-  names a target and is not presentable or not proven) and
-  `waiting_for_device_keys`. One row that cannot be read or cut is logged with
+  waits on a person's record that is not held, or the withdrawn row itself
+  never arrived; a small file an earlier version dropped left no trace and is
+  counted here too), `failed`, `skipped` (a row that
+  names a target and is not presentable, or whose signature is no one's),
+  `waiting_for_signer` (a withdrawal whose signer is not known here yet: it is
+  undecided, its target stays, and it is read again when a row that links the
+  key arrives and by every sweep) and `waiting_for_device_keys`. One row that cannot be read or cut is logged with
   its id and counted, and the sweep goes on with the next. A withdrawal that
   waits in any way is not in `settled`, one that waits for the device's keys
   included.
@@ -82,6 +114,12 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   earlier version, reads the removal too. `Engine::erased_row` answers for such
   a file. **Breaking signature:** `FederationDirectory::drop_erased_row` takes
   the withdrawal's id and the kept set.
+
+- **An owner's grant lifts the owner's own withdrawal of its node's consent**
+  (CC 3.3.1). The withdrawal was read as an unknown key's block, which no later
+  grant lifted. `community_trust_consent` and `capacity_consent` now read it as
+  the owner's. The node's own grant does not lift it, and the withdrawn grant is
+  never named as the basis again.
 
 - **An agent's owner's withdrawal deletes the agent's row** (CC 2.4.1.1, rule
   5). It counted, and the cut was never made.

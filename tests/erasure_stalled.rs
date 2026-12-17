@@ -328,22 +328,6 @@ async fn body(node_dsn: &str, which: Signer) {
             )
             .await
             .expect("the execution is recorded");
-    } else if matches!(which, Signer::SecondDevice) {
-        // Today a second device's notice is not read as an act of the duty
-        // holder, so it is refused; this flips with the Kernel release that
-        // reads a device's act as the person's. The case with the first
-        // device is the working one.
-        put(&node.engine, &n_st, "the notice").await;
-        let e = node
-            .engine
-            .takedown_tombstone(&n)
-            .await
-            .expect_err("a second device's notice is not yet an act of the holder");
-        assert!(
-            format!("{e:?}").contains("takedown_unauthorised"),
-            "the second device's notice is refused as unauthorised: {e:?}"
-        );
-        return;
     } else {
         put(&node.engine, &n_st, "the notice").await;
         node.engine
@@ -471,7 +455,7 @@ async fn a_stalled_row_about_the_signers_key_holds_the_delete_on_sqlite() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_second_devices_notice_is_refused_today_on_sqlite() {
+async fn a_second_devices_notice_is_the_holders_on_sqlite() {
     let _g = SERIAL.lock().await;
     body("sqlite::memory:", Signer::SecondDevice).await;
 }
@@ -515,7 +499,7 @@ async fn a_stalled_row_holds_the_delete_on_postgres() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_second_devices_notice_is_refused_today_on_postgres() {
+async fn a_second_devices_notice_is_the_holders_on_postgres() {
     on_postgres(Signer::SecondDevice).await;
 }
 

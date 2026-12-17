@@ -238,12 +238,17 @@ async fn ask(w: &World, row: &RowId, peer: &Person) -> MayReceive {
 /// B's device `d` listed once and live.
 async fn d_listed_once(w: &World) -> usize {
     let dir = w.store.federation_directory();
-    devices_of(dir.as_ref(), &w.b.pen.iss, false)
-        .await
-        .expect("devices")
-        .iter()
-        .filter(|x| x.key == w.d.pen.iss)
-        .count()
+    devices_of(
+        dir.as_ref(),
+        &w.b.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices")
+    .iter()
+    .filter(|x| x.key == w.d.pen.iss)
+    .count()
 }
 
 /// B adds an occurrence of the SAME device addressed to A's PERSON (the
@@ -507,7 +512,16 @@ async fn a_later_devices_node_receives_the_addressed_binding(dsn: &str) {
     .await;
     // D owns ND from after its device occurrence (2_000): it speaks only from
     // its key record (1_000).
-    bind_node_at(&store, &d, &nd, 2_100).await;
+    let d_as_b = Person {
+        engine: d.engine.clone(),
+        pen: Pen {
+            kid: d.pen.kid,
+            iss: b.pen.iss.clone(),
+        },
+        record: d.record.clone(),
+        key: d.key.clone(),
+    };
+    bind_node_at(&store, &d_as_b, &nd, 2_100).await;
     // Now the addressed binding reaches ND: kept, not refused as
     // `federation_addressed_not_recipient`.
     for (what, st) in [("B's voice", &ao), ("NB's voice", &ao_voice)] {
@@ -1162,9 +1176,13 @@ async fn a_contacts_standing_survives_a_half_voiced_key_of_their_person(dsn: &st
     put(&store, &by_d).await;
     let dir = store.federation_directory();
     let keys = ciris_persist::ask::seats::person_keys(dir.as_ref(), &a.pen.iss).await;
-    let owner = ciris_persist::ask::accord_root::owner_of(dir.as_ref(), &na.pen.iss)
-        .await
-        .map(|r| r.owner);
+    let owner = ciris_persist::ask::accord_root::owner_of(
+        dir.as_ref(),
+        &na.pen.iss,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .map(|r| r.owner);
     let during = show().await;
     println!(
         "STANDING half-voiced key of A's person: person_keys(A) = {:?}; owner_of(NA) = {:?}; \
@@ -1241,9 +1259,13 @@ async fn a_contacts_standing_survives_their_nodes_in_room_binding(dsn: &str) {
     let owner = || {
         let (dir, node) = (dir.clone(), na.pen.iss.clone());
         async move {
-            ciris_persist::ask::accord_root::owner_of(dir.as_ref(), &node)
-                .await
-                .map(|r| r.owner)
+            ciris_persist::ask::accord_root::owner_of(
+                dir.as_ref(),
+                &node,
+                ciris_persist::ask::seats::Reader::Everyone,
+            )
+            .await
+            .map(|r| r.owner)
         }
     };
     println!(
@@ -1354,6 +1376,7 @@ async fn a_later_device_owes_its_occurrence_to_each_earlier_contact(dsn: &str) {
         store.federation_directory().as_ref(),
         &p.pen.iss,
         false,
+        ciris_persist::ask::seats::Reader::Everyone,
     )
     .await
     .expect("devices");
@@ -2851,6 +2874,7 @@ async fn end_binding(store: &Engine, revoker: &Person, node: &Person, binding: &
             revoked_key: &node.pen.iss,
             revoked_after_ms: Some(at),
             placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &[],
             asserted_at_ms: at,
         },
@@ -3096,6 +3120,17 @@ async fn link(dsn: &str) -> Link {
     }
 }
 
+/// [`link`], the store being N2's own: a node keeps an addressed row of its
+/// person, so it must be the person's.
+async fn link_at_n2(dsn: &str) -> Link {
+    let mut l = link(dsn).await;
+    l.store = l.n2.engine.clone();
+    for x in [&l.p, &l.n1, &l.n2, &l.c, &l.nc, &l.s, &l.ns] {
+        put(&l.store, &x.record).await;
+    }
+    l
+}
+
 /// `may_show_address(me, peer)` on `l`'s store, printed.
 async fn shown(l: &Link, label: &str, me: &Person, peer: &Person) -> MayReceive {
     let r = l
@@ -3202,6 +3237,8 @@ async fn a_stranger_holding_the_code_is_no(dsn: &str) {
 async fn a_missing_row_of_mine_is_a_wait_then_yes(dsn: &str) {
     let l = link(dsn).await;
     bind_node(&l.store, &l.c, &l.nc).await;
+    // The store is N1's: it keeps P's addressed row once N1 is P's node.
+    bind_node(&l.store, &l.p, &l.n1).await;
     let (held, voice) = half_binding(&l.store, &l.p, &l.n2, Some(&l.c.pen.iss), 2_000).await;
     let before = shown(&l, "N2 to NC, its binding half-voiced", &l.n2, &l.nc).await;
     assert!(
@@ -3507,7 +3544,7 @@ async fn a_second_devices_acceptance_gives_the_link(dsn: &str) {
 /// As above with the first device's node absent: the store holds only the
 /// second device's node and its binding.
 async fn a_second_devices_acceptance_without_the_first_node(dsn: &str) {
-    let l = link(dsn).await;
+    let l = link_at_n2(dsn).await;
     let d = person(dsn, "user").await;
     bind_node(&l.store, &l.c, &l.nc).await;
     bind_node_at(&l.store, &l.p, &l.n2, 600).await;
@@ -3516,20 +3553,22 @@ async fn a_second_devices_acceptance_without_the_first_node(dsn: &str) {
     assert!(matches!(at_n2, MayReceive::Yes), "{at_n2:?}");
 }
 
-/// A second device removed BEFORE it signed does not accept: P revokes D
-/// after 2_500, D signs at 3_500.
-async fn a_second_device_removed_before_it_signed_does_not_give_the_link(dsn: &str) {
-    let l = link(dsn).await;
+/// A second device that ends its own key without naming the binding it
+/// signed gives no link: a row it only had before is not in that end's past.
+/// (Removals have no date limits: a time stated on the end changes nothing.)
+async fn a_second_device_that_ends_itself_without_naming_its_binding_gives_no_link(dsn: &str) {
+    let l = link_at_n2(dsn).await;
     let d = person(dsn, "user").await;
     bind_node(&l.store, &l.c, &l.nc).await;
     bind_node_at(&l.store, &l.p, &l.n2, 600).await;
     device_signed_binding(&l.store, &l.p, &d, &l.n2, &l.c.pen.iss, 3_500, true).await;
     let revoke = ciris_persist::ask::produce::revoke_key(
-        &l.p.pen,
+        &d.pen,
         &ciris_persist::ask::produce::KeyRevocation {
             revoked_key: &d.pen.iss,
             revoked_after_ms: Some(2_500),
             placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &[],
             asserted_at_ms: 2_600,
         },
@@ -3537,16 +3576,16 @@ async fn a_second_device_removed_before_it_signed_does_not_give_the_link(dsn: &s
     .expect("revocation");
     put(
         &l.store,
-        &l.p.engine.sign_draft(&revoke).await.expect("signs"),
+        &d.engine.sign_draft(&revoke).await.expect("signs"),
     )
     .await;
-    let r = shown(&l, "N2 to NC, D removed before it signed", &l.n2, &l.nc).await;
+    let r = shown(&l, "N2 to NC, D ended itself, naming nothing", &l.n2, &l.nc).await;
     assert!(!matches!(r, MayReceive::Yes), "{r:?}");
 }
 
 /// The binding the second device signed is withdrawn by the owner: No.
 async fn a_withdrawn_second_device_binding_is_no(dsn: &str) {
-    let l = link(dsn).await;
+    let l = link_at_n2(dsn).await;
     let d = person(dsn, "user").await;
     bind_node(&l.store, &l.c, &l.nc).await;
     bind_node_at(&l.store, &l.p, &l.n2, 600).await;
@@ -3677,6 +3716,696 @@ async fn the_bind_path_refuses_dial_hints_in_a_group_too(_dsn: &str) {
         bind_payload(&terms(scope, true))
             .unwrap_or_else(|e| panic!("{scope:?} keeps the hints: {e}"));
     }
+}
+
+/// CC 5.4.6 (only a peer the owner addressed): people who only share a room
+/// do not see each other's address. PA owns NA, PB owns NB; NA founds a
+/// public room and NB joins it; each node's route row is placed in the room.
+/// Route: shown to the co-member (the room's audience). Address: `No` both
+/// sides, with no wait. After PA accepts PB: NA's address is shown to NB
+/// (through the contact, not the room), NB's to NA still `No`; after PB
+/// accepts too: `Yes` both. Both withdrawn while still in the room: `No`
+/// again. Devices of one person: `Yes` with no contact row.
+async fn people_who_only_share_a_room_do_not_see_each_others_address(dsn: &str) {
+    verdict_log::init();
+    let pa = person(dsn, "user").await;
+    let pb = person(dsn, "user").await;
+    let na = person(dsn, "node").await;
+    let nb = person(dsn, "node").await;
+    let na2 = person(dsn, "node").await;
+    let store = na.engine.clone();
+    let mut records = Vec::new();
+    for x in [&pa, &pb, &na, &nb, &na2] {
+        records.push(put(&store, &x.record).await);
+    }
+    bind_node(&store, &pa, &na).await;
+    bind_node(&store, &pb, &nb).await;
+    bind_node_at(&store, &pa, &na2, 600).await;
+    let (group, founding) = public_room(&store, &na).await;
+    let head = join_room(&store, &na, &nb, &group, &founding, 1_500).await;
+    route_of_node(&store, &na, head, BindingScope::Community(&group), None).await;
+    route_of_node(&store, &nb, head, BindingScope::Community(&group), None).await;
+    let both = |label: &'static str| {
+        let (store, a, b) = (store.clone(), na.pen.iss.clone(), nb.pen.iss.clone());
+        async move {
+            let ab = store.may_show_address(&a, &b).await.expect("address");
+            let ba = store.may_show_address(&b, &a).await.expect("address");
+            println!("ROOMONLY {label}: NA to NB {ab:?}, NB to NA {ba:?}");
+            (ab, ba)
+        }
+    };
+    let route = store
+        .may_show_route(&na.pen.iss, &nb.pen.iss)
+        .await
+        .expect("route");
+    assert!(
+        matches!(route, MayReceive::Yes),
+        "the room's co-member receives the route row: {route:?}"
+    );
+    let (ab, ba) = both("strangers in one room").await;
+    assert!(matches!(ab, MayReceive::No), "{ab:?}");
+    assert!(matches!(ba, MayReceive::No), "{ba:?}");
+    let a_to_b = address_to(&store, &pa, &na, &pb.pen.iss, 2_000).await;
+    let (ab, ba) = both("PA accepted PB").await;
+    assert!(matches!(ab, MayReceive::Yes), "through the contact: {ab:?}");
+    assert!(matches!(ba, MayReceive::No), "one side only: {ba:?}");
+    let b_to_a = address_to(&store, &pb, &nb, &pa.pen.iss, 2_100).await;
+    let (ab, ba) = both("both accepted").await;
+    assert!(matches!(ab, MayReceive::Yes), "{ab:?}");
+    assert!(matches!(ba, MayReceive::Yes), "{ba:?}");
+    end_binding(&store, &pa, &na, &a_to_b, 3_000).await;
+    end_binding(&store, &pb, &nb, &b_to_a, 3_100).await;
+    let (ab, ba) = both("both withdrawn, still in the room").await;
+    assert!(matches!(ab, MayReceive::No), "{ab:?}");
+    assert!(matches!(ba, MayReceive::No), "{ba:?}");
+    let own = store
+        .may_show_address(&na.pen.iss, &na2.pen.iss)
+        .await
+        .expect("own");
+    assert!(
+        matches!(own, MayReceive::Yes),
+        "a node of the same person: {own:?}"
+    );
+}
+
+/// `signer` (a pen over the person `p`; the person's own key, or another device
+/// signing as the person) states `p`'s PAIR row (identity = occurrence = `p`)
+/// at `scope`, addressed to `to` where given, carrying a room key made of the
+/// byte `xw`. Whether the door kept it, and the row's id.
+#[allow(clippy::too_many_arguments)]
+async fn pair_row(
+    store: &Engine,
+    p: &Person,
+    signer: &Person,
+    pen: &Pen,
+    at_ms: u64,
+    scope: BindingScope<'_>,
+    to: Option<&str>,
+    xw: u8,
+) -> (bool, RowId) {
+    let key = vec![xw; 1216];
+    let head = RowId::of_statement(&p.record).expect("row id");
+    let draft = occurrence(
+        pen,
+        &Occurrence {
+            kind: OccurrenceKind::SelfRoute,
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &p.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at_ms,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: Some(&key),
+            for_key_id: to,
+            at: scope,
+        },
+    )
+    .expect("pair row draft");
+    let st = signer.engine.sign_draft(&draft).await.expect("signs");
+    let id = RowId::of_statement(&st).expect("row id");
+    let kept = store.put_edition2_statement(&st, None).await.is_ok();
+    (kept, id)
+}
+
+/// The identity's own first key carries its own room key: its pair row at
+/// `self`, addressed to a contact, and at `federation` is kept by the door and
+/// read by `devices_of` (newest stated instant first), the row seating nothing.
+async fn the_first_key_carries_its_own_room_key(dsn: &str) {
+    let p = person(dsn, "user").await;
+    let c = person(dsn, "user").await;
+    let store = p.engine.clone();
+    put(&store, &p.record).await;
+    let own = |label: &'static str| {
+        let (store, who) = (store.clone(), p.pen.iss.clone());
+        async move {
+            let dir = store.federation_directory();
+            let d = ciris_persist::ask::seats::devices_of(
+                dir.as_ref(),
+                &who,
+                false,
+                ciris_persist::ask::seats::Reader::Everyone,
+            )
+            .await
+            .expect("devices");
+            let me = d.into_iter().find(|x| x.key == who).expect("P is listed");
+            println!("FIRSTKEY {label}: {me:?}");
+            me
+        }
+    };
+    let before = own("no pair row").await;
+    assert!(before.live && before.room_binding_xwing_pubkey.is_none());
+    assert!(before.occurrence_row.is_none());
+    let cases: [(&str, BindingScope<'_>, Option<&str>, u8); 3] = [
+        ("self", BindingScope::SelfScope, None, 0x41),
+        (
+            "addressed to a contact",
+            BindingScope::SelfScope,
+            Some(c.pen.iss.as_str()),
+            0x42,
+        ),
+        ("federation", BindingScope::Federation, None, 0x43),
+    ];
+    for (n, (label, scope, to, xw)) in cases.into_iter().enumerate() {
+        let (kept, id) = pair_row(
+            &store,
+            &p,
+            &p,
+            &p.pen,
+            2_000 + 100 * n as u64,
+            scope,
+            to,
+            xw,
+        )
+        .await;
+        assert!(kept, "the door keeps a pair row {label}");
+        let d = own(label).await;
+        assert_eq!(
+            d.room_binding_xwing_pubkey.as_deref(),
+            Some(&vec![xw; 1216][..]),
+            "the binding key of the newest pair row, {label}"
+        );
+        assert_eq!(d.device_class.as_deref(), Some("phone"), "{label}");
+        assert_eq!(d.occurrence_row, Some(id), "{label}");
+        assert!(!d.row_seats, "the pair row seats nothing, {label}");
+    }
+    let dir = store.federation_directory();
+    let history = ciris_persist::ask::seats::devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
+    assert_eq!(history.len(), 1, "the list is unchanged: P alone");
+}
+
+/// A pair row signed by ANOTHER device of the person, as the person, changes
+/// nothing: P's room key is P's own to state.
+async fn another_device_cannot_state_the_first_keys_room_key(dsn: &str) {
+    let p = person(dsn, "user").await;
+    let db = person(dsn, "user").await;
+    let store = p.engine.clone();
+    put(&store, &p.record).await;
+    let r1 = device_record(&store, &p, &db).await;
+    let head = RowId::of_statement(&p.record).expect("row id");
+    occurrence_with_room_key(
+        &store,
+        &p,
+        &db,
+        3_000,
+        &Named {
+            head,
+            cites: vec![r1],
+        },
+    )
+    .await;
+    let by_db_as_person = Pen {
+        kid: db.pen.kid,
+        iss: p.pen.iss.clone(),
+    };
+    let (kept, _) = pair_row(
+        &store,
+        &p,
+        &db,
+        &by_db_as_person,
+        4_000,
+        BindingScope::SelfScope,
+        None,
+        0x99,
+    )
+    .await;
+    println!("FIRSTKEY the door kept the other device's pair row: {kept}");
+    let dir = store.federation_directory();
+    let d = ciris_persist::ask::seats::devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
+    let me = d.iter().find(|x| x.key == p.pen.iss).expect("P is listed");
+    assert!(
+        me.room_binding_xwing_pubkey.is_none() && me.occurrence_row.is_none(),
+        "another device's row does not state P's room key: {me:?}"
+    );
+    let other = d
+        .iter()
+        .find(|x| x.key == db.pen.iss)
+        .expect("dB is listed");
+    assert_eq!(
+        other.room_binding_xwing_pubkey.as_deref(),
+        Some(&vec![0x42u8; 1216][..]),
+        "dB's own entry is as before"
+    );
+}
+
+/// An invitee whose only key is its first key, carrying its own room key, is
+/// owed the invitation seal, citing its roster heads and the pair row.
+async fn an_invitee_with_only_its_first_key_is_owed_the_seal(dsn: &str) {
+    use ciris_persist::ask::owed::OwedAct;
+    let a = person(dsn, "user").await;
+    let inv = person(dsn, "user").await;
+    let store = a.engine.clone();
+    put(&store, &a.record).await;
+    put(&store, &inv.record).await;
+    let (group, founding) = public_room(&store, &a).await;
+    let prop = propose_member(
+        &a.pen,
+        &inv.pen.iss,
+        &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+            kind: GroupKind::Community,
+            group: &group,
+            head: &founding.0,
+            role: None,
+            asserted_at_ms: 1_200,
+            expires_at_ms: 4_000_000_000_000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .expect("proposal");
+    let prop_row = put(&store, &a.engine.sign_draft(&prop).await.expect("sign")).await;
+    let before = store.owed_by(&a.pen.iss, &[], &[]).await.expect("read");
+    assert!(before.owed.is_empty(), "no room key yet: {before:?}");
+    let (kept, pair) = pair_row(
+        &store,
+        &inv,
+        &inv,
+        &inv.pen,
+        3_000,
+        BindingScope::SelfScope,
+        None,
+        0x44,
+    )
+    .await;
+    assert!(kept, "the door keeps the pair row");
+    let after = store.owed_by(&a.pen.iss, &[], &[]).await.expect("read");
+    println!("FIRSTKEY owed: {after:?}");
+    assert_eq!(after.owed.len(), 1, "{after:?}");
+    match &after.owed[0].act {
+        OwedAct::InvitationSeal {
+            proposal,
+            invitee,
+            device,
+        } => {
+            assert_eq!(proposal, &prop_row);
+            assert_eq!(invitee, &inv.pen.iss);
+            assert_eq!(device, &inv.pen.iss, "sealed to the first key's room key");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        after.owed[0].cites.contains(&pair),
+        "it cites the pair row: {after:?}"
+    );
+}
+
+/// A contact X holds only the pair row addressed to X (not the `self` one):
+/// `devices_of` at X still gives P's room key, which an invitation depends on.
+async fn a_contact_reads_the_first_keys_room_key_from_the_addressed_row(dsn: &str) {
+    let p = person(dsn, "user").await;
+    let x = person(dsn, "user").await;
+    let store = x.engine.clone();
+    put(&store, &p.record).await;
+    put(&store, &x.record).await;
+    let (kept, id) = pair_row(
+        &store,
+        &p,
+        &p,
+        &p.pen,
+        2_000,
+        BindingScope::SelfScope,
+        Some(x.pen.iss.as_str()),
+        0x45,
+    )
+    .await;
+    assert!(kept, "the addressed pair row is kept");
+    let dir = store.federation_directory();
+    let d = ciris_persist::ask::seats::devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
+    let me = d.iter().find(|v| v.key == p.pen.iss).expect("P is listed");
+    assert_eq!(
+        me.room_binding_xwing_pubkey.as_deref(),
+        Some(&vec![0x45u8; 1216][..]),
+        "{me:?}"
+    );
+    assert_eq!(me.occurrence_row, Some(id));
+    // X invites P: the seal is owed to P's room key.
+    use ciris_persist::ask::owed::OwedAct;
+    let (group, founding) = public_room(&store, &x).await;
+    let prop = propose_member(
+        &x.pen,
+        &p.pen.iss,
+        &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+            kind: GroupKind::Community,
+            group: &group,
+            head: &founding.0,
+            role: None,
+            asserted_at_ms: 3_000,
+            expires_at_ms: 4_000_000_000_000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .expect("proposal");
+    let prop_row = put(&store, &x.engine.sign_draft(&prop).await.expect("sign")).await;
+    let owed = store.owed_by(&x.pen.iss, &[], &[]).await.expect("read");
+    println!("FIRSTKEY X's duties: {owed:?}");
+    assert_eq!(owed.owed.len(), 1, "{owed:?}");
+    match &owed.owed[0].act {
+        OwedAct::InvitationSeal {
+            proposal, device, ..
+        } => {
+            assert_eq!(proposal, &prop_row);
+            assert_eq!(device, &p.pen.iss, "sealed to P's room key");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Where the person's first key carries its own pair row, a contact is owed
+/// that row addressed to it, as for any device; with no pair row nothing is
+/// owed for the first key. P alone, one node bound and addressed to C.
+async fn the_first_keys_pair_row_is_owed_to_each_contact(dsn: &str) {
+    use ciris_persist::ask::owed::OwedAct;
+    let p = person(dsn, "user").await;
+    let n = person(dsn, "node").await;
+    let c = person(dsn, "user").await;
+    let store = n.engine.clone();
+    for x in [&p, &n, &c] {
+        put(&store, &x.record).await;
+    }
+    bind_node(&store, &p, &n).await;
+    address_to(&store, &p, &n, &c.pen.iss, 2_500).await;
+    let owed = |label: &'static str| {
+        let (store, who) = (store.clone(), p.pen.iss.clone());
+        async move {
+            let r = store.owed_by(&who, &[], &[]).await.expect("read");
+            println!("FIRSTKEY owed {label}: {r:?}");
+            r
+        }
+    };
+    let duties = |r: &ciris_persist::ask::owed::OwedReading| {
+        r.owed
+            .iter()
+            .filter_map(|o| match &o.act {
+                OwedAct::AddressedOccurrence {
+                    device, contact, ..
+                } => Some((
+                    device.clone(),
+                    contact.clone(),
+                    o.signer.clone(),
+                    o.with.len(),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let none = owed("no pair row").await;
+    assert!(
+        duties(&none).is_empty(),
+        "nothing for the first key: {none:?}"
+    );
+    let (kept, _) = pair_row(
+        &store,
+        &p,
+        &p,
+        &p.pen,
+        3_000,
+        BindingScope::SelfScope,
+        None,
+        0x46,
+    )
+    .await;
+    assert!(kept, "the pair row is kept");
+    let with = owed("pair row at self").await;
+    assert_eq!(
+        duties(&with),
+        vec![(p.pen.iss.clone(), c.pen.iss.clone(), p.pen.iss.clone(), 0)],
+        "owed to C, P signs it alone: {with:?}"
+    );
+    let (kept, _) = pair_row(
+        &store,
+        &p,
+        &p,
+        &p.pen,
+        3_100,
+        BindingScope::SelfScope,
+        Some(c.pen.iss.as_str()),
+        0x46,
+    )
+    .await;
+    assert!(kept, "the addressed pair row is kept");
+    let done = owed("addressed to C").await;
+    assert!(duties(&done).is_empty(), "{done:?}");
+    // The planner owes the same row at each cohort a node binding sits at,
+    // and plans no roster change for the pair row.
+    let plan = ciris_persist::ask::occurrence_plan::plan_occurrences(
+        store.federation_directory().as_ref(),
+        &p.pen.iss,
+        &[],
+    )
+    .await
+    .expect("plan");
+    println!("FIRSTKEY plan: {plan:?}");
+    assert!(
+        !plan
+            .owed
+            .iter()
+            .any(|o| o.scope == ciris_persist::ask::occurrence_plan::OwedScope::SelfScope),
+        "no self add is planned for the first key: {plan:?}"
+    );
+}
+
+/// The first key is taken off the list by two other devices: it has no room
+/// key any more and is owed no invitation seal. P, d2 and d3 are on the list;
+/// d2 and d3 remove P.
+async fn the_first_key_removed_gives_no_room_key(dsn: &str) {
+    use ciris_persist::ask::moderation::{roster_vote, VoteState};
+    use ciris_persist::ask::owed::OwedAct;
+    use ciris_persist::ask::produce::{evict_device, Eviction, GrantPlacement};
+    let p = person(dsn, "user").await;
+    let d2 = person(dsn, "user").await;
+    let d3 = person(dsn, "user").await;
+    let a = person(dsn, "user").await;
+    let store = a.engine.clone();
+    for x in [&a, &p] {
+        put(&store, &x.record).await;
+    }
+    let row = |st: &[u8]| RowId::of_statement(st).expect("row id");
+    let p_row = row(&p.record);
+    let rec_of = |dev: &Person| {
+        key_record(&KeyRecord {
+            key: &dev.key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&p.pen.iss),
+        })
+        .expect("record")
+    };
+    let d2_rec = d2.engine.sign_draft(&rec_of(&d2)).await.expect("sign");
+    let d3_rec = d3.engine.sign_draft(&rec_of(&d3)).await.expect("sign");
+    let add = |dev: &Person, head: &RowId, cites: &[[u8; 32]], at: u64| {
+        occurrence(
+            &p.pen,
+            &Occurrence {
+                kind: OccurrenceKind::DeviceUnderPerson {
+                    bound_key_types: &["user"],
+                },
+                identity_key_id: &p.pen.iss,
+                occurrence_key_id: &dev.pen.iss,
+                device_class: "phone",
+                asserted_at_ms: at,
+                valid_until_ms: None,
+                hardware_attestation: None,
+                encryption_pubkeys: None,
+                transport: None,
+                dial_hints: &[],
+                head: &head.0,
+                further_heads: &[],
+                cites,
+                room_binding_xwing_pubkey: None,
+                for_key_id: None,
+                at: BindingScope::SelfScope,
+            },
+        )
+        .expect("add")
+    };
+    let add2_p = p
+        .engine
+        .sign_draft(&add(&d2, &p_row, &[row(&d2_rec).0], 2_000))
+        .await
+        .expect("sign");
+    let add2_d = d2
+        .engine
+        .sign_draft(&further_voice(&add2_p, &d2.pen).expect("voice"))
+        .await
+        .expect("sign");
+    let add2_row = row(&add2_p);
+    let add3_p = p
+        .engine
+        .sign_draft(&add(&d3, &add2_row, &[row(&d3_rec).0], 3_000))
+        .await
+        .expect("sign");
+    let add3_d = d3
+        .engine
+        .sign_draft(&further_voice(&add3_p, &d3.pen).expect("voice"))
+        .await
+        .expect("sign");
+    let add3_row = row(&add3_p);
+    let yes = roster_vote(
+        d2.engine.federation_directory().as_ref(),
+        &d2.pen,
+        VoteState::Assent,
+        &p.pen.iss,
+        &add3_row.0,
+        &p.pen.iss,
+        None,
+        3_001,
+    )
+    .await
+    .expect("assent");
+    let yes = d2.engine.sign_draft(&yes).await.expect("sign");
+    for st in [&d2_rec, &d3_rec, &add2_p, &add2_d, &add3_p, &add3_d, &yes] {
+        put(&store, st).await;
+    }
+    // P's own pair row carries its room key.
+    let (kept, _) = pair_row(
+        &store,
+        &p,
+        &p,
+        &p.pen,
+        3_500,
+        BindingScope::SelfScope,
+        None,
+        0x47,
+    )
+    .await;
+    assert!(kept);
+    // A invites P's person.
+    let (group, founding) = public_room(&store, &a).await;
+    let prop = propose_member(
+        &a.pen,
+        &p.pen.iss,
+        &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+            kind: GroupKind::Community,
+            group: &group,
+            head: &founding.0,
+            role: None,
+            asserted_at_ms: 4_000,
+            expires_at_ms: 4_000_000_000_000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .expect("proposal");
+    put(&store, &a.engine.sign_draft(&prop).await.expect("sign")).await;
+    let dir = store.federation_directory();
+    let key_of = |keys: &[ciris_persist::ask::seats::Device]| {
+        keys.iter()
+            .find(|d| d.key == p.pen.iss)
+            .and_then(|d| d.room_binding_xwing_pubkey.clone())
+    };
+    let before = ciris_persist::ask::seats::devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
+    assert_eq!(key_of(&before), Some(vec![0x47u8; 1216]), "{before:?}");
+    let seals = |r: &ciris_persist::ask::owed::OwedReading| {
+        r.owed
+            .iter()
+            .filter(|o| matches!(o.act, OwedAct::InvitationSeal { .. }))
+            .count()
+    };
+    let owed_before = store.owed_by(&a.pen.iss, &[], &[]).await.expect("read");
+    assert_eq!(seals(&owed_before), 1, "{owed_before:?}");
+    // d2 removes P, d3 votes with it (the person's iss).
+    let pen_d2 = Pen {
+        kid: d2.pen.kid,
+        iss: p.pen.iss.clone(),
+    };
+    let cites = [
+        p_row.0,
+        row(&d2_rec).0,
+        add2_row.0,
+        row(&d3_rec).0,
+        add3_row.0,
+        row(&yes).0,
+    ];
+    let ev = evict_device(
+        &pen_d2,
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &p.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 6_000,
+            effective_at_ms: 6_000,
+            head: &add3_row.0,
+            further_heads: &[],
+            cites: &cites,
+            trusted_through: &[],
+            asserted_at_ms: 6_000,
+        },
+    )
+    .expect("eviction");
+    let ev_st = d2.engine.sign_draft(&ev).await.expect("sign");
+    let pen_d3 = Pen {
+        kid: d3.pen.kid,
+        iss: p.pen.iss.clone(),
+    };
+    let second = d3
+        .engine
+        .sign_draft(&further_voice(&ev_st, &pen_d3).expect("voice"))
+        .await
+        .expect("sign");
+    let r1 = store.put_edition2_statement(&ev_st, None).await;
+    let r2 = store.put_edition2_statement(&second, None).await;
+    println!("FIRSTKEY removal of P: {r1:?} / {r2:?}");
+    let after = ciris_persist::ask::seats::devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
+    println!(
+        "FIRSTKEY list after: {:?}",
+        after.iter().map(|d| (&d.key, d.live)).collect::<Vec<_>>()
+    );
+    assert!(
+        !after.iter().any(|d| d.key == p.pen.iss),
+        "P is off the list: {after:?}"
+    );
+    let owed_after = store.owed_by(&a.pen.iss, &[], &[]).await.expect("read");
+    assert_eq!(
+        seals(&owed_after),
+        0,
+        "no invitation for P's room key: {owed_after:?}"
+    );
 }
 
 fn big<F, Fut>(f: F)
@@ -3874,10 +4603,9 @@ both_ignored!(
     a_second_devices_acceptance_without_the_first_node,
     "needs Kernel 0.7.4: a binding signed by the owner person's second device counts as the owner's"
 );
-both_ignored!(
-    direct_second_device_removed,
-    a_second_device_removed_before_it_signed_does_not_give_the_link,
-    "needs Kernel 0.7.4: a device removed before it signed is read at the signing instant"
+both!(
+    direct_second_device_ended_itself,
+    a_second_device_that_ends_itself_without_naming_its_binding_gives_no_link
 );
 both_ignored!(
     direct_second_device_withdrawn,
@@ -3893,3 +4621,27 @@ both!(
     bind_path_dial_hints_not_in_a_group,
     the_bind_path_refuses_dial_hints_in_a_group_too
 );
+
+both!(
+    room_only_no_address,
+    people_who_only_share_a_room_do_not_see_each_others_address
+);
+
+both!(first_key_room_key, the_first_key_carries_its_own_room_key);
+both!(
+    first_key_not_another_devices,
+    another_device_cannot_state_the_first_keys_room_key
+);
+both!(
+    first_key_invitation_seal,
+    an_invitee_with_only_its_first_key_is_owed_the_seal
+);
+both!(
+    first_key_room_key_from_addressed_row,
+    a_contact_reads_the_first_keys_room_key_from_the_addressed_row
+);
+both!(
+    first_key_owed_to_contacts,
+    the_first_keys_pair_row_is_owed_to_each_contact
+);
+both!(first_key_removed, the_first_key_removed_gives_no_room_key);

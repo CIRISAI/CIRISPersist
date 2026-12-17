@@ -382,6 +382,35 @@ async fn second_device(e: &Engine, owner: &Person, dsn: &str) -> Person {
 /// [`second_device`], with the device's record row and the row of the
 /// owner's list that adds it.
 async fn second_device_added(e: &Engine, owner: &Person, dsn: &str) -> (Person, RowId, RowId) {
+    let head = RowId::of_statement(&owner.record).expect("row id");
+    second_device_added_over(e, owner, dsn, &head).await
+}
+
+/// `who`'s yes to the change `row` of `owner`'s list, put on `e`.
+async fn says_yes(e: &Engine, who: &Person, owner: &Person, row: &RowId, at: u64) -> RowId {
+    let dir = e.federation_directory();
+    let d = ciris_persist::ask::moderation::roster_vote(
+        dir.as_ref(),
+        &who.pen,
+        ciris_persist::ask::moderation::VoteState::Assent,
+        &owner.pen.iss,
+        &row.0,
+        &owner.pen.iss,
+        None,
+        at,
+    )
+    .await
+    .expect("vote draft");
+    put(e, &sign(who, &d).await).await
+}
+
+/// [`second_device_added`], the add built on the list change `head`.
+async fn second_device_added_over(
+    e: &Engine,
+    owner: &Person,
+    dsn: &str,
+    head: &RowId,
+) -> (Person, RowId, RowId) {
     use ciris_persist::ask::produce::{
         key_record, occurrence, KeyRecord, Occurrence, OccurrenceKind,
     };
@@ -399,7 +428,6 @@ async fn second_device_added(e: &Engine, owner: &Person, dsn: &str) -> (Person, 
     let rec = dev.engine.sign_draft(&rec).await.expect("device signs");
     put(e, &rec).await;
     let rec_row = RowId::of_statement(&rec).expect("row id");
-    let head = RowId::of_statement(&owner.record).expect("row id");
     let occ = occurrence(
         &owner.pen,
         &Occurrence {
@@ -580,8 +608,12 @@ async fn config_own_key_body(dsn: &str) {
     let owner = person(dsn).await;
     put(e, &owner.record).await;
     let binding = bind(e, &owner, node).await;
-    let dev = second_device(e, &owner, dsn).await;
-    let (gone, gone_record, gone_added) = second_device_added(e, &owner, dsn).await;
+    let (dev, _, dev_added) = second_device_added(e, &owner, dsn).await;
+    // One change after the other: `gone` is added over dev's add, and dev says
+    // yes to it, so that the removal below names a list of three.
+    let (gone, gone_record, gone_added) =
+        second_device_added_over(e, &owner, dsn, &dev_added).await;
+    let gone_yes = says_yes(e, &dev, &owner, &gone_added, 2_001).await;
     let v1: &'static Value = Box::leak(Box::new(Value::Map(vec![(
         Value::Text("level".into()),
         Value::Uint(1),
@@ -656,19 +688,20 @@ async fn config_own_key_body(dsn: &str) {
             placement: GrantPlacement::SelfScope,
             identity_key_id: &owner.pen.iss,
             occurrence_key_id: &gone.pen.iss,
-            author: Some(&owner.pen.iss),
+            author: None,
             for_key_id: None,
             revoked_at_ms: 20_000,
             effective_at_ms: 20_000,
             head: &gone_added.0,
             further_heads: &[],
-            cites: &[gone_record.0, gone_added.0],
+            cites: &[gone_record.0, gone_added.0, gone_yes.0],
             trusted_through: &[],
             asserted_at_ms: 20_000,
         },
     )
     .expect("eviction");
-    put(e, &sign(&owner, &removal).await).await;
+    let removal_row = put(e, &sign(&owner, &removal).await).await;
+    says_yes(e, &dev, &owner, &removal_row, 20_001).await;
     let late = sign(
         &gone,
         &config_set(&gone.pen, &set("by_removed", 30_000)).unwrap(),
@@ -853,6 +886,7 @@ async fn config_former_owner_body(dsn: &str) {
             revoked_key: &node.pen.iss,
             revoked_after_ms: Some(2000),
             placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &[],
             asserted_at_ms: 2000,
         },
@@ -862,9 +896,13 @@ async fn config_former_owner_body(dsn: &str) {
     put(e, &sign(owner, &end).await).await;
     // The owner reading first: the binding is ended, so the renewal below
     // is by a former owner and not by the owner.
-    let reading = ciris_persist::ask::accord_root::owner_of(dir.as_ref(), &node.pen.iss)
-        .await
-        .expect("owner reading");
+    let reading = ciris_persist::ask::accord_root::owner_of(
+        dir.as_ref(),
+        &node.pen.iss,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("owner reading");
     assert!(
         reading.owner.is_none(),
         "the owner's binding is ended before the main assertion: {reading:?}"
@@ -1365,14 +1403,29 @@ async fn revoke(p: &Person, last: &[RowId], at: u64, bound: Option<u64>) -> Vec<
     }
     members.push((
         t("refs"),
-        sorted_map(vec![(
-            t("trusted_through"),
-            Value::Array(
-                last.iter()
-                    .map(|r| ciris_verify_core::edition2::row_ref(&r.0))
-                    .collect(),
+        // A key's own revocation keeps what is in its past: it cites the
+        // rows it holds good as well as trusting them.
+        sorted_map(vec![
+            (
+                t("also"),
+                sorted_map(vec![(
+                    t("cites"),
+                    Value::Array(
+                        last.iter()
+                            .map(|r| ciris_verify_core::edition2::row_ref(&r.0))
+                            .collect(),
+                    ),
+                )]),
             ),
-        )]),
+            (
+                t("trusted_through"),
+                Value::Array(
+                    last.iter()
+                        .map(|r| ciris_verify_core::edition2::row_ref(&r.0))
+                        .collect(),
+                ),
+            ),
+        ]),
     ));
     let payload = sorted_map(members);
     let d = draft_row(

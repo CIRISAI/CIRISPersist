@@ -127,7 +127,7 @@ where
         return Ok(None);
     };
     Ok(match text_of(payload, "cohort_scope") {
-        Some("self") => seats::person_of_key(dir, &row.signer)
+        Some("self") => seats::person_of_key(dir, &row.signer, crate::ask::seats::Reader::Everyone)
             .await?
             .map(Cohort::Person),
         Some("family") => text_of(payload, "family_id").map(|f| Cohort::Family(f.to_owned())),
@@ -145,6 +145,10 @@ pub struct Recipient {
     pub x25519: Vec<u8>,
     /// `encryption_pubkeys.ml_kem_768` (1184 bytes).
     pub ml_kem_768: Vec<u8>,
+    /// The key is on the list again after a removal that took effect
+    /// ([`seats::Device::returned`]): a device that returns to the list is
+    /// not given earlier content by itself.
+    pub returned: bool,
 }
 
 /// A cohort's recipients, as the Kernel's seat lane reads them now.
@@ -169,11 +173,12 @@ fn sort_into(out: &mut Recipients, to: seats::WrapTo, device: Option<&seats::Dev
     if out.contains(&to.key) || out.keyless.contains(&to.key) {
         return;
     }
-    match device.and_then(|d| Some((d.x25519.as_ref()?, d.ml_kem_768.as_ref()?))) {
-        Some((x, m)) if !x.is_empty() && !m.is_empty() => out.granted.push(Recipient {
+    match device.and_then(|d| Some((d.x25519.as_ref()?, d.ml_kem_768.as_ref()?, d.returned))) {
+        Some((x, m, returned)) if !x.is_empty() && !m.is_empty() => out.granted.push(Recipient {
             to,
             x25519: x.clone(),
             ml_kem_768: m.clone(),
+            returned,
         }),
         _ => out.keyless.push(to.key),
     }
@@ -197,7 +202,7 @@ where
     let mut out = Recipients::default();
     match cohort {
         Cohort::Person(p) => {
-            for d in seats::devices_of(dir, p, false).await? {
+            for d in seats::devices_of(dir, p, false, crate::ask::seats::Reader::Everyone).await? {
                 let to = seats::WrapTo {
                     voice: p.clone(),
                     key: d.key.clone(),
@@ -214,7 +219,13 @@ where
             let mut devices: BTreeMap<Key, Vec<seats::Device>> = BTreeMap::new();
             for to in room.wrap_to() {
                 if !devices.contains_key(&to.voice) {
-                    let ds = seats::devices_of(dir, &to.voice, false).await?;
+                    let ds = seats::devices_of(
+                        dir,
+                        &to.voice,
+                        false,
+                        crate::ask::seats::Reader::Everyone,
+                    )
+                    .await?;
                     devices.insert(to.voice.clone(), ds);
                 }
                 let device = devices[&to.voice].iter().find(|d| d.key == to.key).cloned();
@@ -252,6 +263,22 @@ pub struct GrantReport {
     /// Rows whose cohort the Kernel did not answer for, with why: skipped,
     /// left for the next walk.
     pub undecided: Vec<(RowId, String)>,
+    /// Keys that returned to the list: the backfill gave them nothing for
+    /// earlier content; [`regrant_to`] does, once the person confirms.
+    pub held_back: Vec<Key>,
+}
+
+/// Which recipients a walk grants to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pass {
+    /// A row's own seal: every live recipient (a returned key too: what is
+    /// put now is granted as usual).
+    Put,
+    /// The backfill over a cohort: a device that returns to the list is not
+    /// given earlier content by itself.
+    Backfill,
+    /// The person's confirmation of one key: that key only, everything.
+    To(Key),
 }
 
 impl GrantReport {
@@ -412,12 +439,32 @@ async fn grant_envelope<D>(
     dek: &[u8; arc::DEK_LEN],
     cohort: &Cohort,
     to: &Recipients,
+    pass: &Pass,
     report: &mut GrantReport,
 ) -> Result<(), GrantError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     for r in &to.granted {
+        match pass {
+            Pass::Put => {}
+            Pass::Backfill if r.returned => {
+                if !report.held_back.contains(&r.to.key) {
+                    report.held_back.push(r.to.key.clone());
+                    crate::ask::verdict_log::verdict(
+                        "content_grant",
+                        None,
+                        "waits",
+                        "a device that returns to the list is not given earlier content by itself",
+                        &[],
+                    );
+                }
+                continue;
+            }
+            Pass::Backfill => {}
+            Pass::To(k) if *k != r.to.key => continue,
+            Pass::To(_) => {}
+        }
         if sealed_slot(dir, &r.to.voice, address, &r.to.key)
             .await?
             .is_some()
@@ -473,6 +520,7 @@ async fn walk<D>(
     dir: &D,
     rows_wanted: Option<&BTreeSet<String>>,
     only: Option<&Cohort>,
+    pass: &Pass,
 ) -> Result<GrantReport, GrantError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
@@ -532,7 +580,7 @@ where
                 continue;
             };
             report.envelopes += 1;
-            grant_envelope(dir, &address, &dek, &cohort, to, &mut report).await?;
+            grant_envelope(dir, &address, &dek, &cohort, to, pass, &mut report).await?;
         }
     }
     Ok(report)
@@ -548,7 +596,7 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let wanted = BTreeSet::from([row.hex()]);
-    walk(dir, Some(&wanted), None).await
+    walk(dir, Some(&wanted), None, &Pass::Put).await
 }
 
 /// **Re-grant every sealed disclosure this node self-retains** for `cohort`
@@ -562,7 +610,20 @@ pub async fn regrant<D>(dir: &D, cohort: Option<&Cohort>) -> Result<GrantReport,
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    walk(dir, None, cohort).await
+    walk(dir, None, cohort, &Pass::Backfill).await
+}
+
+/// **Grant everything this node self-retains to ONE key** of the cohorts it
+/// is a recipient of: the person's confirmation of a device that returned to
+/// the list. Idempotent; a key that is not live recipient gets nothing.
+///
+/// # Errors
+/// [`GrantError`].
+pub async fn regrant_to<D>(dir: &D, key: &Key) -> Result<GrantReport, GrantError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    walk(dir, None, None, &Pass::To(key.clone())).await
 }
 
 /// One sealed disclosure as served: the envelope and the recipient's wrap

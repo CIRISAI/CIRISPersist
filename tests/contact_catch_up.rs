@@ -113,9 +113,14 @@ async fn add_planned(
             .map(|h| hex::encode(&h[..6]))
             .collect::<Vec<_>>(),
         owed.answers.len(),
-        devices_of(dir.as_ref(), &p.pen.iss, true)
-            .await
-            .map(|v| v.len())
+        devices_of(
+            dir.as_ref(),
+            &p.pen.iss,
+            true,
+            ciris_persist::ask::seats::Reader::Everyone
+        )
+        .await
+        .map(|v| v.len())
     );
     let cites = [row(dev_rec).0];
     let t = Occurrence {
@@ -545,11 +550,11 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
     }
     note!(
         notes,
-        "[{backend}] C reads: devices_of(P) {:?}; person_of_key(D2) {:?}",
-        devices_of(c_dir.as_ref(), &p.pen.iss, false)
+        "[{backend}] C reads: devices_of(P, ciris_persist::ask::seats::Reader::Everyone) {:?}; person_of_key(D2, ciris_persist::ask::seats::Reader::Everyone, ciris_persist::ask::seats::Reader::Everyone) {:?}",
+        devices_of(c_dir.as_ref(), &p.pen.iss, false, ciris_persist::ask::seats::Reader::Everyone)
             .await
             .map(|v| v.len()),
-        person_of_key(c_dir.as_ref(), &d2.pen.iss).await
+        person_of_key(c_dir.as_ref(), &d2.pen.iss, ciris_persist::ask::seats::Reader::Everyone).await
     );
     if !fails.is_empty() {
         fails.extend(notes);

@@ -53,14 +53,30 @@ async fn show(eng: &Engine, iref: &str, what: &str) -> usize {
     let key = iref.to_owned();
     let types = identity_types_of(d.as_ref(), iref).await;
     let keys = person_keys(d.as_ref(), &key).await.map(|k| k.len());
-    let person = person_of_key(d.as_ref(), &key)
-        .await
-        .map(|p| p.map(|k| k == key));
-    let devices = devices_of(d.as_ref(), &key, true).await.map(|v| v.len());
-    let owner = owner_reading(d.as_ref(), &key, &[])
-        .await
-        .map(|_| "reads")
-        .map_err(|e| format!("{e:?}"));
+    let person = person_of_key(
+        d.as_ref(),
+        &key,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .map(|p| p.map(|k| k == key));
+    let devices = devices_of(
+        d.as_ref(),
+        &key,
+        true,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .map(|v| v.len());
+    let owner = owner_reading(
+        d.as_ref(),
+        &key,
+        &[],
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .map(|_| "reads")
+    .map_err(|e| format!("{e:?}"));
     let state = key_state_of(d.as_ref(), iref, now_ms()).await;
     let route = route_of_node(d.as_ref(), iref, now_ms(), None)
         .await
@@ -98,7 +114,13 @@ async fn user_with_evidence_later(dsn: &str) {
         "the person's device list reads: the second record names the first"
     );
     assert_eq!(
-        person_of_key(d.as_ref(), &key).await.expect("person"),
+        person_of_key(
+            d.as_ref(),
+            &key,
+            ciris_persist::ask::seats::Reader::Everyone
+        )
+        .await
+        .expect("person"),
         Some(key.clone()),
         "the key is its own person"
     );

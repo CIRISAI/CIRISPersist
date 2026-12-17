@@ -743,7 +743,12 @@ async fn seat_of(
     key: &str,
 ) -> Result<ciris_persist::ask::seats::OwnerReading, ciris_persist::ask::root::RootError> {
     let dir = w.node.federation_directory();
-    ciris_persist::ask::accord_root::owner_of(dir.as_ref(), key).await
+    ciris_persist::ask::accord_root::owner_of(
+        dir.as_ref(),
+        key,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
 }
 
 /// CC 3.3.6 -- the build an occurrence names never gates its seat.

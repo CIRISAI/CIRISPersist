@@ -1220,6 +1220,9 @@ where
     for (i, (dimension, want)) in [
         ("chat:*", WithdrawalDescent::BytesAndWords),
         ("config:{scope}", WithdrawalDescent::Row),
+        // CC 2.7.10: the statement stays, though the Kernel's table says `row`
+        ("session:{kind}", WithdrawalDescent::BytesAndWords),
+        ("holon:stake", WithdrawalDescent::BytesAndWords),
         ("consent:scope:{kind}", WithdrawalDescent::Nothing),
     ]
     .into_iter()
@@ -1369,10 +1372,38 @@ where
                 KeepOutcome::Withdrawn,
                 "{dimension}"
             );
+            assert_eq!(
+                d.edition2_voices(&row).await.unwrap().len(),
+                1,
+                "{dimension}: the signed statement stays"
+            );
         }
     }
     })
     .await;
+}
+
+/// Each family of `STATEMENT_STAYS` is one the vendored table still reads as
+/// `row`. Where this fails, the table carries the text's value: take that
+/// family off the list.
+#[test]
+fn the_families_whose_statement_stays_are_still_row_in_the_table() {
+    use crate::federation::namespace::family_table::{self, WithdrawalDescent};
+    for pattern in crate::ask::disclosures::STATEMENT_STAYS {
+        let id = ciris_verify_core::namespace_match::family_id(pattern);
+        assert!(
+            crate::ask::disclosures::statement_stays(&id),
+            "{pattern}: read back from its family id {id}"
+        );
+        let row = family_table::table()
+            .by_family_id(&id)
+            .unwrap_or_else(|| panic!("{pattern}: in the table"));
+        assert_eq!(
+            row.descends_on_withdrawal,
+            WithdrawalDescent::Row,
+            "{pattern}: the table carries the text's value now"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -21,14 +21,15 @@
 //!    stated less than the opener's window length after its held row;
 //! 5. it is a self roster's `window:refused` and no `window:landed` of the
 //!    same opener is kept;
-//! 6. it is the landing of a self roster's eviction of a key T and a row held
-//!    that T signed is neither in the held row's past nor has the landing in
-//!    its own past.
+//!
+//! Whether a landing that is kept stands (a sign of life of the removed key,
+//! an objection) is the Kernel's: the rows it reads for that are in the
+//! reading (`life_signs`).
 //!
 //! A rule applies only where what it reads is held: an opener that is not
 //! held, a head whose whole past is not held, a `refs.prev` that names a row
 //! not held, a window row in the past of the head that is not itself left
-//! out, a key T ended some other way. Where a rule cannot be read the window
+//! out. Where a rule cannot be read the window
 //! row stays, and the reading answers as it does for any window row it does
 //! not read.
 //!
@@ -42,9 +43,7 @@ use super::{
     RowSet, SeatLaw, POLICY_JSON, P_WINDOW,
 };
 use crate::federation::edition2::names::single;
-use crate::federation::FederationDirectory;
-use crate::present::k5::key_end;
-use crate::present::k5::seat::{self, Act, CommunityKind, Obj};
+use crate::present::k5::seat::{self, CommunityKind, Obj};
 use crate::present::k5::window::{bound_family, Active, PolicyRow, PolicyTable, Why, WindowSpec};
 use crate::present::tables::{policy_rows, policy_table, window_spec, SpecError};
 use crate::present::Ms;
@@ -82,8 +81,6 @@ struct Opens {
     obj: Obj<RowId, Key>,
     heads: Vec<RowId>,
     kind: CommunityKind,
-    /// The key an eviction of a self roster removes.
-    evicts: Option<Key>,
 }
 
 impl Opens {
@@ -182,19 +179,12 @@ fn read_opener(
     };
     let active = (row.base == "active" && row.stated_census.is_none()).then_some(Active::WithinK);
     match window_spec(row, table, active, scope.as_deref()) {
-        Ok(spec) => {
-            let evicts = (act == Act::Remove
-                && matches!(kind, CommunityKind::SelfRoster | CommunityKind::Voice)
-                && po.seat.to.len() == 1)
-                .then(|| po.seat.to[0].clone());
-            Opener::Opens(Box::new(Opens {
-                spec,
-                obj,
-                heads: po.seat.head.clone(),
-                kind,
-                evicts,
-            }))
-        }
+        Ok(spec) => Opener::Opens(Box::new(Opens {
+            spec,
+            obj,
+            heads: po.seat.head.clone(),
+            kind,
+        })),
         Err(SpecError::Policy(why)) => {
             if why
                 .iter()
@@ -212,18 +202,13 @@ fn read_opener(
 /// rules). `asked` are rows a reader asked about by id: they stay.
 ///
 /// # Errors
-/// [`AskError::Law`] for a table that does not decode;
-/// [`AskError::Directory`] for a failed read of the store's indexes.
-pub(super) async fn left_out<D>(
-    dir: &D,
+/// [`AskError::Law`] for a table that does not decode.
+pub(super) fn left_out(
     raw: &BTreeMap<RowId, PRow>,
     law: &'static SeatLaw,
     asked: &BTreeSet<RowId>,
     reading: &super::stalled_rows::Reading,
-) -> Result<BTreeSet<RowId>, AskError>
-where
-    D: FederationDirectory + ?Sized,
-{
+) -> Result<BTreeSet<RowId>, AskError> {
     let rosters = &reading.rosters;
     let wins = classify(raw);
     // A window row that states no state (a withdrawal or a recantation of a
@@ -264,27 +249,6 @@ where
         openers
             .entry(t)
             .or_insert_with(|| read_opener(&t, raw, &by, law, &rows, &table, rosters));
-    }
-    // Rule 6 reads rows the gathered set may not hold: the rows the evicted
-    // key signed, and the rows over each landing.
-    let mut signed: BTreeMap<Key, BTreeSet<RowId>> = BTreeMap::new();
-    let mut over: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
-    for (id, w) in &wins {
-        let Some(Opener::Opens(o)) = w.target.and_then(|t| openers.get(&t)) else {
-            continue;
-        };
-        let Some(t) = &o.evicts else { continue };
-        if w.step != Step::Landed {
-            continue;
-        }
-        if !signed.contains_key(t) {
-            let ids = crate::ask::rows::rows_by_signer(dir, t).await?;
-            signed.insert(t.clone(), ids.into_iter().collect());
-        }
-        over.insert(
-            *id,
-            crate::ask::rows::over(dir, &BTreeSet::from([*id])).await?,
-        );
     }
     let out = with_concluded(&presented, law, |c, spec| {
         let rows_c: Vec<&PRow> = c.cs().iter().map(|&i| c.g.row(i)).collect();
@@ -335,8 +299,6 @@ where
             cache.insert(o.heads.clone(), m.clone());
             Some(m)
         };
-        let ended_otherwise =
-            |t: &Key| seat::key_evicted(c, law, spec, t) || key_end::revoked_at(c, t, None);
         let mut out: BTreeSet<RowId> = BTreeSet::new();
         let mut cache: BTreeMap<Vec<RowId>, BTreeSet<Key>> = BTreeMap::new();
         loop {
@@ -417,38 +379,6 @@ where
                         }
                     }
                     Step::Landed => {}
-                }
-            }
-            out.extend(gone);
-            // Rule 6, over the landings that remain.
-            let mut gone: Vec<RowId> = Vec::new();
-            for (id, w) in &wins {
-                if out.contains(id) || asked.contains(id) || w.step != Step::Landed {
-                    continue;
-                }
-                let Some(Opener::Opens(o)) = w.target.and_then(|t| openers.get(&t)) else {
-                    continue;
-                };
-                let (Some(t), Some(p), Some(t_rows), Some(after)) = (
-                    o.evicts.as_ref(),
-                    w.prev,
-                    o.evicts.as_ref().and_then(|t| signed.get(t)),
-                    over.get(id),
-                ) else {
-                    continue;
-                };
-                let Some(opener) = w.target else { continue };
-                let Some(before_held) = closure(raw, &[p]) else {
-                    continue;
-                };
-                if ended_otherwise(t) {
-                    continue;
-                }
-                let inside = t_rows.iter().any(|r| {
-                    *r != opener && *r != *id && !before_held.contains(r) && !after.contains(r)
-                });
-                if inside {
-                    gone.push(*id);
                 }
             }
             out.extend(gone);

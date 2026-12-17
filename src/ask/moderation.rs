@@ -813,6 +813,10 @@ where
 /// (`moderation::Vote::read`'s `against`). A PRESENTATION, never a verdict.
 fn with_window_facts(p: &seats::Presented, swap: bool) -> seats::Presented {
     p.mapped(move |r| {
+        // A device list's window facts are already on the row.
+        if r.win.kind.is_some() {
+            return;
+        }
         let ctx = WinCtx {
             window: (r.family == family_id(P_CONTENT_CLASS)
                 && dimension_leaf(r, 1).as_deref() == Some("reported"))
@@ -2122,7 +2126,7 @@ where
     }
     let mut viewer_keys = list.keys;
     viewer_keys.extend(
-        seats::devices_of(dir, viewer, true)
+        seats::devices_of(dir, viewer, true, crate::ask::seats::Reader::Everyone)
             .await?
             .into_iter()
             .map(|d| d.key),
@@ -2297,9 +2301,33 @@ pub fn window_held(
     opener: &Digest32,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
+    window_held_citing(pen, at, opener, &[], asserted_at_ms)
+}
+
+/// **THE WAITING ROW OF A ONE-DAY REMOVAL** (CC 3.3.6.4): [`window_held`],
+/// naming under `refs.also.cites` the newest rows of the device being removed
+/// that the asker holds. Only a row that device signed later than the newest
+/// one cited is a sign of life; where none is cited, every row of the device
+/// outside the request's past is one, and the device stays on the list. A
+/// cited row is a reference: a reader that does not hold it does not wait for
+/// it.
+///
+/// # Errors
+/// As [`window_held`].
+pub fn window_held_citing(
+    pen: &Pen,
+    at: &WindowAt<'_>,
+    opener: &Digest32,
+    cited: &[Digest32],
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
     let dimension = "window:held:v1";
     let mut m = window_members(pen, at, dimension, asserted_at_ms);
-    m.push((t("refs"), sorted_map(vec![(t("target"), row_ref(opener))])));
+    let mut refs = vec![(t("target"), row_ref(opener))];
+    if !cited.is_empty() {
+        refs.push((t("also"), sorted_map(vec![(t("cites"), set_of(cited))])));
+    }
+    m.push((t("refs"), sorted_map(refs)));
     finish(
         pen,
         &pen.iss,
@@ -2500,4 +2528,377 @@ where
     Ok(WindowStep::Nothing(
         "the Kernel concludes no landing for this window at this instant",
     ))
+}
+
+// ---------------------------------------------------------------------------
+// The objection of a device that is being removed, or was removed
+// ---------------------------------------------------------------------------
+
+/// The family of a removal request on a device list.
+const P_REMOVAL_REQUEST: &str = "identity:occurrence_revocation";
+/// The family of an `objection:{state}` row.
+const P_OBJECTION_FAMILY: &str = "objection:{state}";
+/// The most rows of a past read to decide where a landing stands.
+const REMOVAL_PAST_LIMIT: usize = 4096;
+
+/// Where a removal request stands, as far as the held rows tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemovalLanding {
+    /// The request concluded by a count: the device is off the list.
+    Landed,
+    /// Held, not concluded.
+    Open,
+    /// The reading cannot say (a one-day request is read only by the Kernel's
+    /// window outcome; a row is missing). Listed all the same: an objection
+    /// to a request that never landed changes nothing.
+    Unknown,
+}
+
+/// One request on a device list that the device it names may object to.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RemovalToObject {
+    /// The request row (the FIRST request of its landing).
+    #[serde(serialize_with = "ser_row_hex")]
+    pub request: RowId,
+    /// Where the request is placed (`self`, or the room's scope word).
+    pub scope: String,
+    /// The head the request was made at: what the device had BEFORE any landing.
+    #[serde(serialize_with = "ser_opt_row_hex")]
+    pub head: Option<RowId>,
+    /// Where it stands.
+    pub landing: RemovalLanding,
+}
+
+fn ser_row_hex<S: serde::Serializer>(r: &RowId, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&r.hex())
+}
+
+fn ser_opt_row_hex<S: serde::Serializer>(r: &Option<RowId>, s: S) -> Result<S::Ok, S::Error> {
+    match r {
+        Some(r) => s.serialize_str(&r.hex()),
+        None => s.serialize_none(),
+    }
+}
+
+/// What the producer needs of a request row.
+struct RemovalRequest {
+    id: RowId,
+    target: String,
+    identity: String,
+    scope: String,
+    room: Option<(&'static str, String)>,
+    head: Option<RowId>,
+    voice: Option<Value>,
+}
+
+fn payload_text(r: &PRow, member: &str) -> Option<String> {
+    r.payload
+        .as_ref()
+        .and_then(|p| p.get_text(member))
+        .and_then(|v| v.as_text())
+        .map(str::to_owned)
+}
+
+fn removal_request_of(r: &PRow) -> Option<RemovalRequest> {
+    if r.family != family_id(P_REMOVAL_REQUEST) {
+        return None;
+    }
+    let scope = payload_text(r, "cohort_scope")?;
+    let room = ["community_id", "family_id"]
+        .into_iter()
+        .find_map(|m| payload_text(r, m).map(|id| (m, id)));
+    let voice = r
+        .payload
+        .as_ref()
+        .and_then(|p| p.get_text("refs"))
+        .and_then(|x| x.get_text("also"))
+        .and_then(|x| x.get_text("voice"))
+        .cloned();
+    Some(RemovalRequest {
+        id: r.id,
+        target: payload_text(r, "occurrence_key_id")?,
+        identity: payload_text(r, "identity_key_id")?,
+        scope,
+        room,
+        head: r.refs.iter().find(|n| n.role == "head").map(|n| n.row),
+        voice,
+    })
+}
+
+async fn removal_requests_naming<D>(dir: &D, key: &str) -> Result<Vec<RemovalRequest>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    for id in rows::rows_by_family(dir, &family_id(P_REMOVAL_REQUEST)).await? {
+        if let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            if let Some(q) = removal_request_of(&r) {
+                if q.target == key {
+                    out.push(q);
+                }
+            }
+        }
+    }
+    out.sort_by_key(|q| q.id);
+    Ok(out)
+}
+
+/// The requests `key` (the device key's identity reference) has already
+/// objected to: `objection:raised` rows the key signed, by `refs.answers`.
+async fn objected_by<D>(dir: &D, key: &str) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = BTreeSet::new();
+    for id in rows::rows_by_family(dir, &family_id(P_OBJECTION_FAMILY)).await? {
+        if let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            if r.signer == key
+                && payload_text(&r, "dimension").as_deref() == Some("objection:raised:v1")
+            {
+                out.extend(r.refs.iter().filter(|n| n.role == "answers").map(|n| n.row));
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn landing_of<D>(dir: &D, request: &RowId) -> Result<RemovalLanding, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match seats::row_concluded(dir, request).await {
+        Ok(true) => Ok(RemovalLanding::Landed),
+        Ok(false) => Ok(RemovalLanding::Open),
+        Err(
+            AskError::Waiting { .. } | AskError::Undecided { .. } | AskError::UndecidedAt { .. },
+        ) => Ok(RemovalLanding::Unknown),
+        Err(e) => Err(e),
+    }
+}
+
+/// The landing rows of a request that the held rows state: every
+/// `window:landed` whose `refs.target` is the request.
+async fn landing_rows_of<D>(dir: &D, request: &RowId) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = BTreeSet::new();
+    for id in rows::rows_by_family(dir, &family_id("window:{state}")).await? {
+        if let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            if payload_text(&r, "dimension").as_deref() == Some(Landing::Landed.dimension())
+                && r.refs
+                    .iter()
+                    .any(|n| n.role == "target" && n.row == *request)
+            {
+                out.insert(r.id);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A request whose past holds the landing of an earlier request for the same
+/// key is a SECOND request, signed on top of the landing: an answer to it
+/// changes nothing. Returns that earlier request.
+async fn landed_request_in_past<D>(
+    dir: &D,
+    key: &str,
+    of: &RowId,
+) -> Result<Option<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let past = rows::past_of(dir, of, REMOVAL_PAST_LIMIT).await?;
+    for q in removal_requests_naming(dir, key).await? {
+        if q.id == *of || !past.rows.contains_key(&q.id) {
+            continue;
+        }
+        let landing_rows = landing_rows_of(dir, &q.id).await?;
+        let landed_by_window = landing_rows.iter().any(|l| past.rows.contains_key(l));
+        if landed_by_window || landing_of(dir, &q.id).await? == RemovalLanding::Landed {
+            return Ok(Some(q.id));
+        }
+    }
+    Ok(None)
+}
+
+/// **The requests a device may still object to** (Kernel's rule for a device
+/// that is being removed or was removed): every request on a device list that
+/// names `key` (its identity reference), landed or open, that the key has not
+/// objected to, and that is the FIRST of its landing. A request signed on top
+/// of an earlier request's landing is left out (an answer to it changes
+/// nothing). Several changes that landed while the device was away are each
+/// listed, and each needs its own objection.
+///
+/// A request that was withdrawn or never landed is listed while open;
+/// where the landing cannot be read ([`RemovalLanding::Unknown`]) it is
+/// listed too.
+///
+/// # Errors
+/// [`AskError`] for a failed read; [`AskError::Waiting`] where a held row's
+/// past is not complete.
+pub async fn removals_to_object<D>(dir: &D, key: &str) -> Result<Vec<RemovalToObject>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let objected = objected_by(dir, key).await?;
+    let mut out = Vec::new();
+    for q in removal_requests_naming(dir, key).await? {
+        if objected.contains(&q.id) {
+            continue;
+        }
+        if let Some(first) = landed_request_in_past(dir, key, &q.id).await? {
+            crate::ask::verdict_log::verdict(
+                "removal_to_object",
+                Some(&q.id),
+                "left_out",
+                "signed on top of the landing of an earlier request: an answer changes nothing",
+                &[first],
+            );
+            continue;
+        }
+        out.push(RemovalToObject {
+            request: q.id,
+            scope: q.scope.clone(),
+            head: q.head,
+            landing: landing_of(dir, &q.id).await?,
+        });
+    }
+    Ok(out)
+}
+
+/// The refusal tokens of [`object_to_removal`].
+pub mod removal_objection_token {
+    /// The signer is not the device the request names.
+    pub const NOT_THE_REMOVED_DEVICE: &str = "removal_objection_not_the_removed_device";
+    /// The row is no request on a device list.
+    pub const NOT_A_REQUEST: &str = "removal_objection_not_a_request";
+    /// A ref given has the landing in its past: the answer would change nothing.
+    pub const NAMES_THE_LANDING: &str = "removal_objection_names_the_landing";
+    /// The request is a second one, signed on top of a landing.
+    pub const SECOND_REQUEST: &str = "removal_objection_second_request";
+    /// The request is not held.
+    pub const REQUEST_NOT_HELD: &str = "removal_objection_request_not_held";
+}
+
+/// **THE OBJECTION OF A DEVICE THAT IS BEING REMOVED OR WAS REMOVED**
+/// (`objection:raised:v1`, signed by the device the request names; Kernel's
+/// rule: an answer that has the landing in its past, or answers a second
+/// request signed on top of the landing, changes nothing).
+///
+/// The refs name ONLY what the device had before the landing: `refs.answers`
+/// the request, `refs.head` the head the request was made at (or `head`, where
+/// the caller gives one), and, in a private room, the voice head the request
+/// itself names. Never the current heads, never the newest rows. The row is
+/// placed where the request is.
+///
+/// The trap: a `head` the caller gives is refused with a name
+/// ([`removal_objection_token::NAMES_THE_LANDING`]) where any landing of the
+/// request is in its past, and a request that is itself signed on top of a
+/// landing is refused ([`removal_objection_token::SECOND_REQUEST`]). Only the
+/// landing rows the held rows state are known here (`window:landed`); a count's
+/// landing is `Landed` by [`removals_to_object`]'s reading.
+///
+/// Call it from a person's real use of the device, never from a background
+/// task: persist cannot check that. `pen` is the device key's own pen
+/// (`iss` its own identity reference).
+///
+/// # Errors
+/// `InvalidArgument` naming a token above; the directory's and the row
+/// loader's errors; a wait where the request's past is incomplete.
+pub async fn object_to_removal<D>(
+    dir: &D,
+    pen: &Pen,
+    request: &RowId,
+    head: Option<&RowId>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let wait = |e: AskError| {
+        crate::ask::wait_error::federation_error(e, "ask:removal_objection", "removal objection")
+    };
+    let rows::Loaded::Row(row) = rows::load_row(dir, request)
+        .await
+        .map_err(|e| wait(e.into()))?
+    else {
+        return Err(bad(&format!(
+            "{}: the request is not held",
+            removal_objection_token::REQUEST_NOT_HELD
+        )));
+    };
+    let Some(req) = removal_request_of(&row) else {
+        return Err(bad(&format!(
+            "{}: the row is no removal request on a device list",
+            removal_objection_token::NOT_A_REQUEST
+        )));
+    };
+    let own = ciris_verify_core::edition2::identity_ref(&pen.kid);
+    if req.target != own || pen.iss != own {
+        return Err(bad(&format!(
+            "{}: the objection is signed by the device the request names, as itself",
+            removal_objection_token::NOT_THE_REMOVED_DEVICE
+        )));
+    }
+    if let Some(first) = landed_request_in_past(dir, &req.target, request)
+        .await
+        .map_err(wait)?
+    {
+        return Err(bad(&format!(
+            "{}: the request is signed on top of the landing of {}",
+            removal_objection_token::SECOND_REQUEST,
+            first.hex()
+        )));
+    }
+    let landings = landing_rows_of(dir, request).await.map_err(wait)?;
+    let head = head.copied().or(req.head);
+    if let Some(h) = head {
+        let past = rows::past_of(dir, &h, REMOVAL_PAST_LIMIT)
+            .await
+            .map_err(|e| wait(e.into()))?;
+        if let Some(l) = landings
+            .iter()
+            .find(|l| **l == h || past.rows.contains_key(*l))
+        {
+            return Err(bad(&format!(
+                "{}: the head {} has the landing {} in its past",
+                removal_objection_token::NAMES_THE_LANDING,
+                h.hex(),
+                l.hex()
+            )));
+        }
+    }
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t("objection:raised:v1")),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+        (t("cohort_scope"), t(&req.scope)),
+    ];
+    let (cohort, cohort_key) = match &req.room {
+        Some((member, id)) => {
+            m.push((t(member), t(id)));
+            (req.scope.as_str(), id.as_str())
+        }
+        None => ("self", req.identity.as_str()),
+    };
+    m.push((t("cohort"), t(cohort)));
+    m.push((t("cohort_key_id"), t(cohort_key)));
+    let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(&request.0))];
+    if let Some(h) = head {
+        refs.push((t("head"), row_ref(&h.0)));
+    }
+    if let Some(v) = req.voice {
+        refs.push((t("also"), sorted_map(vec![(t("voice"), v)])));
+    }
+    m.push((t("refs"), sorted_map(refs)));
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &family_of("objection:raised:v1")?,
+        m,
+        "object_to_removal",
+    )
 }

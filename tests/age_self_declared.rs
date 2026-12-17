@@ -453,7 +453,7 @@ async fn device_caller_body(store: &Store) {
             placement: GrantPlacement::SelfScope,
             identity_key_id: &owner.pen.iss,
             occurrence_key_id: &gone.pen.iss,
-            author: Some(&owner.pen.iss),
+            author: None,
             for_key_id: None,
             revoked_at_ms: now - 4_000,
             effective_at_ms: now - 4_000,
@@ -615,7 +615,13 @@ async fn age_lapsed_record_waits_and_names_the_reason_postgres() {
 /// The owner reading of the node `k`, printed as its owner and live bindings.
 async fn owner_printed(k: &Person) -> String {
     let dir = k.engine.federation_directory();
-    match ciris_persist::ask::accord_root::owner_of(dir.as_ref(), &k.pen.iss).await {
+    match ciris_persist::ask::accord_root::owner_of(
+        dir.as_ref(),
+        &k.pen.iss,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    {
         Ok(r) => format!("owner {:?}, live {}", r.owner, r.live.len()),
         Err(e) => format!("waits: {e}"),
     }

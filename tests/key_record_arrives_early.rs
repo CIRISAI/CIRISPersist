@@ -127,8 +127,15 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
             }
         }
         let dir = store.federation_directory();
-        let who = person_of_key(dir.as_ref(), &b.pen.iss).await;
-        println!("[{backend}]   person_of_key(B) = {who:?}");
+        let who = person_of_key(
+            dir.as_ref(),
+            &b.pen.iss,
+            ciris_persist::ask::seats::Reader::Everyone,
+        )
+        .await;
+        println!(
+            "[{backend}]   person_of_key(B, ciris_persist::ask::seats::Reader::Everyone, ciris_persist::ask::seats::Reader::Everyone) = {who:?}"
+        );
         // once all three are held, putting A's record for B again is kept
         let again = store.put_edition2_statement(&b_by_a, None).await;
         println!(
@@ -241,7 +248,12 @@ async fn older(store: &Engine, key: &Pen, label: &str, backend: &str) {
     );
     println!(
         "[{backend}] {label}: person_of_key = {:?}",
-        person_of_key(dir.as_ref(), &key.iss).await
+        person_of_key(
+            dir.as_ref(),
+            &key.iss,
+            ciris_persist::ask::seats::Reader::Everyone
+        )
+        .await
     );
 }
 

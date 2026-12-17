@@ -73,7 +73,7 @@ async fn person_key_set<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let all = seats::devices_of(dir, identity, true).await?;
+    let all = seats::devices_of(dir, identity, true, crate::ask::seats::Reader::Everyone).await?;
     let mut keys: BTreeSet<Key> = all
         .iter()
         .filter(|d| d.live)
@@ -492,7 +492,7 @@ async fn person_of<D>(dir: &D, key: &Key) -> Result<Option<Key>, PersonError>
 where
     D: FederationDirectory + ?Sized,
 {
-    match seats::person_of_key(dir, key).await {
+    match seats::person_of_key(dir, key, crate::ask::seats::Reader::Everyone).await {
         Ok(p) => Ok(p),
         Err(AskError::Waiting { .. }) => Ok(None),
         Err(e) => Err(e.into()),
@@ -824,7 +824,9 @@ where
     };
     // the live devices
     let mut devices = Vec::new();
-    for device in seats::devices_of(dir, identity, false).await? {
+    for device in
+        seats::devices_of(dir, identity, false, crate::ask::seats::Reader::Everyone).await?
+    {
         let (mut scope, mut group, mut for_key_id) = (None, None, None);
         if let Some(row) = device.occurrence_row {
             if let Loaded::Row(r) = rows::load_row(dir, &row).await? {
@@ -952,7 +954,7 @@ where
     if types.iter().any(|t| t == "node") {
         return Ok(NodeAnswersFor::NoNotAmongKnown);
     }
-    let person = match seats::person_of_key(dir, key).await {
+    let person = match seats::person_of_key(dir, key, crate::ask::seats::Reader::Everyone).await {
         Ok(p) => p.unwrap_or_else(|| key.clone()),
         Err(AskError::Waiting {
             mut lacks,
@@ -979,7 +981,7 @@ where
         Err(e) => return Err(e.into()),
     };
     if !ids.is_empty() {
-        match seats::owner_reading(dir, node, &ids).await {
+        match seats::owner_reading(dir, node, &ids, crate::ask::seats::Reader::Everyone).await {
             Ok(r) => {
                 if let Some(owner) = r.owner {
                     let theirs = match person_of_owner(dir, &owner).await {

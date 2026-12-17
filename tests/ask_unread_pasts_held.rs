@@ -173,6 +173,7 @@ async fn end_names_an_unpresentable_row_body(dsn: &str) {
                 revoked_key: &w.x.pen.iss,
                 revoked_after_ms: Some(T0),
                 placement: GrantPlacement::Federation,
+                cites: &[],
                 trusted_through: &[row_id.0],
                 asserted_at_ms: T0 + 1_000,
             },

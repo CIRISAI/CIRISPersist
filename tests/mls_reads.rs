@@ -194,6 +194,7 @@ async fn end_key(store: &Engine, dev: &Person, at: u64) -> RowId {
             revoked_key: &dev.pen.iss,
             revoked_after_ms: None,
             placement: GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &tips,
             asserted_at_ms: at,
         },
@@ -547,6 +548,7 @@ async fn commit_in(
             message: &at_ms.to_be_bytes(),
             head,
             prev: None,
+            further_heads: &[],
             further_prev: &[],
             spends: &cites,
             follows: &[],
@@ -973,6 +975,7 @@ async fn vouch_cases(dsn: &str) {
             message: b"waiting",
             head: &w.head,
             prev: None,
+            further_heads: &[],
             further_prev: &[],
             spends: &[missing.0],
             follows: &[],
@@ -1438,6 +1441,41 @@ async fn ended_key_cases(dsn: &str) {
 
 both!(a_vouch_of_an_ended_key_is_at_its_end, ended_key_cases);
 
+/// A device removed from the person's list AFTER the anchor still counts at
+/// the anchor; one removed in the anchor's past does not. The vouch is read
+/// over the anchor's own rows, with the links of their own reading.
+async fn removed_after_the_anchor(dsn: &str) {
+    let w = world(dsn).await;
+    let r = removal_scene(dsn, &w, 0x43).await;
+    let leaf = [0x43; 32];
+    let stands = commit_naming(&w, &[r.add_b, r.add_h, r.yes_row], 5_850).await;
+    let gone = commit_naming(
+        &w,
+        &[r.add_b, r.add_h, r.yes_row, r.ev_row, r.vote_row],
+        5_860,
+    )
+    .await;
+    only(
+        &read_at(&w, leaf, &stands).await,
+        r.vouch,
+        &r.b.pen.iss,
+        VouchStatus::Live,
+        "removed after the anchor: the vouch counts at the anchor",
+    );
+    only(
+        &read_at(&w, leaf, &gone).await,
+        r.vouch,
+        &r.b.pen.iss,
+        VouchStatus::NotLive,
+        "removed in the anchor's past: the vouch does not count",
+    );
+}
+
+both!(
+    a_device_removed_after_the_anchor_counts_at_it,
+    removed_after_the_anchor
+);
+
 /// A vouch's suite is the one its opened entry names: 77 for a 32-byte leaf key,
 /// 61517 for the 1984-byte composite.
 async fn suite_of_the_entry(dsn: &str) {
@@ -1496,6 +1534,7 @@ async fn commit_after(w: &Vw, prev: &RowId, names: &[RowId], at_ms: u64) -> RowI
             message: &at_ms.to_be_bytes(),
             head: &w.head,
             prev: Some(&prev.0),
+            further_heads: &[],
             further_prev: &[],
             spends: &cites,
             follows: &[],
@@ -1856,6 +1895,7 @@ async fn stalled_commit(dsn_x: &str, dsn_y: &str) {
             message: b"mallory",
             head: &r.head,
             prev: Some(&missing.0),
+            further_heads: &[],
             further_prev: &[],
             spends: &[],
             follows: &[],
@@ -1941,7 +1981,7 @@ both2!(
 /// the past which Commit it still counts for: a Commit made before the
 /// withdrawal still stands, a later one that names the withdrawal and still
 /// holds the device's leaf does not.
-async fn a_commit_before_the_withdrawal_still_stands_case(dsn: &str) {
+async fn withdrawn_vouch_scene(dsn: &str, sweep: bool) {
     let w = world(dsn).await;
     let l = |b: u8| [b; 32];
     let me = w.p.pen.iss.clone();
@@ -1973,6 +2013,19 @@ async fn a_commit_before_the_withdrawal_still_stands_case(dsn: &str) {
         vouches: [vp, md.id].into_iter().collect(),
     };
     let e = &w.p.engine;
+    if sweep {
+        // The sweep reads every held withdrawal again and makes the cuts it may.
+        // A withdrawn MLS row is kept (CC 2.7.10): the row survives it.
+        e.withdrawal_sweep().await.expect("sweep");
+        assert!(
+            !e.federation_directory()
+                .edition2_voices(&md.id)
+                .await
+                .expect("read")
+                .is_empty(),
+            "the withdrawn vouch is still held after the sweep"
+        );
+    }
     assert!(
         e.mls_branch_standing(&w.gid, &[], &t0, Trees::Stated(&st))
             .await
@@ -1998,7 +2051,41 @@ async fn a_commit_before_the_withdrawal_still_stands_case(dsn: &str) {
     assert_eq!(at[0].status, VouchStatus::NotLive);
 }
 
+async fn a_commit_before_the_withdrawal_still_stands_case(dsn: &str) {
+    withdrawn_vouch_scene(dsn, false).await;
+}
+
+/// The goal of the sweep (CC 2.7.10, CC 6.1.5): a vouch is withdrawn, the
+/// sweep runs, and a Commit made before the withdrawal still stands. Under the
+/// Kernel table of 0.7.2 the four MLS families descend `row` on a withdrawal,
+/// so the sweep drops the vouch and the Commit stops standing; this test is
+/// what notices when the re-vendored `family_model.json` does not say
+/// `nothing` for them.
+async fn a_commit_before_the_withdrawal_stands_after_the_sweep_case(dsn: &str) {
+    withdrawn_vouch_scene(dsn, true).await;
+}
+
 both!(
     ends_rows_a_commit_before_the_withdrawal_still_stands,
     a_commit_before_the_withdrawal_still_stands_case
 );
+
+mod a_commit_before_the_withdrawal_stands_after_the_sweep {
+    use super::*;
+    #[ignore = "needs Kernel 0.7.4: a withdrawn MLS row is not dropped"]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sqlite() {
+        a_commit_before_the_withdrawal_stands_after_the_sweep_case("sqlite::memory:").await;
+    }
+    #[cfg(feature = "postgres")]
+    #[ignore = "needs Kernel 0.7.4: a withdrawn MLS row is not dropped"]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn postgres() {
+        let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+            eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        a_commit_before_the_withdrawal_stands_after_the_sweep_case(&dsn).await;
+        fresh_pg::drop_pg(&base, &name).await;
+    }
+}

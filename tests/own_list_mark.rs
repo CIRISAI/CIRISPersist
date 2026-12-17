@@ -113,9 +113,14 @@ async fn add_planned(
             .map(|h| hex::encode(&h[..6]))
             .collect::<Vec<_>>(),
         owed.answers.len(),
-        devices_of(dir.as_ref(), &p.pen.iss, true)
-            .await
-            .map(|v| v.len())
+        devices_of(
+            dir.as_ref(),
+            &p.pen.iss,
+            true,
+            ciris_persist::ask::seats::Reader::Everyone
+        )
+        .await
+        .map(|v| v.len())
     );
     let cites = [row(dev_rec).0];
     let t = Occurrence {

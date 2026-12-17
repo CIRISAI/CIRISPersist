@@ -249,7 +249,14 @@ where
             crate::ask::rows::Error::Directory(e) => *e,
             other => Error::Backend(format!("contact: the owner bindings of {node}: {other}")),
         })?;
-    match crate::ask::seats::owner_reading(dir, &node.to_owned(), &ids).await {
+    match crate::ask::seats::owner_reading(
+        dir,
+        &node.to_owned(),
+        &ids,
+        crate::ask::seats::Reader::Everyone,
+    )
+    .await
+    {
         Ok(r) => Ok(KernelOwner::Read {
             owner: r.owner,
             live: r.live,

@@ -44,6 +44,7 @@ pub mod consent;
 pub mod content_grants;
 pub mod counters;
 pub mod file_trees;
+pub(crate) mod removal_ack;
 pub mod tree_cache;
 pub use counters::{counters, Counters};
 #[cfg(all(test, feature = "sqlite"))]

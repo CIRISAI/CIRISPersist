@@ -335,16 +335,27 @@ async fn readings(w: &World) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     out.push((
         "devices_of",
-        shown(devices_of(dir, v, false).await.map(|ds| {
-            ds.into_iter()
-                .map(|d| (d.key, d.live))
-                .collect::<std::collections::BTreeSet<_>>()
-        })),
+        shown(
+            devices_of(dir, v, false, ciris_persist::ask::seats::Reader::Everyone)
+                .await
+                .map(|ds| {
+                    ds.into_iter()
+                        .map(|d| (d.key, d.live))
+                        .collect::<std::collections::BTreeSet<_>>()
+                }),
+        ),
     ));
     out.push(("person_keys", shown(person_keys(dir, v).await)));
     out.push((
         "person_of_key d1",
-        shown(person_of_key(dir, &w.d1.pen.iss).await),
+        shown(
+            person_of_key(
+                dir,
+                &w.d1.pen.iss,
+                ciris_persist::ask::seats::Reader::Everyone,
+            )
+            .await,
+        ),
     ));
     out.push((
         "occurrence_concluded 1",
@@ -356,11 +367,27 @@ async fn readings(w: &World) -> Vec<(&'static str, String)> {
     ));
     out.push((
         "room_member V's room key",
-        member_word(room_member(dir, &group, tp(&w.ra)).await),
+        member_word(
+            room_member(
+                dir,
+                &group,
+                tp(&w.ra),
+                ciris_persist::ask::seats::Reader::Everyone,
+            )
+            .await,
+        ),
     ));
     out.push((
         "room_member W's room key",
-        member_word(room_member(dir, &group, tp(&w.rb)).await),
+        member_word(
+            room_member(
+                dir,
+                &group,
+                tp(&w.rb),
+                ciris_persist::ask::seats::Reader::Everyone,
+            )
+            .await,
+        ),
     ));
     out.push(("wrap_set", shown(wrap_set(dir, &group).await)));
     out.push(("wrap_set_to", shown(wrap_set_to(dir, &group).await)));
@@ -720,6 +747,7 @@ async fn a_strangers_end_naming_a_device(dsn: &str, revoke: bool) {
                 revoked_key: &w.d1.pen.iss,
                 revoked_after_ms: Some(5_000),
                 placement: GrantPlacement::SelfScope,
+                cites: &[],
                 trusted_through: &[unheld().0],
                 asserted_at_ms: 5_000,
             },
@@ -739,7 +767,7 @@ async fn a_strangers_end_naming_a_device(dsn: &str, revoke: bool) {
                 placement: GrantPlacement::SelfScope,
                 identity_key_id: &w.v.pen.iss,
                 occurrence_key_id: &w.d1.pen.iss,
-                author: Some(&s.pen.iss),
+                author: None,
                 for_key_id: None,
                 revoked_at_ms: 5_000,
                 effective_at_ms: 5_000,
@@ -767,13 +795,15 @@ async fn a_strangers_end_naming_a_device(dsn: &str, revoke: bool) {
 async fn an_insiders_end_still_waits(dsn: &str) {
     use ciris_persist::ask::produce::{revoke_key, GrantPlacement, KeyRevocation};
     let w = world(dsn).await;
+    let missing = unheld();
     let rev = revoke_key(
         &w.v.pen,
         &KeyRevocation {
             revoked_key: &w.d2.pen.iss,
             revoked_after_ms: Some(5_000),
             placement: GrantPlacement::SelfScope,
-            trusted_through: &[unheld().0],
+            cites: &[],
+            trusted_through: &[missing.0],
             asserted_at_ms: 5_000,
         },
     )
@@ -788,7 +818,7 @@ async fn an_insiders_end_still_waits(dsn: &str) {
         .await
         .expect("the list reads");
     assert!(
-        read.left_out.iter().any(|l| l.lacks.contains(&unheld())),
+        read.left_out.iter().any(|l| l.lacks.contains(&missing)),
         "the end is reported with the row it lacks: {:?}",
         read.left_out
     );

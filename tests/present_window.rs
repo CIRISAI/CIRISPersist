@@ -70,7 +70,24 @@ fn objection_assent_and_raised_answer_with_the_state_leaf() {
         );
         assert_eq!(r.win_kind(), Some(WinKind::Answer));
         assert_eq!(r.says().map(String::as_str), Some(s));
-        assert_eq!(r.at(), None);
+        // The instant of every row: a row presented without one reads as a
+        // sign of life and stops a one-day removal.
+        assert_eq!(r.at(), Some(5));
+    }
+}
+
+/// The instant of every row, not only a receipt's or a landing's.
+#[test]
+fn every_row_states_its_instant() {
+    let at = 7;
+    for dim in [
+        Some("objection:assent:v1"),
+        Some("ballot:moderator:v1"),
+        Some("window:held:v1"),
+        None,
+    ] {
+        let r = derived(dim, vec![], at, WinCtx::default());
+        assert_eq!(r.at(), Some(at), "{dim:?}");
     }
 }
 
@@ -416,4 +433,27 @@ fn the_close_is_one_millisecond_apart() {
 fn the_real_acts_file_decodes_after_its_notes_and_a_headerless_one_is_refused() {
     assert_eq!(acts_rows(ACTS).unwrap().len(), 49);
     assert!(acts_rows("# note\nadmit\tmember\n").is_err());
+}
+
+/// The self roster's window is one day, in the unit the rows state their
+/// instants in (milliseconds): a landing 23 hours after its receipt has not
+/// spanned it, one 25 hours after has, and exactly the day counts.
+#[test]
+fn a_landing_spans_the_one_day_window_in_milliseconds() {
+    const H: i64 = 3_600_000;
+    let held = derived(Some("window:held:v1"), vec![], 1_000, WinCtx::default());
+    let landing = |after: i64| {
+        derived(
+            Some("window:landed:v1"),
+            vec![],
+            1_000 + after,
+            WinCtx::default(),
+        )
+    };
+    assert_eq!(landing(23 * H).spans_window(&held), Some(false));
+    assert_eq!(landing(24 * H - 1).spans_window(&held), Some(false));
+    assert_eq!(landing(24 * H).spans_window(&held), Some(true));
+    assert_eq!(landing(25 * H).spans_window(&held), Some(true));
+    // dated before the receipt
+    assert_eq!(landing(-H).spans_window(&held), Some(false));
 }

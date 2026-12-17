@@ -222,6 +222,13 @@ pub struct CommitFacts<'a> {
     /// The roster head it realises (`refs.head`): the rule crate's head for
     /// the room. REQUIRED.
     pub head: &'a Digest32,
+    /// The other roster versions it realises (`refs.further_heads`, a set):
+    /// two member changes at one moment leave two heads, and the Kernel reads a
+    /// Commit's members from the heads the row names, so a Commit that holds
+    /// both new members names both. The caller picks `head` (Edge: the highest
+    /// `gen`, else the smallest row id). Written as given: nothing about `gen`
+    /// or `suite` is refused here; the Kernel judges whether the pair fits.
+    pub further_heads: &'a [Digest32],
     /// The Commit it extends (`refs.prev`); absent on a group's first.
     pub prev: Option<&'a Digest32>,
     /// The other branches it decides (`refs.further_prev`).
@@ -271,6 +278,7 @@ fn commit_cites(f: &CommitFacts<'_>) -> Vec<Digest32> {
 fn commit_refs<'a>(f: &CommitFacts<'a>, cites: &'a [Digest32]) -> Refs<'a> {
     Refs {
         head: Some(f.head),
+        further_heads: f.further_heads,
         prev: f.prev,
         further_prev: f.further_prev,
         cites,
@@ -280,8 +288,9 @@ fn commit_refs<'a>(f: &CommitFacts<'a>, cites: &'a [Digest32]) -> Refs<'a> {
 }
 
 /// **Every row the placed Commit will name**, in the order [`commit`] writes
-/// them: `head`, `prev`, `further_prev`, then `refs.also.cites` (the
-/// KeyPackages it spends AND the withdrawals it follows). An author folds a
+/// them: `head`, `further_heads`, `prev`, `further_prev`, then `refs.also.cites` (the
+/// KeyPackages it spends AND the withdrawals it follows), then the signer's
+/// voice head (`refs.also.voice`). An author folds a
 /// draft's reads (`Engine::mls_vouch_ends_draft`) over exactly these parents;
 /// naming fewer reads a past the placed row does not have.
 #[must_use]
@@ -290,9 +299,11 @@ pub fn commit_parents(f: &CommitFacts<'_>) -> Vec<RowId> {
     let r = commit_refs(f, &cites);
     r.head
         .into_iter()
+        .chain(r.further_heads)
         .chain(r.prev)
         .chain(r.further_prev)
         .chain(r.cites)
+        .chain(f.voice.head())
         .map(|d| RowId(*d))
         .collect()
 }

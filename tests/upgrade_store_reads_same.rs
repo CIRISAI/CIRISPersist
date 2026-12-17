@@ -95,7 +95,7 @@ async fn a_store_of_the_earlier_release_reads_the_same() {
             writeln!(
                 out,
                 "{name} | person_of_key {k} | {:?}",
-                seats::person_of_key(&b, k).await
+                seats::person_of_key(&b, k, ciris_persist::ask::seats::Reader::Everyone).await
             )
             .unwrap();
             writeln!(
@@ -113,13 +113,13 @@ async fn a_store_of_the_earlier_release_reads_the_same() {
             writeln!(
                 out,
                 "{name} | devices_of {k} | {:?}",
-                seats::devices_of(&b, k, false).await
+                seats::devices_of(&b, k, false, ciris_persist::ask::seats::Reader::Everyone).await
             )
             .unwrap();
             writeln!(
                 out,
                 "{name} | devices_ever {k} | {:?}",
-                seats::devices_of(&b, k, true).await
+                seats::devices_of(&b, k, true, ciris_persist::ask::seats::Reader::Everyone).await
             )
             .unwrap();
             writeln!(
@@ -131,7 +131,12 @@ async fn a_store_of_the_earlier_release_reads_the_same() {
             writeln!(
                 out,
                 "{name} | owner_of {k} | {:?}",
-                ciris_persist::ask::accord_root::owner_of(&b, k).await
+                ciris_persist::ask::accord_root::owner_of(
+                    &b,
+                    k,
+                    ciris_persist::ask::seats::Reader::Everyone
+                )
+                .await
             )
             .unwrap();
         }

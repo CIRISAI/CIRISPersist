@@ -742,7 +742,10 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
         .expect("the new key signs");
     // (3) the new node, owned in-room by the new key.
     let bd = owner_binding(
-        &rb2.pen,
+        &Pen {
+            kid: rb2.pen.kid,
+            iss: w.rb.pen.iss.clone(),
+        },
         &nb2.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::Community(&w.group),
@@ -1108,24 +1111,16 @@ async fn outside_key_binds(dsn: &str, dsn_b: &str, record_held: bool) {
 /// whose in-room binding the receipt's own key signed; both nodes may
 /// receive the room's content.
 async fn a_persons_two_devices_hold_by_key(dsn: &str, dsn_b: &str) {
-    two_devices_in(dsn, dsn_b, false, false).await;
-}
-
-async fn a_persons_two_devices_hold_by_key_as_the_voice(dsn: &str, dsn_b: &str) {
-    two_devices_in(dsn, dsn_b, true, false).await;
+    two_devices_in(dsn, dsn_b, false).await;
 }
 
 async fn second_devices_receipt_alone(dsn: &str, dsn_b: &str) {
-    two_devices_in(dsn, dsn_b, false, true).await;
-}
-
-async fn second_devices_receipt_alone_as_the_voice(dsn: &str, dsn_b: &str) {
-    two_devices_in(dsn, dsn_b, true, true).await;
+    two_devices_in(dsn, dsn_b, true).await;
 }
 
 /// `second_alone`: only the second device writes a receipt; it names its own
 /// node and not the first device's.
-async fn two_devices_in(dsn: &str, dsn_b: &str, voice: bool, second_alone: bool) {
+async fn two_devices_in(dsn: &str, dsn_b: &str, second_alone: bool) {
     use ciris_persist::ask::audience::{may_receive, MayReceive};
     let w = pair(dsn, dsn_b).await;
     seed(&w).await;
@@ -1195,7 +1190,7 @@ async fn two_devices_in(dsn: &str, dsn_b: &str, voice: bool, second_alone: bool)
         .expect("the new key signs");
     let occ_row = RowId::of_statement(&by_voice).expect("row id");
     let bd = owner_binding(
-        &if voice { pen2.clone() } else { d2.pen.clone() },
+        &pen2,
         &nb2.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::Community(&w.group),
@@ -1235,50 +1230,20 @@ async fn two_devices_in(dsn: &str, dsn_b: &str, voice: bool, second_alone: bool)
     }
     assert_eq!(offer(&w, &p, &nb2).await, "go", "the second node is served");
 
-    // Printed, not asserted: the same device binds another node naming the
-    // person (`iss` = the person, `kid` = its own key), in the room and at
-    // `self`. Expected: the person's; comes with the next kernel.
-    for (what, at) in [
-        ("in the room", BindingScope::Community(&w.group)),
-        ("at self", BindingScope::SelfScope),
-    ] {
-        let node = person(dsn_b, "node").await;
-        let bd = owner_binding(
-            &pen2,
-            &node.pen.iss,
-            &["infra:serve".to_owned()],
-            &at,
-            2_400,
-        )
-        .expect("binding naming the person");
-        let bo = d2.engine.sign_draft(&bd).await.expect("sign");
-        let bn = node
-            .engine
-            .sign_draft(&further_voice(&bo, &node.pen).expect("voice"))
-            .await
-            .expect("sign");
-        for st in [&node.record, &bo, &bn] {
-            for e in [&w.store_a, &w.store_b] {
-                e.put_edition2_statement(st, None).await.expect("kept");
-            }
+    // The same device binding a node in its own name owns nothing: a later
+    // device claims a node for the voice, whose statement names the voice.
+    let own = person(dsn_b, "node").await;
+    for st in std::iter::once(own.record.clone()).chain(in_room_binding(&d2, &own, &w.group).await)
+    {
+        for e in [&w.store_a, &w.store_b] {
+            let _ = e.put_edition2_statement(&st, None).await;
         }
-        let row = RowId::of_statement(&bo).expect("row id");
-        let reading = ciris_persist::ask::seats::owner_reading(
-            w.store_a.federation_directory().as_ref(),
-            &node.pen.iss,
-            &[row],
-        )
-        .await;
-        let owner = reading.map(|r| r.owner);
-        let (heard, go) = look(
-            &w,
-            &p,
-            &node,
-            &format!("a node bound {what} naming the person"),
-        )
-        .await;
-        println!("naming the person, {what}: owner {owner:?}, room audience {heard}, offer {go}");
     }
+    let (heard, go) = look(&w, &p, &own, "a node the device bound in its own name").await;
+    assert!(
+        !heard && go != "go",
+        "a binding in the device's own name is no binding of the voice's"
+    );
 
     let holders = |me: &Person| {
         let e = w.store_a.clone();
@@ -1477,22 +1442,10 @@ async fn add_room_key(
 
 /// `dev` (a key of the voice RB) owns `node` in the room: the owner's
 /// statement as the voice with the device's own key, and the node's.
-async fn bind_in_room(
-    w: &Pair,
-    dev: &Person,
-    node: &Person,
-    at: u64,
-    voice: bool,
-) -> (Vec<Vec<u8>>, RowId) {
-    // Two forms, both valid: the key signs as itself, or the device's key
-    // signs with the voice as author (the form real rooms write).
-    let pen = if voice {
-        Pen {
-            kid: dev.pen.kid,
-            iss: w.rb.pen.iss.clone(),
-        }
-    } else {
-        dev.pen.clone()
+async fn bind_in_room(w: &Pair, dev: &Person, node: &Person, at: u64) -> (Vec<Vec<u8>>, RowId) {
+    let pen = Pen {
+        kid: dev.pen.kid,
+        iss: w.rb.pen.iss.clone(),
     };
     let bd = owner_binding(
         &pen,
@@ -1634,7 +1587,7 @@ async fn voice_keys(w: &Pair, what: &str, ev: &[Vec<u8>], signers: &[&Person]) -
 /// 3. B is removed naming M's binding: M still receives; then A ends M's
 ///    owner binding: M receives nothing, N still does.
 /// 4. As 1, then the voice leaves the room: neither node receives.
-async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool) {
+async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8) {
     use ciris_persist::ask::produce::{revoke_owner_binding, GrantPlacement, KeyRevocation};
     let w = pair(dsn, dsn_b).await;
     seed(&w).await;
@@ -1644,8 +1597,8 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
     let n_b = person(dsn_b, "node").await;
     let (st_a, rec_a, occ_a) = add_room_key(&w, &a, 7, &w.head_b, 2_000).await;
     let (st_b, rec_b, occ_b) = add_room_key(&w, &b, 8, &occ_a, 2_400).await;
-    let (bind_a, bind_a_row) = bind_in_room(&w, &a, &n_a, 2_800, voice).await;
-    let (bind_b, bind_b_row) = bind_in_room(&w, &b, &n_b, 2_900, voice).await;
+    let (bind_a, bind_a_row) = bind_in_room(&w, &a, &n_a, 2_800).await;
+    let (bind_b, bind_b_row) = bind_in_room(&w, &b, &n_b, 2_900).await;
     for (what, sts) in [
         ("A's seat", &st_a),
         ("B's seat", &st_b),
@@ -1714,6 +1667,12 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
             } else {
                 without
             };
+            // A trusted row is a reference, not the removal's past: the
+            // removal keeps N's binding only by citing it.
+            let mut cites = cites.to_vec();
+            if case != 11 {
+                cites.push(bind_a_row.0);
+            }
             let ev = remove_room_key(&w, &a, &w.rb, &b, &occ_b, &cites, &tt, at).await;
             keep_everywhere(&w, "A's removal", &ev).await;
             let keys = voice_keys(&w, "after A's removal", &ev, &[&w.rb, &b]).await;
@@ -1722,11 +1681,15 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
                 "A left the voice's keys and B stays: {keys:?}"
             );
             let dir = w.store_a.federation_directory();
-            let reading =
-                ciris_persist::ask::seats::owner_reading(dir.as_ref(), &n_a.pen.iss, &[bind_a_row])
-                    .await
-                    .map(|r| (r.owner, r.live));
-            println!("owner_reading(N, [its binding]) after A's removal: {reading:?}");
+            let reading = ciris_persist::ask::seats::owner_reading(
+                dir.as_ref(),
+                &n_a.pen.iss,
+                &[bind_a_row],
+                ciris_persist::ask::seats::Reader::Everyone,
+            )
+            .await
+            .map(|r| (r.owner, r.live));
+            println!("owner_reading(N, [its binding], ciris_persist::ask::seats::Reader::Everyone) after A's removal: {reading:?}");
             let (n, go) = look(&w, &p, &n_a, "N after A is removed").await;
             if case == 1 || case == 4 {
                 assert!(n, "N still receives: the removal names its binding");
@@ -1775,6 +1738,11 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
             } else {
                 without
             };
+            // The removal keeps M's binding by citing it (case 3).
+            let mut cites = cites.to_vec();
+            if case == 3 {
+                cites.push(bind_b_row.0);
+            }
             let ev = remove_room_key(&w, &b, &w.rb, &a, &occ_b, &cites, &tt, at).await;
             keep_everywhere(&w, "B's removal", &ev).await;
             let keys = voice_keys(&w, "after B's removal", &ev, &[&w.rb, &a]).await;
@@ -1783,11 +1751,15 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
                 "B left the voice's keys and A stays: {keys:?}"
             );
             let dir = w.store_a.federation_directory();
-            let reading =
-                ciris_persist::ask::seats::owner_reading(dir.as_ref(), &n_b.pen.iss, &[bind_b_row])
-                    .await
-                    .map(|r| (r.owner, r.live));
-            println!("owner_reading(M, [its binding]) after B's removal: {reading:?}");
+            let reading = ciris_persist::ask::seats::owner_reading(
+                dir.as_ref(),
+                &n_b.pen.iss,
+                &[bind_b_row],
+                ciris_persist::ask::seats::Reader::Everyone,
+            )
+            .await
+            .map(|r| (r.owner, r.live));
+            println!("owner_reading(M, [its binding], ciris_persist::ask::seats::Reader::Everyone) after B's removal: {reading:?}");
             let (m, go) = look(&w, &p, &n_b, "M after B is removed, binding standing").await;
             if case == 2 {
                 assert!(
@@ -1807,6 +1779,7 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
                         revoked_key: &n_b.pen.iss,
                         revoked_after_ms: None,
                         placement: GrantPlacement::Group(GroupKind::Community, &w.group),
+                        cites: &[],
                         trusted_through: &[],
                         asserted_at_ms: at + 1_000,
                     },
@@ -1829,39 +1802,23 @@ async fn a_removed_room_keys_node(dsn: &str, dsn_b: &str, case: u8, voice: bool)
 }
 
 async fn a_removed_key_leaves_the_voices_other_nodes_receiving(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 1, false).await;
+    a_removed_room_keys_node(dsn, dsn_b, 1).await;
 }
 
 async fn a_removal_that_does_not_name_the_binding(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 11, false).await;
+    a_removed_room_keys_node(dsn, dsn_b, 11).await;
 }
 
 async fn a_removed_phones_node_receives_until_its_binding_ends(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 2, false).await;
+    a_removed_room_keys_node(dsn, dsn_b, 2).await;
 }
 
 async fn a_removed_phones_node_stops_when_its_binding_ends(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 3, false).await;
+    a_removed_room_keys_node(dsn, dsn_b, 3).await;
 }
 
 async fn a_voice_that_left_the_room_leaves_its_nodes_unserved(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 4, false).await;
-}
-
-async fn removal_1_as_the_voice(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 1, true).await;
-}
-
-async fn removal_11_as_the_voice(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 11, true).await;
-}
-
-async fn removal_2_as_the_voice(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 2, true).await;
-}
-
-async fn removal_3_as_the_voice(dsn: &str, dsn_b: &str) {
-    a_removed_room_keys_node(dsn, dsn_b, 3, true).await;
+    a_removed_room_keys_node(dsn, dsn_b, 4).await;
 }
 
 /// The nodes' general bindings placed for everyone (`federation`): a member's
@@ -1889,6 +1846,7 @@ async fn the_general_binding_ends(dsn: &str, dsn_b: &str) {
             revoked_key: &w.nb.pen.iss,
             revoked_after_ms: None,
             placement: GrantPlacement::SelfScope,
+            cites: &[],
             trusted_through: &[],
             asserted_at_ms: 5_000,
         },
@@ -1929,6 +1887,7 @@ async fn an_ended_in_room_binding_receives_nothing(dsn: &str, dsn_b: &str) {
             revoked_key: &w.nb.pen.iss,
             revoked_after_ms: None,
             placement: GrantPlacement::Group(GroupKind::Community, &w.group),
+            cites: &[],
             trusted_through: &[],
             asserted_at_ms: 5_000,
         },
@@ -2034,34 +1993,4 @@ both!(general_for_everyone, a_general_binding_for_everyone);
 both!(general_ended, the_general_binding_ends);
 both!(ended_in_room, an_ended_in_room_binding_receives_nothing);
 both!(unknown_room, an_unknown_room_changes_nothing);
-both!(
-    two_devices_voice,
-    a_persons_two_devices_hold_by_key_as_the_voice,
-    ignore = "needs Kernel 0.7.4: a second key signing as the person is read as the person's"
-);
-both!(
-    removal_1_voice,
-    removal_1_as_the_voice,
-    ignore = "needs Kernel 0.7.4: a second key signing as the person is read as the person's"
-);
-both!(
-    removal_1b_voice,
-    removal_11_as_the_voice,
-    ignore = "needs Kernel 0.7.4: a second key signing as the person is read as the person's"
-);
-both!(
-    removal_2_voice,
-    removal_2_as_the_voice,
-    ignore = "needs Kernel 0.7.4: a second key signing as the person is read as the person's"
-);
-both!(
-    removal_3_voice,
-    removal_3_as_the_voice,
-    ignore = "needs Kernel 0.7.4: a second key signing as the person is read as the person's"
-);
 both!(second_receipt_alone, second_devices_receipt_alone);
-both!(
-    second_receipt_alone_voice,
-    second_devices_receipt_alone_as_the_voice,
-    ignore = "needs Kernel 0.7.4: a second key signing as the person is read as the person's"
-);

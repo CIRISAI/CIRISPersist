@@ -192,7 +192,14 @@ where
 {
     let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
     let ids = not_by_room_keys(dir, &ids).await?;
-    let reading = match crate::ask::seats::owner_reading(dir, node, &ids).await {
+    let reading = match crate::ask::seats::owner_reading(
+        dir,
+        node,
+        &ids,
+        crate::ask::seats::Reader::Everyone,
+    )
+    .await
+    {
         Ok(r) => r,
         Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
@@ -708,7 +715,9 @@ where
         }
         h
     };
-    for d in crate::ask::seats::devices_of(dir, person, true).await? {
+    for d in crate::ask::seats::devices_of(dir, person, true, crate::ask::seats::Reader::Everyone)
+        .await?
+    {
         let Some(row) = d.occurrence_row else {
             continue;
         };
@@ -719,6 +728,14 @@ where
             device: d.key.clone(),
             ..DeviceFacts::default()
         });
+        // The identity's own pair row (identity = occurrence key = the
+        // person) seats nothing and is no roster change: it opens no add and
+        // lands no head. The person's first key is seated by its founding
+        // record (set below), so the plan owes its row at the cohorts as it
+        // does a device's.
+        if d.key == *person {
+            continue;
+        }
         let scope = scope_of_row(&r);
         // A row whose past is not all held is not read here: it is left out,
         // as the list reading leaves it out, and the other rows are planned.
@@ -837,6 +854,11 @@ where
         if let Some(e) = by_key.get_mut(k) {
             e.held.remove(sc);
         }
+    }
+    // The person's first key, where it carries its own pair row, is seated
+    // from the start.
+    if let Some(e) = by_key.get_mut(person) {
+        e.held.insert(OwedScope::SelfScope);
     }
     // The tips: concluded self rows no other concluded self row names.
     let named: BTreeSet<RowId> = selfs.iter().flat_map(|(_, h)| h.iter().copied()).collect();

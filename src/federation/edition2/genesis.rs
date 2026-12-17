@@ -58,7 +58,8 @@ pub use ciris_verify_core::edition2::genesis::{
 };
 use ciris_verify_core::edition2::keys::{check_key_record, KEY_RECORD_FAMILY};
 use ciris_verify_core::edition2::{
-    object_id, statement_id, Digest32, KeyDirectory, KeyLookup, KeyOf,
+    object_id, statement_id, verify_object_statement, Digest32, KeyDirectory, KeyLookup, KeyOf,
+    ObjectVerdict,
 };
 use ciris_verify_core::trust_anchor_store::TrustAnchorStore;
 
@@ -1309,6 +1310,193 @@ where
         }
     }
     Ok((concluded, short))
+}
+
+/// CIRISPersist#1319 -- the most voices kept short of their count for one
+/// signing key over one concluded predecessor. Past it, a new voice of the key
+/// replaces that same key's oldest; another key's voices are never touched.
+pub const HELD_VOICES_PER_KEY: usize = 4;
+
+/// A held short voice, as the limit reads it.
+struct ShortVoice {
+    statement_id: Digest32,
+    object: Digest32,
+    prev: Option<Digest32>,
+    kid: Digest32,
+    /// The voice's own `asserted_at` (its signer's, used only to order that
+    /// signer's own drafts).
+    at: u64,
+}
+
+fn short_voice_of(bytes: &[u8]) -> Option<ShortVoice> {
+    let p = cose_parts(bytes)?;
+    let (object, prev) = voice_of(&p)?;
+    let kid = <[u8; 32]>::try_from(p.protected.get_int(4)?.as_bytes()?).ok()?;
+    Some(ShortVoice {
+        statement_id: statement_id(&p.protected_raw, &p.payload_raw),
+        object,
+        prev,
+        kid,
+        at: p.payload.get_text("asserted_at").and_then(Value::as_u64)?,
+    })
+}
+
+/// The short voices this offer can change the reading of: those of an object a
+/// voice of the offer carries, and of each object that names one of those as
+/// its `prev`, repeatedly. The rest are not read again.
+fn short_in_play(short: Vec<Vec<u8>>, fresh: &BTreeSet<Digest32>) -> Vec<Vec<u8>> {
+    let parsed: Vec<(Digest32, Option<Digest32>)> = short
+        .iter()
+        .map(|v| {
+            cose_parts(v)
+                .as_ref()
+                .and_then(voice_of)
+                .unwrap_or(([0; 32], None))
+        })
+        .collect();
+    let mut want = fresh.clone();
+    loop {
+        let before = want.len();
+        for (o, prev) in &parsed {
+            if prev.is_some_and(|p| want.contains(&p)) {
+                want.insert(*o);
+            }
+        }
+        if want.len() == before {
+            break;
+        }
+    }
+    short
+        .into_iter()
+        .zip(parsed)
+        .filter(|(_, (o, _))| want.contains(o))
+        .map(|(v, _)| v)
+        .collect()
+}
+
+/// The statement ids of the held short voices to drop so that `kept` (the
+/// voices of bundle `object` this offer keeps) leave at most
+/// [`HELD_VOICES_PER_KEY`] voices per signing key over the concluded
+/// predecessors `preds`: for each key, its OLDEST (by the voice's own
+/// `asserted_at`, then statement id) among the voices of OTHER objects over the
+/// same predecessors. Another key's voices, and voices already held, are never
+/// counted against a key or dropped for it.
+fn oldest_over_the_limit(
+    held: &[ShortVoice],
+    kept: &[HeldObject],
+    object: Digest32,
+    preds: &BTreeSet<Digest32>,
+) -> Vec<Digest32> {
+    let mut out = Vec::new();
+    let kids: BTreeSet<Digest32> = kept.iter().map(|k| k.kid).collect();
+    for kid in kids {
+        let new_n = kept
+            .iter()
+            .filter(|k| k.kid == kid && !held.iter().any(|h| h.statement_id == k.statement_id))
+            .count();
+        if new_n == 0 {
+            continue;
+        }
+        let same_object = held
+            .iter()
+            .filter(|h| h.kid == kid && h.object == object)
+            .count();
+        let mut others: Vec<&ShortVoice> = held
+            .iter()
+            .filter(|h| {
+                h.kid == kid && h.object != object && h.prev.is_some_and(|p| preds.contains(&p))
+            })
+            .collect();
+        let total = others.len() + same_object + new_n;
+        if total <= HELD_VOICES_PER_KEY {
+            continue;
+        }
+        others.sort_by_key(|h| (h.at, h.statement_id));
+        let excess = total - HELD_VOICES_PER_KEY;
+        out.extend(others.iter().take(excess).map(|h| h.statement_id));
+    }
+    out
+}
+
+/// The placements a later bundle stands on: `prev` and every `further_prev`,
+/// each CONCLUDED (read Valid) in this reading. `None` where any is not: a
+/// predecessor that is itself only held short roots nothing.
+fn concluded_predecessors<'a>(
+    o: &LineageObject,
+    placed: &BTreeMap<Digest32, &'a GenesisPlacement>,
+) -> Option<Vec<&'a GenesisPlacement>> {
+    let prev = o.prev?;
+    let mut preds = vec![*placed.get(&prev)?];
+    if let Some(p) = o.kept.iter().find_map(|v| cose_parts(v)) {
+        for n in names_of(&p.payload).ok()? {
+            if n.role == "further_prev" {
+                preds.push(*placed.get(&n.row.0)?);
+            }
+        }
+    }
+    Some(preds)
+}
+
+/// What a voice of a later bundle is, judged against its concluded
+/// predecessors.
+enum VoiceCheck {
+    /// Signed, under both halves, by a key a predecessor seats for the holder.
+    Held,
+    /// Refused by name as soon as it can be told: a wrong signature, a key a
+    /// predecessor does not seat for that holder, or an issuer that is neither
+    /// a holder of a predecessor nor one this bundle adds.
+    Refused(&'static str),
+    /// The issuer is a holder this bundle adds: its voice cannot be judged
+    /// against a predecessor and is not kept short (the bundle is offered
+    /// again with its voices together).
+    Added,
+}
+
+fn check_voice(voice: &[u8], preds: &[&GenesisPlacement]) -> VoiceCheck {
+    let Some(p) = cose_parts(voice) else {
+        return VoiceCheck::Refused("statement_invalid");
+    };
+    let Some(kid) = p
+        .protected
+        .get_int(4)
+        .and_then(Value::as_bytes)
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+    else {
+        return VoiceCheck::Refused("statement_invalid");
+    };
+    let Some(iss) = p
+        .protected
+        .get_int(15)
+        .and_then(|c| c.get_int(1))
+        .and_then(Value::as_text)
+    else {
+        return VoiceCheck::Refused("statement_invalid");
+    };
+    let seated: Vec<&PlacedHolder> = preds
+        .iter()
+        .flat_map(|pp| pp.holders.iter())
+        .filter(|h| h.identity_ref == iss)
+        .collect();
+    if seated.is_empty() {
+        let adds = p
+            .payload
+            .get_text("holders")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|x| x.as_text() == Some(iss)));
+        return if adds {
+            VoiceCheck::Added
+        } else {
+            VoiceCheck::Refused("statement_no_role")
+        };
+    }
+    let Some(key) = seated.iter().find(|h| h.kid == kid).map(|h| h.key.clone()) else {
+        return VoiceCheck::Refused("statement_kid_not_iss");
+    };
+    let keys: BTreeMap<Digest32, CompositePublicKey> = BTreeMap::from([(kid, key)]);
+    match verify_object_statement(voice, &keys) {
+        ObjectVerdict::Valid(_) => VoiceCheck::Held,
+        _ => VoiceCheck::Refused("statement_invalid"),
+    }
 }
 
 /// v62.0.0 (wave GC5; G0 v4) — record a bundle's fold state under its object
@@ -2695,6 +2883,10 @@ pub struct GenesisWrite {
     pub keys: super::projection::ProjectionSet,
     /// Each kept bundle voice (`ceg_statements`, typ `ceg-genesis-bundle/2`).
     pub objects: Vec<HeldObject>,
+    /// Held short voices (statement ids, typ `ceg-genesis-bundle/2`) this
+    /// write replaces: dropped first, in the same transaction, so the
+    /// per-key limit holds ([`HELD_VOICES_PER_KEY`]).
+    pub drop_voices: Vec<Digest32>,
     /// Each seat binding's typed occurrence row (`federation_identity_
     /// occurrences` + its history), planned by the occurrence door's own
     /// plan (wave O1), written in the same transaction.
@@ -2831,17 +3023,18 @@ where
     // are read again beside the offered ones (as offered: never rooted by
     // their own id), so a count met one voice at a time concludes. Only the
     // objects a voice of THIS offer names answer for it.
-    let (held, short) = held_voices(dir).await?;
+    let (held, short_all) = held_voices(dir).await?;
     let oids = |vs: &[Vec<u8>]| -> BTreeSet<Digest32> {
         vs.iter()
             .filter_map(|s| cose_parts(s).as_ref().and_then(voice_of).map(|(o, _)| o))
             .collect()
     };
     let fresh = oids(offered.as_slice());
-    // The bundles this node stores (concluded, or held short): a bundle is
-    // held only on a lineage rooted here, never on an unrooted one.
-    let mut stored = oids(held.as_slice());
-    stored.extend(oids(short.as_slice()));
+    let fresh_voices: BTreeSet<Vec<u8>> = offered.iter().cloned().collect();
+    // CIRISPersist#1319 -- only the short bundles this offer names or extends
+    // are read again; every other short voice stays as it is.
+    let short_held: Vec<ShortVoice> = short_all.iter().filter_map(|v| short_voice_of(v)).collect();
+    let short = short_in_play(short_all, &fresh);
     let offered: Vec<Vec<u8>> = short.into_iter().chain(offered).collect();
     let every: Vec<Vec<u8>> = held.iter().chain(offered.iter()).cloned().collect();
     let (rows, held_rows) = named_rows(dir, &every, &carried).await?;
@@ -2853,6 +3046,20 @@ where
         anchor,
         attestation_roots: &roots,
     });
+    // The bundles read Valid: the only predecessors a later bundle's held
+    // voices are judged against.
+    let placed_by: BTreeMap<Digest32, &GenesisPlacement> = reading
+        .objects
+        .iter()
+        .filter_map(|o| {
+            o.reading
+                .verdict
+                .placement()
+                .map(|p| (o.reading.object_id, p))
+        })
+        .collect();
+    let mut drops: Vec<Digest32> = Vec::new();
+    let mut refused_voices: Vec<(Digest32, &'static str)> = Vec::new();
     // Every Valid offered bundle's named rows pass their own doors BEFORE
     // anything is stored: a bundle naming a row the door would refuse alone
     // is refused whole.
@@ -2870,18 +3077,62 @@ where
             name_shared_device(&mut n, o, &rows);
             if let GenesisVerdict::Nothing(i) = &o.reading.verdict {
                 // Held only on a lineage this node roots: a later bundle
-                // whose predecessor it stores, or a first bundle whose
-                // count (judged after its anchor) is short.
-                let rooted = match o.prev {
-                    Some(p) => stored.contains(&p),
-                    None => matches!(i, Inconclusive::CountUnmet | Inconclusive::Commitment(_)),
+                // whose predecessor is CONCLUDED here (a predecessor held
+                // short roots nothing), or a first bundle whose count (judged
+                // after its anchor) is short. A first bundle's voices were
+                // each verified by Verify's reader before the count was read
+                // (`CountUnmet` and `Commitment` are answered only after it);
+                // a later bundle's are verified here, under the keys its
+                // concluded predecessor seats, because Verify answers a
+                // missing, unplaced or invalid row, or a predecessor not
+                // valid, BEFORE it reads a signature.
+                let later = o.prev.map(|_| concluded_predecessors(o, &placed_by));
+                // A voice of a later bundle that can never count is refused by
+                // name whatever the bundle's verdict is, as soon as it can be
+                // told (its predecessors are concluded).
+                if let Some(Some(ps)) = &later {
+                    for v in &fresh_voices {
+                        let this = cose_parts(v)
+                            .as_ref()
+                            .and_then(voice_of)
+                            .is_some_and(|(oid, _)| oid == o.reading.object_id);
+                        if this {
+                            if let VoiceCheck::Refused(why) = check_voice(v, ps) {
+                                refused_voices.push((o.reading.object_id, why));
+                                break;
+                            }
+                        }
+                    }
+                }
+                // Kept short only where the count alone is short: every named
+                // row is held and placed, and every voice was read by Verify
+                // before the count (a later bundle's are read again here).
+                let rooted = match (&later, o.prev) {
+                    (Some(preds), Some(_)) => {
+                        preds.is_some() && matches!(i, Inconclusive::CountUnmet)
+                    }
+                    _ => matches!(i, Inconclusive::CountUnmet | Inconclusive::Commitment(_)),
                 };
                 if rooted && holds_bundle(i) {
+                    let preds = later.flatten();
                     let objects: Vec<HeldObject> = o
                         .kept
                         .iter()
+                        .filter(|v| match &preds {
+                            None => true,
+                            Some(ps) => matches!(check_voice(v, ps), VoiceCheck::Held),
+                        })
                         .filter_map(|v| held_object(o.reading.object_id, v))
                         .collect();
+                    if let Some(ps) = &preds {
+                        let pred_ids: BTreeSet<Digest32> = ps.iter().map(|p| p.object_id).collect();
+                        drops.extend(oldest_over_the_limit(
+                            &short_held,
+                            &objects,
+                            o.reading.object_id,
+                            &pred_ids,
+                        ));
+                    }
                     if !objects.is_empty() {
                         let oid = hex::encode(o.reading.object_id);
                         short_bundles.push((
@@ -2893,6 +3144,32 @@ where
                                 n.detail.as_deref().unwrap_or(n.token)
                             ),
                         ));
+                    }
+                }
+            }
+            // A later bundle none of whose voices is kept (its predecessor
+            // is not concluded, or no voice verifies under a holder yet) is
+            // not refused: it is offered again when the row or the
+            // predecessor it waits on is held.
+            if let (GenesisVerdict::Nothing(i), Some(prev)) = (&o.reading.verdict, o.prev) {
+                let kept_here = short_bundles.iter().any(|b| b.0 == o.reading.object_id);
+                let refused_here = refused_voices.iter().any(|b| b.0 == o.reading.object_id);
+                let completable =
+                    matches!(i, Inconclusive::CountUnmet | Inconclusive::PrevNotValid);
+                if !kept_here && (refused_here || completable) {
+                    if let Some((_, why)) = refused_voices
+                        .iter()
+                        .find(|(b, _)| *b == o.reading.object_id)
+                    {
+                        // A voice that can never count: refused by name.
+                        n.token = token::MALFORMED;
+                        n.waiting = false;
+                        n.detail = Some(format!("voice_refused: {why}"));
+                    } else {
+                        // What could still be completed waits.
+                        n.token = token::WAITING;
+                        n.waiting = true;
+                        n.detail = Some(format!("prev:{}", hex::encode(prev)));
                     }
                 }
             }
@@ -2938,6 +3215,9 @@ where
         record_bundle(dir, *oid, Some((reason.clone(), detail.clone()))).await?;
         write.objects.extend(objects.iter().cloned());
     }
+    drops.sort_unstable();
+    drops.dedup();
+    write.drop_voices = drops;
     if placed.is_empty() && short_bundles.is_empty() {
         return Err(refused.first().map_or_else(
             || {

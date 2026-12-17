@@ -169,9 +169,14 @@ async fn self_grants(dsn: &str) {
     let add = add_device(store, &p, &dev).await;
 
     let dir = store.federation_directory();
-    let devices = devices_of(dir.as_ref(), &p.pen.iss, false)
-        .await
-        .expect("devices");
+    let devices = devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
     println!("devices: {devices:?}");
     let d = devices
         .iter()

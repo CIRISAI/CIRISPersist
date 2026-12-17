@@ -139,26 +139,27 @@ where
 {
     // A list that is not whole yet owes nothing yet: the wait is the answer
     // of `list_waiting`.
-    let devices = match seats::devices_of(dir, person, true).await {
-        Ok(d) => d,
-        Err(AskError::Waiting {
-            lacks,
-            not_presentable,
-        }) => {
-            // The same answer as for a stranger; the cause is logged.
-            let mut ids = lacks;
-            ids.extend(not_presentable.into_iter().map(|(r, _)| r));
-            crate::ask::verdict_log::verdict(
-                "list_waits",
-                None,
-                "waits",
-                "the person's own list is not whole here, so nothing is owed yet",
-                &ids,
-            );
-            return Ok(OwedAnswer::default());
-        }
-        Err(e) => return Err(e.into()),
-    };
+    let devices =
+        match seats::devices_of(dir, person, true, crate::ask::seats::Reader::Everyone).await {
+            Ok(d) => d,
+            Err(AskError::Waiting {
+                lacks,
+                not_presentable,
+            }) => {
+                // The same answer as for a stranger; the cause is logged.
+                let mut ids = lacks;
+                ids.extend(not_presentable.into_iter().map(|(r, _)| r));
+                crate::ask::verdict_log::verdict(
+                    "list_waits",
+                    None,
+                    "waits",
+                    "the person's own list is not whole here, so nothing is owed yet",
+                    &ids,
+                );
+                return Ok(OwedAnswer::default());
+            }
+            Err(e) => return Err(e.into()),
+        };
     let owned = audience::owned_nodes(dir, person).await?;
     // The person's own first key is a signing key of the person too: it has
     // no occurrence row, so it is not among `devices`.
@@ -476,7 +477,7 @@ where
     let Some(owner) = audience::live_owner_of(dir, node).await? else {
         return Ok(None);
     };
-    match seats::person_of_key(dir, &owner).await {
+    match seats::person_of_key(dir, &owner, crate::ask::seats::Reader::Everyone).await {
         Ok(Some(p)) => Ok(Some(p)),
         Ok(None) | Err(AskError::Waiting { .. }) => Ok(Some(owner)),
         Err(e) => Err(e.into()),

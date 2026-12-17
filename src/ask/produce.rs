@@ -118,9 +118,14 @@ impl RoomVoice<'_> {
     /// and a [`RoomVoice::Roster`] voice alike; none for [`RoomVoice::Public`].
     /// The one place a producer asks the question.
     pub(crate) fn value(&self) -> Option<Value> {
+        self.head().map(|h| set_of(&[*h]))
+    }
+
+    /// The head [`Self::value`] names, if any.
+    pub(crate) fn head(&self) -> Option<&Digest32> {
         match self {
             RoomVoice::Public => None,
-            RoomVoice::Private(h) | RoomVoice::Roster(h) => Some(set_of(&[**h])),
+            RoomVoice::Private(h) | RoomVoice::Roster(h) => Some(h),
         }
     }
 }
@@ -176,6 +181,8 @@ fn set_of(ids: &[Digest32]) -> Value {
 #[derive(Default)]
 struct Refs<'a> {
     head: Option<&'a Digest32>,
+    /// `further_heads`: the other roster versions a row realises (a set).
+    further_heads: &'a [Digest32],
     prev: Option<&'a Digest32>,
     further_prev: &'a [Digest32],
     answers: Option<&'a Digest32>,
@@ -195,6 +202,9 @@ impl Refs<'_> {
         let mut m: Vec<(Value, Value)> = Vec::new();
         if let Some(h) = self.head {
             m.push((t("head"), row_ref(h)));
+        }
+        if !self.further_heads.is_empty() {
+            m.push((t("further_heads"), set_of(self.further_heads)));
         }
         if let Some(p) = self.prev {
             m.push((t("prev"), row_ref(p)));
@@ -951,6 +961,10 @@ pub struct RecordChange<'a> {
     /// one's `mls` is also checked against: a gen never goes below any version
     /// in the past, and a suite once left is not returned to. The head is always
     /// checked; pass the older versions a node holds for the rest.
+    /// **A host that passes nothing gets only the head checked, and nothing
+    /// says so**: a gen lower than an older version, or a return to 77 after an
+    /// older version stated 61517, is then NOT refused. Take it from
+    /// [`crate::Engine::roster_versions_before`] (the head's id).
     pub past: &'a [&'a [u8]],
 }
 
@@ -2430,6 +2444,12 @@ pub struct KeyRevocation<'a> {
     /// Where the revocation is placed: `cohort_scope` is REQUIRED (the
     /// commons or a room), `Federation` for a key revoked mesh-wide.
     pub placement: GrantPlacement<'a>,
+    /// `refs.also.cites`: rows this revocation has in its past. A key that
+    /// revokes ITSELF must name here the room acceptances and founding records
+    /// its person keeps: a row it only trusts is not in its past, and the
+    /// person loses the room. A removal by the person's other devices needs
+    /// none of them.
+    pub cites: &'a [Digest32],
     /// `refs.trusted_through` (CC R1, M10.6): the revoked key's newest rows
     /// held good, at most 64 ([`TRUSTED_THROUGH_MAX`]). Empty names none: no
     /// row of the key reaches past the revocation.
@@ -2503,11 +2523,12 @@ fn revoke_key_naming(
             m.push((t(room_member), t(id)));
         }
     }
-    if !r.trusted_through.is_empty() || binding.is_some() {
+    if !r.trusted_through.is_empty() || !r.cites.is_empty() || binding.is_some() {
         m.push((
             t("refs"),
             Refs {
                 head: binding,
+                cites: r.cites,
                 trusted_through: r.trusted_through,
                 ..Refs::default()
             }

@@ -1235,7 +1235,7 @@ where
     let mut voices = BTreeMap::new();
     let mut keys = BTreeMap::new();
     for k in &read {
-        let v = crate::ask::seats::person_of_key(dir, k)
+        let v = crate::ask::seats::person_of_key(dir, k, crate::ask::seats::Reader::Everyone)
             .await
             .map_err(AudienceError::from)?;
         if let Some(p) = &v {

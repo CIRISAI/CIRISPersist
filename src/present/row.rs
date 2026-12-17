@@ -185,6 +185,30 @@ impl PRow {
         let mut idx: Vec<usize> = (0..voices.len()).collect();
         idx.sort_by_key(|&i| voices[i].statement_id);
         idx.dedup_by_key(|&mut i| voices[i].statement_id);
+        // A device-list row (a person's addition or removal of a device): a
+        // key on the list speaks only as the person (Kernel 0.7.4,
+        // `SeatedKeySignsAsItself`). A statement under the key's own name is
+        // no voice of the row, unless it is the statement of the device the
+        // row is about (a new device consents to its own addition). Else the
+        // least statement id could present it as the row's signer.
+        if first.family == "identity:occurrence" || first.family == "identity:occurrence_revocation"
+        {
+            let text = |k: &str| {
+                first
+                    .payload
+                    .get_text(k)
+                    .and_then(ciris_verify_core::cde::Value::as_text)
+                    .map(str::to_owned)
+            };
+            if let (Some(person), Some(device)) =
+                (text("identity_key_id"), text("occurrence_key_id"))
+            {
+                idx.retain(|&i| voices[i].iss == person || identity_ref(&voices[i].kid) == device);
+                if idx.is_empty() {
+                    return Err(PresentError::NoAuthorStatement);
+                }
+            }
+        }
         if members_only && is_founding_roster(first) {
             let members = super::seat::roster_keys(&first.payload);
             idx.retain(|&i| is_members_voice(&voices[i], &members));
@@ -224,7 +248,13 @@ impl PRow {
                 })
                 .ok_or(PresentError::NoAuthorStatement)?
         } else {
-            idx[0]
+            // With no `author`: the statement of the identity's own key (on a
+            // device list, the person's first key) presents where it signed,
+            // else the least statement id.
+            idx.iter()
+                .copied()
+                .find(|&i| identity_ref(&voices[i].kid) == voices[i].iss)
+                .unwrap_or(idx[0])
         };
         let order: Vec<usize> = std::iter::once(presenting)
             .chain(idx.iter().copied().filter(|&i| i != presenting))
@@ -331,6 +361,9 @@ impl super::k5::Row for PRow {
     }
     fn signer(&self) -> &Key {
         &self.signer
+    }
+    fn is_parent(&self, id: &Id) -> bool {
+        super::k5::window::is_parent_of(self, id)
     }
 }
 

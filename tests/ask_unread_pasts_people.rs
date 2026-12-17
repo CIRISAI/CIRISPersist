@@ -46,7 +46,7 @@ async fn owner_readings(e: &ciris_persist::Engine, owner: &str, node: &str) -> (
     let dir = e.federation_directory();
     let dir = dir.as_ref();
     let owned = owned_nodes(dir, &owner.to_owned()).await;
-    let of = owner_of(dir, node).await;
+    let of = owner_of(dir, node, ciris_persist::ask::seats::Reader::Everyone).await;
     assert!(owned.is_ok(), "the owner's nodes read: {owned:?}");
     assert!(of.is_ok(), "the node's owner reads: {of:?}");
     (format!("{owned:?}"), format!("{of:?}"))

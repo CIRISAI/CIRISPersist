@@ -109,6 +109,7 @@ async fn world(dsn: &str) -> World {
         .expect("sign");
     let binding = put(&k.engine, &o).await;
     put(&k.engine, &n).await;
+    println!("PRINT binding {}", binding.hex());
     World { k, w, x, binding }
 }
 
@@ -311,14 +312,9 @@ async fn owner_withdraws_node_grant(dsn: &str) {
     assert_eq!(standing(&w).await, None, "with an agent key named");
 }
 
-/// The refs a fresh grant by the node must name carry the OWNER's withdrawal
-/// of the node's grant (the owner is a party to it), so the grant that
-/// follows has the withdrawal in its causal past; a stranger's withdrawal
-/// is named by nobody.
 /// The owner withdraws the node's grant naming its binding and its roster
 /// head; the party of the withdrawal is the owner, so the owner's later grant
-/// that names it stands, and so does the node's own (the Kernel's model: all
-/// of these stand).
+/// that names it stands. The node's grant it withdrew stays withdrawn.
 async fn a_voiced_owner_withdrawal_is_the_owners(dsn: &str) {
     let w = world(dsn).await;
     let gs = grant(&w, &w.k, 1000, None).await;
@@ -337,6 +333,10 @@ async fn a_voiced_owner_withdrawal_is_the_owners(dsn: &str) {
     );
 }
 
+/// The refs a fresh grant by the node names carry the OWNER's withdrawal of
+/// the node's grant. The node's grant does not lift it (CC 3.3.1: a party's
+/// revocation is undone by that party's own later grant only); the owner's
+/// grant does, and then both stand. The first, withdrawn grant never does.
 async fn refs_see_the_owners_withdrawal(dsn: &str) {
     let w = world(dsn).await;
     let gs = grant(&w, &w.k, 1000, None).await;
@@ -358,8 +358,24 @@ async fn refs_see_the_owners_withdrawal(dsn: &str) {
     .await;
     assert_eq!(
         standing(&w).await,
-        Some(g2.hex()),
-        "the node's fresh grant, built by the refs, follows the owner's withdrawal"
+        None,
+        "the node's grant does not lift the owner's withdrawal"
+    );
+    let g3 = put(
+        &w.k.engine,
+        &grant_with(&w, &w.w, 4000, None, true, None).await,
+    )
+    .await;
+    let dir = w.k.engine.federation_directory();
+    let read =
+        ciris_persist::ask::consent::community_trust_consent(dir.as_ref(), &w.k.pen.iss, None)
+            .await
+            .expect("read");
+    let mut both = vec![g2, g3];
+    both.sort();
+    assert_eq!(
+        read.basis, both,
+        "the owner's grant lifts it; the grant it withdrew stays withdrawn"
     );
 }
 
@@ -485,11 +501,9 @@ async fn subjects_must_name_node_and_owner(dsn: &str) {
     );
 }
 
-/// The node's owner binding is the person's DEVICE key's (in its own key's
-/// name), and a grant names that key as the owner: it counts, as it did where
-/// the owner reading named the device key. A stranger's key as the owner does
-/// not.
-async fn a_grant_naming_the_device_key_as_owner_counts(dsn: &str) {
+/// The person's later device signs the node's owner binding for the person:
+/// the owner is the person, and the node's grant naming the person counts.
+async fn a_grant_counts_where_a_later_device_bound_the_node(dsn: &str) {
     let k = person(dsn, "node").await;
     let person_w = person(dsn, "user").await;
     let x = person(dsn, "node").await;
@@ -500,7 +514,7 @@ async fn a_grant_naming_the_device_key_as_owner_counts(dsn: &str) {
             .await
             .expect("record");
     }
-    seat_device::seat(
+    let seated = seat_device::seat(
         &k.engine,
         &person_w.engine,
         &person_w.pen,
@@ -511,13 +525,24 @@ async fn a_grant_naming_the_device_key_as_owner_counts(dsn: &str) {
         100,
     )
     .await;
-    // The device binds the node in its own key's name.
+    println!(
+        "PRINT rows: person {} node {} device record {} device seated {}",
+        RowId::of_statement(&person_w.record).unwrap().hex(),
+        RowId::of_statement(&k.record).unwrap().hex(),
+        seated.0.hex(),
+        seated.1.hex()
+    );
+    // The device binds the node with its own key, as the person.
     let bd = owner_binding(
-        &dev.pen,
+        &ciris_persist::ask::produce::Pen {
+            kid: dev.pen.kid,
+            iss: person_w.pen.iss.clone(),
+        },
         &k.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::Federation,
-        500,
+        // After the device's add (1_100): a device signs from its addition on.
+        1_200,
     )
     .expect("binding");
     let o = dev.engine.sign_draft(&bd).await.expect("sign");
@@ -528,10 +553,10 @@ async fn a_grant_naming_the_device_key_as_owner_counts(dsn: &str) {
         .expect("sign");
     let binding = put(&k.engine, &o).await;
     put(&k.engine, &n).await;
-    // The grant names the device key as the node's owner.
+    // The grant names the person as the node's owner.
     let w = World {
         k,
-        w: dev,
+        w: person_w,
         x,
         binding,
     };
@@ -539,7 +564,7 @@ async fn a_grant_naming_the_device_key_as_owner_counts(dsn: &str) {
     assert_eq!(
         standing(&w).await,
         Some(g.hex()),
-        "a grant naming the device key that owns the node counts"
+        "a grant counts where a later device bound the node for the person"
     );
 }
 
@@ -582,6 +607,6 @@ both!(
     a_voiced_owner_withdrawal_is_the_owners
 );
 both!(
-    device_key_as_owner,
-    a_grant_naming_the_device_key_as_owner_counts
+    later_device_bound,
+    a_grant_counts_where_a_later_device_bound_the_node
 );

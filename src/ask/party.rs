@@ -56,7 +56,7 @@ pub async fn bound_identity<D>(dir: &D, key: &Key) -> Result<Option<Key>, AskErr
 where
     D: FederationDirectory + ?Sized,
 {
-    match seats::person_of_key(dir, key).await {
+    match seats::person_of_key(dir, key, crate::ask::seats::Reader::Everyone).await {
         Ok(person) => Ok(person.filter(|person| person != key)),
         // A key whose seat has not concluded here (its add, or a row it names,
         // is not held or not decided) is seated in no roster this node reads:
@@ -179,7 +179,8 @@ where
 /// `key` signed has in its past (a consent series' `prev` chain carries the
 /// rest). Computed from the rows held, as
 /// [`super::consent::consent_refs`] is, so no host assembles it. Past 64 tips
-/// the newest 64 by stated instant (then id) are kept; the door admits no more.
+/// 64 are kept, in this order: the key's own record, the owner bindings it
+/// signed, the other rows, each the newest first; the door admits no more.
 /// Sorted by row id.
 ///
 /// A row that ends `key` itself (an eviction, a revocation, a resignation of
@@ -228,15 +229,28 @@ where
         .copied()
         .collect();
     if tips.len() > MAX {
-        let mut dated: Vec<(i64, RowId)> = Vec::new();
+        // The key's own record first (its signatures stay checkable), then the
+        // bindings of agents and nodes, then the rest, each the newest first.
+        // A room seat needs no name: removing a device takes no seat it
+        // accepted.
+        let family_id = ciris_verify_core::namespace_match::family_id;
+        let bindings = family_id(super::audience::OWNERSHIP_PREFIX);
+        let mut dated: Vec<(u8, std::cmp::Reverse<i64>, RowId)> = Vec::new();
         for id in &tips {
             if let Loaded::Row(r) = rows::load_row(dir, id).await? {
-                dated.push((r.asserted_at_ms, *id));
+                let rank = if r.family.starts_with("key:record") {
+                    0
+                } else if r.family == bindings {
+                    1
+                } else {
+                    2
+                };
+                dated.push((rank, std::cmp::Reverse(r.asserted_at_ms), *id));
             }
         }
-        dated.sort_unstable_by(|a, b| b.cmp(a));
+        dated.sort_unstable();
         dated.truncate(MAX);
-        tips = dated.into_iter().map(|(_, id)| id).collect();
+        tips = dated.into_iter().map(|(_, _, id)| id).collect();
     }
     tips.sort_unstable();
     Ok(tips)

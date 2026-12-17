@@ -20,10 +20,14 @@ use unread_world::{person, put, redraft, sign, with_also_cites, Person};
 /// The owner reading of `node`: its owner, or the wait printed.
 async fn read(e: &Engine, node: &str) -> Result<Option<String>, String> {
     let dir = e.federation_directory();
-    owner_of(dir.as_ref(), node)
-        .await
-        .map(|r| r.owner)
-        .map_err(|e| e.to_string())
+    owner_of(
+        dir.as_ref(),
+        node,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .map(|r| r.owner)
+    .map_err(|e| e.to_string())
 }
 
 struct Scene {

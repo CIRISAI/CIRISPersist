@@ -126,6 +126,71 @@ impl Engine {
         }
     }
 
+    /// The devices of `person` as THIS device reads them
+    /// ([`crate::ask::seats::Reader::Device`] from the reported keys; none, or
+    /// more than one key reported: [`crate::ask::seats::Reader::Everyone`],
+    /// with a verdict line).
+    ///
+    /// # Errors
+    /// As [`crate::ask::seats::devices_of`].
+    pub async fn devices_of_for_this_device(
+        &self,
+        person: &Key,
+        history: bool,
+    ) -> Result<Vec<crate::ask::seats::Device>, crate::ask::seats::AskError> {
+        let keys = self.reported_keys();
+        let dir = self.federation_directory();
+        crate::ask::seats::devices_of(
+            dir.as_ref(),
+            person,
+            history,
+            crate::ask::seats::Reader::of_keys(keys.as_ref()),
+        )
+        .await
+    }
+
+    /// Whether `key_thumbprint` is a member of `room`, as this device reads
+    /// the room. See [`Self::devices_of_for_this_device`] for the reader.
+    ///
+    /// # Errors
+    /// As [`crate::ask::seats::room_member`].
+    pub async fn room_member_for_this_device(
+        &self,
+        room: &crate::ask::seats::GroupId32,
+        key_thumbprint: [u8; 32],
+    ) -> Result<crate::ask::seats::Member, crate::ask::seats::AskError> {
+        let keys = self.reported_keys();
+        let dir = self.federation_directory();
+        crate::ask::seats::room_member(
+            dir.as_ref(),
+            room,
+            key_thumbprint,
+            crate::ask::seats::Reader::of_keys(keys.as_ref()),
+        )
+        .await
+    }
+
+    /// Whether `node` answers for `person`, as this device reads it: the
+    /// mailbox claim. See [`crate::ask::seats::answers_for`].
+    ///
+    /// # Errors
+    /// As [`crate::ask::seats::answers_for`].
+    pub async fn node_answers_for_person(
+        &self,
+        node: &Key,
+        person: &Key,
+    ) -> Result<crate::ask::seats::Answers, crate::ask::seats::AskError> {
+        let keys = self.reported_keys();
+        let dir = self.federation_directory();
+        crate::ask::seats::answers_for(
+            dir.as_ref(),
+            node,
+            person,
+            crate::ask::seats::Reader::of_keys(keys.as_ref()),
+        )
+        .await
+    }
+
     /// The reported keys, `None` while never reported.
     pub(super) fn reported_keys(&self) -> Option<BTreeSet<Key>> {
         self.local_device_keys.read().ok().and_then(|g| g.clone())

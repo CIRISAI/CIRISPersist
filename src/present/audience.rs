@@ -73,6 +73,11 @@ pub struct AudFacts {
     /// `edition2::disclosure::open` yields it. A takedown may cite one as its
     /// `content_sha256`. Empty on every other row.
     pub blind: Vec<[u8; 32]>,
+    /// On a self roster's removal proposal (`identity:occurrence_revocation`):
+    /// the key it removes, its `occurrence_key_id`. `None` on every other row,
+    /// the add (`identity:occurrence`), the held row, the landing and the
+    /// answers included.
+    pub removal_target: Option<Key>,
 }
 
 /// What a key row says of its room, owned (the crate's `KeyRoom` borrows).
@@ -365,6 +370,9 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         digest: file_digest(r),
         blob_by_digest: false,
         blind: blind_digests(r),
+        removal_target: (r.family == "identity:occurrence_revocation")
+            .then(|| text(r, "occurrence_key_id").map(str::to_owned))
+            .flatten(),
     };
     row.aud = facts;
     Ok(())
@@ -424,6 +432,12 @@ impl super::k5::audience::AudienceRow for PRow {
     }
     fn concluded(&self) -> bool {
         self.aud.concluded
+    }
+    fn removal_target(&self) -> Option<&Key> {
+        self.aud.removal_target.as_ref()
+    }
+    fn is_withdrawal(&self) -> bool {
+        self.row_type == "withdraws"
     }
     fn evidence(&self) -> Option<&Id> {
         self.aud.evidence.as_ref()

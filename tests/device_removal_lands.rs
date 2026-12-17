@@ -83,7 +83,7 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
     let mut fails = Vec::new();
     // form: 0 separate roster_vote, 1 further_voice own iss, 2 further_voice person iss
     for form in 0..3usize {
-        for (trusted, with_yes) in [(false, true), (false, false), (true, false)] {
+        for (trusted, with_yes) in [(false, true), (false, false), (true, false), (true, true)] {
             let p = person_at("sqlite::memory:", "user").await;
             let d2 = person_at("sqlite::memory:", "user").await;
             let d3 = person_at("sqlite::memory:", "user").await;
@@ -170,9 +170,14 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
                 let _ = store.put_edition2_statement(r, None).await;
             }
             let dir = store.federation_directory();
-            let before = devices_of(dir.as_ref(), &p.pen.iss, false)
-                .await
-                .map(|v| v.len());
+            let before = devices_of(
+                dir.as_ref(),
+                &p.pen.iss,
+                false,
+                ciris_persist::ask::seats::Reader::Everyone,
+            )
+            .await
+            .map(|v| v.len());
             let tips: Vec<[u8; 32]> = if trusted {
                 store
                     .trusted_through_of(&d2.pen.iss)
@@ -252,7 +257,13 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
                 "further_voice, D3's own iss",
                 "further_voice, the person's iss",
             ][form];
-            let after = devices_of(dir.as_ref(), &p.pen.iss, false).await;
+            let after = devices_of(
+                dir.as_ref(),
+                &p.pen.iss,
+                false,
+                ciris_persist::ask::seats::Reader::Everyone,
+            )
+            .await;
             let d2_listed = after
                 .as_ref()
                 .map(|v| v.iter().any(|d| d.key == d2.pen.iss))
@@ -269,10 +280,12 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
                 after.map(|v| v.len()),
             );
             // D3's yes counts where D3's own add landed in the removal's past:
-            // the removal names the assent to that add, or D2's rows as trusted
-            // (the assent is one of them). With neither, the removal has one
-            // voice of two and D2 stays.
-            let removed = with_yes || trusted;
+            // the removal names the assent to that add. Without it the removal
+            // has one voice of two and D2 stays; the assent among the rows the
+            // removal only trusts is no part of its past.
+            // A further voice under D3's own reference is no voice: a key on a
+            // person's list signs as that person.
+            let removed = with_yes && form != 1;
             if d2_listed != Some(!removed) {
                 fails.push(format!(
                     "[{backend}] {name}, trusted_through {}, names the assent {with_yes}: D2 on the list afterwards is {d2_listed:?}, expected {}",
