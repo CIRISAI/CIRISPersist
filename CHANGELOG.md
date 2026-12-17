@@ -215,6 +215,9 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   binding. A binding held in the owner's voice alone (the node has not signed
   yet) now names its node too, so "has my person chosen this peer" waits on it
   instead of answering no.
+- **`person_rows` lists an occurrence only when nothing it names is missing.**
+  An occurrence held with a cite that is not held never concludes, so it is
+  no longer listed among the identity's rows.
 - **`ask::moderation::roster_vote` signs as the person.** A vote on a
   person's device list is signed as `fed_id` whatever `iss` the pen carries:
   under Kernel 0.7.4 a key on the list that signs under its own name is no

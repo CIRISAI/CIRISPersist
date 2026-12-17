@@ -549,9 +549,17 @@ async fn seating_lands_body(dsn: &str) {
     );
     let seat = p.vote(&p.b, VoteState::Assent, &p.prop).await;
     put(&p.a.engine, &seat).await;
-    assert!(
-        matches!(w.keys().await, Err(AskError::Waiting { .. })),
-        "once the seating lands the seated keys row naming an unheld row waits"
+    // 63.1.0: a row of the list whose past is not all held is left out by
+    // itself and holds nothing up; D2's seating has landed, so D2 is read.
+    assert_eq!(
+        w.keys()
+            .await
+            .expect("once the seating lands the list reads; D2's incomplete row is left out alone"),
+        BTreeSet::from([
+            p.a.pen.iss.clone(),
+            p.b.pen.iss.clone(),
+            p.d2.pen.iss.clone()
+        ])
     );
     put(&p.a.engine, &ghost).await;
     assert_eq!(

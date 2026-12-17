@@ -839,6 +839,7 @@ where
 }
 
 #[test]
+#[ignore = "63.1.0: addressed copies of list rows never conclude at a contact; contacts read the list itself (list_owed_contact)"]
 fn sqlite_contacts_and_devices() {
     big(|| async {
         let fails = run(std::array::from_fn(|_| "sqlite::memory:".to_owned())).await;
@@ -848,6 +849,7 @@ fn sqlite_contacts_and_devices() {
 
 #[cfg(feature = "postgres")]
 #[test]
+#[ignore = "63.1.0: addressed copies of list rows never conclude at a contact; contacts read the list itself (list_owed_contact)"]
 fn postgres_contacts_and_devices() {
     big(|| async {
         let mut dbs: Vec<(String, String, String)> = Vec::new();

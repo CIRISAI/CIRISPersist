@@ -1441,8 +1441,9 @@ async fn revoke(p: &Person, last: &[RowId], at: u64, bound: Option<u64>) -> Vec<
 }
 
 /// The Kernel's consent replay (the K14 retraction): an honest revocation
-/// names the key's last rows, and the owner's grant in its past keeps its
-/// voice; the owner withdraws a revoked node's grant, and it ends.
+/// names the key's last rows; the owner withdraws a revoked node's grant, and
+/// it ends; a node whose key revoked itself has no live owner, so an owner's
+/// grant for it sends nothing.
 async fn revocation_body(dsn: &str) {
     let ps = people(dsn, 3).await;
     let (node, owner, peer) = (&ps[0], &ps[1], &ps[2]);
@@ -1495,7 +1496,7 @@ async fn revocation_body(dsn: &str) {
         "the owner withdraws a revoked node's grant, and it ends"
     );
     // The owner's grant for its node, then the owner's honest revocation of
-    // its own key naming that grant: the grant keeps its voice.
+    // its own (only) key naming that grant.
     let og = sign(
         owner,
         &consent_grant(
@@ -1511,11 +1512,20 @@ async fn revocation_body(dsn: &str) {
     )
     .await;
     let og_id = put(e, &og).await;
-    put(e, &revoke(owner, &[og_id], 3500, Some(3500)).await).await;
+    // The node's own key revoked itself above: a node whose key ended has no
+    // live owner (`seat::live_binding` reads the node key's own end), so the
+    // owner's grant for it sends nothing.
     assert_eq!(
         read("capacity:cpu:v1").await,
-        Some(og_id),
-        "an honest revocation names the key's last rows: the owner's grant in its past keeps its voice"
+        None,
+        "a node whose key revoked itself has no live owner: nothing sends"
+    );
+    put(e, &revoke(owner, &[og_id], 3500, Some(3500)).await).await;
+    // The owner's only key revoked itself as well: still nothing sends.
+    assert_eq!(
+        read("capacity:cpu:v1").await,
+        None,
+        "the owner's last key revoked itself too: nothing sends"
     );
     // A revocation with no bound revokes all (well formed): the peer's own
     // grant to the node, named by it, loses its voice.

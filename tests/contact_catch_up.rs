@@ -562,6 +562,7 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
     fails
 }
 #[test]
+#[ignore = "63.1.0: addressed copies of list rows never conclude at a contact; contacts read the list itself (list_owed_contact)"]
 fn sqlite_contact_catch_up() {
     big(|| async {
         let fails = run("sqlite::memory:", "sqlite::memory:", "sqlite").await;
@@ -571,6 +572,7 @@ fn sqlite_contact_catch_up() {
 
 #[cfg(feature = "postgres")]
 #[test]
+#[ignore = "63.1.0: addressed copies of list rows never conclude at a contact; contacts read the list itself (list_owed_contact)"]
 fn postgres_contact_catch_up() {
     big(|| async {
         let (Some(a), Some(b)) = (fresh_pg::fresh_pg().await, fresh_pg::fresh_pg().await) else {

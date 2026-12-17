@@ -152,8 +152,11 @@ where
             let concluded = Proven(proven.clone());
             for sid in sids {
                 let read = admit::recheck(dir, sid, &concluded, now_ms).await;
+                // Held counts only where nothing it names is missing: an
+                // occurrence whose cite is not held never concludes, so it is
+                // not one of the identity's rows to list (63.1.0).
                 if matches!(
-                    read,
+                    &read,
                     Ok(Admitted::Kept { .. })
                         | Ok(Admitted::Held {
                             waits_on_key: None,
@@ -161,7 +164,8 @@ where
                             key_walk_truncated: false,
                             ..
                         })
-                ) {
+                ) && !matches!(&read, Ok(Admitted::Held { lacks, .. }) if !lacks.is_empty())
+                {
                     proven.insert(*id);
                     grew = true;
                     break;

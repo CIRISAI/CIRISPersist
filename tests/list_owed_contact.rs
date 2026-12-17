@@ -292,11 +292,18 @@ async fn c_takes(
         .expect("list_owed");
     note!(notes, "[{backend}] owed to C: {} row(s)", owed.len());
     for id in &owed {
-        // the list rows stay at `self`: nobody is handed them by `may_receive`
+        // The list changes stay at `self`: nobody is handed an add or a
+        // removal by `may_receive`. A device's key record may go either way:
+        // the contact is owed it with the list, and needs it to check the
+        // device's statements.
+        let family = match ciris_persist::ask::rows::load_row(sdir.as_ref(), id).await {
+            Ok(ciris_persist::ask::rows::Loaded::Row(r)) => r.family.clone(),
+            _ => String::new(),
+        };
         let m = may_receive(sdir.as_ref(), id, &c.pen.iss).await;
-        if !matches!(m, Ok(MayReceive::No)) {
+        if family != "key:record" && !matches!(m, Ok(MayReceive::No)) {
             fails.push(format!(
-                "[{backend}] a list row owed to C is not `No` under may_receive: {m:?}"
+                "[{backend}] a list row owed to C ({id:?}, {family}) is not `No` under may_receive: {m:?}"
             ));
         }
         for bytes in sdir.edition2_voices(id).await.expect("voices") {
@@ -507,6 +514,9 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
             ));
         }
     }
+    // C is P's contact: it holds P's own record (the record a contact is
+    // made with), so P's statements on the list rows are proven at C.
+    put(&c.engine, &p.record, "P's record at C", &mut fails).await;
     // Stage 1: C asks. It is owed the adds' list rows (the stand-in lists
     // what the rule is to give: the adds, their answers and the key records).
     let rule = StandIn(std::cell::RefCell::new(Vec::new()));
