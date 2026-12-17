@@ -1296,6 +1296,10 @@ pub struct KeyRecordOptions {
     pub prev: Option<Digest32>,
     /// Further payload members.
     pub extra: Vec<(String, Value)>,
+    /// The record's `iss` (a seed or kid): a device's record names its
+    /// person, signed by the device, as `ask::produce::key_record` writes it
+    /// with an `issuer`. Default: the signer.
+    pub iss: Option<String>,
 }
 
 fn must_end(identity_types: &[&str]) -> bool {
@@ -1330,7 +1334,10 @@ pub fn key_record_with(seed: &str, identity_types: &[&str], opts: &KeyRecordOpti
         .signer
         .as_deref()
         .map_or_else(|| signing_key(seed), signing_key);
-    let iss = identity_ref(&thumbprint(signer.public_key()));
+    let iss = opts
+        .iss
+        .as_deref()
+        .map_or_else(|| identity_ref(&thumbprint(signer.public_key())), kid);
     let payload = key_record_payload(subject.public_key(), &iss, identity_types, opts);
     sign_row_statement(
         &signer,

@@ -108,7 +108,10 @@ async fn late_withdrawal(dsn: &str) {
         kid: w.d2.pen.kid,
         iss: a.pen.iss.clone(),
     };
-    let wd = claim_withdraw(&pen, &fst, Some(&w.prop.0), 6_000).expect("withdraw draft");
+    // Dated after D2's add (a device speaks for the person from its add on;
+    // the voice proof is read at the row's own instant).
+    let after_add = u64::try_from(now_ms()).unwrap() + 2_000;
+    let wd = claim_withdraw(&pen, &fst, Some(&w.prop.0), after_add).expect("withdraw draft");
     put(&reader, &sign(&w.d2, &wd).await, "D2 withdraws the file").await;
     assert!(
         reader.file_bytes(&sha).await.expect("read").is_some(),

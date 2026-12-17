@@ -1331,7 +1331,10 @@ async fn removal_scene(dsn: &str, w: &Vw, leaf: u8) -> Removal {
             head: &add_h.0,
             further_heads: &[],
             cites: &cites,
-            trusted_through: &[],
+            // b's vouch is held good (Kernel 0.7.4: a removal disowns the
+            // removed device's acts it does not name), so a Commit that
+            // seated b before the removal still stands.
+            trusted_through: &[mb.id.0],
             asserted_at_ms: 3_000,
         },
     )
@@ -1709,6 +1712,8 @@ async fn ended_keys_are_listed(dsn: &str) {
         kid: r.h.pen.kid,
         iss: me.clone(),
     };
+    // Dated after H's add (2_050, completed by b's assent at 2_051): a
+    // device speaks for the person from its add on.
     let mh = make_vouch(
         &r.h,
         &pen_h,
@@ -1716,7 +1721,7 @@ async fn ended_keys_are_listed(dsn: &str) {
         &[],
         l(0x74),
         &[&w.group],
-        (500, 500 + 10 * DAY, 2_000),
+        (500, 500 + 10 * DAY, 2_100),
         RoomVoice::Public,
     )
     .await;

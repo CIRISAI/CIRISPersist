@@ -647,8 +647,10 @@ async fn positives(dsn: &str) {
     }
 }
 
-/// A held occurrence that never concludes (its own cite is not held): is it
-/// listed? Printed; asserted not at all.
+/// A held occurrence that waits on its own cite: it is in the identity's
+/// voice, so it is listed and delivered (a reader holds it and waits on the
+/// cite as this node does), and the list reports it left out with the row it
+/// lacks.
 async fn an_unconcluded_own_occurrence(dsn: &str) {
     let w = world(dsn).await;
     let d6 = person(dsn, "user").await;
@@ -656,8 +658,8 @@ async fn an_unconcluded_own_occurrence(dsn: &str) {
     let r6 = RowId::of_statement(&rec6).unwrap();
     let occ6 = occurrence_of(&w.store, &w.v, &d6, 5_000, w.v_head, &[r6]).await;
     let v = w.v.pen.iss.clone();
-    // An occurrence that names a row nobody holds is left out of the list and
-    // reported; the list is read.
+    // An occurrence that names a row nobody holds is left out of the key list
+    // and reported; the list is read.
     let rows = w.store.person_rows(&v, &v, 256, None).await;
     assert!(
         rows.is_ok(),
@@ -666,8 +668,8 @@ async fn an_unconcluded_own_occurrence(dsn: &str) {
     );
     let (own, _) = both_listings(&w).await;
     assert!(
-        !own.contains(&occ6),
-        "not listed while its cite is not held"
+        own.contains(&occ6),
+        "listed while its cite is not held: a reader holds it and waits"
     );
     let dir = w.store.federation_directory();
     let read = ciris_persist::ask::seats::person_keys_read(dir.as_ref(), &v)

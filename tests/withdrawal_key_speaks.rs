@@ -942,7 +942,8 @@ async fn only_one_that_counts_waits_for_the_keys(dsn: &str) {
 
 /// Case 24, the scene: D1's last act is to withdraw a small file of A's. The
 /// reader drops the file's row whole, keeps what CC 2.7.10 names of it, and
-/// still hands the withdrawal to any peer (the room is public).
+/// still hands the withdrawal on to the room (a room row is owed to the
+/// room's roster as it stands; a stranger is owed nothing).
 async fn a_dropped_file(dsn: &str) -> (Listed, AFile, RowId) {
     let (l, u) = listed(dsn).await;
     let [f, _] = files(&l).await;
@@ -952,8 +953,18 @@ async fn a_dropped_file(dsn: &str) -> (Listed, AFile, RowId) {
     let kept = l.reader.erased_row(&f.id).await.expect("read");
     assert!(kept.is_some(), "the node keeps the dropped row's set");
     let dir = l.reader.federation_directory();
-    let gives = may_receive(dir.as_ref(), &w, &u.pen.iss).await;
-    assert_eq!(gives.expect("read"), MayReceive::Yes, "it is delivered");
+    let gives = may_receive(dir.as_ref(), &w, &l.w.d2.pen.iss).await;
+    assert_eq!(
+        gives.expect("read"),
+        MayReceive::Yes,
+        "it is delivered to the room"
+    );
+    let stranger = may_receive(dir.as_ref(), &w, &u.pen.iss).await;
+    assert_eq!(
+        stranger.expect("read"),
+        MayReceive::No,
+        "a stranger is owed nothing"
+    );
     (l, f, w)
 }
 
@@ -1132,9 +1143,9 @@ async fn an_unread_withdrawal_holds_up_no_other(dsn: &str) {
     }
 }
 
-/// Case 13: D2's add is open and a window over it has landed, which no list
-/// reading decides yet: A's own withdrawal is not dropped, the answer waits on
-/// the window's row.
+/// Case 13: D2's add is open and a window over it has landed. Under Kernel
+/// 0.7.4 a landed window decides the add, so A's list is read whole (D2 on it)
+/// and A's own withdrawal counts at once; nothing waits on the window's rows.
 async fn an_undecided_list_waits(dsn: &str) {
     let l = unread(dsn).await;
     let [a_rec, d1_rec, d1_add, d2_rec, prop, _] = l.list();
@@ -1149,14 +1160,16 @@ async fn an_undecided_list_waits(dsn: &str) {
     ];
     let dir = l.reader.federation_directory();
     let list = person_keys(dir.as_ref(), &l.w.a.pen.iss).await;
-    assert!(stops_on_a_row(&list), "A's list is not decided: {list:?}");
+    let list = list.expect("a landed window decides the list");
+    assert!(
+        list.contains(&l.w.d2.pen.iss),
+        "D2 is on the list once its window landed: {list:?}"
+    );
     let d = claim_withdraw(&l.w.a.pen, &st, Some(&a_rec.0), 5_000).expect("withdraw draft");
     put(&l.reader, &sign(&l.w.a, &d).await, "A withdraws").await;
     let got = l.answer(&id).await;
-    assert!(
-        matches!(got, Err(ref wait) if window.contains(&wait.0)),
-        "it waits on the window's row: {got:?}"
-    );
+    let _ = window;
+    assert!(counts(&got), "A's own withdrawal counts: {got:?}");
 }
 
 /// Case 14: The grant names a device of S as its subject, and a removal of that

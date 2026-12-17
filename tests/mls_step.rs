@@ -1327,11 +1327,9 @@ async fn vouch_withdrawals_and_the_commit_that_follows_them(dsn: &str) {
     // ruled: no persist refusal), and it ends nothing: the committer's read
     // does not list it. The draft is a's valid one with p as author and
     // signer (a named fixture shape: no producer writes it).
-    let mut at_room = state(&w);
-    at_room
-        .trees
-        .insert(d, vec![pk.clone(), a.clone(), b.clone()]);
-    let tr = Trees::Stated(&at_room);
+    // Read on the branch the committer extends (63.1.0: only a Commit that
+    // stands there answers a withdrawal): the tip `fid` and its tree.
+    let tr = ta;
     let valid = leaf_vouch_withdrawal(&w.a.pen, &vouch_a, room_of(&w.group), 9_800).expect("a's");
     let Value::Map(mut members) = cde::decode(&valid.payload).expect("payload") else {
         panic!("a map")
@@ -2062,7 +2060,12 @@ async fn commit_over_two_heads(
     );
 }
 
-/// Two member changes at one moment as two roster VERSIONS on the founding.
+/// Two member changes at one moment as two roster VERSIONS on the founding,
+/// each listing a new member who never accepted. A version that lists a key
+/// seats nobody (an offer not yet accepted seats nobody): the room stays p, a
+/// and b, and a Commit that puts x and y in its tree does not stand, whichever
+/// heads it names. The two-heads rule itself is read over real admissions in
+/// [`a_commit_names_two_admissions`].
 async fn a_commit_names_two_heads(dsn: &str) {
     let w = world(dsn).await;
     let e = &w.p.engine;
@@ -2082,7 +2085,9 @@ async fn a_commit_names_two_heads(dsn: &str) {
             &w.p.pen,
             &RecordChange {
                 voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
-                mls: None,
+                // Kernel 0.7.4: a version that states no `mls` ends the walk,
+                // and no Commit stands on it.
+                mls: change(0, 77),
                 past: &[],
                 head_statement: &founding,
                 members: &members,
@@ -2112,7 +2117,63 @@ async fn a_commit_names_two_heads(dsn: &str) {
         }
         heads.push(RowId::of_statement(&st_p).unwrap().0);
     }
-    commit_over_two_heads(&w, &x, &y, vouches, heads[0], heads[1]).await;
+    let dir = e.federation_directory();
+    let room = ciris_persist::ask::seats::concluded_room(dir.as_ref(), &w.gid)
+        .await
+        .expect("the room reads");
+    let seated: BTreeSet<String> = [&w.p, &w.a, &w.b]
+        .iter()
+        .map(|m| m.pen.iss.clone())
+        .collect();
+    assert_eq!(
+        room.roster(),
+        &seated,
+        "a listed key that never accepted is not seated"
+    );
+    let make = |head: &[u8; 32], further: &[[u8; 32]], at: u64| {
+        commit(
+            &w.p.pen,
+            &CommitFacts {
+                room: room_of(&w.group),
+                message: &at.to_be_bytes(),
+                head,
+                further_heads: further,
+                further_prev: &[],
+                prev: None,
+                spends: &[],
+                follows: &[],
+                mls: CommitMls { gen: 0, suite: 77 },
+                call: None,
+                tree: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+        )
+        .expect("commit draft")
+    };
+    let everyone: Vec<String> = seated
+        .iter()
+        .cloned()
+        .chain([x.pen.iss.clone(), y.pen.iss.clone()])
+        .collect();
+    let (h1, h2) = (heads[0], heads[1]);
+    for (d, at) in [
+        (make(&h1, &[h2], 9_000), 9_000u64),
+        (make(&h1, &[], 9_100), 9_100),
+    ] {
+        let st = e.sign_draft(&d).await.expect("sign");
+        let id = admitted(&e.put_edition2_statement(&st, None).await.expect("commit"));
+        let state = MlsState {
+            trees: [(id, everyone.clone())].into_iter().collect(),
+            vouches: vouches.iter().copied().collect(),
+        };
+        assert!(
+            !e.mls_branch_standing(&w.gid, &[], &id, Trees::Stated(&state))
+                .await
+                .expect("read"),
+            "a Commit with unseated keys in its tree does not stand (at {at})"
+        );
+    }
 }
 
 /// Edge's case: two ADMISSIONS (a proposal, the joiner's acceptance, the
@@ -2199,7 +2260,7 @@ async fn a_commit_names_two_admissions(dsn: &str) {
 }
 
 both!(
-    a_commit_naming_both_heads_stands_where_one_head_does_not,
+    a_version_listing_unaccepted_members_seats_nobody,
     a_commit_names_two_heads
 );
 

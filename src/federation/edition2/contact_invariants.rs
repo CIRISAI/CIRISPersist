@@ -372,13 +372,25 @@ pub(crate) async fn owner_device_body(a: &dyn FederationDirectory, tag: &str) {
     let person_head = hold(a, &person_record, "the person's record").await;
     // A device's key record is its own (signed by the device): its
     // statements are proven from it.
-    let issued = |seed: &str| e2::key_record(seed, &["user"]);
+    // It names the person as its issuer, as the producer writes it.
+    let issued = |seed: &str| {
+        e2::key_record_with(
+            seed,
+            &["user"],
+            &e2::KeyRecordOptions {
+                iss: Some(person.clone()),
+                ..e2::KeyRecordOptions::default()
+            },
+        )
+    };
     // The person's list: the live device, then the one that is removed.
     let live_record = issued(&live);
     let gone_record = issued(&gone);
-    hold(a, &live_record, "the live device's record").await;
+    let live_record_row = hold(a, &live_record, "the live device's record").await;
     let gone_record_row = hold(a, &gone_record, "the removed device's record").await;
-    let seat = |seed: &str, head: RowId| {
+    // Each add names the device's record (`refs.also.cites`), as the
+    // producer's does.
+    let seat = |seed: &str, head: RowId, record: RowId| {
         occurrence_bind_voices(
             &person,
             &person,
@@ -386,16 +398,19 @@ pub(crate) async fn owner_device_body(a: &dyn FederationDirectory, tag: &str) {
             "phone",
             &BindOptions {
                 head: Some(head),
+                cites: vec![record],
+                // A device add is at the person's own scope (`self`).
+                extra: vec![("cohort_scope", Value::Text("self".to_owned()))],
                 ..BindOptions::default()
             },
         )
     };
     let mut live_add = person_head;
-    for st in seat(&live, person_head) {
+    for st in seat(&live, person_head, live_record_row) {
         live_add = hold(a, &st, "the live device's add").await;
     }
     let mut gone_add = live_add;
-    for st in seat(&gone, live_add) {
+    for st in seat(&gone, live_add, gone_record_row) {
         gone_add = hold(a, &st, "the removed device's add").await;
     }
     let at = now_ms() + 1_000;
@@ -437,8 +452,13 @@ pub(crate) async fn owner_device_body(a: &dyn FederationDirectory, tag: &str) {
             hold(a, &st, "the person's binding").await;
         }
         // The key presents its own record (signed by itself, as the code's
-        // owner step requires) and its own binding of the node.
-        let record = e2::key_record(who, &["user"]);
+        // owner step requires) and its own binding of the node. A device's
+        // record is the one its person issued; a stranger's is its own.
+        let record = if who == &stranger {
+            e2::key_record(who, &["user"])
+        } else {
+            issued(who)
+        };
         let binding = owner_binding_voices(who, &node, now_ms());
         let owned = admit_contact_owner_rows(a, &e2::kid(&node), &e2::kid(who), &record, &binding)
             .await

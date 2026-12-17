@@ -541,7 +541,8 @@ enum Rows {
     /// over a roster version the node does not hold yet; then that version
     /// arrives.
     ArrivesLater,
-    /// The voice's removal took effect before the notice, every row held.
+    /// The voice left the room (its resignation) before the notice, every
+    /// row held.
     VoiceLeftFirst,
 }
 
@@ -631,7 +632,9 @@ async fn body(dsn: &str, dsn_b: &str, which: Rows) {
                 head: over,
                 effective_at_ms: at,
                 asserted_at_ms: at,
-                voice: RoomVoice::Private(&w.head_a.0),
+                // RA's voice at its current head: the add of rk moved it
+                // (Kernel 0.7.4: a change is built on the heads it names).
+                voice: RoomVoice::Private(&occ.0),
                 voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             },
             at,
@@ -675,9 +678,30 @@ async fn body(dsn: &str, dsn_b: &str, which: Rows) {
             panic!("no backend")
         }
     };
+    // The voice leaves by its own resignation before the notice (Kernel
+    // 0.7.4: a removal's target is no voice for it, so RB's removal by RA
+    // alone is no majority of two, and RA's removal over it never lands).
+    let leave = ciris_persist::ask::produce::resign(
+        &w.ra.pen,
+        GroupKind::Community,
+        &w.group,
+        &ciris_persist::ask::produce::ResignRefs::PrivateRoom {
+            head: &w.widening.0,
+            voice: &occ.0,
+            trusted_through: &[],
+        },
+        None,
+        t1,
+    )
+    .expect("resignation");
+    let leave =
+        w.ra.engine
+            .sign_draft(&leave)
+            .await
+            .expect("the voice signs");
     let rows_in: Vec<&Vec<u8>> = match which {
         Rows::ArrivesLater => vec![&rm2],
-        Rows::VoiceLeftFirst => vec![&rm1, &rm1_b, &rm2],
+        Rows::VoiceLeftFirst => vec![&leave],
     };
     for st in rows_in {
         node.put_edition2_statement(st, None)
