@@ -369,9 +369,18 @@ where
 {
     let granted_f = fam("consent:state:granted:v1")?;
     let revoked_f = fam("consent:state:revoked:v1")?;
-    let person: Key = seats::person_of_key(dir, signer, crate::ask::seats::Reader::Everyone)
+    // Kernel 0.7.4: a key whose add is not complete is no one's yet. Its own
+    // key record, where a person issued it, still says whose list to read, so
+    // the refs wait for that add instead of reading the key as its own person.
+    let person: Key = match seats::person_of_key(dir, signer, crate::ask::seats::Reader::Everyone)
         .await?
-        .unwrap_or_else(|| signer.clone());
+        .filter(|p| p != signer)
+    {
+        Some(p) => p,
+        None => crate::ask::party::record_issuer(dir, signer)
+            .await?
+            .unwrap_or_else(|| signer.clone()),
+    };
     let mut party_keys: BTreeSet<Key> = BTreeSet::new();
     party_keys.insert(person.clone());
     party_keys.insert(signer.clone());

@@ -471,8 +471,7 @@ pub async fn roster_vote<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    // A vote is per KEY: the signer is the key the pen's `kid` names, whatever
-    // identity the pen signs as.
+    // A vote is per KEY: the signer is the key the pen's `kid` names.
     let own = ciris_verify_core::edition2::identity_ref(&pen.kid);
     if own == proposer {
         return Err(bad("roster_vote: the signer is the proposer"));
@@ -480,6 +479,15 @@ where
     if fed_id.is_empty() {
         return Err(bad("roster_vote: the fedID is empty"));
     }
+    // v63.1.0 — a key on a person's list speaks only as that person (Kernel
+    // 0.7.4: a seated key under its own name is no voice), so the vote is
+    // signed as `fed_id` whatever `iss` the pen carries. A key that is not on
+    // the list signs as the person too and is no voice of it.
+    let as_person = Pen {
+        kid: pen.kid,
+        iss: fed_id.to_owned(),
+    };
+    let pen = &as_person;
     let family = family_id(P_OBJECTION);
     for held in dir
         .edition2_rows_authored_in_family(&family, &pen.iss)
@@ -2221,7 +2229,8 @@ where
         now_ms,
     );
     let keys = cr.keys_of().clone();
-    Ok(Some(pres.read(|c, _| {
+    let law = pres.law();
+    Ok(Some(pres.read(|c, spec| {
         // The viewer and the signer of a consent are the same person when
         // they are one seat's keys: a consent taken back on another device
         // of the viewer is taken back.
@@ -2230,9 +2239,35 @@ where
                 .find(|(_, ks)| ks.contains(k))
                 .map_or_else(|| k.clone(), |(m, _)| m.clone())
         };
+        // 63.1.0 (Kernel 0.7.6): a device is the viewer's for a row where it
+        // signed that row as the viewer (`seat::author_person_at` at the row),
+        // not only while it is live: what a device did before its own end or
+        // its removal stays the viewer's. A key read both ways over the seed
+        // is read by its live seat, as before.
+        let (mut spoke, mut not) = (BTreeSet::new(), BTreeSet::new());
+        for i in seed.iter().filter(|i| **i != *item) {
+            let Some(at) = c.g.idx(i).filter(|&at| c.concluded(at)) else {
+                continue;
+            };
+            let Some(k) = pres
+                .rows()
+                .iter()
+                .find(|r| r.id == *i)
+                .and_then(|r| r.voices.first())
+                .map(|v| v.key.clone())
+            else {
+                continue;
+            };
+            if kseat::author_person_at(c, at, law, spec, &k).as_ref() == Some(viewer) {
+                spoke.insert(k);
+            } else {
+                not.insert(k);
+            }
+        }
+        let viewers = |k: &Key| *k == *viewer || (spoke.contains(k) && !not.contains(k));
         held_for(
             c,
-            &|a: &Key, b: &Key| a == b || seat_of(a) == seat_of(b),
+            &|a: &Key, b: &Key| a == b || seat_of(a) == seat_of(b) || (viewers(a) && viewers(b)),
             state,
             viewer,
             item,

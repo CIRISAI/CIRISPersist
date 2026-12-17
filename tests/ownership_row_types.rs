@@ -277,7 +277,8 @@ async fn recants(dsn: &str) {
     refused(&s, &st, "recants").await;
 }
 
-/// A row of another type stored before the rule is read as it was.
+/// A row of another type stored before the rule is read as it was: a
+/// `scores` in the ownership family is read as a binding is.
 async fn a_stored_scores_row_is_read(dsn: &str) {
     let s = scene(dsn).await;
     let st = other(&s, "scores", false).await;
@@ -286,14 +287,33 @@ async fn a_stored_scores_row_is_read(dsn: &str) {
     ciris_persist::ask::admit::admit(dir.as_ref(), &st, None, &concluded, 1_000_000)
         .await
         .expect("stored as an earlier version stored it");
-    let id = RowId::of_statement(&st).expect("row id");
-    match ciris_persist::ask::rows::load_row(dir.as_ref(), &id)
+    // A `scores` in the ownership family is read as an owner binding
+    // (`present::row::is_owner_binding`): with the owner's statement alone it
+    // reads exactly as the owner's own binding does before the node signs.
+    s.store
+        .put_edition2_statement(&s.binding, None)
         .await
-        .expect("read")
-    {
-        ciris_persist::ask::rows::Loaded::Row(_) => {}
-        other => panic!("a stored row is read as a row: {other:?}"),
-    }
+        .expect("binding");
+    let kind = |l: ciris_persist::ask::rows::Loaded| match l {
+        ciris_persist::ask::rows::Loaded::Row(_) => "row".to_owned(),
+        ciris_persist::ask::rows::Loaded::NotPresentable { error, .. } => format!("{error:?}"),
+        other => format!("{other:?}"),
+    };
+    let id = RowId::of_statement(&st).expect("row id");
+    let scores = kind(
+        ciris_persist::ask::rows::load_row(dir.as_ref(), &id)
+            .await
+            .expect("read"),
+    );
+    let binding = kind(
+        ciris_persist::ask::rows::load_row(
+            dir.as_ref(),
+            &RowId::of_statement(&s.binding).expect("row id"),
+        )
+        .await
+        .expect("read"),
+    );
+    assert_eq!(scores, binding, "a stored scores row reads as a binding");
 }
 
 macro_rules! both {

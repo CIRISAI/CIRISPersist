@@ -109,6 +109,8 @@ async fn body(dsn_x: &str, scan: Scan, case: Case) {
     let held = || async { scan.count(b"AGENT-OWNER-MARK").await.1 };
     assert!(held().await > 0, "the words are here");
     let ow2 = person(0xD6, m).await;
+    // The owner's newest row: an honest withdrawal is headed there.
+    let mut ended_at = binding.0;
     if matches!(case, Case::OwnerEnded) {
         let end = claim_withdraw(&ow.pen, &by_owner, Some(&binding.0), 900).expect("draft");
         let end = ow.engine.sign_draft(&end).await.expect("owner signs");
@@ -116,13 +118,15 @@ async fn body(dsn_x: &str, scan: Scan, case: Case) {
             .put_edition2_statement(&end, None)
             .await
             .expect("the owner ends the binding");
+        ended_at = RowId::of_statement(&end).expect("row id").0;
     }
     if matches!(case, Case::OwnerSecondDevice) {
         add_device_at(&x.engine, &ow, &ow2, 600, true, None).await;
     }
     let (by, at_head) = match case {
         Case::OwnerSecondDevice => (&ow2, binding.0),
-        Case::OwnerEnded => (&ow, binding.0),
+        // Headed at the end of its own binding: at that head it owns nothing.
+        Case::OwnerEnded => (&ow, ended_at),
         Case::Owner => (&ow, binding.0),
         Case::Stranger => (&z, binding.0),
         Case::OwnerOtherHead => (&ow, head),

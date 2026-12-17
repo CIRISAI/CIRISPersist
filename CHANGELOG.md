@@ -7,7 +7,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.1.0] - unreleased
 
-**Summary.** The kernel pin moves to 0.7.4 (kernel-v0.7.4, b1e227c2): device removal, the one-day removal and the rooms after a removal read as the Kernel rules them. **Update all your devices.** **Breaking signature:** `federation::edition2::produce::sign_row` takes `iss: &str` as its second argument, `sign_row(signer, iss, sub, row_type, family, payload)`; the `iss` is the identity the row is signed as. Work for 63.1.0 lands below as it is committed.
+**Summary.** The kernel pin moves to 0.7.6 (kernel-v0.7.6, 98eef2b0): device removal, the one-day removal and the rooms after a removal read as the Kernel rules them. **Update all your devices.** **Breaking signature:** `federation::edition2::produce::sign_row` takes `iss: &str` as its second argument, `sign_row(signer, iss, sub, row_type, family, payload)`; the `iss` is the identity the row is signed as. Work for 63.1.0 lands below as it is committed.
 
 **Upgrade.** From 62.x the store upgrade is one-way (V311 to V314): back the store up before the first open. A 62.10.0 store opens on 63.1.0.
 
@@ -187,6 +187,29 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   node's door.
 
 ### Changed
+
+- **Kernel 0.7.6.** The pin moves from 0.7.4 to kernel-v0.7.6 (98eef2b0).
+  One answer changed: an owner binding signed by a device that is later
+  removed still stands where the removal names it in `trusted_through`.
+  Before, the binding stood only where it was in the removal's past.
+- **A device whose add is not complete signs as its person.**
+  `federation::edition2::produce::signer_pen`, and `ask::consent::consent_refs`,
+  read a key that is on no list yet as the person that issued its key record
+  (`ask::party::record_issuer`). That person's list is then read for the key,
+  so the statement waits for the add instead of being signed under the key's
+  own name, which counts for nothing once the add lands.
+- **A device's take-back of a view consent stays taken back after the device
+  ends.** `ask::moderation::lifted_item_view` read "the viewer's device" from
+  the room's live keys, so once a device revoked itself, its earlier
+  withdrawal of the viewer's consent no longer counted and the item showed
+  again. It now asks the Kernel whom the device signed for at that row
+  (`seat::author_person_at`), which keeps acts before the device's end or
+  removal.
+- **`ask::moderation::roster_vote` signs as the person.** A vote on a
+  person's device list is signed as `fed_id` whatever `iss` the pen carries:
+  under Kernel 0.7.4 a key on the list that signs under its own name is no
+  voice, so a device that voted with its own pen voted for nothing. A key that
+  is not on the list still counts for nothing.
 
 - The ownership family takes the row types of the verbs the family model gives
   it (`authorize`, `replace`, `withdraw`: `delegates_to`, `supersedes`,

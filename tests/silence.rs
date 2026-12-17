@@ -472,8 +472,8 @@ async fn the_answer_survives_a_restart() {
 }
 
 /// One damaged request row does not keep a healthy device silent: it is
-/// skipped (a verdict line, no error), and a healthy request after it still
-/// silences. A host that never reported its keys is read as having reported
+/// skipped (a verdict line, no error), and while it stays damaged a later
+/// request against the same list silences nothing either. A host that never reported its keys is read as having reported
 /// none: free unless the request is against the signing key itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_row_does_not_keep_a_healthy_device_silent() {
@@ -521,10 +521,13 @@ async fn a_damaged_row_does_not_keep_a_healthy_device_silent() {
         Silence::Free,
         "the one damaged row is skipped, not an error and not a silence"
     );
-    // a healthy request after it silences again
-    let (_, good) = request(store, &p, &p, &d, &add_d, &cites, 4_000).await;
-    match store.may_sign_by_itself(&dk).await.unwrap() {
-        Silence::Silent { request, .. } => assert_eq!(request, good),
-        other => panic!("the healthy request silences: {other:?}"),
-    }
+    // A removal request is a row of the person's list (63.1.0): while one of
+    // the list's rows does not decode, the list is not read (never skipped),
+    // so a later request cannot be judged either and silences nothing.
+    let _ = request(store, &p, &p, &d, &add_d, &cites, 4_000).await;
+    assert_eq!(
+        store.may_sign_by_itself(&dk).await.expect("no error"),
+        Silence::Free,
+        "a list with a damaged row silences no device"
+    );
 }

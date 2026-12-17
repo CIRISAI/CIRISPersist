@@ -87,6 +87,7 @@ pub async fn seat(
 
 /// The owner removes `dev` from its list at `at`, standing on `added` (the
 /// row that added it) and citing the device's record and that add.
+#[allow(clippy::too_many_arguments)]
 pub async fn remove(
     held: &Engine,
     owner_engine: &Engine,
@@ -94,8 +95,9 @@ pub async fn remove(
     dev: &Pen,
     record: &RowId,
     added: &RowId,
+    further: &[[u8; 32]],
     at: u64,
-) {
+) -> RowId {
     let removal = evict_device(
         owner,
         &Eviction {
@@ -107,7 +109,7 @@ pub async fn remove(
             revoked_at_ms: at,
             effective_at_ms: at,
             head: &added.0,
-            further_heads: &[],
+            further_heads: further,
             cites: &[record.0, added.0],
             trusted_through: &[],
             asserted_at_ms: at,
@@ -121,4 +123,34 @@ pub async fn remove(
     held.put_edition2_statement(&st, None)
         .await
         .expect("the removal is held");
+    RowId::of_statement(&st).expect("row id")
+}
+
+/// The person's other device `by` agrees to `removal` (63.1.0: while the
+/// person has another device, a removal by the person alone does not land).
+pub async fn agree(
+    held: &Engine,
+    by_engine: &Engine,
+    by: &Pen,
+    owner: &Pen,
+    removal: &RowId,
+    at: u64,
+) {
+    let dir = held.federation_directory();
+    let d = ciris_persist::ask::moderation::roster_vote(
+        dir.as_ref(),
+        by,
+        ciris_persist::ask::moderation::VoteState::Assent,
+        &owner.iss,
+        &removal.0,
+        &owner.iss,
+        None,
+        at,
+    )
+    .await
+    .expect("vote draft");
+    let st = by_engine.sign_draft(&d).await.expect("the device signs");
+    held.put_edition2_statement(&st, None)
+        .await
+        .expect("the agreement is held");
 }

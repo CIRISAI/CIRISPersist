@@ -116,6 +116,15 @@ where
     let bound = crate::ask::party::bound_identity(dir, &own)
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("signer binding: {e}")))?;
+    // A key whose add is not complete yet is seated nowhere, but the person
+    // that issued its record is the one it is being added for: it signs as
+    // that person, and the reading of the person's list waits for the add.
+    let bound = match bound {
+        Some(b) => Some(b),
+        None => crate::ask::party::record_issuer(dir, &own)
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("signer record: {e}")))?,
+    };
     Ok((kid, bound.unwrap_or(own)))
 }
 

@@ -68,6 +68,34 @@ where
     }
 }
 
+/// v63.1.0 — **the one identity that issued a held key record of `key`**
+/// (the record's `author`, where it is not the key itself). A key whose add
+/// is not complete yet is no one's device (Kernel 0.7.4), but its record
+/// still says whose list it is being added to, so a reading of that list can
+/// wait for the add. `None` where no record names another issuer, or where
+/// several do.
+///
+/// # Errors
+/// As [`rows::load_row`].
+pub async fn record_issuer<D>(dir: &D, key: &Key) -> Result<Option<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let fam = ciris_verify_core::namespace_match::family_id("key:record");
+    let mut issuers: BTreeSet<Key> = BTreeSet::new();
+    for id in crate::ask::rows::rows_about_in_family(dir, &fam, key).await? {
+        if let crate::ask::rows::Loaded::Row(r) = crate::ask::rows::load_row(dir, &id).await? {
+            if let Some(a) = r.author.as_ref().filter(|a| *a != key) {
+                issuers.insert(a.clone());
+            }
+        }
+    }
+    Ok(match issuers.len() {
+        1 => issuers.into_iter().next(),
+        _ => None,
+    })
+}
+
 /// v63.1.0 — **what a statement speaks for**: the Kernel's
 /// `seat::statement_voice_at` over the held row `row`'s own causal past, the
 /// row included. `kid` is the statement's key and `iss` the identity it was

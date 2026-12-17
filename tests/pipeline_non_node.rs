@@ -212,14 +212,27 @@ async fn recipe(dsn: &str) {
     }
     let (live, (gone, gone_record, gone_added)) =
         (&devs[0].0, (&devs[1].0, &devs[1].1, &devs[1].2));
-    seat_device::remove(
+    let removal = seat_device::remove(
         &hub,
         &owner.engine,
         &owner.pen,
         &gone.pen,
         gone_record,
         gone_added,
+        // The removal reads the list with the live device on it, so that
+        // device's agreement counts.
+        &[devs[0].2 .0],
         long_ago + 10_000,
+    )
+    .await;
+    // The person's other device agrees, so the removal lands.
+    seat_device::agree(
+        &hub,
+        &live.engine,
+        &live.pen,
+        &owner.pen,
+        &removal,
+        long_ago + 10_001,
     )
     .await;
     let stranger = keyed(0xB5, &["user"], long_ago).await;
