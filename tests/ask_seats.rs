@@ -190,7 +190,7 @@ fn cases_of(file: &str) -> Vec<Case> {
 fn all_cases() -> Vec<Case> {
     [
         "seats_minted.json",
-        "persons_minted.json",
+        "persons_074_minted.json",
         "voices_minted.json",
     ]
     .iter()

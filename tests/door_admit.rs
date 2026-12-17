@@ -214,7 +214,7 @@ async fn door_admit_replays_the_minted_cases() {
     for (file, n_cases) in [
         ("seats_minted.json", 18usize),
         ("keyview_minted.json", 12),
-        ("persons_minted.json", 18),
+        ("persons_074_minted.json", 17),
         ("voices_minted.json", 7),
     ] {
         replay(file, n_cases, &mut failures, &mut notes, &mut table).await;
@@ -239,15 +239,16 @@ async fn door_admit_replays_the_minted_cases() {
 }
 
 /// The sha256 of Verify's expected-verdict files, copied unchanged from
-/// CIRISVerify v23.11.0 (a51f237d).
+/// CIRISVerify v23.11.0 (a51f237d); the persons file from CIRISVerify
+/// fc5ed507 (kernel-v0.7.4's persons cases, on top of v24.1.3).
 const EXPECTED_SHA256: [(&str, &str); 3] = [
     (
         "keyview_expected.txt",
         "0f83263be29a35c37b1c1bbd5548269fd729dec13d9134c600ab917807699026",
     ),
     (
-        "persons_expected.txt",
-        "376b29e53c164f35b517b496f59fb3254f3bf72eba07e2a156851fe05e18d276",
+        "persons_074_expected.txt",
+        "cb04ad6324ec9f25d7792f5a4f7a7f52dfd4d476746ece0e45d5ccf85bff659a",
     ),
     (
         "voices_expected.txt",
@@ -718,7 +719,7 @@ async fn replay(
 /// occurrence is concluded, the record is Kept. Case persons.device_not_yet.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_is_not_the_persons_before_its_occurrence_is_concluded() {
-    let index = load("persons_minted.json");
+    let index = load("persons_074_minted.json");
     let mut pools: BTreeMap<String, String> = BTreeMap::new();
     for f in index["pools"].as_array().expect("pools") {
         for (k, v) in load(f.as_str().unwrap()).as_object().expect("pool object") {
@@ -1416,7 +1417,7 @@ async fn a_statement_over_300_seconds_ahead_is_refused_and_converges() {
 /// that needs one asks (and only then).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_trait_is_asked_only_when_an_occurrence_could_matter() {
-    let index = load("persons_minted.json");
+    let index = load("persons_074_minted.json");
     let mut pools: BTreeMap<String, String> = BTreeMap::new();
     for f in index["pools"].as_array().expect("pools") {
         for (k, v) in load(f.as_str().unwrap()).as_object().expect("pool object") {
@@ -1526,7 +1527,7 @@ fn statement_outcome_maps_kept_and_held() {
 // ---------------------------------------------------------------------------
 
 async fn persons_case(id: &str) -> (Vec<Stmt>, Engine) {
-    let index = load("persons_minted.json");
+    let index = load("persons_074_minted.json");
     let mut pools: BTreeMap<String, String> = BTreeMap::new();
     for f in index["pools"].as_array().expect("pools") {
         for (k, v) in load(f.as_str().unwrap()).as_object().expect("pool object") {

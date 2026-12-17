@@ -1695,7 +1695,13 @@ const POLICY: &str = include_str!("../src/federation/namespace/governance_policy
 const ACTS: &str = include_str!("../src/federation/namespace/governance_policy_acts.tsv");
 
 /// Cases persist does not present, by fixture name, with the reason.
-const NOT_PRESENTED: [(&str, &str); 2] = [
+const NOT_PRESENTED: [(&str, &str); 3] = [
+    (
+        "a person whose genesis key revoked itself has no live key",
+        "kernel-v0.7.4 changed this answer (the person keeps its devices; Kernel's \
+         persons.json keys_genesis_revoked); its 0.7.4 key_person.json has a row format this \
+         oracle does not read yet. The 0.7.4 answer is replayed by ask_seats (persons_074)",
+    ),
     (
         "r96: after p1's eviction and its rival founding, p1's live keys are its two devices",
         "carries a community roster record (`gc`, scope member) as a person-count world: a group:roster row with its own payload, not a self roster row",

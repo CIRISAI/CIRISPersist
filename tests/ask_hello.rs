@@ -9,7 +9,7 @@
 //! to a second engine (over the bound, no route) keep hand-built rows stored
 //! at the store level, as `tests/ask_route_read.rs` does.
 //!
-//! NOT DONE: an owned node from `persons_minted.json`. None of its seventeen
+//! NOT DONE: an owned node from `persons_074_minted.json`. None of its seventeen
 //! cases carries a route row (no statement holds `transport_destination`),
 //! so none gives a node to ask a set for; the owned shape is built instead
 //! (an identity key record, the node's key record, a route row with both

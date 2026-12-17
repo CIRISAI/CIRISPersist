@@ -54,3 +54,9 @@ pin in `ask_seats` moved with it.
 `audience.json`) re-vendored from the same tag; the sha256 pins in `ask_seats`
 moved with them. The Verify-minted cases (`*_minted*.json`) are not re-minted:
 where a minted question still carries a pre-0.7.4 answer, the tests name it.
+
+`persons_074_minted.json`, `persons_074_minted_pool_0.json` and
+`persons_074_expected.txt` are Verify's mint of kernel-v0.7.4's persons cases
+(CIRISVerify fc5ed507, branch kernel-persons-0.7.4, on top of v24.1.3:
+17 cases, `keys_device_revoked_all` retired). They replace `persons_minted.json`
+in every replay; the older mint stays in the tree unreplayed.
