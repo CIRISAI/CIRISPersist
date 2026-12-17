@@ -393,7 +393,13 @@ async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person
     )
     .expect("eviction");
     let ev_p = sign(p, &ev).await;
-    let ev_e = sign(e, &further_voice(&ev_p, &e.pen).expect("voice")).await;
+    // E speaks as P (Kernel 0.7.4: a key on P's list under its own name is
+    // no voice).
+    let e_as_p = Pen {
+        kid: e.pen.kid,
+        iss: p.pen.iss.clone(),
+    };
+    let ev_e = sign(e, &further_voice(&ev_p, &e_as_p).expect("voice")).await;
     put(node, &ev_p).await;
     put(node, &ev_e).await;
     assert!(
@@ -733,7 +739,7 @@ async fn late_add_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Pe
     // E's add exists on a scratch store only: D's add is headed at it.
     let adds_e = add_device_at(&x.engine, p, e, 2500, None).await;
     let e_add = RowId::of_statement(&adds_e[1]).expect("row id");
-    add_device_at(node, p, d, 3000, Some(e_add)).await;
+    let adds_d = add_device_at(node, p, d, 3000, Some(e_add)).await;
     assert!(
         !live_devices(node, &p.pen.iss).await.contains(&d.pen.iss),
         "the add whose past is incomplete does not seat the device yet"
@@ -746,9 +752,20 @@ async fn late_add_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Pe
         "no grant yet, nothing leaves"
     );
     // The missing row arrives: the holder re-grants without anyone asking.
+    // E, on P's list at D's head, voices D's add as P (every key of the list
+    // at the head speaks for an addition).
     for st in &adds_e {
         put(node, st).await;
     }
+    let e_as_p = Pen {
+        kid: e.pen.kid,
+        iss: p.pen.iss.clone(),
+    };
+    put(
+        node,
+        &sign(e, &further_voice(&adds_d[1], &e_as_p).expect("voice")).await,
+    )
+    .await;
     assert!(
         live_devices(node, &p.pen.iss).await.contains(&d.pen.iss),
         "the device is seated once its add is complete"
@@ -880,20 +897,27 @@ async fn returned_body(node: &Engine, p: &Person, d: &Person) {
             placement: GrantPlacement::SelfScope,
             identity_key_id: &p.pen.iss,
             occurrence_key_id: &d.pen.iss,
-            author: Some(&p.pen.iss),
+            author: None,
             for_key_id: None,
             revoked_at_ms: 4000,
             effective_at_ms: 4000,
             head: &add_row.0,
             further_heads: &[],
-            cites: &[],
+            cites: &[add_row.0],
             trusted_through: &[],
             asserted_at_ms: 4000,
         },
     )
     .expect("eviction");
     let evict = sign(p, &evict).await;
+    // A one-of-two removal is never final: D agrees to its own removal, as P.
+    let d_as_p = Pen {
+        kid: d.pen.kid,
+        iss: p.pen.iss.clone(),
+    };
+    let evict_d = sign(d, &further_voice(&evict, &d_as_p).expect("voice")).await;
     put(node, &evict).await;
+    put(node, &evict_d).await;
     let evict_row = RowId::of_statement(&evict).expect("row id");
     assert!(
         !live_devices(node, &p.pen.iss).await.contains(&d.pen.iss),

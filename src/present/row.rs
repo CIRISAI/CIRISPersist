@@ -203,9 +203,15 @@ impl PRow {
             if let (Some(person), Some(device)) =
                 (text("identity_key_id"), text("occurrence_key_id"))
             {
-                idx.retain(|&i| voices[i].iss == person || identity_ref(&voices[i].kid) == device);
-                if idx.is_empty() {
-                    return Err(PresentError::NoAuthorStatement);
+                // Where no statement is the person's or the device's, the row
+                // is presented as held and the crate finds no voice in it.
+                let kept: Vec<usize> = idx
+                    .iter()
+                    .copied()
+                    .filter(|&i| voices[i].iss == person || identity_ref(&voices[i].kid) == device)
+                    .collect();
+                if !kept.is_empty() {
+                    idx = kept;
                 }
             }
         }
@@ -248,12 +254,16 @@ impl PRow {
                 })
                 .ok_or(PresentError::NoAuthorStatement)?
         } else {
-            // With no `author`: the statement of the identity's own key (on a
-            // device list, the person's first key) presents where it signed,
-            // else the least statement id.
+            // With no `author`: on a device-list row (an addition or a
+            // removal) the statement of the identity's own key presents where
+            // it signed (Kernel: which statement presents changes no answer;
+            // our reading after presentation still depends on it, so it is
+            // fixed). Else the least statement id.
+            let device_list = first.family == "identity:occurrence"
+                || first.family == "identity:occurrence_revocation";
             idx.iter()
                 .copied()
-                .find(|&i| identity_ref(&voices[i].kid) == voices[i].iss)
+                .find(|&i| device_list && identity_ref(&voices[i].kid) == voices[i].iss)
                 .unwrap_or(idx[0])
         };
         let order: Vec<usize> = std::iter::once(presenting)

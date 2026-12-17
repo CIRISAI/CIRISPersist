@@ -871,8 +871,11 @@ async fn waits_for_an_insiders_unheld_row(dsn: &str) {
     put_all(store, &w.base, "step 1: the room").await;
     put_all(store, &w.second_device, "step 2: B's second key").await;
     let unheld = [0x77u8; 32];
+    // B2 signs as its person B: a key on B's list speaks only as B
+    // (Kernel 0.7.4, a seated key under its own name is no voice).
+    let b2_as_b = as_b(&w, &w.b2);
     let ev = evict_device(
-        &w.b2.pen,
+        &b2_as_b,
         &Eviction {
             placement: GrantPlacement::Group(GroupKind::Community, &w.group),
             identity_key_id: &w.b.pen.iss,

@@ -790,10 +790,7 @@ async fn a_founder_signs_from_a_second_device(dsn: &str, shape: Shape) {
             Some((dev.pen.iss.as_str(), first.pen.iss.as_str())),
             "{shape:?} / least id {least}: the device's voice, its person's"
         );
-        // With no `author`, the identity's own key's statement presents
-        // where it signed, whichever statement id is least.
-        let _ = least;
-        assert_ne!(p.signer, dev.pen.iss, "the first key's statement presents");
+        assert_eq!(p.signer == dev.pen.iss, least, "the least id signs");
         assert_eq!(
             reading(e, &r.group).await,
             before,

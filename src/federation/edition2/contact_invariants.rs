@@ -362,7 +362,6 @@ async fn hold(a: &dyn FederationDirectory, st: &[u8], what: &str) -> RowId {
 /// person, and false for a device the person removed and for a stranger's key
 /// (whose binding is a rival).
 pub(crate) async fn owner_device_body(a: &dyn FederationDirectory, tag: &str) {
-    use super::fixture_switch::KeyRecordOptions;
     use crate::ask::produce::{evict_device, Eviction, GrantPlacement};
     let run = uuid::Uuid::new_v4().simple().to_string();
     let person = format!("cc-person-{tag}-{run}");
@@ -371,16 +370,9 @@ pub(crate) async fn owner_device_body(a: &dyn FederationDirectory, tag: &str) {
     let stranger = format!("cc-stranger-{tag}-{run}");
     let person_record = e2::key_record(&person, &["user"]);
     let person_head = hold(a, &person_record, "the person's record").await;
-    let issued = |seed: &str| {
-        e2::key_record_with(
-            seed,
-            &["user"],
-            &KeyRecordOptions {
-                signer: Some(person.clone()),
-                ..KeyRecordOptions::default()
-            },
-        )
-    };
+    // A device's key record is its own (signed by the device): its
+    // statements are proven from it.
+    let issued = |seed: &str| e2::key_record(seed, &["user"]);
     // The person's list: the live device, then the one that is removed.
     let live_record = issued(&live);
     let gone_record = issued(&gone);
@@ -416,7 +408,7 @@ pub(crate) async fn owner_device_body(a: &dyn FederationDirectory, tag: &str) {
             placement: GrantPlacement::SelfScope,
             identity_key_id: &e2::kid(&person),
             occurrence_key_id: &e2::kid(&gone),
-            author: Some(&e2::kid(&person)),
+            author: None,
             for_key_id: None,
             revoked_at_ms: at,
             effective_at_ms: at,
@@ -444,12 +436,9 @@ pub(crate) async fn owner_device_body(a: &dyn FederationDirectory, tag: &str) {
         for st in owner_binding_voices(&person, &node, now_ms()) {
             hold(a, &st, "the person's binding").await;
         }
-        // The key presents its own record and its own binding of the node.
-        let record = if who == &stranger {
-            e2::key_record(who, &["user"])
-        } else {
-            issued(who)
-        };
+        // The key presents its own record (signed by itself, as the code's
+        // owner step requires) and its own binding of the node.
+        let record = e2::key_record(who, &["user"]);
         let binding = owner_binding_voices(who, &node, now_ms());
         let owned = admit_contact_owner_rows(a, &e2::kid(&node), &e2::kid(who), &record, &binding)
             .await

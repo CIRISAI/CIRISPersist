@@ -60,3 +60,5 @@ sqlite	312	ceg_statements_family_sub	4057525455570522440
 postgres	312	ceg_statements_family_sub	6163951183966016391
 sqlite	313	federation_keys_slim_edition2	14816861381703459579
 postgres	313	federation_keys_slim_edition2	5947658187395051896
+sqlite	314	local_removal_acks	4163214061324846910
+postgres	314	local_removal_acks	2717113368228478867
