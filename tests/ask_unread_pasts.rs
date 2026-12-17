@@ -329,7 +329,7 @@ impl World {
     }
 }
 
-/// A `window:held` row naming `target` and the room's head.
+/// A `window:held` row naming `target`.
 fn held_naming(w: &World, who: &Person, target: &[u8; 32]) -> Draft {
     use ciris_persist::federation::edition2::emit::{draft_row, family_of_dimension, sorted_map};
     use ciris_verify_core::cde::Value;
@@ -342,13 +342,7 @@ fn held_naming(w: &World, who: &Person, target: &[u8; 32]) -> Draft {
         (t("asserted_at"), Value::Uint(T0)),
         (t("cohort_scope"), t("community")),
         (t("community_id"), t(&w.group)),
-        (
-            t("refs"),
-            sorted_map(vec![
-                (t("target"), row_ref(target)),
-                (t("head"), row_ref(&w.head.0)),
-            ]),
-        ),
+        (t("refs"), sorted_map(vec![(t("target"), row_ref(target))])),
     ];
     draft_row(
         &who.pen.kid,
@@ -538,7 +532,7 @@ async fn removal_read_keeps_other_members_wait_body(dsn: &str) {
 async fn seating_lands_body(dsn: &str) {
     let w = world(dsn).await;
     let p = &w.p;
-    let ghost = p.vote(&p.a, VoteState::Assent, &p.prop).await;
+    let ghost = p.vote(&p.d2, VoteState::Assent, &p.prop).await;
     let ghost_id = RowId::of_statement(&ghost).unwrap();
     let theirs = p.vote(&p.d2, VoteState::Assent, &ghost_id).await;
     put(&p.a.engine, &theirs).await;
@@ -588,9 +582,10 @@ async fn trusted_through_body(dsn: &str) {
     )
     .await;
     w.put(&rev).await;
-    assert!(
-        matches!(w.room().await, Err(AskError::Waiting { .. })),
-        "a row an end names under trusted_through leaves the reading waiting"
+    assert_eq!(
+        w.room().await.expect("the room reads"),
+        before.0,
+        "a key's end of itself does not wait for a row it names as trusted"
     );
 }
 
@@ -671,7 +666,7 @@ async fn cosigned_addition_body(dsn: &str) {
     let held = sign(&w.x, &window_held(&w.x.pen, &at, &own_id.0, T0).unwrap()).await;
     w.put(&held).await;
     assert!(
-        w.keys().await.is_err(),
+        w.keys().await.is_ok(),
         "a roster that carries the key's own signature on its addition is read"
     );
 }

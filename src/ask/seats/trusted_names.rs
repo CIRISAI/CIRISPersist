@@ -54,7 +54,17 @@ fn reference_role(set: &RowSet, r: &PRow) -> Option<&'static str> {
 /// reference (and one a window step over it only cites). The one place this
 /// is asked.
 pub(super) fn must_be_held(set: &RowSet, r: &PRow, id: &RowId) -> bool {
-    match reference_role(set, r) {
+    held_unless(reference_role(set, r), r, id)
+}
+
+/// [`must_be_held`] for a row read alone, where no window step over it is in
+/// view: only a change of a device list has a reference role.
+pub(super) fn must_be_held_alone(r: &PRow, id: &RowId) -> bool {
+    held_unless(is_list_change(r).then_some(TRUSTED), r, id)
+}
+
+fn held_unless(role: Option<&'static str>, r: &PRow, id: &RowId) -> bool {
+    match role {
         None => true,
         Some(role) => {
             !r.refs.iter().any(|m| m.row == *id && m.role == role)
@@ -64,10 +74,10 @@ pub(super) fn must_be_held(set: &RowSet, r: &PRow, id: &RowId) -> bool {
 }
 
 /// A row of a person's list: an add of a device, a removal of one, or the
-/// end of a key. One whose past is not all held is left out by itself and
+/// end of a key by the key itself. One whose past is not all held is left out by itself and
 /// reported; it does not hold up the other changes.
 pub(super) fn is_list_row(r: &PRow) -> bool {
-    fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION) || fam(r, P_KEY_REVOCATION)
+    fam(r, P_OCCURRENCE) || is_list_change(r)
 }
 
 /// Take out of the `names` of list changes and of the steps over them the ids

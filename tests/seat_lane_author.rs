@@ -865,8 +865,18 @@ async fn an_own_occurrence_waits_alone(dsn: &str) {
     let keys = shown(person_keys(dir, &w.v.pen.iss).await);
     assert!(!keys.contains(&d3.pen.iss), "D3 counted early: {keys}");
     assert!(
-        keys.starts_with("err"),
-        "V's own occurrence with an unheld cite waits the reading: {keys}"
+        keys.starts_with("ok"),
+        "the list answers without the occurrence whose cite is not held: {keys}"
+    );
+    let read = ciris_persist::ask::seats::person_keys_read(dir, &w.v.pen.iss)
+        .await
+        .expect("the list reads");
+    assert!(
+        read.left_out
+            .iter()
+            .any(|l| l.row == occ3 && l.lacks.contains(&rec3_id)),
+        "the occurrence is reported with the record it lacks: {:?}",
+        read.left_out
     );
     put(&w.store, &rec3).await;
     let landed = shown(person_keys(dir, &w.v.pen.iss).await);

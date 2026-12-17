@@ -447,7 +447,7 @@ impl World {
     }
 }
 
-/// A `window:held` row naming `target` and the room's head.
+/// A `window:held` row naming `target`.
 pub fn held_naming(w: &World, who: &Person, target: &[u8; 32]) -> Draft {
     use ciris_persist::federation::edition2::emit::family_of_dimension;
     use ciris_verify_core::edition2::row_ref;
@@ -458,13 +458,7 @@ pub fn held_naming(w: &World, who: &Person, target: &[u8; 32]) -> Draft {
         (t("asserted_at"), Value::Uint(T0)),
         (t("cohort_scope"), t("community")),
         (t("community_id"), t(&w.group)),
-        (
-            t("refs"),
-            sorted_map(vec![
-                (t("target"), row_ref(target)),
-                (t("head"), row_ref(&w.head.0)),
-            ]),
-        ),
+        (t("refs"), sorted_map(vec![(t("target"), row_ref(target))])),
     ];
     draft_row(
         &who.pen.kid,

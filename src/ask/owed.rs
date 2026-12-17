@@ -287,6 +287,20 @@ where
 }
 
 /// The person's live devices, or the rows the reading waits on.
+/// The rows of `person`'s list that the list reading leaves out because their
+/// past is not all held are rows the answer waits on: they are named in
+/// `waiting`, and the answer goes on.
+async fn note_left_out<D>(dir: &D, person: &Key, out: &mut OwedReading)
+where
+    D: FederationDirectory + ?Sized,
+{
+    if let Ok(k) = seats::person_keys_read(dir, person).await {
+        for l in k.left_out {
+            out.waiting.extend(l.lacks);
+        }
+    }
+}
+
 async fn live_devices<D>(
     dir: &D,
     person: &Key,
@@ -422,7 +436,10 @@ where
     let mut owners: BTreeSet<Key> = BTreeSet::new();
     owners.insert(person.clone());
     match seats::person_keys(dir, person).await {
-        Ok(k) => owners.extend(k),
+        Ok(k) => {
+            owners.extend(k);
+            note_left_out(dir, person, out).await;
+        }
         Err(AskError::Waiting { lacks, .. }) => {
             out.waiting.extend(lacks);
             return Ok(());
@@ -567,7 +584,10 @@ where
     let mut authors: BTreeSet<Key> = voices.iter().cloned().collect();
     authors.insert(person.clone());
     match seats::person_keys(dir, person).await {
-        Ok(k) => authors.extend(k),
+        Ok(k) => {
+            authors.extend(k);
+            note_left_out(dir, person, out).await;
+        }
         Err(AskError::Waiting { lacks, .. }) => out.waiting.extend(lacks),
         Err(e) => soft(out, &format!("keys:{person}"), e)?,
     }
@@ -752,7 +772,10 @@ where
     let mut signs_for: BTreeMap<Key, Key> = BTreeMap::new();
     signs_for.insert(person.clone(), person.clone());
     match seats::person_keys(dir, person).await {
-        Ok(k) => signs_for.extend(k.into_iter().map(|k| (k, person.clone()))),
+        Ok(k) => {
+            signs_for.extend(k.into_iter().map(|k| (k, person.clone())));
+            note_left_out(dir, person, out).await;
+        }
         Err(AskError::Waiting { lacks, .. }) => out.waiting.extend(lacks),
         Err(e) => soft(out, &format!("keys:{person}"), e)?,
     }
@@ -948,6 +971,7 @@ where
             out.waiting
                 .extend(not_presentable.into_iter().map(|(i, _)| i));
         }
+        note_left_out(dir, voice, out).await;
         // A room key's own `key:record` names its room (CC 3.3.6.1): the
         // rooms of a voice, founder or invitee, by the family index on `sub`.
         let mut groups: BTreeSet<String> = BTreeSet::new();
