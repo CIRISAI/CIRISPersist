@@ -64,7 +64,7 @@ pub mod token {
     /// RETRYABLE, persist-local — the count cannot be read here yet: the
     /// notice, the root lane or the crate's reading is not available. Body:
     /// `{notice_id, why, retryable: true}`.
-    pub const COUNT_WAITING: &str = "purge_count_waiting";
+    pub const COUNT_WAITING: &str = crate::federation::steward_purge::token::COUNT_WAITING;
     /// The row asked about is not a held steward purge notice.
     pub const NOT_A_NOTICE: &str = super::takedown::token::NOT_A_NOTICE;
 }

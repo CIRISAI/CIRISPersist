@@ -371,7 +371,27 @@ where
     party_keys.insert(signer.clone());
     let devices = seats::devices_of(dir, &person, true).await?;
     party_keys.extend(devices.iter().map(|d| d.key.clone()));
-    let live = seats::devices_of(dir, &person, false).await?;
+    let live_read = seats::devices_of_read(dir, &person, false).await?;
+    // Only the place of the signer's own key is signed for good: where the row
+    // that adds it is not complete yet the refs wait; another device's gap does
+    // not hold the consent up.
+    if !live_read.devices.iter().any(|d| d.key == *signer) {
+        let gap = seats::gap_adding(dir, &live_read, &person, signer).await?;
+        if !gap.is_empty() {
+            crate::ask::verdict_log::verdict(
+                "consent_refs",
+                None,
+                "waits",
+                "the row that adds the signing key is not complete yet",
+                &gap,
+            );
+            return Err(AskError::Waiting {
+                lacks: gap,
+                not_presentable: Vec::new(),
+            });
+        }
+    }
+    let live = live_read.devices;
 
     let mut out = ConsentRefs::default();
 

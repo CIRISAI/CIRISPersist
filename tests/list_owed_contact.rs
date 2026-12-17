@@ -13,7 +13,7 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::audience::{may_receive, MayReceive};
+use ciris_persist::ask::audience::{may_receive, owned_nodes, MayReceive};
 use ciris_persist::ask::list_owed::{OwedAnswer, OwedInput, OwedRule};
 use ciris_persist::ask::moderation::{roster_vote, VoteState};
 use ciris_persist::ask::occurrence_plan::OwedScope;
@@ -255,38 +255,30 @@ impl OwedRule for StandIn {
     }
 }
 
-/// C takes, from S, the rows addressed to it and the list rows owed to it.
+/// C takes, from S, the acts D2 signed as P that are addressed to it (the
+/// claim: `may_receive` is Yes for them) and the list rows owed to it. No
+/// addressed copy of the list is served: C learns of the list from the list.
 async fn c_takes(
     store: &Engine,
     c: &Person,
-    p: &Person,
     rule: &StandIn,
+    p: &Person,
+    acts: &[RowId],
     backend: &str,
     notes: &mut Vec<String>,
     fails: &mut Vec<String>,
 ) -> Vec<RowId> {
-    let mut cursor: Option<RowId> = None;
-    loop {
-        let page = store
-            .person_rows(&p.pen.iss, &c.pen.iss, 256, cursor.as_ref())
-            .await
-            .expect("person_rows");
-        for r in &page.rows {
-            for sid in &r.statements {
-                match store.statement_for_peer_by_statement(&c.pen.iss, sid).await {
-                    Ok(Some(b)) => {
-                        let _ = c.engine.put_edition2_statement(&b, None).await;
-                    }
-                    other => fails.push(format!(
-                        "[{backend}] statement of a listed row not served: {:?}",
-                        other.map(|o| o.is_some())
-                    )),
-                }
-            }
+    let sdir = store.federation_directory();
+    for id in acts {
+        let m = may_receive(sdir.as_ref(), id, &c.pen.iss).await;
+        if !matches!(m, Ok(MayReceive::Yes)) {
+            fails.push(format!(
+                "[{backend}] an act addressed to C is not Yes: {m:?}"
+            ));
+            continue;
         }
-        match page.next {
-            Some(n) => cursor = Some(n),
-            None => break,
+        for bytes in sdir.edition2_voices(id).await.expect("voices") {
+            let _ = c.engine.put_edition2_statement(&bytes, None).await;
         }
     }
     let owed = store
@@ -294,7 +286,6 @@ async fn c_takes(
         .await
         .expect("list_owed");
     note!(notes, "[{backend}] owed to C: {} row(s)", owed.len());
-    let sdir = store.federation_directory();
     for id in &owed {
         // the list rows stay at `self`: nobody is handed them by `may_receive`
         let m = may_receive(sdir.as_ref(), id, &c.pen.iss).await;
@@ -310,36 +301,71 @@ async fn c_takes(
     owed
 }
 
+/// What C reads: the devices of P, whether D2 is P's, and whether `node` is
+/// one of P's nodes.
 async fn c_reads(
     c: &Person,
     p: &Person,
     d2: &Person,
-    planned: &[(String, RowId)],
+    node: &String,
     backend: &str,
     stage: &str,
     notes: &mut Vec<String>,
-) -> (Option<usize>, Option<Option<String>>, Vec<String>) {
+) -> (Option<usize>, Option<Option<String>>, bool) {
     let c_dir = c.engine.federation_directory();
-    let mut bad = Vec::new();
-    for (what, r) in planned {
-        let con = row_concluded(c_dir.as_ref(), r).await;
-        note!(notes, "[{backend}] {stage}: {what}: concluded at C {con:?}");
-        if !matches!(con, Ok(true)) {
-            bad.push(format!(
-                "[{backend}] {stage}: {what} does not conclude at C: {con:?}"
-            ));
-        }
-    }
     let n = devices_of(c_dir.as_ref(), &p.pen.iss, false)
         .await
         .ok()
         .map(|v| v.len());
     let who = person_of_key(c_dir.as_ref(), &d2.pen.iss).await.ok();
+    let owns = owned_nodes(c_dir.as_ref(), &p.pen.iss)
+        .await
+        .map(|v| v.iter().any(|o| o.node == *node))
+        .unwrap_or(false);
     note!(
         notes,
-        "[{backend}] {stage}: C reads {n:?} devices; D2 is {who:?}"
+        "[{backend}] {stage}: C reads {n:?} devices; D2 is {who:?}; the node of D2's act is P's: {owns}"
     );
-    (n, who, bad)
+    (n, who, owns)
+}
+
+/// D2 signs, as P, an owner binding of `node` addressed to `c`; `node` voices
+/// it. Put into S; returns the act's row.
+async fn d2_acts(
+    store: &Engine,
+    p: &Person,
+    d2: &Person,
+    node: &Person,
+    c: &Person,
+    ts: u64,
+    fails: &mut Vec<String>,
+) -> RowId {
+    let pen = Pen {
+        kid: d2.pen.kid,
+        iss: p.pen.iss.clone(),
+    };
+    let d = owner_binding_for(
+        &pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::SelfScope,
+        Some(&Addressed {
+            contact: &c.pen.iss,
+            contact_code: None,
+        }),
+        ts,
+    )
+    .expect("act");
+    let by_d = d2.engine.sign_draft(&d).await.expect("sign");
+    let by_n = node
+        .engine
+        .sign_draft(&further_voice(&by_d, &node.pen).expect("voice"))
+        .await
+        .expect("sign");
+    put(store, &node.record, "act node's record", fails).await;
+    put(store, &by_d, "D2's act", fails).await;
+    put(store, &by_n, "D2's act, node's voice", fails).await;
+    row(&by_d)
 }
 
 async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
@@ -477,12 +503,42 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
         );
     }
     *rule.0.borrow_mut() = list_ids.clone();
-    let owed1 = c_takes(store, &c, &p, &rule, backend, &mut notes, &mut fails).await;
-    let (n1, _, bad1) = c_reads(&c, &p, &d2, &planned, backend, "after the adds", &mut notes).await;
-    fails.extend(bad1);
+    // D2 acts as P (the claim at C): an owner binding of a node, addressed to C.
+    let n_a = person_at("sqlite::memory:", "node").await;
+    let act_a = d2_acts(store, &p, &d2, &n_a, &c, 4_500, &mut fails).await;
+    put(&c.engine, &n_a.record, "act node's record at C", &mut fails).await;
+    let owed1 = c_takes(
+        store,
+        &c,
+        &rule,
+        &p,
+        &[act_a],
+        backend,
+        &mut notes,
+        &mut fails,
+    )
+    .await;
+    let (n1, who1, owns1) = c_reads(
+        &c,
+        &p,
+        &d2,
+        &n_a.pen.iss,
+        backend,
+        "after the adds",
+        &mut notes,
+    )
+    .await;
     if n1 != Some(3) {
         fails.push(format!(
             "[{backend}] after the adds C must read 3 devices, reads {n1:?}"
+        ));
+    }
+    if who1 != Some(Some(p.pen.iss.clone())) {
+        fails.push(format!("[{backend}] after the adds C must read D2 as P's"));
+    }
+    if !owns1 {
+        fails.push(format!(
+            "[{backend}] after the adds D2's act must count for P at C"
         ));
     }
     if owed1.is_empty() {
@@ -604,12 +660,42 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
         "[{backend}] addressed rows planned: {}",
         planned.len()
     );
-    // C was away for the removal. It asks again and is answered the FULL set.
+    // C is away for the removal. D2 acts again, after it; C has none of it yet:
+    // D2 still counts as P's there.
+    let n_b = person_at("sqlite::memory:", "node").await;
+    let act_b = d2_acts(store, &p, &d2, &n_b, &c, 7_500, &mut fails).await;
+    put(&c.engine, &n_b.record, "act node's record at C", &mut fails).await;
+    let (n_mid, who_mid, _) = c_reads(
+        &c,
+        &p,
+        &d2,
+        &n_b.pen.iss,
+        backend,
+        "until the removal arrives",
+        &mut notes,
+    )
+    .await;
+    if n_mid != Some(3) || who_mid != Some(Some(p.pen.iss.clone())) {
+        fails.push(format!(
+            "[{backend}] until the removal arrives D2 still counts at C: {n_mid:?}, {who_mid:?}"
+        ));
+    }
+    // It asks again and is answered the FULL set.
     let mut full = list_ids.clone();
     full.push(ev_row);
     full.push(row(&v));
     *rule.0.borrow_mut() = full.clone();
-    let owed2 = c_takes(store, &c, &p, &rule, backend, &mut notes, &mut fails).await;
+    let owed2 = c_takes(
+        store,
+        &c,
+        &rule,
+        &p,
+        &[act_b],
+        backend,
+        &mut notes,
+        &mut fails,
+    )
+    .await;
     let mut want = full.clone();
     want.sort_unstable();
     want.dedup();
@@ -620,17 +706,16 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
             owed2.len()
         ));
     }
-    let (n2, who2, bad2) = c_reads(
+    let (n2, who2, owns_b) = c_reads(
         &c,
         &p,
         &d2,
-        &planned,
+        &n_b.pen.iss,
         backend,
         "after the removal",
         &mut notes,
     )
     .await;
-    fails.extend(bad2);
     if n2 != Some(2) {
         fails.push(format!(
             "[{backend}] after the removal C must read 2 devices, reads {n2:?}"
@@ -639,6 +724,11 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
     if who2 == Some(Some(p.pen.iss.clone())) {
         fails.push(format!(
             "[{backend}] after the removal C still reads D2 as P's"
+        ));
+    }
+    if owns_b {
+        fails.push(format!(
+            "[{backend}] an act D2 signs after its removal must not count for P at C"
         ));
     }
     if !fails.is_empty() {

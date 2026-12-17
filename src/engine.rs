@@ -2299,10 +2299,39 @@ impl Engine {
             return Ok(Vec::new());
         }
         let dir = self.federation_directory();
-        let devices = crate::ask::seats::devices_of(dir.as_ref(), &pen.iss, false)
+        let read = crate::ask::seats::devices_of_read(dir.as_ref(), &pen.iss, false)
             .await
-            .map_err(|e| crate::federation::Error::Backend(format!("seating cites: {e}")))?;
-        Ok(devices
+            .map_err(|e| {
+                crate::ask::wait_error::federation_error(e, "ask:seating_cites", "seating cites")
+            })?;
+        // Only the gap that adds THIS key matters: another device's missing add
+        // holds nothing up.
+        if !read.devices.iter().any(|d| d.key == own_key) {
+            let gap = crate::ask::seats::gap_adding(dir.as_ref(), &read, &pen.iss, &own_key)
+                .await
+                .map_err(|e| {
+                    crate::ask::wait_error::federation_error(
+                        e,
+                        "ask:seating_cites",
+                        "seating cites",
+                    )
+                })?;
+            if !gap.is_empty() {
+                crate::ask::verdict_log::verdict(
+                    "seating_cites",
+                    None,
+                    "waits",
+                    "the row that adds the signing key is not complete yet",
+                    &gap,
+                );
+                return Err(crate::federation::Error::link_not_held(
+                    "ask:seating_cites",
+                    gap.iter().map(|r| r.hex()).collect::<Vec<_>>().join(","),
+                ));
+            }
+        }
+        Ok(read
+            .devices
             .into_iter()
             .find(|d| d.key == own_key)
             .map(|d| d.roster_heads.into_iter().map(|h| h.0).collect())
@@ -6404,12 +6433,67 @@ impl Engine {
         let signer_roster: Vec<crate::federation::edition2::names::RowId> =
             match crate::ask::seats::person_of_key(directory.as_ref(), &own_key).await {
                 Ok(Some(person)) => {
-                    crate::ask::seats::devices_of(directory.as_ref(), &person, false)
-                        .await
-                        .ok()
-                        .and_then(|d| d.into_iter().find(|d| d.key == own_key))
-                        .map(|d| d.roster_heads)
-                        .unwrap_or_default()
+                    let read = match crate::ask::seats::devices_of_read(
+                        directory.as_ref(),
+                        &person,
+                        false,
+                    )
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(e) => {
+                            crate::ask::verdict_log::verdict(
+                                "seating_cites",
+                                None,
+                                "waits",
+                                "the signing key's person list cannot be read",
+                                &[],
+                            );
+                            tracing::warn!(error = %e, "content grants are not emitted: the signing key's seating cannot be read");
+                            return;
+                        }
+                    };
+                    match read.devices.iter().find(|d| d.key == own_key) {
+                        Some(d) => d.roster_heads.clone(),
+                        None => {
+                            // Only the row that adds this key holds the signing up.
+                            // A read that fails is a gap too: nothing is signed
+                            // without the place; the next run emits.
+                            let gap = match crate::ask::seats::gap_adding(
+                                directory.as_ref(),
+                                &read,
+                                &person,
+                                &own_key,
+                            )
+                            .await
+                            {
+                                Ok(g) => g,
+                                Err(e) => {
+                                    crate::ask::verdict_log::verdict(
+                                        "seating_cites",
+                                        None,
+                                        "waits",
+                                        "the signing key's place cannot be read",
+                                        &[],
+                                    );
+                                    tracing::warn!(error = %e, "content grants are not emitted: the signing key's place cannot be read");
+                                    return;
+                                }
+                            };
+                            if !gap.is_empty() {
+                                crate::ask::verdict_log::verdict(
+                                    "seating_cites",
+                                    None,
+                                    "waits",
+                                    "the row that adds the signing key is not complete yet",
+                                    &gap,
+                                );
+                                tracing::warn!("content grants are not emitted: the signing key's add is not complete yet");
+                                return;
+                            }
+                            Vec::new()
+                        }
+                    }
                 }
                 _ => Vec::new(),
             };
@@ -6794,8 +6878,9 @@ impl Engine {
     /// takedown, a purge): its family, row type, dimension and `asserted_at`,
     /// and nothing of its content ([`crate::ask::takedown::erased_row`]).
     /// `None` where the row is held or no kept set stands for it; a small
-    /// file dropped under its author's withdrawal keeps none, and the held
-    /// `withdraws` row (written under the target's own family) names it.
+    /// file a version before 63.1.0 dropped under its withdrawal kept none,
+    /// and the held `withdraws` row (written under the target's own family)
+    /// names it.
     ///
     /// # Errors
     /// Directory reads.
@@ -7623,7 +7708,21 @@ impl Engine {
         let reading = crate::ask::accord_root::owner_of(dir.as_ref(), &row.sub)
             .await
             .map_err(|e| bad(e.to_string()))?;
-        if reading.owner.as_deref() != Some(owner_iss) {
+        let is_owner = match &reading.owner {
+            Some(o) => {
+                crate::ask::audience::stand_for_one_person(dir.as_ref(), o, &owner_iss.to_owned())
+                    .await
+                    .map_err(|e| {
+                        crate::ask::wait_error::federation_error(
+                            e,
+                            "ask:grant_owner",
+                            "grant_acceptance_draft: the owner's person",
+                        )
+                    })?
+            }
+            None => false,
+        };
+        if !is_owner {
             return Err(bad(format!(
                 "{owner_iss} is not the one live owner of {} ({:?})",
                 row.sub, reading.owner

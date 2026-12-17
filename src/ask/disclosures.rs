@@ -1241,6 +1241,9 @@ where
         Err(lacks) => return Ok(Cut::Waits(lacks)),
     };
     let act = CutAct::Withdrawal { row: w, signer };
+    let say = |answer: &'static str, reason: &'static str, lacks: &[RowId]| {
+        crate::ask::verdict_log::verdict("withdrawn", Some(row), answer, reason, lacks);
+    };
     match erase {
         erasure::Erase::Erase(erasure::Plane::Row) => {
             execute_cut(dir, row, &act, executed_by, at, true).await
@@ -1249,9 +1252,16 @@ where
         erasure::Erase::Erase(_) => cut_disclosures_for(dir, row, &act, executed_by, at).await,
         // `nothing`, or this node's copy is the signer's (or a named
         // party's) own, kept at `self` and served to no one.
-        erasure::Erase::Keeps => Ok(Cut::Stands),
-        erasure::Erase::Wait(erasure::Hold::Row(lacks)) => Ok(Cut::Waits(vec![lacks])),
+        erasure::Erase::Keeps => {
+            say("kept", "the withdrawal counts and this copy stays", &[]);
+            Ok(Cut::Stands)
+        }
+        erasure::Erase::Wait(erasure::Hold::Row(lacks)) => {
+            say("waits", "the erasure lacks a row", &[lacks]);
+            Ok(Cut::Waits(vec![lacks]))
+        }
         erasure::Erase::Wait(erasure::Hold::LegalHold) | erasure::Erase::Refuse(_) => {
+            say("kept", "a legal hold or the family keeps the row", &[]);
             Ok(Cut::Stands)
         }
     }

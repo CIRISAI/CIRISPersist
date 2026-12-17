@@ -1052,6 +1052,10 @@ async fn a_binding_by_a_key_outside_the_room_changes_nothing(dsn: &str, dsn_b: &
 
 /// The same, where nobody holds the outside key's own record: its binding
 /// waits, and only it: the member's node is still served.
+/// A binding by a key of the room itself that waits cannot be written: an
+/// owner binding names no row (the door refuses `refs` on it) and a room key's
+/// own record is held with its seat, so only an unheld key record leaves a
+/// binding waiting.
 async fn a_binding_by_a_key_nobody_holds_leaves_the_others_standing(dsn: &str, dsn_b: &str) {
     outside_key_binds(dsn, dsn_b, false).await;
 }

@@ -71,6 +71,18 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   waits in any way is not in `settled`, one that waits for the device's keys
   included.
 
+- **A removal whose past has the withdrawal of a dropped small file takes
+  effect** (CC 2.7.10). A withdrawn file that carries its bytes is erased by
+  dropping its whole row, and nothing of the row was kept: a removal of a device
+  that named that withdrawal waited for the row for good, and the device stayed
+  on the person's list. The node that drops the row now keeps the set CC 2.7.10
+  names (its id, the rows it names, the fields a rule reads, never the bytes),
+  and a reading gathers what that set names. A withdrawal does not wait for the
+  file it withdrew, so a node that never held the file, or dropped it under an
+  earlier version, reads the removal too. `Engine::erased_row` answers for such
+  a file. **Breaking signature:** `FederationDirectory::drop_erased_row` takes
+  the withdrawal's id and the kept set.
+
 - **An agent's owner's withdrawal deletes the agent's row** (CC 2.4.1.1, rule
   5). It counted, and the cut was never made.
 
@@ -179,7 +191,10 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   withdrawals by one key are read one by one (`ask::withdrawals`). The list is
   read from every row held; the withdrawal need not name it. A device on one
   person's list that signs under its own name is read as that person's, for the
-  withdrawal and for the row withdrawn.
+  withdrawal and for the row withdrawn. A key on two persons' lists speaks for
+  the person its statement names. A removed key's withdrawal that names no list
+  counts where the removal reaches it. A delegation of several scopes is
+  withdrawn like one of a single scope.
   Where that cannot be told yet the answer waits, unless another withdrawal
   counts. Rows and file bytes are deleted on the same answer.
   **Breaking:** `ask::disclosures::Cut` has a new variant `Waits`, the rows a

@@ -262,7 +262,7 @@ async fn invited_person_accepts(dsn: &str, how: Accepts) -> (bool, bool) {
                 effective_at_ms: 1_350,
                 head: &head,
                 further_heads: &[],
-                cites: &[],
+                cites: &[RowId::of_statement(&p.b_record).unwrap().0, p.d1_add.0],
                 trusted_through: &[],
                 asserted_at_ms: 1_350,
             },

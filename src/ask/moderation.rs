@@ -2100,9 +2100,33 @@ where
     // Only the viewer's own consent counts (`consented`: the row's signer is
     // the viewer): a consent of another signer, and a row naming a consent
     // that its signer did not write, are left out of the read.
-    // A key the viewer's person lists is the viewer's: a consent, and its
-    // taking back, from another device of the viewer count.
-    let mut viewer_keys = seats::person_keys(dir, viewer).await?;
+    // Every key that was ever on the viewer's list, live now or not, keeps
+    // its rows in the read: this only keeps strangers out. Whether a device's
+    // act counts (a removal later does not undo what it did before, CC 2.4.1.1)
+    // is the Kernel's reading over the rows. A list that cannot be read
+    // completely yet is a wait: the view is not given.
+    let list = seats::person_keys_read(dir, viewer).await?;
+    if !list.left_out.is_empty() {
+        let lacks: Vec<RowId> = list.left_out.iter().flat_map(|l| l.lacks.clone()).collect();
+        crate::ask::verdict_log::verdict(
+            "consent",
+            Some(item),
+            "waits",
+            "the viewer's device list is not all held",
+            &lacks,
+        );
+        return Err(AskError::Waiting {
+            lacks,
+            not_presentable: Vec::new(),
+        });
+    }
+    let mut viewer_keys = list.keys;
+    viewer_keys.extend(
+        seats::devices_of(dir, viewer, true)
+            .await?
+            .into_iter()
+            .map(|d| d.key),
+    );
     viewer_keys.insert(viewer.clone());
     let is_viewers = |k: Option<Key>| k.is_some_and(|k| viewer_keys.contains(&k));
     let mut consents: Vec<RowId> = Vec::new();
@@ -2116,6 +2140,14 @@ where
     {
         if is_viewers(signer_of(dir, &i).await?) {
             consents.push(i);
+        } else {
+            crate::ask::verdict_log::verdict(
+                "consent",
+                Some(&i),
+                "left_out",
+                "the consent is signed by no key of the viewer",
+                &[],
+            );
         }
     }
     let mut seed = vec![*item];
@@ -2123,7 +2155,22 @@ where
     for c in &consents {
         for i in rows::drop_unproven(dir, scan.naming(c)).await? {
             if is_viewers(signer_of(dir, &i).await?) {
+                crate::ask::verdict_log::verdict(
+                    "consent",
+                    Some(&i),
+                    "counts",
+                    "a row of a key of the viewer names the consent",
+                    &[],
+                );
                 seed.push(i);
+            } else {
+                crate::ask::verdict_log::verdict(
+                    "consent",
+                    Some(&i),
+                    "left_out",
+                    "the row naming the consent is signed by no key of the viewer",
+                    &[],
+                );
             }
         }
     }
@@ -2132,7 +2179,7 @@ where
     let own: BTreeSet<RowId> = seed.iter().copied().filter(|i| i != item).collect();
     let gaps = seats::waits_among(dir, &own, &BTreeMap::new()).await?;
     wait_for_kept(&gaps, &own.iter().copied().collect::<Vec<_>>())?;
-    let cr = seats::concluded_room_with(dir, room, seed).await?;
+    let cr = seats::concluded_room_with(dir, room, seed.clone()).await?;
     let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
         return Err(AskError::Waiting {
             lacks: vec![*item],
@@ -2145,6 +2192,17 @@ where
             r.seat.view_placed = at.is_some() && placement_of(r) == at;
         }
     });
+    for i in seed.iter().filter(|i| **i != *item) {
+        if !cr.presented().rows().iter().any(|r| r.id == *i) {
+            crate::ask::verdict_log::verdict(
+                "consent",
+                Some(i),
+                "left_out",
+                "the room's reading did not present the row",
+                &[],
+            );
+        }
+    }
     let spec = policy_window(FAMILY_ACTION)?;
     let state = kreport_state(
         &spec,

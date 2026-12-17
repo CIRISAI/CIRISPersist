@@ -64,7 +64,7 @@ pub mod token {
     /// RETRYABLE — the crate cannot read the notice here yet: the notice,
     /// its room or its content row is not held. Body: `{notice_id, lacks,
     /// retryable: true}`.
-    pub const WAITING: &str = "takedown_content_unbound";
+    pub const WAITING: &str = crate::federation::steward_purge::token::CONTENT_UNBOUND;
     /// The row asked about is not a held `takedown_notice:{basis}` row.
     pub const NOT_A_NOTICE: &str = "takedown_not_a_notice";
     /// A re-offer of bytes (or of a small file's row) a standing tombstone
@@ -716,11 +716,28 @@ pub(crate) async fn stub_and_drop_row<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let Loaded::Row(r) = rows::load_row(dir, row).await.map_err(rows_err)? else {
+    let Some(json) = kept_set(dir, row).await? else {
         return Ok(0);
     };
+    dir.purge_drop_tombstoned_row(&row.0, plane.as_str(), record_ref, notice_id, Some(&json))
+        .await
+}
+
+/// The kept set of the held row `row` (CC 2.7.10), as `purge_row_stubs` stores
+/// it and [`stub_row`] reads it back: its id, the rows it names, the fields a
+/// rule reads, never the bytes. `None` where no presentable row is held.
+///
+/// # Errors
+/// Directory reads.
+pub(crate) async fn kept_set<D>(dir: &D, row: &RowId) -> Result<Option<String>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Loaded::Row(r) = rows::load_row(dir, row).await.map_err(rows_err)? else {
+        return Ok(None);
+    };
     let Some(lead) = r.voices.first() else {
-        return Ok(0);
+        return Ok(None);
     };
     let stub = RowStub {
         statement_id: hex::encode(lead.statement_id),
@@ -741,10 +758,9 @@ where
             r.payload.as_ref().unwrap_or(&Value::Null),
         ))),
     };
-    let json = serde_json::to_string(&stub)
-        .map_err(|e| Error::Backend(format!("takedown: stub encode: {e}")))?;
-    dir.purge_drop_tombstoned_row(&row.0, plane.as_str(), record_ref, notice_id, Some(&json))
-        .await
+    serde_json::to_string(&stub)
+        .map(Some)
+        .map_err(|e| Error::Backend(format!("takedown: stub encode: {e}")))
 }
 
 /// What this node keeps to NAME a row it dropped whole (a withdrawal its
@@ -769,10 +785,11 @@ pub struct ErasedRow {
 /// held, or was erased without one.
 ///
 /// A kept set is written by a takedown's small-file drop, a steward purge of
-/// a row, and a withdrawal of a family that descends to `row`. A small file
-/// dropped under its author's WITHDRAWAL keeps none
-/// ([`crate::ask::blobs::cut_if_withdrawn`]); there the held `withdraws` row
-/// names the kind: it is written under the target's own family and `sub`
+/// a row, a withdrawal of a family that descends to `row`, and the drop of a
+/// small file under its withdrawal ([`crate::ask::blobs::cut_if_withdrawn`]).
+/// A small file dropped under a withdrawal by a version before 63.1.0 kept
+/// none; there the held `withdraws` row names the kind: it is written under
+/// the target's own family and `sub`
 /// ([`crate::ask::produce::content_withdraw`]).
 ///
 /// # Errors

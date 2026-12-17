@@ -136,6 +136,16 @@ pub mod token {
     /// report's `here`) as [`Error::PurgeRefused`](crate::federation::Error::PurgeRefused).
     /// Body (the federation form): `{sha256_hex, notice_id, retryable: false}`.
     pub const BLOB_PURGED: &str = "blob_purged";
+    /// RETRYABLE (CIRISPersist#1319) -- the takedown notice, its room or its
+    /// content row is not held here yet. Body carries `retryable: true`.
+    pub const CONTENT_UNBOUND: &str = "takedown_content_unbound";
+    /// RETRYABLE (CIRISPersist#1319) -- the steward count cannot be read here
+    /// yet. Body carries `retryable: true`.
+    pub const COUNT_WAITING: &str = "purge_count_waiting";
+
+    /// The tokens that are ordering gaps whatever the body's reason: the
+    /// refusal is re-offered once the row it waits on lands.
+    pub const WAITING: &[&str] = &[CONTENT_UNBOUND, COUNT_WAITING];
 
     /// Every token, for the registry and the from-disk witnesses.
     pub const ALL: &[&str] = &[
@@ -2047,4 +2057,42 @@ pub(crate) fn mock_trace_refusal(attestation_id: &str) -> Error {
                        refuses it (CC 3.1.5, CIRISConstitution#166)",
         }),
     )
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+
+    /// CIRISPersist#1319 -- the body's `retryable` and [`Error::is_wait`] never
+    /// contradict each other, for every token of this door and every reason of
+    /// the `purge_unauthorised` refusal.
+    #[test]
+    fn a_purge_refusal_is_a_wait_exactly_where_its_body_says_retryable() {
+        let mut cases: Vec<(&'static str, serde_json::Value)> = Vec::new();
+        for t in token::ALL.iter().chain(token::WAITING) {
+            if *t == token::UNAUTHORISED {
+                continue;
+            }
+            let retryable = token::WAITING.contains(t);
+            cases.push((t, serde_json::json!({"retryable": retryable})));
+        }
+        for r in unauthorised_reason::ALL {
+            cases.push((
+                token::UNAUTHORISED,
+                serde_json::json!({"reason": r, "retryable": unauthorised_reason::is_retryable(r)}),
+            ));
+        }
+        assert!(
+            cases.iter().any(|(t, _)| token::WAITING.contains(t)),
+            "the wait tokens are among the tokens of the door"
+        );
+        for (t, body) in cases {
+            let said = body["retryable"].as_bool().unwrap();
+            let e = Error::PurgeRefused { token: t, body };
+            assert_eq!(e.is_wait(), said, "{t}: {e:?}");
+        }
+        // The two wait tokens of the ask readings are these.
+        assert!(token::WAITING.contains(&token::CONTENT_UNBOUND));
+        assert!(token::WAITING.contains(&token::COUNT_WAITING));
+    }
 }

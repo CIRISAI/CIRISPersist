@@ -645,6 +645,7 @@ enum Bad {
     KeyEnd,
     AddCite,
     StrangerCite,
+    KeyEndOfA,
 }
 
 /// A row D2 signs in the person's name that names an id nobody holds.
@@ -701,6 +702,21 @@ async fn bad_row(w: &RosterWorld, dsn: &str, kind: Bad) -> Option<Vec<u8>> {
             Some(add_citing(w, &d4, &pen, &w.d2, 4_000).await)
         }
         Bad::StrangerCite => stranger_add(w, dsn).await,
+        Bad::KeyEndOfA => {
+            let d = revoke_owner_binding(
+                &pen,
+                &KeyRevocation {
+                    revoked_key: &w.a.pen.iss,
+                    revoked_after_ms: Some(T0),
+                    placement: GrantPlacement::SelfScope,
+                    trusted_through: &[],
+                    asserted_at_ms: T0 + 2_000,
+                },
+                &invented.0,
+            )
+            .unwrap();
+            Some(sign(&w.d2, &d).await)
+        }
     }
 }
 
@@ -722,7 +738,24 @@ async fn lost_device_before_removal(dsn: &str, kind: Bad) {
     assert_eq!(devices.len(), 3, "three devices: {devices:?}");
     let got = read_with_left_out(&w).await;
     assert_eq!(got.keys, keys(&[&w.a, &w.b, &w.d2]), "three devices");
-    if !matches!(kind, Bad::StrangerCite) {
+    if matches!(kind, Bad::StrangerCite) {
+        let invented = RowId([0xC9; 32]);
+        assert!(
+            got.left_out.iter().all(|l| !l.lacks.contains(&invented)),
+            "a stranger's row is not the person's: {:?}",
+            got.left_out
+        );
+        let owed =
+            w.a.engine
+                .owed_by(&w.a.pen.iss, &[], &[])
+                .await
+                .expect("owed_by reads");
+        assert!(
+            !owed.waiting.contains(&invented),
+            "the person's node does not ask for a stranger's row: {:?}",
+            owed.waiting
+        );
+    } else {
         assert!(
             !got.left_out.is_empty(),
             "the row is reported as missing something"
@@ -974,4 +1007,13 @@ both!(
     sqlite_a_strangers_add_with_an_invented_key_record_does_not_block_a_removal,
     postgres_a_strangers_add_with_an_invented_key_record_does_not_block_a_removal,
     before_stranger_cite
+);
+
+async fn before_key_end_of_a(dsn: &str) {
+    lost_device_before_removal(dsn, Bad::KeyEndOfA).await;
+}
+both!(
+    sqlite_a_lost_device_that_ends_another_key_with_an_invented_reference_does_not_block_its_removal,
+    postgres_a_lost_device_that_ends_another_key_with_an_invented_reference_does_not_block_its_removal,
+    before_key_end_of_a
 );

@@ -1674,14 +1674,23 @@ pub trait FederationDirectory: Send + Sync {
     /// and fold record in one transaction, only while another held row names
     /// it under `target` (the withdrawal, which stays as the record) and no
     /// attestation row stands under its id (the gate is in the statement).
+    /// `stub` is the row's kept set (CC 2.7.10: its id, the rows it names, the
+    /// fields a rule reads, never the bytes), written in the same transaction
+    /// under the id of the `withdrawal` and read back by
+    /// [`Self::purge_row_stub`].
     /// The number of statements deleted; 0 when the gate holds nothing to
     /// drop. Called by [`crate::ask::blobs::cut_if_withdrawn`] alone, for a
     /// `file:v1` row carrying its bytes once the Kernel reads a held
     /// withdrawal as retracting it. Store-internal, like
     /// [`Self::drop_held_row`]. A directory with no edition-2 store refuses
     /// (`Unsupported`).
-    async fn drop_erased_row(&self, row_id: &edition2::names::RowId) -> Result<u64, Error> {
-        let _ = row_id;
+    async fn drop_erased_row(
+        &self,
+        row_id: &edition2::names::RowId,
+        withdrawal: &edition2::names::RowId,
+        stub: &str,
+    ) -> Result<u64, Error> {
+        let _ = (row_id, withdrawal, stub);
         Err(Error::Unsupported {
             method: "drop_erased_row",
         })
@@ -8281,7 +8290,9 @@ pub enum Error {
     /// not held answers WAITING, never a refusal: nothing is stored, and the
     /// same row is admitted when it is re-offered after the named row lands.
     /// **Retryable** ([`Error::is_wait`]), the #858 ordering-gap class beside
-    /// [`Error::AttesterKeyUnknown`].
+    /// [`Error::AttesterKeyUnknown`]. It also covers a reading that waits for a
+    /// row (CIRISPersist#1319): `plane` is then a fixed word of the reading and
+    /// `detail` the ids waited on.
     ///
     /// Both backends answer it for the same fact: sqlite from its
     /// `FOREIGN KEY constraint failed` error, postgres from SQLSTATE 23503
@@ -9137,11 +9148,12 @@ impl Error {
                 admission::dimension_rejected_reason::is_retryable(reason) == Some(true)
             }
             Error::PurgeRefused { token, body } => {
-                *token == steward_purge::token::UNAUTHORISED
-                    && body
-                        .get("reason")
-                        .and_then(serde_json::Value::as_str)
-                        .is_some_and(steward_purge::unauthorised_reason::is_retryable)
+                steward_purge::token::WAITING.contains(token)
+                    || (*token == steward_purge::token::UNAUTHORISED
+                        && body
+                            .get("reason")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(steward_purge::unauthorised_reason::is_retryable))
             }
             _ => false,
         }

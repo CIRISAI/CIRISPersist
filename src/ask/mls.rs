@@ -367,32 +367,36 @@ where
 /// target. A withdrawal placed at the room names its vouch, and the vouch
 /// itself carries no placement: it is gathered only where a caller presents it
 /// or a held disclosure names the room, so a device's withdrawal of a vouch no
-/// one presented would read as a withdrawal of nothing. The extra vouches are
-/// read by [`uncited`] alone, which lists a withdrawal only against a leaf the
-/// committer's tree holds.
+/// one presented would read as a withdrawal of nothing. EVERY MLS reading
+/// gathers through this (CC 2.7.10: a withdrawal ends a row's effect, never its
+/// reading): the withdrawn vouch stays a row, and the Kernel decides by the past
+/// which Commit it still counts for. A vouch not presented gets no room.
 async fn gather_with_withdrawn_vouches<D>(
     dir: &D,
     room: &GroupId32,
     presented: &BTreeSet<RowId>,
+    extra: &[RowId],
 ) -> Result<Gathered, MlsError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let g = gather_with_vouches(dir, room, presented, &[]).await?;
+    let g = gather_with_vouches(dir, room, presented, extra).await?;
     let held: BTreeSet<RowId> = g.rows.iter().map(|r| r.id).collect();
-    let mut all = presented.clone();
-    let before = all.len();
-    all.extend(
-        g.rows
-            .iter()
-            .filter(|r| same_group(r, &g.room_text))
-            .filter_map(|r| r.mls.withdraws)
-            .filter(|v| !held.contains(v)),
-    );
-    if all.len() == before {
+    let targets: BTreeSet<RowId> = g
+        .rows
+        .iter()
+        .filter(|r| same_group(r, &g.room_text))
+        .filter_map(|r| r.mls.withdraws)
+        .filter(|v| !held.contains(v))
+        .collect();
+    if targets.is_empty() {
         return Ok(g);
     }
-    gather_with_vouches(dir, room, &all, &[]).await
+    // The targets are added as rows, not as presented vouches: a vouch the
+    // caller did not present still gets no room, so it counts for no leaf.
+    let mut more: Vec<RowId> = extra.to_vec();
+    more.extend(targets);
+    gather_with_vouches(dir, room, presented, &more).await
 }
 
 impl Gathered {
@@ -434,6 +438,11 @@ impl Gathered {
                     .iter()
                     .any(|(m, ks)| (m == a || ks.contains(a)) && (m == b || ks.contains(b)))
         };
+        // CC: ONLY the key that signed a leaf vouch withdraws it. The one question
+        // an MLS read asks of "the same author" is whether a withdrawal ends a
+        // leaf vouch, so here it is the same KEY, never two keys of one room
+        // voice (`same` stays as it is for the person comparison).
+        let same_key = |a: &Key, b: &Key| a == b;
         let not_aff = |_: &Key| true;
         let no_row = |_: &Key, _: &Key| -> Option<RowId> { None };
         let no_owner = |_: &RowId, _: &Key| -> Option<(Key, BTreeSet<RowId>)> { None };
@@ -442,7 +451,7 @@ impl Gathered {
         let parties = Parties {
             not_affiliation: &not_aff,
             same_person: &same,
-            same_author: &same,
+            same_author: &same_key,
             proxy_live: &no_row,
             delegate_live: &no_row,
             owner_recovery: &no_row,
@@ -489,7 +498,7 @@ pub async fn commit_head<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees), &[]).await?;
     let gid = g.id_of(group)?;
     Ok(g.ask(Some(gid), trees, |c, spec, law, who, obj, commits| {
         mls::commit_head_from(c, law, spec, who, obj, me, commits)
@@ -511,7 +520,7 @@ pub async fn branch_standing<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees), &[]).await?;
     // the group is the Commit's own, derived from its `mls` (and `call`)
     let gid = g.group_of(commit).unwrap_or([0; 32]);
     g.ask(Some(gid), trees, |c, spec, law, who, obj, _| {
@@ -536,7 +545,7 @@ pub async fn commit_delta<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees), &[]).await?;
     // the group is the Commit's own, derived from its `mls` (and `call`)
     let gid = g.group_of(commit).unwrap_or([0; 32]);
     g.ask(Some(gid), trees, |c, spec, law, who, obj, _| {
@@ -560,7 +569,7 @@ pub async fn key_package_spent_by<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees), &[]).await?;
     // The Kernel reads one group's Commits per call; a KeyPackage is spent by
     // a standing Commit of ANY group of its room, so each group held is asked
     // and the answers are joined (no Commit is picked).
@@ -653,7 +662,7 @@ pub async fn key_package_served<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees), &[]).await?;
     let commits: Vec<RowId> = g.commits.keys().copied().collect();
     Ok(g.ask(None, trees, |c, spec, law, who, obj, _| {
         mls::key_package_served(c, law, spec, who, obj, &commits, package)
@@ -703,12 +712,13 @@ where
     else {
         return Err(MlsError::NotRow("the cited Commit names no room"));
     };
-    let mut g = match gather_with_vouches(dir, &room, &presented_of(trees), &[*welcome]).await {
-        Err(MlsError::Ask(AskError::Waiting { lacks, .. })) if lacks.contains(welcome) => {
-            return Err(MlsError::Waiting(*welcome));
-        }
-        other => other?,
-    };
+    let mut g =
+        match gather_with_withdrawn_vouches(dir, &room, &presented_of(trees), &[*welcome]).await {
+            Err(MlsError::Ask(AskError::Waiting { lacks, .. })) if lacks.contains(welcome) => {
+                return Err(MlsError::Waiting(*welcome));
+            }
+            other => other?,
+        };
     g.ask(None, trees, |c, spec, law, who, obj, _| {
         mls::welcome_counts(c, law, spec, who, obj, welcome)
     })
@@ -1289,16 +1299,9 @@ pub struct VouchWithdrawal {
 /// The room's withdrawals of leaf vouches that no Commit that counts cites
 /// (`answering`: the Commits whose cites answer; `None`: any held Commit of the
 /// room), oldest first (`asserted_at`, then id), each with its row. A
-/// withdrawal is listed where its signer speaks for the vouch's member
-/// ([`speaks_for_member`]): any key of the person ends the vouch.
-async fn uncited<D>(
-    dir: &D,
-    g: &Gathered,
-    answering: Option<&BTreeSet<RowId>>,
-) -> Result<Vec<VouchWithdrawal>, MlsError>
-where
-    D: FederationDirectory + ?Sized,
-{
+/// withdrawal is listed where its signer is the key that signed the vouch (CC:
+/// only that key withdraws it; the Kernel is asked with the same rule).
+fn uncited(g: &Gathered, answering: Option<&BTreeSet<RowId>>) -> Vec<VouchWithdrawal> {
     let vouches: BTreeMap<RowId, &PRow> = g
         .rows
         .iter()
@@ -1356,12 +1359,12 @@ where
             );
             continue;
         };
-        if !speaks_for_member(dir, r, &member).await? {
+        if r.signer != vouch.signer {
             verdict(
                 "withdrawal_listed",
                 Some(&r.id),
-                "left_out",
-                "its signer does not speak for the vouch's member",
+                "no_effect",
+                "only the key that signed a leaf vouch withdraws it",
                 &[],
             );
             continue;
@@ -1370,7 +1373,7 @@ where
             "withdrawal_listed",
             Some(&r.id),
             "counts",
-            "the signer speaks for the vouch's member and no Commit that counts cites it",
+            "the vouch's own key withdrew it and no Commit that counts cites it",
             &[],
         );
         out.push(VouchWithdrawal {
@@ -1383,71 +1386,7 @@ where
         });
     }
     out.sort_by_key(|a| (a.asserted_at_ms, a.id));
-    Ok(out)
-}
-
-/// Whether the signer of the withdrawal row `r` speaks for `member`: the
-/// member's own key, or a key the Kernel reads as speaking for the member over
-/// the row's past, or one the rows held prove a key of the member. The door
-/// admits another signer's `withdraws` and it ends nothing.
-async fn speaks_for_member<D>(dir: &D, r: &PRow, member: &Key) -> Result<bool, MlsError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    use crate::present::k5::seat::StatementVoice;
-    if r.signer == *member {
-        return Ok(true);
-    }
-    if r.author.as_deref() != Some(member.as_str()) {
-        return Ok(false);
-    }
-    use crate::ask::verdict_log::verdict;
-    match crate::ask::party::statement_voice_at(dir, &r.id, &r.signer, member, false).await {
-        Ok(StatementVoice::SpeaksFor(p)) => {
-            verdict(
-                "signer_speaks_for",
-                Some(&r.id),
-                if p == *member { "counts" } else { "no_effect" },
-                "the Kernel reads the signer as speaking for a person",
-                &[],
-            );
-            Ok(p == *member)
-        }
-        Ok(StatementVoice::KidNotOfIss) => {
-            let proven = crate::ask::withdrawals::held_proof_of_iss(dir, r, false)
-                .await?
-                .is_some_and(|i| i == *member);
-            verdict(
-                "signer_speaks_for",
-                Some(&r.id),
-                if proven { "counts" } else { "no_effect" },
-                "the Kernel reads the key as not of its iss over the row's past; the held rows decide",
-                &[],
-            );
-            Ok(proven)
-        }
-        Ok(_) => {
-            verdict(
-                "signer_speaks_for",
-                Some(&r.id),
-                "no_effect",
-                "the Kernel reads the signer as speaking for no one here",
-                &[],
-            );
-            Ok(false)
-        }
-        Err(AskError::Undecided { .. } | AskError::UndecidedAt { .. }) => {
-            verdict(
-                "signer_speaks_for",
-                Some(&r.id),
-                "left_out",
-                "the row did not conclude",
-                &[],
-            );
-            Ok(false)
-        }
-        Err(e) => Err(e.into()),
-    }
+    out
 }
 
 /// **The withdrawals a committer has yet to cite** (CC 5.1): the room's
@@ -1474,7 +1413,7 @@ pub async fn uncited_withdrawals<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees)).await?;
+    let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees), &[]).await?;
     let gid = g.id_of(group)?;
     // The tree a committer is on: the stated trees of the group's TIP
     // Commits (those no other Commit of the group names as `prev` or
@@ -1549,8 +1488,7 @@ where
             Some(branch.intersection(&standing).copied().collect())
         }
     };
-    Ok(uncited(dir, &g, answering.as_ref())
-        .await?
+    Ok(uncited(&g, answering.as_ref())
         .into_iter()
         .filter(|w| leaves.contains(&w.vouch_signer))
         .collect())
@@ -1570,14 +1508,176 @@ pub async fn unanswered_withdrawals<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let g = gather_with_withdrawn_vouches(dir, room, &BTreeSet::new()).await?;
+    let g = gather_with_withdrawn_vouches(dir, room, &BTreeSet::new(), &[]).await?;
     // The guard has no tree to state, so no Commit's standing can be read: any
-    // held Commit of the room that cites a withdrawal answers it.
-    Ok(uncited(dir, &g, None)
-        .await?
+    // held Commit of the room that cites a withdrawal answers it. Cost, accepted:
+    // a cite on a losing fork can open the guard, so a device may hold two
+    // unanswered withdrawals; the harm is small (both are listed oldest first and
+    // cited later, and only the device's own key can make one). Stating a tree
+    // here would change the Engine door signature its adopters call.
+    Ok(uncited(&g, None)
         .into_iter()
         .filter(|w| &w.signer == device)
         .collect())
+}
+
+/// A device in the tree (or about to be Added) whose key was ended by a row this
+/// node holds that the branch the committer extends does not have in its past.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyEnding {
+    /// The device key: the signer of the presented vouch.
+    pub device: Key,
+    /// Its presented leaf vouch (the least id where several).
+    pub vouch: RowId,
+    /// The rows a draft names (`refs.also.cites`) so that the ending is in its
+    /// past: the fewest the Kernel still reads the key as ended over (the key's
+    /// own revocation; a landed removal and the answers it stands on), ascending.
+    pub cite: Vec<RowId>,
+}
+
+/// **The ended keys a committer has yet to cite** (the same duty as
+/// [`uncited_withdrawals`]): each device in the tree of the group's tips (the
+/// stated trees) or in `adds` that has a presented leaf vouch and whose key the
+/// Kernel reads as ended over the rows held (its own revocation, or a removal
+/// from the person's list that has LANDED: `key_end::revoked_at`,
+/// `seat::key_evicted`), where the branch the committer extends, a tip with a
+/// stated tree and its past, does not read it as ended. A removal that waits or
+/// did not land is not listed. The ids to name are found by asking the Kernel
+/// the same question over the branch plus candidate rows, smallest set first
+/// (no rule of persist's decides which rows a removal stands on). A key ended
+/// before the branch's past is already in force and is not listed.
+///
+/// # Errors
+/// [`MlsError`].
+pub async fn uncited_key_endings<D>(
+    dir: &D,
+    room: &GroupId32,
+    adds: &[Key],
+    group: MlsGroup<'_>,
+    trees: Trees<'_>,
+) -> Result<Vec<KeyEnding>, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let presented = presented_of(trees);
+    let mut g = gather_with_withdrawn_vouches(dir, room, &presented, &[]).await?;
+    let gid = g.id_of(group)?;
+    let in_group: Vec<&PRow> = g
+        .rows
+        .iter()
+        .filter(|r| r.mls.is_commit && g.commits.get(&r.id) == Some(&gid))
+        .collect();
+    let named: BTreeSet<RowId> = in_group
+        .iter()
+        .flat_map(|r| r.mls.prev.iter().chain(r.mls.further_prev.iter()).copied())
+        .collect();
+    let mut tips: Vec<RowId> = Vec::new();
+    let mut leaves: BTreeSet<Key> = adds.iter().cloned().collect();
+    if let Trees::Stated(m) = trees {
+        for r in in_group.iter().filter(|r| !named.contains(&r.id)) {
+            if let Some(t) = m.trees.get(&r.id) {
+                tips.push(r.id);
+                leaves.extend(t.iter().cloned());
+            }
+        }
+    }
+    let mut vouch_of: BTreeMap<Key, RowId> = BTreeMap::new();
+    for r in g
+        .rows
+        .iter()
+        .filter(|r| r.mls.is_leaf_vouch && presented.contains(&r.id))
+    {
+        let e = vouch_of.entry(r.signer.clone()).or_insert(r.id);
+        if r.id < *e {
+            *e = r.id;
+        }
+    }
+    let devices: Vec<(Key, RowId)> = leaves
+        .iter()
+        .filter_map(|d| vouch_of.get(d).map(|v| (d.clone(), *v)))
+        .collect();
+    let found = g.ask(Some(gid), trees, |c, spec, law, _who, _obj, _| {
+        let tip_idx: Vec<usize> = tips.iter().filter_map(|t| c.g.idx(t)).collect();
+        let on_branch = |q: usize| tip_idx.iter().any(|&t| q == t || c.g.in_past(q, t));
+        let all: Vec<usize> = c.cs().to_vec();
+        let base: BTreeSet<usize> = all
+            .iter()
+            .copied()
+            .filter(|&q| on_branch(q) || c.g.row(q).key.record.is_some())
+            .collect();
+        // an instant no revocation's bound is after: the reading is of the key's
+        // end, not of a Commit's instant
+        let t = i64::MAX;
+        let ended = |set: &BTreeSet<usize>, d: &Key| {
+            let rows: Vec<&PRow> = set.iter().map(|&q| c.g.row(q)).collect();
+            key_ended(&rows, law, spec, d, t)
+        };
+        // the rows of `take` and everything in their causal past, with the branch
+        let with = |take: &[usize]| -> BTreeSet<usize> {
+            let mut set = base.clone();
+            for &q in take {
+                set.insert(q);
+                let anc = c.g.ancestors(q);
+                set.extend(all.iter().copied().filter(|&i| anc.has(i)));
+            }
+            set
+        };
+        let everything: BTreeSet<usize> = all.iter().copied().collect();
+        let mut out: Vec<KeyEnding> = Vec::new();
+        for (d, v) in &devices {
+            if ended(&base, d) || !ended(&everything, d) {
+                continue;
+            }
+            // candidates: rows outside the branch that are not MLS rows
+            let mut cand: Vec<usize> = all
+                .iter()
+                .copied()
+                .filter(|q| !base.contains(q))
+                .filter(|&q| {
+                    let r = c.g.row(q);
+                    !(r.mls.is_commit
+                        || r.mls.is_leaf_vouch
+                        || r.mls.is_welcome
+                        || r.mls.withdraws.is_some())
+                })
+                .collect();
+            cand.sort_by_key(|&q| c.g.row(q).id);
+            let mut take: Vec<usize> = Vec::new();
+            let mut flipped = false;
+            for q in cand {
+                if with(&take).contains(&q) {
+                    continue;
+                }
+                take.push(q);
+                if ended(&with(&take), d) {
+                    flipped = true;
+                    break;
+                }
+            }
+            if !flipped {
+                continue;
+            }
+            let mut k = 0;
+            while k < take.len() {
+                let mut less = take.clone();
+                less.remove(k);
+                if ended(&with(&less), d) {
+                    take = less;
+                } else {
+                    k += 1;
+                }
+            }
+            let mut cite: Vec<RowId> = take.iter().map(|&q| c.g.row(q).id).collect();
+            cite.sort();
+            out.push(KeyEnding {
+                device: d.clone(),
+                vouch: *v,
+                cite,
+            });
+        }
+        out
+    });
+    Ok(found)
 }
 
 /// **The starts of the reader holding `me`** (CC 5.1; the Kernel's
@@ -1596,7 +1696,7 @@ pub async fn welcome_starts<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    let mut g = gather_with_withdrawn_vouches(dir, room, &presented_of(trees), &[]).await?;
     Ok(g.ask(None, trees, |c, spec, law, who, obj, _| {
         mls::welcome_starts(c, law, spec, who, obj, me)
     }))

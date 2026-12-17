@@ -376,6 +376,12 @@ async fn postgres_live_config_is_the_crates_claim() {
 
 /// `owner`'s second device, seated on `e` by the owner's own occurrence row.
 async fn second_device(e: &Engine, owner: &Person, dsn: &str) -> Person {
+    second_device_added(e, owner, dsn).await.0
+}
+
+/// [`second_device`], with the device's record row and the row of the
+/// owner's list that adds it.
+async fn second_device_added(e: &Engine, owner: &Person, dsn: &str) -> (Person, RowId, RowId) {
     use ciris_persist::ask::produce::{
         key_record, occurrence, KeyRecord, Occurrence, OccurrenceKind,
     };
@@ -420,9 +426,9 @@ async fn second_device(e: &Engine, owner: &Person, dsn: &str) -> Person {
     .expect("occurrence draft");
     let by_owner = sign(owner, &occ).await;
     let by_dev = sign(&dev, &further_voice(&by_owner, &dev.pen).expect("voice")).await;
-    put(e, &by_owner).await;
+    let added = put(e, &by_owner).await;
     put(e, &by_dev).await;
-    dev
+    (dev, rec_row, added)
 }
 
 /// The owner's settings, spoken from either of its devices: a replacement or
@@ -560,6 +566,139 @@ async fn postgres_a_persons_other_device_replaces_and_withdraws_its_settings() {
         return;
     };
     config_devices_body(&dsn).await;
+}
+
+/// The owner's settings, in each device's OWN key's name: a second live device
+/// of the person counts as the person; a device the person removed, and a
+/// stranger's key that only claims the person, do not.
+async fn config_own_key_body(dsn: &str) {
+    use ciris_persist::ask::produce::{evict_device, Eviction, GrantPlacement};
+    let ps = people(dsn, 2).await;
+    let (node, stranger) = (&ps[0], &ps[1]);
+    let e = &node.engine;
+    let dir = e.federation_directory();
+    let owner = person(dsn).await;
+    put(e, &owner.record).await;
+    let binding = bind(e, &owner, node).await;
+    let dev = second_device(e, &owner, dsn).await;
+    let (gone, gone_record, gone_added) = second_device_added(e, &owner, dsn).await;
+    let v1: &'static Value = Box::leak(Box::new(Value::Map(vec![(
+        Value::Text("level".into()),
+        Value::Uint(1),
+    )])));
+    let set = |key: &'static str, at: u64| ConfigSet {
+        node: &node.pen.iss,
+        key,
+        value: v1,
+        scope: ClaimScope::SelfCollective,
+        head: Some(&binding.0),
+        replaces: None,
+        asserted_at_ms: at,
+    };
+    let live = |k: &'static str| {
+        let (dir, n) = (dir.clone(), node.pen.iss.clone());
+        async move {
+            live_config(dir.as_ref(), &n)
+                .await
+                .expect("read")
+                .live
+                .get(k)
+                .cloned()
+        }
+    };
+    let slot = |k: &'static str| {
+        let (dir, n) = (dir.clone(), node.pen.iss.clone());
+        async move { config_value(dir.as_ref(), &n, k).await.expect("slot") }
+    };
+    // The second live device, in its own name.
+    let row = sign(
+        &dev,
+        &config_set(&dev.pen, &set("by_device", 10_000)).unwrap(),
+    )
+    .await;
+    let row_id = put(e, &row).await;
+    assert!(
+        matches!(live("by_device").await, Some(ConfigLive::InForce { row: r, .. }) if r == row_id),
+        "a second live device's row, in its own name, is the person's"
+    );
+    assert_eq!(slot("by_device").await, ConfigSlot::Value(v1.clone()));
+    // A stranger's key that claims the person: nothing.
+    let claim = sign(
+        stranger,
+        &config_set(
+            &Pen {
+                kid: stranger.pen.kid,
+                iss: owner.pen.iss.clone(),
+            },
+            &set("by_stranger", 10_100),
+        )
+        .unwrap(),
+    )
+    .await;
+    let _ = e.put_edition2_statement(&claim, None).await;
+    let own = sign(
+        stranger,
+        &config_set(&stranger.pen, &set("by_stranger_own", 10_200)).unwrap(),
+    )
+    .await;
+    let _ = e.put_edition2_statement(&own, None).await;
+    for k in ["by_stranger", "by_stranger_own"] {
+        assert_eq!(
+            slot(k).await,
+            ConfigSlot::Unset,
+            "a stranger's key sets nothing ({k})"
+        );
+    }
+    // A device the person removed: its later row does not count.
+    let removal = evict_device(
+        &owner.pen,
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &owner.pen.iss,
+            occurrence_key_id: &gone.pen.iss,
+            author: Some(&owner.pen.iss),
+            for_key_id: None,
+            revoked_at_ms: 20_000,
+            effective_at_ms: 20_000,
+            head: &gone_added.0,
+            further_heads: &[],
+            cites: &[gone_record.0, gone_added.0],
+            trusted_through: &[],
+            asserted_at_ms: 20_000,
+        },
+    )
+    .expect("eviction");
+    put(e, &sign(&owner, &removal).await).await;
+    let late = sign(
+        &gone,
+        &config_set(&gone.pen, &set("by_removed", 30_000)).unwrap(),
+    )
+    .await;
+    let _ = e.put_edition2_statement(&late, None).await;
+    assert_eq!(
+        slot("by_removed").await,
+        ConfigSlot::Unset,
+        "a device the person removed sets nothing after its removal"
+    );
+    assert_eq!(
+        live("by_removed").await.unwrap_or(ConfigLive::Unset),
+        ConfigLive::Unset
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_second_devices_own_key_row_is_the_persons_a_removed_or_stranger_key_is_not() {
+    config_own_key_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_second_devices_own_key_row_is_the_persons_a_removed_or_stranger_key_is_not() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    config_own_key_body(&dsn).await;
 }
 
 /// A config row about the node by a key that is neither the node nor its

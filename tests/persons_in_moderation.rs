@@ -699,6 +699,176 @@ async fn removed_device_consent_body(dsn: &str) {
     );
 }
 
+/// A lifted act in a room of a, b, c; `d` a second device of b. The view for b.
+async fn lifted_world(dsn: &str) -> (World, RowId, i64) {
+    let w = world(dsn, 1).await;
+    let (a, b, c) = (&w.ps[0], &w.ps[1], &w.ps[2]);
+    let now = now_ms();
+    let at = u64::try_from(now).unwrap();
+    let act_id = put(
+        w.e(),
+        &sign(
+            a,
+            &quarantine_withhold(&a.pen, &act(&w.group, &w.head, 2000), &c.pen.iss).unwrap(),
+        )
+        .await,
+    )
+    .await;
+    for p in [b, c] {
+        let st = sign(
+            p,
+            &objection_raised(&p.pen, &act(&w.group, &w.head, at), &act_id.0, None).unwrap(),
+        )
+        .await;
+        put(w.e(), &st).await;
+    }
+    (w, act_id, now)
+}
+
+/// The second device takes the consent back and is removed LATER, the taking
+/// back in the removal's past (named as trusted): what it did before its
+/// removal stands, the item is not shown by choice again. A consent the
+/// device gives after its removal shows nothing. A stranger's row changes
+/// nothing and nothing waits.
+async fn removed_later_body(dsn: &str) {
+    let (w, act_id, now) = lifted_world(dsn).await;
+    let b = &w.ps[1];
+    let s = &w.ps[3];
+    let dir = w.e().federation_directory();
+    let at = u64::try_from(now).unwrap();
+    let view = || async {
+        lifted_item_view(
+            dir.as_ref(),
+            &w.gid,
+            &act_id,
+            &w.item,
+            &b.pen.iss,
+            "reported",
+            now,
+        )
+        .await
+        .expect("a view, not a wait")
+    };
+    let agree = sign(
+        b,
+        &view_consent(&b.pen, &act(&w.group, &w.head, at), "reported", &w.item.0).unwrap(),
+    )
+    .await;
+    put(w.e(), &agree).await;
+    assert_eq!(view().await, Some(Viewer::ShownByChoice), "b agreed");
+    let back = sign(
+        &w.d,
+        &content_withdraw(
+            &w.pen_d(1),
+            &Retraction {
+                target_statement: &agree,
+                head: &w.head.0,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at + 50,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let back_id = put(w.e(), &back).await;
+    assert_eq!(
+        view().await,
+        Some(Viewer::Held),
+        "taken back on the second device"
+    );
+    // A stranger's withdrawal of the consent: no effect, no waiting.
+    let pen_s = Pen {
+        kid: s.pen.kid,
+        iss: b.pen.iss.clone(),
+    };
+    let theirs = sign(
+        s,
+        &content_withdraw(
+            &pen_s,
+            &Retraction {
+                target_statement: &agree,
+                head: &w.head.0,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at + 60,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let _ = w.e().put_edition2_statement(&theirs, None).await;
+    assert_eq!(
+        view().await,
+        Some(Viewer::Held),
+        "a stranger's row changes nothing"
+    );
+    // The device is removed later; the taking back is in the removal's past.
+    let revoke = revoke_key(
+        &w.d.pen,
+        &KeyRevocation {
+            revoked_key: &w.d.pen.iss,
+            revoked_after_ms: Some(at + 100),
+            placement: GrantPlacement::Federation,
+            trusted_through: &[back_id.0],
+            asserted_at_ms: at + 100,
+        },
+    )
+    .unwrap();
+    put(w.e(), &sign(&w.d, &revoke).await).await;
+    assert_eq!(
+        view().await,
+        Some(Viewer::Held),
+        "removed later: what it took back before its removal stays taken back"
+    );
+}
+
+/// A consent the second device gives after its removal shows nothing.
+async fn consent_after_removal_body(dsn: &str) {
+    let (w, act_id, now) = lifted_world(dsn).await;
+    let b = &w.ps[1];
+    let dir = w.e().federation_directory();
+    let at = u64::try_from(now).unwrap();
+    let revoke = revoke_key(
+        &w.d.pen,
+        &KeyRevocation {
+            revoked_key: &w.d.pen.iss,
+            revoked_after_ms: Some(at + 100),
+            placement: GrantPlacement::Federation,
+            trusted_through: &[],
+            asserted_at_ms: at + 100,
+        },
+    )
+    .unwrap();
+    put(w.e(), &sign(&w.d, &revoke).await).await;
+    let late = sign(
+        &w.d,
+        &view_consent(
+            &w.pen_d(1),
+            &act(&w.group, &w.head, at + 500),
+            "reported",
+            &w.item.0,
+        )
+        .unwrap(),
+    )
+    .await;
+    let _ = w.e().put_edition2_statement(&late, None).await;
+    let seen = lifted_item_view(
+        dir.as_ref(),
+        &w.gid,
+        &act_id,
+        &w.item,
+        &b.pen.iss,
+        "reported",
+        now,
+    )
+    .await
+    .expect("a view, not a wait");
+    assert_eq!(
+        seen,
+        Some(Viewer::Held),
+        "a consent from a removed device, given after its removal, shows nothing"
+    );
+}
+
 macro_rules! on_both {
     ($sq:ident, $pg:ident, $body:ident) => {
         #[tokio::test(flavor = "multi_thread")]
@@ -746,4 +916,15 @@ on_both!(
     sqlite_a_removed_devices_withdrawal_after_its_removal_withdraws_nothing,
     postgres_a_removed_devices_withdrawal_after_its_removal_withdraws_nothing,
     removed_device_consent_body
+);
+
+on_both!(
+    sqlite_a_device_removed_later_does_not_undo_its_taking_back,
+    postgres_a_device_removed_later_does_not_undo_its_taking_back,
+    removed_later_body
+);
+on_both!(
+    sqlite_a_consent_after_the_devices_removal_shows_nothing,
+    postgres_a_consent_after_the_devices_removal_shows_nothing,
+    consent_after_removal_body
 );

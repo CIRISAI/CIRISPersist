@@ -31,6 +31,9 @@ use ed25519_dalek::SigningKey;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+#[path = "common/verdict_log.rs"]
+mod verdict_log;
+
 fn fresh() -> [u8; 32] {
     let mut b = [0u8; 32];
     b[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
@@ -449,6 +452,7 @@ async fn own_occurrence_window_body(dsn: &str) {
 }
 
 async fn member_row_waits_body(dsn: &str) {
+    verdict_log::init();
     let w = world(dsn).await;
     assert_eq!(w.room().await.unwrap().len(), 3);
     let st = sign(
@@ -464,6 +468,7 @@ async fn member_row_waits_body(dsn: &str) {
 }
 
 async fn members_remove_body(dsn: &str) {
+    verdict_log::init();
     let w = world(dsn).await;
     let st = sign(
         &w.rb,
@@ -514,6 +519,7 @@ async fn members_remove_body(dsn: &str) {
 }
 
 async fn removal_read_keeps_other_members_wait_body(dsn: &str) {
+    verdict_log::init();
     let w = world(dsn).await;
     let own = |who: &Person| objection_raised(&who.pen, &w.act(T0), &NOBODY, None).unwrap();
     let b = sign(&w.rb, &own(&w.rb)).await;

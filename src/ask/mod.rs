@@ -76,4 +76,5 @@ pub mod steward;
 pub mod takedown;
 pub mod verdict_log;
 pub mod voice_gate;
+pub(crate) mod wait_error;
 pub mod withdrawals;

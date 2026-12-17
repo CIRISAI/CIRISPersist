@@ -783,9 +783,14 @@ async fn an_insiders_end_still_waits(dsn: &str) {
     println!("insider revocation held: {out:?}");
     let dir = w.store.federation_directory();
     let r = person_keys(dir.as_ref(), &w.v.pen.iss).await;
+    assert!(r.is_ok(), "the list answers: {r:?}");
+    let read = ciris_persist::ask::seats::person_keys_read(dir.as_ref(), &w.v.pen.iss)
+        .await
+        .expect("the list reads");
     assert!(
-        matches!(r, Err(ciris_persist::ask::seats::AskError::Waiting { .. })),
-        "an insider's end with an unheld ref waits: {r:?}"
+        read.left_out.iter().any(|l| l.lacks.contains(&unheld())),
+        "the end is reported with the row it lacks: {:?}",
+        read.left_out
     );
 }
 

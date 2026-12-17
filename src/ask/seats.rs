@@ -109,6 +109,7 @@
 //! counted unseat of a duty (recall or withdrawal: the wire does not say). The
 //! admission word comes from the row's shape (section 32).
 
+use crate::federation::edition2::index_reads::RowSelector;
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::k5::key_end::{self, KeyReading};
@@ -128,16 +129,19 @@ use crate::present::{Id, Key, PRow, PresentError, Word};
 use super::rows::{self, Incomplete, RowSet};
 
 mod counted_cites;
+mod devices_read;
 mod restart;
 use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{identity_ref, identity_ref_thumbprint};
 use ciris_verify_core::namespace_match::family_id;
 pub use counted_cites::{counted_cites, CountedCites};
+pub use devices_read::{devices_of_read, gap_adding, DevicesRead};
 pub use restart::{restart_pending, RestartError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+mod dropped_rows;
 #[cfg(test)]
 mod fixtures;
 // Connected to the readings with `standing` (see `decide`).
@@ -463,6 +467,10 @@ struct Seed {
     /// A read for drafting or co-signing a removal: an incomplete row signed
     /// by one of these keys is left out, whoever stands behind it.
     unheld_of: Vec<Key>,
+    /// The reading asks whose voice a key is and nothing about duties: a
+    /// delegation the seat lane cannot present (several scopes on one row) is
+    /// read as a row of no kind. It stands in no device list.
+    signers_only: bool,
 }
 
 /// A gathered row left out of a room read because its past is not all held:
@@ -619,8 +627,7 @@ where
     // or named by a row of the reading, still waits.
     let asked_by_id: BTreeSet<RowId> = seed.rows.iter().copied().chain(seed.founding).collect();
     let ids = without_unproven(dir, ids, &asked_by_id).await?;
-    let ids = rows::past(dir, &ids).await?;
-    let first = RowSet::gather(dir, &ids.iter().copied().collect::<Vec<_>>()).await?;
+    let (ids, first) = dropped_rows::gather_past(dir, &ids).await?;
     // Item 2: the keys those rows are signed by or name, and their key lane.
     let mut keys: BTreeSet<Key> = seed.keys.iter().cloned().collect();
     for r in first.rows.values() {
@@ -644,8 +651,7 @@ where
     all.extend(below);
     let all = without_unproven(dir, all, &asked_by_id).await?;
     let roots = all.clone();
-    let all = rows::past(dir, &all).await?;
-    let mut set = RowSet::gather(dir, &all.into_iter().collect::<Vec<_>>()).await?;
+    let (_, mut set) = dropped_rows::gather_past(dir, &all).await?;
     let over = set.key();
     // v62.1.1 (CIRISPersist#1315) — a held voice of a row whose author has
     // stated nothing here is not yet a row. Where only a selector brought it
@@ -653,7 +659,15 @@ where
     // id or named by a presented row, it still waits. `over` is taken first,
     // so the author's statement landing changes the key.
     let asked: BTreeSet<RowId> = seed.rows.iter().copied().chain(seed.founding).collect();
-    set.leave_out_unauthored(&asked);
+    for id in set.leave_out_unauthored(&asked) {
+        crate::ask::verdict_log::verdict(
+            "in_room",
+            Some(&id),
+            "left_out",
+            "selected_row_author_stated_nothing_here",
+            &[],
+        );
+    }
     // v62.8.0 — a row asked for by id that no statement proves yet is held and
     // no voice: the answer waits on it by name. One a selector brought in is
     // left out, as it stood before it was kept.
@@ -672,6 +686,9 @@ where
             set.lacks.remove(&id);
         }
     }
+    // A withdrawal does not wait for the file it withdrew, which another node
+    // has dropped and this one never held.
+    dropped_rows::strip(&mut set, &asked);
     // v63.1.0 -- a row the reading leaves out is never waited on, at any depth
     // of the past: a row that names it (T over E, E erased) reads as if it
     // named nothing there.
@@ -689,6 +706,21 @@ where
     // later landing still changes the key.
     let reading = stalled_rows::reading(&set, seed, law()?)?;
     let gone = window_rows::left_out(dir, &set.rows, law()?, &asked, &reading).await?;
+    if crate::ask::verdict_log::enabled() {
+        for id in &gone {
+            if let Some(r) = set.rows.get(id) {
+                crate::ask::verdict_log::verdict_fam(
+                    "in_room",
+                    id,
+                    &r.family,
+                    "left_out",
+                    "window_row_outside_the_rosters_read",
+                    &[],
+                    &[],
+                );
+            }
+        }
+    }
     window_rows::leave_out(&mut set, &gone, &asked);
     // A row whose past is not all held waits the reading only where the
     // reading stands behind it.
@@ -765,6 +797,10 @@ where
     // (a shape the text gives a meaning this crate cannot express) one a
     // seated key signed or a held end of its signer reaches.
     for (id, class) in &reading.defects {
+        if seed.signers_only && set.rows.get(id).is_some_and(|r| fam(r, P_DELEGATES)) {
+            set.standins.insert(*id);
+            continue;
+        }
         if asked.contains(id) || seed.founding == Some(*id) || !set.rows.contains_key(id) {
             continue;
         }
@@ -777,7 +813,90 @@ where
         }
     }
     stalled.extend(dropped);
+    if crate::ask::verdict_log::enabled() {
+        log_live_signers_rows(dir, seed, &set, &reading, &stalled).await;
+    }
     Ok((GatheredSet { set, over }, stalled))
+}
+
+/// The verdict lines that say what became of the rows a LIVE member signed:
+/// one `seen` line for each row of the reading (with the refs it names that
+/// are not among its `names`, the likely place a missing row goes unnoticed)
+/// and one `not_gathered` line for each held row of a live key that never
+/// reached the set. Only where the verdict target is on.
+async fn log_live_signers_rows<D>(
+    dir: &D,
+    seed: &Seed,
+    set: &RowSet,
+    reading: &stalled_rows::Reading,
+    stalled: &[Stalled],
+) where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::verdict_log::verdict_fam;
+    if seed.founding.is_none() {
+        return;
+    }
+    for r in set.rows.values() {
+        if !r.voices.iter().any(|v| reading.live.contains(&v.key)) {
+            continue;
+        }
+        let unnamed: Vec<RowId> = r
+            .refs
+            .iter()
+            .map(|n| n.row)
+            .filter(|n| !r.names.contains(n))
+            .collect();
+        let names: Vec<RowId> = r.names.to_vec();
+        if unnamed.is_empty() {
+            verdict_fam(
+                "in_room",
+                &r.id,
+                &r.family,
+                "seen",
+                "live_signer_row_read",
+                &names,
+                &[],
+            );
+        } else {
+            verdict_fam(
+                "in_room",
+                &r.id,
+                &r.family,
+                "seen",
+                "live_signer_row_names_a_ref_it_does_not_follow",
+                &names,
+                &unnamed,
+            );
+        }
+    }
+    let known: BTreeSet<RowId> = set
+        .rows
+        .keys()
+        .copied()
+        .chain(stalled.iter().map(|s| s.row.id))
+        .collect();
+    for key in &reading.live {
+        let Ok(held) = rows::select(
+            dir,
+            &crate::federation::edition2::index_reads::RowSelector::Signer(key.clone()),
+        )
+        .await
+        else {
+            continue;
+        };
+        for id in held {
+            if !known.contains(&id) {
+                crate::ask::verdict_log::verdict(
+                    "in_room",
+                    Some(&id),
+                    "not_gathered",
+                    "held_row_of_a_live_key_never_reached_the_reading",
+                    &[],
+                );
+            }
+        }
+    }
 }
 
 /// The most rows [`waits_among`] reads in one call.
@@ -825,10 +944,13 @@ where
                 n
             }
             rows::Loaded::Absent | rows::Loaded::Unproven { .. } => {
-                if crate::ask::takedown::stub_row(dir, &id).await?.is_none() {
-                    bad.insert(id);
+                match crate::ask::takedown::stub_row(dir, &id).await? {
+                    Some(kept) => kept.names.iter().copied().collect(),
+                    None => {
+                        bad.insert(id);
+                        BTreeSet::new()
+                    }
                 }
-                BTreeSet::new()
             }
         };
         queue.extend(followed.iter().copied());
@@ -868,8 +990,9 @@ where
     Ok(out)
 }
 
-/// The names of a presented row, an occurrence's build cites left out (CC
-/// 3.3.6: a build never gates): a cite held as a build row, and the one cite
+/// The names of a presented row, the file a withdrawal withdrew left out where
+/// it is not held (CC 2.7.10), and an occurrence's build cites (CC 3.3.6: a
+/// build never gates): a cite held as a build row, and the one cite
 /// not held of an occurrence that states a build manifest hash and cites no
 /// held build.
 async fn row_names_without_build<D>(
@@ -880,6 +1003,12 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut out: BTreeSet<RowId> = p.names.iter().copied().collect();
+    // A withdrawal does not wait for the file it withdrew.
+    if let Some(t) = dropped_rows::droppable_target(p) {
+        if matches!(rows::load_row(dir, &t).await?, rows::Loaded::Absent) {
+            out.remove(&t);
+        }
+    }
     if p.family != family_id(P_OCCURRENCE) {
         return Ok(out);
     }
@@ -940,6 +1069,14 @@ where
             };
         if !no_row_yet {
             out.insert(id);
+        } else {
+            crate::ask::verdict_log::verdict(
+                "in_room",
+                Some(&id),
+                "left_out",
+                "selected_row_no_statement_proven",
+                &[],
+            );
         }
     }
     Ok(out)
@@ -1095,6 +1232,32 @@ where
             rows,
             keys,
             left_out: Some(left_out),
+            ..Seed::default()
+        },
+    )
+    .await
+}
+
+/// [`presented_over_leaving_out`] for a reading that asks whose voice a key is:
+/// a delegation of several scopes, valid on the wire, is read as a row of no
+/// kind, whether it is asked about or named. Who signed a row never depends on
+/// how many scopes it has.
+pub(super) async fn presented_for_signers<D>(
+    dir: &D,
+    rows: Vec<RowId>,
+    keys: Vec<Key>,
+    left_out: BTreeSet<RowId>,
+) -> Result<Presented, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    present_for(
+        dir,
+        &Seed {
+            rows,
+            keys,
+            left_out: Some(left_out),
+            signers_only: true,
             ..Seed::default()
         },
     )
@@ -3465,35 +3628,46 @@ where
     // Every held row of the person's list whose past is not all held, with
     // what it waits on: an add, a removal, the end of a key of the person.
     // A removal does not wait on a row it names only as trusted.
+    // Only a row with a voice of a key of the person is the person's: a row
+    // another writes about the person is no part of the list.
+    let mut mine: BTreeSet<Key> = keys.clone();
+    mine.insert(person.clone());
+    let spoken = |r: &PRow| r.voices.iter().any(|v| mine.contains(&v.key));
+    let mut selected: BTreeSet<RowId> = BTreeSet::new();
+    let occ = RowSelector::OccurrenceKey(person.clone());
+    selected.extend(rows::select(dir, &occ).await?);
+    for k in &mine {
+        selected.extend(rows::select(dir, &RowSelector::LaneRows(k.clone())).await?);
+    }
     let mut cand: Vec<(RowId, BTreeSet<RowId>)> = Vec::new();
     let mut removals: Vec<RowId> = Vec::new();
-    for fam_prefix in [P_OCCURRENCE, P_OCCURRENCE_REVOCATION, P_KEY_REVOCATION] {
-        for id in rows::rows_by_family(dir, &family_id(fam_prefix)).await? {
-            let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? else {
-                continue;
-            };
-            let about = if fam_prefix == P_KEY_REVOCATION {
-                r.sub == *person || keys.contains(&r.sub)
-            } else {
-                r.payload
-                    .as_ref()
-                    .and_then(|pl| pl.get_text("identity_key_id"))
-                    .and_then(Value::as_text)
-                    == Some(person.as_str())
-            };
-            if !about {
-                continue;
-            }
-            let names: BTreeSet<RowId> = row_names_without_build(dir, &r)
-                .await?
-                .into_iter()
-                .filter(|n| trusted_names::must_be_held_alone(&r, n))
-                .collect();
-            if fam_prefix == P_OCCURRENCE_REVOCATION {
-                removals.push(id);
-            }
-            cand.push((id, names));
+    for id in selected {
+        let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        let about = if fam(&r, P_KEY_REVOCATION) {
+            mine.contains(&r.sub)
+        } else if fam(&r, P_OCCURRENCE) || fam(&r, P_OCCURRENCE_REVOCATION) {
+            r.payload
+                .as_ref()
+                .and_then(|pl| pl.get_text("identity_key_id"))
+                .and_then(Value::as_text)
+                == Some(person.as_str())
+        } else {
+            false
+        };
+        if !about || !spoken(&r) {
+            continue;
         }
+        let names: BTreeSet<RowId> = row_names_without_build(dir, &r)
+            .await?
+            .into_iter()
+            .filter(|n| trusted_names::must_be_held_alone(&r, n))
+            .collect();
+        if fam(&r, P_OCCURRENCE_REVOCATION) {
+            removals.push(id);
+        }
+        cand.push((id, names));
     }
     let ids: BTreeSet<RowId> = cand.iter().flat_map(|(_, n)| n.iter().copied()).collect();
     let waits = waits_among(dir, &ids, &BTreeMap::new()).await?;
@@ -4000,6 +4174,39 @@ pub(super) fn identities_accepted(p: &Presented, key: &Key) -> BTreeSet<Key> {
     identities_where(p, key, |r| {
         fam(r, P_OCCURRENCE) && r.voices.iter().any(|v| v.key == *key)
     })
+}
+
+/// `p` read for `person` alone: the founding record of every other person's
+/// device list is a row of no kind, so the Kernel reads `person`'s list without
+/// the others. A statement names its person, so a key on two persons' lists
+/// speaks for the one named. An agent's record founds no such list and stays.
+/// `None` where no other list is held.
+pub(super) fn read_for_person(p: &Presented, person: &Key) -> Option<Presented> {
+    let other = |r: &PRow| {
+        fam(r, P_KEY_RECORD)
+            && is_founding(r)
+            && r.seat.scope.as_deref() == Some("self")
+            && r.signer != *person
+    };
+    p.rows().iter().any(other).then(|| {
+        p.mapped(|r| {
+            if other(r) {
+                r.seat = Default::default();
+            }
+        })
+    })
+}
+
+/// Whether `person`'s list has or had `key` (the Kernel's `seat::linked_keys`),
+/// by an add `key` signed too. Never for an agent's key.
+pub(super) fn was_listed(p: &Presented, key: &Key, person: &Key) -> bool {
+    let agent = p.rows().iter().any(|r| {
+        fam(r, P_KEY_RECORD) && r.sub == *key && identity_types(r).iter().any(|t| t == "agent")
+    });
+    let law = p.law();
+    !agent
+        && identities_accepted(p, key).contains(person)
+        && p.read(|sc, spec| seat::linked_keys(sc, law, spec, key).contains(person))
 }
 
 /// Whether `key` signed the founding record of a list of its own held in `p`.

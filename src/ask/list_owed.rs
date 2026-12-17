@@ -255,8 +255,11 @@ where
     // (that reading itself waits where an add is not held). Its wait is part
     // of the answer.
     let mut keys: BTreeSet<Key> = BTreeSet::from([person.clone()]);
-    match seats::devices_of(dir, person, true).await {
-        Ok(devices) => keys.extend(devices.into_iter().map(|d| d.key)),
+    match seats::devices_of_read(dir, person, true).await {
+        Ok(read) => {
+            lacks.extend(read.lacks().into_iter().filter(|r| !never.contains(r)));
+            keys.extend(read.devices.into_iter().map(|d| d.key));
+        }
         Err(AskError::Waiting {
             lacks: l,
             not_presentable,

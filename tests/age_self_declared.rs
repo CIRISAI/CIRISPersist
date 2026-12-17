@@ -309,6 +309,18 @@ async fn age_self_declared_postgres() {
 
 /// The owner's second device, seated by the owner's own occurrence row.
 async fn second_device(k: &Person, owner: &Person) -> Person {
+    second_device_added(k, owner).await.0
+}
+
+/// [`second_device`], with the row of the owner's list that adds it.
+async fn second_device_added(
+    k: &Person,
+    owner: &Person,
+) -> (
+    Person,
+    ciris_persist::federation::edition2::names::RowId,
+    ciris_persist::federation::edition2::names::RowId,
+) {
     // The owner's second device, seated by the owner's own occurrence row.
     let dev = person("sqlite::memory:", "user").await;
     let rec = key_record(&KeyRecord {
@@ -362,9 +374,10 @@ async fn second_device(k: &Person, owner: &Person) -> Person {
         .sign_draft(&further_voice(&by_owner, &dev.pen).expect("voice"))
         .await
         .expect("device signs");
+    let added = ciris_persist::federation::edition2::names::RowId::of_statement(&by_owner).unwrap();
     held(by_owner).await;
     held(by_dev).await;
-    dev
+    (dev, rec_row, added)
 }
 
 /// A person's second device declares the band as the person (the pen's `iss`
@@ -407,6 +420,85 @@ async fn device_body(store: &Store) {
         AgeBandFine::Under13,
         "a band a key declares by claiming the person is not read"
     );
+}
+
+/// The band is read for the owner's PERSON by a caller that is one of the
+/// person's live devices (each stands for the person); a device the person
+/// removed and a stranger's key are refused as not the owner.
+async fn device_caller_body(store: &Store) {
+    use ciris_persist::ask::produce::{evict_device, Eviction, GrantPlacement};
+    let (k, owner, _other) = world(store).await;
+    let now = now_ms();
+    let dev = second_device(&k, &owner).await;
+    let (gone, gone_record, gone_added) = second_device_added(&k, &owner).await;
+    // Each declares a band in its own key's name.
+    declare(&k, &dev, "13_15", now - 5_000, None).await;
+    declare(&k, &gone, "13_15", now - 5_000, None).await;
+    let stranger = person("sqlite::memory:", "user").await;
+    k.engine
+        .put_edition2_statement(&stranger.record, None)
+        .await
+        .expect("held");
+    declare(&k, &stranger, "13_15", now - 5_000, None).await;
+    let d = dev.pen.iss.clone();
+    assert_eq!(
+        k.engine.age_band_fine(&d, &d).await.unwrap(),
+        AgeBandFine::EarlyTeen13_15,
+        "a live device of the node's owner reads as the owner"
+    );
+    // The person removes `gone`.
+    let removal = evict_device(
+        &owner.pen,
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &owner.pen.iss,
+            occurrence_key_id: &gone.pen.iss,
+            author: Some(&owner.pen.iss),
+            for_key_id: None,
+            revoked_at_ms: now - 4_000,
+            effective_at_ms: now - 4_000,
+            head: &gone_added.0,
+            further_heads: &[],
+            cites: &[gone_record.0, gone_added.0],
+            trusted_through: &[],
+            asserted_at_ms: now - 4_000,
+        },
+    )
+    .expect("eviction");
+    k.engine
+        .put_edition2_statement(&owner.engine.sign_draft(&removal).await.unwrap(), None)
+        .await
+        .expect("held");
+    for (who, what) in [
+        (&gone, "a device the person removed"),
+        (&stranger, "a stranger's key"),
+    ] {
+        let i = who.pen.iss.clone();
+        let e = k.engine.age_band_fine(&i, &i).await.unwrap_err();
+        assert!(
+            refusal(&e).contains("age_band_read_not_owner"),
+            "{what} is not the owner: {e}"
+        );
+    }
+    assert_eq!(
+        k.engine.age_band_fine(&d, &d).await.unwrap(),
+        AgeBandFine::EarlyTeen13_15,
+        "the live device still reads"
+    );
+}
+
+#[tokio::test]
+async fn age_device_caller_sqlite() {
+    device_caller_body(&sqlite()).await;
+}
+
+#[tokio::test]
+async fn age_device_caller_postgres() {
+    let Some(s) = postgres("age_device_caller").await else {
+        return;
+    };
+    device_caller_body(&s).await;
+    drop_store(s).await;
 }
 
 /// Two devices of one person state different bands: the answer follows the
@@ -562,3 +654,123 @@ async fn age_record_lapsed_after_binding_is_printed_postgres() {
     lapsed_after_binding_body(&s).await;
     drop_store(s).await;
 }
+
+// ---------------------------------------------------------------------------
+// A stranger's row that states the subject as its author (CIRISPersist#1319)
+// ---------------------------------------------------------------------------
+
+/// `stranger` signs a self-declared band row that names `owner` as its issuer,
+/// author and subject and refs `refs.prev` to a row nobody holds: a row whose
+/// signer cannot be read as the owner's voice yet. Put into `k`; the door
+/// holds it (it never answers `Row`).
+async fn stranger_row(k: &Person, owner: &Person, stranger: &Person, band: &str, at: u64) {
+    let d = age_self_declared(&owner.pen, band, at, None).expect("draft");
+    let protected = ciris_verify_core::cde::decode(&d.protected).expect("protected");
+    let family = protected
+        .get_int(-70002)
+        .and_then(Value::as_text)
+        .expect("family")
+        .to_owned();
+    let Value::Map(mut members) = ciris_verify_core::cde::decode(&d.payload).expect("payload")
+    else {
+        panic!("a payload is a map");
+    };
+    let invented = ciris_verify_core::edition2::row_ref(&[0x5a; 32]);
+    members.push((
+        Value::Text("refs".into()),
+        ciris_persist::federation::edition2::emit::sorted_map(vec![(
+            Value::Text("prev".into()),
+            invented,
+        )]),
+    ));
+    let payload = ciris_persist::federation::edition2::emit::sorted_map(members);
+    let forged = ciris_persist::federation::edition2::emit::draft_row(
+        &stranger.pen.kid,
+        &owner.pen.iss,
+        &owner.pen.iss,
+        "scores",
+        &family,
+        &payload,
+    )
+    .expect("forged draft");
+    let st = stranger.engine.sign_draft(&forged).await.expect("sign");
+    let out = k
+        .engine
+        .put_edition2_statement(&st, None)
+        .await
+        .unwrap_or_else(|e| panic!("the stranger's {band} row is held, not refused: {e:?}"));
+    assert!(
+        !matches!(out, StatementOutcome::Row { .. }),
+        "a stranger's row is never a row of the owner: {out:?}"
+    );
+}
+
+async fn stranger_body(store: &Store, kind: &str) {
+    let (k, owner, stranger) = world(store).await;
+    let me = owner.pen.iss.clone();
+    let now = now_ms();
+    match kind {
+        // (a) an adult row: left out, the read answers.
+        "adult" => {
+            stranger_row(&k, &owner, &stranger, "adult", now - 3_000).await;
+            let got = k.engine.age_band_fine(&me, &me).await;
+            assert_eq!(
+                got.expect("a stranger's adult row cannot freeze the read"),
+                AgeBandFine::Unknown
+            );
+        }
+        // (b) a minor row: the read waits, a wait the host can tell.
+        "minor" => {
+            stranger_row(&k, &owner, &stranger, "under_13", now - 3_000).await;
+            let e = k
+                .engine
+                .age_band_fine(&me, &me)
+                .await
+                .expect_err("a minor row that cannot be read yet keeps the read waiting");
+            assert!(e.is_wait(), "a wait, not a failure: {e:?}");
+        }
+        // (c) a real minor row and a stranger's adult row: minor stays.
+        _ => {
+            declare(&k, &owner, "13_15", now - 5_000, None).await;
+            stranger_row(&k, &owner, &stranger, "adult", now - 1_000).await;
+            assert_eq!(
+                k.engine.age_band_fine(&me, &me).await.expect("answers"),
+                AgeBandFine::EarlyTeen13_15,
+                "a stranger's newer adult row does not lift the owner's minor row"
+            );
+        }
+    }
+}
+
+macro_rules! stranger_case {
+    ($sqlite:ident, $pg:ident, $kind:expr) => {
+        #[tokio::test]
+        async fn $sqlite() {
+            stranger_body(&sqlite(), $kind).await;
+        }
+        #[tokio::test]
+        async fn $pg() {
+            let Some(s) = postgres("age_stranger").await else {
+                return;
+            };
+            stranger_body(&s, $kind).await;
+            drop_store(s).await;
+        }
+    };
+}
+
+stranger_case!(
+    age_a_strangers_adult_row_with_an_unheld_ref_cannot_freeze_sqlite,
+    age_a_strangers_adult_row_with_an_unheld_ref_cannot_freeze_postgres,
+    "adult"
+);
+stranger_case!(
+    age_a_strangers_minor_row_with_an_unheld_ref_waits_sqlite,
+    age_a_strangers_minor_row_with_an_unheld_ref_waits_postgres,
+    "minor"
+);
+stranger_case!(
+    age_a_strangers_adult_row_does_not_lift_a_real_minor_row_sqlite,
+    age_a_strangers_adult_row_does_not_lift_a_real_minor_row_postgres,
+    "real_minor"
+);

@@ -944,6 +944,77 @@ pub struct RecordChange<'a> {
     /// The voices' key list entries the row names under `refs.also.cites`
     /// ([`VoiceEntries`]): required, no default.
     pub voice_entries: VoiceEntries<'a>,
+    /// The version's MLS group, `{gen, suite}` (CC 5.1); `None` restates the
+    /// head's. See [`MlsGroupChange`] for what is refused.
+    pub mls: Option<MlsGroupChange>,
+    /// The statements (any voice) of the versions before the head that this
+    /// one's `mls` is also checked against: a gen never goes below any version
+    /// in the past, and a suite once left is not returned to. The head is always
+    /// checked; pass the older versions a node holds for the rest.
+    pub past: &'a [&'a [u8]],
+}
+
+/// The MLS group a roster version states, `{gen, suite}` (CC 5.1).
+///
+/// The producer refuses (`InvalidArgument`): a `gen` LOWER than any version
+/// in the past (any higher gen is accepted, not only +1); a suite change
+/// without a gen change (whoever keeps the gen keeps the suite); and a return
+/// to a suite an earlier version left (once any version in the past states
+/// 61517, no later one states 77, whatever its gen). A gen and suite equal to
+/// the head's is a restatement and is accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MlsGroupChange {
+    /// The generation.
+    pub gen: u64,
+    /// The cipher suite (77 or 61517).
+    pub suite: u64,
+}
+
+/// The `{gen, suite}` a roster version statement states, if it states one.
+fn mls_of(payload: &Value) -> Option<(u64, u64)> {
+    let m = payload.get_text("mls")?;
+    Some((
+        m.get_text("gen").and_then(Value::as_u64)?,
+        m.get_text("suite").and_then(Value::as_u64)?,
+    ))
+}
+
+/// The `mls` a new roster version states: the head's where `change` is `None`,
+/// else `change` after the checks of [`MlsGroupChange`].
+fn next_mls(
+    head: &TargetRow,
+    past: &[&[u8]],
+    change: Option<MlsGroupChange>,
+) -> Result<Option<(u64, u64)>, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("roster_version: mls: {m}"));
+    let head_mls = mls_of(&head.payload);
+    let Some(c) = change else {
+        return Ok(head_mls);
+    };
+    let mut seen: Vec<(u64, u64)> = head_mls.into_iter().collect();
+    for st in past {
+        let row = TargetRow::read(st)?;
+        if row.family != "group:roster" {
+            return Err(bad("a past version is not a group:roster version"));
+        }
+        seen.extend(mls_of(&row.payload));
+    }
+    if let Some(&(g, _)) = seen.iter().find(|(g, _)| c.gen < *g) {
+        return Err(bad(&format!(
+            "gen {} is lower than a version in the past ({g})",
+            c.gen
+        )));
+    }
+    if let Some((hg, hs)) = head_mls {
+        if c.gen == hg && c.suite != hs {
+            return Err(bad("a suite change needs a gen change"));
+        }
+    }
+    // No way back: a suite 77 after any past version stated 61517.
+    if c.suite == 77 && seen.iter().any(|&(_, s)| s == 61517) {
+        return Err(bad("suite 61517 was stated in the past; no return to 77"));
+    }
+    Ok(Some((c.gen, c.suite)))
 }
 
 /// The head roster version a change extends, read from its statement.
@@ -1042,8 +1113,19 @@ pub fn roster_version(pen: &Pen, change: &RecordChange<'_>) -> Result<Draft, Err
         })
         .collect();
     members.sort_by_key(cde::encode);
+    let mls = next_mls(&head, change.past, change.mls)?;
     let mut m = carried(&head);
     put(&mut m, "members", Value::Array(members));
+    if let Some((gen, suite)) = mls {
+        put(
+            &mut m,
+            "mls",
+            sorted_map(vec![
+                (t("gen"), Value::Uint(gen)),
+                (t("suite"), Value::Uint(suite)),
+            ]),
+        );
+    }
     if let Some(n) = change.name {
         put(&mut m, "name", t(n));
     }
@@ -3465,6 +3547,11 @@ pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
             }
         }
     }
+    // CC 5.4.6: one shared check with the bind path (`occurrence::bind_payload`).
+    crate::federation::edition2::occurrence::check_dial_hints_placement(
+        Some(o.at.members().0),
+        !o.dial_hints.is_empty(),
+    )?;
     let invalid = |m: String| Error::InvalidArgument(format!("edition2_payload_invalid: {m}"));
     let mut m: Vec<(Value, Value)> = vec![
         (t("asserted_at"), Value::Uint(o.asserted_at_ms)),

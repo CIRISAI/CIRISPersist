@@ -86,7 +86,7 @@ async fn gather_counted<D>(
     dir: &D,
     family: &str,
     node: &str,
-    owner: Option<&Key>,
+    owners: &BTreeSet<Key>,
     ids: Vec<RowId>,
 ) -> Result<(RowSet, BTreeSet<RowId>), AskError>
 where
@@ -96,7 +96,7 @@ where
     let may_set = |r: &PRow| {
         r.author
             .as_deref()
-            .is_some_and(|a| a == node || owner.map(String::as_str) == Some(a))
+            .is_some_and(|a| a == node || owners.contains(a))
     };
     let mut kept: Vec<RowId> = Vec::new();
     let mut apart: BTreeSet<RowId> = BTreeSet::new();
@@ -123,18 +123,79 @@ where
 }
 
 /// The crate's owner of `node` over its held owner bindings
-/// (`seats::owner_reading`, the seat lane's one owner reading).
-async fn owner_of<D>(dir: &D, node: &str) -> Result<Option<Key>, AskError>
+/// (`seats::owner_reading`, the seat lane's one owner reading), with the
+/// binding rows the lane keeps live.
+async fn owner_of<D>(dir: &D, node: &str) -> Result<(Option<Key>, Vec<RowId>), AskError>
 where
     D: FederationDirectory + ?Sized,
 {
     let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), node).await?;
     if ids.is_empty() {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     }
-    Ok(seats::owner_reading(dir, &node.to_owned(), &ids)
+    let o = seats::owner_reading(dir, &node.to_owned(), &ids).await?;
+    Ok((o.owner, o.live))
+}
+
+/// **The person an owner key is,** read where the owner bound the node: the
+/// person the key signed its live binding as, over the binding's own past
+/// (`authority::author_of`), so an owner that is a device removed since is
+/// still its person's. Where no live binding gives one, the person whose list
+/// has the key now, else the key itself.
+async fn owner_person_of<D>(dir: &D, owner: &Key, live: &[RowId]) -> Result<Key, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    for id in live {
+        let rows::Loaded::Row(r) = rows::load_row(dir, id).await? else {
+            continue;
+        };
+        let Some(v) = r.voices.first() else {
+            continue;
+        };
+        let key = v.key.clone();
+        match super::authority::author_of(dir, &r, &key)
+            .await
+            .map_err(AskError::Gather)?
+        {
+            Ok(Some(p)) if key == *owner || p == *owner => return Ok(p),
+            Ok(_) => {}
+            Err(lack) => {
+                return Err(AskError::Waiting {
+                    lacks: vec![lack],
+                    not_presentable: Vec::new(),
+                })
+            }
+        }
+    }
+    Ok(seats::person_of_key(dir, owner)
         .await?
-        .owner)
+        .unwrap_or_else(|| owner.clone()))
+}
+
+/// The keys a row may be authored by to be the owner's: the owner as read, its
+/// person and every key the person's list has or had.
+async fn owner_keys<D>(
+    dir: &D,
+    owner: Option<&Key>,
+    person: Option<&Key>,
+) -> Result<BTreeSet<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = BTreeSet::new();
+    if let (Some(o), Some(p)) = (owner, person) {
+        out.insert(o.clone());
+        out.extend(seats::person_keys(dir, p).await?);
+        out.extend(
+            seats::devices_of(dir, p, true)
+                .await?
+                .into_iter()
+                .map(|d| d.key),
+        );
+        out.insert(p.clone());
+    }
+    Ok(out)
 }
 
 /// What a signer's claim is, as `derived::claims` answers it.
@@ -149,22 +210,73 @@ pub enum ClaimState {
     Split(Vec<RowId>),
 }
 
-/// **Who a row speaks for** where claims are grouped and compared: the row's
-/// proven `author`, the person, whichever of the person's devices signed it.
-/// A row with no proven author speaks for no one. This is the one place the
-/// crate asks the question for a node's config; the Kernel's answer replaces
-/// it here when it gives one. The Kernel's answer also knows when a device has
-/// ended; this one does not.
-fn speaker(r: &PRow) -> Option<Key> {
-    r.author.clone()
+/// **Who a row speaks for** where claims are grouped and compared, for the
+/// rows of `node`'s config: the node for its own rows; for any other row, the
+/// OWNER'S PERSON where the Kernel reads the row's signing key as speaking for
+/// that person AT THE ROW (over its own causal past), whichever of the
+/// person's devices signed it. `owner_person` is the owner brought to its
+/// person first ([`owner_person_of`], read where the owner bound the node), so
+/// the answer is the same where the owner reading names a device key, one
+/// removed since, and where it names the person. A key that has ended at the
+/// row, a stranger's key and a row whose seating cannot be told yet speak for
+/// no one (the last is logged with the row it lacks and counts when it lands).
+///
+/// Returns the owner's person and, per counted row, the person it speaks for.
+async fn row_speakers<D>(
+    dir: &D,
+    node: &str,
+    owner_person: Option<Key>,
+    rows: &[&PRow],
+) -> Result<(Option<Key>, BTreeMap<RowId, Key>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use super::authority::{speaks_for, Speaks};
+    let mut out = BTreeMap::new();
+    for r in rows {
+        if r.author.as_deref() == Some(node) {
+            out.insert(r.id, node.to_owned());
+            continue;
+        }
+        let Some(person) = &owner_person else {
+            continue;
+        };
+        let key = r
+            .voices
+            .first()
+            .map_or_else(|| r.signer.clone(), |v| v.key.clone());
+        match speaks_for(dir, r, &key, person, &[])
+            .await
+            .map_err(AskError::Gather)?
+        {
+            Speaks::Yes { party } if party == *person => {
+                out.insert(r.id, party);
+            }
+            Speaks::Yes { .. } | Speaks::No => super::verdict_log::verdict(
+                "speaks_for",
+                Some(&r.id),
+                "no_effect",
+                "the row's key does not speak for the node's owner at the row",
+                &[],
+            ),
+            Speaks::NotYet { waits_on } => super::verdict_log::verdict(
+                "speaks_for",
+                Some(&r.id),
+                "left_out",
+                "whose the row's key is cannot be told yet",
+                &[waits_on],
+            ),
+        }
+    }
+    Ok((owner_person, out))
 }
 
 /// `r` read as its speaker's own: the same row with the person where the
 /// signing key stood, so a claim, its replacement and its withdrawal group
 /// and compare by person, in either device's hand.
-fn as_speaker(r: &PRow) -> PRow {
+fn as_speaker(r: &PRow, speakers: &BTreeMap<RowId, Key>) -> PRow {
     let mut r = r.clone();
-    if let Some(p) = speaker(&r) {
+    if let Some(p) = speakers.get(&r.id).cloned().or_else(|| r.author.clone()) {
         r.signer = p;
     }
     r
@@ -249,7 +361,7 @@ where
 {
     let family = fam("config:x:v1")?;
     let ids = rows::rows_about_in_family(dir, &family, node).await?;
-    let owner = owner_of(dir, node).await?;
+    let (owner, live_bindings) = owner_of(dir, node).await?;
     let mut out = LiveConfig {
         node: node.to_owned(),
         owner: owner.clone(),
@@ -258,13 +370,15 @@ where
     if ids.is_empty() {
         return Ok(out);
     }
-    let (set, apart) = gather_counted(dir, &family, node, owner.as_ref(), ids).await?;
-    let rows: Vec<&PRow> = set.rows.values().filter(|r| r.family == family).collect();
-    let may_set = |r: &PRow| {
-        r.author
-            .as_deref()
-            .is_some_and(|a| a == node || owner.as_deref() == Some(a))
+    let owner_person = match &owner {
+        Some(o) => Some(owner_person_of(dir, o, &live_bindings).await?),
+        None => None,
     };
+    let okeys = owner_keys(dir, owner.as_ref(), owner_person.as_ref()).await?;
+    let (set, apart) = gather_counted(dir, &family, node, &okeys, ids).await?;
+    let rows: Vec<&PRow> = set.rows.values().filter(|r| r.family == family).collect();
+    let (owner_person, speakers) = row_speakers(dir, node, owner_person, &rows).await?;
+    let may_set = |r: &PRow| speakers.contains_key(&r.id);
     // The key a row claims: its own `dimension` leaf; a withdrawal's is its
     // target's (a one-row fact of the row it names).
     let leaf = |d: &str| {
@@ -286,7 +400,7 @@ where
     out.not_counted = not_counted.into_iter().collect();
     // No conclusion rule of the crate for `config:{scope}`: every row held
     // (Valid at the door) concludes. NEEDS FROM KERNEL.
-    let spoken: Vec<PRow> = rows.iter().map(|r| as_speaker(r)).collect();
+    let spoken: Vec<PRow> = rows.iter().map(|r| as_speaker(r, &speakers)).collect();
     let c = layers::conclude(spoken.iter(), |_| true, None);
     let counted: Vec<usize> = (0..c.g.len()).filter(|&i| may_set(c.g.row(i))).collect();
     let claims = derived::claims(&c, &counted, |r: &PRow| key_of(r), |r: &PRow| ends(r));
@@ -303,10 +417,7 @@ where
     for ((signer, key), claim) in &claims {
         let mut st = state(&c, claim);
         if let ClaimState::Stands(id) = &st {
-            let by_owner = set
-                .rows
-                .get(id)
-                .is_some_and(|r| r.author.is_some() && r.author == owner);
+            let by_owner = owner_person.is_some() && speakers.get(id) == owner_person.as_ref();
             if let (true, Some(w)) = (by_owner, subject_withdrawal(id)) {
                 st = ClaimState::Ended(w.id);
             }
@@ -388,13 +499,21 @@ where
     }
     // The owner reading: the one owner and its live binding rows of the node.
     let bindings = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), node).await?;
-    let (owner, live_bindings): (Option<Key>, BTreeSet<RowId>) = if bindings.is_empty() {
-        (None, BTreeSet::new())
+    let (owner, live_bindings_vec): (Option<Key>, Vec<RowId>) = if bindings.is_empty() {
+        (None, Vec::new())
     } else {
         let o = seats::owner_reading(dir, &node.to_owned(), &bindings).await?;
-        (o.owner, o.live.into_iter().collect())
+        (o.owner, o.live)
     };
-    let (set, _) = gather_counted(dir, &family, node, owner.as_ref(), ids).await?;
+    let live_bindings: BTreeSet<RowId> = live_bindings_vec.iter().copied().collect();
+    let owner_person = match &owner {
+        Some(o) => Some(owner_person_of(dir, o, &live_bindings_vec).await?),
+        None => None,
+    };
+    let okeys = owner_keys(dir, owner.as_ref(), owner_person.as_ref()).await?;
+    let (set, _) = gather_counted(dir, &family, node, &okeys, ids).await?;
+    let family_rows: Vec<&PRow> = set.rows.values().filter(|r| r.family == family).collect();
+    let (owner_person, speakers) = row_speakers(dir, node, owner_person, &family_rows).await?;
     // Only the node's and its owner's rows count (family model `signer_rule`:
     // self | owner_of_subject, a one-row fact against the crate's owner
     // reading); a stranger's row is read and counts for nothing. The rows
@@ -404,13 +523,9 @@ where
         .rows
         .values()
         .filter(|r| r.family == family)
-        .filter(|r| {
-            r.author
-                .as_deref()
-                .is_some_and(|a| a == node || owner.as_deref() == Some(a))
-        })
+        .filter(|r| speakers.contains_key(&r.id))
         .map(|r| {
-            let mut r = as_speaker(r);
+            let mut r = as_speaker(r, &speakers);
             r.seat.head = r
                 .refs
                 .iter()
@@ -481,10 +596,10 @@ where
                 .map(ciris_verify_core::cde::encode)
                 .unwrap_or_default()
         },
-        |a: &Key, b: &Key| owner.as_ref() == Some(a) && *b == node_key,
+        |a: &Key, b: &Key| owner_person.as_ref() == Some(a) && *b == node_key,
         |r: &PRow| r.seat.head.as_slice(),
         |a: &Key, b: &Key| {
-            if owner.as_ref() == Some(a) && b == node {
+            if owner_person.as_ref() == Some(a) && b == node {
                 live_bindings.clone()
             } else {
                 BTreeSet::new()

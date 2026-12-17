@@ -775,6 +775,26 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
             let back = add_device(&c.a, &c.b, &ev_row, &[ev.vote_row], 4_000, false).await?;
             let back_row = back.row;
             pre.extend(back.rows);
+            // A and H are on the list now: the add back needs both (D1)
+            let dir_h = h.engine.federation_directory();
+            let yes = setup(
+                "assent to the add back",
+                roster_vote(
+                    dir_h.as_ref(),
+                    &h.pen,
+                    VoteState::Assent,
+                    &c.a.pen.iss,
+                    &back_row.0,
+                    &c.a.pen.iss,
+                    None,
+                    4_001,
+                )
+                .await,
+            )?;
+            let yes = sign(h, &yes).await?;
+            // a later removal names the answer through which the add landed
+            h_cites.push(row_of(&yes)?);
+            pre.push(yes);
             let named_head = if id == "9" || id == "9b" || id == "9c" {
                 back_row
             } else {

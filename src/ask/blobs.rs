@@ -742,8 +742,10 @@ fn from_disclosure_error(e: crate::ask::disclosures::DisclosureError) -> BlobPla
 /// - a file whose bytes ride in its row (`file:v1` `bytes`): its disclosures
 ///   are cut while the row is held (its `name`), the WHOLE stored row is
 ///   dropped ([`FederationDirectory::drop_erased_row`]: its
-///   statements, names and fold record), so its bytes go with it; the
-///   withdrawal row stays as the record, and the door does not keep the row
+///   statements, names and fold record), so its bytes go with it, and the
+///   set CC 2.7.10 names is kept in its place (its id, the rows it names, the
+///   fields a rule reads, never the bytes), so a row that has it in its past
+///   is still read; the withdrawal row stays as the record, and the door does not keep the row
 ///   offered again ([`crate::ask::admit::Admitted::Dropped`], CC 3.1.3.4: a
 ///   deletion duty, not a refusal), and a copy of the bytes held at their
 ///   digest is deleted;
@@ -784,7 +786,10 @@ where
         )
         .await
         .map_err(from_disclosure_error)?;
-        let dropped = dir.drop_erased_row(row).await? > 0;
+        let dropped = match crate::ask::takedown::kept_set(dir, row).await? {
+            Some(stub) => dir.drop_erased_row(row, &w, &stub).await? > 0,
+            None => false,
+        };
         let bytes = cut_blob_unless_kept(dir, row, &sha, node).await?;
         return Ok(dropped || bytes);
     }

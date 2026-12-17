@@ -679,10 +679,20 @@ where
         outcomes.push(offer(dir, st.as_ref()).await?);
     }
     let kernel_owner = kernel_owner_of(dir, &identity_ref(&n)).await?;
-    let owner_resolved = matches!(
-        &kernel_owner,
-        KernelOwner::Read { owner: Some(o), .. } if *o == identity_ref(&i)
-    );
+    let owner_resolved = match &kernel_owner {
+        KernelOwner::Read { owner: Some(o), .. } => {
+            crate::ask::audience::stand_for_one_person(dir, o, &identity_ref(&i))
+                .await
+                .map_err(|e| {
+                    crate::ask::wait_error::federation_error(
+                        e,
+                        "ask:contact_owner",
+                        "contact: the owner's person",
+                    )
+                })?
+        }
+        _ => false,
+    };
     Ok(ContactOwner {
         outcomes,
         owner_resolved,

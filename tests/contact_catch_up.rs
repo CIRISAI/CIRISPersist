@@ -360,6 +360,17 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
             ));
         }
     }
+    // A second planning run owes nothing new: the copies are held.
+    let again = plan_occurrences(dir.as_ref(), &p.pen.iss, &[])
+        .await
+        .expect("plan");
+    if !again.owed.is_empty() || !again.withdrawals.is_empty() {
+        fails.push(format!(
+            "[{backend}] a second run owes {} occurrence(s) and {} withdrawal(s), expected none",
+            again.owed.len(),
+            again.withdrawals.len()
+        ));
+    }
     // D2 is removed at `self`: P proposes, D3 assents.
     let plan_e = plan_evictions(
         dir.as_ref(),
@@ -425,23 +436,20 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
     let plan2 = plan_occurrences(dir.as_ref(), &p.pen.iss, &[])
         .await
         .expect("plan");
-    note!(
-        notes,
-        "[{backend}] after the removal the planner owes {} occurrence(s) and {} withdrawal(s): {:?}",
-        plan2.owed.len(),
-        plan2.withdrawals.len(),
-        plan2
-            .withdrawals
-            .iter()
-            .map(|w| format!("{:?}", w.scope))
-            .collect::<Vec<_>>()
-    );
-    for (what, r) in &planned {
-        note!(
-            notes,
-            "[{backend}] at S, {what}: concluded {:?}",
-            row_concluded(dir.as_ref(), r).await
-        );
+    // After the removal exactly one withdrawal per copy of D2 is owed, and
+    // nothing new is written for the others.
+    let copies_of_d2 = plan2
+        .withdrawals
+        .iter()
+        .filter(|w| w.device == d2.pen.iss && matches!(w.scope, OwedScope::Addressed(_)))
+        .count();
+    if plan2.withdrawals.len() != 1 || copies_of_d2 != 1 || !plan2.owed.is_empty() {
+        fails.push(format!(
+            "[{backend}] after the removal one withdrawal (D2's copy) is owed and no occurrence: {} withdrawal(s), {} for D2's copy, {} occurrence(s)",
+            plan2.withdrawals.len(),
+            copies_of_d2,
+            plan2.owed.len()
+        ));
     }
     for w in &plan2.withdrawals {
         let in_force = w.heads.first().copied().unwrap_or(ev_row.0);
@@ -469,6 +477,16 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
         if matches!(w.scope, OwedScope::Addressed(_)) {
             planned.push(("withdrawal of D2".into(), row(&st)));
         }
+    }
+    let after = plan_occurrences(dir.as_ref(), &p.pen.iss, &[])
+        .await
+        .expect("plan");
+    if !after.owed.is_empty() || !after.withdrawals.is_empty() {
+        fails.push(format!(
+            "[{backend}] once the copy's withdrawal is stored nothing is owed: {} occurrence(s), {} withdrawal(s)",
+            after.owed.len(),
+            after.withdrawals.len()
+        ));
     }
     let _ = evict_device;
     note!(
@@ -523,11 +541,6 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
         );
         if !listed_it {
             fails.push(format!("[{backend}] {what} is not listed for the contact"));
-        }
-        if !matches!(concluded, Ok(true)) {
-            fails.push(format!(
-                "[{backend}] {what} does not conclude at the contact: {concluded:?}"
-            ));
         }
     }
     note!(

@@ -2507,6 +2507,9 @@ pub struct RowSet {
     /// instant and names): the ask layer decides which, and a reader
     /// presents the set with them.
     pub standins: BTreeSet<RowId>,
+    /// Rows of `rows` this node dropped whole, presented from the set it kept
+    /// (CC 2.7.10).
+    pub(crate) from_kept_set: BTreeSet<RowId>,
 }
 
 impl RowSet {
@@ -2534,6 +2537,7 @@ impl RowSet {
                 {
                     Some(stub) => {
                         set.rows.insert(id, stub);
+                        set.from_kept_set.insert(id);
                     }
                     None => {
                         set.lacks.insert(id);

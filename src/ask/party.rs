@@ -91,7 +91,8 @@ pub async fn statement_voice_at<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let p = seats::presented_over(dir, vec![*row], vec![kid.clone(), iss.clone()]).await?;
+    let keys = vec![kid.clone(), iss.clone()];
+    let p = seats::presented_for_signers(dir, vec![*row], keys, BTreeSet::new()).await?;
     let law = p.law();
     p.read(|sc, spec| {
         let at = sc.g.idx(row).ok_or(AskError::UndecidedAt {
@@ -155,8 +156,8 @@ pub async fn statement_voice_over_past_leaving_out<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let p = seats::presented_over_leaving_out(dir, past, vec![kid.clone(), iss.clone()], left_out)
-        .await?;
+    let p =
+        seats::presented_for_signers(dir, past, vec![kid.clone(), iss.clone()], left_out).await?;
     let law = p.law();
     p.read(|sc, spec| {
         let kv = spec.key_view.ok_or(AskError::Undecided {

@@ -97,6 +97,35 @@ pub fn verdict_on(
     );
 }
 
+/// [`verdict_on`] for a row of a known family: the row's registry family id
+/// (a fixed vocabulary, never a payload member) rides in the line, so a reader
+/// of a room's log can tell an objection from a removal.
+#[inline]
+pub fn verdict_fam(
+    question: &'static str,
+    row: &RowId,
+    family: &str,
+    answer: &'static str,
+    reason: &'static str,
+    rests_on: &[RowId],
+    lacks: &[RowId],
+) {
+    if !enabled() {
+        return;
+    }
+    tracing::debug!(
+        target: TARGET,
+        question,
+        row = %One(Some(row)),
+        family,
+        answer,
+        reason,
+        rests_on = %Ids(rests_on),
+        lacks = %Ids(lacks),
+        "verdict"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

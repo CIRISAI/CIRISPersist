@@ -13689,6 +13689,8 @@ fn dimension_rejection_is_retryable(reason: &str) -> PyResult<bool> {
 
 #[cfg(test)]
 mod node_seat_view_tests;
+#[cfg(test)]
+mod waits_tests;
 
 /// v2.0.5 — walk every tenant's audit chain. Independent of any
 /// external registry: persist validates its own chain integrity.

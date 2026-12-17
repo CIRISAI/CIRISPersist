@@ -426,6 +426,8 @@ async fn roster_states_mls(dsn: &str) {
         &w.p.pen,
         &RecordChange {
             voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+            mls: None,
+            past: &[],
             head_statement: &founding,
             members: &members,
             name: Some("renamed"),
@@ -1734,4 +1736,171 @@ both!(
 both!(
     a_signer_voice_is_computed_by_persist,
     a_signer_voice_is_computed
+);
+
+// ── a roster version's MLS group (5b) ──────────────────────────────────────
+
+use ciris_persist::ask::produce::MlsGroupChange;
+
+/// The next roster version of the world's room over `head`, for the three
+/// founders, stating `mls` (`None` restates the head's) and checked against
+/// `past`. The draft, or the producer's refusal text.
+fn next_version(
+    w: &World,
+    head: &[u8],
+    mls: Option<MlsGroupChange>,
+    past: &[&[u8]],
+    at: u64,
+) -> Result<Draft, String> {
+    let members: Vec<RosterMember> = [&w.p, &w.a, &w.b]
+        .iter()
+        .map(|x| RosterMember {
+            key: x.pen.iss.clone(),
+            joined_at_ms: 1_000,
+            role: None,
+        })
+        .collect();
+    roster_version(
+        &w.p.pen,
+        &RecordChange {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+            mls,
+            past,
+            head_statement: head,
+            members: &members,
+            name: None,
+            consensus_protocol: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at,
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn mls_in(d: &Draft) -> (u64, u64) {
+    let p = cde::decode(&d.payload).expect("payload");
+    let m = p.get_text("mls").expect("states mls");
+    (
+        m.get_text("gen").and_then(Value::as_u64).unwrap(),
+        m.get_text("suite").and_then(Value::as_u64).unwrap(),
+    )
+}
+
+fn change(gen: u64, suite: u64) -> Option<MlsGroupChange> {
+    Some(MlsGroupChange { gen, suite })
+}
+
+/// One test per rule. The founding states {0, 77}.
+async fn roster_mls_rules(dsn: &str) {
+    let w = world(dsn).await;
+    let founding = w.feed.bytes("found_p")[0].clone();
+    let refused = |r: Result<Draft, String>, why: &str| {
+        let e = r.expect_err(why);
+        assert!(e.contains("mls:"), "{why}: refused for the mls group: {e}");
+    };
+
+    // a restatement: None carries the head's, and the same gen AND suite is accepted
+    assert_eq!(
+        mls_in(&next_version(&w, &founding, None, &[], 2_000).expect("none restates")),
+        (0, 77)
+    );
+    assert_eq!(
+        mls_in(&next_version(&w, &founding, change(0, 77), &[], 2_000).expect("same restates")),
+        (0, 77)
+    );
+
+    // any higher gen is accepted, not only +1; it reads back
+    let v2 = next_version(&w, &founding, change(5, 77), &[], 2_000).expect("gen 5");
+    assert_eq!(mls_in(&v2), (5, 77), "a higher gen reads back");
+    let v2_st = w.p.engine.sign_draft(&v2).await.expect("sign");
+
+    // rule 1: a gen LOWER than the head's is refused, and lower than ANY
+    // version in the past (the head here is the founding at gen 0, the past
+    // holds the gen-5 version)
+    refused(
+        next_version(&w, &v2_st, change(3, 77), &[], 3_000),
+        "lower than the head",
+    );
+    refused(
+        next_version(&w, &founding, change(3, 77), &[&v2_st], 3_000),
+        "lower than a version in the past",
+    );
+
+    // rule 2: a suite change without a gen change is refused
+    refused(
+        next_version(&w, &founding, change(0, 61517), &[], 3_000),
+        "suite change, same gen",
+    );
+
+    // rule 3: no going back. A version states 61517 at a higher gen; no later
+    // one states 77, even at a higher gen, whether the 61517 version is the
+    // head or only in the past.
+    let v3 = next_version(&w, &founding, change(1, 61517), &[], 2_100).expect("gen 1, 61517");
+    assert_eq!(mls_in(&v3), (1, 61517));
+    let v3_st = w.p.engine.sign_draft(&v3).await.expect("sign");
+    refused(
+        next_version(&w, &v3_st, change(2, 77), &[], 3_000),
+        "back to 77 from the head",
+    );
+    refused(
+        next_version(&w, &founding, change(2, 77), &[&v3_st], 3_000),
+        "back to 77 after a version in the past states 61517",
+    );
+    // and 61517 stays reachable forward
+    assert_eq!(
+        mls_in(&next_version(&w, &v3_st, change(2, 61517), &[], 3_000).expect("forward")),
+        (2, 61517)
+    );
+}
+
+both!(
+    a_roster_versions_mls_group_follows_its_rules,
+    roster_mls_rules
+);
+
+/// A Commit of the old gen does not stand for a reader who holds the new
+/// version (Kernel M6: a held concluded version of another gen has the
+/// Commit's head in its past).
+async fn the_old_gen_stops_standing(dsn: &str, dsn2: &str) {
+    let w = world(dsn).await;
+    let j = joiner(&w, dsn2).await;
+    let e = &j.engine;
+    let c1 = w.feed.id("c1");
+    let st = state_without(&w, &["c0"]);
+    let t = Trees::Stated(&st);
+    let b = w.b.pen.iss.clone();
+    assert!(
+        e.mls_branch_standing(&w.gid, std::slice::from_ref(&b), &c1, t)
+            .await
+            .expect("read"),
+        "before the new version: c1 stands for b"
+    );
+    // the new version: gen 5, counted by all three founders, held by the joiner
+    let founding = w.feed.bytes("found_p")[0].clone();
+    let v2 = next_version(&w, &founding, change(5, 77), &[], 7_000).expect("gen 5");
+    let v2_p = w.p.engine.sign_draft(&v2).await.expect("p");
+    let v2_a =
+        w.a.engine
+            .sign_draft(&further_voice(&v2_p, &w.a.pen).expect("voice"))
+            .await
+            .expect("a");
+    let v2_b =
+        w.b.engine
+            .sign_draft(&further_voice(&v2_p, &w.b.pen).expect("voice"))
+            .await
+            .expect("b");
+    for st in [&v2_p, &v2_a, &v2_b] {
+        e.put_edition2_statement(st, None).await.expect("v2");
+    }
+    assert!(
+        !e.mls_branch_standing(&w.gid, std::slice::from_ref(&b), &c1, t)
+            .await
+            .expect("read"),
+        "after it: the gen-0 Commit does not stand"
+    );
+}
+
+both_two_stores!(
+    a_commit_of_the_old_gen_does_not_stand_for_a_reader_of_the_new_version,
+    the_old_gen_stops_standing
 );

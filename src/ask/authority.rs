@@ -11,7 +11,9 @@
 //!
 //! THE LINK from a key to its person is read from everything held: a row need
 //! not name the list. Where its own past names none, the key speaks for the
-//! person whose list has it live now, if no end of the key is held.
+//! person whose list has it live now, or had it where every end held reaches
+//! the row. A row signed as a person is read over that person's list alone: a
+//! key on two persons' lists speaks for the one its statement names.
 //!
 //! UNDER ITS OWN NAME (`iss` is the key itself) a device on ONE person's list is
 //! read as that person's, on the lists of two persons as no one's, and on none
@@ -30,7 +32,7 @@
 //!
 //! THE SET READ: the row, its past, and the key lane of every key in it (lists,
 //! removals, revocations), presented by the door every seat reading uses
-//! ([`seats::presented_over_leaving_out`]).
+//! ([`seats::presented_for_signers`]).
 
 use super::seats::{self, AskError, Presented};
 use super::withdrawals::{held_proof_of_iss, stand_in};
@@ -54,10 +56,10 @@ pub(crate) enum Speaks {
         /// itself where no list has it.
         party: Key,
     },
-    /// It does not: an end of the key does not reach the row (or is held, where
-    /// the row names no list), the key is a key of two persons or of another
-    /// one, or the row itself is malformed (one wire row under several crate
-    /// rows). The row has no effect.
+    /// It does not: an end of the key does not reach the row, the key is another
+    /// person's, or of two persons and the row names neither, or the row itself
+    /// is malformed (one wire row under several crate rows). The row has no
+    /// effect.
     No,
     /// It cannot be told yet. An answer is never dropped for that: whoever asks
     /// waits.
@@ -100,7 +102,17 @@ where
             party: party.clone(),
         })
     };
-    match voice_at(&held.set, row, key, true) {
+    // A statement names its person: it is read over that person's list, whatever
+    // other list has the key. Under the key's own name no list is named.
+    let named = (key != person)
+        .then(|| seats::read_for_person(&held.set, person))
+        .flatten()
+        .map(|set| Held {
+            set,
+            persons: Vec::new(),
+        });
+    let of_person = named.as_ref().unwrap_or(&held);
+    match voice_at(&of_person.set, row, key, true) {
         // The row did not conclude: no answer was given.
         None => return Ok(Speaks::NotYet { waits_on: row.id }),
         Some(None) => return Ok(Speaks::No),
@@ -112,14 +124,27 @@ where
     if key == person {
         return match held.now(key) {
             Now::Itself => yes(key),
-            Now::Of(p) if !held.ended(key) => yes(&p),
-            Now::Of(_) | Now::NoOne => Ok(Speaks::No),
+            // Every end held reaches the row (`voice_at` above): an end takes
+            // today's list, not the row, so the person is the one whose list
+            // has the key or had it.
+            Now::Of(p) => yes(&p),
+            Now::NoOne if held.ended(key) => match held.once(key).as_slice() {
+                [one] if seats::was_listed(&held.set, key, one) => yes(one),
+                _ => Ok(Speaks::No),
+            },
+            Now::NoOne => Ok(Speaks::No),
         };
     }
-    if held.ended(key) {
-        return Ok(Speaks::No);
+    // Every end held reaches the row (`voice_at` above): it stands as the act of
+    // the person whose list had the key.
+    if of_person.ended(key) {
+        return if seats::was_listed(&of_person.set, key, person) {
+            yes(person)
+        } else {
+            Ok(Speaks::No)
+        };
     }
-    if held.live(person, key) {
+    if of_person.live(person, key) {
         return yes(person);
     }
     // In another person's list, the key is that person's; in none held, it is
@@ -334,7 +359,7 @@ where
         } else {
             vec![row.id]
         };
-        let res = seats::presented_over_leaving_out(dir, over, keys.clone(), dropped.clone()).await;
+        let res = seats::presented_for_signers(dir, over, keys.clone(), dropped.clone()).await;
         // A row of the set (a key's own revocation) may name the record of a
         // device no list has. The record links no key: the set is read without
         // it, so the rows that end the key are.

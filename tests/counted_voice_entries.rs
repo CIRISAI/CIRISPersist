@@ -1002,6 +1002,8 @@ async fn producers_write_the_entries(dsn: &str) {
                 &p.pen,
                 &RecordChange {
                     voice_entries: e,
+                    mls: None,
+                    past: &[],
                     head_statement: &founding,
                     members: &members,
                     name: Some("chat two"),

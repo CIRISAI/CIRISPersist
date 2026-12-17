@@ -235,6 +235,24 @@ impl Engine {
         on_backend!(self, b => mls::uncited_withdrawals(b, room, adds, group, trees).await)
     }
 
+    /// **The ended keys a committer has yet to cite** (see
+    /// [`mls::uncited_key_endings`]): the devices in the group's tree or in
+    /// `adds` whose key was ended (its own revocation, a landed removal from the
+    /// person's list) by rows the committer's branch does not have in its past,
+    /// each with the ids a draft names so that the ending is in it.
+    ///
+    /// # Errors
+    /// [`MlsError`].
+    pub async fn mls_uncited_key_endings(
+        &self,
+        room: &GroupId32,
+        adds: &[Key],
+        group: mls::MlsGroup<'_>,
+        trees: Trees<'_>,
+    ) -> Result<Vec<mls::KeyEnding>, MlsError> {
+        on_backend!(self, b => mls::uncited_key_endings(b, room, adds, group, trees).await)
+    }
+
     /// **A device's withdrawal of its leaf vouch** (CC 5.1;
     /// [`crate::ask::produce::mls::leaf_vouch_withdrawal`]), refused while the
     /// device already has one in the room that no Commit has cited.

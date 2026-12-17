@@ -3156,6 +3156,8 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on
         &a.pen,
         &RecordChange {
             voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+            mls: None,
+            past: &[],
             head_statement: &g_st,
             members: &members,
             name: Some("household two"),
@@ -3315,6 +3317,8 @@ async fn a_plain_community_rename_concludes_on(dsn: &str) {
         &a.pen,
         &RecordChange {
             voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+            mls: None,
+            past: &[],
             head_statement: &g_st,
             members: &members,
             name: Some("club two"),

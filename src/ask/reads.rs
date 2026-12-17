@@ -436,7 +436,7 @@ where
 /// 2. `me`'s person holds a live owner binding ADDRESSED to `peer` (to its
 ///    key, its owner, its person or one of the person's keys): `me`'s person
 ///    added or accepted `peer`'s. The direction is `me`'s to `peer`'s only
-///    (`audience::chosen_by_owner_of`);
+///    (`audience::chosen_by_owner_read`);
 /// 3. one of `me`'s standing route rows names an audience `peer` is in: a
 ///    room's co-members, an addressed row's contact, `me`'s own self. A
 ///    route row placed for everyone does not count.
@@ -477,13 +477,15 @@ where
     D: FederationDirectory + ?Sized,
 {
     use crate::ask::audience::{
-        chosen_by_owner_of, may_receive_in, may_receive_named_in, AudienceError, MayReceive,
+        chosen_by_owner_read, may_receive_in, may_receive_named_in, AudienceError, Chosen,
+        MayReceive,
     };
     let mut lacks: BTreeSet<RowId> = BTreeSet::new();
     if address {
-        match chosen_by_owner_of(dir, ctx, me, peer).await {
-            Ok(true) => return Ok(MayReceive::Yes),
-            Ok(false) => {}
+        match chosen_by_owner_read(dir, ctx, me, peer).await {
+            Ok(Chosen::Yes) => return Ok(MayReceive::Yes),
+            Ok(Chosen::No) => {}
+            Ok(Chosen::Waiting(l)) => lacks.extend(l),
             Err(AudienceError::Waiting { lacks: l }) => lacks.extend(l),
             Err(e) => return Err(e.into()),
         }

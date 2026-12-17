@@ -721,6 +721,78 @@ async fn cascade_postgres_a_self_note_reaches_the_second_device() {
     self_body(&node, &p, &d, &e, &x).await;
 }
 
+/// Content is shared first; the second device's add arrives INCOMPLETE (it is
+/// headed at a roster row not held yet), so the device is not served; when the
+/// missing row arrives the holder re-grants on its own and the device reads it.
+async fn late_add_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person) {
+    put(node, &p.record).await;
+    put(&x.engine, &p.record).await;
+    let (_bare, st1, row1, set1) = self_note(p, "a note shared before the add", 2000).await;
+    put(node, &st1).await;
+    // E's add exists on a scratch store only: D's add is headed at it.
+    let adds_e = add_device_at(&x.engine, p, e, 2500, None).await;
+    let e_add = RowId::of_statement(&adds_e[1]).expect("row id");
+    add_device_at(node, p, d, 3000, Some(e_add)).await;
+    assert!(
+        !live_devices(node, &p.pen.iss).await.contains(&d.pen.iss),
+        "the add whose past is incomplete does not seat the device yet"
+    );
+    assert_eq!(
+        node.fetch_disclosures(&d.pen.iss, &row1)
+            .await
+            .expect("fetch"),
+        Fetched::NotHeld,
+        "no grant yet, nothing leaves"
+    );
+    // The missing row arrives: the holder re-grants without anyone asking.
+    for st in &adds_e {
+        put(node, st).await;
+    }
+    assert!(
+        live_devices(node, &p.pen.iss).await.contains(&d.pen.iss),
+        "the device is seated once its add is complete"
+    );
+    let Fetched::Sealed(items) = node
+        .fetch_disclosures(&d.pen.iss, &row1)
+        .await
+        .expect("fetch")
+    else {
+        panic!("the second device is served the sealed disclosure");
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].digest, set1.digests()[0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cascade_sqlite_a_device_whose_add_completes_later_reads_what_was_shared_first() {
+    let (p, d, e, x) = (
+        person(0xB1).await,
+        person(0xB2).await,
+        person(0xB7).await,
+        person(0xB3).await,
+    );
+    late_add_body(&p.engine, &p, &d, &e, &x).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn cascade_postgres_a_device_whose_add_completes_later_reads_what_was_shared_first() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let (p, d, e, x) = (
+        person(0xB4).await,
+        person(0xB5).await,
+        person(0xB8).await,
+        person(0xB6).await,
+    );
+    let node = Engine::with_signer_pre_genesis(p.signer.clone(), &dsn)
+        .await
+        .expect("pg engine");
+    late_add_body(&node, &p, &d, &e, &x).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cascade_sqlite_a_family_note_reaches_a_newly_seated_member() {
     let a = person(0xB1).await;

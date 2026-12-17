@@ -13,6 +13,9 @@
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
 
+#[path = "common/seat_device.rs"]
+mod seat_device;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     claim_withdraw, claim_withdraw_voiced, community_trust_grant, further_voice, owner_binding,
@@ -39,6 +42,7 @@ struct Person {
     engine: Engine,
     pen: Pen,
     record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
 }
 
 async fn person(dsn: &str, ty: &str) -> Person {
@@ -61,6 +65,7 @@ async fn person(dsn: &str, ty: &str) -> Person {
         engine,
         pen: Pen { kid, iss },
         record,
+        key,
     }
 }
 
@@ -480,6 +485,64 @@ async fn subjects_must_name_node_and_owner(dsn: &str) {
     );
 }
 
+/// The node's owner binding is the person's DEVICE key's (in its own key's
+/// name), and a grant names that key as the owner: it counts, as it did where
+/// the owner reading named the device key. A stranger's key as the owner does
+/// not.
+async fn a_grant_naming_the_device_key_as_owner_counts(dsn: &str) {
+    let k = person(dsn, "node").await;
+    let person_w = person(dsn, "user").await;
+    let x = person(dsn, "node").await;
+    let dev = person(dsn, "user").await;
+    for p in [&k, &person_w, &x] {
+        k.engine
+            .put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    seat_device::seat(
+        &k.engine,
+        &person_w.engine,
+        &person_w.pen,
+        &person_w.record,
+        &dev.engine,
+        &dev.pen,
+        &dev.key,
+        100,
+    )
+    .await;
+    // The device binds the node in its own key's name.
+    let bd = owner_binding(
+        &dev.pen,
+        &k.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        500,
+    )
+    .expect("binding");
+    let o = dev.engine.sign_draft(&bd).await.expect("sign");
+    let n = k
+        .engine
+        .sign_draft(&further_voice(&o, &k.pen).expect("voice"))
+        .await
+        .expect("sign");
+    let binding = put(&k.engine, &o).await;
+    put(&k.engine, &n).await;
+    // The grant names the device key as the node's owner.
+    let w = World {
+        k,
+        w: dev,
+        x,
+        binding,
+    };
+    let g = put(&w.k.engine, &grant(&w, &w.k, 1000, None).await).await;
+    assert_eq!(
+        standing(&w).await,
+        Some(g.hex()),
+        "a grant naming the device key that owns the node counts"
+    );
+}
+
 macro_rules! both {
     ($name:ident, $body:ident) => {
         mod $name {
@@ -517,4 +580,8 @@ both!(refs_owner_withdrawal, refs_see_the_owners_withdrawal);
 both!(
     voiced_owner_withdrawal,
     a_voiced_owner_withdrawal_is_the_owners
+);
+both!(
+    device_key_as_owner,
+    a_grant_naming_the_device_key_as_owner_counts
 );

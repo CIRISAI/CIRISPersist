@@ -515,7 +515,19 @@ pub async fn age_band_fine_for_owner(
         .await
         .map_err(|e| Error::Backend(format!("age_band_fine: owner of the node: {e}")))?
         .owner;
-    if owner.as_deref() != Some(caller) {
+    let is_owner = match owner {
+        Some(o) => crate::ask::audience::stand_for_one_person(directory, &o, &caller.to_owned())
+            .await
+            .map_err(|e| {
+                crate::ask::wait_error::federation_error(
+                    e,
+                    "ask:age_owner",
+                    "age_band_fine: the owner's person",
+                )
+            })?,
+        None => false,
+    };
+    if !is_owner {
         return Err(Error::InvalidArgument(format!(
             "{READ_NOT_OWNER}: only this node's owner reads its band"
         )));
@@ -554,7 +566,11 @@ async fn signer_speaks_for(
             crate::ask::seats::AskError::Undecided { .. }
             | crate::ask::seats::AskError::UndecidedAt { .. },
         ) => Ok(false),
-        Err(e) => Err(Error::Backend(format!("age_self_declared: {e}"))),
+        Err(e) => Err(crate::ask::wait_error::federation_error(
+            e,
+            "ask:age_signer",
+            "age_self_declared",
+        )),
     }
 }
 
@@ -587,9 +603,6 @@ pub async fn self_declared_band_fine(
         if r.sub != subject || r.row_type != "scores" {
             continue;
         }
-        if !signer_speaks_for(directory, &r, subject).await? {
-            continue;
-        }
         let Some(payload) = r.payload.as_ref() else {
             continue;
         };
@@ -602,18 +615,35 @@ pub async fn self_declared_band_fine(
         let Some(band) = parse_age_band_fine_token(dim) else {
             continue;
         };
+        // Whose voice a row is can wait on a row not held yet. A row that
+        // declares a MINOR band keeps the whole answer waiting (leaving it out
+        // could raise the age); a row that declares `adult` raises nothing, so
+        // one single such row is left out and the answer comes from the rest,
+        // never frozen by a stranger's row with an invented reference.
+        let speaks = match signer_speaks_for(directory, &r, subject).await {
+            Ok(b) => b,
+            Err(e) if e.is_wait() && band == AgeBandFine::Adult => {
+                crate::ask::verdict_log::verdict(
+                    "age_self_declared",
+                    Some(&r.id),
+                    "left_out",
+                    "adult_row_signer_not_yet_known",
+                    &[],
+                );
+                false
+            }
+            Err(e) => return Err(e),
+        };
+        if !speaks {
+            continue;
+        }
         match crate::ask::withdrawals::withdrawn_held(directory, &r)
             .await
             .map_err(read)?
         {
             Ok(None) => {}
             Ok(Some(_)) => continue,
-            Err(_) => {
-                return Err(Error::Backend(format!(
-                    "age_self_declared: a withdrawal of row {} cannot be read yet",
-                    r.id.hex()
-                )))
-            }
+            Err(_) => return Err(Error::link_not_held("ask:age_withdrawal", r.id.hex())),
         }
         let expires = match payload.get_text("expires_at") {
             Some(ciris_verify_core::cde::Value::Uint(u)) => Some(*u),

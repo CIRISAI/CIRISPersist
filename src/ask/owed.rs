@@ -286,21 +286,29 @@ where
     }
 }
 
-/// The person's live devices, or the rows the reading waits on.
 /// The rows of `person`'s list that the list reading leaves out because their
 /// past is not all held are rows the answer waits on: they are named in
 /// `waiting`, and the answer goes on.
-async fn note_left_out<D>(dir: &D, person: &Key, out: &mut OwedReading)
+async fn note_left_out<D>(dir: &D, person: &Key, out: &mut OwedReading) -> Result<(), PersonError>
 where
     D: FederationDirectory + ?Sized,
 {
-    if let Ok(k) = seats::person_keys_read(dir, person).await {
-        for l in k.left_out {
-            out.waiting.extend(l.lacks);
+    match seats::person_keys_read(dir, person).await {
+        Ok(k) => {
+            for l in k.left_out {
+                out.waiting.extend(l.lacks);
+            }
+            Ok(())
         }
+        Err(AskError::Waiting { lacks, .. }) => {
+            out.waiting.extend(lacks);
+            Ok(())
+        }
+        Err(e) => soft(out, &format!("keys:{person}"), e),
     }
 }
 
+/// The person's live devices, or the rows the reading waits on.
 async fn live_devices<D>(
     dir: &D,
     person: &Key,
@@ -309,8 +317,12 @@ async fn live_devices<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    match seats::devices_of(dir, person, false).await {
-        Ok(d) => Ok(Some(d.into_iter().filter(|d| d.live).collect())),
+    match seats::devices_of_read(dir, person, false).await {
+        // The devices known go on; what the reading left out is waited on.
+        Ok(read) => {
+            out.waiting.extend(read.lacks());
+            Ok(Some(read.devices.into_iter().filter(|d| d.live).collect()))
+        }
         Err(AskError::Waiting {
             lacks,
             not_presentable,
@@ -438,7 +450,7 @@ where
     match seats::person_keys(dir, person).await {
         Ok(k) => {
             owners.extend(k);
-            note_left_out(dir, person, out).await;
+            note_left_out(dir, person, out).await?;
         }
         Err(AskError::Waiting { lacks, .. }) => {
             out.waiting.extend(lacks);
@@ -586,7 +598,7 @@ where
     match seats::person_keys(dir, person).await {
         Ok(k) => {
             authors.extend(k);
-            note_left_out(dir, person, out).await;
+            note_left_out(dir, person, out).await?;
         }
         Err(AskError::Waiting { lacks, .. }) => out.waiting.extend(lacks),
         Err(e) => soft(out, &format!("keys:{person}"), e)?,
@@ -774,7 +786,7 @@ where
     match seats::person_keys(dir, person).await {
         Ok(k) => {
             signs_for.extend(k.into_iter().map(|k| (k, person.clone())));
-            note_left_out(dir, person, out).await;
+            note_left_out(dir, person, out).await?;
         }
         Err(AskError::Waiting { lacks, .. }) => out.waiting.extend(lacks),
         Err(e) => soft(out, &format!("keys:{person}"), e)?,
@@ -971,7 +983,7 @@ where
             out.waiting
                 .extend(not_presentable.into_iter().map(|(i, _)| i));
         }
-        note_left_out(dir, voice, out).await;
+        note_left_out(dir, voice, out).await?;
         // A room key's own `key:record` names its room (CC 3.3.6.1): the
         // rooms of a voice, founder or invitee, by the family index on `sub`.
         let mut groups: BTreeSet<String> = BTreeSet::new();

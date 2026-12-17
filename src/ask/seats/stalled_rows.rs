@@ -180,17 +180,50 @@ pub(super) fn leave_out(
     for s in stalled {
         let id = s.row.id;
         let withheld = s.row.voices.iter().any(|v| seed.unheld_of.contains(&v.key));
+        let is_asked = asked.contains(&id);
+        let is_founding = seed.founding == Some(id);
+        let is_trusted = trusted.contains(&id);
+        let is_answer = reading.answer_of_target(&set.rows, &s.row);
+        // A person's own list leaves a row with an unheld past out by itself; a
+        // room's member list waits on a live member's incomplete row.
+        let is_list = seed.founding.is_none() && super::trusted_names::is_list_row(&s.row);
+        let names_missing = s.row.names.iter().any(|n| missing.contains(n));
+        let live = s.row.voices.iter().any(|v| reading.live.contains(&v.key));
         let stands = !withheld
-            && (asked.contains(&id)
-                || seed.founding == Some(id)
-                || trusted.contains(&id)
-                || reading.answer_of_target(&set.rows, &s.row)
-                // A person's own list leaves a row with an unheld past out
-                // by itself; a room's member list waits on a live member's
-                // incomplete row.
-                || ((seed.founding.is_some() || !super::trusted_names::is_list_row(&s.row))
-                    && s.row.names.iter().any(|n| missing.contains(n))
-                    && s.row.voices.iter().any(|v| reading.live.contains(&v.key))));
+            && (is_asked
+                || is_founding
+                || is_trusted
+                || is_answer
+                || (!is_list && names_missing && live));
+        // The verdict line: one fixed word for why it waits or is left out.
+        let reason = if withheld {
+            "signer_withheld"
+        } else if is_asked {
+            "asked_by_id"
+        } else if is_founding {
+            "founding_row"
+        } else if is_trusted {
+            "named_by_a_held_end"
+        } else if is_answer {
+            "answer_of_the_proposal_target"
+        } else if stands {
+            "live_signer_names_a_missing_row"
+        } else if is_list {
+            "list_row_left_out_by_itself"
+        } else if !names_missing {
+            "waits_on_its_past_only"
+        } else {
+            "no_live_signer"
+        };
+        crate::ask::verdict_log::verdict_fam(
+            "in_room",
+            &id,
+            &s.row.family,
+            if stands { "waits" } else { "left_out" },
+            reason,
+            &[],
+            &s.lacks,
+        );
         if !stands {
             gone.insert(id);
             dropped.push(s);

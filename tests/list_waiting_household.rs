@@ -1,6 +1,6 @@
 //! A household member that holds a device's planned occurrence at the family
-//! but not the device's add at `self`: the device list waits
-//! (`devices_of` answers `Waiting`), and `list_waiting` answers with the wait
+//! but not the device's add at `self`: the device list answers with the devices
+//! it can name and says what it left out (`devices_of_read`), and `list_waiting` answers with the wait
 //! instead of an error. It names the missing add, finds the planned row by the
 //! person's key alone (`identity_key_id`), and is complete once the add is
 //! put. Both backends; postgres runs when `CIRIS_PERSIST_TEST_PG_URL` is set.
@@ -17,7 +17,7 @@ use ciris_persist::ask::produce::{
     found_room, further_voice, key_record, occurrence, BindingScope, Founder, Founding, GroupKind,
     KeyRecord, Occurrence, OccurrenceKind, Pen,
 };
-use ciris_persist::ask::seats::{devices_of, AskError};
+use ciris_persist::ask::seats::{devices_of, devices_of_read, gap_adding};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -175,16 +175,42 @@ async fn a_household_member_holding_the_planned_row_but_not_the_add(dsn: &str) {
     put(&store, &planned_p).await;
     put(&store, &planned_d).await;
 
-    // The device list waits for the add.
-    match devices_of(dir.as_ref(), &p.pen.iss, false).await {
-        Err(AskError::Waiting { lacks, .. }) => {
-            assert!(
-                lacks.contains(&add_row),
-                "devices_of lacks the add: {lacks:?}"
-            )
-        }
-        other => panic!("devices_of(P) waits for the add: {other:?}"),
-    }
+    // The list answers with the devices it can name and says what it left out:
+    // the planned row stays out until its add is held.
+    let read = devices_of_read(dir.as_ref(), &p.pen.iss, false)
+        .await
+        .expect("devices_of_read answers");
+    assert!(
+        read.lacks().contains(&add_row),
+        "devices_of_read names the missing add: {read:?}"
+    );
+    assert!(
+        read.left_out.iter().any(|l| l.row == planned_row),
+        "the planned row is left out: {read:?}"
+    );
+    let plain = devices_of(dir.as_ref(), &p.pen.iss, false)
+        .await
+        .expect("devices_of answers");
+    assert_eq!(plain, read.devices, "the plain list is the same devices");
+    assert!(
+        !plain.iter().any(|d| d.key == d2.pen.iss),
+        "the device whose add is missing is not on the list yet: {plain:?}"
+    );
+    // Only a gap that adds the asking key holds that key up.
+    assert!(
+        !gap_adding(dir.as_ref(), &read, &p.pen.iss, &d2.pen.iss)
+            .await
+            .expect("gap")
+            .is_empty(),
+        "the planned row adds D2: D2's own signing waits"
+    );
+    assert!(
+        gap_adding(dir.as_ref(), &read, &p.pen.iss, &p.pen.iss)
+            .await
+            .expect("gap")
+            .is_empty(),
+        "P's own signing does not wait for D2's add"
+    );
     // list_waiting answers, with the wait, and finds the row by P's key alone.
     let w = list_waiting(dir.as_ref(), &p.pen.iss, &[])
         .await

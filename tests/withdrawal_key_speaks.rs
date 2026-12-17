@@ -22,7 +22,8 @@ mod verdict_log;
 /// [`both!`] on a postgres database of the test's own: a sweep carries out
 /// every withdrawal a store holds, so these cases share none.
 macro_rules! alone {
-    ($sq:ident, $pg:ident, $body:ident) => {
+    ($sq:ident, $pg:ident, $body:ident $(, ignore = $why:literal)?) => {
+        $(#[ignore = $why])?
         #[tokio::test(flavor = "multi_thread")]
         async fn $sq() {
             verdict_log::init();
@@ -30,6 +31,7 @@ macro_rules! alone {
         }
 
         #[cfg(feature = "postgres")]
+        $(#[ignore = $why])?
         #[tokio::test(flavor = "multi_thread")]
         async fn $pg() {
             verdict_log::init();
@@ -50,6 +52,7 @@ macro_rules! alone {
     };
 }
 
+use ciris_persist::ask::audience::{may_receive, MayReceive};
 use ciris_persist::ask::disclosures::{admitted_withdrawal, cut_if_withdrawn, Cut};
 use ciris_persist::ask::moderation::VoteState;
 use ciris_persist::ask::produce::{
@@ -58,7 +61,7 @@ use ciris_persist::ask::produce::{
     GrantPlacement, GroupKind, Occurrence, Pen, RoomVoice,
 };
 use ciris_persist::ask::rows::{load_row, Loaded};
-use ciris_persist::ask::seats::person_keys;
+use ciris_persist::ask::seats::{person_keys, person_keys_read, AskError};
 use ciris_persist::ask::withdrawals::{withdrawn_held, Withdrawn};
 use ciris_persist::federation::edition2::emit::family_of_statement;
 use ciris_persist::federation::edition2::names::RowId;
@@ -631,8 +634,10 @@ async fn a_withdrawal_that_names_no_list_counts(dsn: &str) {
     );
 }
 
-/// Case 10: D1 is removed and its withdrawal names nothing of the list: it has
-/// no effect and nothing waits, whether the removal has it in its past or not.
+/// Case 10: D1 is removed and its withdrawal names nothing of the list. It
+/// counts where the removal has it in its past (the act stands where the removal
+/// reaches it, and the link is read from every row held), and has no effect where
+/// it does not. Nothing waits.
 async fn a_removed_keys_withdrawal_that_names_no_list(dsn: &str) {
     for reached in [false, true] {
         let (l, u) = listed(dsn).await;
@@ -642,8 +647,68 @@ async fn a_removed_keys_withdrawal_that_names_no_list(dsn: &str) {
             .await;
         let past = if reached { vec![w] } else { Vec::new() };
         l.remove_d1(&past, &[]).await;
-        let got = l.answer(&id).await;
-        assert!(stands(&got), "reached {reached}: no effect: {got:?}");
+        if reached {
+            l.counts_in_both(&id, "the removal has it in its past")
+                .await;
+        } else {
+            let got = l.answer(&id).await;
+            assert!(stands(&got), "the removal does not reach it: {got:?}");
+        }
+    }
+}
+
+/// Case 25: A's grant of two scopes, one row. A withdraws it, or D1 does as A,
+/// and it counts: whose row it is does not depend on how many scopes it has.
+async fn a_grant_of_two_scopes(dsn: &str) {
+    for by in ["A", "D1 as A", "D1 as itself"] {
+        let (l, u) = listed(dsn).await;
+        let d = device_grant(
+            &l.w.a.pen,
+            &DeviceGrant {
+                delegate: &u.pen.iss,
+                scope: &["message_io", "act_on_behalf"],
+                purpose: Some("two scopes"),
+                valid_from_ms: None,
+                valid_until_ms: 4_000_000_000_000,
+                at: BindingScope::SelfScope,
+                head: Some(&l.w.d1_add.0),
+                asserted_at_ms: 4_000,
+            },
+        )
+        .expect("grant draft");
+        let st = sign(&l.w.a, &d).await;
+        let id = l.keep(&st, "A's grant of two scopes").await;
+        let w = match by {
+            "A" => l.as_a(&l.w.a, &st, None, 5_000).await,
+            "D1 as A" => l.by_d1(&st, 5_000).await,
+            _ => l.as_itself(&l.w.b, &st, None, 5_000).await,
+        };
+        l.keep(&w, "the grant is withdrawn").await;
+        l.counts_in_both(&id, by).await;
+    }
+}
+
+/// Case 26: D1 is in A's list and in X's and withdraws A's grant as A, naming
+/// A's list or nothing: it speaks for the person its statement names, and counts.
+async fn a_key_of_two_lists_signs_as_one_person(dsn: &str) {
+    for named in [true, false] {
+        let (l, u) = listed(dsn).await;
+        let x = person("sqlite::memory:").await;
+        let x_rec = l.keep(&x.record, "X's record").await;
+        let d = occurrence(&x.pen, &add_at(&x, &x_rec, &l.w.b, 2_100)).expect("add");
+        let add = sign(&x, &d).await;
+        let voice = sign(&l.w.b, &further_voice(&add, &l.w.b.pen).unwrap()).await;
+        l.keep(&add, "X adds D1").await;
+        l.keep(&voice, "D1's voice on X's add").await;
+        let (st, id) = l.grant_over_no_list(&u).await;
+        let w = if named {
+            l.by_d1(&st, 5_000).await
+        } else {
+            l.by_d1_bare(&st, 5_000).await
+        };
+        l.keep(&w, "D1 withdraws as A").await;
+        l.counts_in_both(&id, if named { "named" } else { "bare" })
+            .await;
     }
 }
 
@@ -875,18 +940,130 @@ async fn only_one_that_counts_waits_for_the_keys(dsn: &str) {
     assert_eq!(grew, (1, 0, 1), "read, not settled: {before:?} {after:?}");
 }
 
-/// Case 24, printed only: at a server D1's withdrawal of a small file drops the
-/// file's row whole; a removal then cites that withdrawal. What A's list reads:
-/// the dropped row leaves no record, so the list may wait on it.
-async fn a_removal_that_cites_a_carried_out_withdrawal(dsn: &str) {
-    let (l, _) = listed(dsn).await;
+/// Case 24, the scene: D1's last act is to withdraw a small file of A's. The
+/// reader drops the file's row whole, keeps what CC 2.7.10 names of it, and
+/// still hands the withdrawal to any peer (the room is public).
+async fn a_dropped_file(dsn: &str) -> (Listed, AFile, RowId) {
+    let (l, u) = listed(dsn).await;
     let [f, _] = files(&l).await;
     let w = l.keep(&l.by_d1(&f.st, 5_000).await, "D1 withdraws").await;
     assert!(!row_held(&l, &f.id).await, "the file's row is dropped");
-    l.keep(&l.removal(&[w], &[]).await, "A removes D1").await;
+    assert!(!bytes_held(&l, &f.sha).await, "and its bytes");
+    let kept = l.reader.erased_row(&f.id).await.expect("read");
+    assert!(kept.is_some(), "the node keeps the dropped row's set");
     let dir = l.reader.federation_directory();
-    let list = person_keys(dir.as_ref(), &l.w.a.pen.iss).await;
-    println!("the file {:?}, the list {list:?}", f.id);
+    let gives = may_receive(dir.as_ref(), &w, &u.pen.iss).await;
+    assert_eq!(gives.expect("read"), MayReceive::Yes, "it is delivered");
+    (l, f, w)
+}
+
+/// A node that never held the file: it gets A's list and `after`, in that
+/// order, from the node that dropped the file.
+async fn a_late_node(l: &Listed, dsn: &str, after: &[RowId]) -> Engine {
+    let late = person(dsn).await.engine;
+    late.set_local_device_keys(Default::default())
+        .await
+        .expect("keys told");
+    let dir = l.reader.federation_directory();
+    for id in l.list().iter().chain(after) {
+        let held = dir.edition2_voices(id).await.expect("voices");
+        assert!(!held.is_empty(), "the sender holds {id:?}");
+        for st in held {
+            put(&late, &st, "a row for the late node").await;
+        }
+    }
+    late
+}
+
+/// A's list at `e` is A and D2, and no row of it waits.
+async fn d1_is_off(l: &Listed, e: &Engine, what: &str) {
+    let dir = e.federation_directory();
+    let list = person_keys_read(dir.as_ref(), &l.w.a.pen.iss).await;
+    let list = list.unwrap_or_else(|e| panic!("{what}: the list reads: {e:?}"));
+    assert!(list.left_out.is_empty(), "{what}: {:?}", list.left_out);
+    let want = BTreeSet::from([l.w.a.pen.iss.clone(), l.w.d2.pen.iss.clone()]);
+    assert_eq!(list.keys, want, "{what}");
+}
+
+/// The two stores of case 24: each backend once as the node that drops the
+/// file and once as the late node.
+fn either_way(dsn: &str) -> [[String; 2]; 2] {
+    let mem = "sqlite::memory:";
+    [[dsn.into(), mem.into()], [mem.into(), dsn.into()]]
+}
+
+/// Case 24: D1 withdraws a small file, the node drops the file's whole row, and
+/// D1 is removed by a removal that names the withdrawal in its past. The removal
+/// takes effect on that node, and on one that gets the rows only afterwards, in
+/// either order. The file offered there later is not kept, and changes nothing.
+async fn a_removal_that_cites_a_carried_out_withdrawal(dsn: &str) {
+    for [drops, late_dsn] in either_way(dsn) {
+        // A scene of its own per order: a store is late only once.
+        for removal_first in [false, true] {
+            let (l, f, w) = a_dropped_file(&drops).await;
+            let [ev, assent] = l.remove_d1(&[w], &[]).await;
+            d1_is_off(&l, &l.reader, "where the file was dropped").await;
+            let order = if removal_first {
+                [ev, assent, w]
+            } else {
+                [w, ev, assent]
+            };
+            let late = a_late_node(&l, &late_dsn, &order).await;
+            d1_is_off(&l, &late, "at the late node").await;
+            let dir = l.w.a.engine.federation_directory();
+            let names = match load_row(dir.as_ref(), &f.id).await.expect("read") {
+                Loaded::Row(r) => r.names,
+                other => panic!("A's own store keeps the file: {other:?}"),
+            };
+            carry(&l, &late, &names).await;
+            println!("the file is offered: {:?}", door(&late, &f.st).await);
+            let dir = late.federation_directory();
+            let held = dir.edition2_voices(&f.id).await.expect("read");
+            assert!(held.is_empty(), "a withdrawn file is not kept again");
+            d1_is_off(&l, &late, "after the file was offered").await;
+        }
+    }
+}
+
+/// D1 is removed by A alone, over a day nobody objected in, by a removal that
+/// names the withdrawal. The removal and the two steps of its window.
+async fn removed_over_a_day(l: &Listed, w: RowId) -> [RowId; 3] {
+    let ev = l.keep(&l.removal(&[w], &[]).await, "A removes D1").await;
+    let (held, landed) = held_and_landed(&l.w.a, &ev, T0).await;
+    [
+        ev,
+        l.keep(&held, "the day begins").await,
+        l.keep(&landed, "the day has passed").await,
+    ]
+}
+
+/// Case 27: case 24 by the one-day path. Neither node waits for the file.
+async fn a_one_day_removal_does_not_wait_for_the_file(dsn: &str) {
+    for [drops, late_dsn] in either_way(dsn) {
+        let (l, f, w) = a_dropped_file(&drops).await;
+        let [ev, held, landed] = removed_over_a_day(&l, w).await;
+        let late = a_late_node(&l, &late_dsn, &[w, ev, held, landed]).await;
+        for (e, what) in [(&l.reader, "dropped"), (&late, "late")] {
+            let dir = e.federation_directory();
+            let waits_for = match person_keys_read(dir.as_ref(), &l.w.a.pen.iss).await {
+                Ok(list) => list.left_out.into_iter().flat_map(|r| r.lacks).collect(),
+                Err(AskError::Waiting { lacks, .. }) => lacks,
+                Err(_) => Vec::new(),
+            };
+            assert!(!waits_for.contains(&f.id), "{what}: {waits_for:?}");
+        }
+    }
+}
+
+/// Case 27, its end: the one-day removal takes effect on both nodes.
+async fn a_one_day_removal_that_cites_a_carried_out_withdrawal(dsn: &str) {
+    for [drops, late_dsn] in either_way(dsn) {
+        let (l, _, w) = a_dropped_file(&drops).await;
+        let [ev, held, landed] = removed_over_a_day(&l, w).await;
+        d1_is_off(&l, &l.reader, "where the file was dropped").await;
+        let late = a_late_node(&l, &late_dsn, &[w, ev, held, landed]).await;
+        d1_is_off(&l, &late, "at the late node").await;
+    }
 }
 
 /// Case 11: The key is in another person's list only, and signs as A: no
@@ -1088,6 +1265,16 @@ both!(
     a_removed_keys_withdrawal_that_names_no_list
 );
 both!(
+    sqlite_a_grant_of_two_scopes_is_withdrawn,
+    postgres_a_grant_of_two_scopes_is_withdrawn,
+    a_grant_of_two_scopes
+);
+both!(
+    sqlite_a_key_of_two_lists_withdraws_as_one_person,
+    postgres_a_key_of_two_lists_withdraws_as_one_person,
+    a_key_of_two_lists_signs_as_one_person
+);
+both!(
     sqlite_a_key_of_another_persons_list,
     postgres_a_key_of_another_persons_list,
     a_key_of_another_persons_list_has_no_effect
@@ -1152,8 +1339,19 @@ alone!(
     postgres_only_a_withdrawal_that_counts_waits_for_the_keys,
     only_one_that_counts_waits_for_the_keys
 );
-both!(
+alone!(
     sqlite_a_removal_that_cites_a_carried_out_withdrawal,
     postgres_a_removal_that_cites_a_carried_out_withdrawal,
     a_removal_that_cites_a_carried_out_withdrawal
+);
+alone!(
+    sqlite_a_one_day_removal_does_not_wait_for_a_dropped_file,
+    postgres_a_one_day_removal_does_not_wait_for_a_dropped_file,
+    a_one_day_removal_does_not_wait_for_the_file
+);
+alone!(
+    sqlite_a_one_day_removal_that_cites_a_carried_out_withdrawal,
+    postgres_a_one_day_removal_that_cites_a_carried_out_withdrawal,
+    a_one_day_removal_that_cites_a_carried_out_withdrawal,
+    ignore = "needs Kernel 0.7.4: a device list that reads a one-day landing"
 );

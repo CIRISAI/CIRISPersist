@@ -74,10 +74,10 @@ fn held_unless(role: Option<&'static str>, r: &PRow, id: &RowId) -> bool {
 }
 
 /// A row of a person's list: an add of a device, a removal of one, or the
-/// end of a key by the key itself. One whose past is not all held is left out by itself and
+/// end of a key (by the key itself, or another's claim of it). One whose past is not all held is left out by itself and
 /// reported; it does not hold up the other changes.
 pub(super) fn is_list_row(r: &PRow) -> bool {
-    fam(r, P_OCCURRENCE) || is_list_change(r)
+    fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION) || fam(r, P_KEY_REVOCATION)
 }
 
 /// Take out of the `names` of list changes and of the steps over them the ids
