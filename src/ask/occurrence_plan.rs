@@ -454,6 +454,29 @@ pub fn plan(f: &PlanFacts) -> Plan {
     p
 }
 
+/// Is a statement of `id` held and proven (a voice of its `iss`)?
+async fn row_proven<D>(dir: &D, id: &RowId) -> Result<bool, PlanError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let proofs = rows::proof_state(dir).await;
+    for b in dir
+        .edition2_voices(id)
+        .await
+        .map_err(|e| PlanError::from(AudienceError::from(e)))?
+    {
+        if let Ok(v) = rows::decode_statement(&b) {
+            if crate::ask::voice_gate::is_proven(dir, proofs.as_deref(), &v)
+                .await
+                .map_err(PlanError::from)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// A template head that is not one of the heads in force is outdated: a
 /// proposal never names an older head than the planner knows. The error names
 /// the head in force. (No head in force: the template's stands.)
@@ -699,6 +722,12 @@ where
         let scope = scope_of_row(&r);
         // A row whose past is not all held is not read here: it is left out,
         // as the list reading leaves it out, and the other rows are planned.
+        // A copy placed at another scope is no roster change: it is held where
+        // it is stored and proven (below); only a `self` row is read as
+        // concluded.
+        if matches!(&scope, Some(sc) if *sc != OwedScope::SelfScope) {
+            continue;
+        }
         let concluded = match crate::ask::seats::row_concluded(dir, &row).await {
             Ok(c) => c,
             Err(crate::ask::seats::AskError::Waiting { .. }) => continue,
@@ -715,6 +744,44 @@ where
             e.open_add = Some(heads_of(&r).iter().map(|h| h.0).collect());
         }
     }
+    // The copies at other scopes, held where stored and proven.
+    for id in rows::rows_by_family(dir, &family_id("identity:occurrence")).await? {
+        let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        let text = |m: &str| {
+            r.payload
+                .as_ref()
+                .and_then(|p| p.get_text(m))
+                .and_then(|v| v.as_text())
+                .map(str::to_owned)
+        };
+        if text("identity_key_id").as_deref() != Some(person.as_str()) {
+            continue;
+        }
+        let (Some(key), Some(sc)) = (text("occurrence_key_id"), scope_of_row(&r)) else {
+            continue;
+        };
+        if sc == OwedScope::SelfScope || !row_proven(dir, &id).await? {
+            continue;
+        }
+        crate::ask::verdict_log::verdict(
+            "copy_held",
+            Some(&id),
+            "counts",
+            "a copy at another scope is held where it is stored and proven",
+            &[],
+        );
+        by_key
+            .entry(key.clone())
+            .or_insert_with(|| DeviceFacts {
+                device: key.clone(),
+                ..DeviceFacts::default()
+            })
+            .held
+            .insert(sc);
+    }
+    let mut withdrawn_copies: Vec<(Key, OwedScope)> = Vec::new();
     for id in rows::rows_by_family(dir, &family_id("identity:occurrence_revocation")).await? {
         let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
             continue;
@@ -732,8 +799,23 @@ where
         let Some(key) = text("occurrence_key_id") else {
             continue;
         };
-        if scope_of_row(&r) != Some(OwedScope::SelfScope) {
-            continue;
+        match scope_of_row(&r) {
+            Some(OwedScope::SelfScope) => {}
+            Some(sc) => {
+                // the withdrawal of a copy: it is not held any more
+                if row_proven(dir, &id).await? {
+                    crate::ask::verdict_log::verdict(
+                        "copy_held",
+                        Some(&id),
+                        "no_effect",
+                        "a copy's withdrawal is stored and proven: the copy is not held",
+                        &[],
+                    );
+                    withdrawn_copies.push((key, sc));
+                }
+                continue;
+            }
+            None => continue,
         }
         let e = by_key.entry(key.clone()).or_insert_with(|| DeviceFacts {
             device: key.clone(),
@@ -749,6 +831,11 @@ where
             e.evicted = true;
         } else {
             e.open_evict = Some(heads_of(&r).iter().map(|h| h.0).collect());
+        }
+    }
+    for (k, sc) in &withdrawn_copies {
+        if let Some(e) = by_key.get_mut(k) {
+            e.held.remove(sc);
         }
     }
     // The tips: concluded self rows no other concluded self row names.

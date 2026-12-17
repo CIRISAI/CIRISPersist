@@ -81,13 +81,46 @@ impl Engine {
         on_backend!(self, b => list_owed::list_waiting(b, person, not_giveable).await)
     }
 
-    /// **Missing here**: the persons whose list is missing on this node, each
-    /// with the ids lacking, over the whole store (no person named).
+    /// **Missing here**: the persons whose list is missing on this node,
+    /// each with the ids lacking (to ask for) and the held rows that wait
+    /// (nothing to ask for), over the whole store, no person named. Only
+    /// persons this node holds something from are read (a row a device signed
+    /// as the person that this node may receive). The answer is kept while
+    /// the store's generation stands, so asking every 2 s costs a generation
+    /// read when nothing changed.
     ///
     /// # Errors
     /// [`PersonError`].
     pub async fn lists_missing_here(&self) -> Result<Vec<ListMissing>, PersonError> {
-        on_backend!(self, b => list_owed::lists_missing_here(b).await)
+        let Some(me) = self.own_node_key().await else {
+            return Ok(Vec::new());
+        };
+        let gen = self
+            .federation_directory()
+            .edition2_generation()
+            .await
+            .ok()
+            .flatten()
+            .map(|g| g.token);
+        if let Some(g) = gen {
+            let c = self
+                .missing_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((t, v)) = c.as_ref() {
+                if *t == g {
+                    return Ok(v.clone());
+                }
+            }
+        }
+        let v = on_backend!(self, b => list_owed::lists_missing_here(b, &me).await)?;
+        if let Some(g) = gen {
+            *self
+                .missing_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((g, v.clone()));
+        }
+        Ok(v)
     }
 
     /// **The mark of this node's person's list**: `None` when this node
