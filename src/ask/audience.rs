@@ -1526,8 +1526,22 @@ where
     let mut nodes: BTreeSet<Key> = BTreeSet::new();
     for owner in &owners {
         for id in dir.edition2_rows_authored_in_family(&family, owner).await? {
-            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
-                nodes.insert(r.sub.clone());
+            match rows::load_row(dir, &id).await? {
+                Loaded::Row(r) => {
+                    nodes.insert(r.sub.clone());
+                }
+                // 63.1.0: a binding held in the owner's voice alone (the node
+                // has not signed yet) is not presentable, but its node is
+                // still one the owner reading must answer for: there it
+                // waits on the binding instead of reading as no node.
+                Loaded::NotPresentable { .. } => {
+                    for st in dir.edition2_voices(&id).await? {
+                        if let Ok(v) = rows::decode_statement(&st) {
+                            nodes.insert(v.sub.clone());
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }

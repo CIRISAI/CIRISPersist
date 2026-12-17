@@ -5235,18 +5235,30 @@ where
     // is left out by `leave_out_unauthored`). So this is not
     // `rows::drop_unproven`, which drops both.
     let mut bindings_proven: Vec<RowId> = Vec::with_capacity(bindings.len());
+    // 63.1.0: the keys that signed a binding are read too, so a signer's own
+    // end of its key (a key revocation it signed, which no binding names) is
+    // in the reading and the Kernel decides whether the binding stands.
+    let mut keys: Vec<Key> = vec![node.clone()];
     for id in bindings {
-        if !matches!(
-            rows::load_row(dir, id).await?,
-            rows::Loaded::Unproven { .. }
-        ) {
+        // Every held statement's key, presentable or not (a binding with the
+        // owner's statement alone is not presentable yet).
+        for st in dir.edition2_voices(id).await? {
+            if let Some(kid) = crate::federation::edition2::ingest::statement_kid(&st) {
+                let k = identity_ref(&kid);
+                if !keys.contains(&k) {
+                    keys.push(k);
+                }
+            }
+        }
+        let loaded = rows::load_row(dir, id).await?;
+        if !matches!(loaded, rows::Loaded::Unproven { .. }) {
             bindings_proven.push(*id);
         }
     }
     let bindings: &[RowId] = &bindings_proven;
     let seed = Seed {
         rows: bindings.to_vec(),
-        keys: vec![node.clone()],
+        keys,
         allowed: allowed.cloned(),
         owner_node: Some(node.clone()),
         left_out,
@@ -5260,7 +5272,11 @@ where
         // revocation applied), cut down to the bindings asked for.
         // whose a node is, for `reader`
         let (owner, in_force) =
-            match seats_of(sc, law, spec, reader, |seats, _| seats.owner_binding(node)) {
+            // 63.1.0 (Kernel 0.7.6, ADOPTING): the LIVE binding, which also
+            // drops a binding whose signing key revoked itself and reads the
+            // node key's own revocation; `Seats::owner_binding` is the raw
+            // seat reading and reads no key's own end.
+            match seats_of(sc, law, spec, reader, |_, c| seat::live_binding(c, law, spec, node)) {
                 Some((o, ids)) => (Some(o), ids),
                 None => (None, BTreeSet::new()),
             };

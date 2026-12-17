@@ -205,6 +205,16 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   again. It now asks the Kernel whom the device signed for at that row
   (`seat::author_person_at`), which keeps acts before the device's end or
   removal.
+- **The owner of a node is the Kernel's LIVE binding.** `ask::seats::owner_reading`
+  asks `seat::live_binding` where it asked the raw `Seats::owner_binding`.
+  A binding signed by a device that later revoked its own key no longer keeps
+  the node, and the node key's own revocation is read. The keys that signed the
+  bindings are now read with them, so such a revocation is in the reading.
+- **A node whose only binding waits for the node's signature is waited on.**
+  `ask::audience`'s owned-nodes read found a node only through a presentable
+  binding. A binding held in the owner's voice alone (the node has not signed
+  yet) now names its node too, so "has my person chosen this peer" waits on it
+  instead of answering no.
 - **`ask::moderation::roster_vote` signs as the person.** A vote on a
   person's device list is signed as `fed_id` whatever `iss` the pen carries:
   under Kernel 0.7.4 a key on the list that signs under its own name is no
