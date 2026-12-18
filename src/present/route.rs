@@ -15,11 +15,16 @@
 //! - `voices`: the key of EVERY verified statement on the row
 //!   ([`PRow::voices`], identity references).
 //! - `of`: `occurrence_key_id` (equal to the CWT `sub`) on an occurrence that
-//!   carries `transport_destination` ([`NodeRoute::node_key`]); `None` on any
-//!   other row.
+//!   carries `transport_destination` ([`NodeRoute::node_key`]); on an owner
+//!   binding the node it binds (the CWT `sub`); `None` on any other row.
+//! - `self_scoped`: the stated `cohort_scope` is `self`, on a binding and on
+//!   an owner binding (CC 5.4.6: an owner binding at any other scope is the
+//!   node's announcement).
 //! - `kind`: [`route_change`] over the row: a published occurrence is `Route`,
 //!   a `supersedes` that carries a route is `Supersedes(refs.target)`, a
-//!   `withdraws` of the occurrence family is `Withdraws(refs.target)`;
+//!   `withdraws` of the occurrence family is `Withdraws(refs.target)`; an
+//!   owner binding (a row of the ownership family that is not the withdrawal
+//!   of one, [`crate::present::row::is_owner_binding`]) is `OwnerBinding`;
 //!   anything else is `Other`.
 //! - `names`: every row id the payload names ([`PRow::names`]).
 //! - `expired`: payload `valid_until` at or before the instant the CALLER
@@ -45,6 +50,7 @@ enum Owned {
     Route,
     Supersedes(Id),
     Withdraws(Id),
+    OwnerBinding,
     Other,
 }
 
@@ -79,9 +85,16 @@ impl PRoute {
             (true, Some(RouteChange::Published { .. })) => Owned::Route,
             (true, Some(RouteChange::Superseded { previous, .. })) => Owned::Supersedes(previous),
             (_, Some(RouteChange::Withdrawn { target, .. })) => Owned::Withdraws(target),
+            (false, None) if crate::present::row::is_owner_binding(&row.row_type, &row.family) => {
+                Owned::OwnerBinding
+            }
             _ => Owned::Other,
         };
-        let of = route.as_ref().map(|r| r.node_key.clone());
+        let owner_binding = kind == Owned::OwnerBinding;
+        let of = route
+            .as_ref()
+            .map(|r| r.node_key.clone())
+            .or_else(|| owner_binding.then(|| row.sub.clone()));
         let expired = route
             .as_ref()
             .and_then(|r| r.valid_until_ms)
@@ -89,7 +102,7 @@ impl PRoute {
         // kernel 0.6.27 (`RouteRow::self_scoped`): the binding's stated
         // `cohort_scope` is `self`; a row that states none is read at
         // `federation` (as the door reads it), so it announces.
-        let self_scoped = route.is_some()
+        let self_scoped = (route.is_some() || owner_binding)
             && row
                 .payload
                 .as_ref()
@@ -143,6 +156,7 @@ impl RouteRow for PRoute {
             Owned::Route => Kind::Route,
             Owned::Supersedes(t) => Kind::Supersedes(t),
             Owned::Withdraws(t) => Kind::Withdraws(t),
+            Owned::OwnerBinding => Kind::OwnerBinding,
             Owned::Other => Kind::Other,
         }
     }

@@ -354,17 +354,19 @@ fn temp_files_bytes() -> u64 {
         .fold(0, u64::saturating_add)
 }
 
-/// The free-space source a build has without being told: the host ABI's
-/// volume reading on a node build, `statvfs` on a native host build, none on
-/// a bare `sqlite` build.
+/// The free-space source a build has without being told: `statvfs` on a
+/// native host build, the host ABI's volume reading on a node build, none on
+/// a bare `sqlite` build. `host` decides where both features are on: a native
+/// build has an operating system to ask and may have no ABI host installed,
+/// and a feature that is only added must not change what it reads.
 fn default_free_source() -> Option<Arc<dyn FreeBytesSource>> {
-    #[cfg(feature = "host-abi")]
-    {
-        Some(Arc::new(crate::host::abi::AbiFreeBytes))
-    }
-    #[cfg(all(feature = "host", not(feature = "host-abi")))]
+    #[cfg(feature = "host")]
     {
         Some(Arc::new(crate::federation::StatvfsFreeBytes))
+    }
+    #[cfg(all(feature = "host-abi", not(feature = "host")))]
+    {
+        Some(Arc::new(crate::host::abi::AbiFreeBytes))
     }
     #[cfg(not(any(feature = "host", feature = "host-abi")))]
     {

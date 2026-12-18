@@ -29,7 +29,9 @@ const CITED_MAX: usize = 64;
 /// the asking device's key, kept and sent; then ask again.
 #[derive(Clone, Debug)]
 pub enum RemovalStep {
-    /// Sign the request. Nothing is held of one at the list as it is now.
+    /// Sign the request. Nothing is held of one at the list as it is now, or
+    /// the one held can no longer land alone (the device it names signed more
+    /// rows over it than a waiting row cites) and this one replaces it.
     Ask(Draft),
     /// The request is held. Sign the waiting row: the day starts at its
     /// instant.
@@ -81,6 +83,34 @@ pub enum RemovalStep {
         /// or by signing anything that does not name the landing.
         is_final: bool,
     },
+}
+
+/// The rows of the target a waiting row cites, `theirs` being the target's
+/// rows the newest first and `after` the rows that have the request in their
+/// past: every one of those (each is a sign of life whatever its instant,
+/// unless the waiting row cites that very row), and the newest of the others.
+///
+/// `None` where they are more than a waiting row cites (`cited_max`). A row
+/// left out would start the day again at every reading, so this request can no
+/// longer land alone: the device asks again. The older rows do not have the
+/// new request in their past, so they count by their instant only and the
+/// newest one cited covers them all.
+fn rows_to_cite(
+    theirs: &[(i64, RowId)],
+    after: &BTreeSet<RowId>,
+    cited_max: usize,
+) -> Option<Vec<[u8; 32]>> {
+    let newest = theirs.first().map(|(_, id)| *id);
+    let mut cite: Vec<[u8; 32]> = theirs
+        .iter()
+        .filter(|(_, id)| after.contains(id) || Some(*id) == newest)
+        .map(|(_, id)| id.0)
+        .collect();
+    if cite.len() > cited_max {
+        return None;
+    }
+    cite.sort_unstable();
+    Some(cite)
 }
 
 fn producer(e: crate::federation::Error) -> AskError {
@@ -135,7 +165,10 @@ struct ListFacts {
 ///
 /// Ask again after every row signed or received. A request stays the same
 /// request through a late row of the target or an objection that was taken
-/// back; a new one is drafted only where the list changed meanwhile.
+/// back; a new one is drafted where the list changed meanwhile, and where the
+/// target has signed more rows over the request than a waiting row cites (64):
+/// each of those restarts the day unless the waiting row cites that very row,
+/// so the old request cannot land alone any more and the new one can.
 ///
 /// # Errors
 /// [`AskError::Directory`] (`InvalidArgument`) for a `target` that is the asking device itself, a
@@ -152,6 +185,29 @@ pub async fn device_removal_next<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    device_removal_next_citing(dir, person, target, device, trusted, now_ms, CITED_MAX).await
+}
+
+/// [`device_removal_next`] with the most rows a waiting row cites given by the
+/// caller (`cited_max`, read as at least 1 and at most 64). A host calls
+/// [`device_removal_next`]; this is the door a test reaches the step past that
+/// number through without signing 65 rows.
+///
+/// # Errors
+/// As [`device_removal_next`].
+pub async fn device_removal_next_citing<D>(
+    dir: &D,
+    person: &Key,
+    target: &Key,
+    device: &Pen,
+    trusted: &[RowId],
+    now_ms: i64,
+    cited_max: usize,
+) -> Result<RemovalStep, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let cited_max = cited_max.clamp(1, CITED_MAX);
     let own = &device.iss;
     if own == target {
         return Err(refuse(
@@ -167,17 +223,7 @@ where
     let at = u64::try_from(now_ms).map_err(|_| refuse("device_removal: an instant before 1970"))?;
     // The same request goes on while the list is the one it was made at.
     let heads: BTreeSet<RowId> = facts.heads.iter().map(|h| RowId(*h)).collect();
-    let Some((request, _, standing, no)) = facts
-        .requests
-        .iter()
-        .find(|(_, at_heads, _, _)| *at_heads == heads)
-    else {
-        if let Some((request, _, key)) = facts.others.iter().find(|(_, h, _)| *h == heads) {
-            return Ok(RemovalStep::AnotherOpen {
-                request: *request,
-                key: key.clone(),
-            });
-        }
+    let ask = || {
         let Some((head, further)) = facts.heads.split_first() else {
             return Err(AskError::Waiting {
                 lacks: Vec::new(),
@@ -207,7 +253,20 @@ where
             },
         )
         .map_err(producer)?;
-        return Ok(RemovalStep::Ask(draft));
+        Ok(RemovalStep::Ask(draft))
+    };
+    let Some((request, _, standing, no)) = facts
+        .requests
+        .iter()
+        .find(|(_, at_heads, _, _)| *at_heads == heads)
+    else {
+        if let Some((request, _, key)) = facts.others.iter().find(|(_, h, _)| *h == heads) {
+            return Ok(RemovalStep::AnotherOpen {
+                request: *request,
+                key: key.clone(),
+            });
+        }
+        return ask();
     };
     if no.contains(target) || *standing == seat::Quorum::Refused {
         return Ok(RemovalStep::Objected {
@@ -215,10 +274,18 @@ where
             by: no.clone(),
         });
     }
-    day_step(dir, request, target, device, now_ms, at).await
+    match day_step(dir, request, target, device, now_ms, at, cited_max).await? {
+        Some(step) => Ok(step),
+        // The target signed more rows over this request than a waiting row
+        // cites: a new request, which the next reading follows (the newest at
+        // this list). The old one stays open and changes nothing.
+        None => ask(),
+    }
 }
 
-/// The step of the one-day path over the held `request`.
+/// The step of the one-day path over the held `request`; `None` where the
+/// request can no longer land alone and the device asks again
+/// ([`rows_to_cite`]).
 async fn day_step<D>(
     dir: &D,
     request: &RowId,
@@ -226,7 +293,8 @@ async fn day_step<D>(
     device: &Pen,
     now_ms: i64,
     at: u64,
-) -> Result<RemovalStep, AskError>
+    cited_max: usize,
+) -> Result<Option<RemovalStep>, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -282,10 +350,10 @@ where
         if restarted_by.is_none() {
             let until_ms = h.asserted_at_ms.saturating_add(day_ms);
             if now_ms < until_ms {
-                return Ok(RemovalStep::Waiting {
+                return Ok(Some(RemovalStep::Waiting {
                     request: *request,
                     until_ms,
-                });
+                }));
             }
             // The landing names its waiting row, the answers to the request
             // and any earlier landing of it.
@@ -307,28 +375,21 @@ where
                 at,
             )
             .map_err(producer)?;
-            return Ok(RemovalStep::Land {
+            return Ok(Some(RemovalStep::Land {
                 request: *request,
                 draft,
-            });
+            }));
         }
     }
-    // What is cited: every row that has the request in its past (each is a sign
-    // of life whatever its instant), and the newest of the others.
-    let newest = theirs.first().map(|(_, id)| *id);
-    let mut cite: Vec<[u8; 32]> = theirs
-        .iter()
-        .filter(|(_, id)| after.contains(id) || Some(*id) == newest)
-        .map(|(_, id)| id.0)
-        .take(CITED_MAX)
-        .collect();
-    cite.sort_unstable();
+    let Some(cite) = rows_to_cite(&theirs, &after, cited_max) else {
+        return Ok(None);
+    };
     let draft = window_held_citing(device, &place, &request.0, &cite, at).map_err(producer)?;
-    Ok(RemovalStep::Wait {
+    Ok(Some(RemovalStep::Wait {
         request: *request,
         draft,
         restarted_by,
-    })
+    }))
 }
 
 async fn list_facts<D>(
@@ -460,4 +521,53 @@ where
             requests: requests.into_iter().map(|(_, r)| r).collect(),
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rows_to_cite, CITED_MAX};
+    use crate::federation::edition2::names::RowId;
+    use std::collections::BTreeSet;
+
+    fn id(n: usize) -> RowId {
+        let mut b = [0u8; 32];
+        b[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        RowId(b)
+    }
+
+    /// `n` rows of the target, the newest first.
+    fn theirs(n: usize) -> Vec<(i64, RowId)> {
+        (0..n).rev().map(|i| (i as i64, id(i))).collect()
+    }
+
+    /// Every row over the request is cited, and the newest of the others;
+    /// nothing is left out up to the cap.
+    #[test]
+    fn a_waiting_row_cites_every_row_over_the_request() {
+        let rows = theirs(CITED_MAX + 6);
+        let after: BTreeSet<RowId> = (0..CITED_MAX - 1).map(id).collect();
+        let cite = rows_to_cite(&rows, &after, CITED_MAX).expect("within the cap");
+        assert_eq!(cite.len(), CITED_MAX, "the rows over it and the newest");
+        assert!(after.iter().all(|r| cite.contains(&r.0)));
+        assert!(cite.contains(&id(CITED_MAX + 5).0), "the newest row");
+        // The older rows that do not have the request in their past are
+        // covered by the newest one's instant.
+        assert!(!cite.contains(&id(CITED_MAX + 2).0));
+    }
+
+    /// One row over the request more than a waiting row cites: no waiting row
+    /// is drafted that leaves one out (it would start the day again at every
+    /// reading); the device asks again.
+    #[test]
+    fn past_the_cap_no_waiting_row_leaves_a_row_out() {
+        let rows = theirs(CITED_MAX + 1);
+        let after: BTreeSet<RowId> = (0..=CITED_MAX).map(id).collect();
+        assert_eq!(rows_to_cite(&rows, &after, CITED_MAX), None);
+        let at_cap: BTreeSet<RowId> = (1..=CITED_MAX).map(id).collect();
+        assert_eq!(
+            rows_to_cite(&rows, &at_cap, CITED_MAX).map(|c| c.len()),
+            Some(CITED_MAX),
+            "exactly the cap is still one request"
+        );
+    }
 }

@@ -1383,25 +1383,40 @@ where
     .await;
 }
 
-/// Each family of `STATEMENT_STAYS` is one the vendored table still reads as
-/// `row`. Where this fails, the table carries the text's value: take that
-/// family off the list.
+/// The families whose signed statement stays when a row is withdrawn (CC
+/// 2.7.10: a later row is read through the one it names): the Kernel's table
+/// reads each as `bytes_and_words`, so only their bytes go.
 #[test]
-fn the_families_whose_statement_stays_are_still_row_in_the_table() {
-    use crate::federation::namespace::family_table::{self, WithdrawalDescent};
-    for pattern in crate::ask::disclosures::STATEMENT_STAYS {
+fn the_families_a_later_row_reads_through_keep_their_statement() {
+    use ciris_kernel5::erasure;
+    for pattern in [
+        "accord:*",
+        "accord:lifecycle",
+        "admission:unit",
+        "agent_files:{kind}:{platform_or_target}",
+        "census:expected_active",
+        "evidence:{suite}:{kind}:{cell}:{prefix}",
+        "hardware_custody:{platform}",
+        "holon:claim",
+        "holon:stake",
+        "ledger:checkpoint:{unit}:{version}",
+        "ledger:head:{unit}:{version}",
+        "ledger:promotion:{version}",
+        "licensure:{authority_id}",
+        "mesh_config:{key}",
+        "provenance:build_manifest:{target}",
+        "provenance:build_manifest:{target}:locale:{lang_code}",
+        "provenance:file_manifest:{target}",
+        "session:{kind}",
+        "settlement:*",
+    ] {
         let id = ciris_verify_core::namespace_match::family_id(pattern);
-        assert!(
-            crate::ask::disclosures::statement_stays(&id),
-            "{pattern}: read back from its family id {id}"
-        );
-        let row = family_table::table()
-            .by_family_id(&id)
-            .unwrap_or_else(|| panic!("{pattern}: in the table"));
+        let read = crate::present::audience::registry_pattern(&id);
+        assert_eq!(read, pattern, "read back from its family id {id}");
         assert_eq!(
-            row.descends_on_withdrawal,
-            WithdrawalDescent::Row,
-            "{pattern}: the table carries the text's value now"
+            erasure::descent_of(&read),
+            Some(erasure::Descent::BytesAndWords),
+            "{pattern}: the statement stays, only the bytes go"
         );
     }
 }

@@ -11,9 +11,12 @@
 //!    or ever was, on that person's list (`devices_of` with history, and the
 //!    person's own key). A stranger's row asks nothing.
 //!
-//! NOT READ YET: a ROOM key's removal, whose "list" is the room's key roster
-//! and not a person's devices. Such a request is skipped here (no silence),
-//! until the Kernel's reading of a room key's list is wired.
+//! A voice's list of room keys is read the same way: the request names the
+//! voice (its first room key) as `identity_key_id`, the list is the voice's
+//! own, and the asker is a key of it. Witness:
+//! `tests/counted_voice_entries.rs`. A removal of a member from a room's
+//! roster is no request of this kind: it is another family, counted by the
+//! room.
 //!
 //! How far the vote or the day has gone is not read: a request that has
 //! landed, or been voted down, is still a request held. That is the point: any

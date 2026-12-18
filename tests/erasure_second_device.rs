@@ -223,6 +223,7 @@ enum Scan {
     /// Every `bytea`, `text` and `jsonb` column of the author's other
     /// device, the stranger's node and the node the author owns
     /// (PostgreSQL).
+    #[cfg(feature = "postgres")]
     Tables(String, String, String),
 }
 
@@ -242,8 +243,6 @@ impl Scan {
                 table_hits(x, mark).await,
                 table_hits(n, mark).await,
             ),
-            #[cfg(not(feature = "postgres"))]
-            Scan::Tables(..) => unreachable!("tables are scanned only with postgres"),
         }
     }
 }

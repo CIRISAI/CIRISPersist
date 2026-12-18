@@ -635,6 +635,47 @@ async fn evict_b2(w: &Room, store: &Engine, at: u64) -> RowId {
     id
 }
 
+/// A removal of one key of a voice's key list is a request held against
+/// that key (`Engine::removal_asked_of`, `Engine::may_sign_by_itself`): the
+/// list read is the voice's own, by its first room key, and the asker is a
+/// key of that list. A key the request does not name is asked nothing.
+async fn a_removal_of_a_voices_key_is_a_request_held_against_it(dsn: &str) {
+    use ciris_persist::ask::seats::removal_requests_against;
+    let w = room(dsn, 2).await;
+    let store = &w.a.engine;
+    put_all(store, &w.base, "step 1: the room").await;
+    put_all(store, &w.second_device, "step 2: B's further keys").await;
+    let dir = store.federation_directory();
+    let none = removal_requests_against(dir.as_ref(), &w.b2.pen.iss)
+        .await
+        .expect("read before");
+    assert!(
+        none.asked.is_empty() && none.waiting.is_empty(),
+        "nothing is asked before the removal: {none:?}"
+    );
+    let ev = evict_b2(&w, store, 3_000).await;
+    let asks = removal_requests_against(dir.as_ref(), &w.b2.pen.iss)
+        .await
+        .expect("read after");
+    assert_eq!(
+        asks.asked.iter().map(|a| a.request).collect::<Vec<_>>(),
+        vec![ev],
+        "the removal of B2 is a request held against B2: {asks:?}"
+    );
+    let by = &asks.asked[0].asked_by;
+    assert!(
+        *by == w.b.pen.iss || *by == w.b3.pen.iss,
+        "asked by a key of the voice's list, never the key removed: {by}"
+    );
+    assert!(asks.asked[0].landed, "B and B3 are the majority: it landed");
+    for (who, key) in [("B", &w.b.pen.iss), ("B3", &w.b3.pen.iss)] {
+        let other = removal_requests_against(dir.as_ref(), key)
+            .await
+            .expect("read the others");
+        assert!(other.asked.is_empty(), "{who} is asked nothing: {other:?}");
+    }
+}
+
 /// A key removed and a NEW key added after it: the new key's place is named
 /// and its vote counts. Whether the removed key itself may come back is
 /// printed, not asserted: not yet decided.
@@ -1229,6 +1270,10 @@ both!(
 both!(
     a_room_that_lists_persons_directly_names_no_key_list_entry,
     public_room_names_none
+);
+both!(
+    a_removal_of_one_key_of_a_voices_list_is_a_request_held_against_that_key,
+    a_removal_of_a_voices_key_is_a_request_held_against_it
 );
 both!(
     a_new_key_added_after_a_removal_counts_when_its_place_is_named,

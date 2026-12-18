@@ -146,12 +146,20 @@ slow-timeout = { period = "60s", terminate-after = 12 }
 filter = 'binary(key_walk_needed)'
 slow-timeout = { period = "60s", terminate-after = 20 }
 
-# 63.1.0 — the persons and devices table reads 136 cells, each from a store
-# of its own, and takes about eight minutes per backend on an idle machine:
-# over the six minute default by construction, as above.
+# The persons and devices table reads 136 cells, each from a store of its
+# own. It is one test per act and backend: on a shared runner the whole table
+# took 22 minutes on PostgreSQL (and timed out at 25 on two legs); an act
+# takes about a third of that.
 [[profile.default.overrides]]
 filter = 'binary(persons_and_devices)'
-slow-timeout = { period = "60s", terminate-after = 25 }
+slow-timeout = { period = "60s", terminate-after = 20 }
+
+# The withdrawal scenes build a device list per case. On a shared runner the
+# longest PostgreSQL case took 298 s where it passed and passed the six minute
+# default on another leg.
+[[profile.default.overrides]]
+filter = 'binary(withdrawal_key_speaks)'
+slow-timeout = { period = "60s", terminate-after = 12 }
 
 # v54.1.0 (CIRISPersist#1051) — THE MUTATION RUN'S LEASH.
 #

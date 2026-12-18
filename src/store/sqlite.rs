@@ -178,6 +178,10 @@ pub struct SqliteBackend {
     /// ([`crate::store::sqlite_erasure_floor`]): the address of the writer's
     /// handle, shared by every view [`Self::from_handles`] builds over it.
     erasure_key: usize,
+    /// The writes this store's door has seen, shared by every view over the
+    /// same writer: the -wal's size is read on every 64th of them
+    /// ([`crate::store::sqlite_erasure_floor::wal_tick`]).
+    wal_tick: Arc<std::sync::atomic::AtomicU64>,
     /// v50.0.0 (PR #921 review) — test-only hooks inside this backend's doors.
     #[cfg(test)]
     test_hooks: crate::store::test_hooks::TestHooks,
@@ -486,6 +490,7 @@ impl SqliteBackend {
     {
         let conn = self.conn.clone();
         let key = self.erasure_key;
+        let tick = self.wal_tick.clone();
         crate::host::rt::dispatch_blocking(move || {
             let mut guard = conn.lock();
             let out = f(&mut guard);
@@ -495,7 +500,7 @@ impl SqliteBackend {
             // CIRISPersist#1319 — the same step bounds the -wal: it
             // truncates a log past the ceiling (read on every 64th write)
             // and retries a blocked truncation at most every few seconds.
-            super::sqlite_erasure_floor::after_write(key, &guard);
+            super::sqlite_erasure_floor::after_write(key, &guard, &tick);
             out
         })
         .await
@@ -625,6 +630,7 @@ impl SqliteBackend {
     ) -> Self {
         Self {
             erasure_key: Arc::as_ptr(&conn) as usize,
+            wal_tick: super::sqlite_erasure_floor::wal_tick(Arc::as_ptr(&conn) as usize),
             conn,
             readers,
             inline_bytes_cap: std::sync::atomic::AtomicUsize::new(
