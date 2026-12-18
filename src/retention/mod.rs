@@ -553,6 +553,9 @@ pub(crate) fn archive_id_from_sha(sha: &[u8; 32]) -> Uuid {
 }
 
 #[cfg(test)]
+// Test futures only: the lib-wide warn guards the futures persist hands out
+// (`future_size_gate` measures those).
+#[allow(clippy::large_futures)]
 mod tests {
     use super::*;
 

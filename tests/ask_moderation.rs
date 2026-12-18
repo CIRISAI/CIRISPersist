@@ -1516,17 +1516,20 @@ async fn roster_vote_body(dsn: &str) {
     let r = vote(outsider, VoteState::Raised, None)
         .await
         .expect("raised draft");
-    let admitted = a
+    let out = a
         .engine
         .put_edition2_statement(&sign(outsider, &r).await, None)
-        .await
-        .is_ok();
-    eprintln!("a roster vote by a key NOT on P's roster: admitted by the door = {admitted}");
+        .await;
+    eprintln!("a roster vote by a key NOT on P's roster: the door answers {out:?}");
+    // 63.1.0 (Kernel 0.7.7): the door keeps it waiting, its key not shown to
+    // be P's; a waiting row is no answer of anyone's, so the drafter finds
+    // none by this key and a second draft is not refused (it counts for
+    // nobody either).
     assert!(
-        admitted,
-        "the door admits a roster vote by a key outside the roster (CC/Kernel question)"
+        format!("{out:?}").contains("Pending"),
+        "the door keeps a roster vote by a key outside the roster waiting: {out:?}"
     );
-    assert!(vote(outsider, VoteState::Assent, None).await.is_err());
+    assert!(vote(outsider, VoteState::Assent, None).await.is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]

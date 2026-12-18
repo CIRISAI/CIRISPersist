@@ -97,7 +97,7 @@ OF_FIELDS = {"roster_size", "of", "n"}
 RATCHET: dict[tuple[str, str, str], tuple[int, str]] = {
     # v62.0.4 — reviewed by the lead (Eric, 12-03): two v62.0.3 sites, added
     # until the one reader lands.
-    ('bundle', 'src/ask/admit.rs', 'gather_keys'): (1, "pre12 genesis placement (CC 2.6.1.11): the rows a Valid bundle places; -> standing::bundle_holders (CLEAN S1)"),
+    ('bundle', 'src/ask/admit.rs', 'genesis_placed_rows'): (1, "pre12 genesis placement (CC 2.6.1.11): the rows a Valid bundle places; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/ask/root.rs', 'holder_revocations'): (1, "Kernel 0.6.13: the revocations of a seated holder key; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/engine.rs', '<top>'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/engine.rs', 'genesis_in_force'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),

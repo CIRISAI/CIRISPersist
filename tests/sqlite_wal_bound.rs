@@ -459,6 +459,8 @@ impl FreeBytesSource for FullElsewhere {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_temp_volume_skips_the_vacuum_even_when_the_source_does_not_know() {
     let f = fixture().await;
+    // A VACUUM is due without `force` only over a freelist.
+    leave_a_freelist(&f);
     let src = Arc::new(FullElsewhere {
         db_dir: f.db.parent().unwrap().to_path_buf(),
     });

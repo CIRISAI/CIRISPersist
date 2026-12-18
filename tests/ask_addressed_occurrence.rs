@@ -4452,41 +4452,14 @@ macro_rules! both {
     };
 }
 
-macro_rules! both_ignored {
-    ($name:ident, $body:ident, $why:literal) => {
-        mod $name {
-            use super::*;
-            #[test]
-            #[ignore = $why]
-            fn sqlite() {
-                big(|| $body("sqlite::memory:"));
-            }
-            #[cfg(feature = "postgres")]
-            #[test]
-            #[ignore = $why]
-            fn postgres() {
-                big(|| async {
-                    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
-                        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-                        return;
-                    };
-                    $body(&dsn).await;
-                    fresh_pg::drop_pg(&base, &name).await;
-                });
-            }
-        }
-    };
-}
-
 both!(person_addressee, addressed_to_a_person);
 both!(
     owed_binding,
     a_node_owes_its_binding_to_each_accepted_contact
 );
-both_ignored!(
+both!(
     owed_binding_by_device,
-    a_second_devices_binding_is_waited_on_not_owed_again,
-    "needs Kernel 0.7.4: a binding signed by the person's second device counts"
+    a_second_devices_binding_is_waited_on_not_owed_again
 );
 both!(node_addressee, addressed_to_a_node);
 both!(unaddressed_commons, unaddressed_and_commons);
@@ -4593,24 +4566,21 @@ both!(
     direct_device_list_lacks_a_row,
     a_device_list_that_lacks_a_row_is_a_wait
 );
-both_ignored!(
+both!(
     direct_second_device,
-    a_second_devices_acceptance_gives_the_link,
-    "needs Kernel 0.7.4: a binding signed by the owner person's second device counts as the owner's"
+    a_second_devices_acceptance_gives_the_link
 );
-both_ignored!(
+both!(
     direct_second_device_alone,
-    a_second_devices_acceptance_without_the_first_node,
-    "needs Kernel 0.7.4: a binding signed by the owner person's second device counts as the owner's"
+    a_second_devices_acceptance_without_the_first_node
 );
 both!(
     direct_second_device_ended_itself,
     a_second_device_that_ends_itself_without_naming_its_binding_gives_no_link
 );
-both_ignored!(
+both!(
     direct_second_device_withdrawn,
-    a_withdrawn_second_device_binding_is_no,
-    "needs Kernel 0.7.4: a binding signed by the owner person's second device counts as the owner's"
+    a_withdrawn_second_device_binding_is_no
 );
 
 both!(

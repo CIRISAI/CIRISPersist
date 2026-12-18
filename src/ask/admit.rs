@@ -1272,6 +1272,17 @@ where
     Ok(None)
 }
 
+/// The rows the in-force genesis bundles place (CC 2.6.1.11, pre12): a key
+/// record or seat binding that states no `cohort_scope` is placed at
+/// `federation` only by one of them.
+async fn genesis_placed_rows<D>(dir: &D) -> Result<Vec<Digest32>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let held = crate::federation::edition2::genesis::genesis_in_force(dir).await?;
+    Ok(held.valid.iter().flat_map(|p| p.placing_rows()).collect())
+}
+
 async fn types_state<D>(dir: &D, identity: &str) -> Result<TypesState, Error>
 where
     D: FederationDirectory + ?Sized,
@@ -1281,10 +1292,19 @@ where
         return Ok(TypesState::Absent);
     };
     let mut found: Option<Vec<String>> = None;
-    for st in dir
+    let records = dir
         .edition2_statements_about(KEY_RECORD_FAMILY, identity)
-        .await?
-    {
+        .await?;
+    if records.is_empty() {
+        return Ok(TypesState::Absent);
+    }
+    // 63.1.0: a node's record that states no `cohort_scope` is placed by a
+    // genesis bundle (CC 2.6.1.11); alone it waits on that placement, so the
+    // in-force bundles' placed rows are held here as the door holds them
+    // (`possession_proven`). Without them a seated node's record never read
+    // and its transport binding stayed held.
+    let placed = genesis_placed_rows(dir).await?;
+    for st in records {
         if statement_kid(&st) != Some(genesis) || recorded_kid(&st) != Some(genesis) {
             continue;
         }
@@ -1292,6 +1312,7 @@ where
             continue;
         };
         let mut alone = KeyRecordDirectory::new();
+        alone.hold_genesis_placed_rows(placed.iter().copied());
         alone.insert(st.clone());
         if !matches!(verify_row_statement(&st, &alone), Verdict::Valid(_)) {
             continue;
@@ -1766,11 +1787,7 @@ where
     // row and, resolving the key that signed it, about that key's record (a
     // grant voiced by a holder whose record the bundle places), so the placed
     // rows are held for every statement. The verifier decides when to ask.
-    let mut genesis_placed: Vec<Digest32> = Vec::new();
-    let held = crate::federation::edition2::genesis::genesis_in_force(dir).await?;
-    for p in &held.valid {
-        genesis_placed.extend(p.placing_rows());
-    }
+    let genesis_placed = genesis_placed_rows(dir).await?;
     let at = statement_parts(statement)
         .and_then(|(_, p)| p.get_text("asserted_at").and_then(Value::as_u64));
     let mut walk = Walk {

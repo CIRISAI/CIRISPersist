@@ -33,6 +33,9 @@ pub mod admit;
 pub mod audience;
 pub(crate) mod authority;
 #[cfg(all(test, feature = "sqlite"))]
+// Test futures only: the lib-wide warn guards the futures persist hands out
+// (`future_size_gate` measures those).
+#[allow(clippy::large_futures)]
 mod authority_invariants;
 pub mod blobs;
 pub mod builds;
@@ -48,9 +51,15 @@ pub(crate) mod removal_ack;
 pub mod tree_cache;
 pub use counters::{counters, Counters};
 #[cfg(all(test, feature = "sqlite"))]
+// Test futures only: the lib-wide warn guards the futures persist hands out
+// (`future_size_gate` measures those).
+#[allow(clippy::large_futures)]
 mod content_grants_invariants;
 pub mod disclosures;
 #[cfg(all(test, feature = "sqlite"))]
+// Test futures only: the lib-wide warn guards the futures persist hands out
+// (`future_size_gate` measures those).
+#[allow(clippy::large_futures)]
 mod disclosures_invariants;
 pub mod hello;
 pub mod in_force;

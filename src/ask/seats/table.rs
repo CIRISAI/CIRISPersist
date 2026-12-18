@@ -989,20 +989,24 @@ mod tests {
     fn random_item(x: &mut u64, n: u8, signers: &[u8], pool: u8) -> Item {
         let kind = [Kind::End, Kind::Add, Kind::Other][(lcg(x) % 3) as usize];
         let mut i = item(n, signers[(lcg(x) as usize) % signers.len()], kind);
-        i.over_roster = lcg(x) % 4 != 0;
-        i.found = lcg(x) % 2 == 0;
-        i.seat_family = lcg(x) % 3 != 0;
-        if lcg(x) % 3 == 0 {
+        i.over_roster = !lcg(x).is_multiple_of(4);
+        i.found = lcg(x).is_multiple_of(2);
+        i.seat_family = !lcg(x).is_multiple_of(3);
+        if lcg(x).is_multiple_of(3) {
             i.lacks.insert(id(200));
         }
-        if lcg(x) % 5 == 0 {
-            i.shape = Shape::Cannot(if lcg(x) % 2 == 0 { Class::A } else { Class::B });
+        if lcg(x).is_multiple_of(5) {
+            i.shape = Shape::Cannot(if lcg(x).is_multiple_of(2) {
+                Class::A
+            } else {
+                Class::B
+            });
         }
         for _ in 0..(lcg(x) % 3) {
             let m = (lcg(x) % u64::from(pool)) as u8 + 1;
             if m != n {
                 i.names.push(id(m));
-                if lcg(x) % 2 == 0 {
+                if lcg(x).is_multiple_of(2) {
                     i.seat_names.insert(id(m));
                 }
             }

@@ -873,7 +873,7 @@ mod tests {
         );
         assert!(PRow::from_voices(&vs, &[None]).is_err());
         let h = Held::of_statements(&vs).expect("held");
-        assert!(grow(&[h.clone()], &real_asked(2)).contains(&key(3)));
+        assert!(grow(std::slice::from_ref(&h), &real_asked(2)).contains(&key(3)));
         assert!(!grow(&[h], &real_asked(9)).contains(&key(3)));
     }
 

@@ -500,6 +500,29 @@ async fn prev_not_the_head(dsn: &str) {
     assert_eq!(seated(&e, &n13).await, Seat::NotSeated);
 }
 
+/// A refused bundle as `(token, waiting, detail)`. The door refuses an
+/// unplaced bundle whole (CC 2.6.1.11, nothing of it stored) by its token: a
+/// `MalformedRow` carries the token as its reason and the detail ahead of
+/// ": bundle" in its text; any other error is its kind.
+fn refusal(
+    err: &ciris_persist::federation::Error,
+    waiting: bool,
+) -> (&'static str, bool, Option<String>) {
+    match err {
+        ciris_persist::federation::Error::MalformedRow {
+            reason, message, ..
+        } => {
+            let detail = message
+                .split_once(": bundle ")
+                .map(|(d, _)| d)
+                .filter(|d| d != reason)
+                .map(str::to_owned);
+            (reason, waiting, detail)
+        }
+        other => (other.kind(), waiting, None),
+    }
+}
+
 /// A seat named in `serve_nodes` whose record the bundle does not cite.
 async fn seat_named_but_not_cited(dsn: &str) {
     let cer = built();
@@ -516,7 +539,7 @@ async fn seat_named_but_not_cited(dsn: &str) {
             .iter()
             .map(|n| (n.token, n.waiting, n.detail.clone()))
             .collect(),
-        Err(err) => vec![(err.kind(), false, None)],
+        Err(err) => vec![refusal(err, false)],
     };
     assert_eq!(
         tokens,
@@ -543,7 +566,7 @@ async fn seat_record_not_offered(dsn: &str) {
             .iter()
             .map(|n| (n.token, n.waiting, n.detail.clone()))
             .collect(),
-        Err(err) => vec![(err.kind(), true, None)],
+        Err(err) => vec![refusal(err, true)],
     };
     assert_eq!(
         tokens,
@@ -569,7 +592,7 @@ async fn first_form_seats_in_a_later_bundle(dsn: &str) {
             .iter()
             .map(|n| (n.token, n.waiting, n.detail.clone()))
             .collect(),
-        Err(err) => vec![(err.kind(), false, None)],
+        Err(err) => vec![refusal(err, false)],
     };
     assert_eq!(
         tokens,

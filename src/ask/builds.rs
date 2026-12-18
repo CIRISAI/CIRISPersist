@@ -970,6 +970,9 @@ pub(crate) fn manifest_hash_of(payload: &Value, descriptor: &str) -> Option<[u8;
 }
 
 #[cfg(test)]
+// Test futures only: the lib-wide warn guards the futures persist hands out
+// (`future_size_gate` measures those).
+#[allow(clippy::large_futures)]
 mod kernel_end_tests {
     use super::{kernel_ends, token_of, GRANT_NOT_PRESENTABLE};
 

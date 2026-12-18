@@ -157,14 +157,19 @@ async fn key_record_naming_a_room_row_body(dsn: &str) {
     .await;
 }
 
+/// A window row in its own form (`refs.target` alone) naming a row that is
+/// nowhere: the door keeps it, waiting on the row it names, and no reading
+/// changes.
 async fn withdrawal_of_a_window_row_body(dsn: &str) {
     let w = world(dsn).await;
+    let before = w.both().await;
     let held = sign(&w.x, &held_naming(&w, &w.x, &NOBODY)).await;
     let out = door(w.engine(), &held).await;
-    let why = format!("{out:?}");
-    assert!(
-        out.is_err() && why.contains("malformed:refs"),
-        "a window row naming a row that is nowhere is refused at the door: {why}"
+    assert!(out.is_ok(), "the door keeps the window row: {out:?}");
+    assert_eq!(
+        w.both().await,
+        before,
+        "a window row naming a row that is nowhere changes no reading"
     );
 }
 
@@ -254,8 +259,8 @@ both!(
     key_record_naming_a_room_row_body
 );
 both!(
-    sqlite_a_window_row_naming_a_row_that_is_nowhere_is_refused,
-    postgres_a_window_row_naming_a_row_that_is_nowhere_is_refused,
+    sqlite_a_window_row_naming_a_row_that_is_nowhere_changes_nothing,
+    postgres_a_window_row_naming_a_row_that_is_nowhere_changes_nothing,
     withdrawal_of_a_window_row_body
 );
 both!(

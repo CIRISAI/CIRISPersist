@@ -425,6 +425,20 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   own past; a key record is a self's genesis record only where it is typed
   `user`, has no `room`, and has `author == sub`.
 
+### Fixed
+
+- **A seated node's transport binding is admitted.** The CC 3.3.6.2 check
+  (only a node carries a transport binding) reads the node's identity type
+  from its key record verified on its own. A node record placed by a genesis
+  bundle waits on that placement when read alone, so it never read and the
+  node's transport binding was held for good. The check now holds the
+  in-force bundles' placed rows, as the door's possession check does.
+- **A stranger's row changes no owner reading.** `OwnerReading.nodes_of`
+  listed every key the gathered rows named, those owning no node with an
+  empty set, so a stranger's key record added an entry. It now lists only
+  keys that own a node. Every reader asked it by key and node, so no answer
+  changes.
+
 ## [63.0.0] - 2026-12-14
 
 62.11.0 and 62.12.0 were not released on their own; their changes are listed here.

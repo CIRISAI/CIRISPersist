@@ -2077,13 +2077,11 @@ both!(
 
 mod a_commit_before_the_withdrawal_stands_after_the_sweep {
     use super::*;
-    #[ignore = "needs Kernel 0.7.4: a withdrawn MLS row is not dropped"]
     #[tokio::test(flavor = "multi_thread")]
     async fn sqlite() {
         a_commit_before_the_withdrawal_stands_after_the_sweep_case("sqlite::memory:").await;
     }
     #[cfg(feature = "postgres")]
-    #[ignore = "needs Kernel 0.7.4: a withdrawn MLS row is not dropped"]
     #[tokio::test(flavor = "multi_thread")]
     async fn postgres() {
         let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {

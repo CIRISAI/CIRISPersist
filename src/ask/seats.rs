@@ -5163,7 +5163,7 @@ pub struct OwnerReading {
     /// re-bound or rival binding is not here.
     pub live: Vec<RowId>,
     /// `seat::nodes_of` of every key the gathered rows name or are signed by:
-    /// the node keys each owns.
+    /// the node keys each owns. A key that owns no node is not in the map.
     pub nodes_of: BTreeMap<Key, BTreeSet<Key>>,
 }
 
@@ -5358,12 +5358,16 @@ where
             keys.insert(r.sub.clone());
             keys.extend(r.seat.to.iter().cloned());
         }
+        // 63.1.0: only keys that own a node. A key with none is left out,
+        // so a stranger's row that merely names a key (its own key record,
+        // a voice the door holds but does not count) changes no answer.
         let nodes_of = keys
             .into_iter()
             .map(|k| {
                 let n = seat::nodes_of(sc, law, spec, &k);
                 (k, n)
             })
+            .filter(|(_, n)| !n.is_empty())
             .collect();
         OwnerReading {
             owner,
