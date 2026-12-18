@@ -184,4 +184,9 @@ fn engine_doors(
     assert_send(e.own_copy_answer(rows, ciris_persist::ask::own_copy::Answer::Keep));
     assert_send(e.own_copy_after_withdrawal(row));
     assert_send(e.own_copy_after_withdrawal_many(rows));
+    assert_send(e.list_owed(peer, peer));
+    assert_send(e.list_owed_with(peer, peer, &ciris_persist::ask::list_owed::NoRule));
+    assert_send(e.list_waiting(peer, rows));
+    assert_send(e.lists_missing_here());
+    assert_send(e.own_list_mark());
 }

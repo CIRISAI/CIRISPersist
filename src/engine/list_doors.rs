@@ -47,16 +47,21 @@ impl Engine {
         self.list_owed_with(person, peer, &list_owed::NoRule).await
     }
 
-    /// [`Engine::list_owed`] with the delivery rule given.
+    /// [`Engine::list_owed`] with the delivery rule given. The future is
+    /// `Send` wherever the rule is `Sync`, so a host can await it inside an
+    /// `#[async_trait]` method.
     ///
     /// # Errors
     /// [`PersonError`].
-    pub async fn list_owed_with(
+    pub async fn list_owed_with<R>(
         &self,
         person: &Key,
         peer: &Key,
-        rule: &dyn OwedRule,
-    ) -> Result<Vec<RowId>, PersonError> {
+        rule: &R,
+    ) -> Result<Vec<RowId>, PersonError>
+    where
+        R: OwedRule + ?Sized,
+    {
         let Some(me) = self.own_node_key().await else {
             return Ok(Vec::new());
         };
