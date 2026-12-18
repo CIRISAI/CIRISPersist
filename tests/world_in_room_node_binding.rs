@@ -21,6 +21,11 @@
 //! a key). With A a person's key, Edge's test passes on v63.2.0. So persist,
 //! the model and Edge agree on every row of the table.
 //!
+//! In the `node` rows both founders are node keys, and such a founding
+//! concludes nothing (CC 3.1.3.2 "A node at founding"): C is owed nothing
+//! there on either ground. The table's No holds before and after persist
+//! takes the Kernel release that reads the founding rule.
+//!
 //! The steps before the last are Edge's, and persist and the model agree on
 //! them: with only C's voice of the binding held, and then with C's key record
 //! too, C is owed nothing (a half-voiced binding binds no one).
@@ -210,10 +215,20 @@ async fn world(dsn: &str, founder: Founder, at: At) -> Vec<String> {
         .expect("B voices the founding");
     copy(&b.engine, &a.engine, &f).await;
     let dir = a.engine.federation_directory();
-    assert!(
-        row_concluded(dir.as_ref(), &f).await.expect("a reading"),
-        "{founder:?}/{at:?}: the founding lands at A"
-    );
+    // A founding stands only where a founder whose signature counts is a
+    // person (CC 3.1.3.2 "A node at founding", CC 3.2): with a person founder
+    // it lands. A founding by node keys alone concludes nothing and seats
+    // nobody; persist concludes it until it takes the Kernel release that
+    // reads that rule, so it is not asserted either way here (the Kernel's
+    // case for it comes from the model).
+    let concluded = row_concluded(dir.as_ref(), &f).await;
+    println!("world 1 {founder:?}/{at:?} the founding concluded at A: {concluded:?}");
+    if matches!(founder, Founder::PersonKey) {
+        assert!(
+            matches!(concluded, Ok(true)),
+            "{founder:?}/{at:?}: a person's founding lands at A: {concluded:?}"
+        );
+    }
     let group = founded.group_id.clone();
     // A's room row M, public voice.
     let facts = ContentFacts {
