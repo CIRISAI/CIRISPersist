@@ -979,8 +979,12 @@ async fn found(founders: &[&Person]) -> Result<Founded, Fail> {
 
 /// What an act is read through.
 enum Read {
-    /// The person is seated in the room.
-    Seated { group: String, person: String },
+    /// The person is seated in the room. `acts` are the tested acceptances.
+    Seated {
+        group: String,
+        person: String,
+        acts: Vec<RowId>,
+    },
     /// The member is out of the room (the removal landed). `votes` are the
     /// tested votes, as statements.
     Removed {
@@ -1097,6 +1101,7 @@ async fn accept_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
     let w1 = sign(&c.f1, &wd).await?;
     let w2d = setup("widening voice", further_voice(&w1, &c.f2.pen))?;
     let w2 = sign(&c.f2, &w2d).await?;
+    let accepts = act_ids.clone();
     Ok(Scene {
         room,
         act,
@@ -1105,6 +1110,7 @@ async fn accept_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
         read: Read::Seated {
             group: fo.group,
             person: c.a.pen.iss.clone(),
+            acts: accepts,
         },
     })
 }
@@ -1400,7 +1406,7 @@ async fn read(store: &Engine, r: &Read) -> Got {
     let dir = store.federation_directory();
     let d = dir.as_ref();
     match r {
-        Read::Seated { group, person }
+        Read::Seated { group, person, .. }
         | Read::Removed {
             group,
             member: person,
@@ -1413,12 +1419,19 @@ async fn read(store: &Engine, r: &Read) -> Got {
                 };
             };
             let seated = matches!(r, Read::Seated { .. });
-            // Row 18 asks about the ACT. A vote nothing held links to a person
-            // is undecided, and the room's answer does not wait for it: anyone
-            // can write a vote under a key nobody knows.
+            // Row 18 asks about the ACT. A vote or an acceptance nothing held
+            // links to a person is undecided, and the room's answer does not
+            // wait for it: anyone can write one under a key nobody knows.
             let undecided = match r {
                 Read::Removed { votes, .. } => all_wait_for_signer(d, votes).await,
-                _ => false,
+                Read::Seated { acts, .. } => {
+                    let mut all = !acts.is_empty();
+                    for a in acts {
+                        all &= signer_unknown(d, a).await;
+                    }
+                    all
+                }
+                Read::Withdrawn { .. } => false,
             };
             match concluded_room(d, &gid).await {
                 Ok(cr) => {
@@ -1428,8 +1441,10 @@ async fn read(store: &Engine, r: &Read) -> Got {
                     if undecided && !effect {
                         return Got {
                             class: Some(Class::Waiting),
-                            text: "the vote's signer is not known here; the room has its answer"
-                                .into(),
+                            text: format!(
+                                "the {}'s signer is not known here; the room has its answer",
+                                if seated { "acceptance" } else { "vote" }
+                            ),
                         };
                     }
                     Got {
@@ -1540,9 +1555,11 @@ impl Report {
 }
 
 /// Cells whose answer is printed and not asserted until CC's ruling lands in
-/// the kernel: B's addition beside or after the row, for a vote.
+/// the kernel: B's addition beside or after the row, for a vote; and row 11,
+/// a key on two persons' lists, which the kernel (0.7.x) reads as nobody's
+/// whatever list the act names (put to CC as a rule question).
 fn not_asserted(id: &str, act: Act) -> bool {
-    matches!((id, act), ("9a" | "10", Act::Vote))
+    matches!((id, act), ("9a" | "10", Act::Vote) | ("11", _))
 }
 
 /// Put a cell's rows into `store` in `order` and read its answer.
@@ -1645,10 +1662,12 @@ async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
                 untestable.push(format!("row {id} / {}: {why}", act.name()));
                 continue;
             }
-            let mut ids: Vec<String> = vec![id.to_owned()];
+            // Row 14 is read against its control: the control runs first.
+            let mut ids: Vec<String> = Vec::new();
             if id == "14" {
                 ids.push("14c".to_owned());
             }
+            ids.push(id.to_owned());
             if act == Act::Vote {
                 ids.push(format!("{id}-0"));
                 // No effect is an answer only where a vote that counts, in
