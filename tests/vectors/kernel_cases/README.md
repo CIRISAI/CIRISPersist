@@ -67,6 +67,14 @@ re-vendored from the Kernel tag; its sha256 pin in `ask_seats` moved with it.
 `seats.json`, `audience.json` and `kernel_persons_0_7_4.json` are byte for
 byte the 0.7.9 files and did not move.
 
+2026-12-18 (persist 63.2.0): the Kernel pin moved to kernel-v0.7.13 (fd212c5f).
+Nothing here moved: at that tag `key_person.json` is byte for byte the
+vendored file, and `seats.json` and `audience.json` differ from the vendored
+ones only in the line that stamps their source (every case is the same).
+
+Then to kernel-v0.7.14 (d9463bd3): nothing here moved. The one fixture the
+Kernel changed between the two tags is its own `seat.json`, not vendored here.
+
 `persons_074_minted.json`, `persons_074_minted_pool_0.json` and
 `persons_074_expected.txt` are Verify's mint of kernel-v0.7.4's persons cases
 (CIRISVerify fc5ed507, branch kernel-persons-0.7.4, on top of v24.1.3:

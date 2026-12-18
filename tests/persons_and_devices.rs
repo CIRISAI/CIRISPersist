@@ -1607,9 +1607,10 @@ impl Report {
 }
 
 /// Cells whose answer is printed and not asserted: B's addition beside or
-/// after the row, for a vote (with CC); row 11's vote, which Kernel 0.7.9
-/// reads in the counted row's own past (it counts where that past shows one
-/// list); and row 11's withdrawal of one's own post (with the Kernel).
+/// after the row, for a vote (with CC); row 11's vote, which the Kernel reads
+/// in the counted row's own past (it counts where that past shows one list);
+/// and row 11's withdrawal of one's own post: the Kernel answers it with
+/// `seat::withdrawal_by_author`, which persist does not read yet.
 fn not_asserted(id: &str, act: Act) -> bool {
     matches!(
         (id, act),
@@ -1652,7 +1653,7 @@ async fn cell_got(cell: &Cell, order: &str, store: &Engine) -> Got {
     g
 }
 
-async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
+async fn run(dsns: [&str; 3], backend: &'static str, acts: &[Act]) -> Report {
     let in_order = person_at(dsns[0], "node").await.engine;
     let reversed = person_at(dsns[1], "node").await.engine;
     let late = person_at(dsns[2], "node").await.engine;
@@ -1663,7 +1664,7 @@ async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
     // (row, act, order) -> the answer, for the rows that compare two cells
     let mut got_of: BTreeMap<(String, &'static str, &'static str), Got> = BTreeMap::new();
     let mut cells = 0usize;
-    for act in [Act::Accept, Act::Vote, Act::Withdraw] {
+    for &act in acts {
         let mut plan_ids: Vec<(&str, &str, &str, &str, Option<Class>)> = TABLE
             .iter()
             .map(|(a, b, c, d, e)| {
@@ -1871,36 +1872,61 @@ where
         .expect("the test body");
 }
 
-#[test]
-fn sqlite_persons_and_devices_table() {
-    big(|| async {
-        run(["sqlite::memory:"; 3], "sqlite").await.assert();
-    });
-}
+/// The table, one act at a time on each backend: a test apiece, so a slow
+/// runner reads the acts side by side and none nears its time bound.
+macro_rules! table {
+    ($sqlite:ident, $postgres:ident, $act:expr) => {
+        #[test]
+        fn $sqlite() {
+            big(|| async {
+                run(["sqlite::memory:"; 3], "sqlite", &[$act])
+                    .await
+                    .assert();
+            });
+        }
 
-#[cfg(feature = "postgres")]
-#[test]
-fn postgres_persons_and_devices_table() {
-    big(|| async {
-        let mut dbs: Vec<(String, String, String)> = Vec::new();
-        for _ in 0..3 {
-            let Some(d) = fresh_pg::fresh_pg().await else {
-                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        #[cfg(feature = "postgres")]
+        #[test]
+        fn $postgres() {
+            big(|| async {
+                let mut dbs: Vec<(String, String, String)> = Vec::new();
+                for _ in 0..3 {
+                    let Some(d) = fresh_pg::fresh_pg().await else {
+                        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                        for (_, base, name) in dbs {
+                            fresh_pg::drop_pg(&base, &name).await;
+                        }
+                        return;
+                    };
+                    dbs.push(d);
+                }
+                let report = run(
+                    [dbs[0].0.as_str(), dbs[1].0.as_str(), dbs[2].0.as_str()],
+                    "postgres",
+                    &[$act],
+                )
+                .await;
                 for (_, base, name) in dbs {
                     fresh_pg::drop_pg(&base, &name).await;
                 }
-                return;
-            };
-            dbs.push(d);
+                report.assert();
+            });
         }
-        let report = run(
-            [dbs[0].0.as_str(), dbs[1].0.as_str(), dbs[2].0.as_str()],
-            "postgres",
-        )
-        .await;
-        for (_, base, name) in dbs {
-            fresh_pg::drop_pg(&base, &name).await;
-        }
-        report.assert();
-    });
+    };
 }
+
+table!(
+    sqlite_persons_and_devices_accept,
+    postgres_persons_and_devices_accept,
+    Act::Accept
+);
+table!(
+    sqlite_persons_and_devices_vote,
+    postgres_persons_and_devices_vote,
+    Act::Vote
+);
+table!(
+    sqlite_persons_and_devices_withdraw,
+    postgres_persons_and_devices_withdraw,
+    Act::Withdraw
+);

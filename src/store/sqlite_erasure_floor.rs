@@ -17,8 +17,9 @@
 //!
 //! 1. `maintain` / `vacuum_substrate`, after every VACUUM;
 //! 2. the write door, when the -wal has passed [`wal_ceiling_bytes`]. The
-//!    door reads the file's size on every [`WAL_CHECK_EVERY`]-th write, not
-//!    on each (one relaxed atomic increment per write, one `stat` per 64);
+//!    door reads the file's size on every [`WAL_CHECK_EVERY`]-th write of
+//!    that store, not on each (one relaxed atomic increment per write, one
+//!    `stat` per 64);
 //! 3. the door's retry of a truncation a reader blocked, at most once per
 //!    [`WAL_RETRY_SECS`], so a long reader costs one short wait per interval
 //!    and not one per write.
@@ -42,9 +43,29 @@ use crate::host::clock::{monotonic_now, Instant};
 /// Any store owes a truncation; the fast path of every write reads only this.
 static ANY: AtomicBool = AtomicBool::new(false);
 static OWED: Mutex<Option<HashMap<usize, Debt>>> = Mutex::new(None);
-/// Writes seen by the door, process-wide; every [`WAL_CHECK_EVERY`]-th one
-/// reads the -wal's size.
-static TICK: AtomicU64 = AtomicU64::new(0);
+/// The writes each store's door has seen, by the writer's key: every
+/// [`WAL_CHECK_EVERY`]-th write of ONE store reads that store's -wal size. A
+/// count shared by the process would let one of two stores land on the other
+/// counts every time and never be read. A store takes its counter once, when
+/// a view of it is built ([`wal_tick`]); a write locks nothing.
+static TICKS: Mutex<Option<HashMap<usize, std::sync::Weak<AtomicU64>>>> = Mutex::new(None);
+
+/// The write counter of the store whose writer is `key`: the same one for
+/// every view over that writer, a new one for a writer not seen (or whose
+/// last view is gone).
+pub(crate) fn wal_tick(key: usize) -> std::sync::Arc<AtomicU64> {
+    let mut guard = TICKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let map = guard.get_or_insert_with(HashMap::new);
+    if let Some(t) = map.get(&key).and_then(std::sync::Weak::upgrade) {
+        return t;
+    }
+    map.retain(|_, w| w.strong_count() > 0);
+    let t = std::sync::Arc::new(AtomicU64::new(0));
+    map.insert(key, std::sync::Arc::downgrade(&t));
+    t
+}
 /// How long a truncation waits for readers (ms): not the writer's
 /// 30 s busy timeout, which would hold the writer's mutex that long behind
 /// one slow reader.
@@ -224,15 +245,15 @@ pub(crate) fn checkpoint(key: usize, conn: &Connection, erasure: bool, wal: bool
 /// The write door's after-commit step: pay an erasure debt, and truncate a
 /// -wal that has passed the ceiling or whose blocked truncation is due a
 /// retry. The common write costs one atomic load and one relaxed increment.
-pub(crate) fn after_write(key: usize, conn: &Connection) {
+pub(crate) fn after_write(key: usize, conn: &Connection, tick: &AtomicU64) {
     let erasure = owed(key);
-    let wal = wal_due(key, conn);
+    let wal = wal_due(key, conn, tick);
     if erasure || wal {
         let _ = checkpoint(key, conn, erasure, wal);
     }
 }
 
-fn wal_due(key: usize, conn: &Connection) -> bool {
+fn wal_due(key: usize, conn: &Connection, tick: &AtomicU64) -> bool {
     if ANY.load(Ordering::Acquire) {
         let state = OWED
             .lock()
@@ -243,13 +264,14 @@ fn wal_due(key: usize, conn: &Connection) -> bool {
             return tried.is_none_or(|t| t.elapsed().as_secs() >= WAL_RETRY_SECS);
         }
     }
-    if !TICK
-        .fetch_add(1, Ordering::Relaxed)
+    size_read_due(tick) && wal_file_bytes(conn) > wal_ceiling_bytes()
+}
+
+/// Whether this write of the store is one that reads the -wal's size: every
+/// [`WAL_CHECK_EVERY`]-th by the store's own count.
+fn size_read_due(tick: &AtomicU64) -> bool {
+    tick.fetch_add(1, Ordering::Relaxed)
         .is_multiple_of(WAL_CHECK_EVERY)
-    {
-        return false;
-    }
-    wal_file_bytes(conn) > wal_ceiling_bytes()
 }
 
 /// The path of the main database file, or `None` for an in-memory or
@@ -281,6 +303,33 @@ pub(crate) fn wal_file_bytes(conn: &Connection) -> u64 {
 #[cfg(test)]
 mod tests {
     use crate::store::sqlite::SqliteBackend;
+
+    /// Two stores whose writes strictly alternate: each store's -wal size is
+    /// read on every 64th write of ITS OWN. Under one shared count the second
+    /// store would land on the odd counts every time and never be read.
+    #[test]
+    fn each_store_counts_its_own_writes_toward_the_wal_size_read() {
+        use super::{size_read_due, wal_tick, WAL_CHECK_EVERY};
+        let (a, b) = (wal_tick(usize::MAX - 1), wal_tick(usize::MAX - 2));
+        let (mut read_a, mut read_b) = (0u64, 0u64);
+        for _ in 0..(WAL_CHECK_EVERY * 4) {
+            read_a += u64::from(size_read_due(&a));
+            read_b += u64::from(size_read_due(&b));
+        }
+        assert_eq!(
+            (read_a, read_b),
+            (4, 4),
+            "each store is read once per WAL_CHECK_EVERY of its own writes"
+        );
+        // Every view over one writer shares that writer's count; another
+        // writer has its own.
+        assert!(std::sync::Arc::ptr_eq(&a, &wal_tick(usize::MAX - 1)));
+        assert!(!std::sync::Arc::ptr_eq(&a, &b));
+        // A writer whose last view is gone starts a new count.
+        drop(b);
+        let again = wal_tick(usize::MAX - 2);
+        assert_eq!(again.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
 
     /// v62.0.5 — **no production line calls a rusqlite API that links
     /// `sqlite3_set_clientdata`** (SQLite 3.44): `busy_timeout`,

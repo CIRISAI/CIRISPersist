@@ -1235,23 +1235,48 @@ async fn two_nodes(dsn_x: &str, dsn_y: &str) {
     );
 }
 
+/// The test body on a thread with room for it: a debug build's nested fixture
+/// futures and the ML-DSA key check at the door pass the 2 MiB a test thread
+/// has by default.
+fn big<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
 macro_rules! both {
     ($name:ident, $f:ident) => {
         mod $name {
             use super::*;
-            #[tokio::test(flavor = "multi_thread")]
-            async fn sqlite() {
-                $f("sqlite::memory:").await;
+            #[test]
+            fn sqlite() {
+                big(|| async { $f("sqlite::memory:").await });
             }
             #[cfg(feature = "postgres")]
-            #[tokio::test(flavor = "multi_thread")]
-            async fn postgres() {
-                let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
-                    eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-                    return;
-                };
-                $f(&dsn).await;
-                fresh_pg::drop_pg(&base, &name).await;
+            #[test]
+            fn postgres() {
+                big(|| async {
+                    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+                        eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                        return;
+                    };
+                    $f(&dsn).await;
+                    fresh_pg::drop_pg(&base, &name).await;
+                });
             }
         }
     };

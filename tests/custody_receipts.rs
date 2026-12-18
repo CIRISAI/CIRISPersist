@@ -740,21 +740,48 @@ async fn drop_pg(base: &str, name: &str) {
         .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn custody_receipts_and_small_file_erasure_sqlite() {
-    run("sqlite::memory:", "sqlite::memory:", fresh_base()).await;
+/// The test body on a thread with room for it. In a debug build the frame of
+/// [`run`] alone is about half of the 2 MiB a test thread has by default, and
+/// the ML-DSA key check at the door takes the rest.
+fn on_a_big_stack<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn custody_receipts_and_small_file_erasure_postgres() {
-    let Some((dsn, base, name)) = fresh_pg().await else {
-        eprintln!("custody_receipts_and_small_file_erasure_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-        return;
-    };
-    let (dsn_n, base_n, name_n) = fresh_pg().await.expect("a second database");
-    run(&dsn, &dsn_n, fresh_base()).await;
-    drop_pg(&base, &name).await;
-    drop_pg(&base_n, &name_n).await;
+#[test]
+fn custody_receipts_and_small_file_erasure_sqlite() {
+    on_a_big_stack(|| async {
+        run("sqlite::memory:", "sqlite::memory:", fresh_base()).await;
+    });
+}
+
+#[test]
+fn custody_receipts_and_small_file_erasure_postgres() {
+    on_a_big_stack(|| async {
+        let Some((dsn, base, name)) = fresh_pg().await else {
+            eprintln!("custody_receipts_and_small_file_erasure_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        let (dsn_n, base_n, name_n) = fresh_pg().await.expect("a second database");
+        run(&dsn, &dsn_n, fresh_base()).await;
+        drop_pg(&base, &name).await;
+        drop_pg(&base_n, &name_n).await;
+    });
 }
 
 // ── C16: every admitted withdrawal erases; who may withdraw is the crate's ──

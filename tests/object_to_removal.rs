@@ -23,10 +23,12 @@ use ciris_persist::ask::moderation::{
     window_held_citing, window_landing, Landing, RemovalLanding, VoteState, WindowAt,
 };
 use ciris_persist::ask::produce::{
-    config_set, evict_device, further_voice, key_record, occurrence, BindingScope, ClaimScope,
-    ConfigSet, Eviction, GrantPlacement, KeyRecord, Occurrence, OccurrenceKind, Pen,
+    claim_withdraw, config_set, evict_device, further_voice, key_record, occurrence, BindingScope,
+    ClaimScope, ConfigSet, Eviction, GrantPlacement, KeyRecord, Occurrence, OccurrenceKind, Pen,
 };
-use ciris_persist::ask::seats::{device_removal_next, devices_of, RemovalStep};
+use ciris_persist::ask::seats::{
+    device_removal_next, device_removal_next_citing, devices_of, RemovalStep,
+};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -606,6 +608,100 @@ async fn the_steps_of_a_removal(dsn: &str) {
         .expect_err("itself");
 }
 
+/// The device being removed says no and takes it back until it has signed
+/// more rows over the request than a waiting row cites. Each of those rows
+/// starts the day again unless the waiting row cites that very row, so the old
+/// request cannot land alone any more: the next step is a new request, the
+/// reading follows it, and a day later the device is off. Read with a waiting
+/// row that cites at most 4 rows (64 for a host: the same step, fewer rows to
+/// sign here); up to that number the same request goes on.
+async fn past_the_cited_rows_the_device_asks_again(dsn: &str) {
+    const CITES: usize = 4;
+    let w = world(dsn).await;
+    let next = |at: u64| {
+        let dir = w.store.federation_directory();
+        let (p, pen) = (w.p.pen.iss.clone(), &w.db.pen);
+        async move {
+            device_removal_next_citing(dir.as_ref(), &p, &p, pen, &[], at as i64, CITES)
+                .await
+                .expect("next step")
+        }
+    };
+    let keep = |d: Draft| {
+        let w = &w;
+        async move {
+            let st = w.db.engine.sign_draft(&d).await.expect("sign");
+            put(&w.store, &st).await
+        }
+    };
+    // No, and the no taken back: two rows of P over the request.
+    let no_and_back = |r: RowId, at: u64| {
+        let w = &w;
+        async move {
+            let no = w.objection(&r, None, at).await;
+            let no = w.p.engine.sign_draft(&no).await.expect("sign");
+            put(&w.store, &no).await;
+            let back = claim_withdraw(&w.p.pen, &no, None, at + 1).expect("take it back");
+            let back = w.p.engine.sign_draft(&back).await.expect("sign");
+            put(&w.store, &back).await;
+        }
+    };
+    let RemovalStep::Ask(d) = next(3_000).await else {
+        panic!("first the request")
+    };
+    let r = keep(d).await;
+    let RemovalStep::Wait { draft, .. } = next(3_100).await else {
+        panic!("then the waiting row")
+    };
+    keep(draft).await;
+    // Four rows of P over the request: as many as a waiting row cites. The
+    // same request goes on, with every one of them cited.
+    no_and_back(r, 4_000).await;
+    no_and_back(r, 4_010).await;
+    let RemovalStep::Wait {
+        request,
+        draft,
+        restarted_by: Some(_),
+    } = next(5_000).await
+    else {
+        panic!("up to the number cited the same request goes on")
+    };
+    assert_eq!(request, r, "the same request");
+    keep(draft).await;
+    assert!(
+        matches!(next(5_100).await, RemovalStep::Waiting { request, .. } if request == r),
+        "its new day runs"
+    );
+    // Two more: six rows over the request, more than a waiting row cites.
+    no_and_back(r, 6_000).await;
+    assert!(w.on_list().await, "nothing has landed");
+    let RemovalStep::Ask(d) = next(10_000).await else {
+        panic!("the old request cannot land alone any more: ask again")
+    };
+    let r2 = keep(d).await;
+    assert_ne!(r2, r, "a new request");
+    let RemovalStep::Wait {
+        request,
+        draft,
+        restarted_by: None,
+    } = next(10_100).await
+    else {
+        panic!("the waiting row of the new request")
+    };
+    assert_eq!(request, r2, "the reading follows the new request");
+    keep(draft).await;
+    assert!(
+        matches!(next(10_200).await, RemovalStep::Waiting { request, .. } if request == r2),
+        "its day runs"
+    );
+    let RemovalStep::Land { request, draft } = next(10_100 + DAY_MS).await else {
+        panic!("then the landing")
+    };
+    assert_eq!(request, r2);
+    keep(draft).await;
+    assert!(!w.on_list().await, "P is off the list");
+}
+
 macro_rules! both {
     ($name:ident, $body:ident $(, #[$attr:meta])*) => {
         mod $name {
@@ -654,6 +750,10 @@ both!(
     the_objection_puts_the_device_back
 );
 both!(steps_of_a_removal, the_steps_of_a_removal);
+both!(
+    past_the_cited_rows_asks_again,
+    past_the_cited_rows_the_device_asks_again
+);
 both!(later_post_undoes, a_later_post_undoes_the_removal);
 both!(
     uncited_post_undoes,

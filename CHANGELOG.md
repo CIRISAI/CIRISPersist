@@ -5,7 +5,94 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [63.1.0] - unreleased
+## [63.2.0] - unreleased
+
+**Summary.** The Kernel pin moves to 0.7.14 (kernel-v0.7.14, d9463bd3): an owner binding is its node's announcement, and what a withdrawal takes is read from the Kernel's table. The three review findings on the 63.1.0 pull request are closed, and the tests that failed on 63.1.0's CI run are fixed. No store migration, no breaking signature.
+
+**Upgrade.** Nothing to do: a 63.1.0 store opens as it is.
+
+### Added
+
+- **`ask::seats::device_removal_next_citing`**: `device_removal_next` with the
+  most rows a waiting row cites given by the caller (at least 1, at most 64).
+  A host calls `device_removal_next`; this is the door a test reaches the step
+  past that number through.
+
+### Changed
+
+- **Kernel 0.7.14.** The Kernel pin moves from 0.7.9 to tag `kernel-v0.7.14`
+  (d9463bd3). 0.7.10 and 0.7.12 change tables only; 0.7.11 adds
+  `route::Kind::OwnerBinding`, the keys a key owns to `seat::linked_keys` and
+  `seat::withdrawal_by_author`; 0.7.13 changes one counting rule and no API; 0.7.14 reads the assents that
+  land a device-list change when it counts a one-day request, and no API.
+  The two entries below are what persist reads differently for it.
+  `seat::withdrawal_by_author` is not read yet: who a withdrawal is by is
+  read as in 63.1.0.
+
+- **An owner binding is its node's announcement (CC 5.4.6).**
+  `Engine::key_ever_bound` is true for a node its owner bound at any scope but
+  `self`, where the binding carries the node's own statement, whether the
+  binding is live or ended. The owner's key is not bound by it, and a binding
+  the node did not sign counts for nothing. `Engine::key_linked_bound` follows
+  the binding both ways: a node is linked to its owner, and an owner to every
+  node it bound, so a node is linked to the other nodes of its owner.
+  Witness: `tests/kernel_bound_63.rs`.
+
+- **What a withdrawal takes is read from the Kernel's table.**
+  `ask::disclosures::descent_of` reads `erasure::descent_of`, the cell
+  `erasure::may_erase` cuts by, so the reading and the cut go by one table.
+  Nineteen families keep their signed statement when a row is withdrawn and
+  lose only their bytes (CC 2.7.10: a later row is read through the one it
+  names); Kernel 0.7.10's table carries them, and persist's own list of them
+  is gone. Witness:
+  `the_families_a_later_row_reads_through_keep_their_statement`.
+
+- **A removal is asked again where the device it names has signed more rows
+  over the request than a waiting row cites** (review of PR #1351). Each such
+  row starts the day again unless the waiting row cites that very row, and a
+  waiting row cites at most 64. Past that number `device_removal_next` used to
+  leave rows out, so the day started again at every reading. It now returns
+  `RemovalStep::Ask` with a new request: the older rows do not have the new
+  request in their past, the newest one cited covers them, and the next
+  reading follows the newest request at the list. Up to 64 the same request
+  goes on, as before. Witnesses: `past_the_cited_rows_asks_again`
+  (`tests/object_to_removal.rs`), `past_the_cap_no_waiting_row_leaves_a_row_out`.
+
+- **Each SQLite store counts its own writes toward the -wal size read**
+  (review of PR #1351; CIRISPersist#1319). The write door reads the -wal's size
+  on every 64th write. The count was one for the process, so one of two stores
+  writing in turn could land on the other counts every time and never be
+  read. Every view over one writer now shares that writer's count. Witness:
+  `each_store_counts_its_own_writes_toward_the_wal_size_read`.
+
+- **`maintain` reads free space from the filesystem wherever the `host`
+  feature is on.** With `host` and `host-abi` both on, the default source was
+  the ABI's, which panics on a native thread where no host is installed. The
+  ABI source is now the default only for a build with `host-abi` and without
+  `host`.
+
+### Fixed
+
+- **A removal of one key of a voice's key list is a request held against that
+  key** (review of PR #1351): the reading was right and its module text said
+  it was not read. The text is corrected and the reading has a witness,
+  `a_removal_of_one_key_of_a_voices_list_is_a_request_held_against_that_key`
+  (`tests/counted_voice_entries.rs`).
+
+- **The test legs that failed on 63.1.0's CI run.**
+  `tests/erasure_second_device.rs` compiles without `postgres`.
+  `tests/mls_reads.rs` runs its scenes on the suite's large stacks: an ML-DSA
+  key under nested debug frames passes the 2 MiB default of a test thread.
+  The long scene of `tests/custody_receipts.rs` does the same: in a debug
+  build its own frame is half of that default.
+  The persons-and-devices table is one test per act and backend, and two
+  nextest time limits are measured ones. The two scenes of
+  `tests/kernel_bound_63.rs` that 63.1.0 left ignored run again.
+  `tests/ask_trusted_unheld.rs`'s removal with an unheld head runs again:
+  its fourth device answered before the row that added it, and since 63.1.0
+  such a row waits. The device now answers after its addition.
+
+## [63.1.0] - 2026-12-18
 
 **Summary.** The kernel pin moves to 0.7.9 (kernel-v0.7.9, 7a732b79) and Verify to v25.0.0: device removal, the one-day removal and the rooms after a removal read as the Kernel rules them. **Update all your devices.** **Breaking signature:** `federation::edition2::produce::sign_row` takes `iss: &str` as its second argument, `sign_row(signer, iss, sub, row_type, family, payload)`; the `iss` is the identity the row is signed as. Work for 63.1.0 lands below as it is committed.
 

@@ -194,8 +194,14 @@ pub enum BoundError {
 pub const LINKED_BOUND_LIMIT: usize = 1_000;
 
 /// The binding rows of `key` as the route rule reads them: every held, proven
-/// occurrence-family row about the key, presented with no instant read (the
-/// `ever_bound` rule reads none) and no conclusion.
+/// occurrence-family row about the key, and every held owner binding of the
+/// key that carries both of its statements (Kernel `route::Kind::OwnerBinding`;
+/// CC 5.4.6: an owner binding is the node's announcement). Presented with no
+/// instant read (the `ever_bound` rule reads none) and no conclusion.
+///
+/// An owner binding that holds one of its two statements only is no part of
+/// the reading: without the node's own statement it counts for nothing, and
+/// the owner's alone is a state every binding passes through.
 async fn binding_rows<D>(dir: &D, key: &str) -> Result<Vec<PRoute>, ReadError>
 where
     D: FederationDirectory + ?Sized,
@@ -204,6 +210,17 @@ where
     for id in rows::rows_about_in_family(dir, OCCURRENCE_FAMILY, key).await? {
         let Some(row) = presented_if_proven(dir, &id).await? else {
             continue;
+        };
+        out.push(PRoute::new(row, 0, false).map_err(|e| ReadError::Route(id, e))?);
+    }
+    for id in rows::rows_about_in_family(dir, &crate::ask::seats::ownership_family(), key).await? {
+        let row = match presented_if_proven(dir, &id).await {
+            Ok(Some(row)) => row,
+            Ok(None)
+            | Err(ReadError::NotPresentable(_, crate::present::PresentError::Incomplete)) => {
+                continue
+            }
+            Err(e) => return Err(e),
         };
         out.push(PRoute::new(row, 0, false).map_err(|e| ReadError::Route(id, e))?);
     }

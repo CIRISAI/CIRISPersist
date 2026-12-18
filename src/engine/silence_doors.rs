@@ -140,8 +140,8 @@ impl Engine {
     /// the Kernel's reading of the device list (`device_removal_state`), not
     /// this one. A request the person answered here
     /// ([`Self::acknowledge_removal_request`]) no longer shows. For a room
-    /// key the request is a removal of that room key, signed by a key that is
-    /// a member there.
+    /// key the request is a removal of that key from its voice's key list,
+    /// signed by another key of that list.
     ///
     /// A row that cannot be read, or a request whose withdrawal or person's
     /// list cannot be read, is skipped with a verdict line and never an error;

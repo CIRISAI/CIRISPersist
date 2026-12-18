@@ -138,7 +138,7 @@ use ciris_verify_core::namespace_match::family_id;
 pub use counted_cites::{counted_cites, CountedCites};
 pub use devices_read::{devices_of_read, gap_adding, DevicesRead};
 pub use removal_asks::{removal_requests_against, AskedRemoval, RemovalAsks};
-pub use removal_steps::{device_removal_next, RemovalStep};
+pub use removal_steps::{device_removal_next, device_removal_next_citing, RemovalStep};
 pub use restart::{restart_pending, RestartError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -4137,11 +4137,23 @@ where
     Ok(PersonKeys { keys, left_out })
 }
 
+/// The family id of an owner binding.
+pub(crate) fn ownership_family() -> String {
+    family_id(P_OWNERSHIP)
+}
+
 /// `seat::linked_keys`: the keys one step from `key` over the concluded rows
-/// held (kernel 0.6.27; CC 5.4.6 item 1): its owners by an owner binding, live
-/// or ended; every key of a self roster it is or was seated in; the keys of its
-/// person. No end and no instant is read: a link once made stays. The step
+/// held (CC 5.4.6 item 1): its owners by an owner binding, live or ended;
+/// every key of a self roster it is or was seated in; the keys of its person;
+/// and the keys it owns or owned by an owner binding, so a node reaches its
+/// owner and, through the owner, every node any key of that person bound. No
+/// end and no instant is read: a link once made stays. The step
 /// [`crate::ask::reads::key_linked_bound`] follows to its end.
+///
+/// The rows gathered: the owner bindings ABOUT the key, and the owner bindings
+/// the key SIGNED as an owner (a binding of another key that carries both of
+/// its statements). A binding of another key that holds the owner's statement
+/// alone is left out: the node did not sign it, and it links nothing.
 ///
 /// # Errors
 /// As [`person_keys`]; a held binding of the key that does not present is the
@@ -4150,13 +4162,35 @@ pub async fn linked_keys_of<D>(dir: &D, key: &Key) -> Result<BTreeSet<Key>, AskE
 where
     D: FederationDirectory + ?Sized,
 {
+    let ownership = family_id(P_OWNERSHIP);
     let mut bindings: Vec<RowId> = Vec::new();
-    for id in rows::rows_about_in_family(dir, &family_id(P_OWNERSHIP), key).await? {
+    for id in rows::rows_about_in_family(dir, &ownership, key).await? {
         // as `owner_reading_seeded`: a binding no statement of which is proven is no voice
         if !matches!(
             rows::load_row(dir, &id).await?,
             rows::Loaded::Unproven { .. }
         ) {
+            bindings.push(id);
+        }
+    }
+    // The bindings the key signed as an owner: by the `(kid, row_id)` index,
+    // kept to the ownership family by the rows' heads.
+    let signed: Vec<RowId> = rows::select(
+        dir,
+        &crate::federation::edition2::index_reads::RowSelector::Signer(key.clone()),
+    )
+    .await?
+    .into_iter()
+    .collect();
+    let heads = rows::heads(dir, &signed).await?;
+    for id in signed {
+        let owned = heads
+            .get(&id)
+            .is_some_and(|h| h.family == ownership && h.sub != *key);
+        if owned
+            && !bindings.contains(&id)
+            && matches!(rows::load_row(dir, &id).await?, rows::Loaded::Row(_))
+        {
             bindings.push(id);
         }
     }
