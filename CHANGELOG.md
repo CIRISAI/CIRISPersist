@@ -7,7 +7,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.2.0] - unreleased
 
-**Summary.** The Kernel pin moves to 0.7.13 (kernel-v0.7.13, fd212c5f): an owner binding is its node's announcement, and what a withdrawal takes is read from the Kernel's table. The three review findings on the 63.1.0 pull request are closed, and the tests that failed on 63.1.0's CI run are fixed. No store migration, no breaking signature.
+**Summary.** The Kernel pin moves to 0.7.14 (kernel-v0.7.14, d9463bd3): an owner binding is its node's announcement, and what a withdrawal takes is read from the Kernel's table. The three review findings on the 63.1.0 pull request are closed, and the tests that failed on 63.1.0's CI run are fixed. No store migration, no breaking signature.
 
 **Upgrade.** Nothing to do: a 63.1.0 store opens as it is.
 
@@ -20,10 +20,11 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
-- **Kernel 0.7.13.** The Kernel pin moves from 0.7.9 to tag `kernel-v0.7.13`
-  (fd212c5f). 0.7.10 and 0.7.12 change tables only; 0.7.11 adds
+- **Kernel 0.7.14.** The Kernel pin moves from 0.7.9 to tag `kernel-v0.7.14`
+  (d9463bd3). 0.7.10 and 0.7.12 change tables only; 0.7.11 adds
   `route::Kind::OwnerBinding`, the keys a key owns to `seat::linked_keys` and
-  `seat::withdrawal_by_author`; 0.7.13 changes one counting rule and no API.
+  `seat::withdrawal_by_author`; 0.7.13 changes one counting rule and no API; 0.7.14 reads the assents that
+  land a device-list change when it counts a one-day request, and no API.
   The two entries below are what persist reads differently for it.
   `seat::withdrawal_by_author` is not read yet: who a withdrawal is by is
   read as in 63.1.0.

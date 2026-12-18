@@ -1366,5 +1366,5 @@ alone!(
     sqlite_a_one_day_removal_that_cites_a_carried_out_withdrawal,
     postgres_a_one_day_removal_that_cites_a_carried_out_withdrawal,
     a_one_day_removal_that_cites_a_carried_out_withdrawal,
-    ignore = "63.1.0: case 27's end; the scene is under review with the Kernel"
+    ignore = "case 27's end; the scene is under review with the Kernel (read on 0.7.14)"
 );

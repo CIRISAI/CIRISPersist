@@ -647,7 +647,7 @@ both!(
     sqlite_a_removal_with_an_unheld_head_is_left_out_by_itself,
     postgres_a_removal_with_an_unheld_head_is_left_out_by_itself,
     unheld_head,
-    ignore = "63.1.0: the scene is under review with the Kernel"
+    ignore = "the scene is under review with the Kernel (read on 0.7.14)"
 );
 both!(
     sqlite_an_id_a_removal_trusts_and_cites_is_waited_for_by_that_removal_only,
