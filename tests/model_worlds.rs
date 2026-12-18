@@ -33,7 +33,9 @@ mod fresh_pg;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ed25519_dalek::SigningKey;
-use kernel_cases::{ask, cases_of, duty_scope_under_delegation, norm, Case, Outcome};
+use kernel_cases::{
+    ask, cases_of, duty_scope_under_delegation, is_list_change, norm, Case, Outcome,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -47,16 +49,13 @@ const FILES: [&str; 3] = [
 /// Seeded shuffles for a case of more than five row statements.
 const SHUFFLES: u64 = 4;
 
-/// Cases persist's seat lane does not answer, as `tests/ask_seats.rs` lists
-/// them (`NOT_ANSWERED`): skipped here, named in the output.
-const NOT_ANSWERED: [&str; 7] = [
+/// Cases asked with an anchor reader (`seat::Seats::stands` under a root),
+/// which the harness does not ask: persist's `stands` is asked with root
+/// `None`. Skipped here, named in the output.
+const NOT_ANSWERED: [&str; 3] = [
     "seat.root.r8_grant_seats_grantee",
     "seat.root.r9_hop_not_accepted",
     "seat.root.r10_depth_cap",
-    "persons.nodes_two_bound",
-    "persons.nodes_rebound_new_owner",
-    "persons.nodes_rebound_old_owner",
-    "persons.nodes_two_owners",
 ];
 
 /// Questions open with the Kernel (`tests/ask_seats.rs`, `OPEN_DISAGREEMENTS`):
@@ -268,11 +267,22 @@ async fn replay(pg: bool) -> (Vec<String>, Vec<String>) {
     let mut failures = Vec::new();
     let mut unmapped: BTreeSet<String> = BTreeSet::new();
     let mut case_no = 0u64;
+    let mut list_changes = (0usize, 0usize);
     for file in FILES {
         for c in cases_of(file) {
             case_no += 1;
+            let n = c
+                .stmts
+                .iter()
+                .filter_map(|st| st.row_id.as_ref())
+                .filter(|r| is_list_change(&c, r))
+                .count();
+            if n > 0 {
+                list_changes.0 += n;
+                list_changes.1 += 1;
+            }
             if NOT_ANSWERED.contains(&c.id.as_str()) {
-                report.push(format!("SKIPPED {} (not answered by the seat lane)", c.id));
+                report.push(format!("SKIPPED {} (asked with an anchor reader)", c.id));
                 continue;
             }
             let mut orders = orders_of(&c, case_no);
@@ -321,6 +331,12 @@ async fn replay(pg: bool) -> (Vec<String>, Vec<String>) {
     for f in &unmapped {
         report.push(format!("UNMAPPED {f}"));
     }
+    // The device-list guard of `ask` reads the rows' families: it must
+    // recognise the list changes the cases hold, or it guards nothing.
+    report.push(format!(
+        "LIST CHANGES recognised: {} row(s) in {} case(s)",
+        list_changes.0, list_changes.1
+    ));
     (report, failures)
 }
 
@@ -423,6 +439,43 @@ fn the_harness_reports_a_withheld_row_and_a_wrong_answer() {
                 .iter()
                 .any(|f| f.starts_with("DIFFERS") && f.contains(&k)),
             "a wrong expected answer is reported: {failures:?}"
+        );
+    });
+}
+
+/// A "concludes" question about a change of a device list is not asked of
+/// `row_concluded`, which answers `seat::stands`: the two differ on a counted
+/// change. The harness must fail such a question, never answer it.
+#[test]
+fn the_harness_fails_a_concludes_question_about_a_list_change() {
+    big(|| async {
+        let mut c = cases_of("persons_074_minted.json")
+            .into_iter()
+            .find(|c| c.names.values().any(|r| is_list_change(c, r)))
+            .expect("a case with a device-list change");
+        let label = c
+            .names
+            .iter()
+            .find(|(_, r)| is_list_change(&c, r))
+            .map(|(l, _)| l.clone())
+            .expect("its label");
+        c.questions = vec![serde_json::json!({
+            "fn": "layers::conclude",
+            "subject": { "label": label },
+            "args": null,
+            "expected": true,
+        })];
+        let full = orders_of(&c, 1)[0].1.clone();
+        let mut seen = Seen::new();
+        record(&mut seen, "full", run(&c, &full, "sqlite::memory:").await.0);
+        let (mut report, mut failures) = (Vec::new(), Vec::new());
+        judge(&c, &seen, &expected(&c), &mut report, &mut failures);
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.starts_with("DIFFERS") && f.contains("of a device-list change")),
+            "{} {label}: {failures:?}",
+            c.id
         );
     });
 }

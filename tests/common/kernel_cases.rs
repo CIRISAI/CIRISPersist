@@ -8,12 +8,16 @@
 
 #![allow(dead_code)]
 
-use ciris_persist::ask::rows::decode_statement;
-use ciris_persist::ask::seats::{concluded_room, person_at, person_keys, row_concluded, AskError};
+use ciris_persist::ask::audience::{owned_nodes, AudienceError, OWNERSHIP_PREFIX};
+use ciris_persist::ask::rows::{decode_statement, rows_about_in_family};
+use ciris_persist::ask::seats::{
+    concluded_room, owner_reading, person_at, person_keys, row_concluded, AskError, Reader,
+};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::FederationDirectory;
 use ciris_persist::present::k5::seat::Obj;
 use ciris_verify_core::edition2::identity_ref;
+use ciris_verify_core::namespace_match::family_id;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -156,6 +160,19 @@ pub enum Outcome {
     Unsupported(String),
 }
 
+/// The wire families of a change of a person's device list (a self-roster
+/// change: a device added, a device removed).
+const LIST_CHANGE_FAMILIES: [&str; 2] = ["identity:occurrence", "identity:occurrence_revocation"];
+
+/// Whether the row `row` of `c` is a change of a device list.
+pub fn is_list_change(c: &Case, row: &RowId) -> bool {
+    c.stmts.iter().any(|st| {
+        st.row_id.as_ref() == Some(row)
+            && decode_statement(&st.bytes)
+                .is_ok_and(|a| LIST_CHANGE_FAMILIES.contains(&a.family.as_str()))
+    })
+}
+
 fn names_array(c: &Case, keys: impl IntoIterator<Item = String>) -> Value {
     let mut v: Vec<String> = keys.into_iter().map(|k| c.name_of(&k)).collect();
     v.sort();
@@ -173,7 +190,7 @@ pub async fn ask(d: &dyn FederationDirectory, c: &Case, q: &Value) -> Outcome {
         ($e:expr) => {
             match $e.await {
                 Ok(v) => v,
-                Err(e) => return Outcome::Refused(e),
+                Err(e) => return Outcome::Refused(AskError::from(e)),
             }
         };
     }
@@ -192,8 +209,37 @@ pub async fn ask(d: &dyn FederationDirectory, c: &Case, q: &Value) -> Outcome {
             })
         }
         "seat::conclude" | "layers::conclude" => {
-            Outcome::Answer(Value::Bool(tried!(row_concluded(d, &row_label()))))
+            // `row_concluded` answers `seat::stands` (concluded, a counted
+            // change's count landed, the group not void). The two differ on a
+            // counted change of a device list, so that question is not asked
+            // here: it fails as unmapped.
+            let row = row_label();
+            if is_list_change(c, &row) {
+                return Outcome::Unsupported(format!("{f} of a device-list change"));
+            }
+            Outcome::Answer(Value::Bool(tried!(row_concluded(d, &row))))
         }
+        "seat::Seats::owner" => {
+            // The live owner (revocations read), over the node's ownership
+            // bindings. The product read also drops in-room bindings
+            // (crate-private `not_by_room_keys`); no case holds one.
+            let node = key();
+            let ids = tried!(rows_about_in_family(d, &family_id(OWNERSHIP_PREFIX), &node));
+            let r = tried!(owner_reading(d, &node, &ids, Reader::Everyone));
+            Outcome::Answer(
+                r.owner
+                    .map_or(Value::Null, |k| Value::String(c.name_of(&k))),
+            )
+        }
+        "seat::nodes_of" => match owned_nodes(d, &key()).await {
+            Ok(v) => Outcome::Answer(names_array(c, v.into_iter().map(|n| n.node))),
+            Err(AudienceError::Seats(e)) => Outcome::Refused(*e),
+            Err(AudienceError::Waiting { lacks }) => Outcome::Refused(AskError::Waiting {
+                lacks,
+                not_presentable: Vec::new(),
+            }),
+            Err(e) => Outcome::Unsupported(format!("seat::nodes_of: {e}")),
+        },
         "seat::Seats::roster" => {
             let cr = tried!(concluded_room(d, &obj_row().0));
             Outcome::Answer(names_array(c, cr.roster().iter().cloned()))
