@@ -1606,10 +1606,10 @@ impl Report {
     }
 }
 
-/// Cells whose answer is printed and not asserted until CC's ruling lands in
-/// the kernel: B's addition beside or after the row, for a vote; and row 11's
-/// vote and withdrawal, which Kernel 0.7.7 still reads from the act's own past
-/// (the uniform "a key on two lists speaks for no one" reading is 0.7.9's).
+/// Cells whose answer is printed and not asserted: B's addition beside or
+/// after the row, for a vote (with CC); row 11's vote, which Kernel 0.7.9
+/// reads in the counted row's own past (it counts where that past shows one
+/// list); and row 11's withdrawal of one's own post (with the Kernel).
 fn not_asserted(id: &str, act: Act) -> bool {
     matches!(
         (id, act),

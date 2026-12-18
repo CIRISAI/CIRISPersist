@@ -7,7 +7,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.1.0] - unreleased
 
-**Summary.** The kernel pin moves to 0.7.7 (kernel-v0.7.7, 907b9f90): device removal, the one-day removal and the rooms after a removal read as the Kernel rules them. **Update all your devices.** **Breaking signature:** `federation::edition2::produce::sign_row` takes `iss: &str` as its second argument, `sign_row(signer, iss, sub, row_type, family, payload)`; the `iss` is the identity the row is signed as. Work for 63.1.0 lands below as it is committed.
+**Summary.** The kernel pin moves to 0.7.9 (kernel-v0.7.9, 7a732b79) and Verify to v25.0.0: device removal, the one-day removal and the rooms after a removal read as the Kernel rules them. **Update all your devices.** **Breaking signature:** `federation::edition2::produce::sign_row` takes `iss: &str` as its second argument, `sign_row(signer, iss, sub, row_type, family, payload)`; the `iss` is the identity the row is signed as. Work for 63.1.0 lands below as it is committed.
 
 **Upgrade.** From 62.x the store upgrade is one-way (V311 to V314): back the store up before the first open. A 62.10.0 store opens on 63.1.0.
 
@@ -189,13 +189,12 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 ### Changed
 
 - **A device's act cites the answers that landed its place on the list.**
-  Kernel 0.7.7 reads who a device's room act (accepting an invitation,
-  leaving a room, a withdrawal) signs for from the act's own past. A place
-  that landed only through a later yes, as a device added while two others
-  are on the list does, is not in force there unless the act has that yes in
-  its past, so such an act was nobody's. The substrate now computes those
-  answers beside the voice head and the act cites them under
-  `refs.also.cites`. **Breaking signatures:**
+  A room act of a device (accepting an invitation, leaving a room, a
+  withdrawal) has in its own past every yes that put the device on its
+  person's list: the substrate computes those answers beside the voice head
+  (`next_change_names`) and the act cites them under `refs.also.cites`. A
+  reader on Kernel 0.7.9 also reads such a place from the rows held; the cites
+  keep the act whole for a reader that reads its past alone. **Breaking signatures:**
   `Engine::mls_signer_voice` returns `Option<ask::produce::SignerVoice>`
   (`head`, `cites`; pass `SignerVoice::room_voice()` to a producer);
   `RoomVoice::Roster` takes the head and the cites,
@@ -204,14 +203,27 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `ConsentRefs` has `voice_cites`, and a consent row's `cites` already holds
   them. No host in the federation calls these in Rust today.
 
-- **Kernel 0.7.7.** The pin moves from 0.7.4 to kernel-v0.7.7 (907b9f90).
-  0.7.7 fixes a removal of a person's first key that also opens a one-day
-  request: it now concludes whichever of its counted signers presents it.
-  Before, it stayed open when the presented signer's own place came from the
-  addition the removal is headed at, and the removed key kept its authority.
-  One answer changed in 0.7.6: an owner binding signed by a device that is later
-  removed still stands where the removal names it in `trusted_through`.
-  Before, the binding stood only where it was in the removal's past.
+- **Kernel 0.7.9 and Verify 25.0.0.** The Kernel pin moves from 0.7.4 to
+  kernel-v0.7.9 (7a732b79) and the Verify crates from v24.1.0 to v25.0.0
+  (3bc350f9), together with Edge. The rules they read:
+  - A removal of a person's first key concludes whichever of its counted
+    signers presents it.
+  - An owner binding signed by a device that is later removed stands where
+    the removal names it in `trusted_through` or has it in its past.
+  - A device's place on the list that landed through a later yes is read from
+    the rows held; an act need not cite that yes (persist's acts still do).
+  - A key on two persons' lists is nobody's for an act it authors
+    (withdrawal, acceptance); a vote is read in the counted row's own past.
+  - An offer of a duty or a role is accepted from any live device of the
+    invited person.
+  - A moderator's answer in an overturn window counts though the moderator
+    laid the seat down afterwards.
+  - The receipt of the member being removed does not count towards a
+    removal's acknowledgements.
+  - A statement by a removed device key verifies (CC 2.6.1.8 step 8); whether
+    its row has authority is the Kernel's answer.
+  `tests/vectors/kernel_expected/key_person.json` is re-vendored from the
+  Kernel tag.
 - **A device whose add is not complete signs as its person.**
   `federation::edition2::produce::signer_pen`, and `ask::consent::consent_refs`,
   read a key that is on no list yet as the person that issued its key record
