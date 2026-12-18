@@ -3226,6 +3226,72 @@ fn without_unadmitted_geographic(rows: Vec<PRow>, law: &SeatLaw) -> (Vec<PRow>, 
     }
 }
 
+/// v63.1.0 — **the answers a row naming `head` on `person`'s device list
+/// must also cite** (`refs.also.cites`): every answer through which a change
+/// of the list landed (a counted change's assents, Kernel
+/// `seat::next_change_names`), where that change is `head` or in its past and
+/// the answer itself is not. Kernel 0.7.7 reads a device's place in a room's
+/// seat readings (an acceptance, a withdrawal of a seat) from the act's own
+/// past: a place that landed by a later yes the act does not have in its past
+/// is not in force there, and the act is nobody's. Sorted; empty where the
+/// place landed with no later answer.
+///
+/// # Errors
+/// As [`presented_over`].
+pub(crate) async fn voice_landing_cites<D>(
+    dir: &D,
+    person: &Key,
+    signer: &Key,
+    head: &RowId,
+) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let p = present_for(
+        dir,
+        &Seed {
+            keys: vec![person.clone(), signer.clone()],
+            ..Seed::default()
+        },
+    )
+    .await?;
+    let law = p.law();
+    Ok(p.read(|c, spec| {
+        let of_person = |r: &PRow| text_member(r, "identity_key_id").as_ref() == Some(person);
+        let Some(list) = c
+            .cs()
+            .iter()
+            .map(|&i| c.g.row(i))
+            .filter(|r| (fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION)) && of_person(r))
+            .find_map(|r| r.seat.obj.clone())
+        else {
+            return Vec::new();
+        };
+        let Some(h) = c.g.idx(head) else {
+            return Vec::new();
+        };
+        let (_, cites) = seat::next_change_names(c, law, spec, &list, &[], Some(signer));
+        let mut out: Vec<RowId> = cites
+            .into_iter()
+            .filter(|a| {
+                let Some(ai) = c.g.idx(a) else {
+                    return false;
+                };
+                if c.g.in_past(ai, h) {
+                    return false;
+                }
+                c.g.row(ai)
+                    .seat
+                    .answers
+                    .and_then(|x| c.g.idx(&x))
+                    .is_some_and(|xi| xi == h || c.g.in_past(xi, h))
+            })
+            .collect();
+        out.sort();
+        out
+    }))
+}
+
 async fn present_for<D>(dir: &D, seed: &Seed) -> Result<Presented, AskError>
 where
     D: FederationDirectory + ?Sized,

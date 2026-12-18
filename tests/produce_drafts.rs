@@ -443,6 +443,7 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
             head: &founding_row,
             // a draft only: the voice head is any row id
             voice: &founding_row,
+            voice_cites: &[],
             trusted_through: &[],
         },
         None,

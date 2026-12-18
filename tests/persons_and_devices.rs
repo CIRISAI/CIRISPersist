@@ -137,22 +137,27 @@ enum Who {
     G,
 }
 
-/// What the act names as the list head it stands on.
+/// What the act names as the list head it stands on, and the answers through
+/// which that place landed that it cites with it (what
+/// `Engine::mls_signer_voice` gives an app).
 #[derive(Clone, Debug)]
 enum Voice {
     Public,
-    Roster(RowId),
+    Roster(RowId, Vec<[u8; 32]>),
 }
 
 fn rv(v: &Voice) -> RoomVoice<'_> {
     match v {
         Voice::Public => RoomVoice::Public,
-        Voice::Roster(r) => RoomVoice::Roster(&r.0),
+        Voice::Roster(r, cites) => RoomVoice::Roster(&r.0, cites),
     }
 }
 
 /// The people of one cell.
 struct Cast {
+    /// The vote scene's room, founded before the plan (`None` for the other
+    /// acts).
+    room: Option<Founded>,
     a: Person,
     b: Person,
     f1: Person,
@@ -333,9 +338,10 @@ async fn self_revoke(
                 revoked_key: &who.pen.iss,
                 revoked_after_ms: moment,
                 placement: GrantPlacement::Federation,
-                // A key that revokes itself after an act has the act in its
-                // past: a voice it gave has no instant of its own, so the
-                // revocation's moment alone does not spare it.
+                // A revocation has what it names in its past: a voice (a vote,
+                // a founding cosign) has no instant of its own, so the
+                // revocation's moment alone does not spare it, and
+                // `trusted_through` alone is only a reference (Kernel 0.7.7).
                 cites: &trusted,
                 trusted_through: &trusted,
                 asserted_at_ms: at,
@@ -469,8 +475,10 @@ const TABLE: &[(&str, &str, &str, &str, Class)] = &[
         "11",
         "B on two persons' lists, the act names one of them",
         "B",
-        "is that person's",
-        Class::Effect,
+        // CC's ruling (b), 2026-12-17: a key on two persons' lists speaks for
+        // no one, for every act, whatever list the act names.
+        "nobody's (CC ruling: a key on two lists speaks for no one)",
+        Class::NoEffect,
     ),
     (
         "11a",
@@ -688,7 +696,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
     b_rec = add.record_row;
     add_row = Some(add_head);
     pre.extend(add.rows);
-    post_voice = Voice::Roster(add_head);
+    post_voice = Voice::Roster(add_head, Vec::new());
     let mut rm_head = add_head;
     if let Some(h) = c.h.as_ref() {
         let ah = add_device(&c.a, h, &add_head, &[], 2_050, true).await?;
@@ -722,7 +730,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
     let mut base_cites = vec![p_rec, b_rec.expect("B's record")];
     base_cites.extend(h_cites.iter().copied());
     let named = |head: RowId, who: Who, as_person: bool| -> ActSigner {
-        signer(who, as_person, Voice::Roster(head), at)
+        signer(who, as_person, Voice::Roster(head, Vec::new()), at)
     };
     match id {
         "2" => signers.push(named(add_head, Who::A, true)),
@@ -738,12 +746,17 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
             cites.push(add_head);
             let ev = evict(&c.a, proposer, voter, target, &rm_head, &cites, &[], 3_000).await?;
             pre.extend(ev.rows);
-            post_voice = Voice::Roster(add_head);
+            post_voice = Voice::Roster(add_head, Vec::new());
             let who = if id == "5" { Who::A } else { Who::B };
             signers.push(named(ev.row, who, true));
         }
         "7" => {
-            let rev = self_revoke(&c.a, &[], 3_000, None).await?;
+            // The revocation has the vote room's founding (A's cosign seats
+            // the person there) in its past, so that seat stands (Kernel
+            // 0.7.7, R3a) and the person stays seated through B: B's vote
+            // decides.
+            let seat: Vec<RowId> = c.room.as_ref().map(|r| vec![r.row]).unwrap_or_default();
+            let rev = self_revoke(&c.a, &seat, 3_000, None).await?;
             let rev_row = row_of(&rev)?;
             pre.push(rev);
             signers.push(named(rev_row, Who::B, true));
@@ -775,7 +788,7 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
                     pre,
                     signers,
                     post,
-                    post_voice: Voice::Roster(add_head),
+                    post_voice: Voice::Roster(add_head, Vec::new()),
                     p_rec,
                     b_rec,
                     add_row: Some(ev_row),
@@ -802,8 +815,9 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
                 .await,
             )?;
             let yes = sign(h, &yes).await?;
+            let back_yes = row_of(&yes)?;
             // a later removal names the answer through which the add landed
-            h_cites.push(row_of(&yes)?);
+            h_cites.push(back_yes);
             pre.push(yes);
             let named_head = if id == "9" || id == "9b" || id == "9c" {
                 back_row
@@ -817,7 +831,14 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
                     trust_act: false,
                 };
             }
-            signers.push(named(named_head, Who::B, true));
+            let mut s = named(named_head, Who::B, true);
+            if named_head == back_row {
+                // the add back landed by H's yes: an act naming the new place
+                // cites it (Kernel 0.7.7 reads a seat act's signer from the
+                // act's own past)
+                s.voice = Voice::Roster(back_row, vec![back_yes.0]);
+            }
+            signers.push(s);
         }
         "11" | "11a" => {
             let q = c.q.as_ref().expect("a second person");
@@ -895,7 +916,12 @@ async fn plan(id: &str, c: &Cast) -> Result<Plan, Fail> {
 }
 
 /// The rows that follow the act.
-async fn post_rows(c: &Cast, plan: &Plan, act_ids: &[RowId]) -> Result<Vec<Vec<u8>>, Fail> {
+async fn post_rows(
+    c: &Cast,
+    plan: &Plan,
+    act_ids: &[RowId],
+    founding: RowId,
+) -> Result<Vec<Vec<u8>>, Fail> {
     match plan.post {
         Post::None => Ok(Vec::new()),
         Post::RemoveB {
@@ -924,7 +950,11 @@ async fn post_rows(c: &Cast, plan: &Plan, act_ids: &[RowId]) -> Result<Vec<Vec<u
         }
         // page row 17: B states a moment after the act
         Post::BRevokes => Ok(vec![self_revoke(&c.b, act_ids, 6_000, Some(6_000)).await?]),
-        Post::ARevokes => Ok(vec![self_revoke(&c.a, &[], 6_000, None).await?]),
+        // Kernel 0.7.7 (R3a): a revocation with no moment voids what its own
+        // past lacks, A's seat in the room among it. The page's A keeps its
+        // seat (only its own acts are void), so the revocation has the room's
+        // founding row, which A cosigned, in its past.
+        Post::ARevokes => Ok(vec![self_revoke(&c.a, &[founding], 6_000, None).await?]),
     }
 }
 
@@ -998,6 +1028,9 @@ enum Read {
 
 struct Scene {
     room: Vec<Vec<u8>>,
+    /// The room's founding row: it seats the founders (A among them in the
+    /// vote and withdrawal scenes).
+    founding: RowId,
     act: Vec<Vec<u8>>,
     act_ids: Vec<RowId>,
     after: Vec<Vec<u8>>,
@@ -1103,6 +1136,7 @@ async fn accept_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
     let w2 = sign(&c.f2, &w2d).await?;
     let accepts = act_ids.clone();
     Ok(Scene {
+        founding: fo.row,
         room,
         act,
         act_ids,
@@ -1144,8 +1178,17 @@ impl Votes {
 /// person's one voice decides. The controls ([`Votes`]) are the same rows, the
 /// removal's own row included, but for the tested votes.
 async fn vote_scene(c: &Cast, plan: &Plan, votes: Votes) -> Result<Scene, Fail> {
-    let founders: Vec<&Person> = vec![&c.f1, &c.a, &c.x, &c.y, &c.f2];
-    let fo = found(&founders).await?;
+    let fo = match &c.room {
+        Some(r) => Founded {
+            group: r.group.clone(),
+            rows: r.rows.clone(),
+            row: r.row,
+        },
+        None => {
+            let founders: Vec<&Person> = vec![&c.f1, &c.a, &c.x, &c.y, &c.f2];
+            found(&founders).await?
+        }
+    };
     let rm = setup(
         "removal",
         counted_removal(
@@ -1191,6 +1234,7 @@ async fn vote_scene(c: &Cast, plan: &Plan, votes: Votes) -> Result<Scene, Fail> 
         act.push(sign(&c.f2, &d).await?);
     }
     Ok(Scene {
+        founding: fo.row,
         room: fo.rows,
         act,
         act_ids,
@@ -1248,6 +1292,7 @@ async fn withdraw_scene(c: &Cast, plan: &Plan) -> Result<Scene, Fail> {
         act.push(st);
     }
     Ok(Scene {
+        founding: fo.row,
         room,
         act,
         act_ids: act_ids.clone(),
@@ -1273,7 +1318,8 @@ async fn build(id: &str, act: Act) -> Result<Cell, Fail> {
     let needs_agent = id == "12";
     let needs_q = id == "11" || id == "11a";
     let needs_h = needs_h(id);
-    let c = Cast {
+    let mut c = Cast {
+        room: None,
         a: person("user").await,
         b: person("user").await,
         f1: person("user").await,
@@ -1296,13 +1342,19 @@ async fn build(id: &str, act: Act) -> Result<Cell, Fail> {
             None
         },
     };
+    // The vote scene's room is founded before the plan: a row of the plan may
+    // name it (row 7's revocation has it in its past).
+    if act == Act::Vote {
+        let founders: Vec<&Person> = vec![&c.f1, &c.a, &c.x, &c.y, &c.f2];
+        c.room = Some(found(&founders).await?);
+    }
     let plan = plan(id, &c).await?;
     let scene = match act {
         Act::Accept => accept_scene(&c, &plan).await?,
         Act::Vote => vote_scene(&c, &plan, votes).await?,
         Act::Withdraw => withdraw_scene(&c, &plan).await?,
     };
-    let post = post_rows(&c, &plan, &scene.act_ids).await?;
+    let post = post_rows(&c, &plan, &scene.act_ids, scene.founding).await?;
     let mut rows: Vec<Vec<u8>> = Vec::new();
     // A device added under a person has only the record its person issued
     // (the app's case). Only row x1 also delivers B's own record.
@@ -1555,11 +1607,14 @@ impl Report {
 }
 
 /// Cells whose answer is printed and not asserted until CC's ruling lands in
-/// the kernel: B's addition beside or after the row, for a vote; and row 11,
-/// a key on two persons' lists, which the kernel (0.7.x) reads as nobody's
-/// whatever list the act names (put to CC as a rule question).
+/// the kernel: B's addition beside or after the row, for a vote; and row 11's
+/// vote and withdrawal, which Kernel 0.7.7 still reads from the act's own past
+/// (the uniform "a key on two lists speaks for no one" reading is 0.7.9's).
 fn not_asserted(id: &str, act: Act) -> bool {
-    matches!((id, act), ("9a" | "10", Act::Vote) | ("11", _))
+    matches!(
+        (id, act),
+        ("9a" | "10", Act::Vote) | ("11", Act::Vote | Act::Withdraw)
+    )
 }
 
 /// Put a cell's rows into `store` in `order` and read its answer.
@@ -1641,7 +1696,7 @@ async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
             "x1",
             "row 3, and B also has a record of its own (apart from the table)",
             "B",
-            "exactly like row 3",
+            "nobody's: B's own record founds a list of its own, so B is on two lists (CC ruling, as row 11)",
             None,
         ));
         plan_ids.push((
@@ -1721,7 +1776,12 @@ async fn run(dsns: [&str; 3], backend: &'static str) -> Report {
                     if !is_extra {
                         cells += 1;
                     }
-                    let (ok, expected) = if cell_id == "14" || is_extra {
+                    let (ok, expected) = if cell_id == "x1" {
+                        (
+                            got.class == Some(Class::NoEffect),
+                            format!("{words} ({:?})", Some(Class::NoEffect)),
+                        )
+                    } else if cell_id == "14" || is_extra {
                         let of = if is_extra { "3" } else { "14c" };
                         // the extras are read against row 3 of the same order
                         let key_order = if order == "second record last" {

@@ -233,7 +233,7 @@ async fn invited_person_accepts(dsn: &str, how: Accepts) -> (bool, bool) {
         Accepts::LaterDevicePublic | Accepts::LaterDeviceThenRemoved => {
             (pen, &p.b, RoomVoice::Public)
         }
-        Accepts::LaterDeviceRoster => (pen, &p.b, RoomVoice::Roster(&head)),
+        Accepts::LaterDeviceRoster => (pen, &p.b, RoomVoice::Roster(&head, &[])),
     };
     let acc = accept_invitation(
         &accepting_pen,

@@ -143,7 +143,7 @@ async fn every_room_act_names_one_voice(dsn: &str) {
     let voice_head = head.0;
     for (label, voice) in [
         ("private", RoomVoice::Private(&voice_head)),
-        ("roster", RoomVoice::Roster(&voice_head)),
+        ("roster", RoomVoice::Roster(&voice_head, &[])),
     ] {
         let act = RoomAct {
             kind: GroupKind::Community,
@@ -235,6 +235,7 @@ async fn a_public_resignation_names_the_voice(dsn: &str) {
         &ResignRefs::PublicRoom {
             head: &head.0,
             voice: &voice_head,
+            voice_cites: &[],
             trusted_through: &[],
         },
         None,

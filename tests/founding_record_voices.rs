@@ -486,7 +486,8 @@ async fn leave(
         },
         None => ResignRefs::PublicRoom {
             head: &head,
-            voice: &own_voice.0,
+            voice: &own_voice.head,
+            voice_cites: &own_voice.cites,
             trusted_through: &[],
         },
     };

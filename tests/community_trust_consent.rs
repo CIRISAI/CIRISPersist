@@ -187,8 +187,9 @@ async fn withdraw_voiced(w: &World, by: &Person, st: &[u8], at: u64) -> Vec<u8> 
             .expect("the refs");
     let head = refs.head.map(|h| h.0);
     let voice = refs.voice.map(|h| h.0);
-    let d =
-        claim_withdraw_voiced(&by.pen, st, head.as_ref(), voice.as_ref(), at).expect("withdraw");
+    let voice_cites: Vec<[u8; 32]> = refs.voice_cites.iter().map(|c| c.0).collect();
+    let d = claim_withdraw_voiced(&by.pen, st, head.as_ref(), voice.as_ref(), &voice_cites, at)
+        .expect("withdraw");
     by.engine.sign_draft(&d).await.expect("sign")
 }
 

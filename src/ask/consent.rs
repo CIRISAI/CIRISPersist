@@ -232,8 +232,14 @@ pub struct ConsentRefs {
     /// `refs.prev`: the party's latest earlier concluded consent row for the
     /// key (a grant, a revoke, or a withdrawal of one).
     pub prev: Option<RowId>,
-    /// `refs.also.cites`: the party's other concurrent standing Revoked rows.
+    /// `refs.also.cites`: the party's other concurrent standing Revoked rows,
+    /// and (v63.1.0) every row of [`Self::voice_cites`].
     pub cites: Vec<RowId>,
+    /// v63.1.0 — the answers through which the place `voice` names landed,
+    /// where they are not in its past (`seats::voice_landing_cites`). Already
+    /// in [`Self::cites`]; a caller that writes another row with this voice
+    /// cites them too ([`crate::ask::produce::SignerVoice`]).
+    pub voice_cites: Vec<RowId>,
 }
 
 /// **THE REFS A CONSENT ROW MUST NAME** (CC C2.1 to C2.4) for `signer`
@@ -422,6 +428,9 @@ where
             .find(|r| r.key.record.is_some() && r.sub == person)
             .map(|r| r.id);
         out.voice = voice_head(dir, signer, &live, key_record).await?;
+        if let Some(h) = &out.voice {
+            out.voice_cites = seats::voice_landing_cites(dir, &person, signer, h).await?;
+        }
     }
 
     // The owner binding, where the signer's person owns the key: the binding
@@ -523,6 +532,9 @@ where
         out.prev = prev;
         out.cites = cites;
     }
+    out.cites.extend(out.voice_cites.iter().copied());
+    out.cites.sort();
+    out.cites.dedup();
     Ok(out)
 }
 

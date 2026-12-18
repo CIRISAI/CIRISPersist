@@ -160,11 +160,11 @@ impl RoomAct<'_> {
             m.push((t("target"), row_ref(x)));
         }
         let mut also: Vec<(Value, Value)> = Vec::new();
-        if let Some(c) = cites {
-            also.push((t("cites"), set_of(&[*c])));
-        }
+        let own: Vec<Digest32> = cites.iter().map(|c| **c).collect();
         if let Some(v) = self.voice.value() {
-            also.push((t("voice"), v));
+            also.extend(v.also_with(&own));
+        } else if !own.is_empty() {
+            also.push((t("cites"), set_of(&own)));
         }
         if !also.is_empty() {
             m.push((t("also"), sorted_map(also)));
@@ -369,7 +369,7 @@ pub fn moderation_ballot(
     m.push((t("choice"), t(choice)));
     let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(flag))];
     if let Some(v) = act.voice.value() {
-        refs.push((t("also"), sorted_map(vec![(t("voice"), v)])));
+        refs.push((t("also"), sorted_map(v.also_with(&[]))));
     }
     m.push((t("refs"), sorted_map(refs)));
     finish(
@@ -534,7 +534,7 @@ fn vote_row(
     cohort: (&str, &str),
     answers: &Digest32,
     grounds: Option<&str>,
-    voice: Option<Value>,
+    voice: Option<crate::ask::produce::VoiceRef>,
     producer: &'static str,
 ) -> Result<Draft, Error> {
     m.push((t("cohort"), t(cohort.0)));
@@ -549,7 +549,7 @@ fn vote_row(
     }
     let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(answers))];
     if let Some(v) = voice {
-        refs.push((t("also"), sorted_map(vec![(t("voice"), v)])));
+        refs.push((t("also"), sorted_map(v.also_with(&[]))));
     }
     m.push((t("refs"), sorted_map(refs)));
     let dimension = state.dimension();

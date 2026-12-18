@@ -1803,7 +1803,7 @@ async fn vouch_of_another_room(dsn: &str) {
         [0x31; 32],
         &[&w.s.group],
         (500, 500 + 10 * DAY, 2_000),
-        RoomVoice::Roster(&unheld),
+        RoomVoice::Roster(&unheld, &[]),
     )
     .await;
     assert_eq!(
@@ -1828,7 +1828,7 @@ async fn vouch_of_another_room(dsn: &str) {
         [0x32; 32],
         &[&w.group],
         (500, 500 + 10 * DAY, 2_000),
-        RoomVoice::Roster(&unheld),
+        RoomVoice::Roster(&unheld, &[]),
     )
     .await;
     assert!(

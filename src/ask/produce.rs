@@ -108,24 +108,96 @@ pub enum RoomVoice<'a> {
     /// row, in a public room too): a head of that self's key roster that is
     /// the signing key's own seating row or has it in its past (the newest by
     /// causal past), `refs.also.voice`. The caller
-    /// gets it from [`crate::Engine::mls_signer_voice`]. An agent (a key in
-    /// no roster) signs with [`RoomVoice::Public`], and speaks for no party.
-    Roster(&'a Digest32),
+    /// gets it from [`crate::Engine::mls_signer_voice`] ([`SignerVoice::room_voice`]).
+    /// An agent (a key in no roster) signs with [`RoomVoice::Public`], and
+    /// speaks for no party.
+    ///
+    /// v63.1.0 — the second member: the answers through which that place
+    /// landed, where they are not in its past ([`SignerVoice::cites`]). The
+    /// row cites them under `refs.also.cites`, so the place is in force in the
+    /// row's own past.
+    Roster(&'a Digest32, &'a [Digest32]),
+}
+
+/// v63.1.0 — **a device key's voice on its person's list**, as
+/// [`crate::Engine::mls_signer_voice`] reads it: the place the row names
+/// (`refs.also.voice`) and the answers it cites with it (`refs.also.cites`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignerVoice {
+    /// The head of the person's list the row names: the signer's own place or
+    /// a newer one with it in its past.
+    pub head: Digest32,
+    /// The answers through which that place landed and that are not in its
+    /// past, sorted.
+    pub cites: Vec<Digest32>,
+}
+
+impl SignerVoice {
+    /// The [`RoomVoice::Roster`] a producer takes.
+    #[must_use]
+    pub fn room_voice(&self) -> RoomVoice<'_> {
+        RoomVoice::Roster(&self.head, &self.cites)
+    }
+}
+
+/// What a voice adds to a row's `refs.also`: the `voice` set and the rows it
+/// cites with it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VoiceRef {
+    pub(crate) set: Value,
+    pub(crate) cites: Vec<Digest32>,
+}
+
+impl VoiceRef {
+    /// A voice set that cites nothing with it (a room key's voice head, or a
+    /// set the caller built).
+    pub(crate) fn plain(set: Value) -> Self {
+        VoiceRef {
+            set,
+            cites: Vec::new(),
+        }
+    }
+
+    /// The `refs.also` entries of this voice: `voice`, and `cites` with the
+    /// row's own `cites` merged in (sorted, once each).
+    pub(crate) fn also_with(&self, cites: &[Digest32]) -> Vec<(Value, Value)> {
+        let mut a = vec![(t("voice"), self.set.clone())];
+        let mut c: Vec<Digest32> = cites.to_vec();
+        c.extend(self.cites.iter().copied());
+        c.sort_unstable();
+        c.dedup();
+        if !c.is_empty() {
+            a.push((t("cites"), set_of(&c)));
+        }
+        a
+    }
 }
 
 impl RoomVoice<'_> {
     /// `refs.also.voice`: a set of the one head, for a [`RoomVoice::Private`]
-    /// and a [`RoomVoice::Roster`] voice alike; none for [`RoomVoice::Public`].
+    /// and a [`RoomVoice::Roster`] voice alike, with the rows a
+    /// [`RoomVoice::Roster`] voice cites; none for [`RoomVoice::Public`].
     /// The one place a producer asks the question.
-    pub(crate) fn value(&self) -> Option<Value> {
-        self.head().map(|h| set_of(&[*h]))
+    pub(crate) fn value(&self) -> Option<VoiceRef> {
+        self.head().map(|h| VoiceRef {
+            set: set_of(&[*h]),
+            cites: self.cites().to_vec(),
+        })
     }
 
     /// The head [`Self::value`] names, if any.
     pub(crate) fn head(&self) -> Option<&Digest32> {
         match self {
             RoomVoice::Public => None,
-            RoomVoice::Private(h) | RoomVoice::Roster(h) => Some(h),
+            RoomVoice::Private(h) | RoomVoice::Roster(h, _) => Some(h),
+        }
+    }
+
+    /// The rows a [`RoomVoice::Roster`] voice cites with its head.
+    pub(crate) fn cites(&self) -> &[Digest32] {
+        match self {
+            RoomVoice::Roster(_, c) => c,
+            _ => &[],
         }
     }
 }
@@ -188,9 +260,9 @@ struct Refs<'a> {
     answers: Option<&'a Digest32>,
     target: Option<&'a Digest32>,
     trusted_through: &'a [Digest32],
-    voice: Option<Value>,
+    voice: Option<VoiceRef>,
     /// `also.cites`: the rows a row cites (a Commit's KeyPackages, a
-    /// Welcome's Commit).
+    /// Welcome's Commit), with the rows its voice cites.
     cites: &'a [Digest32],
     /// v62.6.0 — `also.stands_on`: the acceptance a build row stands on
     /// (CC 3.1.2.1, two standings).
@@ -223,10 +295,16 @@ impl Refs<'_> {
         }
         let mut also: Vec<(Value, Value)> = Vec::new();
         if let Some(v) = &self.voice {
-            also.push((t("voice"), v.clone()));
+            also.push((t("voice"), v.set.clone()));
         }
-        if !self.cites.is_empty() {
-            also.push((t("cites"), set_of(self.cites)));
+        let mut cites: Vec<Digest32> = self.cites.to_vec();
+        if let Some(v) = &self.voice {
+            cites.extend(v.cites.iter().copied());
+        }
+        cites.sort_unstable();
+        cites.dedup();
+        if !cites.is_empty() {
+            also.push((t("cites"), set_of(&cites)));
         }
         if !self.stands_on.is_empty() {
             also.push((t("stands_on"), set_of(self.stands_on)));
@@ -774,12 +852,16 @@ pub fn resign(
         ResignRefs::PublicRoom {
             head,
             voice,
+            voice_cites,
             trusted_through,
         } => {
             check_trusted_through("resign", trusted_through)?;
             Refs {
                 head: Some(head),
-                voice: Some(set_of(&[**voice])),
+                voice: Some(VoiceRef {
+                    set: set_of(&[**voice]),
+                    cites: voice_cites.to_vec(),
+                }),
                 trusted_through,
                 ..Refs::default()
             }
@@ -792,7 +874,7 @@ pub fn resign(
             check_trusted_through("resign", trusted_through)?;
             Refs {
                 head: Some(head),
-                voice: Some(set_of(&[**voice])),
+                voice: Some(VoiceRef::plain(set_of(&[**voice]))),
                 trusted_through,
                 ..Refs::default()
             }
@@ -820,6 +902,9 @@ pub enum ResignRefs<'a> {
         /// The head of the signer's own device list, `refs.also.voice`: always
         /// written.
         voice: &'a Digest32,
+        /// v63.1.0 — the answers through which that place landed
+        /// ([`SignerVoice::cites`]), written under `refs.also.cites`.
+        voice_cites: &'a [Digest32],
         /// `refs.trusted_through`: the leaver's newest rows held good, at
         /// most 64. Empty names none.
         trusted_through: &'a [Digest32],
@@ -879,11 +964,10 @@ pub fn counted_widening(
             sorted_map({
                 let mut cited = vec![*acceptance];
                 cited.extend_from_slice(change.voice_entries.ids());
-                let mut a = vec![(t("cites"), set_of(&cited))];
-                if let Some(v) = change.voice.value() {
-                    a.push((t("voice"), v));
+                match change.voice.value() {
+                    Some(v) => v.also_with(&cited),
+                    None => vec![(t("cites"), set_of(&cited))],
                 }
-                a
             }),
         ),
     ]);
@@ -1215,7 +1299,7 @@ fn content_members(
     body: &Value,
     f: &ContentFacts<'_>,
     target: Option<&Digest32>,
-    voice: Option<Value>,
+    voice: Option<VoiceRef>,
 ) -> Vec<(Value, Value)> {
     let (_, scope, room_member) = f.kind.parts();
     vec![
@@ -2227,7 +2311,7 @@ pub fn key_grant_signed(
                 t("refs"),
                 Refs {
                     head: Some(head),
-                    voice: Some(set_of(&[**voice])),
+                    voice: Some(VoiceRef::plain(set_of(&[**voice]))),
                     cites: &cites,
                     ..Refs::default()
                 }
@@ -4199,7 +4283,7 @@ impl PurgePlacement<'_> {
         }
     }
 
-    fn voice(&self) -> Option<Value> {
+    fn voice(&self) -> Option<VoiceRef> {
         match self {
             PurgePlacement::Commons => None,
             PurgePlacement::Room { voice, .. } => voice.value(),
@@ -4734,6 +4818,10 @@ pub fn claim_withdraw(
 /// as `head` and its roster head as `voice`
 /// (`ask::consent::community_trust_refs`).
 ///
+/// v63.1.0 — `voice_cites`: the answers through which the voice's place
+/// landed (`ConsentRefs::voice_cites`), cited with it so the place is in
+/// force in the withdrawal's own past.
+///
 /// # Errors
 /// As [`claim_withdraw`].
 pub fn claim_withdraw_voiced(
@@ -4741,6 +4829,7 @@ pub fn claim_withdraw_voiced(
     target_statement: &[u8],
     head: Option<&Digest32>,
     voice: Option<&Digest32>,
+    voice_cites: &[Digest32],
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
     withdraw_of(
@@ -4750,7 +4839,7 @@ pub fn claim_withdraw_voiced(
         voice,
         asserted_at_ms,
         true,
-        &[],
+        voice_cites,
     )
 }
 
@@ -4830,7 +4919,7 @@ fn withdraw_of(
             head,
             target: Some(&target.id),
             cites,
-            voice: voice.map(|v| set_of(&[*v])),
+            voice: voice.map(|v| VoiceRef::plain(set_of(&[*v]))),
             ..Refs::default()
         }
         .value(),
@@ -5208,7 +5297,9 @@ fn consent_row_naming(
     }
     let prev: Option<Digest32> = replaced.or_else(|| c.prev.copied());
     let row_type = attestation_type::SCORES;
-    let voice = c.voice.map(|v| set_of(&[*v]));
+    // The consent's voice cites with it: `c.cites` carries the answers
+    // through which its place landed (`ConsentRefs::cites`).
+    let voice = c.voice.map(|v| VoiceRef::plain(set_of(&[*v])));
     if c.head.is_some() || voice.is_some() || prev.is_some() || !c.cites.is_empty() {
         m.push((
             t("refs"),

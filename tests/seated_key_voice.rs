@@ -171,7 +171,7 @@ async fn row_naming_head(store: &Engine, dev: &Person, person: &Person, head: Ro
             valid_from_ms: 500,
             valid_until_ms: 500 + 86_400_000,
             placement: VouchPlacement::SelfCollective,
-            voice: RoomVoice::Roster(&head.0),
+            voice: RoomVoice::Roster(&head.0, &[]),
             asserted_at_ms: 9_000,
         },
     )

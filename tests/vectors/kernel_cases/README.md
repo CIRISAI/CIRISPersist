@@ -55,6 +55,12 @@ pin in `ask_seats` moved with it.
 moved with them. The Verify-minted cases (`*_minted*.json`) are not re-minted:
 where a minted question still carries a pre-0.7.4 answer, the tests name it.
 
+2026-12-17 (persist 63.1.0): the Kernel pin moved to kernel-v0.7.7 (907b9f90).
+`tests/vectors/kernel_expected/key_person.json` re-vendored from that tag (the
+Kernel regenerated it in 0.7.7); its sha256 pin in `ask_seats` moved with it.
+`seats.json`, `audience.json` and `kernel_persons_0_7_4.json` are byte for
+byte the 0.7.7 files and did not move.
+
 `persons_074_minted.json`, `persons_074_minted_pool_0.json` and
 `persons_074_expected.txt` are Verify's mint of kernel-v0.7.4's persons cases
 (CIRISVerify fc5ed507, branch kernel-persons-0.7.4, on top of v24.1.3:

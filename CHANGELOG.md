@@ -188,6 +188,22 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
+- **A device's act cites the answers that landed its place on the list.**
+  Kernel 0.7.7 reads who a device's room act (accepting an invitation,
+  leaving a room, a withdrawal) signs for from the act's own past. A place
+  that landed only through a later yes, as a device added while two others
+  are on the list does, is not in force there unless the act has that yes in
+  its past, so such an act was nobody's. The substrate now computes those
+  answers beside the voice head and the act cites them under
+  `refs.also.cites`. **Breaking signatures:**
+  `Engine::mls_signer_voice` returns `Option<ask::produce::SignerVoice>`
+  (`head`, `cites`; pass `SignerVoice::room_voice()` to a producer);
+  `RoomVoice::Roster` takes the head and the cites,
+  `RoomVoice::Roster(&head, &cites)`; `ResignRefs::PublicRoom` has
+  `voice_cites`; `claim_withdraw_voiced` takes `voice_cites` after `voice`;
+  `ConsentRefs` has `voice_cites`, and a consent row's `cites` already holds
+  them. No host in the federation calls these in Rust today.
+
 - **Kernel 0.7.7.** The pin moves from 0.7.4 to kernel-v0.7.7 (907b9f90).
   0.7.7 fixes a removal of a person's first key that also opens a one-day
   request: it now concludes whichever of its counted signers presents it.

@@ -907,7 +907,8 @@ async fn ends_name_trusted_through(dsn: &str) {
         &w.group,
         &ResignRefs::PublicRoom {
             head: &w.head,
-            voice: &b_voice.0,
+            voice: &b_voice.head,
+            voice_cites: &b_voice.cites,
             trusted_through: &tt,
         },
         Some(3),
@@ -929,7 +930,8 @@ async fn ends_name_trusted_through(dsn: &str) {
         &w.group,
         &ResignRefs::PublicRoom {
             head: &w.head,
-            voice: &b_voice.0,
+            voice: &b_voice.head,
+            voice_cites: &b_voice.cites,
             trusted_through: &many,
         },
         None,
@@ -967,7 +969,7 @@ async fn a_signer_voice_is_computed(dsn: &str) {
             mls: CommitMls { gen: 0, suite: 77 },
             call: None,
             tree: None,
-            voice: RoomVoice::Roster(&voice.0),
+            voice: voice.room_voice(),
             asserted_at_ms: 8_500,
         },
     )
@@ -1394,7 +1396,7 @@ fn commit_parents_are_every_row_the_commit_names() {
         mls: CommitMls { gen: 0, suite: 77 },
         call: None,
         tree: None,
-        voice: RoomVoice::Roster(&vo),
+        voice: RoomVoice::Roster(&vo, &[]),
         asserted_at_ms: 1,
     };
     let want = [head, prev, fp, sp, fo1, fo2, vo].map(RowId).to_vec();

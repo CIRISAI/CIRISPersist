@@ -202,17 +202,24 @@ impl Engine {
     ///
     /// # Errors
     /// As [`crate::ask::consent::consent_refs`].
+    ///
+    /// v63.1.0 — returns a [`crate::ask::produce::SignerVoice`]: the head and
+    /// the answers through which that place landed, which the row cites
+    /// with it ([`crate::ask::produce::SignerVoice::room_voice`]).
     pub async fn mls_signer_voice(
         &self,
         signer: &Key,
-    ) -> Result<Option<RowId>, crate::ask::seats::AskError> {
-        Ok(Box::pin(crate::ask::consent::consent_refs(
+    ) -> Result<Option<crate::ask::produce::SignerVoice>, crate::ask::seats::AskError> {
+        let r = Box::pin(crate::ask::consent::consent_refs(
             self.federation_directory().as_ref(),
             signer,
             signer,
         ))
-        .await?
-        .voice)
+        .await?;
+        Ok(r.voice.map(|h| crate::ask::produce::SignerVoice {
+            head: h.0,
+            cites: r.voice_cites.iter().map(|c| c.0).collect(),
+        }))
     }
 
     /// v62.0.5 — **the presented vouches of a leaf key in a room, read at the
