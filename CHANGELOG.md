@@ -5,7 +5,27 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [63.2.0] - unreleased
+## [63.3.0] - unreleased
+
+### Tests
+
+- **The model-world harness** (`tests/model_worlds.rs`). The Kernel's model
+  cases (seats, persons, voices) go through the statement door as a consumer's
+  node receives them, in many arrival orders, on sqlite and postgres. Every
+  order must give one outcome, and that outcome must be the model's answer.
+  `tests/common/kernel_cases.rs` loads the cases and maps each question to the
+  persist read a consumer calls. `tests/vectors/kernel_cases/MAP.md` lists that
+  map for the Kernel to check. A planted withheld row and a planted wrong answer
+  are each reported.
+- **World #1** (`tests/world_in_room_node_binding.rs`): a node bound by a
+  room's founder, read as Edge reads it. A binding's owner must be a person
+  (CC 3.2 "Who owns a key"), so a `node`-typed founder owns nothing, and a
+  person's key gives the bound node the room's rows.
+- The scenes of `tests/common/unread_world.rs` run on a 256 MiB stack. The
+  v63.2.0 tag run's macOS leg overflowed the 2 MiB test thread in
+  `ask_trusted_unheld`.
+
+## [63.2.0] - 2026-12-18
 
 **Summary.** The Kernel pin moves to 0.7.14 (kernel-v0.7.14, d9463bd3): an owner binding is its node's announcement, and what a withdrawal takes is read from the Kernel's table. The three review findings on the 63.1.0 pull request are closed, and the tests that failed on 63.1.0's CI run are fixed. No store migration, no breaking signature.
 
