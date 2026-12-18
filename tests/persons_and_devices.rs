@@ -333,7 +333,10 @@ async fn self_revoke(
                 revoked_key: &who.pen.iss,
                 revoked_after_ms: moment,
                 placement: GrantPlacement::Federation,
-                cites: &[],
+                // A key that revokes itself after an act has the act in its
+                // past: a voice it gave has no instant of its own, so the
+                // revocation's moment alone does not spare it.
+                cites: &trusted,
                 trusted_through: &trusted,
                 asserted_at_ms: at,
             },

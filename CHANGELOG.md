@@ -7,7 +7,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.1.0] - unreleased
 
-**Summary.** The kernel pin moves to 0.7.6 (kernel-v0.7.6, 98eef2b0): device removal, the one-day removal and the rooms after a removal read as the Kernel rules them. **Update all your devices.** **Breaking signature:** `federation::edition2::produce::sign_row` takes `iss: &str` as its second argument, `sign_row(signer, iss, sub, row_type, family, payload)`; the `iss` is the identity the row is signed as. Work for 63.1.0 lands below as it is committed.
+**Summary.** The kernel pin moves to 0.7.7 (kernel-v0.7.7, 907b9f90): device removal, the one-day removal and the rooms after a removal read as the Kernel rules them. **Update all your devices.** **Breaking signature:** `federation::edition2::produce::sign_row` takes `iss: &str` as its second argument, `sign_row(signer, iss, sub, row_type, family, payload)`; the `iss` is the identity the row is signed as. Work for 63.1.0 lands below as it is committed.
 
 **Upgrade.** From 62.x the store upgrade is one-way (V311 to V314): back the store up before the first open. A 62.10.0 store opens on 63.1.0.
 
@@ -188,8 +188,12 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ### Changed
 
-- **Kernel 0.7.6.** The pin moves from 0.7.4 to kernel-v0.7.6 (98eef2b0).
-  One answer changed: an owner binding signed by a device that is later
+- **Kernel 0.7.7.** The pin moves from 0.7.4 to kernel-v0.7.7 (907b9f90).
+  0.7.7 fixes a removal of a person's first key that also opens a one-day
+  request: it now concludes whichever of its counted signers presents it.
+  Before, it stayed open when the presented signer's own place came from the
+  addition the removal is headed at, and the removed key kept its authority.
+  One answer changed in 0.7.6: an owner binding signed by a device that is later
   removed still stands where the removal names it in `trusted_through`.
   Before, the binding stood only where it was in the removal's past.
 - **A device whose add is not complete signs as its person.**
