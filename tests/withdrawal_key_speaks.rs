@@ -1366,5 +1366,5 @@ alone!(
     sqlite_a_one_day_removal_that_cites_a_carried_out_withdrawal,
     postgres_a_one_day_removal_that_cites_a_carried_out_withdrawal,
     a_one_day_removal_that_cites_a_carried_out_withdrawal,
-    ignore = "case 27's end; the scene is under review with the Kernel (read on 0.7.14)"
+    ignore = "case 27's end: the scene's list is dated now, so a landing a day after its removal is a future row; to be rebuilt on a list dated in the past"
 );

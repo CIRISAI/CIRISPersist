@@ -88,6 +88,9 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   The persons-and-devices table is one test per act and backend, and two
   nextest time limits are measured ones. The two scenes of
   `tests/kernel_bound_63.rs` that 63.1.0 left ignored run again.
+  `tests/ask_trusted_unheld.rs`'s removal with an unheld head runs again:
+  its fourth device answered before the row that added it, and since 63.1.0
+  such a row waits. The device now answers after its addition.
 
 ## [63.1.0] - 2026-12-18
 

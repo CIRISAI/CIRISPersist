@@ -251,7 +251,24 @@ async fn unheld_head(dsn: &str) {
     let yes4_id = RowId::of_statement(&yes4).unwrap();
     let ev = evict_cites(&w, &[yes_id.0, yes4_id.0], &add_id, &[], &[]).await;
     land(&w, &ev).await;
-    let d4_yes = w.vote(&d4, VoteState::Assent, &ev).await;
+    // D4 answers after its addition: a device's row dated before the row that
+    // added it is not proven (63.1.0), and waits.
+    let d4_yes = {
+        let dir = w.a.engine.federation_directory();
+        let d = ciris_persist::ask::moderation::roster_vote(
+            dir.as_ref(),
+            &d4.pen,
+            VoteState::Assent,
+            &w.a.pen.iss,
+            &ev.0,
+            &w.a.pen.iss,
+            None,
+            at + 1_000,
+        )
+        .await
+        .expect("vote draft");
+        sign(&d4, &d).await
+    };
     put(&w.a.engine, &d4_yes, "D4's assent to the removal").await;
     let got = read_with_left_out(&w).await;
     assert_eq!(
@@ -646,8 +663,7 @@ both!(
 both!(
     sqlite_a_removal_with_an_unheld_head_is_left_out_by_itself,
     postgres_a_removal_with_an_unheld_head_is_left_out_by_itself,
-    unheld_head,
-    ignore = "the scene is under review with the Kernel (read on 0.7.14)"
+    unheld_head
 );
 both!(
     sqlite_an_id_a_removal_trusts_and_cites_is_waited_for_by_that_removal_only,
