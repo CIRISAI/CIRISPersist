@@ -595,6 +595,9 @@ fn teardown_timeout(seconds: f64) -> std::time::Duration {
 /// the connection handle its in-flight `spawn_blocking` tasks are
 /// still using. Reversing these two reinstates the "Bus error"
 /// teardown crash. See [`crate::ffi::teardown`].
+type DeviceKeysCell =
+    Arc<std::sync::RwLock<Option<std::collections::BTreeSet<crate::present::Key>>>>;
+
 struct EngineCell {
     runtime: SharedRuntime,
     backend: BackendDispatch,
@@ -606,6 +609,8 @@ struct EngineCell {
     sqlite_audit: Option<Arc<crate::audit::sqlite::SqliteAuditBackend>>,
     /// v1.7.0 (CIRISPersist#80) — attached-consumer registry.
     consumers: ConsumerRegistry,
+    /// The keys the host reported this node holds ([`crate::Engine::set_local_device_keys`]); every view shares the cell.
+    device_keys: DeviceKeysCell,
     /// v1.9.0 (CIRISPersist#84) — change-feed subscription registry.
     subscriptions: SubscriptionRegistry,
     /// Identity of the construction config — DSN + key ids. A second
@@ -634,9 +639,10 @@ struct EngineCell {
     rust_engine: std::sync::OnceLock<Arc<crate::Engine>>,
     /// v3.4.0 (CIRISPersist#123) — replication config installed at
     /// construction; consulted by every `PyEngine` method that takes
-    /// a knob (set_trust_threshold, set_storage_budget_bytes,
-    /// sweep_evictions_once). Mutable through interior `RwLock` —
-    /// the three setters rebuild and re-install on each call.
+    /// a knob (set_trust_threshold, set_storage_budget_bytes). Mutable
+    /// through interior `RwLock` — the setters rebuild and re-install on
+    /// each call. (`sweep_evictions_once` was removed in 62.0: no eviction
+    /// pass reads it in this crate.)
     replication_config: std::sync::RwLock<Arc<crate::federation::ReplicationConfig>>,
     /// v3.4.0 (CIRISPersist#123) — singleton sweeper JoinHandle.
     /// Built when `replication_sweeper_enabled = true` AND the
@@ -850,6 +856,8 @@ pub struct PyEngine {
     /// v1.7.0 (CIRISPersist#80) — shared attached-consumer registry.
     /// Same `Arc` every handle holds.
     consumers: ConsumerRegistry,
+    /// The keys the host reported this node holds ([`crate::Engine::set_local_device_keys`]); every view shares the cell.
+    device_keys: DeviceKeysCell,
     /// v1.9.0 (CIRISPersist#84) — shared change-feed subscription
     /// registry. Same `Arc` every handle holds.
     subscriptions: SubscriptionRegistry,
@@ -988,6 +996,7 @@ impl PyEngine {
             closed: cell.closed.clone(),
             construction_pid: cell.construction_pid,
             consumers: cell.consumers.clone(),
+            device_keys: cell.device_keys.clone(),
             subscriptions: cell.subscriptions.clone(),
         }
     }
@@ -2003,8 +2012,25 @@ impl PyEngine {
             let signer_for_key = signer.clone();
             // A signer that cannot name itself resolves nothing — and a
             // sentinel that exists still aborts (fail-secure).
+            // The node's identity-ref, as `Engine::local_derived_key_id` names it
+            // (`LocalSigner::federation_id`); a signer with no local key names
+            // itself by its derived id.
+            let ls_for_key = local_signer.clone();
             let key: Option<String> = py
-                .detach(|| runtime.block_on(crate::signing::federation_key_id_of(&*signer_for_key)))
+                .detach(|| {
+                    runtime.block_on(async {
+                        match ls_for_key.as_ref() {
+                            Some(ls) => Ok(ls.federation_id().await),
+                            None => crate::signing::federation_key_id_of(&*signer_for_key).await,
+                        }
+                    })
+                })
+                .map_err(|e| {
+                    tracing::warn!(
+                        error = %e,
+                        "the node's key id could not be read from its signer; the backend is not told which node it is"
+                    );
+                })
                 .ok();
             // v50.0.0 (CIRISPersist#916 review, N1) — tell the backend who
             // this node is, exactly as the `Engine` constructors do
@@ -2144,6 +2170,7 @@ impl PyEngine {
             construction_pid: std::process::id(),
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             consumers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            device_keys: Arc::default(),
             subscriptions: Arc::new(std::sync::Mutex::new(SubscriptionState::default())),
             rust_engine: std::sync::OnceLock::new(),
             // v3.4.0 (#123) — defaults: bootstrap-permissive trust gate,
@@ -2175,15 +2202,15 @@ impl PyEngine {
                 .clone();
             if snapshot.sweeper_active() {
                 // Build a temporary Engine view that shares the cell's
-                // backend + signer (the spawn_sweeper loop calls
-                // sweep_evictions_once on this Engine each tick).
+                // backend + signer. (`spawn_sweeper` and
+                // `sweep_evictions_once` were removed in 62.0: no loop runs.)
                 let engine = shared_view(
                     cell.engine_backend_dispatch(),
                     cell.signer.clone(),
                     cell.local_signer.clone(),
                 )?;
-                // Apply the snapshot config to the Engine — the
-                // sweeper loop reads cfg via Engine::sweep_evictions_once.
+                // Apply the snapshot config to the Engine (kept for the
+                // config read-back; no sweeper loop consumes it today).
                 // We bypass with_replication_config (which connects)
                 // by manually attaching via a setter pattern. Add a
                 // helper on Engine for the cohabitation path.
@@ -3907,6 +3934,324 @@ impl PyEngine {
         })
     }
 
+    /// **Report the keys this node holds** (the author's device keys that
+    /// live here), as a list of key ids. An EMPTY list is an answer ("no
+    /// person's device here") and withdrawn copies are deleted as normal;
+    /// until this is called the keys are NEVER TOLD and an author's own
+    /// withdrawn copy waits. The call carries out the withdrawals that
+    /// waited and returns the sweep's counts (see `withdrawal_sweep`). May
+    /// be called again whenever the set changes.
+    fn set_local_device_keys(&self, py: Python<'_>, keys: Vec<String>) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let keys: std::collections::BTreeSet<String> = keys.into_iter().collect();
+            let runtime = self.runtime.clone();
+            let swept = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .set_local_device_keys(keys)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(sweep_json(&swept))
+        })
+    }
+
+    /// What was reported: `{"told": false}` while never told, else
+    /// `{"told": true, "keys": [...]}` (an empty list is an answer).
+    fn local_device_keys(&self) -> PyResult<String> {
+        self.ensure_usable()?;
+        let g = self.device_keys.read().ok().and_then(|g| g.clone());
+        Ok(match g {
+            None => serde_json::json!({"told": false}),
+            Some(k) => serde_json::json!({"told": true, "keys": k}),
+        }
+        .to_string())
+    }
+
+    /// **The removal request held against `key`, not yet answered here**
+    /// (FFI mirror of `Engine::removal_asked_of`): JSON `{"state": "none"}`,
+    /// `{"state": "asked", "request": hex, "asked_by": key, "since_ms": n,
+    /// "landed": bool}` or
+    /// `{"state": "waiting", "waiting": [hex, ...]}`.
+    fn removal_asked_of(&self, py: Python<'_>, key: String) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let ask = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .removal_asked_of(&key)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(match ask {
+                crate::engine::RemovalAsk::None => serde_json::json!({"state": "none"}),
+                crate::engine::RemovalAsk::Asked {
+                    request,
+                    asked_by,
+                    since_ms,
+                    landed,
+                } => serde_json::json!({
+                    "state": "asked",
+                    "request": request.hex(),
+                    "asked_by": asked_by,
+                    "since_ms": since_ms,
+                    "landed": landed,
+                }),
+                crate::engine::RemovalAsk::Waiting(w) => serde_json::json!({
+                    "state": "waiting",
+                    "waiting": w.iter().map(|r| r.hex()).collect::<Vec<_>>(),
+                }),
+            }
+            .to_string())
+        })
+    }
+
+    /// **May this node sign by itself with `key`?** (FFI mirror of
+    /// `Engine::may_sign_by_itself`, whose doc comment is the contract): JSON
+    /// `{"state": "free"}`, `{"state": "silent", "request": hex, "asked_by":
+    /// key, "since_ms": n, "landed": bool, "against": key}` or `{"state": "waiting",
+    /// "waiting": [hex, ...]}`. A host does not sign by itself unless it is
+    /// `free`, and asks again on `waiting`.
+    fn may_sign_by_itself(&self, py: Python<'_>, key: String) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let verdict = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .may_sign_by_itself(&key)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(match verdict {
+                crate::engine::Silence::Free => serde_json::json!({"state": "free"}),
+                crate::engine::Silence::Silent {
+                    request,
+                    asked_by,
+                    since_ms,
+                    landed,
+                    against,
+                } => serde_json::json!({
+                    "state": "silent",
+                    "request": request.hex(),
+                    "asked_by": asked_by,
+                    "since_ms": since_ms,
+                    "landed": landed,
+                    "against": against,
+                }),
+                crate::engine::Silence::Waiting(w) => serde_json::json!({
+                    "state": "waiting",
+                    "waiting": w.iter().map(|r| r.hex()).collect::<Vec<_>>(),
+                }),
+            }
+            .to_string())
+        })
+    }
+
+    /// **The person answered a removal request** (FFI mirror of
+    /// `Engine::acknowledge_removal_request`): call it for a DELIBERATE action
+    /// in the app (the answer on the screen "another device has asked to
+    /// remove this phone"), never for opening or unlocking the phone.
+    fn acknowledge_removal_request(&self, py: Python<'_>, request: String) -> PyResult<()> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let id = crate::federation::edition2::store::id_of_hex(&request)
+                .map(crate::federation::edition2::names::RowId)
+                .ok_or_else(|| {
+                    pyo3::exceptions::PyValueError::new_err(
+                        "request is not an edition-2 row id (64 lowercase hex)",
+                    )
+                })?;
+            py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .acknowledge_removal_request(&id)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })
+        })
+    }
+
+    /// **The withdrawal sweep**: FFI mirror of
+    /// [`Engine::withdrawal_sweep`](crate::engine::Engine::withdrawal_sweep).
+    /// A host calls it at startup and once a day. Returns JSON `{"read",
+    /// "settled", "waiting", "failed", "skipped", "waiting_for_signer",
+    /// "waiting_for_device_keys"}`.
+    fn withdrawal_sweep(&self, py: Python<'_>) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let swept = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .withdrawal_sweep()
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(sweep_json(&swept))
+        })
+    }
+
+    /// **Give one device everything this node keeps for it**: the person's
+    /// confirmation of a device that returned to the list. A device that
+    /// returns to the list is not given earlier content by itself; what is
+    /// put from then on is granted to it as usual. Returns JSON
+    /// `{"envelopes", "granted", "held_back"}` (`held_back`: keys the
+    /// automatic backfill skipped as returned, as a list of key ids).
+    fn regrant_content_to(&self, py: Python<'_>, key: &str) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let key = key.to_owned();
+            let report = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .regrant_content_to(&key)
+                        .await
+                        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
+                })
+            })?;
+            Ok(serde_json::json!({
+                "envelopes": report.envelopes,
+                "granted": report.granted.len(),
+                "held_back": report.held_back,
+            })
+            .to_string())
+        })
+    }
+
+    /// The rows whose author withdrew them and whose copy waits for this
+    /// node's keys: JSON array of `{"row", "withdrawal", "since_us"}`.
+    fn own_copies_waiting(&self, py: Python<'_>) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let waiting = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .own_copies_waiting()
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(serde_json::Value::Array(
+                waiting
+                    .iter()
+                    .map(|w| {
+                        serde_json::json!({
+                            "row": hex::encode(w.row.0),
+                            "withdrawal": hex::encode(w.withdrawal.0),
+                            "since_us": w.since_us,
+                        })
+                    })
+                    .collect(),
+            )
+            .to_string())
+        })
+    }
+
+    /// **The person's answer** about the author's own copy: `answer` is
+    /// `"keep"` or `"delete"`, for exactly the `rows` (64-hex ids) the person
+    /// saw; there is no default and an empty list does nothing. Recorded once
+    /// per row; the sweep does not decide it again; a delete cuts now. The same call serves a device
+    /// removed from the author's list. Returns `{"answered", "cut"}`.
+    fn own_copy_answer(&self, py: Python<'_>, answer: &str, rows: Vec<String>) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let answer = match answer {
+                "keep" => crate::ask::own_copy::Answer::Keep,
+                "delete" => crate::ask::own_copy::Answer::Delete,
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "answer: \"keep\" or \"delete\" expected, got {other:?}"
+                    )))
+                }
+            };
+            let ids = rows
+                .iter()
+                .map(|h| {
+                    Ok(crate::federation::edition2::names::RowId(
+                        parse_digest32_hex("rows", h)?,
+                    ))
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let done = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .own_copy_answer(&ids, answer)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(serde_json::json!({"answered": done.answered, "cut": done.cut}).to_string())
+        })
+    }
+
+    /// **Would the author's copy of `row_id` stay here if the author
+    /// withdrew it now?** Read-only; the same rule as the real cut. JSON
+    /// `{"reading": "stays", "words_here", "file_bytes_here"}`, `{"reading":
+    /// "gone", "because"}` or `{"reading": "not_known_yet", "why"}`.
+    fn own_copy_after_withdrawal(&self, py: Python<'_>, row_id: &str) -> PyResult<String> {
+        let all = self.own_copy_after_withdrawal_many(py, vec![row_id.to_string()])?;
+        let v: serde_json::Value =
+            serde_json::from_str(&all).map_err(|e| PyValueError::new_err(format!("{e}")))?;
+        Ok(v.get(0)
+            .map_or_else(String::new, |r| r["reading"].to_string()))
+    }
+
+    /// [`Self::own_copy_after_withdrawal`] for many rows (each author's
+    /// device list is read once): JSON array of `{"row", "reading": {...}}`.
+    fn own_copy_after_withdrawal_many(
+        &self,
+        py: Python<'_>,
+        row_ids: Vec<String>,
+    ) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let ids = row_ids
+                .iter()
+                .map(|h| {
+                    Ok(crate::federation::edition2::names::RowId(
+                        parse_digest32_hex("row_ids", h)?,
+                    ))
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            let engine = self.keyed_view()?;
+            let runtime = self.runtime.clone();
+            let read = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .own_copy_after_withdrawal_many(&ids)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(serde_json::Value::Array(
+                read.iter()
+                    .map(|(row, r)| serde_json::json!({"row": hex::encode(row.0), "reading": reading_json(r)}))
+                    .collect(),
+            )
+            .to_string())
+        })
+    }
+
     /// v62.0.0 (wave G0) — the held edition-2 rows that conclude nothing,
     /// in row-id order after `after` (64 hex, or `None` from the first), at
     /// most `limit` (clamped to 1000): FFI mirror of
@@ -4212,7 +4557,7 @@ impl PyEngine {
         })
     }
 
-    /// v62.0.0 (CE-fix3) — the trust-root bootstrap dial set (the genesis in force's seats' signed dial hints) as a compact JSON list edge consumes directly:
+    /// v62.0.0 (CE-fix3) — the trust-root bootstrap dial set (the signed dial hints of the seats of the bundle this node accepted; the seats of a bundle held and not accepted are not given) as a compact JSON list edge consumes directly:
     ///
     /// ```json
     /// [{"identity_ref": "urn:ietf:params:oauth:ckt:sha-256:…", "kind": "tcp",
@@ -4231,31 +4576,34 @@ impl PyEngine {
         self.ensure_usable()?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
-            let g = py
+            let seats = py
                 .detach(move || match &self.backend {
                     #[cfg(feature = "postgres")]
                     BackendDispatch::Postgres(pg) => {
                         let backend = pg.clone();
                         runtime.block_on(async move {
-                            crate::federation::edition2::genesis::genesis_in_force(backend.as_ref())
-                                .await
+                            crate::federation::edition2::genesis::canonical_bootstrap_hints_of(
+                                backend.as_ref(),
+                            )
+                            .await
                         })
                     }
                     #[cfg(feature = "sqlite")]
                     BackendDispatch::Sqlite(sq) => {
                         let backend = sq.clone();
                         runtime.block_on(async move {
-                            crate::federation::edition2::genesis::genesis_in_force(backend.as_ref())
-                                .await
+                            crate::federation::edition2::genesis::canonical_bootstrap_hints_of(
+                                backend.as_ref(),
+                            )
+                            .await
                         })
                     }
                 })
                 .map_err(federation_err_to_py)?;
-            let hints: Vec<serde_json::Value> =
-                crate::federation::edition2::genesis::bootstrap_hints(&g)
-                    .iter()
-                    .map(|(iref, h)| crate::federation::edition2::genesis::dial_hint_json(iref, h))
-                    .collect();
+            let hints: Vec<serde_json::Value> = seats
+                .iter()
+                .map(|(iref, h)| crate::federation::edition2::genesis::dial_hint_json(iref, h))
+                .collect();
             serde_json::to_string(&hints).map_err(|e| {
                 PyRuntimeError::new_err(format!("canonical bootstrap hints JSON encode: {e}"))
             })
@@ -4457,27 +4805,90 @@ impl PyEngine {
     }
 
     /// v62.0.0 (v62 P8-fix5) — **a held row's voice, drafted** for a hardware
-    /// or remote second signer (`signer_iss`, its identity-ref): JSON
+    /// or remote second signer (`signer_kid`: its key's identity-ref;
+    /// `signer_iss`: the identity it signs as): JSON
     /// `{protected, payload, sig_structure}` (hex). Sign `sig_structure` with
     /// the signer's composite key, assemble the `COSE_Sign1`, and submit it
     /// with `submit_voice`.
-    fn voice_draft(&self, py: Python<'_>, row_id: &str, signer_iss: &str) -> PyResult<String> {
+    fn voice_draft(
+        &self,
+        py: Python<'_>,
+        row_id: &str,
+        signer_kid: &str,
+        signer_iss: &str,
+    ) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
             let backend = self.engine_backend();
             let signer = self.signer.clone();
             let local_signer = self.local_signer.clone();
-            let (id, iss) = (row_id.to_owned(), signer_iss.to_owned());
+            let (id, kid, iss) = (
+                row_id.to_owned(),
+                signer_kid.to_owned(),
+                signer_iss.to_owned(),
+            );
             let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
                 runtime.block_on(async move {
                     engine
-                        .voice_draft(&id, &iss)
+                        .voice_draft(&id, &kid, &iss)
                         .await
                         .map(|d| d.to_json().to_string())
                         .map_err(federation_err_to_py)
                 })
+            })
+        })
+    }
+
+    /// v63.1.0 -- **the requests on a device list `device_key` may object to**
+    /// (its identity reference): a JSON array of `{request, scope, head,
+    /// landing}`, `landing` one of `landed` / `open` / `unknown`. Each is the
+    /// first of its landing; one objection each.
+    fn removals_to_object(&self, py: Python<'_>, device_key: &str) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let key = device_key.to_owned();
+            let engine = self.hold_engine_view()?;
+            py.detach(move || {
+                let list = self
+                    .runtime
+                    .block_on(engine.removals_to_object(&key))
+                    .map_err(federation_err_to_py)?;
+                serde_json::to_string(&list)
+                    .map_err(|e| PyRuntimeError::new_err(format!("removals JSON encode: {e}")))
+            })
+        })
+    }
+
+    /// v63.1.0 -- **the objection of a device that is being removed or was
+    /// removed, drafted**: JSON `{protected, payload, sig_structure}` (hex),
+    /// to be signed by the device's own key. `head` is optional (none: the
+    /// head the request was made at); a head with the landing in its past is
+    /// refused by name (`removal_objection_names_the_landing`). Call it only
+    /// from a person's real use of the device.
+    #[pyo3(signature = (device_kid, request, asserted_at_ms, head = None))]
+    fn object_to_removal(
+        &self,
+        py: Python<'_>,
+        device_kid: &str,
+        request: &str,
+        asserted_at_ms: u64,
+        head: Option<&str>,
+    ) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let (kid, req, head) = (
+                device_kid.to_owned(),
+                request.to_owned(),
+                head.map(str::to_owned),
+            );
+            let engine = self.hold_engine_view()?;
+            py.detach(move || {
+                self.runtime
+                    .block_on(engine.object_to_removal(&kid, &req, head.as_deref(), asserted_at_ms))
+                    .map(|d| d.to_json().to_string())
+                    .map_err(federation_err_to_py)
             })
         })
     }
@@ -9947,6 +10358,30 @@ impl PyEngine {
         })
     }
 
+    /// CIRISPersist#1319 — the cheap space read (`Engine::store_space`): a
+    /// JSON `StoreFootprint` (database, -wal, -shm, free-inside bytes) read
+    /// over the reader pool, or `None` on Postgres. Raises a transient error
+    /// when every reader is busy.
+    fn store_space(&self, py: Python<'_>) -> PyResult<Option<String>> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let runtime = self.runtime.clone();
+            py.detach(move || match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(_) => Ok(None),
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(sq) => runtime.block_on(async move {
+                    let fp = crate::maintenance::sqlite::store_space(sq)
+                        .await
+                        .map_err(|e| translate_error_kind(e.kind(), e.to_string()))?;
+                    serde_json::to_string(&fp)
+                        .map(Some)
+                        .map_err(|e| PyRuntimeError::new_err(format!("StoreFootprint encode: {e}")))
+                }),
+            })
+        })
+    }
+
     // ── v6.0.1 (CIRISPersist#218) retention FFI surface ──────────
     //
     // Lane E exposes the v5.9.0 (#209) retention primitive
@@ -12825,6 +13260,62 @@ fn shared_view(
     Ok(crate::Engine::view_of_opened(backend, signer, local_signer))
 }
 
+impl PyEngine {
+    /// A view of this node that shares the reported device keys, so every
+    /// cut asks the one own-copy rule with the keys the host gave.
+    fn keyed_view(&self) -> PyResult<crate::Engine> {
+        let backend = match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
+        };
+        Ok(
+            shared_view(backend, self.signer.clone(), self.local_signer.clone())?
+                .with_device_keys_cell(self.device_keys.clone()),
+        )
+    }
+}
+
+/// A sweep's counts as JSON.
+fn sweep_json(s: &crate::WithdrawalSweep) -> String {
+    serde_json::json!({
+        "read": s.read,
+        "settled": s.settled,
+        "waiting": s.waiting,
+        "failed": s.failed,
+        "skipped": s.skipped,
+        "waiting_for_signer": s.waiting_for_signer,
+        "waiting_for_device_keys": s.waiting_for_device_keys,
+    })
+    .to_string()
+}
+
+/// One own-copy reading as JSON.
+fn reading_json(r: &crate::OwnCopyReading) -> serde_json::Value {
+    match r {
+        crate::OwnCopyReading::Stays {
+            words_here,
+            file_bytes_here,
+        } => serde_json::json!({
+            "reading": "stays",
+            "words_here": words_here,
+            "file_bytes_here": file_bytes_here,
+        }),
+        crate::OwnCopyReading::Gone(b) => serde_json::json!({
+            "reading": "gone",
+            "because": match b {
+                crate::GoneBecause::NotHeld => "not_held",
+                crate::GoneBecause::NotADeviceOfTheAuthor => "not_a_device_of_the_author",
+                crate::GoneBecause::PersonDeleted => "person_deleted",
+            },
+        }),
+        crate::OwnCopyReading::NotKnownYet(why) => {
+            serde_json::json!({"reading": "not_known_yet", "why": why})
+        }
+    }
+}
+
 /// v0.5.3 (CIRISPersist#27) — wrap a PyO3 method body with explicit
 /// panic catching. Converts any panic payload into a typed
 /// [`LensQueryError`] (derives from `Exception`, not `BaseException`)
@@ -13393,6 +13884,8 @@ fn dimension_rejection_is_retryable(reason: &str) -> PyResult<bool> {
 
 #[cfg(test)]
 mod node_seat_view_tests;
+#[cfg(test)]
+mod waits_tests;
 
 /// v2.0.5 — walk every tenant's audit chain. Independent of any
 /// external registry: persist validates its own chain integrity.

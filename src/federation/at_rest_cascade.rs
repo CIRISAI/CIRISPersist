@@ -991,10 +991,11 @@ pub mod orchestrate {
         // A NULL slot is confirmed, and no slot at all projects a grant that
         // concluded once its sealing row landed ([`sealed_slot`]).
         let viewer = viewer_key_id.to_owned();
-        let voice = crate::ask::seats::person_of_key(backend, &viewer)
-            .await
-            .map_err(|e| BlobError::Backend(format!("viewer grant: {e}")))?
-            .unwrap_or(viewer);
+        let voice =
+            crate::ask::seats::person_of_key(backend, &viewer, crate::ask::seats::Reader::Everyone)
+                .await
+                .map_err(|e| BlobError::Backend(format!("viewer grant: {e}")))?
+                .unwrap_or(viewer);
         crate::ask::content_grants::sealed_slot(backend, &voice, at_rest_sha256, viewer_key_id)
             .await
             .map_err(|e| BlobError::Backend(format!("viewer grant: {e}")))

@@ -40,7 +40,7 @@
 
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::genesis::{
-    attestation_roots, baked_genesis_anchor, in_force_of, read_lineage, Anchor, GenesisInForce,
+    attestation_roots, in_force_of, read_lineage, reader_anchor, Anchor, GenesisInForce,
     GenesisPlacement, LineageInput, LineageReading, RootChoice, TipsInCommon, GENESIS_BUNDLE_TYP,
 };
 use crate::federation::edition2::names::{names_of, RowId};
@@ -88,10 +88,13 @@ pub enum RootError {
         row: Option<RowId>,
     },
     /// A row the read depends on is not held (or not yet presentable).
-    #[error("waiting on {lacks:?}")]
+    #[error("waiting on {lacks:?} (not presentable: {not_presentable:?})")]
     Waiting {
         /// The rows waited on.
         lacks: Vec<RowId>,
+        /// Held rows that cannot be presented as one row yet, each with the
+        /// reason it does not.
+        not_presentable: Vec<(RowId, String)>,
     },
 }
 
@@ -234,7 +237,7 @@ fn root_choice(r: &LineageReading) -> RootChoice<'_> {
     if families.len() < 2 {
         return RootChoice::Every;
     }
-    let Anchor::ObjectId(pinned) = baked_genesis_anchor() else {
+    let Anchor::ObjectId(pinned) = reader_anchor() else {
         return RootChoice::Unresolved;
     };
     match firsts.iter().find(|p| p.object_id == pinned) {
@@ -458,6 +461,89 @@ where
     })
 }
 
+/// What the kernel answers of one held bundle's lineage (`Root::past`,
+/// `Root::counted`, `Root::waits_on`), asked once per read of the held
+/// bundles and never kept past it.
+#[derive(Clone, Debug)]
+pub(crate) struct BundleLine {
+    /// The bundles behind it (`Root::past`).
+    pub(crate) past: BTreeSet<Digest32>,
+    /// `Root::counted` answers `Ok` for it.
+    pub(crate) counted: bool,
+    /// Every bundle behind it, itself included, is held (`Root::waits_on`
+    /// names none of them).
+    pub(crate) behind_held: bool,
+}
+
+/// **The kernel's answers about every held valid bundle's lineage**, by bundle
+/// id: its past, whether it counts, and whether every bundle behind it is
+/// held. Empty where no bundle is valid.
+///
+/// # Errors
+/// [`RootError`] for a failed read or a bundle not presentable.
+pub(crate) async fn bundle_lines<D>(dir: &D) -> Result<BTreeMap<Digest32, BundleLine>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let l = lineage(dir, None).await?;
+    if l.legacy.valid.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let (bundles, asserted_ms) = present_valid(&l)?;
+    let revocations = holder_revocations(dir, &bundles, &asserted_ms).await?;
+    let root = root_of(&bundles, &[], &revocations);
+    let waits = |id: &Id| !root.waits_on(id).is_empty();
+    Ok(bundles
+        .iter()
+        .map(|b| {
+            let id = *b.id();
+            let past = root.past(&id);
+            let behind_held = !waits(&id) && !past.iter().any(waits);
+            (
+                id.0,
+                BundleLine {
+                    past: past.into_iter().map(|p| p.0).collect(),
+                    counted: root.counted(&id).is_ok(),
+                    behind_held,
+                },
+            )
+        })
+        .collect())
+}
+
+/// **Does the bundle `m` a manifest names descend from the bundle `g` a grant
+/// names?** The one composition of the kernel's answers (`lines`,
+/// [`bundle_lines`]) behind `HeldBundles::descends`:
+/// 1. `m` not held: `NotHeld`.
+/// 2. `m` is `g`, or `g` is behind `m`, and `m` counts: `SameOrLater`.
+/// 3. `m` descends from `g` and does not count: `NotHeld` (it does not stand).
+/// 4. `m` does not descend: `NotHeld` while a bundle behind `m` is not held,
+///    else `Not` (an older bundle or a sibling).
+///
+/// No node's acceptance of `m` is asked.
+pub(crate) fn descent_of(
+    lines: &BTreeMap<Digest32, BundleLine>,
+    m: &Digest32,
+    g: &Digest32,
+) -> ciris_verify_core::edition2::build_standing::Descent {
+    use ciris_verify_core::edition2::build_standing::Descent;
+    let Some(line) = lines.get(m) else {
+        return Descent::NotHeld;
+    };
+    if m == g || line.past.contains(g) {
+        return if line.counted {
+            Descent::SameOrLater
+        } else {
+            Descent::NotHeld
+        };
+    }
+    if line.behind_held {
+        Descent::Not
+    } else {
+        Descent::NotHeld
+    }
+}
+
 /// The object ids of every held bundle Verify reads Valid on this node (the
 /// store's root family; the one in force and any superseded one): the bundles
 /// that COUNT. No kernel input.
@@ -531,7 +617,10 @@ where
         }
     }
     if !lacks.is_empty() {
-        return Err(RootError::Waiting { lacks });
+        return Err(RootError::Waiting {
+            lacks,
+            not_presentable: Vec::new(),
+        });
     }
     Ok(if out.is_empty() {
         HolderRevocations::NoneHeld
@@ -620,6 +709,7 @@ where
         Loaded::Absent | Loaded::NotPresentable { .. } | Loaded::Unproven { .. } => {
             return Err(RootError::Waiting {
                 lacks: vec![*grant],
+                not_presentable: Vec::new(),
             })
         }
         Loaded::Object { .. } => {
@@ -671,11 +761,13 @@ where
 }
 
 /// The reader for `valid` bundles: the node's acknowledgements, or, with none
-/// supplied and ONE valid bundle, a reader anchored at it.
+/// supplied, a reader with no acknowledgements at the node's anchor
+/// ([`reader_anchor`]) where that names a valid bundle: a node that
+/// acknowledged nothing reads at its anchor.
 ///
 /// # Errors
-/// [`RootError::Undecided`] with several valid bundles and no reader, or no
-/// single first bundle to anchor at.
+/// [`RootError::Undecided`] (`genesis_bundle_not_anchored`) with several valid
+/// bundles, no reader, and an anchor that names none of them.
 pub fn reader_for(valid: &[PBundle], reader: Option<&ReaderAcks>) -> Result<ReaderAcks, RootError> {
     if let Some(r) = reader {
         return Ok(r.clone());
@@ -688,7 +780,20 @@ pub fn reader_for(valid: &[PBundle], reader: Option<&ReaderAcks>) -> Result<Read
             acks: Vec::new(),
             after: None,
         }),
-        _ => Err(undecided("several bundles held and no reader supplied")),
+        // The reader of a node that acknowledged nothing reads at the anchor
+        // its trust edge names; a store holding none of that is refused.
+        _ => match reader_anchor() {
+            Anchor::ObjectId(x) if valid.iter().any(|b| *b.id() == RowId(x)) => Ok(ReaderAcks {
+                anchor: Some(RowId(x)),
+                thumbs: None,
+                acks: Vec::new(),
+                after: None,
+            }),
+            _ => Err(undecided(
+                "genesis_bundle_not_anchored: several bundles held and the node's anchor names \
+                 none of them",
+            )),
+        },
     }
 }
 
@@ -769,7 +874,10 @@ where
                     PGrant::halt(&row).map_err(|e| not_presentable(Some(*id), format!("{e:?}")))?,
                 ),
                 Loaded::Absent | Loaded::NotPresentable { .. } => {
-                    return Err(RootError::Waiting { lacks: vec![*id] })
+                    return Err(RootError::Waiting {
+                        lacks: vec![*id],
+                        not_presentable: Vec::new(),
+                    })
                 }
                 // v62.8.0 — found by the family index: not a voice yet.
                 Loaded::Object { .. } | Loaded::Unproven { .. } => {}
@@ -897,4 +1005,47 @@ pub fn to_genesis_in_force(r: &RootInForce) -> GenesisInForce {
         });
     }
     g
+}
+
+#[cfg(test)]
+mod descent_tests {
+    use super::{descent_of, BundleLine};
+    use ciris_verify_core::edition2::build_standing::Descent;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn id(n: u8) -> [u8; 32] {
+        [n; 32]
+    }
+
+    fn line(past: &[u8], counted: bool, behind_held: bool) -> BundleLine {
+        BundleLine {
+            past: past.iter().map(|n| id(*n)).collect::<BTreeSet<_>>(),
+            counted,
+            behind_held,
+        }
+    }
+
+    fn lines() -> BTreeMap<[u8; 32], BundleLine> {
+        // 1 <- 2 (counted), 1 <- 3 (sibling of 2), 1 <- 4 (not counted),
+        // 5 names a predecessor that is not held.
+        BTreeMap::from([
+            (id(1), line(&[], true, true)),
+            (id(2), line(&[1], true, true)),
+            (id(3), line(&[1], true, true)),
+            (id(4), line(&[1], false, true)),
+            (id(5), line(&[], true, false)),
+        ])
+    }
+
+    #[test]
+    fn a_manifest_names_the_bundle_in_force_when_it_is_signed() {
+        let l = lines();
+        assert_eq!(descent_of(&l, &id(9), &id(1)), Descent::NotHeld);
+        assert_eq!(descent_of(&l, &id(1), &id(1)), Descent::SameOrLater);
+        assert_eq!(descent_of(&l, &id(2), &id(1)), Descent::SameOrLater);
+        assert_eq!(descent_of(&l, &id(4), &id(1)), Descent::NotHeld);
+        assert_eq!(descent_of(&l, &id(1), &id(2)), Descent::Not);
+        assert_eq!(descent_of(&l, &id(3), &id(2)), Descent::Not);
+        assert_eq!(descent_of(&l, &id(5), &id(1)), Descent::NotHeld);
+    }
 }

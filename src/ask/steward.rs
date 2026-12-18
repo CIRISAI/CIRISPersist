@@ -64,7 +64,7 @@ pub mod token {
     /// RETRYABLE, persist-local — the count cannot be read here yet: the
     /// notice, the root lane or the crate's reading is not available. Body:
     /// `{notice_id, why, retryable: true}`.
-    pub const COUNT_WAITING: &str = "purge_count_waiting";
+    pub const COUNT_WAITING: &str = crate::federation::steward_purge::token::COUNT_WAITING;
     /// The row asked about is not a held steward purge notice.
     pub const NOT_A_NOTICE: &str = super::takedown::token::NOT_A_NOTICE;
 }
@@ -172,7 +172,11 @@ where
         return Ok(Err("the row names no refs.head (the bundle)".to_owned()));
     };
     let signers: BTreeSet<Key> = r.voices.iter().map(|v| v.key.clone()).collect();
-    let lane = match crate::ask::root::root_lane(dir, None).await {
+    let reader = match crate::ask::accord_root::directory_reader(dir).await {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(format!("the root lane: {e}"))),
+    };
+    let lane = match crate::ask::root::root_lane(dir, reader.as_ref()).await {
         Ok(l) => l,
         Err(e) => return Ok(Err(format!("the root lane: {e}"))),
     };
@@ -409,24 +413,50 @@ where
     Ok(report)
 }
 
-/// **Is the steward purge `notice` reversed?** Some held
-/// `reconsideration:{grounds}` ruling names it under `refs.target` with
-/// `outcome` `reversed`, and COUNTS ([`steward_purge_counted`]: the same
-/// holders' count over the bundle it names). A ruling the crate does not
-/// count leaves the purge standing (fails closed).
+/// What the held rulings say of a steward purge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reversal {
+    /// A counted ruling reversed it.
+    Reversed,
+    /// No held ruling reverses it, or each one that does is counted short.
+    Standing,
+    /// A held ruling reverses it and its count cannot be read here yet.
+    Open {
+        /// What is waited on.
+        why: String,
+    },
+}
+
+/// **What the rulings say of the steward purge `notice`.** A held
+/// `reconsideration:{grounds}` ruling naming it under `refs.target` with
+/// `outcome` `reversed` is [`Reversal::Reversed`] when it COUNTS
+/// ([`steward_purge_counted`]: the same holders' count over the bundle it
+/// names), [`Reversal::Open`] when its count cannot be read yet, and no
+/// reversal when it is counted short.
 ///
 /// # Errors
 /// Directory reads.
-pub async fn reversed<D>(dir: &D, notice: &RowId) -> Result<bool, Error>
+pub async fn reversal<D>(dir: &D, notice: &RowId) -> Result<Reversal, Error>
 where
     D: FederationDirectory + ?Sized,
 {
+    let mut open: Option<String> = None;
     for id in rows::rows_by_family(dir, &family_id(P_RECONSIDERATION))
         .await
         .map_err(rows_err)?
     {
-        let Loaded::Row(r) = rows::load_row(dir, &id).await.map_err(rows_err)? else {
-            continue;
+        let r = match rows::load_row(dir, &id).await.map_err(rows_err)? {
+            Loaded::Row(r) => r,
+            // A held ruling naming the purge that cannot be presented yet
+            // (its voices not all proven here) may reverse it.
+            Loaded::NotPresentable { names, .. } if names.contains(notice) => {
+                open = open.or(Some(format!(
+                    "the ruling {} is not presentable yet",
+                    hex_id(&id)
+                )));
+                continue;
+            }
+            _ => continue,
         };
         let names_it = r
             .refs
@@ -438,11 +468,41 @@ where
             .and_then(|p| p.get_text("outcome"))
             .and_then(Value::as_text)
             == Some("reversed");
-        if names_it && reverses && steward_purge_counted(dir, &id).await? == StewardCount::Counted {
-            return Ok(true);
+        if !(names_it && reverses) {
+            continue;
+        }
+        // The bundle the ruling names must be held: a count over a bundle
+        // not held here cannot be read yet.
+        if let Some(head) = r.refs.iter().find(|n| n.role == "head").map(|n| n.row) {
+            if !matches!(
+                rows::load_row(dir, &head).await.map_err(rows_err)?,
+                Loaded::Row(_) | Loaded::Object { .. }
+            ) {
+                open = open.or(Some(format!("the bundle {} is not held", hex_id(&head))));
+                continue;
+            }
+        }
+        match steward_purge_counted(dir, &id).await? {
+            StewardCount::Counted => return Ok(Reversal::Reversed),
+            StewardCount::Waiting { why } => open = open.or(Some(why)),
+            StewardCount::Short { .. } => {}
         }
     }
-    Ok(false)
+    Ok(open.map_or(Reversal::Standing, |why| Reversal::Open { why }))
+}
+
+/// **Is the steward purge `notice` reversed?** [`reversal`] reads
+/// [`Reversal::Reversed`]. A ruling the crate does not count (or cannot count
+/// yet) leaves the purge standing for a reader; a delete asks [`reversal`]
+/// instead.
+///
+/// # Errors
+/// Directory reads.
+pub async fn reversed<D>(dir: &D, notice: &RowId) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(reversal(dir, notice).await? == Reversal::Reversed)
 }
 
 /// The hard delete of a SETTLED steward purge (the dwell checked by
@@ -464,10 +524,25 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let notice_id = hex_id(notice);
-    if reversed(dir, notice).await? {
-        out.voided = true;
-        dir.purge_mark_finalized(&notice_id, now).await?;
-        return Ok(out);
+    match reversal(dir, notice).await? {
+        Reversal::Reversed => {
+            out.voided = true;
+            dir.purge_mark_finalized(&notice_id, now).await?;
+            return Ok(out);
+        }
+        // A held reversal that cannot be counted yet: nothing is deleted.
+        Reversal::Open { why } => {
+            return Err(refused(
+                takedown::token::WAITING,
+                serde_json::json!({
+                    "notice_id": notice_id,
+                    "lacks": [],
+                    "reason": why,
+                    "retryable": true,
+                }),
+            ));
+        }
+        Reversal::Standing => {}
     }
     let blob_err = |e: crate::federation::BlobError| {
         Error::Backend(format!("steward purge: bytes plane: {e}"))

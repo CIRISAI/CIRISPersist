@@ -906,59 +906,26 @@ fn a_self_roster_row_without_its_founding_row_is_not_presentable() {
     );
 }
 
+/// One row for both ways a device list changes: the counted change is a seat
+/// row, and the same row says the key its one-day window adds or removes.
 #[test]
-fn the_lone_openers_carry_evicts_and_adds_as_non_seat_rows() {
-    let ctx = SeatCtx {
-        lone_opener: true,
-        ..founding_ctx()
+fn a_list_change_is_a_seat_row_that_says_the_key_it_adds_or_removes() {
+    let make = |family: &str, voices: &[u8]| {
+        d_with(
+            row("scores", family, &key(1), None, occ_payload(), &[], voices),
+            &founding_ctx(),
+        )
     };
-    let ev = derived(
-        row(
-            "scores",
-            "identity:occurrence_revocation",
-            &key(1),
-            None,
-            occ_payload(),
-            &[],
-            &[1],
-        ),
-        &ctx,
-    );
-    assert_eq!(ev.seat_kind(), SeatKind::Other);
+    let ev = make("identity:occurrence_revocation", &[1]);
+    assert_eq!(ev.seat_kind(), SeatKind::Unseat);
     assert_eq!(ev.evicts(), Some(&key(2)));
     assert_eq!(ev.adds(), None);
     assert_eq!(ev.obj(), Some(Obj::Row(rid(99))));
-    let ad = derived(
-        row(
-            "scores",
-            "identity:occurrence",
-            &key(1),
-            None,
-            occ_payload(),
-            &[],
-            &[1, 2],
-        ),
-        &ctx,
-    );
-    assert_eq!(ad.seat_kind(), SeatKind::Other);
+    let ad = make("identity:occurrence", &[1, 2]);
+    assert_eq!(ad.seat_kind(), SeatKind::Offer);
     assert_eq!(ad.adds(), Some(&[key(2)][..]));
     assert_eq!(ad.evicts(), None);
     assert!(ad.cosigners().contains(&key(2)));
-    // A seat row carries neither.
-    let counted = d_with(
-        row(
-            "scores",
-            "identity:occurrence",
-            &key(1),
-            None,
-            occ_payload(),
-            &[],
-            &[1, 2],
-        ),
-        &founding_ctx(),
-    );
-    assert_eq!(counted.adds(), None);
-    assert_eq!(counted.evicts(), None);
 }
 
 fn d_with(r: PRow, ctx: &SeatCtx<'_>) -> PRow {
@@ -1050,6 +1017,45 @@ fn single_withdraws_is_a_withdraw_with_a_target() {
     assert_eq!(r.seat_kind(), SeatKind::Withdraw);
     assert_eq!(r.target(), Some(&rid(4)));
     assert_eq!(r.scope(), Some(&s("slash")));
+}
+
+/// A `withdraws` counts for a target of the family it states; under another
+/// it is a row of no seat act, authored or counted.
+#[test]
+fn a_withdraws_of_another_family_than_its_targets_is_no_seat_act() {
+    for author in [Some(key(5)), None] {
+        for (target, kind) in [
+            ("self:delegates_to", SeatKind::Other),
+            (
+                "membership:{stage}",
+                if author.is_some() {
+                    SeatKind::Withdraw
+                } else {
+                    SeatKind::Unseat
+                },
+            ),
+        ] {
+            let ctx = SeatCtx {
+                target_family: Some(family_id(target)),
+                ..Default::default()
+            };
+            let r = derived(
+                row(
+                    "withdraws",
+                    "membership:{stage}",
+                    &key(5),
+                    author.as_deref(),
+                    m(vec![]),
+                    &[("target", 4)],
+                    &[5],
+                ),
+                &ctx,
+            );
+            assert_eq!(r.seat_kind(), kind, "{author:?} {target}");
+            let named = (kind != SeatKind::Other).then(|| rid(4));
+            assert_eq!(r.target(), named.as_ref(), "{author:?} {target}");
+        }
+    }
 }
 
 #[test]
@@ -1689,7 +1695,13 @@ const POLICY: &str = include_str!("../src/federation/namespace/governance_policy
 const ACTS: &str = include_str!("../src/federation/namespace/governance_policy_acts.tsv");
 
 /// Cases persist does not present, by fixture name, with the reason.
-const NOT_PRESENTED: [(&str, &str); 2] = [
+const NOT_PRESENTED: [(&str, &str); 3] = [
+    (
+        "a person whose genesis key revoked itself has no live key",
+        "kernel-v0.7.4 changed this answer (the person keeps its devices; Kernel's \
+         persons.json keys_genesis_revoked); its 0.7.4 key_person.json has a row format this \
+         oracle does not read yet. The 0.7.4 answer is replayed by ask_seats (persons_074)",
+    ),
     (
         "r96: after p1's eviction and its rival founding, p1's live keys are its two devices",
         "carries a community roster record (`gc`, scope member) as a person-count world: a group:roster row with its own payload, not a self roster row",
@@ -2087,6 +2099,7 @@ fn persist_cut_delegates_everything_to_seat_cut() {
     let plain = PersistCut {
         key_view: None,
         trust_root: None,
+        links: None,
     };
     let rows = vec![
         d(roster_first(vec![], &[0, 1])),
@@ -2135,6 +2148,7 @@ fn persist_cut_delegates_everything_to_seat_cut() {
     let with = PersistCut {
         key_view: Some(&kv),
         trust_root: None,
+        links: None,
     };
     assert!(with.key_view().is_some());
 }

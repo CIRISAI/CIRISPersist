@@ -35,6 +35,9 @@
 
 use std::sync::Arc;
 
+#[path = "common/seat_device.rs"]
+mod seat_device;
+
 use chrono::{DateTime, Utc};
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
@@ -121,6 +124,7 @@ struct Person {
     signer: Arc<LocalSigner>,
     pen: Pen,
     record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
 }
 
 async fn person(dsn: &str, ty: &str) -> Person {
@@ -144,6 +148,7 @@ async fn person(dsn: &str, ty: &str) -> Person {
         signer,
         pen: Pen { kid, iss },
         record,
+        key,
     }
 }
 
@@ -441,6 +446,7 @@ enum Case {
     OccurrenceWithdrawn,
     OccurrenceByStranger,
     OccurrenceForeignNamesHead,
+    OwnerKeyThenPerson,
 }
 
 async fn body(store: &Store, case: Case) {
@@ -505,6 +511,35 @@ async fn body(store: &Store, case: Case) {
                 count(full).await,
                 Err(PeopleCountError::NoOwnerAtCompletion { at_ms: 1_200_000 })
             ));
+        }
+        // The owner is named by a device key of the person (its own key's
+        // binding), then by the person (a binding by the person's own key,
+        // after the device's binding is withdrawn): one person throughout,
+        // so the window is one owner and the count stands.
+        Case::OwnerKeyThenPerson => {
+            let dev = person("sqlite::memory:", "user").await;
+            seat_device::seat(
+                &k.engine,
+                &w1.engine,
+                &w1.pen,
+                &w1.record,
+                &dev.engine,
+                &dev.pen,
+                &dev.key,
+                100,
+            )
+            .await;
+            let b1 = bind(&k.engine, &dev, &k, 500).await;
+            seal(&k, "a1", 1_200_000, "r-A").await;
+            withdraw(&k, &dev, &b1, 1_250_000).await;
+            bind(&k.engine, &w1, &k, 1_300_000).await;
+            seal(&k, "b1", 1_400_000, "r-B").await;
+            assert_eq!(
+                k.engine.owner_change_in(&k.pen.iss, full).await.unwrap(),
+                None,
+                "a device key and then its person is one owner"
+            );
+            assert_eq!(count(full).await.expect("one owner, counted"), 2);
         }
         Case::Handover => {
             let b1 = bind(&k.engine, &w1, &k, 500).await;
@@ -874,4 +909,8 @@ both!(
 both!(
     an_occurrence_by_an_unrelated_key_naming_the_real_head_displaces_nothing,
     Case::OccurrenceForeignNamesHead
+);
+both!(
+    an_owner_read_as_a_device_key_then_as_its_person_is_one_owner,
+    Case::OwnerKeyThenPerson
 );

@@ -42,7 +42,7 @@ where
     if person == key {
         return Ok(true);
     }
-    let root = crate::ask::seats::person_of_key(dir, person)
+    let root = crate::ask::seats::person_of_key(dir, person, crate::ask::seats::Reader::Everyone)
         .await
         .map_err(|e| Error::Backend(format!("addressed: {e}")))?
         .unwrap_or_else(|| person.clone());

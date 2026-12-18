@@ -153,10 +153,14 @@ pub async fn build_caller_admission(
             "build_caller_admission: {e}"
         )))
     };
-    let identity = crate::ask::seats::person_of_key(dir.as_ref(), occurrence_key_id)
-        .await
-        .map_err(ask)?
-        .unwrap_or_else(|| occurrence_key_id.clone());
+    let identity = crate::ask::seats::person_of_key(
+        dir.as_ref(),
+        occurrence_key_id,
+        crate::ask::seats::Reader::Everyone,
+    )
+    .await
+    .map_err(ask)?
+    .unwrap_or_else(|| occurrence_key_id.clone());
     let rooms = crate::ask::seats::rooms_of(dir.as_ref(), &identity)
         .await
         .map_err(ask)?;

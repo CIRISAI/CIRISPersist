@@ -102,7 +102,21 @@ mod chunk_doors;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod claim_doors;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod list_doors;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod person_doors;
+
+// The author's own copy: the keys this device holds and what stays.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod own_copy_doors;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod silence_doors;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use own_copy_doors::{
+    GoneBecause, LocalDeviceKeys, OwnCopyAnswered, OwnCopyReading, OwnCopyWaiting,
+};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use silence_doors::{RemovalAsk, Silence};
 
 // v62.0.3 — the MLS reads.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -204,17 +218,20 @@ pub struct Engine {
     /// v6.8.0 (CIRISPersist#149) — disk-pressure operator config. `None`
     /// = the disk-pressure response is not installed on this Engine view
     /// (the monitor + cached tier live on the PyO3 `EngineCell` /
-    /// sovereign owner). Carried here so the eviction sweeper's
-    /// force-evict-proxy-first classification can consult the
-    /// local/family predicate. Cheaply clonable into spawned tasks.
+    /// sovereign owner). Carried for a host to read back
+    /// ([`Self::disk_pressure_config`]); no eviction pass in this crate
+    /// consults it today. Cheaply clonable into spawned tasks.
     disk_pressure_config: Option<Arc<crate::federation::DiskPressureConfig>>,
+    /// The keys this device holds, as the host reported them
+    /// ([`Self::set_local_device_keys`]); `None` until it does.
+    local_device_keys:
+        Arc<std::sync::RwLock<Option<std::collections::BTreeSet<crate::present::Key>>>>,
     /// v6.8.0 (CIRISPersist#149) — live disk-pressure snapshot receiver,
     /// fed by the background monitor loop on the `EngineCell` /
-    /// sovereign owner. The proxy-accept (`put_blob_signing`) and
-    /// proxy-serve (`serve_blob_to_peer`) enforcement paths read
-    /// `borrow()` from this — O(1), no statvfs per call. `None` ⇒ no
-    /// monitor installed on this view (enforcement is a no-op: the
-    /// substrate refuses nothing).
+    /// sovereign owner. **Nothing in this crate reads it today:** the
+    /// proxy-accept and proxy-serve refusals that did were removed in 62.0.
+    /// A host reads `borrow()` itself (O(1), no statvfs per call); `None` ⇒
+    /// no monitor installed on this view.
     disk_pressure_state:
         Option<tokio::sync::watch::Receiver<crate::federation::DiskPressureSnapshot>>,
     /// v62.0.0 (P7-fix6; CC 3.1.5, key_roles R4, CC 3.4.7.3 Clause A) —
@@ -244,7 +261,16 @@ pub struct Engine {
     /// after-admission steps run again when the proof lands
     /// ([`Self::after_admission`]).
     awaiting_proof: Arc<std::sync::Mutex<AwaitingProof>>,
+    /// The answer of [`Engine::lists_missing_here`], kept per store generation.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    missing_cache: MissingCache,
 }
+
+/// The kept answer of [`Engine::lists_missing_here`]: the store generation
+/// token it was read at, and the answer.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+type MissingCache =
+    Arc<std::sync::Mutex<Option<([u8; 16], Vec<crate::ask::list_owed::ListMissing>)>>>;
 
 /// v62.8.0 — the steps an admission runs once the statement is held (each
 /// idempotent): cut a retracted file's bytes and adopt parked bytes
@@ -776,11 +802,14 @@ impl Engine {
             local_signer,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v30.2.0 (CIRISPersist#607) — a node knows who it IS at construction,
@@ -845,11 +874,14 @@ impl Engine {
             local_signer,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v30.2.0 (CIRISPersist#607) — a node knows who it IS at construction,
@@ -1132,11 +1164,14 @@ impl Engine {
             local_signer: None,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // CIRISPersist#848 (I66) — see `with_signer`.
@@ -1220,11 +1255,14 @@ impl Engine {
             local_signer: Some(local),
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // CIRISPersist#848 (I66) — see `with_signer`.
@@ -1318,11 +1356,14 @@ impl Engine {
             // second sweeper; the singleton owns the JoinHandle.
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v62.0.0 (LF-fix2, P4) — an engine with no composite local signer
@@ -1364,11 +1405,14 @@ impl Engine {
             local_signer,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         engine.tell_shared_backend_its_node_key()?;
@@ -1395,11 +1439,14 @@ impl Engine {
             local_signer,
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -1442,11 +1489,17 @@ impl Engine {
             local_signer: Some(node),
             replication_config: None,
             disk_pressure_config: None,
+            // One store, one host: what the host told this engine about its
+            // device keys, the parked file bytes and the statements awaiting
+            // a proof hold for the split engine too.
+            local_device_keys: self.local_device_keys.clone(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
-            file_park: Arc::default(),
-            awaiting_proof: Arc::default(),
+            file_park: self.file_park.clone(),
+            awaiting_proof: self.awaiting_proof.clone(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: self.missing_cache.clone(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -1560,9 +1613,9 @@ impl Engine {
     }
 
     /// v6.8.0 (CIRISPersist#149) — install / replace the disk-pressure
-    /// operator config on this Engine view. Carried so the eviction
-    /// sweeper's force-evict-proxy-first classification can consult the
-    /// local/family predicate. Consumes `self` (Arc clones; cheap).
+    /// operator config on this Engine view. Carried for a host to read back;
+    /// no eviction pass in this crate consults it today. Consumes `self`
+    /// (Arc clones; cheap).
     pub fn with_disk_pressure_config_shared(
         mut self,
         cfg: Arc<crate::federation::DiskPressureConfig>,
@@ -2221,10 +2274,128 @@ impl Engine {
         producer: &str,
     ) -> Result<crate::ask::produce::Pen, crate::federation::Error> {
         let signer = self.composite_signer(producer)?;
-        let (kid, iss) = crate::federation::edition2::produce::signer_identity(signer)
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("{producer}: {e}")))?;
+        // v63.1.0: a key bound under an identity signs as that identity.
+        let dir = self.federation_directory();
+        let (kid, iss) =
+            crate::federation::edition2::produce::signer_pen(dir.as_ref(), signer, false)
+                .await
+                .map_err(|e| crate::federation::Error::Backend(format!("{producer}: {e}")))?;
         Ok(crate::ask::produce::Pen { kid, iss })
+    }
+
+    /// v63.1.0 -- **the rows that seat this node's key under the identity it
+    /// signs as** (`pen.iss`): the heads of that identity's self roster that
+    /// seat the key. A row signed as an identity by one of its keys reads for
+    /// that identity only where the seating is in the row's own causal past, so
+    /// a producer cites these (`refs.also.cites`). Empty where the pen is the
+    /// key's own reference (the key signs as itself, nothing to cite), or no
+    /// roster seats the key.
+    ///
+    /// # Errors
+    /// The directory's read failures; never an empty answer in their place.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn seating_cites(
+        &self,
+        pen: &crate::ask::produce::Pen,
+    ) -> Result<Vec<[u8; 32]>, crate::federation::Error> {
+        let own_key = ciris_verify_core::edition2::identity_ref(&pen.kid);
+        if own_key == pen.iss {
+            return Ok(Vec::new());
+        }
+        let dir = self.federation_directory();
+        let read = crate::ask::seats::devices_of_read(dir.as_ref(), &pen.iss, false)
+            .await
+            .map_err(|e| {
+                crate::ask::wait_error::federation_error(e, "ask:seating_cites", "seating cites")
+            })?;
+        // Only the gap that adds THIS key matters: another device's missing add
+        // holds nothing up.
+        if !read.devices.iter().any(|d| d.key == own_key) {
+            let gap = crate::ask::seats::gap_adding(dir.as_ref(), &read, &pen.iss, &own_key)
+                .await
+                .map_err(|e| {
+                    crate::ask::wait_error::federation_error(
+                        e,
+                        "ask:seating_cites",
+                        "seating cites",
+                    )
+                })?;
+            if !gap.is_empty() {
+                crate::ask::verdict_log::verdict(
+                    "seating_cites",
+                    None,
+                    "waits",
+                    "the row that adds the signing key is not complete yet",
+                    &gap,
+                );
+                return Err(crate::federation::Error::link_not_held(
+                    "ask:seating_cites",
+                    gap.iter().map(|r| r.hex()).collect::<Vec<_>>().join(","),
+                ));
+            }
+        }
+        Ok(read
+            .devices
+            .into_iter()
+            .find(|d| d.key == own_key)
+            .map(|d| d.roster_heads.into_iter().map(|h| h.0).collect())
+            .unwrap_or_default())
+    }
+
+    /// v63.1.0 -- **the pen a further voice over the held row `rid` signs
+    /// with.** A further statement covers the held row's payload and refs and
+    /// has no past of its own, so a key's seating is read only in the HELD
+    /// row's causal past: `pen` signs as the identity it is bound under only
+    /// where a roster row that seats the key is in that past. Otherwise the
+    /// key signs under its own reference, which reads `SpeaksFor(K)`.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn pen_for_held_row(
+        &self,
+        rid: &crate::federation::edition2::names::RowId,
+        pen: crate::ask::produce::Pen,
+    ) -> Result<crate::ask::produce::Pen, crate::federation::Error> {
+        let own = ciris_verify_core::edition2::identity_ref(&pen.kid);
+        if own == pen.iss {
+            return Ok(pen);
+        }
+        let heads = self.seating_cites(&pen).await?;
+        let dir = self.federation_directory();
+        let seated = match crate::ask::rows::past_of(dir.as_ref(), rid, 4096).await {
+            Ok(past) => heads.iter().any(|h| {
+                let id = crate::federation::edition2::names::RowId(*h);
+                past.rows.contains_key(&id) || past.statements.contains_key(&id)
+            }),
+            // A past too large to read proves no seating.
+            Err(crate::ask::rows::Error::PastLimit { .. }) => false,
+            Err(e) => {
+                return Err(crate::federation::Error::Backend(format!(
+                    "voice_held_row: the held row's past: {e}"
+                )))
+            }
+        };
+        Ok(if seated {
+            pen
+        } else {
+            crate::ask::produce::Pen {
+                kid: pen.kid,
+                iss: own,
+            }
+        })
+    }
+
+    /// v63.1.0 -- [`own_pen`](Self::own_pen) for a caller that has a sensible
+    /// answer where the engine holds NO composite key (a classical-only or
+    /// signerless engine): `Ok(None)` there and only there. A directory read
+    /// that fails is an error and propagates; it never reads as "no key".
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn own_pen_if_composite(
+        &self,
+        producer: &str,
+    ) -> Result<Option<crate::ask::produce::Pen>, crate::federation::Error> {
+        if self.composite_local_signer().is_none() {
+            return Ok(None);
+        }
+        self.own_pen(producer).await.map(Some)
     }
 
     /// v62 — does the crate conclude an owner binding of `agent`? (A held
@@ -2485,6 +2656,26 @@ impl Engine {
 
         // v62.0.0 (CE-fix1) — the same draft the offline ceremony hands its
         // hardware signer, signed here by the engine's composite signer.
+        // A person's key founds a device list with its FIRST record; a later own
+        // record of the same key names the held ones it renews
+        // (`refs.also.cites`), or the key would have two first records and the
+        // person's whole device list would be undecided.
+        let payload = if roles.contains(&"user") {
+            let mut own: Vec<Vec<u8>> = Vec::new();
+            for held_statement in dir.edition2_statements_about("key:record", &iref).await? {
+                if crate::federation::edition2::ingest::statement_kid(&held_statement) == Some(kid)
+                {
+                    own.push(held_statement);
+                }
+            }
+            crate::federation::edition2::emit::key_record_naming(
+                payload,
+                &crate::federation::edition2::emit::key_record_renewal_tips(&own),
+            )
+            .map_err(|e| produce_error(PRODUCER, e))?
+        } else {
+            payload
+        };
         let draft =
             key_record_statement_draft(&key, &payload).map_err(|e| produce_error(PRODUCER, e))?;
         let signature = signer
@@ -2573,6 +2764,7 @@ impl Engine {
             })
             .collect();
         let nonce = crate::federation::edition2::group_id::fresh_nonce()?;
+        let seat_cites = self.seating_cites(&pen).await?;
         let room = found_room(
             &pen,
             &Founding {
@@ -2584,7 +2776,7 @@ impl Engine {
                 founded_at_ms: at_ms,
                 nonce: &nonce,
                 membership: None,
-                cites: &[],
+                cites: &seat_cites,
                 voice: None,
             },
         )?;
@@ -3046,24 +3238,29 @@ impl Engine {
         let signed = match signer {
             None => {
                 let pen = self.own_pen("voice_held_row").await?;
+                let pen = self.pen_for_held_row(&rid, pen).await?;
                 let draft = crate::ask::produce::further_voice(&held, &pen)?;
                 self.sign_draft(&draft).await.map_err(|e| {
                     crate::federation::Error::Backend(format!("voice_held_row: {e}"))
                 })?
             }
             Some(s) => {
-                let (kid, iss) = crate::federation::edition2::produce::signer_identity(s)
-                    .await
-                    .map_err(|e| {
-                        crate::federation::edition2::emit::composite_signing_unavailable(
-                            "voice_held_row",
-                            &e.to_string(),
-                        )
-                    })?;
-                let draft = crate::ask::produce::further_voice(
-                    &held,
-                    &crate::ask::produce::Pen { kid, iss },
-                )?;
+                let (kid, iss) = crate::federation::edition2::produce::signer_pen(
+                    &*self.federation_directory(),
+                    s,
+                    false,
+                )
+                .await
+                .map_err(|e| {
+                    crate::federation::edition2::emit::composite_signing_unavailable(
+                        "voice_held_row",
+                        &e.to_string(),
+                    )
+                })?;
+                let pen = self
+                    .pen_for_held_row(&rid, crate::ask::produce::Pen { kid, iss })
+                    .await?;
+                let draft = crate::ask::produce::further_voice(&held, &pen)?;
                 let sig = s.sign_composite(&draft.sig_structure).await.map_err(|e| {
                     crate::federation::Error::Backend(format!("voice_held_row: {e}"))
                 })?;
@@ -3148,8 +3345,9 @@ impl Engine {
     }
 
     /// v62.0.0 (v62 P8-fix5) — **a held row's voice, drafted** for a hardware
-    /// or remote signer whose identity-ref is `signer_iss` (the
-    /// `self_at_login` draft shape): sign `sig_structure`, then submit
+    /// or remote signer: `signer_kid` the identity-ref of its key, `signer_iss`
+    /// the identity it signs as (its own reference, or the person it is seated
+    /// under; the `self_at_login` draft shape): sign `sig_structure`, then submit
     /// `Draft::assemble(signature)` with [`Self::submit_voice`]. A host with
     /// only a [`crate::federation::edition2::second_signer_voice::HeldRow`] drafts from its `statement` with
     /// [`crate::federation::edition2::second_signer_voice::voice_draft`].
@@ -3160,6 +3358,7 @@ impl Engine {
     pub async fn voice_draft(
         &self,
         row_id_hex: &str,
+        signer_kid: &str,
         signer_iss: &str,
     ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
         let rid = Self::voice_row_id(row_id_hex)?;
@@ -3173,7 +3372,7 @@ impl Engine {
                 "voice_draft: no statement of row {row_id_hex} is held"
             ))
         })?;
-        crate::federation::edition2::second_signer_voice::voice_draft(&st, signer_iss)
+        crate::federation::edition2::second_signer_voice::voice_draft(&st, signer_kid, signer_iss)
     }
 
     /// v62.0.0 (WD-fix3 rev 2) — run a statement door under THIS Engine's
@@ -4612,7 +4811,7 @@ impl Engine {
         sha: &[u8; 32],
         size: u64,
     ) -> Result<(), crate::ask::blobs::BlobPlaneError> {
-        let own = self.tree_row_is_own(row).await;
+        let own = self.tree_row_is_own(row).await?;
         match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
@@ -4626,24 +4825,27 @@ impl Engine {
         Ok(())
     }
 
-    /// v63.0.0 -- did this node's own key author the held tree row `row`?
+    /// v63.0.0 -- did this node's own key author the held tree row `row`? A
+    /// row another key of the same person signed is not this node's own.
     /// `false` where the node has no signer or the row is not held.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn tree_row_is_own(&self, row: &crate::federation::edition2::names::RowId) -> bool {
-        let Ok(pen) = self.own_pen("put_file_tree_bytes").await else {
-            return false;
+    async fn tree_row_is_own(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<bool, crate::ask::blobs::BlobPlaneError> {
+        let Some(pen) = self.own_pen_if_composite("put_file_tree_bytes").await? else {
+            return Ok(false);
         };
-        let Ok(voices) = self.federation_directory().edition2_voices(row).await else {
-            return false;
-        };
-        voices.iter().any(|v| {
+        let voices = self.federation_directory().edition2_voices(row).await?;
+        Ok(voices.iter().any(|v| {
             crate::ask::rows::decode_statement(v).is_ok_and(|a| {
                 a.payload
                     .get_text("author")
                     .and_then(ciris_verify_core::cde::Value::as_text)
                     .map_or(a.iss == pen.iss, |au| au == pen.iss)
+                    && a.kid == pen.kid
             })
-        })
+        }))
     }
 
     /// v62.8.0 (CIRISPersist#1325) — **does the `agent_files:build:{target}`
@@ -5018,13 +5220,13 @@ impl Engine {
         at: Option<&crate::federation::edition2::names::RowId>,
         now_ms: Option<i64>,
     ) -> Result<crate::ask::consent::CapacityConsent, crate::ask::seats::AskError> {
-        crate::ask::consent::capacity_consent(
+        Box::pin(crate::ask::consent::capacity_consent(
             self.federation_directory().as_ref(),
             scorer,
             subject,
             at,
             now_ms,
-        )
+        ))
         .await
     }
 
@@ -5169,6 +5371,51 @@ impl Engine {
         crate::ask::party::trusted_through_of(self.federation_directory().as_ref(), key).await
     }
 
+    /// **The next step of taking `target` off `person`'s device list**
+    /// (CC 3.3.6.4), drafted for `device` to sign, at this node's clock: the
+    /// request, the waiting row, how long the day still runs, the landing, or
+    /// that the device is off. Sign the draft, put it, send it, and ask again;
+    /// ask again too whenever a row of the person's list or of the device
+    /// arrives. One key at a time: where a phone held two keys, the second is
+    /// asked for once the first is off.
+    ///
+    /// `trusted` are the rows of the device the person still stands by, at most
+    /// 64: what it signed and the removal does not name (or have in its past)
+    /// (bindings of nodes and agents, grants, consents) counts for nobody
+    /// afterwards. A room seat it accepted stays, named or not.
+    /// `None` names the newest of everything held
+    /// ([`Self::trusted_through_of`]), which is right only where nobody else
+    /// used the device; the app shows the list and lets the person take rows
+    /// out. A binding the person does not keep is ended first
+    /// (`revoke_owner_binding`). See
+    /// [`ask::seats::device_removal_next`](crate::ask::seats::device_removal_next).
+    ///
+    /// # Errors
+    /// As [`ask::seats::device_removal_next`](crate::ask::seats::device_removal_next).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn device_removal_next(
+        &self,
+        person: &crate::present::Key,
+        target: &crate::present::Key,
+        device: &crate::ask::produce::Pen,
+        trusted: Option<&[crate::federation::edition2::names::RowId]>,
+    ) -> Result<crate::ask::seats::RemovalStep, crate::ask::seats::AskError> {
+        let dir = self.federation_directory();
+        let trusted = match trusted {
+            Some(t) => t.to_vec(),
+            None => crate::ask::party::trusted_through_of(dir.as_ref(), target).await?,
+        };
+        crate::ask::seats::device_removal_next(
+            dir.as_ref(),
+            person,
+            target,
+            device,
+            &trusted,
+            crate::host::clock::now().timestamp_millis(),
+        )
+        .await
+    }
+
     /// v62.0.5 — the `refs` a consent row of `signer` for `for_key` must name
     /// (`head`, `also.voice`, `prev`, `also.cites`; CC C2). See
     /// [`ask::consent::consent_refs`](crate::ask::consent::consent_refs).
@@ -5181,11 +5428,11 @@ impl Engine {
         signer: &str,
         for_key: &str,
     ) -> Result<crate::ask::consent::ConsentRefs, crate::ask::seats::AskError> {
-        crate::ask::consent::consent_refs(
+        Box::pin(crate::ask::consent::consent_refs(
             self.federation_directory().as_ref(),
             &signer.to_owned(),
             &for_key.to_owned(),
-        )
+        ))
         .await
     }
 
@@ -5203,11 +5450,11 @@ impl Engine {
         signer: &str,
         node: &str,
     ) -> Result<crate::ask::consent::ConsentRefs, crate::ask::seats::AskError> {
-        crate::ask::consent::community_trust_refs(
+        Box::pin(crate::ask::consent::community_trust_refs(
             self.federation_directory().as_ref(),
             &signer.to_owned(),
             &node.to_owned(),
-        )
+        ))
         .await
     }
 
@@ -5557,13 +5804,15 @@ impl Engine {
             .max_by_key(|t| t.asserted_at)
             .map(|t| t.object_id);
         let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
-        let draft = crate::ask::produce::accept_root(
+        let cites = self.seating_cites(&pen).await?;
+        let draft = crate::ask::produce::accept_root_citing(
             &pen,
             family_key_id,
             tip.as_ref(),
             &[],
             at_ms,
             &crate::ask::produce::BindingScope::SelfScope,
+            &cites,
         )?;
         let statement = self
             .sign_draft(&draft)
@@ -6049,15 +6298,128 @@ impl Engine {
             Ok(true) => return,
             Ok(false) => {}
             Err(e) => {
+                crate::ask::counters::bump(&crate::ask::counters::CONTENT_GRANTS_UNPROJECTED);
                 tracing::warn!(error = %e, "projecting a content grant failed");
                 return;
             }
+        }
+        // v63.1.0 -- a list row that arrives late (a device added, a device's
+        // key record) lets the rows of that ONE key conclude: the held grants
+        // are projected again and the held withdrawals cut again.
+        let late = match cg::late_list_of(&p) {
+            Some(l) => Some(l),
+            None => cg::late_list_of_target(directory.as_ref(), &p).await,
+        };
+        if let Some((device, person)) = late {
+            self.after_late_list(&device, &person).await;
         }
         let Some(cohort) = cg::cohort_touched(&p) else {
             return;
         };
         if let Err(e) = self.regrant_content(Some(&cohort)).await {
             tracing::warn!(error = %e, ?cohort, "re-granting a cohort's content failed");
+        }
+    }
+
+    /// v63.1.0 -- the rows of ONE device key that a late list row may let
+    /// conclude, tried again once per arriving row, and only where the list
+    /// now holds the key for its person: the held content grants
+    /// signed by `device` or about `person` are projected
+    /// ([`crate::ask::content_grants::project_grant_row`], which concludes
+    /// nothing a reading refuses), and the held withdrawals signed by `device`
+    /// run the same cuts a withdrawal's admission runs. Reads: the signer
+    /// index, the grants-about index and one head read, then one row load per
+    /// candidate. Best effort, logged.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn after_late_list(&self, device: &str, person: &str) {
+        use crate::ask::content_grants as cg;
+        let directory = self.federation_directory();
+        // Ask first, with one person read: does the list now really hold
+        // this key for this person? A row that does not complete that (a
+        // stranger's occurrence naming a busy device) reads nothing more.
+        let said = crate::ask::seats::person_of_key(
+            directory.as_ref(),
+            &device.to_owned(),
+            crate::ask::seats::Reader::Everyone,
+        )
+        .await;
+        match said {
+            Ok(Some(ref found)) if found == person => {}
+            Ok(_) => return,
+            Err(e) => {
+                // The list answered that it waits on a row (or failed): the
+                // rows of this key are not tried again here, and the next
+                // list row that lands asks again. Counted so it shows.
+                tracing::warn!(error = %e, "a late list row could not be judged yet");
+                crate::ask::counters::bump(&crate::ask::counters::LATE_LIST_UNJUDGED);
+                return;
+            }
+        }
+        crate::ask::counters::bump(&crate::ask::counters::LATE_LIST_RETRIES);
+        let late = match cg::late_rows_of(
+            directory.as_ref(),
+            &device.to_owned(),
+            &person.to_owned(),
+        )
+        .await
+        {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!(error = %e, "reading a late list's rows failed");
+                return;
+            }
+        };
+        for row in &late.grants {
+            let projected = match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => cg::project_grant_row(b.as_ref(), row).await,
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => cg::project_grant_row(b.as_ref(), row).await,
+            };
+            if let Err(e) = projected {
+                crate::ask::counters::bump(&crate::ask::counters::CONTENT_GRANTS_UNPROJECTED);
+                tracing::warn!(error = %e, "projecting a held grant again failed");
+            }
+        }
+        let node = self.local_derived_key_id().await.unwrap_or_default();
+        let at = crate::host::clock::now();
+        for row in &late.withdrawals {
+            let Ok(crate::ask::rows::Loaded::Row(w)) =
+                crate::ask::rows::load_row(directory.as_ref(), row).await
+            else {
+                continue;
+            };
+            if !matches!(w.row_type.as_str(), "withdraws" | "recants") {
+                continue;
+            }
+            if let Some(statement) = directory
+                .edition2_voices(row)
+                .await
+                .ok()
+                .and_then(|v| v.into_iter().next())
+            {
+                self.cut_retracted_file_bytes(&statement).await;
+            }
+            // One of three places that carry out a withdrawal (admission,
+            // the sweep, this): at the merge with erase they become ONE
+            // function that takes the device keys explicitly.
+            let mut rows = vec![*row];
+            rows.extend(w.refs.iter().filter(|n| n.role == "target").map(|n| n.row));
+            for r in &rows {
+                let cut = match &self.backend {
+                    #[cfg(feature = "sqlite")]
+                    BackendDispatch::Sqlite(b) => {
+                        crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at).await
+                    }
+                    #[cfg(feature = "postgres")]
+                    BackendDispatch::Postgres(b) => {
+                        crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), r, &node, at).await
+                    }
+                };
+                if let Err(e) = cut {
+                    tracing::warn!(error = %e, "cutting a withdrawn row's disclosures again failed");
+                }
+            }
         }
     }
 
@@ -6088,6 +6450,33 @@ impl Engine {
         Ok(report)
     }
 
+    /// **Give one key everything this node keeps for it**: the person's
+    /// confirmation of a device that returned to the list. A device that
+    /// returns to the list is not given earlier content by itself
+    /// ([`Self::regrant_content`] skips it); what is put from then on is
+    /// granted to it as usual. A host calls this when the person confirms the
+    /// device. Idempotent; a key that is no live recipient gets nothing.
+    ///
+    /// # Errors
+    /// [`crate::ask::content_grants::GrantError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn regrant_content_to(
+        &self,
+        key: &str,
+    ) -> Result<crate::ask::content_grants::GrantReport, crate::ask::content_grants::GrantError>
+    {
+        use crate::ask::content_grants as cg;
+        let key = key.to_owned();
+        let report = match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => cg::regrant_to(b.as_ref(), &key).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => cg::regrant_to(b.as_ref(), &key).await,
+        }?;
+        self.emit_content_grants(&report.granted).await;
+        Ok(report)
+    }
+
     /// v62.0.3 — each grant this node just wrote, as a `key_grant:content:v1`
     /// row (`ask::produce::key_grant`) signed by this node and admitted
     /// through the statement door, so it replicates to its recipient. Placed
@@ -6096,37 +6485,134 @@ impl Engine {
     /// local grant stands). Best effort, logged.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn emit_content_grants(&self, granted: &[crate::ask::content_grants::NewGrant]) {
-        use crate::ask::content_grants::Cohort;
+        use crate::ask::content_grants::{self as cg, Cohort};
         use crate::ask::produce::{key_grant_signed, GrantAt, GrantAxis, GroupKind};
         if granted.is_empty() {
             return;
         }
-        let pen = match self.own_pen("emit_content_grants").await {
-            Ok(p) => p,
+        let pen = match self.own_pen_if_composite("emit_content_grants").await {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                tracing::warn!("content grants are not emitted: no composite key");
+                return;
+            }
+            // A directory read that failed is not "no key": it is the
+            // caller's to see (the grants stay written; a re-run emits them).
             Err(e) => {
-                tracing::warn!(error = %e, "content grants are not emitted: no composite key");
+                tracing::error!(error = %e, "content grants are not emitted: the signing identity could not be read");
                 return;
             }
         };
+        // v63.1.0 -- a device that holds a request to remove it signs nothing
+        // by itself until its person answers. The key that signs is the node
+        // key (`pen.kid`), whatever identity `pen.iss` is; the node key is
+        // exempt unless it is itself one of the device keys the host reported
+        // ([`Self::may_sign_by_itself`]). The grants stay written; they are
+        // emitted once the silence is over.
+        let signing_key = ciris_verify_core::edition2::identity_ref(&pen.kid);
+        match self.may_sign_by_itself(&signing_key).await {
+            Ok(Silence::Free) => self.emit_held_back_grants().await,
+            Ok(_) => {
+                self.hold_back_grants(&signing_key, granted);
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "content grants are held back: the silence could not be read");
+                self.hold_back_grants(&signing_key, granted);
+                return;
+            }
+        }
         let directory = self.federation_directory();
+        // The key's own reference (the `iss` is the identity it signs as).
+        let own_key = signing_key;
         let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
         // This node signs as a key of a voice (a device of a person) or as its
         // own identity (an agent, a server node: no person names its key, and
         // nothing is cited). A device's grant cites its OWN voice's roster
         // heads, so the key's seating is in the row's causal past.
         let signer_roster: Vec<crate::federation::edition2::names::RowId> =
-            match crate::ask::seats::person_of_key(directory.as_ref(), &pen.iss).await {
+            match crate::ask::seats::person_of_key(
+                directory.as_ref(),
+                &own_key,
+                crate::ask::seats::Reader::Everyone,
+            )
+            .await
+            {
                 Ok(Some(person)) => {
-                    crate::ask::seats::devices_of(directory.as_ref(), &person, false)
-                        .await
-                        .ok()
-                        .and_then(|d| d.into_iter().find(|d| d.key == pen.iss))
-                        .map(|d| d.roster_heads)
-                        .unwrap_or_default()
+                    let read = match crate::ask::seats::devices_of_read(
+                        directory.as_ref(),
+                        &person,
+                        false,
+                    )
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(e) => {
+                            crate::ask::verdict_log::verdict(
+                                "seating_cites",
+                                None,
+                                "waits",
+                                "the signing key's person list cannot be read",
+                                &[],
+                            );
+                            tracing::warn!(error = %e, "content grants are not emitted: the signing key's seating cannot be read");
+                            return;
+                        }
+                    };
+                    match read.devices.iter().find(|d| d.key == own_key) {
+                        Some(d) => d.roster_heads.clone(),
+                        None => {
+                            // Only the row that adds this key holds the signing up.
+                            // A read that fails is a gap too: nothing is signed
+                            // without the place; the next run emits.
+                            let gap = match crate::ask::seats::gap_adding(
+                                directory.as_ref(),
+                                &read,
+                                &person,
+                                &own_key,
+                            )
+                            .await
+                            {
+                                Ok(g) => g,
+                                Err(e) => {
+                                    crate::ask::verdict_log::verdict(
+                                        "seating_cites",
+                                        None,
+                                        "waits",
+                                        "the signing key's place cannot be read",
+                                        &[],
+                                    );
+                                    tracing::warn!(error = %e, "content grants are not emitted: the signing key's place cannot be read");
+                                    return;
+                                }
+                            };
+                            if !gap.is_empty() {
+                                crate::ask::verdict_log::verdict(
+                                    "seating_cites",
+                                    None,
+                                    "waits",
+                                    "the row that adds the signing key is not complete yet",
+                                    &gap,
+                                );
+                                tracing::warn!("content grants are not emitted: the signing key's add is not complete yet");
+                                return;
+                            }
+                            Vec::new()
+                        }
+                    }
                 }
                 _ => Vec::new(),
             };
+        // The roster heads the grants cite carry the held answers their rows
+        // stand on, so a device added by another device's assent is landed in
+        // the grant's own past.
+        let signer_roster = cg::heads_with_answers(directory.as_ref(), &signer_roster)
+            .await
+            .unwrap_or(signer_roster);
         for g in granted {
+            let to_roster = cg::heads_with_answers(directory.as_ref(), &g.to.roster_heads)
+                .await
+                .unwrap_or_else(|_| g.to.roster_heads.clone());
             let head = match &g.cohort {
                 Cohort::Person(_) => None,
                 Cohort::Family(f) => {
@@ -6156,7 +6642,11 @@ impl Engine {
             let draft = match key_grant_signed(
                 &pen,
                 &signer_roster,
-                &g.to.grant_to(),
+                &crate::ask::produce::GrantTo {
+                    voice: &g.to.voice,
+                    key: &g.to.key,
+                    roster: &to_roster,
+                },
                 &GrantAxis::Content {
                     at_rest_sha256: g.at_rest_sha256,
                     owner: g.cohort.owner(),
@@ -6284,9 +6774,35 @@ impl Engine {
                 }
             }
         }
-        // The rows a withdrawal now held may take: the statement's own row
-        // (its withdrawal may have arrived first), and, for a `withdraws`,
-        // each row it names as its target.
+        self.cut_disclosures_of_withdrawn(statement).await;
+    }
+
+    /// The cuts a withdrawal now held may make: the statement's own row (its
+    /// withdrawal may have arrived first), and, for a `withdraws`, each row
+    /// it names as its target ([`crate::ask::disclosures::cut_if_withdrawn`]).
+    /// A failure is logged; the next [`Self::withdrawal_sweep`] asks again.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn cut_disclosures_of_withdrawn(&self, statement: &[u8]) -> SweepTally {
+        let mut tally = SweepTally::default();
+        for attempt in 1..=CUT_ATTEMPTS {
+            tally = self
+                .with_own_copy_keys(self.cut_disclosures_of_withdrawn_inner(statement))
+                .await;
+            if tally.failed == 0 {
+                break;
+            }
+            tracing::warn!(
+                attempt,
+                of = CUT_ATTEMPTS,
+                "a withdrawn row's disclosures failed to cut"
+            );
+        }
+        tally
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn cut_disclosures_of_withdrawn_inner(&self, statement: &[u8]) -> SweepTally {
+        let mut tally = SweepTally::default();
         let mut rows: Vec<crate::federation::edition2::names::RowId> =
             crate::federation::edition2::names::RowId::of_statement(statement)
                 .into_iter()
@@ -6316,12 +6832,168 @@ impl Engine {
                 }
             };
             match cut {
+                // Whether a withdrawal counts cannot be told yet: a wait.
+                Ok(c @ crate::ask::disclosures::Cut::Waits(_)) => {
+                    tracing::warn!(cut = ?c, row = %hex::encode(row.0), "a withdrawn row's disclosures wait on rows not held yet");
+                    tally.waiting += 1;
+                }
                 Ok(c) => tracing::debug!(cut = ?c, "withdrawn row's disclosures"),
+                // A person whose record is not held yet is a wait: the next
+                // sweep asks again once it is.
+                Err(e @ crate::ask::disclosures::DisclosureError::Person(_)) => {
+                    tracing::warn!(error = %e, row = %hex::encode(row.0), "a withdrawn row's disclosures wait");
+                    tally.waiting += 1;
+                }
                 Err(e) => {
-                    tracing::warn!(error = %e, "cutting a withdrawn row's disclosures failed")
+                    tracing::warn!(error = %e, row = %hex::encode(row.0), "cutting a withdrawn row's disclosures failed");
+                    tally.failed += 1;
                 }
             }
         }
+        tally
+    }
+
+    /// **The withdrawal sweep**: every held `withdraws` row is read again and
+    /// the cuts it may make are asked again (disclosures, a file's bytes, a
+    /// chunked file), so a withdrawal that waited on a row that has since
+    /// arrived cuts now. Idempotent. The withdrawals are found by the rows
+    /// that name a target, so the read is one indexed query. One row that
+    /// cannot be read or cut is logged with its id and counted, and the sweep
+    /// goes on with the next. A host (CIRISServer) calls it at startup and
+    /// once a day: it reads every withdrawal held.
+    ///
+    /// # Errors
+    /// Directory errors listing the rows.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn withdrawal_sweep(&self) -> Result<WithdrawalSweep, crate::federation::Error> {
+        use crate::federation::edition2::index_reads::RowSelector;
+        let directory = self.federation_directory();
+        let ids = crate::ask::rows::select(directory.as_ref(), &RowSelector::Targeting)
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("withdrawal_sweep: {e}")))?;
+        let mut out = WithdrawalSweep::default();
+        let mut settled = std::collections::BTreeSet::new();
+        for id in ids {
+            let loaded = match crate::ask::rows::load_row(directory.as_ref(), &id).await {
+                Ok(l) => l,
+                Err(e) => {
+                    tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a row could not be read");
+                    out.failed += 1;
+                    continue;
+                }
+            };
+            let r = match loaded {
+                crate::ask::rows::Loaded::Row(r) => r,
+                crate::ask::rows::Loaded::Absent => continue,
+                // A held row that cannot be presented is counted and logged:
+                // a withdrawal the sweep cannot read is one it cannot carry out.
+                other => {
+                    if matches!(other, crate::ask::rows::Loaded::Unproven { .. }) {
+                        match withdrawal_waits_for_signer(directory.as_ref(), &id).await {
+                            Ok(true) => {
+                                crate::ask::verdict_log::verdict(
+                                    "withdrawal_sweep",
+                                    Some(&id),
+                                    "waits",
+                                    "nothing held links the withdrawal's signer to anyone yet",
+                                    &[],
+                                );
+                                out.waiting_for_signer += 1;
+                                continue;
+                            }
+                            Ok(false) => {}
+                            Err(e) => {
+                                tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a withdrawal's signature could not be read");
+                                out.failed += 1;
+                                continue;
+                            }
+                        }
+                    }
+                    tracing::warn!(
+                        row = %hex::encode(id.0),
+                        reading = %match other {
+                            crate::ask::rows::Loaded::NotPresentable { .. } => "not presentable",
+                            crate::ask::rows::Loaded::Unproven { .. } => "unproven",
+                            _ => "not a row",
+                        },
+                        "withdrawal sweep: a row that names a target was skipped"
+                    );
+                    out.skipped += 1;
+                    continue;
+                }
+            };
+            if r.row_type != "withdraws" {
+                continue;
+            }
+            match directory.edition2_voices(&id).await {
+                Ok(v) => {
+                    if let Some(st) = v.first() {
+                        out.read += 1;
+                        let files = self.cut_retracted_file_bytes(st).await;
+                        let disclosures = self.cut_disclosures_of_withdrawn(st).await;
+                        let (waiting, failed) = (
+                            files.waiting + disclosures.waiting,
+                            files.failed + disclosures.failed,
+                        );
+                        if failed > 0 {
+                            out.failed += 1;
+                        } else if waiting > 0 {
+                            out.waiting += 1;
+                        } else {
+                            match withdraws_an_unheld_row(directory.as_ref(), st).await {
+                                Ok(false) => {
+                                    settled.insert(id);
+                                }
+                                // Nothing was carried out: the row may still
+                                // arrive, and is cut then.
+                                Ok(true) => {
+                                    crate::ask::verdict_log::verdict(
+                                        "withdrawal_sweep",
+                                        Some(&id),
+                                        "waits",
+                                        "the withdrawn row is not held and no kept set stands for it",
+                                        &[],
+                                    );
+                                    out.waiting += 1;
+                                }
+                                Err(e) => {
+                                    tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a withdrawn row could not be looked up");
+                                    out.failed += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, row = %hex::encode(id.0), "withdrawal sweep: a withdrawal's statement could not be read");
+                    out.failed += 1;
+                }
+            }
+        }
+        match self.own_copy_scan().await {
+            Ok(v) => {
+                use crate::ask::own_copy::{Decision, WaitsFor};
+                for (_, withdrawal, d, _) in &v {
+                    if matches!(d, Decision::Waits(WaitsFor::DeviceKeys)) {
+                        out.waiting_for_device_keys += 1;
+                        // A wait is not a cut that went through.
+                        settled.remove(withdrawal);
+                    }
+                }
+                if out.waiting_for_device_keys > 0 {
+                    tracing::warn!(
+                        rows = out.waiting_for_device_keys,
+                        "withdrawal sweep: rows their author withdrew are kept: this device's keys were never reported (set_local_device_keys)"
+                    );
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "withdrawal sweep: the own-copy reading failed");
+                out.failed += 1;
+            }
+        }
+        out.settled = settled.len() as u64;
+        Ok(out)
     }
 
     /// v62.0.3 (CC 2.6.1.10) — row `row`'s disclosures for `peer` (a node
@@ -6353,8 +7025,9 @@ impl Engine {
     /// takedown, a purge): its family, row type, dimension and `asserted_at`,
     /// and nothing of its content ([`crate::ask::takedown::erased_row`]).
     /// `None` where the row is held or no kept set stands for it; a small
-    /// file dropped under its author's withdrawal keeps none, and the held
-    /// `withdraws` row (written under the target's own family) names it.
+    /// file a version before 63.1.0 dropped under its withdrawal kept none,
+    /// and the held `withdraws` row (written under the target's own family)
+    /// names it.
     ///
     /// # Errors
     /// Directory reads.
@@ -6475,20 +7148,40 @@ impl Engine {
     /// reads the copy as the signer's own). Best effort: a failure here leaves the bytes to the next
     /// read's check, which refuses to serve them.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn cut_retracted_file_bytes(&self, statement: &[u8]) {
+    async fn cut_retracted_file_bytes(&self, statement: &[u8]) -> SweepTally {
+        let mut tally = SweepTally::default();
+        for attempt in 1..=CUT_ATTEMPTS {
+            tally = self
+                .with_own_copy_keys(self.cut_retracted_file_bytes_inner(statement))
+                .await;
+            if tally.failed == 0 {
+                break;
+            }
+            tracing::warn!(
+                attempt,
+                of = CUT_ATTEMPTS,
+                "a withdrawn file's bytes failed to cut"
+            );
+        }
+        tally
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn cut_retracted_file_bytes_inner(&self, statement: &[u8]) -> SweepTally {
+        let mut tally = SweepTally::default();
         let Some((_, row_type)) = crate::federation::edition2::emit::family_of_statement(statement)
         else {
-            return;
+            return tally;
         };
         if !matches!(row_type.as_str(), "withdraws" | "recants") {
-            return;
+            return tally;
         }
         let Some((_, payload)) = crate::federation::edition2::liveness::statement_parts(statement)
         else {
-            return;
+            return tally;
         };
         let Ok(names) = crate::federation::edition2::names::names_of(&payload) else {
-            return;
+            return tally;
         };
         let node = self.local_derived_key_id().await.unwrap_or_default();
         for n in names.iter().filter(|n| n.role == "target") {
@@ -6502,15 +7195,36 @@ impl Engine {
                     crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row, &node).await
                 }
             };
-            if let Err(e) = cut {
-                tracing::warn!(error = %e, "cutting a retracted file's bytes failed; the read refuses them");
+            match cut {
+                Ok(_) => {}
+                // A row the reading lacks is a wait, not an error: asked again
+                // when it arrives.
+                Err(crate::ask::blobs::BlobPlaneError::Waiting { .. }) => {
+                    tracing::warn!(row = %hex::encode(n.row.0), "a retracted file's bytes wait on a row not held yet");
+                    tally.waiting += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, row = %hex::encode(n.row.0), "cutting a retracted file's bytes failed; the read refuses them");
+                    tally.failed += 1;
+                }
             }
             // v62.0.3 (CIRISPersist#1283) — a chunked file's manifest and
             // chunks, on the same answer.
-            if let Err(e) = self.cut_withdrawn_file_chunks(&n.row).await {
-                tracing::warn!(error = %e, "cutting a retracted chunked file failed; its rows refuse it");
+            match self.cut_withdrawn_file_chunks(&n.row).await {
+                Ok(_) => {}
+                Err(crate::ask::chunks::ChunkError::Plane(e))
+                    if matches!(*e, crate::ask::blobs::BlobPlaneError::Waiting { .. }) =>
+                {
+                    tracing::warn!(error = %e, row = %hex::encode(n.row.0), "a retracted chunked file waits on a row not held yet");
+                    tally.waiting += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, row = %hex::encode(n.row.0), "cutting a retracted chunked file failed; its rows refuse it");
+                    tally.failed += 1;
+                }
             }
         }
+        tally
     }
 
     /// v62.0.0 (wave G0; CC 2.7.3) — **why a held edition-2 row concludes
@@ -6656,8 +7370,13 @@ impl Engine {
     pub async fn list_canonical_servers(
         &self,
     ) -> Result<Vec<crate::federation::KeyRecord>, crate::federation::Error> {
+        // The seats in force for THIS node's reader ([`node_root_reader`](Self::node_root_reader)).
+        let reader = self.node_root_reader().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("list_canonical_servers: {e}"))
+        })?;
         let dir = self.federation_directory();
-        crate::federation::admission::canonical_servers_by_seats(dir.as_ref()).await
+        crate::federation::admission::canonical_servers_by_seats_for(dir.as_ref(), reader.as_ref())
+            .await
     }
 
     /// v62.0.0 (CE-fix3; Eric's ruling: trust-root dial hints go SIGNED in
@@ -6678,8 +7397,12 @@ impl Engine {
         &self,
     ) -> Result<Vec<(String, ciris_verify_core::edition2::fedcode::Hint)>, crate::federation::Error>
     {
-        let g = self.genesis_in_force().await?;
-        Ok(crate::federation::edition2::genesis::bootstrap_hints(&g))
+        let reader = self.node_root_reader().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("canonical_bootstrap_hints: {e}"))
+        })?;
+        let dir = self.federation_directory();
+        crate::federation::edition2::genesis::bootstrap_hints_for(dir.as_ref(), reader.as_ref())
+            .await
     }
 
     /// v13.1.0 (CIRISPersist#377) — enumerate the canonical-role withdrawal
@@ -6705,10 +7428,48 @@ impl Engine {
     pub async fn node_root_reader(
         &self,
     ) -> Result<Option<crate::ask::root::ReaderAcks>, crate::ask::root::RootError> {
-        let Ok(pen) = self.own_pen("node_root_reader").await else {
+        // The node's KEY (its own reference): `node_reader` resolves the
+        // identity it signs as from the directory, so a store error there
+        // propagates. Only an engine with no composite key reads at the anchor.
+        let Some(local) = self.composite_local_signer() else {
             return Ok(None);
         };
-        crate::ask::accord_root::node_reader(self.federation_directory().as_ref(), &pen.iss).await
+        let (kid, _) = crate::federation::edition2::produce::signer_identity(local)
+            .await
+            .map_err(|e| {
+                crate::ask::root::RootError::Directory(Box::new(crate::federation::Error::Backend(
+                    format!("node_root_reader: {e}"),
+                )))
+            })?;
+        crate::ask::accord_root::node_reader(
+            self.federation_directory().as_ref(),
+            &ciris_verify_core::edition2::identity_ref(&kid),
+        )
+        .await
+    }
+
+    /// v62.10.1 — **the serve seats in force for this node**: the kernel's seats
+    /// for [`node_root_reader`](Self::node_root_reader), each as Verify places
+    /// it in the bundle in force for that reader (identity-ref, composite key,
+    /// signed dial hints), in the order the root lane gives them. What a host
+    /// serves as its canonical servers
+    /// ([`list_canonical_servers`](Self::list_canonical_servers) reads the same
+    /// seats and answers the stored key records).
+    ///
+    /// # Errors
+    /// The root lane's read ([`crate::ask::root::RootError`]).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn seats_in_force_for_node(
+        &self,
+    ) -> Result<Vec<crate::federation::edition2::genesis::PlacedSeat>, crate::ask::root::RootError>
+    {
+        let reader = self.node_root_reader().await?;
+        let dir = self.federation_directory();
+        crate::federation::edition2::genesis::placed_seats_in_force_for(
+            dir.as_ref(),
+            reader.as_ref(),
+        )
+        .await
     }
 
     /// v62.0.3 — **the accord holders in force** for this node's reader, as the
@@ -6787,8 +7548,7 @@ impl Engine {
         key_id: &str,
         bundle_statements: &[Vec<u8>],
     ) -> Result<crate::ask::accord_root::SeatChange, crate::federation::Error> {
-        self.canonical_seat_change(key_id, None, bundle_statements)
-            .await
+        Box::pin(self.canonical_seat_change(key_id, None, bundle_statements)).await
     }
 
     /// v62.0.3 (restored #377 onto v62) — **supersede the canonical seat
@@ -6807,8 +7567,7 @@ impl Engine {
         new_key_id: &str,
         bundle_statements: &[Vec<u8>],
     ) -> Result<crate::ask::accord_root::SeatChange, crate::federation::Error> {
-        self.canonical_seat_change(old_key_id, Some(new_key_id), bundle_statements)
-            .await
+        Box::pin(self.canonical_seat_change(old_key_id, Some(new_key_id), bundle_statements)).await
     }
 
     /// v62.0.3 (the add-canonical / serve-node co-scrub, restored onto v62) —
@@ -6852,7 +7611,8 @@ impl Engine {
         }
         let pen = self.own_pen("add_canonical").await?;
         let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
-        let draft = crate::ask::produce::accept_root(
+        let cites = self.seating_cites(&pen).await?;
+        let draft = crate::ask::produce::accept_root_citing(
             &pen,
             &placed.family_key_id,
             Some(&placed.object_id),
@@ -6861,6 +7621,7 @@ impl Engine {
             // CC 2.1 at pre12: placement REQUIRED. This node's own
             // acknowledgement of a bundle is the node's own: `self`.
             &crate::ask::produce::BindingScope::SelfScope,
+            &cites,
         )?;
         let statement = self
             .sign_draft(&draft)
@@ -6868,9 +7629,12 @@ impl Engine {
             .map_err(|e| crate::federation::Error::Backend(format!("add_canonical: {e}")))?;
         self.put_and_status(&statement).await?;
         let dir = self.federation_directory();
-        let reader = crate::ask::accord_root::node_reader(dir.as_ref(), &pen.iss)
-            .await
-            .map_err(|e| refused(e.to_string()))?;
+        let reader = crate::ask::accord_root::node_reader(
+            dir.as_ref(),
+            &ciris_verify_core::edition2::identity_ref(&pen.kid),
+        )
+        .await
+        .map_err(|e| refused(e.to_string()))?;
         let r = crate::ask::root::in_force(dir.as_ref(), reader.as_ref(), None)
             .await
             .map_err(|e| refused(e.to_string()))?;
@@ -6929,7 +7693,8 @@ impl Engine {
         // 3. this node acknowledges THAT bundle.
         let pen = self.own_pen("canonical_seat_change").await?;
         let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
-        let draft = crate::ask::produce::accept_root(
+        let cites = self.seating_cites(&pen).await?;
+        let draft = crate::ask::produce::accept_root_citing(
             &pen,
             &placed.family_key_id,
             Some(&placed.object_id),
@@ -6938,6 +7703,7 @@ impl Engine {
             // CC 2.1 at pre12: placement REQUIRED. This node's own
             // acknowledgement of a bundle is the node's own: `self`.
             &crate::ask::produce::BindingScope::SelfScope,
+            &cites,
         )?;
         let statement = self.sign_draft(&draft).await.map_err(|e| {
             crate::federation::Error::Backend(format!("canonical_seat_change: {e}"))
@@ -6945,9 +7711,12 @@ impl Engine {
         self.put_and_status(&statement).await?;
         // 4. ask the kernel, for this node's reader.
         let dir = self.federation_directory();
-        let reader = crate::ask::accord_root::node_reader(dir.as_ref(), &pen.iss)
-            .await
-            .map_err(|e| refused(e.to_string()))?;
+        let reader = crate::ask::accord_root::node_reader(
+            dir.as_ref(),
+            &ciris_verify_core::edition2::identity_ref(&pen.kid),
+        )
+        .await
+        .map_err(|e| refused(e.to_string()))?;
         crate::ask::accord_root::seat_change(
             dir.as_ref(),
             key_id,
@@ -7019,6 +7788,74 @@ impl Engine {
         )
     }
 
+    /// v63.1.0 -- **the requests on a device list that a device may object
+    /// to** ([`crate::ask::moderation::removals_to_object`]): every request
+    /// naming `device_key` (its identity reference), landed or open, that it
+    /// has not objected to, each the first of its landing. A host offers each
+    /// as one step.
+    ///
+    /// # Errors
+    /// The directory's read failures; a wait where a held row's past is not
+    /// complete (`Waiting`).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn removals_to_object(
+        &self,
+        device_key: &str,
+    ) -> Result<Vec<crate::ask::moderation::RemovalToObject>, crate::federation::Error> {
+        crate::ask::moderation::removals_to_object(self.federation_directory().as_ref(), device_key)
+            .await
+            .map_err(|e| {
+                crate::ask::wait_error::federation_error(
+                    e,
+                    "ask:removal_objection",
+                    "removals to object",
+                )
+            })
+    }
+
+    /// v63.1.0 -- **the objection of a device that is being removed or was
+    /// removed, drafted** ([`crate::ask::moderation::object_to_removal`]) for
+    /// the device whose key has the thumbprint `device_kid_hex` (it signs as
+    /// itself). `head_hex` names a head the caller wants the answer to carry;
+    /// none gives the head the request was made at. A head that has the
+    /// landing in its past is refused by name. Call it only from a person's
+    /// real use of the device, never from a background task.
+    ///
+    /// # Errors
+    /// `InvalidArgument` for a bad kid or row id and the producer's named
+    /// refusals (`removal_objection_*`).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn object_to_removal(
+        &self,
+        device_kid_hex: &str,
+        request_hex: &str,
+        head_hex: Option<&str>,
+        asserted_at_ms: u64,
+    ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
+        let kid = hex::decode(device_kid_hex)
+            .ok()
+            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+            .ok_or_else(|| {
+                crate::federation::Error::InvalidArgument(
+                    "object_to_removal: device_kid_hex is not 32 bytes of hex".into(),
+                )
+            })?;
+        let request = Self::voice_row_id(request_hex)?;
+        let head = head_hex.map(Self::voice_row_id).transpose()?;
+        let pen = crate::ask::produce::Pen {
+            kid,
+            iss: ciris_verify_core::edition2::identity_ref(&kid),
+        };
+        crate::ask::moderation::object_to_removal(
+            self.federation_directory().as_ref(),
+            &pen,
+            &request,
+            head.as_ref(),
+            asserted_at_ms,
+        )
+        .await
+    }
+
     /// v62.0.3 — a further holder's voice over a held or assembled root grant
     /// statement ([`crate::ask::produce::further_voice`]): the same payload,
     /// signed by `holder_iss`'s composite key (`holder_kid_hex`) elsewhere.
@@ -7081,10 +7918,28 @@ impl Engine {
         else {
             return Err(bad(format!("the grant {grant_row_hex} is not held")));
         };
-        let reading = crate::ask::accord_root::owner_of(dir.as_ref(), &row.sub)
-            .await
-            .map_err(|e| bad(e.to_string()))?;
-        if reading.owner.as_deref() != Some(owner_iss) {
+        let reading = crate::ask::accord_root::owner_of(
+            dir.as_ref(),
+            &row.sub,
+            crate::ask::seats::Reader::Everyone,
+        )
+        .await
+        .map_err(|e| bad(e.to_string()))?;
+        let is_owner = match &reading.owner {
+            Some(o) => {
+                crate::ask::audience::stand_for_one_person(dir.as_ref(), o, &owner_iss.to_owned())
+                    .await
+                    .map_err(|e| {
+                        crate::ask::wait_error::federation_error(
+                            e,
+                            "ask:grant_owner",
+                            "grant_acceptance_draft: the owner's person",
+                        )
+                    })?
+            }
+            None => false,
+        };
+        if !is_owner {
             return Err(bad(format!(
                 "{owner_iss} is not the one live owner of {} ({:?})",
                 row.sub, reading.owner
@@ -7337,6 +8192,27 @@ impl Engine {
             BackendDispatch::Postgres(b) => crate::retention::postgres::storage_summary_pg(b).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => crate::retention::sqlite::storage_summary_sqlite(b).await,
+        }
+    }
+
+    /// CIRISPersist#1319 — **the cheap space read**, callable every few
+    /// seconds: the store's files on disk (database, -wal, -shm) and
+    /// `free_inside_bytes` (pages deletes freed inside the file, which the
+    /// next writes reuse). SQLite reads over the READER pool, never the
+    /// writer, and gives up with an error after a short wait when every
+    /// reader is busy rather than queue. Postgres answers `None`. The
+    /// temporary directory is not listed (the maintenance report does that).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn store_space(
+        &self,
+    ) -> Result<Option<crate::maintenance::StoreFootprint>, crate::maintenance::Error> {
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(_) => Ok(None),
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::maintenance::sqlite::store_space(b).await.map(Some)
+            }
         }
     }
 
@@ -7848,6 +8724,98 @@ impl crate::federation::steward_purge::BytesEvictor for EngineBytesOwned {}
 #[async_trait::async_trait]
 impl crate::federation::steward_purge::BytesEvictor for EngineBytes<'_> {}
 
+/// What one [`Engine::withdrawal_sweep`] found: the withdrawals it read and,
+/// of those, how many it carried out, how many still wait on a row that is
+/// not held, and how many failed (each failure is logged with its row id).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WithdrawalSweep {
+    /// Withdrawals read.
+    pub read: u64,
+    /// Read, and every cut it may make went through. One that waits in any way
+    /// is not among them, [`Self::waiting_for_device_keys`] included.
+    pub settled: u64,
+    /// Read, and a cut waits on a person's record that is not held, or the
+    /// withdrawn row itself is not here and no kept set stands for it. A node
+    /// that only ever gets the withdrawal counts it here for good, and so does
+    /// one that dropped a small file under a version before 63.1.0, which kept
+    /// no set.
+    pub waiting: u64,
+    /// Rows that could not be read or cut because of an error.
+    pub failed: u64,
+    /// Rows that name a target and are held but not presentable, or whose
+    /// signature is no one's, so they were not read.
+    pub skipped: u64,
+    /// Withdrawals held whose signer is not known here: no record of its key,
+    /// or nothing that makes the key the named person's. Whether one counts is
+    /// undecided; its target stays readable and waits for nothing. It is read
+    /// again when a row that links the key arrives, and by every sweep.
+    pub waiting_for_signer: u64,
+    /// Withdrawn by their author and kept, because the host has not reported
+    /// the keys this device holds ([`Engine::set_local_device_keys`]).
+    pub waiting_for_device_keys: u64,
+}
+
+/// Whether the withdrawal `statement` withdraws a row that is not held here
+/// and that no kept set (CC 2.7.10) stands for: one that never arrived, which
+/// is not one this node dropped.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn withdraws_an_unheld_row(
+    dir: &dyn crate::federation::FederationDirectory,
+    statement: &[u8],
+) -> Result<bool, crate::federation::Error> {
+    let Ok(w) = crate::ask::rows::decode_statement(statement) else {
+        return Ok(false);
+    };
+    for n in w.names.iter().filter(|n| n.role == "target") {
+        if dir.edition2_voices(&n.row).await?.is_empty()
+            && dir.purge_row_stub(&hex::encode(n.row.0)).await?.is_none()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the held row `id`, none of whose statements is proven, is a
+/// withdrawal whose signer is only not known YET: the proof of one of its
+/// statements waits on a row not held ([`crate::ask::admit::voice_reading`]).
+/// A signature that is invalid waits for nothing.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn withdrawal_waits_for_signer(
+    dir: &dyn crate::federation::FederationDirectory,
+    id: &crate::federation::edition2::names::RowId,
+) -> Result<bool, crate::federation::Error> {
+    use crate::ask::admit::VoiceReading;
+    for st in dir.edition2_voices(id).await? {
+        if !crate::ask::rows::decode_statement(&st).is_ok_and(|a| a.row_type == "withdraws") {
+            continue;
+        }
+        let read = crate::ask::admit::voice_reading(dir, &st).await?;
+        if matches!(
+            read,
+            VoiceReading::Waiting(_) | VoiceReading::KeyWalkTruncated
+        ) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// How many times a cut that failed is asked again at once (a `waiting` is
+/// not an error and is not repeated); after that it is counted and the
+/// next sweep asks.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+const CUT_ATTEMPTS: u32 = 3;
+
+/// The cuts one withdrawal's pass found waiting or failed.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[derive(Clone, Copy, Debug, Default)]
+struct SweepTally {
+    waiting: u64,
+    failed: u64,
+}
+
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
 mod shared_node_key_tests {
     //! v62.0.0 (LF-fix2, P4) — the node key a shared engine tells its
@@ -8001,11 +8969,14 @@ mod shared_node_key_tests {
             local_signer: Some(local.clone()),
             replication_config: None,
             disk_pressure_config: None,
+            local_device_keys: Arc::default(),
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
             file_park: Arc::default(),
             awaiting_proof: Arc::default(),
+            #[cfg(any(feature = "postgres", feature = "sqlite"))]
+            missing_cache: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         lazy.ensure_backend_node_key().await;

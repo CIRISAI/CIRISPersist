@@ -50,6 +50,10 @@ struct Person {
 }
 
 async fn person(dsn: &str) -> Person {
+    person_as(dsn, &["user"]).await
+}
+
+async fn person_as(dsn: &str, types: &[&str]) -> Person {
     let seed: [u8; 32] = fresh();
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "voice-issuer").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
@@ -63,7 +67,7 @@ async fn person(dsn: &str) -> Person {
         .expect("engine");
     let (kid, iss) = signer_identity(&signer).await.expect("identity");
     let key = composite_public_key(&signer).await.expect("key");
-    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let rec: Draft = key_record_draft(&key, types, 0, None, None).expect("record draft");
     let record = engine.sign_draft(&rec).await.expect("sign record");
     Person {
         engine,
@@ -447,6 +451,7 @@ async fn join_room(
         &a.pen,
         &m.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group,
             head: &founding.0,
@@ -472,6 +477,7 @@ async fn join_room(
     let wid = counted_widening(
         &a.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group,
             member: &m.pen.iss,
@@ -533,7 +539,7 @@ async fn grant_epoch(
 async fn owed_readings(e: &Engine, who: &[(&'static str, &Person)]) -> Readings {
     let mut out: Readings = Vec::new();
     for (name, p) in who {
-        let r = e.owed_by(&p.pen.iss, &[]).await;
+        let r = e.owed_by(&p.pen.iss, &[], &[]).await;
         out.push((
             name,
             match r {
@@ -657,7 +663,10 @@ async fn owner_readings(e: &Engine, owner: &str, node: &str) -> Readings {
             "owned_nodes of the owner",
             dbg(owned_nodes(dir, &owner.to_owned()).await),
         ),
-        ("owner_of the node", dbg(accord_owner_of(dir, node).await)),
+        (
+            "owner_of the node",
+            dbg(accord_owner_of(dir, node, ciris_persist::ask::seats::Reader::Everyone).await),
+        ),
     ]
 }
 
@@ -833,6 +842,47 @@ async fn p_device_row_waits_for_its_occurrence(dsn: &str) {
         ),
         other => panic!("the next read after the occurrence presents the row: {other:?}"),
     }
+}
+
+/// An owner binding whose node voice is held and not proven (the node's key
+/// record is not held) is reported as that, no longer as a voice not held;
+/// once the record lands the binding is presented.
+async fn p_an_unproven_voice_is_named(dsn: &str) {
+    use ciris_persist::ask::rows::{load_row, Loaded};
+    use ciris_persist::present::PresentError;
+    let owner = person(dsn).await;
+    let node = person(dsn).await;
+    let store = owner.engine.clone();
+    put(&store, &owner.record).await;
+    let d = owner_binding(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        500,
+    )
+    .expect("binding");
+    let o = sign(&owner, &d).await;
+    let n = sign(&node, &further_voice(&o, &node.pen).expect("voice")).await;
+    let id = put(&store, &o).await;
+    put(&store, &n).await;
+    let dir = store.federation_directory();
+    match load_row(dir.as_ref(), &id).await.expect("load") {
+        Loaded::NotPresentable { error, .. } => assert_eq!(
+            error,
+            PresentError::VoiceUnproven,
+            "the node's statement is held and not proven"
+        ),
+        other => panic!("one voice held, one not proven: {other:?}"),
+    }
+    put(&store, &node.record).await;
+    assert!(
+        matches!(
+            load_row(dir.as_ref(), &id).await.expect("load"),
+            Loaded::Row(_)
+        ),
+        "the record landed: the binding is presented"
+    );
 }
 
 /// A row with one proven voice and one foreign voice (the same payload, S's
@@ -1223,7 +1273,7 @@ async fn route_readings(e: &Engine, node: &str, dest: [u8; 16]) -> Readings {
 
 /// A node N with one real route; its destination hash and the route row.
 async fn node_with_route(dsn: &str) -> (Person, Person, RowId, [u8; 16]) {
-    let n = person(dsn).await;
+    let n = person_as(dsn, &["node"]).await;
     let s = person(dsn).await;
     let store = n.engine.clone();
     put(&store, &n.record).await;
@@ -1355,110 +1405,33 @@ async fn w4_forged_revocation(dsn: &str) {
     finish(f.into_iter().collect());
 }
 
-/// The route-change feed examines an occurrence row again when what completes
-/// its proof lands later: w5, the device's key record; w6, P's occurrence that
-/// adds the device (the key record is held first).
-async fn route_feed_case(dsn: &str, record_first: bool) {
-    use ciris_persist::ask::produce::OccurrenceTransport;
+/// w5: the route-change feed reports a node's own route once what completes
+/// its proof lands: the route is held before the node's key record, and the
+/// feed reports nothing until the record arrives.
+async fn w5_route_change_after_the_key_record(dsn: &str) {
     use ciris_persist::ask::reads::node_routes_changed_since;
-    let p = person(dsn).await;
-    let d = person(dsn).await;
-    let store = p.engine.clone();
-    put(&store, &p.record).await;
-    let head = RowId::of_statement(&p.record).unwrap();
-    let rec = device_record(&d, &p).await;
-    let rec_id = RowId::of_statement(&rec).unwrap();
-    let aspects = ["node".to_owned()];
-    // A route of device D under P, signed by D alone, before D's key record.
-    let pen = as_issuer(&d, &p.pen.iss);
-    let draft = occurrence(
-        &pen,
-        &Occurrence {
-            kind: OccurrenceKind::DeviceUnderPerson {
-                bound_key_types: &["user"],
-            },
-            identity_key_id: &p.pen.iss,
-            occurrence_key_id: &d.pen.iss,
-            device_class: "phone",
-            asserted_at_ms: 2_000,
-            valid_until_ms: None,
-            hardware_attestation: None,
-            encryption_pubkeys: None,
-            transport: Some(OccurrenceTransport {
-                reticulum_x25519_pubkey: &[3; 32],
-                reticulum_ed25519_pubkey: &[4; 32],
-                app_name: "ciris",
-                aspects: &aspects,
-                transit_xwing_pubkey: None,
-                onion_hop_xwing_pubkey: None,
-            }),
-            dial_hints: &[],
-            head: &head.0,
-            further_heads: &[],
-            cites: &[rec_id.0],
-            room_binding_xwing_pubkey: None,
-            for_key_id: None,
-            at: BindingScope::SelfScope,
-        },
-    )
-    .expect("route draft");
-    if record_first {
-        put(&store, &rec).await;
-    }
-    let route = put(&store, &sign(&d, &draft).await).await;
-    let by_p = sign(
-        &p,
-        &occurrence_draft(&p.pen, &head, &d, 1_500, &[rec_id], None),
-    )
-    .await;
-    let by_d = sign(&d, &further_voice(&by_p, &d.pen).expect("voice")).await;
-    if !record_first {
-        // P adds D as a device (both voices), still before D's key record.
-        put(&store, &by_p).await;
-        put(&store, &by_d).await;
-    }
+    let n = person_as(dsn, &["node"]).await;
+    let store = n.engine.clone();
+    let head = RowId::of_statement(&n.record).unwrap();
+    let route = put(&store, &sign(&n, &route_draft(&n.pen, &n, &head, 7)).await).await;
     let dir = store.federation_directory();
     let first = node_routes_changed_since(dir.as_ref(), None, 1000)
         .await
         .expect("first page");
-    println!(
-        "FEED [{}] first page: {:?}",
-        backend(dsn),
-        first.changes.iter().map(|c| c.0).collect::<Vec<_>>()
-    );
     assert!(
         !first.changes.iter().any(|(id, _)| *id == route),
         "no change is reported while the voice is not proven: {:?}",
         first.changes
     );
-    // What completes the proof lands: the next page reports the route change.
-    if record_first {
-        put(&store, &by_p).await;
-        put(&store, &by_d).await;
-    } else {
-        put(&store, &rec).await;
-    }
+    put(&store, &n.record).await;
     let second = node_routes_changed_since(dir.as_ref(), first.next.as_ref(), 1000)
         .await
         .expect("second page");
-    println!(
-        "FEED [{}] second page: {:?}",
-        backend(dsn),
-        second.changes.iter().map(|c| c.0).collect::<Vec<_>>()
-    );
     assert!(
         second.changes.iter().any(|(id, _)| *id == route),
         "the route change is reported once the key record lands: {:?}",
         second.changes
     );
-}
-
-async fn w5_route_change_after_the_key_record(dsn: &str) {
-    route_feed_case(dsn, false).await;
-}
-
-async fn w6_route_change_after_the_occurrence(dsn: &str) {
-    route_feed_case(dsn, true).await;
 }
 
 /// w7: a location proof is withdrawn by its SUBJECT only. A stranger with a
@@ -1620,6 +1593,7 @@ both!(e_forged_owner_binding, e_issuer_o);
 both_ignored!(e_strangers_half_voiced_binding, e_stranger);
 both!(f_consent_refs, f_consent);
 both!(p_device_row_waits, p_device_row_waits_for_its_occurrence);
+both!(p_unproven_voice_named, p_an_unproven_voice_is_named);
 both!(p_foreign_voice, p_a_foreign_voice_is_not_in_the_row);
 both!(p_listing_proven, p_the_listing_serves_proven_statements);
 
@@ -1658,10 +1632,6 @@ both!(w4_forged_revocation_of_the_node, w4_forged_revocation);
 both!(
     w5_route_change_after_key_record,
     w5_route_change_after_the_key_record
-);
-both!(
-    w6_route_change_after_occurrence,
-    w6_route_change_after_the_occurrence
 );
 both!(
     w7_withdrawn_by_subject_only,

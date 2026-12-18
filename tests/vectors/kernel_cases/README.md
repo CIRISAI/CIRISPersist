@@ -43,3 +43,32 @@ and `kernel_persons_f5d2c58.json` (replacing the `_0b1ba7f` pair);
 Nothing here was re-vendored: `tests/vectors/kernel_expected/` at that tag is
 byte for byte the 0.6.12 files (`audience.json`, `key_person.json`,
 `seats.json`), so no sha256 pin moved.
+
+2026-12-16 (persist 63.1.0): the Kernel pin moved to kernel-v0.7.4 (b1e227c2).
+`kernel_persons_0_7_4.json` replaces `kernel_persons_69bcd6a.json`: the tag's
+`tests/vectors/persons.json`, regenerated under the 0.7.4 rules (a person whose
+first key revoked itself keeps its other devices; `keys_device_revoked_all` is
+retired: a key's own revocation voids no row of the device list). Its sha256
+pin in `ask_seats` moved with it.
+`tests/vectors/kernel_expected/` (`seats.json`, `key_person.json`,
+`audience.json`) re-vendored from the same tag; the sha256 pins in `ask_seats`
+moved with them. The Verify-minted cases (`*_minted*.json`) are not re-minted:
+where a minted question still carries a pre-0.7.4 answer, the tests name it.
+
+2026-12-17 (persist 63.1.0): the Kernel pin moved to kernel-v0.7.7 (907b9f90).
+`tests/vectors/kernel_expected/key_person.json` re-vendored from that tag (the
+Kernel regenerated it in 0.7.7); its sha256 pin in `ask_seats` moved with it.
+`seats.json`, `audience.json` and `kernel_persons_0_7_4.json` are byte for
+byte the 0.7.7 files and did not move.
+
+2026-12-18 (persist 63.1.0): the Kernel pin moved to kernel-v0.7.9 (7a732b79)
+and Verify to v25.0.0 (3bc350f9). `tests/vectors/kernel_expected/key_person.json`
+re-vendored from the Kernel tag; its sha256 pin in `ask_seats` moved with it.
+`seats.json`, `audience.json` and `kernel_persons_0_7_4.json` are byte for
+byte the 0.7.9 files and did not move.
+
+`persons_074_minted.json`, `persons_074_minted_pool_0.json` and
+`persons_074_expected.txt` are Verify's mint of kernel-v0.7.4's persons cases
+(CIRISVerify fc5ed507, branch kernel-persons-0.7.4, on top of v24.1.3:
+17 cases, `keys_device_revoked_all` retired). They replace `persons_minted.json`
+in every replay; the older mint stays in the tree unreplayed.

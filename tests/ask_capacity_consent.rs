@@ -12,6 +12,7 @@
 #![cfg(feature = "sqlite")]
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::consent::{capacity_consent, CapacityConsent};
 use ciris_persist::ask::produce::{
     claim_withdraw, consent_grant, consent_row, further_voice, key_record, occurrence,
@@ -174,7 +175,13 @@ struct World {
 /// the device voice the occurrence), into `store`. With `concluded` false the
 /// device's key record is not held, so the add does not conclude and the key
 /// speaks for no person.
-async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64, concluded: bool) {
+async fn add_device(
+    store: &Engine,
+    p: &Person,
+    dev: &Person,
+    at_ms: u64,
+    concluded: bool,
+) -> RowId {
     let rec = key_record(&KeyRecord {
         key: &dev.key,
         identity_types: &["user"],
@@ -231,6 +238,7 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64, conclu
             .await
             .expect("device add held");
     }
+    RowId::of_statement(&by_p).expect("row id")
 }
 
 /// The device ends its own key (the key lane): its EVICTION from the roster as
@@ -253,6 +261,7 @@ async fn end_key(store: &Engine, dev: &Person, at: u64) {
             revoked_key: &dev.pen.iss,
             revoked_after_ms: None,
             placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &tips,
             asserted_at_ms: at,
         },
@@ -264,6 +273,11 @@ async fn end_key(store: &Engine, dev: &Person, at: u64) {
 
 /// `owner` binds `node` (the node voices it too); the binding's row id.
 async fn bind_node(store: &Engine, owner: &Person, node: &Person) -> RowId {
+    bind_node_statement(store, owner, node).await.0
+}
+
+/// [`bind_node`], with the binding's statement (to withdraw it).
+async fn bind_node_statement(store: &Engine, owner: &Person, node: &Person) -> (RowId, Vec<u8>) {
     let bd = owner_binding(
         &owner.pen,
         &node.pen.iss,
@@ -280,7 +294,7 @@ async fn bind_node(store: &Engine, owner: &Person, node: &Person) -> RowId {
         .expect("sign");
     let id = put(store, &o).await;
     put(store, &n).await;
-    id
+    (id, o)
 }
 
 /// Returns the world and the row id of the owner binding.
@@ -659,6 +673,48 @@ async fn withdrawn_revoke(dsn: &str) {
     let _ = wid;
 }
 
+/// Consent the person gave from its first device, withdrawn from its SECOND
+/// device (a seated key signing as the person, its head the seat's own row),
+/// the second device's list held and nothing else naming the second device:
+/// the withdrawal counts and the consent no longer stands.
+async fn withdrawn_from_the_second_device(dsn: &str) {
+    second_device_withdraws(dsn, true).await;
+}
+
+/// The same, the withdrawal naming only the consent it withdraws (no head):
+/// the second device's list is found only if the reading asks for it.
+async fn withdrawn_from_the_second_device_no_head(dsn: &str) {
+    second_device_withdraws(dsn, false).await;
+}
+
+async fn second_device_withdraws(dsn: &str, with_head: bool) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    let occ = add_device(e, &w.w, &w.d, 600, true).await;
+    let gst = state(&w, &w.w, &grant("analyze", Some(k), 3000)).await;
+    put(e, &gst).await;
+    let before = ask(e, &w.scorer, k, None, None).await;
+    println!("before the withdrawal: {:?}", before.stance);
+    assert_eq!(before.stance, ConsentState::Granted, "the consent stands");
+    let pen = Pen {
+        kid: w.d.pen.kid,
+        iss: w.w.pen.iss.clone(),
+    };
+    let wd = claim_withdraw(&pen, &gst, with_head.then_some(&occ.0), 4000).expect("withdraw");
+    put(e, &w.d.engine.sign_draft(&wd).await.expect("sign")).await;
+    let after = ask(e, &w.scorer, k, None, None).await;
+    println!(
+        "after the withdrawal from the second device (head: {with_head}): {:?}",
+        after.stance
+    );
+    assert_ne!(
+        after.stance,
+        ConsentState::Granted,
+        "a consent withdrawn from the person's second device no longer stands"
+    );
+}
+
 /// Run a test body on a big stack (ML-DSA overflows 2 MiB test threads).
 fn big<F, Fut>(f: F)
 where
@@ -714,6 +770,14 @@ both!(evicted_revoker, evicted_revoker_then_grant);
 both!(evicted_revoke_still_blocks, evicted_revoke_blocks);
 both!(unresolved_keys, unresolved);
 both!(withdrawn_revokes, withdrawn_revoke);
+both!(
+    withdrawn_from_second_device,
+    withdrawn_from_the_second_device
+);
+both!(
+    withdrawn_from_second_device_no_head,
+    withdrawn_from_the_second_device_no_head
+);
 
 // ------------------------------------------------ CC pre13 rulings R2 and R3
 
@@ -1037,3 +1101,142 @@ async fn nodes_voice_without_owner_waits(dsn: &str) {
 both!(stranger_binding_w1, stranger_beside_concluded);
 both!(stranger_binding_w2, stranger_with_no_concluded);
 both!(stranger_binding_w3, nodes_voice_without_owner_waits);
+
+/// A withdrawal of a grant by a key that may not withdraw it is read and
+/// waited on by no one, whatever it names; a withdrawal by the grant's own
+/// signer that names a row not held still waits.
+async fn withdrawal_without_standing(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    let gst = state(&w, &w.w, &grant("analyze", Some(k), 1000)).await;
+    put(e, &gst).await;
+    let before = e.consent_refs(&w.w.pen.iss, k).await.expect("refs");
+    let by_x = claim_withdraw(&w.x.pen, &gst, Some(&[0x66; 32]), 2000).expect("draft");
+    let by_x = w.x.engine.sign_draft(&by_x).await.expect("sign");
+    put(e, &by_x).await;
+    assert_eq!(
+        voice_reading(e.federation_directory().as_ref(), &by_x)
+            .await
+            .expect("reading"),
+        VoiceReading::Proven,
+        "the stranger's withdrawal is proven before the read"
+    );
+    let after = e
+        .consent_refs(&w.w.pen.iss, k)
+        .await
+        .expect("a withdrawal that ends nothing is not waited on");
+    assert_eq!(after, before);
+    let own = claim_withdraw(&w.w.pen, &gst, Some(&[0x67; 32]), 3000).expect("draft");
+    put(e, &w.w.engine.sign_draft(&own).await.expect("sign")).await;
+    let r = e.consent_refs(&w.w.pen.iss, k).await;
+    assert!(
+        matches!(r, Err(AskError::Waiting { .. })),
+        "the signer's own withdrawal waits on what it names: {r:?}"
+    );
+}
+
+both!(withdrawal_without_standing_x1, withdrawal_without_standing);
+
+/// A withdrawal signed by another device of the same person is the party's
+/// own: it is cited, and waits on what it names. A stranger's is not cited.
+async fn second_device_withdrawal(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    let gst = state(&w, &w.w, &grant("analyze", Some(k), 1000)).await;
+    put(e, &gst).await;
+    add_device(e, &w.w, &w.d, 600, true).await;
+    let before = e.consent_refs(&w.w.pen.iss, k).await.expect("refs");
+    let by_x = claim_withdraw(&w.x.pen, &gst, Some(&[0x72; 32]), 2000).expect("draft");
+    put(e, &w.x.engine.sign_draft(&by_x).await.expect("sign")).await;
+    let after = e
+        .consent_refs(&w.w.pen.iss, k)
+        .await
+        .expect("second device: a stranger's withdrawal is not cited");
+    assert_eq!(
+        after, before,
+        "second device: a stranger's withdrawal is not cited"
+    );
+    let by_d = claim_withdraw(&w.d.pen, &gst, Some(&[0x71; 32]), 3000).expect("draft");
+    put(e, &w.d.engine.sign_draft(&by_d).await.expect("sign")).await;
+    let r = e.consent_refs(&w.w.pen.iss, k).await;
+    assert!(
+        matches!(r, Err(AskError::Waiting { .. })),
+        "second device: the same person's other device withdraws the row: {r:?}"
+    );
+}
+
+both!(second_device_withdrawal_x3, second_device_withdrawal);
+
+/// A withdrawal of a grant by the FORMER owner of the node (its binding
+/// withdrawn) is no withdrawal of it: it is read and waited on by no one,
+/// whatever it names.
+async fn withdrawal_by_a_former_owner(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    // A second node of the owner W: it binds the node, the node grants for
+    // itself, then W withdraws the binding.
+    let k = &w.x.pen.iss;
+    let (bound, _) = bind_node_statement(e, &w.w, &w.x).await;
+    let owned = ciris_persist::ask::accord_root::owner_of(
+        e.federation_directory().as_ref(),
+        k,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("owner reading");
+    assert!(
+        owned.owner.is_some(),
+        "the owner is the owner before it ends"
+    );
+    let gst = state(&w, &w.x, &grant("analyze", Some(k), 1000)).await;
+    put(e, &gst).await;
+    // The owner ends its binding with the owner's revocation of it.
+    let end = ciris_persist::ask::produce::revoke_owner_binding(
+        &w.w.pen,
+        &ciris_persist::ask::produce::KeyRevocation {
+            revoked_key: k,
+            revoked_after_ms: Some(1200),
+            placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            cites: &[],
+            trusted_through: &[],
+            asserted_at_ms: 1200,
+        },
+        &bound.0,
+    )
+    .expect("draft");
+    put(e, &w.w.engine.sign_draft(&end).await.expect("sign")).await;
+    let ended = ciris_persist::ask::accord_root::owner_of(
+        e.federation_directory().as_ref(),
+        k,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("owner reading");
+    assert!(
+        ended.owner.is_none(),
+        "the binding is ended before the main assertion: {ended:?}"
+    );
+    let before = e.consent_refs(k, k).await.expect("refs");
+    let by_w = claim_withdraw(&w.w.pen, &gst, Some(&[0x69; 32]), 2000).expect("draft");
+    let by_w = w.w.engine.sign_draft(&by_w).await.expect("sign");
+    put(e, &by_w).await;
+    assert_eq!(
+        voice_reading(e.federation_directory().as_ref(), &by_w)
+            .await
+            .expect("reading"),
+        VoiceReading::Proven,
+        "the former owner's withdrawal is proven before the read"
+    );
+    let after = e
+        .consent_refs(k, k)
+        .await
+        .expect("a former owner's withdrawal is not waited on");
+    assert_eq!(after, before);
+}
+
+both!(
+    withdrawal_by_a_former_owner_x2,
+    withdrawal_by_a_former_owner
+);

@@ -79,6 +79,8 @@ pub(crate) const EDITION_TWO_ADDITIONS: &[&str] = &[
     // v63.0.0 (V311) — the cached file-tree blobs and their last-served
     // minute, for `Engine::evict_file_tree_cache`.
     "file_tree_cache",
+    // v63.1.0 (V314) — the removal requests this node's person answered.
+    "local_removal_acks",
 ];
 
 /// The functions edition 2 adds to persist's schemas, in `cirislens`: the

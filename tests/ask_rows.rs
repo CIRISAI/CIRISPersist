@@ -65,7 +65,7 @@ struct Stmt {
 const SETS: [&str; 3] = [
     "seats_minted.json",
     "keyview_minted.json",
-    "persons_minted.json",
+    "persons_074_minted.json",
 ];
 
 fn cases() -> Vec<(String, Vec<Stmt>)> {

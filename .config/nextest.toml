@@ -131,6 +131,28 @@ slow-timeout = { period = "60s", terminate-after = 20 }
 filter = 'binary(door_admit) and test(door_admit_replays_the_minted_cases)'
 slow-timeout = { period = "60s", terminate-after = 12 }
 
+# v63.1.0 — THE KEY WALK'S BOUND TEST.
+#
+# `key_walk_needed` (sqlite and postgres) builds and puts ~1030 unverified
+# claims, each a freshly signed ML-DSA-65 + Ed25519 composite statement, to
+# show the walk's bound holds, and a chain of seventy rotation records: seconds
+# of signing in a debug build per hundred claims. It took 510 s over both
+# stores on CI and passes there; on a busy machine one store crosses the 6
+# minute default. Slow by construction (the 1030 is the point of the test),
+# not a cost the reading grew: 12 minutes for these two tests only.
+# 63.1.0: the postgres leg measured 767 s alone on a busy machine (over
+# the 12 minutes above), so 20.
+[[profile.default.overrides]]
+filter = 'binary(key_walk_needed)'
+slow-timeout = { period = "60s", terminate-after = 20 }
+
+# 63.1.0 — the persons and devices table reads 136 cells, each from a store
+# of its own, and takes about eight minutes per backend on an idle machine:
+# over the six minute default by construction, as above.
+[[profile.default.overrides]]
+filter = 'binary(persons_and_devices)'
+slow-timeout = { period = "60s", terminate-after = 25 }
+
 # v54.1.0 (CIRISPersist#1051) — THE MUTATION RUN'S LEASH.
 #
 # `scripts/mutants.sh` runs the scope's witnesses under every mutant with

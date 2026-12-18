@@ -159,8 +159,11 @@ where
         );
         if !theirs {
             if history.is_none() {
-                history = Some(match seats::devices_of(dir, invitee, true).await {
-                    Ok(h) => h,
+                history = Some(match seats::devices_of_read(dir, invitee, true).await {
+                    Ok(read) => {
+                        waiting.extend(read.lacks());
+                        read.devices
+                    }
                     Err(AskError::Waiting { lacks, .. }) => {
                         waiting.extend(lacks);
                         Vec::new()

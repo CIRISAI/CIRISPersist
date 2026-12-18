@@ -30,6 +30,11 @@ impl FileRow for PRow {
     fn names_digest(&self, d: &BlobDigest) -> bool {
         self.aud.digest == *d || d.is_some_and(|x| self.aud.blind.contains(&x))
     }
+    /// A `file:v1` row carries a small blob in the row; a file-tree manifest
+    /// row (CC 3.1.2.1) names its blob by digest and never does.
+    fn carries_bytes(&self) -> bool {
+        !self.aud.blob_by_digest
+    }
 }
 
 /// A held `custody:ack:v1` row, decoded for `blob::CustodyRow`.

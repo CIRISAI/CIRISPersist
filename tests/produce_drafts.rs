@@ -169,9 +169,48 @@ fn without(v: Value, skip: &[&str]) -> Value {
 }
 
 fn assert_same_shape(what: &str, mine: &[u8], real_statement: &[u8], skip: &[&str]) {
+    assert_same_shape_with(what, mine, real_statement, skip, |v| v);
+}
+
+/// The minted `refs` plus exactly `also: {voice: {one head}}`: the vector was
+/// minted before a resignation named the voice head. When it is minted again
+/// the addition goes. The vector must carry no `also` of its own.
+fn with_voice_head(v: Value) -> Value {
+    let Value::Map(mut m) = v else {
+        panic!("the vector's payload is a map");
+    };
+    let refs = m
+        .iter_mut()
+        .find(|(k, _)| k.as_text() == Some("refs"))
+        .map(|(_, r)| r)
+        .expect("the vector has refs");
+    let Value::Map(r) = refs else {
+        panic!("refs is a map");
+    };
+    assert!(
+        !r.iter().any(|(k, _)| k.as_text() == Some("also")),
+        "the vector already names an `also`: the addition goes"
+    );
+    r.push((
+        Value::Text("also".into()),
+        Value::Map(vec![(
+            Value::Text("voice".into()),
+            Value::Array(vec![Value::Array(vec![Value::Uint(0)])]),
+        )]),
+    ));
+    Value::Map(m)
+}
+
+fn assert_same_shape_with(
+    what: &str,
+    mine: &[u8],
+    real_statement: &[u8],
+    skip: &[&str],
+    expected: impl Fn(Value) -> Value,
+) {
     let (mp, my) = parts(mine);
     let (rp, ry) = parts(real_statement);
-    let (my, ry) = (without(my, skip), without(ry, skip));
+    let (my, ry) = (without(my, skip), expected(without(ry, skip)));
     println!(
         "SHAPE {what}\n  real payload {}\n  mine payload {}",
         shape(&ry),
@@ -221,6 +260,10 @@ async fn person(seed: u8) -> Person {
     let engine = Engine::with_signer_pre_genesis(signer.clone(), "sqlite::memory:")
         .await
         .expect("engine");
+    engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("the sweep the keys start");
     let (kid, iss) = signer_identity(&signer).await.expect("identity");
     let key = composite_public_key(&signer).await.expect("key");
     // The person's own key record: a `user`, asserted at 0, before every row
@@ -364,6 +407,7 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
     let rm = counted_removal(
         &a.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             member: &c.pen.iss,
@@ -397,6 +441,9 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
         &group,
         &ResignRefs::PublicRoom {
             head: &founding_row,
+            // a draft only: the voice head is any row id
+            voice: &founding_row,
+            voice_cites: &[],
             trusted_through: &[],
         },
         None,
@@ -404,11 +451,12 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
     )
     .expect("resign");
     let rs_st = sign(&c, &rs).await;
-    assert_same_shape(
+    assert_same_shape_with(
         "resign",
         &rs_st,
         &real("seat.duty.r5_resignation_ends_duty_seats", "wd/D"),
         &[],
+        with_voice_head,
     );
     verdict("resign", &rs_st, &kd, None);
 
@@ -416,6 +464,7 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
     let wd = counted_widening(
         &a.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             member: &c.pen.iss,
@@ -1185,6 +1234,7 @@ async fn a_device_voice_on_a_counted_row_is_what_verify_says() {
         &counted_removal(
             &a.pen,
             &Change {
+                voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
                 kind: GroupKind::Community,
                 group: GROUP,
                 member: &a.pen.iss,
@@ -1398,6 +1448,7 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
     // public arm states none. The private rows draft; the targets' checks
     // below refuse a mismatch.
     let change = |voice| Change {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind: GroupKind::Community,
         group: GROUP,
         member: &a.pen.iss,
@@ -2159,9 +2210,14 @@ async fn a_node_is_claimed_and_the_owner_binding_seats() {
     )
     .await
     .unwrap();
-    let reading = ciris_persist::ask::seats::owner_reading(d.as_ref(), &node_key, &ids)
-        .await
-        .unwrap();
+    let reading = ciris_persist::ask::seats::owner_reading(
+        d.as_ref(),
+        &node_key,
+        &ids,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .unwrap();
     assert_eq!(reading.owner.as_deref(), Some(owner.pen.iss.as_str()));
     assert!(
         reading
@@ -2247,6 +2303,7 @@ async fn proposal_and_decline_drafts_pass_verify() {
     let kd = keys_of(&[&a, &d]);
     let head = hash(0xD1);
     let p = Proposal {
+        voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
         kind: GroupKind::Community,
         group: GROUP,
         head: &head,
@@ -3104,6 +3161,9 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on
     let change = roster_version(
         &a.pen,
         &RecordChange {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+            mls: None,
+            past: &[],
             head_statement: &g_st,
             members: &members,
             name: Some("household two"),
@@ -3125,7 +3185,15 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on
     );
 
     // THE SIGNED DISSOLUTION: terminal, `dissolved_at`, nothing else changed.
-    let diss = dissolve_room(&a.pen, &c_st, 3000, 3000, &RoomVoice::Public).expect("dissolve");
+    let diss = dissolve_room(
+        &a.pen,
+        &c_st,
+        3000,
+        3000,
+        &RoomVoice::Public,
+        &ciris_persist::ask::produce::VoiceEntries::NoneCited,
+    )
+    .expect("dissolve");
     let dp = cde::decode(&diss.payload).unwrap();
     assert_eq!(dp.get_text("version").and_then(Value::as_u64), Some(3));
     assert_eq!(
@@ -3155,7 +3223,15 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on
         "the crate reads it dissolved"
     );
     assert!(
-        dissolve_room(&a.pen, &d_st, 4000, 4000, &RoomVoice::Public).is_err(),
+        dissolve_room(
+            &a.pen,
+            &d_st,
+            4000,
+            4000,
+            &RoomVoice::Public,
+            &ciris_persist::ask::produce::VoiceEntries::NoneCited
+        )
+        .is_err(),
         "nothing extends a dissolution"
     );
 }
@@ -3246,6 +3322,9 @@ async fn a_plain_community_rename_concludes_on(dsn: &str) {
     let change = roster_version(
         &a.pen,
         &RecordChange {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
+            mls: None,
+            past: &[],
             head_statement: &g_st,
             members: &members,
             name: Some("club two"),
@@ -3329,6 +3408,7 @@ async fn a_founder_only_family_seats_by_its_founder_on(dsn: &str) {
         &a.pen,
         &c.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Family,
             group: &founded.group,
             head: &founding,
@@ -3354,6 +3434,7 @@ async fn a_founder_only_family_seats_by_its_founder_on(dsn: &str) {
     let wd = counted_widening(
         &a.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Family,
             group: &founded.group,
             member: &c.pen.iss,
@@ -3856,4 +3937,46 @@ async fn file_revisions_pass_verify() {
     .expect("move");
     verdict("move: placed", &sign(&a, &mv.placed.draft).await, &kd, None);
     verdict("move: withdrawn", &sign(&a, &mv.withdrawn).await, &kd, None);
+}
+
+/// A content grant is kept in a table that takes one wrap algorithm: the
+/// draft of a content grant under the other algorithm is refused, naming it;
+/// the epoch and stream axes take both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_content_grant_takes_one_wrap_algorithm() {
+    let a = person(0x41).await;
+    let b = person(0x42).await;
+    let b_roster = RowId(hash(0x5b));
+    let to_b = GrantTo {
+        voice: &b.pen.iss,
+        key: &b.pen.iss,
+        roster: std::slice::from_ref(&b_roster),
+    };
+    let roster = hash(0x33);
+    let room = GrantAt::Room {
+        kind: GroupKind::Family,
+        id: GROUP,
+        head: &roster,
+    };
+    let content = GrantAxis::Content {
+        at_rest_sha256: hash(9),
+        owner: &a.pen.iss,
+    };
+    let e = key_grant(&a.pen, &to_b, &content, &room, XWING, b"w", 2000)
+        .expect_err("a content grant under the other algorithm is refused");
+    assert!(
+        format!("{e:?}").contains(XWING) && format!("{e:?}").contains(V2),
+        "refused naming both algorithms: {e:?}"
+    );
+    key_grant(&a.pen, &to_b, &content, &room, V2, b"w", 2000)
+        .expect("a content grant under the one algorithm is drafted");
+    let stream = GrantAxis::Stream {
+        stream_id: "s1",
+        epoch: 1,
+        owner: &a.pen.iss,
+    };
+    for alg in [V2, XWING] {
+        key_grant(&a.pen, &to_b, &stream, &GrantAt::SelfScope, alg, b"w", 2000)
+            .unwrap_or_else(|e| panic!("a stream grant takes {alg}: {e:?}"));
+    }
 }

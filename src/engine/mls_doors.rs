@@ -8,6 +8,7 @@ use super::{BackendDispatch, Engine};
 use crate::ask::mls::{self, LeafVouchAt, MlsError, PresentedVouch, Trees, VouchEnd};
 use crate::ask::seats::GroupId32;
 use crate::federation::edition2::names::RowId;
+use crate::federation::FederationDirectory;
 use crate::present::k5::mls::{CommitHead, Delta};
 use crate::present::Key;
 
@@ -29,6 +30,54 @@ macro_rules! on_backend {
 }
 
 impl Engine {
+    /// **The roster versions before `head`**, as statements: every held
+    /// version in its past (through `refs.head` and `refs.further_heads`), the
+    /// nearest first, `head` itself not among them. It is what a host passes as
+    /// [`crate::ask::produce::RecordChange::past`] when it states a version's
+    /// `mls`, so that no host assembles it. A version named but not held is a
+    /// wait that names it ([`crate::federation::Error::is_wait`]); a chain longer than
+    /// [`crate::federation::edition2::group::MAX_ROSTER_CHAIN`] is refused.
+    ///
+    /// # Errors
+    /// [`crate::federation::Error`]: the head or a version before it is not a
+    /// held `group:roster` version.
+    pub async fn roster_versions_before(
+        &self,
+        head: &RowId,
+    ) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
+        use crate::federation::edition2::group::{roster_view_of_statement, MAX_ROSTER_CHAIN};
+        use crate::federation::Error;
+        let dir = self.federation_directory();
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        let mut seen: BTreeSet<RowId> = BTreeSet::from([*head]);
+        let mut queue: std::collections::VecDeque<RowId> =
+            std::collections::VecDeque::from([*head]);
+        while let Some(id) = queue.pop_front() {
+            let held = dir.edition2_voices(&id).await?;
+            let Some(st) = held.into_iter().next() else {
+                return Err(Error::link_not_held(
+                    "ask:roster_versions_before",
+                    hex::encode(id.0),
+                ));
+            };
+            let view = roster_view_of_statement(&st)?;
+            if id != *head {
+                out.push(st);
+            }
+            if out.len() > MAX_ROSTER_CHAIN {
+                return Err(Error::InvalidArgument(
+                    "roster_versions_before: the chain is too long".into(),
+                ));
+            }
+            for parent in view.parents() {
+                if seen.insert(parent) {
+                    queue.push_back(parent);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// **The current Commit head of a group** (the Kernel's
     /// `mls::commit_head_from`): `Empty`, `One`, or a `Fork` of undecided
     /// branches; `Waits` on a row not held. `me` is ALL of this node's device
@@ -142,8 +191,8 @@ impl Engine {
     }
 
     /// v62.0.5 (CC M10) — **the voice head an MLS row of `signer` names**
-    /// (`refs.also.voice`): the newest head of the signer's self key roster
-    /// in which the signer is seated, the computation `consent_refs` makes
+    /// (`refs.also.voice`): a head of the signer's self key roster that is
+    /// the signer's own seating row or has it in its past, the computation `consent_refs` makes
     /// (`ask::consent`), so no host assembles it. Pass it as
     /// [`crate::ask::produce::RoomVoice::Roster`] to the `mls:key_package`,
     /// `mls:commit`, `mls:welcome` and `mls:leaf_vouch` drafts. `None` for a
@@ -153,15 +202,24 @@ impl Engine {
     ///
     /// # Errors
     /// As [`crate::ask::consent::consent_refs`].
+    ///
+    /// v63.1.0 — returns a [`crate::ask::produce::SignerVoice`]: the head and
+    /// the answers through which that place landed, which the row cites
+    /// with it ([`crate::ask::produce::SignerVoice::room_voice`]).
     pub async fn mls_signer_voice(
         &self,
         signer: &Key,
-    ) -> Result<Option<RowId>, crate::ask::seats::AskError> {
-        Ok(
-            crate::ask::consent::consent_refs(self.federation_directory().as_ref(), signer, signer)
-                .await?
-                .voice,
-        )
+    ) -> Result<Option<crate::ask::produce::SignerVoice>, crate::ask::seats::AskError> {
+        let r = Box::pin(crate::ask::consent::consent_refs(
+            self.federation_directory().as_ref(),
+            signer,
+            signer,
+        ))
+        .await?;
+        Ok(r.voice.map(|h| crate::ask::produce::SignerVoice {
+            head: h.0,
+            cites: r.voice_cites.iter().map(|c| c.0).collect(),
+        }))
     }
 
     /// v62.0.5 — **the presented vouches of a leaf key in a room, read at the
@@ -218,8 +276,8 @@ impl Engine {
     /// [`mls::uncited_withdrawals`]): the held withdrawals of leaf vouches of
     /// devices in the group's tree or in `adds`, that no Commit this node holds
     /// has cited, oldest first. The tree is read from the Commit graph's tips (a
-    /// withdrawn vouch stops a Commit standing); a withdrawal signed by any key but the
-    /// vouch's own device ends nothing and is not listed.
+    /// withdrawn vouch stops a Commit standing); a withdrawal signed by a key that does not
+    /// speak for the vouch's member ends nothing and is not listed.
     ///
     /// # Errors
     /// [`MlsError`].
@@ -231,6 +289,24 @@ impl Engine {
         trees: Trees<'_>,
     ) -> Result<Vec<mls::VouchWithdrawal>, MlsError> {
         on_backend!(self, b => mls::uncited_withdrawals(b, room, adds, group, trees).await)
+    }
+
+    /// **The ended keys a committer has yet to cite** (see
+    /// [`mls::uncited_key_endings`]): the devices in the group's tree or in
+    /// `adds` whose key was ended (its own revocation, a landed removal from the
+    /// person's list) by rows the committer's branch does not have in its past,
+    /// each with the ids a draft names so that the ending is in it.
+    ///
+    /// # Errors
+    /// [`MlsError`].
+    pub async fn mls_uncited_key_endings(
+        &self,
+        room: &GroupId32,
+        adds: &[Key],
+        group: mls::MlsGroup<'_>,
+        trees: Trees<'_>,
+    ) -> Result<Vec<mls::KeyEnding>, MlsError> {
+        on_backend!(self, b => mls::uncited_key_endings(b, room, adds, group, trees).await)
     }
 
     /// **A device's withdrawal of its leaf vouch** (CC 5.1;
@@ -251,7 +327,7 @@ impl Engine {
         let gid = crate::ask::seats::group_id32(room.group).ok_or(MlsError::NotRow(
             "the room's group id is not a group reference",
         ))?;
-        let device: Key = pen.iss.clone();
+        let device: Key = ciris_verify_core::edition2::identity_ref(&pen.kid);
         let pending = on_backend!(self, b => mls::unanswered_withdrawals(b, &gid, &device).await)?;
         if let Some(first) = pending.first() {
             return Err(MlsError::WithdrawalUnanswered(first.id));

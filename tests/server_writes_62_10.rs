@@ -14,9 +14,9 @@ use ciris_persist::ask::in_force::{
     device_grants_by, device_grants_to, handler_for, session_holder,
 };
 use ciris_persist::ask::produce::{
-    claim_withdraw, counted_withdraw, device_grant, found_room, further_voice, session_claim,
-    BindingScope, DeviceGrant, Founder, Founding, GroupKind, Pen, RoomVoice, SessionClaimFacts,
-    DELEGATION_SCOPE_OUT_OF_ROLE, SESSION_LEASE_MAX_MS,
+    claim_withdraw, config_set, counted_withdraw, device_grant, found_room, further_voice,
+    session_claim, BindingScope, ClaimScope, ConfigSet, DeviceGrant, Founder, Founding, GroupKind,
+    Pen, RoomVoice, SessionClaimFacts, DELEGATION_SCOPE_OUT_OF_ROLE, SESSION_LEASE_MAX_MS,
 };
 use ciris_persist::ask::rows::{decode_statement, load_row, rows_about_in_family, Loaded};
 use ciris_persist::ask::seats::AskError;
@@ -993,11 +993,11 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
         !now_ids.contains(&target),
         "the replaced grant is no longer in force: {now_ids:?} (before {ids_before:?})"
     );
-    // 9. A withdrawal naming a head this node does not hold: the owner's own
-    //    withdrawal needs no past (rule 1), so it is no wait state; it ends the
-    //    grant. (A state the crate WAITS on, one whose rule reads an unheld
-    //    past, is not reachable with the producers here; the `Waiting`
-    //    propagation in `in_force::ended` has no witness.)
+    // 9. The owner's withdrawal is read over its own past: the Kernel reads the
+    //    statement's voice over the rows it names, so a head this node holds
+    //    lets it end the grant, and a head it does NOT hold makes the reading
+    //    wait (the grant is not ended, and the read says so) until the head
+    //    arrives.
     let mut g4 = grant(&["message_io"]);
     g4.asserted_at_ms = at + 30;
     let st4 = e
@@ -1011,18 +1011,67 @@ async fn run_device(dsn: &str, sd: [u8; 32]) {
         .await
         .unwrap();
     land(e, &v4).await;
-    let missing: Digest32 = [0x55; 32];
-    let wd = claim_withdraw(&owner.pen, &st4, Some(&missing), now_ms()).unwrap();
+    let held_head: Digest32 = row_of(&st4).0;
+    let wd = claim_withdraw(&owner.pen, &st4, Some(&held_head), now_ms()).unwrap();
     let wd = e.sign_draft(&wd).await.unwrap();
-    match e.put_edition2_statement(&wd, None).await {
-        Err(err) => println!("the door refuses a withdrawal with an unheld head: {err}"),
-        Ok(_) => must!(
-            matches!(
-                device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await,
-                Ok(ref v) if v.iter().all(|g| g.row != row_of(&st4))
-            ),
-            "the owner's withdrawal ends the grant"
+    land(e, &wd).await;
+    must!(
+        matches!(
+            device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await,
+            Ok(ref v) if v.iter().all(|g| g.row != row_of(&st4))
         ),
+        "the owner's withdrawal naming a held head ends the grant"
+    );
+    // The same withdrawal naming a head not held waits, leaving the grant in
+    // force, until the head arrives.
+    let mut g5 = grant(&["message_io"]);
+    g5.asserted_at_ms = at + 40;
+    let st5 = e
+        .sign_draft(&device_grant(&owner.pen, &g5).unwrap())
+        .await
+        .unwrap();
+    land(e, &st5).await;
+    let v5 = client
+        .engine
+        .sign_draft(&further_voice(&st5, &client.pen).unwrap())
+        .await
+        .unwrap();
+    land(e, &v5).await;
+    let one = Value::Map(vec![(Value::Text("level".into()), Value::Uint(1))]);
+    let head_draft = config_set(
+        &owner.pen,
+        &ConfigSet {
+            node: &owner.pen.iss,
+            key: "later_head",
+            value: &one,
+            scope: ClaimScope::SelfCollective,
+            head: None,
+            replaces: None,
+            asserted_at_ms: at + 50,
+        },
+    )
+    .unwrap();
+    let head_st = e.sign_draft(&head_draft).await.unwrap();
+    let later_head: Digest32 = row_of(&head_st).0;
+    let wd5 = claim_withdraw(&owner.pen, &st5, Some(&later_head), now_ms()).unwrap();
+    let wd5 = e.sign_draft(&wd5).await.unwrap();
+    match e.put_edition2_statement(&wd5, None).await {
+        Err(err) => println!("the door holds a withdrawal with an unheld head back: {err}"),
+        Ok(_) => {
+            let waiting = device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await;
+            must!(
+                matches!(waiting, Err(AskError::Waiting { .. })),
+                "a withdrawal naming an unheld head waits, the grant not ended: {waiting:?}"
+            );
+            land(e, &head_st).await;
+            must!(
+                matches!(
+                    device_grants_to(dir.as_ref(), &client.pen.iss, now_ms()).await,
+                    Ok(ref v) if v.iter().all(|g| g.row != row_of(&st5))
+                ),
+                "once the head arrives the withdrawal ends the grant"
+            );
+        }
     }
 }
 
@@ -1061,7 +1110,13 @@ async fn run_withdraw_placement(dsn: &str, sd: [u8; 32]) {
         let target = holder.engine.sign_draft(&d).await.unwrap();
         for counted in [false, true] {
             let w = if counted {
-                counted_withdraw(&holder.pen, &target, None, now_ms())
+                counted_withdraw(
+                    &holder.pen,
+                    &target,
+                    None,
+                    now_ms(),
+                    &ciris_persist::ask::produce::VoiceEntries::NoneCited,
+                )
             } else {
                 claim_withdraw(&holder.pen, &target, None, now_ms())
             };

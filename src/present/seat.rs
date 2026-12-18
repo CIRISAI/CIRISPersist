@@ -30,6 +30,7 @@ use super::k5::key_end::KeyView;
 use super::k5::root::RootView;
 use super::k5::seat::{Conf, Obj, SeatCut, SeatKind};
 use super::{Id, Key, PRow, Word};
+use crate::federation::edition2::emit::is_of_target_family;
 use crate::federation::edition2::names::{Name, RowId};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -192,12 +193,6 @@ pub struct SeatCtx<'a> {
     /// the one row that founds the roster.
     /// Absent: such a row is not presentable and [`derive`] refuses it.
     pub self_roster_founding: Option<Id>,
-    /// The row is the one-statement OPENER of a self roster window
-    /// (`self_roster_add`, `self_roster_evict`): presented as a non-seat row
-    /// that carries [`SeatRow::adds`] / [`SeatRow::evicts`]. Producer: the
-    /// window lane: `WinFacts::kind == Some(Open)` for this row, the acts
-    /// table's window of the row's act.
-    pub lone_opener: bool,
     /// The founding record the occurrence's `refs.head` walks back to carries
     /// `room`: the roster is a voice's key roster (scope `key`), not a
     /// person's self roster (scope `self`). Never read off a member of the
@@ -239,6 +234,11 @@ pub struct SeatCtx<'a> {
     /// A counted `withdraws`'s target cells [G10]. Producer: the target row's
     /// own presented `to`/`scope`/`obj` (the held target row).
     pub target_seat: Option<TargetSeat>,
+    /// The family of the row a `withdraws` names as its target. Producer: the
+    /// presented target (a lookup); `None` where the target is not presented.
+    /// A withdrawal that states another family is a row of no seat act
+    /// (`emit::is_of_target_family`).
+    pub target_family: Option<String>,
     /// A reader's row over a room naming a head [G11]: the room. Producer:
     /// `head`'s group of the head the row names (`seat::group_of`).
     pub reader_ack_room: Option<Obj<Id, Key>>,
@@ -687,6 +687,13 @@ fn facts_of(row: &PRow, ctx: &SeatCtx<'_>) -> Result<SeatFacts, SeatPresentError
 }
 
 fn withdraws(row: &PRow, ctx: &SeatCtx<'_>, f: &mut SeatFacts) {
+    if ctx
+        .target_family
+        .as_deref()
+        .is_some_and(|t| !is_of_target_family(&row.row_type, &row.family, t))
+    {
+        return;
+    }
     f.target = one_of(&row.refs, ROLE_TARGET);
     if counted(row) {
         f.kind = SeatKind::Unseat;
@@ -950,7 +957,7 @@ fn by_family(
 
 /// The key of the owner's statement on an owner binding: the one voice whose
 /// `iss` is the payload `author` (Kernel, 2026-11-29).
-fn owner_statement_key(row: &PRow) -> Result<Key, SeatPresentError> {
+pub(crate) fn owner_statement_key(row: &PRow) -> Result<Key, SeatPresentError> {
     let author = row
         .author
         .as_deref()
@@ -971,9 +978,9 @@ fn owner_statement_key(row: &PRow) -> Result<Key, SeatPresentError> {
 /// so it is among `cosigners()` when it is among the voices. The head, the
 /// policy and the counted cells are the common cells (`refs.head`, ctx).
 ///
-/// The lone path: the one-statement opener of the `self_roster_add` /
-/// `self_roster_evict` window is a non-seat row that carries the founding row
-/// as its object and [`SeatRow::adds`] / [`SeatRow::evicts`].
+/// The lone path is the same row: it carries [`SeatRow::adds`] /
+/// [`SeatRow::evicts`] beside its seat facts (the Kernel's one presentation of
+/// a self roster's proposal).
 fn self_roster_row(
     row: &PRow,
     ctx: &SeatCtx<'_>,
@@ -995,14 +1002,13 @@ fn self_roster_row(
         .ok_or(SeatPresentError::NoSelfRosterFounding)?;
     let adds = is_family(row, P_OCCURRENCE);
     f.obj = Some(Obj::Row(founding));
-    if ctx.lone_opener {
-        // A non-seat row: kind stays `Other`, no `to`, no scope, no conf.
-        if adds {
-            f.adds = Some(vec![key]);
-        } else {
-            f.evicts = Some(key);
-        }
-        return Ok(());
+    // One row, both ways: the counted change, and the opener of its one-day
+    // window, which says the key it adds or removes. Without it a landing
+    // changes nothing.
+    if adds {
+        f.adds = Some(vec![key.clone()]);
+    } else {
+        f.evicts = Some(key.clone());
     }
     f.kind = if adds {
         SeatKind::Offer
@@ -1314,6 +1320,10 @@ pub struct PersistCut<'a> {
     pub key_view: Option<&'a dyn KeyView<Id, Key>>,
     /// The trust root this node reads, for a stalled recovery.
     pub trust_root: Option<&'a dyn RootView<Id, Key, Obj<Id, Key>>>,
+    /// The device links the reader holds, for a conclusion rule to read beside
+    /// a row's own past. Always the links of a reading concluded WITHOUT links
+    /// (`seat::Links::of`), never of one that had them.
+    pub links: Option<&'a super::k5::seat::Links<'a, PRow>>,
 }
 
 impl CutSpec<PRow> for PersistCut<'_> {
@@ -1346,6 +1356,20 @@ impl CutSpec<PRow> for PersistCut<'_> {
     fn key_view(&self) -> Option<&dyn KeyView<Id, Key>> {
         self.key_view
     }
+    fn links(&self) -> Option<&super::k5::seat::Links<'_, PRow>> {
+        self.links
+    }
+    /// The crate's rule for a landing, read under THIS cut (its key view and
+    /// links), not the plain seat cut's.
+    fn landing_stands(
+        &self,
+        c: &super::k5::layers::Concluded<'_, PRow>,
+        law: &super::k5::seat::SeatLaw,
+        l: usize,
+        cut_counts: &dyn Fn(usize) -> bool,
+    ) -> bool {
+        super::k5::window::self_roster_stands(c, law, self, l, cut_counts)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1354,6 +1378,18 @@ impl CutSpec<PRow> for PersistCut<'_> {
 
 impl super::k5::seat::SeatRow for PRow {
     type Word = Word;
+    /// A key's own revocation spares an act of that key that states an instant
+    /// before the revocation's stated moment (rows of the key before it
+    /// stand, those at or after it are void). Every row states its instant, so
+    /// the act-in-past arm is not needed; a revocation stating no moment
+    /// spares nothing.
+    fn revocation_spares(&self, act: &Self, _act_in_past: bool) -> bool {
+        self.key
+            .revocation
+            .as_ref()
+            .and_then(|(_, moment)| *moment)
+            .is_some_and(|m| act.asserted_at_ms < m)
+    }
     fn trusted_through(&self) -> &[Id] {
         &self.seat.trusted_through
     }

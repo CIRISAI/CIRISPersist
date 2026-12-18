@@ -61,6 +61,11 @@ pub struct AudFacts {
     /// addressed by `digest`, the SHA-256 it names; `None` on every other row
     /// (and on a chunked file, which names a stream).
     pub digest: Option<[u8; 32]>,
+    /// v63.1.0 (Kernel 0.7.2 `blob::FileRow::carries_bytes`, CC 3.1.2.1): the
+    /// row cites its blob by digest and never carries it in the row, at any
+    /// size: a file-tree manifest row read as the file `file_row_of` plans
+    /// (CIRISEdge#1128). `false` on a `file:v1` row.
+    pub blob_by_digest: bool,
     /// v62.0.3 (Kernel 0.6.10 `blob::FileRow::names_digest`, CC C18): on a
     /// `file:v1` row, the digests of its blind members (the SD-CWT
     /// `redacted_claim_keys` of its payload and its body, CC 2.6.1.10): the
@@ -68,6 +73,11 @@ pub struct AudFacts {
     /// `edition2::disclosure::open` yields it. A takedown may cite one as its
     /// `content_sha256`. Empty on every other row.
     pub blind: Vec<[u8; 32]>,
+    /// On a self roster's removal proposal (`identity:occurrence_revocation`):
+    /// the key it removes, its `occurrence_key_id`. `None` on every other row,
+    /// the add (`identity:occurrence`), the held row, the landing and the
+    /// answers included.
+    pub removal_target: Option<Key>,
 }
 
 /// What a key row says of its room, owned (the crate's `KeyRoom` borrows).
@@ -358,7 +368,11 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         cited_by_bundle: false,
         binding_owner: binding_owner(r),
         digest: file_digest(r),
+        blob_by_digest: false,
         blind: blind_digests(r),
+        removal_target: (r.family == "identity:occurrence_revocation")
+            .then(|| text(r, "occurrence_key_id").map(str::to_owned))
+            .flatten(),
     };
     row.aud = facts;
     Ok(())
@@ -418,6 +432,12 @@ impl super::k5::audience::AudienceRow for PRow {
     }
     fn concluded(&self) -> bool {
         self.aud.concluded
+    }
+    fn removal_target(&self) -> Option<&Key> {
+        self.aud.removal_target.as_ref()
+    }
+    fn is_withdrawal(&self) -> bool {
+        self.row_type == "withdraws"
     }
     fn evidence(&self) -> Option<&Id> {
         self.aud.evidence.as_ref()

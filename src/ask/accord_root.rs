@@ -34,8 +34,10 @@ use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::composite_verify::{
     verify_composite_via_directory, CompositeVerifyError, LiveSigner,
 };
-use crate::federation::edition2::emit::family_of_dimension;
-use crate::federation::edition2::genesis::{baked_genesis_anchor, Anchor, PlacedHolder};
+use crate::federation::edition2::emit::{
+    family_of_dimension, family_of_statement, is_of_target_family,
+};
+use crate::federation::edition2::genesis::{reader_anchor, Anchor, PlacedHolder};
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::root::{PGrant, ACCEPTS_DIMENSION, GRANT_FAMILY};
@@ -209,7 +211,10 @@ where
         }
     }
     if !lacks.is_empty() {
-        return Err(RootError::Waiting { lacks });
+        return Err(RootError::Waiting {
+            lacks,
+            not_presentable: Vec::new(),
+        });
     }
     Ok((any, acks, live, signed))
 }
@@ -221,11 +226,15 @@ where
 /// # Errors
 /// [`RootError::Waiting`] for an incomplete set; [`RootError::Present`] for a
 /// failed read.
-pub async fn owner_of<D>(dir: &D, node: &str) -> Result<crate::ask::seats::OwnerReading, RootError>
+pub async fn owner_of<D>(
+    dir: &D,
+    node: &str,
+    reader: crate::ask::seats::Reader<'_>,
+) -> Result<crate::ask::seats::OwnerReading, RootError>
 where
     D: FederationDirectory + ?Sized,
 {
-    owner_of_in(dir, node, None).await
+    owner_of_in(dir, node, None, reader).await
 }
 
 /// [`owner_of`], over the ownership rows in `allowed` only where it is given
@@ -239,6 +248,7 @@ pub async fn owner_of_in<D>(
     dir: &D,
     node: &str,
     allowed: Option<&BTreeSet<RowId>>,
+    reader: crate::ask::seats::Reader<'_>,
 ) -> Result<crate::ask::seats::OwnerReading, RootError>
 where
     D: FederationDirectory + ?Sized,
@@ -258,10 +268,19 @@ where
             id: None,
             why: e.to_string(),
         })?;
-    crate::ask::seats::owner_reading_in(dir, &node.to_owned(), &ids, allowed)
+    crate::ask::seats::owner_reading_in(dir, &node.to_owned(), &ids, allowed, reader)
         .await
         .map_err(|e| match e {
-            crate::ask::seats::AskError::Waiting { lacks, .. } => RootError::Waiting { lacks },
+            crate::ask::seats::AskError::Waiting {
+                lacks,
+                not_presentable,
+            } => RootError::Waiting {
+                lacks,
+                not_presentable: not_presentable
+                    .into_iter()
+                    .map(|(id, why)| (id, why.to_string()))
+                    .collect(),
+            },
             other => RootError::Present {
                 id: None,
                 why: other.to_string(),
@@ -273,7 +292,7 @@ where
 /// acceptance edges; the node's own edges are read only while its owner has
 /// signed no acceptance edge at all (the owner's first edge ends that for
 /// good), and an unowned node reads its own. Each edge's attached head is
-/// an acknowledgement, anchored at the baked genesis. The edges carry no
+/// an acknowledgement, anchored at the node's trust-edge anchor ([`reader_anchor`]: the baked genesis). The edges carry no
 /// refs, so they are presented as concurrent (C5; Kernel K1), listed in
 /// row-id order. `None` where the edges read attach no bundle: the caller
 /// reads at the anchor ([`crate::ask::root::reader_for`]).
@@ -285,22 +304,35 @@ pub async fn node_reader<D>(dir: &D, node: &str) -> Result<Option<ReaderAcks>, R
 where
     D: FederationDirectory + ?Sized,
 {
-    let owner = owner_of(dir, node).await?.owner;
+    let owner = owner_of(dir, node, crate::ask::seats::Reader::Everyone)
+        .await?
+        .owner;
+    // v63.1.0 -- the node's OWN edges are authored under the identity it signs
+    // as: a key seated in a person's roster signs as that person
+    // ([`crate::ask::party::bound_identity`]), an unbound key as itself. The
+    // ownership read stays on the node's key.
+    let signs_as = crate::ask::party::bound_identity(dir, &node.to_owned())
+        .await
+        .map_err(|e| RootError::Present {
+            id: None,
+            why: format!("the identity the node signs as: {e}"),
+        })?
+        .unwrap_or_else(|| node.to_owned());
     let acks = match owner {
         Some(o) => {
             let (owner_signed, owner_acks) = edges_of(dir, &o).await?;
             if owner_signed {
                 owner_acks
             } else {
-                edges_of(dir, node).await?.1
+                edges_of(dir, &signs_as).await?.1
             }
         }
-        None => edges_of(dir, node).await?.1,
+        None => edges_of(dir, &signs_as).await?.1,
     };
     if acks.is_empty() {
         return Ok(None);
     }
-    let Anchor::ObjectId(anchor) = baked_genesis_anchor() else {
+    let Anchor::ObjectId(anchor) = reader_anchor() else {
         return Err(RootError::Undecided {
             what: "no baked genesis anchor to read the node's acknowledgements from".into(),
             row: None,
@@ -313,6 +345,47 @@ where
         acks: acks.into_iter().collect(),
         after: Some(vec![Vec::new(); n]),
     }))
+}
+
+/// The reader of the node a directory belongs to, asked only where it
+/// matters: with no more than one valid bundle held every reader reads the
+/// same, so `None` is answered without reading the node's edges. With several
+/// valid bundles it is [`node_reader`] for the node key the host set on the
+/// directory (`FederationDirectory::node_key_id`).
+///
+/// A directory whose node key is not an identity-ref (an earlier-form id)
+/// names a node with no composite key: it cannot author an acceptance edge, so
+/// its reader acknowledged nothing and reads at its anchor (`None`).
+///
+/// # Errors
+/// As [`node_reader`]; and, with several valid bundles held,
+/// [`RootError::Undecided`] (`node_identity_unknown`) where the directory
+/// names no node: the identity
+/// is genuinely unknown, and nothing is read at the anchor in its place (a
+/// caller that wants the anchor asks `..._for(.., None, ..)`).
+pub async fn directory_reader<D>(dir: &D) -> Result<Option<ReaderAcks>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if crate::ask::root::counted_bundles(dir).await?.len() <= 1 {
+        return Ok(None);
+    }
+    match dir.node_key_id() {
+        Some(node) => {
+            if ciris_verify_core::edition2::is_identity_ref(&node) {
+                node_reader(dir, &node).await
+            } else {
+                Ok(None)
+            }
+        }
+        other => Err(RootError::Undecided {
+            what: format!(
+                "node_identity_unknown: several bundles are held and this directory does not \
+                 know which node it belongs to ({other:?})"
+            ),
+            row: None,
+        }),
+    }
 }
 
 /// The accord holders in force for `reader` (the crate's answer), each with
@@ -544,7 +617,7 @@ where
             Err(GrantRefusal::Root(e @ (RootError::Directory(_) | RootError::Gather(_)))) => {
                 return Err(e)
             }
-            Err(GrantRefusal::Root(RootError::Waiting { lacks: l })) => lacks.extend(l),
+            Err(GrantRefusal::Root(RootError::Waiting { lacks: l, .. })) => lacks.extend(l),
             // Not a root grant (an acceptance shares the family).
             Err(GrantRefusal::Root(RootError::Present { .. })) => {}
             Err(GrantRefusal::NotInForce {
@@ -624,23 +697,38 @@ where
     Ok((r, acceptance))
 }
 
-/// The bundles a held lineage places, as Verify's reading looks them up.
-pub(crate) struct HeldBundles(Vec<ciris_verify_core::edition2::genesis::GenesisPlacement>);
+/// The bundles a held lineage places, as Verify's reading looks them up, and
+/// the kernel's answers about their lineage ([`crate::ask::root::bundle_lines`]),
+/// read together and held for one read, never stored.
+pub(crate) struct HeldBundles {
+    placed: Vec<ciris_verify_core::edition2::genesis::GenesisPlacement>,
+    lines: std::collections::BTreeMap<[u8; 32], crate::ask::root::BundleLine>,
+    /// The node's reader and the kernel's answer for each grant, asked once
+    /// in this read and dropped with it ([`crate::ask::builds`]).
+    pub(crate) kernel: std::sync::Mutex<KernelAsked>,
+}
+
+/// What the kernel has been asked in one read of the held bundles.
+#[derive(Default)]
+pub(crate) struct KernelAsked {
+    /// The node's reader, or the token of why it cannot be concluded.
+    pub(crate) reader: Option<Result<Option<ReaderAcks>, String>>,
+    /// Per grant: the reason the kernel ends its standing, if it does.
+    pub(crate) ends: std::collections::BTreeMap<RowId, Option<String>>,
+    /// How many times the kernel was asked of a grant in this read.
+    pub(crate) asks: usize,
+}
 
 impl bs::BundleLookup for HeldBundles {
     fn view(&self, head: &[u8; 32]) -> bs::BundleView {
-        match self.0.iter().find(|p| p.object_id == *head) {
+        match self.placed.iter().find(|p| p.object_id == *head) {
             Some(p) => bs::BundleView::Holders(bs::BundleRoster::from_placement(p)),
             None => bs::BundleView::NotHeld,
         }
     }
 
     fn descends(&self, head: &[u8; 32], from: &[u8; 32]) -> bs::Descent {
-        if head == from && self.0.iter().any(|p| p.object_id == *head) {
-            bs::Descent::SameOrLater
-        } else {
-            bs::Descent::NotHeld
-        }
+        crate::ask::root::descent_of(&self.lines, head, from)
     }
 }
 
@@ -696,9 +784,11 @@ pub(crate) async fn held_bundles<D>(dir: &D) -> Result<HeldBundles, RootError>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(HeldBundles(
-        in_force(dir, None, None).await?.valid().to_vec(),
-    ))
+    Ok(HeldBundles {
+        placed: in_force(dir, None, None).await?.valid().to_vec(),
+        lines: crate::ask::root::bundle_lines(dir).await?,
+        kernel: std::sync::Mutex::default(),
+    })
 }
 
 /// v62.6.0 — the statements Verify reads a root grant's standing over, for
@@ -773,8 +863,14 @@ where
     D: FederationDirectory + ?Sized,
 {
     let in_past = |i: &RowId| allowed.is_none_or(|a| a.contains(i));
-    let reading = owner_of_in(dir, key, allowed).await?;
+    let reading = owner_of_in(dir, key, allowed, crate::ask::seats::Reader::Everyone).await?;
     let grant_statements = dir.edition2_voices(grant).await?;
+    // A withdrawal counts under the family its target's statement states.
+    let of_family = |w: &crate::present::PRow, target: Option<&Vec<u8>>| {
+        target
+            .and_then(|st| family_of_statement(st))
+            .is_some_and(|(family, _)| is_of_target_family(&w.row_type, &w.family, &family))
+    };
     // The rows that name the grant: the owner's answers, and the withdrawals.
     let mut answers: Vec<Vec<u8>> = Vec::new();
     let mut grant_withdrawals: Vec<Vec<u8>> = Vec::new();
@@ -790,7 +886,9 @@ where
         let voices = dir.edition2_voices(&id).await?;
         match (row.row_type.as_str(), row.author.is_some()) {
             ("scores", _) => answers.extend(voices),
-            ("withdraws", false) => grant_withdrawals.extend(voices),
+            ("withdraws", false) if of_family(&row, grant_statements.first()) => {
+                grant_withdrawals.extend(voices);
+            }
             _ => {}
         }
     }
@@ -804,7 +902,7 @@ where
                 continue;
             }
             if let Loaded::Row(row) = rows::load_row(dir, &id).await.map_err(gather)? {
-                if row.row_type == "withdraws" && row.author.is_some() {
+                if row.row_type == "withdraws" && row.author.is_some() && of_family(&row, Some(a)) {
                     answer_withdrawals.extend(dir.edition2_voices(&id).await?);
                 }
             }

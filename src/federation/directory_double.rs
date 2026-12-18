@@ -336,11 +336,16 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.disclosure_seal_rows_at(at_rest_sha256).await
     }
-    async fn drop_erased_row(&self, row_id: &edition2::names::RowId) -> Result<u64, Error> {
+    async fn drop_erased_row(
+        &self,
+        row_id: &edition2::names::RowId,
+        withdrawal: &edition2::names::RowId,
+        stub: &str,
+    ) -> Result<u64, Error> {
         if let Some(e) = self.faulted("drop_erased_row") {
             return Err(e);
         }
-        self.inner.drop_erased_row(row_id).await
+        self.inner.drop_erased_row(row_id, withdrawal, stub).await
     }
     async fn drop_held_row(&self, row_id: &edition2::names::RowId) -> Result<u64, Error> {
         if let Some(e) = self.faulted("drop_held_row") {

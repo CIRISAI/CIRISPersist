@@ -1280,13 +1280,46 @@ pub struct BindTransport {
     pub onion_hop_xwing_pubkey: Option<Vec<u8>>,
 }
 
+/// CC 5.4.6 (only a peer the owner addressed): a dial hint is where a node
+/// can be dialled. A row placed in a room, a community, a family or any other
+/// group (`cohort_scope` `family`, `community`, `affiliations`) is read by
+/// every member, and sharing a group is no choice of the owner's, so such a
+/// row carries none. `self`, an address to one contact and `federation` are
+/// the placements that may. The ONE check of both producers
+/// ([`crate::ask::produce::occurrence`] and [`bind_payload`]); the door
+/// refuses nothing here, so rows stored by an earlier version stay readable.
+///
+/// # Errors
+/// `InvalidArgument` naming `dial_hints` for hints on a group placement.
+pub fn check_dial_hints_placement(
+    cohort_scope: Option<&str>,
+    has_hints: bool,
+) -> Result<(), Error> {
+    use crate::federation::types::cohort_scope as scope;
+    match cohort_scope {
+        Some(c)
+            if has_hints && [scope::FAMILY, scope::COMMUNITY, scope::AFFILIATIONS].contains(&c) =>
+        {
+            Err(Error::InvalidArgument(format!(
+                "{OCCURRENCE_FAMILY}: `dial_hints` on a row placed in `{c}`: members of a room, \
+                 community, family or group would read where the node can be dialled, which \
+                 only a peer the owner addressed may (CC 5.4.6); place the row at `self`, \
+                 address it to one contact or place it at `federation`"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// v62.0.0 (v62 P8) — the payload of a bind (CC 2.6.1.3 deterministic map
 /// order), the inverse of [`read_payload`].
 ///
 /// # Errors
 /// `edition2_payload_invalid` for transport keys whose destination hash
-/// cannot be derived.
+/// cannot be derived; `InvalidArgument` for `dial_hints` on a group placement
+/// ([`check_dial_hints_placement`]).
 pub fn bind_payload(t: &BindTerms) -> Result<Value, Error> {
+    check_dial_hints_placement(t.cohort_scope.as_deref(), !t.dial_hints.is_empty())?;
     let text = |s: &str| Value::Text(s.to_owned());
     let mut m: Vec<(Value, Value)> = vec![
         (text("asserted_at"), Value::Uint(t.asserted_at_ms)),
@@ -1575,9 +1608,14 @@ where
     F: FederationDirectory + ?Sized,
 {
     let producer = "identity_occurrence";
-    let (_kid, iss) = super::produce::signer_identity(signer)
+    let (_kid, own) = super::produce::signer_identity(signer)
         .await
         .map_err(|e| super::emit::composite_signing_unavailable(producer, &e.to_string()))?;
+    // The occurrence key's own statement is its proof of possession: it keeps
+    // the key's own reference. Any other signer signs as the identity it is
+    // bound under.
+    let (_kid, iss) =
+        super::produce::signer_pen(dir, signer, own == terms.occurrence_key_id).await?;
     if iss != terms.occurrence_key_id && iss != terms.author {
         return Err(Error::InvalidArgument(format!(
             "{OCCURRENCE_FAMILY}: the signer {iss} is neither the occurrence key {} nor the \
@@ -1587,6 +1625,7 @@ where
     }
     let statement = super::produce::sign_row(
         signer,
+        &iss,
         &terms.occurrence_key_id,
         "scores",
         OCCURRENCE_FAMILY,

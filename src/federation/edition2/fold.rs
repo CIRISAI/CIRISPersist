@@ -2585,6 +2585,8 @@ pub fn drop_held_row_sqlite(conn: &mut rusqlite::Connection, row_id: &RowId) -> 
 /// held row names it under `target` (the withdrawal that erases it, which
 /// stays) and no attestation row stands under its id. Whether that withdrawal
 /// retracts it is the caller's reading (the Kernel's `withdraws::admits`).
+/// `stub`, the row's kept set (CC 2.7.10), is written in the same transaction,
+/// under the id of the `withdrawal`.
 ///
 /// # Errors
 /// sqlite errors.
@@ -2592,6 +2594,8 @@ pub fn drop_held_row_sqlite(conn: &mut rusqlite::Connection, row_id: &RowId) -> 
 pub fn drop_erased_row_sqlite(
     conn: &mut rusqlite::Connection,
     row_id: &RowId,
+    withdrawal: &RowId,
+    stub: &str,
 ) -> Result<u64, Error> {
     let be = |e: rusqlite::Error| Error::Backend(format!("drop_erased_row: {e}"));
     let tx = crate::store::sqlite_conn_model::write_tx(conn).map_err(be)?;
@@ -2608,6 +2612,13 @@ pub fn drop_erased_row_sqlite(
     if !named {
         return Ok(0);
     }
+    tx.execute(
+        "INSERT INTO purge_row_stubs (row_id, notice_id, stub) SELECT ?1, ?2, ?3 \
+         WHERE EXISTS (SELECT 1 FROM ceg_statements WHERE row_id = ?4) \
+         ON CONFLICT (row_id) DO NOTHING",
+        rusqlite::params![row_id.hex(), withdrawal.hex(), stub, id],
+    )
+    .map_err(be)?;
     let n = tx
         .execute(
             "DELETE FROM ceg_statements WHERE row_id = ?1",
@@ -2962,6 +2973,8 @@ pub async fn drop_held_row_postgres(
 pub async fn drop_erased_row_postgres(
     client: &mut deadpool_postgres::Object,
     row_id: &RowId,
+    withdrawal: &RowId,
+    stub: &str,
 ) -> Result<u64, Error> {
     let be = |e: tokio_postgres::Error| Error::Backend(format!("drop_erased_row: {e}"));
     let tx = client.transaction().await.map_err(be)?;
@@ -2980,6 +2993,16 @@ pub async fn drop_erased_row_postgres(
     if !named {
         return Ok(0);
     }
+    let notice = withdrawal.hex();
+    tx.execute(
+        "INSERT INTO cirislens.purge_row_stubs (row_id, notice_id, stub) \
+         SELECT $1::text, $2::text, $3::text \
+         WHERE EXISTS (SELECT 1 FROM cirislens.ceg_statements WHERE row_id = $4) \
+         ON CONFLICT (row_id) DO NOTHING",
+        &[&hex, &notice, &stub, &id],
+    )
+    .await
+    .map_err(be)?;
     let n = tx
         .execute(
             "DELETE FROM cirislens.ceg_statements WHERE row_id = $1",

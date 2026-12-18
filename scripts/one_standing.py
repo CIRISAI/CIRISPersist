@@ -97,10 +97,9 @@ OF_FIELDS = {"roster_size", "of", "n"}
 RATCHET: dict[tuple[str, str, str], tuple[int, str]] = {
     # v62.0.4 — reviewed by the lead (Eric, 12-03): two v62.0.3 sites, added
     # until the one reader lands.
-    ('bundle', 'src/ask/admit.rs', 'gather_keys'): (1, "pre12 genesis placement (CC 2.6.1.11): the rows a Valid bundle places; -> standing::bundle_holders (CLEAN S1)"),
+    ('bundle', 'src/ask/admit.rs', 'genesis_placed_rows'): (1, "pre12 genesis placement (CC 2.6.1.11): the rows a Valid bundle places; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/ask/root.rs', 'holder_revocations'): (1, "Kernel 0.6.13: the revocations of a seated holder key; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/engine.rs', '<top>'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
-    ('bundle', 'src/engine.rs', 'canonical_bootstrap_hints'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/engine.rs', 'genesis_in_force'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/engine.rs', 'report_genesis_at_boot'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/federation/edition2/accord_rescan.rs', 'accord_root_not_held'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
@@ -116,7 +115,6 @@ RATCHET: dict[tuple[str, str, str], tuple[int, str]] = {
     ('bundle', 'src/federation/edition2/trust_root_group.rs', 'holders_in_force'): (1, 'THE in-force holders seam (KR-fix2; KB-fix1 routes every holder reader here): the S1 target, kept'),
     ('bundle', 'src/federation/edition2/trust_root_group.rs', 'is_bundle_holder'): (1, 'copy 3 (bool); CLEAN S1'),
     ('bundle', 'src/federation/genesis/posture.rs', 'bundle_in_force'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
-    ('bundle', 'src/ffi/pyo3.rs', 'canonical_bootstrap_hints'): (2, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/ffi/pyo3.rs', 'report_genesis_at_boot'): (1, "reads the bundle's holders inline; -> standing::bundle_holders (CLEAN S1)"),
     ('bundle', 'src/ffi/pyo3.rs', 'reset_engine'): (1, "not a bundle: the Python runtime's holder count"),
     ('label', 'src/federation/edition2/occurrence.rs', 'is_person'): (1, 'reads a reserved role off identity_type; CC rc20 3.4.7 (CLEAN S9 triage)'),

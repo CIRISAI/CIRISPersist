@@ -246,6 +246,7 @@ Engine	local_pqc_public_key_b64	ontological
 Engine	local_public_key_b64	ontological	
 Engine	lookup_public_key	ontological	
 Engine	maintain	procedural	
+Engine	store_space	procedural
 Engine	maintenance_prune_audit_chain	testimonial	self_audit
 Engine	owner_of_json	empirical	
 Engine	public_key_b64	ontological	
@@ -372,3 +373,30 @@ Engine	trust_root_statements_response_json	empirical
 # v61.3.0 (CIRISPersist#1252) — the cosign sweep acts (lands, expires, ends a
 # hold): deontic, as execute_self_roster_due. The wire ref is a derivation
 # rule (the act's bytes, their hash): nomological, as ledger_derive_id.
+# v63.1.0 — the author's own copy. `set_local_device_keys`, `withdrawal_sweep`
+# and `own_copy_answer` are DEONTIC: each decides whether a withdrawn row's
+# copy on this node is deleted or kept (the keys the host reports, the sweep
+# that carries the cuts out, the person's keep or delete). The reads
+# (`local_device_keys`, `own_copies_waiting`, `own_copy_after_withdrawal` and
+# its many form) are EMPIRICAL: re-derivable from the held rows and the
+# reported keys; a wrong answer is asked again.
+Engine	set_local_device_keys	deontic	
+Engine	withdrawal_sweep	deontic	
+Engine	own_copy_answer	deontic	
+Engine	local_device_keys	empirical	
+Engine	own_copies_waiting	empirical	
+Engine	own_copy_after_withdrawal	empirical	
+Engine	own_copy_after_withdrawal_many	empirical
+#
+# v63.1.0 — `regrant_content_to` is DEONTIC: it decides which sealed content a
+# returned device may read (the person's confirmation of the device).
+Engine	regrant_content_to	deontic		
+# v63.1.0 — the silence of a device asked to leave. `may_sign_by_itself` and
+# `acknowledge_removal_request` are DEONTIC: they decide whether the device may
+# sign unasked. The two reads report rows held. `object_to_removal` is
+# PROCEDURAL, as `voice_draft`: it drafts and signs nothing.
+Engine	acknowledge_removal_request	deontic	
+Engine	may_sign_by_itself	deontic	
+Engine	removal_asked_of	empirical	
+Engine	removals_to_object	empirical	
+Engine	object_to_removal	procedural	

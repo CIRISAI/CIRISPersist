@@ -73,7 +73,7 @@ async fn person_key_set<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let all = seats::devices_of(dir, identity, true).await?;
+    let all = seats::devices_of(dir, identity, true, crate::ask::seats::Reader::Everyone).await?;
     let mut keys: BTreeSet<Key> = all
         .iter()
         .filter(|d| d.live)
@@ -492,7 +492,7 @@ async fn person_of<D>(dir: &D, key: &Key) -> Result<Option<Key>, PersonError>
 where
     D: FederationDirectory + ?Sized,
 {
-    match seats::person_of_key(dir, key).await {
+    match seats::person_of_key(dir, key, crate::ask::seats::Reader::Everyone).await {
         Ok(p) => Ok(p),
         Err(AskError::Waiting { .. }) => Ok(None),
         Err(e) => Err(e.into()),
@@ -769,20 +769,6 @@ pub struct Contact {
     pub binding: RowId,
 }
 
-/// A route of a live device: its occurrence row's transport and dial hints,
-/// each CBOR-encoded as the row states it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeviceRoute {
-    /// The device key.
-    pub device: Key,
-    /// The occurrence row.
-    pub occurrence_row: RowId,
-    /// The `transport_destination` member, CBOR; `None` where it states none.
-    pub transport_destination: Option<Vec<u8>>,
-    /// The `dial_hints` member, CBOR; `None` where it states none.
-    pub dial_hints: Option<Vec<u8>>,
-}
-
 /// One call's answer: everything the seat lane says of the identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonDirectory {
@@ -794,15 +780,13 @@ pub struct PersonDirectory {
     pub devices: Vec<DeviceEntry>,
     /// The nodes its live owner bindings bind.
     pub owned_nodes: Vec<OwnedNode>,
-    /// The routes its live devices' occurrence rows state.
-    pub routes: Vec<DeviceRoute>,
     /// v62.3.0 — its contacts ([`contacts_of`]).
     pub contacts: Vec<Contact>,
 }
 
 /// **The person's directory entry**, composed of the seat lane's readings:
 /// `key:record`, [`seats::devices_of`] (live), [`seats::owner_reading`] over
-/// the nodes its keys bound, and the live occurrences' routes. A node whose
+/// the nodes its keys bound. A node whose
 /// bindings are not all held, or that is not owned by one of the person's
 /// keys, is not listed (a wait is not an answer).
 ///
@@ -840,8 +824,9 @@ where
     };
     // the live devices
     let mut devices = Vec::new();
-    let mut routes = Vec::new();
-    for device in seats::devices_of(dir, identity, false).await? {
+    for device in
+        seats::devices_of(dir, identity, false, crate::ask::seats::Reader::Everyone).await?
+    {
         let (mut scope, mut group, mut for_key_id) = (None, None, None);
         if let Some(row) = device.occurrence_row {
             if let Loaded::Row(r) = rows::load_row(dir, &row).await? {
@@ -855,22 +840,6 @@ where
                 scope = text("cohort_scope");
                 group = text("family_id").or_else(|| text("community_id"));
                 for_key_id = text("for_key_id");
-                let enc = |m: &str| {
-                    r.payload
-                        .as_ref()
-                        .and_then(|p| p.get_text(m))
-                        .map(ciris_verify_core::cde::encode)
-                };
-                let (transport_destination, dial_hints) =
-                    (enc("transport_destination"), enc("dial_hints"));
-                if transport_destination.is_some() || dial_hints.is_some() {
-                    routes.push(DeviceRoute {
-                        device: device.key.clone(),
-                        occurrence_row: row,
-                        transport_destination,
-                        dial_hints,
-                    });
-                }
             }
         }
         devices.push(DeviceEntry {
@@ -888,7 +857,6 @@ where
         key_record,
         devices,
         owned_nodes: owned,
-        routes,
         contacts,
     })
 }
@@ -966,8 +934,17 @@ where
     if node == key {
         return Ok(NodeAnswersFor::Yes);
     }
-    let Some(types) = crate::ask::admit::identity_types_of(dir, key).await? else {
-        return Ok(NodeAnswersFor::CannotSay);
+    let types = match crate::ask::admit::type_of_key_or_its_person(dir, key).await {
+        Ok(Some(t)) => t,
+        Ok(None) => return Ok(NodeAnswersFor::CannotSay),
+        Err(AskError::Waiting {
+            mut lacks,
+            not_presentable,
+        }) => {
+            lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
+            return wait(lacks);
+        }
+        Err(e) => return Err(e.into()),
     };
     // v62.6.1 (CIRISPersist#1326) — a node key is answered for by that node
     // alone: any other claimer is a No, whatever the store knows of the
@@ -977,7 +954,7 @@ where
     if types.iter().any(|t| t == "node") {
         return Ok(NodeAnswersFor::NoNotAmongKnown);
     }
-    let person = match seats::person_of_key(dir, key).await {
+    let person = match seats::person_of_key(dir, key, crate::ask::seats::Reader::Everyone).await {
         Ok(p) => p.unwrap_or_else(|| key.clone()),
         Err(AskError::Waiting {
             mut lacks,
@@ -1004,7 +981,7 @@ where
         Err(e) => return Err(e.into()),
     };
     if !ids.is_empty() {
-        match seats::owner_reading(dir, node, &ids).await {
+        match seats::owner_reading(dir, node, &ids, crate::ask::seats::Reader::Everyone).await {
             Ok(r) => {
                 if let Some(owner) = r.owner {
                     let theirs = match person_of_owner(dir, &owner).await {

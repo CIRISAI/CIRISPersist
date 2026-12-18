@@ -363,22 +363,23 @@ where
             Err(e) => format!("Err:{}", kind(&e)),
         };
         out.insert(format!("person_keys/{pl}"), keys);
-        let of = match person_of_key(dir, key).await {
+        let of = match person_of_key(dir, key, ciris_persist::ask::seats::Reader::Everyone).await {
             Ok(p) => p.map_or_else(|| "none".to_owned(), |p| name(&p)),
             Err(e) => format!("Err:{}", kind(&e)),
         };
         out.insert(format!("person_of_key/{pl}"), of);
-        let devs = match devices_of(dir, key, true).await {
-            Ok(ds) => {
-                let mut v: Vec<String> = ds
-                    .iter()
-                    .map(|d| format!("{}:{}", name(&d.key), d.live))
-                    .collect();
-                v.sort();
-                v.join(",")
-            }
-            Err(e) => format!("Err:{}", kind(&e)),
-        };
+        let devs =
+            match devices_of(dir, key, true, ciris_persist::ask::seats::Reader::Everyone).await {
+                Ok(ds) => {
+                    let mut v: Vec<String> = ds
+                        .iter()
+                        .map(|d| format!("{}:{}", name(&d.key), d.live))
+                        .collect();
+                    v.sort();
+                    v.join(",")
+                }
+                Err(e) => format!("Err:{}", kind(&e)),
+            };
         out.insert(format!("devices_of/{pl}"), devs);
     }
     out
@@ -547,6 +548,7 @@ async fn run(dsn: &str, signers: &str) -> Rounds {
             revoked_key: &d1.pen.iss,
             revoked_after_ms: Some(2_500),
             placement: GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &[],
             asserted_at_ms: 5_000,
         },
@@ -560,6 +562,7 @@ async fn run(dsn: &str, signers: &str) -> Rounds {
             revoked_key: &n3.pen.iss,
             revoked_after_ms: None,
             placement: GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &[],
             asserted_at_ms: 5_001,
         },

@@ -246,10 +246,11 @@ async fn a_forged_second_bundle_does_not_count() {
     assert_eq!(r.held_not_counted, vec![second.object_id]);
 }
 
-/// Several valid bundles and no reader: Undecided; one: the reader is
-/// anchored at it; a supplied reader is used as given.
-#[test]
-fn several_bundles_need_a_reader() {
+/// Several valid bundles and no reader: with the baked anchor among them the
+/// reader is at that anchor with no acknowledgements, else
+/// `genesis_bundle_not_anchored`; one: the reader is anchored at it; a
+/// supplied reader is used as given.
+fn bundles() -> (PBundle, PBundle) {
     // the real first bundle, presented
     let real: Vec<HeldObject> = voices()
         .iter()
@@ -282,12 +283,15 @@ fn several_bundles_need_a_reader() {
     let b1 = PBundle::from_object(&real, &BundleCtx::default()).expect("the real bundle");
     let b2 = PBundle::from_object(&[second_bundle()], &BundleCtx::default())
         .expect("the second bundle presents");
-    match reader_for(&[b1.clone(), b2.clone()], None) {
-        Err(RootError::Undecided { what, .. }) => {
-            assert_eq!(what, "several bundles held and no reader supplied");
-        }
-        other => panic!("expected Undecided, got {other:?}"),
-    }
+    (b1, b2)
+}
+
+#[test]
+fn several_bundles_with_the_baked_anchor_held_read_at_it() {
+    let (b1, b2) = bundles();
+    let r = reader_for(&[b1.clone(), b2.clone()], None).expect("anchored at the baked genesis");
+    assert_eq!(r.anchor, Some(rid(BUNDLE_OID)));
+    assert!(r.acks.is_empty() && r.after.is_none());
     let one = reader_for(std::slice::from_ref(&b1), None).unwrap();
     assert!(one.anchor.is_some() && one.acks.is_empty());
     let given = ReaderAcks {
@@ -297,4 +301,15 @@ fn several_bundles_need_a_reader() {
         after: None,
     };
     assert!(reader_for(&[b1, b2], Some(&given)).is_ok());
+}
+
+#[test]
+fn several_bundles_without_the_baked_anchor_are_not_anchored() {
+    let (_, b2) = bundles();
+    match reader_for(&[b2.clone(), b2], None) {
+        Err(RootError::Undecided { what, .. }) => {
+            assert!(what.starts_with("genesis_bundle_not_anchored"), "{what}");
+        }
+        other => panic!("expected genesis_bundle_not_anchored, got {other:?}"),
+    }
 }

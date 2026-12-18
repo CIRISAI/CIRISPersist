@@ -511,11 +511,24 @@ pub async fn age_band_fine_for_owner(
             "{READ_NOT_SUBJECT}: a band is read about oneself only"
         )));
     }
-    let owner = crate::ask::accord_root::owner_of(directory, node)
-        .await
-        .map_err(|e| Error::Backend(format!("age_band_fine: owner of the node: {e}")))?
-        .owner;
-    if owner.as_deref() != Some(caller) {
+    let owner =
+        crate::ask::accord_root::owner_of(directory, node, crate::ask::seats::Reader::Everyone)
+            .await
+            .map_err(|e| Error::Backend(format!("age_band_fine: owner of the node: {e}")))?
+            .owner;
+    let is_owner = match owner {
+        Some(o) => crate::ask::audience::stand_for_one_person(directory, &o, &caller.to_owned())
+            .await
+            .map_err(|e| {
+                crate::ask::wait_error::federation_error(
+                    e,
+                    "ask:age_owner",
+                    "age_band_fine: the owner's person",
+                )
+            })?,
+        None => false,
+    };
+    if !is_owner {
         return Err(Error::InvalidArgument(format!(
             "{READ_NOT_OWNER}: only this node's owner reads its band"
         )));
@@ -523,10 +536,49 @@ pub async fn age_band_fine_for_owner(
     self_declared_band_fine(directory, subject).await
 }
 
+/// Whether the signer of `r` speaks for `subject` at that row: the subject's
+/// own key, or a key the Kernel reads as speaking for the subject over the
+/// row's past (`SpeaksFor`), or, where the row's past does not show the
+/// seating, a key the rows held prove a key of the subject. A row whose proven
+/// author is not the subject never counts.
+async fn signer_speaks_for(
+    directory: &dyn FederationDirectory,
+    r: &crate::present::PRow,
+    subject: &str,
+) -> Result<bool, Error> {
+    use crate::present::k5::seat::StatementVoice;
+    if r.signer == subject {
+        return Ok(true);
+    }
+    if r.author.as_deref() != Some(subject) {
+        return Ok(false);
+    }
+    let own = subject.to_owned();
+    match crate::ask::party::statement_voice_at(directory, &r.id, &r.signer, &own, false).await {
+        Ok(StatementVoice::SpeaksFor(p)) => Ok(p == subject),
+        Ok(StatementVoice::KidNotOfIss) => Ok(crate::ask::withdrawals::held_proof_of_iss(
+            directory, r, false,
+        )
+        .await
+        .map_err(|e| Error::Backend(format!("age_self_declared: {e}")))?
+        .is_some_and(|i| i == subject)),
+        Ok(_)
+        | Err(
+            crate::ask::seats::AskError::Undecided { .. }
+            | crate::ask::seats::AskError::UndecidedAt { .. },
+        ) => Ok(false),
+        Err(e) => Err(crate::ask::wait_error::federation_error(
+            e,
+            "ask:age_signer",
+            "age_self_declared",
+        )),
+    }
+}
+
 /// v62.0.5 — **the subject's own self-declared band, read now** over the
 /// edition-2 rows held about `subject` (CC 3.4.11 self rung; CC 3.5.1: within
 /// one holder's own series the newest stands). The candidates are the
-/// `scores` rows about `subject` SIGNED BY `subject` whose dimension is
+/// `scores` rows about `subject` signed by `subject` or by a key that speaks for it whose dimension is
 /// `age_self_declared:band:{band}:v1`, asserted by now and not withdrawn. The
 /// newest (by `asserted_at`; a tie goes to the lowest row id) is the current
 /// row and supersedes the older ones for good: expired, it leaves none
@@ -549,7 +601,7 @@ pub async fn self_declared_band_fine(
         let Loaded::Row(r) = rows::load_row(directory, &id).await.map_err(read)? else {
             continue;
         };
-        if r.sub != subject || r.signer != subject || r.row_type != "scores" {
+        if r.sub != subject || r.row_type != "scores" {
             continue;
         }
         let Some(payload) = r.payload.as_ref() else {
@@ -564,18 +616,35 @@ pub async fn self_declared_band_fine(
         let Some(band) = parse_age_band_fine_token(dim) else {
             continue;
         };
+        // Whose voice a row is can wait on a row not held yet. A row that
+        // declares a MINOR band keeps the whole answer waiting (leaving it out
+        // could raise the age); a row that declares `adult` raises nothing, so
+        // one single such row is left out and the answer comes from the rest,
+        // never frozen by a stranger's row with an invented reference.
+        let speaks = match signer_speaks_for(directory, &r, subject).await {
+            Ok(b) => b,
+            Err(e) if e.is_wait() && band == AgeBandFine::Adult => {
+                crate::ask::verdict_log::verdict(
+                    "age_self_declared",
+                    Some(&r.id),
+                    "left_out",
+                    "adult_row_signer_not_yet_known",
+                    &[],
+                );
+                false
+            }
+            Err(e) => return Err(e),
+        };
+        if !speaks {
+            continue;
+        }
         match crate::ask::withdrawals::withdrawn_held(directory, &r)
             .await
             .map_err(read)?
         {
             Ok(None) => {}
             Ok(Some(_)) => continue,
-            Err(_) => {
-                return Err(Error::Backend(format!(
-                    "age_self_declared: a withdrawal of row {} cannot be read yet",
-                    r.id.hex()
-                )))
-            }
+            Err(_) => return Err(Error::link_not_held("ask:age_withdrawal", r.id.hex())),
         }
         let expires = match payload.get_text("expires_at") {
             Some(ciris_verify_core::cde::Value::Uint(u)) => Some(*u),

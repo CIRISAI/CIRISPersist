@@ -260,6 +260,19 @@ pub fn carries_no_dimension(row_type: &str) -> bool {
     ciris_verify_core::edition2::is_composer(row_type)
 }
 
+/// **Whether a row naming a target belongs to that target's family** (CC
+/// 2.4.1.1: a composer takes its target's family id). A `withdraws` or a
+/// `recants` ([`carries_no_dimension`]) counts only for a target of the
+/// family it states; one that states another has no effect on it. Every other
+/// row type keeps a family of its own and is answered `true`.
+///
+/// The one definition: the seat reading, `ask::withdrawals`, consent and the
+/// other readers of a retraction all ask it, and a host asks it too.
+#[must_use]
+pub fn is_of_target_family(row_type: &str, family: &str, target_family: &str) -> bool {
+    !carries_no_dimension(row_type) || family == target_family
+}
+
 /// v62.0.0 (FS-step1) — **the row types that NAME a target** (`refs.target`):
 /// the two retractions ([`carries_no_dimension`]) and a `supersedes` (CC
 /// 2.4.1: a full replacement statement, judged by its own family, that names
@@ -621,6 +634,63 @@ pub fn key_record_payload(
         }
         m.push((text("attestation_evidence"), sorted_map(e)));
     }
+    Ok(sorted_map(m))
+}
+
+/// **The records a new own `key:record` renews**: of the held own records of
+/// one key (`held`: their statements), those no other of them names, in id
+/// order. One record answers itself; two that name nothing of each other
+/// answer both, so a record that names the answer reads as the renewal of
+/// both.
+#[must_use]
+pub fn key_record_renewal_tips(held: &[Vec<u8>]) -> Vec<Digest32> {
+    let mut rows: Vec<(Digest32, Vec<u8>)> = Vec::new();
+    for st in held {
+        let Some(id) = super::names::RowId::of_statement(st) else {
+            continue;
+        };
+        let refs = statement_parts(st)
+            .and_then(|(_, p)| p.get_text("refs").map(cde::encode))
+            .unwrap_or_default();
+        rows.push((id.0, refs));
+    }
+    let mut tips: Vec<Digest32> = rows
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| {
+            !rows
+                .iter()
+                .any(|(other, refs)| other != id && refs.windows(32).any(|w| w == id.as_slice()))
+        })
+        .collect();
+    tips.sort_unstable();
+    tips.dedup();
+    tips
+}
+
+/// `payload` (a [`self_key_record_payload`]) naming `renews` under
+/// `refs.also.cites`: the record is the renewal of those own records of the
+/// same key. An empty `renews` leaves the payload as it is.
+///
+/// # Errors
+/// [`ProduceError::Payload`] for a payload that is no map.
+pub fn key_record_naming(payload: Value, renews: &[Digest32]) -> Result<Value, ProduceError> {
+    if renews.is_empty() {
+        return Ok(payload);
+    }
+    let Value::Map(mut m) = payload else {
+        return Err(ProduceError::Payload("a key record payload is not a map"));
+    };
+    let mut cited: Vec<Value> = renews.iter().map(row_ref).collect();
+    cited.sort_by_key(cde::encode);
+    cited.dedup();
+    m.push((
+        text("refs"),
+        sorted_map(vec![(
+            text("also"),
+            sorted_map(vec![(text("cites"), Value::Array(cited))]),
+        )]),
+    ));
     Ok(sorted_map(m))
 }
 

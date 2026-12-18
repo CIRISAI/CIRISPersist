@@ -14,6 +14,9 @@
 #[path = "common/fresh_pg.rs"]
 mod fresh_pg;
 
+#[path = "common/seat_device.rs"]
+mod seat_device;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{further_voice, pipeline_grant, BindingScope, Pen};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -185,6 +188,73 @@ async fn recipe(dsn: &str) {
         .is_err(),
         "the grant confers nothing before the owner accepts"
     );
+
+    // 4b. Who may be named as the owner when the acceptance is drafted: the
+    // person, or one of the person's live devices; not a device the person
+    // removed, not a stranger's key.
+    let long_ago = now_ms() - 86_000_000;
+    let mut devs = Vec::new();
+    for seed in [0xB3u8, 0xB4] {
+        let d = keyed(seed, &["user"], long_ago).await;
+        let key = composite_public_key(&signer(seed)).await.expect("key");
+        let (record, added) = seat_device::seat(
+            &hub,
+            &owner.engine,
+            &owner.pen,
+            &owner.record,
+            &d.engine,
+            &d.pen,
+            &key,
+            long_ago,
+        )
+        .await;
+        devs.push((d, record, added));
+    }
+    let (live, (gone, gone_record, gone_added)) =
+        (&devs[0].0, (&devs[1].0, &devs[1].1, &devs[1].2));
+    let removal = seat_device::remove(
+        &hub,
+        &owner.engine,
+        &owner.pen,
+        &gone.pen,
+        gone_record,
+        gone_added,
+        // The removal reads the list with the live device on it, so that
+        // device's agreement counts.
+        &[devs[0].2 .0],
+        long_ago + 10_000,
+    )
+    .await;
+    // The person's other device agrees, so the removal lands.
+    seat_device::agree(
+        &hub,
+        &live.engine,
+        &live.pen,
+        &owner.pen,
+        &removal,
+        long_ago + 10_001,
+    )
+    .await;
+    let stranger = keyed(0xB5, &["user"], long_ago).await;
+    hub.put_edition2_statement(&stranger.record, None)
+        .await
+        .expect("the stranger's record");
+    for (who, accepted, what) in [
+        (&owner, true, "the person"),
+        (live, true, "a live device of the person"),
+        (gone, false, "a device the person removed"),
+        (&stranger, false, "a stranger's key"),
+    ] {
+        let r = hub
+            .grant_acceptance_draft(&who.pen.iss, &hex::encode(who.pen.kid), &grant_hex)
+            .await;
+        assert_eq!(
+            r.is_ok(),
+            accepted,
+            "{what}: the acceptance is drafted for the node's owner only: {:?}",
+            r.err()
+        );
+    }
 
     // 5. The owner's acceptance, drafted by the host, signed by the owner.
     let acc = hub

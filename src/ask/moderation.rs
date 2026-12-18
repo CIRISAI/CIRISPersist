@@ -53,13 +53,13 @@
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{row_ref, Digest32};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::produce::{config_set, ClaimScope, ConfigSet, GroupKind, Pen, RoomVoice};
+use super::produce::{config_set, ClaimScope, ConfigSet, GroupKind, Pen, RoomVoice, TargetRow};
 use super::rows::{self, Scan};
 use super::seats::{self, AskError, GroupId32};
 use crate::federation::edition2::emit::{
-    draft_row, family_of_dimension, produce_error, sorted_map, Draft,
+    draft_row, family_of_dimension, is_of_target_family, produce_error, sorted_map, Draft,
 };
 use crate::federation::edition2::names::RowId;
 use crate::federation::types::attestation_type;
@@ -160,11 +160,11 @@ impl RoomAct<'_> {
             m.push((t("target"), row_ref(x)));
         }
         let mut also: Vec<(Value, Value)> = Vec::new();
-        if let Some(c) = cites {
-            also.push((t("cites"), set_of(&[*c])));
-        }
-        if let RoomVoice::Private(h) = self.voice {
-            also.push((t("voice"), set_of(&[*h])));
+        let own: Vec<Digest32> = cites.iter().map(|c| **c).collect();
+        if let Some(v) = self.voice.value() {
+            also.extend(v.also_with(&own));
+        } else if !own.is_empty() {
+            also.push((t("cites"), set_of(&own)));
         }
         if !also.is_empty() {
             m.push((t("also"), sorted_map(also)));
@@ -228,26 +228,30 @@ pub fn quarantine_withhold(pen: &Pen, act: &RoomAct<'_>, key: &str) -> Result<Dr
 /// about the same key, signed by the holder that withheld it (Kernel
 /// ADOPTING: "a release's `target()` the withhold it supersedes, signed by the
 /// holder that withheld it"). The crate reads whether the release lifts it.
+/// `withhold` is the withhold's statement.
 ///
 /// # Errors
-/// As [`quarantine_withhold`].
+/// As [`quarantine_withhold`]; a `withhold` that is no row statement of the
+/// quarantine family.
 pub fn quarantine_release(
     pen: &Pen,
     act: &RoomAct<'_>,
     key: &str,
-    withhold: &Digest32,
+    withhold: &[u8],
 ) -> Result<Draft, Error> {
     if key.is_empty() {
         return Err(bad("quarantine: no key"));
     }
     let dimension = "quarantine:release:v1";
+    let family = family_of(dimension)?;
+    let target = TargetRow::read_of(withhold, &family)?;
     let mut m = act.members(pen, dimension);
-    m.push((t("refs"), act.refs(Some(withhold), None)));
+    m.push((t("refs"), act.refs(Some(&target.id), None)));
     finish(
         pen,
         key,
         attestation_type::SUPERSEDES,
-        &family_of(dimension)?,
+        &family,
         m,
         "quarantine_release",
     )
@@ -364,8 +368,8 @@ pub fn moderation_ballot(
     let mut m = act.members(pen, dimension);
     m.push((t("choice"), t(choice)));
     let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(flag))];
-    if let RoomVoice::Private(h) = act.voice {
-        refs.push((t("also"), sorted_map(vec![(t("voice"), set_of(&[*h]))])));
+    if let Some(v) = act.voice.value() {
+        refs.push((t("also"), sorted_map(v.also_with(&[]))));
     }
     m.push((t("refs"), sorted_map(refs)));
     finish(
@@ -400,10 +404,7 @@ pub fn objection_raised(
 ) -> Result<Draft, Error> {
     let (scope, _) = room_parts(act.kind);
     let members = act.members(pen, VoteState::Raised.dimension());
-    let voice = match act.voice {
-        RoomVoice::Private(h) | RoomVoice::Roster(h) => Some(h),
-        RoomVoice::Public => None,
-    };
+    let voice = act.voice.value();
     vote_row(
         pen,
         VoteState::Raised,
@@ -470,12 +471,23 @@ pub async fn roster_vote<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    if pen.iss == proposer {
+    // A vote is per KEY: the signer is the key the pen's `kid` names.
+    let own = ciris_verify_core::edition2::identity_ref(&pen.kid);
+    if own == proposer {
         return Err(bad("roster_vote: the signer is the proposer"));
     }
     if fed_id.is_empty() {
         return Err(bad("roster_vote: the fedID is empty"));
     }
+    // v63.1.0 — a key on a person's list speaks only as that person (Kernel
+    // 0.7.4: a seated key under its own name is no voice), so the vote is
+    // signed as `fed_id` whatever `iss` the pen carries. A key that is not on
+    // the list signs as the person too and is no voice of it.
+    let as_person = Pen {
+        kid: pen.kid,
+        iss: fed_id.to_owned(),
+    };
+    let pen = &as_person;
     let family = family_id(P_OBJECTION);
     for held in dir
         .edition2_rows_authored_in_family(&family, &pen.iss)
@@ -485,9 +497,10 @@ where
             .await
             .map_err(|e| bad(&format!("roster_vote: a held answer is unreadable: {e}")))?
         {
-            if r.refs
-                .iter()
-                .any(|n| n.role == "answers" && n.row.0 == *proposal)
+            if r.signer == own
+                && r.refs
+                    .iter()
+                    .any(|n| n.role == "answers" && n.row.0 == *proposal)
             {
                 return Err(bad(
                     "roster_vote: this key already answered the proposal (one answer per key)",
@@ -521,7 +534,7 @@ fn vote_row(
     cohort: (&str, &str),
     answers: &Digest32,
     grounds: Option<&str>,
-    voice: Option<&Digest32>,
+    voice: Option<crate::ask::produce::VoiceRef>,
     producer: &'static str,
 ) -> Result<Draft, Error> {
     m.push((t("cohort"), t(cohort.0)));
@@ -535,8 +548,8 @@ fn vote_row(
         m.push((t("grounds"), t(g)));
     }
     let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(answers))];
-    if let Some(h) = voice {
-        refs.push((t("also"), sorted_map(vec![(t("voice"), set_of(&[*h]))])));
+    if let Some(v) = voice {
+        refs.push((t("also"), sorted_map(v.also_with(&[]))));
     }
     m.push((t("refs"), sorted_map(refs)));
     let dimension = state.dimension();
@@ -808,6 +821,10 @@ where
 /// (`moderation::Vote::read`'s `against`). A PRESENTATION, never a verdict.
 fn with_window_facts(p: &seats::Presented, swap: bool) -> seats::Presented {
     p.mapped(move |r| {
+        // A device list's window facts are already on the row.
+        if r.win.kind.is_some() {
+            return;
+        }
         let ctx = WinCtx {
             window: (r.family == family_id(P_CONTENT_CLASS)
                 && dimension_leaf(r, 1).as_deref() == Some("reported"))
@@ -846,11 +863,339 @@ struct VoteReading {
     opened: Option<i64>,
     /// The proposal's signer: the reporter.
     reporter: Key,
-    /// How many ballots name the proposal (held, withdrawn or not).
+    /// How many ballots name the proposal (held, withdrawn or not) whose
+    /// signer counts at the proposal's head.
     ballots: usize,
     /// The Kernel's window reading over the proposal concluded a `refused`
     /// landing: the members' count was read at the close and carried nothing.
     refused: bool,
+}
+
+/// The scopes whose holders count in a moderation window: `member` and
+/// `moderate` (an agent that moderates is on the roster as a holder of
+/// `moderate`), and the scopes the window's table names as counted and as the
+/// concluder, where each is a plain scope word.
+fn counting_scopes(spec: &WindowSpec<i64>) -> Vec<String> {
+    let mut v: Vec<String> = vec!["member".to_owned(), "moderate".to_owned()];
+    for w in [&spec.counted, &spec.concluder] {
+        let plain = !w.is_empty()
+            && w != "local"
+            && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if plain && !v.contains(w) {
+            v.push(w.clone());
+        }
+    }
+    v
+}
+
+/// Who counts at some heads: `seated`, the keys that hold any of the scopes
+/// there (each seated key with its other keys and the live keys of its person), and `present`, those of them
+/// whose seat is on the room's roster now (not removed, not left; seated
+/// again counts).
+#[derive(Clone, Debug, Default)]
+struct Counting {
+    seated: BTreeSet<Key>,
+    present: BTreeSet<Key>,
+}
+
+/// The keys that hold any of `scopes` at `heads` over `room`: the Kernel's
+/// `seat::members_in` over the whole room as held, at the heads themselves.
+/// No head named, or nobody seated in the scopes, is an empty answer. `None`
+/// only where a head cannot be read (the room does not read, or the head is
+/// not a row of it): a caller leaves such a row's reading to wait for the
+/// head, or leaves the row out, as its kind says.
+async fn counting_at<D>(
+    dir: &D,
+    room: &GroupId32,
+    heads: &[RowId],
+    scopes: &[String],
+) -> Option<Counting>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if heads.is_empty() {
+        return Some(Counting::default());
+    }
+    let cr = seats::concluded_room(dir, room).await.ok()?;
+    if !heads
+        .iter()
+        .all(|h| cr.presented().rows().iter().any(|r| r.id == *h))
+    {
+        return None;
+    }
+    let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
+    let seated = cr.ask(|c, spec, law| {
+        let g = &c.g;
+        let rows: Vec<&PRow> = c.cs().iter().map(|&i| g.row(i)).collect();
+        let past = |a: &RowId, b: &RowId| match (g.idx(a), g.idx(b)) {
+            (Some(a), Some(b)) => g.in_past(a, b),
+            _ => false,
+        };
+        let mut seated: BTreeSet<Key> = BTreeSet::new();
+        for sc in scopes {
+            seated.extend(kseat::members_in(
+                &rows, &past, law, spec, &room_obj, heads, sc,
+            ));
+        }
+        seated
+    });
+    let mut out = Counting::default();
+    for m in &seated {
+        let mut keys = BTreeSet::from([m.clone()]);
+        if let Some(ks) = cr.keys_of().get(m) {
+            keys.extend(ks.iter().cloned());
+        }
+        // The seat is the person's (or a voice's): a key of that person, a
+        // second device included, speaks for the seat. Where the person's
+        // keys cannot be read the count cannot be read: every row stays.
+        keys.extend(seats::person_keys(dir, m).await.ok()?);
+        if cr.roster().contains(m) {
+            out.present.extend(keys.iter().cloned());
+        }
+        out.seated.extend(keys);
+    }
+    Some(out)
+}
+
+/// The heads and the scopes of one [`counting_at`] ask.
+type CountingAsk = (Vec<RowId>, Vec<String>);
+
+/// [`counting_at`], read once for each distinct set of heads and scopes.
+struct CountingCache<'a, D: ?Sized> {
+    dir: &'a D,
+    room: &'a GroupId32,
+    seen: std::collections::BTreeMap<CountingAsk, Option<Counting>>,
+}
+
+impl<'a, D: FederationDirectory + ?Sized> CountingCache<'a, D> {
+    fn new(dir: &'a D, room: &'a GroupId32) -> Self {
+        Self {
+            dir,
+            room,
+            seen: std::collections::BTreeMap::new(),
+        }
+    }
+
+    async fn at(&mut self, heads: &[RowId], scopes: &[String]) -> Option<Counting> {
+        let key = (heads.to_vec(), scopes.to_vec());
+        if let Some(got) = self.seen.get(&key) {
+            return got.clone();
+        }
+        let got = counting_at(self.dir, self.room, heads, scopes).await;
+        self.seen.insert(key, got.clone());
+        got
+    }
+}
+
+/// The `refs.head` rows of a held row.
+async fn heads_of<D>(dir: &D, id: &RowId) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(match rows::load_row(dir, id).await? {
+        rows::Loaded::Row(p) => p
+            .refs
+            .iter()
+            .filter(|n| n.role == "head")
+            .map(|n| n.row)
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
+/// The rows of `ids` the read keeps, and those it leaves out: a row whose past
+/// is all held (`incomplete` does not hold it) stays; one whose past is not
+/// all held stays only where a verified signer of it is `present` at the
+/// heads. Where the count could not be read every row stays.
+async fn keep_counting<D>(
+    dir: &D,
+    standing: &Option<Counting>,
+    incomplete: &BTreeSet<RowId>,
+    ids: Vec<RowId>,
+) -> Result<(Vec<RowId>, Vec<RowId>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(st) = standing else {
+        return Ok((ids, Vec::new()));
+    };
+    let (mut kept, mut left) = (Vec::new(), Vec::new());
+    for id in ids {
+        let counts = !incomplete.contains(&id)
+            || match rows::load_row(dir, &id).await? {
+                rows::Loaded::Row(p) => st.present.contains(&p.signer),
+                _ => true,
+            };
+        if counts {
+            kept.push(id);
+        } else {
+            left.push(id);
+        }
+    }
+    if !left.is_empty() {
+        tracing::debug!(
+            rows = ?left.iter().map(|i| hex::encode(i.0)).collect::<Vec<_>>(),
+            "rows whose past is not all held and whose signer does not count are not read"
+        );
+    }
+    Ok((kept, left))
+}
+
+/// `standing`'s present keys for each of `ids`: where the count could not be
+/// read there is none (every name is followed).
+fn counted_by(
+    ids: &BTreeSet<RowId>,
+    standing: &Option<Counting>,
+) -> BTreeMap<RowId, BTreeSet<Key>> {
+    match standing {
+        Some(st) => ids.iter().map(|i| (*i, st.present.clone())).collect(),
+        None => BTreeMap::new(),
+    }
+}
+
+/// What a kept row waits on: a row the read keeps whose past is not all held
+/// makes the read wait for what it lacks. `waits` is [`seats::waits_among`]'s
+/// answer over the rows asked about.
+fn wait_for_kept(waits: &BTreeMap<RowId, BTreeSet<RowId>>, kept: &[RowId]) -> Result<(), AskError> {
+    let lacks: BTreeSet<RowId> = kept
+        .iter()
+        .filter_map(|i| waits.get(i))
+        .flatten()
+        .copied()
+        .collect();
+    if lacks.is_empty() {
+        return Ok(());
+    }
+    Err(AskError::Waiting {
+        lacks: lacks.into_iter().collect(),
+        not_presentable: Vec::new(),
+    })
+}
+
+/// The key that signed a held row.
+async fn signer_of<D>(dir: &D, id: &RowId) -> Result<Option<Key>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(match rows::load_row(dir, id).await? {
+        rows::Loaded::Row(p) => Some(p.signer.clone()),
+        _ => None,
+    })
+}
+
+/// The rows a proposal's reading is seeded with, and the ballots among them.
+///
+/// Who counts is the set at the head the proposal (the opener) names: the
+/// Kernel counts a ballot against the roster at the opener's head
+/// (kernel-v0.7.2 `crates/ciris-kernel/src/window.rs:658`; the opener's head
+/// is `p.head()` at `window.rs:778`), so a key seated after it does not
+/// count, and a window step names no other head. The set is the holders of
+/// `member` and of `moderate` there, and of the scopes the window's table
+/// names. A ballot or step whose past is not all held stays only where its
+/// signer is in the set; the withdrawals taken are those the ballot's own
+/// signer wrote (`window.rs:520-546`: the Kernel reads no other). Where the
+/// head cannot be read every row stays.
+struct ProposalRows {
+    seed: Vec<RowId>,
+    /// How many of the ballots kept are by a signer who counts at the
+    /// proposal's head (all of them where that set cannot be read).
+    counted: usize,
+}
+
+async fn proposal_rows<D>(
+    dir: &D,
+    room: &GroupId32,
+    scan: &Scan,
+    proposal: &RowId,
+) -> Result<ProposalRows, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let fam_ballot = family_id("ballot:moderation_action");
+    let fam_window = family_id("window:{state}");
+    let spec = policy_window(FAMILY_ACTION)?;
+    let scopes = counting_scopes(&spec);
+    let proposal_heads = heads_of(dir, proposal).await?;
+    let standing = if proposal_heads.is_empty() {
+        None
+    } else {
+        CountingCache::new(dir, room)
+            .at(&proposal_heads, &scopes)
+            .await
+    };
+    let named = rows::drop_unproven(dir, scan.naming(proposal)).await?;
+    let (mut ballots, mut steps) = (Vec::new(), Vec::new());
+    for i in named {
+        match scan.rows.get(&i).map(|r| &r.family) {
+            Some(f) if *f == fam_ballot => ballots.push(i),
+            Some(f) if *f == fam_window => steps.push(i),
+            _ => {}
+        }
+    }
+    let mut withdrawals: Vec<(RowId, RowId)> = Vec::new();
+    for b in &ballots {
+        let by = signer_of(dir, b).await?;
+        for w in rows::drop_unproven(dir, scan.naming(b)).await? {
+            if let rows::Loaded::Row(p) = rows::load_row(dir, &w).await? {
+                if p.seat.kind == SeatKind::Withdraw && Some(&p.signer) == by.as_ref() {
+                    withdrawals.push((*b, w));
+                }
+            }
+        }
+    }
+    let mut asked: BTreeSet<RowId> = ballots.iter().chain(steps.iter()).copied().collect();
+    asked.extend(withdrawals.iter().map(|(_, w)| *w));
+    let waits = seats::waits_among(dir, &asked, &counted_by(&asked, &standing)).await?;
+    let incomplete: BTreeSet<RowId> = waits.keys().copied().collect();
+    // The Kernel counts no ballot of a key that is not seated at the
+    // proposal's head (the proposal's own signer apart): such a ballot is
+    // left out, complete or not.
+    let ballots = match &standing {
+        Some(st) => {
+            let reporter = signer_of(dir, proposal).await?;
+            let mut mine = Vec::new();
+            for b in ballots {
+                let by = signer_of(dir, &b).await?;
+                if by
+                    .as_ref()
+                    .is_none_or(|k| st.seated.contains(k) || Some(k) == reporter.as_ref())
+                {
+                    mine.push(b);
+                }
+            }
+            mine
+        }
+        None => ballots,
+    };
+    let all_ballots = ballots.clone();
+    let (ballots, _) = keep_counting(dir, &standing, &incomplete, ballots).await?;
+    let (steps, _) = keep_counting(dir, &standing, &incomplete, steps).await?;
+    wait_for_kept(&waits, &ballots)?;
+    wait_for_kept(&waits, &steps)?;
+    // Every proven ballot is counted against the seating at the proposal's
+    // head, before any is left out: a ballot of a key seated there holds a
+    // removal back whether or not the key has left since, and a ballot that
+    // cannot be read yet is not for that reason no ballot.
+    let mut counted = 0;
+    for b in &all_ballots {
+        let counts = match (&standing, signer_of(dir, b).await?) {
+            (Some(st), Some(signer)) => st.seated.contains(&signer),
+            _ => true,
+        };
+        counted += usize::from(counts);
+    }
+    let mut seed = vec![*proposal];
+    seed.extend(steps);
+    seed.extend(ballots.iter().copied());
+    let own: Vec<RowId> = withdrawals
+        .iter()
+        .filter(|(b, _)| ballots.contains(b))
+        .map(|(_, w)| *w)
+        .collect();
+    let (own, _) = keep_counting(dir, &standing, &incomplete, own).await?;
+    wait_for_kept(&waits, &own)?;
+    seed.extend(own);
+    Ok(ProposalRows { seed, counted })
 }
 
 async fn vote_of<D>(dir: &D, room: &GroupId32, proposal: &RowId) -> Result<VoteReading, AskError>
@@ -858,34 +1203,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let scan = Scan::shared(dir).await?;
-    let fam_ballot = family_id("ballot:moderation_action");
-    let mut seed = vec![*proposal];
-    let fam_window = family_id("window:{state}");
-    // v62.8.0: rows found by the naming index are no voice while no held
-    // statement of them is proven: they are left out of the reading, never a
-    // wait. The `proposal` the caller asked about stays as asked.
-    let ballots: Vec<RowId> = rows::drop_unproven(
-        dir,
-        scan.naming(proposal)
-            .into_iter()
-            .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_ballot)),
-    )
-    .await?;
-    // the window's own steps (a receipt, a landing) name the proposal too
-    seed.extend(
-        rows::drop_unproven(
-            dir,
-            scan.naming(proposal)
-                .into_iter()
-                .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_window)),
-        )
-        .await?,
-    );
-    for b in &ballots {
-        // a ballot's withdrawal names it
-        seed.extend(rows::drop_unproven(dir, scan.naming(b)).await?);
-    }
-    seed.extend(ballots.iter().copied());
+    let ProposalRows { seed, counted } = proposal_rows(dir, room, &scan, proposal).await?;
     let cr = seats::concluded_room_with(dir, room, seed).await?;
     let held = |i: &RowId| cr.presented().rows().iter().find(|r| r.id == *i);
     let Some(flag) = held(proposal) else {
@@ -899,10 +1217,7 @@ where
             what: "the row asked about is not a content_class proposal raised in this room",
         });
     }
-    let opened = match rows::load_row(dir, proposal).await? {
-        rows::Loaded::Row(p) => first_held_ms_of(&p),
-        _ => None,
-    };
+    let opened = first_held_ms(dir, proposal).await?;
     let spec = policy_window(FAMILY_ACTION)?;
     let tables = moderation_tables(&spec);
     // The Kernel's recount is over a landing's causal past plus what is
@@ -930,7 +1245,7 @@ where
         refused,
         opened,
         reporter: flag.signer.clone(),
-        ballots: ballots.len(),
+        ballots: counted,
     })
 }
 
@@ -1023,6 +1338,32 @@ mod contested_tests {
     }
 }
 
+/// **The state a members' action is deleted on**: [`report_state`], and
+/// `Removed` only where no ballot is held without a concluded
+/// `window:refused` landing: "no vote carried" is not known until a member's
+/// landing states it (the Kernel's window reading, `window::outcome`). Where
+/// ballots are held and none concludes, the answer is `Open`. The tombstone
+/// ([`members_action_tombstone`]) and the delete both ask this one reading.
+///
+/// # Errors
+/// As [`report_state`].
+pub async fn members_report_removed<D>(
+    dir: &D,
+    room: &GroupId32,
+    proposal: &RowId,
+    now_ms: i64,
+) -> Result<ReportState, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let reading = vote_of(dir, room, proposal).await?;
+    let state = report_state(dir, room, proposal, None, now_ms).await?;
+    if state == ReportState::Removed && reading.ballots > 0 && !reading.refused {
+        return Ok(ReportState::Open);
+    }
+    Ok(state)
+}
+
 /// What [`members_action_tombstone`] wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MembersTombstone {
@@ -1074,18 +1415,11 @@ where
         return Err(bad("members_action_tombstone: the digest is 64 lowercase hex").into());
     }
     let reading = vote_of(dir, room, proposal).await?;
-    let state = report_state(dir, room, proposal, None, now.timestamp_millis()).await?;
-    if state != ReportState::Removed {
+    if members_report_removed(dir, room, proposal, now.timestamp_millis()).await?
+        != ReportState::Removed
+    {
         return Err(AskError::Undecided {
-            what: "members' action: the report is not removed (a keep-decision or a vote carried, or its window is open)",
-        });
-    }
-    if reading.ballots > 0 && !reading.refused {
-        // Ballots are held and no `window:refused` landing concludes: "no vote
-        // carried" is not known until a member's landing states it (the
-        // Kernel's window reading, `window::outcome`), so no removal is written.
-        return Err(AskError::Undecided {
-            what: "members' action: ballots are held and no landing has concluded that the count carried nothing",
+            what: "members' action: the report is not removed (a keep-decision or a vote carried, its window is open, or ballots are held with no concluded landing)",
         });
     }
     let days = crate::federation::takedown_tombstone::COUNTER_NOTICE_BASES
@@ -1188,7 +1522,9 @@ pub struct FlagReading {
 pub struct ItemFlags {
     /// Every held flag naming the item in this room, in causal order.
     pub flags: Vec<FlagReading>,
-    /// Flags naming the item whose past is not all held: not read yet.
+    /// Flags naming the item that are not read: those whose past is not all
+    /// held (not read yet), and those whose past is not all held and whose
+    /// signer does not hold `moderate` at the head they name (not counted).
     pub waiting: Vec<RowId>,
 }
 
@@ -1230,12 +1566,104 @@ where
             .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam)),
     )
     .await?;
-    // Rows that answer a flag: retractions (`refs.target`) and
-    // reconsiderations naming it.
-    let mut answer_ids: Vec<RowId> = Vec::new();
+    // A flag whose past is not all held stays in the read only where its
+    // signer holds `moderate` at the head it names and is on the roster (the
+    // Kernel's `seat::members_in`, over the heads themselves); any other such
+    // flag is left out and listed in `waiting`, a head that cannot be read
+    // included: the flag is listed, and the read is not held up by it.
+    let mut counting = CountingCache::new(dir, room);
+    let moderate = [DUTY_MODERATE.to_owned()];
+    let both = ["member".to_owned(), DUTY_MODERATE.to_owned()];
+    let asked: BTreeSet<RowId> = flag_ids.iter().copied().collect();
+    let mut flag_counting = BTreeMap::new();
     for f in &flag_ids {
-        answer_ids.extend(rows::drop_unproven(dir, scan.naming(f)).await?);
+        let heads = heads_of(dir, f).await?;
+        if let Some(st) = counting.at(&heads, &both).await {
+            flag_counting.insert(*f, st.present.clone());
+        }
     }
+    let flag_waits = seats::waits_among(dir, &asked, &flag_counting).await?;
+    let incomplete: BTreeSet<RowId> = flag_waits.keys().copied().collect();
+    let mut left_out: Vec<RowId> = Vec::new();
+    let mut kept_flags: Vec<RowId> = Vec::new();
+    for f in flag_ids {
+        let stays = if incomplete.contains(&f) {
+            let heads = heads_of(dir, &f).await?;
+            match (
+                counting.at(&heads, &moderate).await,
+                signer_of(dir, &f).await?,
+            ) {
+                (Some(st), Some(signer)) => st.present.contains(&signer),
+                _ => false,
+            }
+        } else {
+            true
+        };
+        if stays {
+            kept_flags.push(f);
+        } else {
+            left_out.push(f);
+        }
+    }
+    if !left_out.is_empty() {
+        tracing::debug!(
+            rows = ?left_out.iter().map(|i| hex::encode(i.0)).collect::<Vec<_>>(),
+            "flags whose past is not all held and whose signer does not count are not read"
+        );
+    }
+    let flag_ids = kept_flags;
+    wait_for_kept(&flag_waits, &flag_ids)?;
+    // Rows that answer a flag: retractions (`refs.target`), reconsiderations
+    // and ballots naming it, and no other family. One whose past is not all
+    // held stays only where its signer is a member or a moderator at the
+    // flag's head and is on the roster.
+    let recon_fam = family_id("reconsideration:{grounds}");
+    let ballot_fam = family_id("ballot:moderation_action");
+    let mut answers: Vec<(RowId, RowId)> = Vec::new();
+    for f in &flag_ids {
+        for i in rows::drop_unproven(dir, scan.naming(f)).await? {
+            let Some(r) = scan.rows.get(&i) else { continue };
+            let wanted = r.family == recon_fam || r.family == ballot_fam || {
+                matches!(
+                    rows::load_row(dir, &i).await?,
+                    rows::Loaded::Row(p) if p.row_type == attestation_type::WITHDRAWS
+                        || p.row_type == attestation_type::RECANTS
+                )
+            };
+            if wanted {
+                answers.push((*f, i));
+            }
+        }
+    }
+    let asked: BTreeSet<RowId> = answers.iter().map(|(_, i)| *i).collect();
+    let mut answer_counting = BTreeMap::new();
+    for (f, i) in &answers {
+        let heads = heads_of(dir, f).await?;
+        if let Some(st) = counting.at(&heads, &both).await {
+            answer_counting.insert(*i, st.present.clone());
+        }
+    }
+    let answer_waits = seats::waits_among(dir, &asked, &answer_counting).await?;
+    let incomplete: BTreeSet<RowId> = answer_waits.keys().copied().collect();
+    let mut answer_ids: Vec<RowId> = Vec::new();
+    let mut left_answers: Vec<RowId> = Vec::new();
+    for (f, i) in answers {
+        let stays = if incomplete.contains(&i) {
+            let heads = heads_of(dir, &f).await?;
+            match (counting.at(&heads, &both).await, signer_of(dir, &i).await?) {
+                (Some(st), Some(signer)) => st.present.contains(&signer),
+                _ => false,
+            }
+        } else {
+            true
+        };
+        if stays {
+            answer_ids.push(i);
+        } else {
+            left_answers.push(i);
+        }
+    }
+    wait_for_kept(&answer_waits, &answer_ids)?;
     // The item is in each flag's past; it is not seeded itself, so an item
     // no flag names asks nothing it does not hold.
     let mut seed = flag_ids.clone();
@@ -1272,8 +1700,11 @@ where
                     .filter(|&q| c.g.in_past(q, x))
                     .collect();
                 let p = Past::new(&c.g, x, &anc);
-                kseat::members_at(&p, law, spec, &room_obj, &heads, DUTY_MODERATE)
-                    .contains(&r.signer)
+                let holders = kseat::members_at(&p, law, spec, &room_obj, &heads, DUTY_MODERATE);
+                // The seats are persons: a device flags for the person its
+                // voice proves.
+                holders.contains(&r.signer)
+                    || r.author.as_ref().is_some_and(|a| holders.contains(a))
             });
         let naming: Vec<&PRow> = answer_ids
             .iter()
@@ -1285,6 +1716,7 @@ where
             .filter(|a| {
                 (a.row_type == attestation_type::WITHDRAWS
                     || a.row_type == attestation_type::RECANTS)
+                    && is_of_target_family(&a.row_type, &a.family, &r.family)
                     && a.refs
                         .iter()
                         .any(|n| n.role == ROLE_TARGET && n.row == r.id)
@@ -1318,6 +1750,8 @@ where
         .iter()
         .filter(|i| held(i).is_none())
         .copied()
+        .chain(left_out)
+        .chain(left_answers)
         .collect();
     Ok(out)
 }
@@ -1382,7 +1816,9 @@ pub struct ActStanding {
     pub standing: Standing,
     /// The voices the lift still needs, and the members not yet heard.
     pub missing: Missing<Key>,
-    /// Every held objection naming the act (counted or not).
+    /// Every held objection naming the act (counted or not). One counts only
+    /// where its [`ObjectionReading::member`] is among [`Self::members`]; a
+    /// reader that shows who objected shows the others as no member's.
     pub objections: Vec<ObjectionReading>,
     /// The instant this node first held the act, ms: the window opens there.
     pub act_held_ms: i64,
@@ -1390,6 +1826,27 @@ pub struct ActStanding {
     pub window_ms: i64,
     /// The members seated at the act's head.
     pub members: BTreeSet<Key>,
+}
+
+/// The instant this node first held the row, ms: the earliest of its
+/// statements, whether it is held in one statement or several. (The door
+/// takes a second statement of a flag only from the author's own device, so
+/// the several-statements arm is the author's second device.)
+async fn first_held_ms<D>(dir: &D, id: &RowId) -> Result<Option<i64>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let rows::Loaded::Row(p) = rows::load_row(dir, id).await? else {
+        return Ok(None);
+    };
+    if let Some(ms) = first_held_ms_of(&p) {
+        return Ok(Some(ms));
+    }
+    Ok(dir
+        .edition2_first_held_us(id)
+        .await
+        .map_err(|e| AskError::Directory(Box::new(e)))?
+        .map(|us| us.div_euclid(1000)))
 }
 
 fn first_held_ms_of(r: &PRow) -> Option<i64> {
@@ -1461,6 +1918,30 @@ where
             .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_obj)),
     )
     .await?;
+    // An objection whose past is not all held stays in the read only where
+    // its verified signer is a member at the head the act names; any other
+    // such objection counts for nothing and is left out. Where that head
+    // cannot be read, every objection stays.
+    // The lift counts the members seated at the act's head, the act's author
+    // apart, and has no rule about who has left since: an objection of a key
+    // that has left stays as the Kernel counts it.
+    let act_heads = heads_of(dir, act).await?;
+    let mut standing = if act_heads.is_empty() {
+        None
+    } else {
+        CountingCache::new(dir, room)
+            .at(&act_heads, &["member".to_owned()])
+            .await
+    };
+    if let (Some(st), Some(author)) = (standing.as_mut(), signer_of(dir, act).await?) {
+        st.seated.remove(&author);
+        st.present = st.seated.clone();
+    }
+    let asked: BTreeSet<RowId> = objection_ids.iter().copied().collect();
+    let waits = seats::waits_among(dir, &asked, &counted_by(&asked, &standing)).await?;
+    let incomplete: BTreeSet<RowId> = waits.keys().copied().collect();
+    let (objection_ids, _) = keep_counting(dir, &standing, &incomplete, objection_ids).await?;
+    wait_for_kept(&waits, &objection_ids)?;
     let mut seed = vec![*act];
     seed.extend(objection_ids.iter().copied());
     let cr = seats::concluded_room_with(dir, room, seed).await?;
@@ -1485,7 +1966,7 @@ where
             what: "the act names no head: the members seated at it are not read",
         });
     }
-    let author = a.signer.clone();
+    let author_key = a.signer.clone();
     let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
     let (members, in_force) = cr.ask(|c, spec, law| {
         let Some(x) = c.g.idx(act) else {
@@ -1505,11 +1986,7 @@ where
     });
 
     // The first-held instants: the store's, per statement.
-    let act_held_ms = match rows::load_row(dir, act).await? {
-        rows::Loaded::Row(p) => first_held_ms_of(&p),
-        _ => None,
-    }
-    .ok_or(AskError::Undecided {
+    let act_held_ms = first_held_ms(dir, act).await?.ok_or(AskError::Undecided {
         what: "the instant this node first held the act is not known",
     })?;
     let seat_of = |signer: &Key| -> Key {
@@ -1518,6 +1995,9 @@ where
             .find(|(_, ks)| ks.contains(signer))
             .map_or_else(|| signer.clone(), |(m, _)| m.clone())
     };
+    // The members are persons: the act's author is the seat its signer speaks
+    // for, so a duty holder's second device sets its person apart.
+    let author = seat_of(&author_key);
     let mut readings: Vec<ObjectionReading> = Vec::new();
     for id in &objection_ids {
         let Some(r) = rows.iter().find(|r| r.id == *id) else {
@@ -1528,10 +2008,7 @@ where
         if !raised || !answers_act {
             continue;
         }
-        let held = match rows::load_row(dir, id).await? {
-            rows::Loaded::Row(p) => first_held_ms_of(&p),
-            _ => None,
-        };
+        let held = first_held_ms(dir, id).await?;
         readings.push(ObjectionReading {
             row: r.id,
             signer: r.signer.clone(),
@@ -1632,19 +2109,89 @@ where
     }
     let scan = Scan::shared(dir).await?;
     let fam_consent = family_id(crate::present::moderation::P_VIEW_CONSENT);
-    let consents: Vec<RowId> = rows::drop_unproven(
+    // Only the viewer's own consent counts (`consented`: the row's signer is
+    // the viewer): a consent of another signer, and a row naming a consent
+    // that its signer did not write, are left out of the read.
+    // Every key that was ever on the viewer's list, live now or not, keeps
+    // its rows in the read: this only keeps strangers out. Whether a device's
+    // act counts (a removal later does not undo what it did before, CC 2.4.1.1)
+    // is the Kernel's reading over the rows. A list that cannot be read
+    // completely yet is a wait: the view is not given.
+    let list = seats::person_keys_read(dir, viewer).await?;
+    if !list.left_out.is_empty() {
+        let lacks: Vec<RowId> = list.left_out.iter().flat_map(|l| l.lacks.clone()).collect();
+        crate::ask::verdict_log::verdict(
+            "consent",
+            Some(item),
+            "waits",
+            "the viewer's device list is not all held",
+            &lacks,
+        );
+        return Err(AskError::Waiting {
+            lacks,
+            not_presentable: Vec::new(),
+        });
+    }
+    let mut viewer_keys = list.keys;
+    viewer_keys.extend(
+        seats::devices_of(dir, viewer, true, crate::ask::seats::Reader::Everyone)
+            .await?
+            .into_iter()
+            .map(|d| d.key),
+    );
+    viewer_keys.insert(viewer.clone());
+    let is_viewers = |k: Option<Key>| k.is_some_and(|k| viewer_keys.contains(&k));
+    let mut consents: Vec<RowId> = Vec::new();
+    for i in rows::drop_unproven(
         dir,
         scan.naming(item)
             .into_iter()
             .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_consent)),
     )
-    .await?;
+    .await?
+    {
+        if is_viewers(signer_of(dir, &i).await?) {
+            consents.push(i);
+        } else {
+            crate::ask::verdict_log::verdict(
+                "consent",
+                Some(&i),
+                "left_out",
+                "the consent is signed by no key of the viewer",
+                &[],
+            );
+        }
+    }
     let mut seed = vec![*item];
     seed.extend(consents.iter().copied());
     for c in &consents {
-        seed.extend(rows::drop_unproven(dir, scan.naming(c)).await?);
+        for i in rows::drop_unproven(dir, scan.naming(c)).await? {
+            if is_viewers(signer_of(dir, &i).await?) {
+                crate::ask::verdict_log::verdict(
+                    "consent",
+                    Some(&i),
+                    "counts",
+                    "a row of a key of the viewer names the consent",
+                    &[],
+                );
+                seed.push(i);
+            } else {
+                crate::ask::verdict_log::verdict(
+                    "consent",
+                    Some(&i),
+                    "left_out",
+                    "the row naming the consent is signed by no key of the viewer",
+                    &[],
+                );
+            }
+        }
     }
-    let cr = seats::concluded_room_with(dir, room, seed).await?;
+    // The viewer's own consent, or a row of the viewer's naming it, whose
+    // past is not all held: the view waits for it.
+    let own: BTreeSet<RowId> = seed.iter().copied().filter(|i| i != item).collect();
+    let gaps = seats::waits_among(dir, &own, &BTreeMap::new()).await?;
+    wait_for_kept(&gaps, &own.iter().copied().collect::<Vec<_>>())?;
+    let cr = seats::concluded_room_with(dir, room, seed.clone()).await?;
     let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
         return Err(AskError::Waiting {
             lacks: vec![*item],
@@ -1657,6 +2204,17 @@ where
             r.seat.view_placed = at.is_some() && placement_of(r) == at;
         }
     });
+    for i in seed.iter().filter(|i| **i != *item) {
+        if !cr.presented().rows().iter().any(|r| r.id == *i) {
+            crate::ask::verdict_log::verdict(
+                "consent",
+                Some(i),
+                "left_out",
+                "the room's reading did not present the row",
+                &[],
+            );
+        }
+    }
     let spec = policy_window(FAMILY_ACTION)?;
     let state = kreport_state(
         &spec,
@@ -1670,8 +2228,51 @@ where
         },
         now_ms,
     );
-    Ok(Some(pres.read(|c, _| {
-        held_for(c, &|a: &Key, b: &Key| a == b, state, viewer, item, class)
+    let keys = cr.keys_of().clone();
+    let law = pres.law();
+    Ok(Some(pres.read(|c, spec| {
+        // The viewer and the signer of a consent are the same person when
+        // they are one seat's keys: a consent taken back on another device
+        // of the viewer is taken back.
+        let seat_of = |k: &Key| -> Key {
+            keys.iter()
+                .find(|(_, ks)| ks.contains(k))
+                .map_or_else(|| k.clone(), |(m, _)| m.clone())
+        };
+        // 63.1.0 (Kernel 0.7.6): a device is the viewer's for a row where it
+        // signed that row as the viewer (`seat::author_person_at` at the row),
+        // not only while it is live: what a device did before its own end or
+        // its removal stays the viewer's. A key read both ways over the seed
+        // is read by its live seat, as before.
+        let (mut spoke, mut not) = (BTreeSet::new(), BTreeSet::new());
+        for i in seed.iter().filter(|i| **i != *item) {
+            let Some(at) = c.g.idx(i).filter(|&at| c.concluded(at)) else {
+                continue;
+            };
+            let Some(k) = pres
+                .rows()
+                .iter()
+                .find(|r| r.id == *i)
+                .and_then(|r| r.voices.first())
+                .map(|v| v.key.clone())
+            else {
+                continue;
+            };
+            if kseat::author_person_at(c, at, law, spec, &k).as_ref() == Some(viewer) {
+                spoke.insert(k);
+            } else {
+                not.insert(k);
+            }
+        }
+        let viewers = |k: &Key| *k == *viewer || (spoke.contains(k) && !not.contains(k));
+        held_for(
+            c,
+            &|a: &Key, b: &Key| a == b || seat_of(a) == seat_of(b) || (viewers(a) && viewers(b)),
+            state,
+            viewer,
+            item,
+            class,
+        )
     })))
 }
 
@@ -1735,9 +2336,33 @@ pub fn window_held(
     opener: &Digest32,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
+    window_held_citing(pen, at, opener, &[], asserted_at_ms)
+}
+
+/// **THE WAITING ROW OF A ONE-DAY REMOVAL** (CC 3.3.6.4): [`window_held`],
+/// naming under `refs.also.cites` the newest rows of the device being removed
+/// that the asker holds. Only a row that device signed later than the newest
+/// one cited is a sign of life; where none is cited, every row of the device
+/// outside the request's past is one, and the device stays on the list. A
+/// cited row is a reference: a reader that does not hold it does not wait for
+/// it.
+///
+/// # Errors
+/// As [`window_held`].
+pub fn window_held_citing(
+    pen: &Pen,
+    at: &WindowAt<'_>,
+    opener: &Digest32,
+    cited: &[Digest32],
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
     let dimension = "window:held:v1";
     let mut m = window_members(pen, at, dimension, asserted_at_ms);
-    m.push((t("refs"), sorted_map(vec![(t("target"), row_ref(opener))])));
+    let mut refs = vec![(t("target"), row_ref(opener))];
+    if !cited.is_empty() {
+        refs.push((t("also"), sorted_map(vec![(t("cites"), set_of(cited))])));
+    }
+    m.push((t("refs"), sorted_map(refs)));
     finish(
         pen,
         &pen.iss,
@@ -1824,18 +2449,8 @@ where
     D: FederationDirectory + ?Sized,
 {
     let scan = Scan::shared(dir).await?;
-    let fam_ballot = family_id("ballot:moderation_action");
     let fam_window = family_id("window:{state}");
-    let mut seed = vec![*proposal];
-    for i in rows::drop_unproven(dir, scan.naming(proposal)).await? {
-        let Some(r) = scan.rows.get(&i) else { continue };
-        if r.family == fam_window {
-            seed.push(i);
-        } else if r.family == fam_ballot {
-            seed.push(i);
-            seed.extend(rows::drop_unproven(dir, scan.naming(&i)).await?);
-        }
-    }
+    let ProposalRows { seed, .. } = proposal_rows(dir, room, &scan, proposal).await?;
     let cr = seats::concluded_room_with(dir, room, seed).await?;
     let rows = cr.presented().rows();
     let Some(flag) = rows.iter().find(|r| r.id == *proposal) else {
@@ -1869,7 +2484,7 @@ where
     let own_held = rows.iter().find(|r| {
         r.family == fam_window
             && dimension_leaf(r, 1).as_deref() == Some("held")
-            && r.signer == pen.iss
+            && r.signer == ciris_verify_core::edition2::identity_ref(&pen.kid)
             && r.seat.of_row == Some(*proposal)
     });
     let ms = |n: i64| {
@@ -1948,4 +2563,377 @@ where
     Ok(WindowStep::Nothing(
         "the Kernel concludes no landing for this window at this instant",
     ))
+}
+
+// ---------------------------------------------------------------------------
+// The objection of a device that is being removed, or was removed
+// ---------------------------------------------------------------------------
+
+/// The family of a removal request on a device list.
+const P_REMOVAL_REQUEST: &str = "identity:occurrence_revocation";
+/// The family of an `objection:{state}` row.
+const P_OBJECTION_FAMILY: &str = "objection:{state}";
+/// The most rows of a past read to decide where a landing stands.
+const REMOVAL_PAST_LIMIT: usize = 4096;
+
+/// Where a removal request stands, as far as the held rows tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemovalLanding {
+    /// The request concluded by a count: the device is off the list.
+    Landed,
+    /// Held, not concluded.
+    Open,
+    /// The reading cannot say (a one-day request is read only by the Kernel's
+    /// window outcome; a row is missing). Listed all the same: an objection
+    /// to a request that never landed changes nothing.
+    Unknown,
+}
+
+/// One request on a device list that the device it names may object to.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RemovalToObject {
+    /// The request row (the FIRST request of its landing).
+    #[serde(serialize_with = "ser_row_hex")]
+    pub request: RowId,
+    /// Where the request is placed (`self`, or the room's scope word).
+    pub scope: String,
+    /// The head the request was made at: what the device had BEFORE any landing.
+    #[serde(serialize_with = "ser_opt_row_hex")]
+    pub head: Option<RowId>,
+    /// Where it stands.
+    pub landing: RemovalLanding,
+}
+
+fn ser_row_hex<S: serde::Serializer>(r: &RowId, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&r.hex())
+}
+
+fn ser_opt_row_hex<S: serde::Serializer>(r: &Option<RowId>, s: S) -> Result<S::Ok, S::Error> {
+    match r {
+        Some(r) => s.serialize_str(&r.hex()),
+        None => s.serialize_none(),
+    }
+}
+
+/// What the producer needs of a request row.
+struct RemovalRequest {
+    id: RowId,
+    target: String,
+    identity: String,
+    scope: String,
+    room: Option<(&'static str, String)>,
+    head: Option<RowId>,
+    voice: Option<Value>,
+}
+
+fn payload_text(r: &PRow, member: &str) -> Option<String> {
+    r.payload
+        .as_ref()
+        .and_then(|p| p.get_text(member))
+        .and_then(|v| v.as_text())
+        .map(str::to_owned)
+}
+
+fn removal_request_of(r: &PRow) -> Option<RemovalRequest> {
+    if r.family != family_id(P_REMOVAL_REQUEST) {
+        return None;
+    }
+    let scope = payload_text(r, "cohort_scope")?;
+    let room = ["community_id", "family_id"]
+        .into_iter()
+        .find_map(|m| payload_text(r, m).map(|id| (m, id)));
+    let voice = r
+        .payload
+        .as_ref()
+        .and_then(|p| p.get_text("refs"))
+        .and_then(|x| x.get_text("also"))
+        .and_then(|x| x.get_text("voice"))
+        .cloned();
+    Some(RemovalRequest {
+        id: r.id,
+        target: payload_text(r, "occurrence_key_id")?,
+        identity: payload_text(r, "identity_key_id")?,
+        scope,
+        room,
+        head: r.refs.iter().find(|n| n.role == "head").map(|n| n.row),
+        voice,
+    })
+}
+
+async fn removal_requests_naming<D>(dir: &D, key: &str) -> Result<Vec<RemovalRequest>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    for id in rows::rows_by_family(dir, &family_id(P_REMOVAL_REQUEST)).await? {
+        if let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            if let Some(q) = removal_request_of(&r) {
+                if q.target == key {
+                    out.push(q);
+                }
+            }
+        }
+    }
+    out.sort_by_key(|q| q.id);
+    Ok(out)
+}
+
+/// The requests `key` (the device key's identity reference) has already
+/// objected to: `objection:raised` rows the key signed, by `refs.answers`.
+async fn objected_by<D>(dir: &D, key: &str) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = BTreeSet::new();
+    for id in rows::rows_by_family(dir, &family_id(P_OBJECTION_FAMILY)).await? {
+        if let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            if r.signer == key
+                && payload_text(&r, "dimension").as_deref() == Some("objection:raised:v1")
+            {
+                out.extend(r.refs.iter().filter(|n| n.role == "answers").map(|n| n.row));
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn landing_of<D>(dir: &D, request: &RowId) -> Result<RemovalLanding, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match seats::row_concluded(dir, request).await {
+        Ok(true) => Ok(RemovalLanding::Landed),
+        Ok(false) => Ok(RemovalLanding::Open),
+        Err(
+            AskError::Waiting { .. } | AskError::Undecided { .. } | AskError::UndecidedAt { .. },
+        ) => Ok(RemovalLanding::Unknown),
+        Err(e) => Err(e),
+    }
+}
+
+/// The landing rows of a request that the held rows state: every
+/// `window:landed` whose `refs.target` is the request.
+async fn landing_rows_of<D>(dir: &D, request: &RowId) -> Result<BTreeSet<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = BTreeSet::new();
+    for id in rows::rows_by_family(dir, &family_id("window:{state}")).await? {
+        if let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            if payload_text(&r, "dimension").as_deref() == Some(Landing::Landed.dimension())
+                && r.refs
+                    .iter()
+                    .any(|n| n.role == "target" && n.row == *request)
+            {
+                out.insert(r.id);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A request whose past holds the landing of an earlier request for the same
+/// key is a SECOND request, signed on top of the landing: an answer to it
+/// changes nothing. Returns that earlier request.
+async fn landed_request_in_past<D>(
+    dir: &D,
+    key: &str,
+    of: &RowId,
+) -> Result<Option<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let past = rows::past_of(dir, of, REMOVAL_PAST_LIMIT).await?;
+    for q in removal_requests_naming(dir, key).await? {
+        if q.id == *of || !past.rows.contains_key(&q.id) {
+            continue;
+        }
+        let landing_rows = landing_rows_of(dir, &q.id).await?;
+        let landed_by_window = landing_rows.iter().any(|l| past.rows.contains_key(l));
+        if landed_by_window || landing_of(dir, &q.id).await? == RemovalLanding::Landed {
+            return Ok(Some(q.id));
+        }
+    }
+    Ok(None)
+}
+
+/// **The requests a device may still object to** (Kernel's rule for a device
+/// that is being removed or was removed): every request on a device list that
+/// names `key` (its identity reference), landed or open, that the key has not
+/// objected to, and that is the FIRST of its landing. A request signed on top
+/// of an earlier request's landing is left out (an answer to it changes
+/// nothing). Several changes that landed while the device was away are each
+/// listed, and each needs its own objection.
+///
+/// A request that was withdrawn or never landed is listed while open;
+/// where the landing cannot be read ([`RemovalLanding::Unknown`]) it is
+/// listed too.
+///
+/// # Errors
+/// [`AskError`] for a failed read; [`AskError::Waiting`] where a held row's
+/// past is not complete.
+pub async fn removals_to_object<D>(dir: &D, key: &str) -> Result<Vec<RemovalToObject>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let objected = objected_by(dir, key).await?;
+    let mut out = Vec::new();
+    for q in removal_requests_naming(dir, key).await? {
+        if objected.contains(&q.id) {
+            continue;
+        }
+        if let Some(first) = landed_request_in_past(dir, key, &q.id).await? {
+            crate::ask::verdict_log::verdict(
+                "removal_to_object",
+                Some(&q.id),
+                "left_out",
+                "signed on top of the landing of an earlier request: an answer changes nothing",
+                &[first],
+            );
+            continue;
+        }
+        out.push(RemovalToObject {
+            request: q.id,
+            scope: q.scope.clone(),
+            head: q.head,
+            landing: landing_of(dir, &q.id).await?,
+        });
+    }
+    Ok(out)
+}
+
+/// The refusal tokens of [`object_to_removal`].
+pub mod removal_objection_token {
+    /// The signer is not the device the request names.
+    pub const NOT_THE_REMOVED_DEVICE: &str = "removal_objection_not_the_removed_device";
+    /// The row is no request on a device list.
+    pub const NOT_A_REQUEST: &str = "removal_objection_not_a_request";
+    /// A ref given has the landing in its past: the answer would change nothing.
+    pub const NAMES_THE_LANDING: &str = "removal_objection_names_the_landing";
+    /// The request is a second one, signed on top of a landing.
+    pub const SECOND_REQUEST: &str = "removal_objection_second_request";
+    /// The request is not held.
+    pub const REQUEST_NOT_HELD: &str = "removal_objection_request_not_held";
+}
+
+/// **THE OBJECTION OF A DEVICE THAT IS BEING REMOVED OR WAS REMOVED**
+/// (`objection:raised:v1`, signed by the device the request names; Kernel's
+/// rule: an answer that has the landing in its past, or answers a second
+/// request signed on top of the landing, changes nothing).
+///
+/// The refs name ONLY what the device had before the landing: `refs.answers`
+/// the request, `refs.head` the head the request was made at (or `head`, where
+/// the caller gives one), and, in a private room, the voice head the request
+/// itself names. Never the current heads, never the newest rows. The row is
+/// placed where the request is.
+///
+/// The trap: a `head` the caller gives is refused with a name
+/// ([`removal_objection_token::NAMES_THE_LANDING`]) where any landing of the
+/// request is in its past, and a request that is itself signed on top of a
+/// landing is refused ([`removal_objection_token::SECOND_REQUEST`]). Only the
+/// landing rows the held rows state are known here (`window:landed`); a count's
+/// landing is `Landed` by [`removals_to_object`]'s reading.
+///
+/// Call it from a person's real use of the device, never from a background
+/// task: persist cannot check that. `pen` is the device key's own pen
+/// (`iss` its own identity reference).
+///
+/// # Errors
+/// `InvalidArgument` naming a token above; the directory's and the row
+/// loader's errors; a wait where the request's past is incomplete.
+pub async fn object_to_removal<D>(
+    dir: &D,
+    pen: &Pen,
+    request: &RowId,
+    head: Option<&RowId>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let wait = |e: AskError| {
+        crate::ask::wait_error::federation_error(e, "ask:removal_objection", "removal objection")
+    };
+    let rows::Loaded::Row(row) = rows::load_row(dir, request)
+        .await
+        .map_err(|e| wait(e.into()))?
+    else {
+        return Err(bad(&format!(
+            "{}: the request is not held",
+            removal_objection_token::REQUEST_NOT_HELD
+        )));
+    };
+    let Some(req) = removal_request_of(&row) else {
+        return Err(bad(&format!(
+            "{}: the row is no removal request on a device list",
+            removal_objection_token::NOT_A_REQUEST
+        )));
+    };
+    let own = ciris_verify_core::edition2::identity_ref(&pen.kid);
+    if req.target != own || pen.iss != own {
+        return Err(bad(&format!(
+            "{}: the objection is signed by the device the request names, as itself",
+            removal_objection_token::NOT_THE_REMOVED_DEVICE
+        )));
+    }
+    if let Some(first) = landed_request_in_past(dir, &req.target, request)
+        .await
+        .map_err(wait)?
+    {
+        return Err(bad(&format!(
+            "{}: the request is signed on top of the landing of {}",
+            removal_objection_token::SECOND_REQUEST,
+            first.hex()
+        )));
+    }
+    let landings = landing_rows_of(dir, request).await.map_err(wait)?;
+    let head = head.copied().or(req.head);
+    if let Some(h) = head {
+        let past = rows::past_of(dir, &h, REMOVAL_PAST_LIMIT)
+            .await
+            .map_err(|e| wait(e.into()))?;
+        if let Some(l) = landings
+            .iter()
+            .find(|l| **l == h || past.rows.contains_key(*l))
+        {
+            return Err(bad(&format!(
+                "{}: the head {} has the landing {} in its past",
+                removal_objection_token::NAMES_THE_LANDING,
+                h.hex(),
+                l.hex()
+            )));
+        }
+    }
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t("objection:raised:v1")),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+        (t("cohort_scope"), t(&req.scope)),
+    ];
+    let (cohort, cohort_key) = match &req.room {
+        Some((member, id)) => {
+            m.push((t(member), t(id)));
+            (req.scope.as_str(), id.as_str())
+        }
+        None => ("self", req.identity.as_str()),
+    };
+    m.push((t("cohort"), t(cohort)));
+    m.push((t("cohort_key_id"), t(cohort_key)));
+    let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(&request.0))];
+    if let Some(h) = head {
+        refs.push((t("head"), row_ref(&h.0)));
+    }
+    if let Some(v) = req.voice {
+        refs.push((t("also"), sorted_map(vec![(t("voice"), v)])));
+    }
+    m.push((t("refs"), sorted_map(refs)));
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &family_of("objection:raised:v1")?,
+        m,
+        "object_to_removal",
+    )
 }

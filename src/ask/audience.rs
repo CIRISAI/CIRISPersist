@@ -565,11 +565,43 @@ where
 {
     // v62.5.1 — over the context's kept state: a row is loaded once
     // however many peers are asked about it, until it changes.
-    rows::held_in(
+    let got = rows::held_in(
         ctx.held.as_ref(),
         Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::Yes)),
     )
-    .await
+    .await;
+    log_may_receive("may_receive", row, &got);
+    got
+}
+
+/// One verdict line for a `may_receive` answer ([`crate::ask::verdict_log`]).
+fn log_may_receive(question: &'static str, row: &RowId, got: &Result<MayReceive, AudienceError>) {
+    use crate::ask::verdict_log::verdict;
+    match got {
+        Ok(MayReceive::Yes) => verdict(
+            question,
+            Some(row),
+            "counts",
+            "the peer is in the row's audience",
+            &[],
+        ),
+        Ok(MayReceive::No) => verdict(
+            question,
+            Some(row),
+            "no_effect",
+            "the peer is not in the row's audience",
+            &[],
+        ),
+        Ok(MayReceive::Undecided { why }) => verdict(question, Some(row), "left_out", why, &[]),
+        Ok(MayReceive::Waiting { lacks }) => verdict(
+            question,
+            Some(row),
+            "waits",
+            "a row the audience needs is not held",
+            lacks,
+        ),
+        Err(_) => {}
+    }
 }
 
 /// v62.5.2 — [`may_receive_in`] where a row placed for EVERYONE answers
@@ -585,11 +617,13 @@ pub(crate) async fn may_receive_named_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    rows::held_in(
+    let got = rows::held_in(
         ctx.held.as_ref(),
         Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::No)),
     )
-    .await
+    .await;
+    log_may_receive("may_receive_named", row, &got);
+    got
 }
 
 /// A live owner binding of one of a person's nodes that is addressed to one
@@ -647,9 +681,22 @@ where
     Ok(out)
 }
 
+/// What [`chosen_by_owner_read`] answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Chosen {
+    /// A ground holds.
+    Yes,
+    /// Every row about `me`, the peer and `me`'s person was read and none
+    /// holds.
+    No,
+    /// No ground holds yet and these rows, about `me`, the peer or `me`'s
+    /// person's nodes, are not held. Never a `Yes`.
+    Waiting(Vec<RowId>),
+}
+
 /// v62.5.2 (Eric, 2026-10-30 and 2026-12-08: a direct link forms only after
 /// the contact is accepted; someone holding your code must not get your IP
-/// until you say yes) — **has `me`'s own person chosen `peer`?** `true`
+/// until you say yes) — **has `me`'s own person chosen `peer`?** `Yes`
 /// where:
 ///
 /// - `peer` is `me`, or a node of `me`'s own person (the person's second
@@ -668,31 +715,84 @@ where
 /// other end's answer, and a punch needs both. A node with no live owner has
 /// chosen nobody.
 ///
+/// The one reading of "has `me`'s person chosen `peer`", in three values: `Yes` where ANY
+/// ground holds (a node that waits never blocks another node's `Yes`);
+/// otherwise `Waiting` naming the rows missing about `me`, the peer and the
+/// nodes of `me`'s person; `No` only where all of them were read. A missing
+/// row is never turned into a `Yes`.
+///
+/// Rows missing are those the owner reading of the node waits on
+/// ([`live_owner_read`]): a stranger's row about `me` that the reading leaves
+/// out (a half-voiced binding where another concludes, a withdrawal of a
+/// binding by no one who may withdraw it) is not among them.
+///
 /// # Errors
-/// [`AudienceError`]; [`AudienceError::Waiting`] where a row needed is not
-/// held.
-pub(crate) async fn chosen_by_owner_of<D>(
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn chosen_by_owner_read<D>(
     dir: &D,
     ctx: &AudienceContext,
     me: &Key,
     peer: &Key,
-) -> Result<bool, AudienceError>
+) -> Result<Chosen, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
     let standing = ctx.standing(dir, peer).await?;
     if me == peer || standing.self_nodes.contains(me) {
-        return Ok(true);
+        crate::ask::verdict_log::verdict(
+            "chosen_by_owner",
+            None,
+            "counts",
+            "the peer is the node itself or a node of its person",
+            &[],
+        );
+        return Ok(Chosen::Yes);
     }
-    let Some(owner) = live_owner_of(dir, me).await? else {
-        return Ok(false);
-    };
-    let person = person_of_owner(dir, &owner).await?;
-    let owned = owned_nodes(dir, &person).await?;
-    Ok(addressed_bindings(dir, &owned)
-        .await?
-        .iter()
-        .any(|b| standing.keys.contains(&b.contact)))
+    let mut lacks: BTreeSet<RowId> = standing.lacks.clone();
+    match live_owner_read(dir, me).await? {
+        OwnerRead::Owner(owner) => {
+            let person = person_of_owner(dir, &owner).await?;
+            let (owned, waiting) = owned_nodes_waiting(dir, &person).await?;
+            if addressed_bindings(dir, &owned)
+                .await?
+                .iter()
+                .any(|b| standing.keys.contains(&b.contact))
+            {
+                crate::ask::verdict_log::verdict(
+                    "chosen_by_owner",
+                    None,
+                    "counts",
+                    "a live owner binding of my person is addressed to the peer",
+                    &[],
+                );
+                return Ok(Chosen::Yes);
+            }
+            lacks.extend(waiting);
+        }
+        OwnerRead::NoOwner => {}
+        OwnerRead::Waiting(l) => lacks.extend(l),
+    }
+    let lacks: Vec<RowId> = lacks.into_iter().collect();
+    use crate::ask::verdict_log::verdict;
+    Ok(if lacks.is_empty() {
+        verdict(
+            "chosen_by_owner",
+            None,
+            "no_effect",
+            "every row about me, the peer and my person's nodes was read, none addresses the peer",
+            &[],
+        );
+        Chosen::No
+    } else {
+        verdict(
+            "chosen_by_owner",
+            None,
+            "waits",
+            "no ground holds and a row about me, the peer or my person's nodes is not held",
+            &lacks,
+        );
+        Chosen::Waiting(lacks)
+    })
 }
 
 /// `everyone`: the answer for a row placed for everyone.
@@ -809,6 +909,12 @@ pub(crate) struct PeerStanding {
     /// whole self, and the presenting signer of an owner binding is the bound
     /// NODE, so a node of the same person is within it (CIRISServer#942).
     self_nodes: BTreeSet<Key>,
+    /// Rows about the peer (its owner bindings, and the bindings of the
+    /// nodes of its owner's person) that are not all held: what the peer's
+    /// standing could not read. Read by [`chosen_by_owner_read`] alone, which
+    /// answers a wait where it would answer a no; every other asker takes the
+    /// standing as read.
+    lacks: BTreeSet<RowId>,
 }
 
 impl PeerStanding {
@@ -855,28 +961,53 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut keys: BTreeSet<Key> = BTreeSet::from([peer.clone()]);
+    // The room keys that own the node in-room: each room's bindings are read
+    // once, by the one reading `in_room_bindings` makes, so a binding that
+    // has ended names no one.
+    let mut rooms: BTreeSet<String> = BTreeSet::new();
     for id in &rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), peer).await? {
         if let Loaded::Row(r) = rows::load_row(dir, id).await? {
-            let in_room = r.payload.as_ref().is_some_and(|p| {
-                p.get_text("community_id").is_some() || p.get_text("family_id").is_some()
-            });
-            if in_room && crate::ask::seats::row_concluded(dir, id).await? {
-                keys.insert(r.author.clone().unwrap_or_else(|| r.signer.clone()));
+            if let Some(p) = r.payload.as_ref() {
+                for m in ["community_id", "family_id"] {
+                    if let Some(g) = p.get_text(m).and_then(|v| v.as_text()) {
+                        rooms.insert(g.to_owned());
+                    }
+                }
             }
         }
     }
-    let Some(owner) = live_owner_of(dir, peer).await? else {
-        return Ok(PeerStanding {
-            keys,
-            self_nodes: BTreeSet::new(),
-        });
+    for g in &rooms {
+        let owners = in_room_bindings(dir, peer, g).await?;
+        keys.extend(owners.into_iter().map(|(author, _)| author));
+    }
+    let owner = match live_owner_read(dir, peer).await? {
+        OwnerRead::Owner(o) => o,
+        OwnerRead::NoOwner => {
+            return Ok(PeerStanding {
+                keys,
+                self_nodes: BTreeSet::new(),
+                lacks: BTreeSet::new(),
+            })
+        }
+        OwnerRead::Waiting(lacks) => {
+            return Ok(PeerStanding {
+                keys,
+                self_nodes: BTreeSet::new(),
+                lacks: lacks.into_iter().collect(),
+            })
+        }
     };
     let person = person_of_owner(dir, &owner).await?;
     keys.extend(crate::ask::seats::person_keys(dir, &person).await?);
     keys.insert(owner);
     keys.insert(person.clone());
-    let self_nodes = self_nodes_of(dir, &person).await?;
-    Ok(PeerStanding { keys, self_nodes })
+    let (owned, lacks) = owned_nodes_waiting(dir, &person).await?;
+    let self_nodes = owned.into_iter().map(|n| n.node).collect();
+    Ok(PeerStanding {
+        keys,
+        self_nodes,
+        lacks,
+    })
 }
 
 /// The person an owner key acts for (`person_keys` takes the person, its
@@ -888,9 +1019,56 @@ pub(crate) async fn person_of_owner<D>(dir: &D, owner: &Key) -> Result<Key, Audi
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(crate::ask::seats::person_of_key(dir, owner)
-        .await?
-        .unwrap_or_else(|| owner.clone()))
+    Ok(
+        crate::ask::seats::person_of_key(dir, owner, crate::ask::seats::Reader::Everyone)
+            .await?
+            .unwrap_or_else(|| owner.clone()),
+    )
+}
+
+/// **Do these two keys stand for the same person?** Each is brought to its
+/// person first ([`person_of_owner`]: the person whose live list has the key,
+/// else the key itself), then the persons are compared, so the answer is the
+/// same where an owner is read as a device key and where it is read as its
+/// person. A key that has left a person's list stands for itself alone. Where
+/// a list is not complete here the answer is a wait (an error), never a no;
+/// where neither key has a list only equal keys are equal.
+///
+/// # Errors
+/// [`AskError`](crate::ask::seats::AskError): a wait on rows not held
+/// ([`crate::ask::wait_error::federation_error`] carries it to a host as a
+/// wait), or a read failure.
+pub(crate) async fn stand_for_one_person<D>(
+    dir: &D,
+    a: &Key,
+    b: &Key,
+) -> Result<bool, crate::ask::seats::AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let of = |k: &Key| {
+        let k = k.clone();
+        async move {
+            Ok::<Key, crate::ask::seats::AskError>(
+                crate::ask::seats::person_of_key(dir, &k, crate::ask::seats::Reader::Everyone)
+                    .await?
+                    .unwrap_or(k),
+            )
+        }
+    };
+    let same = of(a).await? == of(b).await?;
+    crate::ask::verdict_log::verdict(
+        "same_person",
+        None,
+        if same { "counts" } else { "no_effect" },
+        if same {
+            "both keys stand for one person"
+        } else {
+            "the keys stand for different persons"
+        },
+        &[],
+    );
+    Ok(same)
 }
 
 /// The nodes of one self: the nodes `person` owns ([`owned_nodes`]). The one
@@ -910,10 +1088,74 @@ where
         .collect())
 }
 
+/// What the owner reading of one node answers (CC 3.2): its one live owner,
+/// none, or the rows it waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OwnerRead {
+    /// The node's one live owner.
+    Owner(Key),
+    /// The node has none, or two, or its owner no longer lists it. Everything
+    /// about the node was read.
+    NoOwner,
+    /// A row the reading needs is not held: no answer yet. The ids are rows
+    /// about this node.
+    Waiting(Vec<RowId>),
+}
+
 /// The node's one live owner, as the seat lane reads it over the node's
-/// federation (not in-room) owner bindings; `None` when it has none, two, or
-/// its bindings are not all held here (fail closed: the transport asks again
-/// when an identity row lands).
+/// federation (not in-room) owner bindings, in three values
+/// ([`OwnerRead`]): the one place that reads it. [`live_owner_of`] is this
+/// with a wait taken as no owner.
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn live_owner_read<D>(dir: &D, node: &Key) -> Result<OwnerRead, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
+    let federation_ids = not_by_room_keys(dir, &ids).await?;
+    let reading = match crate::ask::seats::owner_reading(
+        dir,
+        node,
+        &federation_ids,
+        crate::ask::seats::Reader::Everyone,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(crate::ask::seats::AskError::Waiting {
+            mut lacks,
+            not_presentable,
+        }) => {
+            lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
+            return Ok(OwnerRead::Waiting(lacks));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let Some(owner) = reading.owner else {
+        return Ok(OwnerRead::NoOwner);
+    };
+    // The crate's `nodes_of` drops a node whose key or owner revoked itself;
+    // `Seats::owner` does not: the node receives for its owner only when the
+    // owner's nodes still include it (Kernel, 2026-11-30).
+    Ok(
+        if reading
+            .nodes_of
+            .get(&owner)
+            .is_some_and(|ns| ns.contains(node))
+        {
+            OwnerRead::Owner(owner)
+        } else {
+            OwnerRead::NoOwner
+        },
+    )
+}
+
+/// The node's one live owner; `None` when it has none, two, or its bindings
+/// are not all held here (fail closed: the transport asks again when an
+/// identity row lands). A caller that must tell a wait from a no reads
+/// [`live_owner_read`].
 ///
 /// # Errors
 /// [`AudienceError`] for a read failure.
@@ -921,34 +1163,212 @@ pub(crate) async fn live_owner_of<D>(dir: &D, node: &Key) -> Result<Option<Key>,
 where
     D: FederationDirectory + ?Sized,
 {
-    let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
-    let federation_ids = not_by_room_keys(dir, &ids).await?;
-    let reading = match crate::ask::seats::owner_reading(dir, node, &federation_ids).await {
-        Ok(r) => r,
-        Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let Some(owner) = reading.owner else {
-        return Ok(None);
-    };
-    // The crate's `nodes_of` drops a node whose key or owner revoked itself;
-    // `Seats::owner` does not: the node receives for its owner only when the
-    // owner's nodes still include it (Kernel, 2026-11-30).
-    Ok(reading
-        .nodes_of
-        .get(&owner)
-        .is_some_and(|ns| ns.contains(node))
-        .then_some(owner))
+    Ok(match live_owner_read(dir, node).await? {
+        OwnerRead::Owner(o) => Some(o),
+        OwnerRead::NoOwner | OwnerRead::Waiting(_) => None,
+    })
 }
 
-/// The room keys that own `node` IN-ROOM in the room `group` names (a
-/// concluded owner binding of the node whose `community_id` / `family_id` is
-/// `group`, authored by the room key): the keys the node holds a private
-/// room's content under.
+/// The concluded in-room owner bindings of `node` in the room `group` names
+/// (a binding whose `community_id` / `family_id` is `group`, authored by the
+/// room key), as `(author, owner's key)`: the voice the binding speaks as and
+/// the key of the owner's statement, if it has exactly one.
+async fn in_room_bindings<D>(
+    dir: &D,
+    node: &Key,
+    group: &str,
+) -> Result<Vec<(Key, Option<Key>)>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let all = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
+    let mut ids = Vec::new();
+    for id in &all {
+        if let Loaded::Row(r) = rows::load_row(dir, id).await? {
+            let in_this_room = r.payload.as_ref().is_some_and(|p| {
+                ["community_id", "family_id"]
+                    .iter()
+                    .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
+            });
+            if !in_this_room {
+                continue;
+            }
+            // A binding whose own rows are not all held yet is left out, on
+            // its own: it counts when they land, and never stops the
+            // node's other bindings.
+            match crate::ask::seats::row_concluded(dir, id).await {
+                Ok(true) => ids.push(*id),
+                Ok(false) => {}
+                Err(crate::ask::seats::AskError::Waiting {
+                    lacks,
+                    not_presentable,
+                }) => {
+                    let mut lacks = lacks;
+                    lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
+                    crate::ask::verdict_log::verdict(
+                        "in_room",
+                        Some(id),
+                        "left_out",
+                        "a row the binding names is not held yet",
+                        &lacks,
+                    );
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    // A binding by a key or voice of the room's wrap set is the room's own;
+    // a binding by a key outside it is read only where the room's own give no
+    // owner (the key may have left the room: the kernel answers whether its
+    // binding stands).
+    let this_room = ids;
+    let mut candidates: Vec<Vec<RowId>> = Vec::new();
+    let mut room_now = None;
+    if !this_room.is_empty() {
+        let Some(gid) = crate::ask::seats::group_id32(group) else {
+            return Ok(Vec::new());
+        };
+        // What a room cannot answer (not held, rivals, waiting, undecided)
+        // gives nothing for THIS room and never stops the rest of the node's
+        // standing; only a store failure is passed on.
+        let room = match crate::ask::seats::concluded_room(dir, &gid).await {
+            Ok(r) => r,
+            Err(
+                e @ (crate::ask::seats::AskError::Directory(_)
+                | crate::ask::seats::AskError::Gather(_)),
+            ) => return Err(e.into()),
+            Err(_) => return Ok(Vec::new()),
+        };
+        let mut members = room.wrap_keys();
+        members.extend(room.keys_of().keys().cloned());
+        let mut kept = Vec::new();
+        for id in &this_room {
+            if let Loaded::Row(r) = rows::load_row(dir, id).await? {
+                let author = r.author.clone().unwrap_or_else(|| r.signer.clone());
+                if members.contains(&author) {
+                    kept.push(*id);
+                }
+            }
+        }
+        if !kept.is_empty() {
+            candidates.push(kept.clone());
+        }
+        if kept.len() != this_room.len() {
+            candidates.push(this_room);
+        }
+        room_now = Some((
+            room.keys_of().keys().cloned().collect::<Vec<Key>>(),
+            members,
+        ));
+    }
+    // The seat lane reads this room's bindings on their own: the node's
+    // general binding and its bindings in other rooms are left out, so they
+    // never make a second owner. A binding something ended, re-bound or
+    // rivalled in this room is not live; a reading that waits answers nobody
+    // yet.
+    let mut found = None;
+    for ids in candidates {
+        let left_out: BTreeSet<RowId> = all.iter().filter(|i| !ids.contains(i)).copied().collect();
+        let reading =
+            match crate::ask::seats::owner_reading_leaving_out(dir, node, &ids, left_out).await {
+                Ok(r) => r,
+                Err(
+                    e @ (crate::ask::seats::AskError::Directory(_)
+                    | crate::ask::seats::AskError::Gather(_)),
+                ) => return Err(e.into()),
+                Err(_) => return Ok(Vec::new()),
+            };
+        if reading.owner.is_some() {
+            found = Some(reading);
+            break;
+        }
+    }
+    let Some(reading) = found else {
+        return Ok(Vec::new());
+    };
+    let Some((voices, members)) = room_now else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for id in reading.live {
+        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            let author = r.author.clone().unwrap_or_else(|| r.signer.clone());
+            // The key of the owner's statement (the voice whose `iss` is the
+            // author); a binding with none, or two, names no holder.
+            let key = crate::present::seat::owner_statement_key(&r).ok();
+            if members.contains(&author) {
+                out.push((author, key));
+                continue;
+            }
+            // A binding whose author is no longer a key of the room is the
+            // voice's that the author speaks for on this row: the kernel's
+            // answer, asked of each voice in the room now. Exactly one yes
+            // names the voice; none names no one; two name no one; a voice
+            // that cannot be told yet makes the room wait.
+            let mut yes: Vec<Key> = Vec::new();
+            let mut waits: Vec<RowId> = Vec::new();
+            for voice in &voices {
+                match crate::ask::authority::speaks_for(dir, &r, &author, voice, &[]).await? {
+                    crate::ask::authority::Speaks::Yes { party } if party == *voice => {
+                        yes.push(voice.clone());
+                    }
+                    crate::ask::authority::Speaks::Yes { .. }
+                    | crate::ask::authority::Speaks::No => {}
+                    crate::ask::authority::Speaks::NotYet { waits_on } => waits.push(waits_on),
+                }
+            }
+            if !waits.is_empty() {
+                // This binding alone waits: it is left out, and the node's
+                // other bindings count.
+                crate::ask::verdict_log::verdict(
+                    "in_room",
+                    Some(&id),
+                    "waits",
+                    "the key that bound the node has left the room and whose it is cannot be told yet",
+                    &waits,
+                );
+                continue;
+            }
+            match yes.as_slice() {
+                [voice] => {
+                    crate::ask::verdict_log::verdict(
+                        "in_room",
+                        Some(&id),
+                        "counts",
+                        "the key that bound the node has left the room and speaks for one voice of it on this row",
+                        &[],
+                    );
+                    out.push((voice.clone(), key));
+                }
+                [] => crate::ask::verdict_log::verdict(
+                    "in_room",
+                    Some(&id),
+                    "no_effect",
+                    "the key that bound the node speaks for no voice of the room on this row",
+                    &[],
+                ),
+                _ => crate::ask::verdict_log::verdict(
+                    "in_room",
+                    Some(&id),
+                    "no_effect",
+                    "the key that bound the node speaks for more than one voice of the room",
+                    &[],
+                ),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// **Who may receive**: the room VOICES that own `node` IN-ROOM in the room
+/// `group` names (the author of each concluded in-room owner binding of the
+/// node): the keys of the room's wrap set the node receives a private room's
+/// content for. Any live room key of a voice speaks as that voice, so a node
+/// bound by a person's second device is the person's node.
 ///
 /// # Errors
 /// [`AudienceError`] for a read failure.
-pub(crate) async fn room_keys_of<D>(
+pub(crate) async fn room_voices_owning<D>(
     dir: &D,
     node: &Key,
     group: &str,
@@ -956,27 +1376,41 @@ pub(crate) async fn room_keys_of<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut out = BTreeSet::new();
-    for id in rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await? {
-        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
-            let in_this_room = r.payload.as_ref().is_some_and(|p| {
-                ["community_id", "family_id"]
-                    .iter()
-                    .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
-            });
-            if in_this_room && crate::ask::seats::row_concluded(dir, &id).await? {
-                out.insert(r.author.clone().unwrap_or_else(|| r.signer.clone()));
-            }
-        }
-    }
-    Ok(out)
+    Ok(in_room_bindings(dir, node, group)
+        .await?
+        .into_iter()
+        .map(|(author, _)| author)
+        .collect())
+}
+
+/// **Who holds a copy**: the room KEYS that own `node` IN-ROOM in the room
+/// `group` names, each the key that signed the owner's statement of a
+/// concluded in-room binding (never the node's own signature on it). A
+/// receipt's holder is the key that signed it, so a copy is the node's
+/// exactly when the receipt's signer is one of these.
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn room_keys_holding_for<D>(
+    dir: &D,
+    node: &Key,
+    group: &str,
+) -> Result<BTreeSet<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(in_room_bindings(dir, node, group)
+        .await?
+        .into_iter()
+        .filter_map(|(_, key)| key)
+        .collect())
 }
 
 /// v62.2.0 (CIRISPersist#1283) — the nodes that the room keys `keys` own
-/// IN-ROOM in the room `group` names: the inverse of [`room_keys_of`], which
-/// stays the one rule (a node is answered only when `room_keys_of` of it
-/// holds one of `keys`). A private room's receipt is signed by a room key; a
-/// peer is linked by its node key.
+/// IN-ROOM in the room `group` names: the inverse of
+/// [`room_keys_holding_for`], which stays the one rule (a node is answered
+/// only when `room_keys_holding_for` of it holds one of `keys`). A private
+/// room's receipt is signed by a room key; a peer is linked by its node key.
 ///
 /// # Errors
 /// [`AudienceError`] for a read failure.
@@ -1001,15 +1435,16 @@ where
                     .iter()
                     .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
             });
-            let by = r.author.as_deref().unwrap_or(r.signer.as_str());
-            if in_this_room && keys.contains(by) {
+            if in_this_room
+                && crate::present::seat::owner_statement_key(&r).is_ok_and(|k| keys.contains(&k))
+            {
                 candidates.insert(r.sub.clone());
             }
         }
     }
     let mut out = BTreeSet::new();
     for node in candidates {
-        if room_keys_of(dir, &node, group)
+        if room_keys_holding_for(dir, &node, group)
             .await?
             .iter()
             .any(|k| keys.contains(k))
@@ -1048,32 +1483,90 @@ pub async fn owned_nodes<D>(dir: &D, person: &Key) -> Result<Vec<OwnedNode>, Aud
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(owned_nodes_waiting(dir, person).await?.0)
+}
+
+/// [`owned_nodes`] with what it could not read: the nodes of the person whose
+/// bindings are not all held are left out of the list (as there), and the
+/// rows they wait on are returned beside it, so a caller that needs a wait
+/// told from a no has them. One reading: [`owned_nodes`] is this one's list.
+///
+/// # Errors
+/// [`AudienceError`].
+pub(crate) async fn owned_nodes_waiting<D>(
+    dir: &D,
+    person: &Key,
+) -> Result<(Vec<OwnedNode>, BTreeSet<RowId>), AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
     // v62.5.3 — over the kept state (a pure read; see `seats::gather`).
     rows::held(dir, Box::pin(owned_nodes_read(dir, person))).await
 }
 
-async fn owned_nodes_read<D>(dir: &D, person: &Key) -> Result<Vec<OwnedNode>, AudienceError>
+async fn owned_nodes_read<D>(
+    dir: &D,
+    person: &Key,
+) -> Result<(Vec<OwnedNode>, BTreeSet<RowId>), AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
     let family = family_id(OWNERSHIP_PREFIX);
     let mut owners = crate::ask::seats::person_keys(dir, person).await?;
     owners.insert(person.clone());
+    // The keys the list had earlier too: a binding a removed device signed is
+    // found under its key, and the owner reading below says whether it still
+    // stands (a removal that names it, or has it in its past, leaves it).
+    owners.extend(
+        crate::ask::seats::devices_of(dir, person, true, crate::ask::seats::Reader::Everyone)
+            .await?
+            .into_iter()
+            .map(|d| d.key),
+    );
     let mut nodes: BTreeSet<Key> = BTreeSet::new();
     for owner in &owners {
         for id in dir.edition2_rows_authored_in_family(&family, owner).await? {
-            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
-                nodes.insert(r.sub.clone());
+            match rows::load_row(dir, &id).await? {
+                Loaded::Row(r) => {
+                    nodes.insert(r.sub.clone());
+                }
+                // 63.1.0: a binding held in the owner's voice alone (the node
+                // has not signed yet) is not presentable, but its node is
+                // still one the owner reading must answer for: there it
+                // waits on the binding instead of reading as no node.
+                Loaded::NotPresentable { .. } => {
+                    for st in dir.edition2_voices(&id).await? {
+                        if let Ok(v) = rows::decode_statement(&st) {
+                            nodes.insert(v.sub.clone());
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
     let mut out = Vec::new();
+    let mut waiting: BTreeSet<RowId> = BTreeSet::new();
     for node in nodes {
         let ids = rows::rows_about_in_family(dir, &family, &node).await?;
         let ids = not_by_room_keys(dir, &ids).await?;
-        let reading = match crate::ask::seats::owner_reading(dir, &node, &ids).await {
+        let reading = match crate::ask::seats::owner_reading(
+            dir,
+            &node,
+            &ids,
+            crate::ask::seats::Reader::Everyone,
+        )
+        .await
+        {
             Ok(r) => r,
-            Err(crate::ask::seats::AskError::Waiting { .. }) => continue,
+            Err(crate::ask::seats::AskError::Waiting {
+                lacks,
+                not_presentable,
+            }) => {
+                waiting.extend(lacks);
+                waiting.extend(not_presentable.into_iter().map(|(i, _)| i));
+                continue;
+            }
             Err(e) => return Err(e.into()),
         };
         let Some(owner) = reading.owner else { continue };
@@ -1092,7 +1585,7 @@ where
             bindings: reading.live,
         });
     }
-    Ok(out)
+    Ok((out, waiting))
 }
 
 /// The owner bindings among `ids` NOT authored by a room key. A room key's

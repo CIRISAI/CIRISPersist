@@ -76,7 +76,12 @@ fn audience_reads(
 #[allow(dead_code)]
 fn seats_reads(dir: Dir, room: &'static seats::GroupId32, row: &'static RowId, key: &'static Key) {
     assert_send(seats::concluded_room(dir, room));
-    assert_send(seats::room_member(dir, room, [0u8; 32]));
+    assert_send(seats::room_member(
+        dir,
+        room,
+        [0u8; 32],
+        ciris_persist::ask::seats::Reader::Everyone,
+    ));
     assert_send(seats::wrap_set(dir, room));
     assert_send(seats::roster_change(dir, room, row));
     assert_send(seats::room_removals(dir, room));
@@ -84,8 +89,17 @@ fn seats_reads(dir: Dir, room: &'static seats::GroupId32, row: &'static RowId, k
     assert_send(seats::person_at(dir, key, row));
     assert_send(seats::row_concluded(dir, row));
     assert_send(seats::occurrence_concluded(dir, row));
-    assert_send(seats::devices_of(dir, key, false));
-    assert_send(seats::person_of_key(dir, key));
+    assert_send(seats::devices_of(
+        dir,
+        key,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    ));
+    assert_send(seats::person_of_key(
+        dir,
+        key,
+        ciris_persist::ask::seats::Reader::Everyone,
+    ));
     assert_send(seats::rooms_of(dir, key));
     assert_send(seats::group_view(dir, room));
     assert_send(seats::roster_heads(dir, room));
@@ -145,4 +159,29 @@ fn root_reads(
     assert_send(root::counted_bundles(dir));
     assert_send(root::in_force(dir, reader, anchor));
     assert_send(root::in_force_with_halts(dir, reader, anchor));
+}
+
+/// The node's own doors: a host awaits them inside `#[async_trait]` methods
+/// too. Every put, every replicated arrival, the cuts of withdrawn rows and
+/// files, and the sweep.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[allow(dead_code)]
+fn engine_doors(
+    e: &'static ciris_persist::Engine,
+    bytes: &'static [u8],
+    sid: &'static [u8; 32],
+    row: &'static RowId,
+    rows: &'static [RowId],
+    peer: &'static Key,
+    keys: BTreeSet<Key>,
+) {
+    assert_send(e.put_edition2_statement(bytes, None));
+    assert_send(e.apply_replicated_statement(bytes, sid));
+    assert_send(e.apply_replicated_statement_from(bytes, sid, peer));
+    assert_send(e.cut_withdrawn_file_chunks(row));
+    assert_send(e.withdrawal_sweep());
+    assert_send(e.set_local_device_keys(keys));
+    assert_send(e.own_copy_answer(rows, ciris_persist::ask::own_copy::Answer::Keep));
+    assert_send(e.own_copy_after_withdrawal(row));
+    assert_send(e.own_copy_after_withdrawal_many(rows));
 }

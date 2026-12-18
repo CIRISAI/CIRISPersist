@@ -127,7 +127,7 @@ where
         return Ok(None);
     };
     Ok(match text_of(payload, "cohort_scope") {
-        Some("self") => seats::person_of_key(dir, &row.signer)
+        Some("self") => seats::person_of_key(dir, &row.signer, crate::ask::seats::Reader::Everyone)
             .await?
             .map(Cohort::Person),
         Some("family") => text_of(payload, "family_id").map(|f| Cohort::Family(f.to_owned())),
@@ -145,6 +145,10 @@ pub struct Recipient {
     pub x25519: Vec<u8>,
     /// `encryption_pubkeys.ml_kem_768` (1184 bytes).
     pub ml_kem_768: Vec<u8>,
+    /// The key is on the list again after a removal that took effect
+    /// ([`seats::Device::returned`]): a device that returns to the list is
+    /// not given earlier content by itself.
+    pub returned: bool,
 }
 
 /// A cohort's recipients, as the Kernel's seat lane reads them now.
@@ -169,11 +173,12 @@ fn sort_into(out: &mut Recipients, to: seats::WrapTo, device: Option<&seats::Dev
     if out.contains(&to.key) || out.keyless.contains(&to.key) {
         return;
     }
-    match device.and_then(|d| Some((d.x25519.as_ref()?, d.ml_kem_768.as_ref()?))) {
-        Some((x, m)) if !x.is_empty() && !m.is_empty() => out.granted.push(Recipient {
+    match device.and_then(|d| Some((d.x25519.as_ref()?, d.ml_kem_768.as_ref()?, d.returned))) {
+        Some((x, m, returned)) if !x.is_empty() && !m.is_empty() => out.granted.push(Recipient {
             to,
             x25519: x.clone(),
             ml_kem_768: m.clone(),
+            returned,
         }),
         _ => out.keyless.push(to.key),
     }
@@ -197,7 +202,7 @@ where
     let mut out = Recipients::default();
     match cohort {
         Cohort::Person(p) => {
-            for d in seats::devices_of(dir, p, false).await? {
+            for d in seats::devices_of(dir, p, false, crate::ask::seats::Reader::Everyone).await? {
                 let to = seats::WrapTo {
                     voice: p.clone(),
                     key: d.key.clone(),
@@ -214,7 +219,13 @@ where
             let mut devices: BTreeMap<Key, Vec<seats::Device>> = BTreeMap::new();
             for to in room.wrap_to() {
                 if !devices.contains_key(&to.voice) {
-                    let ds = seats::devices_of(dir, &to.voice, false).await?;
+                    let ds = seats::devices_of(
+                        dir,
+                        &to.voice,
+                        false,
+                        crate::ask::seats::Reader::Everyone,
+                    )
+                    .await?;
                     devices.insert(to.voice.clone(), ds);
                 }
                 let device = devices[&to.voice].iter().find(|d| d.key == to.key).cloned();
@@ -252,6 +263,22 @@ pub struct GrantReport {
     /// Rows whose cohort the Kernel did not answer for, with why: skipped,
     /// left for the next walk.
     pub undecided: Vec<(RowId, String)>,
+    /// Keys that returned to the list: the backfill gave them nothing for
+    /// earlier content; [`regrant_to`] does, once the person confirms.
+    pub held_back: Vec<Key>,
+}
+
+/// Which recipients a walk grants to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pass {
+    /// A row's own seal: every live recipient (a returned key too: what is
+    /// put now is granted as usual).
+    Put,
+    /// The backfill over a cohort: a device that returns to the list is not
+    /// given earlier content by itself.
+    Backfill,
+    /// The person's confirmation of one key: that key only, everything.
+    To(Key),
 }
 
 impl GrantReport {
@@ -412,12 +439,32 @@ async fn grant_envelope<D>(
     dek: &[u8; arc::DEK_LEN],
     cohort: &Cohort,
     to: &Recipients,
+    pass: &Pass,
     report: &mut GrantReport,
 ) -> Result<(), GrantError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     for r in &to.granted {
+        match pass {
+            Pass::Put => {}
+            Pass::Backfill if r.returned => {
+                if !report.held_back.contains(&r.to.key) {
+                    report.held_back.push(r.to.key.clone());
+                    crate::ask::verdict_log::verdict(
+                        "content_grant",
+                        None,
+                        "waits",
+                        "a device that returns to the list is not given earlier content by itself",
+                        &[],
+                    );
+                }
+                continue;
+            }
+            Pass::Backfill => {}
+            Pass::To(k) if *k != r.to.key => continue,
+            Pass::To(_) => {}
+        }
         if sealed_slot(dir, &r.to.voice, address, &r.to.key)
             .await?
             .is_some()
@@ -473,6 +520,7 @@ async fn walk<D>(
     dir: &D,
     rows_wanted: Option<&BTreeSet<String>>,
     only: Option<&Cohort>,
+    pass: &Pass,
 ) -> Result<GrantReport, GrantError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
@@ -532,7 +580,7 @@ where
                 continue;
             };
             report.envelopes += 1;
-            grant_envelope(dir, &address, &dek, &cohort, to, &mut report).await?;
+            grant_envelope(dir, &address, &dek, &cohort, to, pass, &mut report).await?;
         }
     }
     Ok(report)
@@ -548,7 +596,7 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let wanted = BTreeSet::from([row.hex()]);
-    walk(dir, Some(&wanted), None).await
+    walk(dir, Some(&wanted), None, &Pass::Put).await
 }
 
 /// **Re-grant every sealed disclosure this node self-retains** for `cohort`
@@ -562,7 +610,20 @@ pub async fn regrant<D>(dir: &D, cohort: Option<&Cohort>) -> Result<GrantReport,
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    walk(dir, None, cohort).await
+    walk(dir, None, cohort, &Pass::Backfill).await
+}
+
+/// **Grant everything this node self-retains to ONE key** of the cohorts it
+/// is a recipient of: the person's confirmation of a device that returned to
+/// the list. Idempotent; a key that is not live recipient gets nothing.
+///
+/// # Errors
+/// [`GrantError`].
+pub async fn regrant_to<D>(dir: &D, key: &Key) -> Result<GrantReport, GrantError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    walk(dir, None, None, &Pass::To(key.clone())).await
 }
 
 /// One sealed disclosure as served: the envelope and the recipient's wrap
@@ -842,8 +903,11 @@ where
     // before the sealer's cannot be told from it; the sealer's is the one
     // served). A wait is fail-closed; the owner's own walk re-grants what is missing
     // ([`regrant`] skips a key only where the table holds its grant).
-    let key = match crate::ask::key_grants::grant_reading_of(dir, &p).await {
-        Ok(crate::ask::key_grants::GrantReading::Concludes { key, .. }) => key,
+    let (key, by_sealer) = match crate::ask::key_grants::grant_reading_of(dir, &p).await {
+        Ok(crate::ask::key_grants::GrantReading::Concludes { key, by, .. }) => (
+            key,
+            matches!(by, crate::ask::key_grants::ConcludedBy::Sealer),
+        ),
         Ok(_) | Err(AskError::Waiting { .. }) => return Ok(false),
         Err(e) => return Err(e.into()),
     };
@@ -863,10 +927,27 @@ where
                 .map(RowId)
             {
                 Some(id) => match rows::load_row(dir, &id).await? {
-                    Loaded::Row(q) => q
-                        .voices
-                        .iter()
-                        .any(|v| p.voices.iter().any(|w| w.key == v.key)),
+                    // The same writer: a key in common, or both rows conclude
+                    // through the sealer and name the same writer (`owner`),
+                    // whichever of the writer's devices signed either. The
+                    // row in the slot is read again, not trusted. The Kernel's
+                    // answer also knows when a device has ended; this rule does not.
+                    Loaded::Row(q) => {
+                        q.voices
+                            .iter()
+                            .any(|v| p.voices.iter().any(|w| w.key == v.key))
+                            || (by_sealer
+                                && text_of(payload, "owner").is_some()
+                                && q.payload.as_ref().and_then(|x| text_of(x, "owner"))
+                                    == text_of(payload, "owner")
+                                && matches!(
+                                    crate::ask::key_grants::grant_reading_of(dir, &q).await,
+                                    Ok(crate::ask::key_grants::GrantReading::Concludes {
+                                        by: crate::ask::key_grants::ConcludedBy::Sealer,
+                                        ..
+                                    })
+                                ))
+                    }
                     _ => false,
                 },
                 None => false,
@@ -879,6 +960,99 @@ where
     dir.replace_at_rest_grant(&sha, &key, alg, wrapped, scope, Some(&row.hex()))
         .await?;
     Ok(true)
+}
+
+/// **The device key and the person an arriving list row names**: an
+/// `identity:occurrence` (the device it adds and the identity it adds it
+/// to), or a `key:record` of a device key another key issued (the key and its
+/// issuer). `None` for any other row. A hint for which rows to try again,
+/// never an answer.
+#[must_use]
+pub fn late_list_of(row: &PRow) -> Option<(Key, Key)> {
+    let payload = row.payload.as_ref()?;
+    if row.family == crate::federation::edition2::occurrence::OCCURRENCE_FAMILY
+        || text_of(payload, "occurrence_key_id").is_some()
+    {
+        return Some((
+            text_of(payload, "occurrence_key_id")?.to_owned(),
+            text_of(payload, "identity_key_id")?.to_owned(),
+        ));
+    }
+    if row.family == crate::federation::edition2::emit::KEY_RECORD_FAMILY {
+        let issuer = row.author.clone()?;
+        return (issuer != row.sub).then(|| (row.sub.clone(), issuer));
+    }
+    None
+}
+
+/// [`late_list_of`] for a row that completes a list by naming the add: an
+/// assent or a window landing (an `objection:*` or `window:*` row) whose
+/// `answers` or `target` is an occurrence row. From the third device on an
+/// add lands only with another device's assent, so the occurrence may have
+/// arrived long before the row that completes it.
+pub async fn late_list_of_target<D>(dir: &D, row: &PRow) -> Option<(Key, Key)>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use ciris_verify_core::namespace_match::family_id;
+    if row.family != family_id("objection:{state}") && row.family != family_id("window:{state}") {
+        return None;
+    }
+    for n in row
+        .refs
+        .iter()
+        .filter(|n| n.role == "answers" || n.role == "target")
+    {
+        if let Ok(Loaded::Row(t)) = rows::load_row(dir, &n.row).await {
+            if let Some(found) = late_list_of(&t) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// The held rows a late list row may now let conclude.
+#[derive(Clone, Debug, Default)]
+pub struct LateRows {
+    /// Content grants signed by the device, or about the person (a grant's
+    /// `sub` is its recipient's voice).
+    pub grants: Vec<RowId>,
+    /// Other rows the device signed that name a target: withdrawal
+    /// candidates.
+    pub withdrawals: Vec<RowId>,
+}
+
+/// The rows of ONE device key (and its person) a late list row may change:
+/// three reads, whatever the store holds: the rows signed by `device`, the
+/// content grants about `person`, and the heads of both sets.
+///
+/// # Errors
+/// [`GrantError`].
+pub async fn late_rows_of<D>(dir: &D, device: &Key, person: &Key) -> Result<LateRows, GrantError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let grant_family =
+        crate::federation::edition2::emit::family_of_dimension(CONTENT_GRANT_DIMENSION)
+            .unwrap_or_default();
+    let mut ids: BTreeSet<RowId> = rows::rows_by_signer(dir, device)
+        .await?
+        .into_iter()
+        .collect();
+    ids.extend(rows::rows_about_in_family(dir, &grant_family, person).await?);
+    let ids: Vec<RowId> = ids.into_iter().collect();
+    let heads = rows::heads(dir, &ids).await?;
+    let mut out = LateRows::default();
+    for id in ids {
+        let Some(h) = heads.get(&id) else { continue };
+        if h.family == grant_family {
+            out.grants.push(id);
+        } else if !h.targets.is_empty() {
+            out.withdrawals.push(id);
+        }
+    }
+    Ok(out)
 }
 
 /// **The cohort whose recipients an admitted row may have changed**, by its
@@ -908,4 +1082,30 @@ pub fn cohort_touched(row: &PRow) -> Option<Cohort> {
         || row.family.starts_with("membership:")
         || row.family.starts_with("group:");
     is_roster.then(|| Cohort::Family(family.to_owned()))
+}
+
+/// A voice's roster heads with the held answers (assents) its rows stand on:
+/// a grant to a device that landed by another device's assent names the assent
+/// beside the heads, so the add is landed in the grant's own past (the
+/// planner's rule, [`crate::ask::occurrence_plan::answers_standing_on`]).
+///
+/// # Errors
+/// [`GrantError`] from the store's reads.
+pub async fn heads_with_answers<D>(dir: &D, heads: &[RowId]) -> Result<Vec<RowId>, GrantError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if heads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let seeds: std::collections::BTreeSet<RowId> = heads.iter().copied().collect();
+    let mut below = rows::past(dir, &seeds).await?;
+    below.extend(seeds);
+    let ids: Vec<RowId> = below.iter().copied().collect();
+    let answers = crate::ask::occurrence_plan::answers_standing_on(dir, &ids, &below).await?;
+    let mut out: Vec<RowId> = heads.to_vec();
+    out.extend(answers.into_iter().map(RowId));
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
 }

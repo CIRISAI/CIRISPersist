@@ -49,6 +49,10 @@ pub struct BindOptions {
     /// v7 — the other tips the bind merges, `refs.further_heads` (CC rc21).
     /// [`put_bind`] states the current ones when `head` is `None`.
     pub further_heads: Vec<super::names::RowId>,
+    /// The rows the bind cites, `refs.also.cites`: a device's add names the
+    /// device's key record, so the device's own statement is proven in the
+    /// add's own past (Kernel 0.7.4 reads a list row's voices there).
+    pub cites: Vec<super::names::RowId>,
 }
 
 impl Default for BindOptions {
@@ -59,6 +63,7 @@ impl Default for BindOptions {
             extra: Vec::new(),
             head: None,
             further_heads: Vec::new(),
+            cites: Vec::new(),
         }
     }
 }
@@ -142,6 +147,16 @@ fn bind_payload(
             set.sort_by_key(ciris_verify_core::cde::encode);
             set.dedup();
             refs.push(("further_heads", Value::Array(set)));
+        }
+        if !opts.cites.is_empty() {
+            let mut set: Vec<Value> = opts
+                .cites
+                .iter()
+                .map(|c| ciris_verify_core::edition2::row_ref(&c.0))
+                .collect();
+            set.sort_by_key(ciris_verify_core::cde::encode);
+            set.dedup();
+            refs.push(("also", det_map(vec![("cites", Value::Array(set))])));
         }
         m.push(("refs", det_map(refs)));
     }

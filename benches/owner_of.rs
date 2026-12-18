@@ -146,14 +146,22 @@ fn owner_bench(c: &mut Criterion, rt: &tokio::runtime::Runtime) {
         let _keep = &s.store;
         for (name, node) in [("one_owner", &s.one_owner), ("no_owner", &s.no_owner)] {
             let got = rt
-                .block_on(owner_of(&*s.dir, node))
+                .block_on(owner_of(
+                    &*s.dir,
+                    node,
+                    ciris_persist::ask::seats::Reader::Everyone,
+                ))
                 .expect("owner reading")
                 .owner;
             assert_eq!(got.is_some(), name == "one_owner", "{name}: {got:?}");
             group.bench_with_input(BenchmarkId::new(name, n), &n, |b, _| {
                 b.iter(|| {
                     rt.block_on(async {
-                        black_box(owner_of(&*s.dir, node).await.expect("owner reading"));
+                        black_box(
+                            owner_of(&*s.dir, node, ciris_persist::ask::seats::Reader::Everyone)
+                                .await
+                                .expect("owner reading"),
+                        );
                     })
                 });
             });

@@ -207,7 +207,13 @@ pub async fn handler_for<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let devices = seats::devices_of(dir, &identity.to_owned(), false).await?;
+    let devices = seats::devices_of(
+        dir,
+        &identity.to_owned(),
+        false,
+        crate::ask::seats::Reader::Everyone,
+    )
+    .await?;
     let mut keys: Vec<String> = devices.into_iter().map(|d| d.key).collect();
     if !keys.iter().any(|k| k == identity) {
         keys.push(identity.to_owned());

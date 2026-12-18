@@ -35,6 +35,60 @@ pub enum ArchiveWindow {
     },
 }
 
+/// CIRISPersist#1319 — **the store's full footprint on disk, by file.**
+///
+/// `page_count * page_size` is the database's logical size and leaves out
+/// the -wal and -shm beside it, which on a node that filled its disk were
+/// 18 times the database. SQLite fills every field from the files; an
+/// in-memory database reports all zeros; Postgres reports its database size
+/// and zeros for the rest. Absent on an older payload, which decodes as zeros.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreFootprint {
+    /// The main database file.
+    #[serde(default)]
+    pub database_bytes: u64,
+    /// The write-ahead log (`-wal`).
+    #[serde(default)]
+    pub wal_bytes: u64,
+    /// The wal-index (`-shm`).
+    #[serde(default)]
+    pub shm_bytes: u64,
+    /// SQLite temporary files that can be seen (`etilqs_*` in the temporary
+    /// directory): a best reading, not a promise. Most platforms unlink a
+    /// temporary file the moment it is opened, so a VACUUM in flight does not
+    /// show here. Zero where the caller asked for the cheap reading.
+    #[serde(default)]
+    pub temp_bytes: u64,
+    /// The sum of the four. Does not include
+    /// [`free_inside_bytes`](Self::free_inside_bytes): those bytes are inside
+    /// the database file already.
+    #[serde(default)]
+    pub total_bytes: u64,
+    /// `freelist_count * page_size`: pages deletes freed inside the file,
+    /// which the next writes reuse. The file does not shrink until a VACUUM.
+    /// In-memory databases report it too (the pages count).
+    #[serde(default)]
+    pub free_inside_bytes: u64,
+}
+
+impl StoreFootprint {
+    /// The footprint of the four parts, with their sum.
+    #[must_use]
+    pub fn of(database_bytes: u64, wal_bytes: u64, shm_bytes: u64, temp_bytes: u64) -> Self {
+        Self {
+            database_bytes,
+            wal_bytes,
+            shm_bytes,
+            temp_bytes,
+            total_bytes: database_bytes
+                .saturating_add(wal_bytes)
+                .saturating_add(shm_bytes)
+                .saturating_add(temp_bytes),
+            free_inside_bytes: 0,
+        }
+    }
+}
+
 /// v1.2.0 (CIRISPersist#48) — result of
 /// [`MaintenanceService::vacuum_substrate`](super::MaintenanceService::vacuum_substrate).
 ///
@@ -63,6 +117,66 @@ pub struct VacuumReport {
     /// on a payload from before it existed.
     #[serde(default)]
     pub statistics: String,
+    /// CIRISPersist#1319 — why a VACUUM that was due did not run, or `None`
+    /// when nothing was skipped. SQLite: `"wal_over_ceiling"` (the -wal is
+    /// past the ceiling and a truncation did not clear it),
+    /// `"free_space_low"` / `"free_space_unknown"` (the temporary copy and the
+    /// -wal would not fit, or the free space could not be read), `"busy"`
+    /// (another connection held the database; try again at the next
+    /// maintain). The optional work (`PRAGMA optimize`, archiving) ran
+    /// either way. A skipped VACUUM reports `vacuumed = false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_reason: Option<String>,
+    /// CIRISPersist#1319 — the WAL truncation this call asked for: `""`
+    /// (none: an in-memory database, Postgres, or no log to bound),
+    /// `"truncated"`, `"blocked"` (a reader's snapshot kept a frame; the log
+    /// stays until the write door's retry clears it) or `"failed"`.
+    #[serde(default)]
+    pub wal_truncation: String,
+    /// CIRISPersist#1319 — the -wal's size in bytes when this call began.
+    #[serde(default)]
+    pub wal_bytes_before: u64,
+    /// CIRISPersist#1319 — the -wal's size in bytes when this call ended.
+    #[serde(default)]
+    pub wal_bytes_after: u64,
+    /// CIRISPersist#1319 — the free space a VACUUM was estimated to need, in
+    /// bytes, when the check ran (a database's live bytes plus a margin, for
+    /// the temporary copy and for the -wal; summed when both sit on one
+    /// filesystem). `0` when no check ran.
+    #[serde(default)]
+    pub space_needed_bytes: u64,
+    /// CIRISPersist#1319 — the free bytes the check read on the filesystem
+    /// it was short on (or the tightest one, when it passed). `None` when no
+    /// check ran or the free space could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_free_bytes: Option<u64>,
+}
+
+impl VacuumReport {
+    /// A report for a backend with no log to bound (Postgres): the
+    /// CIRISPersist#1319 fields at their empty values.
+    #[must_use]
+    pub fn without_wal(
+        dialect: &str,
+        elapsed_ms: u32,
+        vacuumed: bool,
+        optimized: bool,
+        statistics: &str,
+    ) -> Self {
+        Self {
+            dialect: dialect.to_owned(),
+            elapsed_ms,
+            vacuumed,
+            optimized,
+            statistics: statistics.to_owned(),
+            skipped_reason: None,
+            wal_truncation: String::new(),
+            wal_bytes_before: 0,
+            wal_bytes_after: 0,
+            space_needed_bytes: 0,
+            space_free_bytes: None,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -107,6 +221,9 @@ pub struct MaintenanceReport {
     /// milliseconds. Sum of the VACUUM + archive phases plus the
     /// per-call orchestration overhead.
     pub elapsed_ms: u32,
+    /// CIRISPersist#1319 — the store's footprint on disk when the run ended.
+    #[serde(default)]
+    pub footprint: StoreFootprint,
 }
 
 // ── Retention (CIRISPersist#209) ───────────────────────────────────
@@ -174,6 +291,13 @@ pub struct RetentionReport {
     /// precise until-target reclaim awaits the `drop_chunks`/partition
     /// path (deferred per #209).
     pub exhausted: bool,
+    /// CIRISPersist#1319 — the store's footprint on disk at the start of the
+    /// pass. **A sweep never reads it:** the pressure trigger compares
+    /// `db_size_bytes` (the database's own size, which deleting rows can
+    /// reduce), not this sum, because a -wal is not reduced by deleting rows
+    /// and a sweep must never delete rows because the log is big.
+    #[serde(default)]
+    pub footprint: StoreFootprint,
 }
 
 /// Reject anything that isn't a strict `snake_case` SQL identifier

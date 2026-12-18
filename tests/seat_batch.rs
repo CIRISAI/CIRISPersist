@@ -192,7 +192,14 @@ async fn scenario(dsn: &str) {
     for t in &tips {
         assert!(occurrence_concluded(dir.as_ref(), t).await.unwrap());
     }
-    let live = devices_of(dir.as_ref(), &a.pen.iss, false).await.unwrap();
+    let live = devices_of(
+        dir.as_ref(),
+        &a.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         live.iter().map(|x| x.key.clone()).collect::<BTreeSet<_>>(),
         set(&want),

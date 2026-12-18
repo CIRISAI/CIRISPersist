@@ -10,18 +10,22 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::admit::{voice_reading, VoiceReading};
 use ciris_persist::ask::mls::{
-    LeafVouchAt, MlsError, PresentedVouch, VouchEnd, VouchEndHow, VouchStatus,
+    LeafVouchAt, MlsError, MlsGroup, MlsState, PresentedVouch, Trees, VouchEnd, VouchEndHow,
+    VouchStatus,
 };
+use ciris_persist::ask::moderation::{roster_vote, VoteState};
 use ciris_persist::ask::party::Party;
 use ciris_persist::ask::produce::mls::{
     commit, key_package, leaf_vouch, leaf_vouch_withdraw, CommitFacts, CommitMls, KeyPackageFacts,
     LeafVouchFacts, MlsRoom, VouchPlacement,
 };
 use ciris_persist::ask::produce::{
-    consent_row, found_room, further_voice, key_record, occurrence, owner_binding, revoke_key,
-    BindingScope, ClaimScope, ConsentStatement, Founder, Founding, GrantPlacement, GroupKind,
-    KeyRecord, KeyRevocation, Occurrence, OccurrenceKind, Pen, RoomKeyFacts, RoomVoice,
+    consent_row, evict_device, found_room, further_voice, key_record, occurrence, owner_binding,
+    revoke_key, BindingScope, ClaimScope, ConsentStatement, Eviction, Founder, Founding,
+    GrantPlacement, GroupKind, KeyRecord, KeyRevocation, Occurrence, OccurrenceKind, Pen,
+    RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::ask::seats::{group_id32, AskError};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -81,9 +85,33 @@ async fn put(e: &Engine, st: &[u8]) -> RowId {
     }
 }
 
+/// [`put`], and a row the door holds pending (its past not all held) too: a
+/// vouch that names a roster row not held is kept, and not yet admitted.
+async fn put_held(e: &Engine, st: &[u8]) -> RowId {
+    match e.put_edition2_statement(st, None).await.expect("door") {
+        StatementOutcome::Row { row_id, .. }
+        | StatementOutcome::KeyPlane { row_id, .. }
+        | StatementOutcome::Pending { row_id, .. } => row_id,
+        other => panic!("the door did not keep the row: {other:?}"),
+    }
+}
+
 /// Add `dev` under `p` (the person issues the device's record; the person and
 /// the device voice the occurrence), into `store`.
 async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64) -> RowId {
+    let head = RowId::of_statement(&p.record).unwrap();
+    add_device_on(store, p, dev, &head, at_ms).await.0
+}
+
+/// [`add_device`] standing on the list's head `head`; the add row and the
+/// device's record row.
+async fn add_device_on(
+    store: &Engine,
+    p: &Person,
+    dev: &Person,
+    head: &RowId,
+    at_ms: u64,
+) -> (RowId, RowId) {
     let rec = key_record(&KeyRecord {
         key: &dev.key,
         identity_types: &["user"],
@@ -95,11 +123,11 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64) -> Row
     })
     .expect("device record draft");
     let dev_record = dev.engine.sign_draft(&rec).await.expect("device signs");
+    let record_row = RowId::of_statement(&dev_record).expect("record row");
     store
         .put_edition2_statement(&dev_record, None)
         .await
         .expect("device record");
-    let head = RowId::of_statement(&p.record).unwrap();
     let occ = occurrence(
         &p.pen,
         &Occurrence {
@@ -139,7 +167,9 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64) -> Row
         .await
         .expect("add held")
     {
-        StatementOutcome::Row { row_id, .. } | StatementOutcome::Pending { row_id, .. } => row_id,
+        StatementOutcome::Row { row_id, .. } | StatementOutcome::Pending { row_id, .. } => {
+            (row_id, record_row)
+        }
         other => panic!("the device add: {other:?}"),
     }
 }
@@ -164,6 +194,7 @@ async fn end_key(store: &Engine, dev: &Person, at: u64) -> RowId {
             revoked_key: &dev.pen.iss,
             revoked_after_ms: None,
             placement: GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &tips,
             asserted_at_ms: at,
         },
@@ -517,6 +548,7 @@ async fn commit_in(
             message: &at_ms.to_be_bytes(),
             head,
             prev: None,
+            further_heads: &[],
             further_prev: &[],
             spends: &cites,
             follows: &[],
@@ -562,14 +594,30 @@ async fn make_vouch(
     without: &[&Engine],
     leaf: [u8; 32],
     rooms: &[&str],
+    when: (u64, u64, u64),
+    voice: RoomVoice<'_>,
+) -> Made {
+    make_vouch_suite(signer, pen, with, without, &leaf, 77, rooms, when, voice).await
+}
+
+/// [`make_vouch`] for a leaf key of any width and the suite its entry names.
+#[allow(clippy::too_many_arguments)]
+async fn make_vouch_suite(
+    signer: &Person,
+    pen: &Pen,
+    with: &[&Engine],
+    without: &[&Engine],
+    leaf: &[u8],
+    suite: u64,
+    rooms: &[&str],
     (from, until, asserted): (u64, u64, u64),
     voice: RoomVoice<'_>,
 ) -> Made {
-    let entries: Vec<(&[u8], &str)> = rooms.iter().map(|r| (&leaf[..], *r)).collect();
+    let entries: Vec<(&[u8], &str)> = rooms.iter().map(|r| (leaf, *r)).collect();
     let bd = leaf_vouch(
         pen,
         &LeafVouchFacts {
-            suite: 77,
+            suite,
             rooms: &entries,
             valid_from_ms: from,
             valid_until_ms: until,
@@ -587,10 +635,10 @@ async fn make_vouch(
     let presented = with_disclosures(&signed, &bd.disclosures.disclosures).expect("present");
     let mut id = None;
     for e in with {
-        id = Some(put(e, &presented).await);
+        id = Some(put_held(e, &presented).await);
     }
     for e in without {
-        id = Some(put(e, &signed).await);
+        id = Some(put_held(e, &signed).await);
     }
     // the disclosures come in the order of the rooms (the padding is not here)
     let creds = bd
@@ -632,7 +680,13 @@ async fn vouch(
 
 /// The founder's withdrawal of `vouch`, placed at the room `group`'s scope.
 async fn withdraw_by(w: &Vw, by: &Person, vouch: &RowId, group: &str, at: u64) -> RowId {
-    let wd = leaf_vouch_withdraw(&by.pen, &vouch.0, room_of(group), at).expect("withdraw draft");
+    let held =
+        w.p.engine
+            .federation_directory()
+            .edition2_voices(vouch)
+            .await
+            .expect("read");
+    let wd = leaf_vouch_withdraw(&by.pen, &held[0], room_of(group), at).expect("withdraw draft");
     let st = by.engine.sign_draft(&wd).await.expect("sign");
     put(&w.p.engine, &st).await
 }
@@ -823,6 +877,15 @@ async fn vouch_cases(dsn: &str) {
         Some(VouchEndHow::Withdrawn)
     );
     assert_eq!(
+        ends_at(&w, &at_w)
+            .await
+            .iter()
+            .find(|e| e.vouch == wd)
+            .and_then(|e| e.by),
+        Some(wid),
+        "ends: a withdrawn vouch names the withdrawal row"
+    );
+    assert_eq!(
         end_of(&ends_at(&w, &at_wl).await, wl),
         Some(VouchEndHow::Withdrawn)
     );
@@ -912,6 +975,7 @@ async fn vouch_cases(dsn: &str) {
             message: b"waiting",
             head: &w.head,
             prev: None,
+            further_heads: &[],
             further_prev: &[],
             spends: &[missing.0],
             follows: &[],
@@ -1197,6 +1261,584 @@ both!(party_at_each_row_its_own_person, party_cases);
 both!(a_room_key_speaks_for_its_voice, room_key_case);
 both!(a_leafs_vouches_read_at_a_row, vouch_cases);
 
+/// What a removal scene holds: person p (the world's founder) with devices b
+/// and h; h and p removed b from the list. `vouch` is b's leaf vouch.
+struct Removal {
+    b: Person,
+    h: Person,
+    add_b: RowId,
+    add_h: RowId,
+    yes_row: RowId,
+    ev_row: RowId,
+    vote_row: RowId,
+    vouch: RowId,
+}
+
+async fn removal_scene(dsn: &str, w: &Vw, leaf: u8) -> Removal {
+    let l = |b: u8| [b; 32];
+    let p_rec = RowId::of_statement(&w.p.record).unwrap();
+    let b = person(dsn, "user").await;
+    let h = person(dsn, "user").await;
+    let (add_b, rec_b) = add_device_on(&w.p.engine, &w.p, &b, &p_rec, 2_000).await;
+    let (add_h, rec_h) = add_device_on(&w.p.engine, &w.p, &h, &add_b, 2_050).await;
+    // two devices are on the list: b assents to h's add
+    let dir_b = b.engine.federation_directory();
+    let yes = roster_vote(
+        dir_b.as_ref(),
+        &b.pen,
+        VoteState::Assent,
+        &w.p.pen.iss,
+        &add_h.0,
+        &w.p.pen.iss,
+        None,
+        2_051,
+    )
+    .await
+    .expect("assent draft");
+    let yes_st = b.engine.sign_draft(&yes).await.expect("b signs");
+    let yes_row = put(&w.p.engine, &yes_st).await;
+    let pen_b = Pen {
+        kid: b.pen.kid,
+        iss: w.p.pen.iss.clone(),
+    };
+    let mb = make_vouch(
+        &b,
+        &pen_b,
+        &[&w.p.engine],
+        &[],
+        l(leaf),
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    w.pres.borrow_mut().extend(mb.creds);
+    // the person removes b: p proposes, h assents
+    let cites: Vec<[u8; 32]> = [p_rec, rec_b, rec_h, add_b, add_h, yes_row]
+        .iter()
+        .map(|r| r.0)
+        .collect();
+    let ev = evict_device(
+        &w.p.pen,
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &w.p.pen.iss,
+            occurrence_key_id: &b.pen.iss,
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: 3_000,
+            effective_at_ms: 3_000,
+            head: &add_h.0,
+            further_heads: &[],
+            cites: &cites,
+            // b's vouch is held good (Kernel 0.7.4: a removal disowns the
+            // removed device's acts it does not name), so a Commit that
+            // seated b before the removal still stands.
+            trusted_through: &[mb.id.0],
+            asserted_at_ms: 3_000,
+        },
+    )
+    .expect("eviction draft");
+    let ev_st = w.p.engine.sign_draft(&ev).await.expect("p signs");
+    let ev_row = put(&w.p.engine, &ev_st).await;
+    let dir_h = h.engine.federation_directory();
+    let vote = roster_vote(
+        dir_h.as_ref(),
+        &h.pen,
+        VoteState::Assent,
+        &w.p.pen.iss,
+        &ev_row.0,
+        &w.p.pen.iss,
+        None,
+        3_001,
+    )
+    .await
+    .expect("assent draft");
+    let vote_st = h.engine.sign_draft(&vote).await.expect("h signs");
+    let vote_row = put(&w.p.engine, &vote_st).await;
+    // set-up: the removal landed (b is off the list)
+    let dir_p = w.p.engine.federation_directory();
+    let keys = ciris_persist::ask::seats::person_keys(dir_p.as_ref(), &w.p.pen.iss)
+        .await
+        .expect("the person's keys");
+    assert!(
+        !keys.contains(&b.pen.iss) && keys.contains(&h.pen.iss),
+        "set-up: b was removed by h and p: {keys:?}"
+    );
+    Removal {
+        b,
+        h,
+        add_b,
+        add_h,
+        yes_row,
+        ev_row,
+        vote_row,
+        vouch: mb.id,
+    }
+}
+
+/// A vouch whose SIGNING KEY was ended is at its end: `VouchEndHow::KeyEnded`,
+/// where the ending is in the anchor's causal past (CC M11''), whether the key
+/// revoked itself or the person's other device removed it from the list. A
+/// Commit whose past does not hold the ending is read as before.
+async fn ended_key_cases(dsn: &str) {
+    let w = world(dsn).await;
+    let l = |b: u8| [b; 32];
+
+    // ---- a device that revoked itself
+    let dev = person(dsn, "user").await;
+    let add = add_device(&w.p.engine, &w.p, &dev, 700).await;
+    let pen = Pen {
+        kid: dev.pen.kid,
+        iss: w.p.pen.iss.clone(),
+    };
+    let m = make_vouch(
+        &dev,
+        &pen,
+        &[&w.p.engine],
+        &[],
+        l(0x41),
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    w.pres.borrow_mut().extend(m.creds);
+    let rev = end_key(&w.p.engine, &dev, 4_000).await;
+    let before = commit_naming(&w, &[add], 5_810).await;
+    let after = commit_naming(&w, &[add, rev], 5_820).await;
+    assert_eq!(
+        end_of(&ends_at(&w, &before).await, m.id),
+        None,
+        "a Commit whose past does not hold the revocation is untouched"
+    );
+    let e = ends_at(&w, &after).await;
+    assert_eq!(
+        end_of(&e, m.id),
+        Some(VouchEndHow::KeyEnded),
+        "self-revoked"
+    );
+    assert_eq!(
+        e.iter().find(|x| x.vouch == m.id).and_then(|x| x.by),
+        Some(rev),
+        "the end names the revocation row"
+    );
+
+    let r = removal_scene(dsn, &w, 0x42).await;
+    let (add_b, add_h, yes_row, ev_row, vote_row) =
+        (r.add_b, r.add_h, r.yes_row, r.ev_row, r.vote_row);
+    let mb_id = r.vouch;
+    let stands = commit_naming(&w, &[add_b, add_h, yes_row], 5_830).await;
+    let gone = commit_naming(&w, &[add_b, add_h, yes_row, ev_row, vote_row], 5_840).await;
+    assert_eq!(
+        end_of(&ends_at(&w, &stands).await, mb_id),
+        None,
+        "a Commit whose past does not hold the removal is untouched"
+    );
+    assert_eq!(
+        end_of(&ends_at(&w, &gone).await, mb_id),
+        Some(VouchEndHow::KeyEnded),
+        "removed from the person's list"
+    );
+}
+
+both!(a_vouch_of_an_ended_key_is_at_its_end, ended_key_cases);
+
+/// A device removed from the person's list AFTER the anchor still counts at
+/// the anchor; one removed in the anchor's past does not. The vouch is read
+/// over the anchor's own rows, with the links of their own reading.
+async fn removed_after_the_anchor(dsn: &str) {
+    let w = world(dsn).await;
+    let r = removal_scene(dsn, &w, 0x43).await;
+    let leaf = [0x43; 32];
+    let stands = commit_naming(&w, &[r.add_b, r.add_h, r.yes_row], 5_850).await;
+    let gone = commit_naming(
+        &w,
+        &[r.add_b, r.add_h, r.yes_row, r.ev_row, r.vote_row],
+        5_860,
+    )
+    .await;
+    only(
+        &read_at(&w, leaf, &stands).await,
+        r.vouch,
+        &r.b.pen.iss,
+        VouchStatus::Live,
+        "removed after the anchor: the vouch counts at the anchor",
+    );
+    only(
+        &read_at(&w, leaf, &gone).await,
+        r.vouch,
+        &r.b.pen.iss,
+        VouchStatus::NotLive,
+        "removed in the anchor's past: the vouch does not count",
+    );
+}
+
+both!(
+    a_device_removed_after_the_anchor_counts_at_it,
+    removed_after_the_anchor
+);
+
+/// A vouch's suite is the one its opened entry names: 77 for a 32-byte leaf key,
+/// 61517 for the 1984-byte composite.
+async fn suite_of_the_entry(dsn: &str) {
+    let w = world(dsn).await;
+    let small = vouch(
+        &w,
+        [0x51; 32],
+        500,
+        500 + 10 * DAY,
+        2_000,
+        RoomVoice::Public,
+    )
+    .await;
+    let big_key = vec![0x52u8; 1984];
+    let big = make_vouch_suite(
+        &w.p,
+        &w.p.pen,
+        &[&w.p.engine],
+        &[],
+        &big_key,
+        61_517,
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    w.pres.borrow_mut().extend(big.creds.clone());
+    let got = read(&w, [0x51; 32]).await;
+    assert_eq!(
+        got.iter().map(|v| (v.vouch, v.suite)).collect::<Vec<_>>(),
+        vec![(small, 77)]
+    );
+    let pres = w.pres.borrow().clone();
+    let got =
+        w.p.engine
+            .mls_leaf_vouches(&w.gid, &big_key, &w.at, &pres)
+            .await
+            .expect("mls_leaf_vouches");
+    assert_eq!(
+        got.iter().map(|v| (v.vouch, v.suite)).collect::<Vec<_>>(),
+        vec![(big.id, 61_517)],
+        "the suite is the entry's, not a constant"
+    );
+}
+
+both!(a_vouchs_suite_is_its_entrys, suite_of_the_entry);
+
+/// A Commit of `p` in the room that extends `prev` and names `names` in its
+/// causal past (it cites them), asserted at `at_ms`.
+async fn commit_after(w: &Vw, prev: &RowId, names: &[RowId], at_ms: u64) -> RowId {
+    let cites: Vec<[u8; 32]> = names.iter().map(|n| n.0).collect();
+    let c = commit(
+        &w.p.pen,
+        &CommitFacts {
+            room: room_of(&w.group),
+            message: &at_ms.to_be_bytes(),
+            head: &w.head,
+            prev: Some(&prev.0),
+            further_heads: &[],
+            further_prev: &[],
+            spends: &cites,
+            follows: &[],
+            mls: CommitMls { gen: 0, suite: 77 },
+            call: None,
+            tree: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at_ms,
+        },
+    )
+    .expect("commit draft");
+    let st = w.p.engine.sign_draft(&c).await.expect("sign");
+    put(&w.p.engine, &st).await
+}
+
+/// A withdrawal of `vouch` drafted for `pen` and signed by `by`'s key.
+async fn withdraw_signed(w: &Vw, by: &Person, pen: &Pen, vouch: &RowId, at: u64) -> RowId {
+    let held =
+        w.p.engine
+            .federation_directory()
+            .edition2_voices(vouch)
+            .await
+            .expect("read");
+    let d = leaf_vouch_withdraw(pen, &held[0], room_of(&w.group), at).expect("draft");
+    let st = by.engine.sign_draft(&d).await.expect("sign");
+    put(&w.p.engine, &st).await
+}
+
+/// CC: only the key that signed a leaf vouch withdraws it. A withdrawal of p's
+/// vouch signed by p's other device ends nothing and is not listed; the device's
+/// withdrawal of its own vouch ends it and is listed.
+async fn only_the_vouchs_own_key_withdraws(dsn: &str) {
+    let w = world(dsn).await;
+    let l = |b: u8| [b; 32];
+    let dev = person(dsn, "user").await;
+    let add = add_device(&w.p.engine, &w.p, &dev, 700).await;
+    let pen_dev = Pen {
+        kid: dev.pen.kid,
+        iss: w.p.pen.iss.clone(),
+    };
+    let vp = vouch(&w, l(0x61), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
+    let md = make_vouch(
+        &dev,
+        &pen_dev,
+        &[&w.p.engine],
+        &[],
+        l(0x62),
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    w.pres.borrow_mut().extend(md.creds.clone());
+    let other = withdraw_signed(&w, &dev, &pen_dev, &vp, 3_000).await;
+    let own = withdraw_signed(&w, &dev, &pen_dev, &md.id, 3_100).await;
+    let at = commit_naming(&w, &[add, other, own], 5_900).await;
+    let ends = ends_at(&w, &at).await;
+    assert_eq!(
+        end_of(&ends, vp),
+        None,
+        "the other device's withdrawal does not end p's vouch"
+    );
+    assert_eq!(
+        end_of(&ends, md.id),
+        Some(VouchEndHow::Withdrawn),
+        "a device's withdrawal of its own vouch ends it"
+    );
+    let st = MlsState {
+        trees: [(w.at, vec![w.p.pen.iss.clone(), dev.pen.iss.clone()])]
+            .into_iter()
+            .collect(),
+        vouches: [vp, md.id].into_iter().collect(),
+    };
+    let listed =
+        w.p.engine
+            .mls_uncited_withdrawals(&w.gid, &[], MlsGroup::Chat { gen: 0 }, Trees::Stated(&st))
+            .await
+            .expect("read");
+    assert_eq!(
+        listed.iter().map(|x| x.id).collect::<Vec<_>>(),
+        vec![own],
+        "only the vouch's own key's withdrawal is listed: {listed:?}"
+    );
+}
+
+both!(
+    only_the_key_that_signed_a_leaf_vouch_withdraws_it,
+    only_the_vouchs_own_key_withdraws
+);
+
+/// The ended keys a committer has yet to cite: listed with the ids to name; a
+/// draft naming them reads the vouch as ended; a Commit without the device that
+/// names them stands, and then nothing is left to cite. A removal that did not
+/// land is not listed.
+async fn ended_keys_are_listed(dsn: &str) {
+    let w = world(dsn).await;
+    let l = |b: u8| [b; 32];
+    let chat = MlsGroup::Chat { gen: 0 };
+    let vp = vouch(&w, l(0x71), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
+    let me = w.p.pen.iss.clone();
+
+    // ---- a device that revoked itself
+    let dev = person(dsn, "user").await;
+    let add = add_device(&w.p.engine, &w.p, &dev, 700).await;
+    let pen = Pen {
+        kid: dev.pen.kid,
+        iss: me.clone(),
+    };
+    let md = make_vouch(
+        &dev,
+        &pen,
+        &[&w.p.engine],
+        &[],
+        l(0x72),
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    w.pres.borrow_mut().extend(md.creds.clone());
+    let t0 = commit_naming(&w, &[add], 5_810).await;
+    let state = |trees: Vec<(RowId, Vec<String>)>, vouches: Vec<RowId>| MlsState {
+        trees: trees.into_iter().collect(),
+        vouches: vouches.into_iter().collect(),
+    };
+    let st = state(
+        vec![(t0, vec![me.clone(), dev.pen.iss.clone()])],
+        vec![vp, md.id],
+    );
+    let e = &w.p.engine;
+    let none = e
+        .mls_uncited_key_endings(&w.gid, &[], chat, Trees::Stated(&st))
+        .await
+        .expect("read");
+    assert!(none.is_empty(), "nothing ended yet: {none:?}");
+    let rev = end_key(&w.p.engine, &dev, 4_000).await;
+    let got = e
+        .mls_uncited_key_endings(&w.gid, &[], chat, Trees::Stated(&st))
+        .await
+        .expect("read");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!((&got[0].device, got[0].vouch), (&dev.pen.iss, md.id));
+    assert_eq!(got[0].cite, vec![rev], "the revocation is what to name");
+    let pres = w.pres.borrow().clone();
+    let mut parents = vec![t0];
+    parents.extend(got[0].cite.iter().copied());
+    let ends = e
+        .mls_vouch_ends_draft(&w.gid, &parents, 5_900, &pres)
+        .await
+        .expect("ends");
+    assert_eq!(end_of(&ends, md.id), Some(VouchEndHow::KeyEnded));
+    let c2 = commit_after(&w, &t0, &got[0].cite, 5_910).await;
+    let mut st2 = st.clone();
+    st2.trees.insert(c2, vec![me.clone()]);
+    assert!(
+        e.mls_branch_standing(&w.gid, &[], &c2, Trees::Stated(&st2))
+            .await
+            .expect("standing"),
+        "a Commit without the ended device, naming the revocation, stands"
+    );
+    assert!(
+        e.mls_uncited_key_endings(&w.gid, &[], chat, Trees::Stated(&st2))
+            .await
+            .expect("read")
+            .is_empty(),
+        "once cited, nothing is left to cite"
+    );
+
+    // ---- a device removed by the person's other device
+    let r = removal_scene(dsn, &w, 0x73).await;
+    let pen_h = Pen {
+        kid: r.h.pen.kid,
+        iss: me.clone(),
+    };
+    // Dated after H's add (2_050, completed by b's assent at 2_051): a
+    // device speaks for the person from its add on.
+    let mh = make_vouch(
+        &r.h,
+        &pen_h,
+        &[&w.p.engine],
+        &[],
+        l(0x74),
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_100),
+        RoomVoice::Public,
+    )
+    .await;
+    w.pres.borrow_mut().extend(mh.creds.clone());
+    let t1 = commit_naming(&w, &[r.add_b, r.add_h, r.yes_row], 6_000).await;
+    let st3 = state(
+        vec![(
+            t1,
+            vec![me.clone(), r.b.pen.iss.clone(), r.h.pen.iss.clone()],
+        )],
+        vec![vp, r.vouch, mh.id],
+    );
+    let got = e
+        .mls_uncited_key_endings(&w.gid, &[], chat, Trees::Stated(&st3))
+        .await
+        .expect("read");
+    let b_end: Vec<&ciris_persist::ask::mls::KeyEnding> =
+        got.iter().filter(|x| x.device == r.b.pen.iss).collect();
+    assert_eq!(b_end.len(), 1, "the removed device is listed: {got:?}");
+    assert_eq!(b_end[0].vouch, r.vouch);
+    assert!(
+        !b_end[0].cite.is_empty()
+            && b_end[0]
+                .cite
+                .iter()
+                .all(|c| *c == r.ev_row || *c == r.vote_row),
+        "the removal and its answer are what to name: {:?}",
+        b_end[0].cite
+    );
+    let pres = w.pres.borrow().clone();
+    let mut parents = vec![t1];
+    parents.extend(b_end[0].cite.iter().copied());
+    let ends = e
+        .mls_vouch_ends_draft(&w.gid, &parents, 6_100, &pres)
+        .await
+        .expect("ends");
+    assert_eq!(end_of(&ends, r.vouch), Some(VouchEndHow::KeyEnded));
+    let cite = b_end[0].cite.clone();
+    let c3 = commit_after(&w, &t1, &cite, 6_110).await;
+    let mut st4 = st3.clone();
+    st4.trees.insert(c3, vec![me.clone(), r.h.pen.iss.clone()]);
+    assert!(
+        e.mls_branch_standing(&w.gid, &[], &c3, Trees::Stated(&st4))
+            .await
+            .expect("standing"),
+        "a Commit without the removed device, naming the removal, stands"
+    );
+    assert!(
+        e.mls_uncited_key_endings(&w.gid, &[], chat, Trees::Stated(&st4))
+            .await
+            .expect("read")
+            .iter()
+            .all(|x| x.device != r.b.pen.iss),
+        "once cited, the removal is no longer listed"
+    );
+}
+
+both!(
+    an_ended_key_is_listed_for_the_committer,
+    ended_keys_are_listed
+);
+
+/// A room's reading holds only the leaf vouches a held opening places at that
+/// room: a vouch for another room, whatever it names, changes no answer and is
+/// not waited on; a vouch for this room that names a row not held waits.
+async fn vouch_of_another_room(dsn: &str) {
+    let w = world(dsn).await;
+    let unheld = [0x68u8; 32];
+    let read = || {
+        w.p.engine
+            .mls_commit_head(&w.gid, &[], MlsGroup::Chat { gen: 0 }, Trees::Unstated)
+    };
+    let before = read().await.expect("the head");
+    let other = make_vouch(
+        &w.a,
+        &w.a.pen,
+        &[&w.p.engine],
+        &[],
+        [0x31; 32],
+        &[&w.s.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Roster(&unheld, &[]),
+    )
+    .await;
+    assert_eq!(
+        voice_reading(
+            w.p.engine.federation_directory().as_ref(),
+            &other.creds[0].statement
+        )
+        .await
+        .expect("reading"),
+        VoiceReading::Proven,
+        "the vouch is proven before the read"
+    );
+    let after = read()
+        .await
+        .expect("a vouch of another room is not waited on");
+    assert_eq!(after, before);
+    make_vouch(
+        &w.a,
+        &w.a.pen,
+        &[&w.p.engine],
+        &[],
+        [0x32; 32],
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Roster(&unheld, &[]),
+    )
+    .await;
+    assert!(
+        read().await.is_err(),
+        "a vouch of this room that names a row not held waits"
+    );
+}
+
+both!(a_vouch_of_another_room_is_not_read, vouch_of_another_room);
+
 macro_rules! both2 {
     ($name:ident, $f:ident) => {
         mod $name {
@@ -1258,6 +1900,7 @@ async fn stalled_commit(dsn_x: &str, dsn_y: &str) {
             message: b"mallory",
             head: &r.head,
             prev: Some(&missing.0),
+            further_heads: &[],
             further_prev: &[],
             spends: &[],
             follows: &[],
@@ -1337,3 +1980,115 @@ both2!(
     an_opening_held_outside_the_tree_changes_no_reading,
     two_nodes
 );
+
+/// CC 2.7.10: a withdrawal ends a vouch's effect, never its reading. A device
+/// withdraws its leaf vouch; the row is still read, and the Kernel decides by
+/// the past which Commit it still counts for: a Commit made before the
+/// withdrawal still stands, a later one that names the withdrawal and still
+/// holds the device's leaf does not.
+async fn withdrawn_vouch_scene(dsn: &str, sweep: bool) {
+    let w = world(dsn).await;
+    let l = |b: u8| [b; 32];
+    let me = w.p.pen.iss.clone();
+    let vp = vouch(&w, l(0x81), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
+    let dev = person(dsn, "user").await;
+    let add = add_device(&w.p.engine, &w.p, &dev, 700).await;
+    let pen = Pen {
+        kid: dev.pen.kid,
+        iss: me.clone(),
+    };
+    let md = make_vouch(
+        &dev,
+        &pen,
+        &[&w.p.engine],
+        &[],
+        l(0x82),
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    w.pres.borrow_mut().extend(md.creds.clone());
+    let t0 = commit_naming(&w, &[add], 5_810).await;
+    let wid = withdraw_signed(&w, &dev, &pen, &md.id, 6_000).await;
+    let st = MlsState {
+        trees: [(t0, vec![me.clone(), dev.pen.iss.clone()])]
+            .into_iter()
+            .collect(),
+        vouches: [vp, md.id].into_iter().collect(),
+    };
+    let e = &w.p.engine;
+    if sweep {
+        // The sweep reads every held withdrawal again and makes the cuts it may.
+        // A withdrawn MLS row is kept (CC 2.7.10): the row survives it.
+        e.withdrawal_sweep().await.expect("sweep");
+        assert!(
+            !e.federation_directory()
+                .edition2_voices(&md.id)
+                .await
+                .expect("read")
+                .is_empty(),
+            "the withdrawn vouch is still held after the sweep"
+        );
+    }
+    assert!(
+        e.mls_branch_standing(&w.gid, &[], &t0, Trees::Stated(&st))
+            .await
+            .expect("standing"),
+        "a Commit made before the withdrawal still stands"
+    );
+    let c2 = commit_after(&w, &t0, &[wid], 6_100).await;
+    let mut st2 = st.clone();
+    st2.trees.insert(c2, vec![me.clone(), dev.pen.iss.clone()]);
+    assert!(
+        !e.mls_branch_standing(&w.gid, &[], &c2, Trees::Stated(&st2))
+            .await
+            .expect("standing"),
+        "a Commit that names the withdrawal and still holds the leaf does not stand"
+    );
+    // the vouch is still read, ended by the withdrawal at the later Commit
+    let pres = w.pres.borrow().clone();
+    let at = e
+        .mls_leaf_vouches(&w.gid, &l(0x82), &c2, &pres)
+        .await
+        .expect("read");
+    assert_eq!(at.len(), 1, "the withdrawn vouch is still a row: {at:?}");
+    assert_eq!(at[0].status, VouchStatus::NotLive);
+}
+
+async fn a_commit_before_the_withdrawal_still_stands_case(dsn: &str) {
+    withdrawn_vouch_scene(dsn, false).await;
+}
+
+/// The goal of the sweep (CC 2.7.10, CC 6.1.5): a vouch is withdrawn, the
+/// sweep runs, and a Commit made before the withdrawal still stands. Under the
+/// Kernel table of 0.7.2 the four MLS families descend `row` on a withdrawal,
+/// so the sweep drops the vouch and the Commit stops standing; this test is
+/// what notices when the re-vendored `family_model.json` does not say
+/// `nothing` for them.
+async fn a_commit_before_the_withdrawal_stands_after_the_sweep_case(dsn: &str) {
+    withdrawn_vouch_scene(dsn, true).await;
+}
+
+both!(
+    ends_rows_a_commit_before_the_withdrawal_still_stands,
+    a_commit_before_the_withdrawal_still_stands_case
+);
+
+mod a_commit_before_the_withdrawal_stands_after_the_sweep {
+    use super::*;
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sqlite() {
+        a_commit_before_the_withdrawal_stands_after_the_sweep_case("sqlite::memory:").await;
+    }
+    #[cfg(feature = "postgres")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn postgres() {
+        let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+            eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        a_commit_before_the_withdrawal_stands_after_the_sweep_case(&dsn).await;
+        fresh_pg::drop_pg(&base, &name).await;
+    }
+}

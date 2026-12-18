@@ -267,9 +267,14 @@ async fn content_self(dsn: &str) {
     put(store, &s.record).await;
     add_device(store, &p, &dev).await;
     let dir = store.federation_directory();
-    let devices = devices_of(dir.as_ref(), &p.pen.iss, false)
-        .await
-        .expect("devices");
+    let devices = devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
     let roster = devices
         .iter()
         .find(|d| d.key == dev.pen.iss)
@@ -364,14 +369,19 @@ async fn content_owner_binding(dsn: &str) {
     let dir = store.federation_directory();
     let mut rosters = std::collections::BTreeMap::new();
     for q in [&p, &s, &x] {
-        let heads = devices_of(dir.as_ref(), &q.pen.iss, false)
-            .await
-            .expect("devices")
-            .iter()
-            .find(|d| d.key == q.pen.iss)
-            .expect("the genesis key is live")
-            .roster_heads
-            .clone();
+        let heads = devices_of(
+            dir.as_ref(),
+            &q.pen.iss,
+            false,
+            ciris_persist::ask::seats::Reader::Everyone,
+        )
+        .await
+        .expect("devices")
+        .iter()
+        .find(|d| d.key == q.pen.iss)
+        .expect("the genesis key is live")
+        .roster_heads
+        .clone();
         rosters.insert(q.pen.iss.clone(), heads);
     }
     fn own<'a>(
@@ -613,18 +623,23 @@ async fn content_family(dsn: &str) {
         "B's row displaced nothing"
     );
     // A's added device, citing its own voice's roster, grants another blob.
-    let a_roster = devices_of(dir.as_ref(), &a.pen.iss, false)
-        .await
-        .expect("devices")
-        .into_iter()
-        .find(|d| d.key == adev.pen.iss)
-        .expect("live")
-        .roster_heads;
+    let a_roster = devices_of(
+        dir.as_ref(),
+        &a.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices")
+    .into_iter()
+    .find(|d| d.key == adev.pen.iss)
+    .expect("live")
+    .roster_heads;
     let sha2 = [41u8; 32];
     seal(store, &a, &sha2).await;
     let by_dev = adev
         .engine
-        .sign_draft(&draft(&adev, a_roster, sha2, b"A's device wrap"))
+        .sign_draft(&draft(&adev, a_roster.clone(), sha2, b"A's device wrap"))
         .await
         .expect("signs");
     let by_dev_id = put(store, &by_dev).await;
@@ -632,6 +647,36 @@ async fn content_family(dsn: &str) {
         gr(dir.as_ref(), &by_dev_id).await.expect("reading"),
         want,
         "the writer's added device speaks for the writer"
+    );
+    assert_eq!(
+        slot(store, &sha2, &c.pen.iss).await,
+        Some((ALG.into(), "A's device wrap".into()))
+    );
+    // The writer re-issues the grant from its own key: it replaces the one its
+    // added device wrote, the writer being one person.
+    let reissue = a
+        .engine
+        .sign_draft(&draft(&a, Vec::new(), sha2, b"A re-issues"))
+        .await
+        .expect("signs");
+    put(store, &reissue).await;
+    assert_eq!(
+        slot(store, &sha2, &c.pen.iss).await,
+        Some((ALG.into(), "A re-issues".into())),
+        "the writer's own key replaces its added device's grant"
+    );
+    // And the other way round: the added device re-issues what the writer's
+    // key wrote.
+    let from_dev = adev
+        .engine
+        .sign_draft(&draft(&adev, a_roster, sha2, b"A's device re-issues"))
+        .await
+        .expect("signs");
+    put(store, &from_dev).await;
+    assert_eq!(
+        slot(store, &sha2, &c.pen.iss).await,
+        Some((ALG.into(), "A's device re-issues".into())),
+        "the added device replaces the writer's grant"
     );
 
     // TWO WRITERS of one address: B (an insider who holds the envelope)
@@ -691,9 +736,14 @@ async fn device_signed_then_revoked(dsn: &str) {
     put(store, &p.record).await;
     add_device(store, &p, &dev).await;
     let dir = store.federation_directory();
-    let devices = devices_of(dir.as_ref(), &p.pen.iss, false)
-        .await
-        .expect("devices");
+    let devices = devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
     let roster = devices
         .iter()
         .find(|d| d.key == dev.pen.iss)
@@ -736,6 +786,7 @@ async fn device_signed_then_revoked(dsn: &str) {
             revoked_key: &dev.pen.iss,
             revoked_after_ms: None,
             placement: GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &[],
             asserted_at_ms: 9_000,
         },
@@ -743,9 +794,14 @@ async fn device_signed_then_revoked(dsn: &str) {
     .expect("revocation draft");
     let rs = dev.engine.sign_draft(&rev).await.expect("device signs");
     put(store, &rs).await;
-    let after = devices_of(dir.as_ref(), &p.pen.iss, false)
-        .await
-        .expect("devices");
+    let after = devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
     assert!(
         after.iter().all(|d| d.key != dev.pen.iss),
         "PRECONDITION: the eviction concluded, the device is no longer live: {after:?}"
@@ -768,28 +824,39 @@ async fn stale_past(dsn: &str) {
     put(store, &p.record).await;
     add_device(store, &p, &dev).await;
     let dir = store.federation_directory();
-    let before = devices_of(dir.as_ref(), &p.pen.iss, false)
-        .await
-        .expect("devices")
-        .into_iter()
-        .find(|d| d.key == dev.pen.iss)
-        .expect("live")
-        .roster_heads;
+    let before = devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices")
+    .into_iter()
+    .find(|d| d.key == dev.pen.iss)
+    .expect("live")
+    .roster_heads;
     let rev = revoke_key(
         &dev.pen,
         &KeyRevocation {
             revoked_key: &dev.pen.iss,
             revoked_after_ms: None,
             placement: GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &[],
             asserted_at_ms: 9_000,
         },
     )
     .expect("revocation draft");
     put(store, &dev.engine.sign_draft(&rev).await.expect("signs")).await;
-    let after = devices_of(dir.as_ref(), &p.pen.iss, false)
-        .await
-        .expect("devices");
+    let after = devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices");
     assert!(after.iter().all(|d| d.key != dev.pen.iss), "evicted");
     let sha = [50u8; 32];
     seal(store, &p, &sha).await;
@@ -911,14 +978,19 @@ async fn slot_provenance(dsn: &str) {
     put(store, &p.record).await;
     add_device(store, &p, &dev).await;
     let dir = store.federation_directory();
-    let roster = devices_of(dir.as_ref(), &p.pen.iss, false)
-        .await
-        .expect("devices")
-        .iter()
-        .find(|d| d.key == dev.pen.iss)
-        .expect("live")
-        .roster_heads
-        .clone();
+    let roster = devices_of(
+        dir.as_ref(),
+        &p.pen.iss,
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("devices")
+    .iter()
+    .find(|d| d.key == dev.pen.iss)
+    .expect("live")
+    .roster_heads
+    .clone();
     let to = GrantTo {
         voice: &p.pen.iss,
         key: &dev.pen.iss,
@@ -1073,17 +1145,26 @@ impl Env<'_> {
         };
         // The signer's own voice roster heads, cited so a key added after the
         // room was founded is seated in the row's past.
-        let signer_roster = match person_of_key(dir.as_ref(), &by.pen.iss)
-            .await
-            .expect("person")
+        let signer_roster = match person_of_key(
+            dir.as_ref(),
+            &by.pen.iss,
+            ciris_persist::ask::seats::Reader::Everyone,
+        )
+        .await
+        .expect("person")
         {
-            Some(person) => devices_of(dir.as_ref(), &person, false)
-                .await
-                .expect("devices")
-                .into_iter()
-                .find(|d| d.key == by.pen.iss)
-                .map(|d| d.roster_heads)
-                .unwrap_or_default(),
+            Some(person) => devices_of(
+                dir.as_ref(),
+                &person,
+                false,
+                ciris_persist::ask::seats::Reader::Everyone,
+            )
+            .await
+            .expect("devices")
+            .into_iter()
+            .find(|d| d.key == by.pen.iss)
+            .map(|d| d.roster_heads)
+            .unwrap_or_default(),
             None => Vec::new(),
         };
         let wrap = format!("wrap {epoch} to {key} by {} {tag}", by.pen.iss);
@@ -1618,6 +1699,7 @@ async fn epoch_private(dsn: &str) {
         &ra.pen,
         &rb.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             head: &founding.0,
@@ -1645,6 +1727,7 @@ async fn epoch_private(dsn: &str) {
     let wid = counted_widening(
         &ra.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             member: &rb.pen.iss,

@@ -255,6 +255,7 @@ async fn scenario(
             &a.pen,
             &c.pen.iss,
             &Proposal {
+                voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
                 kind: GroupKind::Community,
                 group: &room.group,
                 head: &head,
@@ -283,6 +284,7 @@ async fn scenario(
     .await;
     fn change<'a>(group: &'a str, head: &'a Digest32, member: &'a str, ms: u64) -> Change<'a> {
         Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group,
             member,

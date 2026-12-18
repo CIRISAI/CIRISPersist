@@ -437,6 +437,26 @@ impl SqliteBackend {
         .await
     }
 
+    /// CIRISPersist#1319 — [`Self::read`] that gives up: `None` when every
+    /// reader is still busy after `wait`, where `read` would queue. For
+    /// monitoring reads that must never pile up behind a slow query. A store
+    /// with no reader pool (in memory) falls back to `read`.
+    pub async fn read_within<R, F>(&self, wait: std::time::Duration, f: F) -> Option<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Connection) -> R + Send + 'static,
+    {
+        if self.readers.size() == 0 {
+            return Some(self.read(f).await);
+        }
+        let readers = self.readers.clone();
+        crate::host::rt::dispatch_blocking(move || {
+            let guard = readers.try_acquire_for(wait)?;
+            Some(f(&guard))
+        })
+        .await
+    }
+
     /// CIRISPersist#1014 — [`Self::read`], returning beside `f`'s result the
     /// `attestation_envelope` TEXT bytes `sqlite_row_to_attestation` decoded on
     /// the reader while `f` ran: the `bytes` an attestation door reports to
@@ -472,9 +492,10 @@ impl SqliteBackend {
             // v62.0.5 — the erasure floor: a write through
             // [`Self::write_erasing`], or an earlier erasure whose truncation
             // a reader blocked, truncates the WAL once `f` has committed.
-            if super::sqlite_erasure_floor::owed(key) {
-                super::sqlite_erasure_floor::checkpoint(key, &guard);
-            }
+            // CIRISPersist#1319 — the same step bounds the -wal: it
+            // truncates a log past the ceiling (read on every 64th write)
+            // and retries a blocked truncation at most every few seconds.
+            super::sqlite_erasure_floor::after_write(key, &guard);
             out
         })
         .await
@@ -2957,11 +2978,18 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     async fn drop_erased_row(
         &self,
         row_id: &crate::federation::edition2::names::RowId,
+        withdrawal: &crate::federation::edition2::names::RowId,
+        stub: &str,
     ) -> Result<u64, crate::federation::Error> {
         // v62.0.3 — one write transaction, gated in the statement.
-        let row_id = *row_id;
+        let (row_id, withdrawal, stub) = (*row_id, *withdrawal, stub.to_owned());
         self.write_erasing(move |conn| {
-            crate::federation::edition2::fold::drop_erased_row_sqlite(conn, &row_id)
+            crate::federation::edition2::fold::drop_erased_row_sqlite(
+                conn,
+                &row_id,
+                &withdrawal,
+                &stub,
+            )
         })
         .await
     }
@@ -3130,6 +3158,9 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             for planned in &write.occurrences {
                 // Wave O1's tx-level write (no inner transaction).
                 applied.push(sqlite_store_edition2_occurrence(&tx, planned)?);
+            }
+            for sid in &write.drop_voices {
+                crate::federation::edition2::store::drop_object_sqlite(&tx, sid)?;
             }
             for object in &write.objects {
                 crate::federation::edition2::store::put_object_sqlite(&tx, object)?;

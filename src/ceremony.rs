@@ -58,9 +58,8 @@
 //! [`verify_domain_composite`] under the holder's composite key.
 //!
 //! **Two layers.** Run the pure checks (above, no backend feature) while
-//! drafting; run the real-door import into a throwaway node
-//! ([`import_offer_into_throwaway`], feature `sqlite`) as the final gate
-//! before any holder seals.
+//! drafting. The final gate before any holder seals is a throwaway sqlite
+//! `Engine`: `put_genesis_bundle` of the lineage, then the offer.
 //!
 //! The import is the node's own door: `Engine::put_genesis_bundle` (the rows
 //! of steps 1 and 2 with the voices of step 4, under the anchor of step 5),
@@ -380,31 +379,9 @@ pub fn seat_binding_terms(
     }
 }
 
-/// **Step 2b — a seat's `identity:occurrence` binding, drafted** for the
-/// seat's own key ([`seat_binding_terms`] through the occurrence producer
-/// [`occurrence::bind_draft`]). `transport` carries the Reticulum link keys,
-/// the app name and aspects (the `transport_destination` map, whose
-/// `destination_hash` is derived), and BOTH X-Wing keys
-/// (`transit_xwing_pubkey`, `onion_hop_xwing_pubkey`, 1216 bytes each),
-/// stated at the payload's top level. `dial_hints` (CE-fix3; CC 2.6.1.11)
-/// are the seat's signed dial hints, MOST PREFERRED FIRST, at most eight,
-/// written byte for byte as Verify's FedCode hint bodies; a genesis serve
-/// seat needs at least one `tcp` hint. Persist does not judge them: Verify's
-/// bundle reader does ([`check_genesis_offer`] surfaces its
-/// `seat_dial_hints_missing` / `dial_hint_malformed` by name).
-///
-/// # Errors
-/// `edition2_payload_invalid`: a destination hash that does not derive, an
-/// X-Wing key missing, a hint Verify's encoder refuses (`hint_parts`: an
-/// `Unknown` hint, a bad body; its `FedCodeE2Error` token in the message),
-/// or a payload the door would refuse.
-pub fn seat_binding_draft(
-    seat: &CompositePublicKey,
-    seat_record: &Digest32,
-    asserted_at_ms: u64,
-    transport: BindTransport,
-    dial_hints: Vec<Hint>,
-) -> Result<Draft, Error> {
+/// The checks a seat binding's inputs pass before it is drafted: both X-Wing
+/// keys, and every dial hint one Verify's minter encodes.
+fn check_seat_binding_inputs(transport: &BindTransport, dial_hints: &[Hint]) -> Result<(), Error> {
     let both = transport
         .transit_xwing_pubkey
         .as_ref()
@@ -431,7 +408,72 @@ pub fn seat_binding_draft(
             )));
         }
     }
+    Ok(())
+}
+
+/// **Step 2b — a seat's `identity:occurrence` binding, drafted** for the
+/// seat's own key ([`seat_binding_terms`] through the occurrence producer
+/// [`occurrence::bind_draft`]). `transport` carries the Reticulum link keys,
+/// the app name and aspects (the `transport_destination` map, whose
+/// `destination_hash` is derived), and BOTH X-Wing keys
+/// (`transit_xwing_pubkey`, `onion_hop_xwing_pubkey`, 1216 bytes each),
+/// stated at the payload's top level. `dial_hints` (CE-fix3; CC 2.6.1.11)
+/// are the seat's signed dial hints, MOST PREFERRED FIRST, at most eight,
+/// written byte for byte as Verify's FedCode hint bodies; a genesis serve
+/// seat needs at least one `tcp` hint. Persist does not judge them: Verify's
+/// bundle reader does ([`check_genesis_offer`] surfaces its
+/// `seat_dial_hints_missing` / `dial_hint_malformed` by name).
+///
+/// # Errors
+/// `edition2_payload_invalid`: a destination hash that does not derive, an
+/// X-Wing key missing, a hint Verify's encoder refuses (`hint_parts`: an
+/// `Unknown` hint, a bad body; its `FedCodeE2Error` token in the message),
+/// or a payload the door would refuse.
+pub fn seat_binding_draft(
+    seat: &CompositePublicKey,
+    seat_record: &Digest32,
+    asserted_at_ms: u64,
+    transport: BindTransport,
+    dial_hints: Vec<Hint>,
+) -> Result<Draft, Error> {
+    check_seat_binding_inputs(&transport, &dial_hints)?;
     let terms = seat_binding_terms(seat, seat_record, asserted_at_ms, transport, dial_hints);
+    occurrence::bind_draft(&terms, &terms.occurrence_key_id)
+}
+
+/// **A seat a later bundle adds: its `key:record`.** The same record as
+/// [`seat_key_record_draft`], stating its own placement: a seat a later
+/// bundle adds states its own placement (CC 2.1), `cohort_scope` `federation`,
+/// where the first bundle's seat states none.
+///
+/// # Errors
+/// As [`key_record_draft`].
+pub fn later_seat_key_record_draft(
+    key: &CompositePublicKey,
+    asserted_at_ms: u64,
+    valid_until_ms: Option<u64>,
+) -> Result<Draft, Error> {
+    key_record_draft(key, &[NODE], asserted_at_ms, valid_until_ms, None)
+}
+
+/// **A seat a later bundle adds: its `identity:occurrence` binding.** The same
+/// binding as [`seat_binding_draft`], stating its own placement: a seat a
+/// later bundle adds states its own placement (CC 2.1), `cohort_scope`
+/// `federation`, where the first bundle's seat binding states none. The
+/// X-Wing and dial-hint checks are [`seat_binding_draft`]'s.
+///
+/// # Errors
+/// As [`seat_binding_draft`].
+pub fn later_seat_binding_draft(
+    seat: &CompositePublicKey,
+    seat_record: &Digest32,
+    asserted_at_ms: u64,
+    transport: BindTransport,
+    dial_hints: Vec<Hint>,
+) -> Result<Draft, Error> {
+    check_seat_binding_inputs(&transport, &dial_hints)?;
+    let mut terms = seat_binding_terms(seat, seat_record, asserted_at_ms, transport, dial_hints);
+    terms.cohort_scope = Some("federation".to_owned());
     occurrence::bind_draft(&terms, &terms.occurrence_key_id)
 }
 

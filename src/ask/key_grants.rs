@@ -366,7 +366,7 @@ where
         };
         // The writer: the person the sealing row's signer belongs to; a key
         // of no person (an agent, a node) is its own identity.
-        let writer = seats::person_of_key(dir, &sealed.signer)
+        let writer = seats::person_of_key(dir, &sealed.signer, crate::ask::seats::Reader::Everyone)
             .await?
             .unwrap_or_else(|| sealed.signer.clone());
         let placed = sealed

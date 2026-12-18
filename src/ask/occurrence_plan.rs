@@ -192,7 +192,14 @@ where
 {
     let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
     let ids = not_by_room_keys(dir, &ids).await?;
-    let reading = match crate::ask::seats::owner_reading(dir, node, &ids).await {
+    let reading = match crate::ask::seats::owner_reading(
+        dir,
+        node,
+        &ids,
+        crate::ask::seats::Reader::Everyone,
+    )
+    .await
+    {
         Ok(r) => r,
         Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
@@ -305,6 +312,11 @@ pub struct PlanFacts {
     /// `self` rows (empty before any has concluded: the caller's own head
     /// stands).
     pub landed: Vec<[u8; 32]>,
+    /// The held answers (assents) through which the concluded `self` rows
+    /// stand, except those the landed rows already name: a planned change
+    /// names them too (`refs.also.cites`), so that in its own past the
+    /// devices those answers admitted are on the list.
+    pub answers: Vec<[u8; 32]>,
 }
 
 /// An occurrence owed: `device`'s `identity:occurrence` at `scope`.
@@ -316,6 +328,8 @@ pub struct OwedOccurrence {
     pub scope: OwedScope,
     /// The heads the row names: the landed head (empty: the template's).
     pub heads: Vec<[u8; 32]>,
+    /// The answers the row also names ([`PlanFacts::answers`]).
+    pub answers: Vec<[u8; 32]>,
 }
 
 /// A withdrawal owed: `device`'s occurrence at `scope` is held and no binding
@@ -328,6 +342,8 @@ pub struct OwedWithdrawal {
     pub scope: OwedScope,
     /// The heads the row names: the landed head (empty: the template's).
     pub heads: Vec<[u8; 32]>,
+    /// The answers the row also names ([`PlanFacts::answers`]).
+    pub answers: Vec<[u8; 32]>,
 }
 
 /// What a person owes.
@@ -373,6 +389,7 @@ pub fn plan(f: &PlanFacts) -> Plan {
                     device: d.device.clone(),
                     scope: s.clone(),
                     heads: landed.clone(),
+                    answers: f.answers.clone(),
                 });
             }
             continue;
@@ -385,6 +402,7 @@ pub fn plan(f: &PlanFacts) -> Plan {
                     device: d.device.clone(),
                     scope: OwedScope::SelfScope,
                     heads: landed.clone(),
+                    answers: f.answers.clone(),
                 });
                 proposed = true;
             }
@@ -396,6 +414,7 @@ pub fn plan(f: &PlanFacts) -> Plan {
                 device: d.device.clone(),
                 scope: OwedScope::SelfScope,
                 heads: landed.clone(),
+                answers: f.answers.clone(),
             });
             proposed = true;
         }
@@ -407,6 +426,7 @@ pub fn plan(f: &PlanFacts) -> Plan {
                 device: d.device.clone(),
                 scope: s.clone(),
                 heads: landed.clone(),
+                answers: f.answers.clone(),
             });
         }
         for s in d.held.difference(&want) {
@@ -414,10 +434,80 @@ pub fn plan(f: &PlanFacts) -> Plan {
                 device: d.device.clone(),
                 scope: s.clone(),
                 heads: landed.clone(),
+                answers: f.answers.clone(),
             });
         }
     }
+    if crate::ask::verdict_log::enabled() {
+        let heads: Vec<crate::federation::edition2::names::RowId> = landed
+            .iter()
+            .map(|h| crate::federation::edition2::names::RowId(*h))
+            .collect();
+        let (answer, reason) = if !p.owed.is_empty() || !p.withdrawals.is_empty() {
+            (
+                "counts",
+                "the plan names the heads in force as the heads of what is owed",
+            )
+        } else if open_at_landed {
+            (
+                "waits",
+                "a roster change is open at the landed heads, no other is planned",
+            )
+        } else {
+            ("no_effect", "nothing is owed at the landed heads")
+        };
+        crate::ask::verdict_log::verdict_on("plan_heads", None, answer, reason, &heads, &[]);
+    }
     p
+}
+
+/// Is a statement of `id` held and proven (a voice of its `iss`)?
+async fn row_proven<D>(dir: &D, id: &RowId) -> Result<bool, PlanError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let proofs = rows::proof_state(dir).await;
+    for b in dir
+        .edition2_voices(id)
+        .await
+        .map_err(|e| PlanError::from(AudienceError::from(e)))?
+    {
+        if let Ok(v) = rows::decode_statement(&b) {
+            if crate::ask::voice_gate::is_proven(dir, proofs.as_deref(), &v)
+                .await
+                .map_err(PlanError::from)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// A template head that is not one of the heads in force is outdated: a
+/// proposal never names an older head than the planner knows. The error names
+/// the head in force. (No head in force: the template's stands.)
+fn check_head(head: &[u8; 32], heads: &[[u8; 32]]) -> Result<(), PlanError> {
+    if !heads.is_empty() && !heads.contains(head) {
+        let newer: Vec<String> = heads.iter().map(hex::encode).collect();
+        return Err(PlanError::Unsupported(format!(
+            "the head {} is outdated: the head in force is {}",
+            hex::encode(head),
+            newer.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+/// The template's cites and the answers, each once.
+fn with_answers(cites: &[[u8; 32]], answers: &[[u8; 32]]) -> Vec<[u8; 32]> {
+    let mut out = cites.to_vec();
+    for a in answers {
+        if !out.contains(a) {
+            out.push(*a);
+        }
+    }
+    out
 }
 
 /// A draft owed, unsigned.
@@ -453,8 +543,11 @@ impl OwedOccurrence {
                 "the template is another device's occurrence".into(),
             ));
         }
+        check_head(template.head, &self.heads)?;
         if let OwedScope::Addressed(c) = &self.scope {
+            let cites = with_answers(template.cites, &self.answers);
             let mut o = template.clone();
+            o.cites = &cites;
             if let Some((h, rest)) = self.heads.split_first() {
                 o.head = h;
                 o.further_heads = rest;
@@ -468,7 +561,9 @@ impl OwedOccurrence {
                 draft: occurrence(pen, &o)?,
             });
         }
+        let cites = with_answers(template.cites, &self.answers);
         let mut o = template.clone();
+        o.cites = &cites;
         o.for_key_id = None;
         if let Some((h, rest)) = self.heads.split_first() {
             o.head = h;
@@ -495,8 +590,11 @@ impl OwedWithdrawal {
                 "the template is another device's eviction".into(),
             ));
         }
+        check_head(template.head, &self.heads)?;
         if let OwedScope::Addressed(c) = &self.scope {
+            let cites = with_answers(template.cites, &self.answers);
             let mut e = *template;
+            e.cites = &cites;
             if let Some((h, rest)) = self.heads.split_first() {
                 e.head = h;
                 e.further_heads = rest;
@@ -510,7 +608,9 @@ impl OwedWithdrawal {
                 draft: evict_device(pen, &e)?,
             });
         }
+        let cites = with_answers(template.cites, &self.answers);
         let mut e = *template;
+        e.cites = &cites;
         if let Some((h, rest)) = self.heads.split_first() {
             e.head = h;
             e.further_heads = rest;
@@ -603,8 +703,21 @@ where
     // concluded `self` rows (adds and revocations).
     let mut by_key: BTreeMap<Key, DeviceFacts> = BTreeMap::new();
     let mut selfs: Vec<(RowId, Vec<RowId>)> = Vec::new();
-    let heads_of = |r: &PRow| r.seat.head.clone();
-    for d in crate::ask::seats::devices_of(dir, person, true).await? {
+    // The heads a row names: what the seat reading takes as its head and
+    // every `head` / `further_heads` the row states, so a tip is a row no
+    // other row stands on.
+    let heads_of = |r: &PRow| {
+        let mut h = r.seat.head.clone();
+        for n in &r.refs {
+            if (n.role == "head" || n.role == "further_heads") && !h.contains(&n.row) {
+                h.push(n.row);
+            }
+        }
+        h
+    };
+    for d in crate::ask::seats::devices_of(dir, person, true, crate::ask::seats::Reader::Everyone)
+        .await?
+    {
         let Some(row) = d.occurrence_row else {
             continue;
         };
@@ -615,8 +728,29 @@ where
             device: d.key.clone(),
             ..DeviceFacts::default()
         });
+        // The identity's own pair row (identity = occurrence key = the
+        // person) seats nothing and is no roster change: it opens no add and
+        // lands no head. The person's first key is seated by its founding
+        // record (set below), so the plan owes its row at the cohorts as it
+        // does a device's.
+        if d.key == *person {
+            continue;
+        }
         let scope = scope_of_row(&r);
-        if crate::ask::seats::row_concluded(dir, &row).await? {
+        // A row whose past is not all held is not read here: it is left out,
+        // as the list reading leaves it out, and the other rows are planned.
+        // A copy placed at another scope is no roster change: it is held where
+        // it is stored and proven (below); only a `self` row is read as
+        // concluded.
+        if matches!(&scope, Some(sc) if *sc != OwedScope::SelfScope) {
+            continue;
+        }
+        let concluded = match crate::ask::seats::row_concluded(dir, &row).await {
+            Ok(c) => c,
+            Err(crate::ask::seats::AskError::Waiting { .. }) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if concluded {
             if let Some(sc) = scope {
                 if sc == OwedScope::SelfScope {
                     selfs.push((row, heads_of(&r)));
@@ -627,6 +761,44 @@ where
             e.open_add = Some(heads_of(&r).iter().map(|h| h.0).collect());
         }
     }
+    // The copies at other scopes, held where stored and proven.
+    for id in rows::rows_by_family(dir, &family_id("identity:occurrence")).await? {
+        let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        let text = |m: &str| {
+            r.payload
+                .as_ref()
+                .and_then(|p| p.get_text(m))
+                .and_then(|v| v.as_text())
+                .map(str::to_owned)
+        };
+        if text("identity_key_id").as_deref() != Some(person.as_str()) {
+            continue;
+        }
+        let (Some(key), Some(sc)) = (text("occurrence_key_id"), scope_of_row(&r)) else {
+            continue;
+        };
+        if sc == OwedScope::SelfScope || !row_proven(dir, &id).await? {
+            continue;
+        }
+        crate::ask::verdict_log::verdict(
+            "copy_held",
+            Some(&id),
+            "counts",
+            "a copy at another scope is held where it is stored and proven",
+            &[],
+        );
+        by_key
+            .entry(key.clone())
+            .or_insert_with(|| DeviceFacts {
+                device: key.clone(),
+                ..DeviceFacts::default()
+            })
+            .held
+            .insert(sc);
+    }
+    let mut withdrawn_copies: Vec<(Key, OwedScope)> = Vec::new();
     for id in rows::rows_by_family(dir, &family_id("identity:occurrence_revocation")).await? {
         let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
             continue;
@@ -644,19 +816,49 @@ where
         let Some(key) = text("occurrence_key_id") else {
             continue;
         };
-        if scope_of_row(&r) != Some(OwedScope::SelfScope) {
-            continue;
+        match scope_of_row(&r) {
+            Some(OwedScope::SelfScope) => {}
+            Some(sc) => {
+                // the withdrawal of a copy: it is not held any more
+                if row_proven(dir, &id).await? {
+                    crate::ask::verdict_log::verdict(
+                        "copy_held",
+                        Some(&id),
+                        "no_effect",
+                        "a copy's withdrawal is stored and proven: the copy is not held",
+                        &[],
+                    );
+                    withdrawn_copies.push((key, sc));
+                }
+                continue;
+            }
+            None => continue,
         }
         let e = by_key.entry(key.clone()).or_insert_with(|| DeviceFacts {
             device: key.clone(),
             ..DeviceFacts::default()
         });
-        if crate::ask::seats::row_concluded(dir, &id).await? {
+        let concluded = match crate::ask::seats::row_concluded(dir, &id).await {
+            Ok(c) => c,
+            Err(crate::ask::seats::AskError::Waiting { .. }) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if concluded {
             selfs.push((id, heads_of(&r)));
             e.evicted = true;
         } else {
             e.open_evict = Some(heads_of(&r).iter().map(|h| h.0).collect());
         }
+    }
+    for (k, sc) in &withdrawn_copies {
+        if let Some(e) = by_key.get_mut(k) {
+            e.held.remove(sc);
+        }
+    }
+    // The person's first key, where it carries its own pair row, is seated
+    // from the start.
+    if let Some(e) = by_key.get_mut(person) {
+        e.held.insert(OwedScope::SelfScope);
     }
     // The tips: concluded self rows no other concluded self row names.
     let named: BTreeSet<RowId> = selfs.iter().flat_map(|(_, h)| h.iter().copied()).collect();
@@ -666,6 +868,10 @@ where
         .map(|(id, _)| id.0)
         .collect();
     landed.sort_unstable();
+    // The answers the concluded rows stand on: held rows that name one of
+    // them as `answers`, unless a concluded row's heads already name them.
+    let ids: Vec<RowId> = selfs.iter().map(|(id, _)| *id).collect();
+    let answers = answers_standing_on(dir, &ids, &named).await?;
     for k in new_devices {
         by_key.entry(k.clone()).or_insert_with(|| DeviceFacts {
             device: k.clone(),
@@ -687,5 +893,34 @@ where
         bindings,
         devices: by_key.into_values().collect(),
         landed,
+        answers,
     })
+}
+
+/// The held answers (assents) through which `ids` stand: held rows that name
+/// one of them as `answers`, except those `named` already holds or `ids`
+/// themselves. Sorted. The planner names them in a planned change, and a
+/// content grant to a device names them beside its roster heads, so that in
+/// the row's own past the devices those answers admitted are on the list.
+///
+/// # Errors
+/// The directory's read failures.
+pub(crate) async fn answers_standing_on<D>(
+    dir: &D,
+    ids: &[RowId],
+    named: &BTreeSet<RowId>,
+) -> Result<Vec<[u8; 32]>, crate::federation::Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut answers: Vec<[u8; 32]> = Vec::new();
+    for id in ids {
+        for a in dir.edition2_rows_naming(id, "answers").await? {
+            if !named.contains(&a) && !ids.contains(&a) && !answers.contains(&a.0) {
+                answers.push(a.0);
+            }
+        }
+    }
+    answers.sort_unstable();
+    Ok(answers)
 }

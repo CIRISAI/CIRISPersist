@@ -31,10 +31,16 @@ use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 
+pub use crate::store::sqlite_erasure_floor::{
+    wal_ceiling_bytes, WAL_CEILING_BYTES, WAL_CEILING_ENV,
+};
+
+use crate::federation::FreeBytesSource;
+
 use super::service::MaintenanceService;
 use super::types::{
     ArchiveReport, ArchiveWindow, MaintenanceReport, PruneReport, RetentionPolicy,
-    RetentionPolicyRow, RetentionReport, VacuumReport,
+    RetentionPolicyRow, RetentionReport, StoreFootprint, VacuumReport,
 };
 use super::Error;
 
@@ -42,6 +48,11 @@ use super::Error;
 /// [`MaintenanceService`](super::MaintenanceService) impl.
 pub struct SqliteMaintenanceBackend {
     conn: Arc<Mutex<Connection>>,
+    /// CIRISPersist#1319 — where `maintain` reads free disk space before a
+    /// VACUUM. `None` on a build with no source (a node host installs its
+    /// own with [`Self::with_free_bytes_source`]); a VACUUM then runs with no
+    /// space check, as before.
+    free: Option<Arc<dyn FreeBytesSource>>,
 }
 
 /// v63.0.0 — the freelist share of the file above which `maintain()`
@@ -51,7 +62,18 @@ pub const VACUUM_FREELIST_THRESHOLD: f64 = 0.25;
 impl SqliteMaintenanceBackend {
     /// Construct from a shared connection handle.
     pub fn new(conn: Arc<Mutex<Connection>>) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            free: default_free_source(),
+        }
+    }
+
+    /// CIRISPersist#1319 — replace the free-space source (a node host's
+    /// `storage.free-bytes`, or a test's stub).
+    #[must_use]
+    pub fn with_free_bytes_source(mut self, source: Arc<dyn FreeBytesSource>) -> Self {
+        self.free = Some(source);
+        self
     }
 
     /// v63.0.0 — the umbrella with a caller knob. Every call runs
@@ -67,20 +89,34 @@ impl SqliteMaintenanceBackend {
         let archive = self
             .archive_expired(ArchiveWindow::SubstrateDefault)
             .await?;
+        let footprint = self.footprint(true);
         let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
         Ok(MaintenanceReport {
             vacuum,
             archive,
             started_at,
             elapsed_ms,
+            footprint,
         })
+    }
+
+    /// CIRISPersist#1319 — the store's footprint on disk now. `with_temp`
+    /// also lists the temporary directory for SQLite's `etilqs_*` files.
+    pub fn footprint(&self, with_temp: bool) -> StoreFootprint {
+        store_footprint(&self.conn.lock(), with_temp)
     }
 
     async fn optimize_or_vacuum(&self, force_vacuum: bool) -> Result<VacuumReport, Error> {
         let conn = self.conn.clone();
+        let free_src = self.free.clone();
+        let key = Arc::as_ptr(&conn) as usize;
         let started = crate::host::clock::monotonic_now();
-        let (vacuumed, statistics) = (move || -> Result<(bool, &'static str), Error> {
+        let run = (move || -> Result<(VacuumRun, &'static str), Error> {
             let guard = conn.lock();
+            // CIRISPersist#1319 — a log past the ceiling is truncated before
+            // anything else: it is the fault, and a VACUUM on top of it
+            // would double it.
+            let mut run = wal_stage(key, &guard);
             let free: i64 = guard
                 .query_row("PRAGMA freelist_count", [], |r| r.get(0))
                 .map_err(|e| map_sqlite_error(e, "freelist_count"))?;
@@ -88,7 +124,13 @@ impl SqliteMaintenanceBackend {
                 .query_row("PRAGMA page_count", [], |r| r.get(0))
                 .map_err(|e| map_sqlite_error(e, "page_count"))?;
             let over = pages > 0 && (free as f64) / (pages as f64) > VACUUM_FREELIST_THRESHOLD;
-            let vacuum = force_vacuum || over;
+            let mut vacuum = force_vacuum || over;
+            if vacuum {
+                vacuum = run.admit_vacuum(&guard, free_src.as_deref())?;
+            }
+            if vacuum {
+                vacuum = vacuum_and_analyze(&guard, &mut run)?;
+            }
             let version: String = guard
                 .query_row("SELECT sqlite_version()", [], |r| r.get(0))
                 .map_err(|e| map_sqlite_error(e, "sqlite_version"))?;
@@ -107,7 +149,7 @@ impl SqliteMaintenanceBackend {
                         .map_err(|e| map_sqlite_error(e, "PRAGMA optimize"))?;
                     "optimize_all"
                 }
-                // The VACUUM arm's ANALYZE below is the full one.
+                // The VACUUM arm's ANALYZE above is the full one.
                 (StatisticsPlan::BoundedAnalyze, true) => "vacuum_analyze",
                 (StatisticsPlan::BoundedAnalyze, false) => {
                     // A SQLite below 3.46 (macOS ships 3.43; the non-Android
@@ -128,22 +170,346 @@ impl SqliteMaintenanceBackend {
                     "analyze_bounded"
                 }
             };
-            if vacuum {
-                guard
-                    .execute_batch("VACUUM; ANALYZE;")
-                    .map_err(|e| map_sqlite_error(e, "VACUUM"))?;
+            if vacuum || run.skipped.is_some_and(|r| r.starts_with("free_space")) {
+                // CIRISPersist#1319 — a skipped VACUUM for want of space still
+                // truncates: the log is the one thing maintain can give back.
+                // The VACUUM wrote the whole database
+                // into the -wal; reset it now, not at some later quiet moment.
+                run.truncate(key, &guard);
             }
-            Ok((vacuum, statistics))
-        })()?;
+            run.finish(&guard);
+            Ok((run, statistics))
+        })();
+        let (run, statistics) = run?;
         let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-        Ok(VacuumReport {
+        Ok(run.report(elapsed_ms, statistics))
+    }
+}
+
+/// What the WAL bound did in one `maintain` / `vacuum_substrate` call.
+struct VacuumRun {
+    vacuumed: bool,
+    skipped: Option<&'static str>,
+    truncation: &'static str,
+    wal_before: u64,
+    wal_after: u64,
+    /// The -wal is past the ceiling and the truncation did not clear it.
+    wal_over: bool,
+    space_needed: u64,
+    space_free: Option<u64>,
+}
+
+/// The first step of a call: read the -wal, and truncate it when it is past
+/// the ceiling (CIRISPersist#1319).
+fn wal_stage(key: usize, conn: &Connection) -> VacuumRun {
+    use crate::store::sqlite_erasure_floor as floor;
+    let wal_before = floor::wal_file_bytes(conn);
+    let mut truncation = "";
+    let mut wal_over = false;
+    if wal_before > floor::wal_ceiling_bytes() {
+        truncation = floor::checkpoint(key, conn, false, true).word();
+        wal_over = floor::wal_file_bytes(conn) > floor::wal_ceiling_bytes();
+    }
+    VacuumRun {
+        vacuumed: false,
+        skipped: None,
+        truncation,
+        wal_before,
+        wal_after: wal_before,
+        wal_over,
+        space_needed: 0,
+        space_free: None,
+    }
+}
+
+impl VacuumRun {
+    /// Whether a due VACUUM may start: not while the -wal is over the
+    /// ceiling and a truncation could not clear it (a blocked checkpoint
+    /// would otherwise let each VACUUM add a database's worth to the log),
+    /// and not without room for the temporary copy and the log
+    /// (CIRISPersist#1319). `force_vacuum` overrides neither.
+    fn admit_vacuum(
+        &mut self,
+        conn: &Connection,
+        free: Option<&dyn FreeBytesSource>,
+    ) -> Result<bool, Error> {
+        if self.wal_over {
+            self.skip("wal_over_ceiling");
+            return Ok(false);
+        }
+        match check_space(conn, free)? {
+            Space::NotChecked => {}
+            Space::Enough { needed, free } => {
+                self.space_needed = needed;
+                self.space_free = Some(free);
+            }
+            Space::Short { needed, free } => {
+                self.space_needed = needed;
+                self.space_free = Some(free);
+                self.skip("free_space_low");
+                return Ok(false);
+            }
+            Space::Unknown { needed } => {
+                self.space_needed = needed;
+                self.skip("free_space_unknown");
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn skip(&mut self, reason: &'static str) {
+        tracing::warn!(
+            reason,
+            wal_bytes = self.wal_after,
+            space_needed_bytes = self.space_needed,
+            space_free_bytes = ?self.space_free,
+            "maintain: a due VACUUM was skipped; PRAGMA optimize and archiving still run \
+             (CIRISPersist#1319)"
+        );
+        self.skipped = Some(reason);
+    }
+
+    /// Truncate the log after a VACUUM.
+    fn truncate(&mut self, key: usize, conn: &Connection) {
+        // An in-memory database has no log to reset.
+        if crate::store::sqlite_erasure_floor::main_file(conn).is_none() {
+            return;
+        }
+        self.truncation =
+            crate::store::sqlite_erasure_floor::checkpoint(key, conn, false, true).word();
+    }
+
+    fn finish(&mut self, conn: &Connection) {
+        self.wal_after = crate::store::sqlite_erasure_floor::wal_file_bytes(conn);
+    }
+
+    fn report(self, elapsed_ms: u32, statistics: &str) -> VacuumReport {
+        VacuumReport {
             dialect: "sqlite".to_owned(),
             elapsed_ms,
-            vacuumed,
+            vacuumed: self.vacuumed,
             optimized: statistics == "optimize_all",
             statistics: statistics.to_owned(),
-        })
+            skipped_reason: self.skipped.map(str::to_owned),
+            wal_truncation: self.truncation.to_owned(),
+            wal_bytes_before: self.wal_before,
+            wal_bytes_after: self.wal_after,
+            space_needed_bytes: self.space_needed,
+            space_free_bytes: self.space_free,
+        }
     }
+}
+
+/// CIRISPersist#1319 — the database, -wal and -shm files of `conn`'s main
+/// database, and (when asked) the temporary files SQLite left visible. An
+/// in-memory database has no files: all zeros.
+pub(crate) fn store_footprint(conn: &Connection, with_temp: bool) -> StoreFootprint {
+    use crate::store::sqlite_erasure_floor::{file_bytes, main_file, sibling};
+    let pragma = |name: &str| -> u64 {
+        conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0))
+            .map_or(0, |v| v.max(0) as u64)
+    };
+    let free_inside = pragma("freelist_count").saturating_mul(pragma("page_size"));
+    let mut fp = match main_file(conn) {
+        None => StoreFootprint::default(),
+        Some(db) => StoreFootprint::of(
+            file_bytes(&db),
+            file_bytes(&sibling(&db, "-wal")),
+            file_bytes(&sibling(&db, "-shm")),
+            if with_temp { temp_files_bytes() } else { 0 },
+        ),
+    };
+    fp.free_inside_bytes = free_inside;
+    fp
+}
+
+/// CIRISPersist#1319 — the cheap space read (`Engine::store_space`): the
+/// footprint without the temporary directory listing, over a READER, giving
+/// up after a short wait when every reader is busy.
+pub(crate) async fn store_space(
+    b: &crate::store::sqlite::SqliteBackend,
+) -> Result<StoreFootprint, Error> {
+    b.read_within(std::time::Duration::from_millis(250), |c| {
+        store_footprint(c, false)
+    })
+    .await
+    .ok_or_else(|| {
+        Error::Backend("store_space: every reader is busy; try again shortly".to_owned())
+    })
+}
+
+/// The bytes of `etilqs_*` files in the temporary directory. Another SQLite
+/// process's files count too: the directory is shared, and the number is a
+/// best reading.
+fn temp_files_bytes() -> u64 {
+    let Ok(dir) = std::fs::read_dir(temp_dir_guess()) else {
+        return 0;
+    };
+    dir.flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("etilqs_"))
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .fold(0, u64::saturating_add)
+}
+
+/// The free-space source a build has without being told: the host ABI's
+/// volume reading on a node build, `statvfs` on a native host build, none on
+/// a bare `sqlite` build.
+fn default_free_source() -> Option<Arc<dyn FreeBytesSource>> {
+    #[cfg(feature = "host-abi")]
+    {
+        Some(Arc::new(crate::host::abi::AbiFreeBytes))
+    }
+    #[cfg(all(feature = "host", not(feature = "host-abi")))]
+    {
+        Some(Arc::new(crate::federation::StatvfsFreeBytes))
+    }
+    #[cfg(not(any(feature = "host", feature = "host-abi")))]
+    {
+        None
+    }
+}
+
+/// What the free-space check found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Space {
+    /// No check applies: an in-memory database, or a build with no source.
+    NotChecked,
+    Enough {
+        needed: u64,
+        free: u64,
+    },
+    Short {
+        needed: u64,
+        free: u64,
+    },
+    /// The source could not say. **A VACUUM is skipped:** it is optional
+    /// work whose failure is a full disk, and the next maintain asks again;
+    /// a source that cannot answer is not licence to risk the volume.
+    Unknown {
+        needed: u64,
+    },
+}
+
+/// The room a full VACUUM needs: a copy of the live pages in SQLite's
+/// temporary directory and the rebuilt database again in the -wal, each with
+/// a margin (a tenth and 16 MiB). On one filesystem the two are summed.
+fn vacuum_needs(live: u64, temp_in_memory: bool) -> (u64, u64) {
+    let each = live
+        .saturating_add(live / 10)
+        .saturating_add(16 * 1024 * 1024);
+    (each, if temp_in_memory { 0 } else { each })
+}
+
+/// The directory SQLite puts a VACUUM's temporary copy in: `SQLITE_TMPDIR`,
+/// `TMPDIR`, then `/var/tmp`, `/usr/tmp`, `/tmp` (its Unix search order); the
+/// process temp dir where none of those exists.
+fn temp_dir_guess() -> std::path::PathBuf {
+    for var in ["SQLITE_TMPDIR", "TMPDIR"] {
+        if let Some(v) = std::env::var_os(var) {
+            let p = std::path::PathBuf::from(v);
+            if p.is_dir() {
+                return p;
+            }
+        }
+    }
+    for d in ["/var/tmp", "/usr/tmp", "/tmp"] {
+        let p = std::path::Path::new(d);
+        if p.is_dir() {
+            return p.to_path_buf();
+        }
+    }
+    std::env::temp_dir()
+}
+
+fn check_space(conn: &Connection, free: Option<&dyn FreeBytesSource>) -> Result<Space, Error> {
+    let Some(db) = crate::store::sqlite_erasure_floor::main_file(conn) else {
+        return Ok(Space::NotChecked);
+    };
+    let Some(src) = free else {
+        return Ok(Space::NotChecked);
+    };
+    let pragma = |name: &str| -> Result<i64, Error> {
+        conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
+            .map_err(|e| map_sqlite_error(e, name))
+    };
+    let live = (pragma("page_count")? - pragma("freelist_count")?).max(0) as u64
+        * pragma("page_size")?.max(0) as u64;
+    // temp_store 2 = MEMORY: no temporary file, no disk needed for the copy.
+    let (need_db, need_tmp) = vacuum_needs(live, pragma("temp_store")? == 2);
+    let db_dir = db
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(
+            || std::path::PathBuf::from("."),
+            std::path::Path::to_path_buf,
+        );
+    let tmp_dir = temp_dir_guess();
+    // One volume or two? Only the source can say, and only a source that is
+    // CERTAIN they are two answers `false`. Anything else (one, or not
+    // known) checks the SUM on the database's volume AND the temporary copy
+    // alone on the temporary directory's: on one volume the second check can
+    // never fail where the first passed, and on two it still sees a full
+    // temp volume. A free-byte comparison would not do: a write between two
+    // readings makes one volume read as two.
+    let wants: Vec<(std::path::PathBuf, u64)> = if need_tmp == 0 {
+        vec![(db_dir, need_db)]
+    } else if src.same_volume(&db_dir, &tmp_dir) {
+        vec![
+            (db_dir, need_db.saturating_add(need_tmp)),
+            (tmp_dir, need_tmp),
+        ]
+    } else {
+        vec![(db_dir, need_db), (tmp_dir, need_tmp)]
+    };
+    // What the run needs in all, each need once.
+    let total: u64 = need_db.saturating_add(need_tmp);
+    let mut tightest: Option<(u64, u64)> = None;
+    for (dir, needed) in &wants {
+        match src.free_bytes(dir) {
+            Err(_) => return Ok(Space::Unknown { needed: total }),
+            Ok(free) if free < *needed => {
+                return Ok(Space::Short {
+                    needed: *needed,
+                    free,
+                })
+            }
+            Ok(free) => {
+                if tightest.is_none_or(|(_, f)| free < f) {
+                    tightest = Some((*needed, free));
+                }
+            }
+        }
+    }
+    let (_, free) = tightest.unwrap_or((total, u64::MAX));
+    Ok(Space::Enough {
+        needed: total,
+        free,
+    })
+}
+
+/// `VACUUM; ANALYZE;`. `Ok(false)` when another connection held the database
+/// (the call is skipped as `"busy"`, not failed: the next maintain retries).
+fn vacuum_and_analyze(conn: &Connection, run: &mut VacuumRun) -> Result<bool, Error> {
+    match conn.execute_batch("VACUUM;") {
+        Ok(()) => {}
+        Err(rusqlite::Error::SqliteFailure(e, _))
+            if matches!(
+                e.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            ) =>
+        {
+            run.skip("busy");
+            return Ok(false);
+        }
+        Err(e) => return Err(map_sqlite_error(e, "VACUUM")),
+    }
+    conn.execute_batch("ANALYZE;")
+        .map_err(|e| map_sqlite_error(e, "ANALYZE"))?;
+    run.vacuumed = true;
+    Ok(true)
 }
 
 /// How `maintain()` refreshes planner statistics on this SQLite.
@@ -185,24 +551,27 @@ fn fixed_seconds(window: ArchiveWindow, default_days: i64) -> i64 {
 impl MaintenanceService for SqliteMaintenanceBackend {
     async fn vacuum_substrate(&self) -> Result<VacuumReport, Error> {
         let conn = self.conn.clone();
+        let free_src = self.free.clone();
+        let key = Arc::as_ptr(&conn) as usize;
         let started = crate::host::clock::monotonic_now();
-        (move || -> Result<(), Error> {
+        let run = (move || -> Result<VacuumRun, Error> {
             let guard = conn.lock();
+            let mut run = wal_stage(key, &guard);
             // VACUUM rebuilds the file; ANALYZE refreshes the stat1
-            // tables. Run as a single batch so SQLite sees them
-            // back-to-back without dropping the file lock.
-            guard
-                .execute_batch("VACUUM; ANALYZE;")
-                .map_err(|e| map_sqlite_error(e, "VACUUM"))
+            // tables; the -wal the rebuild filled is then truncated
+            // (CIRISPersist#1319).
+            if (run.admit_vacuum(&guard, free_src.as_deref())?
+                && vacuum_and_analyze(&guard, &mut run)?)
+                || run.skipped.is_some_and(|r| r.starts_with("free_space"))
+            {
+                run.truncate(key, &guard);
+            }
+            run.finish(&guard);
+            Ok(run)
         })()?;
         let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
-        Ok(VacuumReport {
-            dialect: "sqlite".to_owned(),
-            elapsed_ms,
-            vacuumed: true,
-            optimized: false,
-            statistics: "vacuum_analyze".to_owned(),
-        })
+        let statistics = if run.vacuumed { "vacuum_analyze" } else { "" };
+        Ok(run.report(elapsed_ms, statistics))
     }
 
     async fn archive_expired(&self, window: ArchiveWindow) -> Result<ArchiveReport, Error> {
@@ -405,6 +774,11 @@ impl MaintenanceService for SqliteMaintenanceBackend {
         let conn = self.conn.clone();
         (move || -> Result<Vec<RetentionReport>, rusqlite::Error> {
             let g = conn.lock();
+            // CIRISPersist#1319 — the files on disk, reported beside the
+            // database size. The pressure trigger below reads the
+            // DATABASE's size only: deleting rows cannot shrink a -wal, so
+            // a big log must never make a sweep delete rows.
+            let footprint = store_footprint(&g, false);
             let mut reports = Vec::with_capacity(policies.len());
             for row in policies {
                 // Defense in depth — these reach DELETE SQL un-bindable.
@@ -449,6 +823,7 @@ impl MaintenanceService for SqliteMaintenanceBackend {
                     rows_deleted,
                     db_size_bytes: db_size,
                     exhausted,
+                    footprint,
                 });
             }
             Ok(reports)

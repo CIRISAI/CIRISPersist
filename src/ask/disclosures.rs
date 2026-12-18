@@ -53,6 +53,7 @@ use sha2::{Digest, Sha256};
 
 use crate::ask::audience::{may_receive, AudienceError, MayReceive};
 use crate::ask::rows::{self, Loaded};
+use crate::ask::withdrawals::PAST_LIMIT;
 use crate::federation::blobs::{BlobBody, BlobError};
 use crate::federation::edition2::names::RowId;
 use crate::federation::erasable::{self, digest_of, DisclosureDigest, DisclosureSet};
@@ -80,6 +81,22 @@ pub enum DisclosureError {
     /// Sealing or opening a disclosure at rest failed.
     #[error("disclosures: at rest: {0}")]
     AtRest(String),
+    /// The person a node's key speaks for cannot be read: nothing is cut
+    /// until it can.
+    #[error("disclosures: the node's person is not readable: {0}")]
+    Person(String),
+}
+
+/// Test hook: the next `n` calls of [`cut_if_withdrawn`] fail.
+#[cfg(any(test, feature = "test-anchor"))]
+static FAIL_NEXT_CUTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Makes the next `n` calls of [`cut_if_withdrawn`] fail, so a test can show
+/// that a withdrawal still deletes when the first cut fails.
+#[cfg(any(test, feature = "test-anchor"))]
+#[doc(hidden)]
+pub fn fail_next_cuts(n: u32) {
+    FAIL_NEXT_CUTS.store(n, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Who presents a disclosure set.
@@ -706,6 +723,10 @@ struct WRow {
     id: RowId,
     signer: Key,
     subjects: Vec<Key>,
+    /// A withdrawal's `refs.head` (rule 5); `None` on a target.
+    head: Option<RowId>,
+    /// The target's signer is an agent key (rule 5).
+    agent: bool,
     /// The target's family as held: presented so the crate reads the
     /// family model's descent and kept cells (`None` on a withdrawal).
     family: Option<String>,
@@ -726,6 +747,12 @@ impl withdraws::WithdrawRow for WRow {
     fn subjects(&self) -> &[Key] {
         &self.subjects
     }
+    fn agent(&self) -> bool {
+        self.agent
+    }
+    fn head(&self) -> Option<&RowId> {
+        self.head.as_ref()
+    }
     fn family(&self) -> Option<&str> {
         self.family.as_deref()
     }
@@ -734,14 +761,18 @@ impl withdraws::WithdrawRow for WRow {
     }
 }
 
-/// The past as rules 3 to 5 would ask it. No delegation, proxy or owner
-/// reading is presented here (each `None`), so it is never asked; were it,
-/// it answers "not in the past" (fail closed: nothing more is admitted).
-struct NoPast;
+/// The one thing the rules ask of the past here: whether the withdrawal's head
+/// stands in the target's (rule 5, an agent's owner). No other row is placed.
+/// No delegation or proxy is presented, so rules 3 and 4 ask nothing.
+struct HeadPast {
+    /// The head, where the target's past has it.
+    head: Option<RowId>,
+    target: RowId,
+}
 
-impl crate::present::k5::conferral::Past<RowId> for NoPast {
-    fn in_past(&self, _: &RowId, _: &RowId) -> Result<bool, RowId> {
-        Ok(false)
+impl crate::present::k5::conferral::Past<RowId> for HeadPast {
+    fn in_past(&self, a: &RowId, b: &RowId) -> Result<bool, RowId> {
+        Ok(self.head.as_ref() == Some(a) && self.target == *b)
     }
 }
 
@@ -752,7 +783,8 @@ impl crate::present::k5::conferral::Past<RowId> for NoPast {
 /// The readings presented: rule 1 (the same key, or a key of the same
 /// person), rule 2 (a key the target names in `subject_key_ids`, by person;
 /// an affiliation's key barred), the family model's kept list
-/// (`withdraws::kept`, over the target's family and selectors). Rules 3 to 5 (proxies, delegates, the owner)
+/// (`withdraws::kept`, over the target's family and selectors), rule 5 (an
+/// agent's owner at the withdrawal's head). Rules 3 and 4 (proxies, delegates)
 /// are presented as none.
 ///
 /// # Errors
@@ -764,26 +796,35 @@ pub async fn admitted_withdrawal<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(withdrawal_reading(dir, row, None)
+    Ok(Box::pin(withdrawal_reading(dir, row, None))
         .await?
+        .unwrap_or_default()
         .map(|(w, signer, _)| (w, signer)))
 }
+
+/// What [`withdrawal_reading`] answers: the withdrawal that counts with its
+/// signer and the crate's erasure answer; `None` where none does; `Err` names
+/// the rows it lacks to tell.
+pub(crate) type WithdrawalReading =
+    Result<Option<(RowId, Key, Option<erasure::Erase<RowId>>)>, Vec<RowId>>;
 
 /// [`admitted_withdrawal`], and with `node` (this holder's key) the crate's
 /// `erasure::may_erase` for that withdrawal at `node`'s copy (CC 2.4.1.1,
 /// CC 6.1.5; kernel 0.6.10): the family's descent, or `Keeps` for the
-/// signer's or a named party's own copy.
+/// signer's or a named party's own copy. One withdrawal that counts is the
+/// answer, whatever another waits on.
 pub(crate) async fn withdrawal_reading<D>(
     dir: &D,
     row: &RowId,
     node: Option<&Key>,
-) -> Result<Option<(RowId, Key, Option<erasure::Erase<RowId>>)>, DisclosureError>
+) -> Result<WithdrawalReading, DisclosureError>
 where
     D: FederationDirectory + ?Sized,
 {
     let Loaded::Row(t) = rows::load_row(dir, row).await? else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
+    let mut lacks: Vec<RowId> = Vec::new();
     let subjects: Vec<Key> = t
         .payload
         .as_ref()
@@ -796,24 +837,81 @@ where
                 .collect()
         })
         .unwrap_or_default();
-    let target = WRow {
+    let mut target = WRow {
         id: *row,
         signer: t.signer.clone(),
         subjects: subjects.clone(),
+        head: None,
+        agent: false,
         family: Some(crate::present::audience::registry_pattern(&t.family)),
         selectors: crate::present::selectors::selectors_of(&t),
     };
-    for id in dir.edition2_rows_naming(row, "target").await? {
-        let Loaded::Row(w) = rows::load_row(dir, &id).await? else {
-            continue;
-        };
+    // A withdrawal whose parties cannot be read yet does not stop the reading
+    // of the others: one admitted withdrawal is enough, whatever else waits.
+    let mut first_wait: Option<DisclosureError> = None;
+    'withdrawals: for w in crate::ask::withdrawals::withdrawals_naming(dir, row).await? {
+        let id = w.id;
         if w.row_type != "withdraws" {
             continue;
+        }
+        // One question first, the one every reading of a withdrawal asks: does
+        // it count ([`crate::ask::withdrawals::withdrawn_over`])? One that does
+        // not deletes nothing; one that cannot be told yet is waited on.
+        let between = match Box::pin(crate::ask::withdrawals::read_over(
+            dir,
+            &t,
+            std::slice::from_ref(&w),
+        ))
+        .await?
+        {
+            Ok(Some((_, between))) => between,
+            Ok(None) => continue,
+            Err(wait) => {
+                if !lacks.contains(&wait.0) {
+                    lacks.push(wait.0);
+                }
+                continue;
+            }
+        };
+        // Rule 5: an agent's row may be withdrawn by its owner, read at the
+        // withdrawal's head as `withdrawn_over` reads it.
+        let target_identity = between.target.clone().unwrap_or_else(|| t.signer.clone());
+        target.agent = match crate::ask::admit::identity_types_of(dir, &target_identity).await {
+            Ok(types) => types.is_some_and(|ts| ts.iter().any(|x| x == "agent")),
+            Err(e) => {
+                first_wait.get_or_insert(DisclosureError::Person(e.to_string()));
+                continue 'withdrawals;
+            }
+        };
+        let head = w.refs.iter().find(|n| n.role == "head").map(|n| n.row);
+        let mut owner_binding: Option<(Key, BTreeSet<RowId>)> = None;
+        let mut past = HeadPast {
+            head: None,
+            target: *row,
+        };
+        if target.agent {
+            if let Some(h) = head {
+                past.head = match rows::past_of(dir, row, PAST_LIMIT).await {
+                    Ok(p) => Some(h).filter(|h| p.rows.contains_key(h) || p.objects.contains(h)),
+                    // As the first question reads it: no head is in it.
+                    Err(rows::Error::PastLimit { .. }) => None,
+                    Err(e) => return Err(e.into()),
+                };
+                match crate::ask::seats::live_binding_at_head(dir, &h, &t.signer).await {
+                    Ok(read) => owner_binding = read,
+                    Err(e) => {
+                        first_wait.get_or_insert(DisclosureError::Person(e.to_string()));
+                        continue 'withdrawals;
+                    }
+                }
+            }
         }
         let wr = WRow {
             id,
             signer: w.signer.clone(),
             subjects: Vec::new(),
+            head,
+            agent: false,
             family: None,
             selectors: Vec::new(),
         };
@@ -821,59 +919,154 @@ where
         let mut keys: BTreeSet<Key> = subjects.iter().cloned().collect();
         keys.insert(t.signer.clone());
         keys.insert(w.signer.clone());
+        // The holder's own key is read too: a copy on another device of the
+        // person who signed is that person's own copy.
+        if let Some(n) = node {
+            keys.insert(n.clone());
+        }
+        // The target and the withdrawal are of the persons the reading above
+        // found, also where a key has left that person's list since.
         let mut person: BTreeMap<Key, Key> = BTreeMap::new();
+        if let Some(p) = between.by.get(&id) {
+            person.insert(w.signer.clone(), p.clone());
+        }
+        if let Some(p) = between.target.as_ref().or(t.author.as_ref()) {
+            person.insert(t.signer.clone(), p.clone());
+        }
         let mut not_aff: BTreeMap<Key, bool> = BTreeMap::new();
         for k in &keys {
-            if let Ok(Some(p)) = crate::ask::seats::person_of_key(dir, k).await {
-                person.insert(k.clone(), p);
+            let read = match person.get(k) {
+                Some(p) => Ok(Some(p.clone())),
+                None => {
+                    crate::ask::seats::person_of_key(dir, k, crate::ask::seats::Reader::Everyone)
+                        .await
+                }
+            };
+            match read {
+                Ok(Some(p)) => {
+                    person.insert(k.clone(), p);
+                }
+                Ok(None) => {}
+                // A key whose person cannot be read leaves the answer open:
+                // nothing is cut until it can be.
+                Err(e) => {
+                    first_wait.get_or_insert(DisclosureError::Person(e.to_string()));
+                    continue 'withdrawals;
+                }
             }
-            let types = crate::ask::admit::identity_types_of(dir, k)
-                .await
-                .ok()
-                .flatten();
+            // The type of the identity the key speaks for: the person's when
+            // the key is a device of one (a device added the normal way has
+            // only the record its person issued), else the key's own.
+            let mut types = None;
+            for who in person.get(k).into_iter().chain(std::iter::once(k)) {
+                types = match crate::ask::admit::identity_types_of(dir, who).await {
+                    Ok(t) => t,
+                    Err(e) => {
+                        first_wait.get_or_insert(DisclosureError::Person(e.to_string()));
+                        continue 'withdrawals;
+                    }
+                };
+                if types.is_some() {
+                    break;
+                }
+            }
+            if types.is_none() && node != Some(k) {
+                first_wait.get_or_insert(DisclosureError::Person(format!(
+                    "the identity record of {k} is not held"
+                )));
+                continue 'withdrawals;
+            }
             not_aff.insert(
                 k.clone(),
                 types.is_some_and(|ts| !ts.iter().any(|x| x == "affiliation")),
             );
         }
-        let same = |a: &Key, b: &Key| {
-            a == b || matches!((person.get(a), person.get(b)), (Some(x), Some(y)) if x == y)
+        // Asked in a block of its own: the closures it is asked through are
+        // not `Sync`, and none may live across an await (hosts need this
+        // future to be `Send`).
+        let admitted = {
+            let same = |a: &Key, b: &Key| {
+                a == b || matches!((person.get(a), person.get(b)), (Some(x), Some(y)) if x == y)
+            };
+            let not_affiliation = |k: &Key| not_aff.get(k).copied().unwrap_or(false);
+            let no_row = |_: &Key, _: &Key| -> Option<RowId> { None };
+            let owner_at_head = |h: &RowId, a: &Key| -> Option<(Key, BTreeSet<RowId>)> {
+                if *a != t.signer || head != Some(*h) {
+                    return None;
+                }
+                owner_binding.clone()
+            };
+            let competing = |_: &Key| false;
+            // The kept list is the Kernel's table, read through the target's family
+            // and selectors (`withdraws::kept`); persist keeps no list of its own.
+            let kept_list = |_: &RowId| false;
+            let parties = withdraws::Parties {
+                not_affiliation: &not_affiliation,
+                same_person: &same,
+                same_author: &same,
+                proxy_live: &no_row,
+                delegate_live: &no_row,
+                owner_recovery: &no_row,
+                owner_at_head: &owner_at_head,
+                competing: &competing,
+                kept: &kept_list,
+            };
+            withdraws::admits(&wr, &target, &past, &parties)
+                .is_ok()
+                .then(|| {
+                    node.map(|n| {
+                        erasure::may_erase(
+                            &target,
+                            &erasure::Act::Withdraws(&wr),
+                            erasure::Plane::Row,
+                            &past,
+                            &parties,
+                            n,
+                            false,
+                            false,
+                        )
+                    })
+                })
         };
-        let not_affiliation = |k: &Key| not_aff.get(k).copied().unwrap_or(false);
-        let no_row = |_: &Key, _: &Key| -> Option<RowId> { None };
-        let no_owner = |_: &RowId, _: &Key| -> Option<(Key, BTreeSet<RowId>)> { None };
-        let competing = |_: &Key| false;
-        // The kept list is the Kernel's table, read through the target's family
-        // and selectors (`withdraws::kept`); persist keeps no list of its own.
-        let kept_list = |_: &RowId| false;
-        let parties = withdraws::Parties {
-            not_affiliation: &not_affiliation,
-            same_person: &same,
-            same_author: &same,
-            proxy_live: &no_row,
-            delegate_live: &no_row,
-            owner_recovery: &no_row,
-            owner_at_head: &no_owner,
-            competing: &competing,
-            kept: &kept_list,
-        };
-        if withdraws::admits(&wr, &target, &NoPast, &parties).is_ok() {
-            let erase = node.map(|n| {
-                erasure::may_erase(
-                    &target,
-                    &erasure::Act::Withdraws(&wr),
-                    erasure::Plane::Row,
-                    &NoPast,
-                    &parties,
-                    n,
-                    false,
-                    false,
-                )
-            });
-            return Ok(Some((id, w.signer.clone(), erase)));
+        if let Some(mut erase) = admitted {
+            // The author's own copy (CC 3.3.6.4): one rule for the rows, the
+            // files and the chunks, which all read the withdrawal here.
+            if let (Some(n), Some(erasure::Erase::Erase(_))) = (node, &erase) {
+                use crate::ask::own_copy::{self, Decision, WaitsFor};
+                let (author, by) = own_copy::persons(&t, &w, &between);
+                match own_copy::decide(dir, row, &author, &by, n, true).await? {
+                    Decision::Cut => {}
+                    // The sweep counts a wait for the keys by itself.
+                    Decision::Keeps(_) | Decision::Waits(WaitsFor::DeviceKeys) => {
+                        erase = Some(erasure::Erase::Keeps);
+                    }
+                    // Not read yet is a wait, never a cut that went through.
+                    Decision::Waits(WaitsFor::DeviceList(why)) => {
+                        first_wait.get_or_insert(DisclosureError::Person(why));
+                        continue 'withdrawals;
+                    }
+                }
+            }
+            return Ok(Ok(Some((id, w.signer.clone(), erase))));
         }
     }
-    Ok(None)
+    if let Some(e) = first_wait {
+        // The answer is the unreadable person; the rows the other withdrawals
+        // lack are said here, so a later reader sees what the row waited for.
+        crate::ask::verdict_log::verdict(
+            "withdrawn",
+            Some(row),
+            "waits",
+            "a withdrawal's person cannot be read; the rows other withdrawals lack are listed",
+            &lacks,
+        );
+        return Err(e);
+    }
+    Ok(if lacks.is_empty() {
+        Ok(None)
+    } else {
+        Err(lacks)
+    })
 }
 
 /// What [`cut_if_withdrawn`] and [`cut_disclosures_for`] did.
@@ -883,6 +1076,9 @@ pub enum Cut {
     Nothing,
     /// No admitted withdrawal of the row is held.
     NotWithdrawn,
+    /// Whether a held withdrawal counts cannot be told yet: the rows it lacks.
+    /// Nothing is dropped, and the cut is asked again once they are held.
+    Waits(Vec<RowId>),
     /// An admitted withdrawal of the row is held, and the row's family
     /// descends `nothing` on withdrawal (its `descends_on_withdrawal`
     /// cell, or a family the table does not carry): the withdrawal changes
@@ -965,9 +1161,14 @@ where
     Ok(
         crate::federation::edition2::emit::family_of_statement(&statement)
             .and_then(|(family, _)| {
-                family_table::table()
-                    .by_family_id(&family)
-                    .map(|r| r.descends_on_withdrawal)
+                family_table::table().by_family_id(&family).map(|r| {
+                    match r.descends_on_withdrawal {
+                        WithdrawalDescent::Row if statement_stays(&family) => {
+                            WithdrawalDescent::BytesAndWords
+                        }
+                        d => d,
+                    }
+                })
             })
             .unwrap_or(WithdrawalDescent::Nothing),
     )
@@ -988,6 +1189,40 @@ where
     Ok((descent_of(dir, row).await? != WithdrawalDescent::Nothing).then_some(w))
 }
 
+/// The families whose signed statement stays when a row is withdrawn, though
+/// the Kernel's vendored table still answers `row` for them (CC 2.7.10: the
+/// text reads `bytes_and_words`; a later row is read through the one it
+/// names). Only their bytes go. A deleted statement cannot be had back, so
+/// this holds until the Kernel's table carries the text's value; then the
+/// list goes.
+pub(crate) const STATEMENT_STAYS: [&str; 19] = [
+    "accord:*",
+    "accord:lifecycle",
+    "admission:unit",
+    "agent_files:{kind}:{platform_or_target}",
+    "census:expected_active",
+    "evidence:{suite}:{kind}:{cell}:{prefix}",
+    "hardware_custody:{platform}",
+    "holon:claim",
+    "holon:stake",
+    "ledger:checkpoint:{unit}:{version}",
+    "ledger:head:{unit}:{version}",
+    "ledger:promotion:{version}",
+    "licensure:{authority_id}",
+    "mesh_config:{key}",
+    "provenance:build_manifest:{target}",
+    "provenance:build_manifest:{target}:locale:{lang_code}",
+    "provenance:file_manifest:{target}",
+    "session:{kind}",
+    "settlement:*",
+];
+
+/// Whether `family` (a row's family) is one of [`STATEMENT_STAYS`].
+pub(crate) fn statement_stays(family: &str) -> bool {
+    let pattern = crate::present::audience::registry_pattern(family);
+    STATEMENT_STAYS.contains(&pattern.as_str())
+}
+
 /// **Drop what an admitted withdrawal of row `row` takes from this holder**
 /// (CC 2.6.1.10, CC 4.5.3, CC 6.1.5), as the row's family's
 /// `descends_on_withdrawal` cell reads ([`descent_of`]):
@@ -1003,6 +1238,9 @@ where
 ///   verdict on the row);
 /// - `nothing`: nothing ([`Cut::Stands`]): the withdrawal changes standing
 ///   only.
+///
+/// A family of [`STATEMENT_STAYS`] is read as `bytes_and_words`, whatever the
+/// vendored table says.
 ///
 /// The crate decides (`erasure::may_erase`, kernel 0.6.10): which rule
 /// admitted the withdrawal does not matter, and the signer's or a named
@@ -1021,6 +1259,19 @@ pub async fn cut_if_withdrawn<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
+    #[cfg(any(test, feature = "test-anchor"))]
+    if FAIL_NEXT_CUTS
+        .fetch_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |n| n.checked_sub(1),
+        )
+        .is_ok()
+    {
+        return Err(DisclosureError::Directory(
+            crate::federation::Error::Backend("injected failure".into()),
+        ));
+    }
     let Loaded::Row(p) = rows::load_row(dir, row).await? else {
         return Ok(Cut::Nothing);
     };
@@ -1029,20 +1280,35 @@ where
         .as_ref()
         .is_some_and(|v| !erasable::digests(v).is_empty());
     let node: Key = executed_by.to_owned();
-    let Some((w, signer, Some(erase))) = withdrawal_reading(dir, row, Some(&node)).await? else {
-        return Ok(Cut::NotWithdrawn);
+    let (w, signer, erase) = match Box::pin(withdrawal_reading(dir, row, Some(&node))).await? {
+        Ok(Some((w, signer, Some(erase)))) => (w, signer, erase),
+        Ok(_) => return Ok(Cut::NotWithdrawn),
+        Err(lacks) => return Ok(Cut::Waits(lacks)),
     };
     let act = CutAct::Withdrawal { row: w, signer };
+    let say = |answer: &'static str, reason: &'static str, lacks: &[RowId]| {
+        crate::ask::verdict_log::verdict("withdrawn", Some(row), answer, reason, lacks);
+    };
     match erase {
-        erasure::Erase::Erase(erasure::Plane::Row) => {
+        erasure::Erase::Erase(erasure::Plane::Row) if !statement_stays(&p.family) => {
             execute_cut(dir, row, &act, executed_by, at, true).await
         }
         erasure::Erase::Erase(_) if !blind => Ok(Cut::Nothing),
         erasure::Erase::Erase(_) => cut_disclosures_for(dir, row, &act, executed_by, at).await,
         // `nothing`, or this node's copy is the signer's (or a named
         // party's) own, kept at `self` and served to no one.
-        erasure::Erase::Keeps => Ok(Cut::Stands),
-        erasure::Erase::Wait(_) | erasure::Erase::Refuse(_) => Ok(Cut::Stands),
+        erasure::Erase::Keeps => {
+            say("kept", "the withdrawal counts and this copy stays", &[]);
+            Ok(Cut::Stands)
+        }
+        erasure::Erase::Wait(erasure::Hold::Row(lacks)) => {
+            say("waits", "the erasure lacks a row", &[lacks]);
+            Ok(Cut::Waits(vec![lacks]))
+        }
+        erasure::Erase::Wait(erasure::Hold::LegalHold) | erasure::Erase::Refuse(_) => {
+            say("kept", "a legal hold or the family keeps the row", &[]);
+            Ok(Cut::Stands)
+        }
     }
 }
 

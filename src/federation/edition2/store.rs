@@ -1422,6 +1422,47 @@ pub fn put_object_sqlite(
     Ok(n == 1)
 }
 
+/// sqlite: drop one held bundle voice by its statement id (CIRISPersist#1319:
+/// the per-key limit on voices held short of their count), in the caller's
+/// write transaction. Only a `ceg-genesis-bundle/2` voice is ever dropped.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn drop_object_sqlite(
+    conn: &rusqlite::Connection,
+    statement_id: &[u8; 32],
+) -> Result<(), crate::federation::Error> {
+    conn.execute(
+        "DELETE FROM ceg_statements WHERE statement_id = ?1 AND typ = ?2",
+        rusqlite::params![&statement_id[..], super::genesis::GENESIS_BUNDLE_TYP],
+    )
+    .map(|_| ())
+    .map_err(|e| crate::federation::Error::Backend(format!("ceg_statements: {e}")))
+}
+
+/// postgres: [`drop_object_sqlite`] in the caller's transaction.
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn drop_object_postgres<C>(
+    client: &C,
+    statement_id: &[u8; 32],
+) -> Result<(), crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    client
+        .execute(
+            "DELETE FROM cirislens.ceg_statements WHERE statement_id = $1 AND typ = $2",
+            &[&&statement_id[..], &super::genesis::GENESIS_BUNDLE_TYP],
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| crate::federation::Error::Backend(format!("ceg_statements: {e}")))
+}
+
 /// sqlite: every held voice of objects of `typ`, as received.
 ///
 /// # Errors

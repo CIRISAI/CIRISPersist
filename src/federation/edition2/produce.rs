@@ -88,6 +88,46 @@ pub async fn signer_identity(signer: &LocalSigner) -> Result<(Digest32, String),
     Ok((kid, identity_ref(&kid)))
 }
 
+/// v63.1.0 — **the `(kid, iss)` a signer's next statement carries.** A key
+/// bound under an identity (seated in that identity's roster, read from the
+/// directory's own verified state) signs as that identity: `iss` is the
+/// identity's reference and `kid` stays the key's own. An unbound key signs as
+/// itself ([`signer_identity`]). `own_row` is true for the two rows a seated
+/// key signs under its own reference: its proof of possession on its
+/// `identity:occurrence` row, and its own revocation of itself.
+///
+/// # Errors
+/// [`Error::Backend`] where the signer has no composite key or the binding
+/// cannot be read.
+pub async fn signer_pen<D>(
+    dir: &D,
+    signer: &LocalSigner,
+    own_row: bool,
+) -> Result<(Digest32, String), crate::federation::Error>
+where
+    D: crate::federation::FederationDirectory + ?Sized,
+{
+    let (kid, own) = signer_identity(signer)
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("signer: {e}")))?;
+    if own_row {
+        return Ok((kid, own));
+    }
+    let bound = crate::ask::party::bound_identity(dir, &own)
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("signer binding: {e}")))?;
+    // A key whose add is not complete yet is seated nowhere, but the person
+    // that issued its record is the one it is being added for: it signs as
+    // that person, and the reading of the person's list waits for the add.
+    let bound = match bound {
+        Some(b) => Some(b),
+        None => crate::ask::party::record_issuer(dir, &own)
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("signer record: {e}")))?,
+    };
+    Ok((kid, bound.unwrap_or(own)))
+}
+
 /// v62.0.0 (E2-fix10; `signed_object_v2.cddl` `refs`, CC 2.6.1.3 / 2.6.1.2)
 /// — **`refs` as Verify's reader checks it** (`edition2::check_refs`, run in
 /// every `verify_row_statement` since 23.0.0), so a statement persist signs
@@ -324,20 +364,22 @@ pub fn assemble(protected: Vec<u8>, payload: Vec<u8>, signature: Vec<u8>) -> Vec
     ))
 }
 
-/// **Sign a row** with persist's own composite signer: `iss` and the header
-/// `kid` are the signer's own ([`signer_identity`]).
+/// **Sign a row** with persist's own composite signer: the header `kid` is
+/// the signer's own key's, `iss` the identity it signs as ([`signer_pen`]; an
+/// unbound key's own, [`signer_identity`]).
 ///
 /// # Errors
 /// [`ProduceError`].
 pub async fn sign_row(
     signer: &LocalSigner,
+    iss: &str,
     sub: &str,
     row_type: &str,
     family: &str,
     payload: &Value,
 ) -> Result<Vec<u8>, ProduceError> {
-    let (kid, iss) = signer_identity(signer).await?;
-    let protected = row_protected(&kid, &iss, sub, row_type, family, payload)?;
+    let (kid, _) = signer_identity(signer).await?;
+    let protected = row_protected(&kid, iss, sub, row_type, family, payload)?;
     let payload = cde::encode(payload);
     let sig = signer
         .sign_composite(&sig_structure(&protected, &payload))

@@ -141,6 +141,13 @@ pub struct StorageSummary {
     /// from being indistinguishable from an empty store. Always `true` on
     /// PostgreSQL.
     pub bytes_measurable: bool,
+    /// CIRISPersist#1319 — the store's footprint on disk: the database file,
+    /// its -wal and -shm. `total_disk_bytes` is `page_count * page_size`
+    /// (the database's logical size) and leaves the -wal and -shm out.
+    /// SQLite temporary files are not listed here (the routine reading stays
+    /// cheap); `maintain`'s report lists them. Absent on an older payload.
+    #[serde(default)]
+    pub footprint: crate::maintenance::StoreFootprint,
     /// Whole-database disk usage in bytes. PG: `pg_database_size`.
     /// SQLite: `page_count * page_size`.
     pub total_disk_bytes: u64,
@@ -546,6 +553,9 @@ pub(crate) fn archive_id_from_sha(sha: &[u8; 32]) -> Uuid {
 }
 
 #[cfg(test)]
+// Test futures only: the lib-wide warn guards the futures persist hands out
+// (`future_size_gate` measures those).
+#[allow(clippy::large_futures)]
 mod tests {
     use super::*;
 

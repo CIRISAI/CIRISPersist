@@ -48,6 +48,7 @@ use crate::federation::steward_purge::ReversedTakedowns;
 use crate::federation::steward_purge::{self as sp, PurgeExecution, PurgePlane, PurgeTombstone};
 use crate::federation::takedown_tombstone::{basis_disposition, TakedownDisposition};
 use crate::federation::{BlobStorage, Error, FederationDirectory};
+use crate::present::k5::moderation::ReportState;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::namespace_match::family_id;
 use serde::{Deserialize, Serialize};
@@ -63,7 +64,7 @@ pub mod token {
     /// RETRYABLE — the crate cannot read the notice here yet: the notice,
     /// its room or its content row is not held. Body: `{notice_id, lacks,
     /// retryable: true}`.
-    pub const WAITING: &str = "takedown_content_unbound";
+    pub const WAITING: &str = crate::federation::steward_purge::token::CONTENT_UNBOUND;
     /// The row asked about is not a held `takedown_notice:{basis}` row.
     pub const NOT_A_NOTICE: &str = "takedown_not_a_notice";
     /// A re-offer of bytes (or of a small file's row) a standing tombstone
@@ -335,8 +336,14 @@ where
     let held = dir.purge_execution(&notice_id).await?;
     report.settles_at = held.as_ref().map(settles_at);
     if disposition == TakedownDisposition::DestroyOnReceipt {
-        let done = finalize(dir, notice, now).await?;
-        report.bytes_destroyed = done.blobs_evicted > 0 || done.rows_dropped > 0;
+        // The withhold stands at once; only the delete waits on a full reading.
+        match finalize(dir, notice, now).await {
+            Ok(done) => {
+                report.bytes_destroyed = done.blobs_evicted > 0 || done.rows_dropped > 0;
+            }
+            Err(Error::PurgeRefused { .. }) => {}
+            Err(e) => return Err(e),
+        }
     }
     Ok(report)
 }
@@ -360,6 +367,19 @@ where
         .is_some_and(|e| e.legal_basis == sp::STEWARD_PURGE_BASIS);
     if steward {
         return Ok(!crate::ask::steward::reversed(dir, &RowId(id)).await?);
+    }
+    // A members' action names its proposal: its own state decides whether
+    // the withhold stands. A report the members kept, or gated, is shown.
+    if let Loaded::Row(r) = rows::load_row(dir, &RowId(id))
+        .await
+        .map_err(|e| ask_err(&RowId(id), AskError::Gather(e)))?
+    {
+        if r.family != family_id(P_TAKEDOWN) {
+            return Ok(!matches!(
+                members_report_state(dir, &RowId(id), crate::host::clock::now()).await,
+                Ok(ReportState::Keep | ReportState::Gated)
+            ));
+        }
     }
     Ok(!matches!(
         seats::takedown_reading(dir, &RowId(id)).await,
@@ -696,11 +716,28 @@ pub(crate) async fn stub_and_drop_row<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let Loaded::Row(r) = rows::load_row(dir, row).await.map_err(rows_err)? else {
+    let Some(json) = kept_set(dir, row).await? else {
         return Ok(0);
     };
+    dir.purge_drop_tombstoned_row(&row.0, plane.as_str(), record_ref, notice_id, Some(&json))
+        .await
+}
+
+/// The kept set of the held row `row` (CC 2.7.10), as `purge_row_stubs` stores
+/// it and [`stub_row`] reads it back: its id, the rows it names, the fields a
+/// rule reads, never the bytes. `None` where no presentable row is held.
+///
+/// # Errors
+/// Directory reads.
+pub(crate) async fn kept_set<D>(dir: &D, row: &RowId) -> Result<Option<String>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Loaded::Row(r) = rows::load_row(dir, row).await.map_err(rows_err)? else {
+        return Ok(None);
+    };
     let Some(lead) = r.voices.first() else {
-        return Ok(0);
+        return Ok(None);
     };
     let stub = RowStub {
         statement_id: hex::encode(lead.statement_id),
@@ -721,10 +758,9 @@ where
             r.payload.as_ref().unwrap_or(&Value::Null),
         ))),
     };
-    let json = serde_json::to_string(&stub)
-        .map_err(|e| Error::Backend(format!("takedown: stub encode: {e}")))?;
-    dir.purge_drop_tombstoned_row(&row.0, plane.as_str(), record_ref, notice_id, Some(&json))
-        .await
+    serde_json::to_string(&stub)
+        .map(Some)
+        .map_err(|e| Error::Backend(format!("takedown: stub encode: {e}")))
 }
 
 /// What this node keeps to NAME a row it dropped whole (a withdrawal its
@@ -749,10 +785,11 @@ pub struct ErasedRow {
 /// held, or was erased without one.
 ///
 /// A kept set is written by a takedown's small-file drop, a steward purge of
-/// a row, and a withdrawal of a family that descends to `row`. A small file
-/// dropped under its author's WITHDRAWAL keeps none
-/// ([`crate::ask::blobs::cut_if_withdrawn`]); there the held `withdraws` row
-/// names the kind: it is written under the target's own family and `sub`
+/// a row, a withdrawal of a family that descends to `row`, and the drop of a
+/// small file under its withdrawal ([`crate::ask::blobs::cut_if_withdrawn`]).
+/// A small file dropped under a withdrawal by a version before 63.1.0 kept
+/// none; there the held `withdraws` row names the kind: it is written under
+/// the target's own family and `sub`
 /// ([`crate::ask::produce::content_withdraw`]).
 ///
 /// # Errors
@@ -884,15 +921,69 @@ where
     if e.legal_basis == sp::STEWARD_PURGE_BASIS {
         return crate::ask::steward::finalize_settled(dir, notice, out, now).await;
     }
-    let reading = seats::takedown_reading(dir, notice).await;
-    if let Ok(TakedownReading {
-        in_force: false, ..
-    }) = reading
+    // The delete follows a COMPLETE reading and nothing less: a wait, an
+    // undecided count or an error refuses, retryable, and the purge stays
+    // open. Only a reading that concludes the act is not in force voids it.
+    // The row the purge names says which it is: a takedown notice, or a
+    // members' proposal (a `content_class` row); both carry the basis
+    // `community_standards`.
+    let is_notice = match rows::load_row(dir, notice)
+        .await
+        .map_err(|e| ask_err(notice, AskError::Gather(e)))?
     {
-        out.voided = true;
-        dir.purge_mark_finalized(&notice_id, now).await?;
-        return Ok(out);
-    }
+        Loaded::Row(r) => r.family == family_id(P_TAKEDOWN),
+        _ => true,
+    };
+    let members_action = !is_notice;
+    let content_row: Option<RowId> = if !is_notice {
+        // A members' action names its proposal, not a duty holder's notice:
+        // the proposal's own state is read again here.
+        match members_report_state(dir, notice, now).await? {
+            ReportState::Removed => None,
+            // A keep-decision or a gate can rest on one ballot its signer may
+            // withdraw: nothing is deleted and the purge is not closed.
+            ReportState::Keep | ReportState::Gated => {
+                out.voided = true;
+                return Ok(out);
+            }
+            ReportState::Open | ReportState::TakenDown => {
+                return Err(waiting_on(
+                    &notice_id,
+                    &[*notice],
+                    "the report is not decided yet",
+                ));
+            }
+        }
+    } else {
+        // A held membership row about the notice's signer that cannot be
+        // presented yet leaves the signer's standing open.
+        let stalled = seats::stalled_membership_about_signer(dir, notice)
+            .await
+            .map_err(|e| ask_err(notice, e))?;
+        if !stalled.is_empty() {
+            return Err(waiting_on(
+                &notice_id,
+                &stalled,
+                "a membership row about the notice's signer is not presentable yet",
+            ));
+        }
+        match seats::takedown_reading(dir, notice).await {
+            Ok(r) if r.in_force => r.of,
+            Ok(r) if r.concluded => {
+                out.voided = true;
+                dir.purge_mark_finalized(&notice_id, now).await?;
+                return Ok(out);
+            }
+            Ok(_) => {
+                return Err(waiting_on(
+                    &notice_id,
+                    &[*notice],
+                    "the notice is not concluded yet",
+                ))
+            }
+            Err(err) => return Err(ask_err(notice, err)),
+        }
+    };
     for t in dir.purge_tombstones_of(&notice_id).await? {
         if t.plane != PurgePlane::Blob {
             continue;
@@ -906,7 +997,22 @@ where
         {
             out.blobs_evicted += 1;
         }
-        if let Ok(TakedownReading { of: Some(row), .. }) = &reading {
+        // A members' action names the flagged item among its rows: each row
+        // it names whose in-row bytes are this digest is cut like a file row.
+        let mut targets: Vec<RowId> = content_row.iter().copied().collect();
+        if members_action {
+            if let Loaded::Row(p) = rows::load_row(dir, notice)
+                .await
+                .map_err(|e| ask_err(notice, AskError::Gather(e)))?
+            {
+                for n in &p.names {
+                    if small_file_digest(dir, n).await? == Some(sha) {
+                        targets.push(*n);
+                    }
+                }
+            }
+        }
+        for row in &targets {
             // CC ruling C26: the cut reaches EVERY bytes-plane object the row
             // commits to. Its disclosures first (read off the row while it is
             // held). A file whose bytes are a blob keeps its row (Kernel K30:
@@ -940,6 +1046,55 @@ where
     }
     dir.purge_mark_finalized(&notice_id, now).await?;
     Ok(out)
+}
+
+fn waiting_on(notice_id: &str, lacks: &[RowId], reason: &str) -> Error {
+    refused(
+        token::WAITING,
+        serde_json::json!({
+            "notice_id": notice_id,
+            "lacks": lacks.iter().map(hex_id).collect::<Vec<_>>(),
+            "reason": reason,
+            "retryable": true,
+        }),
+    )
+}
+
+/// A members' action's state, read again from its proposal row: the room is
+/// the one the proposal names.
+async fn members_report_state<D>(
+    dir: &D,
+    proposal: &RowId,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<ReportState, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Loaded::Row(p) = rows::load_row(dir, proposal)
+        .await
+        .map_err(|e| ask_err(proposal, AskError::Gather(e)))?
+    else {
+        return Err(ask_err(
+            proposal,
+            AskError::Waiting {
+                lacks: vec![*proposal],
+                not_presentable: Vec::new(),
+            },
+        ));
+    };
+    let room = p
+        .payload
+        .as_ref()
+        .and_then(|v| {
+            v.get_text("community_id")
+                .or_else(|| v.get_text("family_id"))
+        })
+        .and_then(Value::as_text)
+        .and_then(seats::group_id32)
+        .ok_or_else(|| ask_err(proposal, AskError::NoRoom))?;
+    crate::ask::moderation::members_report_removed(dir, &room, proposal, now.timestamp_millis())
+        .await
+        .map_err(|e| ask_err(proposal, e))
 }
 
 fn blob_err(e: crate::federation::BlobError) -> Error {

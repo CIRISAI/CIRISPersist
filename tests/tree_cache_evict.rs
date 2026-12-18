@@ -245,7 +245,7 @@ fn tree_blob(project: &str, version: &str, target: &str, paths: &[&str]) -> Vec<
             sorted_map(vec![
                 (text("path"), text(p)),
                 (text("size"), Value::Uint(100 + i as u64)),
-                (text("sha256"), Value::Bytes(vec![i as u8 + 1; 32])),
+                (text("sha256"), Value::Bytes(vec![(i % 250) as u8 + 1; 32])),
             ])
         })
         .collect();
@@ -496,6 +496,155 @@ async fn serve_and_plan(dsn: &str, other_signer: u8) {
     );
 }
 
+fn none_small() -> [u8; 32] {
+    [0x78u8; 32]
+}
+
+fn word_is(got: &str, want: &str) {
+    assert!(got == want, "panicked-detail answered {got}, wanted {want}");
+}
+
+/// v63.1.0 (CIRISEdge#1128) -- a file-tree manifest row goes THROUGH the
+/// receipt gates and custody, read as `file_row_of` reads it: its blob is
+/// never in the row, whatever its size. A small (at most 16 KiB) and a large
+/// manifest: the sender's offer and the receiver's take are `go` once the
+/// sender's own `here` is held; the holder's receipt drafts; the pulled bytes
+/// land. A sender with no receipt, and a digest no row names, are refused with
+/// the tokens a file row gets.
+async fn gates_read_tree_rows(dsn: &str, other_signer: u8) {
+    use ciris_persist::ask::blobs::{may_offer_blob, may_receive_blob, own_receipt, PutOutcome};
+    use ciris_persist::ask::produce::RoomVoice;
+    use ciris_persist::federation::custody_ack::CustodyState;
+    use ciris_persist::present::k5::copy::{LinkFacts, Want};
+    use ciris_persist::present::k5::planes::LinkShaping;
+    let _one = ONE_AT_A_TIME.lock().await;
+    let w = world(dsn, Case::OwnerAccepts).await;
+    let other = Engine::with_signer_pre_genesis(signer(other_signer), dsn)
+        .await
+        .expect("second node");
+    let a_pen = node_pen().await;
+    let a = a_pen.iss.clone();
+    let b = other.local_derived_key_id().await.expect("b key");
+    let dir_a = w.node.federation_directory();
+    let dir = dir_a.as_ref();
+    let link = |peer: &str, size: u64| LinkFacts {
+        attributed: Some(peer.to_owned()),
+        key_matches_row: true,
+        announced: false,
+        shaping: LinkShaping::None,
+        wants: Want::Bytes,
+        whole_size: size,
+    };
+    let long: Vec<String> = (0..400)
+        .map(|i| format!("usr/lib/ciris/agent/payload/file-number-{i:04}-with-a-long-name.so"))
+        .collect();
+    let long: Vec<&str> = long.iter().map(String::as_str).collect();
+    for (target, paths, small) in [
+        ("t-small", vec!["bin/s", "lib/s.so"], true),
+        ("t-large", long, false),
+    ] {
+        let (row, blob, hash) = tree(&w, target, &paths).await;
+        assert_eq!(
+            blob.len() <= 16_384,
+            small,
+            "{target}: the manifest is on the expected side of 16 KiB ({})",
+            blob.len()
+        );
+        let size = blob.len() as u64;
+        let (to_b, to_a) = (link(&b, size), link(&a, size));
+        let offer = |held: bool| may_offer_blob(dir, &a, &b, &hash, &to_b, held);
+        let receive = || may_receive_blob(dir, &b, &a, &hash, &to_a);
+        // No receipt yet: the gate reads the tree row as a file row (never
+        // `bytes_in_row` / `no_file_row` / `unsolicited_blob`).
+        let got = offer(true).await.unwrap().word();
+        assert!(
+            got == "own_receipt_pending",
+            "panicked-detail {target}: offer(true) answered {got}"
+        );
+        word_is(offer(false).await.unwrap().word(), "bytes_not_held");
+        word_is(receive().await.unwrap().word(), "sender_no_receipt");
+        // The holder's own `here`, drafted from the tree row.
+        let here = own_receipt(
+            dir,
+            &a_pen,
+            &row,
+            CustodyState::Here,
+            RoomVoice::Public,
+            now_ms() + 4_000,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{target}: the tree row's receipt drafts: {e}"));
+        let here = w.node.sign_draft(&here).await.expect("A signs");
+        w.node
+            .put_edition2_statement(&here, None)
+            .await
+            .unwrap_or_else(|e| panic!("{target}: the receipt is kept: {e}"));
+        word_is(offer(true).await.unwrap().word(), "go");
+        word_is(receive().await.unwrap().word(), "go");
+        // On a shaped-only link a small manifest passes the plane at its true
+        // size (CC 3.1.2.1: never in-row; Kernel 0.7.2 `carries_bytes`).
+        if small {
+            let mut shaped_b = link(&b, size);
+            shaped_b.shaping = LinkShaping::ShapedOnly {
+                frame_limit: u64::MAX,
+            };
+            let got = may_offer_blob(dir, &a, &b, &hash, &shaped_b, true)
+                .await
+                .unwrap()
+                .word();
+            word_is(got, "go");
+        }
+        // The pull lands the manifest on the receiver.
+        // (The two nodes share one store here, so this is the first copy.)
+        assert_eq!(
+            other.put_file_bytes(&row, &blob).await.unwrap(),
+            PutOutcome::Stored(hash),
+            "{target}"
+        );
+        assert_eq!(other.blob_len(&hash).await.unwrap(), Some(size), "{target}");
+    }
+    // A stranger link (no attributed key) is refused as a file row's is: the
+    // tree row has no more standing than the file row it is read as.
+    {
+        let (_row, blob, hash) = tree(&w, "t-stranger", &["bin/x"]).await;
+        let _ = (&blob, hash);
+        let mut l = link(&b, blob.len() as u64);
+        l.attributed = None;
+        let got = may_offer_blob(dir, &a, &b, &hash, &l, true)
+            .await
+            .unwrap()
+            .word();
+        assert!(
+            got == "not_audience",
+            "panicked-detail stranger: answered {got}"
+        );
+    }
+    // A small digest no row names is still `bytes_in_row`.
+    word_is(
+        may_offer_blob(dir, &a, &b, &none_small(), &link(&b, 100), true)
+            .await
+            .unwrap()
+            .word(),
+        "bytes_in_row",
+    );
+    // A digest no row names is refused as a file row's is.
+    let none = [0x77u8; 32];
+    word_is(
+        may_receive_blob(dir, &b, &a, &none, &link(&a, 50_000))
+            .await
+            .unwrap()
+            .word(),
+        "unsolicited_blob",
+    );
+    word_is(
+        may_offer_blob(dir, &a, &b, &none, &link(&b, 50_000), true)
+            .await
+            .unwrap()
+            .word(),
+        "no_file_row",
+    );
+}
+
 /// v63.0.0 -- (1) a `file:v1` row's `file_row_of`, `may_serve` and
 /// `holders_of` answers are what they were: the tree-row reading is reached
 /// only by a row that is not a file row; (2) a tree row withdrawn by its
@@ -614,7 +763,8 @@ async fn file_regression_and_withdrawn(dsn: &str) {
     let (row, _blob, hash, tst) = tree_st(&w, "t-wd", &["bin/w"]).await;
     assert_eq!(
         w.node.file_holders(&me, &row).await.unwrap(),
-        Holders::NotAFile
+        Holders::Nodes(Vec::new()),
+        "v63.1.0: a tree row is read as a file row by the holders read too"
     );
     assert_eq!(
         may_serve(dir.as_ref(), &a.pen.iss, &row, &hash)
@@ -701,5 +851,24 @@ async fn postgres_a_file_row_is_unchanged_and_a_withdrawn_tree_row_is_not_served
         return;
     };
     file_regression_and_withdrawn(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_receipt_gates_and_custody_read_a_tree_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsn = format!("sqlite:///{}", dir.path().join("tg.db").display());
+    gates_read_tree_rows(&dsn, 0xE9).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_receipt_gates_and_custody_read_a_tree_row() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    gates_read_tree_rows(&dsn, 0xEA).await;
     fresh_pg::drop_pg(&base, &name).await;
 }

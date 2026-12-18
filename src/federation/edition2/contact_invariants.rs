@@ -347,6 +347,130 @@ pub(crate) async fn user_code_body(a: &dyn FederationDirectory, tag: &str) {
     assert!(owned.owner_resolved, "[{tag}]");
 }
 
+/// Put `st` through the replicated door, refusing nothing silently.
+async fn hold(a: &dyn FederationDirectory, st: &[u8], what: &str) -> RowId {
+    let id = RowId::of_statement(st).expect("a row id");
+    let out = super::ingest::apply_replicated_statement(a, st, &id.0)
+        .await
+        .unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(!refused(&out), "{what}: {out:?}");
+    id
+}
+
+/// A person's second device presents its own owner binding of a node the
+/// person already owns: `owner_resolved` is true for a live device of the
+/// person, and false for a device the person removed and for a stranger's key
+/// (whose binding is a rival).
+pub(crate) async fn owner_device_body(a: &dyn FederationDirectory, tag: &str) {
+    use crate::ask::produce::{evict_device, Eviction, GrantPlacement};
+    let run = uuid::Uuid::new_v4().simple().to_string();
+    let person = format!("cc-person-{tag}-{run}");
+    let live = format!("cc-live-{tag}-{run}");
+    let gone = format!("cc-gone-{tag}-{run}");
+    let stranger = format!("cc-stranger-{tag}-{run}");
+    let person_record = e2::key_record(&person, &["user"]);
+    let person_head = hold(a, &person_record, "the person's record").await;
+    // A device's key record is its own (signed by the device): its
+    // statements are proven from it.
+    // It names the person as its issuer, as the producer writes it.
+    let issued = |seed: &str| {
+        e2::key_record_with(
+            seed,
+            &["user"],
+            &e2::KeyRecordOptions {
+                iss: Some(person.clone()),
+                ..e2::KeyRecordOptions::default()
+            },
+        )
+    };
+    // The person's list: the live device, then the one that is removed.
+    let live_record = issued(&live);
+    let gone_record = issued(&gone);
+    let live_record_row = hold(a, &live_record, "the live device's record").await;
+    let gone_record_row = hold(a, &gone_record, "the removed device's record").await;
+    // Each add names the device's record (`refs.also.cites`), as the
+    // producer's does.
+    let seat = |seed: &str, head: RowId, record: RowId| {
+        occurrence_bind_voices(
+            &person,
+            &person,
+            seed,
+            "phone",
+            &BindOptions {
+                head: Some(head),
+                cites: vec![record],
+                // A device add is at the person's own scope (`self`).
+                extra: vec![("cohort_scope", Value::Text("self".to_owned()))],
+                ..BindOptions::default()
+            },
+        )
+    };
+    let mut live_add = person_head;
+    for st in seat(&live, person_head, live_record_row) {
+        live_add = hold(a, &st, "the live device's add").await;
+    }
+    let mut gone_add = live_add;
+    for st in seat(&gone, live_add, gone_record_row) {
+        gone_add = hold(a, &st, "the removed device's add").await;
+    }
+    let at = now_ms() + 1_000;
+    let evict = evict_device(
+        &crate::ask::produce::Pen {
+            kid: e2::kid_digest(&person),
+            iss: e2::kid(&person),
+        },
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &e2::kid(&person),
+            occurrence_key_id: &e2::kid(&gone),
+            author: None,
+            for_key_id: None,
+            revoked_at_ms: at,
+            effective_at_ms: at,
+            head: &gone_add.0,
+            further_heads: &[],
+            cites: &[gone_record_row.0, gone_add.0],
+            trusted_through: &[],
+            asserted_at_ms: at,
+        },
+    )
+    .expect("eviction draft");
+    let sig = e2::signing_key(&person)
+        .sign(&evict.sig_structure)
+        .expect("the person signs");
+    hold(a, &evict.assemble(sig), "the removal of the device").await;
+
+    for (who, want, what) in [
+        (&live, true, "a live device of the person"),
+        (&gone, false, "a device the person removed"),
+        (&stranger, false, "a stranger's key"),
+    ] {
+        let node = format!("cc-node-{who}");
+        hold(a, &e2::key_record(&node, &["node"]), "the node's record").await;
+        // The person owns the node.
+        for st in owner_binding_voices(&person, &node, now_ms()) {
+            hold(a, &st, "the person's binding").await;
+        }
+        // The key presents its own record (signed by itself, as the code's
+        // owner step requires) and its own binding of the node. A device's
+        // record is the one its person issued; a stranger's is its own.
+        let record = if who == &stranger {
+            e2::key_record(who, &["user"])
+        } else {
+            issued(who)
+        };
+        let binding = owner_binding_voices(who, &node, now_ms());
+        let owned = admit_contact_owner_rows(a, &e2::kid(&node), &e2::kid(who), &record, &binding)
+            .await
+            .unwrap_or_else(|e| panic!("[{tag}] {what}: the owner rows: {e}"));
+        assert_eq!(
+            owned.owner_resolved, want,
+            "[{tag}] {what}: owner_resolved ({:?})",
+            owned.kernel_owner
+        );
+    }
+}
+
 /// A `node` code: no owner is named and there is no owner step.
 pub(crate) async fn node_code_body(a: &dyn FederationDirectory, tag: &str) {
     let run = uuid::Uuid::new_v4().simple().to_string();
@@ -436,4 +560,18 @@ async fn a_user_code_first_contact_postgres() {
 async fn a_node_code_has_no_owner_step_postgres() {
     let Some(a) = postgres().await else { return };
     Box::pin(node_code_body(&a, "postgres")).await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn an_owner_device_presented_in_a_code_resolves_only_while_live_sqlite() {
+    let a = sqlite().await;
+    Box::pin(owner_device_body(&a, "sqlite")).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn an_owner_device_presented_in_a_code_resolves_only_while_live_postgres() {
+    let Some(a) = postgres().await else { return };
+    Box::pin(owner_device_body(&a, "postgres")).await;
 }

@@ -73,7 +73,11 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
         .await
         .expect("other key record kept");
     let at = now_ms() - 120_000;
-    let head = [0x5Au8; 32];
+    // The head an acceptance names is a row this node HOLDS: a past naming a
+    // row not held waits, and a withdrawal of it waits with it.
+    let head = ciris_persist::federation::edition2::names::RowId::of_statement(&p.record)
+        .expect("row id")
+        .0;
 
     // 1. Accept a root: the reader counts the acknowledged head.
     let acc = accept_root(
@@ -137,7 +141,11 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
     e.put_edition2_statement(&wd_st, None)
         .await
         .expect("withdraw lands");
-    assert_eq!(acks(&p).await, 0, "a withdrawn acceptance is not counted");
+    let n = acks(&p).await;
+    assert_eq!(
+        n, 0,
+        "panicked-detail a withdrawn acceptance is counted: {n}"
+    );
     assert!(live_acceptances(dir.as_ref(), &p.pen.iss)
         .await
         .unwrap()

@@ -103,7 +103,10 @@ async fn owner_readings(e: &Engine, owner: &str, node: &str) -> Readings {
             "owned_nodes of the owner",
             dbg(owned_nodes(dir, &owner.to_owned()).await),
         ),
-        ("owner_of the node", dbg(accord_owner_of(dir, node).await)),
+        (
+            "owner_of the node",
+            dbg(accord_owner_of(dir, node, ciris_persist::ask::seats::Reader::Everyone).await),
+        ),
     ]
 }
 
@@ -158,6 +161,7 @@ async fn revoke(revoker: &Person, node: &Person, binding: &RowId, at: u64) -> Ve
             revoked_key: &node.pen.iss,
             revoked_after_ms: Some(at),
             placement: GrantPlacement::Federation,
+            cites: &[],
             trusted_through: &[],
             asserted_at_ms: at,
         },
@@ -189,7 +193,13 @@ async fn world(dsn: &str) -> (Person, Person, Person, Engine, RowId) {
 /// revocation names S, who holds none); what moves it is a node held.
 async fn held_nodes(e: &Engine, node: &str) -> String {
     let dir = e.federation_directory();
-    let r = accord_owner_of(dir.as_ref(), node).await.expect("reads");
+    let r = accord_owner_of(
+        dir.as_ref(),
+        node,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("reads");
     let held: std::collections::BTreeMap<_, _> =
         r.nodes_of.iter().filter(|(_, v)| !v.is_empty()).collect();
     format!("{held:?}")

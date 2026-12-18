@@ -19,7 +19,7 @@
 //!   minted persons case by the case's `source.case` text and the question's
 //!   key.
 //! - the voices and persons cases: `kernel_cases/kernel_voices_69bcd6a.json` and
-//!   `kernel_persons_69bcd6a.json` (sha256 pinned in the first test).
+//!   `kernel_persons_0_7_4.json` (sha256 pinned in the first test).
 //!
 //! Where the crate's file does not hold a question (the persons set's
 //! abstract file is not in the crate's tree), the minted file's `expected`
@@ -190,7 +190,7 @@ fn cases_of(file: &str) -> Vec<Case> {
 fn all_cases() -> Vec<Case> {
     [
         "seats_minted.json",
-        "persons_minted.json",
+        "persons_074_minted.json",
         "voices_minted.json",
     ]
     .iter()
@@ -365,7 +365,7 @@ fn norm(v: &Value) -> Value {
 /// The crate's own expected answer for a minted question, where its vendored
 /// file holds the question.
 fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Option<Value> {
-    for file in ["kernel_voices_69bcd6a.json", "kernel_persons_69bcd6a.json"] {
+    for file in ["kernel_voices_69bcd6a.json", "kernel_persons_0_7_4.json"] {
         let kc = load_in("kernel_cases", file);
         if let Some(vc) = kc["cases"]
             .as_array()?
@@ -420,19 +420,19 @@ fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Opt
 fn the_expected_answer_files_are_the_pinned_ones() {
     assert_eq!(
         sha256_of("kernel_expected", "seats.json"),
-        "8cb3e11e1201a51c7c5fd889246925600758ce42df4fe032909a21cf01562d04"
+        "831ea3cb0ab83c9175e07700fdb14870b7d1c5724c65c6dd75beee00531cb8e3"
     );
     assert_eq!(
         sha256_of("kernel_expected", "key_person.json"),
-        "d473eb6c744278ef7e92bc381194a789200ac2819d83b630f2e87dec03a9acc7"
+        "f35049657f5dc15bb64f446fab4bd42805c341c0c31a2993079c48978ca217a3"
     );
     assert_eq!(
         sha256_of("kernel_cases", "kernel_voices_69bcd6a.json"),
         "d073d26520599af7c89cb5ec5f1f504b6fe5bce28ab65c444435b1e13ed8a04e"
     );
     assert_eq!(
-        sha256_of("kernel_cases", "kernel_persons_69bcd6a.json"),
-        "9a4c3498108ec99ddfc3dc87b890eb068cf29399b08a3060b1044ce84be3c8d2"
+        sha256_of("kernel_cases", "kernel_persons_0_7_4.json"),
+        "c426179af15f2dfae3d66280206e8795988d8ee64f264dd9191d9331a4e808ee"
     );
 }
 
@@ -583,7 +583,14 @@ async fn a_seated_persons_device_is_a_member_and_a_key_of_no_roster_is_not() {
         let (eng, c) = stored(SPEAKS, &[]).await;
         let d = eng.federation_directory();
         let gid = c.row("gc").0;
-        match room_member(d.as_ref(), &gid, c.thumbprint("p1b")).await {
+        match room_member(
+            d.as_ref(),
+            &gid,
+            c.thumbprint("p1b"),
+            ciris_persist::ask::seats::Reader::Everyone,
+        )
+        .await
+        {
             Ok(Member::Member {
                 identity,
                 verifying_key,
@@ -601,15 +608,26 @@ async fn a_seated_persons_device_is_a_member_and_a_key_of_no_roster_is_not() {
         // z was admitted by az (3 of the 4 persons, one through a device).
         assert!(
             matches!(
-                room_member(d.as_ref(), &gid, c.thumbprint("z")).await,
+                room_member(
+                    d.as_ref(),
+                    &gid,
+                    c.thumbprint("z"),
+                    ciris_persist::ask::seats::Reader::Everyone
+                )
+                .await,
                 Ok(Member::Member { .. })
             ),
             "z"
         );
         assert_eq!(
-            room_member(d.as_ref(), &gid, [7u8; 32])
-                .await
-                .expect("answered"),
+            room_member(
+                d.as_ref(),
+                &gid,
+                [7u8; 32],
+                ciris_persist::ask::seats::Reader::Everyone
+            )
+            .await
+            .expect("answered"),
             Member::NotMember,
             "a key no roster seats"
         );
@@ -623,9 +641,14 @@ async fn a_key_is_not_a_member_before_its_admission_concludes() {
     let d = eng.federation_directory();
     let gid = c.row("gc").0;
     assert_eq!(
-        room_member(d.as_ref(), &gid, c.thumbprint("z"))
-            .await
-            .expect("answered"),
+        room_member(
+            d.as_ref(),
+            &gid,
+            c.thumbprint("z"),
+            ciris_persist::ask::seats::Reader::Everyone
+        )
+        .await
+        .expect("answered"),
         Member::NotMember
     );
 }
@@ -639,6 +662,7 @@ async fn over_changes_when_a_voice_is_added() {
             eng.federation_directory().as_ref(),
             &gid,
             c.thumbprint("p1b"),
+            ciris_persist::ask::seats::Reader::Everyone,
         )
         .await
         {
@@ -651,6 +675,7 @@ async fn over_changes_when_a_voice_is_added() {
         eng.federation_directory().as_ref(),
         &gid,
         c.thumbprint("p1b"),
+        ciris_persist::ask::seats::Reader::Everyone,
     )
     .await
     {
@@ -670,9 +695,14 @@ async fn a_withheld_row_is_waiting_never_an_answer_over_fewer_rows() {
     let (eng, c) = stored(SPEAKS, &["a1b/p1", "a1b/p1b"]).await;
     let d = eng.federation_directory();
     let gid = c.row("gc").0;
-    match room_member(d.as_ref(), &gid, c.thumbprint("p2"))
-        .await
-        .expect("answered")
+    match room_member(
+        d.as_ref(),
+        &gid,
+        c.thumbprint("p2"),
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("answered")
     {
         Member::Waiting { lacks } => assert!(lacks.contains(&c.row("a1b")), "{lacks:?}"),
         other => panic!("{other:?}"),
@@ -798,9 +828,14 @@ async fn out_of_the_room(case_id: &str, who: &str, stays: &str) {
         let d = eng.federation_directory();
         let gid = c.row("g").0;
         assert_eq!(
-            room_member(d.as_ref(), &gid, c.thumbprint(who))
-                .await
-                .expect("answered"),
+            room_member(
+                d.as_ref(),
+                &gid,
+                c.thumbprint(who),
+                ciris_persist::ask::seats::Reader::Everyone
+            )
+            .await
+            .expect("answered"),
             Member::NotMember,
             "{case_id}: {who}"
         );
@@ -848,17 +883,27 @@ async fn devices_of_gives_the_live_keys_and_the_history() {
     // expected answer); a2 added k2 and stands, a3 added k3 and e3 evicted it.
     let (eng, c) = stored("persons.device_evicted", &[]).await;
     let d = eng.federation_directory();
-    let live = devices_of(d.as_ref(), &c.key("k1"), false)
-        .await
-        .expect("live");
+    let live = devices_of(
+        d.as_ref(),
+        &c.key("k1"),
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("live");
     let got: BTreeSet<String> = live.iter().map(|x| x.key.clone()).collect();
     assert_eq!(got, keyset(&c, &["k1", "k2"]));
     let k2 = live.iter().find(|x| x.key == c.key("k2")).unwrap();
     assert_eq!(k2.occurrence_row, Some(c.row("a2")));
     assert!(live.iter().all(|x| x.live));
-    let hist = devices_of(d.as_ref(), &c.key("k1"), true)
-        .await
-        .expect("history");
+    let hist = devices_of(
+        d.as_ref(),
+        &c.key("k1"),
+        true,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("history");
     let marks: BTreeMap<String, bool> = hist.iter().map(|x| (x.key.clone(), x.live)).collect();
     assert_eq!(
         marks,
@@ -866,9 +911,14 @@ async fn devices_of_gives_the_live_keys_and_the_history() {
     );
     // a voice: voices.room_key_is_voice, person_keys(rk:a0) = {rk:a0, rk:a1}
     let (eng, c) = stored("voices.room_key_is_voice", &[]).await;
-    let v = devices_of(eng.federation_directory().as_ref(), &c.key("rk:a0"), false)
-        .await
-        .expect("voice keys");
+    let v = devices_of(
+        eng.federation_directory().as_ref(),
+        &c.key("rk:a0"),
+        false,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .expect("voice keys");
     let got: BTreeSet<String> = v.into_iter().map(|x| x.key).collect();
     assert_eq!(got, keyset(&c, &["rk:a0", "rk:a1"]));
 }
@@ -878,15 +928,33 @@ async fn person_of_key_is_the_persons_identity_or_none() {
     let (eng, c) = stored("persons.device_evicted", &[]).await;
     let d = eng.federation_directory();
     assert_eq!(
-        person_of_key(d.as_ref(), &c.key("k2")).await.expect("k2"),
+        person_of_key(
+            d.as_ref(),
+            &c.key("k2"),
+            ciris_persist::ask::seats::Reader::Everyone
+        )
+        .await
+        .expect("k2"),
         Some(c.key("k1"))
     );
     assert_eq!(
-        person_of_key(d.as_ref(), &c.key("k1")).await.expect("k1"),
+        person_of_key(
+            d.as_ref(),
+            &c.key("k1"),
+            ciris_persist::ask::seats::Reader::Everyone
+        )
+        .await
+        .expect("k1"),
         Some(c.key("k1"))
     );
     assert_eq!(
-        person_of_key(d.as_ref(), &c.key("k3")).await.expect("k3"),
+        person_of_key(
+            d.as_ref(),
+            &c.key("k3"),
+            ciris_persist::ask::seats::Reader::Everyone
+        )
+        .await
+        .expect("k3"),
         None,
         "evicted"
     );

@@ -50,6 +50,10 @@ struct Person {
 }
 
 async fn person(seed: u8, dsn: &str) -> Person {
+    person_typed(seed, dsn, "user").await
+}
+
+async fn person_typed(seed: u8, dsn: &str, ty: &str) -> Person {
     let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "custody-receipts").unwrap();
     let signer = Arc::new(LocalSigner::from_parts(
         SigningKey::from_bytes(&[seed; 32]),
@@ -64,7 +68,7 @@ async fn person(seed: u8, dsn: &str) -> Person {
     let key = ciris_persist::federation::edition2::produce::composite_public_key(&signer)
         .await
         .expect("key");
-    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let rec: Draft = key_record_draft(&key, &[ty], 0, None, None).expect("record draft");
     let record = engine.sign_draft(&rec).await.expect("sign record");
     Person {
         engine,
@@ -443,6 +447,12 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
     // A node that is not the signer drops the whole row on the same
     // withdrawal: its bytes with it, the withdrawal stays as the record.
     let n = person(0x93, dsn_n).await;
+    // This node is a server: it holds no device key of anyone, so the author's
+    // own withdrawal reads as any holder's.
+    n.engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("keys told");
     let (en, dn) = (&n.engine, n.engine.federation_directory());
     let dn = dn.as_ref();
     for st in [&a.record, &b.record, &fa, &fb, &sr] {
@@ -586,6 +596,7 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
             trace_row_payload(&parsed, &trace_blob, &agent_iss).expect("trace payload");
         let statement = sign_row(
             &agent,
+            &agent_iss,
             &agent_iss,
             TRACE_ROW_TYPE,
             TRACE_FAMILY_ID,
@@ -863,6 +874,12 @@ async fn run_parties(dsn: &str, dsn_n: &str, base: u64) {
     // The node that erases is NOT the file's signer (CC 2.4: the signer's own
     // copy is kept at self); a, b and the device only sign.
     let n = person(0xA4, dsn_n).await;
+    // This node is a server: it holds no device key of anyone, so the author's
+    // own withdrawal reads as any holder's.
+    n.engine
+        .set_local_device_keys(Default::default())
+        .await
+        .expect("keys told");
     let e = &n.engine;
     let dir = e.federation_directory();
     let dir = dir.as_ref();
@@ -915,6 +932,64 @@ async fn run_parties(dsn: &str, dsn_n: &str, base: u64) {
         e.put_edition2_statement(&named, None).await.unwrap(),
         StatementOutcome::Dropped { new: false, .. }
     ));
+
+    // Rule 2 reads the party the Kernel says the withdrawal speaks for, never
+    // its raw `iss`: an unheld key the row names, signing as another
+    // identity's `iss` it does not speak for (`KidNotOfIss`), is no one's
+    // withdrawal and erases nothing.
+    let stray = person_typed(0xA5, dsn, "node").await;
+    e.put_edition2_statement(&stray.record, None)
+        .await
+        .expect("stray record");
+    let stray_key = stray.pen.iss.clone();
+    let (d, _) = small_file(&a.pen, &group, &head, base + 150, &|m| {
+        set(
+            m,
+            "subject_key_ids",
+            Value::Array(vec![Value::Text(stray_key.clone())]),
+        );
+    });
+    let named2 = sign(&a, &d).await;
+    let named2_row = RowId::of_statement(&named2).unwrap();
+    e.put_edition2_statement(&named2, None)
+        .await
+        .expect("second named file");
+    let w2 = content_withdraw(
+        &a.pen,
+        &Retraction {
+            target_statement: &named2,
+            head: &head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: base + 250,
+        },
+    )
+    .unwrap();
+    let as_b = Pen {
+        kid: stray.pen.kid,
+        iss: b.pen.iss.clone(),
+    };
+    let ws = sign(
+        &stray,
+        &redraft(&w2, &as_b, &|m| {
+            set(m, "author", Value::Text(b_iss.clone()))
+        }),
+    )
+    .await;
+    let _ = e.put_edition2_statement(&ws, None).await;
+    // Why nothing is withdrawn: the statement's voice is `KidNotOfIss`, so it
+    // is no proven voice and the row never loads as a withdrawal of the file;
+    // rule 2 is never asked about it.
+    assert!(
+        ciris_persist::ask::withdrawals::withdrawals_naming(dir, &named2_row)
+            .await
+            .unwrap()
+            .is_empty(),
+        "panicked-detail a KidNotOfIss withdrawal is a withdrawal of nothing"
+    );
+    assert!(
+        !dir.edition2_voices(&named2_row).await.unwrap().is_empty(),
+        "panicked-detail a key signing as an iss it does not speak for withdraws nothing"
+    );
 
     // A key the row does NOT name, of another identity, erases nothing.
     let (d, _) = small_file(&a.pen, &group, &head, base + 300, &|_| {});
@@ -1008,41 +1083,14 @@ async fn run_parties(dsn: &str, dsn_n: &str, base: u64) {
         "the device's withdrawal as a: {:?}",
         e.put_edition2_statement(&wd, None).await
     );
-    // Rule 1 matches by IDENTITY, and an identity is the one Verify proves
-    // the key of: this device's add has not concluded (the seat lane reads
-    // it so), so its withdrawal speaks for `a` unproven, is held
-    // (key_not_yet_of_iss), and is read as its bare key: nothing is erased.
-    let occ_row = RowId::of_statement(&oa).unwrap();
-    assert!(
-        !ciris_persist::ask::seats::occurrence_concluded(dir, &occ_row)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !dir.edition2_voices(&plain_row).await.unwrap().is_empty(),
-        "a key not proven of the author's identity does not withdraw as the author"
-    );
-    // The author's own key does (rule 1).
-    let wa = sign(
-        &a,
-        &content_withdraw(
-            &a.pen,
-            &Retraction {
-                target_statement: &plain,
-                head: &head,
-                voice: RoomVoice::Public,
-                asserted_at_ms: base + 700,
-            },
-        )
-        .unwrap(),
-    )
-    .await;
-    e.put_edition2_statement(&wa, None)
-        .await
-        .expect("a's withdrawal");
+    // Rule 1 matches by the person. The device is on two lists (its own
+    // first record founds one, a's add puts it on a's), and a statement names
+    // the person it speaks for: here that is `a`, who added the device with
+    // both signatures. `stray` above, which only claims a person, withdraws
+    // nothing.
     assert!(
         dir.edition2_voices(&plain_row).await.unwrap().is_empty(),
-        "rule 1: the author's withdrawal erases"
+        "rule 1: a withdrawal by another device of the author erases"
     );
 }
 
@@ -1200,7 +1248,9 @@ async fn kept_case(a: &Person, b: &Person, family: &str, dimension: &str, at: u6
         PRow::from_voices(&[v], &[None]).expect("presents")
     };
     let target = present(&target_st);
-    let head = [0xD1; 32];
+    // The withdrawal's head is a row this node holds (a withdrawal is read
+    // over its own past, so an unheld head would make the reading wait).
+    let head = RowId::of_statement(&a.record).expect("a row id").0;
     let w = content_withdraw(
         &a.pen,
         &Retraction {

@@ -258,16 +258,37 @@ async fn withdrawn_binding_is_not_live(dsn: &str) {
         .await
         .unwrap()
     };
-    let r = owner_reading(d, &key, &ids().await).await.unwrap();
+    let r = owner_reading(
+        d,
+        &key,
+        &ids().await,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .unwrap();
     assert_eq!(r.live.len(), 1, "a held binding is live: {r:?}");
     assert_eq!(r.owner.as_deref(), Some(owner.pen.iss.as_str()));
     withdraw(&node, &owner, &b, base + 100).await;
-    let r = owner_reading(d, &key, &ids().await).await.unwrap();
+    let r = owner_reading(
+        d,
+        &key,
+        &ids().await,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .unwrap();
     println!("AFTER WITHDRAWAL: {r:?}");
     assert!(r.live.is_empty(), "a withdrawn binding is not live: {r:?}");
     // Re-bound by the same owner after the withdrawal: only the new one is live.
     let b2 = bind(&node, &owner, BindingScope::SelfScope, base + 200).await;
-    let r = owner_reading(d, &key, &ids().await).await.unwrap();
+    let r = owner_reading(
+        d,
+        &key,
+        &ids().await,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .unwrap();
     println!(
         "AFTER REBIND: {r:?} b={:?} b2={:?}",
         ciris_persist::federation::edition2::names::RowId::of_statement(&b),
@@ -367,7 +388,14 @@ async fn device_scope_reading(dsn: &str) {
         "the device add concludes over this fixture"
     );
     assert!(row_concluded(d, &row).await.unwrap());
-    let devs = devices_of(d, &p.pen.iss, true).await.unwrap();
+    let devs = devices_of(
+        d,
+        &p.pen.iss,
+        true,
+        ciris_persist::ask::seats::Reader::Everyone,
+    )
+    .await
+    .unwrap();
     assert!(
         devs.iter()
             .any(|x| x.key == dev.pen.iss && x.live && x.occurrence_row == Some(row)),
@@ -629,11 +657,13 @@ async fn an_occurrence_and_its_revocation_state_every_listed_scope() {
             device: dev.pen.iss.clone(),
             scope: scope.clone(),
             heads: Vec::new(),
+            answers: Vec::new(),
         };
         let w = ciris_persist::ask::occurrence_plan::OwedWithdrawal {
             device: dev.pen.iss.clone(),
             scope: scope.clone(),
             heads: Vec::new(),
+            answers: Vec::new(),
         };
         let tmpl = Occurrence {
             kind: OccurrenceKind::DeviceUnderPerson {
@@ -659,7 +689,7 @@ async fn an_occurrence_and_its_revocation_state_every_listed_scope() {
             placement: ciris_persist::ask::produce::GrantPlacement::SelfScope,
             identity_key_id: &p.pen.iss,
             occurrence_key_id: &dev.pen.iss,
-            author: Some(&p.pen.iss),
+            author: None,
             for_key_id: None,
             revoked_at_ms: 7_000,
             effective_at_ms: 7_000,
@@ -1210,6 +1240,7 @@ fn facts(bindings: &[OwedScope], devices: &[(&str, &[OwedScope])]) -> PlanFacts 
             })
             .collect(),
         landed: Vec::new(),
+        answers: Vec::new(),
     }
 }
 
@@ -1356,7 +1387,7 @@ async fn the_drafts_state_the_scope_they_place_and_end_and_an_addressed_one_is_a
         placement: ciris_persist::ask::produce::GrantPlacement::SelfScope,
         identity_key_id: &p.pen.iss,
         occurrence_key_id: &dev.pen.iss,
-        author: Some(&p.pen.iss),
+        author: None,
         for_key_id: None,
         revoked_at_ms: 7_000,
         effective_at_ms: 7_000,
@@ -1641,7 +1672,7 @@ mod person_reads {
         let d2 = person(0xA3, "sqlite::memory:").await;
         let n1 = person(0xA4, "sqlite::memory:").await;
         let n2 = person(0xA5, "sqlite::memory:").await;
-        let _occ1 = add_device(store, &p, &d1, 2_000, BindingScope::Federation, None, true).await;
+        let _occ1 = add_device(store, &p, &d1, 2_000, BindingScope::Federation, None, false).await;
         let _occ2 = add_device(store, &p, &d2, 2_001, BindingScope::Federation, None, false).await;
         for n in [&n1, &n2] {
             // A node record ends a year after it begins: it begins before the
@@ -1672,14 +1703,6 @@ mod person_reads {
             .find(|d| d.device.key == d1.pen.iss)
             .unwrap();
         assert_eq!(d1e.scope.as_deref(), Some("federation"));
-        assert!(
-            before
-                .routes
-                .iter()
-                .any(|r| r.device == d1.pen.iss && r.transport_destination.is_some()),
-            "the live occurrence's route: {:?}",
-            before.routes
-        );
 
         // A withdrawn owner binding is absent.
         let w = claim_withdraw(&p.pen, &b2, None, base + 100).expect("withdraw draft");
@@ -1835,7 +1858,7 @@ mod person_reads {
             2_000,
             BindingScope::SelfScope,
             None,
-            true,
+            false,
             false,
         )
         .await;
@@ -1846,7 +1869,7 @@ mod person_reads {
             2_001,
             BindingScope::SelfScope,
             None,
-            true,
+            false,
             false,
         )
         .await;
@@ -1979,7 +2002,7 @@ mod person_reads {
             .put_edition2_statement(&n.record, None)
             .await
             .expect("the node's own record");
-        let o1 = add_device(store, &b, &d1, 2_000, BindingScope::SelfScope, None, true).await;
+        let o1 = add_device(store, &b, &d1, 2_000, BindingScope::SelfScope, None, false).await;
         let own_self = bind_self(store, &n, &b, 2_001, None).await;
         // announce B: its owner binding of `n` at federation
         let fed = RowId::of_statement(&bind_in(store, &n, &b, 2_002).await).unwrap();
@@ -2046,6 +2069,7 @@ fn a_new_device_is_one_self_draft_first_and_its_other_cohorts_name_the_landed_he
         bindings: bindings.clone(),
         devices: vec![dev("d1", &[SelfScope, Federation, fam("F")]), held],
         landed: vec![h(1)],
+        answers: Vec::new(),
     };
     assert!(plan(&f).owed.is_empty(), "the add is open: {:?}", plan(&f));
     // It lands: the other cohorts are owed, naming the landed head.
@@ -2056,6 +2080,7 @@ fn a_new_device_is_one_self_draft_first_and_its_other_cohorts_name_the_landed_he
             dev("d2", &[SelfScope]),
         ],
         landed: vec![h(2)],
+        answers: Vec::new(),
     };
     let p = plan(&f);
     assert_eq!(
@@ -2074,6 +2099,7 @@ fn two_new_devices_are_one_self_draft_and_the_second_waits_for_the_first_to_land
         bindings: BTreeSet::new(),
         devices: vec![dev("d2", &[]), dev("d3", &[])],
         landed: vec![h(1)],
+        answers: Vec::new(),
     };
     let p = plan(&f);
     assert_eq!(
@@ -2089,6 +2115,7 @@ fn two_new_devices_are_one_self_draft_and_the_second_waits_for_the_first_to_land
         bindings: BTreeSet::new(),
         devices: vec![d2, dev("d3", &[])],
         landed: vec![h(1)],
+        answers: Vec::new(),
     };
     assert!(plan(&f).owed.is_empty(), "{:?}", plan(&f));
     // d2 lands (the head moves): d3 is drafted on the NEW landed head.
@@ -2096,6 +2123,7 @@ fn two_new_devices_are_one_self_draft_and_the_second_waits_for_the_first_to_land
         bindings: BTreeSet::new(),
         devices: vec![dev("d2", &[SelfScope]), dev("d3", &[])],
         landed: vec![h(2)],
+        answers: Vec::new(),
     };
     let p = plan(&f);
     assert_eq!(
@@ -2112,6 +2140,7 @@ fn two_new_devices_are_one_self_draft_and_the_second_waits_for_the_first_to_land
         bindings: BTreeSet::new(),
         devices: vec![dev("d2", &[SelfScope]), d3],
         landed: vec![h(2)],
+        answers: Vec::new(),
     };
     let p = plan(&f);
     assert_eq!(
@@ -2133,6 +2162,7 @@ fn an_eviction_is_the_self_revocation_first_and_the_other_cohort_withdrawals_aft
         bindings: bindings.clone(),
         devices: vec![dev("d1", &[SelfScope, Federation]), d2],
         landed: vec![h(1)],
+        answers: Vec::new(),
     };
     let p = plan(&f);
     assert_eq!(
@@ -2150,6 +2180,7 @@ fn an_eviction_is_the_self_revocation_first_and_the_other_cohort_withdrawals_aft
         bindings: bindings.clone(),
         devices: vec![dev("d1", &[SelfScope, Federation]), d2],
         landed: vec![h(1)],
+        answers: Vec::new(),
     };
     assert!(plan(&f).withdrawals.is_empty(), "{:?}", plan(&f));
     // It lands: the key's other-cohort rows end, naming the landed head.
@@ -2159,6 +2190,7 @@ fn an_eviction_is_the_self_revocation_first_and_the_other_cohort_withdrawals_aft
         bindings,
         devices: vec![dev("d1", &[SelfScope, Federation]), d2],
         landed: vec![h(2)],
+        answers: Vec::new(),
     };
     let p = plan(&f);
     assert_eq!(
@@ -2178,7 +2210,53 @@ fn an_eviction_is_the_self_revocation_first_and_the_other_cohort_withdrawals_aft
         bindings: BTreeSet::new(),
         devices: vec![d2, d3],
         landed: vec![h(1)],
+        answers: Vec::new(),
     };
     let p = plan(&f);
     assert!(p.owed.is_empty() && p.withdrawals.is_empty(), "{p:?}");
+}
+
+/// Two heads in force: a proposal names both; a template head that is not one
+/// of them is refused with the heads in force named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proposal_names_every_head_in_force_and_refuses_an_outdated_one() {
+    let p = person(0x58, "sqlite::memory:").await;
+    let d2 = person(0x59, "sqlite::memory:").await;
+    let f = PlanFacts {
+        bindings: BTreeSet::new(),
+        devices: vec![dev(&d2.pen.iss, &[])],
+        landed: vec![h(1), h(2)],
+        answers: Vec::new(),
+    };
+    let pl = plan(&f);
+    let o = pl.owed.first().expect("an add is owed");
+    assert_eq!(o.heads, vec![h(1), h(2)], "both heads are named");
+    let make = |head: &'static [u8; 32]| Occurrence {
+        kind: OccurrenceKind::DeviceUnderPerson {
+            bound_key_types: &["user"],
+        },
+        identity_key_id: &p.pen.iss,
+        occurrence_key_id: &d2.pen.iss,
+        device_class: "phone",
+        asserted_at_ms: 6_000,
+        valid_until_ms: None,
+        hardware_attestation: None,
+        encryption_pubkeys: None,
+        transport: None,
+        dial_hints: &[],
+        head,
+        further_heads: &[],
+        cites: &[],
+        room_binding_xwing_pubkey: None,
+        for_key_id: None,
+        at: BindingScope::SelfScope,
+    };
+    static IN_FORCE: [u8; 32] = [1; 32];
+    static OLD: [u8; 32] = [9; 32];
+    o.draft(&p.pen, &make(&IN_FORCE)).expect("a head in force");
+    let err = o.draft(&p.pen, &make(&OLD)).expect_err("outdated");
+    let text = err.to_string();
+    assert!(text.contains("outdated"), "{text}");
+    assert!(text.contains(&hex::encode([1u8; 32])), "{text}");
+    assert!(text.contains(&hex::encode([2u8; 32])), "{text}");
 }

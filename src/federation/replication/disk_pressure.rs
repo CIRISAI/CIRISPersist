@@ -15,22 +15,23 @@
 //!
 //! - **Normal** — above `warn_free_bytes`. No action.
 //! - **Warn** (`<= warn_free_bytes`) — log only.
-//! - **Crit** (`<= crit_free_bytes`) — force-evict proxy content first,
-//!   keep local + family.
-//! - **Stop** (`<= stop_free_bytes`) — refuse to ACCEPT new
-//!   federation-proxied content AND refuse to SERVE proxied content to
-//!   peers. The accept refusal is enforced in ONE place —
-//!   [`super::hold::would_hold`], which `Engine::put_blob_signing` and the
-//!   adopt doors run (`FSD/BLOB_REPLICATION.md` §4, I46) — beside the
-//!   party-to axis: content this node is not party to is refused at every
-//!   tier, and "proxy" means *held for others* (the row's author is
-//!   neither local nor family — [`super::hold::is_proxy_content`]).
-//! - **HostAtRisk** (`<= host_at_risk_bytes`) — loudest; everything
-//!   stop does, plus stop accepting new attestations referencing blobs
-//!   we don't already hold (read-mostly until pressure clears).
+//! - **Crit** (`<= crit_free_bytes`) — log only.
+//! - **Stop** (`<= stop_free_bytes`) — log only.
+//! - **HostAtRisk** (`<= host_at_risk_bytes`) — log only, loudest.
 //!
-//! **Never evict / refuse local or family content.** Force-evict proxy
-//! first; family survives until host-at-risk-loud logging.
+//! **What the tiers do today: classify, publish and log.** The monitor reads
+//! free bytes, classifies the tier, publishes a snapshot
+//! ([`DiskPressureMonitor::subscribe`], [`DiskPressureSnapshot`]) and logs when
+//! the tier changes. Nothing in this crate reads the snapshot to evict,
+//! refuse to accept, or refuse to serve content: the force-evict sweep, the
+//! proxy-accept and proxy-serve refusals, and the `would_hold` accept
+//! decision this module's earlier versions described no longer exist as
+//! functions. A host that wants those acts on the snapshot itself (the
+//! host owns its monitor and its free-bytes source); the `refuses_*` and
+//! `force_evicts_*` fields are the tier's classification, not an action this
+//! crate takes. The node's own and its family's content is never touched by
+//! any tier here. The SQLite maintenance path reads free space on its own
+//! before a VACUUM (CIRISPersist#1319) and does not consult this monitor.
 //!
 //! # Testability
 //!
@@ -334,6 +335,16 @@ pub trait FreeBytesSource: Send + Sync {
     /// Free bytes available to an unprivileged writer on the filesystem
     /// containing `path` (`statvfs` `f_bavail × f_frsize`).
     fn free_bytes(&self, path: &Path) -> std::io::Result<u64>;
+
+    /// Do `a` and `b` share one volume (so what is free on one is what is
+    /// free on the other)? A source answers `false` only where it is
+    /// CERTAIN they do not; the default is `true`, the side where a caller
+    /// sums two needs instead of checking each alone. Two free-byte readings
+    /// taken one after the other say nothing about this, since anything
+    /// writing in between makes the numbers differ on one volume too.
+    fn same_volume(&self, _a: &Path, _b: &Path) -> bool {
+        true
+    }
 }
 
 /// v62.0.0 (slice D, P2): a NATIVE host's source, behind `host` (fs4). A

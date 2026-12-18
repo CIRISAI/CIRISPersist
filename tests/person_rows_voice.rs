@@ -227,6 +227,7 @@ async fn world(dsn: &str) -> World {
         &ra.pen,
         &rb.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             head: &founding.0,
@@ -254,6 +255,7 @@ async fn world(dsn: &str) -> World {
     let wid = counted_widening(
         &ra.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Community,
             group: &group,
             member: &rb.pen.iss,
@@ -645,31 +647,41 @@ async fn positives(dsn: &str) {
     }
 }
 
-/// A held occurrence that never concludes (its own cite is not held): is it
-/// listed? Printed; asserted not at all.
+/// A held occurrence that waits on its own cite: it is in the identity's
+/// voice, so it is listed and delivered (a reader holds it and waits on the
+/// cite as this node does), and the list reports it left out with the row it
+/// lacks.
 async fn an_unconcluded_own_occurrence(dsn: &str) {
-    use ciris_persist::ask::person::PersonError;
-    use ciris_persist::ask::seats::AskError;
     let w = world(dsn).await;
     let d6 = person(dsn, "user").await;
     let rec6 = device_record(&d6, &w.v).await;
     let r6 = RowId::of_statement(&rec6).unwrap();
     let occ6 = occurrence_of(&w.store, &w.v, &d6, 5_000, w.v_head, &[r6]).await;
     let v = w.v.pen.iss.clone();
-    // An occurrence in the identity's own voice that names a row nobody holds
-    // makes the list wait on that row (as the seat reading does).
-    match w.store.person_rows(&v, &v, 256, None).await {
-        Err(PersonError::Seats(e)) => match *e {
-            AskError::Waiting { lacks, .. } => {
-                assert!(lacks.contains(&r6), "waits on the unheld row: {lacks:?}");
-            }
-            other => panic!("waits, not {other:?}"),
-        },
-        other => panic!(
-            "the list waits on the unheld row, not {:?}",
-            other.map(|p| p.rows.len())
-        ),
-    }
+    // An occurrence that names a row nobody holds is left out of the key list
+    // and reported; the list is read.
+    let rows = w.store.person_rows(&v, &v, 256, None).await;
+    assert!(
+        rows.is_ok(),
+        "the list reads: {:?}",
+        rows.as_ref().map(|p| p.rows.len())
+    );
+    let (own, _) = both_listings(&w).await;
+    assert!(
+        own.contains(&occ6),
+        "listed while its cite is not held: a reader holds it and waits"
+    );
+    let dir = w.store.federation_directory();
+    let read = ciris_persist::ask::seats::person_keys_read(dir.as_ref(), &v)
+        .await
+        .expect("the list reads");
+    assert!(
+        read.left_out
+            .iter()
+            .any(|l| l.row == occ6 && l.lacks.contains(&r6)),
+        "the occurrence is reported with the row it lacks: {:?}",
+        read.left_out
+    );
     // Once the row is held the occurrence is listed to V, and (a self row)
     // to no one else.
     put(&w.store, &rec6).await;

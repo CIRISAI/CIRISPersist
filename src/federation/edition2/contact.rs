@@ -249,7 +249,14 @@ where
             crate::ask::rows::Error::Directory(e) => *e,
             other => Error::Backend(format!("contact: the owner bindings of {node}: {other}")),
         })?;
-    match crate::ask::seats::owner_reading(dir, &node.to_owned(), &ids).await {
+    match crate::ask::seats::owner_reading(
+        dir,
+        &node.to_owned(),
+        &ids,
+        crate::ask::seats::Reader::Everyone,
+    )
+    .await
+    {
         Ok(r) => Ok(KernelOwner::Read {
             owner: r.owner,
             live: r.live,
@@ -679,10 +686,20 @@ where
         outcomes.push(offer(dir, st.as_ref()).await?);
     }
     let kernel_owner = kernel_owner_of(dir, &identity_ref(&n)).await?;
-    let owner_resolved = matches!(
-        &kernel_owner,
-        KernelOwner::Read { owner: Some(o), .. } if *o == identity_ref(&i)
-    );
+    let owner_resolved = match &kernel_owner {
+        KernelOwner::Read { owner: Some(o), .. } => {
+            crate::ask::audience::stand_for_one_person(dir, o, &identity_ref(&i))
+                .await
+                .map_err(|e| {
+                    crate::ask::wait_error::federation_error(
+                        e,
+                        "ask:contact_owner",
+                        "contact: the owner's person",
+                    )
+                })?
+        }
+        _ => false,
+    };
     Ok(ContactOwner {
         outcomes,
         owner_resolved,

@@ -16,7 +16,10 @@
 //! v62.0.3 (CIRISPersist#1283): a chunked file's manifest and chunks are kept,
 //! read, gated and cut through [`crate::ask::chunks`].
 
-use crate::ask::audience::{live_owner_of, may_receive, room_keys_of, AudienceError, MayReceive};
+use crate::ask::audience::{
+    live_owner_of, may_receive, room_keys_holding_for, room_voices_owning, AudienceError,
+    MayReceive,
+};
 use crate::ask::chunks::NamedDigests;
 use crate::ask::rows::{self, Loaded};
 use crate::ask::withdrawals::{withdrawn_held, Withdrawn};
@@ -626,8 +629,14 @@ where
             return Ok(MayServe::Undecided("chunked files are not served in 62.0"))
         }
     }
-    if withdrawn(dir, row).await? {
-        return Ok(MayServe::No);
+    if let Loaded::Row(target) = rows::load_row(dir, row).await? {
+        match crate::ask::withdrawals::withdrawn_held(dir, &target).await? {
+            Ok(Some(_)) => return Ok(MayServe::No),
+            // A withdrawal by a possible party that cannot be read yet: the
+            // file is not served, and nothing is deleted.
+            Err(w) => return Ok(MayServe::Waiting(vec![w.0])),
+            Ok(None) => {}
+        }
     }
     // v62.0.3 (CC 4.5.3) — bytes a standing takedown tombstone names are
     // never served (`purge_withheld`, read now).
@@ -690,13 +699,27 @@ where
     D: FederationDirectory + ?Sized,
 {
     let node = node.to_owned();
-    let read = crate::ask::disclosures::withdrawal_reading(dir, row, Some(&node))
-        .await
-        .map_err(from_disclosure_error)?;
-    Ok(match read {
-        Some((w, signer, Some(crate::present::k5::erasure::Erase::Erase(_)))) => Some((w, signer)),
-        _ => None,
-    })
+    let read = Box::pin(crate::ask::disclosures::withdrawal_reading(
+        dir,
+        row,
+        Some(&node),
+    ))
+    .await
+    .map_err(|e| match e {
+        // A person that cannot be read yet is a wait, as for the disclosures.
+        crate::ask::disclosures::DisclosureError::Person(why) => {
+            tracing::warn!(row = %row.hex(), why, "a withdrawn file's cut waits on a person");
+            BlobPlaneError::Waiting { lacks: vec![*row] }
+        }
+        e => from_disclosure_error(e),
+    })?;
+    match read {
+        Ok(Some((w, signer, Some(crate::present::k5::erasure::Erase::Erase(_))))) => {
+            Ok(Some((w, signer)))
+        }
+        Ok(_) => Ok(None),
+        Err(lacks) => Err(BlobPlaneError::Waiting { lacks }),
+    }
 }
 
 fn from_disclosure_error(e: crate::ask::disclosures::DisclosureError) -> BlobPlaneError {
@@ -706,7 +729,9 @@ fn from_disclosure_error(e: crate::ask::disclosures::DisclosureError) -> BlobPla
         De::Audience(e) => BlobPlaneError::Audience(e),
         De::Store(e) => BlobPlaneError::Store(e),
         De::Directory(e) => BlobPlaneError::Directory(e),
-        De::AtRest(s) => BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(s)),
+        De::AtRest(s) | De::Person(s) => {
+            BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(s))
+        }
     }
 }
 
@@ -717,8 +742,10 @@ fn from_disclosure_error(e: crate::ask::disclosures::DisclosureError) -> BlobPla
 /// - a file whose bytes ride in its row (`file:v1` `bytes`): its disclosures
 ///   are cut while the row is held (its `name`), the WHOLE stored row is
 ///   dropped ([`FederationDirectory::drop_erased_row`]: its
-///   statements, names and fold record), so its bytes go with it; the
-///   withdrawal row stays as the record, and the door does not keep the row
+///   statements, names and fold record), so its bytes go with it, and the
+///   set CC 2.7.10 names is kept in its place (its id, the rows it names, the
+///   fields a rule reads, never the bytes), so a row that has it in its past
+///   is still read; the withdrawal row stays as the record, and the door does not keep the row
 ///   offered again ([`crate::ask::admit::Admitted::Dropped`], CC 3.1.3.4: a
 ///   deletion duty, not a refusal), and a copy of the bytes held at their
 ///   digest is deleted;
@@ -759,7 +786,10 @@ where
         )
         .await
         .map_err(from_disclosure_error)?;
-        let dropped = dir.drop_erased_row(row).await? > 0;
+        let dropped = match crate::ask::takedown::kept_set(dir, row).await? {
+            Some(stub) => dir.drop_erased_row(row, &w, &stub).await? > 0,
+            None => false,
+        };
         let bytes = cut_blob_unless_kept(dir, row, &sha, node).await?;
         return Ok(dropped || bytes);
     }
@@ -827,14 +857,41 @@ where
         if id == *except {
             continue;
         }
-        if let Some(FileRow {
-            address: FileAddress::Digest(d),
-            ..
-        }) = file_row_of(dir, &id).await?
-        {
-            if d == *sha && cutting_withdrawal(dir, &id, node).await?.is_none() {
-                return Ok(true);
+        // Only a row that states this digest itself, and is not a retraction,
+        // can keep the bytes: a row with no address of its own (a `withdraws`,
+        // a `recants`) keeps nothing.
+        let mut states = false;
+        let mut retraction = false;
+        for st in dir.edition2_voices(&id).await? {
+            if crate::federation::edition2::emit::family_of_statement(&st)
+                .is_some_and(|(_, row_type)| matches!(row_type.as_str(), "withdraws" | "recants"))
+            {
+                retraction = true;
             }
+            if crate::federation::edition2::liveness::statement_parts(&st).is_some_and(|(_, p)| {
+                p.get_text("body")
+                    .and_then(|b| b.get_text("digest"))
+                    .and_then(Value::as_text)
+                    == Some(at.as_str())
+            }) {
+                states = true;
+            }
+        }
+        if retraction || !states {
+            continue;
+        }
+        match file_row_of(dir, &id).await? {
+            Some(FileRow {
+                address: FileAddress::Digest(d),
+                ..
+            }) => {
+                if d == *sha && cutting_withdrawal(dir, &id, node).await?.is_none() {
+                    return Ok(true);
+                }
+            }
+            Some(_) => {}
+            // A row that states the digest and cannot be presented yet is kept.
+            None => return Ok(true),
         }
     }
     let want = at;
@@ -860,6 +917,10 @@ where
 
 /// The file rows and custody rows held for one digest, presented, with what
 /// the Kernel's blob gates read of other rows.
+/// A room read: its founding row, its concluded wrap set, and per voice the
+/// keys it speaks through.
+type RoomRead = (Id, BTreeSet<Key>, BTreeMap<Key, BTreeSet<Key>>);
+
 struct BlobRows {
     files: Vec<PRow>,
     custody: Vec<PCustody>,
@@ -895,7 +956,7 @@ fn group_of(r: &PRow) -> Option<String> {
 async fn rows_for<D>(
     dir: &D,
     ids: Vec<RowId>,
-    rooms: &mut BTreeMap<String, (Id, BTreeSet<Key>)>,
+    rooms: &mut BTreeMap<String, RoomRead>,
     keep: impl Fn(&PRow) -> bool,
 ) -> Result<Vec<PRow>, BlobPlaneError>
 where
@@ -933,7 +994,7 @@ where
                     .ok_or_else(|| BlobPlaneError::RoomUnresolved(g.clone()))?;
                 match crate::ask::seats::concluded_room(dir, &gid).await {
                     Ok(cr) => {
-                        rooms.insert(g.clone(), (cr.room(), cr.wrap_keys()));
+                        rooms.insert(g.clone(), (cr.room(), cr.wrap_keys(), cr.keys_of().clone()));
                     }
                     Err(crate::ask::seats::AskError::Waiting {
                         mut lacks,
@@ -947,7 +1008,7 @@ where
             }
         }
         {
-            let rog = |g: &str| rooms.get(g).map(|(f, _)| *f);
+            let rog = |g: &str| rooms.get(g).map(|(f, _, _)| *f);
             let ctx = AudCtx {
                 room_of_group: &rog,
                 placed_scope: None,
@@ -981,7 +1042,7 @@ where
     for f in files {
         let private = f.refs.iter().any(|n| n.role == "also:voice");
         match (private, group_of(f)) {
-            (true, Some(g)) => out.extend(room_keys_of(dir, node, &g).await?),
+            (true, Some(g)) => out.extend(room_keys_holding_for(dir, node, &g).await?),
             (true, None) => {}
             (false, _) => {
                 out.insert(node.clone());
@@ -993,7 +1054,7 @@ where
 
 /// v62.1.1 (CIRISPersist#1312) — the owner the gates read for `node` over a
 /// PRIVATE room's file rows: a room key that owns the node IN that room (a
-/// concluded in-room owner binding, [`room_keys_of`]) and is in the room's
+/// concluded in-room owner binding, [`room_voices_owning`]) and is in the room's
 /// wrap set. A private room's audience is its room keys, and a room key maps
 /// to its voice, never to the person (CC 3.1.3.2), so the node's person owner
 /// reaches no key of it: with that owner alone no node was ever in a private
@@ -1008,7 +1069,7 @@ async fn in_room_owner<D>(
     dir: &D,
     node: &Key,
     files: &[PRow],
-    rooms: &BTreeMap<String, (Id, BTreeSet<Key>)>,
+    rooms: &BTreeMap<String, RoomRead>,
 ) -> Result<Option<Key>, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
@@ -1018,15 +1079,21 @@ where
             continue;
         }
         let Some(g) = group_of(f) else { continue };
-        let Some((_, wrap)) = rooms.get(&g) else {
+        let Some((_, wrap, keys_of)) = rooms.get(&g) else {
             continue;
         };
-        if let Some(k) = room_keys_of(dir, node, &g)
-            .await?
-            .into_iter()
-            .find(|k| wrap.contains(k))
-        {
-            return Ok(Some(k));
+        // The wrap set holds live room KEYS: a voice receives through any
+        // live key of it that is in the set.
+        for voice in room_voices_owning(dir, node, &g).await? {
+            let live = keys_of
+                .get(&voice)
+                .into_iter()
+                .flatten()
+                .chain(std::iter::once(&voice))
+                .find(|k| wrap.contains(*k));
+            if let Some(k) = live {
+                return Ok(Some(k.clone()));
+            }
         }
     }
     Ok(None)
@@ -1077,7 +1144,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let want = Some(*sha);
-    let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
+    let mut rooms: BTreeMap<String, RoomRead> = BTreeMap::new();
     // v62.2.0 (V306) — the candidates by address: the inline file rows at the
     // digest, and the chunked file rows of each stream whose verified
     // manifest names it (`named`); never the whole family.
@@ -1099,6 +1166,34 @@ where
             let n = n.clone();
             present_names_digest_pre_0_6_10(f, &n, sha);
         }
+    }
+    // v63.1.0 -- a file-tree manifest row is a file row at its manifest digest
+    // (as `file_row_of` plans and serves it): the gates read it so, through the
+    // same Kernel gate, with no path of their own. Found by the tree family
+    // (a few rows per release; no address index is kept for them).
+    let tree_family =
+        ciris_verify_core::namespace_match::family_id(crate::ask::file_trees::FILE_MANIFEST_FAMILY);
+    let mut tree_ids = Vec::new();
+    for id in rows::rows_by_family(dir, &tree_family).await? {
+        if let Some(FileRow {
+            address: FileAddress::Digest(d),
+            ..
+        }) = file_row_of(dir, &id).await?
+        {
+            if d == *sha {
+                tree_ids.push(id);
+            }
+        }
+    }
+    for mut t in rows_for(dir, tree_ids, &mut rooms, |_| true).await? {
+        // The Kernel's blob gates serve the bytes of a FILE family's row; the
+        // tree row is the file `file_row_of` reads it as, so it is presented
+        // as one: the manifest's digest, the file family.
+        t.aud.digest = Some(*sha);
+        t.aud.family = "file:{version}".to_owned();
+        // CC 3.1.2.1: its blob is cited by digest, never in the row, at any size.
+        t.aud.blob_by_digest = true;
+        files.push(t);
     }
     let mut custody = Vec::new();
     let custody_ids = rows::rows_at_address(dir, &custody_family(), &at).await?;
@@ -1140,7 +1235,7 @@ where
     let mut voices = BTreeMap::new();
     let mut keys = BTreeMap::new();
     for k in &read {
-        let v = crate::ask::seats::person_of_key(dir, k)
+        let v = crate::ask::seats::person_of_key(dir, k, crate::ask::seats::Reader::Everyone)
             .await
             .map_err(AudienceError::from)?;
         if let Some(p) = &v {
@@ -1156,7 +1251,10 @@ where
     Ok(BlobRows {
         files,
         custody,
-        rooms: rooms.into_values().collect(),
+        rooms: rooms
+            .into_values()
+            .map(|(id, wrap, _)| (id, wrap))
+            .collect(),
         withdrawn,
         lacks,
         owners,
@@ -1252,7 +1350,7 @@ where
         return Ok(None);
     };
     let want: BTreeSet<[u8; 32]> = digests.iter().copied().collect();
-    let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
+    let mut rooms: BTreeMap<String, RoomRead> = BTreeMap::new();
     let mut by_digest: BTreeMap<[u8; 32], Vec<PCustody>> = BTreeMap::new();
     let mut custody_ids: BTreeSet<RowId> = BTreeSet::new();
     for d in &want {
@@ -1558,15 +1656,28 @@ where
     let Some(statement) = held.first() else {
         return Err(BlobPlaneError::Waiting { lacks: vec![*row] });
     };
-    Ok(crate::ask::produce::custody_ack(
-        pen,
-        &crate::ask::produce::Receipt {
-            file_statement: statement,
-            state,
-            voice,
-            asserted_at_ms,
-        },
-    )?)
+    let receipt = crate::ask::produce::Receipt {
+        file_statement: statement,
+        state,
+        voice,
+        asserted_at_ms,
+    };
+    // v63.1.0 -- a file-tree manifest row is read as `file_row_of` reads it:
+    // a file at its manifest digest and size, its bytes a blob.
+    if is_tree_row(dir, row).await? {
+        let Some(FileRow {
+            address: FileAddress::Digest(d),
+            size,
+            ..
+        }) = file_row_of(dir, row).await?
+        else {
+            return Err(BlobPlaneError::Waiting { lacks: vec![*row] });
+        };
+        return Ok(crate::ask::produce::tree_custody_ack(
+            pen, &receipt, &d, size,
+        )?);
+    }
+    Ok(crate::ask::produce::custody_ack(pen, &receipt)?)
 }
 
 /// The most bytes [`FilePark`] holds at once (all parked files together).

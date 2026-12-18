@@ -186,6 +186,7 @@ async fn a_family_is_founded_widened_and_read_on_the_seat_lane_on(dsn: &str) {
         &a.pen,
         &c.pen.iss,
         &Proposal {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Family,
             group: &founded.group,
             head: &founding,
@@ -221,6 +222,7 @@ async fn a_family_is_founded_widened_and_read_on_the_seat_lane_on(dsn: &str) {
     let wd = counted_widening(
         &a.pen,
         &Change {
+            voice_entries: ciris_persist::ask::produce::VoiceEntries::NoneCited,
             kind: GroupKind::Family,
             group: &founded.group,
             member: &c.pen.iss,
