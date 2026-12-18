@@ -682,3 +682,158 @@ fn engine_production_code() -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+// ---- v63.3.0 (CIRISPersist#1353; CC 2.1, CC 2.6.1.13): the charter's `suites`
+
+/// The builder refuses what Verify's reader refuses, before anything is
+/// signed: an empty set (`genesis_bundle_schema`) and a set that names a
+/// member twice (`federation_set_semantics_unsorted`). Sets given in any
+/// order are kept in the encoding's set order (the shorter encoding first).
+#[test]
+fn suites_the_builder_refuses_what_the_reader_refuses() {
+    use super::genesis::CharterSuites;
+    use crate::federation::{malformed_row, Error};
+    let x = || vec!["xwing_hpke_aes256_gcm_hkdf_sha256".to_owned()];
+    for (what, sig, kex, dig) in [
+        ("signature", vec![], x(), vec![-16]),
+        ("key_exchange", vec![-70100], vec![], vec![-16]),
+        ("digest", vec![-70100], x(), vec![]),
+    ] {
+        let e = CharterSuites::new(sig, kex, dig).expect_err("an empty set is refused");
+        assert!(
+            matches!(&e, Error::MalformedRow { reason, message, .. }
+                if *reason == malformed_row::GENESIS_BUNDLE_MALFORMED
+                    && message.starts_with("genesis_bundle_schema")
+                    && message.contains(what)),
+            "an empty {what}: {e:?}"
+        );
+    }
+    let e =
+        CharterSuites::new(vec![-70100, -70100], x(), vec![-16]).expect_err("a repeat is refused");
+    assert_eq!(e.kind(), "federation_set_semantics_unsorted", "{e:?}");
+    let s = CharterSuites::new(
+        vec![-70100, -8],
+        vec![
+            "x25519_mlkem768_aes256_gcm_hkdf_sha256".to_owned(),
+            "xwing_hpke_aes256_gcm_hkdf_sha256".to_owned(),
+        ],
+        vec![-16],
+    )
+    .expect("well formed");
+    assert_eq!(s.signature(), &[-8, -70100]);
+    assert_eq!(
+        s.key_exchange(),
+        &[
+            "xwing_hpke_aes256_gcm_hkdf_sha256".to_owned(),
+            "x25519_mlkem768_aes256_gcm_hkdf_sha256".to_owned(),
+        ]
+    );
+    assert_eq!(
+        CharterSuites::of_charter(&s.to_genesis()).expect("read back"),
+        s
+    );
+}
+
+/// A bundle built without the member names no `suites` in its charter (its
+/// bytes are those of a bundle built before the member existed); one built
+/// with it does.
+#[test]
+fn suites_absent_writes_no_member() {
+    use super::genesis::CharterSuites;
+    let first = ceremony_v2(&CeremonySpec::at(T));
+    let charter = |c: &TestCeremonyV2| c.payload.get_text("charter").cloned().expect("a charter");
+    assert!(charter(&first).get_text("suites").is_none());
+    let v2 = suites_v2(
+        &first,
+        &HOLDER_SEEDS[..2],
+        Some(CharterSuites::text_default()),
+    );
+    assert!(charter(&v2).get_text("suites").is_some());
+}
+
+/// A version 3 over a version 2 adds the suites the text names, two of three
+/// holders signing; Verify's reader reads them back, nothing else of the
+/// charter moves, and a later bundle carries them.
+#[test]
+fn suites_a_version_3_adds_the_texts_suites() {
+    use super::genesis::CharterSuites;
+    let first = ceremony_v2(&CeremonySpec::at(T));
+    let roots = attestation_roots();
+    let p1 = valid(read(&first, Some(&first.anchor()), &[], &roots));
+    let two = &HOLDER_SEEDS[..2];
+    let v2 = later_v2(&first, &HOLDER_SEEDS, &SERVE_NODE_SEEDS, two);
+    let p2 = valid(read(&v2, None, &[Predecessor::Valid(&p1)], &roots));
+    assert_eq!(p2.charter.suites, None, "version 2 names no suites");
+    let v3 = suites_v2(&v2, two, Some(CharterSuites::text_default()));
+    assert_eq!(v3.voices.len(), 2, "two of three holders sign");
+    let p3 = valid(read(&v3, None, &[Predecessor::Valid(&p2)], &roots));
+    assert_eq!(p3.version, 3);
+    let wire = p3.charter.suites.clone().expect("version 3 names suites");
+    assert_eq!(wire, CharterSuites::text_default().to_genesis());
+    assert_eq!(wire.signature, vec![-70100]);
+    assert_eq!(wire.digest, vec![-16]);
+    assert_eq!(
+        wire.key_exchange,
+        vec![
+            "xwing_hpke_aes256_gcm_hkdf_sha256".to_owned(),
+            "x25519_mlkem768_aes256_gcm_hkdf_sha256".to_owned(),
+        ]
+    );
+    assert_eq!(p3.charter.scope, p2.charter.scope);
+    assert_eq!(
+        p3.charter.recovery_commitments,
+        p2.charter.recovery_commitments
+    );
+    assert_eq!(p3.charter.halt_fuse_secs, p2.charter.halt_fuse_secs);
+    let v4 = later_v2(&v3, &HOLDER_SEEDS, &SERVE_NODE_SEEDS, two);
+    let p4 = valid(read(&v4, None, &[Predecessor::Valid(&p3)], &roots));
+    assert_eq!(
+        p4.charter.suites, p3.charter.suites,
+        "a later bundle carries them"
+    );
+}
+
+/// A recovery changes its own holder's seat alone: one that drops the suites
+/// or names others is refused `recovery_changes_other_seat`; the recovery
+/// that carries them is valid.
+#[test]
+fn suites_a_recovery_that_changes_them_is_refused() {
+    use super::genesis::CharterSuites;
+    let n = HOLDER_SEEDS[0];
+    let first = ceremony_v2(&CeremonySpec::at(T));
+    let roots = attestation_roots();
+    let p1 = valid(read(&first, Some(&first.anchor()), &[], &roots));
+    let v2 = suites_v2(
+        &first,
+        &HOLDER_SEEDS[..2],
+        Some(CharterSuites::text_default()),
+    );
+    let p2 = valid(read(&v2, None, &[Predecessor::Valid(&p1)], &roots));
+    let pre = [Predecessor::Valid(&p2)];
+    let other = CharterSuites::new(
+        vec![-70100],
+        vec!["xwing_hpke_aes256_gcm_hkdf_sha256".to_owned()],
+        vec![-16],
+    )
+    .expect("well formed");
+    for (what, suites) in [("drops the suites", None), ("names others", Some(other))] {
+        assert_eq!(
+            outcome(&read(
+                &recover_v2_changing_suites(&v2, n, suites),
+                None,
+                &pre,
+                &roots
+            )),
+            (
+                "genesis_bundle_malformed",
+                Some("recovery_changes_other_seat")
+            ),
+            "a recovery that {what}"
+        );
+    }
+    let pr = valid(read(&recover_v2(&v2, n), None, &pre, &roots));
+    assert_eq!(
+        pr.charter.suites, p2.charter.suites,
+        "the recovery carries them"
+    );
+}

@@ -50,7 +50,7 @@ use super::fixture_genesis_custody::{
     HOLDER_CHAINS_HEX, MOCK_ATTESTATION_ROOT_HEX, RECOVERED_CHAINS_HEX, RECOVERED_KEY_OFFSET,
     RECOVERY_KEY_CHAINS_HEX, SECOND_RECOVERED_CHAINS_HEX, SECOND_RECOVERED_KEY_OFFSET,
 };
-use super::genesis::GENESIS_BUNDLE_TYP;
+use super::genesis::{CharterSuites, GENESIS_BUNDLE_TYP};
 use super::names::RowId;
 use crate::federation::{Error, FederationDirectory};
 
@@ -257,6 +257,9 @@ pub struct TestCeremonyV2 {
     pub extra_rows: Vec<NamedRow>,
     /// The holder a recovery bundle recovers (its identity reference).
     pub recovered: Option<String>,
+    /// v63.3.0 (CIRISPersist#1353) — the charter's `suites`; `None` writes
+    /// no member. A later bundle and a recovery carry their predecessor's.
+    pub suites: Option<CharterSuites>,
     /// The bundle payload.
     pub payload: Value,
     /// One `ceg-genesis-bundle/2` statement per signer.
@@ -684,6 +687,7 @@ fn check_spec(spec: &CeremonySpec) {
 /// The bundle payload over minted holders and seats (CC 2.6.1.11): the
 /// production builder ([`super::genesis::bundle_payload`], CE-fix1) over
 /// this ceremony's parties.
+#[allow(clippy::too_many_arguments)]
 fn bundle_payload(
     spec: &CeremonySpec,
     version: u64,
@@ -692,6 +696,7 @@ fn bundle_payload(
     holders: &[HolderV2],
     seats: &[SeatV2],
     extra_rows: &[NamedRow],
+    suites: Option<&CharterSuites>,
 ) -> Value {
     bundle_payload_scoped(
         spec,
@@ -702,6 +707,7 @@ fn bundle_payload(
         seats,
         extra_rows,
         &["infra:attest".to_owned(), "infra:serve".to_owned()],
+        suites,
     )
 }
 
@@ -716,6 +722,7 @@ fn bundle_payload_scoped(
     seats: &[SeatV2],
     extra_rows: &[NamedRow],
     scope: &[String],
+    suites: Option<&CharterSuites>,
 ) -> Value {
     super::genesis::bundle_payload(&super::genesis::BundleTerms {
         version,
@@ -737,6 +744,7 @@ fn bundle_payload_scoped(
             .collect(),
         scope: scope.to_vec(),
         halt_fuse_secs: Some(86_400),
+        suites: suites.cloned(),
     })
 }
 
@@ -762,6 +770,7 @@ fn assemble_bundle(
     extra_rows: Vec<NamedRow>,
     signers: &[(CompositeSigningKey, String)],
     recovered: Option<String>,
+    suites: Option<CharterSuites>,
 ) -> TestCeremonyV2 {
     let payload = bundle_payload(
         spec,
@@ -771,6 +780,7 @@ fn assemble_bundle(
         &holders,
         &seats,
         &extra_rows,
+        suites.as_ref(),
     );
     let payload_bytes = cde::encode(&payload);
     let object_id = RowId::of_object(GENESIS_BUNDLE_TYP, None, &payload_bytes).0;
@@ -787,6 +797,7 @@ fn assemble_bundle(
         seats,
         extra_rows,
         recovered,
+        suites,
         payload,
         voices,
         object_id,
@@ -825,6 +836,7 @@ pub fn ceremony_v2(spec: &CeremonySpec) -> TestCeremonyV2 {
         Vec::new(),
         &signers,
         None,
+        None,
     )
 }
 
@@ -850,6 +862,7 @@ pub fn ceremony_v2_with_scope(spec: &CeremonySpec, scope: &[String]) -> TestCere
         &c.seats,
         &c.extra_rows,
         scope,
+        c.suites.as_ref(),
     );
     let object_id = RowId::of_object(GENESIS_BUNDLE_TYP, None, &cde::encode(&payload)).0;
     let voices = c
@@ -989,6 +1002,7 @@ pub fn ceremony_v2_with_holders(
         Vec::new(),
         &signers,
         None,
+        None,
     )
 }
 
@@ -1009,6 +1023,38 @@ pub fn later_v2(
     holders: &[u8],
     serve_nodes: &[u8],
     signers: &[u8],
+) -> TestCeremonyV2 {
+    later_with_suites(prev, holders, serve_nodes, signers, prev.suites.clone())
+}
+
+/// v63.3.0 (CIRISPersist#1353; CC 2.6.1.13) — **a later bundle that changes
+/// the charter's `suites` alone**: over `prev`, every holder and seat as
+/// `prev` has them and `suites` as given; `signers` are holder seeds, signing
+/// as in [`later_v2`].
+///
+/// # Panics
+/// As [`later_v2`].
+#[must_use]
+pub fn suites_v2(
+    prev: &TestCeremonyV2,
+    signers: &[u8],
+    suites: Option<CharterSuites>,
+) -> TestCeremonyV2 {
+    later_with_suites(
+        prev,
+        &prev.spec.holders,
+        &prev.spec.serve_nodes,
+        signers,
+        suites,
+    )
+}
+
+fn later_with_suites(
+    prev: &TestCeremonyV2,
+    holders: &[u8],
+    serve_nodes: &[u8],
+    signers: &[u8],
+    suites: Option<CharterSuites>,
 ) -> TestCeremonyV2 {
     let spec = CeremonySpec {
         holders: holders.to_vec(),
@@ -1056,6 +1102,7 @@ pub fn later_v2(
         Vec::new(),
         &voices,
         None,
+        suites,
     )
 }
 
@@ -1112,6 +1159,52 @@ pub fn recover_v2_with(
     new_key_seed: u8,
     next_recovery_seed: u8,
 ) -> TestCeremonyV2 {
+    recover_with_suites(
+        prev,
+        holder_seed,
+        recovery_signer_seed,
+        new_key_seed,
+        next_recovery_seed,
+        prev.suites.clone(),
+    )
+}
+
+/// v63.3.0 (CIRISPersist#1353; CC 2.6.1.13) — [`recover_v2`] whose charter
+/// names `suites` in place of `prev`'s: a recovery changes its own holder's
+/// seat alone, so the reader refuses one that changes the suites
+/// (`recovery_changes_other_seat`).
+///
+/// # Panics
+/// As [`recover_v2`].
+#[must_use]
+pub fn recover_v2_changing_suites(
+    prev: &TestCeremonyV2,
+    holder_seed: u8,
+    suites: Option<CharterSuites>,
+) -> TestCeremonyV2 {
+    let old = holder_of(prev, holder_seed);
+    assert_eq!(
+        old.seed, holder_seed,
+        "recover_v2_changing_suites: a first recovery of {holder_seed}"
+    );
+    recover_with_suites(
+        prev,
+        holder_seed,
+        old.recovery_seed,
+        holder_seed + RECOVERED_SEED_OFFSET,
+        holder_seed + NEXT_RECOVERY_SEED_OFFSET,
+        suites,
+    )
+}
+
+fn recover_with_suites(
+    prev: &TestCeremonyV2,
+    holder_seed: u8,
+    recovery_signer_seed: u8,
+    new_key_seed: u8,
+    next_recovery_seed: u8,
+    suites: Option<CharterSuites>,
+) -> TestCeremonyV2 {
     let i = prev
         .holders
         .iter()
@@ -1147,6 +1240,7 @@ pub fn recover_v2_with(
         vec![rk_record],
         &signers,
         Some(iref),
+        suites,
     )
 }
 
@@ -1232,6 +1326,7 @@ pub fn reseat_xwing_v2(
         Vec::new(),
         &voices,
         None,
+        prev.suites.clone(),
     )
 }
 
@@ -1358,6 +1453,7 @@ pub fn rekey_seat_v2(
         Vec::new(),
         &voices,
         None,
+        prev.suites.clone(),
     );
     (bundle, by_predecessor.statement)
 }
@@ -1431,6 +1527,7 @@ pub fn recommit_v2(
         Vec::new(),
         &voices,
         None,
+        prev.suites.clone(),
     )
 }
 

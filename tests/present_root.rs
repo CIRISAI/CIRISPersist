@@ -48,6 +48,7 @@ fn terms(version: u64, prev: Option<u8>, holders: &[u8], scope: &[&str]) -> Bund
         recovery_commitments: holders.iter().map(|n| (key(*n), [*n; 32])).collect(),
         scope: scope.iter().map(|s| (*s).to_owned()).collect(),
         halt_fuse_secs: None,
+        suites: None,
     }
 }
 

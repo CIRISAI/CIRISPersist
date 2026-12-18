@@ -474,6 +474,11 @@ struct Seed {
     /// delegation the seat lane cannot present (several scopes on one row) is
     /// read as a row of no kind. It stands in no device list.
     signers_only: bool,
+    /// v63.3.0 — the reading reads each asked row for its past alone
+    /// (`person_at` reads the concluded rows in the past of `at`, never its
+    /// kind): an asked receipt over several acts is read as a row of no kind
+    /// that names every act it acknowledges.
+    past_of_asked: bool,
 }
 
 /// A gathered row left out of a room read because its past is not all held:
@@ -801,6 +806,23 @@ where
         for r in set.rows.values_mut() {
             r.names.retain(|n| !objects.contains(n));
             r.refs.retain(|n| !objects.contains(&n.row));
+        }
+    }
+    // v63.3.0 (the Kernel, 12-18) — the crate takes a receipt over several
+    // acts as several rows under one id and keeps the first, so such a row is
+    // refused where a reading counts the receipt itself (`final_by_ack`). A
+    // reading of the asked row's past alone reads it as a row of no kind with
+    // every act it names, as the Kernel's own vectors present the row asked
+    // at (VECTORS.md, "presented as Other").
+    if seed.past_of_asked {
+        for id in &asked {
+            if set
+                .rows
+                .get(id)
+                .is_some_and(|r| fam(r, P_ACK) && names_of(r, &["also:ack"]).len() > 1)
+            {
+                set.standins.insert(*id);
+            }
         }
     }
     // A row that cannot be presented is read as a row of no kind, unless the
@@ -4285,6 +4307,10 @@ where
 /// `seat::person_at`: the person key `key` is at row `at` (the crate's
 /// answer, as is: `Obj::Key` of the genesis key, or `None`).
 ///
+/// `at` is read for its past alone: a receipt (`act:ack`) over several acts
+/// is read as a row of no kind naming each of them (v63.3.0; before, it was
+/// [`AskError::UndecidedAt`]).
+///
 /// # Errors
 /// As [`person_keys`]. A row `at` that is not held is [`AskError::Waiting`].
 pub async fn person_at<D>(
@@ -4298,6 +4324,7 @@ where
     let seed = Seed {
         rows: vec![*at],
         keys: vec![key.clone()],
+        past_of_asked: true,
         ..Seed::default()
     };
     let p = present_for(dir, &seed).await?;
@@ -4305,6 +4332,52 @@ where
     Ok(p.read(|sc, spec| {
         sc.g.idx(at)
             .and_then(|i| seat::person_at(sc, i, law, spec, key))
+    }))
+}
+
+/// v63.3.0 (CC 3.3.6.4; the Kernel, 2026-12-18) — `seat::device_list_owed`:
+/// **the rows of `person`'s device list a peer is owed**, read over every row
+/// of the person, each with its instant (the rows about each of `keys`, every
+/// key the list ever held), and the row `received`: a row a device signed as
+/// the person that the peer may receive. The crate only asks whether the peer
+/// received any such row, so one stands for all of them. Returned with the
+/// ids an owed row cites that are not owed: a row of no list (a private
+/// row), which the peer can never be given. Both are sorted.
+///
+/// The gates (who serves, who asks, what the peer may receive) are the
+/// caller's ([`crate::ask::list_owed::list_owed_by_the_kernel`]).
+///
+/// # Errors
+/// As [`person_keys`]; a `received` row whose past is not held is
+/// [`AskError::Waiting`].
+pub async fn device_list_owed<D>(
+    dir: &D,
+    person: &Key,
+    keys: &[Key],
+    received: &RowId,
+) -> Result<(Vec<RowId>, Vec<RowId>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let seed = Seed {
+        rows: vec![*received],
+        keys: keys.to_vec(),
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    let law = p.law;
+    Ok(p.read(|sc, spec| {
+        let owed = seat::device_list_owed(sc, law, spec, person, std::slice::from_ref(received));
+        let not_giveable: BTreeSet<RowId> = owed
+            .iter()
+            .filter_map(|id| sc.g.idx(id).map(|i| sc.g.row(i)))
+            .flat_map(|r| names_of(r, &["also:cites"]))
+            .filter(|c| !owed.contains(c))
+            .collect();
+        (
+            owed.into_iter().collect(),
+            not_giveable.into_iter().collect(),
+        )
     }))
 }
 

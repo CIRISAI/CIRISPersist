@@ -58,13 +58,9 @@ const NOT_ANSWERED: [&str; 3] = [
     "seat.root.r10_depth_cap",
 ];
 
-/// Questions open with the Kernel (`tests/ask_seats.rs`, `OPEN_DISAGREEMENTS`):
-/// `seat::person_at` at an `act:ack` naming two acts answers Undecided. Each
-/// must be refused, never answered differently. (case id, fn)
-const OPEN: [(&str, &str); 2] = [
-    ("persons.device_evicted", "seat::person_at"),
-    ("persons.others_keep_person", "seat::person_at"),
-];
+/// Questions open with the Kernel: each must be refused, never answered
+/// differently. (case id, fn)
+const OPEN: [(&str, &str); 0] = [];
 
 fn signer() -> Arc<LocalSigner> {
     Arc::new(LocalSigner::from_parts(

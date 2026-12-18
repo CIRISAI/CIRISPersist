@@ -38,13 +38,23 @@ impl Engine {
     /// ascending by id, always the FULL set (it does not depend on what the
     /// asker holds or lacks, so a later change comes with the old rows).
     /// "Nothing owed", "person unknown" and "this node is not the person's"
-    /// answer the same empty list. No delivery rule is connected here
-    /// ([`list_owed::NoRule`]): see [`Engine::list_owed_with`].
+    /// answer the same empty list. v63.3.0: the delivery rule is the
+    /// Kernel's (`seat::device_list_owed`, CC 3.3.6.4,
+    /// [`list_owed::list_owed_by_the_kernel`]); before, nothing was owed.
+    /// [`Engine::list_owed_with`] takes another rule.
     ///
     /// # Errors
     /// [`PersonError`].
     pub async fn list_owed(&self, person: &Key, peer: &Key) -> Result<Vec<RowId>, PersonError> {
-        self.list_owed_with(person, peer, &list_owed::NoRule).await
+        let Some(me) = self.own_node_key().await else {
+            return Ok(Vec::new());
+        };
+        let mut owed =
+            on_backend!(self, b => list_owed::list_owed_by_the_kernel(b, person, peer, &me).await)?
+                .owed;
+        owed.sort_unstable();
+        owed.dedup();
+        Ok(owed)
     }
 
     /// [`Engine::list_owed`] with the delivery rule given. The future is

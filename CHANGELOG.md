@@ -7,6 +7,68 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [63.3.0] - unreleased
 
+**Summary.** A person's contacts are now owed the person's device list by the
+Kernel's rule; before, persist owed nothing. A genesis bundle can carry the
+charter's `suites` (CIRISPersist#1353), ahead of the bundle that adds them.
+`person_at` answers at a receipt over several acts. The model-world harness
+replays the Kernel's cases through the door, as consumers call it. No store
+migration.
+
+**Upgrade.** One breaking change: `BundleTerms` has a new field, `suites`.
+A struct literal names it. A successor bundle carries its predecessor's
+suites (`CharterSuites::of_charter(&head.charter.suites)`, or `None` where
+the head names none); leaving them out changes the charter. **Server:**
+`ceremony_seat::seat_bundle_terms` builds `BundleTerms` field by field.
+
+### Added
+
+- **The device list is owed by the Kernel's rule (CC 3.3.6.4).**
+  `Engine::list_owed(person, peer)` passed `NoRule` and owed nothing, so a
+  contact was handed no device list through persist. It now runs the Kernel's
+  `seat::device_list_owed` (`ask::list_owed::list_owed_by_the_kernel`, with
+  `ask::seats::device_list_owed`) behind the same gates: the serving node must
+  be the person's, the peer must not be the person's own, and the peer must
+  be able to receive some row a device signed as the person. The rule is read
+  over every row of the person, each with its instant, and every key the list
+  ever held. `not_giveable` lists the ids an owed row cites that are not
+  owed, such as a private row the peer can never be given.
+  `Engine::list_owed_with` still takes another rule.
+- **The charter's `suites` (CIRISPersist#1353; CC 2.1, CC 2.6.1.13).**
+  `BundleTerms::suites: Option<CharterSuites>`, written into `charter`.
+  `None` writes no member, so the bundle's bytes are those of a bundle built
+  before the member existed. Only `CharterSuites::new` and
+  `CharterSuites::of_charter` build one. They refuse an empty set as
+  `genesis_bundle_malformed` (led by `genesis_bundle_schema`) and a set that
+  names a member twice as `federation_set_semantics_unsorted`. Sets given in
+  any order are written in the encoding's set order.
+  - `CharterSuites::text_default()` is the suites the text names: the
+    composite signature -70100, the key exchanges
+    `x25519_mlkem768_aes256_gcm_hkdf_sha256` and
+    `xwing_hpke_aes256_gcm_hkdf_sha256`, and SHA-256 -16.
+  - The reader returns the member as Verify's `GenesisSuites`, in each
+    placement's `charter.suites`; `ceremony` re-exports both types.
+  - Verify's reader refuses a recovery that changes `suites` as
+    `recovery_changes_other_seat`.
+  - Charter members the builder does not carry yet: `transparency_services`,
+    `receipt_quorum` and `receipt_cadence_secs` (which stand together or not
+    at all), `transparency_members_partial`, and `attach_window_secs`.
+
+### Fixed
+
+- **`person_at` at a receipt over several acts.** An `act:ack` that names
+  several acts cannot be presented as one crate row, so
+  `ask::seats::person_at` at one answered `UndecidedAt`. `person_at` reads
+  the asked row for its past alone, so it now reads such a receipt as a row
+  of no kind that names each act. This is how the Kernel's vectors present
+  the row asked at (the Kernel, 2026-12-18). A reading that counts the
+  receipt itself still refuses it.
+- **`Engine::list_owed`'s future is `Send`.** `list_owed_with` held a
+  `&dyn OwedRule`, which is not `Sync`, across an await, so Edge's
+  `#[async_trait]` store port could not await the door (E0277). The door is
+  now generic over the rule (`R: OwedRule + ?Sized`), so the future is `Send`
+  wherever the rule is `Sync`. `tests/ask_send.rs` names the five
+  device-list doors.
+
 ### Tests
 
 - **The model-world harness** (`tests/model_worlds.rs`). The Kernel's model
@@ -24,6 +86,22 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 - The scenes of `tests/common/unread_world.rs` run on a 256 MiB stack. The
   v63.2.0 tag run's macOS leg overflowed the 2 MiB test thread in
   `ask_trusted_unheld`.
+- **The harness, after the Kernel's review of the map.**
+  - `seat::Seats::owner` and `seat::nodes_of` are asked (the four
+    `persons.nodes_*` cases).
+  - A `conclude` question about a change of a device list fails as unmapped,
+    because `row_concluded` answers `seat::stands`.
+  - `tests/ask_seats.rs` uses the same map, `tests/common/kernel_cases.rs`.
+  - The six `person_at` questions it listed as open now give the model's
+    answers.
+- **The suites in the fixture ceremony.**
+  - A later bundle and a recovery carry their predecessor's suites.
+  - `suites_v2` changes them alone, and `recover_v2_changing_suites` builds
+    the recovery the reader must refuse.
+  - A version 3 over a version 2 adds the text's suites with two of three
+    holders signing, and Verify's reader reads them back.
+- `tests/list_owed_contact.rs`: the Kernel's rule owes the contact every
+  landed change of the list, and no row it may receive anyway.
 
 ## [63.2.0] - 2026-12-18
 
