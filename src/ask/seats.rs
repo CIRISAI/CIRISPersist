@@ -2957,11 +2957,13 @@ pub(crate) fn conclude_in_steps<T>(
     f: impl FnOnce(&Concluded<'_, PRow>, &PersistCut<'_>) -> T,
 ) -> T {
     with_reading(rows, law, |reading, refs| {
+        let records = held_key_records(refs);
         // step 6: the key view, no links
         let spec2 = PersistCut {
             key_view: Some(reading),
             trust_root: None,
             links: None,
+            held_records: &records,
         };
         let c2 = lane_conclude(refs, law, &spec2, windows);
         crate::ask::verdict_log::step("c2", c2.cs().len(), refs.len());
@@ -2971,6 +2973,7 @@ pub(crate) fn conclude_in_steps<T>(
             key_view: Some(reading),
             trust_root: None,
             links: Some(&l2),
+            held_records: &records,
         };
         let c3 = lane_conclude(refs, law, &spec3, windows);
         crate::ask::verdict_log::step("c3", c3.cs().len(), refs.len());
@@ -3097,6 +3100,15 @@ pub(crate) fn seats_of<'a, T>(
     }
 }
 
+/// Kernel 0.7.16 (`CutSpec::held_records`): every key record among the
+/// presented rows, for a conclusion rule to read beside a row's own past.
+fn held_key_records<'a>(refs: &[&'a PRow]) -> Vec<&'a PRow> {
+    refs.iter()
+        .copied()
+        .filter(|r| crate::present::seat::is_key_record(r))
+        .collect()
+}
+
 /// The crate's key view over `rows` (steps 1 to 5 of [`with_concluded`]):
 /// the key lane concluded alone, and `roster` = `seat::self_roster_ends` over
 /// the seat rows concluded with no key view and no links; the counts final by
@@ -3109,6 +3121,7 @@ fn with_reading<T>(
     f: impl FnOnce(&KeyReading<'_, '_, PRow>, &[&PRow]) -> T,
 ) -> T {
     let refs: Vec<&PRow> = rows.iter().collect();
+    let records = held_key_records(&refs);
     // step 1
     let kc = layers::conclude(
         refs.iter().copied(),
@@ -3120,6 +3133,7 @@ fn with_reading<T>(
         key_view: None,
         trust_root: None,
         links: None,
+        held_records: &records,
     };
     let c0 = lane_conclude(&refs, law, &plain, None);
     crate::ask::verdict_log::step("c0", c0.cs().len(), refs.len());
@@ -3131,6 +3145,7 @@ fn with_reading<T>(
         key_view: None,
         trust_root: None,
         links: Some(&l0),
+        held_records: &records,
     };
     let c1 = lane_conclude(&refs, law, &linked, None);
     crate::ask::verdict_log::step("c1", c1.cs().len(), refs.len());

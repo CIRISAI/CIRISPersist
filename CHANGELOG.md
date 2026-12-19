@@ -11,14 +11,19 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 Kernel's rule; before, persist owed nothing. A genesis bundle can carry the
 charter's `suites` (CIRISPersist#1353), ahead of the bundle that adds them.
 `person_at` answers at a receipt over several acts. The model-world harness
-replays the Kernel's cases through the door, as consumers call it. No store
-migration.
+replays the Kernel's cases through the door, as consumers call it. The Kernel
+pin moves to 0.7.16: a room no person founded concludes nothing, and a device
+added back to a person's list counts only by rows that name its new place. No
+store migration.
 
 **Upgrade.** One breaking change: `BundleTerms` has a new field, `suites`.
 A struct literal names it. A successor bundle carries its predecessor's
 suites (`CharterSuites::of_charter(&head.charter.suites)`, or `None` where
 the head names none); leaving them out changes the charter. **Server:**
 `ceremony_seat::seat_bundle_terms` builds `BundleTerms` field by field.
+One reading changes: a room whose founders are all `node` keys is admitted
+and concludes nothing, so nobody is seated in it. A fixture that founds a
+room with node keys founds it with a person's key instead.
 
 ### Added
 
@@ -69,7 +74,35 @@ the head names none); leaving them out changes the charter. **Server:**
     `receipt_quorum` and `receipt_cadence_secs` (which stand together or not
     at all), `transparency_members_partial`, and `attach_window_secs`.
 
+### Changed
+
+- **Kernel 0.7.16** (tag `kernel-v0.7.16`, 65262c6d; from 0.7.14). Two rules
+  are the Kernel's to read, and persist presents what they ask for:
+  - **A founding stands only where a founder whose signature counts is a
+    person** (CC 3.1.3.2 "A node at founding", CC 3.2). Persist tells the
+    Kernel which key records are a node's (`SeatRow::node_registration`) and
+    hands it every held key record (`CutSpec::held_records`), so a founder's
+    type is read from its record wherever that record is held. A person's
+    room key is a person founder.
+  - **A device added back to a person's list** (CC 3.3.6.4 "A device added
+    back"). A row the device signs after its return counts only where it
+    names, under `voice`, a head of the list that seats it again. What it
+    signed before the removal stays ended. The two vouch readings
+    (`Engine::mls_vouch_ends`, `Engine::mls_uncited_key_endings`) ask the
+    Kernel per vouch (`seat::key_evicted_at`); `Engine::mls_signer_voice`
+    hands a returned device its new place.
+
 ### Fixed
+
+- **A KeyPackage, a Welcome and a leaf vouch name the voice head alone.**
+  Since 63.1.0 `Engine::mls_signer_voice` returns the head with the answers
+  that place landed through, to pass to the four MLS drafts. Only a Commit's
+  shape takes those answers as cites (CC 5.1). A vouch written with them was
+  refused at the door (`malformed:refs`); a KeyPackage or a Welcome carried
+  more cites than its shape's one, the Commit. This reached a device whose
+  place on its person's list landed through another device's answer. The
+  three drafts now write the head alone, and a host passes the voice as
+  before.
 
 - **`maintain` asks again when a reader blocks the log's truncation
   (CIRISPersist#1319).** After a VACUUM the SQLite log is truncated, and the

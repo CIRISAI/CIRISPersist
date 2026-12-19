@@ -217,16 +217,19 @@ async fn world(dsn: &str, founder: Founder, at: At) -> Vec<String> {
     let dir = a.engine.federation_directory();
     // A founding stands only where a founder whose signature counts is a
     // person (CC 3.1.3.2 "A node at founding", CC 3.2): with a person founder
-    // it lands. A founding by node keys alone concludes nothing and seats
-    // nobody; persist concludes it until it takes the Kernel release that
-    // reads that rule, so it is not asserted either way here (the Kernel's
-    // case for it comes from the model).
+    // it lands. A founding by node keys alone is admitted, concludes nothing
+    // and seats nobody (Kernel 0.7.16, read from the keys' held records).
     let concluded = row_concluded(dir.as_ref(), &f).await;
     println!("world 1 {founder:?}/{at:?} the founding concluded at A: {concluded:?}");
     if matches!(founder, Founder::PersonKey) {
         assert!(
             matches!(concluded, Ok(true)),
             "{founder:?}/{at:?}: a person's founding lands at A: {concluded:?}"
+        );
+    } else {
+        assert!(
+            matches!(concluded, Ok(false)),
+            "{founder:?}/{at:?}: a founding no person signed concludes nothing: {concluded:?}"
         );
     }
     let group = founded.group_id.clone();

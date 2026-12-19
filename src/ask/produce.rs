@@ -185,6 +185,14 @@ impl RoomVoice<'_> {
         })
     }
 
+    /// `refs.also.voice` alone: the one head, with none of the rows a
+    /// [`RoomVoice::Roster`] voice cites. For a row whose shape takes no
+    /// such cite (CC 5.1): a leaf vouch names the voice role alone, and a
+    /// KeyPackage and a Welcome cite exactly the one Commit.
+    pub(crate) fn head_alone(&self) -> Option<VoiceRef> {
+        self.head().map(|h| VoiceRef::plain(set_of(&[*h])))
+    }
+
     /// The head [`Self::value`] names, if any.
     pub(crate) fn head(&self) -> Option<&Digest32> {
         match self {

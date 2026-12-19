@@ -195,7 +195,9 @@ impl Engine {
     /// the signer's own seating row or has it in its past, the computation `consent_refs` makes
     /// (`ask::consent`), so no host assembles it. Pass it as
     /// [`crate::ask::produce::RoomVoice::Roster`] to the `mls:key_package`,
-    /// `mls:commit`, `mls:welcome` and `mls:leaf_vouch` drafts. `None` for a
+    /// `mls:commit`, `mls:welcome` and `mls:leaf_vouch` drafts (of these a
+    /// Commit alone writes the answers the voice carries; the other three
+    /// name the head alone, as their shapes require). `None` for a
     /// key in no roster (an agent): the row names none and speaks for no
     /// party. A room key's voice is its voice roster's head
     /// ([`crate::ask::produce::RoomVoice::Private`]).
