@@ -1,8 +1,9 @@
 //! A device key holds its own first record and one its person issued for it
 //! (signed by the device itself, `iss` the person, `author` the person). Only
 //! the record the key issued for itself is a first record of its own list: in
-//! every arrival order the pair reads, and two first records the key issued
-//! for itself stay undecided. Both backends.
+//! every arrival order the pair reads. Two first records the key issued for
+//! itself are ONE founding (the Constitution, 2026-12-18): each reads as a
+//! single record does. Both backends.
 #![cfg(feature = "sqlite")]
 
 #[cfg(feature = "postgres")]
@@ -119,8 +120,10 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
             ));
         }
     }
-    // Two first records the key issued for itself: reported, never asserted
-    // equal to the single record's reading.
+    // Two first records the key issued for itself (typed user, no room,
+    // asserted at different instants): ONE founding, so each reads as the
+    // single record does (the Constitution, 2026-12-18; before 63.2.1 both
+    // were undecided).
     let b = person_at("sqlite::memory:", "user").await;
     let second = b
         .engine
@@ -135,9 +138,9 @@ async fn run(dsn: &str, backend: &str) -> Vec<String> {
     let first = reading_of(&store, &b.record).await;
     let later = reading_of(&store, &second).await;
     println!("[{backend}] two own first records read {first} and {later}; one alone reads {base}");
-    if first == base && later == base {
+    if first != base || later != base {
         fails.push(format!(
-            "[{backend}] two own first records both read as one alone does: {first} / {later}"
+            "[{backend}] two own first records read {first} / {later}, one alone reads {base}: they are one founding"
         ));
     }
     fails

@@ -44,9 +44,13 @@
 //!   [`KeyRecordRole::GenesisFirst`] (the self roster's founding row); one
 //!   that names such a record is a renewal, [`KeyRecordRole::KeyLaneOnly`];
 //!   any other record (a device's, an agent's, a node's, an accord holder's,
-//!   a rotation's new key) is [`KeyRecordRole::Registered`]. Two first
-//!   records of one key are not decided ([`AskError::Undecided`]): which
-//!   founds is another row's fact.
+//!   a rotation's new key) is [`KeyRecordRole::Registered`]. Several records
+//!   that begin one key's self ([`begins_a_self`]) are ONE founding (the
+//!   Constitution, 2026-12-18): one of them is presented as the founding
+//!   and the others as the key lane's ([`one_founding`]). Not decided
+//!   ([`AskError::UndecidedAt`]): binds standing on two of them apart, a key
+//!   that founds both a self and a voice or voices in two rooms, and first
+//!   records of one room that disagree on whether the voice is an agent's.
 //! - `self_roster_founding` (an occurrence and its revocation): the ONE
 //!   `GenesisFirst` record `refs.head` / `further_heads` walk back to
 //!   (KERNEL_ANSWERS 1, 14; WIRE_MAP: the first occurrence's head names the
@@ -1489,6 +1493,8 @@ struct GatheredSet {
 /// A key record as the key lane's facts read it, for the inputs that read
 /// another row's record.
 struct KeyRec {
+    /// The record's row id.
+    id: RowId,
     key: Key,
     from: i64,
     until: Option<i64>,
@@ -1500,6 +1506,12 @@ struct KeyRec {
     /// The record names another held record of the same key (under any
     /// `refs` member): a renewal, not a first record.
     renews: bool,
+    /// The `room` the record names (a voice's room key), where it names one.
+    room: Option<Value>,
+    /// For each held bind in which this record's key speaks, the first key
+    /// records its walk reaches ([`bind_walks`]). The same for every record
+    /// of one key.
+    stands: Vec<BTreeSet<RowId>>,
 }
 
 /// Whether record `r` names another held record of its own key.
@@ -1510,10 +1522,73 @@ fn renews(r: &PRow, raw: &BTreeMap<RowId, PRow>) -> bool {
     })
 }
 
+/// The first key records each held bind walks back to, with the keys that
+/// speak in the bind. A bind is an `identity:occurrence` or its revocation.
+/// Its walk follows `refs.head` and `further_heads` through the earlier
+/// binds, and through every record of the same key a renewal names
+/// ([`founding_of`]'s walk), so a bind on a renewal stands on each first
+/// record the renewal names. The keys that speak are the bind's `author` (a
+/// row presents only over a held statement by its author) and the key of
+/// every verified statement over it: a bind counts for a key only where that
+/// key speaks in it, so another identity's bind naming the key's record
+/// moves nothing.
+fn bind_walks(raw: &BTreeMap<RowId, PRow>) -> Vec<(BTreeSet<Key>, BTreeSet<RowId>)> {
+    // Each row's reach once, in causal order (a row after the rows it names).
+    let mut reach: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
+    for id in topo(raw) {
+        let Some(p) = raw.get(&id) else { continue };
+        let from: Vec<RowId> = if fam(p, P_KEY_RECORD) {
+            if !renews(p, raw) {
+                reach.insert(id, BTreeSet::from([id]));
+                continue;
+            }
+            p.names
+                .iter()
+                .copied()
+                .filter(|n| {
+                    raw.get(n)
+                        .is_some_and(|q| fam(q, P_KEY_RECORD) && q.sub == p.sub)
+                })
+                .collect()
+        } else {
+            names_of(p, &[ROLE_HEAD, ROLE_FURTHER_HEADS])
+        };
+        let on: BTreeSet<RowId> = from
+            .iter()
+            .filter_map(|n| reach.get(n))
+            .flatten()
+            .copied()
+            .collect();
+        reach.insert(id, on);
+    }
+    raw.values()
+        .filter(|r| fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION))
+        .map(|r| {
+            let speak: BTreeSet<Key> = r
+                .author
+                .iter()
+                .cloned()
+                .chain(r.voices.iter().map(|v| v.key.clone()))
+                .collect();
+            (speak, reach.get(&r.id).cloned().unwrap_or_default())
+        })
+        .collect()
+}
+
 fn key_recs(raw: &BTreeMap<RowId, PRow>) -> Vec<KeyRec> {
+    let mut stands: BTreeMap<Key, Vec<BTreeSet<RowId>>> = BTreeMap::new();
+    for (speak, on) in bind_walks(raw) {
+        if on.is_empty() {
+            continue;
+        }
+        for k in speak {
+            stands.entry(k).or_default().push(on.clone());
+        }
+    }
     raw.values()
         .filter(|r| fam(r, P_KEY_RECORD))
         .map(|r| KeyRec {
+            id: r.id,
             key: r.sub.clone(),
             from: r.asserted_at_ms,
             until: member(r, "valid_until").and_then(Value::as_i64),
@@ -1521,8 +1596,73 @@ fn key_recs(raw: &BTreeMap<RowId, PRow>) -> Vec<KeyRec> {
             own: r.signer == r.sub,
             self_issued: r.author.as_deref() == Some(r.sub.as_str()),
             renews: renews(r, raw),
+            room: member(r, "room")
+                .filter(|v| !matches!(v, Value::Null))
+                .cloned(),
+            stands: stands.get(&r.sub).cloned().unwrap_or_default(),
         })
         .collect()
+}
+
+/// A record that begins a self (CC 2.4.1.1, "Which record begins a self"):
+/// typed `user`, carrying no `room`, its `author` its `sub`, and naming no
+/// earlier record of the key. A record typed `agent` or `node` beside
+/// `user` is refused at the door (CC 2.6.1.7) and begins nothing where an
+/// older store holds it. For one key such records are alike by definition:
+/// `asserted_at` and `attestation_evidence` may differ, to no effect.
+fn begins_a_self(k: &KeyRec) -> bool {
+    k.self_issued
+        && !k.renews
+        && k.room.is_none()
+        && k.types.iter().any(|t| t == "user")
+        && !k.types.iter().any(|t| t == "agent" || t == "node")
+}
+
+/// A room key's first record that founds a voice (KERNEL_ANSWERS 25 items
+/// 1, 7): issued by the key for itself, naming a `room`, typed `user` or
+/// `agent` and not `node` (a node's room key founds nothing), naming no
+/// earlier record of the key.
+fn begins_a_voice(k: &KeyRec) -> bool {
+    k.self_issued
+        && !k.renews
+        && k.room.is_some()
+        && k.types.iter().any(|t| t == "user" || t == "agent")
+        && !k.types.iter().any(|t| t == "node")
+}
+
+/// The one founding of a key with several records that begin its self
+/// ([`begins_a_self`]), or of a room key with several first records of one
+/// room. The Constitution, 2026-12-18: they are ONE founding. A self is
+/// named by its key, not by a record (CC 2.6.1.1, 2.6.1.7), and records that
+/// do not name each other all count (CC 2.4.1.1). No instant is read.
+///
+/// The Kernel takes a roster's object from its founding row and waits on two
+/// foundings by one key (`seat::rosters_by_key`), so the one founding is
+/// presented by one of the records and the others are the key lane's
+/// ([`KeyRecordRole::KeyLaneOnly`], as a renewal is): (a) a record every
+/// held bind in which the key speaks stands on ([`bind_walks`]; a bind on a
+/// renewal stands on each record the renewal names), the least row id where
+/// several are; (b) where no bind stands on any of them, the least row id, a
+/// handle only: the roster holds the key alone, and its person is the key.
+///
+/// `None` (undecided, [`WHAT_TWO_FIRST`]) where no record carries every such
+/// bind (binds standing on two of them apart): the Constitution's ruled
+/// interim, under implementer `persist`, until the Kernel decides such rows.
+fn one_founding(firsts: &[&KeyRec]) -> Option<RowId> {
+    let ids: BTreeSet<RowId> = firsts.iter().map(|k| k.id).collect();
+    let mut common: Option<BTreeSet<RowId>> = None;
+    // The records of one key carry the same binds.
+    for on in &firsts.first()?.stands {
+        let on: BTreeSet<RowId> = on.intersection(&ids).copied().collect();
+        if on.is_empty() {
+            continue;
+        }
+        common = Some(match common {
+            None => on,
+            Some(c) => c.intersection(&on).copied().collect(),
+        });
+    }
+    common.unwrap_or(ids).into_iter().next()
 }
 
 /// The rows in causal order: every row after the rows it names.
@@ -1715,16 +1855,90 @@ fn key_record_role(
     if renews(row, raw) {
         return Ok(KeyRecordRole::KeyLaneOnly);
     }
-    if recs
-        .iter()
-        .filter(|k| k.key == row.sub && k.self_issued && !k.renews)
-        .count()
-        > 1
-    {
-        return Err(AskError::UndecidedAt {
-            what: WHAT_TWO_FIRST,
-            row: row.id,
-        });
+    if genesis && !agent && !node {
+        // A key that also founds a voice: by the text the room record founds
+        // apart (CC 2.4.1.1), but the Kernel counts a self and a voice of one
+        // key as the key's two foundings (`seat::rosters_by_key`) and reads
+        // neither, so both stay undecided here, as two rooms do, until it
+        // reads them apart.
+        if recs.iter().any(|k| k.key == row.sub && begins_a_voice(k)) {
+            return Err(AskError::UndecidedAt {
+                what: WHAT_TWO_FIRST,
+                row: row.id,
+            });
+        }
+        // Several records that begin the key's self: ONE founding
+        // ([`one_founding`]); the others are the key lane's.
+        let firsts: Vec<&KeyRec> = recs
+            .iter()
+            .filter(|k| k.key == row.sub && begins_a_self(k))
+            .collect();
+        if firsts.len() > 1 {
+            match one_founding(&firsts) {
+                Some(f) if f == row.id => {}
+                Some(_) => return Ok(KeyRecordRole::KeyLaneOnly),
+                None => {
+                    return Err(AskError::UndecidedAt {
+                        what: WHAT_TWO_FIRST,
+                        row: row.id,
+                    })
+                }
+            }
+        }
+    } else if room_first {
+        // A room key's first record founds a voice in the one room its
+        // `room` names (CC 3.1.3.2). A key that also begins a self stays
+        // undecided (above). Several first records of the key naming the
+        // SAME room are ONE founding, as for a person (the Constitution,
+        // 2026-12-18), where they agree on whether the voice is an agent's.
+        if recs.iter().any(|k| k.key == row.sub && begins_a_self(k)) {
+            return Err(AskError::UndecidedAt {
+                what: WHAT_TWO_FIRST,
+                row: row.id,
+            });
+        }
+        let room = member(row, "room");
+        let voices: Vec<&KeyRec> = recs
+            .iter()
+            .filter(|k| k.key == row.sub && begins_a_voice(k))
+            .collect();
+        if voices.iter().any(|k| k.room.as_ref() != room) {
+            // First records of the key naming two rooms each found a voice in
+            // their own room by the text; the Kernel counts voice foundings
+            // across rooms (`seat::rosters_by_key`) and waits on both, so
+            // they stay undecided here until it reads each room alone.
+            return Err(AskError::UndecidedAt {
+                what: WHAT_TWO_FIRST,
+                row: row.id,
+            });
+        }
+        // Whether the voice is an agent's is read off the presenting record
+        // (`present::seat::derive`, `agent_registration`), so records that
+        // disagree on it would let the handle decide it. By the text a voice
+        // is an agent's where any held founding record of it says `agent`,
+        // which the Kernel does not read yet: undecided here, the
+        // Constitution's ruled interim, until it does.
+        if voices
+            .iter()
+            .any(|k| k.types.iter().any(|t| t == "agent") != agent)
+        {
+            return Err(AskError::UndecidedAt {
+                what: WHAT_TWO_FIRST,
+                row: row.id,
+            });
+        }
+        if voices.len() > 1 {
+            match one_founding(&voices) {
+                Some(f) if f == row.id => {}
+                Some(_) => return Ok(KeyRecordRole::KeyLaneOnly),
+                None => {
+                    return Err(AskError::UndecidedAt {
+                        what: WHAT_TWO_FIRST,
+                        row: row.id,
+                    })
+                }
+            }
+        }
     }
     Ok(if room_first {
         KeyRecordRole::RoomFirst
@@ -6194,16 +6408,371 @@ mod first_record_tests {
         }
     }
 
-    #[test]
-    fn two_records_the_key_issued_for_itself_stay_undecided() {
-        let got = roles(vec![record(1, 5, 5), record(2, 5, 5)]);
-        assert!(got.iter().all(|g| matches!(
+    /// A record of key `sub` the key issued for itself and signed, typed
+    /// `types`, with a `room` where asked.
+    fn own_record(id: u8, sub: u8, types: &[&str], room: bool) -> PRow {
+        own_record_with(id, sub, types, room, vec![])
+    }
+
+    /// [`own_record`] with the further payload members `more`.
+    fn own_record_with(
+        id: u8,
+        sub: u8,
+        types: &[&str],
+        room: bool,
+        more: Vec<(&str, Value)>,
+    ) -> PRow {
+        let mut m = vec![(
+            "identity_type",
+            Value::Array(types.iter().map(|t| text(t)).collect()),
+        )];
+        if room {
+            m.push(("room", text("a room key")));
+        }
+        m.extend(more);
+        row(id, "key:record", sub, Some(sub), map(m), &[v(id, sub, sub)])
+    }
+
+    /// A bind of the self roster of `sub` (an `identity:occurrence`) whose
+    /// `refs.head` names row `head`.
+    fn bind(id: u8, sub: u8, head: u8) -> PRow {
+        let mut r = row(
+            id,
+            "identity:occurrence",
+            sub,
+            Some(sub),
+            map(vec![]),
+            &[v(id, sub, sub)],
+        );
+        let h = RowId([head; 32]);
+        r.names.push(h);
+        r.refs.push(crate::federation::edition2::names::Name {
+            role: ROLE_HEAD.to_owned(),
+            row: h,
+        });
+        r
+    }
+
+    /// A row of `family` about `sub`, authored and signed by `sub`, naming
+    /// `head` under `refs.head` and each of `further` under
+    /// `refs.further_heads`.
+    fn bind_with(id: u8, family: &str, sub: u8, head: u8, further: &[u8]) -> PRow {
+        let mut r = row(id, family, sub, Some(sub), map(vec![]), &[v(id, sub, sub)]);
+        let named = std::iter::once((ROLE_HEAD, head))
+            .chain(further.iter().map(|f| (ROLE_FURTHER_HEADS, *f)));
+        for (role, n) in named {
+            let h = RowId([n; 32]);
+            r.names.push(h);
+            r.refs.push(crate::federation::edition2::names::Name {
+                role: role.to_owned(),
+                row: h,
+            });
+        }
+        r
+    }
+
+    /// A record of key `sub` the key issued for itself naming the records
+    /// `renews` (`refs.target`): a renewal of them.
+    fn renewal(id: u8, sub: u8, renews: &[u8]) -> PRow {
+        let mut r = own_record(id, sub, &["user"], false);
+        for n in renews {
+            let h = RowId([*n; 32]);
+            r.names.push(h);
+            r.refs.push(crate::federation::edition2::names::Name {
+                role: "target".to_owned(),
+                row: h,
+            });
+        }
+        r
+    }
+
+    fn undecided(g: &Result<KeyRecordRole, AskError>) -> bool {
+        matches!(
             g,
             Err(AskError::UndecidedAt {
                 what: WHAT_TWO_FIRST,
                 ..
             })
-        )));
+        )
+    }
+
+    /// The Constitution, 2026-12-18: two records that begin one key's self
+    /// are ONE founding. With no bind on either, the least row id presents
+    /// it, whichever arrived first; `attestation_evidence` on one changes
+    /// nothing (a renewal's kind of difference).
+    #[test]
+    fn two_records_that_begin_one_self_are_one_founding() {
+        let evidence = || {
+            own_record_with(
+                2,
+                5,
+                &["user"],
+                false,
+                vec![("attestation_evidence", map(vec![("format", text("x"))]))],
+            )
+        };
+        for rows in [
+            vec![
+                own_record(1, 5, &["user"], false),
+                own_record(2, 5, &["user"], false),
+            ],
+            vec![
+                own_record(2, 5, &["user"], false),
+                own_record(1, 5, &["user"], false),
+            ],
+            vec![own_record(1, 5, &["user"], false), evidence()],
+            vec![evidence(), own_record(1, 5, &["user"], false)],
+        ] {
+            let ids: Vec<u8> = rows.iter().map(|r| r.id.0[0]).collect();
+            let got = roles(rows);
+            for (id, g) in ids.iter().zip(&got) {
+                match id {
+                    1 => assert!(matches!(g, Ok(KeyRecordRole::GenesisFirst)), "{g:?}"),
+                    _ => assert!(matches!(g, Ok(KeyRecordRole::KeyLaneOnly)), "{g:?}"),
+                }
+            }
+        }
+    }
+
+    /// The record the held binds stand on presents the founding, though its
+    /// row id is not the least: the binds' roster is the one founding.
+    #[test]
+    fn the_record_the_binds_stand_on_presents_the_one_founding() {
+        let got = roles(vec![
+            own_record(1, 5, &["user"], false),
+            own_record(2, 5, &["user"], false),
+            bind(9, 5, 2),
+            bind(10, 5, 9),
+        ]);
+        assert!(
+            matches!(got[0], Ok(KeyRecordRole::KeyLaneOnly)),
+            "{:?}",
+            got[0]
+        );
+        assert!(
+            matches!(got[1], Ok(KeyRecordRole::GenesisFirst)),
+            "{:?}",
+            got[1]
+        );
+    }
+
+    /// Binds standing on two of the records apart: the Constitution's ruled
+    /// interim, undecided until the Kernel decides such rows.
+    #[test]
+    fn binds_on_two_of_the_records_stay_undecided() {
+        let got = roles(vec![
+            own_record(1, 5, &["user"], false),
+            own_record(2, 5, &["user"], false),
+            bind(9, 5, 1),
+            bind(10, 5, 2),
+        ]);
+        assert!(undecided(&got[0]) && undecided(&got[1]), "{got:?}");
+    }
+
+    /// A self and a room record of one key: by the text the room record
+    /// founds apart (CC 2.4.1.1), but the Kernel counts both as the key's
+    /// foundings and reads neither, so both stay undecided here until it
+    /// reads them apart, whichever has the lesser row id.
+    #[test]
+    fn a_self_and_a_room_record_of_one_key_stay_undecided() {
+        for (plain, room) in [(1u8, 2u8), (2, 1)] {
+            for types in [&["user"][..], &["agent"][..]] {
+                let got = roles(vec![
+                    own_record(plain, 5, &["user"], false),
+                    own_record(room, 5, types, true),
+                ]);
+                assert!(
+                    undecided(&got[0]) && undecided(&got[1]),
+                    "{plain} {room} {types:?}: {got:?}"
+                );
+            }
+        }
+    }
+
+    /// A record typed `agent` or `node` beside `user` begins no self (the
+    /// door refuses it, CC 2.6.1.7; `present::seat::derive` reads it as a
+    /// registration, ruling 19): the plain `user` record alone founds, and
+    /// neither is undecided.
+    #[test]
+    fn a_record_typed_beyond_a_person_is_no_second_founding() {
+        for (plain, typed) in [(1u8, 2u8), (2, 1)] {
+            for types in [&["user", "node"][..], &["user", "agent"][..]] {
+                let got = roles(vec![
+                    own_record(plain, 5, &["user"], false),
+                    own_record(typed, 5, types, false),
+                ]);
+                assert!(
+                    matches!(got[0], Ok(KeyRecordRole::GenesisFirst)),
+                    "{plain} {typed} {types:?}: {got:?}"
+                );
+                assert!(
+                    matches!(got[1], Ok(KeyRecordRole::GenesisFirst)),
+                    "left to derive's downgrade: {got:?}"
+                );
+            }
+        }
+    }
+
+    /// A bind on a renewal of one of the records stands on that record: it
+    /// presents the founding, though its row id is not the least.
+    #[test]
+    fn a_bind_on_a_renewal_stands_on_the_record_it_renews() {
+        let got = roles(vec![
+            own_record(1, 5, &["user"], false),
+            own_record(2, 5, &["user"], false),
+            renewal(3, 5, &[2]),
+            bind(9, 5, 3),
+        ]);
+        assert!(matches!(got[0], Ok(KeyRecordRole::KeyLaneOnly)), "{got:?}");
+        assert!(matches!(got[1], Ok(KeyRecordRole::GenesisFirst)), "{got:?}");
+        assert!(matches!(got[2], Ok(KeyRecordRole::KeyLaneOnly)), "{got:?}");
+    }
+
+    /// A renewal naming both records (what the key's own later record names,
+    /// `emit::key_record_renewal_tips`) carries binds that stand on both: one
+    /// founding, the least row id among the records every bind stands on.
+    #[test]
+    fn a_bind_on_a_renewal_of_both_records_is_one_founding() {
+        let got = roles(vec![
+            own_record(1, 5, &["user"], false),
+            own_record(2, 5, &["user"], false),
+            renewal(3, 5, &[1, 2]),
+            bind(9, 5, 3),
+        ]);
+        assert!(matches!(got[0], Ok(KeyRecordRole::GenesisFirst)), "{got:?}");
+        assert!(matches!(got[1], Ok(KeyRecordRole::KeyLaneOnly)), "{got:?}");
+        // A further bind on record 2: record 2 is the one every bind stands on.
+        let got = roles(vec![
+            own_record(1, 5, &["user"], false),
+            own_record(2, 5, &["user"], false),
+            renewal(3, 5, &[1, 2]),
+            bind(9, 5, 3),
+            bind(10, 5, 2),
+        ]);
+        assert!(matches!(got[0], Ok(KeyRecordRole::KeyLaneOnly)), "{got:?}");
+        assert!(matches!(got[1], Ok(KeyRecordRole::GenesisFirst)), "{got:?}");
+    }
+
+    /// A bind in which the key does not speak (another identity's own bind,
+    /// naming the key's record as its head) moves nothing: the key's own bind
+    /// decides, and with none the least row id presents.
+    #[test]
+    fn another_identitys_bind_moves_no_founding() {
+        let got = roles(vec![
+            own_record(1, 5, &["user"], false),
+            own_record(2, 5, &["user"], false),
+            bind(9, 6, 2),
+            bind(10, 5, 1),
+        ]);
+        assert!(matches!(got[0], Ok(KeyRecordRole::GenesisFirst)), "{got:?}");
+        assert!(matches!(got[1], Ok(KeyRecordRole::KeyLaneOnly)), "{got:?}");
+        let got = roles(vec![
+            own_record(1, 5, &["user"], false),
+            own_record(2, 5, &["user"], false),
+            bind(9, 6, 2),
+        ]);
+        assert!(matches!(got[0], Ok(KeyRecordRole::GenesisFirst)), "{got:?}");
+        assert!(matches!(got[1], Ok(KeyRecordRole::KeyLaneOnly)), "{got:?}");
+    }
+
+    /// A revocation is a bind of the roster too: one standing on record 2
+    /// presents it.
+    #[test]
+    fn a_revocation_stands_on_its_record() {
+        let got = roles(vec![
+            own_record(1, 5, &["user"], false),
+            own_record(2, 5, &["user"], false),
+            bind_with(9, P_OCCURRENCE_REVOCATION, 5, 2, &[]),
+        ]);
+        assert!(matches!(got[0], Ok(KeyRecordRole::KeyLaneOnly)), "{got:?}");
+        assert!(matches!(got[1], Ok(KeyRecordRole::GenesisFirst)), "{got:?}");
+    }
+
+    /// `further_heads` is walked as `refs.head` is: a bind whose only way to
+    /// record 2 is a further head, beside a bind on record 1, leaves no
+    /// record every bind stands on.
+    #[test]
+    fn a_further_head_is_walked() {
+        let got = roles(vec![
+            own_record(1, 5, &["user"], false),
+            own_record(2, 5, &["user"], false),
+            bind(9, 5, 1),
+            bind_with(10, P_OCCURRENCE, 5, 99, &[2]),
+        ]);
+        assert!(undecided(&got[0]) && undecided(&got[1]), "{got:?}");
+    }
+
+    /// Two first records of one room key naming the same room are ONE
+    /// founding of one voice, as for a person (the Constitution, 2026-12-18).
+    #[test]
+    fn two_first_records_of_one_room_are_one_founding() {
+        for rows in [
+            vec![
+                own_record(1, 5, &["user"], true),
+                own_record(2, 5, &["user"], true),
+            ],
+            vec![
+                own_record(2, 5, &["user"], true),
+                own_record(1, 5, &["user"], true),
+            ],
+        ] {
+            let ids: Vec<u8> = rows.iter().map(|r| r.id.0[0]).collect();
+            let got = roles(rows);
+            for (id, g) in ids.iter().zip(&got) {
+                match id {
+                    1 => assert!(matches!(g, Ok(KeyRecordRole::RoomFirst)), "{g:?}"),
+                    _ => assert!(matches!(g, Ok(KeyRecordRole::KeyLaneOnly)), "{g:?}"),
+                }
+            }
+        }
+    }
+
+    /// First records of one key naming two rooms: by the text each founds a
+    /// voice in its own room, but the Kernel counts voice foundings across
+    /// rooms and waits on both, so they stay undecided here until it reads
+    /// each room alone.
+    #[test]
+    fn first_records_of_one_key_in_two_rooms_stay_undecided() {
+        let got = roles(vec![
+            own_record(1, 5, &["user"], true),
+            own_record_with(2, 5, &["user"], false, vec![("room", text("another room"))]),
+        ]);
+        assert!(undecided(&got[0]) && undecided(&got[1]), "{got:?}");
+    }
+
+    /// Records that begin one key's self and differ in a further type are
+    /// still one founding: what the founding presents (a person's
+    /// registration) is the same, and the key's types are read off all its
+    /// records, not the presenting one.
+    #[test]
+    fn records_of_one_self_that_differ_in_a_further_type_are_one_founding() {
+        for (plain, more) in [(1u8, 2u8), (2, 1)] {
+            let got = roles(vec![
+                own_record(plain, 5, &["user"], false),
+                own_record(more, 5, &["user", "accord_holder"], false),
+            ]);
+            let ids = [plain, more];
+            for (id, g) in ids.iter().zip(&got) {
+                match id {
+                    1 => assert!(matches!(g, Ok(KeyRecordRole::GenesisFirst)), "{got:?}"),
+                    _ => assert!(matches!(g, Ok(KeyRecordRole::KeyLaneOnly)), "{got:?}"),
+                }
+            }
+        }
+    }
+
+    /// First records of one room that disagree on whether the voice is an
+    /// agent's: the handle would decide it, so they stay undecided (the
+    /// Constitution's ruled interim).
+    #[test]
+    fn first_records_of_one_room_that_disagree_on_agent_stay_undecided() {
+        for (agent, user) in [(1u8, 2u8), (2, 1)] {
+            let got = roles(vec![
+                own_record(agent, 5, &["agent"], true),
+                own_record(user, 5, &["user"], true),
+            ]);
+            assert!(undecided(&got[0]) && undecided(&got[1]), "{got:?}");
+        }
     }
 }
 
