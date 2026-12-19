@@ -919,6 +919,29 @@ jobs:
             done
           done
           rm -f ss.log
+      # A report: `sqlite_wal_bound`'s repeated-VACUUM case failed once here
+      # with the truncation blocked (the system SQLite, 14 tests in parallel).
+      # Eight runs of the case alone and four of the whole file tell a
+      # loaded runner from the platform.
+      - name: wal bound under readers, repeated (report)
+        if: always()
+        run: |
+          t=the_wal_stays_under_the_ceiling_across_repeated_vacuums_under_overlapping_reads
+          for i in 1 2 3 4 5 6 7 8; do
+            if cargo test --features sqlite --test sqlite_wal_bound -- --exact "$t" > wb.log 2>&1; then
+              echo "alone, run $i: pass"
+            else
+              echo "alone, run $i: FAIL"; grep -m1 'the -wal is' wb.log || true
+            fi
+          done
+          for i in 1 2 3 4; do
+            if cargo test --features sqlite --test sqlite_wal_bound > wb.log 2>&1; then
+              echo "whole file, run $i: pass"
+            else
+              echo "whole file, run $i: FAIL"; grep -m2 'FAILED\|the -wal is' wb.log || true
+            fi
+          done
+          rm -f wb.log
       # Debug: a host's own debug build runs on these frames.
       - name: debug reads by stack size (report)
         if: always()
