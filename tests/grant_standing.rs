@@ -1667,24 +1667,35 @@ async fn a_manifest_names_a_later_bundle(dsn: &str) {
 }
 
 /// A later bundle that drops enough of the grant's signers: the manifest
-/// naming it stands while the node reads at the first bundle, and stops
-/// standing once the node accepts the later one (the kernel's own reason is
-/// the grant's verdict).
+/// registered while only the first bundle is held stands; once the later one
+/// is held and counted it is in force with no acceptance, and the manifest
+/// stops standing (the kernel's own reason is the grant's verdict). A reading
+/// as of the registration does not move.
 async fn a_later_bundle_that_drops_the_grants_signers(dsn: &str) {
     use ciris_persist::federation::edition2::fixture_genesis::{bundle_v2, later_v2};
     let w = world(dsn, Case::OwnerAccepts).await;
     let v2 = later_v2(bundle_v2(), &[1, 3, 4], &[11, 12, 13], &[1, 2, 4]);
-    import_bundle(&w.node, &v2).await;
-    let (row, _) = slot_build_at(&w, "later-2", &[], true, 4, None, &v2.object_id).await;
+    let row = slot_build(&w, "later-2", &[], true, 4, None).await;
     let e = w.node.build_standing(&row).await.expect("read");
     assert!(
         e.standing.stands,
-        "the node reads at the first bundle: {:?}",
+        "only the first bundle held: {:?}",
         e.standing
     );
+    import_bundle(&w.node, &v2).await;
     assert!(
         standing_as_of(&w, &row).await,
         "as of its registration: stands"
+    );
+    let e = w.node.build_standing(&row).await.expect("read");
+    assert!(
+        !e.standing.stands
+            && e.standing
+                .grant_verdict
+                .as_deref()
+                .is_some_and(|v| v.starts_with("refused:grant_")),
+        "the later bundle held and counted: the grant is not in force: {:?}",
+        e.standing
     );
     accept_bundle(&w.node, &v2).await;
     assert!(

@@ -1,8 +1,9 @@
 //! The first-contact hints follow the bundle the node accepted: a node that
 //! accepted nothing is given the built-in bundle's seats; with a second bundle
-//! held, the hints are those of the bundle the node accepted (the older one
-//! until the newer one is accepted), and name the same seats as
-//! `seats_in_force_for_node`.
+//! held, counted and extending the node's line, the hints are the newer
+//! bundle's as soon as it is held (CC 3.2 T6: an acknowledgement closes what
+//! is behind it and admits nothing ahead, so accepting the older one does not
+//! hold the node back), and name the same seats as `seats_in_force_for_node`.
 //!
 //! On sqlite, and on postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
 #![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
@@ -151,15 +152,21 @@ async fn world(dsn: &str) {
         .expect("engine");
     assert_eq!(hinted(&fresh).await, BTreeSet::from([a.clone(), b.clone()]));
 
-    // A second bundle held (adds a seat), the first one accepted.
+    // A second bundle held (adds a seat), counted: its seats, accepted or not.
     let v2 = later_v2(v1, &[1, 2, 3], &[11, 12, 13], &[1, 2]);
     let new = v2.serve_node_identity_ref(2).to_owned();
     import(&fresh, &v2).await;
+    assert_eq!(
+        hinted(&fresh).await,
+        BTreeSet::from([a.clone(), b.clone(), new.clone()]),
+        "the newer bundle held and counted: its seats"
+    );
+    // Accepting the older one closes only what is behind it.
     accept(&fresh, 0xE1, v1).await;
     assert_eq!(
         hinted(&fresh).await,
-        BTreeSet::from([a.clone(), b.clone()]),
-        "the older bundle accepted: its seats"
+        BTreeSet::from([a.clone(), b.clone(), new.clone()]),
+        "the older bundle accepted: the newer one is still in force"
     );
 
     // Then the newer one accepted.

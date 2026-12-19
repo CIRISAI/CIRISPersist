@@ -102,8 +102,18 @@ room with node keys founds it with a person's key instead.
     is presented to the Kernel (`RootBundle::suites`). No door asks which
     suites are in force yet.
   - **A counted successor bundle is in force without its own
-    acknowledgement** (CC 3.2 T6, CC 2.7.9). The Kernel's reading of the
-    bundles in force changed, and persist reads through it unchanged.
+    acknowledgement** (CC 3.2 T6, CC 2.7.9). A later bundle that is held with
+    its predecessor, counted, and extends the node's line is in force for the
+    node as soon as it is held: its seats are canonical, a seat it drops is
+    not, a seat it re-seats reads at its new placement, and the bootstrap
+    hints, the node's own route read and a build's standing follow it. Until
+    now a node read the older bundle until it accepted the newer one. An
+    acceptance closes what is behind it and admits nothing ahead, so a node
+    that accepted the older bundle still reads the newer one. Persist reads
+    through the Kernel's reading; the tests that pinned the older reading
+    (`bootstrap_hints_follow_acceptance`, `directory_reader_node`,
+    `genesis_seat_add_reader`, `route_read_own`, `grant_standing`) now pin
+    this one.
 
 ### Fixed
 
