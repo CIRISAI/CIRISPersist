@@ -894,22 +894,28 @@ jobs:
       # What a host ships is a release build, and a secondary thread on
       # macOS and iOS has 512 KiB: the reads must fit there.
       - name: release reads on a small stack (512 KiB and 2 MiB)
-        run: cargo test --release --features sqlite --test small_stack_read
+        run: |
+          cargo test --release --features sqlite --test small_stack_read
+          cargo test --release --features sqlite --test owner_two_first_records \
+            the_owner_reads_fit_a_512_kib_stack
       # A report, never a gate: which stack sizes a DEBUG build's reads fit
       # on this target. An overflow aborts the process, so each size is its
       # own run. A host's own debug build runs on these frames.
       - name: debug reads by stack size (report)
         if: always()
         run: |
-          for kib in 512 768 1024 1536 2048 3072 4096 8192; do
-            if CIRIS_READ_STACK_KIB=$kib cargo test --features sqlite \
-                --test small_stack_read -- --ignored --exact \
-                the_reads_fit_the_named_stack > ss.log 2>&1; then
-              echo "debug reads, $kib KiB: fit"
-            else
-              echo "debug reads, $kib KiB: DO NOT FIT"
-              grep -m2 -i 'overflow\|panicked\|error' ss.log || true
-            fi
+          for pair in small_stack_read:the_reads_fit_the_named_stack \
+              owner_two_first_records:the_owner_reads_fit_the_named_stack; do
+            file=${pair%%:*}; name=${pair##*:}
+            for kib in 512 768 1024 1536 2048 3072 4096 8192; do
+              if CIRIS_READ_STACK_KIB=$kib cargo test --features sqlite \
+                  --test "$file" -- --ignored --exact "$name" > ss.log 2>&1; then
+                echo "debug $name, $kib KiB: fit"
+              else
+                echo "debug $name, $kib KiB: DO NOT FIT"
+                grep -m2 -i 'overflow\|panicked\|error' ss.log || true
+              fi
+            done
           done
           rm -f ss.log
       # v61.2.3 (CIRISPersist#1261) — macOS's SYSTEM
