@@ -71,3 +71,17 @@ fn the_reads_fit_a_512_kib_stack() {
 fn the_reads_fit_a_2_mib_stack() {
     reads_on(2 << 20);
 }
+
+/// A measurement, not a gate: the reads on a stack of
+/// `CIRIS_READ_STACK_KIB` KiB, in whatever profile the run builds. An
+/// overflow aborts the process, so each size is its own run. CI's macOS
+/// job reports the debug sizes that fit.
+#[test]
+#[ignore = "a measurement: set CIRIS_READ_STACK_KIB and run with --ignored"]
+fn the_reads_fit_the_named_stack() {
+    let kib: usize = std::env::var("CIRIS_READ_STACK_KIB")
+        .expect("CIRIS_READ_STACK_KIB names the stack")
+        .parse()
+        .expect("CIRIS_READ_STACK_KIB is a count of KiB");
+    reads_on(kib << 10);
+}
