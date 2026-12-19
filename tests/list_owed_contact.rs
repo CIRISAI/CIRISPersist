@@ -313,6 +313,58 @@ async fn c_takes(
     owed
 }
 
+/// v63.3.0 — what the Engine's own rule, the Kernel's, owes C: every row of
+/// `must` (a change of P's list that landed), each a row of the list (never
+/// `Yes` under `may_receive`, a key record apart). The rows owed are printed
+/// with their families.
+#[allow(clippy::too_many_arguments)]
+async fn kernel_owes(
+    store: &Engine,
+    p: &Person,
+    c: &Person,
+    must: &[RowId],
+    stage: &str,
+    backend: &str,
+    notes: &mut Vec<String>,
+    fails: &mut Vec<String>,
+) {
+    let sdir = store.federation_directory();
+    let owed = match store.list_owed(&p.pen.iss, &c.pen.iss).await {
+        Ok(o) => o,
+        Err(e) => {
+            fails.push(format!("[{backend}] {stage}: list_owed refused: {e}"));
+            return;
+        }
+    };
+    let mut families = Vec::new();
+    for id in &owed {
+        let family = match ciris_persist::ask::rows::load_row(sdir.as_ref(), id).await {
+            Ok(ciris_persist::ask::rows::Loaded::Row(r)) => r.family.clone(),
+            _ => "?".to_owned(),
+        };
+        let m = may_receive(sdir.as_ref(), id, &c.pen.iss).await;
+        if family != "key:record" && matches!(m, Ok(MayReceive::Yes)) {
+            fails.push(format!(
+                "[{backend}] {stage}: the Kernel's rule owes C a row it may receive anyway ({id:?}, {family})"
+            ));
+        }
+        families.push(family);
+    }
+    families.sort();
+    note!(
+        notes,
+        "[{backend}] {stage}: the Kernel's rule owes C {} row(s): {families:?}",
+        owed.len()
+    );
+    for m in must {
+        if !owed.contains(m) {
+            fails.push(format!(
+                "[{backend}] {stage}: the Kernel's rule does not owe C the landed change {m:?}"
+            ));
+        }
+    }
+}
+
 /// What C reads: the devices of P, whether D2 is P's, and whether `node` is
 /// one of P's nodes.
 async fn c_reads(
@@ -544,6 +596,19 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
         &mut fails,
     )
     .await;
+    // v63.3.0: the Engine's own rule is the Kernel's (`seat::device_list_owed`).
+    // The two adds landed, so each is owed with the rows it rests on.
+    kernel_owes(
+        store,
+        &p,
+        &c,
+        &[a2, a3],
+        "after the adds",
+        backend,
+        &mut notes,
+        &mut fails,
+    )
+    .await;
     let (n1, who1, owns1) = c_reads(
         &c,
         &p,
@@ -732,6 +797,18 @@ async fn run(dsn_s: &str, dsn_c: &str, backend: &str) -> Vec<String> {
             owed2.len()
         ));
     }
+    // The removal landed: it is owed too, with the adds.
+    kernel_owes(
+        store,
+        &p,
+        &c,
+        &[a2, a3, ev_row],
+        "after the removal",
+        backend,
+        &mut notes,
+        &mut fails,
+    )
+    .await;
     let (n2, who2, owns_b) = c_reads(
         &c,
         &p,

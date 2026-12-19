@@ -2270,3 +2270,121 @@ both!(
     a_commit_naming_both_admissions_stands_where_one_does_not,
     a_commit_names_two_admissions
 );
+
+/// A KeyPackage, a Welcome and a leaf vouch name the voice head alone: their
+/// shapes take no cite beside the Commit a KeyPackage joined at or a Welcome
+/// opens (CC 5.1). A [`RoomVoice::Roster`] voice that carries the answers its
+/// place landed through, as `Engine::mls_signer_voice` returns for a device
+/// seated by another device's answer, is written without them, and the
+/// drafts pass the family's shape check.
+#[test]
+fn a_voice_with_answers_is_written_head_alone_on_a_key_package_a_welcome_and_a_vouch() {
+    let pen = Pen {
+        kid: [3; 32],
+        iss: "urn:ietf:params:oauth:ckt:sha-256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE".into(),
+    };
+    let (vo, a1, a2, joined) = ([8; 32], [5; 32], [6; 32], [7; 32]);
+    let answers = [a1, a2];
+    let voice = RoomVoice::Roster(&vo, &answers);
+    // the digests under `refs.also.<role>` of a draft's payload
+    fn role(payload: &[u8], role: &str) -> Vec<[u8; 32]> {
+        fn digests(v: &Value, out: &mut Vec<[u8; 32]>) {
+            match v {
+                Value::Bytes(b) => {
+                    if let Ok(d) = <[u8; 32]>::try_from(b.as_slice()) {
+                        out.push(d);
+                    }
+                }
+                Value::Array(a) => a.iter().for_each(|x| digests(x, out)),
+                Value::Tag(_, x) => digests(x, out),
+                _ => {}
+            }
+        }
+        let pl = cde::decode(payload).expect("payload");
+        let mut out = Vec::new();
+        if let Some(v) = pl
+            .get_text("refs")
+            .and_then(|r| r.get_text("also"))
+            .and_then(|a| a.get_text(role))
+        {
+            digests(v, &mut out);
+        }
+        out
+    }
+    let kp = key_package(
+        &pen,
+        &KeyPackageFacts {
+            room: room_of("group-voice"),
+            message: b"key-package",
+            voice,
+            suite: 77,
+            last_resort: false,
+            kem_xwing_pubkey: None,
+            joined_at: Some(&joined),
+            asserted_at_ms: 1,
+        },
+    )
+    .expect("a KeyPackage draft with a voice that carries answers");
+    assert_eq!(role(&kp.payload, "voice"), vec![vo]);
+    assert_eq!(role(&kp.payload, "cites"), vec![joined]);
+    let kp0 = key_package(
+        &pen,
+        &KeyPackageFacts {
+            room: room_of("group-voice"),
+            message: b"key-package",
+            voice,
+            suite: 77,
+            last_resort: false,
+            kem_xwing_pubkey: None,
+            joined_at: None,
+            asserted_at_ms: 1,
+        },
+    )
+    .expect("draft");
+    assert_eq!(role(&kp0.payload, "voice"), vec![vo]);
+    assert!(
+        role(&kp0.payload, "cites").is_empty(),
+        "an answer is never written where a reader takes the cite for the Commit joined at"
+    );
+    let w = welcome(
+        &pen,
+        &WelcomeFacts {
+            member: "urn:ietf:params:oauth:ckt:sha-256:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+            message: &welcome_message(),
+            commit: &joined,
+            voice,
+            asserted_at_ms: 1,
+        },
+    )
+    .expect("a Welcome draft with a voice that carries answers");
+    assert_eq!(role(&w.payload, "voice"), vec![vo]);
+    assert_eq!(role(&w.payload, "cites"), vec![joined]);
+    let leaf = [9u8; 32];
+    let v = leaf_vouch(
+        &pen,
+        &LeafVouchFacts {
+            suite: 77,
+            rooms: &[(&leaf[..], "group-voice")],
+            valid_from_ms: 10,
+            valid_until_ms: 10 + DAY,
+            placement: VouchPlacement::SelfCollective,
+            voice,
+            asserted_at_ms: 1,
+        },
+    )
+    .expect("a vouch draft with a voice that carries answers");
+    assert_eq!(role(&v.draft.payload, "voice"), vec![vo]);
+    assert!(role(&v.draft.payload, "cites").is_empty());
+    ciris_verify_core::edition2::family_shapes::check_leaf_vouch(
+        &pen.iss,
+        &cde::decode(&v.draft.payload).expect("payload"),
+    )
+    .expect("the vouch passes the family's shape check");
+    use ciris_verify_core::edition2::family_shapes::{check_mls_key_package, check_mls_welcome};
+    for d in [&kp, &kp0] {
+        check_mls_key_package(&cde::decode(&d.payload).expect("payload"))
+            .expect("the KeyPackage passes the family's shape check");
+    }
+    check_mls_welcome(&cde::decode(&w.payload).expect("payload"))
+        .expect("the Welcome passes the family's shape check");
+}

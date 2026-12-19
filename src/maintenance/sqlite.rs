@@ -55,6 +55,12 @@ pub struct SqliteMaintenanceBackend {
     free: Option<Arc<dyn FreeBytesSource>>,
 }
 
+/// How many times `maintain` asks for the log's truncation after a VACUUM
+/// while a reader blocks it (each waits as [`crate::store::sqlite_erasure_floor::checkpoint`]
+/// does). A truncation still blocked after the last is reported `blocked`
+/// and retried from the write door.
+const TRUNCATE_ATTEMPTS: usize = 4;
+
 /// v63.0.0 — the freelist share of the file above which `maintain()`
 /// runs a full `VACUUM` (a quarter of the pages are reclaimable).
 pub const VACUUM_FREELIST_THRESHOLD: f64 = 0.25;
@@ -276,8 +282,22 @@ impl VacuumRun {
         if crate::store::sqlite_erasure_floor::main_file(conn).is_none() {
             return;
         }
-        self.truncation =
-            crate::store::sqlite_erasure_floor::checkpoint(key, conn, false, true).word();
+        // A reader that began before the log was written back keeps a frame
+        // for as long as its one query runs, and the truncation waits for it
+        // only briefly. Once the log is written back, later readers read the
+        // database file and hold nothing, so asking again soon after succeeds
+        // unless a reader holds a snapshot open. `maintain` is a background
+        // job and can afford the few short waits; the write door cannot, and
+        // still asks once.
+        use crate::store::sqlite_erasure_floor::{checkpoint, Truncation};
+        let mut got = checkpoint(key, conn, false, true);
+        for _ in 1..TRUNCATE_ATTEMPTS {
+            if got != Truncation::Blocked {
+                break;
+            }
+            got = checkpoint(key, conn, false, true);
+        }
+        self.truncation = got.word();
     }
 
     fn finish(&mut self, conn: &Connection) {

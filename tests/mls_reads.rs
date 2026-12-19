@@ -128,6 +128,25 @@ async fn add_device_on(
         .put_edition2_statement(&dev_record, None)
         .await
         .expect("device record");
+    (
+        seat_device(store, p, dev, head, &[], at_ms).await,
+        record_row,
+    )
+}
+
+/// The occurrence that seats `dev` on `p`'s list at the head `head`, voiced
+/// by the person and the device: the add row. The device's record is held
+/// already (a first add, or a device added back). `cites`: the answers
+/// through which `head` landed, where they are not in its past.
+async fn seat_device(
+    store: &Engine,
+    p: &Person,
+    dev: &Person,
+    head: &RowId,
+    cites: &[RowId],
+    at_ms: u64,
+) -> RowId {
+    let cites: Vec<[u8; 32]> = cites.iter().map(|r| r.0).collect();
     let occ = occurrence(
         &p.pen,
         &Occurrence {
@@ -145,7 +164,7 @@ async fn add_device_on(
             dial_hints: &[],
             head: &head.0,
             further_heads: &[],
-            cites: &[],
+            cites: &cites,
             room_binding_xwing_pubkey: None,
             for_key_id: None,
             at: BindingScope::SelfScope,
@@ -167,9 +186,7 @@ async fn add_device_on(
         .await
         .expect("add held")
     {
-        StatementOutcome::Row { row_id, .. } | StatementOutcome::Pending { row_id, .. } => {
-            (row_id, record_row)
-        }
+        StatementOutcome::Row { row_id, .. } | StatementOutcome::Pending { row_id, .. } => row_id,
         other => panic!("the device add: {other:?}"),
     }
 }
@@ -1502,6 +1519,139 @@ async fn removed_after_the_anchor(dsn: &str) {
 both!(
     a_device_removed_after_the_anchor_counts_at_it,
     removed_after_the_anchor
+);
+
+/// A device added back to the person's list (CC 3.3.6.4, "A device added
+/// back"). The vouch it signed before the removal stays at its end. A vouch
+/// it signs after counts where it names, under `voice`, the list head that
+/// seats it again, and a vouch that names no such head speaks for nobody.
+async fn added_back(dsn: &str) {
+    let w = world(dsn).await;
+    let l = |b: u8| [b; 32];
+    let r = removal_scene(dsn, &w, 0x44).await;
+    // the person adds b back on the list's head: p proposes, h assents
+    // (the removal landed by h's answer, which the add cites)
+    let back = seat_device(&w.p.engine, &w.p, &r.b, &r.ev_row, &[r.vote_row], 3_100).await;
+    let dir_h = r.h.engine.federation_directory();
+    let yes = roster_vote(
+        dir_h.as_ref(),
+        &r.h.pen,
+        VoteState::Assent,
+        &w.p.pen.iss,
+        &back.0,
+        &w.p.pen.iss,
+        None,
+        3_101,
+    )
+    .await
+    .expect("assent draft");
+    let yes_st = r.h.engine.sign_draft(&yes).await.expect("h signs");
+    let yes_back = put(&w.p.engine, &yes_st).await;
+    let dir_p = w.p.engine.federation_directory();
+    let keys = ciris_persist::ask::seats::person_keys(dir_p.as_ref(), &w.p.pen.iss)
+        .await
+        .expect("the person's keys");
+    assert!(
+        keys.contains(&r.b.pen.iss),
+        "set-up: b is on the list again: {keys:?}"
+    );
+    // the voice a host is handed for b's key is its new place
+    let voice =
+        w.p.engine
+            .mls_signer_voice(&r.b.pen.iss)
+            .await
+            .expect("voice")
+            .expect("b is on a list");
+    assert_eq!(
+        RowId(voice.head),
+        back,
+        "the voice of a returned device is the head that seats it again"
+    );
+    assert_eq!(
+        voice.cites,
+        vec![yes_back.0],
+        "the place landed by h's answer, which the voice carries"
+    );
+    let pen_b = Pen {
+        kid: r.b.pen.kid,
+        iss: w.p.pen.iss.clone(),
+    };
+    let when = (3_200, 3_200 + 10 * DAY, 3_200);
+    let named = make_vouch(
+        &r.b,
+        &pen_b,
+        &[&w.p.engine],
+        &[],
+        l(0x45),
+        &[&w.group],
+        when,
+        // as a host passes it; the vouch names the head alone
+        voice.room_voice(),
+    )
+    .await;
+    let unnamed = make_vouch(
+        &r.b,
+        &pen_b,
+        &[&w.p.engine],
+        &[],
+        l(0x46),
+        &[&w.group],
+        when,
+        RoomVoice::Public,
+    )
+    .await;
+    w.pres.borrow_mut().extend(named.creds);
+    w.pres.borrow_mut().extend(unnamed.creds);
+    let at = commit_naming(
+        &w,
+        &[
+            r.add_b, r.add_h, r.yes_row, r.ev_row, r.vote_row, back, yes_back,
+        ],
+        5_870,
+    )
+    .await;
+    let e = ends_at(&w, &at).await;
+    assert_eq!(
+        end_of(&e, r.vouch),
+        Some(VouchEndHow::KeyEnded),
+        "the vouch from before the removal stays at its end: {e:?}"
+    );
+    assert_eq!(
+        end_of(&e, named.id),
+        None,
+        "a vouch naming the head that seats the device again is not at an end: {e:?}"
+    );
+    assert_eq!(
+        end_of(&e, unnamed.id),
+        Some(VouchEndHow::KeyEnded),
+        "a vouch naming no such head is at its end: {e:?}"
+    );
+    only(
+        &read_at(&w, l(0x45), &at).await,
+        named.id,
+        &r.b.pen.iss,
+        VouchStatus::Live,
+        "the vouch naming the new place counts",
+    );
+    only(
+        &read_at(&w, l(0x46), &at).await,
+        unnamed.id,
+        &r.b.pen.iss,
+        VouchStatus::NotLive,
+        "the vouch naming no new place does not count",
+    );
+    only(
+        &read_at(&w, l(0x44), &at).await,
+        r.vouch,
+        &r.b.pen.iss,
+        VouchStatus::NotLive,
+        "the vouch from before the removal does not count",
+    );
+}
+
+both!(
+    a_device_added_back_counts_only_by_a_vouch_naming_its_new_place,
+    added_back
 );
 
 /// A vouch's suite is the one its opened entry names: 77 for a 32-byte leaf key,

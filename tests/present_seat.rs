@@ -2100,6 +2100,7 @@ fn persist_cut_delegates_everything_to_seat_cut() {
         key_view: None,
         trust_root: None,
         links: None,
+        held_records: &[],
     };
     let rows = vec![
         d(roster_first(vec![], &[0, 1])),
@@ -2149,6 +2150,7 @@ fn persist_cut_delegates_everything_to_seat_cut() {
         key_view: Some(&kv),
         trust_root: None,
         links: None,
+        held_records: &[],
     };
     assert!(with.key_view().is_some());
 }

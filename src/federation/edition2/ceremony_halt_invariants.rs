@@ -219,6 +219,7 @@ fn offline_with(fx: &TestCeremonyV2, hints: &dyn Fn(u8) -> Vec<c::Hint>) -> Offl
             .collect(),
         scope: vec!["infra:attest".to_owned(), "infra:serve".to_owned()],
         halt_fuse_secs: Some(86_400),
+        suites: None,
     };
     let voices = holders
         .iter()

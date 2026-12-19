@@ -142,6 +142,12 @@ slow-timeout = { period = "60s", terminate-after = 12 }
 # not a cost the reading grew: 12 minutes for these two tests only.
 # 63.1.0: the postgres leg measured 767 s alone on a busy machine (over
 # the 12 minutes above), so 20.
+# 63.3.0: this case took 335 s of the default 360 s on a normal runner and
+# timed out on a slower one.
+[[profile.default.overrides]]
+filter = 'binary(door_admit) and test(a_row_names_keys_without_spending_the_walk_and_a_long_chain_is_held)'
+slow-timeout = { period = "60s", terminate-after = 12 }
+
 [[profile.default.overrides]]
 filter = 'binary(key_walk_needed)'
 slow-timeout = { period = "60s", terminate-after = 20 }

@@ -181,6 +181,7 @@ fn built() -> Ceremony {
             .collect(),
         scope: vec!["infra:attest".to_owned(), "infra:serve".to_owned()],
         halt_fuse_secs: Some(86_400),
+        suites: None,
     };
     let voices1 = holders
         .iter()

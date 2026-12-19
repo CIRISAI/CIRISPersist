@@ -703,6 +703,54 @@ pub fn peer_readmission(
     )
 }
 
+pub use super::claims::{
+    refusals_in_force, refused_at, refused_list, Refusals, RefusedAt, REFUSED_PEER_KEY,
+};
+
+/// One refusal of one peer (the inputs of [`refuse_peer`]).
+#[derive(Clone, Copy, Debug)]
+pub struct RefusedPeer<'a> {
+    /// The node that refuses (`sub`).
+    pub node: &'a str,
+    /// The refused peer's identity reference (`body.refused_peer`).
+    pub peer: &'a str,
+    /// `refs.head`: on the node's OWNER's row, the owner binding it stands
+    /// on (else `act_names_no_head`); `None` on the node's own row.
+    pub head: Option<&'a Digest32>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+/// **REFUSE ONE PEER** (CC 3.4): a `config:refused_peer:v1` row about the
+/// node, signed by the node or its live owner, whose `body` carries exactly
+/// `refused_peer`. It supersedes nothing: two rows naming one peer both
+/// stand, and each is lifted only by its own withdrawal
+/// ([`crate::ask::produce::claim_withdraw`] of this row; the owner may
+/// withdraw a row its node signed). This is the one refusal a producer
+/// writes; the `refused_peers` set of [`peer_refusal`] is read and no
+/// longer written.
+///
+/// # Errors
+/// As [`config_set`]; `InvalidArgument` for an empty peer.
+pub fn refuse_peer(pen: &Pen, r: &RefusedPeer<'_>) -> Result<Draft, Error> {
+    if r.peer.is_empty() {
+        return Err(bad("refuse_peer: an empty identity reference"));
+    }
+    let value = sorted_map(vec![(t(REFUSED_PEER_KEY), t(r.peer))]);
+    config_set(
+        pen,
+        &ConfigSet {
+            node: r.node,
+            key: REFUSED_PEER_KEY,
+            value: &value,
+            scope: ClaimScope::SelfCollective,
+            head: r.head,
+            replaces: None,
+            asserted_at_ms: r.asserted_at_ms,
+        },
+    )
+}
+
 /// **THE NODE'S REFUSED PEERS**: `body.refused_peers` of the `admission`
 /// row in force in the node's live config ([`live_config`](super::claims::live_config),
 /// the slot rule between the node and its owner). No row in force: none.

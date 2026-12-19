@@ -703,6 +703,161 @@ where
         .expect("the test body");
 }
 
+/// The owner reading and the person's devices on a thread of `stack`
+/// bytes, polled there by `block_on` through the runtime's handle. A host
+/// calls these from a thread it did not size (a Python caller's thread, a
+/// 512 KiB secondary thread on macOS and iOS). The world (one node, its
+/// owner with one record and one bound device) is built on a big stack.
+fn owner_reads_on(stack: usize) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime");
+            let (store, node, owner, device) = rt.block_on(async {
+                let b = person("sqlite::memory:", "user").await;
+                let nb = person("sqlite::memory:", "node").await;
+                let d = person("sqlite::memory:", "user").await;
+                let store = nb.engine.clone();
+                put(&store, &nb.record).await;
+                put(&store, &b.record).await;
+                let bd = owner_binding(
+                    &b.pen,
+                    &nb.pen.iss,
+                    &["infra:serve".to_owned()],
+                    &BindingScope::SelfScope,
+                    500,
+                )
+                .expect("binding");
+                let o = b.engine.sign_draft(&bd).await.expect("sign");
+                let out = store.submit_owner_binding(&o).await.expect("claimed");
+                assert!(out.is_seated(), "the claim seats: {out:?}");
+                let head = RowId::of_statement(&b.record).unwrap();
+                for st in device_rows(&b, &d, head).await {
+                    put(&store, &st).await;
+                }
+                (
+                    store,
+                    nb.pen.iss.clone(),
+                    b.pen.iss.clone(),
+                    d.pen.iss.clone(),
+                )
+            });
+            let handle = rt.handle().clone();
+            let (store, node_r, owner_r) = (&store, &node, &owner);
+            let (read_owner, ds) = std::thread::scope(|s| {
+                std::thread::Builder::new()
+                    .stack_size(stack)
+                    .spawn_scoped(s, move || {
+                        handle.block_on(async {
+                            (owner_of(store, node_r).await, devices(store, owner_r).await)
+                        })
+                    })
+                    .expect("the small thread")
+                    .join()
+                    .expect("the reads fit the stack")
+            });
+            assert_eq!(read_owner.as_deref(), Some(owner.as_str()), "the owner");
+            assert!(ds.contains(&owner), "the owner's own key: {ds:?}");
+            assert!(ds.contains(&device), "the bound device: {ds:?}");
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release frames are what a host ships; run with --release"
+)]
+fn the_owner_reads_fit_a_512_kib_stack() {
+    owner_reads_on(512 << 10);
+}
+
+/// A measurement, not a gate: the owner reads on a stack of
+/// `CIRIS_READ_STACK_KIB` KiB, in whatever profile the run builds.
+#[test]
+#[ignore = "a measurement: set CIRIS_READ_STACK_KIB and run with --ignored"]
+fn the_owner_reads_fit_the_named_stack() {
+    let kib: usize = std::env::var("CIRIS_READ_STACK_KIB")
+        .expect("CIRIS_READ_STACK_KIB names the stack")
+        .parse()
+        .expect("CIRIS_READ_STACK_KIB is a count of KiB");
+    owner_reads_on(kib << 10);
+}
+
+/// The write side on a thread of `stack` bytes: this engine's composite
+/// signature (ML-DSA-65 with Ed25519), a statement signed, and that
+/// statement through the door (Verify judges it). A host signs on a thread
+/// it did not size (the Python event-loop thread, 512 KiB on iOS). The
+/// engines are built on a big stack.
+fn writes_on(stack: usize) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime");
+            let (b, nb) = rt.block_on(async {
+                let b = person("sqlite::memory:", "user").await;
+                let nb = person("sqlite::memory:", "node").await;
+                put(&nb.engine, &nb.record).await;
+                (b, nb)
+            });
+            let handle = rt.handle().clone();
+            let (b, nb) = (&b, &nb);
+            let (sig, kept) = std::thread::scope(|s| {
+                std::thread::Builder::new()
+                    .stack_size(stack)
+                    .spawn_scoped(s, move || {
+                        handle.block_on(async {
+                            let sig = b.engine.sign_composite(b"a message").await;
+                            let d: Draft = key_record_draft(&b.key, &["user"], 1_000, None, None)
+                                .expect("draft");
+                            let st = b.engine.sign_draft(&d).await.expect("signed");
+                            let kept = nb.engine.put_edition2_statement(&st, None).await;
+                            (sig.map(|s| s.len()), kept.is_ok())
+                        })
+                    })
+                    .expect("the small thread")
+                    .join()
+                    .expect("the writes fit the stack")
+            });
+            assert!(sig.expect("the composite signature") > 3_000, "both halves");
+            assert!(kept, "the door kept the signed statement");
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release frames are what a host ships; run with --release"
+)]
+fn the_writes_fit_a_512_kib_stack() {
+    writes_on(512 << 10);
+}
+
+/// A measurement, not a gate: the writes on a stack of
+/// `CIRIS_READ_STACK_KIB` KiB, in whatever profile the run builds.
+#[test]
+#[ignore = "a measurement: set CIRIS_READ_STACK_KIB and run with --ignored"]
+fn the_writes_fit_the_named_stack() {
+    let kib: usize = std::env::var("CIRIS_READ_STACK_KIB")
+        .expect("CIRIS_READ_STACK_KIB names the stack")
+        .parse()
+        .expect("CIRIS_READ_STACK_KIB is a count of KiB");
+    writes_on(kib << 10);
+}
+
 macro_rules! cases {
     ($($name:ident: $order:expr, $dev:expr;)*) => {
         $(

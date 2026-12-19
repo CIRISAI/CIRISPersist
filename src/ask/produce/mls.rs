@@ -115,7 +115,9 @@ pub struct KeyPackageFacts<'a> {
     pub message: &'a [u8],
     /// The signer's voice head (`refs.also.voice`): a private room's voice
     /// roster where a room key signs, and, for a device key of a person's self
-    /// roster, [`RoomVoice::Roster`] in a room that lists people too.
+    /// roster, [`RoomVoice::Roster`] in a room that lists people too. The
+    /// KeyPackage names the head alone: the rows a [`RoomVoice::Roster`]
+    /// cites with it are not written.
     pub voice: RoomVoice<'a>,
     /// The ciphersuite of the KeyPackage inside `message`: 77 or 61517. REQUIRED
     /// (CC M9: a Commit stands only on KeyPackages whose suite is its own).
@@ -182,7 +184,10 @@ pub fn key_package(pen: &Pen, f: &KeyPackageFacts<'_>) -> Result<Draft, Error> {
         m.push((t("kem_xwing_pubkey"), Value::Bytes(k.to_vec())));
     }
     let joined = f.joined_at.map(|c| [*c]);
-    let voice = f.voice.value();
+    // The one cite a KeyPackage takes is the Commit its signer joined at (CC
+    // 5.1), so the voice is the head alone: an answer written beside it is
+    // refused at the door, or read as that Commit where it is the only cite.
+    let voice = f.voice.head_alone();
     if voice.is_some() || joined.is_some() {
         m.push((
             t("refs"),
@@ -369,6 +374,8 @@ pub struct WelcomeFacts<'a> {
     /// The Commit this Welcome follows (`refs.also.cites`): its row id.
     pub commit: &'a Digest32,
     /// The committer's voice head (`refs.also.voice`, CC M10), beside `cites`.
+    /// The Welcome names the head alone: the rows a [`RoomVoice::Roster`]
+    /// cites with it are not written.
     pub voice: RoomVoice<'a>,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
@@ -396,7 +403,8 @@ pub fn welcome(pen: &Pen, f: &WelcomeFacts<'_>) -> Result<Draft, Error> {
             t("refs"),
             Refs {
                 cites: &cites,
-                voice: f.voice.value(),
+                // the one cite is the Commit (CC 5.1): the voice head alone
+                voice: f.voice.head_alone(),
                 ..Refs::default()
             }
             .value(),
@@ -441,7 +449,9 @@ pub struct LeafVouchFacts<'a> {
     pub placement: VouchPlacement<'a>,
     /// The signer's voice head (`refs.also.voice`): a private room's voice
     /// roster where a room key signs, and, for a device key of a person's self
-    /// roster, [`RoomVoice::Roster`] in a room that lists people too.
+    /// roster, [`RoomVoice::Roster`] in a room that lists people too. The
+    /// vouch names the head alone: the rows a [`RoomVoice::Roster`] cites
+    /// with it are not written.
     pub voice: RoomVoice<'a>,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
@@ -509,7 +519,11 @@ pub fn leaf_vouch(pen: &Pen, f: &LeafVouchFacts<'_>) -> Result<BlindDraft, Error
         (t("valid_until"), Value::Uint(f.valid_until_ms)),
         (t("asserted_at"), Value::Uint(f.asserted_at_ms)),
     ];
-    if let Some(voice) = f.voice.value() {
+    // A vouch's `refs` is the one role `also.voice` (CC 5.1): it names the
+    // head alone. The answers a [`RoomVoice::Roster`] voice carries are for
+    // the rows that cite them, and a vouch written with them is refused at
+    // the door as malformed.
+    if let Some(voice) = f.voice.head_alone() {
         m.push((
             t("refs"),
             Refs {

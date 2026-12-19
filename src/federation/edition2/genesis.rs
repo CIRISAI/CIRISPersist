@@ -53,8 +53,8 @@ use ciris_verify_core::edition2::genesis::{
     follow_to_head, in_force, read_genesis_bundles, GenesisInput, Head, Inconclusive, Predecessor,
 };
 pub use ciris_verify_core::edition2::genesis::{
-    Anchor, BundleReading, Fork, GenesisCharter, GenesisPlacement, GenesisVerdict, PlacedHolder,
-    PlacedSeat, PlacedTransparencyService,
+    Anchor, BundleReading, Fork, GenesisCharter, GenesisPlacement, GenesisSuites, GenesisVerdict,
+    PlacedHolder, PlacedSeat, PlacedTransparencyService,
 };
 use ciris_verify_core::edition2::keys::{check_key_record, KEY_RECORD_FAMILY};
 use ciris_verify_core::edition2::{
@@ -1909,6 +1909,147 @@ pub struct BundleTerms {
     pub scope: Vec<String>,
     /// `charter.halt_fuse_secs`; `None` leaves the reader's default.
     pub halt_fuse_secs: Option<u32>,
+    /// v63.3.0 (CIRISPersist#1353; CC 2.6.1.13) — `charter.suites`, the
+    /// suites in force. `None` writes no member, so the bundle's bytes are
+    /// those of a bundle built before the member existed, and the reader
+    /// takes the suites the text names. A successor carries its
+    /// predecessor's ([`CharterSuites::of_charter`]): leaving it out changes
+    /// the charter.
+    pub suites: Option<CharterSuites>,
+}
+
+/// v63.3.0 (CIRISPersist#1353; CC 2.1, CC 2.6.1.13) — **the charter's
+/// `suites`**: the signature, key-exchange and digest suites in force, each
+/// a non-empty set, kept in the encoding's set order. Only
+/// [`CharterSuites::new`] and [`CharterSuites::of_charter`] build one, and
+/// they refuse what Verify's reader refuses, so a bundle that carries one
+/// reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CharterSuites {
+    signature: Vec<i64>,
+    key_exchange: Vec<String>,
+    digest: Vec<i64>,
+}
+
+/// The CBOR value of a COSE identifier.
+fn cose_int(n: i64) -> Value {
+    match u64::try_from(n) {
+        Ok(u) => Value::Uint(u),
+        // -1 - n for a negative n is in 0..=i64::MAX.
+        Err(_) => Value::Nint(u64::try_from(-1 - i128::from(n)).unwrap_or(u64::MAX)),
+    }
+}
+
+/// One member of `charter.suites`: refused when empty or naming a member
+/// twice, else sorted by encoding.
+fn suite_set<T>(member: &str, xs: Vec<T>, enc: impl Fn(&T) -> Value) -> Result<Vec<T>, Error> {
+    if xs.is_empty() {
+        return Err(Error::malformed_row(
+            PLANE,
+            malformed_row::GENESIS_BUNDLE_MALFORMED,
+            format!("genesis_bundle_schema: charter.suites.{member} is empty"),
+        ));
+    }
+    let mut keyed: Vec<(Vec<u8>, T)> = xs.into_iter().map(|x| (cde::encode(&enc(&x)), x)).collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    if keyed.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(Error::SetSemanticsUnsorted(format!(
+            "charter.suites.{member} names a member twice"
+        )));
+    }
+    Ok(keyed.into_iter().map(|(_, x)| x).collect())
+}
+
+impl CharterSuites {
+    /// The suites from their three sets, given in any order.
+    ///
+    /// # Errors
+    /// `genesis_bundle_malformed` led by `genesis_bundle_schema` for an empty
+    /// set; `federation_set_semantics_unsorted` for a set that names a member
+    /// twice.
+    pub fn new(
+        signature: Vec<i64>,
+        key_exchange: Vec<String>,
+        digest: Vec<i64>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            signature: suite_set("signature", signature, |n| cose_int(*n))?,
+            key_exchange: suite_set("key_exchange", key_exchange, |k| Value::Text(k.clone()))?,
+            digest: suite_set("digest", digest, |n| cose_int(*n))?,
+        })
+    }
+
+    /// The suites the text names, what a bundle without the member is read
+    /// as (CC 2.6.1.13): the composite signature (-70100), the two key
+    /// exchanges `x25519_mlkem768_aes256_gcm_hkdf_sha256` and
+    /// `xwing_hpke_aes256_gcm_hkdf_sha256`, SHA-256 (-16).
+    #[must_use]
+    pub fn text_default() -> Self {
+        Self::new(
+            vec![-70100],
+            vec![
+                "x25519_mlkem768_aes256_gcm_hkdf_sha256".to_owned(),
+                "xwing_hpke_aes256_gcm_hkdf_sha256".to_owned(),
+            ],
+            vec![-16],
+        )
+        .unwrap_or_else(|_| unreachable!("the text's suites are well formed"))
+    }
+
+    /// The suites a placed bundle's charter names, to carry into its
+    /// successor.
+    ///
+    /// # Errors
+    /// As [`CharterSuites::new`]; `genesis_bundle_schema` for an identifier
+    /// outside the 64-bit range.
+    pub fn of_charter(s: &GenesisSuites) -> Result<Self, Error> {
+        let ints = |member: &str, xs: &[i128]| -> Result<Vec<i64>, Error> {
+            xs.iter()
+                .map(|n| {
+                    i64::try_from(*n).map_err(|_| {
+                        Error::malformed_row(
+                            PLANE,
+                            malformed_row::GENESIS_BUNDLE_MALFORMED,
+                            format!("genesis_bundle_schema: charter.suites.{member} holds {n}"),
+                        )
+                    })
+                })
+                .collect()
+        };
+        Self::new(
+            ints("signature", &s.signature)?,
+            s.key_exchange.clone(),
+            ints("digest", &s.digest)?,
+        )
+    }
+
+    /// The COSE signature algorithm identifiers, in set order.
+    #[must_use]
+    pub fn signature(&self) -> &[i64] {
+        &self.signature
+    }
+
+    /// The `wrap_algorithm` wire strings, in set order.
+    #[must_use]
+    pub fn key_exchange(&self) -> &[String] {
+        &self.key_exchange
+    }
+
+    /// The COSE hash algorithm identifiers, in set order.
+    #[must_use]
+    pub fn digest(&self) -> &[i64] {
+        &self.digest
+    }
+
+    /// The member as Verify's reader reads it back.
+    #[must_use]
+    pub fn to_genesis(&self) -> GenesisSuites {
+        GenesisSuites {
+            signature: self.signature.iter().map(|n| i128::from(*n)).collect(),
+            key_exchange: self.key_exchange.clone(),
+            digest: self.digest.iter().map(|n| i128::from(*n)).collect(),
+        }
+    }
 }
 
 /// A CBOR set: members sorted by their encodings, no duplicate.
@@ -1954,6 +2095,9 @@ pub fn bundle_payload(t: &BundleTerms) -> Value {
     ];
     if let Some(f) = t.halt_fuse_secs {
         charter.push((text("halt_fuse_secs"), Value::Uint(u64::from(f))));
+    }
+    if let Some(s) = &t.suites {
+        charter.push((text("suites"), s.to_genesis().to_value()));
     }
     sorted_map(vec![
         (text("refs"), sorted_map(refs)),

@@ -1108,19 +1108,28 @@ pub struct VouchEnd {
     /// [`VouchEndHow::KeyEnded`] the key's own revocation (the Kernel's
     /// `key_end::key_ends`). `None` where the Kernel
     /// names no row: a removal from the person's list is read through
-    /// `seat::key_evicted`, which answers yes or no (a Kernel 0.7.4 ask), and
+    /// `seat::key_evicted_at`, which answers yes or no, and
     /// a `Lapsed` end.
     pub by: Option<RowId>,
 }
 
-/// Whether the key `k` is ended among `rows` (the anchor's causal past and
-/// the key lane beside it) at `t`: the Kernel's `key_end::revoked_at` (its own
-/// revocation) or `seat::key_evicted` (a landed removal from a person's list).
-/// The Kernel decides; persist adds no rule.
-fn key_ended(rows: &[&PRow], law: &crate::present::k5::seat::SeatLaw, k: &Key, t: i64) -> bool {
+/// Whether the key `k` is ended for its row `at` (a leaf vouch) among `rows`
+/// (the anchor's causal past and the key lane beside it) at `t`: the Kernel's
+/// `key_end::revoked_at` (its own revocation) or `seat::key_evicted_at` (a
+/// landed removal from a person's list that no standing return in the row's
+/// own past is after; CC 3.3.6.4, "A device added back"). A row not among
+/// `rows` is ended by any landed removal held. The Kernel decides; persist
+/// adds no rule.
+fn key_ended(
+    rows: &[&PRow],
+    law: &crate::present::k5::seat::SeatLaw,
+    k: &Key,
+    t: i64,
+    at: &RowId,
+) -> bool {
     use crate::present::k5::{key_end, seat};
     over_subset(rows, law, |sub, sub_spec| {
-        key_end::revoked_at(sub, k, Some(t)) || seat::key_evicted(sub, law, sub_spec, k)
+        key_end::revoked_at(sub, k, Some(t)) || seat::key_evicted_at(sub, law, sub_spec, at, k)
     })
 }
 
@@ -1228,7 +1237,7 @@ where
                 Some(VouchEndHow::Withdrawn)
             } else if r.mls.until.is_some_and(|u| u <= t) {
                 Some(VouchEndHow::Lapsed)
-            } else if !live(&with, t) && key_ended(&with, law, &r.signer, t) {
+            } else if !live(&with, t) && key_ended(&with, law, &r.signer, t, &r.id) {
                 Some(VouchEndHow::KeyEnded)
             } else {
                 None
@@ -1564,8 +1573,9 @@ pub struct KeyEnding {
 /// [`uncited_withdrawals`]): each device in the tree of the group's tips (the
 /// stated trees) or in `adds` that has a presented leaf vouch and whose key the
 /// Kernel reads as ended over the rows held (its own revocation, or a removal
-/// from the person's list that has LANDED: `key_end::revoked_at`,
-/// `seat::key_evicted`), where the branch the committer extends, a tip with a
+/// from the person's list that has LANDED and that no standing return in the
+/// vouch's own past is after: `key_end::revoked_at`, `seat::key_evicted_at`),
+/// where the branch the committer extends, a tip with a
 /// stated tree and its past, does not read it as ended. A removal that waits or
 /// did not land is not listed. The ids to name are found by asking the Kernel
 /// the same question over the branch plus candidate rows, smallest set first
@@ -1633,9 +1643,9 @@ where
         // an instant no revocation's bound is after: the reading is of the key's
         // end, not of a Commit's instant
         let t = i64::MAX;
-        let ended = |set: &BTreeSet<usize>, d: &Key| {
+        let ended = |set: &BTreeSet<usize>, d: &Key, v: &RowId| {
             let rows: Vec<&PRow> = set.iter().map(|&q| c.g.row(q)).collect();
-            key_ended(&rows, law, d, t)
+            key_ended(&rows, law, d, t, v)
         };
         // the rows of `take` and everything in their causal past, with the branch
         let with = |take: &[usize]| -> BTreeSet<usize> {
@@ -1650,7 +1660,7 @@ where
         let everything: BTreeSet<usize> = all.iter().copied().collect();
         let mut out: Vec<KeyEnding> = Vec::new();
         for (d, v) in &devices {
-            if ended(&base, d) || !ended(&everything, d) {
+            if ended(&base, d, v) || !ended(&everything, d, v) {
                 continue;
             }
             // candidates: rows outside the branch that are not MLS rows
@@ -1674,7 +1684,7 @@ where
                     continue;
                 }
                 take.push(q);
-                if ended(&with(&take), d) {
+                if ended(&with(&take), d, v) {
                     flipped = true;
                     break;
                 }
@@ -1686,7 +1696,7 @@ where
             while k < take.len() {
                 let mut less = take.clone();
                 less.remove(k);
-                if ended(&with(&less), d) {
+                if ended(&with(&less), d, v) {
                     take = less;
                 } else {
                     k += 1;
