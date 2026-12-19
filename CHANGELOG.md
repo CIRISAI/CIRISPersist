@@ -114,6 +114,19 @@ room with node keys founds it with a person's key instead.
     (`bootstrap_hints_follow_acceptance`, `directory_reader_node`,
     `genesis_seat_add_reader`, `route_read_own`, `grant_standing`) now pin
     this one.
+- **The anchored-head gate on acceptance edges** (CC 3.2 T4a, T6; V315).
+  A `trust:accepts:v1` edge first held on this release attaches only the
+  node's anchored head (`reader_anchor`) or a bundle that counts and descends
+  from it. An edge naming any other head is held, never refused, and
+  concludes nothing; one naming a later bundle not yet held waits and
+  attaches once that bundle is held and counted. Edges held when the node is
+  upgraded are carried: migration V315 records them in the node-local
+  `local_root_edges_carried`, and each keeps attaching the head it names, as
+  under the code that admitted it. A store rebuilt from peers holds no such
+  record, so its edges are gated. Both the node's own edges and its owner's
+  are carried. `Engine::accept_root` now names the anchored bundle, not the
+  newest tip, when that bundle is held and of the lineage; otherwise it names
+  no head, as before, and the edge waits for the bundle.
 
 ### Fixed
 

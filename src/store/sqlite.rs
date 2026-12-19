@@ -2891,6 +2891,33 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             .await
     }
 
+    async fn root_edges_carried(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+    ) -> Result<
+        std::collections::BTreeSet<crate::federation::edition2::names::RowId>,
+        crate::federation::Error,
+    > {
+        let wanted = ids.to_vec();
+        self.read(move |conn| {
+            let mut stmt = conn
+                .prepare("SELECT 1 FROM local_root_edges_carried WHERE edge_row_id = ?1")
+                .map_err(|e| {
+                    crate::federation::Error::Backend(format!("root_edges_carried: {e}"))
+                })?;
+            let mut out = std::collections::BTreeSet::new();
+            for r in &wanted {
+                if stmt.exists(rusqlite::params![r.0.to_vec()]).map_err(|e| {
+                    crate::federation::Error::Backend(format!("root_edges_carried: {e}"))
+                })? {
+                    out.insert(*r);
+                }
+            }
+            Ok(out)
+        })
+        .await
+    }
+
     async fn edition2_first_held_us(
         &self,
         row_id: &crate::federation::edition2::names::RowId,

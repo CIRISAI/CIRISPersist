@@ -709,10 +709,18 @@ async fn bound_key_reads_its_own_acceptance(dsn: &str) {
         kid: w.d.pen.kid,
         iss: w.v.pen.iss.clone(),
     };
+    // v63.3.0 (CC 3.2 T4a): the edge names the anchored bundle, the one head
+    // a new edge attaches with nothing else held.
+    let mut anchor = [0u8; 32];
+    hex::decode_to_slice(
+        ciris_persist::federation::edition2::genesis::BAKED_GENESIS_OBJECT_ID,
+        &mut anchor,
+    )
+    .expect("the anchor's id");
     let acc = accept_root(
         &pen,
         "root-family-key",
-        Some(&w.occ.0),
+        Some(&anchor),
         &[],
         at,
         &BindingScope::SelfScope,

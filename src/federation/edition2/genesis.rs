@@ -2408,6 +2408,31 @@ pub fn reader_anchor() -> Anchor {
     baked_genesis_anchor()
 }
 
+/// v63.3.0 (CC 3.2 T4a) — **the head a node's new acceptance names**: the
+/// object id of the node's anchored bundle ([`reader_anchor`]) when that
+/// bundle is held, reads Valid and is of the lineage `family_key_id`. `None`
+/// otherwise: the anchored bundle's lineage is known only from the bundle, so
+/// a node that does not hold it names no head (the interim CC keeps for an
+/// edge with no `attached_head_digest`) and the edge waits for the bundle.
+/// Never the newest tip: a later bundle held, counted and extending the line
+/// is in force with no edge.
+///
+/// # Errors
+/// The store.
+pub async fn anchored_head_of<F>(dir: &F, family_key_id: &str) -> Result<Option<Digest32>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let Anchor::ObjectId(anchor) = reader_anchor() else {
+        return Ok(None);
+    };
+    let f = genesis_in_force(dir).await?;
+    Ok(f.valid
+        .iter()
+        .find(|p| p.object_id == anchor && p.family_key_id == family_key_id)
+        .map(|p| p.object_id))
+}
+
 /// **`test-anchor` builds only.** The object id [`reader_anchor`] answers:
 /// the fixture genesis a test store was made with.
 #[cfg(feature = "test-anchor")]

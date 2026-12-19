@@ -5773,12 +5773,15 @@ impl Engine {
     /// the root `family_key_id`**: its OWN `trust:accepts:v1` edge to the
     /// lineage of a genesis bundle (`sub` = `family_key_id`), signed by THIS
     /// engine's composite key and admitted through the statement door like
-    /// every host producer (`attestation_emit::emit_statement`). When a
-    /// bundle of that lineage is held, the edge names its newest tip for
-    /// audit (`attached_head_digest`); when none is, it names none (optional
-    /// to Verify) and WAITS: held, kept, and landing with no further act when
-    /// the bundle is imported (`put_genesis_bundle`). A later bundle of the
-    /// lineage (an amend, a re-seat, a recovery) needs no new edge.
+    /// every host producer (`attestation_emit::emit_statement`). v63.3.0
+    /// (CC 3.2 T4a): when the node's anchored bundle (`reader_anchor`) is held
+    /// and of that lineage, the edge names it (`attached_head_digest`); a new
+    /// edge naming a head that is neither the anchored one nor a counted
+    /// bundle descending from it concludes nothing. When it is not held, the
+    /// edge names none (optional to Verify) and WAITS: held, kept, and landing
+    /// with no further act when the bundle is imported (`put_genesis_bundle`).
+    /// A later bundle of the lineage (an amend, a re-seat, a recovery) needs
+    /// no new edge: held, counted and extending the line, it is in force.
     ///
     /// A node's own act: no person's consent is asked (KR-fix10's consent
     /// reader, `admission::consenting_identity`, is not on this door). When
@@ -5792,17 +5795,14 @@ impl Engine {
         &self,
         family_key_id: &str,
     ) -> Result<RootAcceptance, crate::federation::Error> {
-        // v62: `ask::produce::accept_root`, signed by this node's own key and put
-        // through the door. When a bundle of the lineage is held its newest tip
-        // is named for audit (`attached_head_digest`).
+        // v63.3.0 (CC 3.2 T4a): the edge names the node's anchored head, the
+        // pinned anchor (`reader_anchor`), when that bundle is held and of the
+        // lineage; otherwise none.
         let pen = self.own_pen("accept_root").await?;
         let dir = self.federation_directory();
-        let tip = crate::federation::edition2::genesis::bundles_in_force(dir.as_ref())
-            .await?
-            .into_iter()
-            .filter(|t| t.family_key_id == family_key_id)
-            .max_by_key(|t| t.asserted_at)
-            .map(|t| t.object_id);
+        let tip =
+            crate::federation::edition2::genesis::anchored_head_of(dir.as_ref(), family_key_id)
+                .await?;
         let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
         let cites = self.seating_cites(&pen).await?;
         let draft = crate::ask::produce::accept_root_citing(

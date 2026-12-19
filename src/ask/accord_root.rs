@@ -155,6 +155,7 @@ where
         .collect();
     let mut any = false;
     let mut acks: BTreeSet<RowId> = BTreeSet::new();
+    let mut named: Vec<(RowId, RowId)> = Vec::new();
     let mut lacks = Vec::new();
     for id in ids {
         match rows::load_row(dir, &id).await? {
@@ -200,7 +201,7 @@ where
                 // adds no refs entry for it
                 if let Ok(edge) = PGrant::edge(&row) {
                     if let Some(head) = crate::present::k5::root::RootGrant::attached_head(&edge) {
-                        acks.insert(*head);
+                        named.push((row.id, *head));
                     }
                 }
             }
@@ -216,7 +217,57 @@ where
             not_presentable: Vec::new(),
         });
     }
+    acks.extend(attached_heads(dir, &named).await?);
     Ok((any, acks, live, signed))
+}
+
+/// v63.3.0 (CC 3.2 T4a, T6) — **the heads the acceptance edges `named`
+/// attach** (edge id, the head it names). An edge carried from before the
+/// gate ([`FederationDirectory::root_edges_carried`], recorded at the upgrade)
+/// attaches the head it names, as under the code that admitted it. Any other
+/// edge attaches only the node's anchored head ([`reader_anchor`]) or a
+/// bundle that counts and descends from it (`root::descent_of`, the Kernel's
+/// lines); an edge naming any other head concludes nothing: it is held, never
+/// refused, and attaches once its head is held, counted and on the line.
+async fn attached_heads<D>(dir: &D, named: &[(RowId, RowId)]) -> Result<Vec<RowId>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if named.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<RowId> = named.iter().map(|(e, _)| *e).collect();
+    let carried = dir.root_edges_carried(&ids).await?;
+    let anchor = match reader_anchor() {
+        Anchor::ObjectId(a) => Some(a),
+        _ => None,
+    };
+    let mut lines = None;
+    let mut out = Vec::new();
+    for (edge, head) in named {
+        let attaches = if carried.contains(edge) || anchor == Some(head.0) {
+            true
+        } else if let Some(a) = anchor {
+            // Only a held object can be a counted bundle: one indexed read
+            // before the lineage.
+            if !matches!(rows::load_row(dir, head).await?, Loaded::Object { .. }) {
+                continue;
+            }
+            if lines.is_none() {
+                lines = Some(crate::ask::root::bundle_lines(dir).await?);
+            }
+            matches!(
+                crate::ask::root::descent_of(lines.as_ref().expect("read above"), &head.0, &a),
+                ciris_verify_core::edition2::build_standing::Descent::SameOrLater
+            )
+        } else {
+            false
+        };
+        if attaches {
+            out.push(*head);
+        }
+    }
+    Ok(out)
 }
 
 /// The seat lane's owner reading of `node` (CC 3.2): its one live owner and

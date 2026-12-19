@@ -1477,6 +1477,21 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v63.3.0 (CC 3.2 T4a) — **the acceptance edges among `ids` this node
+    /// carries** from before the anchored-head gate (`local_root_edges_carried`,
+    /// V315): an edge recorded there keeps attaching the head it names.
+    /// Node-local, never replicated. A directory with no edition-2 store
+    /// refuses (`Unsupported`).
+    async fn root_edges_carried(
+        &self,
+        ids: &[edition2::names::RowId],
+    ) -> Result<std::collections::BTreeSet<edition2::names::RowId>, Error> {
+        let _ = ids;
+        Err(Error::Unsupported {
+            method: "root_edges_carried",
+        })
+    }
+
     /// v62.0.0 (JSON-cut slice A, CC 2.6.1.3) — the held rows whose signed
     /// `refs` name `named` under `role` (`target`, `head`, `also:cites`, ...),
     /// from `ceg_row_names`: node-computed ids only. Refuses by default

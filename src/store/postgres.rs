@@ -7329,6 +7329,36 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         crate::federation::edition2::store::voices_of_postgres(&client, row_id).await
     }
 
+    async fn root_edges_carried(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+    ) -> Result<
+        std::collections::BTreeSet<crate::federation::edition2::names::RowId>,
+        crate::federation::Error,
+    > {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let mut out = std::collections::BTreeSet::new();
+        for r in ids {
+            let id = r.0.to_vec();
+            let found = client
+                .query_opt(
+                    "SELECT 1 FROM cirislens.local_root_edges_carried WHERE edge_row_id = $1",
+                    &[&id],
+                )
+                .await
+                .map_err(|e| {
+                    crate::federation::Error::Backend(format!("root_edges_carried: {e}"))
+                })?;
+            if found.is_some() {
+                out.insert(*r);
+            }
+        }
+        Ok(out)
+    }
+
     async fn edition2_first_held_us(
         &self,
         row_id: &crate::federation::edition2::names::RowId,
