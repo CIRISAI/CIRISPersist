@@ -897,7 +897,7 @@ jobs:
         run: |
           cargo test --release --features sqlite --test small_stack_read
           cargo test --release --features sqlite --test owner_two_first_records \
-            the_owner_reads_fit_a_512_kib_stack
+            _fit_a_512_kib_stack
       # Reports, never gates: which stack sizes the reads fit on this target.
       # An overflow aborts the process, so each size is its own run.
       # Release: an iOS event-loop thread has 512 KiB and the host's own
@@ -906,9 +906,10 @@ jobs:
         if: always()
         run: |
           for pair in small_stack_read:the_reads_fit_the_named_stack \
-              owner_two_first_records:the_owner_reads_fit_the_named_stack; do
+              owner_two_first_records:the_owner_reads_fit_the_named_stack \
+              owner_two_first_records:the_writes_fit_the_named_stack; do
             file=${pair%%:*}; name=${pair##*:}
-            for kib in 64 96 128 192 256 384 512; do
+            for kib in 64 96 128 192 256 384 512 1024 2048; do
               if CIRIS_READ_STACK_KIB=$kib cargo test --release --features sqlite \
                   --test "$file" -- --ignored --exact "$name" > ss.log 2>&1; then
                 echo "release $name, $kib KiB: fit"
@@ -947,7 +948,8 @@ jobs:
         if: always()
         run: |
           for pair in small_stack_read:the_reads_fit_the_named_stack \
-              owner_two_first_records:the_owner_reads_fit_the_named_stack; do
+              owner_two_first_records:the_owner_reads_fit_the_named_stack \
+              owner_two_first_records:the_writes_fit_the_named_stack; do
             file=${pair%%:*}; name=${pair##*:}
             for kib in 512 768 1024 1536 2048 3072 4096 8192; do
               if CIRIS_READ_STACK_KIB=$kib cargo test --features sqlite \
