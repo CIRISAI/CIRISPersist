@@ -1101,9 +1101,12 @@ where
 /// receipts) that no other landed roster row names. The first is the
 /// latest settled (`refs.head`), the rest the other tips
 /// (`refs.further_heads`, a merge). With no landed roster row, the genesis
-/// key's own `key:record` row (the lowest row id among the held records of
-/// that key) and no further heads. `None` when neither is held. For
-/// producers (Server) and the fixtures.
+/// key's own FIRST `key:record` row (the lowest row id among the held
+/// records of that key that name no other of them) and no further heads. A
+/// renewal is never named: under the pinned Kernel (0.7.14) a bind whose
+/// head is a renewal concludes nothing. The least first record is the
+/// presentation's handle where no bind stands on any. `None` when neither
+/// is held. For producers (Server) and the fixtures.
 ///
 /// # Errors
 /// Directory read failures.
@@ -1157,7 +1160,7 @@ where
         return Ok(Some((*first, rest)));
     }
     let genesis = kid_of_identity_ref(identity);
-    Ok(dir
+    let held: Vec<(RowId, Vec<RowId>)> = dir
         .edition2_statements_about(
             ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY,
             identity,
@@ -1165,8 +1168,26 @@ where
         .await?
         .iter()
         .filter(|st| genesis.is_some() && super::liveness::recorded_kid(st) == genesis)
-        .filter_map(|st| RowId::of_statement(st))
-        .min()
+        .filter_map(|st| {
+            let id = RowId::of_statement(st)?;
+            let named = statement_parts(st)
+                .and_then(|(_, p)| names_of(&p).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|n| n.row)
+                .collect();
+            Some((id, named))
+        })
+        .collect();
+    let ids: BTreeSet<RowId> = held.iter().map(|(id, _)| *id).collect();
+    // A renewal names another held record of the key.
+    let first = held
+        .iter()
+        .filter(|(id, named)| !named.iter().any(|n| n != id && ids.contains(n)))
+        .map(|(id, _)| *id)
+        .min();
+    Ok(first
+        .or_else(|| ids.first().copied())
         .map(|g| (g, Vec::new())))
 }
 
