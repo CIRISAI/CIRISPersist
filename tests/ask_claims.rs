@@ -17,6 +17,9 @@ use ciris_persist::ask::claims::{
     config_value, consent_may_send, consent_peers_by_principals, file_heads, live_config,
     ConfigLive, ConfigSlot,
 };
+use ciris_persist::ask::moderation::{
+    refusals_in_force, refuse_peer, refused_at, refused_list, RefusedAt, RefusedPeer,
+};
 use ciris_persist::ask::produce::{
     claim_withdraw, config_set, consent_grant, content_withdraw, file_move, file_revise, file_row,
     found_room, further_voice, ClaimScope, ConfigSet, ContentFacts, FileAddress, FileBody, Founder,
@@ -1589,4 +1592,179 @@ async fn postgres_consent_coverage_is_the_crates() {
         return;
     };
     consent_body(&dsn).await;
+}
+
+// ------------------------------------------------- a node's refusals of peers
+
+/// CC 3.4, "A node's refusal of a peer": one `config:refused_peer` row per
+/// peer, signed by the node or its live owner. Two naming one peer both
+/// stand, each ends only by its own withdrawal, the owner withdraws its
+/// node's row and the node its owner's, and the refused signer is the peer,
+/// a device of theirs or a node they own.
+async fn refusals_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let (node, b, c, stranger) = (&ps[0], &ps[1], &ps[2], &ps[3]);
+    let e = &node.engine;
+    let dir = e.federation_directory();
+    let n = node.pen.iss.clone();
+    let at = |who: &Person| {
+        let (dir, n, k) = (dir.clone(), n.clone(), who.pen.iss.clone());
+        async move { refused_at(dir.as_ref(), &n, &k).await.expect("refused_at") }
+    };
+    let list = || {
+        let (dir, n) = (dir.clone(), n.clone());
+        async move { refused_list(dir.as_ref(), &n).await.expect("list") }
+    };
+    let refusal = |peer: &Person, head: Option<&RowId>, at: u64| RefusedPeer {
+        node: &node.pen.iss,
+        peer: Box::leak(peer.pen.iss.clone().into_boxed_str()),
+        head: head.map(|h| Box::leak(Box::new(h.0)) as &[u8; 32]),
+        asserted_at_ms: at,
+    };
+
+    // Nothing held: nobody is refused.
+    assert!(list().await.is_empty());
+    assert_eq!(at(b).await, RefusedAt::No);
+
+    // The node refuses b. Only b is refused.
+    let r1 = sign(
+        node,
+        &refuse_peer(&node.pen, &refusal(b, None, 1000)).unwrap(),
+    )
+    .await;
+    let r1_id = put(e, &r1).await;
+    assert_eq!(
+        at(b).await,
+        RefusedAt::Refused {
+            peer: b.pen.iss.clone(),
+            rows: vec![r1_id]
+        }
+    );
+    assert_eq!(at(c).await, RefusedAt::No, "a refusal names one peer");
+    // A refusal is no config slot.
+    let live = live_config(dir.as_ref(), &n).await.expect("live config");
+    assert!(
+        !live.live.contains_key("refused_peer"),
+        "a refusal is not a slot: {:?}",
+        live.live
+    );
+
+    // A second refusal of b supersedes nothing: both stand.
+    let r2 = sign(
+        node,
+        &refuse_peer(&node.pen, &refusal(b, None, 2000)).unwrap(),
+    )
+    .await;
+    let r2_id = put(e, &r2).await;
+    let mut both = vec![r1_id, r2_id];
+    both.sort();
+    assert_eq!(list().await.get(&b.pen.iss), Some(&both));
+
+    // Withdrawing one leaves the other: b is still refused.
+    let w1 = sign(node, &claim_withdraw(&node.pen, &r1, None, 3000).unwrap()).await;
+    put(e, &w1).await;
+    assert_eq!(
+        at(b).await,
+        RefusedAt::Refused {
+            peer: b.pen.iss.clone(),
+            rows: vec![r2_id]
+        },
+        "each refusal ends only by its own withdrawal"
+    );
+
+    // A stranger's refusal row about the node refuses nobody.
+    let sr = sign(
+        stranger,
+        &refuse_peer(&stranger.pen, &refusal(c, Some(&RowId(fresh())), 3500)).unwrap(),
+    )
+    .await;
+    let kept = e.put_edition2_statement(&sr, None).await.is_ok();
+    assert_eq!(at(c).await, RefusedAt::No, "a stranger refuses for no node");
+    if kept {
+        let all = refusals_in_force(dir.as_ref(), &n).await.expect("read");
+        assert!(
+            all.not_counted
+                .contains(&RowId::of_statement(&sr).expect("id")),
+            "the stranger's row is read and not counted: {all:?}"
+        );
+    }
+
+    // The node's owner refuses c, standing on its binding.
+    let owner = person(dsn).await;
+    put(e, &owner.record).await;
+    let binding = bind(e, &owner, node).await;
+    let r3 = sign(
+        &owner,
+        &refuse_peer(&owner.pen, &refusal(c, Some(&binding), 4000)).unwrap(),
+    )
+    .await;
+    let r3_id = put(e, &r3).await;
+    assert_eq!(
+        at(c).await,
+        RefusedAt::Refused {
+            peer: c.pen.iss.clone(),
+            rows: vec![r3_id]
+        },
+        "the owner's refusal counts"
+    );
+
+    // The owner withdraws the refusal its node signed: b is taken again.
+    let w2 = sign(
+        &owner,
+        &claim_withdraw(&owner.pen, &r2, Some(&binding.0), 5000).unwrap(),
+    )
+    .await;
+    put(e, &w2).await;
+    assert_eq!(
+        at(b).await,
+        RefusedAt::No,
+        "the owner withdrew its node's refusal"
+    );
+
+    // The node, as the subject, withdraws its owner's refusal about it.
+    let w3 = sign(node, &claim_withdraw(&node.pen, &r3, None, 6000).unwrap()).await;
+    put(e, &w3).await;
+    assert_eq!(at(c).await, RefusedAt::No, "the node withdrew its owner's");
+    assert!(
+        list().await.is_empty(),
+        "nothing stands: {:?}",
+        list().await
+    );
+
+    // The refused signer is the peer, a device of theirs, or a node they
+    // own. The node refuses its own owner's person: the owner's second
+    // device and a node the owner owns are refused with it.
+    let r4 = sign(
+        node,
+        &refuse_peer(&node.pen, &refusal(&owner, None, 7000)).unwrap(),
+    )
+    .await;
+    let r4_id = put(e, &r4).await;
+    let refused_owner = RefusedAt::Refused {
+        peer: owner.pen.iss.clone(),
+        rows: vec![r4_id],
+    };
+    assert_eq!(at(&owner).await, refused_owner);
+    let dev = second_device(e, &owner, dsn).await;
+    assert_eq!(at(&dev).await, refused_owner, "a device of the peer");
+    let other = person(dsn).await;
+    put(e, &other.record).await;
+    bind(e, &owner, &other).await;
+    assert_eq!(at(&other).await, refused_owner, "a node the peer owns");
+    assert_eq!(at(c).await, RefusedAt::No, "and nobody else");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_refusal_names_one_peer_and_ends_by_its_own_withdrawal() {
+    refusals_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_refusal_names_one_peer_and_ends_by_its_own_withdrawal() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    refusals_body(&dsn).await;
 }

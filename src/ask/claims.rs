@@ -393,6 +393,9 @@ where
             .and_then(|x| x.rsplit_once(':'))
             .map(|(k, _)| k.to_owned())
     };
+    // A `config:refused_peer` row is no slot (CC 3.4: it supersedes nothing,
+    // and two naming one peer both stand). It has no key here and is read by
+    // [`refusals_in_force`].
     let key_of = |r: &PRow| -> Option<String> {
         match text(r, "dimension") {
             Some(d) => leaf(&d),
@@ -401,6 +404,7 @@ where
                 .and_then(|t| text(t, "dimension"))
                 .and_then(|d| leaf(&d)),
         }
+        .filter(|k| k != REFUSED_PEER_KEY)
     };
     let mut not_counted: BTreeSet<RowId> = apart;
     not_counted.extend(rows.iter().filter(|r| !may_set(r)).map(|r| r.id));
@@ -463,6 +467,331 @@ where
         out.live.insert(key, answer);
     }
     Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// A node's refusals of peers: `config:refused_peer` (CC 3.4)
+// ---------------------------------------------------------------------------
+
+/// The config key of a refusal of one peer: the row is `config:refused_peer:v1`.
+pub const REFUSED_PEER_KEY: &str = "refused_peer";
+
+/// The refusals of peers a node's held `config:refused_peer` rows state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Refusals {
+    /// The node.
+    pub node: Key,
+    /// The crate's owner of the node, where one is held.
+    pub owner: Option<Key>,
+    /// Per refused peer (the identity reference a row names), the refusal
+    /// rows that stand, ascending.
+    pub standing: BTreeMap<Key, Vec<RowId>>,
+    /// Per peer, refusal rows about the node that may be its owner's, where
+    /// whose the signing key is cannot be told yet. They refuse nothing
+    /// until it can.
+    pub not_yet: BTreeMap<Key, Vec<RowId>>,
+    /// Refusal rows about the node by a signer who is neither the node nor
+    /// its owner, read and not counted.
+    pub not_counted: Vec<RowId>,
+}
+
+/// The peer a refusal row names: `body.refused_peer`.
+fn refused_peer_of(r: &PRow) -> Option<Key> {
+    r.payload
+        .as_ref()?
+        .get_text("body")?
+        .get_text(REFUSED_PEER_KEY)?
+        .as_text()
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+}
+
+/// Whether a held withdrawal ends the refusal `r`, which speaks for
+/// `speaker` (the node, or its owner's person).
+///
+/// 1. The Kernel's `withdraws::admits` over every held withdrawal naming it
+///    ([`super::withdrawals::withdrawn_held`]): the signer's own. One that
+///    could count and cannot be told yet ends nothing.
+/// 2. **The refusal's owner arm** (CC 3.4: "the owner MAY withdraw a refusal
+///    its node signed"; not CC 2.4.1.1 rule 5, which is an agent key's):
+///    the row is the node's, and the withdrawal's signer is the node's one
+///    live owner at the owner binding the withdrawal names in `refs.head`
+///    ([`seats::live_binding_at_head`]).
+/// 3. **The subject's arm** (CC 3.4: "The node, as the row's subject, MAY
+///    withdraw its owner's row about it"), as [`live_config`] reads it: the
+///    row is the owner's, and the withdrawal is the node's own.
+async fn refusal_ended<D>(dir: &D, node: &str, r: &PRow, speaker: &Key) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if let Ok(Some(_)) = super::withdrawals::withdrawn_held(dir, r).await? {
+        return Ok(true);
+    }
+    for w in super::withdrawals::withdrawals_naming(dir, &r.id).await? {
+        if w.row_type != attestation_type::WITHDRAWS {
+            continue;
+        }
+        let by_node = w.author.as_deref() == Some(node);
+        if speaker != node {
+            if by_node {
+                return Ok(true);
+            }
+            continue;
+        }
+        let Some(head) = named(&w, "head") else {
+            continue;
+        };
+        match seats::live_binding_at_head(dir, &head, &node.to_owned()).await {
+            Ok(Some((owner, bindings))) => {
+                if bindings.contains(&head)
+                    && (owner == w.signer || w.author.as_ref() == Some(&owner))
+                {
+                    return Ok(true);
+                }
+            }
+            // No one owner at that head, or its past is not all held: the
+            // withdrawal is not admitted, and the refusal stands.
+            Ok(None) | Err(AskError::Waiting { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
+}
+
+/// **A NODE'S REFUSALS OF PEERS** (CC 3.4, "A node's refusal of a peer"):
+/// every held `config:refused_peer:v1` row about `node`, signed by the node
+/// or its live owner, that no admitted withdrawal ends. A refusal supersedes
+/// nothing: each row is read on its own, two naming one peer both stand, and
+/// each ends only by a withdrawal naming it.
+///
+/// Composed of the Kernel's answers until it reads this itself (planned for
+/// Kernel 0.9.0): the owner reading, who a row speaks for at the row
+/// (`authority::speaks_for`), and the withdrawal reading with the refusal's
+/// two arms beside it. The legacy `refused_peers` set of a
+/// `config:admission` row is not read here
+/// ([`crate::ask::moderation::refused_peers`]).
+///
+/// # Errors
+/// [`AskError::Waiting`] when a gathered row or one it names is not held or
+/// not presentable; directory and gather errors.
+pub async fn refusals_in_force<D>(dir: &D, node: &str) -> Result<Refusals, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use super::authority::{speaks_for, Speaks};
+    let family = fam("config:x:v1")?;
+    let ids = rows::rows_about_in_family(dir, &family, node).await?;
+    let (owner, live_bindings) = owner_of(dir, node).await?;
+    let mut out = Refusals {
+        node: node.to_owned(),
+        owner: owner.clone(),
+        ..Refusals::default()
+    };
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let owner_person = match &owner {
+        Some(o) => Some(owner_person_of(dir, o, &live_bindings).await?),
+        None => None,
+    };
+    let okeys = owner_keys(dir, owner.as_ref(), owner_person.as_ref()).await?;
+    let (set, apart) = gather_counted(dir, &family, node, &okeys, ids).await?;
+    let is_refusal = |r: &PRow| {
+        r.family == family
+            && !ends(r)
+            && text(r, "dimension").as_deref() == Some("config:refused_peer:v1")
+    };
+    let mut not_counted: BTreeSet<RowId> = apart
+        .into_iter()
+        .filter(|id| set.rows.get(id).is_none_or(is_refusal))
+        .collect();
+    for r in set.rows.values().filter(|r| is_refusal(r)) {
+        let Some(peer) = refused_peer_of(r) else {
+            not_counted.insert(r.id);
+            continue;
+        };
+        // Who the row speaks for: the node, or the owner's person at the row.
+        let speaker: Key = if r.author.as_deref() == Some(node) {
+            node.to_owned()
+        } else {
+            let Some(person) = &owner_person else {
+                not_counted.insert(r.id);
+                continue;
+            };
+            let key = r
+                .voices
+                .first()
+                .map_or_else(|| r.signer.clone(), |v| v.key.clone());
+            match speaks_for(dir, r, &key, person, &[])
+                .await
+                .map_err(AskError::Gather)?
+            {
+                Speaks::Yes { party } if party == *person => party,
+                Speaks::Yes { .. } | Speaks::No => {
+                    not_counted.insert(r.id);
+                    continue;
+                }
+                Speaks::NotYet { waits_on } => {
+                    super::verdict_log::verdict(
+                        "speaks_for",
+                        Some(&r.id),
+                        "left_out",
+                        "whose the refusal row's key is cannot be told yet",
+                        &[waits_on],
+                    );
+                    out.not_yet.entry(peer).or_default().push(r.id);
+                    continue;
+                }
+            }
+        };
+        if !refusal_ended(dir, node, r, &speaker).await? {
+            out.standing.entry(peer).or_default().push(r.id);
+        }
+    }
+    out.not_counted = not_counted.into_iter().collect();
+    Ok(out)
+}
+
+/// Whether a node refuses a signer ([`refused_at`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefusedAt {
+    /// No refusal in force names the signer, a person it is a device of, or
+    /// the owner of the node it is.
+    No,
+    /// A refusal in force names `peer`, and the signer is the peer, a
+    /// device of theirs or a node they own.
+    Refused {
+        /// The refused peer the signer resolves to.
+        peer: Key,
+        /// The `config:refused_peer` rows that stand for the peer; empty
+        /// where only the legacy `refused_peers` set names it.
+        rows: Vec<RowId>,
+    },
+    /// Not known yet: the rows the answer waits on (a refusal row whose
+    /// signer cannot be told yet, or the owner bindings of a node whose
+    /// owner reading gives no one owner while one of them names a refused
+    /// peer).
+    Waiting(Vec<RowId>),
+}
+
+/// **THE PEERS A NODE REFUSES** (CC 3.4): per peer, the
+/// `config:refused_peer` rows that stand ([`refusals_in_force`]), and the
+/// peers of the legacy `refused_peers` set while its `config:admission` row
+/// is in force ([`crate::ask::moderation::refused_peers`]) with no rows.
+///
+/// # Errors
+/// As [`refusals_in_force`] and `refused_peers`.
+pub async fn refused_list<D>(dir: &D, node: &str) -> Result<BTreeMap<Key, Vec<RowId>>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = refusals_in_force(dir, node).await?.standing;
+    for peer in super::moderation::refused_peers(dir, node).await? {
+        out.entry(peer).or_default();
+    }
+    Ok(out)
+}
+
+/// **DOES THE NODE REFUSE THIS SIGNER** (CC 3.4): `signer` is a row's
+/// PROVEN signer (never who carried the row). It is refused where a refusal
+/// in force names it, the person it is a device of, or the owner (or the
+/// owner's person) of the node it is. Read over the rows held now.
+///
+/// Where the owner reading of `signer` gives no one owner: waiting when a
+/// held owner binding about it is signed by a refused peer, else not
+/// refused (a refusal names one peer, and an unknown key is not that peer).
+///
+/// This is the peer-level answer. Which of a refused signer's rows a door
+/// still takes (a room both are in, the rows needed to read what is held)
+/// is the door's, per row.
+///
+/// # Errors
+/// As [`refused_list`]; a person or owner reading that fails other than by
+/// waiting.
+pub async fn refused_at<D>(dir: &D, node: &str, signer: &str) -> Result<RefusedAt, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let inforce = refusals_in_force(dir, node).await?;
+    let mut refused = inforce.standing;
+    for peer in super::moderation::refused_peers(dir, node).await? {
+        refused.entry(peer).or_default();
+    }
+    if refused.is_empty() && inforce.not_yet.is_empty() {
+        return Ok(RefusedAt::No);
+    }
+    let signer = signer.to_owned();
+    let everyone = crate::ask::seats::Reader::Everyone;
+    // A reading that waits names what it waits on; any other failure is one.
+    let waits = |e: AskError| match e {
+        AskError::Waiting { lacks, .. } => Ok(lacks),
+        e => Err(e),
+    };
+    // The signer, and the person it is a device of.
+    let mut who: Vec<Key> = vec![signer.clone()];
+    let mut waiting: Vec<RowId> = Vec::new();
+    match seats::person_of_key(dir, &signer, everyone).await {
+        Ok(p) => who.extend(p),
+        Err(e) => waiting.extend(waits(e)?),
+    }
+    // The owner of the node it is, and that owner's person.
+    let bindings = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), &signer).await?;
+    if !bindings.is_empty() {
+        let owner = match seats::owner_reading(dir, &signer, &bindings, everyone).await {
+            Ok(o) => o.owner,
+            Err(AskError::Undecided { .. } | AskError::UndecidedAt { .. }) => None,
+            Err(e) => {
+                waiting.extend(waits(e)?);
+                None
+            }
+        };
+        match owner {
+            Some(o) => {
+                match seats::person_of_key(dir, &o, everyone).await {
+                    Ok(p) => who.extend(p),
+                    Err(e) => waiting.extend(waits(e)?),
+                }
+                who.push(o);
+            }
+            // No one owner: waiting where a held binding is a refused
+            // peer's own.
+            None => {
+                for id in &bindings {
+                    let rows::Loaded::Row(b) = rows::load_row(dir, id).await? else {
+                        continue;
+                    };
+                    let named = b
+                        .author
+                        .iter()
+                        .chain([&b.signer])
+                        .chain(b.voices.iter().map(|v| &v.key))
+                        .any(|k| refused.contains_key(k) || inforce.not_yet.contains_key(k));
+                    if named {
+                        waiting.push(*id);
+                    }
+                }
+            }
+        }
+    }
+    if let Some((peer, rows)) = who.iter().find_map(|k| refused.get_key_value(k)) {
+        return Ok(RefusedAt::Refused {
+            peer: peer.clone(),
+            rows: rows.clone(),
+        });
+    }
+    waiting.extend(
+        who.iter()
+            .filter_map(|k| inforce.not_yet.get(k))
+            .flatten()
+            .copied(),
+    );
+    waiting.sort();
+    waiting.dedup();
+    Ok(if waiting.is_empty() {
+        RefusedAt::No
+    } else {
+        RefusedAt::Waiting(waiting)
+    })
 }
 
 /// What a config key holds on a node: the Kernel's `config::config_value`

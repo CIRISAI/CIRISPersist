@@ -33,6 +33,22 @@ the head names none); leaving them out changes the charter. **Server:**
   ever held. `not_giveable` lists the ids an owed row cites that are not
   owed, such as a private row the peer can never be given.
   `Engine::list_owed_with` still takes another rule.
+- **A node's refusal of one peer (CC 3.4).** `ask::moderation::refuse_peer`
+  writes a `config:refused_peer:v1` row about the node, signed by the node or
+  its live owner, naming one peer. It supersedes nothing: two rows naming one
+  peer both stand, and each is lifted only by a withdrawal of that row
+  (`claim_withdraw`). The owner may withdraw a row its node signed, and the
+  node one its owner signed about it. `refusals_in_force(node)` reads the
+  rows that stand, `refused_list(node)` adds the peers of the earlier
+  `refused_peers` set while its `config:admission` row is in force, and
+  `refused_at(node, signer)` answers whether a signer is refused: it is the
+  peer, a device of theirs, or a node they own. It answers `Waiting` where
+  that cannot be told yet. `live_config` does not read a refusal row as a
+  slot. **No door applies a refusal yet:** this release reads it, and the
+  doors follow. The earlier set producers (`peer_refusal`,
+  `peer_refusal_update`, `peer_readmission`) still work; a new admission row
+  ends every refusal of the earlier set, so write one `refuse_peer` row per
+  peer first.
 - **The charter's `suites` (CIRISPersist#1353; CC 2.1, CC 2.6.1.13).**
   `BundleTerms::suites: Option<CharterSuites>`, written into `charter`.
   `None` writes no member, so the bundle's bytes are those of a bundle built
