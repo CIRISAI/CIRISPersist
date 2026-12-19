@@ -883,8 +883,18 @@ jobs:
         run: |
           which cargo
           cargo --version
+      # 63.3.0: a debug build's frames on aarch64 overflow libtest's 2 MiB
+      # thread in the deep `ask` reads (red on this job since v63.2.0, the
+      # first run to reach them). The Linux legs keep the 2 MiB default.
+      # `--no-fail-fast`: one failing binary no longer hides the rest.
       - name: cargo test (no postgres feature)
-        run: cargo test --features sqlite
+        env:
+          RUST_MIN_STACK: "67108864"
+        run: cargo test --features sqlite --no-fail-fast
+      # What a host ships is a release build, and a secondary thread on
+      # macOS and iOS has 512 KiB: the reads must fit there.
+      - name: release reads on a small stack (512 KiB and 2 MiB)
+        run: cargo test --release --features sqlite --test small_stack_read
       # v61.2.3 (CIRISPersist#1261) — macOS's SYSTEM
       # SQLite (no `bundled` off Android) is exercised here. These open
       # file-backed stores with the read pool: I1723-I1725 and the #829
