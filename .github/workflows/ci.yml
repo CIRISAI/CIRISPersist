@@ -898,9 +898,28 @@ jobs:
           cargo test --release --features sqlite --test small_stack_read
           cargo test --release --features sqlite --test owner_two_first_records \
             the_owner_reads_fit_a_512_kib_stack
-      # A report, never a gate: which stack sizes a DEBUG build's reads fit
-      # on this target. An overflow aborts the process, so each size is its
-      # own run. A host's own debug build runs on these frames.
+      # Reports, never gates: which stack sizes the reads fit on this target.
+      # An overflow aborts the process, so each size is its own run.
+      # Release: an iOS event-loop thread has 512 KiB and the host's own
+      # frames sit under the read, so the margin below 512 KiB matters.
+      - name: release reads by stack size (report)
+        if: always()
+        run: |
+          for pair in small_stack_read:the_reads_fit_the_named_stack \
+              owner_two_first_records:the_owner_reads_fit_the_named_stack; do
+            file=${pair%%:*}; name=${pair##*:}
+            for kib in 64 96 128 192 256 384 512; do
+              if CIRIS_READ_STACK_KIB=$kib cargo test --release --features sqlite \
+                  --test "$file" -- --ignored --exact "$name" > ss.log 2>&1; then
+                echo "release $name, $kib KiB: fit"
+              else
+                echo "release $name, $kib KiB: DO NOT FIT"
+                grep -m2 -i 'overflow\|panicked\|error' ss.log || true
+              fi
+            done
+          done
+          rm -f ss.log
+      # Debug: a host's own debug build runs on these frames.
       - name: debug reads by stack size (report)
         if: always()
         run: |
