@@ -71,6 +71,15 @@ the head names none); leaving them out changes the charter. **Server:**
 
 ### Fixed
 
+- **`maintain` asks again when a reader blocks the log's truncation
+  (CIRISPersist#1319).** After a VACUUM the SQLite log is truncated, and the
+  truncation waits only briefly for readers. Under short overlapping reads
+  it was sometimes reported `blocked`, leaving the log at the database's
+  size until the write door's next retry; on macOS's system SQLite this
+  failed the bound's test in 2 of 12 CI runs. `maintain` now asks up to
+  four times. A reader that holds a snapshot open still blocks it, and the
+  report still says `blocked`.
+
 - **`person_at` at a receipt over several acts.** An `act:ack` that names
   several acts cannot be presented as one crate row, so
   `ask::seats::person_at` at one answered `UndecidedAt`. `person_at` reads
