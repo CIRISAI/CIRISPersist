@@ -1647,6 +1647,40 @@ async fn added_back(dsn: &str) {
         VouchStatus::NotLive,
         "the vouch from before the removal does not count",
     );
+    // A Commit whose past holds the removal and its answer, but neither the
+    // add back nor h's answer that landed it. The vouch names the add back;
+    // the answer is held here and in neither past. The Kernel's Commit
+    // reading (`mls::vouches_for_commit`, Kernel 0.8.0) reads the return over
+    // everything held: it stands, and the vouch naming it counts.
+    let at2 = commit_naming(
+        &w,
+        &[r.add_b, r.add_h, r.yes_row, r.ev_row, r.vote_row],
+        5_880,
+    )
+    .await;
+    let e2 = ends_at(&w, &at2).await;
+    assert_eq!(
+        end_of(&e2, named.id),
+        None,
+        "the return's landing answer is held, in neither past: the vouch is not at an end: {e2:?}"
+    );
+    assert_eq!(
+        end_of(&e2, unnamed.id),
+        Some(VouchEndHow::KeyEnded),
+        "a vouch naming no new place is still at its end: {e2:?}"
+    );
+    assert_eq!(
+        end_of(&e2, r.vouch),
+        Some(VouchEndHow::KeyEnded),
+        "the vouch from before the removal is still at its end: {e2:?}"
+    );
+    only(
+        &read_at(&w, l(0x45), &at2).await,
+        named.id,
+        &r.b.pen.iss,
+        VouchStatus::Live,
+        "the vouch naming the new place counts at a Commit that names no answer of it",
+    );
 }
 
 both!(

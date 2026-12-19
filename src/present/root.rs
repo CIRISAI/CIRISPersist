@@ -212,6 +212,41 @@ pub struct PBundle {
     /// first bundle of the lineage): `holders[i]` is the key now seated for
     /// `identities[i]`, the same until a recovery replaces it.
     identities: Vec<Key>,
+    /// v63.3.0 (Kernel 0.8.0; CC 2.6.1.13) — `charter.suites`, `None` where
+    /// the charter has no such member ([`suites_of`]).
+    suites: Option<k5::suites::Suites>,
+}
+
+/// `charter.suites` as the Kernel reads it (CC 2.6.1.13): the signature and
+/// digest suites as COSE ids, the key exchange suites as `wrap_algorithm`
+/// names. `None` where the member is absent. The door has checked its shape
+/// (Verify's genesis reader); a kind missing from it, or an element of
+/// another type, is presented as nothing of that kind, which the Kernel
+/// reads as `genesis_bundle_schema`.
+fn suites_of(charter: &Value) -> Option<k5::suites::Suites> {
+    let m = charter.get_text("suites")?;
+    let ints = |k: &str| -> std::collections::BTreeSet<i64> {
+        m.get_text(k)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| match v {
+                        Value::Uint(u) => i64::try_from(*u).ok(),
+                        Value::Nint(n) => i64::try_from(*n).ok().map(|n| -1 - n),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some(k5::suites::Suites {
+        signature: ints("signature"),
+        key_exchange: texts(m.get_text("key_exchange"))
+            .unwrap_or_default()
+            .into_iter()
+            .collect(),
+        digest: ints("digest"),
+    })
 }
 
 /// An array of text members, in wire order; `None` if absent, not an array,
@@ -354,6 +389,7 @@ impl PBundle {
         );
         let charter_v = payload.get_text("charter").ok_or(E::Malformed("charter"))?;
         let charter = charter_word(charter_v);
+        let suites = suites_of(charter_v);
         let duties = texts(charter_v.get_text("scope")).ok_or(E::Malformed("charter.scope"))?;
         // G29: the wire states sub_delegation once for the charter; every
         // duty of the charter carries it where `charter.scope` holds it.
@@ -472,6 +508,7 @@ impl PBundle {
             statements,
             signer,
             identities,
+            suites,
         })
     }
 
@@ -513,6 +550,9 @@ impl k5::root::RootBundle for PBundle {
     }
     fn sub_delegation(&self) -> &[Word] {
         &self.sub_delegation
+    }
+    fn suites(&self) -> Option<&k5::suites::Suites> {
+        self.suites.as_ref()
     }
     // PROVISIONAL (WIRE_MAP N8/N9)
     fn names(&self) -> &[Id] {

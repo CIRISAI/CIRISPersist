@@ -983,6 +983,33 @@ fn seat_side(
     Some((base, t))
 }
 
+/// The Kernel's Commit reading of the vouches (`mls::vouches_for_commit`,
+/// Kernel 0.8.0), where `anchor` is a held Commit: each device the Commit's
+/// tree may hold, with the ids of the held vouches it stands under. The
+/// Kernel reads a vouch's ends in the Commit's past and the vouch, and a
+/// returned device's return (CC 3.3.6.4 "A device added back"), over
+/// everything held, so a return whose landing answer is held but in neither
+/// past still stands. `None` for another anchor (a row that is no Commit, or a
+/// Commit not yet placed) and where the Kernel waits: the reading is then the
+/// anchor's past alone, as before.
+fn commit_vouches(
+    c: &Concluded<'_, PRow>,
+    law: &crate::present::k5::seat::SeatLaw,
+    spec: &crate::present::seat::PersistCut<'_>,
+    who: &Parties<'_, Key, RowId>,
+    obj: &Obj<RowId, Key>,
+    anchor: Anchor<'_>,
+) -> Option<BTreeMap<Key, BTreeSet<RowId>>> {
+    let Anchor::Row(at) = anchor else {
+        return None;
+    };
+    let i = c.g.idx(at)?;
+    if !c.g.row(i).mls.is_commit {
+        return None;
+    }
+    mls::vouches_for_commit(c, law, spec, who, obj, at).ok()
+}
+
 /// **The vouches of a leaf key in a room, read at the held row `at`** (CC
 /// 5.1, Kernel `mls::leaf_vouch_live`): each PRESENTED vouch (the leaf
 /// credentials of the tree) whose opened entry names this leaf key and room,
@@ -1032,8 +1059,9 @@ where
         .filter(|c| c.leaf_key == leaf_key)
         .map(|c| (c.vouch, c.suite))
         .collect();
-    let out = g.ask(None, Trees::Unstated, |c, _spec, law, who, obj, _| {
+    let out = g.ask(None, Trees::Unstated, |c, spec, law, who, obj, _| {
         let (base, t) = seat_side(c, anchor, &group)?;
+        let kernel = commit_vouches(c, law, spec, who, obj, anchor);
         let mut found = Vec::new();
         // each vouch is read as held: added to the past alone, so no other
         // vouch outside the past ends it
@@ -1056,7 +1084,13 @@ where
                     mls::leaf_vouch_live(sub, law, sub_spec, who, obj, &r.signer, &inst)
                         .contains(&r.id)
                 };
-                if live_at(t) {
+                // At a Commit the Kernel's own reading also counts it (a
+                // returned device whose return landed outside both pasts).
+                if live_at(t)
+                    || kernel
+                        .as_ref()
+                        .is_some_and(|k| k.get(&r.signer).is_some_and(|ids| ids.contains(&r.id)))
+                {
                     VouchStatus::Live
                 } else if r.mls.until.is_some_and(|u| u <= t && live_at(u - 1)) {
                     VouchStatus::Lapsed
@@ -1202,8 +1236,14 @@ where
         .iter()
         .map(|c| (c.vouch, c.leaf_key.clone()))
         .collect();
-    let out = g.ask(None, Trees::Unstated, |c, _spec, law, who, obj, _| {
+    let out = g.ask(None, Trees::Unstated, |c, spec, law, who, obj, _| {
         let (base, t) = seat_side(c, anchor, &group)?;
+        let kernel = commit_vouches(c, law, spec, who, obj, anchor);
+        let counts = |r: &PRow| {
+            kernel
+                .as_ref()
+                .is_some_and(|k| k.get(&r.signer).is_some_and(|ids| ids.contains(&r.id)))
+        };
         let mut found = Vec::new();
         for &v in c
             .cs()
@@ -1237,7 +1277,7 @@ where
                 Some(VouchEndHow::Withdrawn)
             } else if r.mls.until.is_some_and(|u| u <= t) {
                 Some(VouchEndHow::Lapsed)
-            } else if !live(&with, t) && key_ended(&with, law, &r.signer, t, &r.id) {
+            } else if !live(&with, t) && !counts(r) && key_ended(&with, law, &r.signer, t, &r.id) {
                 Some(VouchEndHow::KeyEnded)
             } else {
                 None

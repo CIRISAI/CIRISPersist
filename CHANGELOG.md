@@ -12,9 +12,9 @@ Kernel's rule; before, persist owed nothing. A genesis bundle can carry the
 charter's `suites` (CIRISPersist#1353), ahead of the bundle that adds them.
 `person_at` answers at a receipt over several acts. The model-world harness
 replays the Kernel's cases through the door, as consumers call it. The Kernel
-pin moves to 0.7.16: a room no person founded concludes nothing, and a device
-added back to a person's list counts only by rows that name its new place. No
-store migration.
+pin moves to 0.8.0: a room no person founded concludes nothing, a device added
+back to a person's list counts only by rows that name its new place, and the
+charter's suites are read by the Kernel. No store migration.
 
 **Upgrade.** One breaking change: `BundleTerms` has a new field, `suites`.
 A struct literal names it. A successor bundle carries its predecessor's
@@ -76,8 +76,9 @@ room with node keys founds it with a person's key instead.
 
 ### Changed
 
-- **Kernel 0.7.16** (tag `kernel-v0.7.16`, 65262c6d; from 0.7.14). Two rules
-  are the Kernel's to read, and persist presents what they ask for:
+- **Kernel 0.8.0** (tag `kernel-v0.8.0`, de1888aa; from 0.7.14, through
+  0.7.16). The rules below are the Kernel's to read, and persist presents
+  what they ask for:
   - **A founding stands only where a founder whose signature counts is a
     person** (CC 3.1.3.2 "A node at founding", CC 3.2). Persist tells the
     Kernel which key records are a node's (`SeatRow::node_registration`) and
@@ -90,7 +91,19 @@ room with node keys founds it with a person's key instead.
     signed before the removal stays ended. The two vouch readings
     (`Engine::mls_vouch_ends`, `Engine::mls_uncited_key_endings`) ask the
     Kernel per vouch (`seat::key_evicted_at`); `Engine::mls_signer_voice`
-    hands a returned device its new place.
+    hands a returned device its new place. At a Commit, `mls_vouch_ends` and
+    `mls_leaf_vouches` also take the Kernel's own Commit reading
+    (`mls::vouches_for_commit`): it reads the return over every held row, so
+    a vouch naming the new place counts where the answer that landed the
+    return is held but in neither the Commit's past nor the vouch's. A
+    Commit not yet placed (`mls_vouch_ends_draft`) and `mls_uncited_key_endings`
+    still read the past alone, and wait for a Commit that names that answer.
+  - **The suites in force** (CC 2.6.1.13). A genesis bundle's `charter.suites`
+    is presented to the Kernel (`RootBundle::suites`). No door asks which
+    suites are in force yet.
+  - **A counted successor bundle is in force without its own
+    acknowledgement** (CC 3.2 T6, CC 2.7.9). The Kernel's reading of the
+    bundles in force changed, and persist reads through it unchanged.
 
 ### Fixed
 
