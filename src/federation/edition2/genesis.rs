@@ -2315,6 +2315,13 @@ pub const BAKED_BUNDLES: &[(&str, &[u8])] = &[(
 pub const BAKED_GENESIS_OBJECT_ID: &str =
     "cb9ada31fbce34103a8b01acecc67bbb8cb0e96c1210bb83e40c5f34d8e6deb5";
 
+/// v63.3.0 (CC 3.2 T4a) — the lineage name (`family_key_id`) of the baked
+/// bundle and of every bundle descending from it, so a node's acceptance
+/// names its anchored head ([`anchored_head_of`]) before the bundle is held.
+/// The fixture genesis of a `test-anchor` build carries the same name.
+/// Checked against the imported bundle by `accept_root_withdraw`.
+pub const BAKED_GENESIS_FAMILY_KEY_ID: &str = "humanity-accord";
+
 /// v62.0.0 (GB-fix1) — the baked bundle's statements in put order, by their
 /// file in the ceremony package and its SHA-256 (the package's `SHA256SUMS`):
 /// the three holders' key records, the seat's key record and its occurrence
@@ -2409,28 +2416,18 @@ pub fn reader_anchor() -> Anchor {
 }
 
 /// v63.3.0 (CC 3.2 T4a) — **the head a node's new acceptance names**: the
-/// object id of the node's anchored bundle ([`reader_anchor`]) when that
-/// bundle is held, reads Valid and is of the lineage `family_key_id`. `None`
-/// otherwise: the anchored bundle's lineage is known only from the bundle, so
-/// a node that does not hold it names no head (the interim CC keeps for an
-/// edge with no `attached_head_digest`) and the edge waits for the bundle.
-/// Never the newest tip: a later bundle held, counted and extending the line
-/// is in force with no edge.
-///
-/// # Errors
-/// The store.
-pub async fn anchored_head_of<F>(dir: &F, family_key_id: &str) -> Result<Option<Digest32>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
+/// object id of the node's anchored bundle ([`reader_anchor`]), held or not,
+/// for the anchor's lineage ([`BAKED_GENESIS_FAMILY_KEY_ID`]); an edge naming
+/// it before the bundle is held waits for it. `None` for any other lineage,
+/// which has no anchored head on this node. Never the newest tip: a later
+/// bundle held, counted and extending the line is in force with no edge. CC
+/// 3.2 T4a: an edge carries the `attached_head_digest`.
+#[must_use]
+pub fn anchored_head_of(family_key_id: &str) -> Option<Digest32> {
     let Anchor::ObjectId(anchor) = reader_anchor() else {
-        return Ok(None);
+        return None;
     };
-    let f = genesis_in_force(dir).await?;
-    Ok(f.valid
-        .iter()
-        .find(|p| p.object_id == anchor && p.family_key_id == family_key_id)
-        .map(|p| p.object_id))
+    (family_key_id == BAKED_GENESIS_FAMILY_KEY_ID).then_some(anchor)
 }
 
 /// **`test-anchor` builds only.** The object id [`reader_anchor`] answers:

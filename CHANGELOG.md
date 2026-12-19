@@ -125,8 +125,11 @@ room with node keys founds it with a person's key instead.
   under the code that admitted it. A store rebuilt from peers holds no such
   record, so its edges are gated. Both the node's own edges and its owner's
   are carried. `Engine::accept_root` now names the anchored bundle, not the
-  newest tip, when that bundle is held and of the lineage; otherwise it names
-  no head, as before, and the edge waits for the bundle.
+  newest tip, for the anchor's lineage (`BAKED_GENESIS_FAMILY_KEY_ID`), held
+  or not: an edge it writes always carries the `attached_head_digest`, and
+  waits for the bundle where it is not held. For another lineage it names no
+  head. The reader still passes an edge that names no head, written before
+  this release.
 
 ### Fixed
 

@@ -82,6 +82,20 @@ async fn run(dsn: &str, seeds: [[u8; 32]; 2]) {
     )
     .await
     .expect("the baked genesis is imported");
+    // The lineage name the producer uses for the anchored head before the
+    // bundle is held is the baked bundle's own.
+    let held = ciris_persist::federation::edition2::genesis::genesis_in_force(
+        e.federation_directory().as_ref(),
+    )
+    .await
+    .expect("in force");
+    assert!(
+        held.valid.iter().any(|b| hex::encode(b.object_id)
+            == ciris_persist::federation::edition2::genesis::BAKED_GENESIS_OBJECT_ID
+            && b.family_key_id
+                == ciris_persist::federation::edition2::genesis::BAKED_GENESIS_FAMILY_KEY_ID),
+        "BAKED_GENESIS_FAMILY_KEY_ID is the baked bundle's lineage"
+    );
     let mut head = [0u8; 32];
     hex::decode_to_slice(
         ciris_persist::federation::edition2::genesis::BAKED_GENESIS_OBJECT_ID,

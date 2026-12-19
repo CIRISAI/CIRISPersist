@@ -5774,12 +5774,13 @@ impl Engine {
     /// lineage of a genesis bundle (`sub` = `family_key_id`), signed by THIS
     /// engine's composite key and admitted through the statement door like
     /// every host producer (`attestation_emit::emit_statement`). v63.3.0
-    /// (CC 3.2 T4a): when the node's anchored bundle (`reader_anchor`) is held
-    /// and of that lineage, the edge names it (`attached_head_digest`); a new
-    /// edge naming a head that is neither the anchored one nor a counted
-    /// bundle descending from it concludes nothing. When it is not held, the
-    /// edge names none (optional to Verify) and WAITS: held, kept, and landing
-    /// with no further act when the bundle is imported (`put_genesis_bundle`).
+    /// (CC 3.2 T4a): for the anchor's lineage the edge names the node's
+    /// anchored bundle (`reader_anchor`, `attached_head_digest`), held or not;
+    /// a new edge naming a head that is neither the anchored one nor a counted
+    /// bundle descending from it concludes nothing. When the bundle is not
+    /// held the edge WAITS: held, kept, and landing with no further act when
+    /// the bundle is imported (`put_genesis_bundle`). Another lineage has no
+    /// anchored head here: the edge names none.
     /// A later bundle of the lineage (an amend, a re-seat, a recovery) needs
     /// no new edge: held, counted and extending the line, it is in force.
     ///
@@ -5796,13 +5797,9 @@ impl Engine {
         family_key_id: &str,
     ) -> Result<RootAcceptance, crate::federation::Error> {
         // v63.3.0 (CC 3.2 T4a): the edge names the node's anchored head, the
-        // pinned anchor (`reader_anchor`), when that bundle is held and of the
-        // lineage; otherwise none.
+        // pinned anchor (`reader_anchor`), for the anchor's lineage.
         let pen = self.own_pen("accept_root").await?;
-        let dir = self.federation_directory();
-        let tip =
-            crate::federation::edition2::genesis::anchored_head_of(dir.as_ref(), family_key_id)
-                .await?;
+        let tip = crate::federation::edition2::genesis::anchored_head_of(family_key_id);
         let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
         let cites = self.seating_cites(&pen).await?;
         let draft = crate::ask::produce::accept_root_citing(
