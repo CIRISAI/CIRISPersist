@@ -131,6 +131,19 @@ slow-timeout = { period = "60s", terminate-after = 20 }
 filter = 'binary(door_admit) and test(door_admit_replays_the_minted_cases)'
 slow-timeout = { period = "60s", terminate-after = 12 }
 
+# 63.3.0 — THE MINTED CASES IN EVERY ORDER.
+#
+# `sqlite_the_kernels_cases_through_the_door_in_every_order_give_the_models_answers`
+# admits every minted seats, persons and voices case through the door in
+# seeded shuffles (each a fresh store, each statement a composite
+# verification in a debug build). Its time grows with the mint: 254 s on CI
+# with the 17 persons cases of kernel-v0.7.4, over the 360 s default with the
+# 28 of kernel-v0.8.1. Locally it takes the same with either mint, so the
+# reading did not slow. 12 minutes for this one test.
+[[profile.default.overrides]]
+filter = 'binary(model_worlds) and test(sqlite_the_kernels_cases_through_the_door_in_every_order_give_the_models_answers)'
+slow-timeout = { period = "60s", terminate-after = 12 }
+
 # v63.1.0 — THE KEY WALK'S BOUND TEST.
 #
 # `key_walk_needed` (sqlite and postgres) builds and puts ~1030 unverified
