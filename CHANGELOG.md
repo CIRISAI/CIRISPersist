@@ -168,6 +168,12 @@ room with node keys founds it with a person's key instead.
 
 ### Fixed
 
+- **A pipeline grant of a sub-scope counts** (CIRISPersist#1356; Kernel
+  0.8.2). A root grant of `infra:attest:provenance:build_manifest` read
+  `grant_count_short` while the bare `infra:attest` conferred: a charter's
+  duty now covers its sub-scopes. The grant confers its own scope and never
+  its parent or a sibling.
+
 - **A KeyPackage, a Welcome and a leaf vouch name the voice head alone.**
   Since 63.1.0 `Engine::mls_signer_voice` returns the head with the answers
   that place landed through, to pass to the four MLS drafts. Only a Commit's
