@@ -76,6 +76,20 @@ room with node keys founds it with a person's key instead.
 
 ### Changed
 
+- **Kernel 0.8.1** (tag `kernel-v0.8.1`, df9998e7). Rule readings; no API
+  change.
+  - **Every founding record of a key is its genesis head** (CC 2.4.1.1, CC
+    3.3.6.4): its first record and each renewal of the same key. A key's
+    roster is read at that one head, and none of the records is picked.
+  - **A key's type is what any held record of it says** (CC 2.6.1.7), in any
+    arrival order: a key is a node's where any held record says node, and an
+    agent's where any says agent. Persist's own occurrence-revocation door
+    reads the type this way: a key with two founding records no longer
+    waits there (`genesis_record_rivals` is no longer given).
+  - A key that founds a self and is a voice in a room is read as both.
+  - The Kernel's answer files are vendored from the tag
+    (`tests/vectors/kernel_cases/kernel_persons_0_8_1.json`, 28 cases;
+    `tests/vectors/kernel_expected/key_person.json`).
 - **Kernel 0.8.0** (tag `kernel-v0.8.0`, de1888aa; from 0.7.14, through
   0.7.16). The rules below are the Kernel's to read, and persist presents
   what they ask for:

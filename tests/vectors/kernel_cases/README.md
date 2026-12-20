@@ -85,3 +85,12 @@ from the tag's only in the lines that stamp their source.
 (CIRISVerify fc5ed507, branch kernel-persons-0.7.4, on top of v24.1.3:
 17 cases, `keys_device_revoked_all` retired). They replace `persons_minted.json`
 in every replay; the older mint stays in the tree unreplayed.
+
+2026-12-19 (persist 63.3.0): the Kernel pin moved to kernel-v0.8.1 (df9998e7).
+`kernel_persons_0_8_1.json` (the tag's `tests/vectors/persons.json`, 28 cases)
+replaces `kernel_persons_0_7_4.json`, and `key_person.json` is re-vendored from
+the tag; their sha256 pins in `ask_seats` moved with them. Every founding
+record of a key, its first or a renewal, is that key's genesis head; a key's
+type is what any held record of it says. `seats.json` and `audience.json`
+differ from the tag's only in the lines that stamp their source. The
+Verify-minted `persons_074_*` cases are not re-minted.
