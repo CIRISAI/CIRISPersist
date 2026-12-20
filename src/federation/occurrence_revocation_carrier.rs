@@ -469,14 +469,20 @@ mod founding_record_type_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_key_is_a_nodes_where_any_founding_record_says_node() {
         assert!(
-            type_of([&["user"], &["node"]]).await,
+            Box::pin(type_of([&["user"], &["node"]])).await,
             "user first, node second"
         );
         assert!(
-            type_of([&["node"], &["user"]]).await,
+            Box::pin(type_of([&["node"], &["user"]])).await,
             "node first, user second"
         );
-        assert!(type_of([&["agent"], &["user"]]).await, "agent first");
-        assert!(!type_of([&["user"], &["user"]]).await, "two user records");
+        assert!(
+            Box::pin(type_of([&["agent"], &["user"]])).await,
+            "agent first"
+        );
+        assert!(
+            !Box::pin(type_of([&["user"], &["user"]])).await,
+            "two user records"
+        );
     }
 }
