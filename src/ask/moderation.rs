@@ -608,100 +608,9 @@ pub fn view_consent(
 /// The config key of a node's refused peers: the row is `config:admission:v1`.
 pub const ADMISSION_CONFIG_KEY: &str = "admission";
 
-/// The `body` member listing the refused peers.
+/// The `body` member listing the refused peers (read only: CC 3.4, "a
+/// producer writes none").
 const REFUSED_PEERS: &str = "refused_peers";
-
-/// A node's refused peers as one `config:admission:v1` row states them (the
-/// inputs of [`peer_refusal`], [`peer_refusal_update`], [`peer_readmission`]).
-#[derive(Clone, Copy, Debug)]
-pub struct PeerRefusal<'a> {
-    /// The node the configuration is for (`sub`).
-    pub node: &'a str,
-    /// The refused peers' identity references (`body.refused_peers`, a set).
-    pub refused: &'a BTreeSet<String>,
-    /// `refs.head`: on the node's OWNER's row, the owner binding it stands
-    /// on (else `act_names_no_head`); `None` on the node's own row.
-    pub head: Option<&'a Digest32>,
-    /// `asserted_at`, POSIX milliseconds.
-    pub asserted_at_ms: u64,
-}
-
-fn refusal_row(pen: &Pen, r: &PeerRefusal<'_>, replaces: Option<&[u8]>) -> Result<Draft, Error> {
-    if r.refused.iter().any(String::is_empty) {
-        return Err(bad("peer_refusal: an empty identity reference"));
-    }
-    let value = sorted_map(vec![(
-        t(REFUSED_PEERS),
-        Value::Array(r.refused.iter().map(|p| t(p)).collect()),
-    )]);
-    config_set(
-        pen,
-        &ConfigSet {
-            node: r.node,
-            key: ADMISSION_CONFIG_KEY,
-            value: &value,
-            scope: ClaimScope::SelfCollective,
-            head: r.head,
-            replaces,
-            asserted_at_ms: r.asserted_at_ms,
-        },
-    )
-}
-
-/// **REFUSE PEERS** (0.5 `/v1/admin/refuse-writes`; CC's ruling on
-/// CIRISServer#914): the node's own configuration, a `config:admission:v1`
-/// row ([`config_set`], the one config producer) about the node, authored by
-/// the node or its owner, placed at `self`, `body.refused_peers` the set. A
-/// peer refusal is not a `revocation:*` row. Which of the node's and its
-/// owner's rows is in force is the slot rule's
-/// ([`live_config`](super::claims::live_config)), read by [`refused_peers`].
-///
-/// # Errors
-/// As [`config_set`]; `InvalidArgument` for an empty identity reference.
-pub fn peer_refusal(pen: &Pen, r: &PeerRefusal<'_>) -> Result<Draft, Error> {
-    refusal_row(pen, r, None)
-}
-
-/// **CHANGE THE REFUSED PEERS**: a `supersedes` of the signer's own earlier
-/// `config:admission:v1` row (`replaces`, its statement) stating the whole
-/// new set.
-///
-/// # Errors
-/// As [`peer_refusal`]; `InvalidArgument` for a `replaces` that is not the
-/// signer's own row of this node and key.
-pub fn peer_refusal_update(
-    pen: &Pen,
-    r: &PeerRefusal<'_>,
-    replaces: &[u8],
-) -> Result<Draft, Error> {
-    refusal_row(pen, r, Some(replaces))
-}
-
-/// **RE-ADMIT A PEER** (0.5 `/v1/admin/accept-writes`): a superseding
-/// `config:admission:v1` row stating `r.refused` without `peer`.
-///
-/// # Errors
-/// As [`peer_refusal_update`]; `InvalidArgument` when `peer` is not in the
-/// set.
-pub fn peer_readmission(
-    pen: &Pen,
-    r: &PeerRefusal<'_>,
-    peer: &str,
-    replaces: &[u8],
-) -> Result<Draft, Error> {
-    let mut rest = r.refused.clone();
-    if !rest.remove(peer) {
-        return Err(bad("peer_readmission: the peer is not refused"));
-    }
-    refusal_row(
-        pen,
-        &PeerRefusal {
-            refused: &rest,
-            ..*r
-        },
-        Some(replaces),
-    )
-}
 
 pub use super::claims::{
     refusals_in_force, refused_at, refused_list, Refusals, RefusedAt, REFUSED_PEER_KEY,
@@ -727,7 +636,7 @@ pub struct RefusedPeer<'a> {
 /// stand, and each is lifted only by its own withdrawal
 /// ([`crate::ask::produce::claim_withdraw`] of this row; the owner may
 /// withdraw a row its node signed). This is the one refusal a producer
-/// writes; the `refused_peers` set of [`peer_refusal`] is read and no
+/// writes; a legacy `refused_peers` set is read ([`refused_peers`]) and no
 /// longer written.
 ///
 /// # Errors

@@ -674,6 +674,20 @@ pub enum RefusedAt {
     Waiting(Vec<RowId>),
 }
 
+/// The peers of the legacy `refused_peers` set (CC 3.4: "read as one
+/// refusal of each peer it names … while its row is in force, and ends with
+/// it"). Where the slot rule gives no single `config:admission` row in force
+/// (both claims count or neither does), no set is in force.
+async fn legacy_refused<D>(dir: &D, node: &str) -> Result<BTreeSet<String>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match super::moderation::refused_peers(dir, node).await {
+        Err(AskError::Undecided { .. } | AskError::UndecidedAt { .. }) => Ok(BTreeSet::new()),
+        other => other,
+    }
+}
+
 /// **THE PEERS A NODE REFUSES** (CC 3.4): per peer, the
 /// `config:refused_peer` rows that stand ([`refusals_in_force`]), and the
 /// peers of the legacy `refused_peers` set while its `config:admission` row
@@ -686,7 +700,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut out = refusals_in_force(dir, node).await?.standing;
-    for peer in super::moderation::refused_peers(dir, node).await? {
+    for peer in legacy_refused(dir, node).await? {
         out.entry(peer).or_default();
     }
     Ok(out)
@@ -714,7 +728,7 @@ where
 {
     let inforce = refusals_in_force(dir, node).await?;
     let mut refused = inforce.standing;
-    for peer in super::moderation::refused_peers(dir, node).await? {
+    for peer in legacy_refused(dir, node).await? {
         refused.entry(peer).or_default();
     }
     if refused.is_empty() && inforce.not_yet.is_empty() {

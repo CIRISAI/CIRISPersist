@@ -8777,6 +8777,12 @@ pub mod malformed_row {
     /// `identity_key_id` whose `identity_type` set does not contain `node`:
     /// only a node carries a transport binding.
     pub const OCCURRENCE_TRANSPORT_NOT_NODE: &str = "occurrence_transport_not_node";
+    /// 63.3.0 (CC 3.4, "A node's refusal of a peer") — a row whose proven
+    /// signer is a peer this node refuses (the peer, a device of theirs or a
+    /// node they own), outside both exceptions (a room both are in; a row the
+    /// node needs to read what it holds). The node's own record, never a
+    /// verdict on the peer: a host MUST NOT relay it to the sender.
+    pub const REFUSED_PEER: &str = "refused_peer";
     /// Every token, for the from-disk witnesses and adopters' tables.
     pub const ALL: &[&str] = &[
         NO_SIGNER,
@@ -8879,6 +8885,8 @@ pub mod malformed_row {
         FEDERATION_ADDRESSED_NOT_RECIPIENT,
         // CC 3.3.6.2 — appended.
         OCCURRENCE_TRANSPORT_NOT_NODE,
+        // 63.3.0 (CC 3.4) — appended.
+        REFUSED_PEER,
     ];
 }
 

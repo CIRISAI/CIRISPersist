@@ -1768,3 +1768,128 @@ async fn postgres_a_refusal_names_one_peer_and_ends_by_its_own_withdrawal() {
     };
     refusals_body(&dsn).await;
 }
+
+// ------------------------------------------------------- the refusal door
+
+/// Whether the door refused a statement as a refused peer's (CC 3.4).
+async fn offered(e: &Engine, st: &[u8]) -> Result<(), String> {
+    e.put_edition2_statement(st, None)
+        .await
+        .map(|_| ())
+        .map_err(|err| format!("{err:?}"))
+}
+
+fn is_refused(r: &Result<(), String>) -> bool {
+    r.as_ref().is_err_and(|m| m.contains("refused_peer"))
+}
+
+/// CC 3.4: "The node still takes every row of a room both are in, and the
+/// rows it needs to read what it holds." A refused peer's other rows are
+/// refused at the door and nothing is kept; the peer's key record and the
+/// peer's withdrawal of a row the node holds are still taken; a withdrawal
+/// of a row the node does not hold is not; lifting the refusal takes the
+/// peer's rows again; another peer is never refused by it.
+async fn refusal_door_body(dsn: &str) {
+    let ps = people(dsn, 3).await;
+    let (node, b, c) = (&ps[0], &ps[1], &ps[2]);
+    let e = &node.engine;
+    let v = Value::Map(vec![(Value::Text("level".into()), Value::Uint(1))]);
+    let own_config = |p: &Person, at: u64| {
+        config_set(
+            &p.pen,
+            &ConfigSet {
+                node: Box::leak(p.pen.iss.clone().into_boxed_str()),
+                key: "load",
+                value: Box::leak(Box::new(v.clone())),
+                scope: ClaimScope::SelfCollective,
+                head: None,
+                replaces: None,
+                asserted_at_ms: at,
+            },
+        )
+        .unwrap()
+    };
+
+    // Before any refusal, b's row is taken.
+    let held = sign(b, &own_config(b, 1000)).await;
+    assert_eq!(offered(e, &held).await, Ok(()), "no refusal: taken");
+
+    // The node refuses b.
+    let refusal = sign(
+        node,
+        &refuse_peer(
+            &node.pen,
+            &RefusedPeer {
+                node: &node.pen.iss,
+                peer: &b.pen.iss,
+                head: None,
+                asserted_at_ms: 2000,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    put(e, &refusal).await;
+
+    // b's next row is refused, and nothing of it is kept.
+    let later = sign(b, &own_config(b, 3000)).await;
+    let r = offered(e, &later).await;
+    assert!(is_refused(&r), "a refused peer's row: {r:?}");
+    let later_id = RowId::of_statement(&later).unwrap();
+    assert!(
+        e.federation_directory()
+            .edition2_voices(&later_id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "nothing of a refused row is kept"
+    );
+    // Another peer's row is taken.
+    let other = sign(c, &own_config(c, 3000)).await;
+    assert_eq!(offered(e, &other).await, Ok(()), "another peer: taken");
+
+    // The third kind: b's own key record is taken.
+    let renewed = sign(
+        b,
+        &key_record_draft(&b.key, &["user"], 3500, None, None).unwrap(),
+    )
+    .await;
+    assert_eq!(offered(e, &renewed).await, Ok(()), "a key record: taken");
+
+    // The second kind: b's withdrawal of a row the node holds is taken...
+    let ends_held = sign(b, &claim_withdraw(&b.pen, &held, None, 4000).unwrap()).await;
+    assert_eq!(
+        offered(e, &ends_held).await,
+        Ok(()),
+        "a withdrawal of a held row: taken"
+    );
+    // ...and one of a row the node does not hold is not.
+    let never_held = sign(b, &own_config(b, 4100)).await;
+    let ends_unheld = sign(b, &claim_withdraw(&b.pen, &never_held, None, 4200).unwrap()).await;
+    let r = offered(e, &ends_unheld).await;
+    assert!(is_refused(&r), "a withdrawal of an unheld row: {r:?}");
+
+    // The node lifts the refusal: b's row is taken again.
+    let lift = sign(
+        node,
+        &claim_withdraw(&node.pen, &refusal, None, 5000).unwrap(),
+    )
+    .await;
+    put(e, &lift).await;
+    assert_eq!(offered(e, &later).await, Ok(()), "lifted: taken");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_door_refuses_a_refused_peers_rows_but_what_it_needs() {
+    refusal_door_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_door_refuses_a_refused_peers_rows_but_what_it_needs() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    refusal_door_body(&dsn).await;
+}

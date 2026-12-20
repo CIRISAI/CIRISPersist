@@ -2349,10 +2349,10 @@ impl PyEngine {
     /// own identity there is no judgement to enforce, and refusing
     /// every inbound write would be an outage rather than a gate.
     ///
-    /// To refuse a peer (v62.0.3, CIRISServer#914): the node's own config
-    /// row `config:admission:v1` about the node, `body.refused_peers` the
-    /// set (`ask::moderation::peer_refusal`); a change, including a
-    /// re-admission, is a `supersedes` stating the whole new set.
+    /// To refuse a peer (63.3.0, CC 3.4): one `config:refused_peer:v1` row
+    /// per peer (`ask::moderation::refuse_peer`), lifted by its withdrawal.
+    /// A legacy `config:admission` `refused_peers` set is read, never
+    /// written.
     fn set_self_key_id(&self, key_id: Option<String>) -> PyResult<()> {
         self.ensure_usable()?;
         let slot = engine_slot();

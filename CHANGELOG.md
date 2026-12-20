@@ -27,6 +27,27 @@ room with node keys founds it with a person's key instead.
 
 ### Added
 
+- **The refusal door** (CC 3.4, "A node's refusal of a peer"). A row whose
+  proven signer is a peer the node refuses (the peer, a device of theirs or
+  a node they own; never who carried it) is refused at the statement door,
+  between the proof and the keep, and nothing of it is kept
+  (`refused_peer`; the node's own record, never a verdict on the peer: a
+  host does not relay it to the sender). The node still takes every row of
+  a room both are in, and the rows it needs to read what it holds: a row a
+  held row names; a row that ends something held (a withdrawal, a
+  revocation, an eviction, an erasure, a takedown); a key record, a roster
+  row or an owner binding of the peer or of a node they own. A row whose
+  signer's owner cannot be told yet, while a held binding names the
+  refused peer, waits (the retryable unknown-signer answer). A legacy
+  `refused_peers` set is read as one refusal of each peer it names while
+  its `config:admission` row is in force; where the slot gives no single
+  row in force, no set is. No producer writes the set any more:
+  `ask::moderation::peer_refusal`, `peer_refusal_update` and
+  `peer_readmission` are removed; `refuse_peer` writes one
+  `config:refused_peer:v1` row per peer. A file's bytes are kept only for a
+  held file row, so bytes every committing row of which is refused are not
+  kept.
+
 - **The device list is owed by the Kernel's rule (CC 3.3.6.4).**
   `Engine::list_owed(person, peer)` passed `NoRule` and owed nothing, so a
   contact was handed no device list through persist. It now runs the Kernel's
