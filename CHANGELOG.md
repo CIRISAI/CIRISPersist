@@ -168,6 +168,15 @@ room with node keys founds it with a person's key instead.
 
 ### Fixed
 
+- **A grant's acceptance and decline reach every peer** (CIRISPersist#1357;
+  Kernel 0.8.3, CC 3.1.2.1 at rc24). The owner's acceptance of a root grant
+  is placed at the commons, as the grant is, so a serve node is sent it
+  (`may_receive` read `Undecided`). Of the `membership` family only an
+  acceptance and a decline are placed outside a group; every other stage
+  at the commons is refused. The placement reads a row's family by its
+  concrete name: a `membership` row's stage is taken from its own
+  `dimension`.
+
 - **A pipeline grant of a sub-scope counts** (CIRISPersist#1356; Kernel
   0.8.2). A root grant of `infra:attest:provenance:build_manifest` read
   `grant_count_short` while the bare `infra:attest` conferred: a charter's
