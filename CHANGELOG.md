@@ -102,6 +102,11 @@ room with node keys founds it with a person's key instead.
   - **Every founding record of a key is its genesis head** (CC 2.4.1.1, CC
     3.3.6.4): its first record and each renewal of the same key. A key's
     roster is read at that one head, and none of the records is picked.
+    Persist's seat lane now presents every first record of a key as a
+    founding, and reads a self and a voice of one key apart; it no longer
+    presents one of them and leaves the others undecided. Replayed against
+    Verify's mint of the 0.8.1 persons cases (CIRISVerify 1aebd746): every
+    `person_at` and `person_keys` answer is the model's.
   - **A key's type is what any held record of it says** (CC 2.6.1.7), in any
     arrival order: a key is a node's where any held record says node, and an
     agent's where any says agent. Persist's own occurrence-revocation door

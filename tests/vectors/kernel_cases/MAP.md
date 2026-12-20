@@ -6,8 +6,8 @@ consumer calls. Both use one map, `tests/common/kernel_cases.rs`. This file
 describes that map for the Kernel to check. The Kernel reviewed the first version
 on 2026-12-18, and its corrections are applied here.
 
-- **Pin.** Persist pins kernel-v0.8.0. The minted files here
-  (`seats_minted.json`, `persons_074_minted.json`, `voices_minted.json`) carry
+- **Pin.** Persist pins kernel-v0.8.3. The minted files here
+  (`seats_minted.json`, `persons_081_minted.json`, `voices_minted.json`) carry
   answers from older Kernel tags. When persist next moves its pin, it will read the
   Kernel's own `tests/vectors` at that tag, `keyview.json` included.
 - **Unmapped questions.** A question whose function has no row here is reported as

@@ -87,7 +87,7 @@ impl Thumbprint for Case {
 fn all_cases() -> Vec<Case> {
     [
         "seats_minted.json",
-        "persons_074_minted.json",
+        "persons_081_minted.json",
         "voices_minted.json",
     ]
     .iter()

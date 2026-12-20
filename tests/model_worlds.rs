@@ -42,7 +42,7 @@ use std::sync::Arc;
 /// The minted files replayed.
 const FILES: [&str; 3] = [
     "seats_minted.json",
-    "persons_074_minted.json",
+    "persons_081_minted.json",
     "voices_minted.json",
 ];
 
@@ -445,7 +445,7 @@ fn the_harness_reports_a_withheld_row_and_a_wrong_answer() {
 #[test]
 fn the_harness_fails_a_concludes_question_about_a_list_change() {
     big(|| async {
-        let mut c = cases_of("persons_074_minted.json")
+        let mut c = cases_of("persons_081_minted.json")
             .into_iter()
             .find(|c| c.names.values().any(|r| is_list_change(c, r)))
             .expect("a case with a device-list change");
