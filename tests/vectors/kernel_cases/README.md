@@ -98,7 +98,8 @@ Verify-minted `persons_074_*` cases are not re-minted.
 2026-12-20 (persist 63.3.0): `persons_081_minted.json`,
 `persons_081_minted_pool_0.json`, `persons_081_minted_pool_1.json` and
 `persons_081_expected.txt` are Verify's mint of kernel-v0.8.1's persons cases
-(CIRISVerify main at 1aebd746, PR #398; 28 cases, two pool files). They
+(CIRISVerify main at 1aebd746, PR #398, byte-identical at tag v25.1.0,
+bfe907d6; 28 cases, two pool files). They
 replace `persons_074_*` in every replay; the older mints stay in the tree
 unreplayed. In `persons.two_persons_two_records` and
 `persons.two_persons_key_kept`, k2 is added to two persons' lists, and its own

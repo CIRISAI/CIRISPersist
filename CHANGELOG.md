@@ -97,6 +97,10 @@ room with node keys founds it with a person's key instead.
 
 ### Changed
 
+- **Verify v25.1.0** (bfe907d6), all four crates on one tag: the registry
+  client cools down per host and never sleeps (every host cooling returns
+  `RateLimited` at once). No API change. The persons 0.8.1 mint in
+  `tests/vectors/kernel_cases` is byte-identical at this tag.
 - **Kernel 0.8.1** (tag `kernel-v0.8.1`, df9998e7). Rule readings; no API
   change.
   - **Every founding record of a key is its genesis head** (CC 2.4.1.1, CC
