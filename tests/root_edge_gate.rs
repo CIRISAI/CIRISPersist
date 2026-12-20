@@ -29,8 +29,10 @@ use std::sync::Arc;
 /// The migration that records the edges held at the upgrade: its INSERT is
 /// run again by the "upgrade" step below, so the test carries exactly what
 /// the release carries.
+#[cfg(feature = "sqlite")]
 const CARRY_SQLITE: &str =
     include_str!("../migrations/sqlite/lens/V315__local_root_edges_carried.sql");
+#[cfg(feature = "postgres")]
 const CARRY_POSTGRES: &str =
     include_str!("../migrations/postgres/lens/V315__local_root_edges_carried.sql");
 

@@ -62,3 +62,5 @@ sqlite	313	federation_keys_slim_edition2	14816861381703459579
 postgres	313	federation_keys_slim_edition2	5947658187395051896
 sqlite	314	local_removal_acks	4163214061324846910
 postgres	314	local_removal_acks	2717113368228478867
+sqlite	315	local_root_edges_carried	12371622377981130742
+postgres	315	local_root_edges_carried	12316355653422400484
