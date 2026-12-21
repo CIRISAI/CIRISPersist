@@ -3448,6 +3448,138 @@ where
     })
 }
 
+/// How many distinct voices a trust root's count asks for over `live` holders
+/// (`seats` the distinct holders listed, live or not): the number the door
+/// counts a later bundle against, `ciris_verify_core::edition2::count::root_majority`
+/// (a strict majority of the live holders, with the floor of two; CC 2.6.1.11).
+#[must_use]
+pub fn root_count_needed<'a>(live: impl IntoIterator<Item = &'a str>, seats: usize) -> usize {
+    use ciris_verify_core::edition2::count::{root_majority, Count};
+    match root_majority(std::iter::empty::<&str>(), live, seats, 0) {
+        Count::Unmet { need, .. } => need,
+        Count::Counted { .. } => 0,
+    }
+}
+
+/// One successor trust-root bundle held short of its count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldSuccessor {
+    /// The bundle's object id.
+    pub object: RowId,
+    /// Its `version`.
+    pub version: u64,
+    /// The bundle it extends (`refs.prev`).
+    pub prev: RowId,
+    /// The CDE payload every voice of the bundle signs.
+    pub payload: Vec<u8>,
+    /// The identity references that signed the held voices (each voice was
+    /// checked against the keys its predecessor seats before it was kept).
+    pub voices_held: Vec<String>,
+    /// How many distinct holders of its predecessor the count asks for: the
+    /// number the door counts against, a strict majority of the predecessor's
+    /// live holders with the floor of two (CC 2.6.1.11).
+    pub voices_needed: usize,
+}
+
+/// **The successor trust-root bundles this node holds short of their
+/// count.** Each is a later bundle whose valid voices the door keeps while it
+/// waits for more (`put_genesis_bundle`); none is in force. A bundle whose
+/// predecessor is not in force here is not listed: its voices are not kept. The
+/// needed count is `ciris_verify_core::edition2::count::root_majority`'s,
+/// the one the door counts a later bundle with, over each predecessor it names
+/// (the largest when it names several). Ordered by version, then object id.
+///
+/// # Errors
+/// Storage failures.
+pub async fn held_successors<F>(dir: &F) -> Result<Vec<HeldSuccessor>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let (_, short) = held_voices(dir).await?;
+    if short.is_empty() {
+        return Ok(Vec::new());
+    }
+    let in_force = genesis_in_force(dir).await?;
+    let mut by_object: BTreeMap<Digest32, Vec<CoseParts>> = BTreeMap::new();
+    for v in &short {
+        if let Some(p) = cose_parts(v) {
+            if let Some((oid, Some(_))) = voice_of(&p) {
+                by_object.entry(oid).or_default().push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (oid, voices) in by_object {
+        let Some(first) = voices.first() else {
+            continue;
+        };
+        let Some((_, Some(prev))) = voice_of(first) else {
+            continue;
+        };
+        let mut pred_ids = vec![prev];
+        if let Ok(names) = names_of(&first.payload) {
+            pred_ids.extend(
+                names
+                    .iter()
+                    .filter(|n| n.role == "further_prev")
+                    .map(|n| n.row.0),
+            );
+        }
+        let preds: Vec<&GenesisPlacement> = pred_ids
+            .iter()
+            .filter_map(|id| in_force.valid.iter().find(|p| p.object_id == *id))
+            .collect();
+        if preds.len() != pred_ids.len() {
+            continue;
+        }
+        let join = preds.len() > 1;
+        let mut needed = 0usize;
+        for pp in &preds {
+            let seats = pp
+                .holders
+                .iter()
+                .map(|h| h.identity_ref.as_str())
+                .collect::<BTreeSet<_>>()
+                .len();
+            let live = || {
+                pp.holders.iter().filter(|h| {
+                    !(join
+                        && pp
+                            .recovery_retired_keys
+                            .get(h.identity_ref.as_str())
+                            .is_some_and(|g| g.contains(&h.kid)))
+                })
+            };
+            let n = root_count_needed(live().map(|h| h.identity_ref.as_str()), seats);
+            needed = needed.max(n);
+        }
+        let signers: BTreeSet<String> = voices
+            .iter()
+            .filter_map(|p| {
+                p.protected
+                    .get_int(15)
+                    .and_then(|c| c.get_int(1))
+                    .and_then(Value::as_text)
+                    .map(str::to_owned)
+            })
+            .collect();
+        out.push(HeldSuccessor {
+            object: RowId(oid),
+            version: first
+                .payload
+                .get_text("version")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            prev: RowId(prev),
+            payload: first.payload_raw.clone(),
+            voices_held: signers.into_iter().collect(),
+            voices_needed: needed,
+        });
+    }
+    out.sort_by_key(|h| (h.version, h.object));
+    Ok(out)
+}
+
 // ──────────────────────────────────────────────────────────────────────────
 // The accord roster (62.0.5; CSD-067 §2 `accord:holders`, §3 "the holder
 // roster")

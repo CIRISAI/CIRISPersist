@@ -688,6 +688,9 @@ pub struct GrantReading {
     /// Where it does not resolve yet: the row the crate waits on
     /// (`Root::grant_waits`).
     pub waits_on: Option<RowId>,
+    /// Every voice the grant holds: its own signers and the signers of the
+    /// cosignatures held since (`Root::grant_voices`).
+    pub voices: BTreeSet<Key>,
 }
 
 /// **A root grant (`trust:confers:v1`, counted by the accord's holders),
@@ -763,6 +766,7 @@ where
         projects,
         in_force: root.grant_in_force(grant, &rd),
         waits_on: root.grant_waits(grant, &rd),
+        voices: root.grant_voices(grant),
     })
 }
 

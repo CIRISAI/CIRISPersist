@@ -71,6 +71,7 @@ pub mod occurrence_plan;
 pub mod owed;
 pub mod own_copy;
 pub mod party;
+pub mod pending;
 pub mod person;
 pub mod produce;
 pub mod reads;

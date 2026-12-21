@@ -7270,6 +7270,72 @@ impl Engine {
         .await
     }
 
+    /// v63.3.0 (CIRISServer#1050) — **the accord's invocations and lifecycle
+    /// rows since `since_ms`**, read for this node (`ask::accord::accord_history_for`
+    /// at the node's reader). `in_force_here` is this node's reading of the
+    /// halt: a halt's fuse is local to the node.
+    ///
+    /// # Errors
+    /// [`crate::ask::seats::AskError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn accord_history(
+        &self,
+        since_ms: u64,
+    ) -> Result<Vec<crate::ask::accord::AccordEvent>, crate::ask::seats::AskError> {
+        let reader =
+            self.node_root_reader()
+                .await
+                .map_err(|_| crate::ask::seats::AskError::Undecided {
+                    what: "the node's root reader cannot be read",
+                })?;
+        crate::ask::accord::accord_history_for(
+            self.federation_directory().as_ref(),
+            reader.as_ref(),
+            since_ms,
+        )
+        .await
+    }
+
+    /// v63.3.0 (CIRISServer#1050) — **the held rows waiting on a voice that
+    /// any of `keys` may give** (`ask::pending::pending_for_at`, at the node's
+    /// reader).
+    ///
+    /// # Errors
+    /// [`crate::ask::seats::AskError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn pending_for(
+        &self,
+        keys: &std::collections::BTreeSet<String>,
+    ) -> Result<Vec<crate::ask::pending::PendingVoice>, crate::ask::seats::AskError> {
+        let reader =
+            self.node_root_reader()
+                .await
+                .map_err(|_| crate::ask::seats::AskError::Undecided {
+                    what: "the node's root reader cannot be read",
+                })?;
+        crate::ask::pending::pending_for_at(
+            self.federation_directory().as_ref(),
+            reader.as_ref(),
+            keys,
+        )
+        .await
+    }
+
+    /// v63.3.0 (CIRISServer#1052) — **the successor trust-root bundles held
+    /// short of their count**, with the voices held and the count needed
+    /// (`genesis::held_successors`).
+    ///
+    /// # Errors
+    /// Storage failures.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn held_successors(
+        &self,
+    ) -> Result<Vec<crate::federation::edition2::genesis::HeldSuccessor>, crate::federation::Error>
+    {
+        crate::federation::edition2::genesis::held_successors(self.federation_directory().as_ref())
+            .await
+    }
+
     /// v13.0.0 (CIRISPersist#372, CC 3.4.7.1) — is `key_id` a **canonical /
     /// founding bootstrap server**? True iff its `federation_keys` row's
     /// `identity_type` set contains `canonical`. Because the admission gate

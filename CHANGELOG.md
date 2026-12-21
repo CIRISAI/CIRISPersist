@@ -27,6 +27,30 @@ room with node keys founds it with a person's key instead.
 
 ### Added
 
+- **The rows waiting on a voice a person may give** (`ask::pending::pending_for`,
+  `Engine::pending_for`; CIRISServer#1050): every held row short of its count
+  where one of the keys asked about may still voice it. Each names the row,
+  what it is (a root grant with its scope and projects, an accord lifecycle
+  row with the halt it names, an owner binding, or a successor trust-root
+  bundle with its version), the voices held, how many its count asks for, and
+  everyone who may still voice it. A root grant's voices are the Kernel's
+  (`Root::grant_voices`): `GrantReading` has a new field, `voices`. The count
+  for a grant or a successor bundle is the one the door counts a later bundle
+  against (`genesis::root_count_needed`).
+- **The successor trust-root bundles held short of their count**
+  (`genesis::held_successors`, `Engine::held_successors`; CIRISServer#1052):
+  each later bundle whose valid voices the door keeps while it waits for more,
+  with its object, version, predecessor, the payload every voice signs, the
+  signers held and the number of voices the count asks for (a strict majority
+  of the predecessor's live holders, with the floor of two; CC 2.6.1.11).
+- **The accord's invocations and lifecycle rows since an instant**
+  (`ask::accord::accord_history`, `Engine::accord_history`; CIRISServer#1050):
+  every held halt, drill, notify, `confirmed` and `active` row asserted at or
+  after the instant, oldest first, each with its kind, signer, the accord root
+  it names, whether a held withdrawal of it stands, whether its signer is a
+  holder in force, and `in_force_here`: whether it is the halt this node holds
+  in force. That last is this node's reading only; a halt's fuse is local to
+  the node.
 - **What a reader is shown of a reported item** (`ask::moderation::item_view`;
   CIRISServer#911): the report's state, then the Kernel's
   `moderation::held_for` for the reader: shown while the report is open or

@@ -47,6 +47,7 @@
 
 use crate::ask::root::{counted_bundles, held_object};
 use crate::ask::rows::{self, Loaded};
+use crate::ask::seats::AskError;
 use crate::federation::edition2::names::{names_of, RowId};
 use crate::federation::edition2::receipts::statement_id_of;
 use crate::federation::FederationDirectory;
@@ -457,5 +458,170 @@ where
         out.items.extend(g.items);
     }
     out.not_included_count = out.not_included.len();
+    Ok(out)
+}
+
+/// What an accord event is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccordEventKind {
+    /// A constitutional halt.
+    Halt,
+    /// A drill.
+    Drill,
+    /// A notify.
+    Notify,
+    /// A `confirmed` lifecycle row (a voice of the confirmation of a halt).
+    Confirmed,
+    /// An `active` lifecycle row (a voice of the resumption after a halt).
+    Resume,
+}
+
+/// One held accord invocation or lifecycle row ([`accord_history`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccordEvent {
+    /// The row.
+    pub row: RowId,
+    /// What it is.
+    pub kind: AccordEventKind,
+    /// The key that signed it (the issuer's identity reference).
+    pub signer: String,
+    /// The row's `asserted_at`, POSIX ms (the signer's stated instant).
+    pub asserted_at_ms: u64,
+    /// The accord root the row names (`accord_root`), where it names one.
+    pub accord_root: Option<String>,
+    /// The Kernel's answer over the held withdrawals of the row
+    /// (`withdrawals::withdrawn_held`): `Some(true)` a withdrawal stands,
+    /// `Some(false)` none does, `None` it cannot be told yet (a row the
+    /// answer waits on is not held).
+    pub withdrawn: Option<bool>,
+    /// The signer is a holder in force of the accord, for the reader.
+    pub signer_holder: bool,
+    /// THIS node's reading: the row is the halt this node holds as the
+    /// accord's current halt. A halt's fuse is local to the node, so another
+    /// node may read the same row as not in force.
+    pub in_force_here: bool,
+}
+
+/// **The accord's invocations and lifecycle rows since an instant**, for the
+/// holders in force at the anchor: every held row of the constitutional,
+/// notify and drill families and of the `confirmed` and `active` lifecycle
+/// kinds whose `asserted_at` is at or after `since_ms`, oldest first (then by
+/// row id). Each row says who signed it, whether that key is a holder in
+/// force, whether a held withdrawal of it stands, and whether it is the halt
+/// this node holds in force. The last is this node's reading only: a halt's
+/// fuse is local to the node.
+///
+/// # Errors
+/// [`AskError`]: a failed read, or holders that cannot be read.
+pub async fn accord_history<D>(dir: &D, since_ms: u64) -> Result<Vec<AccordEvent>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    accord_history_for(dir, None, since_ms).await
+}
+
+/// [`accord_history`] with the holders read for `reader` (a node's
+/// acknowledgements).
+///
+/// # Errors
+/// As [`accord_history`].
+pub async fn accord_history_for<D>(
+    dir: &D,
+    reader: Option<&crate::ask::root::ReaderAcks>,
+    since_ms: u64,
+) -> Result<Vec<AccordEvent>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::federation::edition2::halt::{halt_in_force, FAMILY_LIFECYCLE, INVOCATION_FAMILIES};
+    let mut ids: BTreeSet<RowId> = BTreeSet::new();
+    for family in INVOCATION_FAMILIES.iter().chain([&FAMILY_LIFECYCLE]) {
+        ids.extend(rows::rows_by_family(dir, family).await?);
+    }
+    let mut held = Vec::new();
+    for id in ids {
+        let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        let kind = match r.family.as_str() {
+            f if f == INVOCATION_FAMILIES[0] => AccordEventKind::Halt,
+            f if f == INVOCATION_FAMILIES[1] => AccordEventKind::Notify,
+            f if f == INVOCATION_FAMILIES[2] => AccordEventKind::Drill,
+            f if f == FAMILY_LIFECYCLE => {
+                match r
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.get_text("dimension"))
+                    .and_then(Value::as_text)
+                    .and_then(|d| d.strip_prefix("accord:lifecycle:"))
+                    .and_then(|rest| rest.split(':').next())
+                {
+                    Some("confirmed") => AccordEventKind::Confirmed,
+                    Some("active") => AccordEventKind::Resume,
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        let Ok(at) = u64::try_from(r.asserted_at_ms) else {
+            continue;
+        };
+        if at < since_ms {
+            continue;
+        }
+        held.push((id, kind, at, r));
+    }
+    if held.is_empty() {
+        return Ok(Vec::new());
+    }
+    let holders: BTreeSet<String> = crate::ask::accord_root::holders_in_force(dir, reader)
+        .await
+        .map_err(|_| AskError::Undecided {
+            what: "the accord holders in force cannot be read",
+        })?
+        .into_iter()
+        .map(|h| h.identity_ref)
+        .collect();
+    let mut halts: BTreeMap<String, Option<RowId>> = BTreeMap::new();
+    let mut out = Vec::with_capacity(held.len());
+    for (id, kind, at, r) in held {
+        let accord_root = r
+            .payload
+            .as_ref()
+            .and_then(|p| p.get_text("accord_root"))
+            .and_then(Value::as_text)
+            .map(str::to_owned);
+        let in_force_here = if kind == AccordEventKind::Halt {
+            match &accord_root {
+                Some(root) => {
+                    if !halts.contains_key(root) {
+                        // The instant is unused: a halt's fuse is counted
+                        // time, never the wall clock.
+                        let h = halt_in_force(dir, root, chrono::DateTime::UNIX_EPOCH).await?;
+                        halts.insert(root.clone(), h.and_then(|h| h.halt_row));
+                    }
+                    halts[root] == Some(id)
+                }
+                None => false,
+            }
+        } else {
+            false
+        };
+        let withdrawn = match crate::ask::withdrawals::withdrawn_held(dir, &r).await? {
+            Ok(gone) => Some(gone.is_some()),
+            Err(_) => None,
+        };
+        out.push(AccordEvent {
+            row: id,
+            kind,
+            signer_holder: holders.contains(&r.signer),
+            signer: r.signer.clone(),
+            asserted_at_ms: at,
+            accord_root,
+            withdrawn,
+            in_force_here,
+        });
+    }
+    out.sort_by_key(|e| (e.asserted_at_ms, e.row));
     Ok(out)
 }
