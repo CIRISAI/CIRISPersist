@@ -5,25 +5,35 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [63.3.0] - unreleased
+## [63.3.0] - 2026-12-21
 
-**Summary.** A person's contacts are now owed the person's device list by the
-Kernel's rule; before, persist owed nothing. A genesis bundle can carry the
-charter's `suites` (CIRISPersist#1353), ahead of the bundle that adds them.
-`person_at` answers at a receipt over several acts. The model-world harness
-replays the Kernel's cases through the door, as consumers call it. The Kernel
-pin moves to 0.8.0: a room no person founded concludes nothing, a device added
-back to a person's list counts only by rows that name its new place, and the
-charter's suites are read by the Kernel. No store migration.
+**Summary.** Pins move to Kernel 0.8.3 and CIRISVerify v25.2.0. A counted
+later trust-root bundle is in force as soon as it is held, and an acceptance
+edge attaches only the node's anchored head (CC 3.2 T4a; migration V315
+carries the edges a node already holds). The root reading answers the
+charter's `suites` in force (CIRISPersist#1353). A node refuses rows from a
+peer it refuses, with the Constitution's two exceptions (CC 3.4). Study
+records are checked (CC 3.1.12). For Server's accord and moderation work:
+what a reader is shown of a reported item, the rows waiting on a voice a
+person may give, successor bundles held short of their count, and the accord
+history; a root grant or successor bundle short of its count goes to
+everyone as pending (CC 3.3.4). A person's contacts are owed the person's
+device list by the Kernel's rule, and the model-world harness replays the
+Kernel's cases through the door.
 
-**Upgrade.** One breaking change: `BundleTerms` has a new field, `suites`.
-A struct literal names it. A successor bundle carries its predecessor's
-suites (`CharterSuites::of_charter(&head.charter.suites)`, or `None` where
-the head names none); leaving them out changes the charter. **Server:**
-`ceremony_seat::seat_bundle_terms` builds `BundleTerms` field by field.
-One reading changes: a room whose founders are all `node` keys is admitted
-and concludes nothing, so nobody is seated in it. A fixture that founds a
-room with node keys founds it with a person's key instead.
+**Upgrade.** One store migration, V315 (node-local; it records the
+acceptance edges held at upgrade so each keeps the head it names). Breaking
+for struct literals and exhaustive patterns: `BundleTerms` has `suites`;
+`RootInForce` has `suites`; `GrantReading` has `voices`;
+`AudienceContext` has `pending`. A successor bundle carries its
+predecessor's suites (`CharterSuites::of_charter(&head.charter.suites)`, or
+`None` where the head names none); leaving them out changes the charter.
+**Server:** `ceremony_seat::seat_bundle_terms` builds `BundleTerms` field by
+field. A room whose founders are all `node` keys is admitted and concludes
+nothing, so nobody is seated in it; a fixture founds such a room with a
+person's key instead. A refusal of a peer is written as one
+`config:refused_peer` row per peer (`ask::moderation::refuse_peer`); the
+legacy `refused_peers` set is read and no longer written.
 
 ### Added
 
