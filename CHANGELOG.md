@@ -27,6 +27,13 @@ room with node keys founds it with a person's key instead.
 
 ### Added
 
+- **Pending trust-root rows go to everyone** (CC 3.3.4 and 2.6.1.11 at
+  rc24 c31dc103). A later trust-root bundle held short of its count is
+  placed at the commons as pending, so `may_receive` answers Yes for it to
+  any peer, and any holder on any node can add a voice. It places and
+  counts nothing until its count is met. A root grant short of its count
+  already answered Yes; the tests now witness both.
+
 - **The rows waiting on a voice a person may give** (`ask::pending::pending_for`,
   `Engine::pending_for`; CIRISServer#1050): every held row short of its count
   where one of the keys asked about may still voice it. Each names the row,

@@ -95,6 +95,16 @@ async fn world(dsn: &str) {
         .expect("the first voice is held");
     let grant = RowId::of_statement(&g1).expect("grant row");
 
+    // CC 3.3.4 (rc24 c31dc103): a root grant short of its count is served
+    // with its voices to everyone, as pending.
+    {
+        use ciris_persist::ask::audience::{may_receive, MayReceive};
+        let dir = node.federation_directory();
+        let m = may_receive(dir.as_ref(), &grant, &identity_ref_of(0x7E))
+            .await
+            .expect("may_receive");
+        assert_eq!(m, MayReceive::Yes, "a short root grant goes to anyone");
+    }
     let listed = node.pending_for(&keys(&[2])).await.expect("read");
     assert_eq!(listed.len(), 1, "listed for the second holder: {listed:?}");
     let p = &listed[0];

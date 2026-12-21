@@ -75,6 +75,16 @@ async fn world(dsn: &str) {
         head.object_id, v1.object_id,
         "the first bundle is still the one in force"
     );
+    // CC 2.6.1.11 with 3.3.4 (rc24 c31dc103): a node may serve a successor
+    // held short of its count to anyone, as pending.
+    {
+        use ciris_persist::ask::audience::{may_receive, MayReceive};
+        let stranger = ciris_persist::federation::edition2::fixture_genesis::identity_ref_of(0x7E);
+        let m = may_receive(dir.as_ref(), &RowId(one.object_id), &stranger)
+            .await
+            .expect("may_receive");
+        assert_eq!(m, MayReceive::Yes, "a short successor goes to anyone");
+    }
 
     // The second holder's voice, offered alone.
     let two = later_v2(v1, &[1, 2, 3], &[11, 12, 13], &[2]);
